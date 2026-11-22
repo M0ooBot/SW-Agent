@@ -51,7 +51,7 @@ internal sealed record SessionSnapshot(IReadOnlyList<string> Documents, IReadOnl
 }
 
 /// <summary>
-/// <c>SwAgent.Smoke worker</c>: the worker (build step 3) against a SolidWorks 2026 Smoke starts
+/// <c>SwAgent.Smoke worker</c>: the worker (build step 3) against a SolidWorks Smoke starts
 /// itself (SPEC/01 §2, §13): attach by <c>--sw-pid</c>, the read tools on closed and open
 /// documents, a read of a closed file leaving no hidden document and DocumentVisible as it was
 /// (§14 item 4), the journal empty after each job, WSL path forms, the status message, the worker's
@@ -82,7 +82,7 @@ internal static class WorkerSmoke
 
     /// <summary>
     /// The harness every command that needs SolidWorks shares: the user's consent, Smoke's own
-    /// SolidWorks 2026 (another one running is never touched), fresh fixtures, the command's checks,
+    /// SolidWorks, fresh fixtures, the command's checks,
     /// and the pass/fail table; SolidWorks is closed whatever happens.
     /// </summary>
     /// <param name="options">The command line.</param>
@@ -95,7 +95,7 @@ internal static class WorkerSmoke
         ArgumentNullException.ThrowIfNull(run);
         if (Prepare(options, $"""
             SwAgent.Smoke {options.Command}
-              Starts SolidWorks 2026 through WMI, so it does not take the keyboard focus: its splash, main
+              Starts SolidWorks {options.SolidWorksYear} through WMI, so it does not take the keyboard focus: its splash, main
               window and welcome screen do appear on screen, behind the window you are working in.
               Builds a part and an assembly in a new folder under %TEMP%\SwAgentSmoke, runs the worker
               (SwAgent.Host) against that SolidWorks only, then closes it. About 1-2 minutes.
@@ -105,9 +105,11 @@ internal static class WorkerSmoke
             return refused;
         if (WorkerExe(options) is not { } workerExe)
             return 2;
+        if (FindInstall(options) is not { } install)
+            return 1;
 
         var checks = new Checks();
-        await RunSuiteAsync(run, workerExe, checks).ConfigureAwait(false);
+        await RunSuiteAsync(run, workerExe, install, checks).ConfigureAwait(false);
         checks.Print();
         Console.WriteLine();
         Console.WriteLine("Not checked by this run yet (later Smoke steps, or by hand on Smoke's own SolidWorks):");
@@ -155,15 +157,29 @@ internal static class WorkerSmoke
         return null;
     }
 
+    internal static SolidWorksInstall? FindInstall(SmokeOptions options)
+    {
+        try
+        {
+            return SolidWorksInstall.Find(options.SolidWorksYear);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException or InvalidOperationException)
+        {
+            Console.Error.WriteLine($"Cannot start SolidWorks {options.SolidWorksYear}: {ex.Message}");
+            return null;
+        }
+    }
+
     /// <summary>
-    /// One suite of checks against a SolidWorks 2026 Smoke starts for it: fresh fixtures, the checks, and
+    /// One suite of checks against a SolidWorks Smoke starts for it: fresh fixtures, the checks, and
     /// SolidWorks closed whatever happens. A failure to start is a failed check, not a crash.
     /// </summary>
     /// <param name="run">The checks.</param>
     /// <param name="workerExe">The worker Smoke drives directly.</param>
+    /// <param name="install">The verified SolidWorks installation to start.</param>
     /// <param name="checks">Where the rows go.</param>
     /// <returns>A task that ends when SolidWorks is closed.</returns>
-    internal static async Task RunSuiteAsync(Func<OwnSolidWorks, SmokeFixtureSet, string, Checks, Task> run, string workerExe, Checks checks)
+    internal static async Task RunSuiteAsync(Func<OwnSolidWorks, SmokeFixtureSet, string, Checks, Task> run, string workerExe, SolidWorksInstall install, Checks checks)
     {
         ArgumentNullException.ThrowIfNull(run);
         ArgumentNullException.ThrowIfNull(checks);
@@ -171,13 +187,13 @@ internal static class WorkerSmoke
         OwnSolidWorks sw;
         try
         {
-            sw = await OwnSolidWorks.StartAsync(sta, Say).ConfigureAwait(false);
+            sw = await OwnSolidWorks.StartAsync(sta, install, Say).ConfigureAwait(false);
         }
 #pragma warning disable CA1031 // A smoke run reports what broke instead of crashing.
         catch (Exception ex)
 #pragma warning restore CA1031
         {
-            checks.Fail("SolidWorks 2026 started for this suite", $"{ex.GetType().Name}: {ex.Message}");
+            checks.Fail($"SolidWorks {install.Year} started for this suite", $"{ex.GetType().Name}: {ex.Message}");
             return;
         }
         using (sw)
@@ -185,7 +201,7 @@ internal static class WorkerSmoke
             var folder = NewFixtureFolder();
             try
             {
-                var fixtures = await sw.RunAsync(app => SmokeFixtures.Create(app, folder)).ConfigureAwait(false);
+                var fixtures = await sw.RunAsync(app => SmokeFixtures.Create(app, folder, install)).ConfigureAwait(false);
                 Say($"fixtures in {folder}");
                 await run(sw, fixtures, workerExe, checks).ConfigureAwait(false);
             }
@@ -342,7 +358,8 @@ internal static class WorkerSmoke
         var instances = await worker.MessageAsync<InstancesMessage>(m => m.List.Any(i => i.Pid == sw.Pid), TimeSpan.FromSeconds(10)).ConfigureAwait(false);
         var own = instances.List.Single(i => i.Pid == sw.Pid);
         checks.Check("instances: Smoke's SolidWorks is listed, in the Running Object Table, usable, with its start time and version",
-            own.InRot && own.Usable && own.Start == sw.Started && own.ExeVersion?.StartsWith("34.", StringComparison.Ordinal) == true,
+            own.InRot && own.Usable && own.Start == sw.Started &&
+            Version.TryParse(own.ExeVersion, out var exeVersion) && exeVersion.Major == sw.Install.Major,
             $"{own}");
 
         var dialogs = new Win32DialogDetector();
@@ -351,13 +368,9 @@ internal static class WorkerSmoke
             checks.Fail("no dialog is up before the messageBox test job", $"'{before.Name}' is up");
             return;
         }
-        var job = await worker.SendTestJobAsync("messageBox", new { text = "SW-Agent Smoke: the worker's call waits behind this box; Smoke answers it itself." }).ConfigureAwait(false);
-        SolidWorksDialog? dialog = null;
-        for (var waited = TimeSpan.Zero; dialog is null && waited < TimeSpan.FromSeconds(30); waited += TimeSpan.FromMilliseconds(100))
-        {
-            await Task.Delay(100).ConfigureAwait(false);
-            dialog = dialogs.FindModal(sw.Pid);
-        }
+        const string text = "SW-Agent Smoke: the worker's call waits behind this box; Smoke answers it itself.";
+        var job = await worker.SendTestJobAsync("messageBox", new { text }).ConfigureAwait(false);
+        var dialog = await SmokeDialogs.WaitForFixtureAsync(sw.Pid, text).ConfigureAwait(false);
         checks.Check("the messageBox test job's box is up", dialog is not null, dialog is null ? dialogs.Describe(sw.Pid) : $"'{dialog.Name}'");
         if (dialog is null)
             return;
@@ -375,7 +388,7 @@ internal static class WorkerSmoke
             beats.Count >= 3 && held.Count == beats.Count && held.All(h => h.InComCallSince <= DateTimeOffset.UtcNow),
             $"{beats.Count} heartbeats in {clock.Elapsed.TotalSeconds:0.0} s after the box was seen ({skipped} earlier messages passed over), {held.Count} held; since {string.Join(", ", held.Select(h => h.InComCallSince!.Value.ToString("HH:mm:ss.fff", CultureInfo.InvariantCulture)))}");
 
-        var answered = await SmokeDialogs.PressOkAsync(dialog.Hwnd, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+        var answered = await SmokeDialogs.PressOkAsync(sw.Pid, dialog, text, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
         var (result, _) = await worker.ResultAsync(job, JobTimeout).ConfigureAwait(false);
         checks.Check("Smoke answered the box and the test job finished ok", answered && result.Ok, result.Ok ? result.Value!.Value.GetProperty("summary").GetString() ?? "" : $"{result.Error!.Code.ToWire()}: {result.Error.Message}");
 
@@ -479,14 +492,11 @@ internal static class WorkerSmoke
             return;
 
         using var boxThread = new StaRunner("SwAgent.Smoke box STA", new ComMessageFilter());
-        var box = boxThread.RunAsync(() => SmokeDialogs.Raise(sw.Pid, "SW-Agent Smoke: replay must wait while this box is up; Smoke answers it itself."));
-        SolidWorksDialog? dialog = null;
-        for (var waited = TimeSpan.Zero; dialog is null && !box.IsCompleted && waited < TimeSpan.FromSeconds(30); waited += TimeSpan.FromMilliseconds(100))
-        {
-            await Task.Delay(100).ConfigureAwait(false);
-            dialog = dialogs.FindModal(sw.Pid);
-        }
-        checks.Check("the Win32 check sees SendMsgToUser2's box as a dialog over a disabled frame", dialog is not null,
+        const string text = "SW-Agent Smoke: replay must wait while this box is up; Smoke answers it itself.";
+        var box = boxThread.RunAsync(() => SmokeDialogs.Raise(sw.Pid, text));
+        var dialog = await SmokeDialogs.WaitForFixtureAsync(sw.Pid, text, box).ConfigureAwait(false);
+        checks.Check("the Win32 check sees SendMsgToUser2's box as a dialog over a disabled frame",
+            dialog is not null && dialogs.FindModal(sw.Pid)?.Hwnd == dialog.Hwnd,
             dialog is null ? $"not seen; windows: {dialogs.Describe(sw.Pid)}" : $"'{dialog.Name}' ({dialog.ClassName}); windows: {dialogs.Describe(sw.Pid)}");
         if (dialog is null)
             return; // the box stays up for whoever looks; SolidWorks is closed at the end of the run
@@ -503,7 +513,7 @@ internal static class WorkerSmoke
                     && !recovering.Recovery.Any(r => r.Stage == RecoveryStage.Replaying),
                 $"waiting for '{held.Dialog}'; {during}; {entries.Count} journal entries; stages so far {Stages(recovering)}");
 
-            var answered = await SmokeDialogs.PressOkAsync(dialog.Hwnd, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+            var answered = await SmokeDialogs.PressOkAsync(sw.Pid, dialog, text, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
             var answer = await box.WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
             checks.Check("Smoke answered its own box (a posted OK)", answered, $"{answered}; SendMsgToUser2 returned {answer}");
 

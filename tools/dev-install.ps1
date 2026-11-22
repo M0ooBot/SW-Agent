@@ -185,6 +185,19 @@ $script:summary = New-Object System.Collections.Generic.List[string]
 $userSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $taskName = Get-BridgeTaskName $userSid $Instance
 
+# The default release and dev installation share client endpoints and task names. Named dev
+# instances remain independent and can still be used with either install on the same profile.
+if (-not $Instance) {
+    $cache = Join-Path $dataRoot 'cache'
+    $releaseExe = Join-Path $localAppData 'SwAgentRelease\current\SwAgent.Bridge.exe'
+    $provisioned = Test-Path -LiteralPath (Join-Path $cache 'release-provisioned')
+    if ((Test-Path -LiteralPath (Join-Path $cache 'release-startup.json')) -or
+        (Test-Path -LiteralPath (Join-Path $localAppData 'SwAgentRelease\.sw-agent-update\request.json')) -or
+        ($provisioned -and (Test-Path -LiteralPath $releaseExe))) {
+        throw 'The packaged release owns or is repairing the default SW-Agent startup. Uninstall it first or use -Instance for an independent development installation.'
+    }
+}
+
 # -RemoveTask: only this instance's task goes (tests' cleanup); nothing is built or installed.
 if ($RemoveTask) {
     if (Unregister-BridgeTask $taskName) { Write-Note "Removed the scheduled task $taskName." }
@@ -590,6 +603,10 @@ if ($Instance) {
 }
 else {
     Set-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'SwAgent' -Value ('"' + $bridgeExe + '"')
+    foreach ($marker in 'release-migrated', 'release-provisioned') {
+        $path = Join-Path $dataRoot "cache\$marker"
+        if (Test-Path -LiteralPath $path -PathType Leaf) { Remove-Item -LiteralPath $path -Force }
+    }
     Write-Note "HKCU Run entry SwAgent: ""$bridgeExe""."
     $script:summary.Add('Run entry: SwAgent (starts the bridge at logon)')
     # Windows 11 puts a new tray icon under the taskbar's ^; only the user may bring it out (never written here).

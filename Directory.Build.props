@@ -29,6 +29,7 @@
     <Product>SW-Agent</Product>
     <Copyright>SW-Agent contributors</Copyright>
     <Version>0.1.0</Version>
+    <Version Condition="'$(SwAgentReleaseVersion)' != ''">$(SwAgentReleaseVersion)</Version>
     <!-- The Kit version the worker reports in its ready message and that keys the query cache
          (SPEC/01 §5.1, §8.2). Bumped with every public Kit change. -->
     <SwAgentKitVersion>0.6.0</SwAgentKitVersion>

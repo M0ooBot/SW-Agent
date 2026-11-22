@@ -6,18 +6,20 @@ using System.Text.Json;
 namespace SwAgent.Bridge.Tray;
 
 internal sealed record AgentSetupTarget(string Client, string? Distro);
-internal sealed record AgentSetupDiscovery(string[] Distros);
+internal sealed record AgentSetupDiscovery(AgentSetupTarget[] Targets, string[] Issues);
 internal sealed record AgentSetupResult(string Client, string? Distro, bool Succeeded, string Detail);
 
 /// <summary>Runs native client registration using the dev installer helpers.</summary>
 internal sealed class AgentSetup(string? instance)
 {
-    public Task<AgentSetupDiscovery> DiscoverAsync() => RunAsync<AgentSetupDiscovery>("Discover");
+    public Task<AgentSetupDiscovery> DiscoverAsync(CancellationToken cancellationToken) =>
+        RunAsync<AgentSetupDiscovery>("Discover", cancellationToken: cancellationToken);
 
     public Task<AgentSetupResult[]> ApplyAsync(string action, AgentSetupTarget[] targets) =>
         RunAsync<AgentSetupResult[]>(action, targets);
 
-    private async Task<T> RunAsync<T>(string action, AgentSetupTarget[]? targets = null)
+    private async Task<T> RunAsync<T>(string action, AgentSetupTarget[]? targets = null,
+        CancellationToken cancellationToken = default)
     {
         var script = Path.Combine(AppContext.BaseDirectory, "agent-setup", "agent-setup.ps1");
         var powershell = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
@@ -41,7 +43,10 @@ internal sealed class AgentSetup(string? instance)
         }
 
         using var process = Process.Start(start) ?? throw new IOException("Could not start agent setup.");
-        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(7 + 2 * (targets?.Length ?? 0)));
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(targets is null
+            ? TimeSpan.FromSeconds(45)
+            : TimeSpan.FromMinutes(7 + 2 * targets.Length));
         var output = process.StandardOutput.ReadToEndAsync(timeout.Token);
         var error = process.StandardError.ReadToEndAsync(timeout.Token);
         try
@@ -60,7 +65,10 @@ internal sealed class AgentSetup(string? instance)
         {
             if (!process.HasExited)
                 process.Kill(entireProcessTree: true);
-            throw new TimeoutException("Agent setup timed out. Retry the selected targets to complete any interrupted registration.", ex);
+            cancellationToken.ThrowIfCancellationRequested();
+            throw new TimeoutException(targets is null
+                ? "Agent discovery timed out. Check again to retry discovery."
+                : "Agent setup timed out. Retry the selected targets to complete any interrupted registration.", ex);
         }
     }
 }

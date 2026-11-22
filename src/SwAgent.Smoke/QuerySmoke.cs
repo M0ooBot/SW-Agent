@@ -9,7 +9,7 @@ using SwAgent.Core.Paths;
 namespace SwAgent.Smoke;
 
 /// <summary>
-/// <c>SwAgent.Smoke query</c>: <c>sw_query</c> against a SolidWorks 2026 Smoke starts itself (SPEC/01
+/// <c>SwAgent.Smoke query</c>: <c>sw_query</c> against a SolidWorks Smoke starts itself (SPEC/01
 /// §13, §14 item 3), through the real worker with Smoke standing in for the bridge: DESIGN.md
 /// §11.1's example over an open assembly, a query reading a closed part (no hidden document left),
 /// paths for a WSL caller, constructs refused by name, <c>sw_cancel</c> on a running query,

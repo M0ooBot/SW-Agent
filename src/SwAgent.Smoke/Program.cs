@@ -12,20 +12,21 @@ namespace SwAgent.Smoke;
 /// <param name="Slowest">For <c>--timing-report</c>: how many of the slowest calls to list.</param>
 /// <param name="Cases">For <c>phase-b</c>: the cases asked for by name (<c>--case</c>), or empty for all.</param>
 /// <param name="KnowledgeZip">For acceptance, the downloaded ZIP of the pinned knowledge release.</param>
-internal sealed record SmokeOptions(string Command, bool Yes, bool RunBesideExisting, string? WorkerPath, string? Instance = null, string? LogsDir = null, int Slowest = 10, IReadOnlyList<string>? Cases = null, string? KnowledgeZip = null);
+/// <param name="SolidWorksYear">The release of SolidWorks Smoke starts for its own fixtures.</param>
+internal sealed record SmokeOptions(string Command, bool Yes, bool RunBesideExisting, string? WorkerPath, string? Instance = null, string? LogsDir = null, int Slowest = 10, IReadOnlyList<string>? Cases = null, string? KnowledgeZip = null, string SolidWorksYear = SolidWorksInstall.DefaultYear);
 
 /// <summary>
-/// Tests and measurements against a SolidWorks 2026 that Smoke starts itself (SPEC/01 §2, §13),
+/// Tests and measurements against a SolidWorks that Smoke starts itself (SPEC/01 §2, §13),
 /// and the timing report (§12). Every run that starts SolidWorks shows SolidWorks windows: run it
 /// only with the user's consent.
 /// </summary>
 internal static class Program
 {
     private static readonly string Usage = """
-        Usage: SwAgent.Smoke worker [--yes] [--run-beside-existing-solidworks] [--worker <SwAgent.Host.exe>]
-               SwAgent.Smoke query  [--yes] [--run-beside-existing-solidworks] [--worker <SwAgent.Host.exe>]
-               SwAgent.Smoke phase-b [--yes] [--run-beside-existing-solidworks] [--case <name>]...
-               SwAgent.Smoke --acceptance [--yes] [--run-beside-existing-solidworks] [--worker <SwAgent.Host.exe>] [--knowledge-zip <path>]
+        Usage: SwAgent.Smoke worker [--sw-year <2024|2026>] [--yes] [--run-beside-existing-solidworks] [--worker <SwAgent.Host.exe>]
+               SwAgent.Smoke query  [--sw-year <2024|2026>] [--yes] [--run-beside-existing-solidworks] [--worker <SwAgent.Host.exe>]
+               SwAgent.Smoke phase-b [--sw-year <2024|2026>] [--yes] [--run-beside-existing-solidworks] [--case <name>]...
+               SwAgent.Smoke --acceptance [--sw-year <2024|2026>] [--yes] [--run-beside-existing-solidworks] [--worker <SwAgent.Host.exe>] [--knowledge-zip <path>]
                SwAgent.Smoke --timing-report [--instance <name> | --logs <folder>] [--slowest <n>]
                SwAgent.Smoke undo-probe --sw-pid <pid> --fixture-run <spike02-run-id> [--worker <SwAgent.Host.exe>]
                SwAgent.Smoke recipe-evidence <pid> <start-iso-O> <material-library> <distro> <db-checkout>
@@ -33,9 +34,10 @@ internal static class Program
                SwAgent.Smoke write-recipe-evidence <pid> <start-iso-O> <spike02-run-id> <db-checkout>
                        <candidate-zip> <package-version> <zip-sha256> <new-evidence-directory>
                SwAgent.Smoke assembly-timing <pid> <start-iso-O> <new-timing-log> [--reads-only] [--idle-pairs]
-          worker           the worker (build step 3) against a SolidWorks 2026 Smoke starts and closes itself
-          query            sw_query (SPEC/01 §14 item 3) through the worker, and the deadline kill through the real bridge, against Smoke's own SolidWorks 2026
-          phase-b          SPEC/02 §16's cases through the real bridge and shim, in §17's order, against SolidWorks 2026 instances Smoke starts;
+          --sw-year        SolidWorks release Smoke starts for its own fixtures (default 2026)
+          worker           the worker (build step 3) against a SolidWorks Smoke starts and closes itself
+          query            sw_query (SPEC/01 §14 item 3) through the worker, and the deadline kill through the real bridge, against Smoke's own SolidWorks
+          phase-b          SPEC/02 §16's cases through the real bridge and shim, in §17's order, against SolidWorks instances Smoke starts;
                            --case runs only those named (also one that needs batch B4 when the bridge lacks it): CASES
           --acceptance     Phase B, Phase A's worker and query checks, and Phase C's pinned knowledge lookups in one report
           --timing-report  per-tool medians and the slowest calls from the bridge's timing log (no SolidWorks)
@@ -92,7 +94,7 @@ internal static class Program
         var report = args[0] == "--timing-report";
         var cases = new List<string>();
         bool yes = false, beside = false;
-        string? worker = null, instance = null, logs = null, knowledgeZip = null;
+        string? worker = null, instance = null, logs = null, knowledgeZip = null, swYear = null;
         var slowest = 10;
         for (var i = 1; i < args.Length; i++)
         {
@@ -109,6 +111,9 @@ internal static class Program
                     break;
                 case "--worker" when !report && i + 1 < args.Length:
                     worker = args[++i];
+                    break;
+                case "--sw-year" when !report && swYear is null && i + 1 < args.Length && args[i + 1] is "2024" or "2026":
+                    swYear = args[++i];
                     break;
                 case "--knowledge-zip" when args[0] == "--acceptance" && i + 1 < args.Length && knowledgeZip is null:
                     knowledgeZip = args[++i];
@@ -127,6 +132,6 @@ internal static class Program
                     return null;
             }
         }
-        return new SmokeOptions(args[0], yes, beside, worker, instance, logs, slowest, cases, knowledgeZip);
+        return new SmokeOptions(args[0], yes, beside, worker, instance, logs, slowest, cases, knowledgeZip, swYear ?? SolidWorksInstall.DefaultYear);
     }
 }

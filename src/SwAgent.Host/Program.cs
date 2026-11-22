@@ -23,6 +23,18 @@ internal static class Program
     /// <returns>An <see cref="ExitCodes"/> value.</returns>
     private static int Main(string[] args)
     {
+        // Dev builds have app-local interop. The packaged release resolves the machine's licensed copy.
+        Release.InstalledInterop.RegisterResolver();
+
+        if (args is [WorkerSwitches.RuntimeProbe])
+        {
+            // Qualify offline updates without resolving any SolidWorks types or opening a CAD session.
+            QueryEnvironment.Configure();
+            foreach (var dependency in new[] { "SwAgent.Core", "SwAgent.Kit", "SwAgent.Win32", "Microsoft.CodeAnalysis", "Microsoft.CodeAnalysis.CSharp" })
+                _ = System.Reflection.Assembly.Load(dependency);
+            return WorkerSwitches.RuntimeProbePassed;
+        }
+
         // The compile server (SPEC/01 §8.2): a child the worker starts to compile queries out of its process.
         if (args is [Query.Server.CompileServer.Switch, .. var serverArgs])
             return Query.Server.CompileServer.RunFromCommandLine(serverArgs);

@@ -34,6 +34,8 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
     private bool _stopping;
     private int _checkingRecovery;
 
+    internal UpdateAdmission? UpdateAdmission { get; set; }
+
     public Task<ToolResult> RunAsync(AgentSession session, WritePreflightRequest request, JsonElement original,
         TimeSpan inlineWindow, CancellationToken clientCancel) =>
         RunSubmissionAsync(session, new ExportSubmission(original, request), inlineWindow, clientCancel);
@@ -561,6 +563,9 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
 
     private (RunningWrite? Active, ToolResult? Refusal) Start(AgentSession session, Submission request, ServiceWrite? service = null)
     {
+        using var admission = UpdateAdmission?.Enter();
+        if (UpdateAdmission is not null && admission is null)
+            return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "SW-Agent is restarting to install an update."));
         lock (_gate)
         {
             string? admittedId = null;

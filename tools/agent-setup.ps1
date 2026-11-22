@@ -19,16 +19,68 @@ $dataRoot = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) "Sw
 $pluginRoot = Join-Path $dataRoot 'plugin'
 $workDir = Join-Path $dataRoot 'cache\agent-setup'
 $launcherName = "sw-agent-shim$suffix"
-$distros = Get-WslDistros
+
+# A tray process may outlive an installation that added its CLI to PATH.
+try {
+    $env:Path = @(
+        $env:Path
+        [Environment]::GetEnvironmentVariable('Path', 'Machine')
+        [Environment]::GetEnvironmentVariable('Path', 'User')
+    ) -join ';'
+    $pathIssue = $null
+}
+catch { $pathIssue = "Could not refresh PATH. $($_.Exception.Message)" }
+
+$wslIssue = $null
+try { $distros = Get-WslDistros }
+catch {
+    $distros = [pscustomobject] @{ Names = @() }
+    $wslIssue = "WSL discovery failed. $($_.Exception.Message)"
+}
 
 if ($Action -eq 'Discover') {
-    [ordered] @{ Distros = @($distros.Names | Sort-Object); Default = $distros.Default } | ConvertTo-Json -Compress
+    $issues = [System.Collections.Generic.List[string]]::new()
+    if ($wslIssue) { $issues.Add($wslIssue) }
+    if ($pathIssue) { $issues.Add($pathIssue) }
+    $targets = @(
+        try { if (Find-WindowsClaude) { @{ Client = 'Claude'; Distro = $null } } }
+        catch { $issues.Add("Could not check Claude Code on Windows. $($_.Exception.Message)") }
+        try { if (Find-WindowsCodex) { @{ Client = 'Codex'; Distro = $null } } }
+        catch { $issues.Add("Could not check Codex on Windows. $($_.Exception.Message)") }
+
+        # Feed the installer's locator to sh directly. Discovery doesn't stage files,
+        # invoke the client binaries, or require that Windows drives be mounted in WSL.
+        $helper = $null
+        if ($distros.Names.Count -gt 0) {
+            try { $helper = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'dev-install-wsl.sh')).Replace("`r`n", "`n") }
+            catch { $issues.Add("Could not read the WSL discovery helper. $($_.Exception.Message)") }
+        }
+        $deadline = [datetime]::UtcNow.AddSeconds(30)
+        foreach ($distro in @($distros.Names | Sort-Object)) {
+            if (-not $helper) { break }
+            try {
+                if ([datetime]::UtcNow -ge $deadline) {
+                    $issues.Add('WSL discovery timed out before checking all distros.')
+                    break
+                }
+                $distroDeadline = [datetime]::UtcNow.AddSeconds(10)
+                if ($deadline -lt $distroDeadline) { $distroDeadline = $deadline }
+                $located = Invoke-Wsl $distro @('sh', '-s', '--', 'discover-clients') -InputText $helper -Deadline $distroDeadline
+                if ($located.ExitCode -ne 0) { throw (Format-ProcessOutput $located) }
+                foreach ($client in @('Claude', 'Codex')) {
+                    if ($client -cin ($located.StdOut -split '\r?\n')) { @{ Client = $client; Distro = $distro } }
+                }
+            }
+            catch { $issues.Add("Could not check WSL distro '$distro'. $($_.Exception.Message)") }
+        }
+    )
+    [ordered] @{ Targets = $targets; Issues = $issues.ToArray() } | ConvertTo-Json -Compress
     return
 }
 
 # The GUI supplies only selected client/platform pairs. Debug instances use distinct client
 # homes even when those pairs were skipped during the dev install.
-function Get-ClientSide($Target) {
+function Get-ClientSide($Target, [switch] $Inspect) {
     $client = [string] $Target.Client
     $distro = [string] $Target.Distro
     if ($client -cnotin @('Claude', 'Codex')) { throw 'Unknown agent client.' }
@@ -45,7 +97,9 @@ function Get-ClientSide($Target) {
     }
 
     if ($distro) {
-        if ($distro -cnotin $distros.Names) { throw "WSL distro '$distro' is unavailable." }
+        if ($distro -cnotin $distros.Names) {
+            throw "WSL distro '$distro' is unavailable. $wslIssue"
+        }
         $root = Invoke-Wsl $distro @('wslpath', '-u', $dataRoot) -Deadline $side.Deadline
         $path = $root.StdOut.Trim().TrimEnd('/')
         if ($root.ExitCode -ne 0 -or $path -cnotmatch '^/[^\r\n]+$') {
@@ -61,8 +115,9 @@ function Get-ClientSide($Target) {
             $side.Prefix += @($(if ($isCodex) { '--codex-home' } else { '--config-dir' }), $clientHome)
         }
         $located = Invoke-Wsl $distro ($side.Helper + "locate-$($client.ToLowerInvariant())") -Deadline $side.Deadline
+        if ($Inspect -and $located.ExitCode -eq 3) { return }
         if ($located.ExitCode -ne 0) { throw "$client CLI is unavailable in $distro. $(Format-ProcessOutput $located)" }
-        if ($Instance -and $isCodex) {
+        if ($Instance -and $isCodex -and -not $Inspect) {
             $initialized = Invoke-Wsl $distro ($side.Prefix + 'init-codex-test-home') -Deadline $side.Deadline
             if ($initialized.ExitCode -ne 0) { throw (Format-ProcessOutput $initialized) }
         }
@@ -148,16 +203,60 @@ function Remove-SetupPlugin($Side) {
         if (Get-SetupMarketplace $Side) { return 'Removed the user-scope plugin and marketplace declaration. Another declaration remains.' }
     }
     else {
-        Invoke-Codex $Side @('plugin', 'remove', $Side.PluginId, '--json') | Out-Null
-        $remaining = ConvertFrom-JsonOutput (Invoke-Codex $Side @('plugin', 'list', '--marketplace', $Side.Market, '--json')).StdOut 'codex plugin list --json'
+        $listArgs = @('plugin', 'list', '--marketplace', $Side.Market, '--json')
+        $remaining = ConvertFrom-JsonOutput (Invoke-Codex $Side $listArgs).StdOut 'codex plugin list --json'
         if (@($remaining.installed | Where-Object { $_.pluginId -ceq $Side.PluginId }).Count -gt 0) {
-            throw 'Codex still lists the plugin after removal.'
+            Invoke-Codex $Side @('plugin', 'remove', $Side.PluginId, '--json') | Out-Null
+            $remaining = ConvertFrom-JsonOutput (Invoke-Codex $Side $listArgs).StdOut 'codex plugin list --json'
+            if (@($remaining.installed | Where-Object { $_.pluginId -ceq $Side.PluginId }).Count -gt 0) {
+                throw 'Codex still lists the plugin after removal.'
+            }
         }
         if (@($remaining.installed).Count -gt 0) { return 'Removed the plugin. The marketplace is still used by another plugin.' }
         Invoke-Codex $Side @('plugin', 'marketplace', 'remove', $Side.Market) | Out-Null
     }
     if (Get-SetupMarketplace $Side) { throw 'The client still lists the local SW-Agent marketplace.' }
     'Removed the SW-Agent plugin and marketplace. Open a new session.'
+}
+
+function Test-SetupLauncherInUse($Side) {
+    if (Get-SetupMarketplace $Side) { return $true }
+    if ($Side.Client -eq 'Claude') {
+        $plugins = @(ConvertFrom-JsonOutput (Invoke-Claude $Side @('plugin', 'list', '--json')).StdOut 'claude plugin list --json')
+        return [bool] @($plugins | Where-Object { $_.id.EndsWith('@' + $Side.Market, [StringComparison]::Ordinal) }).Count
+    }
+    $list = ConvertFrom-JsonOutput (Invoke-Codex $Side @('plugin', 'list', '--json')).StdOut 'codex plugin list --json'
+    return [bool] @($list.installed | Where-Object { $_.pluginId.EndsWith('@' + $Side.Market, [StringComparison]::Ordinal) }).Count
+}
+
+function Remove-UnusedSetupLauncher($Side) {
+    if (-not $Side.ContainsKey('Distro')) { return }
+    $otherClient = if ($Side.Client -eq 'Claude') { 'Codex' } else { 'Claude' }
+    $Side.Deadline = [datetime]::UtcNow.AddSeconds(40)
+    if (Test-SetupLauncherInUse $Side) { return }
+    $other = Get-ClientSide @{ Client = $otherClient; Distro = $Side.Distro } -Inspect
+    if ($other) {
+        if (Test-SetupLauncherInUse $other) { return }
+    }
+    else {
+        # An uninstalled CLI can leave its configuration behind. If that side was
+        # generated, keep its launcher because the registration cannot be checked.
+        $configPath = Join-Path $pluginRoot 'generate.json'
+        if (Test-Path -LiteralPath $configPath) {
+            $config = Read-JsonFile $configPath
+            $property = if ($otherClient -eq 'Claude') { 'wsl' } else { 'codexWsl' }
+            $sideConfig = $config.PSObject.Properties[$property]
+            if ($sideConfig -and $sideConfig.Value) {
+                return "Kept the WSL launcher because the $otherClient registration could not be checked."
+            }
+        }
+    }
+    $Side.Deadline = [datetime]::UtcNow.AddSeconds(15)
+    $result = Invoke-Wsl $Side.Distro ($Side.Helper + @('remove-launcher', $launcherName,
+        "$($Side.WslRoot)/cache/dev-install/launcher-$($Side.Distro).sh",
+        "$($Side.WslRoot)/cache/agent-setup/launcher-receipts/$($Side.Distro)")) -Deadline $Side.Deadline
+    if ($result.ExitCode -ne 0) { throw "Could not clean up the WSL launcher. $(Format-ProcessOutput $result)" }
+    $result.StdOut.Trim()
 }
 
 New-Item -ItemType Directory -Path $workDir -Force | Out-Null
@@ -179,6 +278,8 @@ try {
                 $result.Side = Get-ClientSide $result
                 if ($Action -eq 'Remove') {
                     $result.Detail = Remove-SetupPlugin $result.Side
+                    $cleanup = Remove-UnusedSetupLauncher $result.Side
+                    if ($cleanup) { $result.Detail += " $cleanup" }
                     $result.Succeeded = $true
                 }
                 else {
@@ -193,7 +294,7 @@ try {
         if ($pending.Count -gt 0) {
             try {
                 if (-not (Test-Path -LiteralPath (Join-Path $dataRoot 'bin\SwAgent.Shim.exe') -PathType Leaf)) {
-                    throw 'The SW-Agent shim is missing. Run the dev installer first.'
+                    throw 'The SW-Agent shim is missing. Repair SW-Agent and try again.'
                 }
                 $configPath = Join-Path $pluginRoot 'generate.json'
                 $config = if (Test-Path -LiteralPath $configPath) {

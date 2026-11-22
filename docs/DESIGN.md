@@ -216,7 +216,7 @@ the first ROT match, then a hidden launch, and §7.2 forbids all three.
 ## 5. Data root
 
 Everything the bridge writes, and the shim itself, lives in `%LOCALAPPDATA%\SwAgentData\`. It is
-deliberately **not** Velopack's install folder (`%LOCALAPPDATA%\SwAgent\`), which an install or
+deliberately **not** Velopack's install folder (`%LOCALAPPDATA%\SwAgentRelease\`), which an install or
 uninstall replaces or removes whole.
 
 | Path | Contents | Lifetime |
@@ -1885,13 +1885,14 @@ real work flows back into SW-Macro-Database without anyone writing it up by hand
   Choosing **Update** downloads the offered version and applies it when both slots are idle. The bridge and worker are
   self-contained on .NET 10, so teammates need nothing else installed. The update feed must be
   reachable anonymously: if this repo stays private, releases go to a public releases-only repo.
-- Velopack owns `%LOCALAPPDATA%\SwAgent\` and nothing else. Data, the shim and the monitor are in
-  the data root (§5); install registers the Run entry and the scheduled task (§6.4) and places the
-  shim and the monitor.
-- **Uninstall.** Velopack's install and uninstall hooks have a short time limit, so they only
-  register or remove the Run entry and the scheduled task. Removing the plugin on each side and the
-  WSL launcher is the tray's **Remove agent setup**, which the uninstaller points to. The data root
-  (backups and change records) is left in place; the tray's cleanup deletes it on request.
+- Velopack owns `%LOCALAPPDATA%\SwAgentRelease\`. The standard development binaries use
+  `%LOCALAPPDATA%\SwAgent\app\`, so the release installer preserves them before an explicit migration.
+  Data, the stable launcher, the shim and the monitor remain in the data root (§5).
+  The Run entry and scheduled task (§6.4) start the release through the stable launcher.
+- **Uninstall.** Velopack's fast uninstall hook removes the release-owned Run entry and scheduled
+  task. The tray's **Remove agent setup** unregisters client plugins and WSL launchers before
+  ordinary Windows uninstall. Uninstall leaves the data root, including backups, change history
+  and recovery records, in place.
 - The Phase G Windows installer and SW Agent binaries ship unsigned. `Kit` ships inside the release.
 - Teammates without WSL use Windows-native Claude Code or Codex.
 - The bridge never sees or stores an engine's credentials.

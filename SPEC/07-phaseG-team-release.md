@@ -31,6 +31,28 @@ Reuse the [Phase F tray setup](06-phaseF-front-end.md#f4-agent-setup-from-the-tr
 | 10 | Uninstall and cleanup | Offer **Remove agent setup** while the tray is still available. Let teammates proceed with ordinary uninstall if they skip it. Remove the startup entry and task and preserve backups, change history and recovery data. Keep explicit data cleanup separate. |
 | 11 | Release evidence | Require live A–F acceptance on SolidWorks 2024, regression evidence on 2026, the outstanding floating-panel check, clean install and real next logon, session continuity, deferred updates during writes and recovery, failed update recovery, reinstall and uninstall. Exercise Windows-only and Windows + WSL setups using the packaged release. Record the exact tested versions and artifacts. |
 
+## Running the SolidWorks fixture suites
+
+Build the Debug Smoke project with the SolidWorks 2024 interop. Run the two
+suites separately, from its build output, while SolidWorks is closed. Use
+the ZIP that matches the compiled knowledge pin.
+
+```powershell
+.\SwAgent.Smoke.exe --acceptance --sw-year 2024 --knowledge-zip <pinned-knowledge-zip>
+.\SwAgent.Smoke.exe --acceptance --sw-year 2026 --knowledge-zip <pinned-knowledge-zip>
+```
+
+`worker`, `query` and `phase-b` also take `--sw-year 2024` or
+`--sw-year 2026`. The default is 2026. Smoke uses the selected release's
+registered Windows install, verifies its executable and COM revision majors,
+and builds disposable files with that release's standard part and assembly
+templates. Keep the suite output for each release with its Windows build,
+SolidWorks revision, and the identity of the code and assets tested.
+
+The combined suite covers the scripted A–C fixture checks. Complete the
+remaining A–F checks and packaged release scenarios in the qualification matrix,
+including the floating-panel check and the separate 2026-only interop-load test.
+
 ## Update interaction and acceptance
 
 - Show the version offered, a link to its release notes, **Update** and **Later**. Keep the offer available in the tray if Windows suppresses notifications. Dismissing or choosing **Later** leaves the installed version active. Suppress repeat pop-ups for that version while retaining the tray action.

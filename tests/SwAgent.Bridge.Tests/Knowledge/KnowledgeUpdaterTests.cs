@@ -35,6 +35,31 @@ public sealed class KnowledgeUpdaterTests
     }
 
     [Fact]
+    public async Task The_bundled_pin_installs_offline_and_preserves_a_newer_compatible_package()
+    {
+        var pinned = KnowledgeRig.Release("2.0.0");
+        await using var rig = await KnowledgeRig.StartAsync(installPinned: false, pinned: pinned);
+        using var bundle = new TempFolder();
+        var path = Path.Combine(bundle.Path, "knowledge.zip");
+        await File.WriteAllBytesAsync(path, pinned.ZipBytes(), Ct);
+        KnowledgeUpdaterOptions Offline(KnowledgeUpdaterOptions options) => options with
+        {
+            BundledPinnedPath = path,
+            Http = () => throw new InvalidOperationException("Bundled knowledge must install without HTTP."),
+        };
+        rig.NewUpdater(Offline);
+        Assert.Equal(KnowledgeOutcomeKind.Installed, (await rig.Updater.InstallPinnedAsync(Ct)).Kind);
+        Assert.Equal("2.0.0", rig.Current!.Current);
+
+        rig.NewUpdater();
+        rig.Feed.Latest = FeedRelease.Of(KnowledgeRig.Release("2.1.0"));
+        Assert.Equal(KnowledgeOutcomeKind.Installed, (await rig.CheckAsync()).Kind);
+        rig.NewUpdater(Offline, newProcess: true);
+        Assert.Equal(KnowledgeOutcomeKind.NothingToDo, (await rig.Updater.InstallPinnedAsync(Ct)).Kind);
+        Assert.Equal("2.1.0", rig.Current!.Current);
+    }
+
+    [Fact]
     public async Task A_newer_release_with_the_same_scripts_installs_at_once()
     {
         await using var rig = await KnowledgeRig.StartAsync();

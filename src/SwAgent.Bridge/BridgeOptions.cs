@@ -76,6 +76,9 @@ internal sealed record BridgeOptions(
     bool TestDialogNoActivate = false,
     bool GeneratePlugin = false)
 {
+    /// <summary>Open Agent setup at the end of the interactive first install.</summary>
+    public bool FirstRunAgentSetup { get; init; }
+
     /// <summary>The Debug acceptance delay before hidden model work, after releasing the visibility mutex.</summary>
     public TimeSpan TestDelayWork { get; init; }
 #if DEBUG
@@ -103,24 +106,24 @@ internal sealed record BridgeOptions(
 
     /// <summary>The usage text.</summary>
     public const string Usage =
-        "Usage: SwAgent.Bridge [--dump-tools <file> | --write-tools-json <file> | --install-pinned-knowledge | --generate-plugin] [--started-by-task]\n" +
+        "Usage: SwAgent.Bridge [--dump-tools <file> | --write-tools-json <file> | --install-pinned-knowledge | --generate-plugin] [--started-by-task | --first-run-agent-setup]\n" +
         "Debug builds only: [--instance <name>] [--sw-pid <pid>] [--test-crash-at-start] [--test-delay-open <seconds>] [--test-delay-work <seconds>] [--test-sleep-job] [--test-headless] [--test-crash-after <seconds>] [--test-commands] [--test-jobs]\n" +
         "  [--test-allow <pid>@<start>]... | [--test-allow-none]  [--test-slots <n>] [--test-slot-sw-pid test-<n>=<pid>]...\n" +
         "  [--install-knowledge-zip <zip>] [--test-knowledge-feed http://localhost:<port>] [--test-knowledge-pin \"<tag> <digest>\"] [--test-kit-version <version>] [--test-dialog-no-activate] [--test-study-executable <path>]";
 
     /// <summary>The switches every build takes; the rest are Debug-only test switches.</summary>
-    private static readonly HashSet<string> ReleaseSwitches = new(StringComparer.Ordinal) { "--dump-tools", "--write-tools-json", "--started-by-task", "--install-pinned-knowledge", "--generate-plugin" };
+    private static readonly HashSet<string> ReleaseSwitches = new(StringComparer.Ordinal) { "--dump-tools", "--write-tools-json", "--started-by-task", "--install-pinned-knowledge", "--generate-plugin", "--first-run-agent-setup" };
 
     /// <summary>
     /// The arguments Windows restarts the bridge with after a crash (<c>RegisterApplicationRestart</c>, SPEC/02 §11.5):
-    /// the bridge's own, as given, quoted for a Windows command line.
+    /// the bridge's own except for the first-run prompt, quoted for a Windows command line.
     /// </summary>
     /// <param name="args">The arguments the bridge was started with.</param>
     /// <returns>The command line without the executable.</returns>
     public static string RestartCommandLine(IReadOnlyList<string> args)
     {
         ArgumentNullException.ThrowIfNull(args);
-        return string.Join(' ', args.Select(Quote));
+        return string.Join(' ', args.Where(arg => arg != "--first-run-agent-setup").Select(Quote));
     }
 
     /// <summary>Whether the bridge registers for a restart after a crash: always in the product; a test instance only with <c>--test-crash-after</c>, so Windows never restarts a test bridge after its test cleaned up.</summary>
@@ -210,6 +213,9 @@ internal sealed record BridgeOptions(
                     break;
                 case "--started-by-task":
                     options = options with { StartedByTask = true };
+                    break;
+                case "--first-run-agent-setup":
+                    options = options with { FirstRunAgentSetup = true };
                     break;
                 case "--test-crash-after":
                     var crashText = Value(args, ref i, name);
@@ -306,6 +312,8 @@ internal sealed record BridgeOptions(
             (options.InstallPinnedKnowledge, "--install-pinned-knowledge"), (options.InstallKnowledgeZipPath is not null, "--install-knowledge-zip"), (options.GeneratePlugin, "--generate-plugin") }.Where(r => r.Item1).Select(r => r.Item2).ToList();
         if (runs.Count > 1)
             throw new ArgumentException($"{string.Join(" and ", runs)} are separate runs; give one.");
+        if (options.FirstRunAgentSetup && (runs.Count > 0 || options.TestHeadless || options.StartedByTask))
+            throw new ArgumentException("--first-run-agent-setup needs an interactive bridge.");
         if (options.TestKnowledgePin is not null && options.TestKnowledgeFeed is null)
             throw new ArgumentException("--test-knowledge-pin is the pin of the fake feed; it needs --test-knowledge-feed.");
         // SPEC/03 §2: a test instance's package comes from the fake feed or a local zip, never from GitHub.

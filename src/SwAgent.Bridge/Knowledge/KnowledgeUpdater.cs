@@ -111,6 +111,9 @@ internal sealed record KnowledgeUpdaterOptions(KnowledgePin Pin, SemanticVersion
     /// <summary>Where releases come from; null for none (a test instance without the fake feed: no HTTP at all, SPEC/03 §2).</summary>
     public KnowledgeSource? Source { get; init; }
 
+    /// <summary>The offline release bundle uses the same pin and verifier as the downloaded package.</summary>
+    public string? BundledPinnedPath { get; init; }
+
     /// <summary>Makes the HTTP handler; called only when there is a source.</summary>
     public Func<HttpMessageHandler> Http { get; init; } = ReleaseClient.NewHandler;
 
@@ -153,6 +156,7 @@ internal sealed record KnowledgeUpdaterOptions(KnowledgePin Pin, SemanticVersion
             options.TestKitVersion is { } kit ? SemanticVersion.Parse(kit) : BuiltKit.Version,
             bridge)
         {
+            BundledPinnedPath = Release.ReleaseLifecycle.BundledKnowledge,
             RefusalKey = options.TestKitVersion is { } testKit ? $"{bridge} (Kit {testKit})" : bridge,
             Source = KnowledgeSource.For(options.Instance, options.TestKnowledgeFeed is { } feed ? new Uri(feed) : null, pin),
         };
@@ -762,11 +766,16 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
             _service.Unavailable(NoPackageProblem());
         try
         {
-            using var client = new ReleaseClient(source, _options.Http(), _options.BridgeVersion);
-            var download = await client.DownloadAsync(source.PinnedUrl, null, _options.Limits.MaxAssetBytes, _root.SkillsStagingDir, cancel).ConfigureAwait(false);
-            if (download.Sha256 != pin.Sha256)
-                throw new KnowledgeRefusedException($"the pinned package's SHA-256 is {download.Sha256}, not the pin's {pin.Sha256}");
-            var verified = await Task.Run(() => PackageVerifier.Verify(_root, download.Path, pin.Version, _options.Kit, _options.Limits, pin.Sha256), cancel).ConfigureAwait(false);
+            var zipPath = _options.BundledPinnedPath;
+            if (zipPath is null)
+            {
+                using var client = new ReleaseClient(source, _options.Http(), _options.BridgeVersion);
+                var download = await client.DownloadAsync(source.PinnedUrl, null, _options.Limits.MaxAssetBytes, _root.SkillsStagingDir, cancel).ConfigureAwait(false);
+                if (download.Sha256 != pin.Sha256)
+                    throw new KnowledgeRefusedException($"the pinned package's SHA-256 is {download.Sha256}, not the pin's {pin.Sha256}");
+                zipPath = download.Path;
+            }
+            var verified = await Task.Run(() => PackageVerifier.Verify(_root, zipPath, pin.Version, _options.Kit, _options.Limits, pin.Sha256), cancel).ConfigureAwait(false);
             CurrentState state;
             lock (_gate)
                 state = _state;

@@ -12,6 +12,7 @@ using SwAgent.Bridge.Worker;
 using SwAgent.Core;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Jobs;
+using SwAgent.Core.Journal;
 using SwAgent.Core.Paths;
 using SwAgent.Core.Processes;
 
@@ -52,6 +53,8 @@ internal sealed class BridgeHost : IAsyncDisposable
     private readonly Lock _stopGate = new();
     private Task? _stopTask; // guarded by _stopGate: every caller awaits the one stop
     private int _quitRequested;
+    private readonly UpdateAdmission _updateAdmission = new();
+    private readonly TaskCompletionSource _trialCommitted = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <summary>Builds the bridge.</summary>
     /// <param name="config">What to build it from.</param>
@@ -70,6 +73,10 @@ internal sealed class BridgeHost : IAsyncDisposable
         var watching = new SlotWatching(config.Windows, _dialogReader);
         Slots = new BridgeSlots([.. SlotConfigs(config).Select(slot => new InstanceSlot(
             slot, _dataRoot, _job, _log, config.Time, cut, config.Drives, config.Scheduler, Settings, config.IsRunning, watching))], _log);
+        foreach (var slot in Slots.All)
+            slot.Scheduler.UpdateAdmission = _updateAdmission;
+        if (_externalStudySlot is { } configuredStudy)
+            configuredStudy.Scheduler.UpdateAdmission = _updateAdmission;
         if (config.StudyExecutable is { } studyExecutable)
         {
             Study = new StudySlotLifecycle(studyExecutable, Path.Combine(_dataRoot.Root, "study-process.json"), _dataRoot.StudyPeerScopePath, Slots,
@@ -84,6 +91,7 @@ internal sealed class BridgeHost : IAsyncDisposable
                         AllowedOnly: [instance], PinRefused: "The study slot has a fixed owned process generation.");
                     var slot = new InstanceSlot(study, _dataRoot, job, _log, config.Time, cut, config.Drives, config.Scheduler,
                         Settings, config.IsRunning, new SlotWatching(new Win32WindowSource(desktop), _dialogReader));
+                    slot.Scheduler.UpdateAdmission = _updateAdmission;
                     slot.Supervisor.Changed += ObserveChanged;
                     slot.Scheduler.Changed += ObserveChanged;
                     slot.Scheduler.WorkerCompleted += ObserveStudyCompletion;
@@ -102,12 +110,13 @@ internal sealed class BridgeHost : IAsyncDisposable
         _monitorFlags = new MonitorFlags(monitorSettings);
         Changes = new ChangeHistory(_dataRoot.ChangesDir, config.Time);
         StudyChanges = new ChangeHistory(_dataRoot.StudyChangesDir, config.Time);
-        var serviceLedger = new ClientJobLedger(_dataRoot.ClientJobsDir, _log, Changes, StudyChanges);
+        var serviceLedger = new ClientJobLedger(_dataRoot.ClientJobsDir, _log, Changes, StudyChanges)
+        { UpdateAdmission = _updateAdmission };
         StudyVariants = new StudyVariantAdmission(StudyChanges, Changes, serviceLedger, config.StudyExecutor ?? (Study is { } lifecycle ? lifecycle.RunAsync : null),
-            _dataRoot, _log, config.Time, config.IsRunning);
+            _dataRoot, _log, config.Time, config.IsRunning) { UpdateAdmission = _updateAdmission };
         Writes = new WriteAdmission(Changes, Slots.User, _log, config.Time, _dataRoot.BackupsDir,
-            config.WriteApprovalPresenter, config.IsRunning, config.WriteApprovalTimeout, config.OpenStepProbeTarget);
-        Writes.SettleInterruptedPreflight();
+            config.WriteApprovalPresenter, config.IsRunning, config.WriteApprovalTimeout, config.OpenStepProbeTarget)
+        { UpdateAdmission = _updateAdmission };
         Sessions.Expired += Writes.SessionExpired;
         Supervisor.CommitWriteBoundary = Writes.CommitBoundary;
         Supervisor.Changed += Writes.WorkerChanged;
@@ -136,7 +145,7 @@ internal sealed class BridgeHost : IAsyncDisposable
         });
         var mcp = new McpSessionHost(config.Catalog, dispatcher, versions.Bridge);
         var serviceClients = new ServicePipeSession(serviceLedger, UserSlot.Scheduler, Changes, Writes, StudyVariants, _log,
-            static () => { }, Observations, config.Time);
+            static () => { }, Observations, config.Time, _updateAdmission);
 
         // status.json follows the user slot, its running job and the sessions (SPEC/02 §12.2).
         _status = new StatusFile(_dataRoot.StatusJsonPath, StatusView, _log, config.Time);
@@ -233,10 +242,24 @@ internal sealed class BridgeHost : IAsyncDisposable
     public QuitReportFound? QuitReportAtStart { get; private set; }
 
     /// <summary>Starts the worker, the pipe server, and (in the background) the knowledge package.</summary>
+    /// <param name="updateTrial">Bind the pipe but leave connections and startup work on hold for a candidate release.</param>
     /// <returns>The pipe server's task: it faults when the pipe name cannot be taken.</returns>
-    public Task Start()
+    public Task Start(bool updateTrial = false)
     {
         _log.Event("bridge.start", $"version={Versions.Bridge} dataRoot={_dataRoot.Root}");
+        if (!updateTrial)
+            CompleteStartup();
+        _pipeTask = Task.Run(() => _pipeServer.RunAsync(_stop.Token, updateTrial ? _trialCommitted.Task : null));
+        _pipeTask.ContinueWith(
+            t => _log.Event("pipe.failed", t.Exception?.GetBaseException().Message ?? "unknown"),
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted,
+            TaskScheduler.Default);
+        return _pipeTask;
+    }
+
+    internal void CompleteStartup(bool updateTrial = false)
+    {
         // A start, by hand, at logon or by a shim's trigger, ends what kept shims from starting the bridge (SPEC/02 §11.3, §11.6).
         foreach (var marker in new[] { _dataRoot.QuitByUserPath, _dataRoot.StartFailedPath })
         {
@@ -247,25 +270,33 @@ internal sealed class BridgeHost : IAsyncDisposable
             _log.Event("bridge.elevated", "SW-Agent runs as administrator: it cannot see a SolidWorks started normally (SPEC/02 §9.3)");
         // Before any worker starts (SPEC/02 §7.1): Phase A's journal becomes the user slot's.
         JournalMigration.Run(_dataRoot, _log);
-        WriteToolsJson();
+        Writes.SettleInterruptedPreflight();
+        if (!updateTrial)
+            WriteToolsJson();
         QuitReportAtStart = QuitReport.Take(_dataRoot, _log);
         PruneResults();
-        Knowledge.Start(); // in the background: the repair, the current package loaded, the pinned install when due, the schedule
+        if (!updateTrial)
+            Knowledge.Start(); // in the background: the repair, the current package loaded, the pinned install when due, the schedule
         CaptureObservation();
         Slots.Start();
         StudyVariants.Resume();
         _status.Changed();
-        _pipeTask = Task.Run(() => _pipeServer.RunAsync(_stop.Token));
-        _pipeTask.ContinueWith(
-            t => _log.Event("pipe.failed", t.Exception?.GetBaseException().Message ?? "unknown"),
-            CancellationToken.None,
-            TaskContinuationOptions.OnlyOnFaulted,
-            TaskScheduler.Default);
-        return _pipeTask;
+    }
+
+    internal void CommitStartup()
+    {
+        WriteToolsJson();
+        Knowledge.Start();
+        _trialCommitted.TrySetResult();
     }
 
     /// <summary>Tray Retry (the <c>user</c> slot).</summary>
-    public void Retry() => Supervisor.Retry();
+    public void Retry()
+    {
+        using var admission = _updateAdmission.Enter();
+        if (admission is not null)
+            Supervisor.Retry();
+    }
 
     /// <summary>
     /// Tray Stop now (SPEC/02 §6; the Debug <c>stop-now</c> command calls this too): kills the <c>user</c> slot's running
@@ -277,12 +308,22 @@ internal sealed class BridgeHost : IAsyncDisposable
 
     /// <summary>Tray Restart worker (SPEC/02 §8; the Debug <c>restart-worker</c> command calls this too): now if idle, else after the running job.</summary>
     /// <returns>Null once the new worker is ready; else why not.</returns>
-    public Task<string?> RestartWorkerAsync() => UserSlot.RestartWorkerAsync();
+    public async Task<string?> RestartWorkerAsync()
+    {
+        using var admission = _updateAdmission.Enter();
+        return admission is null ? "SW-Agent is restarting to install an update." :
+            await UserSlot.RestartWorkerAsync().ConfigureAwait(false);
+    }
 
     /// <summary>Tray SolidWorks instance (SPEC/02 §9.2; the Debug <c>pin</c>/<c>unpin</c> commands call this too).</summary>
     /// <param name="pin">The instance, or null for Automatic.</param>
     /// <returns>Null when the worker works by the new choice; else why not (the old choice is kept).</returns>
-    public Task<string?> PinAsync(InstanceRef? pin) => Writes.PinAsync(pin);
+    public async Task<string?> PinAsync(InstanceRef? pin)
+    {
+        using var admission = _updateAdmission.Enter();
+        return admission is null ? "SW-Agent is restarting to install an update." :
+            await Writes.PinAsync(pin).ConfigureAwait(false);
+    }
 
     /// <summary>
     /// Tray Quit (SPEC/02 §11.3): the user's choice, kept. Writes <c>quit-by-user.json</c>, so shims do not start
@@ -306,6 +347,52 @@ internal sealed class BridgeHost : IAsyncDisposable
 
     /// <summary>Whether something has asked the bridge to quit (the tray shows Quitting… and offers no Stop now).</summary>
     public bool Quitting => Volatile.Read(ref _quitRequested) != 0;
+
+    internal (IDisposable? Admission, string? Reason) TryReserveUpdate()
+    {
+        var admission = _updateAdmission.TryClose();
+        if (admission is null)
+            return (null, UpdateBlocker() ?? "CAD work is being admitted.");
+        var reason = UpdateBlocker();
+        if (reason is null)
+            return (admission, null);
+        admission.Dispose();
+        return (null, reason);
+    }
+
+    internal Task PipeReady => _pipeServer.Ready;
+
+    private string? UpdateBlocker()
+    {
+        if (Quitting)
+            return "SW-Agent is shutting down.";
+        if (Changes.SlotStatus is { } user)
+            return $"User change {user.ChangeId} is {user.Stage}.";
+        if (StudyVariants.Status is { } study)
+            return $"Study change {study.ChangeId} is {study.Stage}.";
+        foreach (var slot in Slots.All.Append(Study?.ActiveSlot ?? _externalStudySlot).OfType<InstanceSlot>())
+        {
+            var state = slot.Supervisor.Snapshot();
+            if (state.State != BridgeState.Ready && state.State != BridgeState.StartFailed)
+                return $"{slot.Id.Value} slot: {state.State.What()}.";
+            if (state.Dialog is not null || state.SelectionPending || !slot.Scheduler.IsQuiescentForUpdate || state.RunningJob is not null)
+                return $"{slot.Id.Value} slot is handling SolidWorks work.";
+        }
+        foreach (var slot in new[] { SlotId.User, SlotId.Study })
+        {
+            try
+            {
+                if (new JournalStore(_dataRoot.JournalPath(slot)).Load()?.Instances.Count > 0 ||
+                    File.Exists(_dataRoot.InflightPath(slot)))
+                    return $"{slot.Value} slot has unfinished recovery.";
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return $"{slot.Value} slot's recovery journal could not be checked.";
+            }
+        }
+        return null;
+    }
 
     /// <summary>Asks the application to quit (raises <see cref="QuitRequested"/> once).</summary>
     /// <param name="why">What asked.</param>
@@ -791,7 +878,10 @@ internal sealed record BridgeConfig(
         var dataRoot = DataRoot.ForCurrentUser(options.Instance);
         var drives = new WindowsPathSystem();
         var exe = WorkerExePath(AppContext.BaseDirectory);
-        SupervisorOptions Supervising(SlotId slot) => new(new WorkerLaunch(exe, options.WorkerArguments(slot)) { Slot = slot }, KillGate.Spike1Settled);
+        SupervisorOptions Supervising(SlotId slot) => new(new WorkerLaunch(exe, options.WorkerArguments(slot)) { Slot = slot }, KillGate.Spike1Settled)
+        {
+            PrerequisiteProblem = Release.ReleaseLifecycle.IsPackaged ? SwAgent.Release.InstalledInterop.PrerequisiteProblem : null,
+        };
         return new BridgeConfig(
             dataRoot,
             Endpoints.AgentPipeName(CurrentUser.Sid(), options.Instance),
