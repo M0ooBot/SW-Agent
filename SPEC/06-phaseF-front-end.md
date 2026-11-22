@@ -1,0 +1,45 @@
+# Phase F — front end
+
+Working draft for discussion on `codex/phase-f`. Base commit `a668bb9` includes Phase E. The product scope and initial thresholds come from [DESIGN §§13–14 and §19](../docs/DESIGN.md#132-live-monitor). Details below are proposed implementation and acceptance criteria.
+
+## F1. Observe bridge activity
+
+A user opens the monitor during an ongoing session and can tell who is using SolidWorks, which slot is busy, whether a confirmation needs attention, and what the last tool call spent its time doing.
+
+- Accept the existing `monitor` hello on the agent pipe. Send a versioned snapshot at subscription followed by ordered events. Identify the bridge lifetime and sequence position. A reconnect or a subscriber that falls behind gets a fresh snapshot with a visible break in history. Bound history and each subscriber's backlog. A stalled pane must never delay a tool result, approval, or worker.
+- Keep the shim session ID as the identity. Give each session a human-readable label including caller platform or distro and a short distinguishing ID. Publish the sanitized MCP client name as soon as initialization succeeds, including for idle sessions. Keep duplicate display names distinguishable and ignore updates from a superseded connection. Preserve attribution across shim reconnects. For service work show client, study, initiating session when supplied, job ID, and user or study slot. Disconnecting a pane or agent cannot cancel a durable study.
+- Derive call events and timing logs from the same observations. Expose tool, outcome, queue wait, worker timings, result size and estimated tokens where measured. Exclude tool arguments, result bodies, source code and prompts. Mark unavailable timings explicitly. When Kit records a slow member, carry its name and measured time through worker telemetry. Raw COM calls contribute to the aggregate. Group a submitted job with subsequent polls by job ID and count its worker time once.
+- Turn estimates are per session. A gap greater than two minutes between a call ending and the next starting opens a new turn. Label time between calls as estimated idle/model time. Count overlapping call intervals only once when calculating elapsed time. A pause in rendering or another session's traffic cannot change a turn boundary.
+- Use the existing atomic `status.json` writer and its retry/coalescing behavior. Populate the current placeholders for confirmations, current write and flag count from the same state as the snapshot. Keep existing readers and the separate user/study write records working. A stopped or missing bridge must be recognizable even after an unclean exit.
+
+**Acceptance.** Connect two identically configured shims and a monitor during a long call. Identify both sessions, observe an approval and simultaneous study activity, disconnect and reconnect the monitor, then restart the bridge. Stall a subscriber and show that tool calls still complete. Compare monitor attribution, status file, and timing records for a pending call polled through completion.
+
+## F2. Flags and hints
+
+Implement the eight flags and default thresholds in [DESIGN §13.3](../docs/DESIGN.md#133-flags-and-hints). Store overrides in the instance's `monitor.json`. Keep measured flags independent of hint delivery so repeated flags remain visible in the timing report. Display each actionable bridge hint on the triggering tool result at most once per flag per turn per session. Preserve the tool's result structure, errors, and output-size limit.
+
+Count the third consecutive qualifying read. Exclude status polling and cancellation, and classify query and script calls by their actual effect. Count the initial failure plus two failed retries of the same tool. A success or a different tool resets that failure run. Preserve the JSON content item for machine callers when attaching a text hint.
+
+Keep queue waits and outstanding confirmations visible to the user. Raise the confirmation flag when the timer crosses its threshold, even if nobody makes another call. The direct-COM advisory already has a delivery path in the shell hook. Ingest its metadata for the monitor and retain unknown session attribution when the hook supplies only client and tool.
+
+**Acceptance.** With a controlled clock, check each threshold immediately below, at, and above its boundary. Trigger a flag twice in one turn, once in a second session, and again after a turn boundary. Exercise repeated polling, a failing tool that eventually succeeds, multiple concurrent calls, a large cut result, and a direct-COM advisory. Compare the hint, event and timing report. Check that an unattributed hook event stays unattributed.
+
+## F3. Monitor, terminal profile and notifications
+
+- The monitor opens with both slots, waiting confirmations and a rolling table of calls. Show session, tool, outcome, duration and flags first. Selecting a row reveals timing breakdown and job attribution. Proposed keys are arrows to navigate, Enter for detail, Space to pause scrolling, and Q to exit. A narrow pane should still show who needs attention and why.
+- Ship an opt-in WezTerm CAD launch entry. Open Claude Code in the selected folder and the monitor in a side pane. Provide common asks as editable prompt text. Read `status.json` from Lua on refresh. An absent bridge or transient read error should leave the terminal usable. Compose with existing WezTerm handlers and defaults. A Claude Code status-line integration should use the same schema and compose with the user's existing setup.
+- Replace transient tray balloons with Windows notifications retained in Notification Center. Route each action to its instance and subject. In particular, **Review** opens the relevant pending package, and a `leftReadOnly` handoff emits one explanation for the affected document. Revalidate stale actions against current state. Keep the live **Release input** and **Stop now** controls reachable throughout a hold-off.
+
+**Acceptance.** Launch from a folder containing spaces, resize the pane, and exercise keyboard navigation and bridge reconnection. Instrument repeated WezTerm status refreshes and verify zero child process launches. Observe a warning in Notification Center after its banner disappears. Exercise overlapping notices, a resolved review, and a read-only handoff. Verify that releasing input allows the job to continue and stopping it cancels the intended job.
+
+## F4. Agent setup from the tray
+
+Offer setup, refresh, and removal for Claude Code and Codex on Windows and each chosen WSL distro. Reuse the registration and distro discovery behavior of the dev installer without republishing the bridge. Report the outcome per selected target. Successful targets stay usable when another fails. Repeating setup or removal must be safe. Preserve unrelated plugins, marketplaces, hooks, status-line settings and terminal configuration. Make Codex hook trust visible as a user step where required.
+
+**Acceptance.** Start from an isolated dev install with client registration skipped. Set up Claude Code and Codex on Windows and Ubuntu through the tray, open fresh sessions and call `sw_status` on all four. Change the generated skill with a bridge update and verify the changed text in each new session. Test a missing CLI, a failed distro registration and retry, and selective removal with unrelated configuration present. Use the real registration commands in disposable client homes.
+
+**Companion servers — open product decision.** DESIGN §20 item 7 asks whether the tray should install Sim and Plane-Builder. At this baseline Sim's main branch contains design documents, and Plane-Builder's main branch exposes its `pb` CLI. Neither supplies a verified MCP registration target for this acceptance run. The proposed default is opt-in registration per companion when its owning repository supplies an installable server, a registration command and a working discovery check. A Phase E public-pipe test client demonstrates the bridge contract. Evidence for an installed companion requires the companion itself.
+
+## Build and review order
+
+Agree on the observation and status contracts in F1 first. The coordinator can then assign flags, the monitor and terminal profile, and tray integration to Sol builders with separate file ownership. Registration and notification work can be developed independently of monitor rendering. Each implementation batch gets a fresh Sol reviewer. The coordinator verifies fixes and records which acceptance cases ran on Windows, in WSL and with real clients before integrating on the Phase F branch.
