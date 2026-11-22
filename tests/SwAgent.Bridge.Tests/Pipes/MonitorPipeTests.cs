@@ -65,17 +65,21 @@ public sealed class MonitorPipeTests
             Assert.Contains(reconnected.Calls!, call => call.JobId == id && call.Outcome == "pending");
             Assert.Equal(id, reconnected.State!.Slots[0].Running?.JobId);
 
-            var (done, doneError) = await first.CallAsync("sw_change", new { id, waitSeconds = 10 });
+            var (done, doneError) = await second.CallAsync("sw_change", new { id, waitSeconds = 10 });
             Assert.False(doneError, done.ToJsonString());
             Assert.Null(done["pending"]);
-            _ = await second.CallAsync("sw_change", new { id });
+            _ = await first.CallAsync("sw_change", new { id });
             var completed = bridge.Host.Observations.Snapshot("test").Calls!.Where(call => call.JobId == id).ToArray();
             Assert.Equal(3, completed.Length);
-            Assert.Equal("sw_change", Assert.Single(completed, call => call.WorkerMs is not null).Tool);
+            var completion = Assert.Single(completed, call => call.WorkerMs is not null);
+            Assert.Equal(("sw_change", "user", "second-session", "first-session"),
+                (completion.Tool, completion.Slot, completion.Session, completion.JobSessionId));
             var timingPath = bridge.DataRoot.TimingLogPath(DateOnly.FromDateTime(DateTime.Now));
             var measured = File.ReadLines(timingPath).Select(Parse).Single(row =>
                 row.GetProperty("jobId").GetString() == id && row.GetProperty("workerMs").ValueKind == JsonValueKind.Number);
-            Assert.Equal("first-session", measured.GetProperty("session").GetString());
+            Assert.Equal("second-session", measured.GetProperty("session").GetString());
+            Assert.Equal("first-session", measured.GetProperty("jobSessionId").GetString());
+            Assert.Equal("user", measured.GetProperty("slot").GetString());
             Assert.Equal(completed[1].WorkerMs, measured.GetProperty("workerMs").GetInt64());
         }
         await using var restarted = await BridgeUnderTest.StartAsync(setup);
@@ -146,11 +150,16 @@ public sealed class MonitorPipeTests
         Finish(same, "first");
         time.Advance(TimeSpan.FromMinutes(2) + TimeSpan.FromMilliseconds(1));
         Finish(observations.BeginCall("first"), "first");
+        var abandoned = observations.BeginCall("first");
+        observations.AbandonCall(abandoned);
+        time.Advance(TimeSpan.FromMinutes(2) + TimeSpan.FromMilliseconds(1));
+        Finish(observations.BeginCall("first"), "first");
         Assert.Collection(observations.Snapshot("test").Calls!,
             call => Assert.Equal((1L, 30_000L, 0L), (call.Turn, call.TurnElapsedMs, call.EstimatedIdleMs)),
             call => Assert.Equal((1L, 40_000L, 0L), (call.Turn, call.TurnElapsedMs, call.EstimatedIdleMs)),
             call => Assert.Equal((1L, 160_000L, 120_000L), (call.Turn, call.TurnElapsedMs, call.EstimatedIdleMs)),
-            call => Assert.Equal((2L, 0L, 0L), (call.Turn, call.TurnElapsedMs, call.EstimatedIdleMs)));
+            call => Assert.Equal((2L, 0L, 0L), (call.Turn, call.TurnElapsedMs, call.EstimatedIdleMs)),
+            call => Assert.Equal((3L, 0L, 0L), (call.Turn, call.TurnElapsedMs, call.EstimatedIdleMs)));
 
         void Finish(BridgeObservations.CallStart start, string session) => observations.FinishCall(start,
             new MonitorCall(start.StartedAt, time.GetUtcNow(), session, session, "sw_status", "ok", 0, 40));

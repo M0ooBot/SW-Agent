@@ -102,33 +102,33 @@ internal sealed class ToolDispatcher(DispatcherServices services)
         ArgumentNullException.ThrowIfNull(request);
         var started = services.Observations?.BeginCall(session.SessionId);
         var clock = services.Time.GetTimestamp();
-        services.Called?.Invoke();
-        Answer answer;
         try
         {
-            answer = await AnswerAsync(session, request, progress, cancellationToken).ConfigureAwait(false);
+            services.Called?.Invoke();
+            var answer = await AnswerAsync(session, request, progress, cancellationToken).ConfigureAwait(false);
+            var text = answer.Result.ToJsonString();
+            var hints = Log(session, request.Name, started, answer, text.Length, clock);
+            List<ContentBlock> content = [new TextContentBlock { Text = text }];
+            var remaining = ResultText.MaxResultChars - text.Length;
+            foreach (var hint in hints)
+            {
+                if (string.IsNullOrWhiteSpace(hint) || hint.Length > remaining)
+                    continue;
+                content.Add(new TextContentBlock { Text = hint });
+                remaining -= hint.Length;
+            }
+            return new CallToolResult { Content = content, IsError = !answer.Result.Ok };
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             Log(session, request.Name, started, new(ToolResult.Failure(ErrorCode.Cancelled, "The call was cancelled.")), 0, clock);
             throw;
         }
-        var text = answer.Result.ToJsonString();
-        var hints = Log(session, request.Name, started, answer, text.Length, clock);
-        List<ContentBlock> content = [new TextContentBlock { Text = text }];
-        var remaining = ResultText.MaxResultChars - text.Length;
-        foreach (var hint in hints)
+        finally
         {
-            if (string.IsNullOrWhiteSpace(hint) || hint.Length > remaining)
-                continue;
-            content.Add(new TextContentBlock { Text = hint });
-            remaining -= hint.Length;
+            if (started is not null)
+                services.Observations!.AbandonCall(started);
         }
-        return new CallToolResult
-        {
-            Content = content,
-            IsError = !answer.Result.Ok,
-        };
     }
 
     private async Task<Answer> AnswerAsync(AgentSession session, CallToolRequestParams request, IProgressSink? progress, CancellationToken cancellationToken)
@@ -364,7 +364,7 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                 return new(ToolResult.Failure(ErrorCode.NotFound, $"No durable change has the id {id}."));
             return new(services.Cut.Apply(change.ToResult(), id, session.Caller), JobTool: change.Tool,
                 Slot: change.Owner.Service?.StudyId is not null && change.Tool == ServiceProtocol.RebuildStudyVariant ? SlotId.Study : SlotId.User,
-                ChangeId: change.Id);
+                ChangeId: change.Id, OriginSessionId: change.Owner.Service is { } service ? service.InitiatingSessionId : change.Owner.SessionId);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
         {
@@ -516,7 +516,9 @@ internal sealed class ToolDispatcher(DispatcherServices services)
             answer.Slot?.Value ?? (changeId is null ? null : SlotId.User.Value),
             job?.DispatchedAt is not null || final ? (long)job!.QueueWait.TotalMilliseconds : null,
             timing?.CompileMs, timing?.RunMs, timing?.SerialiseMs, timing?.TotalMs,
-            EstimatedTokens: (characters + 3) / 4, SlowMember: timing?.SlowMember, SlowMemberMs: timing?.SlowMemberMs);
+            EstimatedTokens: (characters + 3) / 4, SlowMember: timing?.SlowMember, SlowMemberMs: timing?.SlowMemberMs,
+            JobSessionId: job?.Request.SessionId ?? (answer.ChangeId is not null ? answer.OriginSessionId :
+                changeId is not null ? session.SessionId : null));
         if (started is not null)
             return services.Observations!.FinishCall(started, call, answer.Effect ??
                 (job?.Request.Kind is JobKind.Query or JobKind.Snippet ||
@@ -527,7 +529,7 @@ internal sealed class ToolDispatcher(DispatcherServices services)
     }
 
     private sealed record Answer(ToolResult Result, Job? Job = null, bool Final = false, string? JobTool = null, SlotId? Slot = null,
-        string? Effect = null, string? ChangeId = null);
+        string? Effect = null, string? ChangeId = null, string? OriginSessionId = null);
 
     private sealed class NoProgress : IAsyncDisposable
     {

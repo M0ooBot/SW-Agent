@@ -81,17 +81,21 @@ internal static class TimingReport
 
         text.AppendLine(CultureInfo.InvariantCulture, $"{calls.Count} calls, {calls.Min(c => c.Time):yyyy-MM-dd HH:mm} to {calls.Max(c => c.Time):yyyy-MM-dd HH:mm}");
         text.AppendLine();
-        text.AppendLine("Medians in ms (calls that carry the part); outcomes as counts.");
+        text.AppendLine("Medians in ms. Total is per call, worker breakdowns are per job, and outcomes count replies.");
         text.Append(CultureInfo.InvariantCulture, $"{"tool",-28} {"calls",6}");
         foreach (var (_, heading) in Parts)
             text.Append(CultureInfo.InvariantCulture, $" {heading,9}");
         text.AppendLine("  outcomes");
-        foreach (var group in calls.GroupBy(c => c.Label).OrderBy(g => g.Key, StringComparer.Ordinal))
+        foreach (var group in calls.GroupBy(c => c.JobTool ?? c.Tool).OrderBy(g => g.Key, StringComparer.Ordinal))
         {
             text.Append(CultureInfo.InvariantCulture, $"{group.Key,-28} {group.Count(),6}");
             foreach (var (field, _) in Parts)
             {
-                var values = group.Select(c => c.Part(field)).OfType<long>().ToList();
+                var values = field == "totalMs"
+                    ? group.Select(c => c.TotalMs).ToList()
+                    : group.Where(call => call.Part(field) is not null)
+                        .GroupBy(call => (object?)call.JobId ?? call)
+                        .Select(job => job.Max(call => call.Part(field)!.Value)).ToList();
                 text.Append(CultureInfo.InvariantCulture, $" {(values.Count == 0 ? "-" : Median(values).ToString("0", CultureInfo.InvariantCulture)),9}");
             }
             text.Append("  ").AppendLine(string.Join(", ", group.GroupBy(c => c.Outcome).OrderByDescending(o => o.Count()).ThenBy(o => o.Key, StringComparer.Ordinal).Select(o => $"{o.Key} {o.Count()}")));
@@ -118,8 +122,10 @@ internal static class TimingReport
     }
 
     /// <summary>One line of the timing log.</summary>
-    private sealed record Call(DateTimeOffset Time, string Label, string Outcome, long TotalMs, string? JobId, Dictionary<string, long> Parts)
+    private sealed record Call(DateTimeOffset Time, string Tool, string? JobTool, string Outcome, long TotalMs, string? JobId, Dictionary<string, long> Parts)
     {
+        public string Label => JobTool is { } jobTool ? $"{Tool} ({jobTool})" : Tool;
+
         public long? Part(string field) => Parts.TryGetValue(field, out var value) ? value : null;
 
         /// <summary>Reads a line; null when it is not a timing record (a torn last line, say).</summary>
@@ -138,9 +144,9 @@ internal static class TimingReport
                 }
                 var outcome = root.TryGetProperty("outcome", out var o) && o.ValueKind == JsonValueKind.String ? o.GetString()! : "?";
                 // sw_change delivers another call's result: label it with the job's tool.
-                var label = root.TryGetProperty("jobTool", out var jobTool) && jobTool.ValueKind == JsonValueKind.String
-                    ? $"{tool.GetString()} ({jobTool.GetString()})"
-                    : tool.GetString()!;
+                var originatingTool = tool.GetString() is "sw_change" or "servicePoll" &&
+                    root.TryGetProperty("jobTool", out var jobTool) && jobTool.ValueKind == JsonValueKind.String
+                    ? jobTool.GetString() : null;
                 var jobId = root.TryGetProperty("jobId", out var id) && id.ValueKind == JsonValueKind.String ? id.GetString() : null;
                 var parts = new Dictionary<string, long>(StringComparer.Ordinal);
                 foreach (var (field, _) in TimingReport.Parts)
@@ -148,7 +154,7 @@ internal static class TimingReport
                     if (root.TryGetProperty(field, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out var ms))
                         parts[field] = ms;
                 }
-                return new Call(at, label, outcome, totalMs, jobId, parts);
+                return new Call(at, tool.GetString()!, originatingTool, outcome, totalMs, jobId, parts);
             }
             catch (JsonException)
             {

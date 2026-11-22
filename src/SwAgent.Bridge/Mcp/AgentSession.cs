@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using SwAgent.Core.Paths;
 
 namespace SwAgent.Bridge.Mcp;
@@ -14,9 +16,13 @@ internal sealed record AgentSession(string SessionId, CallerInfo Caller, string 
 
     public string MonitorLabel => Label(SessionId, Caller.Distro, Caller.Kind.ToString(), Client, SafeLabel(McpClientName));
 
-    internal static string Label(string session, string? distro, string? caller, string shim, string? client) =>
-        $"{(string.IsNullOrEmpty(client) ? $"SW-Agent shim {SafeLabel(shim)}" : client)} · " +
-        $"{(string.IsNullOrEmpty(distro) ? SafeLabel(caller) : SafeLabel(distro))} · {SafeLabel(session)[..Math.Min(8, SafeLabel(session).Length)]}";
+    internal static string Label(string session, string? distro, string? caller, string shim, string? client)
+    {
+        var prefix = SafeLabel(session);
+        var digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(session)).AsSpan(0, 4));
+        return $"{(string.IsNullOrEmpty(client) ? $"SW-Agent shim {SafeLabel(shim)}" : client)} · " +
+            $"{(string.IsNullOrEmpty(distro) ? SafeLabel(caller) : SafeLabel(distro))} · {prefix[..Math.Min(8, prefix.Length)]}/{digest}";
+    }
 
     public string DisplayClient => SafeLabel(McpClientName) is { Length: > 0 } name ? name :
         $"SW-Agent shim {SafeLabel(Client)} · session {SafeLabel(SessionId)}";

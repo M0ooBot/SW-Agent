@@ -34,6 +34,7 @@ internal sealed class TimingLog(DataRoot dataRoot, IBridgeLog log)
             ["startedAt"] = record.StartedAt,
             ["tool"] = record.Tool,
             ["jobId"] = record.JobId,
+            ["jobSessionId"] = record.JobSessionId,
             ["jobTool"] = record.JobTool,
             ["slot"] = record.Slot,
             ["queueWaitMs"] = record.QueueWaitMs,

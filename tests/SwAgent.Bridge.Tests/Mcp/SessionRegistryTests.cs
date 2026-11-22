@@ -78,7 +78,10 @@ public sealed class SessionRegistryTests
         old.Initialized("A stale client");
         Assert.Equal("Claude Code", Assert.Single(registry.Snapshot()).ClientName);
         latest.Initialized("Codex");
-        Assert.Equal("Codex · Ubuntu · first-se", Assert.Single(registry.Snapshot()).Label);
+        Assert.StartsWith("Codex · Ubuntu · first-se/", Assert.Single(registry.Snapshot()).Label, StringComparison.Ordinal);
+        using var samePrefix = registry.Open(FakeShim.Hello("first-something-else"), () => { });
+        samePrefix.Initialized("Codex");
+        Assert.Equal(2, registry.Snapshot().Select(session => session.Label).Distinct().Count());
     }
 
     [Fact]

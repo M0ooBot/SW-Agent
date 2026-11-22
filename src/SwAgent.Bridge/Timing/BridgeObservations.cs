@@ -83,13 +83,12 @@ internal sealed class BridgeObservations(TimeProvider time, TimingLog log)
     public IReadOnlyList<string> FinishCall(CallStart start, MonitorCall call, string? effect = null,
         int? originalCharacters = null, Func<CallObservation, ObservedCallFlags>? observe = null)
     {
+        ObservedCallFlags? detected;
         lock (_gate)
         {
             if (start.Turn is { } turn)
             {
-                var stamp = time.GetTimestamp();
-                turn.Active--;
-                turn.LastEnd = stamp;
+                var stamp = EndTurnCallLocked(start);
                 call = call with
                 {
                     Turn = turn.Number,
@@ -98,11 +97,7 @@ internal sealed class BridgeObservations(TimeProvider time, TimingLog log)
                 };
             }
             call = call with { CallId = start.Id, OriginalResultCharacters = originalCharacters };
-        }
-
-        var detected = observe?.Invoke(new CallObservation(call, effect, originalCharacters ?? call.ResultCharacters));
-        lock (_gate)
-        {
+            detected = observe?.Invoke(new CallObservation(call, effect, originalCharacters ?? call.ResultCharacters));
             if (detected is { Flags.Count: > 0 })
             {
                 call = call with { Flags = detected.Flags.Select(flag => flag.Code).ToArray() };
@@ -119,6 +114,24 @@ internal sealed class BridgeObservations(TimeProvider time, TimingLog log)
         if (detected is { Flags.Count: > 0 })
             Changed?.Invoke();
         return detected?.Hints ?? [];
+    }
+
+    public void AbandonCall(CallStart start)
+    {
+        lock (_gate)
+            EndTurnCallLocked(start);
+    }
+
+    private long EndTurnCallLocked(CallStart start)
+    {
+        var stamp = time.GetTimestamp();
+        if (start.Turn is { } turn && !start.TurnEnded)
+        {
+            start.TurnEnded = true;
+            turn.Active--;
+            turn.LastEnd = stamp;
+        }
+        return stamp;
     }
 
     public void RecordFlag(MonitorFlag flag)
@@ -148,7 +161,7 @@ internal sealed class BridgeObservations(TimeProvider time, TimingLog log)
             result.Error?.ToWire() ?? "ok", (long)(end - start).TotalMilliseconds, 0,
             JobId: service.JobId, Slot: slot, QueueWaitMs: (long)job.QueueWait.TotalMilliseconds,
             CompileMs: timing.CompileMs, SolidWorksMs: timing.RunMs, SerialiseMs: timing.SerialiseMs, WorkerMs: timing.TotalMs,
-            Service: service, SlowMember: timing.SlowMember, SlowMemberMs: timing.SlowMemberMs);
+            Service: service, SlowMember: timing.SlowMember, SlowMemberMs: timing.SlowMemberMs, JobSessionId: service.InitiatingSessionId);
         FinishCall(new CallStart(Guid.NewGuid().ToString("N"), start, 0, null), call);
     }
 
@@ -251,7 +264,10 @@ internal sealed class BridgeObservations(TimeProvider time, TimingLog log)
         await end.CancelAsync().ConfigureAwait(false);
     }
 
-    internal sealed record CallStart(string Id, DateTimeOffset StartedAt, long Stamp, Turn? Turn);
+    internal sealed record CallStart(string Id, DateTimeOffset StartedAt, long Stamp, Turn? Turn)
+    {
+        public bool TurnEnded { get; set; }
+    }
 
     internal sealed class Turn(long number, long started)
     {

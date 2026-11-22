@@ -82,6 +82,7 @@ internal sealed class SessionRegistry : IDisposable
             {
                 entry.ExpiryTimer?.Dispose();
                 entry.ExpiryTimer = null;
+                entry.ExpiryLease = null;
                 if (entry.Current is { } previous)
                 {
                     closeOld = previous.Close;
@@ -130,7 +131,8 @@ internal sealed class SessionRegistry : IDisposable
                 return; // a newer connection holds the session
             entry.Current = null;
             entry.Info = entry.Info with { DisconnectedAt = _time.GetUtcNow() };
-            entry.ExpiryTimer = _time.CreateTimer(_ => Expire(lease.SessionId, entry), null, _grace, Timeout.InfiniteTimeSpan);
+            entry.ExpiryLease = lease;
+            entry.ExpiryTimer = _time.CreateTimer(_ => Expire(lease), null, _grace, Timeout.InfiniteTimeSpan);
         }
         RaiseChanged();
     }
@@ -164,11 +166,13 @@ internal sealed class SessionRegistry : IDisposable
         }
     }
 
-    private void Expire(string sessionId, Entry expected)
+    private void Expire(SessionLease lease)
     {
+        var sessionId = lease.SessionId;
         lock (_gate)
         {
-            if (_disposed || !_entries.TryGetValue(sessionId, out var entry) || !ReferenceEquals(entry, expected) || entry.Current is not null)
+            if (_disposed || !_entries.TryGetValue(sessionId, out var entry) ||
+                !ReferenceEquals(entry.ExpiryLease, lease) || entry.Current is not null)
                 return;
             entry.ExpiryTimer?.Dispose();
             _entries.Remove(sessionId);
@@ -188,6 +192,8 @@ internal sealed class SessionRegistry : IDisposable
         public SessionLease? Current { get; set; }
 
         public ITimer? ExpiryTimer { get; set; }
+
+        public SessionLease? ExpiryLease { get; set; }
     }
 
     /// <summary>One connection's hold on its session; disposing it starts the grace.</summary>

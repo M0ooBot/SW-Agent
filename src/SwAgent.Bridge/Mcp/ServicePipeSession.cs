@@ -95,7 +95,7 @@ internal sealed class ServicePipeSession(ClientJobLedger ledger, JobScheduler sc
         observations.FinishCall(start, new MonitorCall(start.StartedAt, clock.GetUtcNow(), session, label, tool, outcome,
             (long)clock.GetElapsedTime(start.Stamp).TotalMilliseconds, characters, jobId,
             message is ServicePollMessage ? operation : null, fields["slot"]?.GetValue<string>(),
-            EstimatedTokens: (characters + 3) / 4, Service: service));
+            EstimatedTokens: (characters + 3) / 4, Service: service, JobSessionId: session));
     }
 
     private ToolResult Dispatch(ServiceClient client, IpcMessage message)

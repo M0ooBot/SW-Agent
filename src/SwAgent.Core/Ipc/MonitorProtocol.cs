@@ -36,7 +36,8 @@ public sealed record MonitorCall(DateTimeOffset StartedAt, DateTimeOffset Time, 
     long? CompileMs = null, long? SolidWorksMs = null, long? SerialiseMs = null, long? WorkerMs = null,
     int? EstimatedTokens = null, long? Turn = null, long? TurnElapsedMs = null, long? EstimatedIdleMs = null,
     MonitorService? Service = null, string? SlowMember = null, long? SlowMemberMs = null,
-    IReadOnlyList<string>? Flags = null, string? CallId = null, int? OriginalResultCharacters = null);
+    IReadOnlyList<string>? Flags = null, string? CallId = null, int? OriginalResultCharacters = null,
+    string? JobSessionId = null);
 
 /// <summary>A measured observation surfaced as a flag.</summary>
 public sealed record MonitorFlag(string Code, DateTimeOffset Time, string? SessionId = null, string? Tool = null,
