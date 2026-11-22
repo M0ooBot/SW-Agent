@@ -166,9 +166,7 @@ try {
     $bridge.Dispose()
     $bridge = Start-Fixture $bridgePath $options
     Wait-Ready
-    if ((Invoke-Fixture 'knowledge-status') -notmatch '2\.4\.0 waiting for review') {
-        throw 'Package 2.4.0 did not remain pending through restart.'
-    }
+    Wait-For { (Invoke-Fixture 'knowledge-status') -match '2\.4\.0 waiting for review' } 'the same pending package on restart' | Out-Null
     Assert-NoReview $noticeD $bridge
 
     Invoke-Fixture 'quit-by-user' | Out-Null
