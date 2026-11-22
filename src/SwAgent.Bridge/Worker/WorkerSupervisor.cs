@@ -1628,8 +1628,14 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                     RaiseChanged(); // the tray drops Stop now and any deadline notice
                 ResultReceived?.Invoke(result);
                 if (result.Findings is { Count: > 0 } findings)
-                    Tell(string.Join(Environment.NewLine, findings.Select(finding =>
-                        $"{(finding.Path.Length == 0 ? "" : Path.GetFileName(finding.Path) + ": ")}{finding.Detail}")));
+                {
+                    // The scheduler sends a dedicated, per-document notice for a read-only handoff.
+                    var summary = string.Join(Environment.NewLine, findings
+                        .Where(finding => finding.Kind != "leftReadOnly")
+                        .Select(finding => $"{(finding.Path.Length == 0 ? "" : Path.GetFileName(finding.Path) + ": ")}{finding.Detail}"));
+                    if (summary.Length != 0)
+                        Tell(summary);
+                }
                 else if (result.Error is { Code: ErrorCode.UserBusy } busy)
                     Tell(busy.Message);
                 if (recycleDue)

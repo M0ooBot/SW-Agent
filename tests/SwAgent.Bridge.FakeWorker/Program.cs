@@ -850,7 +850,8 @@ internal static class Program
                         var finding = new JobFinding("leftReadOnly", @"C:\Fixture\Handoff.sldprt", "SolidWorks still reports the document as read-only.");
                         return Value(run, new { summary = "Read complete" }) with
                         {
-                            Findings = [finding, finding with { Path = finding.Path.ToUpperInvariant() }],
+                            Findings = [finding, finding with { Path = finding.Path.ToUpperInvariant() },
+                                new("shownForUser", @"C:\Fixture\OtherFinding.sldprt", "Shown in SolidWorks.")],
                         };
                     }
                     if (path.Contains("poll", StringComparison.Ordinal))

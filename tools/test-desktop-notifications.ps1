@@ -77,19 +77,30 @@ function Test-ReadOnlyHandoff {
         [void] $reader.ReadLine()
         $writer.WriteLine('{"jsonrpc":"2.0","method":"notifications/initialized"}')
         $writer.WriteLine('{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"sw_feature_tree","arguments":{"file":"C:\\Fixture\\finding-read-only.sldprt"}}}')
-        $reply = $reader.ReadLine()
-        if ($reply -notmatch 'leftReadOnly') { throw "The stand-in did not report a read-only handoff: $reply" }
+        $reply = $reader.ReadLine() | ConvertFrom-Json
+        $result = $reply.result.content[0].text | ConvertFrom-Json
+        $readOnly = @($result.findings | Where-Object kind -eq 'leftReadOnly')
+        $other = @($result.findings | Where-Object kind -eq 'shownForUser')
+        if ($readOnly.Count -ne 2 -or $readOnly[0].path -ceq $readOnly[1].path -or $other.Count -ne 1) {
+            throw 'The MCP result did not preserve the case-variant and unrelated findings.'
+        }
     }
     $notice = {
         Get-History | Where-Object { $_.toast.visual.binding.text[0] -eq 'SolidWorks left the document read-only' }
     }
     Wait-For $notice 'read-only handoff notification' | Out-Null
-    Start-Sleep -Seconds 1
-    $entries = @(& $notice)
-    if ($entries.Count -ne 1 -or $entries[0].toast.visual.binding.text[1] -notmatch 'Handoff\.sldprt') {
+    Wait-For { Get-History | Where-Object { $_.OuterXml -match 'OtherFinding\.sldprt' } } 'unrelated findings notification' | Out-Null
+    $history = @(Get-History)
+    $entries = @($history | Where-Object { $_.OuterXml -match 'Handoff\.sldprt|SolidWorks still reports the document as read-only' })
+    if ($entries.Count -ne 1 -or $entries[0].toast.visual.binding.text[0] -ne 'SolidWorks left the document read-only') {
         throw 'Expected exactly one explanation for the affected document.'
     }
     $entries[0].OuterXml | Set-Content -Encoding utf8 (Join-Path $evidencePath 'read-only-handoff.xml')
+    $mixed = @($history | Where-Object { $_.OuterXml -match 'OtherFinding\.sldprt' })
+    if ($mixed.Count -ne 1 -or $mixed[0].OuterXml -notmatch 'Shown in SolidWorks') {
+        throw 'The unrelated finding did not reach the generic desktop notice.'
+    }
+    $mixed[0].OuterXml | Set-Content -Encoding utf8 (Join-Path $evidencePath 'other-finding.xml')
 }
 
 function Wait-Ready {
