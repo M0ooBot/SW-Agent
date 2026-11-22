@@ -4,7 +4,7 @@ A local **SolidWorks bridge** for AI coding agents. It holds the connection to a
 SolidWorks, and it gives Claude Code or Codex the tools to work with it through an MCP server — in
 any terminal.
 
-**Phase C is accepted.** Claude Code and Codex can use the bridge on Windows and Ubuntu WSL.
+The Phase F front end adds a live monitor, performance hints, Windows notifications and tray setup for Claude Code and Codex on Windows and WSL. See the [Phase F acceptance record](SPEC/06-phaseF-front-end.md#windows-acceptance-record-2026-11-22).
 See the [Phase C acceptance record](docs/reviews/2026-11-19-phasec-smoke-verification.md). The design is
 [docs/DESIGN.md](docs/DESIGN.md), and the SW-Macro-Database changes it needs are planned in
 [docs/SW-MACRO-DATABASE-PLAN.md](docs/SW-MACRO-DATABASE-PLAN.md).
@@ -24,7 +24,7 @@ dotnet test --project tests/SwAgent.Core.Tests/SwAgent.Core.Tests.csproj
 
 ## Development install
 
-On Windows, from a clone (SPEC/01 §10): publishes the bridge, worker and shim, installs the
+On Windows, from a clone (SPEC/01 §10): publishes the bridge, worker, shim and monitor, installs the
 pinned knowledge release, and registers local plugins for installed Claude Code and Codex clients on
 Windows and in the default WSL distro.
 It does not start SW-Agent (that attaches it to a running SolidWorks); it starts at the next logon,
