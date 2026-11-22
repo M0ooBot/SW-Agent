@@ -1,6 +1,6 @@
 # Phase F — front end
 
-Working draft for discussion on `codex/phase-f`. Base commit `a668bb9` includes Phase E. The product scope and initial thresholds come from [DESIGN §§13–14 and §19](../docs/DESIGN.md#132-live-monitor). Details below are proposed implementation and acceptance criteria.
+Implementation specification on `codex/phase-f`. Base commit `a668bb9` includes Phase E. The product scope and initial thresholds come from [DESIGN §§13–14 and §19](../docs/DESIGN.md#132-live-monitor). The following contracts also incorporate the pre-build review.
 
 ## F1. Observe bridge activity
 
@@ -39,6 +39,14 @@ Offer setup, refresh, and removal of the SW-Agent plugin for Claude Code and Cod
 **Acceptance.** Start from an isolated dev install with client registration skipped. Set up Claude Code and Codex on Windows and Ubuntu through the tray, open fresh sessions and call `sw_status` on all four. Change the generated skill with a bridge update and verify the changed text in each new session. Test a missing CLI, a failed distro registration and retry, and selective removal with unrelated configuration present. Use the real registration commands in disposable client homes.
 
 **Scope decision (2026-11-21).** Phase F setup covers SW-Agent alone. Sim and Plane-Builder setup are deferred. Run all four client acceptance cases on a machine with neither companion installed.
+
+## Contracts adopted before the build
+
+- **Monitor stream.** After a successful monitor hello, the bridge sends newline-delimited JSON with a schema version, bridge lifetime ID, and sequence number. The initial snapshot at S includes observations through S. The next incremental event is S+1. A subscriber that overflows receives a replacement snapshot marked with a history break. The snapshot includes both slots, connected sessions, waiting confirmations, flag count, and bounded recent calls and flags.
+- **Status file.** If both slots hold writes or confirmations, project the user slot into the singular field first, then the study slot. The monitor preserves both. Count flag occurrences since this bridge started. An idle bridge refreshes its file at least every ten seconds. File-only readers show an explicitly stopped bridge immediately and treat thirty seconds without a heartbeat as stale.
+- **Result sizes.** Calculate the large-result threshold against the original serialized result before cutting or attaching a hint. Keep the delivered size separately. At the default threshold 20,000 characters does not trigger the flag and 20,001 does. Preserve the JSON item and the existing result cap when hints are present.
+- **Independent warnings.** One uniquely named direct-COM warning file represents one occurrence across the monitor and timing report, including after a reconnect. A confirmation waiting beyond the threshold produces its own observation even if no tool completes.
+- **Desktop actions.** Bind each actionable notice to the subject and bridge instance that issued it. Exercise an old notice for A after B replaces it and after a restart. B must remain untouched. A new session sees updated Codex plugin content after the tray's explicit Refresh. Removing one engine in a distro retains its launcher while the other engine still uses it.
 
 ## Build and review order
 
