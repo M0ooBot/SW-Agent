@@ -30,8 +30,8 @@ internal static class ClosedStepAct
         var service = plan.ServiceOpenStep;
         if (service is not null && (service.Revision != revision || plan.LiveSourceToken is null ||
                 !service.Matches(request.ChangeId, request.OwnerSessionId)) ||
-            !StepRevisionQualification.Allows(revision, openSourceProbe: service is not null))
-            throw new IOException("The STEP file gate is verified only on SolidWorks 2026 SP0.");
+            !StepRevisionQualification.Allows(revision, serviceOpenStep: service is not null))
+            throw new IOException("The attached SolidWorks revision does not qualify for the approved STEP profile.");
         using var live = plan.LiveSourceToken is null ? null : LiveStepSource.Take(plan, instance);
 #if DEBUG && HOLD_OFF_PROBE
         OpenStepRecoveryProbe.PauseBeforeStaleBackup(request, instance, cancel);

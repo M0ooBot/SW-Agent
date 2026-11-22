@@ -83,6 +83,10 @@ internal sealed class TrayIcon : IDisposable
         menu.Items.Add(_status);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(_stopNow);
+        var stopStudy = new ToolStripMenuItem("Stop study job", null, (_, _) => _host.StudyVariants.CancelFromTray());
+        stopStudy.Visible = false;
+        menu.Items.Add(stopStudy);
+        menu.Opening += (_, _) => stopStudy.Visible = _host.StudyVariants.Status is not null;
         menu.Items.Add(_retry);
         menu.Items.Add(_instances);
         menu.Items.Add(_restart);

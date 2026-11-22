@@ -74,6 +74,23 @@ public sealed class OutputDirectory : IDisposable
         return Pin(System.IO.Path.Combine(Path, name), OutputIdentity(child));
     }
 
+    /// <summary>Publishes an exact staged child directory and its contents with one non-replacing rename.</summary>
+    public void PublishChild(string stagedLeaf, FileObjectIdentity expected, string finalLeaf)
+    {
+        RequireLeaf(stagedLeaf);
+        RequireLeaf(finalLeaf);
+        RequireCurrent();
+        using (var staged = OpenOutputSubdirectory(_handle, stagedLeaf, rename: true))
+        {
+            if (OutputIdentity(staged) != expected)
+                throw new IOException("The staged directory changed before publication.");
+            RenameOutput(staged, _handle, finalLeaf);
+        }
+        using var published = OpenOutputSubdirectory(_handle, finalLeaf);
+        if (OutputIdentity(published) != expected)
+            throw new IOException("The published directory changed identity.");
+    }
+
     /// <summary>Reads the identity under the anchored directory, or null if the leaf is absent.</summary>
     public FileObjectIdentity? Find(string leaf)
     {

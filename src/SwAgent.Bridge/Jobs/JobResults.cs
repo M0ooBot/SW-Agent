@@ -131,6 +131,11 @@ internal static class JobResults
             WriteRecoveryRequest.Tool => "Inspected the interrupted STEP change.",
             ConfigurationSplitRecovery.Tool => "Inspected the interrupted configuration split.",
             PackageDryRunActRequest.Tool => "Verified the packaged dry run.",
+            StudyCapturePreflightRequest.Tool => "Inspected the native study capture scope.",
+            StudyCaptureActRequest.Tool => "The study capture worker reported an outcome.",
+            StudyCaptureRecoveryRequest.Tool => "Inspected the interrupted native study capture.",
+            StudyVariantRequest.Tool => "The study variant worker reported an outcome.",
+            StudyVariantRecoveryRequest.Tool => "Inspected the interrupted study variant.",
             _ => null,
         };
     }

@@ -594,6 +594,8 @@ internal sealed class WorkerHost
         {
             Queries = _services.Queries,
             Slot = _services.Slot,
+            StudyCaptures = _services.WriteCapabilities?.Contains(StudyCaptureActRequest.Capability) == true,
+            StudyVariants = _services.WriteCapabilities?.Contains(StudyVariantRequest.Capability) == true,
             LivePartWrites = _services.WriteCapabilities?.Contains(LivePartWriteScope.Capability) == true,
             PairedStandaloneWrites = _services.WriteCapabilities?.Contains(PairedStandaloneScope.Capability) == true,
             LoadedChildWrites = _services.WriteCapabilities?.Contains(LivePartWriteScope.LoadedChildCapability) == true,
@@ -788,6 +790,11 @@ internal sealed class WorkerHost
     /// </summary>
     private void OnSelection(SelectionMessage message)
     {
+        if (_services.Slot == SlotId.Study)
+        {
+            Post(new SelectionResultMessage(false, "The study worker has a fixed owned process generation.") { Seq = message.Seq });
+            return;
+        }
         if (message.AllowedOnly is not null && !_services.TestFeaturesAllowed)
         {
             _services.Log.Event("selection.refused", "an allow list (allowedOnly) is accepted by Debug builds only; the selection is ignored");

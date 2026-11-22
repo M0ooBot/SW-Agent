@@ -20,6 +20,7 @@ internal partial class WriteApprovalWindow : Window
         var configurations = approval.Action is "Split configurations" or "Withdraw configurations" or "Restore configurations";
         var pairedParts = approval.Action is "Edit open parts" or "Restore open parts" or
             "Recover first open part" or "Restore first open part";
+        var capture = approval.Action == "Capture study copy";
         Heading.Text = pairedParts ? $"{approval.Action}?" : configurations
             ? FormattableString.Invariant($"{approval.Action} ({approval.PartCount} part files)?")
             : approval.PartCount > 1
@@ -32,7 +33,7 @@ internal partial class WriteApprovalWindow : Window
         else
             CodePanel.Visibility = Visibility.Collapsed;
         Scope.Text = Describe(approval);
-        ConfirmButton.Content = configurations || pairedParts ? approval.Action : approval.Action + (approval.UntitledDocumentKind is { } kind
+        ConfirmButton.Content = configurations || pairedParts || capture ? approval.Action : approval.Action + (approval.UntitledDocumentKind is { } kind
             ? $" {kind}"
             : approval.PartCount > 1
             ? " parts"

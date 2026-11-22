@@ -23,15 +23,16 @@ public sealed class SlotTests
     }
 
     [Theory]
-    [InlineData("user")]
-    [InlineData("test-1")]
-    [InlineData("test-12")]
-    public void Slot_names_round_trip(string name)
+    [InlineData("user", false)]
+    [InlineData("study", false)]
+    [InlineData("test-1", true)]
+    [InlineData("test-12", true)]
+    public void Slot_names_round_trip(string name, bool isTest)
     {
         var slot = SlotId.Parse(name);
         Assert.Equal(name, slot.Value);
         Assert.Equal(name, slot.ToString());
-        Assert.Equal(name != "user", slot.IsTest);
+        Assert.Equal(isTest, slot.IsTest);
         Assert.Equal(slot, JsonSerializer.Deserialize<SlotId>(JsonSerializer.Serialize(slot)));
         Assert.Equal($"\"{name}\"", JsonSerializer.Serialize(slot));
     }
@@ -39,7 +40,7 @@ public sealed class SlotTests
     [Theory]
     [InlineData("")]
     [InlineData("User")]
-    [InlineData("study")]
+    [InlineData("Study")]
     [InlineData("test-")]
     [InlineData("test-0")]
     [InlineData("test-01")]
@@ -58,6 +59,9 @@ public sealed class SlotTests
     public void Slots_compare_by_name()
     {
         Assert.Equal(SlotId.User, SlotId.Parse("user"));
+        Assert.Equal(SlotId.Study, SlotId.Parse("study"));
+        Assert.NotEqual(SlotId.Study, SlotId.User);
+        Assert.NotEqual(SlotId.Study, SlotId.Test(1));
         Assert.Equal(SlotId.Test(3), SlotId.Parse("test-3"));
         Assert.NotEqual(SlotId.User, SlotId.Test(1));
         Assert.Throws<ArgumentOutOfRangeException>(() => SlotId.Test(0));

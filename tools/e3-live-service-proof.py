@@ -68,14 +68,14 @@ class Service:
 
 
 @contextmanager
-def connect_service(name, owner_token):
+def connect_service(name, owner_token, operations=(READ, EXPORT)):
     win32pipe.WaitNamedPipe(name, 5000)
     pipe = win32file.CreateFile(name, win32con.GENERIC_READ | win32con.GENERIC_WRITE, 0, None,
                                win32con.OPEN_EXISTING, 0, None)
     try:
         service = Service(pipe)
         hello = dict(role="app", protocol=2, client="e3-live-probe", sessionId=str(uuid4()), caller="windows",
-                     service=dict(name="sim", ownerToken=owner_token, versions=[1], operations=[READ, EXPORT]))
+                     service=dict(name="sim", ownerToken=owner_token, versions=[1], operations=list(operations)))
         service.write((json.dumps(hello, separators=(",", ":")) + "\n").encode())
         deadline = monotonic() + 10
         line = bytearray()
@@ -83,7 +83,7 @@ def connect_service(name, owner_token):
             line.extend(service.read(1, deadline))
         reply = json.loads(line)
         require(reply.get("ok") and reply["service"]["version"] == 1 and
-                set(reply["service"]["operations"]) == {READ, EXPORT}, f"Service hello refused: {reply}")
+                set(reply["service"]["operations"]) == set(operations), f"Service hello refused: {reply}")
         yield service
     finally:
         pipe.Close()

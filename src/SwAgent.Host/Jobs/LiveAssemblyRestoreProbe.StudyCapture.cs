@@ -281,7 +281,7 @@ internal sealed partial class LiveAssemblyRestoreProbe
     }
 
     internal static JsonObject ContinueRetainedStudy(ISldWorks app, FixtureGeneration generation, string manifest, bool edit,
-        string? expectedHash, CancellationToken cancel)
+        string? expectedHash, CancellationToken cancel, PublicStudyCaptureProbe.Request? inspect = null)
     {
         var runFolder = Path.GetDirectoryName(manifest);
         var fixture = runFolder is null ? null : Path.GetDirectoryName(runFolder);
@@ -322,6 +322,9 @@ internal sealed partial class LiveAssemblyRestoreProbe
             "The exact visible disposable assembly is unavailable.");
         cancel.ThrowIfCancellationRequested();
         pinned.RequireCurrent();
+        if (inspect is not null)
+            return PublicStudyCaptureProbe.Observe(inspect, @"C:\SwAgentSpikes\fixtures", generation.Pid,
+                generation.Started.UtcTicks, original, cancel);
         if (!edit)
         {
             foreach (var source in sourcePaths)

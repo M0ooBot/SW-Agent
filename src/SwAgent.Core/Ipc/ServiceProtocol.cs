@@ -51,6 +51,12 @@ public static class ServiceProtocol
     /// <summary>Exports a supported open part through the user's confirmation and backup gate.</summary>
     public const string ExportOpenPartStep = "exportOpenPartStep";
 
+    /// <summary>Captures a qualified live assembly as an independently verified native study copy.</summary>
+    public const string CaptureStudy = "captureStudy";
+
+    /// <summary>Produces a verified STEP and companion from an authorized native capture.</summary>
+    public const string RebuildStudyVariant = "rebuildStudyVariant";
+
     internal static bool IsIdentifier(string? value) => value is { Length: > 0 and <= 128 } &&
         value.All(character => char.IsAsciiLetterOrDigit(character) || character is '-' or '_' or '.');
 

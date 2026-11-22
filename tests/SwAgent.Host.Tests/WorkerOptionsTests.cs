@@ -118,6 +118,20 @@ public sealed class WorkerOptionsTests
     }
 
     [Fact]
+    public void A_study_worker_in_any_build_requires_one_exact_owned_process_generation()
+    {
+        var owned = new InstanceRef(4242, DateTimeOffset.UnixEpoch);
+        var selection = new SelectionMessage([], AllowedOnly: [owned]).ToCommandLine();
+        var options = WorkerOptions.Parse(["--pipe", Pipe, "--slot", "study", "--selection", selection], testSwitchesAllowed: false);
+        Assert.Equal(SlotId.Study, options.Slot);
+        Assert.Equal(owned, Assert.Single(options.Selection.AllowedOnly!));
+
+        var ambiguous = new SelectionMessage([], AllowedOnly: [owned, owned with { Start = owned.Start.AddTicks(1) }]).ToCommandLine();
+        Assert.Throws<ArgumentException>(() =>
+            WorkerOptions.Parse(["--pipe", Pipe, "--slot", "study", "--selection", ambiguous], testSwitchesAllowed: false));
+    }
+
+    [Fact]
     public void Test_slots_and_allow_lists_are_debug_only()
     {
         var allowNone = new SelectionMessage([], AllowedOnly: []).ToCommandLine();

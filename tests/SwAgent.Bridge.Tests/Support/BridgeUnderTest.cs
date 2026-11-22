@@ -44,6 +44,10 @@ internal sealed record BridgeSetup
     /// <summary>The user slot's fake worker arguments.</summary>
     public IReadOnlyList<string> WorkerArgs { get; init; } = [];
 
+    public IReadOnlyList<string>? StudyWorkerArgs { get; init; }
+
+    public Func<DataRoot, ToolResult, ToolResult>? StudyOutcome { get; init; }
+
     /// <summary>Whether workers may be killed (the product's setting; off by default in these tests).</summary>
     public bool KillEnabled { get; init; }
 
@@ -85,6 +89,7 @@ internal sealed record BridgeSetup
 internal sealed class BridgeUnderTest : IAsyncDisposable
 {
     private readonly TempFolder _temp = new();
+    private readonly InstanceSlot? _study;
 
     private BridgeUnderTest(BridgeSetup setup)
     {
@@ -103,6 +108,12 @@ internal sealed class BridgeUnderTest : IAsyncDisposable
                 args = [.. args, "--fake-loaded-backups", DataRoot.BackupsDir];
             var options = shape(FakeWorkers.Options(setup.KillEnabled, [.. args, "--fake-starts", StartsFile]));
             return options with { Launch = options.Launch with { Slot = slot } };
+        }
+        if (setup.StudyWorkerArgs is { } studyArguments)
+        {
+            var studyConfig = new SlotConfig(SlotId.Study, Options(SlotId.Study, studyArguments));
+            _study = new InstanceSlot(studyConfig, DataRoot, null, Log, setup.Time, new ResultCut(DataRoot.ResultsDir, null), null,
+                new SchedulerOptions(setup.QueueWait, TimeSpan.FromHours(1), TimeSpan.FromMilliseconds(50)), null, (_, _) => true);
         }
         setup.BeforeStart?.Invoke(DataRoot); // before the host: it reads settings.json when it is built
         Knowledge = new KnowledgeService(DataRoot, null);
@@ -128,6 +139,11 @@ internal sealed class BridgeUnderTest : IAsyncDisposable
             WriteApprovalPresenter = setup.WriteApprovalPresenter,
             WriteApprovalTimeout = setup.WriteApprovalTimeout,
             OpenStepProbeTarget = setup.OpenStepProbeTarget,
+            StudyExecutor = _study is { } worker ? async (_, _, dispatch, _, cancel) =>
+            {
+                var result = await dispatch(worker, worker.Supervisor.Snapshot().Attached!, cancel).ConfigureAwait(false);
+                return setup.StudyOutcome?.Invoke(DataRoot, result) ?? result;
+            } : null,
             PinRefused = setup.PinRefused,
             IsRunning = setup.IsRunning ?? ((_, _) => true),
             Windows = setup.Windows ?? new FakeWindows(),
@@ -200,6 +216,12 @@ internal sealed class BridgeUnderTest : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(setup);
         var bridge = new BridgeUnderTest(setup);
+        if (bridge._study is { } study)
+        {
+            study.Start();
+            await FakeWorkers.Until(() => study.Supervisor.Snapshot() is { State: BridgeState.Ready, Attached: not null },
+                TimeSpan.FromSeconds(15), "the dedicated fake study worker to attach");
+        }
         _ = bridge.Host.Start();
         await FakeWorkers.Until(() => bridge.Host.Slots.All.All(s => s.Supervisor.Snapshot().State == BridgeState.Ready), TimeSpan.FromSeconds(30), "every slot's worker to be ready");
         await FakeWorkers.Until(() => bridge.Knowledge.Problem != KnowledgeService.LoadingProblem, TimeSpan.FromSeconds(30), "the knowledge queue's first operation");
@@ -249,6 +271,8 @@ internal sealed class BridgeUnderTest : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         await Host.DisposeAsync();
+        if (_study is { } study)
+            await study.DisposeAsync();
         _temp.Dispose();
     }
 

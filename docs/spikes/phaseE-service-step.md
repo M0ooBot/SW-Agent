@@ -9,7 +9,7 @@ document over the public service pipe, then refused export before preflight with
 `bridge_unavailable`. The gate still qualifies SP0 (`34.0.0`) in ordinary builds.
 The installed host could not test that SP0 path live.
 
-## SP1.1 opt-in and result
+## Initial SP1.1 opt-in experiment
 
 Build Debug `src/SwAgent.Smoke/SwAgent.Smoke.csproj` with both
 `-p:EnableHoldOffProbe=true` and `-p:EnableOpenStepSp11Probe=true`. Run
@@ -107,15 +107,57 @@ once for a matching original approval. Changing the original path or the
 directory identity in separate trials kept the restore pending with zero
 recovery dispatches.
 [Interrupted restore regression](../../tests/SwAgent.Bridge.Tests/Jobs/ServiceRestoreRestartTests.cs)
-The live restart trials above interrupt the forward export. The corresponding
-interrupted-restore fault trial remains open. A first linked restore retains
-its backups without offering an unsupported automatic redo on SP1.1.
+Those initial live restart trials interrupted the forward export. The stock
+Release trial below also interrupts a first linked restore. The linked restore
+retains its backups and exposes no automatic redo on SP1.1.
 
-SP1.1 remains an explicit Debug qualification. The live tests used the guarded
-Debug approval path. The ordinary Release executable refused the isolated
-instance switch, and its service admission tests refused SP1.1 and SP1.2.
-Qualifying SP1.1 for Release still requires an isolated ordinary-build run
-through approval, restore and recovery. Native, closed-source, package and
-other E2 writes retain their established qualification. The installed Sim
-workflow and [study-slot experiments](phaseE-study-slot.md) have separate
-acceptance cases.
+## Stock Release on exact SP1.1
+
+The ordinary, no-switch Release bridge bound the disposable default profile to
+SOLIDWORKS 2026 SP1.1 PID 60260, UTC start ticks 639309149794154840. The public
+service read the dirty part and the actual armed WPF controls approved Create
+STEP, Replace STEP and Restore STEP. The client reconnected while confirming and
+after completion and recovered the same service job, change and result. Three
+polls at one-second intervals caused zero new worker dispatches.
+
+| Control | Result |
+|---|---|
+| Create | `c_01M80MVPC25Z4TJWRHGS7FT6T3` verified in 23.018 seconds of worker act time. Open CASCADE independently imported one valid solid at 124,859.42477796077 mm³. SolidWorks measured 124,859.42477796078 mm³ from the live part. |
+| Replace | `c_01M80MWNMFMHE268SW3AQ2G1WX` verified in 28.495 seconds of worker act time. The distinct seed backup matched SHA-256 `9ED6D22E6DC5A10B19F1C6BFB469CAAC2B6DE161ADFFEC73BBD9B5A73FC4AC22`. |
+| First linked restore | `c_01M80MXTZVP8FG9MH0D0BK55YM` verified in 0.493 seconds of worker act time. The approved plan recorded the original Replace service job and change and restored the exact seed bytes. The linked change retained backups and rejected a second undo. |
+
+The original remained dirty at 22 mm in `Default`, stamp 158. Saved source and
+backup SHA-256 matched. Independent cleanup reopened the source clean at
+25 mm and verified an empty disposable process. The Windows workspace retains
+the approval and service receipts in `work/e3-live-evidence/release-public-step-07.json`
+and the geometry in `work/e3-live-evidence/release-public-step-07.step`.
+
+A second stock run used the same public protocol and armed WPF controls on
+SolidWorks PID 36316, UTC start ticks 639309151170409962. The external harness
+checked executable paths and process start times, suspended only the disposable
+bridge after durable Acting, and checked that the worker reached Published with
+the exact STEP bytes before stopping the bridge. Each stopped bridge's worker
+exited with it. Neither change had crossed the durable Verifying boundary.
+The same SolidWorks process remained attached after each bridge restart.
+
+| Restart control | Result |
+|---|---|
+| Lost forward reply | `c_01M80N1ZK6NJ89J7K65T87BH50` archived the unverified STEP and made the original destination vacant. Resubmission returned the same service job and change with `bridge_restarted` and recovery stage `restored`. |
+| Interrupted first linked restore | `c_01M80N45VSNZC97QBGM09680YV` carried the signed origin `j_01M80N2QXBGMYTTQ6QAKSTJTA9`. Recovery restored the output's exact verified forward bytes and returned `bridge_restarted` with recovery stage `restored` and no redo route. |
+
+Each history contains one Acting boundary and no Verifying boundary. The
+fixture again retained 22 mm live and 25 mm saved geometry. The Windows
+workspace retains the complete fault evidence in
+`work/e3-live-evidence/release-public-step-08.json`.
+
+An earlier Release replacement reached Verifying just before the generic
+30-second compute deadline stopped the worker. The fixed SP1.1 service forward
+operation now has a 60-second compute budget for the native copy, STEP SaveAs
+and verification. The exact service job and approved profile qualify SP1.1
+for the forward export and first linked restore. Typed recovery additionally
+requires the original SolidWorks process generation and matching output
+locator. Legacy untyped approvals still require the Debug opt-in and the
+explicit fixture process binding. The existing native, closed-source, package
+and other E2 qualification gates are unchanged. The installed Sim workflow
+and [study-slot experiments](phaseE-study-slot.md) have separate acceptance
+cases.

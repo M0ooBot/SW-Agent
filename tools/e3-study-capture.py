@@ -5,6 +5,7 @@ import argparse
 from contextlib import ExitStack
 from hashlib import sha256
 import json
+import os
 from pathlib import Path, PureWindowsPath
 from runpy import run_path
 from subprocess import run
@@ -12,6 +13,8 @@ from time import monotonic
 
 
 def to_wsl_path(path):
+    if os.name == "nt":
+        return Path(path)
     return Path(run(["wslpath", "-u", path], check=True, capture_output=True, text=True).stdout.strip())
 
 

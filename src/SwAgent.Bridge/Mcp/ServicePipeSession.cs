@@ -14,11 +14,12 @@ namespace SwAgent.Bridge.Mcp;
 
 /// <summary>Serves only the CAD operations negotiated for the app connection.</summary>
 internal sealed class ServicePipeSession(ClientJobLedger ledger, JobScheduler scheduler, ChangeHistory changes,
-    WriteAdmission writes, IBridgeLog log, Action called)
+    WriteAdmission writes, StudyVariantAdmission studyVariants, IBridgeLog log, Action called)
 {
     private static readonly JsonElement OpenDocumentsQuery = JsonElement.Parse("""{"code":"OpenDocuments()"}""");
 
-    private static readonly string[] SupportedOperations = [ServiceProtocol.ListOpenDocuments, ServiceProtocol.ExportOpenPartStep];
+    private static readonly string[] SupportedOperations = [ServiceProtocol.ListOpenDocuments, ServiceProtocol.ExportOpenPartStep,
+        ServiceProtocol.CaptureStudy, ServiceProtocol.RebuildStudyVariant];
 
     internal static ServiceClientAgreement? Negotiate(ServiceClientRegistration registration)
     {
@@ -94,12 +95,15 @@ internal sealed class ServicePipeSession(ClientJobLedger ledger, JobScheduler sc
         if (!client.Agreement.Operations.Contains(message.Operation, StringComparer.Ordinal))
             return ToolResult.Failure(ErrorCode.InvalidArgument, "The operation was not negotiated for this connection.");
 
+        var slot = message.Operation == ServiceProtocol.RebuildStudyVariant ? SlotId.Study : SlotId.User;
         var request = new ClientJobRequest(client.OwnerKey, message.RequestKey, message.Operation, message.Input,
-            SlotId.User, message.InitiatingSessionId, message.StudyId, client.Name);
+            slot, message.InitiatingSessionId, message.StudyId, client.Name);
         return message.Operation switch
         {
             ServiceProtocol.ListOpenDocuments => SubmitRead(request),
             ServiceProtocol.ExportOpenPartStep => SubmitExport(request),
+            ServiceProtocol.CaptureStudy => SubmitCapture(request),
+            ServiceProtocol.RebuildStudyVariant => SubmitVariant(request),
             _ => ToolResult.Failure(ErrorCode.InvalidArgument, "The service operation is unavailable."),
         };
     }
@@ -130,9 +134,9 @@ internal sealed class ServicePipeSession(ClientJobLedger ledger, JobScheduler sc
             if (request.Input.EnumerateObject().Count() != 3)
                 return ToolResult.Failure(ErrorCode.InvalidArgument, "exportOpenPartStep requires exactly source, outputFolder, and fileName.");
 
-            var source = RequiredText(request.Input, "source", 32_767);
-            var folder = RequiredText(request.Input, "outputFolder", 32_767);
-            var fileName = RequiredText(request.Input, "fileName", 255);
+            var source = RequiredText(request, "source", 32_767);
+            var folder = RequiredText(request, "outputFolder", 32_767);
+            var fileName = RequiredText(request, "fileName", 255);
             var fixedSnippet = new JsonObject
             {
                 ["purpose"] = "Export the live SolidWorks part to STEP for the requesting service.",
@@ -150,15 +154,51 @@ internal sealed class ServicePipeSession(ClientJobLedger ledger, JobScheduler sc
             return ToolResult.Failure(ErrorCode.InvalidArgument, ex.Message);
         }
 
-        return Receipt(ledger.SubmitWrite(request, writes, scope, snippet));
+        return Receipt(ledger.SubmitWrite(request, (id, change) => writes.StartServiceExport(id, change, request, scope, snippet)));
     }
 
-    private static string RequiredText(JsonElement input, string name, int limit)
+    private ToolResult SubmitCapture(ClientJobRequest request)
     {
-        if (input.TryGetProperty(name, out var property) && property.ValueKind == JsonValueKind.String &&
+        try
+        {
+            var hasAuthorization = request.Input.TryGetProperty("authorizeVariants", out var authorization);
+            if (request.StudyId is null || request.Input.EnumerateObject().Count() != (hasAuthorization ? 3 : 2) ||
+                (hasAuthorization && authorization.ValueKind is not (JsonValueKind.True or JsonValueKind.False)))
+                return ToolResult.Failure(ErrorCode.InvalidArgument,
+                    "captureStudy requires studyId, source, runFolder, and accepts an optional authorizeVariants boolean.");
+            var source = RequiredText(request, "source", 32_767);
+            var runFolder = RequiredText(request, "runFolder", 32_767);
+            StudyCapturePreflightRequest.ValidatePaths(source, runFolder);
+            return Receipt(ledger.SubmitWrite(request, (id, change) => writes.StartServiceCapture(id, change, request, source, runFolder,
+                authorizeVariants: authorization.ValueKind == JsonValueKind.True)));
+        }
+        catch (ArgumentException ex)
+        {
+            return ToolResult.Failure(ErrorCode.InvalidArgument, ex.Message);
+        }
+    }
+
+    private ToolResult SubmitVariant(ClientJobRequest request)
+    {
+        if (request.StudyId is null)
+            return ToolResult.Failure(ErrorCode.InvalidArgument, "rebuildStudyVariant requires a studyId.");
+        try
+        {
+            var input = StudyVariantInput.Parse(request.Input);
+            return Receipt(ledger.SubmitStudy(request, (id, change, cancel) => studyVariants.RunAsync(request, input, id, change, cancel)));
+        }
+        catch (Exception error) when (error is ArgumentException or JsonException)
+        {
+            return ToolResult.Failure(ErrorCode.InvalidArgument, error.Message);
+        }
+    }
+
+    private static string RequiredText(ClientJobRequest request, string name, int limit)
+    {
+        if (request.Input.TryGetProperty(name, out var property) && property.ValueKind == JsonValueKind.String &&
             property.GetString() is { } value && value.Length <= limit && !string.IsNullOrWhiteSpace(value))
             return value;
-        throw new ArgumentException($"exportOpenPartStep requires a nonempty {name} string of at most {limit} characters.");
+        throw new ArgumentException($"{request.Operation} requires a nonempty {name} string of at most {limit} characters.");
     }
 
     private static ToolResult Receipt(ClientJobReceipt job)

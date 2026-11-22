@@ -1,13 +1,18 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using SwAgent.Bridge.Jobs;
 using SwAgent.Bridge.Tests.Support;
+using SwAgent.Bridge.Tools;
 using SwAgent.Bridge.Worker;
 using SwAgent.Core;
+using SwAgent.Core.Errors;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Jobs;
 using SwAgent.Core.Paths;
+using SwAgent.Study;
 using SwAgent.Tests.Shared;
+using SwAgent.Win32.Files;
 using Xunit;
 
 namespace SwAgent.Bridge.Tests.Pipes;
@@ -30,9 +35,6 @@ public sealed class ServiceClientPipeTests
         var unsupportedOperation = await ExchangeHelloAsync(bridge, registration with { Operations = ["exportStep"] });
         Assert.False(unsupportedOperation.Ok);
         Assert.Null(unsupportedOperation.Service);
-        var unsupportedCapture = await ExchangeHelloAsync(bridge, registration with { Operations = ["captureStudy"] });
-        Assert.False(unsupportedCapture.Ok);
-        Assert.Null(unsupportedCapture.Service);
 
         await using var service = await ConnectAsync(bridge, registration with
         {
@@ -74,6 +76,579 @@ public sealed class ServiceClientPipeTests
         Assert.False(Directory.Exists(bridge.DataRoot.ClientJobsDir));
         Assert.DoesNotContain(bridge.Log.Lines, line => line.StartsWith("job.queued ", StringComparison.Ordinal));
     }
+
+    [Fact]
+    public async Task Capture_requires_exact_input_and_returns_a_durable_refusal_without_a_qualified_worker()
+    {
+        using var temp = new TempFolder();
+        var setup = new BridgeSetup { ExistingDataRoot = new DataRoot(temp.Path), InstallPackage = false };
+        var registration = Registration() with { Operations = [ServiceProtocol.CaptureStudy] };
+        var submission = new ServiceSubmitMessage("capture-001", ServiceProtocol.CaptureStudy,
+            JsonSerializer.SerializeToElement(new { source = @"C:\Work\master.sldasm", runFolder = @"C:\Work\run" }),
+            "agent-session", "study-001");
+        JobId id;
+        await using (var bridge = await BridgeUnderTest.StartAsync(setup))
+        {
+            await using var service = await ConnectAsync(bridge, registration);
+            var missingStudy = await RequestAsync(service, submission with { StudyId = null }, Ct);
+            Assert.Equal("invalid_argument", missingStudy.GetProperty("error").GetProperty("code").GetString());
+            Assert.False(Directory.Exists(bridge.DataRoot.ClientJobsDir));
+
+            var refused = await RequestAsync(service, submission, Ct);
+            id = JobId.Parse(refused.GetProperty("id").GetString()!);
+            Assert.Equal("done", refused.GetProperty("state").GetString());
+            Assert.False(refused.GetProperty("outcome").GetProperty("ok").GetBoolean());
+            Assert.DoesNotContain(bridge.Log.Lines, row => row.StartsWith("job.queued ", StringComparison.Ordinal));
+        }
+
+        await using var restarted = await BridgeUnderTest.StartAsync(setup);
+        await using var restored = await ConnectAsync(restarted, registration);
+        var duplicate = await RequestAsync(restored, submission, Ct);
+        Assert.Equal(id.Value, duplicate.GetProperty("id").GetString());
+        var polled = await RequestAsync(restored, new ServicePollMessage(id), Ct);
+        Assert.Equal(duplicate.GetRawText(), polled.GetRawText());
+        var conflict = await RequestAsync(restored, submission with { StudyId = "other-study" }, Ct);
+        Assert.Equal("invalid_argument", conflict.GetProperty("error").GetProperty("code").GetString());
+        Assert.DoesNotContain(restarted.Log.Lines, row => row.StartsWith("job.queued ", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("34.0.0", "bridge_unavailable")]
+    [InlineData("34.1.2", "bridge_unavailable")]
+    [InlineData("34.1.1", "preflight_failed")]
+    public async Task Capture_refuses_other_revisions_and_unqualified_native_shapes_before_approval(string revision, string expected)
+    {
+        var presenter = new ServiceExportApproval();
+        await using var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup
+        {
+            InstallPackage = false,
+            WorkerArgs = ["--fake-attached", "4242", "--fake-revision", revision, "--fake-study-capture", "ineligible"],
+            WriteApprovalPresenter = presenter,
+        });
+        await WaitForWriteWorker(bridge);
+        await using var service = await ConnectAsync(bridge, Registration() with { Operations = [ServiceProtocol.CaptureStudy] });
+        var submission = new ServiceSubmitMessage("unqualified", ServiceProtocol.CaptureStudy,
+            JsonSerializer.SerializeToElement(new { source = @"C:\Work\master.sldasm", runFolder = @"C:\Work\run" }), StudyId: "study-001");
+        var receipt = await RequestAsync(service, submission, Ct);
+        var id = JobId.Parse(receipt.GetProperty("id").GetString()!);
+        using var limit = Deadline(Ct);
+        var outcome = await ServiceOutcome(service, id, limit.Token);
+        Assert.Equal(expected, outcome.GetProperty("error").GetProperty("code").GetString());
+        Assert.False(presenter.Shown.Task.IsCompleted);
+        Assert.DoesNotContain(bridge.Log.Lines, line => line.StartsWith("job.queued ", StringComparison.Ordinal) &&
+            line.Contains(StudyCaptureActRequest.Tool, StringComparison.Ordinal));
+        if (revision != "34.1.1")
+            Assert.DoesNotContain(bridge.Log.Lines, line => line.StartsWith("job.queued ", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("ok", "ok")]
+    [InlineData("published", "ok")]
+    [InlineData("missing", "partial")]
+    [InlineData("malformed-identity", "partial")]
+    [InlineData("malformed-leaves", "partial")]
+    public async Task Capture_requires_confirmation_and_reconciles_only_a_verified_publication(string mode, string expected)
+    {
+        var presenter = new ServiceExportApproval();
+        await using var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup
+        {
+            InstallPackage = false,
+            WorkerArgs = ["--fake-attached", "4242", "--fake-revision", "34.1.1", "--fake-study-capture", mode],
+            WriteApprovalPresenter = presenter,
+        });
+        await WaitForWriteWorker(bridge);
+        var registration = Registration() with { Operations = [ServiceProtocol.CaptureStudy] };
+        await using var service = await ConnectAsync(bridge, registration);
+        var submission = new ServiceSubmitMessage("capture-002", ServiceProtocol.CaptureStudy,
+            JsonSerializer.SerializeToElement(new
+            {
+                source = @"C:\Work\master.sldasm",
+                runFolder = @"C:\Work\run",
+                authorizeVariants = mode.StartsWith("malformed-", StringComparison.Ordinal),
+            }),
+            "agent-session", "study-001");
+        var submitted = await RequestAsync(service, submission, Ct);
+        var jobId = JobId.Parse(submitted.GetProperty("id").GetString()!);
+        var changeId = submitted.GetProperty("changeId").GetString()!;
+        using var limit = Deadline(Ct);
+        var review = await presenter.Shown.Task.WaitAsync(limit.Token);
+        Assert.Equal("Capture study copy", review.Action);
+        Assert.Equal(@"C:\Work\run", review.Destination);
+        Assert.Equal(4, review.Paths.Length);
+        Assert.Contains(registration.Name, review.Owner, StringComparison.Ordinal);
+        Assert.Contains("study-001", review.Owner, StringComparison.Ordinal);
+        Assert.Equal(ChangeStage.Confirming, bridge.Host.Changes.Find(changeId)!.Stage);
+        presenter.Response.SetResult(true);
+
+        var outcome = await ServiceOutcome(service, jobId, limit.Token);
+        Assert.Equal(expected, outcome.GetProperty("outcome").GetString());
+        if (expected == "ok")
+        {
+            Assert.Equal(jobId.Value, outcome.GetProperty("serviceJobId").GetString());
+            Assert.Equal("study-001", outcome.GetProperty("studyId").GetString());
+            Assert.Equal(@"C:\Work\run\capture.json", outcome.GetProperty("manifest").GetString());
+        }
+        else
+        {
+            Assert.False(outcome.GetProperty("ok").GetBoolean());
+            Assert.False(outcome.TryGetProperty("manifest", out _));
+        }
+        var record = bridge.Host.Changes.Find(changeId)!;
+        Assert.Contains(record.Stages, step => step.Stage == ChangeStage.Acting);
+        Assert.Contains(record.Stages, step => step.Stage == ChangeStage.Verifying);
+        Assert.Equal(mode != "ok", record.Stages.Any(step => step.Stage == ChangeStage.NeedsRecovery));
+        Assert.False(record.UndoAvailable);
+        var duplicate = await RequestAsync(service, submission, Ct);
+        Assert.Equal(outcome.GetRawText(), duplicate.GetProperty("outcome").GetRawText());
+    }
+
+    [Theory]
+    [InlineData(true, "recovery-only", "ok")]
+    [InlineData(false, "recovery-only", "partial")]
+    [InlineData(true, "", "needs_recovery")]
+    [InlineData(true, "held-modal", "ok")]
+    [InlineData(true, "verify-loss", "ok")]
+    public async Task Restart_reconciles_capture_without_repeating_act_and_requires_the_verification_boundary(
+        bool verifying, string recoveryMode, string expected)
+    {
+        const string source = @"C:\Work\master.sldasm";
+        const string runFolder = @"C:\Work\run";
+        var registration = Registration() with { Operations = [ServiceProtocol.CaptureStudy] };
+        var submission = new ServiceSubmitMessage("capture-restart", ServiceProtocol.CaptureStudy,
+            JsonSerializer.SerializeToElement(new { source, runFolder }), StudyId: "study-001");
+        var jobId = JobId.New();
+        var changeId = "c_" + jobId.Value[2..];
+        var windows = new FakeWindows();
+        await using var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup
+        {
+            InstallPackage = false,
+            WorkerArgs = recoveryMode switch
+            {
+                "" => [],
+                "held-modal" => ["--fake-attached", "4242", "--fake-study-capture", recoveryMode],
+                _ => ["--fake-study-capture", recoveryMode],
+            },
+            Windows = windows,
+            IsRunning = (_, _) => true,
+            BeforeStart = data =>
+            {
+                var key = Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(
+                    registration.Name + ":" + registration.OwnerToken)));
+                var job = new ClientJobRequest(key, submission.RequestKey, submission.Operation, submission.Input,
+                    SlotId.User, null, submission.StudyId, registration.Name);
+                Directory.CreateDirectory(data.ClientJobsDir);
+                File.WriteAllBytes(Path.Combine(data.ClientJobsDir, jobId.Value + ".json"),
+                    JsonSerializer.SerializeToUtf8Bytes(new { id = jobId, request = job, changeId }, JsonSerializerOptions.Web));
+
+                var instance = new InstanceRef(4242, DateTimeOffset.UnixEpoch);
+                var owner = new ChangeOwner("service:" + jobId.Value, registration.Name,
+                    new ServiceJobAttribution(registration.Name, null, submission.StudyId, jobId.Value), jobId);
+                var sha = new string('A', 64);
+                var inspection = new StudyCaptureInspection(instance, runFolder, new(1, 2, 3),
+                    [
+                        new(source, new(new(1, 2, 4), 10, sha), false, 1, sha),
+                        new(@"C:\Work\child.sldprt", new(new(1, 2, 5), 10, sha), true, 2, sha),
+                        new(@"C:\Work\sibling.sldprt", new(new(1, 2, 6), 10, sha), false, 3, sha),
+                    ], sha);
+                var approval = new StudyCaptureActRequest(changeId, owner.SessionId, Guid.NewGuid().ToString("N"),
+                    "", inspection, jobId, registration.Name, submission.StudyId!);
+                approval = approval with { PlanHash = approval.ComputePlanHash() };
+                var changes = new ChangeHistory(data.ChangesDir, TimeProvider.System);
+                Assert.True(changes.TryAdmit(owner, new ChangeInstance(instance.Pid, instance.Start), submission.Operation,
+                    "Interrupted capture", submission.Input, out _, reservedId: changeId));
+                changes.Advance(changeId, ChangeStage.Queued, ChangeStage.Preflight);
+                changes.Advance(changeId, ChangeStage.Preflight, ChangeStage.Confirming, approval.ToPayload());
+                changes.Advance(changeId, ChangeStage.Confirming, ChangeStage.Backup);
+                changes.Advance(changeId, ChangeStage.Backup, ChangeStage.Acting);
+                if (verifying)
+                    changes.Advance(changeId, ChangeStage.Acting, ChangeStage.Verifying);
+            },
+        });
+
+        await using var service = await ConnectAsync(bridge, registration);
+        var duplicate = await RequestAsync(service, submission, Ct);
+        Assert.Equal(jobId.Value, duplicate.GetProperty("id").GetString());
+        using var limit = Deadline(Ct);
+        if (recoveryMode == "held-modal")
+        {
+            await FakeWorkers.Until(() => bridge.Log.Lines.Any(line => line.StartsWith("job.dispatched ", StringComparison.Ordinal) &&
+                line.Contains(StudyCaptureRecoveryRequest.Tool, StringComparison.Ordinal)), TimeSpan.FromSeconds(5), "the first capture verifier");
+            windows.Dialog(4242, "Pending SolidWorks dialog");
+            await FakeWorkers.Until(() => bridge.Host.Supervisor.Snapshot().ModalDialog is not null,
+                TimeSpan.FromSeconds(5), "the verifier scheduling modal");
+            await Task.Delay(TimeSpan.FromSeconds(3), limit.Token);
+            var pending = await RequestAsync(service, new ServicePollMessage(jobId), limit.Token);
+            Assert.Equal("needs_recovery", pending.GetProperty("state").GetString());
+            Assert.Equal(JsonValueKind.Null, pending.GetProperty("outcome").ValueKind);
+            windows.Close(4242);
+        }
+        if (recoveryMode.Length == 0)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(6), limit.Token);
+            var pending = await RequestAsync(service, new ServicePollMessage(jobId), limit.Token);
+            Assert.Equal("needs_recovery", pending.GetProperty("state").GetString());
+            Assert.Equal(JsonValueKind.Null, pending.GetProperty("outcome").ValueKind);
+            Assert.DoesNotContain(bridge.Log.Lines, line => line.StartsWith("job.queued ", StringComparison.Ordinal));
+            return;
+        }
+        var outcome = await ServiceOutcome(service, jobId, limit.Token);
+        Assert.Equal(expected, outcome.GetProperty("outcome").GetString());
+        Assert.Equal(verifying, outcome.TryGetProperty("captureSha256", out _));
+        var final = bridge.Host.Changes.Find(changeId)!;
+        Assert.Contains(final.Stages, step => step.Stage == ChangeStage.NeedsRecovery);
+        Assert.False(final.UndoAvailable);
+        var recoveryDispatches = bridge.Log.Lines.Where(line => line.StartsWith("job.dispatched ", StringComparison.Ordinal) &&
+            line.Contains(StudyCaptureRecoveryRequest.Tool, StringComparison.Ordinal));
+        Assert.Equal(recoveryMode is "held-modal" or "verify-loss" ? 2 : 1, recoveryDispatches.Count());
+        Assert.DoesNotContain(bridge.Log.Lines, line => line.StartsWith("job.queued ", StringComparison.Ordinal) &&
+            line.Contains(StudyCaptureActRequest.Tool, StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Variant_requires_same_owner_study_and_authorized_fingerprint_and_uses_only_the_study_slot(bool authorize)
+    {
+        using var temp = new TempFolder();
+        var presenter = new ServiceExportApproval();
+        var setup = new BridgeSetup
+        {
+            ExistingDataRoot = new DataRoot(temp.Path),
+            InstallPackage = false,
+            WorkerArgs = ["--fake-attached", "4242", "--fake-revision", "34.1.1", "--fake-study-capture", "ok"],
+            StudyWorkerArgs = ["--fake-attached", "5555", "--fake-revision", "34.1.1", "--fake-study-variant", "ok-and-hold"],
+            WriteApprovalPresenter = presenter,
+        };
+        var registration = Registration() with { Operations = [ServiceProtocol.CaptureStudy, ServiceProtocol.RebuildStudyVariant] };
+        ServiceSubmitMessage submittedVariant;
+        JobId variantId;
+        JsonElement outcome;
+        StudyVariantRequest? admitted = null;
+        await using (var bridge = await BridgeUnderTest.StartAsync(setup))
+        {
+            await WaitForWriteWorker(bridge);
+            await using var service = await ConnectAsync(bridge, registration);
+            var capture = new ServiceSubmitMessage("capture-for-variant", ServiceProtocol.CaptureStudy,
+                JsonSerializer.SerializeToElement(new
+                {
+                    source = @"C:\Work\master.sldasm",
+                    runFolder = @"C:\Work\run",
+                    authorizeVariants = authorize,
+                }), StudyId: "study-001");
+            var captureSubmitted = await RequestAsync(service, capture, Ct);
+            var captureId = JobId.Parse(captureSubmitted.GetProperty("id").GetString()!);
+            using var limit = Deadline(Ct);
+            var review = await presenter.Shown.Task.WaitAsync(limit.Token);
+            Assert.Equal(authorize, review.Purpose.Contains("Allow this client and study", StringComparison.Ordinal));
+            presenter.Response.SetResult(true);
+            var captured = await ServiceOutcome(service, captureId, limit.Token);
+            Assert.True(captured.GetProperty("ok").GetBoolean(), captured.GetRawText());
+            Assert.Equal(authorize, captured.GetProperty("authorizeVariants").GetBoolean());
+
+            var input = new StudyVariantInput(captureId, captured.GetProperty("captureSha256").GetString()!, "captured-first.sldprt",
+                .04, new("plane", "firewall", StudyAircraftDatum.FirewallBox, [20, 10, 0]), ["base-cap-near"]);
+            submittedVariant = new ServiceSubmitMessage("variant", ServiceProtocol.RebuildStudyVariant,
+                input.ToPayload(), "agent-session", capture.StudyId);
+            var variantSubmitted = await RequestAsync(service, submittedVariant, Ct);
+            variantId = JobId.Parse(variantSubmitted.GetProperty("id").GetString()!);
+            Assert.Equal("study", variantSubmitted.GetProperty("slot").GetString());
+            outcome = await ServiceOutcome(service, variantId, limit.Token);
+            Assert.Equal(authorize, outcome.GetProperty("ok").GetBoolean());
+            if (authorize)
+            {
+                var variantChange = outcome.GetProperty("changeId").GetString()!;
+                Assert.Equal(captureSubmitted.GetProperty("changeId").GetString(), outcome.GetProperty("captureChangeId").GetString());
+                Assert.Null(bridge.Host.Changes.Find(variantChange));
+                var recorded = bridge.Host.StudyChanges.Find(variantChange)!;
+                Assert.Equal(5555, recorded.Instance.Pid);
+                admitted = StudyVariantRequest.Parse(recorded.Approval!.Value);
+            }
+            else
+                Assert.Equal("stale_change", outcome.GetProperty("error").GetProperty("code").GetString());
+
+            foreach (var denied in new[]
+            {
+                submittedVariant with { RequestKey = "other-study", StudyId = "study-002" },
+                submittedVariant with { RequestKey = "wrong-hash", Input = (input with { CaptureSha256 = new string('A', 64) }).ToPayload() },
+                submittedVariant with { RequestKey = "wrong-part", Input = (input with { PartLeaf = "child.sldprt" }).ToPayload() },
+            })
+                await AssertRefused(service, denied);
+
+            await using var foreign = await ConnectAsync(bridge, Registration() with { Operations = [ServiceProtocol.RebuildStudyVariant] });
+            await AssertRefused(foreign, submittedVariant with { RequestKey = "foreign-capture" });
+            var strangerCancel = await RequestAsync(foreign, new ServiceCancelMessage(variantId), Ct);
+            Assert.Equal("not_found", strangerCancel.GetProperty("error").GetProperty("code").GetString());
+
+            var dispatches = bridge.Log.Lines.Count(line => line.StartsWith("job.dispatched ", StringComparison.Ordinal) &&
+                line.Contains(StudyVariantRequest.Tool, StringComparison.Ordinal));
+            Assert.Equal(authorize ? 1 : 0, dispatches);
+            if (authorize)
+            {
+                var heldSubmit = submittedVariant with
+                {
+                    RequestKey = "hold-and-cancel",
+                    Input = (input with { PartLeaf = "captured-second.sldprt" }).ToPayload(),
+                };
+                var pending = await RequestAsync(service, heldSubmit, limit.Token);
+                var pendingId = JobId.Parse(pending.GetProperty("id").GetString()!);
+                await FakeWorkers.Until(() => bridge.Host.StudyChanges.SlotStatus?.Service?.BridgeJobId == pendingId.Value,
+                    TimeSpan.FromSeconds(10), "the study-only write to become active");
+                await using var agent = await bridge.ConnectAsync();
+                var (status, error) = await agent.CallAsync("sw_status");
+                Assert.False(error);
+                Assert.Equal(pendingId.Value, status["studyWriteChange"]!["service"]!["jobId"]!.GetValue<string>());
+                Assert.Null(status["writeChange"]);
+                var blocked = await RequestAsync(foreign, new ServiceCancelMessage(pendingId), limit.Token);
+                Assert.Equal("not_found", blocked.GetProperty("error").GetProperty("code").GetString());
+                var stopped = await RequestAsync(service, new ServiceCancelMessage(pendingId), limit.Token);
+                Assert.True(stopped.GetProperty("ok").GetBoolean());
+                var cancelled = await ServiceOutcome(service, pendingId, limit.Token);
+                Assert.Equal("verify_incomplete", cancelled.GetProperty("error").GetProperty("code").GetString());
+                Assert.Equal("cancelled", cancelled.GetProperty("interruption").GetProperty("error").GetProperty("code").GetString());
+            }
+
+            async Task AssertRefused(FramedChannel pipe, ServiceSubmitMessage denied)
+            {
+                var receipt = await RequestAsync(pipe, denied, limit.Token);
+                var id = JobId.Parse(receipt.GetProperty("id").GetString()!);
+                var refused = await ServiceOutcome(pipe, id, limit.Token);
+                Assert.Equal("stale_change", refused.GetProperty("error").GetProperty("code").GetString());
+            }
+        }
+
+        var interruptedId = JobId.New();
+        var interrupted = admitted is null ? null : admitted with { ServiceJobId = interruptedId };
+        await using var restarted = await BridgeUnderTest.StartAsync(setup with
+        {
+            StudyWorkerArgs = null,
+            BeforeStart = data =>
+            {
+                if (interrupted is not null)
+                    SeedInterruptedVariant(data, registration, interrupted);
+            },
+        });
+        await using var serviceAgain = await ConnectAsync(restarted, registration);
+        var replay = await RequestAsync(serviceAgain, submittedVariant, Ct);
+        Assert.Equal(variantId.Value, replay.GetProperty("id").GetString());
+        Assert.Equal(outcome.GetRawText(), replay.GetProperty("outcome").GetRawText());
+        if (interrupted is not null)
+        {
+            using var limit = Deadline(Ct);
+            var recovered = await ServiceOutcome(serviceAgain, interruptedId, limit.Token);
+            Assert.Equal("verify_incomplete", recovered.GetProperty("error").GetProperty("code").GetString());
+            Assert.Equal(interrupted.ChangeId, recovered.GetProperty("changeId").GetString());
+            Assert.DoesNotContain(restarted.Log.Lines, line => line.StartsWith("job.dispatched ", StringComparison.Ordinal));
+        }
+        Assert.DoesNotContain(restarted.Log.Lines, line => line.StartsWith("job.dispatched ", StringComparison.Ordinal) &&
+            line.Contains(" " + StudyVariantRequest.Tool + " ", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("committed", "ok")]
+    [InlineData("classified-preflight", "ok")]
+    [InlineData("unpublished-preflight", "preflight_failed")]
+    [InlineData("answered-preflight", "preflight_failed")]
+    [InlineData("delay", "ok")]
+    [InlineData("unpublished", "sw_lost")]
+    [InlineData("unpublished-live", "partial")]
+    [InlineData("unmarked", "partial")]
+    public async Task A_lost_variant_reply_reconciles_only_an_exact_committed_publication(string control, string expected)
+    {
+        using var temp = new TempFolder();
+        var data = new DataRoot(Path.Combine(temp.Path, "data"));
+        var runPath = Directory.CreateDirectory(Path.Combine(temp.Path, "capture")).FullName;
+        var registration = Registration() with { Operations = [ServiceProtocol.RebuildStudyVariant] };
+        var captureId = JobId.New();
+        var input = SeedAuthorizedCapture(data, registration, captureId, runPath);
+        Task? deferred = null;
+        var setup = new BridgeSetup
+        {
+            ExistingDataRoot = data,
+            InstallPackage = false,
+            IsRunning = (_, _) => control is "unpublished-live" or "answered-preflight",
+            StudyWorkerArgs = ["--fake-attached", "5555", "--fake-revision", "34.1.1", "--fake-study-variant",
+                control == "answered-preflight" ? "preflight-failed" : "ok"],
+            StudyOutcome = (_, result) =>
+            {
+                if (control == "answered-preflight")
+                    return result;
+                var history = new ChangeHistory(data.StudyChangesDir, TimeProvider.System);
+                var approval = StudyVariantRequest.Parse(history.Active()!.Approval!.Value);
+                if (control == "delay")
+                    deferred = Task.Run(async () =>
+                    {
+                        await Task.Delay(200, Ct);
+                        StageVariantPublication(data, approval, committed: true);
+                    }, Ct);
+                else if (control is "committed" or "classified-preflight" or "unmarked")
+                    StageVariantPublication(data, approval, committed: control != "unmarked");
+                var cause = control is "classified-preflight" or "unpublished-preflight" ? ErrorCode.PreflightFailed : ErrorCode.SwLost;
+                return ToolResult.Failure(cause, "The worker failed after dispatch.");
+            },
+        };
+
+        var request = new ServiceSubmitMessage("lost-variant", ServiceProtocol.RebuildStudyVariant, input.ToPayload(), StudyId: "study-proof");
+        JobId id;
+        JsonElement outcome;
+        await using (var bridge = await BridgeUnderTest.StartAsync(setup))
+        {
+            await using var service = await ConnectAsync(bridge, registration);
+            var receipt = await RequestAsync(service, request, Ct);
+            id = JobId.Parse(receipt.GetProperty("id").GetString()!);
+            using var limit = Deadline(Ct);
+            outcome = await ServiceOutcome(service, id, limit.Token);
+            if (deferred is not null)
+                await deferred;
+            Assert.Equal(expected, outcome.GetProperty("outcome").GetString());
+            if (expected == "ok")
+            {
+                Assert.True(outcome.GetProperty("recovered").GetBoolean());
+                Assert.Equal(id.Value, outcome.GetProperty("serviceJobId").GetString());
+                Assert.True(File.Exists(outcome.GetProperty("stepPath").GetString()));
+                Assert.True(File.Exists(outcome.GetProperty("manifest").GetString()));
+            }
+            else
+            {
+                Assert.False(outcome.TryGetProperty("manifest", out _));
+                Assert.False(outcome.TryGetProperty("stepPath", out _));
+            }
+            Assert.Single(bridge.Log.Lines, line => line.StartsWith("job.dispatched ", StringComparison.Ordinal) &&
+                line.Contains(" " + StudyVariantRequest.Tool + " ", StringComparison.Ordinal));
+        }
+
+        StudyVariantRequest? interrupted = null;
+        if (control == "committed")
+        {
+            var original = new ChangeHistory(data.StudyChangesDir, TimeProvider.System).Find(outcome.GetProperty("changeId").GetString()!)!;
+            interrupted = StudyVariantRequest.Parse(original.Approval!.Value) with { ServiceJobId = JobId.New() };
+            SeedInterruptedVariant(data, registration, interrupted);
+            StageVariantPublication(data, interrupted, committed: true);
+        }
+        await using var restarted = await BridgeUnderTest.StartAsync(setup with { StudyWorkerArgs = null, StudyOutcome = null });
+        await using var restored = await ConnectAsync(restarted, registration);
+        var replay = await RequestAsync(restored, request, Ct);
+        Assert.Equal(id.Value, replay.GetProperty("id").GetString());
+        Assert.Equal(outcome.GetRawText(), replay.GetProperty("outcome").GetRawText());
+        if (interrupted is not null)
+        {
+            using var limit = Deadline(Ct);
+            var recovered = await ServiceOutcome(restored, interrupted.ServiceJobId, limit.Token);
+            Assert.Equal("ok", recovered.GetProperty("outcome").GetString());
+            Assert.True(recovered.GetProperty("recovered").GetBoolean());
+            Assert.Equal(interrupted.ChangeId, recovered.GetProperty("changeId").GetString());
+        }
+        Assert.DoesNotContain(restarted.Log.Lines, line => line.StartsWith("job.dispatched ", StringComparison.Ordinal));
+    }
+
+    private static void SeedInterruptedVariant(DataRoot data, ServiceClientRegistration registration, StudyVariantRequest interrupted)
+    {
+        var id = interrupted.ServiceJobId;
+        var key = Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(
+            registration.Name + ":" + registration.OwnerToken)));
+        var request = new ClientJobRequest(key, "interrupted-variant", ServiceProtocol.RebuildStudyVariant,
+            interrupted.Input.ToPayload(), SlotId.Study, interrupted.InitiatingSessionId, interrupted.StudyId, interrupted.ClientId);
+        File.WriteAllBytes(Path.Combine(data.ClientJobsDir, id.Value + ".json"),
+            JsonSerializer.SerializeToUtf8Bytes(new { id, request, interrupted.ChangeId }, JsonSerializerOptions.Web));
+        var history = new ChangeHistory(data.StudyChangesDir, TimeProvider.System);
+        var owner = new ChangeOwner("service:" + id.Value, interrupted.ClientId,
+            new ServiceJobAttribution(interrupted.ClientId, interrupted.InitiatingSessionId, interrupted.StudyId, id.Value), id);
+        var instance = new ChangeInstance(interrupted.Instance.Pid, interrupted.Instance.Start);
+        Assert.True(history.TryAdmit(owner, instance, ServiceProtocol.RebuildStudyVariant, "Interrupted variant", request.Input,
+            out _, reservedId: interrupted.ChangeId));
+        history.Advance(interrupted.ChangeId, ChangeStage.Queued, ChangeStage.Preflight);
+        history.Advance(interrupted.ChangeId, ChangeStage.Preflight, ChangeStage.Backup, interrupted.ToPayload());
+        history.Advance(interrupted.ChangeId, ChangeStage.Backup, ChangeStage.Acting);
+    }
+
+    private static StudyVariantInput SeedAuthorizedCapture(DataRoot data, ServiceClientRegistration registration,
+        JobId captureId, string runPath)
+    {
+        var captureChangeId = "c_" + captureId.Value[2..];
+        var manifestPath = Path.Combine(runPath, "capture.json");
+        var runIdentity = FileObjectIdentity.ReadDirectory(runPath);
+        var parentIdentity = FileObjectIdentity.ReadDirectory(Path.GetDirectoryName(runPath)!);
+        const string study = "study-proof";
+        const string part = "captured-first.sldprt";
+        File.WriteAllBytes(manifestPath, JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            schemaVersion = 1, verified = true, capturePublished = true, originalsPreserved = true,
+            authorizeVariants = true, changeId = captureChangeId, serviceJobId = captureId.Value,
+            clientId = registration.Name, studyId = study, runFolderIdentity = runIdentity, manifest = manifestPath,
+        }));
+
+        using var run = OutputDirectory.Pin(runPath, runIdentity);
+        using var receipt = run.OpenForBackup("capture.json");
+        var identity = receipt.State.Identity;
+        var target = Path.Combine(Path.GetDirectoryName(runPath)!, "source.sldasm");
+        var proof = new string('A', 64);
+        var instance = new InstanceRef(4242, DateTimeOffset.UnixEpoch);
+        var plan = new StudyCaptureInspection(instance, runPath, WriteId(parentIdentity),
+            [
+                new(target, new(new(1, 2, 4), 10, proof), false, 1, proof),
+                new(@"C:\Work\user-original.sldprt", new(new(1, 2, 5), 10, proof), true, 2, proof),
+                new(@"C:\Work\user-sibling.sldprt", new(new(1, 2, 6), 10, proof), false, 3, proof),
+            ], proof);
+        var captureOwner = new ChangeOwner("service:" + captureId.Value, registration.Name,
+            new ServiceJobAttribution(registration.Name, null, study, captureId.Value), captureId);
+        var approval = new StudyCaptureActRequest(captureChangeId, captureOwner.SessionId, Guid.NewGuid().ToString("N"),
+            "", plan, captureId, registration.Name, study, AuthorizeVariants: true);
+        approval = approval with { PlanHash = approval.ComputePlanHash() };
+        var origin = JsonSerializer.SerializeToElement(new { source = target, runFolder = runPath, authorizeVariants = true });
+        var ownerKey = Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(registration.Name + ":" + registration.OwnerToken)));
+        var job = new ClientJobRequest(ownerKey, "capture-proof", ServiceProtocol.CaptureStudy, origin, SlotId.User, null, study, registration.Name);
+        Directory.CreateDirectory(data.ClientJobsDir);
+        File.WriteAllBytes(Path.Combine(data.ClientJobsDir, captureId.Value + ".json"),
+            JsonSerializer.SerializeToUtf8Bytes(new { id = captureId, request = job, changeId = captureChangeId }, JsonSerializerOptions.Web));
+
+        var history = new ChangeHistory(data.ChangesDir, TimeProvider.System);
+        Assert.True(history.TryAdmit(captureOwner, new ChangeInstance(instance.Pid, instance.Start), ServiceProtocol.CaptureStudy,
+            "Verified capture", origin, out _, reservedId: captureChangeId));
+        history.Advance(captureChangeId, ChangeStage.Queued, ChangeStage.Preflight);
+        history.Advance(captureChangeId, ChangeStage.Preflight, ChangeStage.Confirming, approval.ToPayload());
+        history.Advance(captureChangeId, ChangeStage.Confirming, ChangeStage.Backup);
+        history.Advance(captureChangeId, ChangeStage.Backup, ChangeStage.Acting);
+        history.Advance(captureChangeId, ChangeStage.Acting, ChangeStage.Verifying);
+        history.Finish(captureChangeId, ChangeStage.Verifying, "ok", undoAvailable: false,
+            ToolResult.Success("Published capture.",
+                ("captureSha256", receipt.State.Sha256), ("manifest", manifestPath),
+                ("manifestIdentity", JsonSerializer.SerializeToNode(identity, JsonSerializerOptions.Web)),
+                ("runFolderIdentity", JsonSerializer.SerializeToNode(runIdentity, JsonSerializerOptions.Web)),
+                ("capturedPartLeaves", new JsonArray(part, "captured-second.sldprt"))));
+        return new(captureId, receipt.State.Sha256, part, .04,
+            new("plane", "firewall", StudyAircraftDatum.FirewallBox, [20, 10, 0]), ["base-cap-near"]);
+    }
+
+    private static void StageVariantPublication(DataRoot data, StudyVariantRequest request, bool committed)
+    {
+        var runFolder = Path.GetDirectoryName(request.CaptureManifest)!;
+        using var run = OutputDirectory.Pin(runFolder, FileObjectIdentity.ReadDirectory(runFolder));
+        StudyVariantPublicationProof.Authority authority;
+        using (var stage = run.CreateChild("private-test-variant"))
+        {
+            File.WriteAllText(Path.Combine(stage.Path, StudyVariantPublicationProof.StepName), "synthetic verified STEP for receipt test");
+            using var step = stage.OpenForBackup(StudyVariantPublicationProof.StepName);
+            var hash = new string('B', 64);
+            var companion = new StudyGeometryManifest(1, request.ServiceJobId, request.ChangeId, request.ClientId, request.StudyId,
+                request.InitiatingSessionId, request.Input.CaptureJobId, request.CaptureChangeId, request.Input.CaptureSha256,
+                request.CaptureManifestIdentity, request.RunFolderIdentity, request.Instance, "34.1.1", request.Input.PartLeaf,
+                "D1@Boss-Extrude1", .03, request.Input.DimensionMetres, hash, hash, step.State.Sha256, "mm", request.Input.Datum,
+                "+Z forward, +Y up, -X starboard", new([1, 0, 0, 0, 1, 0, 0, 0, 1], [-20, -10, 0]),
+                [new("base-cap-near", new([0, 0, -1], 0, 800), "face", "feature", "Boss-Extrude1", "Boss")]);
+            File.WriteAllBytes(Path.Combine(stage.Path, StudyVariantPublicationProof.ManifestName), companion.ToJson());
+            using var manifest = stage.OpenForBackup(StudyVariantPublicationProof.ManifestName);
+            authority = new(request.ComputeHash(), stage.Identity, step.State, manifest.State,
+                new(1, 2, 3, DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch.AddSeconds(1)));
+        }
+        var directory = Directory.CreateDirectory(Path.Combine(data.StudyBackupsDir, request.ChangeId)).FullName;
+        using var journal = OutputDirectory.Pin(directory, FileObjectIdentity.ReadDirectory(directory));
+        var pending = Path.Combine(directory, StudyVariantPublicationProof.PendingName);
+        File.WriteAllBytes(pending, JsonSerializer.SerializeToUtf8Bytes(authority));
+        run.PublishChild("private-test-variant", authority.Directory, StudyVariantPublicationProof.FinalName(request));
+        if (committed)
+            _ = StudyVariantPublicationProof.Commit(request, run, journal, authority, static () => { });
+    }
+
+    private static WriteFileIdentity WriteId(FileObjectIdentity id) => new(id.Volume, id.Low, id.High);
 
     [Fact]
     public async Task A_job_is_observed_after_reconnect_and_bridge_restart_without_dispatching_again()
@@ -229,9 +804,10 @@ public sealed class ServiceClientPipeTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task An_open_part_export_uses_one_durable_guarded_change_across_reconnects(bool approve)
+    [InlineData(true, "34.0.0")]
+    [InlineData(false, "34.0.0")]
+    [InlineData(true, "34.1.1")]
+    public async Task An_open_part_export_uses_one_durable_guarded_change_across_reconnects(bool approve, string revision)
     {
         using var temp = new TempFolder();
         var presenter = new ServiceExportApproval();
@@ -240,7 +816,8 @@ public sealed class ServiceClientPipeTests
             ExistingDataRoot = new DataRoot(temp.Path),
             InstallPackage = false,
             Instance = FakeWorkers.NewInstance(),
-            WorkerArgs = ["--fake-attached", "4242", "--fake-closed-step", "--fake-open-step-source", "valid", "--fake-step-restore"],
+            WorkerArgs = ["--fake-attached", "4242", "--fake-closed-step", "--fake-open-step-source", "valid", "--fake-step-restore",
+                "--fake-revision", revision],
             WriteApprovalPresenter = presenter,
             SessionGrace = TimeSpan.FromMilliseconds(100),
         };
@@ -298,7 +875,7 @@ public sealed class ServiceClientPipeTests
             var history = bridge.Host.Changes.Find(change)!;
             Assert.Equal(job, history.Owner.ServiceJobId);
             var bound = WriteActRequest.Parse(history.Approval!.Value);
-            Assert.Equal(new ServiceOpenStepProvenance(job, "34.0.0"), bound.Plan.ServiceOpenStep);
+            Assert.Equal(new ServiceOpenStepProvenance(job, revision), bound.Plan.ServiceOpenStep);
             Assert.Equal(approval.PlanSha256, bound.PlanHash);
             Assert.Equal(approve ? 1 : 0, history.Stages.Count(step => step.Stage == ChangeStage.Acting));
         }
@@ -352,9 +929,9 @@ public sealed class ServiceClientPipeTests
             TimeSpan.FromSeconds(10), "the write-capable fake worker");
 
     [Theory]
-    [InlineData("34.1.1")]
+    [InlineData("34.1.0")]
     [InlineData("34.1.2")]
-    public async Task A_service_export_does_not_qualify_an_ordinary_bridge_on_a_new_revision(string revision)
+    public async Task A_service_export_does_not_qualify_an_ordinary_bridge_on_an_unapproved_revision(string revision)
     {
         var presenter = new ServiceExportApproval();
         await using var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup
@@ -426,7 +1003,9 @@ public sealed class ServiceClientPipeTests
             Assert.True(reply.Ok, reply.Reason);
             var agreement = Assert.IsType<ServiceClientAgreement>(reply.Service);
             Assert.Equal(ServiceProtocol.Version, agreement.Version);
-            Assert.Equal(Assert.Single(registration.Operations, operation => operation is Operation or ServiceProtocol.ExportOpenPartStep), Assert.Single(agreement.Operations));
+            Assert.Equal(registration.Operations.Where(operation => operation is Operation or ServiceProtocol.ExportOpenPartStep or
+                ServiceProtocol.CaptureStudy or ServiceProtocol.RebuildStudyVariant).Order(StringComparer.Ordinal),
+                agreement.Operations.Order(StringComparer.Ordinal));
             return new FramedChannel(pipe, maxFrameBytes: ServiceProtocol.MaxFrameBytes);
         }
         catch

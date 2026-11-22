@@ -86,7 +86,10 @@ internal static class Program
         var time = TimeProvider.System;
         using var sta = new StaRunner("SwAgent SolidWorks STA", new ComMessageFilter(heartbeat: new HeartbeatSignal(time)));
         // The slot's instance choice holds from here: before the first ranking, bind or replay (SPEC/02 §4.1).
-        var selection = new SelectionState(new InstanceSelection(options.Selection));
+        var selection = new SelectionState(new InstanceSelection(options.Selection))
+        {
+            StudyPeerScopePath = options.Slot == SlotId.User ? dataRoot.StudyPeerScopePath : null,
+        };
         var probes = new ProbeFacts();
         using var connection = new SolidWorksConnection(sta, new SolidWorksFinder(log, selection, probes), options.SwPid, log);
         var services = new WorkerServices(
@@ -108,7 +111,8 @@ internal static class Program
                     WriteCapabilities.PackagedNativeFeature,
                     WriteCapabilities.ClosedStepPreferences, WriteCapabilities.NativeClosedPart,
                     WriteCapabilities.NativeClosedPartBatch, WriteCapabilities.NativePartClosure, WriteCapabilities.ScopedFileScripts,
-                    WriteCapabilities.DocumentWriteInspection, WriteCapabilities.OpenStepSource,
+                    WriteCapabilities.DocumentWriteInspection, WriteCapabilities.OpenStepSource, StudyCaptureRecoveryRequest.Capability,
+                    StudyCaptureActRequest.Capability,
 #if !DEBUG || OPEN_PART_VERSION_UPGRADE_CANDIDATE
                     OpenPartVersionUpgrade.Capability,
 #endif
@@ -156,7 +160,7 @@ internal static class Program
 #if !DEBUG || OPEN_CONFIGURATION_SPLIT_CANDIDATE
                     ConfigurationSplitInspection.OpenWriteCapability,
 #endif
-                ] : [],
+                ] : [StudyVariantRequest.Capability, StudyVariantRequest.RecoveryCapability],
             TestDelayWork = options.TestDelayWork,
             Recovering = options.Recovering,
             RecoveringInstance = options.RecoveringInstance,

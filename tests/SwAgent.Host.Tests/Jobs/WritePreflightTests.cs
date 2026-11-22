@@ -40,6 +40,33 @@ public sealed class WritePreflightTests
     }
 
     [Fact]
+    public void Only_the_exact_reserved_private_generation_can_supply_a_scoped_inventory()
+    {
+        var study = new InstanceRef(30, DateTimeOffset.UnixEpoch.AddSeconds(2));
+        var interactive = new InstanceRef(10, DateTimeOffset.UnixEpoch);
+        var selection = new InstanceSelection(new SelectionMessage([study], AllowedOnly: [interactive]));
+        ProcessFacts[] processes =
+        [
+            new(interactive.Pid, interactive.Start, null, null, TokenElevation.NotElevated),
+            new(study.Pid, study.Start, null, null, TokenElevation.NotElevated),
+            new(40, study.Start, null, null, TokenElevation.AccessDenied),
+        ];
+        var visible = new HashSet<int> { interactive.Pid };
+        var peers = WriteOwnership.Classify(processes, visible, selection, study);
+        var privatePeer = Assert.Single(peers, peer => peer.Pid == study.Pid);
+        Assert.True(WriteOwnership.IsScopedPeer(privatePeer, selection, study));
+        Assert.False(WriteOwnership.IsScopedPeer(privatePeer with { Registered = true }, selection, study));
+        Assert.False(WriteOwnership.IsScopedPeer(privatePeer with { Started = study.Start.AddTicks(1) }, selection, study));
+        Assert.False(WriteOwnership.IsScopedPeer(privatePeer, InstanceSelection.None, study));
+
+        var ordinary = WriteOwnership.Classify(processes, visible, new InstanceSelection(new SelectionMessage([study])), study);
+        var unrelated = Assert.Single(ordinary, peer => peer.Pid == 40);
+        Assert.False(WriteOwnership.IsScopedPeer(unrelated, selection, study));
+        Assert.False(unrelated.MayBind);
+        Assert.Contains("inaccessible", unrelated.Problem, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Exclusive_preflight_names_an_in_use_target_then_accepts_the_same_file_when_closed()
     {
         var folder = Directory.CreateTempSubdirectory("SwAgentExclusiveScope");

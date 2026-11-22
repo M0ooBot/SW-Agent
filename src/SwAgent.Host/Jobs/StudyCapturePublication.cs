@@ -7,7 +7,7 @@ using SwAgent.Win32.Files;
 
 namespace SwAgent.Host.Jobs;
 
-/// <summary>The final receipt is the only publication boundary for a verified disposable study capture.</summary>
+/// <summary>The final receipt is the only publication boundary for a verified study capture.</summary>
 internal static class StudyCapturePublication
 {
     internal const string ManifestName = "capture.json";
@@ -33,6 +33,27 @@ internal static class StudyCapturePublication
         verify();
         prepared.MoveNoReplace(run, ManifestName);
         return prepared.State.Sha256;
+    }
+
+    internal static OutputFileState Commit(OutputDirectory run, ReadOnlySpan<byte> manifest,
+        Action<OutputFileState> prepare, Action<string, Action> publish)
+    {
+        ValidateSize(manifest.Length);
+        _ = Decode(run, manifest);
+        run.RequireCurrent();
+        var stagedLeaf = $".{Guid.NewGuid():N}.capture-staged";
+        using (var file = new FileStream(Path.Combine(run.Path, stagedLeaf), FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        {
+            file.Write(manifest);
+            file.Flush(flushToDisk: true);
+        }
+        using var staged = run.Open(stagedLeaf);
+        if (staged.State.Length != manifest.Length ||
+            staged.State.Sha256 != Convert.ToHexString(SHA256.HashData(manifest)))
+            throw new IOException("The staged study capture manifest changed.");
+        prepare(staged.State);
+        publish(stagedLeaf, () => staged.MoveNoReplace(run, ManifestName));
+        return staged.State;
     }
 
     /// <summary>Reads a published receipt on restart. The caller retains the read pin while using the capture.</summary>

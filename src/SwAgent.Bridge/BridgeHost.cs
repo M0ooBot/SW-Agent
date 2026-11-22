@@ -65,6 +65,22 @@ internal sealed class BridgeHost : IAsyncDisposable
         var watching = new SlotWatching(config.Windows, _dialogReader);
         Slots = new BridgeSlots([.. SlotConfigs(config).Select(slot => new InstanceSlot(
             slot, _dataRoot, _job, _log, config.Time, cut, config.Drives, config.Scheduler, Settings, config.IsRunning, watching))], _log);
+        if (config.StudyExecutable is { } studyExecutable)
+        {
+            Study = new StudySlotLifecycle(studyExecutable, Path.Combine(_dataRoot.Root, "study-process.json"), _dataRoot.StudyPeerScopePath, Slots,
+                (instance, desktop, job) =>
+                {
+                    var launch = new WorkerLaunch(config.Supervisor.Launch.ExePath, config.StudyWorkerArguments)
+                    {
+                        Slot = SlotId.Study,
+                        Desktop = desktop.StartupName,
+                    };
+                    var study = new SlotConfig(SlotId.Study, config.Supervisor with { Launch = launch },
+                        AllowedOnly: [instance], PinRefused: "The study slot has a fixed owned process generation.");
+                    return new InstanceSlot(study, _dataRoot, job, _log, config.Time, cut, config.Drives, config.Scheduler,
+                        Settings, config.IsRunning, new SlotWatching(new Win32WindowSource(desktop), _dialogReader));
+                }, _log, config.Time, config.StudyIdleClose);
+        }
         foreach (var slot in Slots.All)
             slot.Notice += line => Notice?.Invoke(line);
         _knowledge = config.Knowledge;
@@ -73,6 +89,10 @@ internal sealed class BridgeHost : IAsyncDisposable
         Versions = versions;
         Sessions = new SessionRegistry(_log, config.Time, config.SessionGrace);
         Changes = new ChangeHistory(_dataRoot.ChangesDir, config.Time);
+        StudyChanges = new ChangeHistory(_dataRoot.StudyChangesDir, config.Time);
+        var serviceLedger = new ClientJobLedger(_dataRoot.ClientJobsDir, _log, Changes, StudyChanges);
+        StudyVariants = new StudyVariantAdmission(StudyChanges, Changes, serviceLedger, config.StudyExecutor ?? (Study is { } lifecycle ? lifecycle.RunAsync : null),
+            _dataRoot, _log, config.Time, config.IsRunning);
         Writes = new WriteAdmission(Changes, Slots.User, _log, config.Time, _dataRoot.BackupsDir,
             config.WriteApprovalPresenter, config.IsRunning, config.WriteApprovalTimeout, config.OpenStepProbeTarget);
         Writes.SettleInterruptedPreflight();
@@ -92,6 +112,8 @@ internal sealed class BridgeHost : IAsyncDisposable
             config.Dispatcher)
         {
             Changes = Changes,
+            StudyChanges = StudyChanges,
+            StudyStatus = () => StudyVariants.Status,
             Writes = Writes,
             Sessions = () => Sessions.ConnectedAgents,
             BridgeElevated = config.BridgeElevated,
@@ -99,12 +121,13 @@ internal sealed class BridgeHost : IAsyncDisposable
             KnowledgeState = () => Knowledge.Status,
         });
         var mcp = new McpSessionHost(config.Catalog, dispatcher, versions.Bridge);
-        var serviceLedger = new ClientJobLedger(_dataRoot.ClientJobsDir, _log, Changes);
-        var serviceClients = new ServicePipeSession(serviceLedger, UserSlot.Scheduler, Changes, Writes, _log, OnCall);
+        var serviceClients = new ServicePipeSession(serviceLedger, UserSlot.Scheduler, Changes, Writes, StudyVariants, _log, OnCall);
 
         // status.json follows the user slot, its running job and the sessions (SPEC/02 §12.2).
         _status = new StatusFile(_dataRoot.StatusJsonPath, StatusView, _log, config.Time);
         Changes.StatusChanged += _status.Changed;
+        StudyChanges.StatusChanged += _status.Changed;
+        StudyVariants.StatusChanged += _status.Changed;
         Supervisor.Changed += _status.Changed;
         UserSlot.Scheduler.Changed += _status.Changed;
         Sessions.Changed += _status.Changed;
@@ -127,6 +150,9 @@ internal sealed class BridgeHost : IAsyncDisposable
     /// <summary>Raised, on any thread, with a line for the user's tray balloon (a pin cleared, a switch refused).</summary>
     public event Action<string>? Notice;
 
+    /// <summary>The bridge-owned private study slot when its launch is enabled.</summary>
+    internal StudySlotLifecycle? Study { get; }
+
     /// <summary>The instance slots (SPEC/02 §3).</summary>
     public BridgeSlots Slots { get; }
 
@@ -137,6 +163,9 @@ internal sealed class BridgeHost : IAsyncDisposable
     public BridgeSettings Settings { get; }
 
     public ChangeHistory Changes { get; }
+
+    internal ChangeHistory StudyChanges { get; }
+    internal StudyVariantAdmission StudyVariants { get; }
 
     private WriteAdmission Writes { get; }
 
@@ -186,6 +215,7 @@ internal sealed class BridgeHost : IAsyncDisposable
         PruneResults();
         Knowledge.Start(); // in the background: the repair, the current package loaded, the pinned install when due, the schedule
         Slots.Start();
+        StudyVariants.Resume();
         _status.Changed();
         _pipeTask = Task.Run(() => _pipeServer.RunAsync(_stop.Token));
         _pipeTask.ContinueWith(
@@ -277,6 +307,9 @@ internal sealed class BridgeHost : IAsyncDisposable
                 _log.Event("bridge.pipeStop", ex.GetType().Name);
             }
         }
+        if (Study is { } study)
+            await study.DisposeAsync().ConfigureAwait(false);
+        await StudyVariants.DisposeAsync().ConfigureAwait(false);
         await Task.WhenAll(Slots.All.Select(slot => slot.Supervisor.StopAsync())).ConfigureAwait(false);
         if (Slots.All.Any(slot => slot.Supervisor.KilledAtStop))
             QuitReport.WriteIfNeeded(_dataRoot, _log, _time);
@@ -486,6 +519,7 @@ internal sealed class BridgeHost : IAsyncDisposable
             KnowledgeVersion = _knowledge.PackageVersion,
             KnowledgePending = knowledge.Pending,
             WriteChange = Changes.SlotStatus,
+            StudyWriteChange = StudyVariants.Status,
         };
     }
 
@@ -575,6 +609,14 @@ internal sealed record BridgeConfig(
 
     public TimeSpan? WriteApprovalTimeout { get; init; }
 
+    public StudyVariantExecutor? StudyExecutor { get; init; }
+
+    public string? StudyExecutable { get; init; }
+
+    public IReadOnlyList<string> StudyWorkerArguments { get; init; } = [];
+
+    public TimeSpan? StudyIdleClose { get; init; }
+
     /// <summary>The knowledge updater's pin, Kit and source (SPEC/03 §13); by default the compiled pin and Kit and no source (no HTTP).</summary>
     public KnowledgeUpdaterOptions KnowledgeUpdates { get; init; } = new(KnowledgePin.Compiled, BuiltKit.Version, BridgeVersions.Current().Bridge);
 
@@ -644,6 +686,10 @@ internal sealed record BridgeConfig(
             AllowedOnly = options.AllowedOnly,
 #if DEBUG
             OpenStepProbeTarget = options.TestApproveWrites ? options.TestAllow![0] : null,
+            StudyExecutable = options.TestStudyExecutable ?? (options.Instance is null ? Win32.Processes.StudyInstall.Discover() : null),
+            StudyWorkerArguments = options.WorkerArguments(SlotId.Study),
+#else
+            StudyExecutable = Win32.Processes.StudyInstall.Discover(),
 #endif
             PinRefused = options.SwPid is not null ? "--sw-pid names the only SolidWorks this test bridge's worker may attach to; it wins over a pin" : null,
             BridgeElevated = Win32.Processes.ProcessScan.SelfElevated(),

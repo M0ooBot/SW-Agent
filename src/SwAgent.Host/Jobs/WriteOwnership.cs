@@ -1,5 +1,8 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
+using System.Text.Json;
+using SwAgent.Core.Ipc;
+using SwAgent.Win32.Files;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SwAgent.Host.Connection;
@@ -15,7 +18,7 @@ internal sealed class WriteOwnership
     internal sealed record UnloadedReference(string Path, string Holder, string State);
 
     internal sealed record Inventory(int Pid, DateTimeOffset Started, OpenDocument[] Documents, string[] DirtyDocuments,
-        (string Held, string Holder)[] References, UnloadedReference[] UnloadedReferences);
+        (string Held, string Holder)[] References, UnloadedReference[] UnloadedReferences, bool StudyScoped = false);
 
     internal sealed record Peer(int Pid, DateTimeOffset? Started, bool Registered, bool MayBind, string? Problem);
 
@@ -31,7 +34,9 @@ internal sealed class WriteOwnership
     internal static WriteOwnership Capture(AttachedInstance attached, CancellationToken cancel, bool includeAttached = true)
     {
         var selection = attached.Selection?.Current ?? InstanceSelection.None;
-        var before = Roster(selection);
+        var scopePath = attached.Selection?.StudyPeerScopePath;
+        var scope = ReadScope(scopePath);
+        var before = Roster(selection, scope?.Instance);
         if (!before.Any(peer => peer.Pid == attached.Pid && peer.Started == attached.Started && peer.Registered && peer.MayBind))
             throw new IOException($"The attached SolidWorks process (PID {attached.Pid}, started {attached.Started:O}) could not be confirmed in the Running Object Table.");
 
@@ -44,6 +49,18 @@ internal sealed class WriteOwnership
             {
                 if (includeAttached)
                     inventories.Add(Read((ISldWorks)attached.App, attached.Pid, attached.Started));
+                continue;
+            }
+            if (scope is not null && IsScopedPeer(peer, selection, scope.Instance))
+            {
+                try
+                {
+                    inventories.Add(ReadScoped(scope));
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or Win32Exception)
+                {
+                    problems.Add($"SolidWorks PID {peer.Pid}: private study ownership could not be inspected ({error.Message}).");
+                }
                 continue;
             }
             if (!peer.MayBind || peer.Started is not { } started)
@@ -76,16 +93,44 @@ internal sealed class WriteOwnership
         }
 
         if (!ReferenceEquals(selection, attached.Selection?.Current ?? InstanceSelection.None) ||
-            !Roster(selection).SequenceEqual(before))
+            !Roster(selection, scope?.Instance).SequenceEqual(before) || !SameScope(scope, ReadScope(scopePath)))
             throw new IOException("The SolidWorks process generations or ROT registrations changed during ownership inspection.");
         return new([.. inventories], [.. problems]);
     }
 
     internal bool Matches(WriteOwnership other) => Problems.SequenceEqual(other.Problems) &&
         Instances.Length == other.Instances.Length && Instances.Zip(other.Instances).All(pair =>
-            pair.First.Pid == pair.Second.Pid && pair.First.Started == pair.Second.Started &&
+            pair.First.Pid == pair.Second.Pid && pair.First.Started == pair.Second.Started && pair.First.StudyScoped == pair.Second.StudyScoped &&
             pair.First.Documents.SequenceEqual(pair.Second.Documents) && pair.First.References.SequenceEqual(pair.Second.References) &&
             pair.First.UnloadedReferences.SequenceEqual(pair.Second.UnloadedReferences));
+
+    private static StudyPeerScope? ReadScope(string? path)
+    {
+        if (path is null)
+            return null;
+        try { return StudyPeerScope.Read(path); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) { return null; }
+    }
+
+    private static bool SameScope(StudyPeerScope? first, StudyPeerScope? second) =>
+        first?.Instance == second?.Instance && (first is null || first.Files.SequenceEqual(second!.Files));
+
+    internal static bool IsScopedPeer(Peer peer, InstanceSelection selection, InstanceRef generation) =>
+        !peer.Registered && peer.Pid == generation.Pid && peer.Started == generation.Start && selection.Excluded.Contains(generation);
+
+    internal static Inventory ReadScoped(StudyPeerScope scope)
+    {
+        var documents = scope.Files.Select(file =>
+        {
+            var identity = FileObjectIdentity.Read(file.Path);
+            if (identity != new FileObjectIdentity(file.Identity.Volume, file.Identity.Low, file.Identity.High))
+                throw new IOException($"The study file identity changed at '{file.Path}'.");
+            return new OpenDocument(file.Path, Path.GetFileName(file.Path), Visible: false);
+        }).OrderBy(file => file.Path, StringComparer.Ordinal).ToArray();
+        // These are a conservative superset of the study's open documents. Its worker independently
+        // verifies the complete native graph before opening and after resolving the assembly.
+        return new(scope.Instance.Pid, scope.Instance.Start, documents, [], [], [], StudyScoped: true);
+    }
 
     private static Inventory Read(ISldWorks app, int pid, DateTimeOffset started)
     {
@@ -121,11 +166,12 @@ internal sealed class WriteOwnership
                 .ThenBy(row => row.State, StringComparer.Ordinal)]);
     }
 
-    private static Peer[] Roster(InstanceSelection selection) =>
+    private static Peer[] Roster(InstanceSelection selection, InstanceRef? study) =>
         Classify(ProcessScan.InSession(InstanceScanner.ProcessName),
-            RunningObjectTable.SolidWorksEntries().Select(entry => entry.Pid).ToHashSet(), selection);
+            RunningObjectTable.SolidWorksEntries().Select(entry => entry.Pid).ToHashSet(), selection, study);
 
-    internal static Peer[] Classify(IReadOnlyList<ProcessFacts> processes, IReadOnlySet<int> registered, InstanceSelection selection)
+    internal static Peer[] Classify(IReadOnlyList<ProcessFacts> processes, IReadOnlySet<int> registered, InstanceSelection selection,
+        InstanceRef? study = null)
     {
         var byPid = processes.ToDictionary(process => process.Pid);
         var peers = new List<Peer>(Math.Max(byPid.Count, registered.Count));
@@ -134,7 +180,8 @@ internal sealed class WriteOwnership
             var process = byPid.GetValueOrDefault(pid);
             var started = process?.Start;
             if (selection.AllowedOnly is { } allowed &&
-                (started is not { } known || !allowed.Contains(new(pid, known))))
+                (started is not { } known || !allowed.Contains(new(pid, known)) &&
+                    !(study is { } owned && owned == new InstanceRef(pid, known) && selection.Excluded.Contains(owned))))
                 continue;
             var visible = registered.Contains(pid);
             var issue = started is null ? "the process generation could not be established" :

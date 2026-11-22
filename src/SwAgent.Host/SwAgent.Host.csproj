@@ -101,4 +101,7 @@
     <None Update="Query/ScriptWrapper.cs.template" TargetPath="ScriptWrapper.cs.template"
           CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\Shared\StudyVariantPublicationProof.cs" Link="Study\StudyVariantPublicationProof.cs" />
+  </ItemGroup>
 </Project>

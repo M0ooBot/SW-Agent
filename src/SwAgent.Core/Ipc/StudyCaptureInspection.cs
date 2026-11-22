@@ -60,10 +60,10 @@ public sealed record StudyCaptureInspection(InstanceRef Instance, string RunFold
 
     private static bool IsDigest(string? text) => text is { Length: 64 } && text.All(char.IsAsciiHexDigit);
 
-    private static string ParseDrivePath(string value)
+    internal static string ParseDrivePath(string? value)
     {
         WindowsPath path;
-        try { path = WindowsPath.Parse(value); }
+        try { path = WindowsPath.Parse(value ?? ""); }
         catch (PathFormatException error) { throw new ArgumentException("Capture requires a canonical local drive path.", error); }
         if (!path.IsDrive || path.Segments.Length == 0 ||
             !string.Equals(value, path.ToString(), StringComparison.OrdinalIgnoreCase))

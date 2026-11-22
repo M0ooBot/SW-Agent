@@ -16,7 +16,7 @@ using SwAgent.Core.Paths;
 namespace SwAgent.Bridge.Jobs;
 
 /// <summary>Owns the user slot from admission through approval, the reserved worker item and durable reporting.</summary>
-internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, IBridgeLog log, TimeProvider time,
+internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot slot, IBridgeLog log, TimeProvider time,
     string backupsDirectory, IWriteApprovalPresenter? presenter, Func<int, DateTimeOffset, bool?> isRunning,
     TimeSpan? approvalTimeout = null, InstanceRef? openStepProbeTarget = null)
 {
@@ -176,36 +176,70 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
     {
         lock (_gate)
         {
-            if (_stopping || _running is not null || _recoveryTask is { IsCompleted: false })
+            if (_stopping || _running is not null)
                 return;
             var supervisor = slot.Supervisor.Snapshot();
-            if (supervisor is { State: BridgeState.Ready, SelectionPending: false, Attached: null })
+            ChangeRecord? record;
+            try { record = changes.Find(held.ChangeId); }
+            catch (Exception error) when (IsLedgerFailure(error))
             {
-                FinishRecoveryWithoutInstance(held.ChangeId);
+                _ = PersistenceFailure(error, held.ChangeId);
                 return;
             }
-            if (supervisor.Attached is not { } instance || supervisor.WorkerGeneration is not { } generation ||
-                !HasRecoveryCapability(supervisor, instance, generation, held.ChangeId) ||
+            if (record is null || record.Stage is not (ChangeStage.NeedsRecovery or ChangeStage.RestorePending))
+                return;
+            var capture = record.Tool == ServiceProtocol.CaptureStudy;
+            if (capture && !HasCaptureRecoveryCapability(supervisor, supervisor.WorkerGeneration))
+            {
+                if (_recoveryAttempt?.ChangeId == held.ChangeId)
+                    _recoveryAttempt = null;
+                return;
+            }
+            if (_recoveryTask is { IsCompleted: false })
+                return;
+            if (!capture && supervisor is { State: BridgeState.Ready, SelectionPending: false })
+            {
+                var missingOriginal = HasSp11StepProvenance(record) &&
+                    supervisor.Attached != new InstanceRef(record.Instance.Pid, record.Instance.Started);
+                if (supervisor.Attached is null || missingOriginal)
+                {
+                    FinishRecoveryWithoutInstance(held.ChangeId, missingOriginal);
+                    return;
+                }
+            }
+            if (supervisor.WorkerGeneration is not { } generation ||
+                (!capture && (supervisor.Attached is not { } instance ||
+                    !HasRecoveryCapability(supervisor, instance, generation, record))) ||
                 _recoveryAttempt == (held.ChangeId, generation))
                 return;
             EndRecoveryAttachmentWait();
             _recoveryAttempt = (held.ChangeId, generation);
             _recoveryRetries = 0;
-            _recoveryTask = Task.Run(() => ReconcileAsync(held.ChangeId, instance, generation));
+            _recoveryTask = Task.Run(() => ReconcileAsync(held.ChangeId, supervisor.Attached, generation));
             _ = _recoveryTask.ContinueWith(_ => WorkerChanged(), CancellationToken.None,
                 TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
         }
     }
 
-    private void FinishRecoveryWithoutInstance(string id)
+    private void FinishRecoveryWithoutInstance(string id, bool watchOriginalExit)
     {
         try
         {
             if (changes.Find(id) is not { Stage: ChangeStage.NeedsRecovery or ChangeStage.RestorePending } record ||
                 !record.Stages.Any(step => step.Stage == ChangeStage.Acting) ||
-                record.Stages.Any(step => step.Stage == ChangeStage.Verifying) ||
-                isRunning(record.Instance.Pid, record.Instance.Started) != false)
+                record.Stages.Any(step => step.Stage == ChangeStage.Verifying))
                 return;
+            if (isRunning(record.Instance.Pid, record.Instance.Started) != false)
+            {
+                if (watchOriginalExit)
+                {
+                    if (_waitingForRecoveryAttachment is not null)
+                        EndRecoveryAttachmentWait();
+                    // A different attached instance can stay ready while the original later exits.
+                    _recoveryAttachmentTimer ??= time.CreateTimer(_ => WorkerChanged(), null, RecoveryAttachGrace, RecoveryAttachGrace);
+                }
+                return;
+            }
             if (_waitingForRecoveryAttachment is not { } waiting || waiting.ChangeId != id)
             {
                 EndRecoveryAttachmentWait();
@@ -243,7 +277,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                     ["detail"] = "No SolidWorks instance was attached to confirm recovery ownership.",
                 })]);
             var report = ToolResult.Failure(ErrorCode.SwLost,
-                    "The original SolidWorks process exited and no instance is attached to verify recovery ownership.")
+                    "The original SolidWorks process exited before recovery ownership could be verified.")
                 .WithField("recovery", recovery);
             if (record.Interruption is { } interruption)
                 report = report.WithField("interruption", interruption.DeepClone());
@@ -264,22 +298,32 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         _recoveryAttachmentTimer = null;
     }
 
-    private async Task ReconcileAsync(string id, InstanceRef attached, string generation)
+    private async Task ReconcileAsync(string id, InstanceRef? attached, string generation)
     {
         try
         {
-            if (changes.Find(id) is { } candidate && HasSplitApproval(candidate))
+            if (changes.Find(id) is { } candidate)
             {
-                await ReconcileSplitAsync(candidate, attached, generation).ConfigureAwait(false);
-                return;
+                if (candidate.Tool == ServiceProtocol.CaptureStudy)
+                {
+                    await ReconcileCaptureAsync(candidate, generation).ConfigureAwait(false);
+                    return;
+                }
+                if (attached is { } splitInstance && HasSplitApproval(candidate))
+                {
+                    await ReconcileSplitAsync(candidate, splitInstance, generation).ConfigureAwait(false);
+                    return;
+                }
             }
+            if (attached is null)
+                return;
             ChangeRecord record;
             ApprovedStepOutput target;
             Job job;
             lock (_gate)
             {
                 if (_stopping || changes.Find(id) is not { Stage: ChangeStage.NeedsRecovery or ChangeStage.RestorePending } active ||
-                    !HasRecoveryCapability(slot.Supervisor.Snapshot(), attached, generation, id, active))
+                    !HasRecoveryCapability(slot.Supervisor.Snapshot(), attached, generation, active))
                     return;
                 record = active;
                 if (record.Approval is null || !record.Stages.Any(step => step.Stage == ChangeStage.Acting) ||
@@ -302,7 +346,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                     changes.Advance(id, ChangeStage.NeedsRecovery, ChangeStage.RestorePending);
                 var supervisor = slot.Supervisor.Snapshot();
                 var request = BindLegacyServiceProbe(target, record, supervisor);
-                if (record.Tool == UndoTool && ServiceProbeRecovery(record, attached, supervisor) is { } linked)
+                if (record.Tool == UndoTool && ServiceStepRecovery(record, attached, supervisor) is { } linked)
                     request = request with { ServiceOpenStep = linked.Origin, ServiceRestorePriorChangeId = linked.RestoreOf };
                 job = slot.Scheduler.Submit(new JobRequest(record.Owner.SessionId, WriteRecoveryRequest.Tool, JobKind.Tool,
                     request.ToPayload(), CallerInfo.Windows, ToolDispatcher.ReadToolDeadlines, Service: record.Owner.Service));
@@ -457,6 +501,10 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 if (active is { Stage: ChangeStage.Queued or ChangeStage.Preflight or ChangeStage.Confirming or ChangeStage.Backup } change)
                     changes.Finish(change.Id, change.Stage, "cancelled", undoAvailable: false,
                         ToolResult.Failure(ErrorCode.Cancelled, "The bridge restarted before any write was dispatched."));
+                else if (active is { Stage: ChangeStage.Acting or ChangeStage.Verifying, Tool: ServiceProtocol.CaptureStudy } capture)
+                    changes.Advance(capture.Id, capture.Stage, ChangeStage.NeedsRecovery,
+                        interruption: ToolResult.Failure(ErrorCode.BridgeRestarted,
+                            "The bridge restarted before the study capture outcome was recorded."));
                 else if (active is { Stage: ChangeStage.Acting or ChangeStage.Verifying or ChangeStage.NeedsRecovery or ChangeStage.RestorePending }
                     live && HasLiveApproval(live))
                     FinishInterruptedLive(live.Id, live.Stage, LivePartWriteRequest.Parse(live.Approval!.Value).Plan.Scope,
@@ -500,7 +548,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 {
                     var interrupted = WithBackupDirectory(ToolResult.Failure(ErrorCode.VerifyIncomplete,
                         "The bridge restarted after the act ended and before verification finished."), verifying.Id);
-                    var canUndo = verifying.Approval is not null && !HasSp11RestoreProvenance(verifying) &&
+                    var canUndo = verifying.Approval is not null && !(verifying.Tool == UndoTool && HasSp11StepProvenance(verifying)) &&
                         (!HasSplitApproval(verifying) || HasSplitRecoveryManifest(verifying.Id));
                     changes.Finish(verifying.Id, ChangeStage.Verifying, "verify_incomplete", undoAvailable: canUndo,
                         canUndo ? WithUndoRoute(interrupted, verifying.Id) : interrupted);
@@ -537,9 +585,10 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 ResolvedPackagedFileWrite? packagedExport = null;
                 PackagedFileProvenance? provenance = null;
                 var split = (request as SplitSubmission)?.Split;
+                StudyCapturePreflightRequest? capture = null;
                 ConfigurationSplitRestoreScope? splitRestore = null;
                 ConfigurationSplitRecovery? splitIncomplete = null;
-                var openSourceProbe = false;
+                var serviceOpenStep = false;
                 string preflightTool, publicTool, summary;
                 JsonElement preflight;
                 if (request is OpenUpgradeSubmission open)
@@ -566,7 +615,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                         !HasCapability(supervisor, instance, supervisor.WorkerGeneration,
                             PackagedCapability(packagedExport.Provenance)))
                         return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "The attached worker cannot run this reviewed packaged file write."));
-                    openSourceProbe = service is not null && openStepProbeTarget == instance;
+                    serviceOpenStep = service is not null && packagedExport is null;
                     export = snippet.Scope with
                     {
                         Instance = instance,
@@ -576,7 +625,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                             HasCapability(supervisor, instance, supervisor.WorkerGeneration, WriteCapabilities.DocumentWriteInspection),
                         AllowLiveSource = packagedExport is null && snippet.Scope.SupportsLiveSource &&
                             request.Original.GetProperty("code").GetString()?.Trim() == ClosedStepPlan.SupportedCode &&
-                            HasCapability(supervisor, instance, supervisor.WorkerGeneration, WriteCapabilities.OpenStepSource, openSourceProbe),
+                            HasCapability(supervisor, instance, supervisor.WorkerGeneration, WriteCapabilities.OpenStepSource, serviceOpenStep),
                     };
                     if (service is not null && !export.AllowLiveSource)
                         return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable,
@@ -585,6 +634,16 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                     (preflightTool, publicTool, summary) = packagedExport is null
                         ? (WritePreflightRequest.Tool, SnippetRequest.Tool, "Inspect file export scope")
                         : (WritePreflightRequest.Tool, VerifiedScriptRequest.PackageTool, "Inspect packaged file write scope");
+                }
+                else if (request is CaptureSubmission study)
+                {
+                    if (!HasCaptureCapability(supervisor, instance, supervisor.WorkerGeneration))
+                        return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable,
+                            "The attached worker cannot capture the measured native assembly profile."));
+                    capture = new StudyCapturePreflightRequest(instance, study.Source, study.RunFolder);
+                    preflight = capture.ToPayload();
+                    (preflightTool, publicTool, summary) = (StudyCapturePreflightRequest.Tool, ServiceProtocol.CaptureStudy,
+                        "Inspect live native assembly capture");
                 }
                 else if (split is not null)
                 {
@@ -774,10 +833,12 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                     else
                     {
                         var target = ApprovedOutput(prior, instance);
-                        openSourceProbe = target.OpenSource && prior.Owner.ServiceJobId is not null &&
-                            openStepProbeTarget == instance && instance == new InstanceRef(prior.Instance.Pid, prior.Instance.Started);
-                        if (presenter is null || !HasCapability(supervisor, instance, supervisor.WorkerGeneration,
-                                WriteCapabilities.ClosedStepRestore, openSourceProbe))
+                        previous = BindLegacyServiceProbe(target, prior, supervisor);
+                        serviceOpenStep = supervisor.Connection?.Revision == "34.1.1" &&
+                            previous.ServiceOpenStep is { } origin &&
+                            ServiceStepRecovery(prior, instance, supervisor)?.Origin == origin;
+                        if (presenter is null || (previous.ServiceOpenStep?.Revision == "34.1.1" && !serviceOpenStep) ||
+                            !HasCapability(supervisor, instance, supervisor.WorkerGeneration, WriteCapabilities.ClosedStepRestore, serviceOpenStep))
                             return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "A confirmed file restore is unavailable on the attached worker."));
                         var verified = prior.Stages.Any(step => step.Stage == ChangeStage.Verifying) &&
                             prior.Outcome is "ok" or "restored" or "verify_failed" or "verify_incomplete";
@@ -785,7 +846,6 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                             prior.Stages.Any(step => step.Stage == ChangeStage.Acting);
                         if (!verified && !partialBatch)
                             return (null, ToolResult.Failure(ErrorCode.StaleChange, "This change does not identify an eligible retained backup."));
-                        previous = BindLegacyServiceProbe(target, prior, supervisor);
                         provenance = target.Package;
                         if (previous.LoadedPrior is not null &&
                             !HasCapability(supervisor, instance, supervisor.WorkerGeneration, WriteCapabilities.LoadedAssemblyRestore))
@@ -825,14 +885,15 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                     return (null, Busy(HeldWrite.From(admitted)));
                 admittedId = admitted.Id;
                 changes.Advance(admitted.Id, ChangeStage.Queued, ChangeStage.Preflight);
-                var preflightDeadlines = paired is null ? ToolDispatcher.ReadToolDeadlines :
+                var preflightDeadlines = paired is null && capture is null ? ToolDispatcher.ReadToolDeadlines :
                     new JobDeadlines(60_000, ToolDispatcher.ReadToolDeadlines.OpenMs);
                 var job = slot.Scheduler.Submit(new JobRequest(session.SessionId, preflightTool, JobKind.Tool,
                     preflight, session.Caller, preflightDeadlines, Service: service?.Attribution));
                 var running = new RunningWrite(admitted.Id, job, session, instance, export, previous, package,
                     packagedExport, provenance, request.Original, supervisor.WorkerGeneration)
-                { Service = service, OpenSourceProbe = openSourceProbe, LivePart = livePart, Paired = paired, CreatedPart = createdPart, FirstSave = firstSave, Split = split,
-                    SplitRestore = splitRestore, SplitIncomplete = splitIncomplete,
+                { Service = service, ServiceOpenStep = serviceOpenStep, LivePart = livePart, Paired = paired, CreatedPart = createdPart, FirstSave = firstSave, Split = split,
+                    SplitRestore = splitRestore, SplitIncomplete = splitIncomplete, Capture = capture,
+                    AuthorizeStudyVariants = (request as CaptureSubmission)?.AuthorizeVariants == true,
                     OpenUpgradeTimeoutMinutes = (request as OpenUpgradeSubmission)?.Package.TimeoutMinutes };
                 _running = running;
                 running.Completion = CompleteAsync(running);
@@ -905,7 +966,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                     return Finish(running, ChangeStage.Preflight, check.WithField("dryRun", JsonValue.Create(false)!));
                 if (running.SplitIncomplete is { } incomplete)
                     running.SplitRestore = ReestablishSplitRestore(incomplete, observed);
-                prepared = running.Split is { } split ? PrepareConfigurationSplit(running, split, observed) :
+                prepared = running.Capture is { } capture ? PrepareCapture(running, capture, observed) :
+                    running.Split is { } split ? PrepareConfigurationSplit(running, split, observed) :
                     running.SplitRestore is { } splitRestore ? PrepareConfigurationSplitRestore(running, splitRestore, observed) :
                     running.FirstSave is { } firstSave ? PrepareFirstSave(running, firstSave, observed) :
                     running.CreatedPart is { } created ? PrepareCreatedPart(running, created, observed) :
@@ -965,7 +1027,12 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                             ? timeoutMinutes.GetInt32()
                             : 10
                         : running.Split?.TimeoutMinutes ?? running.Package?.TimeoutMinutes ?? running.PackagedExport?.TimeoutMinutes);
-                    var deadlines = minutes is { } timeout
+                    var deadlines = running.Capture is not null
+                        ? new JobDeadlines(120_000, ToolDispatcher.ReadToolDeadlines.OpenMs)
+                        : running.Export?.ServiceOpenStep?.Revision == "34.1.1"
+                        // The qualified open-part export includes a private native copy and SolidWorks SaveAs.
+                        ? new JobDeadlines(60_000, ToolDispatcher.ReadToolDeadlines.OpenMs)
+                        : minutes is { } timeout
                         ? new JobDeadlines(checked(timeout * 60_000), ToolDispatcher.ReadToolDeadlines.OpenMs)
                         : ToolDispatcher.ReadToolDeadlines;
                     actJob = slot.Scheduler.Submit(new JobRequest(running.Session.SessionId, prepared.Tool, JobKind.Tool,
@@ -1002,7 +1069,9 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             bool HasCurrentCapability()
             {
                 var state = slot.Supervisor.Snapshot();
-                return HasCapability(state, running.Instance, running.WorkerGeneration, capability, running.OpenSourceProbe) &&
+                if (running.Capture is not null)
+                    return HasCaptureCapability(state, running.Instance, running.WorkerGeneration);
+                return HasCapability(state, running.Instance, running.WorkerGeneration, capability, running.ServiceOpenStep) &&
                     (running.LoadedAssembly is null || HasCapability(state, running.Instance, running.WorkerGeneration,
                         WriteCapabilities.LoadedAssemblyRestore)) &&
                     (running.LivePart?.OpenUpgrade is null || HasCapability(state, running.Instance, running.WorkerGeneration, OpenPartVersionUpgrade.Capability)) &&
@@ -1015,7 +1084,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                     (running.Provenance is not { } provenance || HasCapability(state, running.Instance, running.WorkerGeneration,
                         PackagedCapability(provenance))) &&
                     (running.Export?.AllowLiveSource != true || HasCapability(state, running.Instance, running.WorkerGeneration,
-                        WriteCapabilities.OpenStepSource, running.OpenSourceProbe)) &&
+                        WriteCapabilities.OpenStepSource, running.ServiceOpenStep)) &&
                     (!running.UsesPreferences || HasCapability(state, running.Instance, running.WorkerGeneration, WriteCapabilities.ClosedStepPreferences));
             }
         }
@@ -1053,13 +1122,16 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             if (_running is not { Boundary: { } bound } running || running.Job.IsDone ||
                 running.WorkerGeneration != transition.WorkerGeneration || bound != transition.Identity)
                 return "The worker request does not match the reserved approved change.";
+            if (transition.Next == WriteBoundaryStage.Acting && running.Capture is not null &&
+                !HasCaptureCapability(slot.Supervisor.Snapshot(), running.Instance, running.WorkerGeneration))
+                return "The worker no longer supports the bound native capture.";
             if (transition.Next == WriteBoundaryStage.Acting && running.Export?.AllowLiveSource == true &&
                 !HasCapability(slot.Supervisor.Snapshot(), running.Instance, running.WorkerGeneration,
-                    WriteCapabilities.OpenStepSource, running.OpenSourceProbe))
+                    WriteCapabilities.OpenStepSource, running.ServiceOpenStep))
                 return "The worker no longer supports the bound STEP source scope.";
-            if (transition.Next == WriteBoundaryStage.Acting && running.OpenSourceProbe && running.PreviousOutput is not null &&
+            if (transition.Next == WriteBoundaryStage.Acting && running.ServiceOpenStep && running.PreviousOutput is not null &&
                 !HasCapability(slot.Supervisor.Snapshot(), running.Instance, running.WorkerGeneration,
-                    WriteCapabilities.ClosedStepRestore, openSourceProbe: true))
+                    WriteCapabilities.ClosedStepRestore, serviceOpenStep: true))
                 return "The worker no longer supports the bound STEP restore scope.";
             if (transition.Next == WriteBoundaryStage.Acting && running.Cancellation.IsCancellationRequested)
                 return "The owner cancelled before the act began.";
@@ -1642,7 +1714,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
 
     private async Task<ToolResult?> RequestApprovalAsync(RunningWrite running, WriteApproval review)
     {
-        var operation = running.FirstSave is not null ? "first-save operation" :
+        var operation = running.Capture is not null ? "native study capture" :
+            running.FirstSave is not null ? "first-save operation" :
             running.CreatedPart is not null ? "untitled part restore" :
             running.LoadedAssembly is not null ? "loaded assembly restore" :
             running.LivePart is null ? "STEP change" : "live part restore";
@@ -1670,6 +1743,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
     {
         var durableChange = changes.Find(running.Id) ?? throw new IOException("The approved change record disappeared.");
         var stage = durableChange.Stage;
+        if (running.Capture is not null)
+            return FinishCapture(running, durableChange, result);
         if (running.Split is not null || running.SplitRestore is not null)
             return FinishSplit(running, stage, result);
         if (running.PairedPlan is { } pair)
@@ -2471,8 +2546,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         return report.ToJson()["undo"] is null ? report.WithField("undo", JsonValue.Create("backup")!) : report;
     }
 
-    private static bool HasSp11RestoreProvenance(ChangeRecord record) =>
-        record.Tool == UndoTool && record.Approval is { ValueKind: JsonValueKind.Object } approval &&
+    private static bool HasSp11StepProvenance(ChangeRecord record) =>
+        record.Tool is (SnippetRequest.Tool or UndoTool) && record.Approval is { ValueKind: JsonValueKind.Object } approval &&
         approval.TryGetProperty("plan", out var plan) && plan.ValueKind == JsonValueKind.Object &&
         plan.TryGetProperty("serviceOpenStep", out var service) && service.ValueKind == JsonValueKind.Object &&
         service.TryGetProperty("revision", out var revision) && revision.ValueKind == JsonValueKind.String && revision.GetString() == "34.1.1";
@@ -2483,36 +2558,33 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         var request = target.Request;
         if (request.ServiceOpenStep is null && target.OpenSource && record.Owner.ServiceJobId is { } job &&
             openStepProbeTarget == request.Instance && record.Instance == new ChangeInstance(request.Instance.Pid, request.Instance.Start) &&
-            supervisor.Connection?.Revision == "34.1.1" && StepRevisionQualification.Allows("34.1.1", openSourceProbe: true))
+            supervisor.Connection?.Revision == "34.1.1" && StepRevisionQualification.AllowsLegacyProbe)
             return request with { ServiceOpenStep = new(job, "34.1.1") };
         return request;
     }
 
     private bool HasRecoveryCapability(SupervisorSnapshot supervisor, InstanceRef instance, string generation,
-        string changeId, ChangeRecord? prior = null)
+        ChangeRecord record)
     {
         if (HasCapability(supervisor, instance, generation, WriteCapabilities.ClosedStepRecovery))
-            return true;
-        if (openStepProbeTarget != instance || !HasCapability(supervisor, instance, generation,
-                WriteCapabilities.ClosedStepRecovery, openSourceProbe: true))
+            return !HasSp11StepProvenance(record);
+        if (!HasCapability(supervisor, instance, generation, WriteCapabilities.ClosedStepRecovery, serviceOpenStep: true))
             return false;
         try
         {
-            var record = prior ?? changes.Find(changeId);
-            return record is not null && ServiceProbeRecovery(record, instance, supervisor) is not null;
+            return ServiceStepRecovery(record, instance, supervisor) is not null;
         }
         catch (Exception error) when (IsLedgerFailure(error) || error is ArgumentException)
         {
-            _ = PersistenceFailure(error, changeId);
+            _ = PersistenceFailure(error, record.Id);
             return false;
         }
     }
 
-    private (ServiceOpenStepProvenance Origin, string? RestoreOf)? ServiceProbeRecovery(ChangeRecord record,
+    private (ServiceOpenStepProvenance Origin, string? RestoreOf)? ServiceStepRecovery(ChangeRecord record,
         InstanceRef instance, SupervisorSnapshot supervisor)
     {
-        if (openStepProbeTarget != instance || supervisor.Connection?.Revision != "34.1.1" ||
-            !StepRevisionQualification.Allows("34.1.1", openSourceProbe: true) ||
+        if (supervisor.Connection?.Revision != "34.1.1" ||
             record.Instance != new ChangeInstance(instance.Pid, instance.Start) || record.Approval is not { } approval)
             return null;
         if (record.Tool == SnippetRequest.Tool)
@@ -2520,6 +2592,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         if (record.Tool != UndoTool)
             return null;
 
+        var legacy = StepRevisionQualification.AllowsLegacyProbe && openStepProbeTarget == instance;
         var restore = WriteRestoreRequest.Parse(approval);
         if (restore.ChangeId != record.Id || restore.OwnerSessionId != record.Owner.SessionId || restore.Plan.Instance != instance ||
             restore.Plan.Package is not null || restore.Plan.NativePart || restore.Plan.NativeOutput ||
@@ -2529,7 +2602,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             return null;
         var output = ApprovedOutput(source, instance).Request;
         if (restore.Plan.OutputFolder != output.OutputFolder || restore.Plan.OutputIdentity != output.OutputIdentity ||
-            restore.Plan.FileName != output.FileName || (restore.Plan.ServiceOpenStep is { } proof && proof != linked))
+            restore.Plan.FileName != output.FileName ||
+            (restore.Plan.ServiceOpenStep != linked && !(legacy && restore.Plan.ServiceOpenStep is null)))
             return null;
         return (linked, source.Id);
 
@@ -2542,16 +2616,18 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             if (act.ChangeId != candidate.Id || act.OwnerSessionId != candidate.Owner.SessionId || act.Plan.Instance != instance ||
                 act.Plan.LiveSourceToken is null || act.Plan.Package is not null || act.Plan.Code != ClosedStepPlan.SupportedCode)
                 return null;
-            var qualified = act.Plan.ServiceOpenStep ?? new ServiceOpenStepProvenance(owner, "34.1.1");
-            return qualified.JobId == owner && qualified.Revision == "34.1.1" && qualified.Matches(act.ChangeId, act.OwnerSessionId)
+            var qualified = act.Plan.ServiceOpenStep;
+            if (qualified is null && StepRevisionQualification.AllowsLegacyProbe && openStepProbeTarget == instance)
+                qualified = new ServiceOpenStepProvenance(owner, "34.1.1");
+            return qualified is not null && qualified.JobId == owner && qualified.Revision == "34.1.1" && qualified.Matches(act.ChangeId, act.OwnerSessionId)
                 ? qualified : null;
         }
     }
 
-    private static bool HasCapability(SupervisorSnapshot supervisor, InstanceRef instance, string? generation, string capability, bool openSourceProbe = false) =>
+    private static bool HasCapability(SupervisorSnapshot supervisor, InstanceRef instance, string? generation, string capability, bool serviceOpenStep = false) =>
         supervisor.Attached == instance && generation is not null && supervisor.WorkerGeneration == generation &&
         StepRevisionQualification.Allows(supervisor.Connection?.Revision,
-            openSourceProbe && capability is (WriteCapabilities.ClosedStep or WriteCapabilities.OpenStepSource or
+            serviceOpenStep && capability is (WriteCapabilities.ClosedStep or WriteCapabilities.OpenStepSource or
                 WriteCapabilities.ClosedStepRestore or WriteCapabilities.ClosedStepRecovery)) &&
         supervisor.State == BridgeState.Ready && !supervisor.SelectionPending &&
         supervisor.WriteCapabilities?.Contains(capability, StringComparer.Ordinal) == true;
@@ -2616,7 +2692,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         public Job Job { get; set; } = job;
         public AgentSession Session { get; } = session;
         public ServiceWrite? Service { get; init; }
-        public bool OpenSourceProbe { get; init; }
+        public bool ServiceOpenStep { get; init; }
         public InstanceRef Instance { get; } = instance;
         public WritePreflightRequest? Export { get; } = export;
         public WriteRecoveryRequest? PreviousOutput { get; } = previousOutput;
@@ -2643,6 +2719,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         public ResolvedConfigurationSplit? Split { get; init; }
         public ConfigurationSplitRestoreScope? SplitRestore { get; set; }
         public ConfigurationSplitRecovery? SplitIncomplete { get; init; }
+        public StudyCapturePreflightRequest? Capture { get; init; }
+        public bool AuthorizeStudyVariants { get; init; }
         public Task<ToolResult> Completion { get; set; } = null!;
     }
 }

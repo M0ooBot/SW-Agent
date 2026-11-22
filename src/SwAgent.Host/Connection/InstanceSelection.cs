@@ -70,6 +70,9 @@ internal sealed class SelectionState
     /// <param name="initial">The choice at start.</param>
     public SelectionState(InstanceSelection? initial = null) => _current = initial ?? InstanceSelection.None;
 
+    /// <summary>The interactive worker's bridge-owned peer scope path, when known.</summary>
+    internal string? StudyPeerScopePath { get; init; }
+
     /// <summary>The current choice.</summary>
     public InstanceSelection Current
     {

@@ -116,6 +116,11 @@ internal static class Program
     private static bool _verifyFailure;
     private static bool _verifyCrash;
     private static bool _stepRestore;
+    private static string? _captureMode;
+    private static int _captureRecoveryAttempts;
+    private static string? _studyVariantMode;
+    private static readonly string[] CapturedPartLeaves = ["captured-first.sldprt", "captured-second.sldprt"];
+    private static readonly string[] AliasedPartLeaves = ["captured-first.sldprt", "CAPTURED-FIRST.SLDPRT"];
     private static string? _stepRecovery;
     private static int _stepRecoveryAttempts;
     private static TaskCompletionSource<WriteBoundaryAck>? _boundaryReply;
@@ -182,6 +187,8 @@ internal static class Program
                 case "--fake-attach-later":
                     attachLater = (int.Parse(args[++i], CultureInfo.InvariantCulture), int.Parse(args[++i], CultureInfo.InvariantCulture));
                     break;
+                case "--fake-study-capture": _captureMode = args[++i]; break;
+                case "--fake-study-variant": _studyVariantMode = args[++i]; break;
                 case "--fake-closed-step": _closedStep = true; break;
                 case "--fake-open-step-source": _openStepSource = args[++i]; break;
                 case "--fake-revision": _revision = args[++i]; break;
@@ -243,6 +250,8 @@ internal static class Program
         }
         if (selectionArg is not null)
             _selection = SelectionMessage.FromCommandLine(selectionArg);
+        if (_captureMode == "verify-loss" && starts is not null && StartsBefore(starts))
+            _captureMode = "recovery-only";
         if (firstOnly && starts is not null && StartsBefore(starts))
             _privateBytes = 0; // a later start: lean
         if (starts is not null)
@@ -286,6 +295,17 @@ internal static class Program
                 var capabilities = new List<string>();
                 if (_closedStep)
                     capabilities.Add(WriteCapabilities.ClosedStep);
+                if (_captureMode is not null)
+                {
+                    if (_captureMode != "recovery-only")
+                        capabilities.Add(StudyCaptureActRequest.Capability);
+                    capabilities.Add(StudyCaptureRecoveryRequest.Capability);
+                }
+                if (_studyVariantMode is not null)
+                {
+                    capabilities.Add(StudyVariantRequest.Capability);
+                    capabilities.Add(StudyVariantRequest.RecoveryCapability);
+                }
                 if (_openStepSource is not (null or "legacy"))
                     capabilities.Add(WriteCapabilities.OpenStepSource);
                 if (_stepRestore)
@@ -691,6 +711,56 @@ internal static class Program
                 var firstAct = FirstSaveWriteRequest.Parse(run.Payload);
                 return FakeWriteAct(run, firstAct.ChangeId, firstAct.OwnerSessionId, firstAct.Nonce, firstAct.PlanHash,
                     firstAct.Plan.Scope.Instance, "", null, cancel, firstSave: firstAct);
+            case StudyCapturePreflightRequest.Tool when _captureMode is not null:
+                var captureScope = StudyCapturePreflightRequest.Parse(run.Payload);
+                if (_captureMode == "ineligible")
+                    return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed,
+                        "Capture requires an eligible live assembly with exactly two independently resolved native parts."), JobTiming.Zero);
+                var captureHash = new string('A', 64);
+                var capturePlan = new StudyCaptureInspection(captureScope.Instance, captureScope.RunFolder, new(1, 2, 3),
+                    [
+                        new(captureScope.Source, new(new(1, 2, 4), 10, captureHash), false, 1, captureHash),
+                        new(@"C:\Work\child.sldprt", new(new(1, 2, 5), 10, captureHash), true, 2, captureHash),
+                        new(@"C:\Work\sibling.sldprt", new(new(1, 2, 6), 10, captureHash), false, 3, captureHash),
+                    ], captureHash);
+                return Value(run, new { eligible = true,
+                    plan = capturePlan.ToPayload(), planSha256 = capturePlan.ComputeHash() });
+            case StudyCaptureActRequest.Tool when _captureMode is not null:
+                var captureAct = StudyCaptureActRequest.Parse(run.Payload);
+                var captureBoundary = new WriteBoundaryIdentity(run.JobId, captureAct.ChangeId, captureAct.OwnerSessionId,
+                    captureAct.Plan.Instance, Guid.ParseExact(captureAct.Nonce, "N"), captureAct.PlanHash);
+                var captureTransition = new WriteBoundaryRequest(captureBoundary, _workerGeneration!, Guid.NewGuid(),
+                    WriteBoundaryStage.Backup, WriteBoundaryStage.Acting);
+                if (!SendBoundary(captureTransition, cancel).Committed)
+                    return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed, "Capture act boundary refused."), JobTiming.Zero);
+                if (!SendBoundary(captureTransition with { Nonce = Guid.NewGuid(), Expected = WriteBoundaryStage.Acting,
+                    Next = WriteBoundaryStage.Verifying }, cancel).Committed)
+                    return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.VerifyFailed, "Capture verification boundary refused."), JobTiming.Zero);
+                return _captureMode is "ok" or "malformed-identity" or "malformed-leaves" ? FakeCaptureReceipt(run, captureAct) :
+                    ResultMessage.Failure(run.JobId, new JobError(ErrorCode.SwLost, "Lost the capture result."), JobTiming.Zero);
+            case StudyCaptureRecoveryRequest.Tool when _captureMode is not null:
+                var captureRecovery = StudyCaptureRecoveryRequest.Parse(run.Payload);
+                if (_captureMode == "verify-loss")
+                {
+                    Send(new PhaseMessage(run.JobId, JobPhase.Verifying));
+                    Environment.Exit(3);
+                }
+                if (_captureMode == "held-modal" && Interlocked.Increment(ref _captureRecoveryAttempts) == 1)
+                {
+                    Sleep(1200, cancel);
+                    return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.SwModalDialog, "Verifier held by a modal."), JobTiming.Zero);
+                }
+                return _captureMode is "published" or "recovery-only" or "held-modal" ? FakeCaptureReceipt(run, captureRecovery.Approval) :
+                    Value(run, new { status = "partial" });
+            case StudyVariantRequest.Tool when _studyVariantMode is not null:
+                var variant = StudyVariantRequest.Parse(run.Payload);
+                if (_studyVariantMode == "preflight-failed")
+                    return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed, "The worker rejected the native profile."), JobTiming.Zero);
+                if (_studyVariantMode == "hold" || (_studyVariantMode == "ok-and-hold" && variant.Input.PartLeaf == "captured-second.sldprt"))
+                    Sleep(60_000, cancel);
+                return FakeVariantReceipt(run, variant);
+            case StudyVariantRecoveryRequest.Tool when _studyVariantMode is not null:
+                return FakeVariantReceipt(run, StudyVariantRecoveryRequest.Parse(run.Payload).Approval);
             case WritePreflightRequest.Tool:
                 var scope = WritePreflightRequest.Parse(run.Payload);
                 if (scope.OutputFolder.EndsWith("output-slow", StringComparison.Ordinal))
@@ -808,6 +878,41 @@ internal static class Program
             NativePart: target.NativePart, ServiceOpenStep: target.ServiceOpenStep);
         return new(plan, Path.Combine(@"C:\Work\backups", target.ChangeId,
             target.NativePart ? "original-backup.sldprt" : "original-backup.step"), CurrentChanged: true);
+    }
+
+    private static ResultMessage FakeCaptureReceipt(RunMessage run, StudyCaptureActRequest approval) =>
+        Value(run, new
+        {
+            status = "ok",
+            runFolder = approval.Plan.RunFolder,
+            manifest = Path.Combine(approval.Plan.RunFolder, "capture.json"),
+            captureSha256 = new string('F', 64),
+            capturedPartLeaves = _captureMode == "malformed-leaves" ? AliasedPartLeaves : CapturedPartLeaves,
+            manifestIdentity = new { volume = _captureMode == "malformed-identity" ? 0 : 1, low = 2, high = 3 },
+            runFolderIdentity = new { volume = 1, low = 2, high = 4 },
+            verification = new { originalsPreserved = true, nativeContentsMatched = true, referenceClosureVerified = true },
+        });
+
+    private static ResultMessage FakeVariantReceipt(RunMessage run, StudyVariantRequest approval)
+    {
+        var folder = Path.Combine(Path.GetDirectoryName(approval.CaptureManifest)!, "variant-" + approval.ServiceJobId.Value);
+        return Value(run, new
+        {
+            status = "ok",
+            changeId = approval.ChangeId,
+            captureChangeId = approval.CaptureChangeId,
+            captureJobId = approval.Input.CaptureJobId.Value,
+            serviceJobId = approval.ServiceJobId.Value,
+            clientId = approval.ClientId,
+            studyId = approval.StudyId,
+            initiatingSessionId = approval.InitiatingSessionId,
+            captureSha256 = approval.Input.CaptureSha256,
+            partLeaf = approval.Input.PartLeaf,
+            stepPath = Path.Combine(folder, "variant.step"),
+            stepSha256 = new string('D', 64),
+            manifest = Path.Combine(folder, "geometry.json"),
+            manifestSha256 = new string('E', 64),
+        });
     }
 
     private static WriteOutputEntry[] FakeOutputTree(string leaf, WriteFileState selected) =>

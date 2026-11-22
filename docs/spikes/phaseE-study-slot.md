@@ -4,8 +4,8 @@ Measured on SOLIDWORKS Design Premium for Students 2026 SP1.1
 (`RevisionNumber() = 34.1.1`). The development bridge used an isolated
 instance name, two separate workers, explicit user and `test-1` PID choices,
 and an allow list containing only the two observed PID and UTC start pairs.
-These are Debug fixture experiments. The production study slot has no
-qualified launch route from this work.
+These Debug fixture experiments predated the private desktop launch.
+[Private desktop implementation and newer trials](phaseE-private-study-desktop.md).
 
 The [runner](../../tools/e3-study-slot-proof.py) starts an owned second process
 with `/b` and the Windows `SW_HIDE` startup hint. SOLIDWORKS documents `/b`

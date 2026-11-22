@@ -84,6 +84,33 @@ internal sealed class BridgeSlots : IAsyncDisposable
             ? found.Slot.Scheduler.Cancel(id, sessionId)
             : ToolResult.Failure(ErrorCode.NotFound, $"No call has the id {id}: it never existed, or finished more than an hour ago.");
 
+    /// <summary>Excludes the exact owned study generation from every interactive slot.</summary>
+    internal void ReserveStudy(InstanceRef generation) => SetStudyReservation(generation, reserve: true);
+
+    /// <summary>Releases the exclusion after the owned generation has exited.</summary>
+    internal void ReleaseStudy(InstanceRef generation) => SetStudyReservation(generation, reserve: false);
+
+    /// <summary>Waits for the interactive workers to receive the exclusion before launching the study.</summary>
+    internal async Task<bool> ConfirmStudyExclusionAsync() =>
+        (await Task.WhenAll(All.Select(slot => slot.SendChoiceAsync())).ConfigureAwait(false)).All(applied => applied);
+
+    private void SetStudyReservation(InstanceRef generation, bool reserve)
+    {
+        List<(InstanceSlot Slot, ExclusionChange? Change)> changed;
+        lock (_gate)
+        {
+            if (reserve && _reserved.TryGetValue(generation, out var slot) && slot != SlotId.Study)
+                throw new InvalidOperationException("The study generation is already used by another slot.");
+            if (reserve)
+                _reserved[generation] = SlotId.Study;
+            else if (_reserved.TryGetValue(generation, out var current) && current == SlotId.Study)
+                _reserved.Remove(generation);
+            changed = UpdateExclusions();
+        }
+        foreach (var (slot, change) in changed)
+            slot.AfterExclusion(change);
+    }
+
     /// <summary>Starts every slot's first worker.</summary>
     public void Start()
     {

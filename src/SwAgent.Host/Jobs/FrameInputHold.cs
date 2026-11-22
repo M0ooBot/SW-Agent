@@ -13,6 +13,7 @@ internal sealed partial class FrameInputHold(int pid, nint frame, TimeSpan durat
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly DoubleEscape _escape = new();
+    private readonly object _releaseGate = new();
     private readonly string _className = "SwAgentInputHold_" + Guid.NewGuid().ToString("N");
     private Thread? _thread;
     private uint _threadId;
@@ -41,11 +42,27 @@ internal sealed partial class FrameInputHold(int pid, nint frame, TimeSpan durat
 
     internal void Release(string reason)
     {
-        if (Interlocked.CompareExchange(ref _reason, reason, null) is not null)
-            return;
+        lock (_releaseGate)
+        {
+            if (_reason is not null)
+                return;
+            Volatile.Write(ref _reason, reason);
+        }
         var threadId = Volatile.Read(ref _threadId);
         if (threadId != 0)
             _ = PostThreadMessage(threadId, ReleaseMessage, 0, 0);
+    }
+
+    // Only run the local atomic rename here. COM and long-running verification must run
+    // outside the gate so that the input hook can process a takeover during those calls.
+    internal void PublishWhileHolding(Action publish)
+    {
+        lock (_releaseGate)
+        {
+            if (!IsHolding || _clock.Elapsed >= duration)
+                throw new IOException("SolidWorks input was released before study capture publication.");
+            publish();
+        }
     }
 
     public void Dispose()

@@ -4,7 +4,6 @@ using System.Text.Json.Nodes;
 using SwAgent.Bridge.Tools;
 using SwAgent.Core;
 using SwAgent.Core.Errors;
-using SwAgent.Core.Ipc;
 using SwAgent.Core.Jobs;
 
 namespace SwAgent.Bridge.Jobs;
@@ -28,13 +27,15 @@ internal sealed class ClientJobLedger
     private readonly string _directory;
     private readonly IBridgeLog? _log;
     private readonly ChangeHistory? _changes;
+    private readonly ChangeHistory? _studyChanges;
     private bool _loaded;
 
-    public ClientJobLedger(string directory, IBridgeLog? log = null, ChangeHistory? changes = null)
+    public ClientJobLedger(string directory, IBridgeLog? log = null, ChangeHistory? changes = null, ChangeHistory? studyChanges = null)
     {
         _directory = Path.GetFullPath(directory);
         _log = log;
         _changes = changes;
+        _studyChanges = studyChanges;
     }
 
     public ClientJobReceipt Submit(ClientJobRequest request, Func<JobId, Action<ToolResult>, Job> dispatch) =>
@@ -51,17 +52,53 @@ internal sealed class ClientJobLedger
             }
         });
 
-    public ClientJobReceipt SubmitWrite(ClientJobRequest request, WriteAdmission writes, WritePreflightRequest scope,
-        JsonElement serverSnippet)
+    public ClientJobReceipt SubmitWrite(ClientJobRequest request, Func<JobId, string, ToolResult?> dispatch)
     {
         if (_changes is null)
             throw new InvalidOperationException("A service write requires durable change history.");
         return Submit(request, isWrite: true, entry =>
         {
-            if (writes.StartServiceExport(entry.Id, entry.ChangeId!, request, scope, serverSnippet) is { } refusal)
+            if (dispatch(entry.Id, entry.ChangeId!) is { } refusal)
                 entry.RecordOutcome(refusal);
         });
     }
+
+    public ClientJobReceipt SubmitStudy(ClientJobRequest request, Func<JobId, string, CancellationToken, Task<ToolResult>> dispatch)
+    {
+        if (request.Slot != SlotId.Study || _studyChanges is null)
+            throw new InvalidOperationException("A study mutation requires separate durable study change history.");
+        return Submit(request, isWrite: true, entry => entry.RunStudy(token => dispatch(entry.Id, entry.ChangeId!, token)));
+    }
+
+    public void ResumeStudy(Func<ClientJobRequest, JobId, string, CancellationToken, Task<ToolResult>> recover)
+    {
+        lock (_gate)
+        {
+            if (!Directory.Exists(_directory))
+                return;
+            EnsureLoaded();
+            foreach (var entry in _jobs.Values.Where(entry => entry.Request.Slot == SlotId.Study && entry.ChangeId is not null &&
+                entry.Receipt().Stage != JobStage.Done))
+                entry.RunStudy(token => recover(entry.Request, entry.Id, entry.ChangeId!, token));
+        }
+    }
+
+    public ToolResult CancelStudyFromTray(JobId id)
+    {
+        lock (_gate)
+            return _jobs.TryGetValue(id, out var entry) && entry.Request.Slot == SlotId.Study
+                ? entry.CancelStudy()
+                : ToolResult.Failure(ErrorCode.NotFound, "The study job has already finished.");
+    }
+
+    public Task DrainStudyAsync()
+    {
+        lock (_gate)
+            return Task.WhenAll(_jobs.Values.Where(entry => entry.Request.Slot == SlotId.Study)
+                .Select(entry => entry.StopStudy()));
+    }
+
+    private ChangeHistory? History(SlotId slot) => slot == SlotId.Study ? _studyChanges : _changes;
 
     private ClientJobReceipt Submit(ClientJobRequest request, bool isWrite, Action<Entry> dispatch)
     {
@@ -83,7 +120,7 @@ internal sealed class ClientJobLedger
             // Reserve the change identity before admission so a restart can follow E2 recovery at every boundary.
             var changeId = isWrite ? "c_" + id.Value[2..] : null;
             var entry = new Entry(FilePath(_directory, id), new StoredJob(id, request with { Input = request.Input.Clone() },
-                ChangeId: changeId), _log, _changes);
+                ChangeId: changeId), _log, History(request.Slot));
             entry.Save();
             _requests.Add(key, entry);
             _jobs.Add(id, entry);
@@ -110,6 +147,11 @@ internal sealed class ClientJobLedger
             return ToolResult.Failure(ErrorCode.NotFound, $"No service job has the id {id} for this client.");
         if (receipt.Stage == JobStage.Done)
             return ToolResult.Success($"Call {id} had already finished; nothing to cancel.", ("id", id.Value), ("stage", "done"));
+        if (receipt.Request.Slot == SlotId.Study)
+        {
+            lock (_gate)
+                return _jobs[id].CancelStudy();
+        }
         if (receipt.ChangeId is { } changeId)
         {
             ArgumentNullException.ThrowIfNull(writes);
@@ -133,9 +175,10 @@ internal sealed class ClientJobLedger
                 request.Input.ValueKind == JsonValueKind.Undefined || _requests.ContainsKey((request.ClientId, request.RequestKey)))
                 throw new InvalidDataException($"Invalid or duplicate service job record in {path}.");
 
-            if (stored.ChangeId is { } changeId && (_changes is null || changeId != "c_" + stored.Id.Value[2..]))
+            var history = History(request.Slot);
+            if (stored.ChangeId is { } changeId && (history is null || changeId != "c_" + stored.Id.Value[2..]))
                 throw new InvalidDataException($"Invalid service change link in {path}.");
-            var entry = new Entry(path, stored, _log, _changes);
+            var entry = new Entry(path, stored, _log, history);
             entry.InterruptIfUnfinished();
             _requests.Add((request.ClientId, request.RequestKey), entry);
             _jobs.Add(stored.Id, entry);
@@ -171,6 +214,8 @@ internal sealed class ClientJobLedger
         private ToolResult? _unsavedOutcome;
 
         private Job? _job;
+        private CancellationTokenSource? _study;
+        private Task _studyTask = Task.CompletedTask;
 
         public void Attach(Job job)
         {
@@ -178,6 +223,62 @@ internal sealed class ClientJobLedger
             {
                 if (!_completed && _unsavedOutcome is null)
                     _job = job;
+            }
+        }
+
+        public void RunStudy(Func<CancellationToken, Task<ToolResult>> dispatch)
+        {
+            lock (_gate)
+            {
+                if (_study is not null || _completed)
+                    return;
+                var source = new CancellationTokenSource();
+                _study = source;
+                _studyTask = Task.Run(async () =>
+                {
+                    try
+                    {
+                        RecordOutcome(await dispatch(source.Token).ConfigureAwait(false));
+                    }
+                    catch (OperationCanceledException) when (source.IsCancellationRequested)
+                    {
+                        RecordOutcome(ToolResult.Failure(ErrorCode.Cancelled, "The service owner cancelled the study job."));
+                    }
+                    catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or ArgumentException)
+                    {
+                        log?.Event("study.job.failed", $"{Id}: {error.Message}");
+                        RecordOutcome(ToolResult.Failure(ErrorCode.BridgeUnavailable, "The durable study job could not be processed."));
+                    }
+                    finally
+                    {
+                        lock (_gate)
+                        {
+                            _study = null;
+                            source.Dispose();
+                        }
+                    }
+                });
+            }
+        }
+
+        public Task StopStudy()
+        {
+            lock (_gate)
+            {
+                if (_study is not null)
+                    _ = _study.CancelAsync();
+                return _studyTask;
+            }
+        }
+
+        public ToolResult CancelStudy()
+        {
+            lock (_gate)
+            {
+                if (_study is null || _completed)
+                    return ToolResult.Success($"Call {Id} is no longer running.", ("id", Id.Value));
+                _ = _study.CancelAsync();
+                return ToolResult.Success($"Cancellation requested for study job {Id}.", ("id", Id.Value));
             }
         }
 
@@ -231,7 +332,8 @@ internal sealed class ClientJobLedger
                         throw new InvalidDataException($"Missing outcome in service job record {path}.");
                     return new(Request, Id, JobStage.Done, ToolResult.FromPersisted(report, completed.OutcomeError), null);
                 }
-                return new(Request, Id, _job?.Stage ?? JobStage.Queued, null, _job?.ProgressText());
+                return new(Request, Id, _job?.Stage ?? JobStage.Queued, null, _job?.ProgressText(),
+                    Request.Slot == SlotId.Study ? ChangeId : null);
             }
         }
 

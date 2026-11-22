@@ -99,7 +99,7 @@ internal static class StepRestoreAct
             return;
         var revision = ((SolidWorks.Interop.sldworks.ISldWorks)instance.App).RevisionNumber();
         if (service is null || !string.Equals(revision, service.Revision, StringComparison.Ordinal) ||
-            !StepRevisionQualification.Allows(revision, openSourceProbe: true))
+            !StepRevisionQualification.Allows(revision, serviceOpenStep: true))
             throw new IOException("The attached worker cannot restore the bound service STEP profile on this SolidWorks revision.");
     }
 

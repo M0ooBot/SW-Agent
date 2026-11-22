@@ -1,4 +1,3 @@
-#if DEBUG && HOLD_OFF_PROBE
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
@@ -14,7 +13,8 @@ internal static class PlanarFaceProbe
     internal static JsonObject Sample(ISldWorks app, string path, CancellationToken cancel) =>
         LivePartState.WithLive(app, path, model => Read(app, model, path, cancel));
 
-    internal static JsonObject Read(ISldWorks app, ModelDoc2 model, string path, CancellationToken cancel, bool compareStrict = false)
+    internal static JsonObject Read(ISldWorks app, ModelDoc2 model, string path, CancellationToken cancel,
+        bool compareStrict = false, bool requireRectangularSolid = false)
     {
         const string dimension = "D1@Boss-Extrude1";
         var stamp = model.GetUpdateStamp();
@@ -25,6 +25,8 @@ internal static class PlanarFaceProbe
         var extension = model.Extension;
         try
         {
+            if (requireRectangularSolid && bodies.Length != 1)
+                throw new IOException("The study geometry profile requires exactly one native solid.");
             foreach (var candidate in bodies)
             {
                 if (candidate is not Body2 body)
@@ -32,6 +34,8 @@ internal static class PlanarFaceProbe
                 var bodyFaces = ComObjects.AsArray(body.GetFaces());
                 try
                 {
+                    if (requireRectangularSolid && bodyFaces.Length != 6)
+                        throw new IOException("The study geometry profile requires exactly six native faces.");
                     foreach (var item in bodyFaces)
                     {
                         cancel.ThrowIfCancellationRequested();
@@ -111,4 +115,3 @@ internal static class PlanarFaceProbe
             ? Convert.ToBase64String(reference)
             : throw new IOException("SolidWorks did not return a persistent reference for a fixture entity.");
 }
-#endif

@@ -70,6 +70,10 @@ public sealed class SlotsTests
             Assert.True(isError);
             Assert.Equal("invalid_argument", bad["error"]!["code"]!.GetValue<string>());
             Assert.Contains("user, test-1", bad["error"]!["message"]!.GetValue<string>(), StringComparison.Ordinal);
+            var (study, studyError) = await client.CallAsync("sw_query", new { code = "1", slot = "study" });
+            Assert.True(studyError);
+            Assert.Equal("invalid_argument", study["error"]!["code"]!.GetValue<string>());
+            Assert.Contains("user, test-1", study["error"]!["message"]!.GetValue<string>(), StringComparison.Ordinal);
             var (good, goodError) = await client.CallAsync("sw_query", new { code = "1", slot = "test-1" });
             Assert.False(goodError, good.ToJsonString());
             Assert.Contains(withSlots.Log.Lines, l => l.StartsWith("job.done", StringComparison.Ordinal));

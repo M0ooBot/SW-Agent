@@ -48,6 +48,8 @@ internal sealed record JobRunnerServices(
 
     internal SlotId Slot { get; init; } = SlotId.User;
 
+    internal bool StudyCaptures { get; init; }
+    internal bool StudyVariants { get; init; }
     internal bool LivePartWrites { get; init; }
     internal bool PairedStandaloneWrites { get; init; }
     internal bool LoadedChildWrites { get; init; }
@@ -96,7 +98,7 @@ internal sealed record JobRunnerServices(
 /// worker honours the job's cancellation at every step: while compiling, before the run, in every
 /// <c>Kit.Read</c> call, and while the value is walked.
 /// </summary>
-internal sealed class JobRunner(JobRunnerServices services)
+internal sealed partial class JobRunner(JobRunnerServices services)
 {
     private const string NoSolidWorks = "No usable SolidWorks (2024 or newer) is running. Ask the user to start it.";
 
@@ -133,6 +135,11 @@ internal sealed class JobRunner(JobRunnerServices services)
             JobKind.Tool when run.Tool is ConfigurationSplitRestoreScope.Tool or ConfigurationSplitRecovery.Tool or
                 ConfigurationSplitRecovery.InspectCompletedTool => await RunOnStaAsync(run, total,
                 () => InspectOrRecoverConfigurationSplit(run, cancel)).ConfigureAwait(false),
+            JobKind.Tool when run.Tool is StudyCapturePreflightRequest.Tool or StudyCaptureActRequest.Tool or
+                StudyCaptureRecoveryRequest.Tool => await RunOnStaAsync(run, total,
+                    () => ExecuteStudyCapture(run, total, findings, cancel)).ConfigureAwait(false),
+            JobKind.Tool when run.Tool is StudyVariantRequest.Tool or StudyVariantRecoveryRequest.Tool => await RunOnStaAsync(run, total,
+                () => ExecuteStudyVariant(run, total, cancel)).ConfigureAwait(false),
             JobKind.Tool when run.Tool == WriteActRequest.Tool => await RunWriteActAsync(run, total, findings, cancel).ConfigureAwait(false),
             JobKind.Tool when run.Tool == LivePartWriteScope.Tool => await RunOnStaAsync(run, total,
                 () => ExecuteWritePreflight(run, cancel)).ConfigureAwait(false),
@@ -1275,16 +1282,18 @@ internal sealed class JobRunner(JobRunnerServices services)
                             takeover ? () => hold.Release("release-input") : null, retain, cancel), services.ReleaseInput, cancel);
                     return new Outcome(data, null, clock.ElapsedMilliseconds, 0, null);
                 }
-                if (rehearsalAction is "editRetainedStudyFixture" or "releaseStudyFixture")
+                if (rehearsalAction is "editRetainedStudyFixture" or "releaseStudyFixture" or "inspectPublicStudyCaptureFiles")
                 {
                     var arguments = new Payload(rehearsalArgs, rehearsalAction);
                     _ = arguments.RequiredString("action");
                     var manifest = arguments.RequiredString("manifest");
-                    var sha = arguments.OptionalString("captureSha256");
+                    var inspect = rehearsalAction == "inspectPublicStudyCaptureFiles"
+                        ? PublicStudyCaptureProbe.Parse(arguments.RequiredString("publicCapture")) : null;
+                    var sha = inspect is null ? arguments.OptionalString("captureSha256") : arguments.RequiredString("captureSha256");
                     arguments.RejectUnknown();
                     var app = (ISldWorks)instance.App;
                     var data = LiveAssemblyRestoreProbe.ContinueRetainedStudy(app, FixtureGeneration.Read(app), manifest,
-                        edit: rehearsalAction == "editRetainedStudyFixture", sha, cancel);
+                        edit: rehearsalAction == "editRetainedStudyFixture", sha, cancel, inspect);
                     return new Outcome(data, null, clock.ElapsedMilliseconds, 0, null);
                 }
                 if (rehearsalAction == "archiveRetainedPairedFailure")

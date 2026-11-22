@@ -95,7 +95,7 @@ internal sealed record WorkerOptions(
                     break;
                 case WorkerSwitches.Slot:
                     var slotText = Value(args, ref i, name);
-                    slot = SlotId.TryParse(slotText, out var parsedSlot) ? parsedSlot : throw new ArgumentException($"{name} must be user or test-<n> (got '{slotText}').");
+                    slot = SlotId.TryParse(slotText, out var parsedSlot) ? parsedSlot : throw new ArgumentException($"{name} must be user, study or test-<n> (got '{slotText}').");
                     if (parsedSlot.IsTest && !testSwitchesAllowed)
                         throw new ArgumentException($"{name} {slotText}: test slots exist in Debug builds only.");
                     break;
@@ -109,8 +109,6 @@ internal sealed record WorkerOptions(
                     {
                         throw new ArgumentException($"{name}: {ex.Message}", ex);
                     }
-                    if (selection.AllowedOnly is not null && !testSwitchesAllowed)
-                        throw new ArgumentException($"{name}: allowedOnly is accepted by Debug builds only (SPEC/02 §2).");
                     break;
                 case "--instance":
                     instance = Value(args, ref i, name);
@@ -159,6 +157,11 @@ internal sealed record WorkerOptions(
             throw new ArgumentException($"{WorkerSwitches.Slot} is required.");
         if (recoveringInstance is not null && !recovering)
             throw new ArgumentException($"{Endpoints.WorkerRecoveringInstanceSwitch} is given only with {Endpoints.WorkerRecoveringSwitch}.");
+        if (slot == SlotId.Study && selection?.AllowedOnly is not { Count: 1 })
+            throw new ArgumentException("The study worker requires exactly one owned process generation.");
+        if (slot != SlotId.Study && selection?.AllowedOnly is not null && !testSwitchesAllowed)
+            throw new ArgumentException($"{WorkerSwitches.Selection}: allowedOnly is accepted by Debug builds only (SPEC/02 §2).");
+
         return new WorkerOptions(pipe, instance, swPid, crash, delay, sleep, recovering, recoveringInstance)
         {
             Slot = slot.Value,

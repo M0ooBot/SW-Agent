@@ -1,4 +1,7 @@
 using System.Globalization;
+#if DEBUG
+using System.IO;
+#endif
 using SwAgent.Core;
 using SwAgent.Core.Ipc;
 
@@ -77,6 +80,8 @@ internal sealed record BridgeOptions(
     public TimeSpan TestDelayWork { get; init; }
 #if DEBUG
     public bool TestApproveWrites { get; init; }
+
+    public string? TestStudyExecutable { get; init; }
 #endif
 
     /// <summary>The most test slots a bridge takes.</summary>
@@ -101,7 +106,7 @@ internal sealed record BridgeOptions(
         "Usage: SwAgent.Bridge [--dump-tools <file> | --write-tools-json <file> | --install-pinned-knowledge | --generate-plugin] [--started-by-task]\n" +
         "Debug builds only: [--instance <name>] [--sw-pid <pid>] [--test-crash-at-start] [--test-delay-open <seconds>] [--test-delay-work <seconds>] [--test-sleep-job] [--test-headless] [--test-crash-after <seconds>] [--test-commands] [--test-jobs]\n" +
         "  [--test-allow <pid>@<start>]... | [--test-allow-none]  [--test-slots <n>] [--test-slot-sw-pid test-<n>=<pid>]...\n" +
-        "  [--install-knowledge-zip <zip>] [--test-knowledge-feed http://localhost:<port>] [--test-knowledge-pin \"<tag> <digest>\"] [--test-kit-version <version>] [--test-dialog-no-activate]";
+        "  [--install-knowledge-zip <zip>] [--test-knowledge-feed http://localhost:<port>] [--test-knowledge-pin \"<tag> <digest>\"] [--test-kit-version <version>] [--test-dialog-no-activate] [--test-study-executable <path>]";
 
     /// <summary>The switches every build takes; the rest are Debug-only test switches.</summary>
     private static readonly HashSet<string> ReleaseSwitches = new(StringComparer.Ordinal) { "--dump-tools", "--write-tools-json", "--started-by-task", "--install-pinned-knowledge", "--generate-plugin" };
@@ -216,6 +221,13 @@ internal sealed record BridgeOptions(
                     options = options with { TestCommands = true };
                     break;
 #if DEBUG
+                case "--test-study-executable":
+                    var studyExecutable = Value(args, ref i, name);
+                    if (!Path.IsPathFullyQualified(studyExecutable) ||
+                        !string.Equals(Path.GetFileName(studyExecutable), "SLDWORKS.exe", StringComparison.OrdinalIgnoreCase))
+                        throw new ArgumentException("--test-study-executable needs the full installed SLDWORKS.exe path.");
+                    options = options with { TestStudyExecutable = studyExecutable };
+                    break;
                 case "--test-approve-writes":
                     options = options with { TestApproveWrites = true };
                     break;
@@ -334,6 +346,10 @@ internal sealed record BridgeOptions(
             if (options.SwPidOf(slot) is null && options.AllowedOnly is null)
                 throw new ArgumentException($"{slot} has no --test-slot-sw-pid and there is no allow list (--test-allow or --test-allow-none): its worker could attach to any SolidWorks (SPEC/02 §2).");
         }
+#if DEBUG
+        if (options.TestStudyExecutable is not null && (options.Instance is null || options.AllowedOnly is null))
+            throw new ArgumentException("--test-study-executable requires a separate --instance and an exact allow list for the interactive worker.");
+#endif
         return options;
     }
 

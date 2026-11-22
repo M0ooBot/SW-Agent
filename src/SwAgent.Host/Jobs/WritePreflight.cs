@@ -274,13 +274,13 @@ internal static class WritePreflight
             foreach (var (held, holder) in inventory.References)
                 CheckLoaded(held, held, holder, inventory.Pid);
             foreach (var row in inventory.Documents.Where(row => !row.Visible))
-                CheckLoaded(row.Path, row.Title, loadedBy: null, inventory.Pid);
+                CheckLoaded(row.Path, row.Title, loadedBy: null, inventory.Pid, closureKnown: inventory.StudyScoped);
         }
         if (liveSource is not null && !matchedLiveSource)
             throw new IOException("The approved live source is no longer a visible document in the attached SolidWorks process.");
         return unresolved;
 
-        void CheckLoaded(string path, string title, string? loadedBy, int pid, string? unloadedState = null)
+        void CheckLoaded(string path, string title, string? loadedBy, int pid, string? unloadedState = null, bool closureKnown = false)
         {
             cancel.ThrowIfCancellationRequested();
             if (string.IsNullOrEmpty(path))
@@ -304,7 +304,7 @@ internal static class WritePreflight
                     throw new IOException($"'{canonical}' is a {unloadedState} component of '{loadedBy}' in SolidWorks (PID {pid}). Close the owning assembly first.");
                 throw LoadedTarget(canonical, loadedBy, pid);
             }
-            if (unloadedState is null && !string.Equals(Path.GetExtension(canonical), ".sldprt", StringComparison.OrdinalIgnoreCase))
+            if (unloadedState is null && !closureKnown && !string.Equals(Path.GetExtension(canonical), ".sldprt", StringComparison.OrdinalIgnoreCase))
                 unresolved.Add($"SolidWorks PID {pid}: '{canonical}': suppressed, lightweight or other indirect ownership was not inspected.");
         }
     }

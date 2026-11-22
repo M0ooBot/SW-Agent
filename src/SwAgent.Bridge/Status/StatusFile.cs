@@ -36,6 +36,8 @@ internal sealed record StatusView(
     public string? KnowledgePending { get; init; }
 
     public HeldWrite? WriteChange { get; init; }
+
+    public HeldWrite? StudyWriteChange { get; init; }
 }
 
 /// <summary>
@@ -193,6 +195,7 @@ internal sealed class StatusFile : IDisposable
             },
             ["openDocuments"] = view.Stopped ? null : status?.OpenDocuments,
             ["writeChange"] = view.WriteChange?.ToJson(),
+            ["studyWriteChange"] = view.StudyWriteChange?.ToJson(),
             ["running"] = runningFields,
             ["pendingConfirmation"] = null,
             ["currentWrite"] = null,

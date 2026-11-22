@@ -1,5 +1,7 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
+using SwAgent.Core.Ipc;
+using SwAgent.Win32.Files;
 using SwAgent.Host.Jobs;
 using Xunit;
 
@@ -45,6 +47,46 @@ public sealed class DocumentWritePreflightTests
         Assert.Contains("SolidWorks PID 11", targets[0].Display);
         Assert.Equal(DocumentWritePreflight.State.Unknown, targets[1].State);
         Assert.Contains("PID 12", targets[1].Display);
+    }
+
+    [Fact]
+    public void Scoped_study_inventory_refuses_native_aliases_and_allows_an_independent_visible_source()
+    {
+        var folder = Directory.CreateTempSubdirectory("SwAgentStudyPeer");
+        try
+        {
+            var source = Path.Combine(folder.FullName, "visible-source.fixture");
+            var privateCopy = Path.Combine(folder.FullName, "private-copy.fixture");
+            var alias = Path.Combine(folder.FullName, "user-alias.fixture");
+            File.WriteAllText(source, "visible model fixture");
+            File.WriteAllText(privateCopy, "distinct private copy fixture");
+            if (!CreateHardLink(alias, privateCopy, IntPtr.Zero))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            var physical = FileObjectIdentity.Read(privateCopy);
+            var current = new WriteOwnership.Inventory(10, DateTimeOffset.UnixEpoch, [new(source, "Source", true)], [], [], []);
+            var owned = new InstanceRef(11, DateTimeOffset.UnixEpoch);
+            var scope = new StudyPeerScope(owned, [new(privateCopy, new(physical.Volume, physical.Low, physical.High))]);
+            var peer = WriteOwnership.ReadScoped(scope);
+            Assert.True(peer.StudyScoped);
+
+            var observed = DocumentWritePreflight.Classify([source, privateCopy, alias], current.Pid, [current, peer], []);
+            Assert.Equal([DocumentWritePreflight.State.Visible, DocumentWritePreflight.State.Foreign,
+                DocumentWritePreflight.State.Foreign], observed.Select(target => target.State));
+
+            File.Delete(privateCopy);
+            File.WriteAllText(privateCopy, "replaced private object");
+            Assert.Throws<IOException>(() => WriteOwnership.ReadScoped(scope));
+
+            var scopePath = Path.Combine(folder.FullName, StudyPeerScope.FileName);
+            new StudyPeerScope(owned, []).Publish(scopePath);
+            var idle = StudyPeerScope.Read(scopePath);
+            Assert.NotNull(idle);
+            Assert.Equal(owned, idle.Instance);
+            Assert.Empty(WriteOwnership.ReadScoped(idle).Documents);
+            var after = Assert.Single(DocumentWritePreflight.Classify([alias], current.Pid, [current, WriteOwnership.ReadScoped(idle)], []));
+            Assert.Equal(DocumentWritePreflight.State.Closed, after.State);
+        }
+        finally { folder.Delete(recursive: true); }
     }
 
     [Fact]

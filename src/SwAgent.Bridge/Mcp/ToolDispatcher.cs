@@ -52,6 +52,8 @@ internal sealed record DispatcherServices(
     DispatcherOptions Options)
 {
     public ChangeHistory? Changes { get; init; }
+    public ChangeHistory? StudyChanges { get; init; }
+    public Func<HeldWrite?>? StudyStatus { get; init; }
 
     public WriteAdmission? Writes { get; init; }
 
@@ -131,6 +133,8 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                     new StatusExtras(services.Sessions(), services.BridgeElevated, args.String("detail") == "full"));
                 if (services.Changes?.SlotStatus is { } write)
                     status = status.WithField("writeChange", write.ToJson());
+                if (services.StudyStatus?.Invoke() is { } studyWrite)
+                    status = status.WithField("studyWriteChange", studyWrite.ToJson());
                 return new(status);
             case "sw_query":
                 // SPEC/02 §3.2: every SolidWorks tool goes to the user slot; Debug --test-slots lets a query name another (§3.4).
@@ -138,7 +142,7 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                 if (args.Has(ToolCatalog.SlotArgument))
                 {
                     var name = args.String(ToolCatalog.SlotArgument);
-                    if (!SlotId.TryParse(name, out var id) || services.Slots.Find(id) is not { } named)
+                    if (!SlotId.TryParse(name, out var id) || id == SlotId.Study || services.Slots.Find(id) is not { } named)
                         return new(ToolResult.Failure(ErrorCode.InvalidArgument, $"sw_query: there is no slot '{name}'; the slots are: {string.Join(", ", services.Slots.All.Select(s => s.Id))}."));
                     slot = named;
                 }
@@ -326,9 +330,14 @@ internal sealed class ToolDispatcher(DispatcherServices services)
     {
         try
         {
-            var change = services.Changes is { } changes
-                ? await Task.Run(() => changes.WaitAsync(id, TimeSpan.FromSeconds(waitSeconds), cancellationToken), cancellationToken).ConfigureAwait(false)
-                : null;
+            var change = await Task.Run(async () =>
+            {
+                var wait = TimeSpan.FromSeconds(waitSeconds);
+                return (services.Changes is { } changes
+                    ? await changes.WaitAsync(id, wait, cancellationToken).ConfigureAwait(false) : null) ??
+                    (services.StudyChanges is { } study
+                    ? await study.WaitAsync(id, wait, cancellationToken).ConfigureAwait(false) : null);
+            }, cancellationToken).ConfigureAwait(false);
             if (change is null)
                 return new(ToolResult.Failure(ErrorCode.NotFound, $"No durable change has the id {id}."));
             return new(services.Cut.Apply(change.ToResult(), id, session.Caller));
@@ -341,8 +350,9 @@ internal sealed class ToolDispatcher(DispatcherServices services)
 
     private ToolResult ListChanges(int limit)
     {
-        var changes = services.Changes?.Recent(limit) ?? [];
-        return ToolResult.List($"Found {changes.Count} recent changes.",
+        var changes = (services.Changes?.Recent(limit) ?? []).Concat(services.StudyChanges?.Recent(limit) ?? [])
+            .OrderByDescending(change => change.Started).Take(limit).ToArray();
+        return ToolResult.List($"Found {changes.Length} recent changes.",
             ["id", "owner", "tool", "summary", "started", "stage", "outcome", "undoAvailable"],
             changes.Select(change => new JsonNode?[]
             {

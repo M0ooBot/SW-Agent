@@ -1,4 +1,5 @@
 using SwAgent.Core.Ipc;
+using SwAgent.Core.Jobs;
 using Xunit;
 
 namespace SwAgent.Core.Tests.Ipc;
@@ -40,6 +41,33 @@ public sealed class StudyCaptureInspectionTests
         Reject(observed with { RunFolder = @"C:\study\LPT1" });
 
         static void Reject(StudyCaptureInspection plan) => Assert.Throws<ArgumentException>(() => plan.ToPayload());
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("agent-session")]
+    public void Capture_approval_and_recovery_bind_attribution_and_original_inspection(string? initiatingSession)
+    {
+        var job = JobId.New();
+        var approval = new StudyCaptureActRequest("c_" + job.Value[2..], "service:" + job.Value, Guid.NewGuid().ToString("N"),
+            "", Plan(), job, "Sim", "study", initiatingSession);
+        approval = approval with { PlanHash = approval.ComputePlanHash() };
+
+        Assert.Equal(approval.PlanHash.ToLowerInvariant(), approval.PlanHash);
+        var previousFormat = approval with { PlanHash = approval.PlanHash.ToUpperInvariant() };
+        Assert.Equal(previousFormat.PlanHash, StudyCaptureActRequest.Parse(previousFormat.ToPayload()).PlanHash);
+        Assert.Throws<ArgumentException>(() => StudyCaptureActRequest.Parse((approval with { AuthorizeVariants = true }).ToPayload()));
+        var authorized = approval with { AuthorizeVariants = true };
+        authorized = authorized with { PlanHash = authorized.ComputePlanHash() };
+        Assert.True(StudyCaptureActRequest.Parse(authorized.ToPayload()).AuthorizeVariants);
+
+        var roundTrip = StudyCaptureRecoveryRequest.Parse(new StudyCaptureRecoveryRequest(approval).ToPayload());
+        Assert.Equal(approval.PlanHash, roundTrip.Approval.PlanHash);
+        Assert.Equal(initiatingSession, roundTrip.Approval.InitiatingSessionId);
+        Assert.Equal(approval.Plan.ComputeHash(), roundTrip.Approval.Plan.ComputeHash());
+        Assert.Throws<ArgumentException>(() => StudyCaptureActRequest.Parse((approval with { ClientId = "another-client" }).ToPayload()));
+        Assert.Throws<ArgumentException>(() => StudyCaptureActRequest.Parse((approval with { StudyId = "another-study" }).ToPayload()));
+        Assert.Throws<ArgumentException>(() => StudyCaptureActRequest.Parse((approval with { Nonce = Guid.NewGuid().ToString("N") }).ToPayload()));
     }
 
     private static StudyCaptureInspection Plan()

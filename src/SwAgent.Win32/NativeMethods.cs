@@ -28,6 +28,10 @@ internal static partial class NativeMethods
     [return: MarshalAs(UnmanagedType.Bool)]
     public static unsafe partial bool EnumWindows(delegate* unmanaged<nint, nint, int> callback, nint state);
 
+    [LibraryImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static unsafe partial bool EnumDesktopWindows(nint desktop, delegate* unmanaged<nint, nint, int> callback, nint state);
+
     [LibraryImport("user32.dll")]
     public static partial uint GetWindowThreadProcessId(nint hwnd, out uint processId);
 

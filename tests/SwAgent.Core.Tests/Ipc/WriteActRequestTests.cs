@@ -111,12 +111,10 @@ public sealed class WriteActRequestTests
         Assert.Throws<ArgumentException>(() => WriteActRequest.Parse((approved with { Plan = closed, PlanHash = closed.ComputeHash() }).ToPayload()));
         Assert.Throws<ArgumentException>(() => (service with { Revision = "34.1.2" }).Validate());
 
-#if !DEBUG
-        Assert.False(StepRevisionQualification.Allows(service.Revision, openSourceProbe: true));
-#endif
-        Assert.False(StepRevisionQualification.Allows(service.Revision, openSourceProbe: false));
-        Assert.False(StepRevisionQualification.Allows("34.1.2", openSourceProbe: true));
-        Assert.True(StepRevisionQualification.Allows("34.0.0", openSourceProbe: false));
+        Assert.True(StepRevisionQualification.Allows(service.Revision, serviceOpenStep: true));
+        Assert.False(StepRevisionQualification.Allows(service.Revision, serviceOpenStep: false));
+        Assert.False(StepRevisionQualification.Allows("34.1.2", serviceOpenStep: true));
+        Assert.True(StepRevisionQualification.Allows("34.0.0", serviceOpenStep: false));
     }
 
     [Fact]

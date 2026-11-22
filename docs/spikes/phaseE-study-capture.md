@@ -27,4 +27,22 @@ python3 tools/e3-study-capture.py <debug-app> <pid> <utc-start-ticks> <new-evide
 
 Use `--retain` for the same-source study-slot trial. Use `--retain --inspect` to also measure the setup-free preflight on that concrete live assembly and a specified fresh run path. The latter returns the typed inspection and its digest, checks that preflight creates no destination, and refuses an occupied run. Use `--release-manifest <Windows capture.json path>` for guarded cleanup of the exact retained fixture. The typed inspection covers process identity, source file identities and hashes, live hashes, dirty flags and update stamps, the solved mate and the pinned destination parent. The current profile requires the measured two-part native assembly shape with its supported mate and driving dimensions. It does not execute a write.
 
-The next shared-gate implementation needs to bind that observation to the user approval and recheck it at dispatch. It must reserve a fresh output directory, retain original saved and live evidence, verify the entire remapped graph against the isolated run, and publish a commit manifest last. Interruption with no verified manifest must remain an incomplete capture, with any cleanup confined to files whose run and change identities are proven. The existing single-part STEP plan and recovery receipt cannot represent a native assembly bundle.
+## Confirmed capture on the public pipe
+
+On SolidWorks 2026 SP1.1 (34.1.1), the Debug qualification build accepted `captureStudy` from an authenticated service. Job `j_01M80GZJNSQF0QQBK73AD71JAN` produced change `c_01M80GZJNSQF0QQBK73AD71JAN`. Reconnecting while the confirmation was open returned the original job. The destination was still vacant. The development driver invoked the real tray confirmation for the three source files and the requested run.
+
+The worker published `capture.json` with SHA-256 `D94F556892579420D0974DD035121D2695B9576564AF28A5ECFB7BA581B7387F`. The receipt identified the initiating session, study, approved plan and both remapped component paths. Separate preflight observations before and after the public operation matched for the three original files, the dirty 30 mm child, its 20 mm saved baseline and the solved mate. A second reconnect returned the same outcome. The fixture released with zero open documents.
+
+Run `tools/e3-public-study-capture.py <debug-app> <pid> <utc-start-ticks> <new-evidence.json> --approval-helper <local-copy-of-approve-dev-write.ps1>` against a new empty fixture generation. Build the Debug fixture with `EnableHoldOffProbe=true`. Stock builds provide the qualified capture operation.
+
+A separate candidate Release build ran with the ordinary default pipe, ordinary settings, and the real WPF confirmation. Job `j_01M80HG0PJ9K7ZB2J1FYJ2C8K5` returned capture SHA-256 `A21509301E3717BB873AAD647F67339B2BD67BAEDBCDDC7BCDD6431E74EE7072`. Windows UI Automation matched the exact fixture destination, displayed change and approved plan hash, then invoked the enabled Capture study copy button. Reconnect returned the same result. The fixture worker released all three documents. This run used the capture candidate build property.
+
+## Takeover through the Release tray
+
+On SolidWorks 34.1.1 the test invoked the stock WPF **Release input** button while change `c_01M80HZXFRSJP0435Z8QS0JENM` was acting. The bridge returned `partial`, withheld the manifest and listed the three verification documents that might still be open. Native inventory subsequently identified the visible verification assembly, its two loaded children, and the original assembly with both original children.
+
+The operator closed the verification assembly and left the original open. Its copied children unloaded with it. A fresh worker matched all three original file identities, saved and live fingerprints, update stamps and the solved mate against the approved preflight. The fixture then released with zero documents open. The run had no committed capture manifest.
+
+## Recovery after native publication
+
+Stock Release capture `j_01M80N9SDZMJ3T8XE3J0P4ZYTG` reached its durable Verifying stage. The fixture suspended the exact bridge process, verified the worker had published the authorized manifest, then terminated that bridge. The worker exited with it. A successor received the same request key and returned the original job and change with `recovered: true`. The recovered receipt authorized the subsequent private variant and identified the original three captured file objects. Read-only fixture checks of those file identities, lengths and hashes matched before and after the private rebuild.

@@ -148,6 +148,8 @@ internal sealed class InstanceSlot : IAsyncDisposable
     /// <returns>Null when the worker works by the new choice; else why not.</returns>
     public async Task<string?> PinAsync(InstanceRef? pin)
     {
+        if (Id == SlotId.Study)
+            return "The study slot has a fixed owned process generation.";
         if (pin is not null && Config.PinRefused is { } refused)
             return refused;
         await _choosing.WaitAsync().ConfigureAwait(false);
@@ -285,7 +287,7 @@ internal sealed class InstanceSlot : IAsyncDisposable
     }
 
     // Sends the slot's choice as it is now (whatever changed it last), after any change being made.
-    private async Task SendChoiceAsync()
+    internal async Task<bool> SendChoiceAsync()
     {
         try
         {
@@ -293,14 +295,14 @@ internal sealed class InstanceSlot : IAsyncDisposable
         }
         catch (ObjectDisposedException)
         {
-            return; // the bridge is stopping
+            return false; // the bridge is stopping
         }
         try
         {
             SelectionMessage next;
             lock (_gate)
                 next = BuildLocked();
-            _ = await Supervisor.ChangeSelectionAsync(next).ConfigureAwait(false);
+            return (await Supervisor.ChangeSelectionAsync(next).ConfigureAwait(false)).Applied;
         }
         finally
         {

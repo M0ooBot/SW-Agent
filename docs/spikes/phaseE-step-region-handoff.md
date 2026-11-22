@@ -116,8 +116,25 @@ an interrupted staging step, malformed or altered final bytes, an occupied final
 reused run path with a different directory identity. No restart path promotes a staging file
 or removes the later claimant.
 
-The study process still showed a SolidWorks-owned startup notification during CAD. The
-strict invisible startup criterion remains open. These trials qualify the planar locator
-for the measured fixture families. Persistent references across arbitrary edits, aircraft
-registration, bridge admission and atomic publication of the companion, and solver patch
-mapping remain open. The scripts stop after geometry verification.
+These early trials qualified the planar locator for the measured fixtures. A SolidWorks
+startup notification was still visible during CAD. The later private-desktop trial
+verified hidden startup. The public service trials below exercised bridge admission,
+registration to the fixture's declared datum, and publication of the STEP and companion
+together. Persistent references across arbitrary edits remain unverified. Sim owns
+solver patch mapping. [Private desktop evidence](phaseE-private-study-desktop.md)
+
+## Public service handoff
+
+A public pipe test on SolidWorks 34.1.1 submitted capture job `j_01M80HM5EDN28HYGPFWS4AVQ05` and variant job `j_01M80HN6M5WG94QBBAYSG4Y2TK` under the same service owner and study ID. The tray approval explicitly authorized later variants in that capture. The service returned the same outputs when the test reconnected. The private process attached in 9.041 s. An interactive query returned all three original documents in 187 ms, and the independent readback of the 35 mm edit occurred during the private CAD interval.
+
+Open CASCADE loaded the returned STEP and measured 40 × 20 × 34 mm and 27,200 mm³ against the expected fixture dimensions. The returned STEP SHA-256 was `EAD4741DED54B68C13D75D1093C124D2D90C099225CA938F257AFCB673389CFB`. The companion SHA-256 was `BFC41AFCD61067719E6E18010BFBB453580E2169E4CE86C7ECE4C3B8333199FF`. The reader verified the fixed base-cap centre at [20, 10, 0] mm, the translation to the aircraft frame, the source capture identity, the job references, and four planar region locators. It rejected 15 altered or incomplete handoffs, including a wrong cross-section at the correct depth. The supported profile is a single axis-aligned rectangular extrusion with the measured native feature and a declared base-cap datum.
+
+The final publication protocol creates a private commit marker while the exact STEP and companion file identities remain pinned. Recovery verifies the marker, capture authority, pair identities and both hashes before reporting a completed job. The candidate directory name alone carries no authority.
+
+Use `tools/e3-verify-study-variant.py variant.step geometry.json capture.json receipt.json request.json --expected-dimensions-mm 40 20 34 --expected-volume-mm3 27200 --exercise-negative-cases` with a Python interpreter that has OCP installed. The request file contains the public variant input object. The receipt file contains the durable variant outcome.
+
+## Stock Release and a lost variant reply
+
+A new ordinary bridge recovered capture `j_01M80N9SDZMJ3T8XE3J0P4ZYTG` and completed variant `j_01M80NB0X7W9KF6NF2V4QXAWY9`. The hidden instance attached in 9.355 s, opened the native capture in 3.968 s, rebuilt in 1.208 s, and exported in 0.138 s. The user-slot read returned the original assembly and both components in 203 ms. The user worker read back the 35 mm original edit during the private CAD interval for the 30 to 34 mm variant. The public capture files retained all three original recorded identities, sizes and digests.
+
+A second request on the same capture rebuilt to 32 mm. The fixture interrupted the bridge after the private commit marker existed and before the durable change had a result. The private CAD process exited with the bridge. Its successor returned `j_01M80NBHHJNYN5BHBHPQK4GJGZ` with the same STEP and companion hashes and `recovered: true`. The successor log showed zero study attaches and zero repeat variant dispatches. Open CASCADE independently measured 40 × 20 × 34 mm (27,200 mm³) for the first pair and 40 × 20 × 32 mm (25,600 mm³) for the recovered pair. For each pair, the independent reader resolved all four regions and rejected all 15 negative controls. Final fixture cleanup observed zero open documents.

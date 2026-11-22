@@ -1,4 +1,3 @@
-#if HOLD_OFF_PROBE
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -17,6 +16,15 @@ namespace SwAgent.Host.Jobs;
 internal static class StudyCaptureEligibility
 {
     internal static JsonObject Inspect(AttachedInstance instance, string requestedSource, string requestedRun, CancellationToken cancel)
+        => Observe(instance, requestedSource, requestedRun, snapshot => new JsonObject
+        {
+            ["eligible"] = true,
+            ["plan"] = JsonNode.Parse(snapshot.Plan.ToPayload().GetRawText()),
+            ["planSha256"] = snapshot.Plan.ComputeHash(),
+        }, cancel);
+
+    internal static T Observe<T>(AttachedInstance instance, string requestedSource, string requestedRun,
+        Func<Source, T> action, CancellationToken cancel)
     {
         var source = LocalPath(requestedSource);
         var runPath = LocalPath(requestedRun);
@@ -32,6 +40,10 @@ internal static class StudyCaptureEligibility
             throw new IOException("The fresh run folder name must contain letters, digits, hyphens or underscores.");
 
         var app = (ISldWorks)instance.App;
+        if (app.RevisionNumber() != "34.1.1")
+            throw new IOException("Native study capture is qualified on SolidWorks 2026 SP1.1 (34.1.1).");
+        if (InteractivePrecheck.FindBusy(app, instance.Pid) is { } busy)
+            throw new WritePreflight.BusyException($"SolidWorks cannot be inspected right now: {busy}");
         using var reads = new CadReads();
         var parent = reads.Keep(app.GetOpenDocumentByName(source) as ModelDoc2);
         if (parent is not AssemblyDoc assembly || !parent.Visible ||
@@ -51,15 +63,16 @@ internal static class StudyCaptureEligibility
         string[] sourcePaths = [source, children[0].Path, children[1].Path];
         if (sourcePaths.Distinct(PathIdentity.Comparer).Count() != 3 || !inventory.Select(item => item.Path).ToHashSet(PathIdentity.Comparer).SetEquals(sourcePaths))
             throw new IOException("A referenced part aliases another input or is outside the exact open inventory.");
-        var graph = ClosedPartReferenceGraph.Inspect(app, source, cancel);
-        if (graph.Count != 3 || !graph.Select(node => node.Path).ToHashSet(PathIdentity.Comparer).SetEquals(sourcePaths) ||
-            !graph[0].References.ToHashSet(PathIdentity.Comparer).SetEquals(sourcePaths.Skip(1)) ||
-            graph.Skip(1).Any(node => node.References.Length != 0))
-            throw new IOException("The saved and live dependency closures must match exactly, with no nested or external inputs.");
+        RequireGraph(app, sourcePaths, cancel);
 
         WritePreflight.RequireOtherSessionsClear(instance, sourcePaths, runPath, cancel, inspectOutputFiles: false);
+        ModelDoc2[] models = [parent, children[0].Model, children[1].Model];
+        var windowStates = models.Select(model => new UiDocumentState(UiSelection.Capture(ui, model), model.Visible)).ToArray();
         using var originals = FileWriteObservation.Arm(sourcePaths, cancel);
         originals.CaptureBaseline(cancel);
+        const long maxInputBytes = 128L * 1024 * 1024;
+        if (sourcePaths.Any(path => new FileInfo(path).Length is <= 0 or > maxInputBytes))
+            throw new IOException("The qualified capture profile allows native inputs up to 128 MiB each.");
         var states = sourcePaths.Select(FileFingerprint.Read).ToArray();
         if (states.Select(state => state.Identity).Distinct().Count() != 3)
             throw new IOException("Two assembly inputs alias the same native file identity.");
@@ -70,31 +83,33 @@ internal static class StudyCaptureEligibility
         var mate = LoadedAssemblyMateEvidence.Read(parent, children[0].Path, first.Metres, children[1].Path, second.Metres);
         if (!first.Dirty && !second.Dirty)
             throw new IOException("This candidate measures capture of an assembly with at least one dirty resolved part.");
-        using var firstAfter = LivePartState.Capture(children[0].Model, measuredDimension, cancel, compareStrict: true);
-        using var secondAfter = LivePartState.Capture(children[1].Model, measuredDimension, cancel, compareStrict: true);
-        if (!sourcePaths.Select(FileFingerprint.Read).SequenceEqual(states) ||
-            !ui.Inventory(app).ToHashSet().SetEquals(inventory) || ui.Active(app) != active ||
-            !first.SameLiveState(firstAfter, (PartDoc)children[0].Model) ||
-            !second.SameLiveState(secondAfter, (PartDoc)children[1].Model) ||
-            LoadedAssemblyRestoreEvidence.ReadParent(parent, source, cancel) != parentState ||
-            LoadedAssemblyMateEvidence.Read(parent, children[0].Path, first.Metres, children[1].Path, second.Metres) != mate ||
-            originals.Verify(cancel).Count != 0)
-            throw new IOException("Source files, live state or inventory changed during capture preflight.");
+        RequireUnchanged();
         outputParent.RequireCurrent();
         if (outputParent.Find(leaf) is not null)
             throw new IOException("The requested run folder became occupied during preflight.");
 
         var instanceRef = new InstanceRef(instance.Pid, instance.Started);
-        var mateHash = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(mate, JsonSerializerOptions.Web)));
         var plan = new StudyCaptureInspection(instanceRef, runPath, StepOutputInventory.Wire(outputParent.Identity),
             [new StudyCaptureInput(source, parentState.Disk, parentState.Dirty, parentState.Stamp, parentState.ContentSha256),
-                PartEvidence(0, first), PartEvidence(1, second)], mateHash);
-        return new JsonObject
+                PartEvidence(0, first), PartEvidence(1, second)],
+            Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(mate))));
+        return action(new(plan, outputParent, app, parent, children, states, [first, second], mate, ui, RequireUnchanged));
+
+        void RequireUnchanged()
         {
-            ["eligible"] = true,
-            ["plan"] = JsonNode.Parse(plan.ToPayload().GetRawText()),
-            ["planSha256"] = plan.ComputeHash(),
-        };
+            using var firstAfter = LivePartState.Capture(children[0].Model, measuredDimension, cancel, compareStrict: true);
+            using var secondAfter = LivePartState.Capture(children[1].Model, measuredDimension, cancel, compareStrict: true);
+            if (!sourcePaths.Select(FileFingerprint.Read).SequenceEqual(states) ||
+                !ui.Inventory(app).ToHashSet().SetEquals(inventory) || ui.Active(app) != active ||
+                !models.Zip(windowStates).All(pair => pair.First.Visible == pair.Second.Visible &&
+                    pair.Second.Selection.Matches(ui, UiSelection.Capture(ui, pair.First), pair.First)) ||
+                !first.SameLiveState(firstAfter, (PartDoc)children[0].Model) ||
+                !second.SameLiveState(secondAfter, (PartDoc)children[1].Model) ||
+                LoadedAssemblyRestoreEvidence.ReadParent(parent, source, cancel) != parentState ||
+                LoadedAssemblyMateEvidence.Read(parent, children[0].Path, first.Metres, children[1].Path, second.Metres) != mate ||
+                originals.Verify(cancel).Count != 0)
+                throw new IOException("Original files, live assembly state or open document inventory changed during capture.");
+        }
 
         StudyCaptureInput PartEvidence(int index, LivePartState state)
         {
@@ -103,7 +118,7 @@ internal static class StudyCaptureEligibility
                 state.Dirty, state.Stamp, state.NativeContentSha256());
         }
 
-        (string Path, ModelDoc2 Model) Child(Component2 component)
+        ChildSource Child(Component2 component)
         {
             cancel.ThrowIfCancellationRequested();
             if (component.IsVirtual || component.GetSuppression() != (int)swComponentSuppressionState_e.swComponentFullyResolved ||
@@ -113,9 +128,32 @@ internal static class StudyCaptureEligibility
             if (!ClosedStepPlan.IsPartLeaf(Path.GetFileName(path)) || !File.Exists(path) ||
                 !PathIdentity.Comparer.Equals(model.GetPathName(), path))
                 throw new IOException("The resolved component does not match a distinct saved native part.");
-            return (path, model);
+            return new(path, model, component.Name2);
         }
     }
+
+    internal static void RequireGraph(ISldWorks app, string[] paths, CancellationToken cancel)
+    {
+        // Check the direct edges before following them. An unsupported or broken root
+        // cannot send the worker through an arbitrary dependency graph.
+        cancel.ThrowIfCancellationRequested();
+        var comparer = PathIdentity.Comparer;
+        if (!ClosedPartReferenceGraph.ReadDirect(app, paths[0]).ToHashSet(comparer).SetEquals(paths.Skip(1)) ||
+            paths.Skip(1).Any(path => ClosedPartReferenceGraph.ReadDirect(app, path).Length != 0))
+            throw new IOException("The assembly does not resolve to its exact two standalone native parts.");
+        var graph = ClosedPartReferenceGraph.Inspect(app, paths[0], cancel);
+        if (graph.Count != 3 || !graph.Select(node => node.Path).ToHashSet(comparer).SetEquals(paths) ||
+            !graph[0].References.ToHashSet(comparer).SetEquals(paths.Skip(1)) ||
+            graph.Skip(1).Any(node => node.References.Length != 0))
+            throw new IOException("The direct and transitive assembly dependency closures differ.");
+    }
+
+    internal sealed record ChildSource(string Path, ModelDoc2 Model, string ComponentName);
+
+    internal sealed record Source(StudyCaptureInspection Plan, OutputDirectory OutputParent, ISldWorks App,
+        ModelDoc2 Parent, ChildSource[] Children, FileFingerprint[] Saved, LivePartState[] Live,
+        LoadedAssemblyMateEvidence.MateState Mate, UiDocumentScope Ui,
+        Action RequireUnchanged);
 
     private static string LocalPath(string path)
     {
@@ -146,4 +184,3 @@ internal static class StudyCaptureEligibility
         }
     }
 }
-#endif
