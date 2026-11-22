@@ -68,6 +68,16 @@
           Link="agent-setup\lib\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
+  <ItemGroup>
+    <None Include="$(RepoRoot)wezterm\*.lua;$(RepoRoot)wezterm\*.ps1;$(RepoRoot)wezterm\*.py" Link="wezterm\%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Update="Tray\Notifications\show-toast.ps1" TargetPath="notifications\show-toast.ps1"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
   <!--
     The pinned SW-Macro-Database release (knowledge.pin, SPEC/03 §13.5): one line, "<tag> <digest>", compiled in
     (KnowledgePin): the package the bridge installs as its floor. Read at evaluation time, so a changed pin changes

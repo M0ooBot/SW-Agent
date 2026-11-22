@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     The development install of SW-Agent on this machine (SPEC/01 section 10): publishes the bridge,
     the worker and the shim, installs the pinned knowledge package, and uses the bridge to
@@ -279,13 +279,15 @@ function Publish-App([string] $Staging) {
     $worker = Join-Path $app 'worker'
     Invoke-Dotnet @('publish', (Join-Path $repoRoot 'src\SwAgent.Bridge\SwAgent.Bridge.csproj'), '-c', $Configuration, '-r', 'win-x64', '--self-contained', 'true', '-o', $app, '--nologo')
     Invoke-Dotnet @('publish', (Join-Path $repoRoot 'src\SwAgent.Host\SwAgent.Host.csproj'), '-c', $Configuration, '-r', 'win-x64', '--self-contained', 'true', '-o', $worker, '--nologo')
+    Invoke-Dotnet @('publish', (Join-Path $repoRoot 'src\SwAgent.Monitor\SwAgent.Monitor.csproj'), '-c', $Configuration, '-r', 'win-x64',
+        '--self-contained', 'true', '-p:PublishSingleFile=true', '-p:IncludeNativeLibrariesForSelfExtract=true', '-o', (Join-Path $app 'monitor'), '--nologo')
 
     # kit_help and the sw_query description read SwAgent.Kit.xml beside the bridge (SPEC/01 section
     # 3); the worker's publish carries it as Kit's documentation file.
     $kitXml = Join-Path $worker 'SwAgent.Kit.xml'
     if (-not (Test-Path -LiteralPath $kitXml)) { throw "The worker's publish has no SwAgent.Kit.xml ($worker)." }
     Copy-Item -LiteralPath $kitXml -Destination (Join-Path $app 'SwAgent.Kit.xml')
-    foreach ($required in @('SwAgent.Bridge.exe', 'worker\SwAgent.Host.exe', 'SwAgent.Kit.xml')) {
+    foreach ($required in @('SwAgent.Bridge.exe', 'worker\SwAgent.Host.exe', 'SwAgent.Kit.xml', 'monitor\SwAgent.Monitor.exe', 'wezterm\cad.lua', 'notifications\show-toast.ps1')) {
         if (-not (Test-Path -LiteralPath (Join-Path $app $required))) { throw "The published app has no $required." }
     }
     $app

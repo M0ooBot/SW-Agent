@@ -32,30 +32,51 @@ internal sealed class KnowledgeReviewController : IDisposable
         _window?.Close();
     }
 
-    private Task RequestAsync() => _dispatcher.InvokeAsync(OpenAsync).Task.Unwrap();
+    private Task<bool> RequestAsync(KnowledgeReviewTarget? expected) =>
+        _dispatcher.InvokeAsync(() => OpenAsync(expected)).Task.Unwrap();
 
-    private async Task OpenAsync()
+    private async Task<bool> OpenAsync(KnowledgeReviewTarget? expected)
     {
         if (_disposed)
-            return;
+            return false;
+        KnowledgeReview? prepared = null;
+        if (expected is not null)
+        {
+            (prepared, _) = await _updater.ReadReviewAsync(expected).ConfigureAwait(true);
+            if (_disposed || prepared is null || _updater.Status.ReviewTarget != expected)
+                return false;
+        }
+
         if (_window is { } existing)
         {
             if (existing.WindowState == System.Windows.WindowState.Minimized)
                 existing.WindowState = System.Windows.WindowState.Normal;
             if (_activate)
                 existing.Activate();
-            await RefreshAsync(existing, first: false).ConfigureAwait(true);
-            return;
+            if (prepared is not null)
+            {
+                _load++;
+                existing.Render(prepared, null, prepared.Version);
+            }
+            else
+                await RefreshAsync(existing, first: false).ConfigureAwait(true);
+            return true;
         }
         var window = new KnowledgeReviewWindow(_updater, _activate);
         _window = window;
         window.Closed += (_, _) => _window = null;
-        await RefreshAsync(window, first: true).ConfigureAwait(true);
-        if (!_disposed && ReferenceEquals(_window, window))
+        if (prepared is not null)
         {
-            window.Show();
-            RefreshIfChanged(window);
+            _load++;
+            window.Render(prepared, null, prepared.Version);
         }
+        else
+            await RefreshAsync(window, first: true).ConfigureAwait(true);
+        if (_disposed || !ReferenceEquals(_window, window))
+            return false;
+        window.Show();
+        RefreshIfChanged(window);
+        return true;
     }
 
     private void OnKnowledgeChanged() => _dispatcher.BeginInvoke(() =>
@@ -68,7 +89,8 @@ internal sealed class KnowledgeReviewController : IDisposable
     private void RefreshIfChanged(KnowledgeReviewWindow window)
     {
         var status = _updater.Status;
-        if (window.Review?.Version != status.Pending || (window.Review is { } review && review.InstalledVersion != status.Current))
+        if (window.Review?.Version != status.Pending || (window.Review is { } review &&
+            (review.InstalledVersion != status.Current || review.PackageHash != status.ReviewTarget?.PackageSha256)))
             _ = RefreshAsync(window, first: false);
     }
 

@@ -36,7 +36,7 @@ public sealed class TrayIconTests
             {
                 requests++;
                 return Task.FromResult(true);
-            });
+            }, () => Task.FromResult<string?>(null));
             notice.Closed += (_, _) => closed = true;
             try
             {
@@ -84,6 +84,42 @@ public sealed class TrayIconTests
                 }
             }
         });
+    }
+
+    [Theory]
+    [InlineData("Release input", false)]
+    [InlineData("Stop now", true)]
+    public async Task The_live_holdoff_menu_controls_the_exact_running_job(string action, bool stopped)
+    {
+        Assert.SkipUnless(Live, "Set SWAGENT_TRAY_LIVE=1 to exercise the live tray and input-hold window.");
+        await using var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup
+        {
+            InlineWindow = TimeSpan.FromMilliseconds(150),
+            KillEnabled = true,
+        });
+        await using var client = await bridge.ConnectAsync();
+        var (pending, submitError) = await client.CallAsync("sw_query", new { code = "holdoff" });
+        Assert.False(submitError, pending.ToJsonString());
+        var id = pending["id"]!.GetValue<string>();
+        await FakeWorkers.Until(() => bridge.Host.Supervisor.Snapshot().HoldOffDeadline is not null,
+            TimeSpan.FromSeconds(5), "the worker's input hold-off");
+        OnSta(() =>
+        {
+            using var tray = new TrayIcon(bridge.Host, "holdoff-" + Guid.NewGuid().ToString("N")[..8], () => { }, bridge.Log);
+            var items = tray.NotifyIcon.ContextMenuStrip!.Items.Cast<System.Windows.Forms.ToolStripItem>().ToArray();
+            var release = items.Single(item => item.Text == "Release input");
+            var stop = items.Single(item => item.Text == "Stop now");
+            Assert.True(release.Available && release.Enabled);
+            Assert.True(stop.Available && stop.Enabled);
+            (action == "Release input" ? release : stop).PerformClick();
+        });
+
+        var (reply, error) = await client.CallAsync("sw_change", new { id, waitSeconds = 5 });
+        Assert.Equal(stopped, error);
+        if (stopped)
+            Assert.Equal("cancelled", reply["error"]!["code"]!.GetValue<string>());
+        else
+            Assert.Equal("job continued after release", reply["value"]!.GetValue<string>());
     }
 
     [Fact]
