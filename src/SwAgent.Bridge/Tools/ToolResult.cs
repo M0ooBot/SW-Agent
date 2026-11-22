@@ -34,9 +34,13 @@ internal sealed class ToolResult
 
     internal int? OriginalCharacters { get; private init; }
     internal (string Summary, int Count)? OriginalList { get; private init; }
+    internal Func<int, ToolResult>? FitText { get; private init; }
 
     internal ToolResult WithOriginalCharacters(int count, (string Summary, int Count)? list = null) =>
-        new(_body, Error) { OriginalCharacters = count, OriginalList = list ?? OriginalList };
+        new(_body, Error) { OriginalCharacters = count, OriginalList = list ?? OriginalList, FitText = FitText };
+
+    internal ToolResult WithTextFit(int originalCharacters, Func<int, ToolResult> fit) =>
+        new(_body, Error) { OriginalCharacters = originalCharacters, FitText = fit };
 
     /// <summary>A copy of the result object.</summary>
     /// <returns>The JSON object.</returns>

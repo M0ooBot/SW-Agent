@@ -233,6 +233,58 @@ public sealed class MonitorFlagTests
     }
 
     [Fact]
+    public async Task Kit_help_keeps_useful_text_and_flags_only_the_result_above_the_exact_cap()
+    {
+        static string Member(string name, int chars) =>
+            $"<member name=\"M:SwAgent.Kit.Read.{name}\"><summary>{new string('x', chars)}</summary></member>";
+
+        await using var baseline = await BridgeUnderTest.StartAsync(new BridgeSetup
+        {
+            KitXml = "<doc><members>" + Member("LengthC", 1) + "</members></doc>",
+            InstallPackage = false,
+        });
+        await using var probe = await baseline.ConnectAsync();
+        var length = Assert.IsType<TextContentBlock>(Assert.Single((await Call(probe, "LengthC")).Content)).Text.Length;
+        var padding = 20_000 - length + 1;
+
+        await using var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup
+        {
+            KitXml = "<doc><members>" + Member("LengthA", padding) + Member("LengthB", padding + 1) + "</members></doc>",
+            InstallPackage = false,
+        });
+        await using var client = await bridge.ConnectAsync();
+        var exact = await Call(client, "LengthA");
+        Assert.False(exact.IsError ?? false);
+        var exactText = Assert.IsType<TextContentBlock>(Assert.Single(exact.Content)).Text;
+        Assert.Equal(20_000, exactText.Length);
+        using var exactJson = JsonDocument.Parse(exactText);
+        Assert.False(exactJson.RootElement.TryGetProperty("truncated", out _));
+
+        var above = await Call(client, "LengthB");
+        Assert.False(above.IsError ?? false);
+        Assert.Equal(2, above.Content.Count);
+        var trimmed = Assert.IsType<TextContentBlock>(above.Content[0]).Text;
+        var hint = Assert.IsType<TextContentBlock>(above.Content[1]).Text;
+        Assert.Contains("This result is large", hint, StringComparison.Ordinal);
+        Assert.InRange(trimmed.Length + hint.Length, 1, 20_000);
+        using var aboveJson = JsonDocument.Parse(trimmed);
+        Assert.True(aboveJson.RootElement.GetProperty("truncated").GetBoolean());
+        Assert.True(aboveJson.RootElement.GetProperty("text").GetString()!.Length > 18_000);
+        Assert.EndsWith("/SwAgent.Kit.xml", aboveJson.RootElement.GetProperty("fullResultPath").GetString(), StringComparison.Ordinal);
+
+        await using var monitor = await MonitorPipeTests.ConnectAsync(bridge);
+        using var reader = new StreamReader(monitor, leaveOpen: true);
+        var snapshot = await MonitorPipeTests.ReadAsync(reader);
+        Assert.Collection(snapshot.Calls!,
+            row => Assert.Equal((20_000, 20_000), (row.OriginalResultCharacters, row.ResultCharacters)),
+            row => Assert.Equal((20_001, trimmed.Length + hint.Length), (row.OriginalResultCharacters, row.ResultCharacters)));
+        Assert.Equal(MonitorFlags.BigResult, Assert.Single(snapshot.Flags!).Code);
+
+        static async Task<CallToolResult> Call(BridgeUnderTest.Client peer, string name) =>
+            await peer.Mcp.CallToolAsync("kit_help", new Dictionary<string, object?> { ["name"] = name }, cancellationToken: Ct);
+    }
+
+    [Fact]
     public async Task Concurrent_reads_record_repeated_flags_without_duplicate_hint_delivery()
     {
         await using var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup { InstallPackage = false });
