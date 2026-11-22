@@ -22,6 +22,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\SwAgent.Bridge\SwAgent.Bridge.csproj" />
+    <ProjectReference Include="..\..\src\SwAgent.Monitor\SwAgent.Monitor.csproj" />
     <ProjectReference Include="..\..\src\SwAgent.Core\SwAgent.Core.csproj" />
     <!-- Built first, not referenced: SwAgentCopyFakeWorker below puts it in worker\, as the product's worker. -->
     <ProjectReference Include="..\SwAgent.Bridge.FakeWorker\SwAgent.Bridge.FakeWorker.csproj" ReferenceOutputAssembly="false" Private="false" />

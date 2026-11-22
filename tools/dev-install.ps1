@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     The development install of SW-Agent on this machine (SPEC/01 section 10): publishes the bridge,
     the worker and the shim, installs the pinned knowledge package, and uses the bridge to

@@ -4,6 +4,8 @@ using SwAgent.Core.Ipc;
 
 namespace SwAgent.Monitor;
 
+internal sealed record MonitorScreen(string Text, int DetailMax = 0, int DetailPage = 1);
+
 internal static class MonitorRender
 {
     private const string Reset = "\u001b[0m";
@@ -12,53 +14,62 @@ internal static class MonitorRender
     private const string Dim = "\u001b[2m";
     private const string Selected = "\u001b[7m";
 
-    public static string Draw(MonitorFrame frame, int width, int height)
+    public static MonitorScreen Draw(MonitorFrame frame, int width, int height)
     {
         var lines = new List<string>();
         width = Math.Max(1, width - 1); // Leave the terminal's last column clear to avoid wrap.
         void Line(string text, string color = "") => lines.Add(color + Clip(text, width) + (color.Length == 0 ? "" : Reset));
 
+        var detailMax = 0;
+        var detailPage = 1;
         Line("SW-Agent · Activity" + (frame.Paused ? " · paused" : ""), Bright);
         if (frame.Offline is { } offline)
-            Line(offline, Amber);
-        if (frame.HistoryBreak is { } history)
+            Line(frame.Status is null ? offline : "Offline · last known state", Amber);
+        if (frame.HistoryBreak is { } history && height >= 9)
             Line("History break · " + Friendly(history), Amber);
 
         if (frame.Status is { } status)
         {
+            // Place all urgent rows and both slot summaries before optional rows.
             foreach (var confirmation in status.PendingConfirmations)
-            {
                 Line($"Confirm {confirmation.Slot} · {confirmation.Agent}", Amber);
-                Line($"  {Friendly(confirmation.Stage)} · {confirmation.ChangeId}", Amber);
-            }
-
             foreach (var slot in status.Slots)
             {
-                Line($"{Friendly(slot.Slot)} · {Friendly(slot.State)}", Bright);
-                if (slot.Running is { } running)
-                    Line($"  {running.Tool} · {Friendly(running.Stage)} · {running.SessionLabel ?? running.Service?.Client ?? "unattributed"}");
-                if (slot.CurrentWrite is { } change)
-                    Line($"  Write · {Friendly(change.Stage)} · {change.Agent}");
+                var suffix = slot.Running is { } running ? " · " + running.Tool : "";
+                Line($"{Friendly(slot.Slot)} · {Friendly(slot.State)}{suffix}", Bright);
             }
-            if (!frame.Detail && status.Sessions.Count > 0)
+
+            if (!frame.Detail)
             {
-                Line($"{status.Sessions.Count} sessions · {status.FlagCount} flags", Dim);
-                foreach (var session in status.Sessions.Take(height > 23 ? 4 : 2))
-                    Line($"  {session.Label}" + (session.DisconnectedAt is not null ? " · reconnecting" : ""), Dim);
-                var shown = height > 23 ? 4 : 2;
-                if (status.Sessions.Count > shown)
-                    Line($"  +{status.Sessions.Count - shown} more", Dim);
+                var optionalLimit = Math.Max(lines.Count, height - 6);
+                foreach (var slot in status.Slots)
+                {
+                    if (lines.Count < optionalLimit && slot.Running is { } running)
+                        Line($"  {Friendly(running.Stage)} · {running.SessionLabel ?? running.Service?.Client ?? "unattributed"}");
+                    if (lines.Count < optionalLimit && slot.CurrentWrite is { } change && change.Stage != "confirming")
+                        Line($"  Write · {Friendly(change.Stage)} · {change.Agent}");
+                }
+                if (lines.Count < optionalLimit)
+                    Line($"{status.Sessions.Count} sessions · {status.FlagCount} flags", Dim);
+                if (lines.Count < optionalLimit && frame.Flags.FirstOrDefault(flag => flag.CallId is null) is { } flag)
+                    Line($"Flag · {Friendly(flag.Code)} · {flag.Message ?? flag.Slot ?? "unattributed"}", Amber);
+                foreach (var session in status.Sessions.Take(Math.Min(4, Math.Max(0, optionalLimit - lines.Count))))
+                    Line("  " + SessionLabel(session.Label, session.SessionId, width - 2) +
+                        (session.DisconnectedAt is not null ? " · reconnecting" : ""), Dim);
             }
-            if (frame.Flags.FirstOrDefault(flag => flag.CallId is null) is { } flag)
-                Line($"Flag · {Friendly(flag.Code)} · {flag.Message ?? flag.Slot ?? "unattributed"}", Amber);
         }
 
-        // Reserve at least four lines for call navigation even in the standard short side pane.
-        if (lines.Count > Math.Max(2, height - 5))
-            lines.RemoveRange(Math.Max(2, height - 5), lines.Count - Math.Max(2, height - 5));
-
         if (frame.Detail && frame.Calls.ElementAtOrDefault(frame.Selection) is { } selected)
-            Details(selected, Line);
+        {
+            Line($"{selected.Tool} · {Friendly(selected.Outcome)} · {Duration(selected.TotalMs)}", Bright);
+            var detail = new List<(string Value, string Style)>();
+            Details(selected, (value, style) => detail.Add((value, style)));
+            detailPage = Math.Max(1, height - lines.Count - 1);
+            detailMax = Math.Max(0, detail.Count - detailPage);
+            var offset = Math.Clamp(frame.DetailOffset, 0, detailMax);
+            foreach (var (value, style) in detail.Skip(offset).Take(detailPage))
+                Line(value, style);
+        }
         else
         {
             Line("Recent calls", Bright);
@@ -76,13 +87,15 @@ internal static class MonitorRender
                 if (width < 74)
                 {
                     Line($"{(index == frame.Selection ? "›" : " ")} {call.Tool} · {Duration(call.TotalMs)}", color);
-                    Line($"  {Friendly(call.Outcome)} · {call.SessionLabel ?? call.Session ?? "unattributed"}");
+                    var outcome = Friendly(call.Outcome);
+                    Line($"  {outcome} · {SessionLabel(call.SessionLabel, call.Session, width - outcome.Length - 5)}");
                     if (flags is not null)
                         Line("  " + flags, Amber);
                 }
                 else
                 {
-                    var session = Pad(call.SessionLabel ?? call.Session ?? "unattributed", Math.Min(24, width / 4));
+                    var columns = Math.Min(24, width / 4);
+                    var session = Pad(SessionLabel(call.SessionLabel, call.Session, columns), columns);
                     var tool = Pad(call.Tool, Math.Min(30, width / 3));
                     Line($"{(index == frame.Selection ? "›" : " ")} {session}  {tool}  {Friendly(call.Outcome)} · {Duration(call.TotalMs)}" +
                         (flags is null ? "" : $" · {flags}"), color);
@@ -92,25 +105,34 @@ internal static class MonitorRender
 
         if (lines.Count >= height)
             lines.RemoveRange(Math.Max(0, height - 1), lines.Count - Math.Max(0, height - 1));
-        Line(frame.Detail ? "↑↓ call · Esc back · Q quit"
+        Line(frame.Detail ? "PgUp/PgDn · Esc back · Q"
             : width < 45 ? "↑↓ · Enter · Space · Q" : "↑↓ move · Enter detail · Space pause · Q quit", Dim);
-        return string.Join("\u001b[K\r\n", lines) + "\u001b[K";
+        return new MonitorScreen(string.Join("\u001b[K\r\n", lines) + "\u001b[K", detailMax, detailPage);
     }
 
     private static void Details(MonitorCall call, Action<string, string> line)
     {
-        line($"{call.Tool} · {Friendly(call.Outcome)} · {Duration(call.TotalMs)}", Bright);
         line($"Session · {call.SessionLabel ?? call.Session ?? "unattributed"}", "");
+        if (call.Session is { } sessionId)
+            line("Session ID · " + SessionSuffix(call.SessionLabel, sessionId), "");
         if (call.JobId is not null)
-            line($"Job · {call.JobTool ?? call.Tool} · {call.Slot ?? "unknown slot"} · {call.JobId}", "");
+        {
+            line($"Job · {call.JobTool ?? call.Tool} · {call.Slot ?? "unknown slot"}", "");
+            line($"  {call.JobId}", "");
+        }
         if (call.Service is { } service)
         {
             line($"Service · {service.Client} · study {service.StudyId ?? "unknown"}", "");
             line($"Initiating session · {service.InitiatingSessionId ?? "unknown"}", "");
         }
-        line($"Queue {Duration(call.QueueWaitMs)} · Compile {Duration(call.CompileMs)}", "");
-        line($"SolidWorks {Duration(call.SolidWorksMs)} · Serialise {Duration(call.SerialiseMs)}", "");
-        line($"Worker {Duration(call.WorkerMs)} · {call.ResultCharacters:N0} chars · ~{Format(call.EstimatedTokens)} tokens", "");
+        line($"Queue wait · {Duration(call.QueueWaitMs)}", "");
+        line($"Compile · {Duration(call.CompileMs)}", "");
+        line($"SolidWorks · {Duration(call.SolidWorksMs)}", "");
+        line($"Serialise · {Duration(call.SerialiseMs)}", "");
+        line($"Total worker · {Duration(call.WorkerMs)}", "");
+        var size = call.ResultCharacters == 0 && call.EstimatedTokens is null ? "—" : Format(call.ResultCharacters);
+        line($"Delivered · {size} chars", "");
+        line($"Estimated · {Format(call.EstimatedTokens)} tokens", "");
         if (call.SlowMember is { } slow)
             line($"Slow member · {slow} · {Duration(call.SlowMemberMs)}", Amber);
         if (call.Turn is { } turn)
@@ -126,6 +148,27 @@ internal static class MonitorRender
         : "—";
 
     private static string Format(int? number) => number?.ToString("N0", CultureInfo.InvariantCulture) ?? "—";
+
+    private static string SessionLabel(string? label, string? id, int columns)
+    {
+        if (label is null && id is null)
+            return Clip("unattributed", Math.Max(0, columns));
+        label ??= id!;
+        if (label.EnumerateRunes().Sum(CellWidth) <= columns)
+            return label;
+        var suffix = SessionSuffix(label, id);
+        if (columns <= suffix.Length + 2)
+            return Clip(suffix, Math.Max(0, columns));
+        return Clip(label, columns - suffix.Length - 2).TrimEnd() + " ·" + suffix;
+    }
+
+    private static string SessionSuffix(string? label, string? id)
+    {
+        var split = label?.LastIndexOf(" · ", StringComparison.Ordinal) ?? -1;
+        if (split >= 0)
+            return label![(split + 3)..];
+        return id is { Length: > 8 } ? id[..8] : id ?? "unknown";
+    }
 
     private static string Pad(string text, int columns)
     {

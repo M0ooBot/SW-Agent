@@ -5,6 +5,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="SwAgent.Bridge.Tests" />
     <ProjectReference Include="..\SwAgent.Core\SwAgent.Core.csproj" />
   </ItemGroup>
 </Project>

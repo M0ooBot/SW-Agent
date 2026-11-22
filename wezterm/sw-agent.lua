@@ -119,6 +119,38 @@ local function cad_panes(pane)
   return tab and command_panes[tostring(tab:tab_id())] or nil
 end
 
+local function palette_entries(pane, cfg)
+  local commands = {
+    { brief = 'SW-Agent CAD: Open project',
+      action = wezterm.action_callback(function(w, p) prompt_folder(w, p, cfg) end) },
+  }
+  local panes = cad_panes(pane)
+  if panes and panes.agent == pane:pane_id() then
+    for _, ask in ipairs(asks) do
+      commands[#commands + 1] = { brief = 'SW-Agent CAD: ' .. ask.label,
+        action = wezterm.action_callback(function(_, p) p:send_paste(ask.text) end) }
+    end
+  end
+  return commands
+end
+
+function cad.palette_entries(pane, options)
+  return palette_entries(pane, settings(options))
+end
+
+local function assignment_id(binding)
+  local key = binding.key:gsub('^mapped:', '')
+  local mods = {}
+  local known = {}
+  for part in (binding.mods or ''):upper():gmatch('[^|]+') do
+    known[part] = true
+  end
+  if key:match('^[A-Z]$') then known.SHIFT = true end
+  for mod in pairs(known) do mods[#mods + 1] = mod end
+  table.sort(mods)
+  return key:lower() .. ':' .. table.concat(mods, '|')
+end
+
 function cad.apply(config, options)
   local cfg = settings(options)
   local cad_windows = {}
@@ -134,27 +166,16 @@ function cad.apply(config, options)
     end
     cad_windows[id] = status ~= nil or nil
   end)
-  wezterm.on('augment-command-palette', function(_, pane)
-    local commands = {
-      { brief = 'SW-Agent CAD: Open project',
-        action = wezterm.action_callback(function(w, p) prompt_folder(w, p, cfg) end) },
-    }
-    local panes = cad_panes(pane)
-    if panes and panes.agent == pane:pane_id() then
-      for _, ask in ipairs(asks) do
-        commands[#commands + 1] = { brief = 'SW-Agent CAD: ' .. ask.label,
-          action = wezterm.action_callback(function(_, p) p:send_paste(ask.text) end) }
-      end
-    end
-    return commands
-  end)
+  if not options or options.register_palette ~= false then
+    wezterm.on('augment-command-palette', function(_, pane) return palette_entries(pane, cfg) end)
+  end
   local bind = options and options.ask_key
-  if bind ~= false then
-    bind = bind or { key = 'a', mods = 'CTRL|SHIFT|ALT' }
+  if bind then
     local keys = config.keys or {}
     local exists = false
+    local chosen = assignment_id(bind)
     for _, key in ipairs(keys) do
-      if key.key == bind.key and key.mods == bind.mods then exists = true end
+      if assignment_id(key) == chosen then exists = true end
     end
     if not exists then
       keys[#keys + 1] = {

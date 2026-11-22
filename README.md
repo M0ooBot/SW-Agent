@@ -58,7 +58,8 @@ Use `-KnowledgeZip <path>` to install a schema-2 knowledge package into a test i
 
 The dev install puts the standalone monitor in `%LOCALAPPDATA%\SwAgent\app\monitor`.
 Start `SwAgent.Monitor.exe` in any Windows terminal to observe a running bridge. Use the arrow
-keys to select a call, Enter for timings and attribution, Space to pause auto-scroll, and Q to
+keys to select a call, Enter for timings and attribution, Page Up and Page Down to scroll the
+detail, Space to pause auto-scroll, and Q to
 quit. Confirmations and both SolidWorks slots stay visible while the call list is paused.
 
 To open Claude Code and the monitor together in a dedicated WezTerm window, run the installed
@@ -70,8 +71,8 @@ launcher with a project folder. It uses its own WezTerm profile.
 
 To opt in from an existing WezTerm configuration, add this before returning your existing
 `config` table. The module adds **SW-Agent CAD: Open project** to the command palette and
-preserves your shell and default key bindings. In the Claude pane, use the palette or
-Ctrl+Shift+Alt+A to paste an editable CAD ask without submitting it.
+preserves your shell and default key bindings. In the Claude pane, use the palette to paste
+an editable CAD ask without submitting it. The dedicated profile also uses Ctrl+Shift+Alt+A.
 
 ```lua
 local cad = dofile(os.getenv('LOCALAPPDATA') .. '/SwAgent/app/wezterm/sw-agent.lua')
@@ -80,8 +81,10 @@ cad.apply(config)
 
 The profile uses the left status area and reads the bridge heartbeat directly. If you already
 use that area, pass `{ status_side = 'right' }` or add `cad.status_text(path)` to your existing
-status handler and supply a `status_setter` callback to compose the two displays. Set
-`ask_key = false` to use only the command palette.
+status handler and supply a `status_setter` callback to compose the two displays. If you
+already implement `augment-command-palette`, pass `register_palette = false` and append the
+entries from `cad.palette_entries(pane)` in your existing callback. To add a shortcut in your
+own profile, pass an `ask_key` table with `key` and `mods`.
 
 For an existing Python Claude Code status line, import the installed `sw_agent_statusline`
 module and append `status_text(Path(...))` to the output your script already prints. For a

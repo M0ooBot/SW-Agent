@@ -4,7 +4,7 @@ namespace SwAgent.Monitor;
 
 internal sealed record MonitorFrame(
     string? Offline, string? HistoryBreak, MonitorState? Status,
-    MonitorCall[] Calls, MonitorFlag[] Flags, int Selection, bool Paused, bool Detail);
+    MonitorCall[] Calls, MonitorFlag[] Flags, int Selection, bool Paused, bool Detail, int DetailOffset = 0);
 
 internal sealed class MonitorView
 {
@@ -20,6 +20,7 @@ internal sealed class MonitorView
     private MonitorCall[]? _paused;
     private int _selection;
     private bool _detail;
+    private int _detailOffset;
 
     public bool Apply(MonitorEnvelope message, bool reconnect)
     {
@@ -46,6 +47,7 @@ internal sealed class MonitorView
                 _paused = null;
                 _selection = 0;
                 _detail = false;
+                _detailOffset = 0;
                 return true;
             }
 
@@ -76,7 +78,7 @@ internal sealed class MonitorView
             _offline = message;
     }
 
-    public void OnKey(ConsoleKey key)
+    public void OnKey(ConsoleKey key, int detailMax = 0, int pageSize = 1)
     {
         lock (_gate)
         {
@@ -85,12 +87,21 @@ internal sealed class MonitorView
             {
                 case ConsoleKey.UpArrow:
                     _selection = Math.Max(0, _selection - 1);
+                    _detailOffset = 0;
                     break;
                 case ConsoleKey.DownArrow:
                     _selection = Math.Min(Math.Max(0, count - 1), _selection + 1);
+                    _detailOffset = 0;
                     break;
                 case ConsoleKey.Enter when count > 0:
                     _detail = !_detail;
+                    _detailOffset = 0;
+                    break;
+                case ConsoleKey.PageUp when _detail:
+                    _detailOffset = Math.Max(0, Math.Min(_detailOffset, detailMax) - pageSize);
+                    break;
+                case ConsoleKey.PageDown when _detail:
+                    _detailOffset = Math.Min(detailMax, _detailOffset + pageSize);
                     break;
                 case ConsoleKey.Escape:
                     _detail = false;
@@ -102,6 +113,7 @@ internal sealed class MonitorView
                     {
                         _paused = null;
                         _selection = 0;
+                        _detailOffset = 0;
                     }
                     break;
             }
@@ -111,7 +123,7 @@ internal sealed class MonitorView
     public MonitorFrame Frame()
     {
         lock (_gate)
-            return new MonitorFrame(_offline, _historyBreak, _status, _paused ?? [.. _calls], [.. _flags], _selection, _paused is not null, _detail);
+            return new MonitorFrame(_offline, _historyBreak, _status, _paused ?? [.. _calls], [.. _flags], _selection, _paused is not null, _detail, _detailOffset);
     }
 
     private static void Prepend<T>(List<T> list, T item)

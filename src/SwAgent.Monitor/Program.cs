@@ -38,6 +38,7 @@ internal static partial class Program
         {
             string? displayed = null;
             var size = (Width: 0, Height: 0);
+            var screen = new MonitorScreen("");
             while (!cancellation.IsCancellationRequested)
             {
                 while (Console.KeyAvailable)
@@ -45,14 +46,14 @@ internal static partial class Program
                     var key = Console.ReadKey(intercept: true).Key;
                     if (key == ConsoleKey.Q)
                         return 0;
-                    view.OnKey(key);
+                    view.OnKey(key, screen.DetailMax, screen.DetailPage);
                 }
                 var nextSize = (Console.WindowWidth, Console.WindowHeight);
-                var frame = MonitorRender.Draw(view.Frame(), nextSize.Item1, nextSize.Item2);
-                if (frame != displayed || size != nextSize)
+                screen = MonitorRender.Draw(view.Frame(), nextSize.Item1, nextSize.Item2);
+                if (screen.Text != displayed || size != nextSize)
                 {
-                    Console.Write("\u001b[H" + frame + "\u001b[J");
-                    displayed = frame;
+                    Console.Write("\u001b[H" + screen.Text + "\u001b[J");
+                    displayed = screen.Text;
                     size = nextSize;
                 }
                 await Task.Delay(100, cancellation.Token).ConfigureAwait(false);
