@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using SwAgent.Bridge.Jobs;
+using SwAgent.Bridge.Timing;
 using SwAgent.Bridge.Tools;
 using SwAgent.Core;
 using SwAgent.Core.Errors;
@@ -14,7 +15,8 @@ namespace SwAgent.Bridge.Mcp;
 
 /// <summary>Serves only the CAD operations negotiated for the app connection.</summary>
 internal sealed class ServicePipeSession(ClientJobLedger ledger, JobScheduler scheduler, ChangeHistory changes,
-    WriteAdmission writes, StudyVariantAdmission studyVariants, IBridgeLog log, Action called)
+    WriteAdmission writes, StudyVariantAdmission studyVariants, IBridgeLog log, Action called, BridgeObservations? observations = null,
+    TimeProvider? time = null)
 {
     private static readonly JsonElement OpenDocumentsQuery = JsonElement.Parse("""{"code":"OpenDocuments()"}""");
 
@@ -43,11 +45,15 @@ internal sealed class ServicePipeSession(ClientJobLedger ledger, JobScheduler sc
             await using var channel = new FramedChannel(pipe, leaveOpen: true, ServiceProtocol.MaxFrameBytes);
             while (await channel.ReceiveAsync(cancellationToken).ConfigureAwait(false) is { } message)
             {
+                var start = observations?.BeginCall(null);
                 var reply = Dispatch(client, message);
+                var text = reply.ToJsonString();
+                if (start is not null)
+                    ObserveReply(client, message, start, reply, text.Length);
                 using var replyLimit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 replyLimit.CancelAfter(AgentPipeServer.HelloTimeout);
                 using var closeOnTimeout = replyLimit.Token.Register(static state => ((Stream)state!).Dispose(), pipe);
-                var response = new ServiceReplyMessage(JsonElement.Parse(reply.ToJsonString()));
+                var response = new ServiceReplyMessage(JsonElement.Parse(text));
                 await channel.SendAsync(response, replyLimit.Token).ConfigureAwait(false);
             }
         }
@@ -62,6 +68,34 @@ internal sealed class ServicePipeSession(ClientJobLedger ledger, JobScheduler sc
         {
             log.Event("service.closed", client.Name);
         }
+    }
+
+    private void ObserveReply(ServiceClient client, IpcMessage message, BridgeObservations.CallStart start, ToolResult reply, int characters)
+    {
+        var fields = reply.ToJson();
+        var operation = fields["operation"]?.GetValue<string>();
+        var tool = message switch
+        {
+            ServiceSubmitMessage => operation ?? "serviceSubmit",
+            ServicePollMessage => "servicePoll",
+            ServiceCancelMessage => "serviceCancel",
+            _ => "serviceRequest",
+        };
+        var session = fields["initiatingSessionId"]?.GetValue<string>();
+        var jobId = fields["id"]?.GetValue<string>();
+        var service = new MonitorService(client.Name, fields["studyId"]?.GetValue<string>(), session, jobId);
+        var outcome = reply.Error?.ToWire() ?? (fields["state"]?.GetValue<string>() switch
+        {
+            "done" => fields["outcome"]?["error"]?["code"]?.GetValue<string>() ?? "ok",
+            not null => "pending",
+            _ => "ok",
+        });
+        var clock = time ?? TimeProvider.System;
+        var label = observations!.State.Sessions.FirstOrDefault(known => known.SessionId == session)?.Label;
+        observations.FinishCall(start, new MonitorCall(start.StartedAt, clock.GetUtcNow(), session, label, tool, outcome,
+            (long)clock.GetElapsedTime(start.Stamp).TotalMilliseconds, characters, jobId,
+            message is ServicePollMessage ? operation : null, fields["slot"]?.GetValue<string>(),
+            EstimatedTokens: (characters + 3) / 4, Service: service));
     }
 
     private ToolResult Dispatch(ServiceClient client, IpcMessage message)

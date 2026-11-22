@@ -36,8 +36,13 @@ internal sealed record ChangeInstance(int Pid, DateTimeOffset Started);
 internal sealed record ChangeStep(ChangeStage Stage, DateTimeOffset At);
 internal sealed record HeldWrite(string Session, string Agent, string ChangeId, string Stage, DateTimeOffset Since, ServiceJobAttribution? Service = null)
 {
+    public DateTimeOffset? StageSince { get; init; }
+
     internal static HeldWrite From(ChangeRecord change) => new(change.Owner.SessionId, change.Owner.Client,
-        change.Id, ChangeHistory.StageName(change.Stage), change.Started, change.Owner.Service);
+        change.Id, ChangeHistory.StageName(change.Stage), change.Started, change.Owner.Service)
+    {
+        StageSince = change.Stages[^1].At,
+    };
 
     public JsonObject ToJson()
     {

@@ -123,6 +123,7 @@ internal sealed class Job
     private string[] _recentProgress = [];
 
     private readonly Action<ToolResult>? _onCompleted;
+    private int _observedTiming;
 
     public Job(JobId id, JobRequest request, DateTimeOffset createdAt, Action<ToolResult>? onCompleted = null)
     {
@@ -155,6 +156,9 @@ internal sealed class Job
 
     /// <summary>Where the time went in the worker, when it answered.</summary>
     public JobTiming? Timing { get; private set; }
+
+    internal JobTiming? TakeObservationTiming() =>
+        Timing is { } timing && Interlocked.Exchange(ref _observedTiming, 1) == 0 ? timing : null;
 
     public CancelReason CancelReason { get; set; }
 

@@ -43,7 +43,8 @@ internal static class JobResults
         ArgumentNullException.ThrowIfNull(job);
         ArgumentNullException.ThrowIfNull(message);
         var result = FromWorkerValue(job, message, drives, notRunningReason);
-        return WithFindings(result, message.Findings ?? job.Findings, job.Request.Caller, drives);
+        result = WithFindings(result, message.Findings ?? job.Findings, job.Request.Caller, drives);
+        return message.OriginalResultCharacters is { } original ? result.WithOriginalCharacters(original) : result;
     }
 
     internal static ToolResult WithFindings(ToolResult result, IReadOnlyList<JobFinding> findings, CallerInfo caller, IPathSystem? drives)

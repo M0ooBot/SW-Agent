@@ -1,4 +1,5 @@
 using System.IO;
+using System.Text.Json.Nodes;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 
@@ -34,13 +35,30 @@ internal sealed class McpSessionHost(ToolCatalog catalog, ToolDispatcher dispatc
             // listChanged: the shim sends notifications/tools/list_changed after each reconnect and promises it in its own
             // initialize answer (SPEC/02 §10.2); the bridge offers the same tools capability.
             Capabilities = new ServerCapabilities { Tools = new ToolsCapability { ListChanged = true } },
+            Filters = new McpServerFilters
+            {
+                Message = new McpMessageFilters
+                {
+                    OutgoingFilters = [next => async (context, ct) =>
+                    {
+                        await next(context, ct).ConfigureAwait(false);
+                        if (context.JsonRpcMessage is JsonRpcResponse { Result: JsonObject response } &&
+                            response.ContainsKey("protocolVersion") && response.ContainsKey("serverInfo"))
+                            session.Initialized?.Invoke(context.Server.ClientInfo?.Name);
+                    }],
+                },
+            },
             Handlers = new McpServerHandlers
             {
                 ListToolsHandler = (_, _) => ValueTask.FromResult(catalog.List),
                 // SPEC/02 §10.6: progress only for a call that carries _meta.progressToken.
-                CallToolHandler = async (request, ct) => await dispatcher.CallAsync(
-                    session with { McpClientName = request.Server.ClientInfo?.Name }, request.Params!, ct,
-                    request.Params?.ProgressToken is { } token ? new McpProgress(request.Server, token) : null).ConfigureAwait(false),
+                CallToolHandler = async (request, ct) =>
+                {
+                    var name = request.Server.ClientInfo?.Name;
+                    session.Initialized?.Invoke(name);
+                    return await dispatcher.CallAsync(session with { McpClientName = name }, request.Params!, ct,
+                        request.Params?.ProgressToken is { } token ? new McpProgress(request.Server, token) : null).ConfigureAwait(false);
+                },
             },
         };
         var transport = new StreamServerTransport(pipe, pipe, ServerName);

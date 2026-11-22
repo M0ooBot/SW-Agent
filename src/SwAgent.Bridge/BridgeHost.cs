@@ -39,11 +39,13 @@ internal sealed class BridgeHost : IAsyncDisposable
     private readonly DialogReader _dialogReader; // one MTA thread for every slot's dialogs (SPEC/02 §5.2)
     private readonly int _pid = Environment.ProcessId;
     private readonly DateTimeOffset _processStart = ProcessStart();
-    private long _lastCallTicks;
+    private int _observeQueued;
+    private int _observeDirty;
     private readonly AgentPipeServer _pipeServer;
     private readonly CancellationTokenSource _stop = new();
     private readonly DataRoot _dataRoot;
     private readonly TimeProvider _time;
+    private readonly InstanceSlot? _externalStudySlot;
     private Task? _pipeTask;
     private readonly Lock _stopGate = new();
     private Task? _stopTask; // guarded by _stopGate: every caller awaits the one stop
@@ -57,6 +59,7 @@ internal sealed class BridgeHost : IAsyncDisposable
         _dataRoot = config.DataRoot;
         _log = config.Log;
         _time = config.Time;
+        _externalStudySlot = config.StudyWorker;
         _job = config.UseJobObject ? new WorkerJob() : null;
         BridgeElevated = config.BridgeElevated;
         var cut = new ResultCut(_dataRoot.ResultsDir, config.Drives);
@@ -77,8 +80,12 @@ internal sealed class BridgeHost : IAsyncDisposable
                     };
                     var study = new SlotConfig(SlotId.Study, config.Supervisor with { Launch = launch },
                         AllowedOnly: [instance], PinRefused: "The study slot has a fixed owned process generation.");
-                    return new InstanceSlot(study, _dataRoot, job, _log, config.Time, cut, config.Drives, config.Scheduler,
+                    var slot = new InstanceSlot(study, _dataRoot, job, _log, config.Time, cut, config.Drives, config.Scheduler,
                         Settings, config.IsRunning, new SlotWatching(new Win32WindowSource(desktop), _dialogReader));
+                    slot.Supervisor.Changed += ObserveChanged;
+                    slot.Scheduler.Changed += ObserveChanged;
+                    slot.Scheduler.WorkerCompleted += ObserveStudyCompletion;
+                    return slot;
                 }, _log, config.Time, config.StudyIdleClose);
         }
         foreach (var slot in Slots.All)
@@ -88,6 +95,7 @@ internal sealed class BridgeHost : IAsyncDisposable
         var versions = BridgeVersions.Current();
         Versions = versions;
         Sessions = new SessionRegistry(_log, config.Time, config.SessionGrace);
+        Observations = new BridgeObservations(config.Time, new TimingLog(_dataRoot, _log));
         Changes = new ChangeHistory(_dataRoot.ChangesDir, config.Time);
         StudyChanges = new ChangeHistory(_dataRoot.StudyChangesDir, config.Time);
         var serviceLedger = new ClientJobLedger(_dataRoot.ClientJobsDir, _log, Changes, StudyChanges);
@@ -105,7 +113,7 @@ internal sealed class BridgeHost : IAsyncDisposable
             _knowledge,
             config.KitHelp,
             cut,
-            new TimingLog(_dataRoot, _log),
+            null,
             versions,
             config.Drives,
             _log,
@@ -117,17 +125,33 @@ internal sealed class BridgeHost : IAsyncDisposable
             Writes = Writes,
             Sessions = () => Sessions.ConnectedAgents,
             BridgeElevated = config.BridgeElevated,
-            Called = OnCall,
+            Observations = Observations,
+            Time = config.Time,
             KnowledgeState = () => Knowledge.Status,
         });
         var mcp = new McpSessionHost(config.Catalog, dispatcher, versions.Bridge);
-        var serviceClients = new ServicePipeSession(serviceLedger, UserSlot.Scheduler, Changes, Writes, StudyVariants, _log, OnCall);
+        var serviceClients = new ServicePipeSession(serviceLedger, UserSlot.Scheduler, Changes, Writes, StudyVariants, _log,
+            static () => { }, Observations, config.Time);
 
         // status.json follows the user slot, its running job and the sessions (SPEC/02 §12.2).
         _status = new StatusFile(_dataRoot.StatusJsonPath, StatusView, _log, config.Time);
-        Changes.StatusChanged += _status.Changed;
-        StudyChanges.StatusChanged += _status.Changed;
-        StudyVariants.StatusChanged += _status.Changed;
+        Observations.Changed += _status.Changed;
+        Changes.StatusChanged += ObserveChanged;
+        StudyChanges.StatusChanged += ObserveChanged;
+        StudyVariants.StatusChanged += ObserveChanged;
+        if (Study is not null)
+            Study.Changed += ObserveChanged;
+        if (_externalStudySlot is { } externalStudy)
+        {
+            externalStudy.Supervisor.Changed += ObserveChanged;
+            externalStudy.Scheduler.Changed += ObserveChanged;
+            externalStudy.Scheduler.WorkerCompleted += ObserveStudyCompletion;
+        }
+        Supervisor.Changed += ObserveChanged;
+        UserSlot.Scheduler.Changed += ObserveChanged;
+        UserSlot.Scheduler.WorkerCompleted += ObserveUserCompletion;
+        Sessions.Changed += ObserveChanged;
+        Sessions.Expired += Observations.RetireSession;
         Supervisor.Changed += _status.Changed;
         UserSlot.Scheduler.Changed += _status.Changed;
         Sessions.Changed += _status.Changed;
@@ -138,9 +162,14 @@ internal sealed class BridgeHost : IAsyncDisposable
         {
             TestCommands = TestCommands,
             ServiceClients = serviceClients,
+            Monitor = Observations,
         };
 #else
-        _pipeServer = new AgentPipeServer(config.PipeName, mcp.ServeAsync, _log, Sessions) { ServiceClients = serviceClients };
+        _pipeServer = new AgentPipeServer(config.PipeName, mcp.ServeAsync, _log, Sessions)
+        {
+            ServiceClients = serviceClients,
+            Monitor = Observations,
+        };
 #endif
     }
 
@@ -174,6 +203,8 @@ internal sealed class BridgeHost : IAsyncDisposable
 
     /// <summary>The agent sessions, connected and in their grace.</summary>
     public SessionRegistry Sessions { get; }
+
+    internal BridgeObservations Observations { get; }
 
 #if DEBUG
     /// <summary>The Debug pipe commands, or null when they are off (SPEC/02 §16).</summary>
@@ -214,6 +245,7 @@ internal sealed class BridgeHost : IAsyncDisposable
         QuitReportAtStart = QuitReport.Take(_dataRoot, _log);
         PruneResults();
         Knowledge.Start(); // in the background: the repair, the current package loaded, the pinned install when due, the schedule
+        CaptureObservation();
         Slots.Start();
         StudyVariants.Resume();
         _status.Changed();
@@ -325,7 +357,23 @@ internal sealed class BridgeHost : IAsyncDisposable
         UserSlot.Scheduler.Changed -= _status.Changed;
         Sessions.Changed -= _status.Changed;
         Knowledge.Changed -= _status.Changed;
-        Changes.StatusChanged -= _status.Changed;
+        Observations.Changed -= _status.Changed;
+        Changes.StatusChanged -= ObserveChanged;
+        StudyChanges.StatusChanged -= ObserveChanged;
+        StudyVariants.StatusChanged -= ObserveChanged;
+        if (Study is not null)
+            Study.Changed -= ObserveChanged;
+        if (_externalStudySlot is { } externalStudy)
+        {
+            externalStudy.Supervisor.Changed -= ObserveChanged;
+            externalStudy.Scheduler.Changed -= ObserveChanged;
+            externalStudy.Scheduler.WorkerCompleted -= ObserveStudyCompletion;
+        }
+        Supervisor.Changed -= ObserveChanged;
+        UserSlot.Scheduler.Changed -= ObserveChanged;
+        UserSlot.Scheduler.WorkerCompleted -= ObserveUserCompletion;
+        Sessions.Changed -= ObserveChanged;
+        Sessions.Expired -= Observations.RetireSession;
         _status.Dispose();
         await Knowledge.DisposeAsync().ConfigureAwait(false);
         await Slots.DisposeAsync().ConfigureAwait(false);
@@ -503,23 +551,88 @@ internal sealed class BridgeHost : IAsyncDisposable
             yield return test with { Recycle = test.Recycle ?? Settings.Recycle };
     }
 
-    private void OnCall()
+    private void ObserveChanged()
     {
-        Interlocked.Exchange(ref _lastCallTicks, _time.GetUtcNow().UtcTicks);
-        _status.Changed();
+        // The scheduler, change history and supervisor can signal while holding their own locks.
+        // Sample their public state off those stacks; at most one sampler is outstanding.
+        Volatile.Write(ref _observeDirty, 1);
+        ScheduleObservation();
     }
+
+    private void ObserveUserCompletion(Job job) => ObserveCompletion(SlotId.User, job);
+
+    private void ObserveStudyCompletion(Job job) => ObserveCompletion(SlotId.Study, job);
+
+    private void ObserveCompletion(SlotId slot, Job job)
+    {
+        if (job.Request.Service is not null)
+            ThreadPool.UnsafeQueueUserWorkItem(_ => Observations.RecordWorkerCompletion(slot.Value, job), this, preferLocal: false);
+    }
+
+    private void ScheduleObservation()
+    {
+        if (!_stop.IsCancellationRequested && Interlocked.CompareExchange(ref _observeQueued, 1, 0) == 0)
+            ThreadPool.UnsafeQueueUserWorkItem(static host => host.SampleObservation(), this, preferLocal: false);
+    }
+
+    private void SampleObservation()
+    {
+        try
+        {
+            Volatile.Write(ref _observeDirty, 0);
+            if (!_stop.IsCancellationRequested)
+                CaptureObservation();
+        }
+        finally
+        {
+            Volatile.Write(ref _observeQueued, 0);
+            if (Volatile.Read(ref _observeDirty) != 0)
+                ScheduleObservation();
+        }
+    }
+
+    private void CaptureObservation()
+    {
+        var sessions = Sessions.Snapshot().Where(info => info.Role == ClientRole.Agent)
+            .OrderBy(info => info.SessionId, StringComparer.Ordinal).Select(info => new MonitorSession(info.SessionId,
+                info.Label, info.ClientName, info.Caller, info.Distro, info.ConnectedAt, info.DisconnectedAt)).ToArray();
+        Observations.UpdateState(sessions, [Slot(UserSlot, SlotId.User, Changes.SlotStatus),
+            Slot(Study?.ActiveSlot ?? _externalStudySlot, SlotId.Study, StudyVariants.Status)]);
+
+        MonitorSlot Slot(InstanceSlot? slot, SlotId id, HeldWrite? held)
+        {
+            MonitorActivity? activity = null;
+            if (slot?.Scheduler.Running is { } job)
+            {
+                var service = ObserveService(job.Request.Service, job.Id.Value);
+                var session = service is null ? job.Request.SessionId : service.InitiatingSessionId;
+                activity = new MonitorActivity(job.Id.Value, job.Request.Tool, job.Stage.ToWire(),
+                    job.DispatchedAt ?? job.CreatedAt, session, sessions.FirstOrDefault(s => s.SessionId == session)?.Label, service);
+            }
+            var writeService = ObserveService(held?.Service);
+            var write = held is null ? null : new MonitorWrite(held.ChangeId,
+                writeService is null ? held.Session : writeService.InitiatingSessionId,
+                held.Agent, held.Stage, held.Stage == "confirming" ? held.StageSince ?? held.Since : held.Since, id.Value, writeService);
+            var state = slot?.Supervisor.Snapshot().State.ToWire() ?? (held is null ? "offline" : "starting");
+            return new MonitorSlot(id.Value, state, activity, write);
+        }
+    }
+
+    private static MonitorService? ObserveService(ServiceJobAttribution? attribution, string? jobId = null) => attribution is null ? null :
+        new MonitorService(attribution.ClientName, attribution.StudyId, attribution.InitiatingSessionId, attribution.BridgeJobId ?? jobId);
 
     private StatusView StatusView()
     {
-        var last = Interlocked.Read(ref _lastCallTicks);
+        var observation = Observations.State;
         var knowledge = Knowledge.Status;
         return new StatusView(Versions.Bridge, _pid, _processStart, Supervisor.Snapshot(), UserSlot.Scheduler.Running, Sessions.ConnectedAgents,
-            last == 0 ? null : new DateTimeOffset(last, TimeSpan.Zero))
+            observation.LastCallAt)
         {
             KnowledgeVersion = _knowledge.PackageVersion,
             KnowledgePending = knowledge.Pending,
             WriteChange = Changes.SlotStatus,
             StudyWriteChange = StudyVariants.Status,
+            Observation = observation,
         };
     }
 
@@ -610,6 +723,9 @@ internal sealed record BridgeConfig(
     public TimeSpan? WriteApprovalTimeout { get; init; }
 
     public StudyVariantExecutor? StudyExecutor { get; init; }
+
+    /// <summary>An external study executor's worker when it supplies its own slot lifecycle.</summary>
+    public InstanceSlot? StudyWorker { get; init; }
 
     public string? StudyExecutable { get; init; }
 

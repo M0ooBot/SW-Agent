@@ -10,10 +10,18 @@ namespace SwAgent.Bridge.Mcp;
 /// <param name="McpClientName">Optional name from the initialized MCP client. It is a display label.</param>
 internal sealed record AgentSession(string SessionId, CallerInfo Caller, string Client, string? McpClientName = null)
 {
+    public Action<string?>? Initialized { get; init; }
+
+    public string MonitorLabel => Label(SessionId, Caller.Distro, Caller.Kind.ToString(), Client, SafeLabel(McpClientName));
+
+    internal static string Label(string session, string? distro, string? caller, string shim, string? client) =>
+        $"{(string.IsNullOrEmpty(client) ? $"SW-Agent shim {SafeLabel(shim)}" : client)} · " +
+        $"{(string.IsNullOrEmpty(distro) ? SafeLabel(caller) : SafeLabel(distro))} · {SafeLabel(session)[..Math.Min(8, SafeLabel(session).Length)]}";
+
     public string DisplayClient => SafeLabel(McpClientName) is { Length: > 0 } name ? name :
         $"SW-Agent shim {SafeLabel(Client)} · session {SafeLabel(SessionId)}";
 
-    private static string SafeLabel(string? value) => value is null ? string.Empty :
+    internal static string SafeLabel(string? value) => value is null ? string.Empty :
         new string(value.Where(character => !char.IsControl(character) &&
             char.GetUnicodeCategory(character) is not (UnicodeCategory.Format or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator))
             .Take(120).ToArray()).Trim();

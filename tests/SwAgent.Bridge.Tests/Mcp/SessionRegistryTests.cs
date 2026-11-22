@@ -68,6 +68,20 @@ public sealed class SessionRegistryTests
     }
 
     [Fact]
+    public void Initialization_from_a_superseded_connection_cannot_replace_the_retained_client_label()
+    {
+        using var registry = Registry();
+        var hello = FakeShim.Hello("first-session");
+        using var old = registry.Open(hello, () => { });
+        old.Initialized("Claude\u202e Code");
+        using var latest = registry.Open(hello with { Resumed = true }, () => { });
+        old.Initialized("A stale client");
+        Assert.Equal("Claude Code", Assert.Single(registry.Snapshot()).ClientName);
+        latest.Initialized("Codex");
+        Assert.Equal("Codex · Ubuntu · first-se", Assert.Single(registry.Snapshot()).Label);
+    }
+
+    [Fact]
     public void A_restarted_bridge_takes_a_resumed_hello_it_never_saw_as_a_new_entry()
     {
         using var registry = Registry();

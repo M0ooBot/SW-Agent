@@ -145,7 +145,7 @@ internal static class TimingReport
                 var parts = new Dictionary<string, long>(StringComparer.Ordinal);
                 foreach (var (field, _) in TimingReport.Parts)
                 {
-                    if (root.TryGetProperty(field, out var value) && value.TryGetInt64(out var ms))
+                    if (root.TryGetProperty(field, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out var ms))
                         parts[field] = ms;
                 }
                 return new Call(at, label, outcome, totalMs, jobId, parts);
