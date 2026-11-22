@@ -66,7 +66,10 @@ internal enum KnowledgeNoticeKind
 /// <param name="Kind">What it says.</param>
 /// <param name="Version">The version it is about.</param>
 /// <param name="Text">The balloon's text.</param>
-internal sealed record KnowledgeNotice(KnowledgeNoticeKind Kind, string Version, string Text);
+/// <param name="Review">The verified version and digest for an actionable pending-package notice.</param>
+internal sealed record KnowledgeNotice(KnowledgeNoticeKind Kind, string Version, string Text, KnowledgeReviewTarget? Review = null);
+
+internal sealed record KnowledgeReviewTarget(string Version, string PackageSha256);
 
 /// <summary>The knowledge state the tray, <c>sw_status</c> and <c>status.json</c> show (SPEC/03 §17).</summary>
 /// <param name="Current">The version lookups answer from, or null.</param>
@@ -78,6 +81,8 @@ internal sealed record KnowledgeNotice(KnowledgeNoticeKind Kind, string Version,
 /// <param name="RollbackTo">The version Roll back would go to, or null when it is not offered.</param>
 internal sealed record KnowledgeStatus(string? Current, string? Previous, string? Pending, string? Installing, DateTimeOffset? LastCheck, string? LastOutcome, string? RollbackTo)
 {
+    public KnowledgeReviewTarget? ReviewTarget { get; init; }
+
     /// <summary>Whether startup is still loading the initial package.</summary>
     public bool Loading { get; init; }
 
@@ -218,7 +223,7 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
     public event Action<KnowledgeNotice>? Notice;
 
     /// <summary>Raised, on any thread, when the user asks to review the pending update (tray item, balloon click); the review dialog (batch C3b) listens.</summary>
-    public event Func<Task>? ReviewRequested;
+    public event Func<KnowledgeReviewTarget?, Task<bool>>? ReviewRequested;
 
     /// <summary>The knowledge state now.</summary>
     public KnowledgeStatus Status
@@ -411,24 +416,29 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
     public void RequestReview() => _ = RequestReviewAsync();
 
     /// <summary>Opens the review for a pending release; the Debug pipe waits for the window.</summary>
-    public async Task<bool> RequestReviewAsync()
+    public async Task<bool> RequestReviewAsync(KnowledgeReviewTarget? expected = null)
     {
-        if (Status.Pending is not { } pending || ReviewRequested is not { } handlers)
+        var status = Status;
+        if (status.Pending is not { } pending || (expected is not null && status.ReviewTarget != expected) ||
+            ReviewRequested is not { } handlers)
             return false;
         _log.Event("knowledge.reviewRequested", pending);
-        foreach (var handler in handlers.GetInvocationList().Cast<Func<Task>>())
-            await handler().ConfigureAwait(false);
-        return true;
+        var opened = false;
+        foreach (var handler in handlers.GetInvocationList().Cast<Func<KnowledgeReviewTarget?, Task<bool>>>())
+            opened |= await handler(expected).ConfigureAwait(false);
+        return opened;
     }
 
     /// <summary>Reads the current and pending files together under the knowledge lock.</summary>
-    public async Task<(KnowledgeReview? Review, string? Error)> ReadReviewAsync()
+    public async Task<(KnowledgeReview? Review, string? Error)> ReadReviewAsync(KnowledgeReviewTarget? expected = null)
     {
         KnowledgeReview? review = null;
         var outcome = await RunAsync("review", (repair, _) =>
         {
             if (_store.Pending() is not { } release)
                 return Task.FromResult(new KnowledgeOutcome(KnowledgeOutcomeKind.NothingToDo, "No update is pending."));
+            if (expected is not null && expected != new KnowledgeReviewTarget(release.Version, release.PackageSha256))
+                return Task.FromResult(new KnowledgeOutcome(KnowledgeOutcomeKind.NothingToDo, "The notice's update is no longer pending."));
             if (_store.ReadPendingPackage(release.Version, release.PackageSha256) is not { } pending)
                 return Task.FromResult(new KnowledgeOutcome(KnowledgeOutcomeKind.Failed, "The pending update changed. Check for updates again."));
             review = KnowledgeReview.Read(repair.Current, pending, release);
@@ -831,7 +841,8 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
             {
                 var record = new PendingRelease(version!.Text, release, asset, verified.Package.PackageJsonSha256);
                 await Task.Run(() => _store.MakePending(verified, record), cancel).ConfigureAwait(false);
-                var announced = Announce(KnowledgeNoticeKind.WaitingForReview, version.Text, $"Knowledge update {version.Text} changes scripts: review it.");
+                var announced = Announce(KnowledgeNoticeKind.WaitingForReview, version.Text, $"Knowledge update {version.Text} changes scripts: review it.",
+                    new KnowledgeReviewTarget(record.Version, record.PackageSha256));
                 return End(answer.ETag, release, $"{version.Text} waits for review ({string.Join(", ", changes.Select(c => $"{c.Id} {c.Kind.ToString().ToLowerInvariant()}"))})", KnowledgeOutcomeKind.Pending) with { Announced = announced };
             }
             SetInstalling(version!.Text);
@@ -909,7 +920,7 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
         }
     }
 
-    private bool Announce(KnowledgeNoticeKind kind, string version, string text)
+    private bool Announce(KnowledgeNoticeKind kind, string version, string text, KnowledgeReviewTarget? review = null)
     {
         lock (_gate)
         {
@@ -918,7 +929,7 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
         }
         _log.Event("knowledge.notice", text);
         var listener = Notice;
-        listener?.Invoke(new KnowledgeNotice(kind, version, text));
+        listener?.Invoke(new KnowledgeNotice(kind, version, text, review));
         return listener is not null;
     }
 
@@ -945,14 +956,17 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
         try
         {
             var cache = UpdateCache.Read(_root.KnowledgeUpdatePath, _log);
-            var pending = _store.PendingVersion();
+            var pending = _store.Pending();
             CurrentState state;
             lock (_gate)
                 state = _state;
             var rollbackTo = _store.RollbackTarget(state);
             lock (_gate)
             {
-                next = new KnowledgeStatus(_service.PackageVersion, _state.Previous, pending, _installing, cache.LastCheck, cache.LastOutcome, rollbackTo);
+                next = new KnowledgeStatus(_service.PackageVersion, _state.Previous, pending?.Version, _installing, cache.LastCheck, cache.LastOutcome, rollbackTo)
+                {
+                    ReviewTarget = pending is null ? null : new KnowledgeReviewTarget(pending.Version, pending.PackageSha256),
+                };
                 if (next == _status)
                     return;
                 _status = next;

@@ -115,6 +115,9 @@ internal sealed class RealBridge : IAsyncDisposable
     /// <summary>Calls a tool in the bridge's first session and returns its JSON result and whether the call was marked as an error.</summary>
     public Task<(JsonObject Result, bool IsError)> CallAsync(string tool, object? arguments = null) => _session!.CallAsync(tool, arguments);
 
+    public Task<(JsonObject Result, bool IsError, IReadOnlyList<string> Hints)> CallWithHintsAsync(string tool, object? arguments = null) =>
+        _session!.CallWithHintsAsync(tool, arguments);
+
     /// <summary>Opens another MCP session to the bridge, as a second agent would.</summary>
     /// <returns>The session; dispose it.</returns>
     public Task<BridgeSession> OpenSessionAsync() => BridgeSession.ConnectAsync(Instance, _process);
@@ -250,14 +253,36 @@ internal sealed class BridgeSession : IAsyncDisposable
     /// <summary>Calls a tool and returns its JSON result and whether the call was marked as an error.</summary>
     public async Task<(JsonObject Result, bool IsError)> CallAsync(string tool, object? arguments = null)
     {
+        var (result, isError, _) = await CallWithHintsAsync(tool, arguments).ConfigureAwait(false);
+        return (result, isError);
+    }
+
+    /// <summary>Reads the primary JSON object and optional plain-text hints from an MCP result.</summary>
+    public async Task<(JsonObject Result, bool IsError, IReadOnlyList<string> Hints)> CallWithHintsAsync(string tool, object? arguments = null)
+    {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         limit.CancelAfter(TimeSpan.FromSeconds(90));
         var args = arguments is null
             ? new Dictionary<string, object?>()
             : JsonSerializer.Deserialize<Dictionary<string, object?>>(JsonSerializer.Serialize(arguments))!;
         var result = await _mcp.CallToolAsync(tool, args, cancellationToken: limit.Token).ConfigureAwait(false);
-        var text = Assert.IsType<TextContentBlock>(Assert.Single(result.Content)).Text;
-        return (JsonNode.Parse(text)!.AsObject(), result.IsError == true);
+        Assert.NotEmpty(result.Content);
+        var primary = Assert.IsType<TextContentBlock>(result.Content[0]).Text;
+        var json = Assert.IsType<JsonObject>(JsonNode.Parse(primary));
+        var isError = result.IsError == true;
+        Assert.Equal(!isError, json["ok"]?.GetValue<bool>());
+        var hints = result.Content.Skip(1).Select(block =>
+        {
+            var hint = Assert.IsType<TextContentBlock>(block).Text;
+            Assert.False(string.IsNullOrWhiteSpace(hint));
+            Assert.DoesNotContain('\r', hint);
+            Assert.DoesNotContain('\n', hint);
+            Assert.False(hint.TrimStart()[0] is '{' or '[', "Only the primary block may contain a JSON object or array.");
+            return hint;
+        }).ToArray();
+        if (hints.Length > 0)
+            Assert.True(primary.Length + hints.Sum(hint => hint.Length) <= 20_000);
+        return (json, isError, hints);
     }
 
     public async ValueTask DisposeAsync()

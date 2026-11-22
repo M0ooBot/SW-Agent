@@ -1,0 +1,309 @@
+using System.IO;
+using System.Text.Json;
+using SwAgent.Core.Errors;
+using SwAgent.Core.Ipc;
+
+namespace SwAgent.Bridge.Timing;
+
+internal sealed class BridgeObservations(TimeProvider time, TimingLog log)
+{
+    internal const int Backlog = 64;
+    private static readonly TimeSpan TurnGap = TimeSpan.FromMinutes(2);
+    private static readonly byte[] Newline = [(byte)'\n'];
+    private readonly Lock _gate = new();
+    private readonly Lock _completionGate = new();
+    private readonly Lock _unattributedCompletion = new();
+    private readonly string _id = Guid.NewGuid().ToString("N");
+    private readonly MonitorEnvelope?[] _events = new MonitorEnvelope[Backlog];
+    private readonly Queue<MonitorCall> _calls = new();
+    private readonly Queue<MonitorFlag> _flags = new();
+    private readonly Dictionary<string, Turn> _turns = new(StringComparer.Ordinal);
+    private TaskCompletionSource _changed = NewSignal();
+    private MonitorState _state = new([], [], [], 0, null);
+    private long _sequence;
+    private long _nextTurnKey;
+    private long? _lastTurnPrune;
+
+    public event Action? Changed;
+
+    public MonitorState State
+    {
+        get { lock (_gate) return _state; }
+    }
+
+    public void UpdateState(IReadOnlyList<MonitorSession> sessions, IReadOnlyList<MonitorSlot> slots)
+    {
+        lock (_gate)
+        {
+            if (_state.Sessions.SequenceEqual(sessions) && _state.Slots.SequenceEqual(slots))
+                return;
+            var confirmations = slots.Select(slot => slot.CurrentWrite)
+                .OfType<MonitorWrite>().Where(write => write.Stage == "confirming").ToArray();
+            _state = _state with { Sessions = sessions, Slots = slots, PendingConfirmations = confirmations };
+            PublishLocked(NewEnvelope("state") with { State = _state });
+        }
+        Changed?.Invoke();
+    }
+
+    public void RetireSession(string session)
+    {
+        lock (_gate)
+        {
+            var stamp = time.GetTimestamp();
+            if (_turns.TryGetValue(session, out var turn))
+                turn.RetiredAt = stamp;
+            PruneRetiredTurns(stamp);
+        }
+    }
+
+    public CallStart BeginCall(string? session)
+    {
+        CallStart start;
+        lock (_gate)
+        {
+            var now = time.GetUtcNow();
+            var stamp = time.GetTimestamp();
+            PruneRetiredTurns(stamp);
+            Turn? turn = null;
+            if (session is not null)
+            {
+                if (!_turns.TryGetValue(session, out turn) ||
+                    turn.Active == 0 && time.GetElapsedTime(turn.LastEnd, stamp) > TurnGap)
+                    _turns[session] = turn = new Turn((turn?.Number ?? 0) + 1, stamp, ++_nextTurnKey);
+                else if (turn.Active == 0)
+                    turn.IdleMs += (long)time.GetElapsedTime(turn.LastEnd, stamp).TotalMilliseconds;
+                turn.RetiredAt = null;
+                turn.Active++;
+            }
+            start = new CallStart(Guid.NewGuid().ToString("N"), now, stamp, turn);
+            _state = _state with { LastCallAt = now };
+            PublishLocked(NewEnvelope("state") with { State = _state });
+        }
+        Changed?.Invoke();
+        return start;
+    }
+
+    public IReadOnlyList<string> FinishCall(CallStart start, MonitorCall call, string? effect = null,
+        int? originalCharacters = null, Func<CallObservation, ObservedCallFlags>? observe = null,
+        Func<IReadOnlyList<string>, int>? deliver = null)
+    {
+        ObservedCallFlags? detected;
+        // Keep one session's results in completion order. A spill to that session's result file
+        // must not hold the shared state lock or prevent another session from completing.
+        lock (start.Turn?.CompletionGate ?? _unattributedCompletion)
+        {
+            lock (_completionGate)
+            {
+                lock (_gate)
+                {
+                    if (start.Turn is { } turn)
+                    {
+                        var stamp = EndTurnCallLocked(start);
+                        call = call with
+                        {
+                            Turn = turn.Number,
+                            TurnElapsedMs = (long)time.GetElapsedTime(turn.Started, stamp).TotalMilliseconds,
+                            EstimatedIdleMs = turn.IdleMs,
+                        };
+                    }
+                    call = call with { CallId = start.Id, OriginalResultCharacters = originalCharacters };
+                }
+                detected = observe?.Invoke(new CallObservation(call, effect, originalCharacters ?? call.ResultCharacters, start.Turn?.Key));
+            }
+            if (deliver is not null)
+            {
+                var characters = deliver(detected?.Hints ?? []);
+                call = call with { ResultCharacters = characters, EstimatedTokens = (characters + 3) / 4 };
+            }
+            lock (_gate)
+            {
+                if (detected is { Flags.Count: > 0 })
+                {
+                    call = call with { Flags = detected.Flags.Select(flag => flag.Code).ToArray() };
+                    foreach (var flag in detected.Flags)
+                        RecordFlagLocked(flag with
+                        {
+                            SessionId = call.Session, Tool = call.Tool, JobId = call.JobId, Slot = call.Slot, CallId = call.CallId, Turn = call.Turn,
+                        });
+                }
+                Retain(_calls, call);
+                PublishLocked(NewEnvelope("call") with { Call = call });
+            }
+        }
+        log.Write(call);
+        if (detected is { Flags.Count: > 0 })
+            Changed?.Invoke();
+        return detected?.Hints ?? [];
+    }
+
+    public void AbandonCall(CallStart start)
+    {
+        lock (_gate)
+            EndTurnCallLocked(start);
+    }
+
+    private long EndTurnCallLocked(CallStart start)
+    {
+        var stamp = time.GetTimestamp();
+        if (start.Turn is { } turn && !start.TurnEnded)
+        {
+            start.TurnEnded = true;
+            turn.Active--;
+            turn.LastEnd = stamp;
+        }
+        return stamp;
+    }
+
+    public void RecordFlag(MonitorFlag flag)
+    {
+        lock (_gate)
+            RecordFlagLocked(flag);
+        log.WriteFlag(flag);
+        Changed?.Invoke();
+    }
+
+    private void RecordFlagLocked(MonitorFlag flag)
+    {
+        Retain(_flags, flag);
+        _state = _state with { FlagCount = _state.FlagCount + 1 };
+        PublishLocked(NewEnvelope("flag") with { Flag = flag });
+    }
+
+    public void RecordWorkerCompletion(string slot, Jobs.Job job, Func<CallObservation, ObservedCallFlags> observe)
+    {
+        if (job.TakeObservationTiming() is not { } timing ||
+            job.Result is not { } result || job.FinishedAt is not { } end)
+            return;
+
+        var start = job.DispatchedAt ?? job.CreatedAt;
+        var request = job.Request;
+        var service = request.Service is { } attribution
+            ? new MonitorService(attribution.ClientName, attribution.StudyId, attribution.InitiatingSessionId, attribution.BridgeJobId ?? job.Id.Value)
+            : null;
+        var origin = service is null ? request.SessionId : service.InitiatingSessionId;
+        var label = State.Sessions.FirstOrDefault(session => session.SessionId == origin)?.Label;
+        var call = new MonitorCall(start, end, origin, label, request.Durable?.PublicTool ?? request.Tool,
+            result.Error?.ToWire() ?? "ok", (long)(end - start).TotalMilliseconds, 0,
+            JobId: service?.JobId ?? request.Durable?.ChangeId ?? job.Id.Value, Slot: slot, QueueWaitMs: (long)job.QueueWait.TotalMilliseconds,
+            CompileMs: timing.CompileMs, SolidWorksMs: timing.RunMs, SerialiseMs: timing.SerialiseMs, WorkerMs: timing.TotalMs,
+            Service: service, SlowMember: timing.SlowMember, SlowMemberMs: timing.SlowMemberMs, JobSessionId: origin,
+            WorkerJobId: job.Id.Value, WorkerTool: request.Tool, IsWorkerObservation: true, ChangeId: request.Durable?.ChangeId);
+        FinishCall(new CallStart(Guid.NewGuid().ToString("N"), start, 0, null), call, observe: observe);
+    }
+
+    public async Task ServeAsync(Stream pipe, CancellationToken cancellationToken)
+    {
+        using var end = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var watch = WatchPeerAsync(pipe, end);
+        try
+        {
+            var message = Snapshot("subscription");
+            while (!end.IsCancellationRequested)
+            {
+                var bytes = JsonSerializer.SerializeToUtf8Bytes(message, MonitorJsonContext.Default.MonitorEnvelope);
+                await pipe.WriteAsync(bytes, end.Token).ConfigureAwait(false);
+                await pipe.WriteAsync(Newline, end.Token).ConfigureAwait(false);
+                message = await NextAsync(message.Sequence, end.Token).ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or IOException or ObjectDisposedException)
+        {
+            // This connection owns no jobs or approvals.
+        }
+        finally
+        {
+            await end.CancelAsync().ConfigureAwait(false);
+            await watch.ConfigureAwait(false);
+        }
+    }
+
+    internal MonitorEnvelope Snapshot(string reason)
+    {
+        lock (_gate)
+            return SnapshotLocked(reason);
+    }
+
+    internal async Task<MonitorEnvelope> NextAsync(long sequence, CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            Task changed;
+            lock (_gate)
+            {
+                if (_sequence - sequence > Backlog)
+                    return SnapshotLocked("overflow");
+                if (sequence < _sequence)
+                    return _events[(sequence + 1) % Backlog]!;
+                changed = _changed.Task;
+            }
+            await changed.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private MonitorEnvelope SnapshotLocked(string reason) => new(1, _id, _sequence, "snapshot", reason,
+        _state, Calls: _calls.ToArray(), Flags: _flags.ToArray());
+
+    private MonitorEnvelope NewEnvelope(string kind) => new(1, _id, ++_sequence, kind);
+
+    // A shim can reconnect after the registry grace but before the two-minute turn gap.
+    private void PruneRetiredTurns(long stamp)
+    {
+        if (_lastTurnPrune is { } last && time.GetElapsedTime(last, stamp) < TurnGap)
+            return;
+        _lastTurnPrune = stamp;
+        foreach (var entry in _turns)
+        {
+            var turn = entry.Value;
+            if (turn is { Active: 0, RetiredAt: { } retired } &&
+                time.GetElapsedTime(Math.Max(retired, turn.LastEnd), stamp) > TurnGap)
+                _turns.Remove(entry.Key);
+        }
+    }
+
+    private void PublishLocked(MonitorEnvelope message)
+    {
+        _events[message.Sequence % Backlog] = message;
+        var signal = _changed;
+        _changed = NewSignal();
+        signal.SetResult();
+    }
+
+    private static TaskCompletionSource NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    private static void Retain<T>(Queue<T> history, T entry)
+    {
+        if (history.Count == Backlog)
+            history.Dequeue();
+        history.Enqueue(entry);
+    }
+
+    private static async Task WatchPeerAsync(Stream pipe, CancellationTokenSource end)
+    {
+        try
+        {
+            // The monitor role has no input after the hello. Both EOF and input end the subscription.
+            _ = await pipe.ReadAsync(new byte[1], end.Token).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or IOException or ObjectDisposedException)
+        {
+        }
+        await end.CancelAsync().ConfigureAwait(false);
+    }
+
+    internal sealed record CallStart(string Id, DateTimeOffset StartedAt, long Stamp, Turn? Turn)
+    {
+        public bool TurnEnded { get; set; }
+    }
+
+    internal sealed class Turn(long number, long started, long key)
+    {
+        public Lock CompletionGate { get; } = new();
+        public long Number { get; } = number;
+        public long Started { get; } = started;
+        public long Key { get; } = key;
+        public int Active { get; set; }
+        public long IdleMs { get; set; }
+        public long LastEnd { get; set; }
+        public long? RetiredAt { get; set; }
+    }
+}

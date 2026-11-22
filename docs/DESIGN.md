@@ -2165,9 +2165,8 @@ Sim owns the study lifetime and runs OpenFOAM after the CAD handoff. E3 depends 
 `SwAgent.Monitor`, flags and hints, `status.json` consumers, WezTerm profile, tray notifications as real Windows toast
 notifications that stay in the notification centre (decided 2026-11-19: today's tray balloons vanish after
 about 5 s and are kept nowhere, so a warning such as an elevation mismatch is easy to miss), tray agent setup
-for Claude Code and Codex (WSL and Windows), how agent setup installs the stack's other
-servers beside the `sw-agent` plugin (§20 item 7), and registering the plugin (its regeneration is
-Phase C's).
+for the SW-Agent plugin in Claude Code and Codex on WSL and Windows. Phase C owns plugin
+regeneration. See [the Phase F spec](../SPEC/06-phaseF-front-end.md).
 
 Acceptance: two sessions appear in the monitor, each named. A scripted run raises each flag, and
 its hint reaches the agent once per turn. The WezTerm status bar updates with no process start.
@@ -2378,8 +2377,8 @@ file name from the user's machine in it.
    - **Geometry reads for Systems** (the phase that adds them): component positions and mates of
      the user's assembly, in mm in the SolidWorks frame from a fixed datum per plane; how the datum
      is declared.
-   - **Several servers in agent setup** (F): whether agent setup installs the Sim and Plane-Builder
-     servers too, and how the WezTerm profile shows them.
+   - **Agent setup scope** (decided 2026-11-21). Phase F covers SW-Agent alone. Setup for Sim
+     and Plane-Builder is deferred to a later phase.
    - **`checked` / `notChecked`** (E1): adopted in the verify report once the harness settles the
      names (CHARTER C1).
    - **Codex**: `list_changed`, initial tool discovery and `sw_status` (§6.3), Windows and WSL plugin setup and hook review (§14.5).

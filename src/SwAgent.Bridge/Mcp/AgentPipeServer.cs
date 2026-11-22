@@ -1,6 +1,7 @@
 using System.IO;
 using System.IO.Pipes;
 using SwAgent.Bridge.Pipes;
+using SwAgent.Bridge.Timing;
 using SwAgent.Core.Ipc;
 
 namespace SwAgent.Bridge.Mcp;
@@ -30,6 +31,8 @@ internal sealed class AgentPipeServer(
     public static readonly TimeSpan HelloTimeout = TimeSpan.FromSeconds(10);
 
     public ServicePipeSession? ServiceClients { get; init; }
+
+    public BridgeObservations? Monitor { get; init; }
 
 #if DEBUG
     /// <summary>The Debug pipe commands, or null when the <c>test</c> role is refused (Debug builds only: a Release bridge refuses the role always).</summary>
@@ -128,7 +131,7 @@ internal sealed class AgentPipeServer(
 #else
         const bool servesTestRole = false;
 #endif
-        if (Refusal(hello, servesTestRole, ServiceClients is not null) is { } reason)
+        if (Refusal(hello, servesTestRole, ServiceClients is not null, Monitor is not null) is { } reason)
         {
             log.Event("session.refused", $"{hello.Role} protocol={hello.Protocol} client={hello.Client}: {reason}");
             await TryRefuseAsync(pipe, reason).ConfigureAwait(false);
@@ -162,6 +165,12 @@ internal sealed class AgentPipeServer(
             return;
         }
 
+        if (hello.Role == ClientRole.Monitor)
+        {
+            await Monitor!.ServeAsync(pipe, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
         var session = new AgentSession(hello.SessionId, hello.ToCallerInfo(), hello.Client);
         using var connection = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         using var lease = sessions.Open(hello, () =>
@@ -178,7 +187,7 @@ internal sealed class AgentPipeServer(
         log.Event("session.open", $"{session.SessionId} caller={session.Caller.Kind} distro={session.Caller.Distro ?? "-"} client={session.Client} protocol={hello.Protocol} resumed={hello.Resumed == true}");
         try
         {
-            await serve(session, pipe, connection.Token).ConfigureAwait(false);
+            await serve(session with { Initialized = lease.Initialized }, pipe, connection.Token).ConfigureAwait(false);
         }
 #pragma warning disable CA1031 // One session failing must not stop the others or the server.
         catch (Exception ex)
@@ -212,7 +221,8 @@ internal sealed class AgentPipeServer(
     /// <param name="testCommands">Whether this bridge takes Debug pipe commands.</param>
     /// <param name="serviceClients">Whether this bridge accepts service connections.</param>
     /// <returns>The reason, or null.</returns>
-    internal static string? Refusal(AgentHello hello, bool testCommands = false, bool serviceClients = false)
+    /// <param name="monitor">Whether this bridge serves monitor subscriptions.</param>
+    internal static string? Refusal(AgentHello hello, bool testCommands = false, bool serviceClients = false, bool monitor = false)
     {
         ArgumentNullException.ThrowIfNull(hello);
         if (hello.Protocol != HelloLine.ProtocolVersion && hello.Protocol != HelloLine.ProtocolVersion - 1)
@@ -231,6 +241,8 @@ internal sealed class AgentPipeServer(
         }
         if (hello.Role == ClientRole.Test)
             return testCommands ? null : "the 'test' role is served only by a Debug bridge started with --test-commands";
+        if (hello.Role == ClientRole.Monitor && monitor)
+            return null;
         if (hello.Role != ClientRole.Agent)
             return $"the '{hello.Role.ToString().ToLowerInvariant()}' role is not served by this bridge yet (Phase B serves agents)";
         return null;

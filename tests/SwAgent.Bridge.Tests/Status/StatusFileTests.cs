@@ -57,6 +57,22 @@ public sealed class StatusFileTests : IDisposable
     }
 
     [Fact]
+    public void An_idle_bridge_refreshes_its_stamp_and_stopped_status_stays_stopped()
+    {
+        var time = new FakeTimeProvider(When);
+        using var writer = new StatusFile(StatusPath, View, _log, time);
+        writer.Changed();
+        time.Advance(TimeSpan.Zero);
+        Assert.Equal(When, Read().GetProperty("asOf").GetDateTimeOffset());
+        time.Advance(TimeSpan.FromSeconds(10));
+        Assert.True(Read().GetProperty("asOf").GetDateTimeOffset() > When);
+        writer.WriteStopped();
+        time.Advance(TimeSpan.FromMinutes(1));
+        Assert.Equal("stopped", Read().GetProperty("solidWorks").GetProperty("state").GetString());
+        Assert.Equal(When.AddSeconds(10), Read().GetProperty("asOf").GetDateTimeOffset());
+    }
+
+    [Fact]
     public void The_contents_are_the_specs_with_windows_paths()
     {
         var job = new Job(JobId.New(), new JobRequest("s1", "sw_query", JobKind.Query, JsonDocument.Parse("{}").RootElement.Clone(), CallerInfo.Windows, new JobDeadlines(1, 1)), When);
@@ -80,7 +96,7 @@ public sealed class StatusFileTests : IDisposable
             json["running"]!["stage"]!.GetValue<string>(), json["running"]!["session"]!.GetValue<string>()));
         Assert.Null(json["pendingConfirmation"]);
         Assert.Null(json["currentWrite"]);
-        Assert.Equal(0, json["flags"]!.GetValue<int>());
+        Assert.Equal(0L, json["flags"]!.GetValue<long>());
         Assert.Equal(2, json["sessions"]!["agent"]!.GetValue<int>());
         Assert.Equal(("2.0.0", "2.1.0"), (json["knowledge"]!["version"]!.GetValue<string>(), json["knowledge"]!["pending"]!.GetValue<string>())); // SPEC/03 §17
         Assert.Equal(When.AddSeconds(5), DateTimeOffset.Parse(json["lastCallAt"]!.GetValue<string>(), System.Globalization.CultureInfo.InvariantCulture));

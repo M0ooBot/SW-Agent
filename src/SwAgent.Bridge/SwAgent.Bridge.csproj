@@ -60,6 +60,24 @@
     <None Include="..\SwAgent.Shim\wsl\sw-agent-deny-check.sh" Link="plugin\wsl-templates\sw-agent-deny-check.sh" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
+  <!-- Tray registration reuses the dev installer helpers without publishing the bridge. -->
+  <ItemGroup>
+    <None Include="$(RepoRoot)tools\agent-setup.ps1;$(RepoRoot)tools\dev-install-wsl.sh;..\SwAgent.Shim\wsl\sw-agent-shim.sh"
+          Link="agent-setup\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="$(RepoRoot)tools\lib\claude.ps1;$(RepoRoot)tools\lib\codex.ps1;$(RepoRoot)tools\lib\install.ps1;$(RepoRoot)tools\lib\process.ps1"
+          Link="agent-setup\lib\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="$(RepoRoot)wezterm\*.lua;$(RepoRoot)wezterm\*.ps1;$(RepoRoot)wezterm\*.py" Link="wezterm\%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Update="Tray\Notifications\show-toast.ps1" TargetPath="notifications\show-toast.ps1"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
   <!--
     The pinned SW-Macro-Database release (knowledge.pin, SPEC/03 §13.5): one line, "<tag> <digest>", compiled in
     (KnowledgePin): the package the bridge installs as its floor. Read at evaluation time, so a changed pin changes

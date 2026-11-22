@@ -32,6 +32,16 @@ internal sealed class ToolResult
     /// <summary>The error code of a failed call; null on success.</summary>
     public ErrorCode? Error { get; }
 
+    internal int? OriginalCharacters { get; private init; }
+    internal (string Summary, int Count)? OriginalList { get; private init; }
+    internal Func<int, ToolResult>? FitText { get; private init; }
+
+    internal ToolResult WithOriginalCharacters(int count, (string Summary, int Count)? list = null) =>
+        new(_body, Error) { OriginalCharacters = count, OriginalList = list ?? OriginalList, FitText = FitText };
+
+    internal ToolResult WithTextFit(int originalCharacters, Func<int, ToolResult> fit) =>
+        new(_body, Error) { OriginalCharacters = originalCharacters, FitText = fit };
+
     /// <summary>A copy of the result object.</summary>
     /// <returns>The JSON object.</returns>
     public JsonObject ToJson() => (JsonObject)_body.DeepClone();
@@ -50,7 +60,7 @@ internal sealed class ToolResult
     {
         var body = ToJson();
         body.Add(name, value);
-        return new ToolResult(body, Error);
+        return new ToolResult(body, Error) { OriginalCharacters = OriginalCharacters, OriginalList = OriginalList };
     }
 
     /// <summary>A success: <c>{ok: true, summary, …fields}</c>.</summary>

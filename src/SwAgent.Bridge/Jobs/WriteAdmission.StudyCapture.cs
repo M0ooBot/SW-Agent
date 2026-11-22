@@ -191,7 +191,8 @@ internal sealed partial class WriteAdmission
                     return;
                 }
                 job = slot.Scheduler.Submit(new JobRequest(record.Owner.SessionId, StudyCaptureRecoveryRequest.Tool, JobKind.Tool,
-                    payload, CallerInfo.Windows, ToolDispatcher.ReadToolDeadlines, Service: record.Owner.Service));
+                    payload, CallerInfo.Windows, ToolDispatcher.ReadToolDeadlines, Service: record.Owner.Service,
+                    Durable: new(record.Id, record.Tool)));
             }
 
             var evidence = await JobResultAsync(job).ConfigureAwait(false);

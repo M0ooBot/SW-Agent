@@ -25,9 +25,10 @@ internal static class ResultText
         ArgumentNullException.ThrowIfNull(text);
         ArgumentNullException.ThrowIfNull(build);
         var whole = build(text, false);
-        var over = whole.ToJsonString().Length - maxResultChars;
+        var originalCharacters = whole.ToJsonString().Length;
+        var over = originalCharacters - maxResultChars;
         if (over <= 0)
-            return (whole, false);
+            return (whole.WithTextFit(originalCharacters, Refit), false);
 
         // JSON escaping makes the text longer in the result than in memory, so shrink until it fits.
         var budget = text.Length - over;
@@ -37,9 +38,11 @@ internal static class ResultText
             var result = build(cut, true);
             over = result.ToJsonString().Length - maxResultChars;
             if (over <= 0 || cut.Length == 0)
-                return (result, true);
+                return (result.WithTextFit(originalCharacters, Refit), true);
             budget = cut.Length - over;
         }
+
+        ToolResult Refit(int cap) => Fit(text, build, cap).Result;
     }
 
     /// <summary>

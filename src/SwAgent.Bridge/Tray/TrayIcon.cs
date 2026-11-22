@@ -8,24 +8,10 @@ using SwAgent.Core.Jobs;
 namespace SwAgent.Bridge.Tray;
 
 /// <summary>
-/// The tray icon (SPEC/01 §5.1, SPEC/02 §14): a WinForms <see cref="NotifyIcon"/> (WPF has none) on the WPF
-/// dispatcher thread, showing the <c>user</c> slot. Menu, top to bottom: the status line (naming a SolidWorks dialog
-/// while one holds a call, SPEC/02 §5.3), Stop now (while a job runs, §6), Retry (shown in <c>start_failed</c> and
-/// <c>left_open</c>), SolidWorks instance ▸ (Automatic, then each SolidWorks of the last instances report, §9.2),
-/// Restart worker (while a worker runs, §8), then the knowledge items (SPEC/03 §17: a disabled status line, Review
-/// knowledge update… while one is pending, Check for knowledge updates, Roll back knowledge to … while rollback is
-/// offered), Open data folder, Quit. A balloon, once per occurrence, says when the
-/// worker failed to start, when SolidWorks was left with documents open, when SolidWorks has not answered for 2
-/// minutes, when a dialog holds a call or a kill waits for one, when a pin was cleared or a switch refused, when a
-/// SolidWorks is unreachable at another elevation, and when the bridge itself runs elevated; when every SolidWorks is
-/// unreachable for elevation the status line says so too. The knowledge side's balloons (installed, waiting for review,
-/// refused, current unusable) come from <see cref="Knowledge.KnowledgeUpdater.Notice"/>, each once per version. A balloon
-/// click acts on the balloon shown last (<c>BalloonTipClicked</c> does not say which was clicked): each balloon sets or
-/// clears that action. Windows shows a balloon for a few seconds and keeps none in the notification centre, so each
-/// balloon asked for is logged too (`tray.balloon`: asked for, not necessarily shown;
-/// Windows drops one while the icon is absent or Focus is on), and the log says whether the notification area has the
-/// icon and where (`tray.shown`, or `tray.notShown`, <see cref="TrayShownCheck"/>; Windows 11 puts a new icon under
-/// the taskbar's ^ until the user turns it on in Settings). The icon is SwAgent.ico, the executable's icon too.
+/// The WinForms tray icon lives on the WPF dispatcher and shows the user slot, worker controls,
+/// knowledge and agent setup. Desktop warnings are retained as Windows notifications. Each Review
+/// action is bound to the pending package that caused it. The live hold-off window and tray menu
+/// expose Release input and Stop now for the current job.
 /// </summary>
 internal sealed class TrayIcon : IDisposable
 {
@@ -40,6 +26,8 @@ internal sealed class TrayIcon : IDisposable
     private readonly string _title;
     private readonly ToolStripMenuItem _status;
     private readonly ToolStripMenuItem _stopNow;
+    private readonly ToolStripMenuItem _releaseInput;
+    private readonly DesktopNotifications _notifications;
     private readonly ToolStripMenuItem _retry;
     private readonly ToolStripMenuItem _instances;
     private readonly ToolStripMenuItem _restart;
@@ -54,7 +42,6 @@ internal sealed class TrayIcon : IDisposable
     private (BridgeState State, DateTimeOffset Since)? _announced;
     private string? _reportAnnounced;
     private DispatcherTimer? _recheck;
-    private Action? _balloonAction; // what a click on the balloon shown last does (SPEC/03 §17)
     private ReleaseInputNotification? _releaseNotification;
     private (JobId JobId, string Generation)? _releaseJob;
 
@@ -70,6 +57,11 @@ internal sealed class TrayIcon : IDisposable
         _log = log ?? throw new ArgumentNullException(nameof(log));
         _status = new ToolStripMenuItem("Starting…") { Enabled = false };
         _stopNow = new ToolStripMenuItem("Stop now", null, (_, _) => StopNow()) { Visible = false };
+        _releaseInput = new ToolStripMenuItem("Release input", null, (_, _) =>
+        {
+            if (_releaseJob is { } active)
+                _ = _host.Supervisor.ReleaseInputAsync(active.JobId, active.Generation);
+        }) { Visible = false };
         _retry = new ToolStripMenuItem("Retry", null, (_, _) => _host.Retry()) { Visible = false };
         _instances = new ToolStripMenuItem("SolidWorks instance");
         _instances.DropDownItems.Add(new ToolStripMenuItem("Automatic")); // filled when it opens
@@ -83,6 +75,7 @@ internal sealed class TrayIcon : IDisposable
         menu.Items.Add(_status);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(_stopNow);
+        menu.Items.Add(_releaseInput);
         var stopStudy = new ToolStripMenuItem("Stop study job", null, (_, _) => _host.StudyVariants.CancelFromTray());
         stopStudy.Visible = false;
         menu.Items.Add(stopStudy);
@@ -96,6 +89,18 @@ internal sealed class TrayIcon : IDisposable
         menu.Items.Add(_knowledgeCheck);
         menu.Items.Add(_knowledgeRollback);
         menu.Items.Add(new ToolStripSeparator());
+        AgentSetupWindow? agentSetup = null;
+        menu.Items.Add(new ToolStripMenuItem("Agent setup…", null, (_, _) =>
+        {
+            if (agentSetup is not null)
+            {
+                _ = agentSetup.Activate();
+                return;
+            }
+            agentSetup = new AgentSetupWindow(instance);
+            agentSetup.Closed += (_, _) => agentSetup = null;
+            agentSetup.Show();
+        }));
         menu.Items.Add(new ToolStripMenuItem("Open data folder", null, (_, _) => OpenDataFolder()));
         _quitItem = new ToolStripMenuItem("Quit", null, (_, _) => _quit());
         menu.Items.Add(_quitItem);
@@ -103,6 +108,7 @@ internal sealed class TrayIcon : IDisposable
         _title = instance is null ? "SW-Agent" : "SW-Agent (" + instance + ")";
         _image = TrayIconImage.Load(SystemInformation.SmallIconSize);
         _dispatcher = Dispatcher.CurrentDispatcher;
+        _notifications = new DesktopNotifications(instance, _title, _log, _dispatcher);
         _icon = new NotifyIcon
         {
             Icon = _image,
@@ -110,7 +116,6 @@ internal sealed class TrayIcon : IDisposable
             ContextMenuStrip = menu,
             Visible = true,
         };
-        _icon.BalloonTipClicked += (_, _) => BalloonClicked();
         new TrayShownCheck(_log, _title, () => TrayPresence.Find(_icon),
             id => Environment.ProcessPath is { } exe ? TrayPresence.Promoted(exe, id) : null, AddAgain, Later).Run();
         // The supervisor raises Changed on its own threads; the icon is refreshed on this one. The
@@ -123,15 +128,17 @@ internal sealed class TrayIcon : IDisposable
         };
         _host.Supervisor.Changed += OnChanged;
         _host.Notice += OnNotice;
+        foreach (var slot in _host.Slots.All)
+            slot.Scheduler.ReadOnlyHandoff += OnReadOnlyHandoff;
         _host.QuitRequested += OnQuitRequested;
         _host.Knowledge.Changed += OnKnowledgeChanged;
         _host.Knowledge.Notice += OnKnowledgeNotice;
         Refresh();
         RefreshKnowledge();
         if (_host.QuitReportAtStart is { } quitReport)
-            Balloon(QuitBalloon(quitReport), ToolTipIcon.Warning);
+            Notify(QuitBalloon(quitReport), ToolTipIcon.Warning);
         else if (_host.BridgeElevated)
-            Balloon("SW-Agent is running as administrator; it cannot see a SolidWorks started normally", ToolTipIcon.Warning);
+            Notify("SW-Agent is running as administrator; it cannot see a SolidWorks started normally", ToolTipIcon.Warning);
     }
 
     /// <summary>The icon, for tests.</summary>
@@ -155,21 +162,14 @@ internal sealed class TrayIcon : IDisposable
         }, _dispatcher);
     }
 
-    // Windows shows a balloon for a few seconds (its own setting: Windows 10 and later ignore the timeout asked, which is
-    // why every balloon asks for the same 10 s) and keeps none in the notification centre once it is gone: the log keeps
-    // each one asked for.
-    private void Balloon(string text, ToolTipIcon kind, Action? onClick = null)
+    private void Notify(string text, ToolTipIcon kind, Knowledge.KnowledgeReviewTarget? review = null)
     {
-        _log.Event("tray.balloon", text);
-        _balloonAction = onClick; // a click acts on this balloon from now on, or on none (SPEC/03 §17)
-        _icon.ShowBalloonTip(10_000, "SW-Agent", text, kind);
-    }
-
-    private void BalloonClicked()
-    {
-        var action = _balloonAction;
-        _balloonAction = null;
-        action?.Invoke();
+        var title = kind is ToolTipIcon.Warning or ToolTipIcon.Error ? "SW-Agent warning" : "SW-Agent";
+        if (review is null)
+            _notifications.Show(title, text);
+        else
+            _notifications.Show("Knowledge update " + review.Version, text, "Review",
+                () => _host.Knowledge.RequestReviewAsync(review));
     }
 
     /// <inheritdoc/>
@@ -177,6 +177,9 @@ internal sealed class TrayIcon : IDisposable
     {
         _host.Supervisor.Changed -= OnChanged;
         _host.Notice -= OnNotice;
+        foreach (var slot in _host.Slots.All)
+            slot.Scheduler.ReadOnlyHandoff -= OnReadOnlyHandoff;
+        _notifications.Dispose();
         _host.QuitRequested -= OnQuitRequested;
         _host.Knowledge.Changed -= OnKnowledgeChanged;
         _host.Knowledge.Notice -= OnKnowledgeNotice;
@@ -192,16 +195,19 @@ internal sealed class TrayIcon : IDisposable
 
     private void OnQuitRequested(string _) => OnChanged();
 
-    private void OnNotice(string line) => _dispatcher.BeginInvoke(() => Balloon(Fit(line, 250), ToolTipIcon.Info));
+    private void OnNotice(string line) => _dispatcher.BeginInvoke(() => Notify(Fit(line, 250), ToolTipIcon.Info));
+
+    private void OnReadOnlyHandoff(JobFinding finding) => _dispatcher.BeginInvoke(() =>
+        _notifications.Show("SolidWorks left the document read-only",
+            Fit($"{finding.Path}. {finding.Detail} Close and reopen it for editing when it is safe.", 430)));
 
     private void OnKnowledgeChanged() => _dispatcher.BeginInvoke(RefreshKnowledge);
 
-    // SPEC/03 §17: the waiting-for-review balloon's click opens the review; the others act on nothing.
-    private void OnKnowledgeNotice(Knowledge.KnowledgeNotice notice) => _dispatcher.BeginInvoke(() => Balloon(
+    private void OnKnowledgeNotice(Knowledge.KnowledgeNotice notice) => _dispatcher.BeginInvoke(() => Notify(
         Fit(notice.Text, 250),
         notice.Kind is Knowledge.KnowledgeNoticeKind.Refused or Knowledge.KnowledgeNoticeKind.CurrentUnusable
             or Knowledge.KnowledgeNoticeKind.PluginFailed ? ToolTipIcon.Warning : ToolTipIcon.Info,
-        notice.Kind == Knowledge.KnowledgeNoticeKind.WaitingForReview ? _host.Knowledge.RequestReview : null));
+        notice.Review));
 
     private void RefreshKnowledge()
     {
@@ -224,17 +230,15 @@ internal sealed class TrayIcon : IDisposable
             var outcome = await _host.Knowledge.CheckAsync(fromTray: true).ConfigureAwait(true);
             if (outcome.Announced)
                 return;
-            var status = _host.Knowledge.Status;
             var warning = outcome.Kind is Knowledge.KnowledgeOutcomeKind.Failed or Knowledge.KnowledgeOutcomeKind.Refused
                 or Knowledge.KnowledgeOutcomeKind.NoSource;
-            Balloon(Fit(Capitalised(outcome.Text).TrimEnd('.') + ".", 250), warning ? ToolTipIcon.Warning : ToolTipIcon.Info,
-                status.Pending is not null ? _host.Knowledge.RequestReview : null);
+            Notify(Fit(Capitalised(outcome.Text).TrimEnd('.') + ".", 250), warning ? ToolTipIcon.Warning : ToolTipIcon.Info);
         }
 #pragma warning disable CA1031 // A menu click must not bring the tray down.
         catch (Exception ex)
 #pragma warning restore CA1031
         {
-            Balloon(Fit("The knowledge check failed: " + ex.Message, 250), ToolTipIcon.Error);
+            Notify(Fit("The knowledge check failed: " + ex.Message, 250), ToolTipIcon.Error);
         }
     }
 
@@ -245,14 +249,14 @@ internal sealed class TrayIcon : IDisposable
         try
         {
             var why = await _host.Knowledge.RollbackAsync().ConfigureAwait(true);
-            Balloon(Fit(why is null ? $"Knowledge rolled back: {_host.Knowledge.StatusLine}." : "Knowledge was not rolled back: " + why, 250),
+            Notify(Fit(why is null ? $"Knowledge rolled back: {_host.Knowledge.StatusLine}." : "Knowledge was not rolled back: " + why, 250),
                 why is null ? ToolTipIcon.Info : ToolTipIcon.Warning);
         }
 #pragma warning disable CA1031 // A menu click must not bring the tray down.
         catch (Exception ex)
 #pragma warning restore CA1031
         {
-            Balloon(Fit("Knowledge was not rolled back: " + ex.Message, 250), ToolTipIcon.Error);
+            Notify(Fit("Knowledge was not rolled back: " + ex.Message, 250), ToolTipIcon.Error);
         }
     }
 
@@ -323,14 +327,15 @@ internal sealed class TrayIcon : IDisposable
     {
         try
         {
-            if (await _host.StopNowAsync().ConfigureAwait(true) is { } why)
-                Balloon(Fit("The call was not stopped: " + why, 250), ToolTipIcon.Warning);
+            var stop = _releaseJob is { } active ? _host.Supervisor.StopNowAsync(active.JobId) : _host.StopNowAsync();
+            if (await stop.ConfigureAwait(true) is { } why)
+                Notify(Fit("The call was not stopped: " + why, 250), ToolTipIcon.Warning);
         }
 #pragma warning disable CA1031 // A menu click must not bring the tray down.
         catch (Exception ex)
 #pragma warning restore CA1031
         {
-            Balloon(Fit("The call was not stopped: " + ex.Message, 250), ToolTipIcon.Error);
+            Notify(Fit("The call was not stopped: " + ex.Message, 250), ToolTipIcon.Error);
         }
     }
 
@@ -341,13 +346,13 @@ internal sealed class TrayIcon : IDisposable
         try
         {
             if (await _host.RestartWorkerAsync().ConfigureAwait(true) is { } why)
-                Balloon(Fit("The worker was not restarted: " + why, 250), ToolTipIcon.Warning);
+                Notify(Fit("The worker was not restarted: " + why, 250), ToolTipIcon.Warning);
         }
 #pragma warning disable CA1031 // A menu click must not bring the tray down.
         catch (Exception ex)
 #pragma warning restore CA1031
         {
-            Balloon(Fit("The worker was not restarted: " + ex.Message, 250), ToolTipIcon.Error);
+            Notify(Fit("The worker was not restarted: " + ex.Message, 250), ToolTipIcon.Error);
         }
     }
 
@@ -375,6 +380,7 @@ internal sealed class TrayIcon : IDisposable
     {
         (JobId JobId, string Generation)? job = !quitting && snapshot.HoldOffDeadline is not null &&
             snapshot.RunningJob is { } id && snapshot.WorkerGeneration is { } generation ? (id, generation) : null;
+        _releaseInput.Visible = job is not null;
         if (job == _releaseJob)
             return;
         _releaseJob = job;
@@ -382,9 +388,14 @@ internal sealed class TrayIcon : IDisposable
         if (job is not { } active || snapshot.HoldOffDeadline is not { } deadline)
             return;
         var notification = new ReleaseInputNotification(_title, deadline,
-            () => _host.Supervisor.ReleaseInputAsync(active.JobId, active.Generation));
+            () => _host.Supervisor.ReleaseInputAsync(active.JobId, active.Generation),
+            () => _host.Supervisor.StopNowAsync(active.JobId));
         _releaseNotification = notification;
-        notification.Closed += (_, _) => _releaseNotification = null;
+        notification.Closed += (_, _) =>
+        {
+            if (ReferenceEquals(_releaseNotification, notification))
+                _releaseNotification = null;
+        };
         notification.Show();
     }
 
@@ -395,7 +406,7 @@ internal sealed class TrayIcon : IDisposable
         {
             if (instance.Reason != Win32.Processes.ElevationClassifier.ElevationMismatch || !_unreachableAnnounced.Add(instance.Pid))
                 continue;
-            Balloon(Fit(ElevationNotes.Mismatched([instance.Pid]), 250), ToolTipIcon.Warning);
+            Notify(Fit(ElevationNotes.Mismatched([instance.Pid]), 250), ToolTipIcon.Warning);
         }
     }
 
@@ -420,7 +431,7 @@ internal sealed class TrayIcon : IDisposable
         {
             // What replay left alone on purpose (documents that look stray, entries too old): said once.
             _reportAnnounced = report;
-            Balloon(Fit(ReportBalloon(snapshot.State, report), 250), snapshot.State == BridgeState.LeftOpen ? ToolTipIcon.Warning : ToolTipIcon.Info);
+            Notify(Fit(ReportBalloon(snapshot.State, report), 250), snapshot.State == BridgeState.LeftOpen ? ToolTipIcon.Warning : ToolTipIcon.Info);
             return;
         }
         var waitingLong = snapshot.State == BridgeState.WaitingForSolidWorks && DateTimeOffset.UtcNow - snapshot.Since >= WaitingNotice;
@@ -434,7 +445,7 @@ internal sealed class TrayIcon : IDisposable
             : waitingLong && snapshot.Dialog is null
                 ? "SolidWorks has not answered for 2 minutes; a SolidWorks dialog may be waiting: answer No."
                 : Capitalised(snapshot.What) + ".";
-        Balloon(Fit(text, 250), snapshot.State == BridgeState.StartFailed ? ToolTipIcon.Error : ToolTipIcon.Warning);
+        Notify(Fit(text, 250), snapshot.State == BridgeState.StartFailed ? ToolTipIcon.Error : ToolTipIcon.Warning);
     }
 
     /// <summary>
@@ -450,7 +461,7 @@ internal sealed class TrayIcon : IDisposable
         return snapshot.KillWaitsFor is null && !quitting && snapshot.State != BridgeState.Stopping;
     }
 
-    /// <summary>The quit report's balloon: short, pointing where the report is in full (the log, or the kept file when the log could not take it).</summary>
+    /// <summary>The quit report's notification: short, pointing where the report is in full (the log, or the kept file when the log could not take it).</summary>
     internal static string QuitBalloon(QuitReportFound report)
     {
         ArgumentNullException.ThrowIfNull(report);
@@ -461,7 +472,7 @@ internal sealed class TrayIcon : IDisposable
     }
 
     /// <summary>
-    /// The balloon for what the last recovery reported: after <c>done</c>, SolidWorks was set back and the report says what
+    /// The notification for what the last recovery reported: after <c>done</c>, SolidWorks was set back and the report says what
     /// was left alone on purpose; after <c>left_open</c> it was not (or, a dialog having stayed up, there was nothing to
     /// set back), and the report says why.
     /// </summary>
@@ -509,7 +520,7 @@ internal sealed class TrayIcon : IDisposable
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or System.IO.IOException or UnauthorizedAccessException)
         {
-            Balloon(Fit("Could not open the data folder: " + ex.Message, 250), ToolTipIcon.Error);
+            Notify(Fit("Could not open the data folder: " + ex.Message, 250), ToolTipIcon.Error);
         }
     }
 

@@ -1,10 +1,14 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using SwAgent.Bridge.Jobs;
 using SwAgent.Bridge.Mcp;
+using SwAgent.Bridge.Tests.Pipes;
 using SwAgent.Bridge.Tests.Support;
 using SwAgent.Bridge.Worker;
 using SwAgent.Core.Ipc;
+using SwAgent.Core.Jobs;
 using SwAgent.Core.Paths;
+using SwAgent.Tests.Shared;
 using Xunit;
 
 namespace SwAgent.Bridge.Tests;
@@ -61,11 +65,62 @@ public sealed class WriteConfirmationTests
     }
 
     [Fact]
+    public async Task The_monitor_and_status_file_show_an_approval_alongside_an_attributed_study_write()
+    {
+        var presenter = new FakePresenter();
+        await using var bridge = await Ready(presenter, []);
+        await using var owner = await bridge.ConnectAsync("owner", clientName: "Claude Code");
+        var id = await Start(owner);
+        var ct = TestContext.Current.CancellationToken;
+        await presenter.Shown.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        var pendingStage = bridge.Host.Changes.Find(id)!.Stages[^1];
+        var jobId = JobId.New();
+        var study = bridge.Host.StudyChanges;
+        var service = new ServiceJobAttribution("Study App", "owner", "study-001", jobId.Value);
+        Assert.True(study.TryAdmit(new ChangeOwner("service:" + jobId.Value, "Study App", service, jobId),
+            new ChangeInstance(5555, DateTimeOffset.UtcNow), ServiceProtocol.RebuildStudyVariant,
+            "Study write", JsonSerializer.SerializeToElement(new { }), out var record, "c_" + jobId.Value[2..]));
+        study.Advance(record.Id, ChangeStage.Queued, ChangeStage.Preflight);
+        study.Advance(record.Id, ChangeStage.Preflight, ChangeStage.Backup);
+        study.Advance(record.Id, ChangeStage.Backup, ChangeStage.Acting);
+
+        await using var monitor = await MonitorPipeTests.ConnectAsync(bridge);
+        using var reader = new StreamReader(monitor, leaveOpen: true);
+        var snapshot = await MonitorPipeTests.ReadAsync(reader);
+        while (snapshot.State?.Slots[1].CurrentWrite?.Stage != "acting")
+            snapshot = await MonitorPipeTests.ReadAsync(reader);
+        var current = Assert.IsType<MonitorWrite>(snapshot.State.Slots[0].CurrentWrite);
+        Assert.Equal(current, Assert.Single(snapshot.State.PendingConfirmations));
+        Assert.Equal((id, "owner", "confirming", pendingStage.At), (current.ChangeId, current.SessionId, current.Stage, current.Since));
+        var studyWrite = Assert.IsType<MonitorWrite>(snapshot.State.Slots[1].CurrentWrite);
+        Assert.Equal(new MonitorService("Study App", "study-001", "owner", jobId.Value), studyWrite.Service);
+
+        await FakeWorkers.Until(() =>
+        {
+            var status = StatusJsonFile.Read(bridge.DataRoot.StatusJsonPath);
+            return status?["pendingConfirmation"]?["changeId"]?.GetValue<string>() == id &&
+                status["currentWrite"]?["changeId"]?.GetValue<string>() == id &&
+                status["writeChange"]?["changeId"]?.GetValue<string>() == id &&
+                status["studyWriteChange"]?["changeId"]?.GetValue<string>() == record.Id;
+        }, TimeSpan.FromSeconds(5), "the matching status file write");
+
+        await monitor.DisposeAsync();
+        presenter.Response.SetResult(false);
+        _ = await Poll(owner, id, terminal: true);
+        await FakeWorkers.Until(() =>
+        {
+            var status = StatusJsonFile.Read(bridge.DataRoot.StatusJsonPath);
+            return status is not null && status["pendingConfirmation"] is null &&
+                status["currentWrite"]?["changeId"]?.GetValue<string>() == record.Id;
+        }, TimeSpan.FromSeconds(5), "the study-only status after resolving the user approval");
+    }
+
+    [Fact]
     public async Task One_approval_carries_exact_code_paths_and_one_durable_ack_per_stage()
     {
         var presenter = new FakePresenter();
         await using var bridge = await Ready(presenter, ["--fake-duplicate-boundary"]);
-        await using var owner = await bridge.ConnectAsync();
+        await using var owner = await bridge.ConnectAsync("durable-write-owner");
         var id = await Start(owner);
         var approval = await presenter.Shown.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         Assert.Equal(id, approval.ChangeId);
@@ -95,6 +150,19 @@ public sealed class WriteConfirmationTests
         Assert.Equal(1, durable.Stages.Count(step => step.Stage == ChangeStage.Acting));
         Assert.Equal(1, durable.Stages.Count(step => step.Stage == ChangeStage.Verifying));
         Assert.Equal(ChangeStage.Done, durable.Stage);
+        await FakeWorkers.Until(() => bridge.Host.Observations.Snapshot("test").Calls!.Count(
+            call => call.JobId == id && call.IsWorkerObservation) == 2, TimeSpan.FromSeconds(5), "both durable worker spans");
+        var calls = bridge.Host.Observations.Snapshot("test").Calls!.Where(call => call.JobId == id).ToArray();
+        var stages = calls.Where(call => call.IsWorkerObservation).ToArray();
+        Assert.Equal(2, stages.Select(stage => stage.WorkerJobId).Distinct().Count());
+        Assert.Contains(stages, stage => stage.WorkerTool == WritePreflightRequest.Tool);
+        Assert.Contains(stages, stage => stage.WorkerTool == WriteActRequest.Tool);
+        Assert.All(stages, stage =>
+        {
+            Assert.Equal(("user", "durable-write-owner"), (stage.Slot, stage.JobSessionId));
+            Assert.True(stage.WorkerMs > 0);
+        });
+        Assert.All(calls.Where(call => !call.IsWorkerObservation), call => Assert.Null(call.WorkerMs));
     }
 
     [Theory]
