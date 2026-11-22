@@ -90,6 +90,7 @@ internal static class WritePreflight
         {
             var inputs = ClosedStepInputs.Read(report["closedStepInputs"]!) ??
                 throw new IOException("The live STEP file backup scope could not be established.");
+            inputs = inputs with { ServiceOpenStep = request.ServiceOpenStep };
             var token = LiveStepSource.Offer(instance, inputs, cancel);
             report["closedStepInputs"] = (inputs with { LiveSourceToken = token }).ToJson();
             report["summary"] = "Inspected the active part and its STEP output scope.";

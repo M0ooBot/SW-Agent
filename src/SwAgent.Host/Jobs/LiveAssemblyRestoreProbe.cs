@@ -27,7 +27,11 @@ internal sealed partial class LiveAssemblyRestoreProbe(ISldWorks app, FixtureGen
     internal static JsonObject Run(ISldWorks app, FixtureGeneration generation, string mode, CancellationToken cancel) =>
         new LiveAssemblyRestoreProbe(app, generation, cancel).Run(mode);
 
-    private JsonObject Run(string mode)
+    internal static JsonObject RunStudyCapture(ISldWorks app, FixtureGeneration generation, Func<bool> holding,
+        Action? takeover, bool retain, CancellationToken cancel) =>
+        new LiveAssemblyRestoreProbe(app, generation, cancel).Run("study-capture", holding, takeover, retain);
+
+    private JsonObject Run(string mode, Func<bool>? holding = null, Action? takeover = null, bool retain = false)
     {
         Require(app.GetDocumentCount() == 0, "Start in an empty disposable SolidWorks instance.");
         var matedNativeParent = mode == "public-native-mated-parent-prepare";
@@ -164,6 +168,40 @@ internal sealed partial class LiveAssemblyRestoreProbe(ISldWorks app, FixtureGen
             Require(before.GeometryMatches && before.ParentEditsMatch && before.SaveFlagMatches,
                 "The baseline failed its fixture oracle. See beforeEdit.");
             var currentTarget = targetBefore;
+
+            if (holding is not null)
+            {
+                stage = "study-capture";
+                using var fixture = OutputDirectory.Pin(folder, folderIdentity);
+                evidence["retainedSource"] = retain;
+                try
+                {
+                    CaptureStudy(evidence, Parent(), targetName, target, followerName, follower, fixture, holding, takeover);
+                    Require(evidence["originalsPreserved"]!.GetValue<bool>(), "The disposable fixture did not preserve the original input.");
+                }
+                catch (Exception error) when (IsProbeFailure(error) && holding() && FixtureGeneration.Read(app) == generation)
+                {
+                    try { CloseStudyFixture(); }
+                    catch (Exception cleanup) when (IsProbeFailure(cleanup)) { evidence["cleanupFailure"] = cleanup.Message; }
+                    throw;
+                }
+                if (!retain)
+                    CloseStudyFixture();
+                var remaining = app.GetDocumentCount();
+                Require(remaining == (retain ? 3 : 0), "The disposable study fixture did not reach its expected document count.");
+                evidence["remainingDocuments"] = remaining;
+                evidence["verified"] = takeover is null
+                    ? evidence["capturePublished"]!.GetValue<bool>()
+                    : evidence["takeoverRejected"]!.GetValue<bool>() && !evidence["capturePublished"]!.GetValue<bool>();
+                return evidence;
+
+                void CloseStudyFixture()
+                {
+                    Close(parent, Parent());
+                    CloseIfOpen(target);
+                    CloseIfOpen(follower);
+                }
+            }
 
             if (multi)
             {

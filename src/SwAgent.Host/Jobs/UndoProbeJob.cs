@@ -31,6 +31,7 @@ internal static class UndoProbeJob
     private sealed record RecordedCaptureCleanup(string Token, string Path, JsonObject Sample, FileFingerprint File,
         bool VerifyPrivateRebuild, bool RequiresVerifiedCopy, RecordedCaptureRebuildProbe.VerifiedCopy? VerifiedCopy);
     private static RecordedCaptureCleanup? _recordedCleanup;
+    private static string? _attendedStepOutput;
     private static RecordedCaptureRebuildProbe.VerifiedCopy? _restorableCapture;
 #endif
 #if HOLD_OFF_PROBE && LIVE_PART_WRITE_CANDIDATE
@@ -180,6 +181,10 @@ internal static class UndoProbeJob
             "restoreRoundTripControl" when fixture == "dimension" =>
                 LivePartRestoreProbe.Run(app, path, cancel),
             "prepareOpenStep" when fixture == "dimension" => PrepareOpenStep(app, path, cancel),
+            "armOpenStepRecovery" or "armStaleOpenStepApproval" when fixture == "dimension" && _recordedCleanup is { } cleanup &&
+                _attendedStepOutput is { } output && string.Equals(path, cleanup.Path, StringComparison.OrdinalIgnoreCase) =>
+                OpenStepRecoveryProbe.Arm(app, path, output, cleanup.File, staleApproval: action == "armStaleOpenStepApproval"),
+            "samplePlanarFaces" when fixture == "dimension" => PlanarFaceProbe.Sample(app, path, cancel),
             "restoreRebuiltCaptureControl" when fixture == "dimension" =>
                 RestoreRebuiltCapture(app, cancel),
 #endif
@@ -429,6 +434,7 @@ internal static class UndoProbeJob
                         throw new IOException("The disposable part is not dirty 22 mm over its unchanged 25 mm disk state.");
                     var token = Guid.NewGuid().ToString("N");
                     _recordedCleanup = new(token, path, sample, saved, false, false, null);
+                    _attendedStepOutput = output;
                     return new JsonObject
                     {
                         ["live"] = sample.DeepClone(),

@@ -18,6 +18,7 @@ internal static class StepRestoreAct
         Action<ChangeBoundary> acknowledge, Action<JobFinding> reportFinding, CancellationToken cancel)
     {
         var plan = request.Plan;
+        RequireServiceRevision(instance, plan.ServiceOpenStep);
         ClosedStepAct.RecheckOwnership(plan.Instance, [], plan.OutputFolder, instance, data, verifyClosedDependencies: false, cancel);
         if (plan.OutputTree is null && !plan.NativePart)
             ClosedStepAct.RequireOutputTree(plan.OutputFolder, plan.FileName, plan.Current is not null);
@@ -92,9 +93,20 @@ internal static class StepRestoreAct
         }
     }
 
+    internal static void RequireServiceRevision(AttachedInstance instance, ServiceOpenStepProvenance? service)
+    {
+        if (service is null && instance.Revision != "34.1.1")
+            return;
+        var revision = ((SolidWorks.Interop.sldworks.ISldWorks)instance.App).RevisionNumber();
+        if (service is null || !string.Equals(revision, service.Revision, StringComparison.Ordinal) ||
+            !StepRevisionQualification.Allows(revision, openSourceProbe: true))
+            throw new IOException("The attached worker cannot restore the bound service STEP profile on this SolidWorks revision.");
+    }
+
     internal static JsonObject Recover(WriteRecoveryRequest request, AttachedInstance instance, DataRoot data,
         CancellationToken cancel)
     {
+        RequireServiceRevision(instance, request.ServiceOpenStep);
         var directory = Path.Combine(data.BackupsDir, request.ChangeId);
         OutputDirectory? output = null;
         OutputDirectory? work = null;

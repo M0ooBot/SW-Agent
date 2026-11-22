@@ -318,6 +318,17 @@ internal sealed record BridgeOptions(
             if (!options.Slots.Contains(slot))
                 throw new ArgumentException($"--test-slot-sw-pid names {slot}, but --test-slots {options.TestSlots} has no such slot.");
         }
+        if (options.TestSlotSwPids is { } testPids && options.AllowedOnly is { } allowedGenerations)
+        {
+            foreach (var pinned in testPids.Values.GroupBy(pid => pid))
+            {
+                var matches = allowedGenerations.Count(instance => instance.Pid == pinned.Key);
+                if (matches > 1)
+                    throw new ArgumentException($"The exact test slot PID {pinned.Key} needs a single --test-allow generation.");
+                if (matches == 1 && pinned.Count() > 1)
+                    throw new ArgumentException($"The exact test slot PID {pinned.Key} can be reserved by only one slot.");
+            }
+        }
         foreach (var slot in options.Slots.Where(s => s.IsTest))
         {
             if (options.SwPidOf(slot) is null && options.AllowedOnly is null)

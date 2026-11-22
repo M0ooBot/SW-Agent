@@ -46,6 +46,8 @@ internal sealed record JobRunnerServices(
     /// <summary>The compiled-query cache <c>sw_query</c> compiles through; without one, queries are refused.</summary>
     public QueryCache? Queries { get; init; }
 
+    internal SlotId Slot { get; init; } = SlotId.User;
+
     internal bool LivePartWrites { get; init; }
     internal bool PairedStandaloneWrites { get; init; }
     internal bool LoadedChildWrites { get; init; }
@@ -1214,6 +1216,18 @@ internal sealed class JobRunner(JobRunnerServices services)
                 var sample = AssemblyTimingJob.Run((ISldWorks)instance.App, run.Payload.GetProperty("args"), cancel);
                 return new Outcome(sample, null, clock.ElapsedMilliseconds, 0, null);
             }
+#if HOLD_OFF_PROBE
+            if (run.Payload.ValueKind == JsonValueKind.Object && run.Payload.TryGetProperty("what", out var variant) &&
+                variant.ValueKind == JsonValueKind.String && variant.GetString() == StudyVariantProbe.Job)
+            {
+                if (!services.Slot.IsTest)
+                    return Outcome.Failed(new JobError(ErrorCode.InvalidArgument, "The study probe requires a dedicated test worker."), 0);
+                var evidence = StudyVariantProbe.Run((ISldWorks)instance.App, run.Payload.GetProperty("args"), cancel);
+                if (evidence.ContainsKey("stepPath"))
+                    evidence["bridgeJobId"] = run.JobId.Value;
+                return new Outcome(evidence, null, clock.ElapsedMilliseconds, 0, null);
+            }
+#endif
             if (run.Payload.ValueKind == JsonValueKind.Object && run.Payload.TryGetProperty("what", out var what) &&
                 what.ValueKind == JsonValueKind.String && what.GetString() == "undoProbe")
             {
@@ -1221,6 +1235,58 @@ internal sealed class JobRunner(JobRunnerServices services)
                 var rehearsalArgs = run.Payload.GetProperty("args");
                 var rehearsalAction = rehearsalArgs.TryGetProperty("action", out var rehearsalName) &&
                     rehearsalName.ValueKind == JsonValueKind.String ? rehearsalName.GetString() : null;
+                if (rehearsalAction == "finishOpenStepRecovery")
+                {
+                    var arguments = new Payload(rehearsalArgs, rehearsalAction);
+                    _ = arguments.RequiredString("action");
+                    var proof = arguments.RequiredString("proof");
+                    arguments.RejectUnknown();
+                    var data = OpenStepRecoveryProbe.Finish((ISldWorks)instance.App, proof, cancel);
+                    return new Outcome(data, null, clock.ElapsedMilliseconds, 0, null);
+                }
+                if (rehearsalAction == "inspectStudyCaptureCandidate")
+                {
+                    var arguments = new Payload(rehearsalArgs, rehearsalAction);
+                    _ = arguments.RequiredString("action");
+                    var source = arguments.RequiredString("source");
+                    var runFolder = arguments.RequiredString("runFolder");
+                    arguments.RejectUnknown();
+                    var observed = StudyCaptureEligibility.Inspect(instance, source, runFolder, cancel);
+                    return new Outcome(observed, null, clock.ElapsedMilliseconds, 0, null);
+                }
+                if (rehearsalAction == "captureStudyFixture")
+                {
+                    var arguments = new Payload(rehearsalArgs, rehearsalAction);
+                    _ = arguments.RequiredString("action");
+                    var pid = arguments.RequiredInt("pid", 1, int.MaxValue);
+                    var takeover = arguments.OptionalBool("takeover", false);
+                    var retain = arguments.OptionalBool("retain", false);
+                    arguments.RejectUnknown();
+                    if (takeover && retain)
+                        throw new ArgumentException("Retain applies only to the positive study capture case.");
+                    var app = (ISldWorks)instance.App;
+                    var generation = FixtureGeneration.Read(app);
+                    if (generation.Pid != pid || app.GetDocumentCount() != 0)
+                        throw new IOException("Study capture requires the exact empty disposable SolidWorks process.");
+                    var data = LiveStepInputHold.Run(app, instance.Pid, "Disposable study assembly", run,
+                        TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs) - clock.Elapsed, services.Send, _ => { },
+                        hold => LiveAssemblyRestoreProbe.RunStudyCapture(app, generation,
+                            () => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested,
+                            takeover ? () => hold.Release("release-input") : null, retain, cancel), services.ReleaseInput, cancel);
+                    return new Outcome(data, null, clock.ElapsedMilliseconds, 0, null);
+                }
+                if (rehearsalAction is "editRetainedStudyFixture" or "releaseStudyFixture")
+                {
+                    var arguments = new Payload(rehearsalArgs, rehearsalAction);
+                    _ = arguments.RequiredString("action");
+                    var manifest = arguments.RequiredString("manifest");
+                    var sha = arguments.OptionalString("captureSha256");
+                    arguments.RejectUnknown();
+                    var app = (ISldWorks)instance.App;
+                    var data = LiveAssemblyRestoreProbe.ContinueRetainedStudy(app, FixtureGeneration.Read(app), manifest,
+                        edit: rehearsalAction == "editRetainedStudyFixture", sha, cancel);
+                    return new Outcome(data, null, clock.ElapsedMilliseconds, 0, null);
+                }
                 if (rehearsalAction == "archiveRetainedPairedFailure")
                 {
                     var app = (ISldWorks)instance.App;

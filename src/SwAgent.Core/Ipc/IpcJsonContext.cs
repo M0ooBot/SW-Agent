@@ -19,6 +19,7 @@ namespace SwAgent.Core.Ipc;
 [JsonSerializable(typeof(AgentHello))]
 [JsonSerializable(typeof(HelloReply))]
 [JsonSerializable(typeof(WritePreflightRequest))]
+[JsonSerializable(typeof(StudyCaptureInspection))]
 [JsonSerializable(typeof(DocumentWriteInspection))]
 [JsonSerializable(typeof(LivePartWriteScope))]
 [JsonSerializable(typeof(LivePartWritePlan))]

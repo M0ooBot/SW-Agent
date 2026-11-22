@@ -88,6 +88,7 @@ internal static class Program
     private static string? _workerGeneration;
     private static bool _closedStep;
     private static string? _openStepSource;
+    private static string _revision = "34.0.0";
     private static bool _duplicateBoundary;
     private static bool _wrongApproval;
     private static bool _stopAfterActing;
@@ -129,6 +130,8 @@ internal static class Program
     private static bool _refuseAllowedOnly;
     private static bool _noComCall;
     private static bool _notRunning;
+    private static bool _holdServiceRead;
+    private static bool _largeServiceRead;
     private static int? _elevated;
 
     private static int Main(string[] args)
@@ -181,6 +184,7 @@ internal static class Program
                     break;
                 case "--fake-closed-step": _closedStep = true; break;
                 case "--fake-open-step-source": _openStepSource = args[++i]; break;
+                case "--fake-revision": _revision = args[++i]; break;
                 case "--fake-duplicate-boundary": _duplicateBoundary = true; break;
                 case "--fake-wrong-approval": _wrongApproval = true; break;
                 case "--fake-stop-after-acting": _stopAfterActing = true; break;
@@ -222,6 +226,8 @@ internal static class Program
                 case "--fake-refuse-allowed-only": _refuseAllowedOnly = true; break;
                 case "--fake-no-com-call": _noComCall = true; break;
                 case "--fake-not-running": _notRunning = true; break;
+                case "--fake-hold-service-read": _holdServiceRead = true; break;
+                case "--fake-large-service-read": _largeServiceRead = true; break;
                 case "--fake-elevated": _elevated = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
                 case "--fake-shutdown-job-wait": shutdownJobWait = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
                 case "--fake-heartbeats": _heartbeats = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
@@ -273,7 +279,7 @@ internal static class Program
                 // As the real worker: the state that names the instance, then ready (SPEC/02 §4.1 as built).
                 if (_attached is { } pid)
                 {
-                    Send(new StateMessage(ConnectionState.Attached, pid, Started, "34.0.0"));
+                    Send(new StateMessage(ConnectionState.Attached, pid, Started, _revision));
                     if (readyDelay > 0)
                         Thread.Sleep(readyDelay);
                 }
@@ -329,7 +335,7 @@ internal static class Program
                     lock (Gate)
                     {
                         _attached = later.Pid;
-                        Send(new StateMessage(ConnectionState.Attached, later.Pid, Started, "34.0.0"));
+                        Send(new StateMessage(ConnectionState.Attached, later.Pid, Started, _revision));
                         SendInstances();
                     }
                 });
@@ -505,7 +511,7 @@ internal static class Program
                 Send(new StateMessage(ConnectionState.NoSolidWorks));
             _attached = next;
             if (next is { } pid)
-                Send(new StateMessage(ConnectionState.Attached, pid, Started, "34.0.0"));
+                Send(new StateMessage(ConnectionState.Attached, pid, Started, _revision));
         }
         SendInstances();
         if (answer)
@@ -553,7 +559,7 @@ internal static class Program
             ? new InstanceInfo(p, InRot: false, Usable: false, Started, "34.1.0.53", Reason: "elevation-mismatch", Certain: true, Title: "SOLIDWORKS Premium 2026")
             : p == _unusable
             ? new InstanceInfo(p, InRot: true, Usable: false, Started, "34.1.0.53", Reason: "still starting", Title: "SOLIDWORKS")
-            : new InstanceInfo(p, InRot: true, Usable: true, Started, "34.1.0.53", "34.0.0", StartupDone: true, Title: "SOLIDWORKS Premium 2026"))],
+            : new InstanceInfo(p, InRot: true, Usable: true, Started, "34.1.0.53", _revision, StartupDone: true, Title: "SOLIDWORKS Premium 2026"))],
         DateTimeOffset.UtcNow));
 
     private static bool StartsBefore(string path)
@@ -701,6 +707,7 @@ internal static class Program
                     inputs = inputs with
                     {
                         LiveSourceToken = _openStepSource == "invalid-token" ? new string('C', 64) : new string('c', 64),
+                        ServiceOpenStep = scope.ServiceOpenStep,
                     };
                 return Value(run, new { summary = "Inspected the export scope.", scope.OutputFolder, scope.Instance,
                     sourceOpen, closedStepInputs = inputs?.ToJson() });
@@ -798,7 +805,7 @@ internal static class Program
         var archived = new WriteFileState(new WriteFileIdentity(1, 11, 12), 2, new string('e', 64));
         var plan = new StepRestorePlan(target.Instance, target.ChangeId, target.OutputFolder, target.OutputIdentity,
             target.FileName, current, archived, target.NativePart ? null : FakeOutputTree(target.FileName, current),
-            NativePart: target.NativePart);
+            NativePart: target.NativePart, ServiceOpenStep: target.ServiceOpenStep);
         return new(plan, Path.Combine(@"C:\Work\backups", target.ChangeId,
             target.NativePart ? "original-backup.sldprt" : "original-backup.step"), CurrentChanged: true);
     }
@@ -899,6 +906,10 @@ internal static class Program
         switch (code)
         {
             case "holdoff":
+                return HoldOff(run, cancel);
+            case "OpenDocuments()" when _largeServiceRead:
+                return Value(run, Enumerable.Range(0, 2000).Select(i => $"Part{i:D4}.sldprt").ToArray());
+            case "OpenDocuments()" when _holdServiceRead:
                 return HoldOff(run, cancel);
             case "hang":
                 while (true)

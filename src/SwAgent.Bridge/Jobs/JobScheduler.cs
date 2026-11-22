@@ -97,17 +97,19 @@ internal sealed class JobScheduler : IDisposable
     /// <summary>Queues a job. It may finish at once (<c>sw_busy</c> when the worker cannot come back by itself).</summary>
     /// <param name="request">What to run.</param>
     /// <returns>The job.</returns>
-    public Job Submit(JobRequest request)
+    public Job Submit(JobRequest request) => Submit(request, JobId.New(), null);
+
+    internal Job Submit(JobRequest request, JobId id, Action<ToolResult>? onCompleted)
     {
         ArgumentNullException.ThrowIfNull(request);
         var now = _time.GetUtcNow();
-        var job = new Job(JobId.New(), request, now);
+        var job = new Job(id, request, now, onCompleted);
         ToolResult? refused = null;
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             Prune(now);
-            _jobs[job.Id] = job;
+            _jobs.Add(job.Id, job);
             var availability = _port.Availability;
             if (!availability.Ready && !availability.Waitable)
             {
@@ -148,7 +150,12 @@ internal sealed class JobScheduler : IDisposable
     /// <param name="id">The job.</param>
     /// <param name="sessionId">The calling session.</param>
     /// <returns>The answer.</returns>
-    public ToolResult Cancel(JobId id, string sessionId)
+    public ToolResult Cancel(JobId id, string sessionId) => Cancel(id, sessionId, isService: false);
+
+    // Only ClientJobLedger calls this after checking the durable owner.
+    internal ToolResult CancelService(JobId id) => Cancel(id, null, isService: true);
+
+    private ToolResult Cancel(JobId id, string? sessionId, bool isService)
     {
         Job? job;
         var sendCancel = false;
@@ -159,7 +166,8 @@ internal sealed class JobScheduler : IDisposable
             job = _jobs.GetValueOrDefault(id);
             if (job is null)
                 return ToolResult.Failure(ErrorCode.NotFound, $"No call has the id {id}: it never existed, or finished more than an hour ago.");
-            if (!string.Equals(job.Request.SessionId, sessionId, StringComparison.Ordinal))
+            if (isService != (job.Request.Service is not null) ||
+                (!isService && !string.Equals(job.Request.SessionId, sessionId, StringComparison.Ordinal)))
                 return ToolResult.Failure(ErrorCode.NotOwner, $"Call {id} belongs to another session; only the session that started it can cancel it.");
             if (job.IsDone)
                 return ToolResult.Success($"Call {id} had already finished; nothing to cancel.", ("id", id.Value), ("stage", job.Stage.ToWire()));
@@ -174,7 +182,7 @@ internal sealed class JobScheduler : IDisposable
                 sendCancel = ReferenceEquals(_running, job);
             }
         }
-        _log.Event("job.cancel", $"{id} by {sessionId}: {(removed ? "removed from the queue" : sendCancel ? "sent to the worker" : "not running")}");
+        _log.Event("job.cancel", $"{id} by {job.Request.Service?.ClientName ?? sessionId}: {(removed ? "removed from the queue" : sendCancel ? "sent to the worker" : "not running")}");
         if (removed)
         {
             RaiseChanged();
@@ -182,6 +190,8 @@ internal sealed class JobScheduler : IDisposable
         }
         if (sendCancel)
             _ = _port.CancelAsync(id);
+        if (isService)
+            return ToolResult.Success($"Cancellation requested for service job {id}. Poll its receipt for the final outcome.", ("id", id.Value));
         var summary = job.Request.Kind == JobKind.Snippet
             ? $"Cancellation requested for call {id}. Poll sw_change for the final result."
             : $"Cancel sent to call {id}; it ends with cancelled as soon as it stops (poll sw_change).";

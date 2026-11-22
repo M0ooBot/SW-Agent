@@ -101,6 +101,13 @@ internal sealed class SelectionState
         }
     }
 
+    /// <summary>Commits an attachment only while the current choice still admits its process generation.</summary>
+    internal bool TryAdopt(AttachedInstance instance, Func<bool, bool> commit)
+    {
+        lock (_gate)
+            return _current.Admits(instance.Pid, instance.Started) && commit(_current.AllowedOnly is not null);
+    }
+
     /// <summary>Replaces the choice.</summary>
     /// <param name="next">The new choice.</param>
     /// <returns>The one it replaced.</returns>

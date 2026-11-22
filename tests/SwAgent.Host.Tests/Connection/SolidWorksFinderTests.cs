@@ -141,6 +141,52 @@ public sealed class SolidWorksFinderTests
         Assert.Contains("answers as PID 8", candidate.Problem, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void An_exact_worker_never_probes_a_lost_or_reused_pid_after_ranking(bool reused)
+    {
+        var source = new FakeSource(1, 2);
+        var reads = 0;
+        source.ReadStart = pid => pid == 2 && ++reads > 1
+            ? reused ? FakeSource.StartOf(2).AddTicks(1) : null
+            : FakeSource.StartOf(pid);
+        var selection = new SelectionState(new InstanceSelection(new SelectionMessage([], AllowedOnly: [new(2, FakeSource.StartOf(2))])));
+
+        Assert.Null(Finder(source, selection).Find(2).Instance);
+        Assert.Empty(source.Bound);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void An_exact_worker_releases_a_probed_app_when_its_pid_no_longer_matches(bool reused)
+    {
+        var source = new FakeSource(1, 2);
+        source.ReadStart = pid => source.Bound.Contains(pid)
+            ? reused ? FakeSource.StartOf(pid).AddTicks(1) : null
+            : FakeSource.StartOf(pid);
+        var selection = new SelectionState(new InstanceSelection(new SelectionMessage([], AllowedOnly: [new(2, FakeSource.StartOf(2))])));
+
+        var (instance, reason) = Finder(source, selection).Find(2);
+
+        Assert.Null(instance);
+        Assert.Contains("allowed SolidWorks process generation", reason, StringComparison.Ordinal);
+        Assert.Equal([2], source.Bound);
+        Assert.Single(source.Released);
+    }
+
+    [Fact]
+    public void An_exact_worker_rejects_a_rot_result_with_a_different_process_generation()
+    {
+        var source = new FakeSource(1, 2) { ReadProbeStart = pid => FakeSource.StartOf(pid).AddTicks(1) };
+        var selection = new SelectionState(new InstanceSelection(new SelectionMessage([], AllowedOnly: [new(2, FakeSource.StartOf(2))])));
+
+        Assert.Null(Finder(source, selection).Find(2).Instance);
+        Assert.Equal([2], source.Bound);
+        Assert.Single(source.Released);
+    }
+
     private static SolidWorksFinder Finder(FakeSource source, SelectionState selection) =>
         new(new TestLog(), selection, isRunning: (_, _) => true, source: source);
 
@@ -155,11 +201,15 @@ public sealed class SolidWorksFinderTests
 
         public HashSet<int> Active { get; } = [];
 
+        public Func<int, DateTimeOffset?> ReadStart { get; set; } = pid => StartOf(pid);
+
+        public Func<int, DateTimeOffset?> ReadProbeStart { get; init; } = pid => StartOf(pid);
+
         public static DateTimeOffset StartOf(int pid) => Started.AddMinutes(pid);
 
         public IReadOnlyList<RunningObjectTable.Entry> Entries() => [.. pids.Select(p => new RunningObjectTable.Entry(p, $"SolidWorks_PID_{p}"))];
 
-        public DateTimeOffset? StartTimeOf(int pid) => StartOf(pid);
+        public DateTimeOffset? StartTimeOf(int pid) => ReadStart(pid);
 
         public (InstanceCandidate Candidate, object? App) Probe(RunningObjectTable.Entry entry)
         {
@@ -175,6 +225,6 @@ public sealed class SolidWorksFinderTests
 
         public void Release(object app) => Released.Add(app);
 
-        private InstanceCandidate Candidate(int pid) => new(pid, "34.0.0", Active.Contains(pid), StartOf(pid));
+        private InstanceCandidate Candidate(int pid) => new(pid, "34.0.0", Active.Contains(pid), ReadProbeStart(pid));
     }
 }

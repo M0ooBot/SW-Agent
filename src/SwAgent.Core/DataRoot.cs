@@ -121,6 +121,9 @@ public sealed class DataRoot
     /// <summary><c>changes\</c>: change records (Phase E).</summary>
     public string ChangesDir => Path.Combine(Root, "changes");
 
+    /// <summary>The persisted service client requests and outcomes.</summary>
+    public string ClientJobsDir => Path.Combine(Root, "client-jobs");
+
     /// <summary><c>contrib\</c>: contribution captures (later phase).</summary>
     public string ContribDir => Path.Combine(Root, "contrib");
 

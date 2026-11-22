@@ -11,6 +11,7 @@ using SwAgent.Bridge.Watchdog;
 using SwAgent.Bridge.Worker;
 using SwAgent.Core;
 using SwAgent.Core.Ipc;
+using SwAgent.Core.Jobs;
 using SwAgent.Core.Paths;
 using SwAgent.Core.Processes;
 
@@ -28,7 +29,7 @@ namespace SwAgent.Bridge;
 /// </summary>
 internal sealed class BridgeHost : IAsyncDisposable
 {
-    /// <summary>Results older than this are pruned at start (SPEC/01 §5.1).</summary>
+    /// <summary>Ordinary results older than this are pruned at start (SPEC/01 §5.1).</summary>
     public static readonly TimeSpan ResultRetention = TimeSpan.FromDays(7);
 
     private readonly IBridgeLog _log;
@@ -73,7 +74,7 @@ internal sealed class BridgeHost : IAsyncDisposable
         Sessions = new SessionRegistry(_log, config.Time, config.SessionGrace);
         Changes = new ChangeHistory(_dataRoot.ChangesDir, config.Time);
         Writes = new WriteAdmission(Changes, Slots.User, _log, config.Time, _dataRoot.BackupsDir,
-            config.WriteApprovalPresenter, config.IsRunning, config.WriteApprovalTimeout);
+            config.WriteApprovalPresenter, config.IsRunning, config.WriteApprovalTimeout, config.OpenStepProbeTarget);
         Writes.SettleInterruptedPreflight();
         Sessions.Expired += Writes.SessionExpired;
         Supervisor.CommitWriteBoundary = Writes.CommitBoundary;
@@ -98,6 +99,8 @@ internal sealed class BridgeHost : IAsyncDisposable
             KnowledgeState = () => Knowledge.Status,
         });
         var mcp = new McpSessionHost(config.Catalog, dispatcher, versions.Bridge);
+        var serviceLedger = new ClientJobLedger(_dataRoot.ClientJobsDir, _log, Changes);
+        var serviceClients = new ServicePipeSession(serviceLedger, UserSlot.Scheduler, Changes, Writes, _log, OnCall);
 
         // status.json follows the user slot, its running job and the sessions (SPEC/02 §12.2).
         _status = new StatusFile(_dataRoot.StatusJsonPath, StatusView, _log, config.Time);
@@ -108,9 +111,13 @@ internal sealed class BridgeHost : IAsyncDisposable
         Knowledge.Changed += _status.Changed;
 #if DEBUG
         TestCommands = config.TestCommands ? NewTestCommands(config.WriteApprovalPresenter) : null;
-        _pipeServer = new AgentPipeServer(config.PipeName, mcp.ServeAsync, _log, Sessions) { TestCommands = TestCommands };
+        _pipeServer = new AgentPipeServer(config.PipeName, mcp.ServeAsync, _log, Sessions)
+        {
+            TestCommands = TestCommands,
+            ServiceClients = serviceClients,
+        };
 #else
-        _pipeServer = new AgentPipeServer(config.PipeName, mcp.ServeAsync, _log, Sessions); // no pipe commands in Release, whatever the config says
+        _pipeServer = new AgentPipeServer(config.PipeName, mcp.ServeAsync, _log, Sessions) { ServiceClients = serviceClients };
 #endif
     }
 
@@ -511,7 +518,9 @@ internal sealed class BridgeHost : IAsyncDisposable
             var pruned = 0;
             foreach (var path in Directory.EnumerateFiles(_dataRoot.ResultsDir, "*.json"))
             {
-                if (File.GetLastWriteTimeUtc(path) < cutoff)
+                if (File.GetLastWriteTimeUtc(path) < cutoff &&
+                    !(JobId.TryParse(Path.GetFileNameWithoutExtension(path), out var id) &&
+                      ClientJobLedger.HasRecord(_dataRoot.ClientJobsDir, id)))
                 {
                     File.Delete(path);
                     pruned++;
@@ -584,6 +593,9 @@ internal sealed record BridgeConfig(
     /// <summary>The desktop the slots' watchdogs read (SPEC/02 §5.2); tests give recorded windows.</summary>
     public IWindowSource Windows { get; init; } = new Win32WindowSource();
 
+    /// <summary>The exact disposable SolidWorks generation opted into the Debug STEP revision experiment.</summary>
+    public InstanceRef? OpenStepProbeTarget { get; init; }
+
     /// <summary>What reads a dialog's text on the dialog reader thread (SPEC/02 §5.2); tests give a fake.</summary>
     public IDialogTextReader DialogText { get; init; } = new Win32DialogTextReader();
 
@@ -626,8 +638,13 @@ internal sealed record BridgeConfig(
             DispatcherOptions.Default,
             TestCommands: options.TestCommands)
         {
-            TestSlots = [.. options.Slots.Where(s => s.IsTest).Select(s => new SlotConfig(s, Supervising(s), AllowedOnly: options.AllowedOnly, PinRefused: "a test slot takes no pin"))],
+            TestSlots = [.. options.Slots.Where(s => s.IsTest).Select(s => new SlotConfig(s, Supervising(s),
+                AllowedOnly: options.AllowedOnly, PinRefused: "a test slot takes no pin",
+                ReservedInstance: options.AllowedOnly?.SingleOrDefault(instance => instance.Pid == options.SwPidOf(s))))],
             AllowedOnly = options.AllowedOnly,
+#if DEBUG
+            OpenStepProbeTarget = options.TestApproveWrites ? options.TestAllow![0] : null,
+#endif
             PinRefused = options.SwPid is not null ? "--sw-pid names the only SolidWorks this test bridge's worker may attach to; it wins over a pin" : null,
             BridgeElevated = Win32.Processes.ProcessScan.SelfElevated(),
             KnowledgeUpdates = KnowledgeUpdaterOptions.ForBridge(options),

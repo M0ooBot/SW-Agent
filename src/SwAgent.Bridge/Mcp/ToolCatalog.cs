@@ -24,6 +24,8 @@ internal sealed class ToolCatalog
     /// <summary>The Debug-only test jobs' tool name (<c>--test-jobs</c>, SPEC/02 §7.3).</summary>
     public const string TestJobTool = "test_job";
 
+    internal const string StudyVariantProbe = "studyVariantProbe";
+
     /// <summary>The Debug-only argument of <c>sw_query</c> naming the slot it runs in (<c>--test-slots</c>, SPEC/02 §3.4).</summary>
     public const string SlotArgument = "slot";
 
@@ -76,7 +78,11 @@ internal sealed class ToolCatalog
             for (var i = 0; i < list.Tools.Count; i++)
             {
                 if (list.Tools[i].Name == "sw_query")
-                    list.Tools[i] = WithSlotArgument(list.Tools[i]);
+                    list.Tools[i] = WithSlotArgument(list.Tools[i], "Debug builds with --test-slots only: the slot that runs the query (user, or test-<n>); user when left out.");
+#if HOLD_OFF_PROBE
+                else if (list.Tools[i].Name == TestJobTool)
+                    list.Tools[i] = WithSlotArgument(list.Tools[i], "Dedicated test-<n> slot, required for studyVariantProbe.");
+#endif
             }
         }
         return new ToolCatalog(list);
@@ -144,7 +150,7 @@ internal sealed class ToolCatalog
     private static Tool TestJobDefinition()
     {
 #if HOLD_OFF_PROBE
-        const string probe = ", \"undoProbe\", \"closedStepProbe\", \"createdPartProbe\", \"closedRecipePortProbe\"";
+        const string probe = ", \"undoProbe\", \"closedStepProbe\", \"createdPartProbe\", \"closedRecipePortProbe\", \"" + StudyVariantProbe + "\"";
 #else
         const string probe = "";
 #endif
@@ -168,14 +174,14 @@ internal sealed class ToolCatalog
         };
     }
 
-    // sw_query with the Debug slot argument (SPEC/02 §3.4): which slot's worker runs it; user when left out.
-    private static Tool WithSlotArgument(Tool query)
+    // ForBridge adds Debug slot arguments only when the bridge has test slots.
+    private static Tool WithSlotArgument(Tool query, string description)
     {
         var schema = System.Text.Json.Nodes.JsonNode.Parse(query.InputSchema.GetRawText())!.AsObject();
         schema["properties"]!.AsObject()[SlotArgument] = new System.Text.Json.Nodes.JsonObject
         {
             ["type"] = "string",
-            ["description"] = "Debug builds with --test-slots only: the slot that runs the query (user, or test-<n>); user when left out.",
+            ["description"] = description,
         };
         using var document = JsonDocument.Parse(schema.ToJsonString());
         return new Tool

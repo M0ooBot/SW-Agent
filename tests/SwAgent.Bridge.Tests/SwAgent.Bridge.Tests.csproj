@@ -12,6 +12,11 @@
     <IsTestProject>true</IsTestProject>
   </PropertyGroup>
 
+  <!-- The restart test's expectation comes from the requested build mode, not the production admission predicate. -->
+  <PropertyGroup Condition="'$(Configuration)' == 'Debug' And '$(EnableHoldOffProbe)' == 'true' And '$(EnableOpenStepSp11Probe)' == 'true'">
+    <DefineConstants>$(DefineConstants);EXPECT_SP11_RECOVERY</DefineConstants>
+  </PropertyGroup>
+
   <ItemGroup>
     <PackageReference Include="xunit.v3" />
     <PackageReference Include="Microsoft.Data.Sqlite" />

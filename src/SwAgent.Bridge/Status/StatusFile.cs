@@ -154,6 +154,16 @@ internal sealed class StatusFile : IDisposable
         var status = slot.Status;
         var active = status?.ActiveDocument;
         var running = view.Running;
+        var runningFields = view.Stopped || running is null ? null : new JsonObject
+        {
+            ["id"] = running.Id.Value,
+            ["tool"] = running.Request.Tool,
+            ["stage"] = running.Stage.ToWire(),
+            ["since"] = Time(running.DispatchedAt ?? running.CreatedAt),
+            ["session"] = running.Request.SessionId,
+        };
+        if (runningFields is not null && running?.Request.Service is { } service)
+            runningFields["service"] = service.ToJson();
         return new JsonObject
         {
             ["schema"] = 1,
@@ -183,14 +193,7 @@ internal sealed class StatusFile : IDisposable
             },
             ["openDocuments"] = view.Stopped ? null : status?.OpenDocuments,
             ["writeChange"] = view.WriteChange?.ToJson(),
-            ["running"] = view.Stopped || running is null ? null : new JsonObject
-            {
-                ["id"] = running.Id.Value,
-                ["tool"] = running.Request.Tool,
-                ["stage"] = running.Stage.ToWire(),
-                ["since"] = Time(running.DispatchedAt ?? running.CreatedAt),
-                ["session"] = running.Request.SessionId,
-            },
+            ["running"] = runningFields,
             ["pendingConfirmation"] = null,
             ["currentWrite"] = null,
             ["lastCallAt"] = view.LastCallAt is { } last ? Time(last) : null,

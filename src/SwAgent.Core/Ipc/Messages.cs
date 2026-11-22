@@ -31,6 +31,10 @@ namespace SwAgent.Core.Ipc;
 [JsonDerivedType(typeof(SelectionResultMessage), "selectionResult")]
 [JsonDerivedType(typeof(WriteBoundaryRequest), "writeBoundary")]
 [JsonDerivedType(typeof(WriteBoundaryAck), "writeBoundaryAck")]
+[JsonDerivedType(typeof(ServiceSubmitMessage), "service.submit")]
+[JsonDerivedType(typeof(ServicePollMessage), "service.poll")]
+[JsonDerivedType(typeof(ServiceCancelMessage), "service.cancel")]
+[JsonDerivedType(typeof(ServiceReplyMessage), "service.reply")]
 public abstract record IpcMessage
 {
     /// <summary>Checks what JSON cannot: defined enum values, fields that belong together.</summary>

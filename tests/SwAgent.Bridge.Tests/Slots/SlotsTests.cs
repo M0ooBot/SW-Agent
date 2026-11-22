@@ -83,6 +83,60 @@ public sealed class SlotsTests
     }
 
     [Fact]
+    public async Task An_exact_reservation_is_in_the_first_worker_launch_and_survives_the_owner_detaching_and_restarting()
+    {
+        var studySlot = SlotId.Test(1);
+        var study = new InstanceRef(5005, Started);
+        var reused = study with { Start = study.Start.AddMinutes(1) };
+        await using var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup
+        {
+            WorkerArgs = ["--fake-attached", "4242", "--fake-instances", "4242,5005"],
+            TestSlots = [["--fake-attached", "5005"]],
+            Reservations = new Dictionary<SlotId, InstanceRef> { [studySlot] = study },
+            BeforeStart = root =>
+            {
+                new BridgeSettings(root.SettingsJsonPath, new MemoryLog()).SetPinned(SlotId.User, study);
+                new InflightMarker(root.InflightPath(SlotId.User), new MemoryLog()).Write(JobId.New(), study, Started);
+            },
+        });
+        await Until(() => bridge.Starts.Count >= 2, "both initial selections");
+        var userInitial = bridge.Starts.First(line => line.Contains("slot=user", StringComparison.Ordinal));
+        var studyInitial = bridge.Starts.First(line => line.Contains("slot=test-1", StringComparison.Ordinal));
+        Assert.Contains(study, ReadSelection(userInitial).Excluded);
+        Assert.Null(ReadSelection(userInitial).Pinned);
+        Assert.DoesNotContain(" recovering", userInitial, StringComparison.Ordinal);
+        Assert.Equal([study], ReadSelection(studyInitial).AllowedOnly);
+        Assert.Null(new BridgeSettings(bridge.DataRoot.SettingsJsonPath, bridge.Log).Pinned(SlotId.User));
+
+        var owner = bridge.Host.Slots.Find(studySlot)!;
+        await Until(() => owner.Supervisor.Snapshot().Attached == study, "the reserved study generation to attach");
+        Assert.Contains("used by another slot", await bridge.Host.PinAsync(study), StringComparison.Ordinal);
+        await owner.AllowOnlyAsync([reused]);
+        await Until(() => owner.Supervisor.Snapshot().Attached is null, "the study to detach without adopting a reused PID");
+        Assert.Contains(study, bridge.Host.Supervisor.Selection.Excluded);
+        Assert.DoesNotContain(reused, bridge.Host.Supervisor.Selection.Excluded);
+
+        await owner.RestartWorkerAsync();
+        await Until(() => bridge.Starts.Count(line => line.Contains("slot=test-1", StringComparison.Ordinal)) >= 2,
+            "the restarted study worker's selection");
+        var studyRestart = bridge.Starts.Last(line => line.Contains("slot=test-1", StringComparison.Ordinal));
+        Assert.Empty(ReadSelection(studyRestart).AllowedOnly!);
+        Assert.Contains(study, bridge.Host.Supervisor.Selection.Excluded);
+        Assert.Contains("used by another slot", await bridge.Host.PinAsync(study), StringComparison.Ordinal);
+        _ = await bridge.Host.PinAsync(reused);
+        Assert.Contains(bridge.Log.Lines, line => line.StartsWith("slot.pin user:", StringComparison.Ordinal) &&
+            line.Contains(Endpoints.FormatInstance(reused.Pid, reused.Start), StringComparison.Ordinal));
+
+        static SelectionMessage ReadSelection(string line)
+        {
+            const string marker = " selection=";
+            var start = line.IndexOf(marker, StringComparison.Ordinal);
+            Assert.True(start >= 0, line);
+            return SelectionMessage.FromCommandLine(line[(start + marker.Length)..]);
+        }
+    }
+
+    [Fact]
     public async Task Two_slots_on_one_solidworks_the_first_to_attach_keeps_it_and_the_other_moves_off()
     {
         await using var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup

@@ -137,18 +137,7 @@ def stop(process, tray_instance=None):
         process.wait(timeout=5)
 
 
-def connect(args, stack, *, instance=None, expected_documents=0, bridge_options=()):
-    instance = instance or "e2holdoff" + uuid4().hex[:12]
-    allow = f"{args.pid}@{args.utc_start_ticks}"
-    bridge = Popen(
-        [args.app / "SwAgent.Bridge.exe", "--instance", instance,
-         "--test-jobs", "--sw-pid", str(args.pid), "--test-allow", allow,
-         *bridge_options,
-         *([] if args.tray else ["--test-headless"])],
-        stdin=PIPE,
-    )
-    stack.callback(stop, bridge, instance if args.tray else None)
-    sleep(1)
+def open_shim(args, stack, instance, deadline):
     shim = Popen(
         [getattr(args, "shim_exe", args.app / "SwAgent.Shim.exe"), "--instance", instance, "--caller", "windows"],
         stdin=PIPE, stdout=PIPE, text=True, encoding="utf-8",
@@ -205,10 +194,28 @@ def connect(args, stack, *, instance=None, expected_documents=0, bridge_options=
             sleep(0.25)
         raise TimeoutError(f"Bridge did not complete {name} before the client deadline.")
 
-    deadline = monotonic() + 15
     rpc("initialize", dict(protocolVersion="2024-11-05", capabilities={},
                            clientInfo=dict(name="E2HoldOffProbe", version="1")), deadline=deadline)
     rpc("notifications/initialized", {}, notification=True, deadline=deadline)
+    return rpc, tool
+
+
+def connect(args, stack, *, instance=None, expected_documents=0, bridge_options=(), bridge_started=None):
+    instance = instance or "e2holdoff" + uuid4().hex[:12]
+    allow = f"{args.pid}@{args.utc_start_ticks}"
+    bridge = Popen(
+        [args.app / "SwAgent.Bridge.exe", "--instance", instance,
+         "--test-jobs", "--sw-pid", str(args.pid), "--test-allow", allow,
+         *bridge_options,
+         *([] if args.tray else ["--test-headless"])],
+        stdin=PIPE,
+    )
+    stack.callback(stop, bridge, instance if args.tray else None)
+    if bridge_started is not None:
+        bridge_started(bridge)
+    sleep(1)
+    deadline = monotonic() + 15
+    rpc, tool = open_shim(args, stack, instance, deadline)
     while monotonic() < deadline:
         status = tool("sw_status", deadline=deadline)
         sw = status.get("solidWorks", {})

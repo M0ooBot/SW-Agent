@@ -91,10 +91,13 @@ public sealed class OutputDirectory : IDisposable
     }
 
     /// <summary>Opens the named file for reading and rename, denying competing writes and deletes.</summary>
-    public OutputFile Open(string leaf) => Open(leaf, rename: true);
+    public OutputFile Open(string leaf) => Open(leaf, rename: true, maximumLength: long.MaxValue);
 
     /// <summary>Opens the named file for reading against competing writes and deletes, without acquiring rename access.</summary>
-    public OutputFile OpenForBackup(string leaf) => Open(leaf, rename: false);
+    public OutputFile OpenForBackup(string leaf) => OpenForBackup(leaf, long.MaxValue);
+
+    /// <summary>Opens and sizes a stable file before hashing, refusing evidence larger than the supplied bound.</summary>
+    public OutputFile OpenForBackup(string leaf, long maximumLength) => Open(leaf, rename: false, maximumLength);
 
     /// <summary>Pins a verified private file against replacement while an external API writes its existing object.</summary>
     public SafeFileHandle PinForInPlaceEdit(string leaf, FileObjectIdentity expected)
@@ -116,12 +119,18 @@ public sealed class OutputDirectory : IDisposable
         }
     }
 
-    private OutputFile Open(string leaf, bool rename)
+    private OutputFile Open(string leaf, bool rename, long maximumLength)
     {
+        ArgumentOutOfRangeException.ThrowIfNegative(maximumLength);
         RequireLeaf(leaf);
         RequireCurrent();
         var handle = OpenOutputRelative(_handle, leaf, pinFile: true, rename);
-        try { return new OutputFile(this, leaf, handle, rename); }
+        try
+        {
+            if (OutputSize(handle) > maximumLength)
+                throw new IOException("The pinned file exceeds its size limit.");
+            return new OutputFile(this, leaf, handle, rename);
+        }
         catch
         {
             handle.Dispose();

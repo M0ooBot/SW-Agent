@@ -19,6 +19,7 @@ internal sealed class BridgeSlots : IAsyncDisposable
 {
     private readonly Lock _gate = new();
     private readonly IBridgeLog _log;
+    private readonly Dictionary<InstanceRef, SlotId> _reserved = [];
     private readonly Dictionary<SlotId, (InstanceRef Instance, long Order)> _attached = [];
     private readonly Dictionary<SlotId, IReadOnlyList<InstanceRef>> _excluded = [];
     private long _order;
@@ -35,6 +36,14 @@ internal sealed class BridgeSlots : IAsyncDisposable
         if (slots.Select(s => s.Id).Distinct().Count() != slots.Count)
             throw new ArgumentException("A slot is given twice.", nameof(slots));
         All = slots;
+        foreach (var slot in slots)
+        {
+            if (slot.Config.ReservedInstance is { } instance && (!slot.Id.IsTest || !_reserved.TryAdd(instance, slot.Id)))
+                throw new ArgumentException("A disposable SolidWorks generation must belong to exactly one test slot.", nameof(slots));
+        }
+        // A reservation outlives the worker. Install exclusions before the first worker can rank or replay.
+        foreach (var (slot, change) in UpdateExclusions())
+            slot.AfterExclusion(change);
         foreach (var slot in slots)
         {
             var id = slot.Id;
@@ -60,7 +69,7 @@ internal sealed class BridgeSlots : IAsyncDisposable
     {
         foreach (var slot in All)
         {
-            if (slot.Scheduler.Find(id) is { } job)
+            if (slot.Scheduler.Find(id) is { Request.Service: null } job)
                 return (job, slot);
         }
         return null;
@@ -89,10 +98,10 @@ internal sealed class BridgeSlots : IAsyncDisposable
             await slot.DisposeAsync().ConfigureAwait(false);
     }
 
-    // SPEC/02 §3.3: who owns which instance (the first to attach), and what each slot must therefore leave alone.
+    // SPEC/02 §3.3: the first slot to attach owns an unreserved instance.
     internal void OnState(SlotId slot, StateMessage state)
     {
-        var changed = new List<(InstanceSlot Slot, ExclusionChange? Change)>();
+        List<(InstanceSlot Slot, ExclusionChange? Change)> changed;
         lock (_gate)
         {
             var now = state is { State: ConnectionState.Attached, SwPid: { } pid, SwStart: { } start } ? new InstanceRef(pid, start) : null;
@@ -107,30 +116,37 @@ internal sealed class BridgeSlots : IAsyncDisposable
                 {
                     if (other != slot && owned.Instance == now)
                     {
+                        var owner = _reserved.GetValueOrDefault(now, other);
+                        var excluded = owner == slot ? other : slot;
                         _log.Event("slot.conflict", string.Create(CultureInfo.InvariantCulture,
-                            $"{slot} and {other} both report SolidWorks PID {now.Pid}: {other} attached first and keeps it; {slot} gets it in its exclusions"));
+                            $"{slot} and {other} both report SolidWorks PID {now.Pid}: {owner} owns it; {excluded} gets it in its exclusions"));
                     }
                 }
             }
 
-            // The owner of an instance is the slot attached to it longest.
-            var owners = _attached
-                .GroupBy(a => a.Value.Instance)
-                .ToDictionary(g => g.Key, g => g.MinBy(a => a.Value.Order).Key);
-            foreach (var each in All)
-            {
-                IReadOnlyList<InstanceRef> excluded = [.. owners.Where(o => o.Value != each.Id).Select(o => o.Key).OrderBy(i => i.Pid)];
-                var before = _excluded.GetValueOrDefault(each.Id) ?? [];
-                if (!before.SequenceEqual(excluded))
-                {
-                    // Applied to the slot here, under this lock, so two slots reporting at once on their own threads
-                    // can never leave a slot with an older list than _excluded holds (it would never be corrected).
-                    _excluded[each.Id] = excluded;
-                    changed.Add((each, each.SetExclusion(excluded)));
-                }
-            }
+            changed = UpdateExclusions();
         }
         foreach (var (each, change) in changed)
             each.AfterExclusion(change); // the settings write, the notice and the send, outside the lock
+    }
+
+    // Call under _gate once workers can report states. Reservations remain even while the owner has no worker.
+    private List<(InstanceSlot Slot, ExclusionChange? Change)> UpdateExclusions()
+    {
+        var owners = new Dictionary<InstanceRef, SlotId>(_reserved);
+        foreach (var group in _attached.GroupBy(entry => entry.Value.Instance))
+            owners.TryAdd(group.Key, group.MinBy(entry => entry.Value.Order).Key);
+
+        var changed = new List<(InstanceSlot Slot, ExclusionChange? Change)>();
+        foreach (var slot in All)
+        {
+            IReadOnlyList<InstanceRef> excluded =
+                [.. owners.Where(owner => owner.Value != slot.Id).Select(owner => owner.Key).OrderBy(i => i.Pid).ThenBy(i => i.Start)];
+            if ((_excluded.GetValueOrDefault(slot.Id) ?? []).SequenceEqual(excluded))
+                continue;
+            _excluded[slot.Id] = excluded;
+            changed.Add((slot, slot.SetExclusion(excluded)));
+        }
+        return changed;
     }
 }

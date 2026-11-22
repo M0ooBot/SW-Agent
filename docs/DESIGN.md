@@ -46,7 +46,7 @@ that carried it here is `docs/HANDOFF-SIM-SERVER-AND-CLIENTS.md` (merged 2026-11
 and the places it names record what this repo took from it.
 
 - **SW-Agent owns every SolidWorks session** (CHARTER A3): the user's own, and later a hidden
-  **study instance** the bridge starts for CFD and for rebuilding variant copies of parts. Other MCP
+  **study instance** the bridge starts to rebuild and export CAD variants. Other MCP
   servers of the stack (SW-Agent-Sim, Plane-Builder, Plane Slicer, Systems) never attach to
   SolidWorks themselves; they are **bridge clients**, so there is one change gate. The core is
   therefore built **per instance slot** (§4.1) from Phase B on, with only the user's slot active
@@ -63,9 +63,11 @@ and the places it names record what this repo took from it.
   metres; the harness works in mm), and positions are in the SolidWorks frame measured from the
   plane's fixed datum (OQ-F3, OQ-H8). No `Kit` read returns geometry yet; the phase that adds one
   (positions and mates for Systems) specifies both, and how the datum is declared (§20 item 7).
-- **Re-check works on a copy** taken from the user's open session, unsaved edits included: an
-  export for FEA, or a saved copy opened in the study instance for CFD. The user's file is never
-  opened in another SolidWorks (OQ-C2).
+- **Re-check works on a copy** taken from the user's open session, including unsaved edits.
+  Sim receives an immutable STEP snapshot and geometry manifest. When a variant requires CAD
+  changes, the study instance rebuilds and exports a self-contained copy. Original files stay in
+  the user's session (OQ-C2). Sim runs CFD in headless OpenFOAM.
+  [Sim D27](https://github.com/M0ooBot/SW-Agent-Sim/blob/2e3a35d4fd5b60efca88e5741b9b7fe7d7fd353d/DESIGN.md#L547-L568).
 
 ## 2. Threat model
 
@@ -193,7 +195,7 @@ Mitigations, none of them a hard block on a determined agent:
   worker and supervisor (start, restart cap, recycle), its queue and running job, its connection
   and recovery state, its watchdog, and its journal file. The `user` slot attaches to the user's
   SolidWorks by §7.2; Phase E3 adds the `study` slot (a hidden SolidWorks the bridge starts and
-  owns), so a long solve there never makes the user's reads wait. Slots share the agent pipe, the
+  owns), so the user's reads can proceed during a variant rebuild. Slots share the agent pipe, the
   sessions, the knowledge tools, the timing log and the data root. A slot never attaches to a
   SolidWorks another slot owns. Until E3 only the `user` slot exists, but the code is written per
   slot from Phase B on.
@@ -255,8 +257,8 @@ working directory of a WSL-launched exe is unreliable).
 ### 6.2 Shim ↔ bridge
 
 - Named pipe `\\.\pipe\SwAgent-<user SID>`, created with `PipeOptions.CurrentUserOnly`. No network
-  listener, no token.
-- One MCP server session per pipe connection, on the MCP C# SDK's stream transport.
+  listener. The bridge checks the connecting Windows user.
+- One MCP server session per agent connection, on the MCP C# SDK's stream transport.
 - Each connection opens with a **hello** before any MCP traffic: `role` (`agent`, `hook`,
   `monitor`, `app`), `protocol` (integer), client version, `caller`, `distro`, `automount` and
   `sessionId`. The bridge accepts the current and the previous protocol version;
@@ -266,6 +268,65 @@ working directory of a WSL-launched exe is unreliable).
 - Server `instructions` and each upfront tool description stay under 2,048 characters (Claude Code
   cuts them by default; reports differ between 2,048 and 4,096, so design to the lower). Longer reference text lives in the skill and behind lookup tools.
 - Tools carry MCP annotations: `readOnlyHint` on every read tool, `destructiveHint` on write tools.
+
+#### Service clients
+
+The `app` role uses the same pipe and hello line. Its hello adds a `service` object with
+`name`, `ownerToken`, `versions`, and `operations`. Generate a random 32-byte token, encode it
+as 64 hexadecimal characters, and persist it with the service name to use the same identity on
+reconnect. The bridge derives the job owner from that pair at registration. The hello's
+`sessionId` does not grant ownership of service jobs or agent sessions.
+
+An accepted reply includes `service.version` and `service.operations`. Service version 1 offers
+`listOpenDocuments` and `exportOpenPartStep` on the user slot. Listing takes `{}` and returns live
+document metadata with Windows paths. Export takes a fully qualified Windows `source` path to a
+saved part open in SolidWorks, a fully qualified Windows `outputFolder` path, and a STEP
+`fileName` leaf. It uses the E2 live source checks, user confirmation and backup gate, and can
+export qualifying unsaved edits. After the hello, send one request and read one reply at a time.
+Each frame uses a four-byte little-endian length followed by that many UTF-8 JSON bytes, up to 256 KiB.
+
+| Frame `type` | Request fields |
+|---|---|
+| `service.submit` | `requestKey`, `operation`, `input`, optional `initiatingSessionId` and `studyId` |
+| `service.poll` | `jobId` |
+| `service.cancel` | `jobId` |
+
+Each reply has `type: "service.reply"` and a `result` object. A submission or poll receipt has
+the job `id`, `state`, `operation`, `requestKey`, `slot`, and `client`. It carries the initiating
+session, study, progress and outcome when available. To recover the original job ID after
+reconnect, resend the original submission with the same `requestKey`, `operation`, `input`,
+`initiatingSessionId`, and `studyId`. Preserve any omitted optional fields. The bridge rejects
+reuse of a request key with changed fields. Poll reads the bridge's records. A terminal job
+has `state: "done"` and an `outcome` with the tool result. An admitted export has a durable
+`changeId`. While it runs, `state` reflects the write gate's current stage, such as `confirming`.
+
+The following messages show a Sim registration, submission and poll. Replace the token with
+your persisted random secret, use a fresh connection session ID, and copy the receipt's job ID
+into the poll.
+
+```json
+{"role":"app","protocol":2,"client":"0.1.0","sessionId":"cea2ecae-b9ae-425a-ae24-7922ce8cb7bf","caller":"windows","service":{"name":"sim","ownerToken":"REPLACE_WITH_64_HEX_CHARACTERS","versions":[1],"operations":["listOpenDocuments","exportOpenPartStep"]}}
+```
+
+After the bridge acknowledges the hello and selects the operation, send the framed submit:
+
+```json
+{"type":"service.submit","requestKey":"study-42-docs","operation":"listOpenDocuments","input":{},"studyId":"study-42"}
+```
+
+Use the ID from `result.id` in the framed poll:
+
+```json
+{"type":"service.poll","jobId":"j_01ARZ3NDEKTSV4RRFFQ69G5FAV"}
+```
+
+To export an open part, submit the negotiated export operation and poll its returned job ID:
+
+```json
+{"type":"service.submit","requestKey":"study-42-step","operation":"exportOpenPartStep","input":{"source":"C:\\Work\\part.sldprt","outputFolder":"C:\\Work\\exports","fileName":"part.step"},"studyId":"study-42"}
+```
+
+Study capture, the hidden slot and the STEP-and-manifest handoff remain open under SPEC/05 §§8–9.
 
 ### 6.3 The shim
 
@@ -1031,8 +1092,8 @@ the gate; its id is the `changeId`.
   | confirmation dialog | 10 min, then `not_confirmed`; not counted toward any other deadline |
   | journal replay | 60 s |
 
-  Phase E3 adds the study slot's job types (a CFD solve, a variant rebuild), with deadlines suited
-  to solves that run for hours, and a lifetime owned by the client that asked for them (§20 item 7).
+  Phase E3 sets bounded deadlines for the study slot's CAD work using the measured rebuild and
+  export timings. Sim owns the study lifetime, including the external solver run.
 
 - **Jobs survive disconnects.** A running job continues when its session drops. A change's report
   is in `changes\<id>.json` and reachable through `sw_changes_list` and `sw_change` from any later
@@ -1901,7 +1962,7 @@ robustness layers one at a time; nothing in this document is dropped, only seque
 | **D — Shared state** | Reads that never disturb the user's session; SW File Manager can run alongside |
 | **E1 — Gate core** | Writes to closed files and exports, through the gate |
 | **E2 — Document profile** | Safe edits of open documents, with undo |
-| **E3 — Clients and study instance** | Other servers of the stack (Sim, Plane-Builder, Plane Slicer, Systems) use SolidWorks through the bridge; studies run in a hidden SolidWorks the bridge owns (§1) |
+| **E3 — Clients and study instance** | Sim uses the shared client contract to capture live geometry and request CAD variant rebuilds and exports in a bridge-owned hidden SolidWorks (§1) |
 | **F — Front end** | Monitor, hints, WezTerm profile, agent setup from the tray |
 | **G — Team release** | Installer, updates, signing |
 | **H — SW File Manager client** | SW File Manager drives SolidWorks only through the bridge |
@@ -2094,9 +2155,10 @@ open document ends `partial` with the document left open.
 Other MCP servers reach SolidWorks through the shared bridge client contract in SPEC/05 §§8–9.
 Design a consumer's domain operations when developing that consumer. Sim proves the contract with
 an attributed read and dirty-part export and with a Sim-owned job on a copy captured from the
-user's live assembly. The hidden study slot runs that copy while the user reads and edits the
-original. Verify isolation, hidden dialog recovery, Flow Simulation, variant rebuilds and face
-mapping on Windows. Sim owns the study lifetime. E3 depends on E1 and E2.
+user's live assembly. While the user reads and edits the original, the hidden study slot rebuilds
+a dimensioned variant and exports its STEP snapshot and geometry manifest. Verify the exported
+geometry, face and feature mapping, instance isolation and hidden dialog recovery on Windows.
+Sim owns the study lifetime and runs OpenFOAM after the CAD handoff. E3 depends on E1 and E2.
 
 ### Phase F — front end
 
@@ -2304,10 +2366,9 @@ file name from the user's machine in it.
      the agent session behind it); a client's identity in `sw_status`, `status.json` and the
      monitor; and the cost to the user (Plane-Builder polls a change key once a second today; through
      the bridge it must keep §8.4's "status never costs the user anything").
-   - **Study slot** (E3): who launches the hidden SolidWorks and when, its idle close, what happens if
-     the user closes it; write preflight counting it (§7.2); dialogs (§7.3); hour-long jobs and who
-     owns their lifetime (the Sim server, an always-on service on this repo's shim-and-tray pattern);
-     the spike items listed under Phase E3.
+   - **Study slot** (E3). SPEC/05 §§8–9 define bridge-owned launch, idle close, manual closure,
+     write preflight (§7.2) and hidden dialog handling (§7.3). Measure CAD rebuild and export
+     timings and verify user-slot responsiveness and recovery on Windows.
    - **Exports with face and feature identity** (E3, on E1's exports): loads set on an exported
      part's faces, and hot spots found on them, must map back to SolidWorks faces and features.
    - **Plane-Builder through the bridge** (after E3): its `swbridge` writes and reads (curve insert,

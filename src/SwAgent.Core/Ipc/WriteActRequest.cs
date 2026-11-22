@@ -22,7 +22,8 @@ public sealed record ClosedStepPlan(InstanceRef Instance, string Code, string So
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WriteNativeClosure? NativeClosure = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WriteScriptRoles? ScriptRoles = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? LiveSourceToken = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] NativePartVersion? Version = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] NativePartVersion? Version = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ServiceOpenStepProvenance? ServiceOpenStep = null)
 {
     /// <summary>The only snippet body accepted by this first file executor. It is compiled and invoked as C#.</summary>
     public const string SupportedCode = """Kit.Docs.Export(ctx.Params.GetFiles("targets")[0], Path.Combine(ctx.Params.GetFolder("output"), ctx.Params.GetString("fileName")));""";
@@ -63,6 +64,12 @@ public sealed record ClosedStepPlan(InstanceRef Instance, string Code, string So
             (!IsLiveSourceToken(liveToken) || Code.Trim() != SupportedCode || Package is not null || ScriptRoles is not null ||
                 NativeEdit is not null || NativeBatch is not null || NativeClosure is not null || OutputTree is null))
             throw new ArgumentException("Only the guarded built-in STEP export supports an approved open source.");
+        if (ServiceOpenStep is { } service)
+        {
+            service.Validate();
+            if (LiveSourceToken is null || Code != SupportedCode)
+                throw new ArgumentException("Service provenance requires the fixed open STEP plan.");
+        }
         if (NativeEdit?.UpgradeVersion == true
             ? Version is not { Saved: > 0 } version || version.Saved >= version.Latest || NativeBatch is not null || NativeClosure is not null ||
                 Package?.Id != PackagedFileProvenance.UpgradePartScriptId ||
@@ -125,7 +132,7 @@ public sealed record ClosedStepPlan(InstanceRef Instance, string Code, string So
                 !Path.IsPathFullyQualified(item.OutputFolder) || !IsIdentity(item.OutputIdentity) ||
                 item.OutputIdentity.Volume != OutputIdentity.Volume || !IsPartLeaf(item.FileName) ||
                 !IsFingerprint(item.SourceState) || item.SourceState.Identity.Volume != OutputIdentity.Volume ||
-                item.OutputTree is not null || item.NativeClosure is not null || item.LiveSourceToken is not null ||
+                item.OutputTree is not null || item.NativeClosure is not null || item.LiveSourceToken is not null || item.ServiceOpenStep is not null ||
                 item.ExistingOutput != item.SourceState ||
                 !string.Equals(item.Source, Path.Combine(item.OutputFolder, item.FileName), StringComparison.OrdinalIgnoreCase)) ||
             items.Select(item => item.Source).Distinct(StringComparer.OrdinalIgnoreCase).Count() != items.Count ||
@@ -185,6 +192,8 @@ public sealed record WriteActRequest(string ChangeId, string OwnerSessionId, str
             !string.Equals(request.PlanHash, request.Plan.ComputeHash(), StringComparison.Ordinal))
             throw new ArgumentException("The confirmed write credentials do not match their plan.");
         request.Plan.Validate();
+        if (request.Plan.ServiceOpenStep is { } service && !service.Matches(request.ChangeId, request.OwnerSessionId))
+            throw new ArgumentException("The confirmed service STEP plan belongs to a different service job.");
         return request;
     }
 

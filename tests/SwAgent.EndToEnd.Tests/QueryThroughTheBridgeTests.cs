@@ -1,3 +1,9 @@
+using System.IO.Pipes;
+using System.Security.Cryptography;
+using System.Text.Json;
+using SwAgent.Core.Ipc;
+using SwAgent.Core.Jobs;
+using SwAgent.Core.Paths;
 using SwAgent.EndToEnd.Tests.Support;
 using Xunit;
 
@@ -101,6 +107,43 @@ public sealed class QueryThroughTheBridgeTests(RealBridgeFixture fixture) : ICla
 
         Assert.True(isError);
         Assert.Equal("sw_not_running", result["error"]!["code"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task A_service_read_reports_sw_not_running_through_the_real_worker()
+    {
+        RealBridge.SkipUnlessSafe();
+        var bridge = await fixture.GetAsync();
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        limit.CancelAfter(TimeSpan.FromSeconds(60));
+        var ct = limit.Token;
+        var pipeName = Endpoints.AgentPipeName(CurrentUser.Sid(), bridge.Instance);
+        await using var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut,
+            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        await pipe.ConnectAsync(5000, ct);
+        const string operation = ServiceProtocol.ListOpenDocuments;
+        var registration = new ServiceClientRegistration("Sim", Convert.ToHexString(RandomNumberGenerator.GetBytes(32)),
+            [ServiceProtocol.Version], [operation]);
+        await HelloLine.WriteAsync(pipe, new AgentHello(ClientRole.App, HelloLine.ProtocolVersion,
+            "0.1.0", Guid.NewGuid().ToString(), CallerPlatform.Windows, Service: registration), ct);
+        var hello = await HelloLine.ReadReplyAsync(pipe, ct);
+        Assert.True(hello.Ok, hello.Reason);
+        Assert.Equal(operation, Assert.Single(hello.Service!.Operations));
+
+        await using var service = new FramedChannel(pipe, leaveOpen: true, maxFrameBytes: ServiceProtocol.MaxFrameBytes);
+        await service.SendAsync(new ServiceSubmitMessage("real-worker-read", operation, JsonElement.Parse("{}")), ct);
+        var receipt = Assert.IsType<ServiceReplyMessage>(await service.ReceiveAsync(ct)).Result;
+        Assert.True(JobId.TryParse(receipt.GetProperty("id").GetString(), out var id), receipt.GetRawText());
+        while (receipt.GetProperty("state").GetString() != "done")
+        {
+            await Task.Delay(100, ct);
+            await service.SendAsync(new ServicePollMessage(id), ct);
+            receipt = Assert.IsType<ServiceReplyMessage>(await service.ReceiveAsync(ct)).Result;
+        }
+
+        var outcome = receipt.GetProperty("outcome");
+        Assert.False(outcome.GetProperty("ok").GetBoolean(), outcome.GetRawText());
+        Assert.Equal("sw_not_running", outcome.GetProperty("error").GetProperty("code").GetString());
     }
 
     [Fact]

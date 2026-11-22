@@ -5,7 +5,8 @@ Invokes the real confirmation button for one exact write in an isolated Debug br
 Start the disposable bridge with --instance, --test-commands, --test-approve-writes,
 --sw-pid and the matching --test-allow pid@ticks. Submit a write through the usual
 client, then pass its pending change ID and expected action and destination here.
-Use sw_change to check the final result.
+Use sw_change to check the final result. -AllowUnavailableInputDesktop retains the exact review
+guards and records unavailable pointer or foreground diagnostics as null.
 #>
 [CmdletBinding()]
 param(
@@ -19,7 +20,8 @@ param(
     [string]$PriorChangeId,
     [string]$PriorProof,
     [ValidateRange(1, 60)][int]$TimeoutSeconds = 15,
-    [switch]$AsJson
+    [switch]$AsJson,
+    [switch]$AllowUnavailableInputDesktop
 )
 
 $ErrorActionPreference = 'Stop'
@@ -102,7 +104,19 @@ function Read-Foreground {
     $handle = [DevWritePipe]::GetForegroundWindow()
     [uint32]$processId = 0
     [void][DevWritePipe]::GetWindowThreadProcessId($handle, [ref]$processId)
+    if ($AllowUnavailableInputDesktop -and $handle -eq [IntPtr]::Zero) { return $null }
     @{ hwnd = $handle.ToInt64(); processId = $processId; windowClass = [DevWritePipe]::WindowClass($handle) }
+}
+
+function Read-CursorEvidence {
+    try { [DevWritePipe]::ReadCursor() }
+    catch {
+        $cause = $_.Exception.InnerException
+        if (!$AllowUnavailableInputDesktop -or $cause -isnot [ComponentModel.Win32Exception] -or $cause.NativeErrorCode -ne 5) {
+            throw
+        }
+        $null
+    }
 }
 
 $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
@@ -183,16 +197,17 @@ while ($clock.Elapsed.TotalSeconds -lt $TimeoutSeconds) {
         }
 
         $foreground = Read-Foreground
-        $cursor = [DevWritePipe]::ReadCursor()
+        $cursor = Read-CursorEvidence
         Send-Line $pipe "approve-write $ChangeId $nonce $planHash $action64 $destination64$documentProof"
         $result = Receive-Reply $reader
         $after = Read-Foreground
         if ($result.ok) {
+            $cursorAfter = Read-CursorEvidence
             $answer = [pscustomobject]@{
                 changeId = $ChangeId; action = $Action; destination = $Destination; bridgePid = $bridgePid; planHash = $planHash
                 waitedForArming = $sawUnarmed; foregroundBefore = $foreground; foregroundAfter = $after
-                foregroundPreservedAtInvoke = $foreground.hwnd -eq $after.hwnd
-                pointerPreservedAtInvoke = $cursor.Equals([DevWritePipe]::ReadCursor())
+                foregroundPreservedAtInvoke = if ($null -ne $foreground -and $null -ne $after) { $foreground.hwnd -eq $after.hwnd } else { $null }
+                pointerPreservedAtInvoke = if ($null -ne $cursor -and $null -ne $cursorAfter) { $cursor.Equals($cursorAfter) } else { $null }
             }
             if ($AsJson) { $answer | ConvertTo-Json -Compress } else { $answer }
             return

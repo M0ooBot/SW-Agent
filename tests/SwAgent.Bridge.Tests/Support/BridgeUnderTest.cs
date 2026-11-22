@@ -28,6 +28,8 @@ internal sealed record BridgeSetup
 
     public TimeSpan? WriteApprovalTimeout { get; init; }
 
+    public InstanceRef? OpenStepProbeTarget { get; init; }
+
     public string? KitXml { get; init; }
 
     public bool TestCommands { get; init; }
@@ -47,6 +49,8 @@ internal sealed record BridgeSetup
 
     /// <summary>One entry per Debug test slot (<c>test-1…</c>): that slot's fake worker arguments.</summary>
     public IReadOnlyList<IReadOnlyList<string>> TestSlots { get; init; } = [];
+
+    public IReadOnlyDictionary<SlotId, InstanceRef> Reservations { get; init; } = new Dictionary<SlotId, InstanceRef>();
 
     /// <summary>The Debug allow list every slot starts with.</summary>
     public IReadOnlyList<InstanceRef>? AllowedOnly { get; init; }
@@ -116,11 +120,14 @@ internal sealed class BridgeUnderTest : IAsyncDisposable
             new DispatcherOptions(setup.InlineWindow),
             TestCommands: setup.TestCommands)
         {
-            TestSlots = [.. setup.TestSlots.Select((args, i) => new SlotConfig(SlotId.Test(i + 1), Options(SlotId.Test(i + 1), args), AllowedOnly: setup.AllowedOnly, PinRefused: "a test slot takes no pin"))],
+            TestSlots = [.. setup.TestSlots.Select((args, i) => new SlotConfig(SlotId.Test(i + 1), Options(SlotId.Test(i + 1), args),
+                AllowedOnly: setup.AllowedOnly, PinRefused: "a test slot takes no pin",
+                ReservedInstance: setup.Reservations.GetValueOrDefault(SlotId.Test(i + 1))))],
             AllowedOnly = setup.AllowedOnly,
             SessionGrace = setup.SessionGrace,
             WriteApprovalPresenter = setup.WriteApprovalPresenter,
             WriteApprovalTimeout = setup.WriteApprovalTimeout,
+            OpenStepProbeTarget = setup.OpenStepProbeTarget,
             PinRefused = setup.PinRefused,
             IsRunning = setup.IsRunning ?? ((_, _) => true),
             Windows = setup.Windows ?? new FakeWindows(),

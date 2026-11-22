@@ -42,7 +42,10 @@ internal sealed class LiveStepSource : IDisposable
     {
         Expire(pending?.Token);
         var app = (ISldWorks)instance.App;
-        if (!string.Equals(app.RevisionNumber(), "34.0.0", StringComparison.Ordinal))
+        var revision = app.RevisionNumber();
+        var service = scope.ServiceOpenStep;
+        if (service is not null && service.Revision != revision ||
+            !StepRevisionQualification.Allows(revision, openSourceProbe: service is not null))
             throw new IOException("Open STEP export is verified only on SolidWorks 2026 SP0.");
         var ui = new UiDocumentScope();
         LiveStepGeometry? geometry = null;
@@ -107,6 +110,7 @@ internal sealed class LiveStepSource : IDisposable
         PathIdentity.Comparer.Equals(plan.Source, _scope.Source) && plan.SourceState == _scope.SourceState &&
         PathIdentity.Comparer.Equals(plan.OutputFolder, _scope.OutputFolder) && plan.OutputIdentity == _scope.OutputIdentity &&
         PathIdentity.Comparer.Equals(plan.FileName, _scope.FileName) && plan.ExistingOutput == _scope.ExistingOutput &&
+        plan.ServiceOpenStep == _scope.ServiceOpenStep &&
         plan.OutputTree is { } outputTree && _scope.OutputTree is { } approvedTree && outputTree.SequenceEqual(approvedTree);
 
     private static WriteFileState ReadFile(string path)

@@ -2,8 +2,8 @@ namespace SwAgent.Core.Ipc;
 
 /// <summary>
 /// The hello exchange on the agent pipe (SPEC/01 §11): the client writes one JSON line, the
-/// bridge answers with one JSON line, then the pipe carries MCP. Lines are read one byte at a time,
-/// never through a buffered reader, so not a byte of the MCP traffic after the line is consumed.
+/// bridge answers with one JSON line, then the pipe carries the role-specific protocol. Lines are read
+/// one byte at a time so subsequent MCP traffic or service frames stay unread.
 /// </summary>
 public static class HelloLine
 {

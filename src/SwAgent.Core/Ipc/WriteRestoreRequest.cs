@@ -16,7 +16,8 @@ public sealed record StepRestorePlan(InstanceRef Instance, string PriorChangeId,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WriteNativeClosure? NativeClosure = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool NativeOutput = false,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WriteLoadedAssembly? LoadedAssembly = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WriteLoadedBatchPrior? LoadedPrior = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WriteLoadedBatchPrior? LoadedPrior = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ServiceOpenStepProvenance? ServiceOpenStep = null)
 {
     /// <summary>Hashes the exact restore plan approved for this change.</summary>
     public string ComputeHash() => Convert.ToHexStringLower(SHA256.HashData(
@@ -36,6 +37,14 @@ public sealed record StepRestorePlan(InstanceRef Instance, string PriorChangeId,
             throw new ArgumentException("The approved file restore scope is invalid.");
         if (OutputTree is not null)
             WriteOutputTree.RequireSelected(OutputTree, OutputIdentity, FileName, Current);
+        if (ServiceOpenStep is { } service)
+        {
+            service.Validate();
+            if (!service.MatchesChange(PriorChangeId) || OutputTree is null || NativePart || NativeOutput ||
+                Package is not null || NativeBatch is not null || NativeClosure is not null ||
+                LoadedAssembly is not null || LoadedPrior is not null)
+                throw new ArgumentException("The service restore requires the original approved standalone STEP output.");
+        }
         Package?.ValidateArchived();
         if (Package is { } package && (package.ModifiesModels != NativePart ||
             (package.Id == PackagedFileProvenance.ImportPartScriptId) != NativeOutput))

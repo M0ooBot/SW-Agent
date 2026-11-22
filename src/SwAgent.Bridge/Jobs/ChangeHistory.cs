@@ -22,22 +22,37 @@ internal enum ChangeStage
     Done,
 }
 
-internal sealed record ChangeOwner(string SessionId, string Client);
+internal sealed record ChangeOwner(string SessionId, string Client, ServiceJobAttribution? Service = null, JobId? ServiceJobId = null)
+{
+    public JsonObject ToJson()
+    {
+        var result = new JsonObject { ["sessionId"] = SessionId, ["client"] = Client };
+        if (Service is not null)
+            result["service"] = Service.ToJson();
+        return result;
+    }
+}
 internal sealed record ChangeInstance(int Pid, DateTimeOffset Started);
 internal sealed record ChangeStep(ChangeStage Stage, DateTimeOffset At);
-internal sealed record HeldWrite(string Session, string Agent, string ChangeId, string Stage, DateTimeOffset Since)
+internal sealed record HeldWrite(string Session, string Agent, string ChangeId, string Stage, DateTimeOffset Since, ServiceJobAttribution? Service = null)
 {
     internal static HeldWrite From(ChangeRecord change) => new(change.Owner.SessionId, change.Owner.Client,
-        change.Id, ChangeHistory.StageName(change.Stage), change.Started);
+        change.Id, ChangeHistory.StageName(change.Stage), change.Started, change.Owner.Service);
 
-    public JsonObject ToJson() => new()
+    public JsonObject ToJson()
     {
-        ["session"] = Session,
-        ["agent"] = Agent,
-        ["changeId"] = ChangeId,
-        ["stage"] = Stage,
-        ["since"] = Since,
-    };
+        var result = new JsonObject
+        {
+            ["session"] = Session,
+            ["agent"] = Agent,
+            ["changeId"] = ChangeId,
+            ["stage"] = Stage,
+            ["since"] = Since,
+        };
+        if (Service is not null)
+            result["service"] = Service.ToJson();
+        return result;
+    }
 }
 
 internal sealed record ChangeRecord(
@@ -87,7 +102,7 @@ internal sealed class ChangeHistory(string directory, TimeProvider time)
 
     /// <summary>Persist admission before returning its ID. An unfinished record keeps the slot after restart.</summary>
     public bool TryAdmit(ChangeOwner owner, ChangeInstance instance, string tool, string summary,
-        JsonElement request, out ChangeRecord record)
+        JsonElement request, out ChangeRecord record, string? reservedId = null)
     {
         lock (_gate)
         {
@@ -98,7 +113,9 @@ internal sealed class ChangeHistory(string directory, TimeProvider time)
             }
 
             var now = time.GetUtcNow();
-            var id = "c_" + JobId.New().Value[2..];
+            var id = reservedId ?? "c_" + JobId.New().Value[2..];
+            if (reservedId is not null && Find(reservedId) is not null)
+                throw new JsonException("A change already exists with the reserved ID.");
             record = new(id, owner, instance, tool, summary, now, request.Clone(), [new(ChangeStage.Queued, now)]);
             Write(record);
             return true;
@@ -268,6 +285,10 @@ internal sealed class ChangeHistory(string directory, TimeProvider time)
             change.Stages is not [{ Stage: ChangeStage.Queued }, ..] || change.Stages.Any(step => step is null) ||
             (change.Stage == ChangeStage.Done) != (change.Report is not null))
             throw new JsonException("Invalid durable change record.");
+        if ((change.Owner.Service is null) != (change.Owner.ServiceJobId is null) ||
+            (change.Owner.ServiceJobId is { } job && (change.Owner.Service?.BridgeJobId != job.Value ||
+                change.Id != "c_" + job.Value[2..])))
+            throw new JsonException("Invalid service job identity in durable change record.");
         if (change.Report is { } report && (report["ok"] is not JsonValue flag ||
             !flag.TryGetValue<bool>(out var ok) || ok != (change.ReportError is null)))
             throw new JsonException("Invalid durable change report.");

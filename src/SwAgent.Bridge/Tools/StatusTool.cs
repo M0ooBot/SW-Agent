@@ -112,13 +112,16 @@ internal static class StatusTool
         }
         if (running is not null)
         {
-            fields.Add(("running", new JsonObject
+            var runningFields = new JsonObject
             {
                 ["id"] = running.Id.Value,
                 ["tool"] = running.Request.Tool,
                 ["stage"] = running.Stage.ToWire(),
                 ["since"] = Time(running.DispatchedAt ?? running.CreatedAt),
-            }));
+            };
+            if (running.Request.Service is { } service)
+                runningFields["service"] = service.ToJson();
+            fields.Add(("running", runningFields));
         }
         if (snapshot.Problem is not null && snapshot.State != BridgeState.Ready)
             fields.Add(("problem", snapshot.Problem));

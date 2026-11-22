@@ -206,6 +206,22 @@ public sealed class BridgeOptionsTests
         Assert.False(string.IsNullOrEmpty(why));
     }
 
+    [Fact]
+    public void A_generation_reservation_requires_one_start_time_and_one_test_slot()
+    {
+        string[] valid = ["--test-allow", "42@123", "--test-slots", "2", "--test-slot-sw-pid", "test-1=42"];
+        var config = BridgeConfig.ForProduct(BridgeOptions.Parse(valid, testSwitchesAllowed: true), new MemoryLog());
+        using var knowledge = config.Knowledge;
+        Assert.Equal(new Core.Ipc.InstanceRef(42, new DateTimeOffset(123, TimeSpan.Zero)), config.TestSlots[0].ReservedInstance);
+        Assert.Null(config.TestSlots[1].ReservedInstance);
+        var ambiguous = Assert.Throws<ArgumentException>(() => BridgeOptions.Parse(
+            [.. valid, "--test-allow", "42@124"], testSwitchesAllowed: true));
+        Assert.Contains("single --test-allow generation", ambiguous.Message, StringComparison.Ordinal);
+        var shared = Assert.Throws<ArgumentException>(() => BridgeOptions.Parse(
+            [.. valid, "--test-slot-sw-pid", "test-2=42"], testSwitchesAllowed: true));
+        Assert.Contains("reserved by only one slot", shared.Message, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData("--test-jobs")]
     [InlineData("--test-allow-none")]

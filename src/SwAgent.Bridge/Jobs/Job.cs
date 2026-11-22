@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using SwAgent.Bridge.Tools;
 using SwAgent.Bridge.Watchdog;
 using SwAgent.Core.Ipc;
@@ -61,6 +62,22 @@ internal enum CancelReason
     Deadline,
 }
 
+internal sealed record ServiceJobAttribution(string ClientName, string? InitiatingSessionId, string? StudyId, string? BridgeJobId = null)
+{
+    public JsonObject ToJson()
+    {
+        var result = new JsonObject
+        {
+            ["client"] = ClientName,
+            ["initiatingSessionId"] = InitiatingSessionId,
+            ["studyId"] = StudyId,
+        };
+        if (BridgeJobId is not null)
+            result["jobId"] = BridgeJobId;
+        return result;
+    }
+}
+
 /// <summary>What a session asks the worker to do.</summary>
 /// <param name="SessionId">The owning session (the shim's session id).</param>
 /// <param name="Tool">The tool name the agent called (<c>sw_query</c> for a query).</param>
@@ -69,8 +86,9 @@ internal enum CancelReason
 /// <param name="Caller">The session's caller.</param>
 /// <param name="Deadlines">The job's deadlines.</param>
 /// <param name="WriteOverlap">The active write overlap recorded when the read was admitted, if any.</param>
+/// <param name="Service">The registered service initiating the job, when present.</param>
 internal sealed record JobRequest(string SessionId, string Tool, JobKind Kind, JsonElement Payload, CallerInfo Caller, JobDeadlines Deadlines,
-    ReadWriteOverlap? WriteOverlap = null);
+    ReadWriteOverlap? WriteOverlap = null, ServiceJobAttribution? Service = null);
 
 /// <summary>
 /// One SolidWorks-touching call (SPEC/01 §5.3): its id, owner, stage, deadline accounting and, once
@@ -104,11 +122,14 @@ internal sealed class Job
     private readonly List<JobFinding> _findings = [];
     private string[] _recentProgress = [];
 
-    public Job(JobId id, JobRequest request, DateTimeOffset createdAt)
+    private readonly Action<ToolResult>? _onCompleted;
+
+    public Job(JobId id, JobRequest request, DateTimeOffset createdAt, Action<ToolResult>? onCompleted = null)
     {
         Id = id;
         Request = request;
         CreatedAt = createdAt;
+        _onCompleted = onCompleted;
     }
 
     public JobId Id { get; }
@@ -389,6 +410,7 @@ internal sealed class Job
 
     internal void Complete(ToolResult result, JobTiming? timing, DateTimeOffset now)
     {
+        _onCompleted?.Invoke(result);
         Result = result;
         Timing = timing;
         FinishedAt = now;

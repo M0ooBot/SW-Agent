@@ -9,7 +9,8 @@ public sealed record ClosedStepInputs(string Source, WriteFileState SourceState,
     WriteFileIdentity OutputIdentity, string FileName, WriteFileState? ExistingOutput = null,
     IReadOnlyList<WriteOutputEntry>? OutputTree = null, WriteNativeClosure? NativeClosure = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? LiveSourceToken = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] NativePartVersion? Version = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] NativePartVersion? Version = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ServiceOpenStepProvenance? ServiceOpenStep = null)
 {
     /// <summary>Write the evidence as a field on the worker's preflight result.</summary>
     public JsonNode ToJson() => JsonSerializer.SerializeToNode(this, IpcJsonContext.Default.ClosedStepInputs)!;

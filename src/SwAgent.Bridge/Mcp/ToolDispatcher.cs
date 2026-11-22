@@ -248,7 +248,20 @@ internal sealed class ToolDispatcher(DispatcherServices services)
             case ToolCatalog.TestJobTool:
                 // SPEC/02 §7.3: run {kind: "test", tool: null, payload: {what, args}}, queued and deadlined as any job.
                 var testTimeout = args.Int("timeoutSeconds", DefaultQueryTimeoutSeconds);
-                return await RunJobAsync(services.Slots.User, session, request.Name, JobKind.Test, args.ToPayload("timeoutSeconds"), new JobDeadlines(testTimeout * 1000, ReadToolDeadlines.OpenMs), progress, cancellationToken).ConfigureAwait(false);
+                var testSlot = services.Slots.User;
+#if HOLD_OFF_PROBE
+                if (args.String("what") == ToolCatalog.StudyVariantProbe)
+                {
+                    if (!SlotId.TryParse(args.String(ToolCatalog.SlotArgument), out var study) || !study.IsTest ||
+                        services.Slots.Find(study) is not { } dedicated)
+                        return new(ToolResult.Failure(ErrorCode.InvalidArgument, "studyVariantProbe requires a dedicated test slot."));
+                    testSlot = dedicated;
+                }
+                else if (args.Has(ToolCatalog.SlotArgument))
+                    return new(ToolResult.Failure(ErrorCode.InvalidArgument, "Only studyVariantProbe accepts a test job slot."));
+#endif
+                return await RunJobAsync(testSlot, session, request.Name, JobKind.Test, args.ToPayload("timeoutSeconds", ToolCatalog.SlotArgument),
+                    new JobDeadlines(testTimeout * 1000, ReadToolDeadlines.OpenMs), progress, cancellationToken).ConfigureAwait(false);
             case "sw_changes_list":
                 return await OffThread(() => ReadHistory(() => ListChanges(args.Int("limit", 10))), session, cancellationToken).ConfigureAwait(false);
             case WriteAdmission.UndoTool:
@@ -333,7 +346,7 @@ internal sealed class ToolDispatcher(DispatcherServices services)
             ["id", "owner", "tool", "summary", "started", "stage", "outcome", "undoAvailable"],
             changes.Select(change => new JsonNode?[]
             {
-                change.Id, new JsonObject { ["sessionId"] = change.Owner.SessionId, ["client"] = change.Owner.Client },
+                change.Id, change.Owner.ToJson(),
                 change.Tool, change.Summary, change.Started, ChangeHistory.StageName(change.Stage),
                 change.Outcome, change.UndoAvailable,
             }));

@@ -15,6 +15,7 @@ internal sealed class LivePartState(ReadModelState state, string qualifiedDimens
     : IDisposable
 {
     internal bool Dirty => state.Dirty;
+    internal int Stamp => state.Stamp;
     internal double Metres => metres;
     internal string? BodyName => solid?.OriginalName;
     internal bool RequiresPrivateRebuild => solid is null;

@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using SwAgent.Core.Ipc;
+using SwAgent.Core.Jobs;
 using Xunit;
 
 namespace SwAgent.Core.Tests.Ipc;
@@ -81,6 +82,41 @@ public sealed class WriteActRequestTests
 
         void Reject(ClosedStepPlan plan) => Assert.Throws<ArgumentException>(() =>
             WriteActRequest.Parse((approved with { Plan = plan, PlanHash = plan.ComputeHash() }).ToPayload()));
+    }
+
+    [Fact]
+    public void Service_open_step_provenance_binds_revision_and_job_to_the_approved_open_profile()
+    {
+        const string id = "c_00000000000000000000000001";
+        var job = JobId.Parse("j_" + id[2..]);
+        var service = new ServiceOpenStepProvenance(job, "34.1.1");
+        var instance = new InstanceRef(123, DateTimeOffset.UnixEpoch);
+        var source = Path.GetFullPath("service.SLDPRT");
+        var output = Path.GetFullPath("output");
+        var state = new WriteFileState(new(1, 2, 0), 256, new string('A', 64));
+        var preflight = new WritePreflightRequest(instance, [source], output, "model.step", AllowLiveSource: true,
+            ServiceOpenStep: service);
+        Assert.Equal(service, WritePreflightRequest.Parse(preflight.ToPayload()).ServiceOpenStep);
+        Assert.Throws<ArgumentException>(() => WritePreflightRequest.Parse((preflight with { AllowLiveSource = false }).ToPayload()));
+
+        var plan = new ClosedStepPlan(instance, ClosedStepPlan.SupportedCode, source, state, output, new(1, 3, 0),
+            "model.step", null, "Default", [], LiveSourceToken: new string('a', 64), ServiceOpenStep: service);
+        var approved = new WriteActRequest(id, "service:" + job.Value, Guid.NewGuid().ToString("N"), plan.ComputeHash(), plan);
+        Assert.Equal(service, WriteActRequest.Parse(approved.ToPayload()).Plan.ServiceOpenStep);
+        Assert.Throws<ArgumentException>(() => WriteActRequest.Parse((approved with { OwnerSessionId = "ordinary-agent" }).ToPayload()));
+        Assert.Throws<ArgumentException>(() => WriteActRequest.Parse((approved with { ChangeId = "c_00000000000000000000000002" }).ToPayload()));
+        Assert.Throws<ArgumentException>(() => WriteActRequest.Parse(
+            (approved with { Plan = plan with { ServiceOpenStep = service with { Revision = "34.0.0" } } }).ToPayload()));
+        var closed = plan with { LiveSourceToken = null };
+        Assert.Throws<ArgumentException>(() => WriteActRequest.Parse((approved with { Plan = closed, PlanHash = closed.ComputeHash() }).ToPayload()));
+        Assert.Throws<ArgumentException>(() => (service with { Revision = "34.1.2" }).Validate());
+
+#if !DEBUG
+        Assert.False(StepRevisionQualification.Allows(service.Revision, openSourceProbe: true));
+#endif
+        Assert.False(StepRevisionQualification.Allows(service.Revision, openSourceProbe: false));
+        Assert.False(StepRevisionQualification.Allows("34.1.2", openSourceProbe: true));
+        Assert.True(StepRevisionQualification.Allows("34.0.0", openSourceProbe: false));
     }
 
     [Fact]

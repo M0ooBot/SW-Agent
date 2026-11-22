@@ -26,9 +26,16 @@ internal static class ClosedStepAct
         if (plan.Instance != new InstanceRef(instance.Pid, instance.Started))
             throw new IOException("The approved SolidWorks process generation is no longer attached.");
         var app = (ISldWorks)instance.App;
-        if (!string.Equals(app.RevisionNumber(), "34.0.0", StringComparison.Ordinal))
+        var revision = app.RevisionNumber();
+        var service = plan.ServiceOpenStep;
+        if (service is not null && (service.Revision != revision || plan.LiveSourceToken is null ||
+                !service.Matches(request.ChangeId, request.OwnerSessionId)) ||
+            !StepRevisionQualification.Allows(revision, openSourceProbe: service is not null))
             throw new IOException("The STEP file gate is verified only on SolidWorks 2026 SP0.");
         using var live = plan.LiveSourceToken is null ? null : LiveStepSource.Take(plan, instance);
+#if DEBUG && HOLD_OFF_PROBE
+        OpenStepRecoveryProbe.PauseBeforeStaleBackup(request, instance, cancel);
+#endif
         Recheck(verifyClosedDependencies: !plan.ImportsPart, cancel);
         live?.RequireUnchanged(app, cancel);
         if (plan.OutputTree is null)
@@ -94,6 +101,9 @@ internal static class ClosedStepAct
                 () => CheckBeforePublication(plan.ExistingOutput is not null),
                 () => CheckBeforePublication(destinationPresent: false),
                 expectedStage: runtime.StageState);
+#if DEBUG && HOLD_OFF_PROBE
+            OpenStepRecoveryProbe.PauseAfterPublication(request, instance, backup, manifest, cancel);
+#endif
             acknowledge(ChangeBoundary.Verifying);
             RequirePublicationEvidence(plan.Source, snapshot.VerifyCopies, ReportProtectedFailure);
             RequirePublicationEvidence("(session)", () => CheckSession(CancellationToken.None), ReportProtectedFailure);

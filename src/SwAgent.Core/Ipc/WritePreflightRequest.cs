@@ -11,7 +11,8 @@ public sealed record WritePreflightRequest(InstanceRef? Instance, IReadOnlyList<
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? NeutralSource = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WriteScriptRoles? ScriptRoles = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool ClosedTargetsOnly = false,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool AllowLiveSource = false)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool AllowLiveSource = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ServiceOpenStepProvenance? ServiceOpenStep = null)
 {
     /// <summary>Whether this scope has the single saved-part STEP profile available to the closed or open actor.</summary>
     [JsonIgnore]
@@ -123,7 +124,7 @@ public sealed record WritePreflightRequest(InstanceRef? Instance, IReadOnlyList<
     {
         var fields = SnippetRequest.Fields(payload, Tool);
         if (fields.Keys.Any(field => field is not ("instance" or "targets" or "outputFolder" or "stepFileName" or "nativeEdit" or
-            "nativeBatch" or "neutralSource" or "scriptRoles" or "closedTargetsOnly" or "allowLiveSource")) ||
+            "nativeBatch" or "neutralSource" or "scriptRoles" or "closedTargetsOnly" or "allowLiveSource" or "serviceOpenStep")) ||
             !fields.ContainsKey("instance") || !fields.ContainsKey("targets") || !fields.ContainsKey("outputFolder"))
             throw new ArgumentException("Expected only the bound instance, targets and output folder.");
         var request = payload.Deserialize(IpcJsonContext.Default.WritePreflightRequest);
@@ -133,6 +134,12 @@ public sealed record WritePreflightRequest(InstanceRef? Instance, IReadOnlyList<
             throw new ArgumentException("The bound export preflight scope is invalid.");
         if (request.AllowLiveSource && !request.SupportsLiveSource)
             throw new ArgumentException("The bound open STEP source preflight scope is invalid.");
+        if (request.ServiceOpenStep is { } service)
+        {
+            service.Validate();
+            if (!request.AllowLiveSource)
+                throw new ArgumentException("Service provenance requires the fixed open STEP preflight.");
+        }
         if (request.NeutralSource is { } source)
         {
             if (request.Targets.Count != 0 || request.NativeEdit is not null || request.NativeBatch || request.ScriptRoles is not null ||

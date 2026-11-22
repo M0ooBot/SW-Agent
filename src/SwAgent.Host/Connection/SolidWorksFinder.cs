@@ -119,7 +119,10 @@ internal sealed class SolidWorksFinder(IWorkerLog log, SelectionState? selection
     public (AttachedInstance? Instance, string Reason) Find(int? pinnedPid, AttachedInstance? current = null)
     {
         var entries = _source.Entries();
-        var plan = InstanceRanking.ToBind([.. entries.Select(e => (e.Pid, _source.StartTimeOf(e.Pid)))], _selection.Current, pinnedPid, _isRunning);
+        var selection = _selection.Current;
+        var plan = InstanceRanking.ToBind([.. entries.Select(e => (e.Pid, _source.StartTimeOf(e.Pid)))], selection, pinnedPid, _isRunning);
+        var pinnedGeneration = plan.PinnedBy == InstanceRanking.ByTray && plan.PinnedPid is not null ? selection.Pinned : null;
+        var constrained = selection.AllowedOnly is not null || selection.Excluded.Count != 0 || pinnedGeneration is not null;
         if (plan.Note != _lastNote && plan.Note is not null)
             log.Event("attach.selection", plan.Note);
         _lastNote = plan.Note;
@@ -133,6 +136,9 @@ internal sealed class SolidWorksFinder(IWorkerLog log, SelectionState? selection
         {
             foreach (var entry in wanted)
             {
+                if (constrained && !StillAdmitted(entry.Pid, _source.StartTimeOf(entry.Pid)))
+                    continue;
+
                 // The attached instance is asked through the object the worker holds: binding its moniker
                 // again would hand back the same wrapper, which releasing would take from the connection.
                 var attached = current is not null && entry.Pid == current.Pid;
@@ -147,6 +153,11 @@ internal sealed class SolidWorksFinder(IWorkerLog log, SelectionState? selection
             var choice = InstanceRanking.Choose(candidates, plan.PinnedPid, plan.PinnedBy);
             if (choice.Chosen is not { } chosen)
                 return (null, choice.Reason);
+            // The process may have disappeared or reused a PID during the ROT probe. The connector
+            // only receives the selected, still-allowed generation. Rejected wrappers are released below.
+            if (!StillAdmitted(chosen.Pid, chosen.Started) ||
+                (constrained && _source.StartTimeOf(chosen.Pid) != chosen.Started))
+                return (null, $"PID {chosen.Pid} no longer identifies an allowed SolidWorks process generation.");
             if (current is not null && chosen.Pid == current.Pid)
             {
                 if (chosen.Started != current.Started)
@@ -164,6 +175,10 @@ internal sealed class SolidWorksFinder(IWorkerLog log, SelectionState? selection
             foreach (var app in apps.Values)
                 _source.Release(app);
         }
+
+        bool StillAdmitted(int pid, DateTimeOffset? start) =>
+            selection.Admits(pid, start) && _selection.Current.Admits(pid, start) &&
+            (pinnedGeneration is not { } pin || (pin.Pid == pid && pin.Start == start));
     }
 
     /// <summary>Binds one moniker and probes it (<see cref="ProbeApp"/>); what is not handed back is released.</summary>

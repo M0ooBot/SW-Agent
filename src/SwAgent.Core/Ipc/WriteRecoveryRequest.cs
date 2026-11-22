@@ -10,7 +10,9 @@ public sealed record WriteRecoveryRequest(string ChangeId, InstanceRef Instance,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WriteNativeFileSet? NativeBatch = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WriteNativeClosure? NativeClosure = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool NativeOutput = false,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WriteLoadedBatchPrior? LoadedPrior = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WriteLoadedBatchPrior? LoadedPrior = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ServiceOpenStepProvenance? ServiceOpenStep = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ServiceRestorePriorChangeId = null)
 {
     /// <summary>Internal worker tool name, absent from MCP discovery.</summary>
     public const string Tool = "write_recover";
@@ -25,7 +27,7 @@ public sealed record WriteRecoveryRequest(string ChangeId, InstanceRef Instance,
     public static WriteRecoveryRequest Parse(JsonElement payload)
     {
         var fields = SnippetRequest.Fields(payload, Tool);
-        if (fields.Keys.Any(field => field is not ("changeId" or "instance" or "outputFolder" or "outputIdentity" or "fileName" or "nativePart" or "nativeBatch" or "nativeClosure" or "nativeOutput" or "loadedPrior")))
+        if (fields.Keys.Any(field => field is not ("changeId" or "instance" or "outputFolder" or "outputIdentity" or "fileName" or "nativePart" or "nativeBatch" or "nativeClosure" or "nativeOutput" or "loadedPrior" or "serviceOpenStep" or "serviceRestorePriorChangeId")))
             throw new ArgumentException("Unexpected write recovery fields.");
         var request = payload.Deserialize(IpcJsonContext.Default.WriteRecoveryRequest);
         if (request is null || !WriteActRequest.IsChangeId(request.ChangeId) ||
@@ -48,6 +50,16 @@ public sealed record WriteRecoveryRequest(string ChangeId, InstanceRef Instance,
             closure.ValidateLocator(Path.Combine(request.OutputFolder, request.FileName), request.OutputIdentity.Volume);
         }
         request.LoadedPrior?.Validate(request.NativeBatch);
+        if (request.ServiceRestorePriorChangeId is not null && (request.ServiceOpenStep is null ||
+            request.ServiceRestorePriorChangeId == request.ChangeId))
+            throw new ArgumentException("Interrupted service restore requires a distinct approved original change.");
+        if (request.ServiceOpenStep is { } service)
+        {
+            service.Validate();
+            if (!service.MatchesChange(request.ServiceRestorePriorChangeId ?? request.ChangeId) || request.NativePart || request.NativeOutput ||
+                request.NativeBatch is not null || request.NativeClosure is not null || request.LoadedPrior is not null)
+                throw new ArgumentException("The service recovery requires the original approved standalone STEP change.");
+        }
         return request;
     }
 }

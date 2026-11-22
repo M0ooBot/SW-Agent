@@ -11,6 +11,9 @@ internal static class StepRestorePreflight
 {
     internal static JsonObject Inspect(WriteRecoveryRequest target, AttachedInstance instance, DataRoot data, CancellationToken cancel)
     {
+        if (target.ServiceRestorePriorChangeId is not null)
+            throw new IOException("An interrupted linked restore can be recovered only through its own recorded change.");
+        StepRestoreAct.RequireServiceRevision(instance, target.ServiceOpenStep);
         ClosedStepAct.RecheckOwnership(target.Instance, [], target.OutputFolder, instance, data, verifyClosedDependencies: true, cancel);
         var previousPath = Path.Combine(data.BackupsDir, target.ChangeId);
         using var output = OutputDirectory.Pin(target.OutputFolder, ClosedStepAct.Identity(target.OutputIdentity));
@@ -70,7 +73,7 @@ internal static class StepRestorePreflight
             throw new IOException("The STEP restore requires enough space for its private backups on the same volume.");
         cancel.ThrowIfCancellationRequested();
         var plan = new StepRestorePlan(target.Instance, target.ChangeId, target.OutputFolder, target.OutputIdentity,
-            target.FileName, current, State(archive), tree, NativeOutput: target.NativeOutput);
+            target.FileName, current, State(archive), tree, NativeOutput: target.NativeOutput, ServiceOpenStep: target.ServiceOpenStep);
         var inputs = new StepRestoreInputs(plan, archive is null ? null : Path.Combine(previousPath, StepOutputChange.StorageLeaf(StepOutputChange.BackupLeaf, target.FileName)),
             ClosedStepAct.ExistingState(current) != prior.Staged);
         return new JsonObject
