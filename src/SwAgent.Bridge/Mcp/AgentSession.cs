@@ -14,7 +14,7 @@ internal sealed record AgentSession(string SessionId, CallerInfo Caller, string 
 {
     public Action<string?>? Initialized { get; init; }
 
-    public string MonitorLabel => Label(SessionId, Caller.Distro, Caller.Kind.ToString(), Client, SafeLabel(McpClientName));
+    public string MonitorLabel => Label(SessionId, Caller.Distro, Caller.Kind.ToString().ToLowerInvariant(), Client, SafeLabel(McpClientName));
 
     internal static string Label(string session, string? distro, string? caller, string shim, string? client)
     {

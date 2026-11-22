@@ -26,10 +26,8 @@ internal sealed class ResultCut(string resultsDir, IPathSystem? drives, int capC
     /// <param name="fileName">The file name (without extension) for the whole result, when one must be written: the job or call id.</param>
     /// <param name="caller">Who reads the path.</param>
     /// <param name="maxCharacters">Optional smaller cap when separate hint text needs space.</param>
-    /// <param name="deferWrite">Optionally defers persisting the whole result until after the caller publishes its measurement.</param>
     /// <returns>The result to send: <paramref name="result"/> itself when it fits.</returns>
-    public ToolResult Apply(ToolResult result, string fileName, CallerInfo caller, int? maxCharacters = null,
-        Action<Action>? deferWrite = null)
+    public ToolResult Apply(ToolResult result, string fileName, CallerInfo caller, int? maxCharacters = null)
     {
         ArgumentNullException.ThrowIfNull(result);
         ArgumentException.ThrowIfNullOrWhiteSpace(fileName);
@@ -41,7 +39,7 @@ internal sealed class ResultCut(string resultsDir, IPathSystem? drives, int capC
 
         var body = result.ToJson();
         var summary = body["summary"]!.GetValue<string>();
-        var fullPath = body["fullResultPath"]?.GetValue<string>() ?? SaveWhole(whole, fileName, caller, deferWrite);
+        var fullPath = body["fullResultPath"]?.GetValue<string>() ?? WriteWhole(whole, fileName, caller);
         var fields = body.Where(p => p.Key is not ("ok" or "summary" or "truncated" or "fullResultPath"))
             .Select(p => (p.Key, p.Value?.DeepClone()))
             .ToList();
@@ -73,7 +71,7 @@ internal sealed class ResultCut(string resultsDir, IPathSystem? drives, int capC
 
         var note = maxCharacters is null
             ? string.Create(CultureInfo.InvariantCulture, $" The result is {whole.Length} characters, over the {cap}-character cap; the whole result is at fullResultPath.")
-            : " The remaining result is at fullResultPath.";
+            : " The inline result was shortened for the hint, and the whole result is at fullResultPath.";
         var preserved = fields.Where(field => field.Key == "contributable").ToArray();
         var clipped = Build(summary + note, preserved, fullPath);
         if (clipped.ToJsonString().Length > cap)
@@ -107,27 +105,19 @@ internal sealed class ResultCut(string resultsDir, IPathSystem? drives, int capC
             fullPath is null ? summary.Replace("the whole result is at fullResultPath", "the whole result could not be saved", StringComparison.Ordinal) : summary,
             [.. fields.Select(f => (f.Key, f.Value?.DeepClone())), ("truncated", true), .. fullPath is null ? [] : new[] { ("fullResultPath", (JsonNode?)fullPath) }]);
 
-    private string? SaveWhole(string json, string fileName, CallerInfo caller, Action<Action>? deferWrite)
+    private string? WriteWhole(string json, string fileName, CallerInfo caller)
     {
         var path = Path.Combine(resultsDir, fileName + ".json");
-        if (deferWrite is null)
-            return Write() ? PathTranslator.ToCaller(path, caller, drives) : null;
-        deferWrite(() => Write());
-        return PathTranslator.ToCaller(path, caller, drives);
-
-        bool Write()
+        try
         {
-            try
-            {
-                Directory.CreateDirectory(resultsDir);
-                File.WriteAllText(path, json);
-                return true;
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                System.Diagnostics.Trace.TraceWarning($"SwAgent.Bridge could not write {path}: {ex.Message}");
-                return false;
-            }
+            Directory.CreateDirectory(resultsDir);
+            File.WriteAllText(path, json);
         }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            System.Diagnostics.Trace.TraceWarning($"SwAgent.Bridge could not write {path}: {ex.Message}");
+            return null;
+        }
+        return PathTranslator.ToCaller(path, caller, drives);
     }
 }

@@ -12,6 +12,7 @@ internal sealed class BridgeObservations(TimeProvider time, TimingLog log)
     private static readonly byte[] Newline = [(byte)'\n'];
     private readonly Lock _gate = new();
     private readonly Lock _completionGate = new();
+    private readonly Lock _unattributedCompletion = new();
     private readonly string _id = Guid.NewGuid().ToString("N");
     private readonly MonitorEnvelope?[] _events = new MonitorEnvelope[Backlog];
     private readonly Queue<MonitorCall> _calls = new();
@@ -87,23 +88,28 @@ internal sealed class BridgeObservations(TimeProvider time, TimingLog log)
         Func<IReadOnlyList<string>, int>? deliver = null)
     {
         ObservedCallFlags? detected;
-        lock (_completionGate)
+        // Keep one session's results in completion order. A spill to that session's result file
+        // must not hold the shared state lock or prevent another session from completing.
+        lock (start.Turn?.CompletionGate ?? _unattributedCompletion)
         {
-            lock (_gate)
+            lock (_completionGate)
             {
-                if (start.Turn is { } turn)
+                lock (_gate)
                 {
-                    var stamp = EndTurnCallLocked(start);
-                    call = call with
+                    if (start.Turn is { } turn)
                     {
-                        Turn = turn.Number,
-                        TurnElapsedMs = (long)time.GetElapsedTime(turn.Started, stamp).TotalMilliseconds,
-                        EstimatedIdleMs = turn.IdleMs,
-                    };
+                        var stamp = EndTurnCallLocked(start);
+                        call = call with
+                        {
+                            Turn = turn.Number,
+                            TurnElapsedMs = (long)time.GetElapsedTime(turn.Started, stamp).TotalMilliseconds,
+                            EstimatedIdleMs = turn.IdleMs,
+                        };
+                    }
+                    call = call with { CallId = start.Id, OriginalResultCharacters = originalCharacters };
                 }
-                call = call with { CallId = start.Id, OriginalResultCharacters = originalCharacters };
+                detected = observe?.Invoke(new CallObservation(call, effect, originalCharacters ?? call.ResultCharacters, start.Turn?.Key));
             }
-            detected = observe?.Invoke(new CallObservation(call, effect, originalCharacters ?? call.ResultCharacters, start.Turn?.Key));
             if (deliver is not null)
             {
                 var characters = deliver(detected?.Hints ?? []);
@@ -291,6 +297,7 @@ internal sealed class BridgeObservations(TimeProvider time, TimingLog log)
 
     internal sealed class Turn(long number, long started, long key)
     {
+        public Lock CompletionGate { get; } = new();
         public long Number { get; } = number;
         public long Started { get; } = started;
         public long Key { get; } = key;

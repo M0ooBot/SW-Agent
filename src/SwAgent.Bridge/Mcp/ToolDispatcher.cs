@@ -108,15 +108,13 @@ internal sealed class ToolDispatcher(DispatcherServices services)
             var answer = await AnswerAsync(session, request, progress, cancellationToken).ConfigureAwait(false);
             var text = answer.Result.ToJsonString();
             List<ContentBlock> content = [new TextContentBlock { Text = text }];
-            Action? persistWhole = null;
             Log(session, request.Name, started, answer, text.Length, clock, hints =>
             {
                 if (hints.Count == 0)
                     return text.Length;
-                content = BuildContent(session, answer, text, hints, save => persistWhole = save, out var deliveredCharacters);
+                content = BuildContent(session, answer, text, hints, out var deliveredCharacters);
                 return deliveredCharacters;
             });
-            persistWhole?.Invoke();
             return new CallToolResult { Content = content, IsError = !answer.Result.Ok };
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -131,14 +129,13 @@ internal sealed class ToolDispatcher(DispatcherServices services)
         }
     }
 
-    private List<ContentBlock> BuildContent(AgentSession session, Answer answer, string text, IReadOnlyList<string> hints,
-        Action<Action> deferWrite, out int characters)
+    private List<ContentBlock> BuildContent(AgentSession session, Answer answer, string text, IReadOnlyList<string> hints, out int characters)
     {
         var hintLength = hints.Sum(hint => hint.Length);
         if (answer.Result.Ok && text.Length > ResultText.MaxResultChars - hintLength)
         {
             var file = answer.Job?.Id.Value ?? answer.ChangeId ?? JobId.New().Value;
-            text = services.Cut.Apply(answer.Result, file, session.Caller, ResultText.MaxResultChars - hintLength, deferWrite).ToJsonString();
+            text = services.Cut.Apply(answer.Result, file, session.Caller, ResultText.MaxResultChars - hintLength).ToJsonString();
         }
         List<ContentBlock> content = [new TextContentBlock { Text = text }];
         characters = text.Length;

@@ -30,7 +30,7 @@ internal sealed class MonitorFlags(MonitorSettings settings)
         var flags = new List<MonitorFlag>();
         var hints = new List<string>();
         var pending = call.Outcome == "pending";
-        var ignored = !call.IsWorkerObservation && call.Tool is ("sw_status" or "sw_cancel" or "sw_changes_list" or "api_status");
+        var ignored = !call.IsWorkerObservation && call.Tool is ("sw_status" or "sw_cancel" or "sw_changes_list" or "api_status" or "(unknown tool)");
         var poll = call.Tool == "sw_change";
         if (ignored)
             return new(flags, hints);

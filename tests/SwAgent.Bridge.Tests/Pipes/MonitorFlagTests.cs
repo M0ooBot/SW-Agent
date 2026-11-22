@@ -246,5 +246,34 @@ public sealed class MonitorFlagTests
         Assert.Equal(2, snapshot.Flags!.Count(flag => flag.Code == MonitorFlags.RepeatedReads));
     }
 
+    [Fact]
+    public async Task Slow_hint_delivery_does_not_delay_another_session_or_the_monitor()
+    {
+        using var folder = new TempFolder();
+        var observations = new BridgeObservations(TimeProvider.System, new TimingLog(new DataRoot(folder.Path), new MemoryLog()));
+        var first = observations.BeginCall("first");
+        var second = observations.BeginCall("second");
+        var preparing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var unblock = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var slow = Task.Run(() => observations.FinishCall(first, Row() with { Session = "first" }, deliver: _ =>
+        {
+            preparing.SetResult();
+            unblock.Task.GetAwaiter().GetResult();
+            return 100;
+        }), Ct);
+        try
+        {
+            await preparing.Task.WaitAsync(TimeSpan.FromSeconds(5), Ct);
+            await Task.Run(() => observations.FinishCall(second, Row() with { Session = "second" }), Ct)
+                .WaitAsync(TimeSpan.FromSeconds(5), Ct);
+            Assert.Equal("second", Assert.Single(observations.Snapshot("test").Calls!).Session);
+        }
+        finally
+        {
+            unblock.TrySetResult();
+            await slow.WaitAsync(TimeSpan.FromSeconds(5), Ct);
+        }
+    }
+
     private static MonitorCall Row() => new(Start, Start.AddSeconds(1), "S1", "agent", "sw_query", "ok", 100, 100, Turn: 1);
 }
