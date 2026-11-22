@@ -51,3 +51,9 @@ Offer setup, refresh, and removal of the SW-Agent plugin for Claude Code and Cod
 ## Build and review order
 
 Agree on the observation and status contracts in F1 first. The coordinator can then assign flags, the monitor and terminal profile, and tray integration to Sol builders with separate file ownership. Registration and notification work can be developed independently of monitor rendering. Each implementation batch gets a fresh Sol reviewer. The coordinator verifies fixes and records which acceptance cases ran on Windows, in WSL and with real clients before integrating on the Phase F branch.
+
+## Windows acceptance record, 2026-11-22
+
+**F4, four fresh client sessions.** On Windows and Ubuntu, an isolated Debug dev install skipped registration and WSL provisioning. The actual tray window set up Claude Code and Codex on both platforms. Fresh client sessions on all four targets called `sw_status`. A registration-skipped dev update retained the targets. After tray Refresh, four fresh sessions resolved the updated 2.1.0 skill. Claude's local model fixture requested the skill through the client, and the Codex app-server probe read the skill selected by its discovery API. Client registration, sessions, shim and bridge were real. [Tray test](../tools/test-agent-setup.ps1) · [Session probe](../tools/test-agent-setup-session.py)
+
+Selective removal of Ubuntu Codex preserved Ubuntu Claude, its launcher and unrelated configuration. Tests covered a missing CLI, a failed target followed by a successful one, retry, repeated removal, changed launchers, foreign owners, symbolic links, and process timeouts on Windows and Ubuntu. [Failure cases](../tools/test-agent-setup-failures.ps1) · [Launcher checks](../tools/test-agent-setup-launcher.sh)
