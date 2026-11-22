@@ -845,6 +845,14 @@ internal static class Program
                 var path = run.Payload.TryGetProperty("file", out var f) ? f.GetString()! : "";
                 if (path.Contains("finding-", StringComparison.Ordinal))
                 {
+                    if (path.Contains("finding-read-only", StringComparison.Ordinal))
+                    {
+                        var finding = new JobFinding("leftReadOnly", @"C:\Fixture\Handoff.sldprt", "SolidWorks still reports the document as read-only.");
+                        return Value(run, new { summary = "Read complete" }) with
+                        {
+                            Findings = [finding, finding with { Path = finding.Path.ToUpperInvariant() }],
+                        };
+                    }
                     if (path.Contains("poll", StringComparison.Ordinal))
                         Sleep(1200, cancel);
                     var result = path.Contains("error", StringComparison.Ordinal)

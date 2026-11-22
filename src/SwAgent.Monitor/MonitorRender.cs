@@ -22,7 +22,7 @@ internal static class MonitorRender
 
         var detailMax = 0;
         var detailPage = 1;
-        var heading = frame.HistoryBreak is not null && height < 9 ? "SW-Agent · history break" : "SW-Agent · Activity";
+        var heading = frame.HistoryBreak is not null && height < 9 ? "History break · CAD" : "SW-Agent · Activity";
         Line(heading + (frame.Paused ? " · paused" : ""), Bright);
         if (frame.Offline is { } offline)
             Line(frame.Status is null ? offline : "Offline · last known state", Amber);
@@ -125,6 +125,14 @@ internal static class MonitorRender
             line($"Job · {call.JobTool ?? call.Tool} · {call.Slot ?? "unknown slot"}", "");
             line($"  {call.JobId}", "");
         }
+        if (call.WorkerJobId is { } workerId && workerId != call.JobId)
+            line($"Worker job · {workerId}", "");
+        if (call.WorkerTool is { } workerTool && workerTool != call.Tool)
+            line($"Worker stage · {workerTool}", "");
+        if (call.ChangeId is { } change)
+            line($"Change · {change}", "");
+        if (call.JobSessionId is { } submitting && submitting != call.Session)
+            line($"Submitting session · {submitting}", "");
         if (call.Service is { } service)
         {
             line($"Service · {service.Client}", "");
@@ -136,7 +144,7 @@ internal static class MonitorRender
         line($"SolidWorks · {Duration(call.SolidWorksMs)}", "");
         line($"Serialise · {Duration(call.SerialiseMs)}", "");
         line($"Total worker · {Duration(call.WorkerMs)}", "");
-        var size = call.ResultCharacters == 0 && call.EstimatedTokens is null ? "—" : Format(call.ResultCharacters);
+        var size = call.IsWorkerObservation ? "—" : Format(call.ResultCharacters);
         line($"Delivered · {size} chars", "");
         line($"Estimated · {Format(call.EstimatedTokens)} tokens", "");
         if (call.SlowMember is { } slow)

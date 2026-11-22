@@ -4,7 +4,8 @@
 param(
     [Parameter(Mandatory)] [string] $BridgeExe,
     [Parameter(Mandatory)] [string] $FeedExe,
-    [Parameter(Mandatory)] [string] $Evidence
+    [Parameter(Mandatory)] [string] $Evidence,
+    [switch] $WithStandInWorker
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -40,7 +41,7 @@ function Wait-For([scriptblock] $Condition, [string] $What, [int] $Seconds = 20)
     throw "Timed out waiting for $What. Instance: $instance."
 }
 
-function Invoke-Fixture([string] $Command) {
+function Invoke-BridgeConnection([string] $Role, [scriptblock] $Exchange) {
     $pipe = [IO.Pipes.NamedPipeClientStream]::new('.', $pipeName, [IO.Pipes.PipeDirection]::InOut)
     try {
         $pipe.Connect(500)
@@ -48,16 +49,47 @@ function Invoke-Fixture([string] $Command) {
         $writer = [IO.StreamWriter]::new($pipe, [Text.UTF8Encoding]::new($false), 1024, $true)
         $writer.AutoFlush = $true
         try {
-            $writer.WriteLine((@{ role = 'test'; protocol = 2; client = 'desktop-acceptance'; sessionId = [Guid]::NewGuid().ToString('N') } | ConvertTo-Json -Compress))
-            if (-not (($reader.ReadLine() | ConvertFrom-Json).ok)) { throw 'Bridge rejected test hello.' }
-            $writer.WriteLine($Command)
-            $reply = $reader.ReadLine() | ConvertFrom-Json
-            if (-not $reply.ok) { throw $reply.error }
-            if ($reply.PSObject.Properties['message']) { return $reply.message }
+            $hello = @{ role = $Role; protocol = 2; client = 'desktop-acceptance'; sessionId = [Guid]::NewGuid().ToString('N') }
+            if ($Role -eq 'agent') { $hello.caller = 'windows' }
+            $writer.WriteLine(($hello | ConvertTo-Json -Compress))
+            if (-not (($reader.ReadLine() | ConvertFrom-Json).ok)) { throw 'Bridge rejected fixture hello.' }
+            & $Exchange $reader $writer
         }
         finally { $writer.Dispose(); $reader.Dispose() }
     }
     finally { $pipe.Dispose() }
+}
+
+function Invoke-Fixture([string] $Command) {
+    Invoke-BridgeConnection test {
+        param($reader, $writer)
+        $writer.WriteLine($Command)
+        $reply = $reader.ReadLine() | ConvertFrom-Json
+        if (-not $reply.ok) { throw $reply.error }
+        if ($reply.PSObject.Properties['message']) { return $reply.message }
+    }
+}
+
+function Test-ReadOnlyHandoff {
+    Invoke-BridgeConnection agent {
+        param($reader, $writer)
+        $writer.WriteLine('{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"Fixture handoff","version":"1"}}}')
+        [void] $reader.ReadLine()
+        $writer.WriteLine('{"jsonrpc":"2.0","method":"notifications/initialized"}')
+        $writer.WriteLine('{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"sw_feature_tree","arguments":{"file":"C:\\Fixture\\finding-read-only.sldprt"}}}')
+        $reply = $reader.ReadLine()
+        if ($reply -notmatch 'leftReadOnly') { throw "The stand-in did not report a read-only handoff: $reply" }
+    }
+    $notice = {
+        Get-History | Where-Object { $_.toast.visual.binding.text[0] -eq 'SolidWorks left the document read-only' }
+    }
+    Wait-For $notice 'read-only handoff notification' | Out-Null
+    Start-Sleep -Seconds 1
+    $entries = @(& $notice)
+    if ($entries.Count -ne 1 -or $entries[0].toast.visual.binding.text[1] -notmatch 'Handoff\.sldprt') {
+        throw 'Expected exactly one explanation for the affected document.'
+    }
+    $entries[0].OuterXml | Set-Content -Encoding utf8 (Join-Path $evidencePath 'read-only-handoff.xml')
 }
 
 function Wait-Ready {
@@ -125,6 +157,7 @@ try {
         '--test-knowledge-feed', $url, '--test-knowledge-pin', $pin)
     $bridge = Start-Fixture $bridgePath $options
     Wait-Ready
+    if ($WithStandInWorker) { Test-ReadOnlyHandoff }
     foreach ($version in @('2.1.0', '2.2.0')) {
         $feed.StandardInput.WriteLine("latest $version changed")
         [void] $feed.StandardOutput.ReadLine()
@@ -195,4 +228,14 @@ finally {
         if (-not $feed.WaitForExit(5000)) { $feed.Kill($true) }
     }
     $feed.Dispose()
+    # Scope cleanup to the exact generated registration and native history.
+    $cleanup = @'
+$manager = [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType=WindowsRuntime]
+$manager::History.Clear('APP_ID')
+'@
+    $removed = Invoke-Process -FilePath $ps51 -Arguments @('-NoProfile', '-NonInteractive', '-Command', $cleanup.Replace('APP_ID', $appId))
+    if ($removed.ExitCode -ne 0) { Write-Warning (Format-ProcessOutput $removed) }
+    $registry = [Microsoft.Win32.Registry]::CurrentUser
+    $registry.DeleteSubKeyTree("Software\Classes\AppUserModelId\$appId", $false)
+    $registry.DeleteSubKeyTree("Software\Classes\sw-agent-notice-$instance", $false)
 }
