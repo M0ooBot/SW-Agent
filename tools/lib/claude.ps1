@@ -12,11 +12,12 @@ function Find-WindowsClaude {
 # The claude CLI of one side: @{ Name; Exe; Environment } on Windows, @{ Name; Distro; Prefix } in
 # WSL (Prefix: the helper and its options); Dir is the side's path of its marketplace.
 function Invoke-Claude($Side, [string[]] $Arguments) {
+    $deadline = if ($Side.ContainsKey('Deadline')) { $Side.Deadline } else { [datetime]::MaxValue }
     $result = if ($Side.Contains('Distro')) {
-        Invoke-Wsl $Side.Distro ($Side.Prefix + @('claude') + $Arguments)
+        Invoke-Wsl $Side.Distro ($Side.Prefix + @('claude') + $Arguments) -Deadline $deadline
     }
     else {
-        Invoke-Process -FilePath $Side.Exe -Arguments $Arguments -Environment $Side.Environment -WorkingDirectory $Side['WorkingDirectory']
+        Invoke-Process -FilePath $Side.Exe -Arguments $Arguments -Environment $Side.Environment -WorkingDirectory $Side['WorkingDirectory'] -Deadline $deadline
     }
     if ($result.ExitCode -ne 0) {
         throw "$($Side.Name): 'claude $($Arguments -join ' ')' failed (exit $($result.ExitCode)): $(Format-ProcessOutput $result)"

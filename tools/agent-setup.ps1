@@ -38,7 +38,7 @@ function Get-ClientSide($Target) {
     $sideName = if ($isCodex) { "codex-$platform" } else { $platform }
     $windowsDir = Join-Path $pluginRoot $sideName
     $side = @{
-        WorkingDirectory = $workDir
+        WorkingDirectory = $workDir; Deadline = [datetime]::UtcNow.AddSeconds(40)
         Name = if ($distro) { $distro } else { 'Windows' }
         Client = $client; Key = $sideName; Market = $market; PluginId = "sw-agent@$market"
         WindowsDir = $windowsDir; Dir = $windowsDir; Environment = @{}
@@ -46,7 +46,7 @@ function Get-ClientSide($Target) {
 
     if ($distro) {
         if ($distro -cnotin $distros.Names) { throw "WSL distro '$distro' is unavailable." }
-        $root = Invoke-Wsl $distro @('wslpath', '-u', $dataRoot)
+        $root = Invoke-Wsl $distro @('wslpath', '-u', $dataRoot) -Deadline $side.Deadline
         $path = $root.StdOut.Trim().TrimEnd('/')
         if ($root.ExitCode -ne 0 -or $path -cnotmatch '^/[^\r\n]+$') {
             throw "Could not resolve the SW-Agent data directory in $distro. $(Format-ProcessOutput $root)"
@@ -60,10 +60,10 @@ function Get-ClientSide($Target) {
             $clientHome = "$path/cache/agent-setup/client-homes/wsl/$distro/$client"
             $side.Prefix += @($(if ($isCodex) { '--codex-home' } else { '--config-dir' }), $clientHome)
         }
-        $located = Invoke-Wsl $distro ($side.Helper + "locate-$($client.ToLowerInvariant())")
+        $located = Invoke-Wsl $distro ($side.Helper + "locate-$($client.ToLowerInvariant())") -Deadline $side.Deadline
         if ($located.ExitCode -ne 0) { throw "$client CLI is unavailable in $distro. $(Format-ProcessOutput $located)" }
         if ($Instance -and $isCodex) {
-            $initialized = Invoke-Wsl $distro ($side.Prefix + 'init-codex-test-home')
+            $initialized = Invoke-Wsl $distro ($side.Prefix + 'init-codex-test-home') -Deadline $side.Deadline
             if ($initialized.ExitCode -ne 0) { throw (Format-ProcessOutput $initialized) }
         }
     }
@@ -117,7 +117,8 @@ function Install-SetupLauncher($Side) {
     try {
         Write-TextFile $local (Expand-WslTemplate (Join-Path $PSScriptRoot 'sw-agent-shim.sh') $Side.WslRoot)
         $result = Invoke-Wsl $Side.Distro ($Side.Helper + @('ensure-launcher', "$($Side.WslRoot)/cache/agent-setup/$file", $launcherName,
-            "$($Side.WslRoot)/cache/dev-install/launcher-$($Side.Distro).sh"))
+            "$($Side.WslRoot)/cache/dev-install/launcher-$($Side.Distro).sh",
+            "$($Side.WslRoot)/cache/agent-setup/launcher-receipts/$($Side.Distro)")) -Deadline $Side.Deadline
         if ($result.ExitCode -ne 0) { throw "Could not install the WSL launcher. $(Format-ProcessOutput $result)" }
     }
     finally {
@@ -140,13 +141,19 @@ function Remove-SetupPlugin($Side) {
         # Claude marketplace remove affects plugins of this marketplace. If someone registered
         # its plugin in another scope, preserve it and leave the shared marketplace in place.
         $remaining = @(ConvertFrom-JsonOutput (Invoke-Claude $Side @('plugin', 'list', '--json')).StdOut 'claude plugin list --json')
-        if (@($remaining | Where-Object { $_.id -ceq $Side.PluginId }).Count -gt 0) {
+        if (@($remaining | Where-Object { $_.id.EndsWith('@' + $Side.Market, [StringComparison]::Ordinal) }).Count -gt 0) {
             return 'Removed the user-scope plugin. The marketplace is still used by another scope.'
         }
-        Invoke-Claude $Side @('plugin', 'marketplace', 'remove', $Side.Market) | Out-Null
+        Invoke-Claude $Side @('plugin', 'marketplace', 'remove', $Side.Market, '--scope', 'user') | Out-Null
+        if (Get-SetupMarketplace $Side) { return 'Removed the user-scope plugin and marketplace declaration. Another declaration remains.' }
     }
     else {
         Invoke-Codex $Side @('plugin', 'remove', $Side.PluginId, '--json') | Out-Null
+        $remaining = ConvertFrom-JsonOutput (Invoke-Codex $Side @('plugin', 'list', '--marketplace', $Side.Market, '--json')).StdOut 'codex plugin list --json'
+        if (@($remaining.installed | Where-Object { $_.pluginId -ceq $Side.PluginId }).Count -gt 0) {
+            throw 'Codex still lists the plugin after removal.'
+        }
+        if (@($remaining.installed).Count -gt 0) { return 'Removed the plugin. The marketplace is still used by another plugin.' }
         Invoke-Codex $Side @('plugin', 'marketplace', 'remove', $Side.Market) | Out-Null
     }
     if (Get-SetupMarketplace $Side) { throw 'The client still lists the local SW-Agent marketplace.' }
@@ -156,6 +163,7 @@ function Remove-SetupPlugin($Side) {
 New-Item -ItemType Directory -Path $workDir -Force | Out-Null
 $lock = [IO.File]::Open((Join-Path $workDir 'operation.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
 try {
+    New-Item -ItemType Directory -Path (Join-Path $workDir 'launcher-receipts') -Force | Out-Null
     Write-TextFile (Join-Path $workDir 'dev-install-wsl.sh') ([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'dev-install-wsl.sh')))
     # Start the native client CLIs from a bridge-owned empty directory, independent of any
     # project working directory that happened to start this bridge.
@@ -206,13 +214,14 @@ try {
                 Write-PluginGenerationConfig $configPath $config
                 $arguments = @('--generate-plugin')
                 if ($Instance) { $arguments += @('--instance', $Instance) }
-                $generation = Invoke-Process -FilePath (Join-Path (Split-Path -Parent $PSScriptRoot) 'SwAgent.Bridge.exe') -Arguments $arguments
+                $generation = Invoke-Process -FilePath (Join-Path (Split-Path -Parent $PSScriptRoot) 'SwAgent.Bridge.exe') -Arguments $arguments -Deadline ([datetime]::UtcNow.AddMinutes(6))
             }
             catch { foreach ($result in $pending) { $result.Detail = $_.Exception.Message } }
 
             foreach ($result in @($pending | Where-Object { -not $_.Detail })) {
                 try {
                     $side = $result.Side
+                    $side.Deadline = [datetime]::UtcNow.AddSeconds(60)
                     if ($generation.ExitCode -ne 0) {
                         # The generator reports side failures individually and leaves successful sides in place.
                         $detail = Format-ProcessOutput $generation

@@ -41,7 +41,7 @@ internal sealed class AgentSetup(string? instance)
         }
 
         using var process = Process.Start(start) ?? throw new IOException("Could not start agent setup.");
-        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(8));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(7 + 2 * (targets?.Length ?? 0)));
         var output = process.StandardOutput.ReadToEndAsync(timeout.Token);
         var error = process.StandardError.ReadToEndAsync(timeout.Token);
         try

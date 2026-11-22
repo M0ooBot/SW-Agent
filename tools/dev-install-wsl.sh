@@ -9,6 +9,8 @@
 #   install-launcher <file> <name>   install <file> (the launcher the install script filled in) as
 #                                    ~/.local/bin/<name>, mode 755, replacing only a file that is
 #                                    an SW-Agent launcher already
+#   ensure-launcher <file> <name> <legacy-file> <receipt-base>
+#                                    upgrade a launcher only with matching prior ownership
 #   locate-claude                    print the path of Claude Code's claude command (exit 3 when
 #                                    there is none)
 #   claude <args>...                 run that claude with <args>; its output and exit code pass
@@ -102,42 +104,65 @@ case $command in
     ;;
   install-launcher|ensure-launcher)
     expected=2
-    [ "$command" = ensure-launcher ] && expected=3
+    [ "$command" = ensure-launcher ] && expected=4
     [ $# -eq "$expected" ] || die "invalid arguments for $command"
     source_file=$1
     check_launcher "$2"
     [ -f "$source_file" ] || die "no launcher at $source_file"
     bin_dir="$HOME/.local/bin"
     target="$bin_dir/$2"
-    receipt="$bin_dir/.$2.sw-agent.sha256"
     mkdir -p "$bin_dir" || die "cannot create $bin_dir"
-    if [ -e "$receipt" ] || [ -L "$receipt" ]; then
-      [ ! -L "$receipt" ] && [ -f "$receipt" ] || die "$receipt is not a regular file"
-    fi
 
     hash_file() { sha256sum -- "$1" | cut -d' ' -f1; }
-    if [ "$command" = ensure-launcher ] && [ -f "$target" ]; then
-      if ! cmp -s "$source_file" "$target"; then
-        recorded=
-        if [ -f "$receipt" ] && [ ! -L "$receipt" ]; then
-          IFS= read -r recorded < "$receipt"
+    if [ "$command" = ensure-launcher ]; then
+      # A receipt is scoped to this Windows data root, WSL distro and user ID.
+      receipt="$4.$(id -u).sha256"
+      if [ -e "$receipt" ] || [ -L "$receipt" ]; then
+        [ ! -L "$receipt" ] && [ -f "$receipt" ] || die "$receipt is not a regular file"
+      fi
+      replace_launcher=yes
+      recorded=
+      if [ -f "$receipt" ]; then IFS= read -r recorded < "$receipt"; fi
+      hash=$(hash_file "$source_file")
+      [ -n "$hash" ] || die "cannot hash $source_file"
+      if [ -f "$target" ]; then
+        if cmp -s "$source_file" "$target"; then
+          if [ -x "$target" ]; then
+            [ "$recorded" != "$hash" ] || exit 0
+            replace_launcher=no
+          fi
+        else
+          # Earlier dev installers record the exact launcher source in their cache.
+          current=$(hash_file "$target")
+          if [ -z "$current" ] || { [ "$recorded" != "$current" ] && ! { [ -f "$3" ] && cmp -s "$3" "$target"; }; }; then
+            die "$target differs from this installation's launcher"
+          fi
         fi
-        # Earlier versions of dev-install record the exact launcher source in their cache.
-        current=$(hash_file "$target")
-        if [ -z "$current" ] || { [ "$recorded" != "$current" ] && ! cmp -s "$3" "$target"; }; then
-          die "$target differs from this installation's launcher"
-        fi
+      fi
+      marker=$(mktemp "$receipt.new.XXXXXXXX") || die "cannot stage $receipt"
+      if ! printf '%s\n' "$hash" > "$marker"; then
+        rm -f "$marker"
+        die "cannot stage $receipt"
+      fi
+      if [ "$replace_launcher" = no ]; then
+        mv -fT "$marker" "$receipt" || { rm -f "$marker"; die "cannot write $receipt"; }
+        exit 0
       fi
     fi
 
-    temp=$(mktemp "$bin_dir/.$2.new.XXXXXXXX") || die "cannot stage $target"
-    marker=$(mktemp "$bin_dir/.$2.receipt.XXXXXXXX") || { rm -f "$temp"; die "cannot stage $receipt"; }
-    hash=$(hash_file "$source_file")
-    [ -n "$hash" ] && printf '%s\n' "$hash" > "$marker" &&
-      cp "$source_file" "$temp" && chmod 755 "$temp" && mv -f "$temp" "$target" && mv -f "$marker" "$receipt" || {
-      rm -f "$temp" "$marker"
-      die "cannot write $target and its ownership receipt"
+    temp=$(mktemp "$bin_dir/.$2.new.XXXXXXXX") || {
+      [ -z "${marker:-}" ] || rm -f "$marker"
+      die "cannot stage $target"
     }
+    if ! { cp "$source_file" "$temp" && chmod 755 "$temp" && mv -fT "$temp" "$target"; }; then
+      rm -f "$temp"
+      [ -z "${marker:-}" ] || rm -f "$marker"
+      die "cannot write $target"
+    fi
+    if [ -n "${marker:-}" ] && ! mv -fT "$marker" "$receipt"; then
+      rm -f "$marker"
+      die "cannot write $receipt"
+    fi
     printf '%s\n' "$target"
     ;;
   init-codex-test-home)
@@ -160,6 +185,6 @@ case $command in
     exec "$exe" "$@"
     ;;
   *)
-    die "usage: dev-install-wsl.sh [--config-dir <dir> | --codex-home <dir>] init-codex-test-home | check-launcher <name> | install-launcher <file> <name> | locate-claude | locate-codex | claude <args>... | codex <args>..."
+    die "usage: dev-install-wsl.sh [--config-dir <dir> | --codex-home <dir>] init-codex-test-home | check-launcher <name> | install-launcher <file> <name> | ensure-launcher <file> <name> <legacy-file> <receipt-base> | locate-claude | locate-codex | claude <args>... | codex <args>..."
     ;;
 esac

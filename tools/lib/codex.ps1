@@ -17,11 +17,12 @@ function Find-WindowsCodex {
 }
 
 function Invoke-Codex($Side, [string[]] $Arguments) {
+    $deadline = if ($Side.ContainsKey('Deadline')) { $Side.Deadline } else { [datetime]::MaxValue }
     $result = if ($Side['Distro']) {
-        Invoke-Wsl $Side.Distro ($Side.Prefix + @('codex') + $Arguments)
+        Invoke-Wsl $Side.Distro ($Side.Prefix + @('codex') + $Arguments) -Deadline $deadline
     }
     else {
-        Invoke-Process -FilePath $Side.Exe -Arguments ($Side.Arguments + $Arguments) -Environment $Side.Environment -WorkingDirectory $Side['WorkingDirectory']
+        Invoke-Process -FilePath $Side.Exe -Arguments ($Side.Arguments + $Arguments) -Environment $Side.Environment -WorkingDirectory $Side['WorkingDirectory'] -Deadline $deadline
     }
     if ($result.ExitCode -ne 0) {
         throw "'codex $($Arguments -join ' ')' failed (exit $($result.ExitCode)): $(Format-ProcessOutput $result)"
