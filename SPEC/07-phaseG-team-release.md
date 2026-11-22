@@ -2,6 +2,8 @@
 
 Phase G release decisions agreed on 2026-11-22. See the [distribution design](../docs/DESIGN.md#18-distribution) and [Phase G acceptance](../docs/DESIGN.md#phase-g--team-release).
 
+The [local candidate verification record](../docs/reviews/2026-11-22-phase-g-verification.md) tracks the evidence and outstanding release gates.
+
 ## G1. First-run client chooser
 
 At the end of an interactive first install, start the tray and open **Agent setup**. SolidWorks may be closed. Show the available Claude Code and Codex installations grouped by Windows and by WSL distro. Let the teammate select each client and environment independently before registering the SW-Agent plugin. They can also close the chooser and return to it from the tray later.
