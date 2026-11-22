@@ -202,7 +202,7 @@ public sealed partial class KnowledgeUpdateTests
         var pin = AddPin(feed);
         await using var bridge = await StartAsync(feed, pin);
         var job = Stopwatch.StartNew();
-        var sleep = bridge.CallAsync("test_sleep", new { seconds = 60 });
+        var sleep = bridge.CallWithHintsAsync("test_sleep", new { seconds = 60 });
         await using var lookups = await bridge.OpenSessionAsync();
         var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(15);
         while ((await lookups.CallAsync("sw_status")).Result["running"]?["tool"]?.GetValue<string>() != "test_sleep")
@@ -226,7 +226,7 @@ public sealed partial class KnowledgeUpdateTests
             Assert.False(error, result.ToJsonString());
             Assert.True(clock.Elapsed < TimeSpan.FromSeconds(1), $"{name} took {clock.Elapsed.TotalMilliseconds:F1} ms");
         }
-        var (reply, errorResult) = await sleep;
+        var (reply, errorResult, hints) = await sleep;
         Assert.False(errorResult, reply.ToJsonString());
         var id = reply["id"]?.GetValue<string>();
         while (reply["pending"]?.GetValue<bool>() == true)
@@ -234,10 +234,11 @@ public sealed partial class KnowledgeUpdateTests
             Assert.True(job.Elapsed < TimeSpan.FromSeconds(85), "The long job did not finish.");
             Assert.NotNull(id);
             await Task.Delay(400, Ct);
-            (reply, errorResult) = await bridge.CallAsync("sw_change", new { id });
+            (reply, errorResult, hints) = await bridge.CallWithHintsAsync("sw_change", new { id });
             Assert.False(errorResult, reply.ToJsonString());
         }
         Assert.True(job.Elapsed >= TimeSpan.FromSeconds(59), "The 60-second test job ended prematurely.");
+        Assert.Contains(hints, hint => hint.Contains("SolidWorks took longer than expected", StringComparison.Ordinal));
     }
 
     [Fact]
