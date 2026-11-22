@@ -83,7 +83,9 @@ Write-TextFile (Join-Path $manifestDir 'marketplace.json') '{"name":"f4-unrelate
 $unrelatedWsl = "$linuxRoot/cache/agent-setup/client-homes/unrelated-marketplace"
 Invoke-Codex $codex @('plugin', 'marketplace', 'add', $unrelatedWsl) | Out-Null
 $config = Join-Path $codexHome 'config.toml'
-[IO.File]::AppendAllText($config, "`n[tui]`nstatus_line = [`"model`"]`n")
+if ([IO.File]::ReadAllText($config) -notmatch '(?m)^\[tui\]$') {
+    [IO.File]::AppendAllText($config, "`n[tui]`nstatus_line = [`"model`"]`n")
+}
 $launcher = Invoke-Wsl $Distro @('sh', '-c', 'sha256sum "$HOME/.local/bin/$1"', 'sw-agent-test', "sw-agent-shim-$Instance")
 if ($launcher.ExitCode -ne 0) { throw (Format-ProcessOutput $launcher) }
 

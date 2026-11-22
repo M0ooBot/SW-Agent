@@ -2,6 +2,7 @@ using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SwAgent.Core.Ipc;
 using SwAgent.Host.Documents;
+using SwAgent.Internal;
 using SwAgent.Win32.Files;
 
 namespace SwAgent.Host.Jobs;
@@ -49,7 +50,7 @@ internal sealed record LivePartRebuildBackup(LivePartState State, WriteFileState
                         throw new IOException("The pending native copy differs from the approved live content.");
                     if (LivePartWritePreflight.ReadFile(working) != staged)
                         throw new IOException("The private working part changed during open.");
-                    if (!model.ForceRebuild3(true))
+                    if (!KitMeasurements.Measure(nameof(model.ForceRebuild3), () => model.ForceRebuild3(true)))
                         throw new IOException("SolidWorks failed to rebuild the private working part.");
                     rebuilt = LivePartState.Capture(model, dimension, cancel, compareStrict: LivePartWritePreflight.StableRelease);
                     if (!before.Baseline.SameNativeContent(rebuilt))

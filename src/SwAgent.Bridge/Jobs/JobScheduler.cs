@@ -74,6 +74,8 @@ internal sealed class JobScheduler : IDisposable
     /// <summary>Raised when a job is queued, dispatched or finished (for <c>status.json</c> and the recycle check), outside the lock.</summary>
     public event Action? Changed;
 
+    public event Action<Job>? WorkerCompleted;
+
     /// <summary>A finished hidden-document handoff that left the document read-only.</summary>
     public event Action<JobFinding>? ReadOnlyHandoff;
 
@@ -341,15 +343,19 @@ internal sealed class JobScheduler : IDisposable
 
     private void OnPhase(PhaseMessage message)
     {
+        bool changed;
         lock (_gate)
         {
-            if (_running is { } job && job.Id == message.JobId && !job.IsDone)
+            changed = _running is { } job && job.Id == message.JobId && !job.IsDone;
+            if (changed)
             {
-                job.EnterPhase(message.Phase, _time.GetUtcNow(), message.CallbackError);
-                return;
+                _running!.EnterPhase(message.Phase, _time.GetUtcNow(), message.CallbackError);
             }
         }
-        _log.Event("job.strayPhase", $"{message.JobId} {message.Phase}: not the running job");
+        if (changed)
+            RaiseChanged();
+        else
+            _log.Event("job.strayPhase", $"{message.JobId} {message.Phase}: not the running job");
     }
 
     private void OnProgress(ProgressMessage message)
@@ -400,6 +406,7 @@ internal sealed class JobScheduler : IDisposable
         Pump();
         RaiseChanged();
         AnnounceReadOnlyHandoffs((message.Findings ?? []).Concat(job.Findings));
+        WorkerCompleted?.Invoke(job);
     }
 
     private void OnWorkerEnded(WorkerEnd end)

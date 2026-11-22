@@ -13,6 +13,7 @@ using SwAgent.Host.Logging;
 using SwAgent.Host.Query;
 using SwAgent.Host.Sta;
 using SwAgent.Host.Verification;
+using SwAgent.Internal;
 
 namespace SwAgent.Host.Jobs;
 
@@ -1109,19 +1110,24 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         var outcome = await OnStaAsync(execute).ConfigureAwait(false);
         ReportLost(outcome);
         if (outcome.Error is { } error)
-            return Failed(run, error, new JobTiming(0, outcome.RunMs, 0, total.ElapsedMilliseconds));
+            return Failed(run, error, outcome.Timing(0, 0, total.ElapsedMilliseconds));
 
         services.Send(new PhaseMessage(run.JobId, JobPhase.Serialising));
         var serialise = Stopwatch.StartNew();
         var full = (JsonObject)outcome.Value!;
         var shaped = ResultShaper.Shape(full);
         string? fullPath = null;
+        int? rawCharacters = null;
         if (shaped.Truncated)
-            fullPath = await WriteFullResultAsync(run, full.ToJsonString(ResultJson.Options)).ConfigureAwait(false);
+        {
+            var fullText = full.ToJsonString(ResultJson.Options);
+            rawCharacters = fullText.Length;
+            fullPath = await WriteFullResultAsync(run, fullText).ConfigureAwait(false);
+        }
         var value = ToElement(shaped.Value);
-        var timing = new JobTiming(0, outcome.RunMs, serialise.ElapsedMilliseconds, total.ElapsedMilliseconds);
+        var timing = outcome.Timing(0, serialise.ElapsedMilliseconds, total.ElapsedMilliseconds);
         services.Log.Event("job.done", $"{run.JobId} {run.Tool ?? run.Kind.ToString()} run={outcome.RunMs}ms total={timing.TotalMs}ms truncated={shaped.Truncated}");
-        return ResultMessage.Success(run.JobId, value, timing, fullPath);
+        return ResultMessage.Success(run.JobId, value, timing, fullPath) with { OriginalResultCharacters = rawCharacters };
     }
 
 #if HOLD_OFF_PROBE
@@ -1673,9 +1679,9 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         }
         ReportLost(outcome);
         if (outcome.Error is { } error)
-            return Failed(run, error, new JobTiming(compileMs, outcome.RunMs, outcome.SerialiseMs, total.ElapsedMilliseconds));
+            return Failed(run, error, outcome.Timing(compileMs, outcome.SerialiseMs, total.ElapsedMilliseconds));
 
-        var timing = new JobTiming(compileMs, outcome.RunMs, outcome.SerialiseMs, total.ElapsedMilliseconds);
+        var timing = outcome.Timing(compileMs, outcome.SerialiseMs, total.ElapsedMilliseconds);
         if (isScript)
         {
             // The bounded, verified JSON travels to the bridge, where the final envelope and
@@ -1686,10 +1692,15 @@ internal sealed partial class JobRunner(JobRunnerServices services)
 
         var shaped = ResultShaper.ShapeQuery(outcome.Value);
         string? fullPath = null;
+        int? rawCharacters = null;
         if (shaped.Truncated)
-            fullPath = await WriteFullResultAsync(run, ToText(outcome.Value)).ConfigureAwait(false);
+        {
+            var fullText = ToText(outcome.Value);
+            rawCharacters = fullText.Length;
+            fullPath = await WriteFullResultAsync(run, fullText).ConfigureAwait(false);
+        }
         services.Log.Event("job.done", $"{run.JobId} {subject} compile={compileMs}ms run={outcome.RunMs}ms serialise={outcome.SerialiseMs}ms total={timing.TotalMs}ms truncated={shaped.Truncated}");
-        return ResultMessage.Success(run.JobId, ToElement(shaped.Value), timing, fullPath);
+        return ResultMessage.Success(run.JobId, ToElement(shaped.Value), timing, fullPath) with { OriginalResultCharacters = rawCharacters };
     }
 
     // The script and its verification run synchronously on the worker STA.
@@ -1925,9 +1936,14 @@ internal sealed partial class JobRunner(JobRunnerServices services)
     {
         try
         {
-            return await services.Sta.RunAsync(() => services.ReplayRunning?.Invoke() == true
-                ? Outcome.Failed(new JobError(ErrorCode.SwBusy, ReplayRunningMessage), 0)
-                : execute()).ConfigureAwait(false);
+            return await services.Sta.RunAsync(() =>
+            {
+                if (services.ReplayRunning?.Invoke() == true)
+                    return Outcome.Failed(new JobError(ErrorCode.SwBusy, ReplayRunningMessage), 0);
+                using var measurements = new KitMeasurements();
+                var outcome = execute();
+                return outcome with { SlowMember = measurements.SlowMember, SlowMemberMs = measurements.SlowMemberMs };
+            }).ConfigureAwait(false);
         }
         catch (ObjectDisposedException)
         {
@@ -1972,6 +1988,15 @@ internal sealed partial class JobRunner(JobRunnerServices services)
     /// <summary>What running a job on the STA thread gave: a value or an error, and where the time went.</summary>
     private sealed record Outcome(JsonNode? Value, JobError? Error, long RunMs, long SerialiseMs, AttachedInstance? LostInstance)
     {
+        public string? SlowMember { get; init; }
+        public long? SlowMemberMs { get; init; }
+
+        internal JobTiming Timing(long compileMs, long serialiseMs, long totalMs) => new(compileMs, RunMs, serialiseMs, totalMs)
+        {
+            SlowMember = SlowMember,
+            SlowMemberMs = SlowMemberMs,
+        };
+
         public static Outcome Failed(JobError error, long runMs, AttachedInstance? lost = null, long serialiseMs = 0) => new(null, error, runMs, serialiseMs, lost);
     }
 }

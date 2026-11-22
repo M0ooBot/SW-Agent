@@ -20,7 +20,8 @@ public sealed record MonitorSlot(string Slot, string State, MonitorActivity? Run
 
 /// <summary>A worker job currently using a slot.</summary>
 public sealed record MonitorActivity(string JobId, string Tool, string Stage, DateTimeOffset Since,
-    string? SessionId, string? SessionLabel, MonitorService? Service);
+    string? SessionId, string? SessionLabel, MonitorService? Service, string? WorkerJobId = null,
+    string? ChangeId = null);
 
 /// <summary>Metadata for an admitted write or a pending confirmation.</summary>
 public sealed record MonitorWrite(string ChangeId, string? SessionId, string Agent, string Stage, DateTimeOffset Since,
@@ -36,11 +37,14 @@ public sealed record MonitorCall(DateTimeOffset StartedAt, DateTimeOffset Time, 
     long? CompileMs = null, long? SolidWorksMs = null, long? SerialiseMs = null, long? WorkerMs = null,
     int? EstimatedTokens = null, long? Turn = null, long? TurnElapsedMs = null, long? EstimatedIdleMs = null,
     MonitorService? Service = null, string? SlowMember = null, long? SlowMemberMs = null,
-    IReadOnlyList<string>? Flags = null, string? CallId = null, int? OriginalResultCharacters = null);
+    IReadOnlyList<string>? Flags = null, string? CallId = null, int? OriginalResultCharacters = null,
+    string? JobSessionId = null, string? WorkerJobId = null, string? WorkerTool = null, bool IsWorkerObservation = false,
+    string? ChangeId = null);
 
 /// <summary>A measured observation surfaced as a flag.</summary>
 public sealed record MonitorFlag(string Code, DateTimeOffset Time, string? SessionId = null, string? Tool = null,
-    string? JobId = null, string? CallId = null, string? Message = null, string? Slot = null, long? Turn = null);
+    string? JobId = null, string? CallId = null, string? Message = null, string? Slot = null, long? Turn = null,
+    string? Client = null, string? SourceId = null);
 
 /// <summary>JSON metadata for the monitor pipe.</summary>
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]

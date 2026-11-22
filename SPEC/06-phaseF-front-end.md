@@ -22,6 +22,25 @@ Count the third consecutive qualifying read. Exclude status polling and cancella
 
 Keep queue waits and outstanding confirmations visible to the user. Raise the confirmation flag when the timer crosses its threshold, even if nobody makes another call. The direct-COM advisory already has a delivery path in the shell hook. Ingest its metadata for the monitor and retain unknown session attribution when the hook supplies only client and tool.
 
+The bridge reads `monitor.json` from the instance data root at startup. Overrides are optional. An invalid field falls back to its own default and is logged. A malformed file or unsupported schema uses the defaults. For example, this file shows the supported fields and default values:
+
+```json
+{
+  "schema": 1,
+  "slowSolidWorksMs": 2000,
+  "bigResultTokens": 5000,
+  "repeatedReads": 3,
+  "smallStepMinimumCalls": 5,
+  "idleToToolRatio": 3,
+  "failedAttempts": 3,
+  "queueWaitMs": 1000,
+  "confirmationWaitMs": 30000,
+  "directComEnabled": true
+}
+```
+
+`directComEnabled` controls live ingestion by the bridge. The shim still emits its advisory and retains metadata for the timing report.
+
 **Acceptance.** With a controlled clock, check each threshold immediately below, at, and above its boundary. Trigger a flag twice in one turn, once in a second session, and again after a turn boundary. Exercise repeated polling, a failing tool that eventually succeeds, multiple concurrent calls, a large cut result, and a direct-COM advisory. Compare the hint, event and timing report. Check that an unattributed hook event stays unattributed.
 
 ## F3. Monitor, terminal profile and notifications
@@ -51,3 +70,9 @@ Offer setup, refresh, and removal of the SW-Agent plugin for Claude Code and Cod
 ## Build and review order
 
 Agree on the observation and status contracts in F1 first. The coordinator can then assign flags, the monitor and terminal profile, and tray integration to Sol builders with separate file ownership. Registration and notification work can be developed independently of monitor rendering. Each implementation batch gets a fresh Sol reviewer. The coordinator verifies fixes and records which acceptance cases ran on Windows, in WSL and with real clients before integrating on the Phase F branch.
+
+## Windows acceptance record, 2026-11-22
+
+**F4, four fresh client sessions.** On Windows and Ubuntu, an isolated Debug dev install skipped registration and WSL provisioning. The actual tray window set up Claude Code and Codex on both platforms. Fresh client sessions on all four targets called `sw_status`. A registration-skipped dev update retained the targets. After tray Refresh, four fresh sessions resolved the updated 2.1.0 skill. Claude's local model fixture requested the skill through the client, and the Codex app-server probe read the skill selected by its discovery API. Client registration, sessions, shim and bridge were real. [Tray test](../tools/test-agent-setup.ps1) · [Session probe](../tools/test-agent-setup-session.py)
+
+Selective removal of Ubuntu Codex preserved Ubuntu Claude, its launcher and unrelated configuration. Tests covered a missing CLI, a failed target followed by a successful one, retry, repeated removal, changed launchers, foreign owners, symbolic links, and process timeouts on Windows and Ubuntu. [Failure cases](../tools/test-agent-setup-failures.ps1) · [Launcher checks](../tools/test-agent-setup-launcher.sh)

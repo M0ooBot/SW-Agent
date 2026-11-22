@@ -85,7 +85,9 @@ internal static partial class KitReader
         // GetDocumentDependencies2(document, traverse, search, addReadOnlyInfo): a flat array
         // alternating name, path. Read without opening the file (SW-Macro-Database reading/01).
         runtime.Cancel.ThrowIfCancellationRequested();
-        var flat = ComObjects.AsStrings(runtime.App.GetDocumentDependencies2(file, traverse == Traverse.All, search, false));
+        var app = runtime.App;
+        var flat = ComObjects.AsStrings(KitMeasurements.Measure(nameof(app.GetDocumentDependencies2),
+            () => app.GetDocumentDependencies2(file, traverse == Traverse.All, search, false)));
         var rows = new List<RefInfo>(flat.Length / 2);
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         for (var i = 0; i + 1 < flat.Length; i += 2)
@@ -109,7 +111,7 @@ internal static partial class KitReader
 
     public static IReadOnlyList<FeatureInfo> FeatureTree(SwPath path, string? filter)
     {
-        var rows = WithDocument(path, WalkFeatures);
+        var rows = WithDocument(path, (doc, runtime) => KitMeasurements.Measure(nameof(FeatureTree), () => WalkFeatures(doc, runtime)));
         if (string.IsNullOrEmpty(filter))
             return rows;
         return [.. rows.Where(r => r.Name.Contains(filter, StringComparison.OrdinalIgnoreCase) || r.Type.Contains(filter, StringComparison.OrdinalIgnoreCase))];

@@ -16,8 +16,10 @@ from threading import Thread
 
 
 def codex_status(command, home, cwd, expected_skill):
-    env = os.environ | {"CODEX_HOME": str(home), "OPENAI_BASE_URL": "http://127.0.0.1:9"}
-    with subprocess.Popen([*command, "app-server", "--listen", "stdio://"], cwd=cwd,
+    env = os.environ | {"CODEX_HOME": str(home)}
+    options = ["-c", 'model_provider="f4_local"', "-c", 'model_providers.f4_local.name="F4 fixture"',
+               "-c", 'model_providers.f4_local.base_url="http://127.0.0.1:9"']
+    with subprocess.Popen([*command, *options, "app-server", "--listen", "stdio://"], cwd=cwd,
                           env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           text=True, encoding="utf-8") as client:
         lines = Queue()

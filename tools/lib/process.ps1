@@ -9,6 +9,29 @@ function ConvertTo-CommandLineArgument([string] $Argument) {
     '"' + ($Argument -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"'
 }
 
+# Cancel the process and any child CLI. Windows PowerShell/.NET Framework Process.Kill only
+# stops the immediate process (an npm wrapper can have a CLI child writing client settings).
+function Stop-ProcessTree($Process) {
+    if ($Process.HasExited) { return }
+    $stop = New-Object System.Diagnostics.ProcessStartInfo
+    $stop.FileName = Join-Path ([Environment]::SystemDirectory) 'taskkill.exe'
+    $stop.Arguments = "/F /T /PID $($Process.Id)"
+    $stop.UseShellExecute = $false
+    $stop.CreateNoWindow = $true
+    $stop.RedirectStandardOutput = $true
+    $stop.RedirectStandardError = $true
+    try {
+        $killer = [System.Diagnostics.Process]::Start($stop)
+        try {
+            if (-not $killer.WaitForExit(2000)) { $killer.Kill() }
+        }
+        finally { $killer.Dispose() }
+    }
+    finally {
+        if (-not $Process.HasExited) { $Process.Kill() }
+    }
+}
+
 # Runs a program and returns its exit code, stdout and stderr; -InputText is written to its stdin
 # as UTF-8, which is then closed.
 function Invoke-Process {
@@ -48,7 +71,7 @@ function Invoke-Process {
         else {
             $milliseconds = [Math]::Max(0, ($Deadline - [datetime]::UtcNow).TotalMilliseconds)
             if (-not $process.WaitForExit([int] $milliseconds)) {
-                try { $process.Kill() } catch [InvalidOperationException] { }
+                try { Stop-ProcessTree $process } catch [InvalidOperationException] { }
                 throw "$FilePath timed out. Retry this target to complete its registration."
             }
             # After exit, a descendant may still hold one of the inherited handles.
@@ -73,6 +96,13 @@ function Invoke-Wsl {
         [datetime] $Deadline = [datetime]::MaxValue,
         $InputText = $null  # untyped: a [string] parameter would turn null into ''
     )
+    if ($Deadline -ne [datetime]::MaxValue) {
+        # Stop Linux commands as a group even if a CLI forks. Fall back to the
+        # outer WSL process deadline on minimal distributions without timeout.
+        $seconds = [Math]::Max(1, [Math]::Floor(($Deadline - [datetime]::UtcNow).TotalSeconds) - 1)
+        $Command = @('sh', '-c', 'if command -v timeout >/dev/null 2>&1; then limit=$1; shift; exec timeout -k 1 "$limit" "$@"; fi; shift; exec "$@"',
+            'sw-agent-deadline', [string] $seconds) + $Command
+    }
     Invoke-Process -FilePath 'wsl.exe' -Arguments (@('-d', $Distro, '--exec') + $Command) -Environment @{ WSL_UTF8 = '1' } -Deadline $Deadline -InputText $InputText
 }
 

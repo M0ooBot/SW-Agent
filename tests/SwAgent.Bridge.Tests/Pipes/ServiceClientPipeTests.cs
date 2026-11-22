@@ -200,6 +200,20 @@ public sealed class ServiceClientPipeTests
         Assert.False(record.UndoAvailable);
         var duplicate = await RequestAsync(service, submission, Ct);
         Assert.Equal(outcome.GetRawText(), duplicate.GetProperty("outcome").GetRawText());
+        if (mode == "ok")
+        {
+            await FakeWorkers.Until(() => bridge.Host.Observations.Snapshot("test").Calls!.Count(
+                call => call.JobId == jobId.Value && call.IsWorkerObservation) == 2, TimeSpan.FromSeconds(5), "attributed capture worker spans");
+            var calls = bridge.Host.Observations.Snapshot("test").Calls!.Where(call => call.JobId == jobId.Value).ToArray();
+            var spans = calls.Where(call => call.IsWorkerObservation).ToArray();
+            Assert.Equal(2, spans.Select(span => span.WorkerJobId).Distinct().Count());
+            Assert.All(spans, span =>
+            {
+                Assert.Equal(new MonitorService(registration.Name, "study-001", "agent-session", jobId.Value), span.Service);
+                Assert.Equal(changeId, span.ChangeId);
+            });
+            Assert.All(calls.Where(call => !call.IsWorkerObservation), call => Assert.Null(call.WorkerMs));
+        }
     }
 
     [Theory]
@@ -393,6 +407,16 @@ public sealed class ServiceClientPipeTests
                 var pendingId = JobId.Parse(pending.GetProperty("id").GetString()!);
                 await FakeWorkers.Until(() => bridge.Host.StudyChanges.SlotStatus?.Service?.BridgeJobId == pendingId.Value,
                     TimeSpan.FromSeconds(10), "the study-only write to become active");
+                await using (var monitor = await MonitorPipeTests.ConnectAsync(bridge))
+                using (var reader = new StreamReader(monitor, leaveOpen: true))
+                {
+                    var state = await MonitorPipeTests.ReadAsync(reader);
+                    while (state.State?.Slots[1].Running?.JobId != pendingId.Value)
+                        state = await MonitorPipeTests.ReadAsync(reader);
+                    var running = Assert.IsType<MonitorActivity>(state.State.Slots[1].Running);
+                    Assert.Equal("agent-session", running.SessionId);
+                    Assert.Equal(new MonitorService(registration.Name, "study-001", "agent-session", pendingId.Value), running.Service);
+                }
                 await using var agent = await bridge.ConnectAsync();
                 var (status, error) = await agent.CallAsync("sw_status");
                 Assert.False(error);

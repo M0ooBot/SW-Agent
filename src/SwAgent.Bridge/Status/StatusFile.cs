@@ -38,6 +38,8 @@ internal sealed record StatusView(
     public HeldWrite? WriteChange { get; init; }
 
     public HeldWrite? StudyWriteChange { get; init; }
+
+    public MonitorState? Observation { get; init; }
 }
 
 /// <summary>
@@ -61,6 +63,7 @@ internal sealed class StatusFile : IDisposable
     private readonly IBridgeLog _log;
     private readonly TimeProvider _time;
     private readonly ITimer _timer;
+    private readonly ITimer _heartbeat;
     private bool _dirty;
     private bool _scheduled;
     private bool _writing;
@@ -81,6 +84,8 @@ internal sealed class StatusFile : IDisposable
         _log = log ?? throw new ArgumentNullException(nameof(log));
         _time = time ?? throw new ArgumentNullException(nameof(time));
         _timer = time.CreateTimer(_ => OnTimer(), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        var heartbeatInterval = TimeSpan.FromSeconds(9);
+        _heartbeat = time.CreateTimer(_ => Changed(), null, heartbeatInterval, heartbeatInterval);
         _lastWrite = time.GetTimestamp() - (long)(MinInterval.TotalSeconds * time.TimestampFrequency);
     }
 
@@ -142,6 +147,7 @@ internal sealed class StatusFile : IDisposable
         lock (_gate)
             _stopped = true;
         _timer.Dispose();
+        _heartbeat.Dispose();
     }
 
     /// <summary>The file's contents for a view.</summary>
@@ -197,10 +203,10 @@ internal sealed class StatusFile : IDisposable
             ["writeChange"] = view.WriteChange?.ToJson(),
             ["studyWriteChange"] = view.StudyWriteChange?.ToJson(),
             ["running"] = runningFields,
-            ["pendingConfirmation"] = null,
-            ["currentWrite"] = null,
+            ["pendingConfirmation"] = !view.Stopped && view.Observation?.PendingConfirmations is { Count: > 0 } pending ? WriteJson(pending[0]) : null,
+            ["currentWrite"] = view.Stopped ? null : WriteJson(view.Observation?.Slots.Select(s => s.CurrentWrite).OfType<MonitorWrite>().FirstOrDefault()),
             ["lastCallAt"] = view.LastCallAt is { } last ? Time(last) : null,
-            ["flags"] = 0,
+            ["flags"] = view.Observation?.FlagCount ?? 0,
             ["sessions"] = new JsonObject { ["agent"] = view.Stopped ? 0 : view.AgentSessions },
             ["knowledge"] = new JsonObject { ["version"] = view.KnowledgeVersion, ["pending"] = view.KnowledgePending },
         };
@@ -291,4 +297,22 @@ internal sealed class StatusFile : IDisposable
     }
 
     private static string Time(DateTimeOffset time) => time.ToString("O", CultureInfo.InvariantCulture);
+
+    private static JsonObject? WriteJson(MonitorWrite? write)
+    {
+        if (write is null)
+            return null;
+        var result = new JsonObject
+        {
+            ["changeId"] = write.ChangeId, ["session"] = write.SessionId, ["agent"] = write.Agent,
+            ["stage"] = write.Stage, ["since"] = Time(write.Since), ["slot"] = write.Slot,
+        };
+        if (write.Service is { } service)
+            result["service"] = new JsonObject
+            {
+                ["client"] = service.Client, ["studyId"] = service.StudyId,
+                ["initiatingSessionId"] = service.InitiatingSessionId, ["jobId"] = service.JobId,
+            };
+        return result;
+    }
 }
