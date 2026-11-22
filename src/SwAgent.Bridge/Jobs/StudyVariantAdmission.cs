@@ -88,8 +88,8 @@ internal sealed class StudyVariantAdmission(ChangeHistory changes, ChangeHistory
             changes.Advance(changeId, ChangeStage.Queued, ChangeStage.Preflight);
             changes.Advance(changeId, ChangeStage.Preflight, ChangeStage.Backup, approval: payload);
             changes.Advance(changeId, ChangeStage.Backup, ChangeStage.Acting);
-            return await DispatchAsync(slot, owner, StudyVariantRequest.Tool, payload, id, CadDeadline, token, changeId,
-                reply => Volatile.Write(ref workerReply, reply)).ConfigureAwait(false);
+            return await DispatchAsync(slot, owner, StudyVariantRequest.Tool, payload, id, CadDeadline, changeId,
+                reply => Volatile.Write(ref workerReply, reply), token).ConfigureAwait(false);
         }, CadDeadline, cancel).ConfigureAwait(false);
 
         ChangeRecord? interrupted;
@@ -230,31 +230,32 @@ internal sealed class StudyVariantAdmission(ChangeHistory changes, ChangeHistory
             new ServiceJobAttribution(client.ServiceName, client.InitiatingSessionId, client.StudyId, id.Value), id);
 
     private async Task<ToolResult> DispatchAsync(InstanceSlot slot, ChangeOwner owner, string tool, JsonElement payload,
-        JobId id, TimeSpan deadline, CancellationToken cancel, string? changeId = null, Action<ToolResult>? workerAnswered = null)
+        JobId id, TimeSpan deadline, string changeId, Action<ToolResult> workerAnswered, CancellationToken cancel)
     {
         cancel.ThrowIfCancellationRequested();
         var timings = new JobDeadlines((int)deadline.TotalMilliseconds, ToolDispatcher.ReadToolDeadlines.OpenMs);
         var job = slot.Scheduler.Submit(new JobRequest(owner.SessionId, tool, JobKind.Tool, payload, CallerInfo.Windows,
-            timings, Service: owner.Service), id, onCompleted: null);
+            timings, Service: owner.Service, Durable: new(changeId, ServiceProtocol.RebuildStudyVariant)), id, onCompleted: null);
         using var stop = cancel.Register(() => slot.Scheduler.CancelService(id));
+        var verificationRecorded = false;
         while (!job.IsDone)
         {
             var changed = job.ChangedAsync();
-            if (changeId is not null && job.Stage == JobStage.Verifying)
+            if (!verificationRecorded && job.Stage == JobStage.Verifying)
             {
                 lock (_stages)
                 {
                     if (changes.Find(changeId)?.Stage == ChangeStage.Acting)
                         changes.Advance(changeId, ChangeStage.Acting, ChangeStage.Verifying);
                 }
-                changeId = null;
+                verificationRecorded = true;
             }
             if (!job.IsDone)
                 await changed.WaitAsync(cancel).ConfigureAwait(false);
         }
         var result = job.Result!;
         if (job.Timing is not null)
-            workerAnswered?.Invoke(result);
+            workerAnswered(result);
         return result;
     }
 

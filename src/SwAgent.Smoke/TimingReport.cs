@@ -96,7 +96,8 @@ internal static class TimingReport
             return text.ToString();
         }
 
-        text.AppendLine(CultureInfo.InvariantCulture, $"{calls.Count} calls, {calls.Min(c => c.Time):yyyy-MM-dd HH:mm} to {calls.Max(c => c.Time):yyyy-MM-dd HH:mm}");
+        var replies = calls.Where(call => !call.IsWorkerObservation).ToArray();
+        text.AppendLine(CultureInfo.InvariantCulture, $"{replies.Length} calls, {calls.Min(c => c.Time):yyyy-MM-dd HH:mm} to {calls.Max(c => c.Time):yyyy-MM-dd HH:mm}");
         text.AppendLine();
         text.AppendLine("Medians in ms. Total is per call, worker breakdowns are per job, and outcomes count replies.");
         text.Append(CultureInfo.InvariantCulture, $"{"tool",-28} {"calls",6}");
@@ -105,24 +106,26 @@ internal static class TimingReport
         text.AppendLine("  outcomes");
         foreach (var group in calls.GroupBy(c => c.JobTool ?? c.Tool).OrderBy(g => g.Key, StringComparer.Ordinal))
         {
-            text.Append(CultureInfo.InvariantCulture, $"{group.Key,-28} {group.Count(),6}");
+            var toolReplies = group.Where(call => !call.IsWorkerObservation).ToArray();
+            text.Append(CultureInfo.InvariantCulture, $"{group.Key,-28} {toolReplies.Length,6}");
             foreach (var (field, _) in Parts)
             {
                 var values = field == "totalMs"
-                    ? group.Select(c => c.TotalMs).ToList()
+                    ? toolReplies.Select(c => c.TotalMs).ToList()
                     : group.Where(call => call.Part(field) is not null)
                         .GroupBy(call => (object?)call.JobId ?? call)
-                        .Select(job => job.Max(call => call.Part(field)!.Value)).ToList();
+                        .Select(job => job.GroupBy(call => (object?)(call.WorkerJobId ?? call.JobId) ?? call)
+                            .Sum(stage => stage.Max(call => call.Part(field)!.Value))).ToList();
                 text.Append(CultureInfo.InvariantCulture, $" {(values.Count == 0 ? "-" : Median(values).ToString("0", CultureInfo.InvariantCulture)),9}");
             }
-            text.Append("  ").AppendLine(string.Join(", ", group.GroupBy(c => c.Outcome).OrderByDescending(o => o.Count()).ThenBy(o => o.Key, StringComparer.Ordinal).Select(o => $"{o.Key} {o.Count()}")));
+            text.Append("  ").AppendLine(string.Join(", ", toolReplies.GroupBy(c => c.Outcome).OrderByDescending(o => o.Count()).ThenBy(o => o.Key, StringComparer.Ordinal).Select(o => $"{o.Key} {o.Count()}")));
         }
 
-        if (slowest > 0)
+        if (slowest > 0 && replies.Length > 0)
         {
             text.AppendLine();
-            text.AppendLine(CultureInfo.InvariantCulture, $"The {Math.Min(slowest, calls.Count)} slowest calls:");
-            foreach (var call in calls.OrderByDescending(c => c.TotalMs).ThenBy(c => c.Time).Take(slowest))
+            text.AppendLine(CultureInfo.InvariantCulture, $"The {Math.Min(slowest, replies.Length)} slowest calls:");
+            foreach (var call in replies.OrderByDescending(c => c.TotalMs).ThenBy(c => c.Time).Take(slowest))
             {
                 var parts = string.Join(", ", Parts.Skip(1).Where(p => call.Part(p.Field) is not null).Select(p => $"{p.Heading} {call.Part(p.Field)}"));
                 text.AppendLine(CultureInfo.InvariantCulture, $"  {call.TotalMs,7} ms  {call.Time:yyyy-MM-dd HH:mm:ss}  {call.Label}  {call.Outcome}{(call.JobId is null ? "" : "  " + call.JobId)}{(parts.Length == 0 ? "" : "  (" + parts + ")")}");
@@ -158,7 +161,7 @@ internal static class TimingReport
 
     /// <summary>One line of the timing log.</summary>
     private sealed record Call(DateTimeOffset Time, string Tool, string? JobTool, string Outcome, long TotalMs, string? JobId,
-        Dictionary<string, long> Parts, IReadOnlyList<string> Flags)
+        Dictionary<string, long> Parts, IReadOnlyList<string> Flags, string? WorkerJobId, bool IsWorkerObservation)
     {
         public string Label => JobTool is { } jobTool ? $"{Tool} ({jobTool})" : Tool;
 
@@ -202,7 +205,10 @@ internal static class TimingReport
                 }
                 var flags = root.TryGetProperty("flags", out var values) && values.ValueKind == JsonValueKind.Array
                     ? values.EnumerateArray().Where(value => value.ValueKind == JsonValueKind.String).Select(value => value.GetString()!).ToArray() : [];
-                return new Call(at, tool.GetString()!, originatingTool, outcome, totalMs, jobId, parts, flags);
+                var workerJobId = root.TryGetProperty("workerJobId", out var worker) && worker.ValueKind == JsonValueKind.String
+                    ? worker.GetString() : null;
+                var workerRow = root.TryGetProperty("isWorkerObservation", out var isWorker) && isWorker.ValueKind == JsonValueKind.True;
+                return new Call(at, tool.GetString()!, originatingTool, outcome, totalMs, jobId, parts, flags, workerJobId, workerRow);
             }
             catch (JsonException)
             {

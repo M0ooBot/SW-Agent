@@ -122,6 +122,23 @@ public sealed class MonitorFlagTests
     }
 
     [Fact]
+    public void Durable_child_spans_flag_their_own_worker_and_queue_measurements_without_mcp_hints()
+    {
+        var detector = new MonitorFlags(new MonitorSettings());
+        var worker = Row() with { JobId = "parent", WorkerJobId = "act", IsWorkerObservation = true,
+            Turn = null, SolidWorksMs = 2001, QueueWaitMs = 1001 };
+        var act = detector.OnCall(new CallObservation(worker, "read", 30_000));
+        var verify = detector.OnCall(new CallObservation(worker with { WorkerJobId = "verify" }, "read", 30_000));
+        Assert.All(new[] { act, verify }, result =>
+        {
+            Assert.Equal(2, result.Flags.Count);
+            Assert.Contains(result.Flags, flag => flag.Code == MonitorFlags.SlowSolidWorks);
+            Assert.Contains(result.Flags, flag => flag.Code == MonitorFlags.QueueWait);
+            Assert.Empty(result.Hints);
+        });
+    }
+
+    [Fact]
     public void Confirmation_timer_and_shell_metadata_create_standalone_flags_without_a_tool_call()
     {
         using var folder = new TempFolder();

@@ -30,7 +30,7 @@ internal sealed class MonitorFlags(MonitorSettings settings)
         var flags = new List<MonitorFlag>();
         var hints = new List<string>();
         var pending = call.Outcome == "pending";
-        var ignored = call.Tool is "sw_status" or "sw_cancel" or "sw_changes_list" or "api_status";
+        var ignored = !call.IsWorkerObservation && call.Tool is ("sw_status" or "sw_cancel" or "sw_changes_list" or "api_status");
         var poll = call.Tool == "sw_change";
         if (ignored)
             return new(flags, hints);
@@ -43,7 +43,8 @@ internal sealed class MonitorFlags(MonitorSettings settings)
             Raise(SlowSolidWorks, $"SolidWorks took longer than expected.{member} Try a faster Kit operation or a narrower API call.");
         }
 
-        if (!pending && (job is null || !job.FinalObserved) && observation.OriginalResultCharacters > settings.BigResultTokens * 4L)
+        if (!call.IsWorkerObservation && !pending && (job is null || !job.FinalObserved) &&
+            observation.OriginalResultCharacters > settings.BigResultTokens * 4L)
             Raise(BigResult, "This result is large. Try detail: summary, a filter, or a query that returns only the needed fields.");
 
         if (call.QueueWaitMs > settings.QueueWaitMs && (job is null || !job.QueueFlagged))
@@ -64,7 +65,7 @@ internal sealed class MonitorFlags(MonitorSettings settings)
                 CountFailure(effectiveTool);
         }
 
-        if (job is not null && !pending)
+        if (job is not null && !pending && !call.IsWorkerObservation)
             job.FinalObserved = true;
         return new(flags, hints);
 
@@ -139,7 +140,7 @@ internal sealed class MonitorFlags(MonitorSettings settings)
 
     private JobFlags? JobFor(MonitorCall call)
     {
-        if (call.JobId is not { } id)
+        if ((call.IsWorkerObservation ? call.WorkerJobId : call.JobId) is not { } id)
             return null;
         if (!_jobs.TryGetValue(id, out var job))
             _jobs[id] = job = new JobFlags();

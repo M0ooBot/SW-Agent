@@ -260,7 +260,8 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                     {
                         var route = await RunJobAsync(services.Slots.User, session, OpenPartVersionUpgrade.RouteTool, JobKind.Tool,
                             UpgradeTargetInspection.Bind(args.ObjectValue("params"), session.Caller), ReadToolDeadlines, progress,
-                            cancellationToken, packagedExport.Scope.Targets).ConfigureAwait(false);
+                            cancellationToken, packagedExport.Scope.Targets,
+                            new DurableJobAttribution(null, VerifiedScriptRequest.PackageTool)).ConfigureAwait(false);
                         if (!route.Final)
                             return new(ToolResult.Failure(ErrorCode.SwBusy, "The upgrade target is still being inspected. No write was started."));
                         if (!route.Result.Ok)
@@ -359,11 +360,12 @@ internal sealed class ToolDispatcher(DispatcherServices services)
     }
 
     private async Task<Answer> RunJobAsync(InstanceSlot slot, AgentSession session, string tool, JobKind kind, System.Text.Json.JsonElement payload, JobDeadlines deadlines,
-        IProgressSink? progress, CancellationToken cancellationToken, IReadOnlyList<string>? readPaths = null)
+        IProgressSink? progress, CancellationToken cancellationToken, IReadOnlyList<string>? readPaths = null,
+        DurableJobAttribution? durable = null)
     {
         var overlap = slot.Id == SlotId.User && (kind == JobKind.Query || readPaths is not null) && services.Changes is { } changes
             ? ReadWriteOverlap.Capture(changes, readPaths) : null;
-        var job = slot.Scheduler.Submit(new JobRequest(session.SessionId, tool, kind, payload, session.Caller, deadlines, overlap));
+        var job = slot.Scheduler.Submit(new JobRequest(session.SessionId, tool, kind, payload, session.Caller, deadlines, overlap, Durable: durable));
         var following = Follow(job, progress);
         await using (following.ConfigureAwait(false))
             await WaitAsync(job, services.Options.InlineWindow, untilDone: true, cancellationToken).ConfigureAwait(false);
@@ -386,7 +388,8 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                 return new(ToolResult.Failure(ErrorCode.NotFound, $"No durable change has the id {id}."));
             return new(services.Cut.Apply(change.ToResult(), id, session.Caller), JobTool: change.Tool,
                 Slot: change.Owner.Service?.StudyId is not null && change.Tool == ServiceProtocol.RebuildStudyVariant ? SlotId.Study : SlotId.User,
-                ChangeId: change.Id, OriginSessionId: change.Owner.Service is { } service ? service.InitiatingSessionId : change.Owner.SessionId);
+                ChangeId: change.Id, OriginSessionId: change.Owner.Service is { } service ? service.InitiatingSessionId : change.Owner.SessionId,
+                Service: change.Owner.Service);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
         {
@@ -521,11 +524,14 @@ internal sealed class ToolDispatcher(DispatcherServices services)
             : answer.Result.Error!.Value.ToWire();
         var job = answer.Job;
         var final = answer.Final && job is not null;
-        var timing = final ? job!.TakeObservationTiming() : null;
+        var timing = final && job?.Request.Durable is null ? job!.TakeObservationTiming() : null;
         var changeId = fields[outcome == "pending" ? "id" : "changeId"] is JsonValue id &&
             id.TryGetValue<string>(out var key) && ChangeHistory.IsId(key) ? key : null;
         var elapsed = services.Time.GetElapsedTime(started?.Stamp ?? clock);
         var end = services.Time.GetUtcNow();
+        var service = answer.Service is { } attribution
+            ? new MonitorService(attribution.ClientName, attribution.StudyId, attribution.InitiatingSessionId, attribution.BridgeJobId)
+            : null;
         var call = new MonitorCall(
             started?.StartedAt ?? end - elapsed, end,
             session.SessionId,
@@ -534,14 +540,14 @@ internal sealed class ToolDispatcher(DispatcherServices services)
             outcome,
             (long)elapsed.TotalMilliseconds,
             characters,
-            job?.Id.Value ?? answer.ChangeId ?? changeId,
+            service?.JobId ?? job?.Id.Value ?? answer.ChangeId ?? changeId,
             answer.JobTool,
             answer.Slot?.Value ?? (changeId is null ? null : SlotId.User.Value),
             job?.DispatchedAt is not null || final ? (long)job!.QueueWait.TotalMilliseconds : null,
             timing?.CompileMs, timing?.RunMs, timing?.SerialiseMs, timing?.TotalMs,
-            EstimatedTokens: (characters + 3) / 4, SlowMember: timing?.SlowMember, SlowMemberMs: timing?.SlowMemberMs,
+            EstimatedTokens: (characters + 3) / 4, Service: service, SlowMember: timing?.SlowMember, SlowMemberMs: timing?.SlowMemberMs,
             JobSessionId: job?.Request.SessionId ?? (answer.ChangeId is not null ? answer.OriginSessionId :
-                changeId is not null ? session.SessionId : null));
+                changeId is not null ? session.SessionId : null), ChangeId: answer.ChangeId ?? changeId);
         if (started is not null)
             services.Observations!.FinishCall(started, call, answer.Effect ??
                 (job?.Request.Kind is JobKind.Query or JobKind.Snippet ||
@@ -552,7 +558,7 @@ internal sealed class ToolDispatcher(DispatcherServices services)
     }
 
     private sealed record Answer(ToolResult Result, Job? Job = null, bool Final = false, string? JobTool = null, SlotId? Slot = null,
-        string? Effect = null, string? ChangeId = null, string? OriginSessionId = null);
+        string? Effect = null, string? ChangeId = null, string? OriginSessionId = null, ServiceJobAttribution? Service = null);
 
     private sealed class NoProgress : IAsyncDisposable
     {

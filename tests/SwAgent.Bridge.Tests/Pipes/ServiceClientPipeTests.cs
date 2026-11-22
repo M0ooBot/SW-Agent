@@ -200,6 +200,20 @@ public sealed class ServiceClientPipeTests
         Assert.False(record.UndoAvailable);
         var duplicate = await RequestAsync(service, submission, Ct);
         Assert.Equal(outcome.GetRawText(), duplicate.GetProperty("outcome").GetRawText());
+        if (mode == "ok")
+        {
+            await FakeWorkers.Until(() => bridge.Host.Observations.Snapshot("test").Calls!.Count(
+                call => call.JobId == jobId.Value && call.IsWorkerObservation) == 2, TimeSpan.FromSeconds(5), "attributed capture worker spans");
+            var calls = bridge.Host.Observations.Snapshot("test").Calls!.Where(call => call.JobId == jobId.Value).ToArray();
+            var spans = calls.Where(call => call.IsWorkerObservation).ToArray();
+            Assert.Equal(2, spans.Select(span => span.WorkerJobId).Distinct().Count());
+            Assert.All(spans, span =>
+            {
+                Assert.Equal(new MonitorService(registration.Name, "study-001", "agent-session", jobId.Value), span.Service);
+                Assert.Equal(changeId, span.ChangeId);
+            });
+            Assert.All(calls.Where(call => !call.IsWorkerObservation), call => Assert.Null(call.WorkerMs));
+        }
     }
 
     [Theory]

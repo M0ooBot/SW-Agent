@@ -349,7 +349,8 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                 if (record.Tool == UndoTool && ServiceStepRecovery(record, attached, supervisor) is { } linked)
                     request = request with { ServiceOpenStep = linked.Origin, ServiceRestorePriorChangeId = linked.RestoreOf };
                 job = slot.Scheduler.Submit(new JobRequest(record.Owner.SessionId, WriteRecoveryRequest.Tool, JobKind.Tool,
-                    request.ToPayload(), CallerInfo.Windows, ToolDispatcher.ReadToolDeadlines, Service: record.Owner.Service));
+                    request.ToPayload(), CallerInfo.Windows, ToolDispatcher.ReadToolDeadlines, Service: record.Owner.Service,
+                    Durable: new(record.Id, record.Tool)));
             }
             var recovery = await JobResultAsync(job).ConfigureAwait(false);
             var result = recovery.ToJson();
@@ -434,7 +435,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                 active = changes.Advance(active.Id, active.Stage, ChangeStage.RestorePending);
             record = active;
             job = slot.Scheduler.Submit(new JobRequest(record.Owner.SessionId, ConfigurationSplitRecovery.Tool, JobKind.Tool,
-                scope.ToPayload(), CallerInfo.Windows, ToolDispatcher.ReadToolDeadlines));
+                scope.ToPayload(), CallerInfo.Windows, ToolDispatcher.ReadToolDeadlines, Durable: new(record.Id, record.Tool)));
         }
         var recovered = await JobResultAsync(job).ConfigureAwait(false);
         if (ReceiptText(recovered.ToJson(), "stage") == "retryable" && ++_recoveryRetries <= 2)
@@ -888,7 +889,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                 var preflightDeadlines = paired is null && capture is null ? ToolDispatcher.ReadToolDeadlines :
                     new JobDeadlines(60_000, ToolDispatcher.ReadToolDeadlines.OpenMs);
                 var job = slot.Scheduler.Submit(new JobRequest(session.SessionId, preflightTool, JobKind.Tool,
-                    preflight, session.Caller, preflightDeadlines, Service: service?.Attribution));
+                    preflight, session.Caller, preflightDeadlines, Service: service?.Attribution, Durable: new(admitted.Id, admitted.Tool)));
                 var running = new RunningWrite(admitted.Id, job, session, instance, export, previous, package,
                     packagedExport, provenance, request.Original, supervisor.WorkerGeneration)
                 { Service = service, ServiceOpenStep = serviceOpenStep, LivePart = livePart, Paired = paired, CreatedPart = createdPart, FirstSave = firstSave, Split = split,
@@ -1036,7 +1037,8 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                         ? new JobDeadlines(checked(timeout * 60_000), ToolDispatcher.ReadToolDeadlines.OpenMs)
                         : ToolDispatcher.ReadToolDeadlines;
                     actJob = slot.Scheduler.Submit(new JobRequest(running.Session.SessionId, prepared.Tool, JobKind.Tool,
-                        prepared.Payload, running.Session.Caller, deadlines, Service: running.Service?.Attribution));
+                        prepared.Payload, running.Session.Caller, deadlines, Service: running.Service?.Attribution,
+                        Durable: running.Job.Request.Durable));
                 }
                 catch (ObjectDisposedException)
                 {

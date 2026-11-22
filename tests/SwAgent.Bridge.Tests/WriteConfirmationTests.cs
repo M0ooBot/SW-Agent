@@ -120,7 +120,7 @@ public sealed class WriteConfirmationTests
     {
         var presenter = new FakePresenter();
         await using var bridge = await Ready(presenter, ["--fake-duplicate-boundary"]);
-        await using var owner = await bridge.ConnectAsync();
+        await using var owner = await bridge.ConnectAsync("durable-write-owner");
         var id = await Start(owner);
         var approval = await presenter.Shown.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         Assert.Equal(id, approval.ChangeId);
@@ -150,6 +150,19 @@ public sealed class WriteConfirmationTests
         Assert.Equal(1, durable.Stages.Count(step => step.Stage == ChangeStage.Acting));
         Assert.Equal(1, durable.Stages.Count(step => step.Stage == ChangeStage.Verifying));
         Assert.Equal(ChangeStage.Done, durable.Stage);
+        await FakeWorkers.Until(() => bridge.Host.Observations.Snapshot("test").Calls!.Count(
+            call => call.JobId == id && call.IsWorkerObservation) == 2, TimeSpan.FromSeconds(5), "both durable worker spans");
+        var calls = bridge.Host.Observations.Snapshot("test").Calls!.Where(call => call.JobId == id).ToArray();
+        var stages = calls.Where(call => call.IsWorkerObservation).ToArray();
+        Assert.Equal(2, stages.Select(stage => stage.WorkerJobId).Distinct().Count());
+        Assert.Contains(stages, stage => stage.WorkerTool == WritePreflightRequest.Tool);
+        Assert.Contains(stages, stage => stage.WorkerTool == WriteActRequest.Tool);
+        Assert.All(stages, stage =>
+        {
+            Assert.Equal(("user", "durable-write-owner"), (stage.Slot, stage.JobSessionId));
+            Assert.True(stage.WorkerMs > 0);
+        });
+        Assert.All(calls.Where(call => !call.IsWorkerObservation), call => Assert.Null(call.WorkerMs));
     }
 
     [Theory]

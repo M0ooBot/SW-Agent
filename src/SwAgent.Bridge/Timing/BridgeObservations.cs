@@ -163,21 +163,26 @@ internal sealed class BridgeObservations(TimeProvider time, TimingLog log)
         PublishLocked(NewEnvelope("flag") with { Flag = flag });
     }
 
-    public void RecordWorkerCompletion(string slot, Jobs.Job job)
+    public void RecordWorkerCompletion(string slot, Jobs.Job job, Func<CallObservation, ObservedCallFlags> observe)
     {
-        if (job.Request.Service is not { } attribution || job.TakeObservationTiming() is not { } timing ||
+        if (job.TakeObservationTiming() is not { } timing ||
             job.Result is not { } result || job.FinishedAt is not { } end)
             return;
 
         var start = job.DispatchedAt ?? job.CreatedAt;
-        var service = new MonitorService(attribution.ClientName, attribution.StudyId, attribution.InitiatingSessionId,
-            attribution.BridgeJobId ?? job.Id.Value);
-        var call = new MonitorCall(start, end, service.InitiatingSessionId, null, job.Request.Tool,
+        var request = job.Request;
+        var service = request.Service is { } attribution
+            ? new MonitorService(attribution.ClientName, attribution.StudyId, attribution.InitiatingSessionId, attribution.BridgeJobId ?? job.Id.Value)
+            : null;
+        var origin = service is null ? request.SessionId : service.InitiatingSessionId;
+        var label = State.Sessions.FirstOrDefault(session => session.SessionId == origin)?.Label;
+        var call = new MonitorCall(start, end, origin, label, request.Durable?.PublicTool ?? request.Tool,
             result.Error?.ToWire() ?? "ok", (long)(end - start).TotalMilliseconds, 0,
-            JobId: service.JobId, Slot: slot, QueueWaitMs: (long)job.QueueWait.TotalMilliseconds,
+            JobId: service?.JobId ?? request.Durable?.ChangeId ?? job.Id.Value, Slot: slot, QueueWaitMs: (long)job.QueueWait.TotalMilliseconds,
             CompileMs: timing.CompileMs, SolidWorksMs: timing.RunMs, SerialiseMs: timing.SerialiseMs, WorkerMs: timing.TotalMs,
-            Service: service, SlowMember: timing.SlowMember, SlowMemberMs: timing.SlowMemberMs, JobSessionId: service.InitiatingSessionId);
-        FinishCall(new CallStart(Guid.NewGuid().ToString("N"), start, 0, null), call);
+            Service: service, SlowMember: timing.SlowMember, SlowMemberMs: timing.SlowMemberMs, JobSessionId: origin,
+            WorkerJobId: job.Id.Value, WorkerTool: request.Tool, IsWorkerObservation: true, ChangeId: request.Durable?.ChangeId);
+        FinishCall(new CallStart(Guid.NewGuid().ToString("N"), start, 0, null), call, observe: observe);
     }
 
     public async Task ServeAsync(Stream pipe, CancellationToken cancellationToken)
