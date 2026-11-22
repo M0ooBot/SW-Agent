@@ -25,14 +25,16 @@ internal sealed class ResultCut(string resultsDir, IPathSystem? drives, int capC
     /// <param name="result">The whole result.</param>
     /// <param name="fileName">The file name (without extension) for the whole result, when one must be written: the job or call id.</param>
     /// <param name="caller">Who reads the path.</param>
+    /// <param name="maxCharacters">Optional smaller cap when separate hint text needs space.</param>
     /// <returns>The result to send: <paramref name="result"/> itself when it fits.</returns>
-    public ToolResult Apply(ToolResult result, string fileName, CallerInfo caller)
+    public ToolResult Apply(ToolResult result, string fileName, CallerInfo caller, int? maxCharacters = null)
     {
         ArgumentNullException.ThrowIfNull(result);
         ArgumentException.ThrowIfNullOrWhiteSpace(fileName);
         ArgumentNullException.ThrowIfNull(caller);
+        var cap = Math.Min(maxCharacters ?? capCharacters, capCharacters);
         var whole = result.ToJsonString();
-        if (!result.Ok || whole.Length <= capCharacters)
+        if (!result.Ok || whole.Length <= cap)
             return result;
 
         var body = result.ToJson();
@@ -46,29 +48,52 @@ internal sealed class ResultCut(string resultsDir, IPathSystem? drives, int capC
         if (listKey is not null)
         {
             var items = (JsonArray)body[listKey]!;
+            var original = result.OriginalList ?? (summary, items.Count);
             var noun = listKey == "rows" ? "rows" : "items";
             var index = fields.FindIndex(f => f.Key == listKey);
             // Measure with the longest suffix the cut can give, so the final summary always fits.
-            var widest = Suffix(items.Count, items.Count, noun);
+            var widest = Suffix(items.Count, original.Count, noun);
             var kept = new JsonArray();
             fields[index] = (listKey, kept);
-            var size = Build(summary + widest, fields, fullPath).ToJsonString().Length;
+            var size = Build(original.Summary + widest, fields, fullPath).ToJsonString().Length;
             foreach (var item in items)
             {
                 var cost = (item?.ToJsonString(ToolResult.WireOptions).Length ?? 4) + (kept.Count > 0 ? 1 : 0);
-                if (size + cost > capCharacters)
+                if (size + cost > cap)
                     break;
                 kept.Add(item?.DeepClone());
                 size += cost;
             }
-            var cut = Build(summary + Suffix(kept.Count, items.Count, noun), fields, fullPath);
-            if (cut.ToJsonString().Length <= capCharacters)
-                return cut.WithOriginalCharacters(result.OriginalCharacters ?? whole.Length);
+            var cut = Build(original.Summary + Suffix(kept.Count, original.Count, noun), fields, fullPath);
+            if (cut.ToJsonString().Length <= cap)
+                return cut.WithOriginalCharacters(result.OriginalCharacters ?? whole.Length, original);
         }
 
-        var note = string.Create(CultureInfo.InvariantCulture, $" The result is {whole.Length} characters, over the {capCharacters}-character cap; the whole result is at fullResultPath.");
-        return Build(summary + note, fields.Where(field => field.Key == "contributable"), fullPath)
-            .WithOriginalCharacters(result.OriginalCharacters ?? whole.Length);
+        var note = maxCharacters is null
+            ? string.Create(CultureInfo.InvariantCulture, $" The result is {whole.Length} characters, over the {cap}-character cap; the whole result is at fullResultPath.")
+            : " The inline result was shortened for the hint, and the whole result is at fullResultPath.";
+        var preserved = fields.Where(field => field.Key == "contributable").ToArray();
+        var clipped = Build(summary + note, preserved, fullPath);
+        if (clipped.ToJsonString().Length > cap)
+        {
+            // Summary-only payloads can be larger than the cap by themselves.
+            var low = 0;
+            var high = summary.Length;
+            clipped = Build(note.TrimStart(), preserved, fullPath);
+            while (low < high)
+            {
+                var take = low + (high - low + 1) / 2;
+                var candidate = Build(summary[..take].TrimEnd() + "…" + note, preserved, fullPath);
+                if (candidate.ToJsonString().Length <= cap)
+                {
+                    clipped = candidate;
+                    low = take;
+                }
+                else
+                    high = take - 1;
+            }
+        }
+        return clipped.WithOriginalCharacters(result.OriginalCharacters ?? whole.Length);
     }
 
     private static string Suffix(int kept, int total, string noun) =>

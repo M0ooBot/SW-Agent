@@ -107,16 +107,14 @@ internal sealed class ToolDispatcher(DispatcherServices services)
             services.Called?.Invoke();
             var answer = await AnswerAsync(session, request, progress, cancellationToken).ConfigureAwait(false);
             var text = answer.Result.ToJsonString();
-            var hints = Log(session, request.Name, started, answer, text.Length, clock);
             List<ContentBlock> content = [new TextContentBlock { Text = text }];
-            var remaining = ResultText.MaxResultChars - text.Length;
-            foreach (var hint in hints)
+            Log(session, request.Name, started, answer, text.Length, clock, hints =>
             {
-                if (string.IsNullOrWhiteSpace(hint) || hint.Length > remaining)
-                    continue;
-                content.Add(new TextContentBlock { Text = hint });
-                remaining -= hint.Length;
-            }
+                if (hints.Count == 0)
+                    return text.Length;
+                content = BuildContent(session, answer, text, hints, out var deliveredCharacters);
+                return deliveredCharacters;
+            });
             return new CallToolResult { Content = content, IsError = !answer.Result.Ok };
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -129,6 +127,26 @@ internal sealed class ToolDispatcher(DispatcherServices services)
             if (started is not null)
                 services.Observations!.AbandonCall(started);
         }
+    }
+
+    private List<ContentBlock> BuildContent(AgentSession session, Answer answer, string text, IReadOnlyList<string> hints, out int characters)
+    {
+        var hintLength = hints.Sum(hint => hint.Length);
+        if (answer.Result.Ok && text.Length > ResultText.MaxResultChars - hintLength)
+        {
+            var file = answer.Job?.Id.Value ?? answer.ChangeId ?? JobId.New().Value;
+            text = services.Cut.Apply(answer.Result, file, session.Caller, ResultText.MaxResultChars - hintLength).ToJsonString();
+        }
+        List<ContentBlock> content = [new TextContentBlock { Text = text }];
+        characters = text.Length;
+        foreach (var hint in hints)
+        {
+            if (string.IsNullOrWhiteSpace(hint) || hint.Length > ResultText.MaxResultChars - characters)
+                continue;
+            content.Add(new TextContentBlock { Text = hint });
+            characters += hint.Length;
+        }
+        return content;
     }
 
     private async Task<Answer> AnswerAsync(AgentSession session, CallToolRequestParams request, IProgressSink? progress, CancellationToken cancellationToken)
@@ -217,11 +235,11 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                 if (packaged.Error is { } packageError)
                     return new(packageError);
                 if (packaged.InspectUpgradeTargets)
-                    return await RunJobAsync(services.Slots.User, session, UpgradeTargetInspection.Tool, JobKind.Tool,
-                        packaged.Payload, ReadToolDeadlines, progress, cancellationToken).ConfigureAwait(false);
+                    return (await RunJobAsync(services.Slots.User, session, UpgradeTargetInspection.Tool, JobKind.Tool,
+                        packaged.Payload, ReadToolDeadlines, progress, cancellationToken).ConfigureAwait(false)) with { Effect = "read" };
                 if (packaged.InspectConfigurationSplit)
-                    return await RunJobAsync(services.Slots.User, session, ConfigurationSplitInspection.Tool, JobKind.Tool,
-                        packaged.Payload, ReadToolDeadlines, progress, cancellationToken).ConfigureAwait(false);
+                    return (await RunJobAsync(services.Slots.User, session, ConfigurationSplitInspection.Tool, JobKind.Tool,
+                        packaged.Payload, ReadToolDeadlines, progress, cancellationToken).ConfigureAwait(false)) with { Effect = "read" };
                 if (packaged.Split is { } split)
                 {
                     if (services.Writes is not { } packageWrites)
@@ -239,7 +257,8 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                     {
                         var route = await RunJobAsync(services.Slots.User, session, OpenPartVersionUpgrade.RouteTool, JobKind.Tool,
                             UpgradeTargetInspection.Bind(args.ObjectValue("params"), session.Caller), ReadToolDeadlines, progress,
-                            cancellationToken, packagedExport.Scope.Targets).ConfigureAwait(false);
+                            cancellationToken, packagedExport.Scope.Targets,
+                            new DurableJobAttribution(null, VerifiedScriptRequest.PackageTool)).ConfigureAwait(false);
                         if (!route.Final)
                             return new(ToolResult.Failure(ErrorCode.SwBusy, "The upgrade target is still being inspected. No write was started."));
                         if (!route.Result.Ok)
@@ -249,7 +268,8 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                     }
                     var report = await packageWrites.RunPackagedFileWriteAsync(session, packagedExport,
                         args.ToPayload(), services.Options.InlineWindow, cancellationToken, openUpgrade).ConfigureAwait(false);
-                    return new(services.Cut.Apply(report, report.ToJson()["changeId"]?.GetValue<string>() ?? JobId.New().Value, session.Caller), Effect: "write");
+                    return new(services.Cut.Apply(report, report.ToJson()["changeId"]?.GetValue<string>() ?? JobId.New().Value, session.Caller),
+                        Effect: packagedExport.DryRun ? "read" : "write");
                 }
                 if (packaged.Write is { } binding)
                 {
@@ -257,7 +277,7 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                         return new(ToolResult.Failure(ErrorCode.BridgeUnavailable, "The packaged write gate is unavailable."));
                     var report = await packageWrites.RunPackageAsync(session, binding, packaged.TimeoutMinutes,
                         args.ToPayload(), services.Options.InlineWindow, cancellationToken).ConfigureAwait(false);
-                    return new(services.Cut.Apply(report, report.ToJson()["changeId"]?.GetValue<string>() ?? JobId.New().Value, session.Caller), Effect: "write");
+                    return new(services.Cut.Apply(report, report.ToJson()["changeId"]?.GetValue<string>() ?? JobId.New().Value, session.Caller), Effect: "read");
                 }
                 return await RunJobAsync(services.Slots.User, session, request.Name, JobKind.Snippet, packaged.Payload,
                     new JobDeadlines(packaged.TimeoutMinutes * 60_000, ReadToolDeadlines.OpenMs), progress, cancellationToken,
@@ -337,11 +357,12 @@ internal sealed class ToolDispatcher(DispatcherServices services)
     }
 
     private async Task<Answer> RunJobAsync(InstanceSlot slot, AgentSession session, string tool, JobKind kind, System.Text.Json.JsonElement payload, JobDeadlines deadlines,
-        IProgressSink? progress, CancellationToken cancellationToken, IReadOnlyList<string>? readPaths = null)
+        IProgressSink? progress, CancellationToken cancellationToken, IReadOnlyList<string>? readPaths = null,
+        DurableJobAttribution? durable = null)
     {
         var overlap = slot.Id == SlotId.User && (kind == JobKind.Query || readPaths is not null) && services.Changes is { } changes
             ? ReadWriteOverlap.Capture(changes, readPaths) : null;
-        var job = slot.Scheduler.Submit(new JobRequest(session.SessionId, tool, kind, payload, session.Caller, deadlines, overlap));
+        var job = slot.Scheduler.Submit(new JobRequest(session.SessionId, tool, kind, payload, session.Caller, deadlines, overlap, Durable: durable));
         var following = Follow(job, progress);
         await using (following.ConfigureAwait(false))
             await WaitAsync(job, services.Options.InlineWindow, untilDone: true, cancellationToken).ConfigureAwait(false);
@@ -364,7 +385,8 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                 return new(ToolResult.Failure(ErrorCode.NotFound, $"No durable change has the id {id}."));
             return new(services.Cut.Apply(change.ToResult(), id, session.Caller), JobTool: change.Tool,
                 Slot: change.Owner.Service?.StudyId is not null && change.Tool == ServiceProtocol.RebuildStudyVariant ? SlotId.Study : SlotId.User,
-                ChangeId: change.Id, OriginSessionId: change.Owner.Service is { } service ? service.InitiatingSessionId : change.Owner.SessionId);
+                ChangeId: change.Id, OriginSessionId: change.Owner.Service is { } service ? service.InitiatingSessionId : change.Owner.SessionId,
+                Service: change.Owner.Service);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
         {
@@ -488,21 +510,25 @@ internal sealed class ToolDispatcher(DispatcherServices services)
         }
     }
 
-    private IReadOnlyList<string> Log(AgentSession session, string tool, BridgeObservations.CallStart? started, Answer answer, int characters, long clock)
+    private void Log(AgentSession session, string tool, BridgeObservations.CallStart? started, Answer answer, int characters, long clock,
+        Func<IReadOnlyList<string>, int>? deliver = null)
     {
         if (started is null && services.Timing is null)
-            return [];
+            return;
         var fields = answer.Result.ToJson();
         var outcome = answer.Result.Ok
             ? (fields["pending"] is not null ? "pending" : "ok")
             : answer.Result.Error!.Value.ToWire();
         var job = answer.Job;
         var final = answer.Final && job is not null;
-        var timing = final ? job!.TakeObservationTiming() : null;
+        var timing = final && job?.Request.Durable is null ? job!.TakeObservationTiming() : null;
         var changeId = fields[outcome == "pending" ? "id" : "changeId"] is JsonValue id &&
             id.TryGetValue<string>(out var key) && ChangeHistory.IsId(key) ? key : null;
         var elapsed = services.Time.GetElapsedTime(started?.Stamp ?? clock);
         var end = services.Time.GetUtcNow();
+        var service = answer.Service is { } attribution
+            ? new MonitorService(attribution.ClientName, attribution.StudyId, attribution.InitiatingSessionId, attribution.BridgeJobId)
+            : null;
         var call = new MonitorCall(
             started?.StartedAt ?? end - elapsed, end,
             session.SessionId,
@@ -511,25 +537,25 @@ internal sealed class ToolDispatcher(DispatcherServices services)
             outcome,
             (long)elapsed.TotalMilliseconds,
             characters,
-            job?.Id.Value ?? answer.ChangeId ?? changeId,
+            service?.JobId ?? job?.Id.Value ?? answer.ChangeId ?? changeId,
             answer.JobTool,
             answer.Slot?.Value ?? (changeId is null ? null : SlotId.User.Value),
             job?.DispatchedAt is not null || final ? (long)job!.QueueWait.TotalMilliseconds : null,
             timing?.CompileMs, timing?.RunMs, timing?.SerialiseMs, timing?.TotalMs,
-            EstimatedTokens: (characters + 3) / 4, SlowMember: timing?.SlowMember, SlowMemberMs: timing?.SlowMemberMs,
+            EstimatedTokens: (characters + 3) / 4, Service: service, SlowMember: timing?.SlowMember, SlowMemberMs: timing?.SlowMemberMs,
             JobSessionId: job?.Request.SessionId ?? (answer.ChangeId is not null ? answer.OriginSessionId :
-                changeId is not null ? session.SessionId : null));
+                changeId is not null ? session.SessionId : null), ChangeId: answer.ChangeId ?? changeId);
         if (started is not null)
-            return services.Observations!.FinishCall(started, call, answer.Effect ??
+            services.Observations!.FinishCall(started, call, answer.Effect ??
                 (job?.Request.Kind is JobKind.Query or JobKind.Snippet ||
                     tool is "sw_feature_tree" or "sw_references" ? "read" : null),
-                answer.Result.OriginalCharacters, services.ObserveCompletion);
-        services.Timing!.Write(call);
-        return [];
+                answer.Result.OriginalCharacters ?? (characters > 0 ? characters : null), services.ObserveCompletion, deliver);
+        else
+            services.Timing!.Write(call);
     }
 
     private sealed record Answer(ToolResult Result, Job? Job = null, bool Final = false, string? JobTool = null, SlotId? Slot = null,
-        string? Effect = null, string? ChangeId = null, string? OriginSessionId = null);
+        string? Effect = null, string? ChangeId = null, string? OriginSessionId = null, ServiceJobAttribution? Service = null);
 
     private sealed class NoProgress : IAsyncDisposable
     {

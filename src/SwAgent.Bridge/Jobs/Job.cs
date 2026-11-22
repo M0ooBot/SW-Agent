@@ -78,6 +78,8 @@ internal sealed record ServiceJobAttribution(string ClientName, string? Initiati
     }
 }
 
+internal sealed record DurableJobAttribution(string? ChangeId, string PublicTool);
+
 /// <summary>What a session asks the worker to do.</summary>
 /// <param name="SessionId">The owning session (the shim's session id).</param>
 /// <param name="Tool">The tool name the agent called (<c>sw_query</c> for a query).</param>
@@ -87,8 +89,9 @@ internal sealed record ServiceJobAttribution(string ClientName, string? Initiati
 /// <param name="Deadlines">The job's deadlines.</param>
 /// <param name="WriteOverlap">The active write overlap recorded when the read was admitted, if any.</param>
 /// <param name="Service">The registered service initiating the job, when present.</param>
+/// <param name="Durable">The public change that owns this worker job.</param>
 internal sealed record JobRequest(string SessionId, string Tool, JobKind Kind, JsonElement Payload, CallerInfo Caller, JobDeadlines Deadlines,
-    ReadWriteOverlap? WriteOverlap = null, ServiceJobAttribution? Service = null);
+    ReadWriteOverlap? WriteOverlap = null, ServiceJobAttribution? Service = null, DurableJobAttribution? Durable = null);
 
 /// <summary>
 /// One SolidWorks-touching call (SPEC/01 §5.3): its id, owner, stage, deadline accounting and, once

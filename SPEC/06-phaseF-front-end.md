@@ -22,6 +22,25 @@ Count the third consecutive qualifying read. Exclude status polling and cancella
 
 Keep queue waits and outstanding confirmations visible to the user. Raise the confirmation flag when the timer crosses its threshold, even if nobody makes another call. The direct-COM advisory already has a delivery path in the shell hook. Ingest its metadata for the monitor and retain unknown session attribution when the hook supplies only client and tool.
 
+The bridge reads `monitor.json` from the instance data root at startup. Overrides are optional. An invalid field falls back to its own default and is logged. A malformed file or unsupported schema uses the defaults. For example, this file shows the supported fields and default values:
+
+```json
+{
+  "schema": 1,
+  "slowSolidWorksMs": 2000,
+  "bigResultTokens": 5000,
+  "repeatedReads": 3,
+  "smallStepMinimumCalls": 5,
+  "idleToToolRatio": 3,
+  "failedAttempts": 3,
+  "queueWaitMs": 1000,
+  "confirmationWaitMs": 30000,
+  "directComEnabled": true
+}
+```
+
+`directComEnabled` controls live ingestion by the bridge. The shim still emits its advisory and retains metadata for the timing report.
+
 **Acceptance.** With a controlled clock, check each threshold immediately below, at, and above its boundary. Trigger a flag twice in one turn, once in a second session, and again after a turn boundary. Exercise repeated polling, a failing tool that eventually succeeds, multiple concurrent calls, a large cut result, and a direct-COM advisory. Compare the hint, event and timing report. Check that an unattributed hook event stays unattributed.
 
 ## F3. Monitor, terminal profile and notifications
