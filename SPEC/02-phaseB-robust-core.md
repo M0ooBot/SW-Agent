@@ -29,7 +29,7 @@ P4-5's refusal of a hidden open while the user's dialog is up, `Kit.Select`, the
 mutex (D); every write tool, the write slot, change records, steps 1, 5 and 6 of D§7.4 (E1); the input
 hold-off and its journal entry (E2); the `study` slot, the client interface, launching SolidWorks
 from the bridge (E3); the monitor, `--hook`, flags and hints, the WezTerm profile, tray agent setup and
-**Start SolidWorks** (F); installer, signing, the real logon flow of a released build (G). Where
+**Start SolidWorks** (F); installer, user-approved updates, the real logon flow of a released build (G). Where
 Phase B needs a stand-in for one of these (a preference toggled by a test job instead of
 `Kit.Prefs`), §7 says so.
 

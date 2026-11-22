@@ -97,16 +97,16 @@ Mitigations, none of them a hard block on a determined agent:
 
 | Topic | Decision |
 |---|---|
-| Audience | The author plus a small team. Needs an installer and auto-update; teammates may not have WSL. |
+| Audience | The author plus a small team. Needs an installer and a choice about when to update. WSL is optional. |
 | Agents | Claude Code and Codex, both Windows-native and in WSL (§14.5). |
 | Lifecycle | One always-on tray bridge per Windows user, started at logon. Agents launch the shim, which relays to the bridge over a named pipe. |
 | Process model | Bridge = supervisor, never touches COM or runs agent code. Worker (`SwAgent.Host`) = STA thread, COM, Roslyn, `Kit`; killable and restartable. |
 | SolidWorks | 2024 and newer. Build against the 2024 interop. A member newer than 2024 is called late-bound through `IDispatch`, gated by the running revision number. |
 | Platform | C# on **.NET 10** (LTS). Bridge and worker self-contained; shim Native AOT. |
 | Script language | C#, compiled with Roslyn as ordinary compilations, for queries, snippets and packaged scripts. |
-| Helper library | `Kit` is one project in this repo, built and tested in CI, shipped signed with the bridge. |
+| Helper library | `Kit` is one project in this repo, built and tested in CI, shipped with the bridge. |
 | Backups, records | Under a per-user data root outside the installer's folder (§5), never next to model files. |
-| Installer | Velopack, per-user, auto-update from GitHub releases (§18). |
+| Installer | Velopack, per-user, unsigned. Users choose updates from GitHub releases (§18). |
 | Front end | WezTerm + a Lua "CAD profile", no fork. Revisit only when a real limit shows up. |
 
 ## 4. Components
@@ -395,7 +395,7 @@ Study capture, the hidden slot and the STEP-and-manifest handoff remain open und
   COM call fails.
 - **Elevation.** When SolidWorks and the bridge run at different elevation the bridge cannot
   attach. `sw_status` detects a SolidWorks process it cannot reach for that reason and says so.
-- **Updates.** A bridge update waits until the write slot is not held (a pending dialog,
+- **Updates.** The user chooses the offered release before download. A bridge update waits until both slots are idle (a pending dialog,
   `needs_recovery` and `left_open` all count as held). Sessions survive it through
   the reconnecting shim.
 
@@ -1261,7 +1261,7 @@ the proven sequences from the database.
 | `Kit.Prefs.With(…)` | Change a preference and restore it; journaled. |
 | `Kit.Select` | Selection helpers; refuses while the user is picking (§8.4). |
 
-- **Ownership.** One C# project in this repo, built and tested in CI, shipped signed with the
+- **Ownership.** One C# project in this repo, built and tested in CI, shipped with the
   bridge and worker. A `Kit` change is a bridge release. `Kit` is also published as a versioned
   reference assembly, attached to each release on the anonymous release feed (§18), so
   SW-Macro-Database CI can compile recipes against it (§15).
@@ -1881,7 +1881,8 @@ real work flows back into SW-Macro-Database without anyone writing it up by hand
 
 ## 18. Distribution
 
-- **Velopack**: per-user installer and auto-update from GitHub releases; bridge and worker
+- **Velopack** provides a per-user installer. The tray checks GitHub releases and notifies the user.
+  Choosing **Update** downloads the offered version and applies it when both slots are idle. The bridge and worker are
   self-contained on .NET 10, so teammates need nothing else installed. The update feed must be
   reachable anonymously: if this repo stays private, releases go to a public releases-only repo.
 - Velopack owns `%LOCALAPPDATA%\SwAgent\` and nothing else. Data, the shim and the monitor are in
@@ -1891,7 +1892,7 @@ real work flows back into SW-Macro-Database without anyone writing it up by hand
   register or remove the Run entry and the scheduled task. Removing the plugin on each side and the
   WSL launcher is the tray's **Remove agent setup**, which the uninstaller points to. The data root
   (backups and change records) is left in place; the tray's cleanup deletes it on request.
-- Code signing before the first teammate install; `Kit` ships inside the signed release.
+- The Phase G Windows installer and SW Agent binaries ship unsigned. `Kit` ships inside the release.
 - Teammates without WSL use Windows-native Claude Code or Codex.
 - The bridge never sees or stores an engine's credentials.
 
@@ -1964,7 +1965,7 @@ robustness layers one at a time; nothing in this document is dropped, only seque
 | **E2 — Document profile** | Safe edits of open documents, with undo |
 | **E3 — Clients and study instance** | Sim uses the shared client contract to capture live geometry and request CAD variant rebuilds and exports in a bridge-owned hidden SolidWorks (§1) |
 | **F — Front end** | Monitor, hints, WezTerm profile, agent setup from the tray |
-| **G — Team release** | Installer, updates, signing |
+| **G — Team release** | Unsigned installer and user-approved updates |
 | **H — SW File Manager client** | SW File Manager drives SolidWorks only through the bridge |
 | **I — In-process** | Only if the timing log asks for it |
 
@@ -2175,7 +2176,8 @@ sides. A bridge update that changes the skill reaches a new session on both side
 
 ### Phase G — team release
 
-Velopack installer and auto-update, signing, public release feed, bundled package, uninstall.
+Unsigned Velopack installer, update notifications with explicit user approval, public release feed,
+bundled package and uninstall. See the [Phase G spec](../SPEC/07-phaseG-team-release.md).
 
 Acceptance: the Phase A–F acceptance suites also pass on SolidWorks 2024 (the minimum and build
 target). install on a clean machine with nothing else installed works. An update with a session

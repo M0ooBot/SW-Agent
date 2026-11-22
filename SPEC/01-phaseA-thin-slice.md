@@ -55,7 +55,7 @@ Reconnecting shim, session grace, scheduled-task start, `RegisterApplicationRest
 `Unresponsive`/`ModalDialog` states and the dialog rules (B); worker recycle (B); instance pinning in
 the tray and the elevation diagnosis (B); `status.json` (B); package install, update, review and
 digest checks (C); snapshots, `Kit.Select`, the SW File Manager mutex (D); every write tool (E1+);
-monitor, WezTerm profile, tray agent setup (F); installer, signing (G).
+monitor, WezTerm profile, tray agent setup (F); installer and user-approved updates (G).
 
 ## 1. Prerequisites
 
