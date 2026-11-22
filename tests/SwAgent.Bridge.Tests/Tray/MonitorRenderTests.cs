@@ -44,12 +44,21 @@ public sealed class MonitorRenderTests
         Assert.Contains("Fixture study", first.Text, StringComparison.Ordinal);
         Assert.True(first.DetailMax > 0);
         view.OnKey(ConsoleKey.PageDown, first.DetailMax, first.DetailPage);
-        var narrow = MonitorRender.Draw(view.Frame(), 33, 12);
-        Assert.Contains("SolidWorks · 220 ms", narrow.Text, StringComparison.Ordinal);
+        var narrow = MonitorRender.Draw(view.Frame(), 29, 12);
         Assert.Contains("study · busy", narrow.Text, StringComparison.Ordinal);
         Assert.Equal(0, view.Frame().Selection);
-        view.OnKey(ConsoleKey.PageDown, narrow.DetailMax, narrow.DetailPage);
-        Assert.Contains("estimated idle/model", MonitorRender.Draw(view.Frame(), 75, 12).Text, StringComparison.Ordinal);
+        view.OnKey(ConsoleKey.PageUp, narrow.DetailMax, narrow.DetailPage);
+        var all = new System.Text.StringBuilder();
+        for (var page = 0; page < 8; page++)
+        {
+            narrow = MonitorRender.Draw(view.Frame(), 29, 12);
+            all.Append(narrow.Text);
+            view.OnKey(ConsoleKey.PageDown, narrow.DetailMax, narrow.DetailPage);
+        }
+        Assert.Contains("Study · study-17", all.ToString(), StringComparison.Ordinal);
+        Assert.Contains("SolidWorks · 220 ms", all.ToString(), StringComparison.Ordinal);
+        Assert.Contains("estimated", all.ToString(), StringComparison.Ordinal);
+        Assert.Equal(0, view.Frame().Selection);
     }
 
     private static MonitorWrite Write(string slot, string who) => new("fixture", null, who, "confirming", Now, slot, null);

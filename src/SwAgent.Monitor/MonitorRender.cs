@@ -22,7 +22,8 @@ internal static class MonitorRender
 
         var detailMax = 0;
         var detailPage = 1;
-        Line("SW-Agent · Activity" + (frame.Paused ? " · paused" : ""), Bright);
+        var heading = frame.HistoryBreak is not null && height < 9 ? "SW-Agent · history break" : "SW-Agent · Activity";
+        Line(heading + (frame.Paused ? " · paused" : ""), Bright);
         if (frame.Offline is { } offline)
             Line(frame.Status is null ? offline : "Offline · last known state", Amber);
         if (frame.HistoryBreak is { } history && height >= 9)
@@ -63,7 +64,11 @@ internal static class MonitorRender
         {
             Line($"{selected.Tool} · {Friendly(selected.Outcome)} · {Duration(selected.TotalMs)}", Bright);
             var detail = new List<(string Value, string Style)>();
-            Details(selected, (value, style) => detail.Add((value, style)));
+            Details(selected, (value, style) =>
+            {
+                foreach (var segment in Wrap(value, width))
+                    detail.Add((segment, style));
+            });
             detailPage = Math.Max(1, height - lines.Count - 1);
             detailMax = Math.Max(0, detail.Count - detailPage);
             var offset = Math.Clamp(frame.DetailOffset, 0, detailMax);
@@ -122,7 +127,8 @@ internal static class MonitorRender
         }
         if (call.Service is { } service)
         {
-            line($"Service · {service.Client} · study {service.StudyId ?? "unknown"}", "");
+            line($"Service · {service.Client}", "");
+            line($"Study · {service.StudyId ?? "unknown"}", "");
             line($"Initiating session · {service.InitiatingSessionId ?? "unknown"}", "");
         }
         line($"Queue wait · {Duration(call.QueueWaitMs)}", "");
@@ -157,6 +163,12 @@ internal static class MonitorRender
         if (label.EnumerateRunes().Sum(CellWidth) <= columns)
             return label;
         var suffix = SessionSuffix(label, id);
+        if (columns < suffix.Length)
+        {
+            var digest = suffix.LastIndexOf('/');
+            if (digest >= 0)
+                suffix = suffix[(digest + 1)..];
+        }
         if (columns <= suffix.Length + 2)
             return Clip(suffix, Math.Max(0, columns));
         return Clip(label, columns - suffix.Length - 2).TrimEnd() + " ·" + suffix;
@@ -174,6 +186,28 @@ internal static class MonitorRender
     {
         var clipped = Clip(text, columns);
         return clipped + new string(' ', Math.Max(0, columns - clipped.EnumerateRunes().Sum(CellWidth)));
+    }
+
+    private static IEnumerable<string> Wrap(string text, int width)
+    {
+        var result = new StringBuilder();
+        var used = 0;
+        foreach (var rune in text.EnumerateRunes())
+        {
+            if (Rune.IsControl(rune))
+                continue;
+            var cells = CellWidth(rune);
+            if (used > 0 && used + cells > width)
+            {
+                yield return result.ToString();
+                result.Clear();
+                used = 0;
+            }
+            result.Append(rune);
+            used += cells;
+        }
+        if (result.Length > 0)
+            yield return result.ToString();
     }
 
     private static string Clip(string text, int limit)
