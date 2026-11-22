@@ -166,9 +166,11 @@ public sealed class QueryThroughTheBridgeTests(RealBridgeFixture fixture) : ICla
         RealBridge.SkipUnlessSafe();
         var bridge = await fixture.GetAsync();
 
-        var (result, isError) = await bridge.CallAsync("sw_query", new { code = "Enumerable.Range(0, 20_000).Select(i => \"item \" + i)" });
+        await using var client = await bridge.OpenSessionAsync();
+        var (result, isError, hints) = await client.CallWithHintsAsync("sw_query", new { code = "Enumerable.Range(0, 20_000).Select(i => \"item \" + i)" });
 
         Assert.False(isError, result.ToJsonString());
+        Assert.Contains(hints, hint => hint.Contains("This result is large", StringComparison.Ordinal));
         Assert.True(result.ToJsonString().Length <= 20_000);
         Assert.True(result["truncated"]!.GetValue<bool>());
         Assert.StartsWith("The query returned a list; its first ", result["summary"]!.GetValue<string>(), StringComparison.Ordinal);
