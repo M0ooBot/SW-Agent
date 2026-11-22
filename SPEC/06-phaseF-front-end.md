@@ -34,11 +34,11 @@ Keep queue waits and outstanding confirmations visible to the user. Raise the co
 
 ## F4. Agent setup from the tray
 
-Offer setup, refresh, and removal for Claude Code and Codex on Windows and each chosen WSL distro. Reuse the registration and distro discovery behavior of the dev installer without republishing the bridge. Report the outcome per selected target. Successful targets stay usable when another fails. Repeating setup or removal must be safe. Preserve unrelated plugins, marketplaces, hooks, status-line settings and terminal configuration. Make Codex hook trust visible as a user step where required.
+Offer setup, refresh, and removal of the SW-Agent plugin for Claude Code and Codex on Windows and each chosen WSL distro. Reuse the registration and distro discovery behavior of the dev installer without republishing the bridge. Report the outcome per selected target. Successful targets stay usable when another fails. Repeating setup or removal must be safe. Preserve unrelated plugins, marketplaces, hooks, status-line settings and terminal configuration. Make Codex hook trust visible as a user step where required.
 
 **Acceptance.** Start from an isolated dev install with client registration skipped. Set up Claude Code and Codex on Windows and Ubuntu through the tray, open fresh sessions and call `sw_status` on all four. Change the generated skill with a bridge update and verify the changed text in each new session. Test a missing CLI, a failed distro registration and retry, and selective removal with unrelated configuration present. Use the real registration commands in disposable client homes.
 
-**Companion servers — open product decision.** DESIGN §20 item 7 asks whether the tray should install Sim and Plane-Builder. At this baseline Sim's main branch contains design documents, and Plane-Builder's main branch exposes its `pb` CLI. Neither supplies a verified MCP registration target for this acceptance run. The proposed default is opt-in registration per companion when its owning repository supplies an installable server, a registration command and a working discovery check. A Phase E public-pipe test client demonstrates the bridge contract. Evidence for an installed companion requires the companion itself.
+**Scope decision (2026-11-21).** Phase F setup covers SW-Agent alone. Sim and Plane-Builder setup are deferred. Run all four client acceptance cases on a machine with neither companion installed.
 
 ## Build and review order
 
