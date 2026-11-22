@@ -32,6 +32,49 @@ public sealed class HiddenDocTests
         _host.AddUserDocument(new FakeDoc(User) { Dirty = true });
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Retained_hidden_dependencies_stay_owned_by_the_user(bool unexpected)
+    {
+        const string component = @"C:\Work\component.SLDPRT";
+        _host.AddDocument(new FakeDoc(component) { Visible = false, Dirty = true });
+        _host.Holds[User] = [component];
+        _host.Deps[Assembly] = unexpected ? [component, @"C:\Work\unexpected.SLDPRT"] : [component];
+        var approved = new HashSet<string>([component], StringComparer.OrdinalIgnoreCase);
+        var hidden = HiddenDoc();
+        int Open() => hidden.With(Assembly, _ => 1, CancellationToken.None, retainedDependencies: approved);
+        if (unexpected)
+            Assert.Throws<SwHiddenOpen.HiddenOpenBusyException>(() => Open());
+        else
+            Assert.Equal(1, Open());
+        Assert.DoesNotContain(_host.Documents, document => document.Path == Assembly);
+        Assert.Contains(_host.Documents, document => document.Path == component && !document.Visible && document.Dirty);
+        Assert.DoesNotContain("quit " + component, _events);
+    }
+
+    [Theory]
+    [InlineData(32, true)]
+    [InlineData(0, false)]
+    public void Strict_open_warning_policy_preserves_cleanup_for_newly_opened_documents(int allowed, bool expectedWork)
+    {
+        _host.OpenWarnings[Assembly] = 32; // NeedsRegen
+        var hidden = HiddenDoc();
+        var called = false;
+        int Open() => hidden.With(Assembly, _ =>
+        {
+            called = true;
+            return 1;
+        }, CancellationToken.None, allowed);
+        if (expectedWork)
+            Assert.Equal(1, Open());
+        else
+            Assert.Throws<IOException>(() => Open());
+        Assert.Equal(expectedWork, called);
+        Assert.DoesNotContain(_host.Documents, doc => doc.Path == Assembly);
+        Assert.Contains(_host.Documents, doc => doc.Path == User && doc.Dirty);
+    }
+
     [Fact]
     public void Immediate_outside_scope_documents_are_shown_after_cleanup_and_later_ones_are_reported_only()
     {

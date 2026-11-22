@@ -1,0 +1,591 @@
+using System.ComponentModel;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using SolidWorks.Interop.sldworks;
+using SwAgent.Core.Ipc;
+using SwAgent.Internal;
+using SwAgent.Core;
+using SwAgent.Core.Paths;
+using SwAgent.Host.Connection;
+using SwAgent.Host.Documents;
+using SwAgent.Win32.Files;
+
+namespace SwAgent.Host.Jobs;
+
+/// <summary>Inspect the supported closed export scope on the already attached SolidWorks STA.</summary>
+internal static class WritePreflight
+{
+    internal sealed class BusyException(string message) : IOException(message);
+
+    internal sealed record OutputEntry(string Path, bool Directory, FileObjectIdentity Identity, long? Length, DateTime LastWriteUtc);
+
+    private static readonly JsonSerializerOptions Wire = new(JsonSerializerDefaults.Web);
+
+    internal static void RequireUpgradeTargetsClosed(IReadOnlyList<string> targets, AttachedInstance instance, CancellationToken cancel)
+    {
+        var app = (ISldWorks)instance.App;
+        if (InteractivePrecheck.FindBusy(app, instance.Pid) is { } busy)
+            throw new BusyException($"SolidWorks cannot be inspected right now: {busy}");
+        var paths = targets.Select(path => ResolveDeclaredPath(path, "Target")).ToHashSet(PathIdentity.Comparer);
+        var identities = paths.Select(FileObjectIdentity.Read).ToHashSet();
+        var ownership = WriteOwnership.Capture(instance, cancel);
+        var unresolved = InspectOwnership(ownership, paths, identities, output: null, cancel);
+        foreach (var path in paths)
+            RequireFileAvailable(path);
+        RequireUnambiguousOwnership(unresolved);
+        RequireUnchangedOwnership(ownership, instance, cancel);
+    }
+
+    internal static JsonObject Inspect(WritePreflightRequest request, AttachedInstance instance,
+        string dataRoot, CancellationToken cancel) => Inspect(request, instance, dataRoot, verifyClosedDependencies: true, cancel);
+
+    internal static void RequireSplitOutputClosed(string path, AttachedInstance instance, CancellationToken cancel)
+    {
+        var paths = new HashSet<string>(PathIdentity.Comparer) { path };
+        var identities = File.Exists(path) ? new HashSet<FileObjectIdentity> { FileObjectIdentity.Read(path) } : [];
+        var ownership = WriteOwnership.Capture(instance, cancel);
+        RequireUnambiguousOwnership(InspectOwnership(ownership, paths, identities, output: null, cancel));
+        RequireUnchangedOwnership(ownership, instance, cancel);
+    }
+
+    internal static JsonObject InspectOpenSplitOwnership(ConfigurationSplitInspection scope, AttachedInstance instance,
+        string dataRoot, CancellationToken cancel)
+    {
+        var app = (ISldWorks)instance.App;
+        if (InteractivePrecheck.FindBusy(app, instance.Pid) is { } busy)
+            throw new BusyException($"SolidWorks cannot be inspected right now: {busy}");
+        var ownership = WriteOwnership.Capture(instance, cancel);
+        var path = ResolveDeclaredPath(scope.Master, "Split master");
+        var target = DocumentWritePreflight.Classify([path], instance.Pid, ownership.Instances, ownership.Problems).Single();
+        var current = ownership.Instances.Single(value => value.Pid == instance.Pid);
+        if (target.State != DocumentWritePreflight.State.Visible ||
+            !PathIdentity.Comparer.Equals(path, target.SavedPath) ||
+            !PathIdentity.Comparer.Equals(path, scope.Master) || ownership.Problems.Length != 0 ||
+            DocumentWritePreflight.DescribeReferencingDocuments([target], current).Length != 0)
+            throw new IOException($"The reviewed open master must be independently owned at its exact canonical saved path. Observed {target.Display}.");
+        var request = new WritePreflightRequest(new(instance.Pid, instance.Started), [path], scope.OutputFolder);
+        return InspectFile(request, instance, dataRoot, ownership, verifyClosedDependencies: false, recursive: true,
+            allowNativeClosure: false, cancel, liveSource: path);
+    }
+
+    internal static JsonObject Inspect(WritePreflightRequest request, AttachedInstance instance,
+        string dataRoot, bool verifyClosedDependencies, CancellationToken cancel, bool recursive = true, bool allowNativeClosure = true)
+    {
+        var app = (ISldWorks)instance.App;
+        if (InteractivePrecheck.FindBusy(app, instance.Pid) is { } busy)
+            throw new BusyException($"SolidWorks cannot be inspected right now: {busy}");
+        var ownership = WriteOwnership.Capture(instance, cancel);
+        var liveSource = request.AllowLiveSource
+            ? FindVisibleLiveSource(request, instance, ownership)
+            : null;
+        if (liveSource is null && request.Targets.Count != 0)
+            RequireFileOrSupportedLiveProfile(request, instance, ownership);
+        if (request.NativeBatch)
+            return InspectNativeBatch(request, instance, dataRoot, ownership, cancel);
+        var report = InspectFile(request, instance, dataRoot, ownership, verifyClosedDependencies, recursive,
+            allowNativeClosure, cancel, liveSource);
+        if (request.AllowLiveSource)
+            report["sourceOpen"] = liveSource is not null;
+        if (liveSource is not null)
+        {
+            var inputs = ClosedStepInputs.Read(report["closedStepInputs"]!) ??
+                throw new IOException("The live STEP file backup scope could not be established.");
+            inputs = inputs with { ServiceOpenStep = request.ServiceOpenStep };
+            var token = LiveStepSource.Offer(instance, inputs, cancel);
+            report["closedStepInputs"] = (inputs with { LiveSourceToken = token }).ToJson();
+            report["summary"] = "Inspected the active part and its STEP output scope.";
+        }
+        return report;
+    }
+
+    internal static void RecheckLiveStepOwnership(ClosedStepPlan plan, AttachedInstance instance, string dataRoot,
+        CancellationToken cancel)
+    {
+        if (InteractivePrecheck.FindBusy((ISldWorks)instance.App, instance.Pid) is { } busy)
+            throw new BusyException($"SolidWorks cannot be inspected right now: {busy}");
+        var ownership = WriteOwnership.Capture(instance, cancel);
+        var request = new WritePreflightRequest(plan.Instance, [plan.Source], plan.OutputFolder);
+        var observed = InspectFile(request, instance, dataRoot, ownership, verifyClosedDependencies: false, recursive: true,
+            allowNativeClosure: false, cancel, plan.Source);
+        if (observed["unverifiedOwnership"] is not JsonArray unresolved ||
+            !PathIdentity.Comparer.Equals(observed["outputFolder"]?.GetValue<string>(), plan.OutputFolder))
+            throw new IOException("The live STEP ownership or output root could not be rechecked.");
+        RequireUnambiguousOwnership(unresolved.Select(item => item!.GetValue<string>()).ToList());
+    }
+
+    private static string? FindVisibleLiveSource(WritePreflightRequest request, AttachedInstance instance,
+        WriteOwnership ownership)
+    {
+        if (!request.SupportsLiveSource)
+            throw new IOException("The live STEP source profile is unsupported for this request.");
+        var classified = DocumentWritePreflight.Classify(request.Targets, instance.Pid, ownership.Instances, ownership.Problems);
+        if (classified is not [{ State: DocumentWritePreflight.State.Visible, SavedPath: { } visible }])
+            return null;
+        var requested = ResolveDeclaredPath(request.Targets[0], "Target");
+        if (!PathIdentity.Comparer.Equals(requested, Resolve(visible)))
+            throw new IOException("The live source must use its canonical saved path.");
+        return requested;
+    }
+
+    private static void RequireFileOrSupportedLiveProfile(WritePreflightRequest request, AttachedInstance instance, WriteOwnership ownership)
+    {
+        var effect = request.NativeEdit is null ? "writes-new-files" : "modifies-models";
+        if (DocumentWritePreflight.ClassifyAndRefuse(effect, request.Targets, instance, ownership,
+            closedTargetsOnly: request.ClosedTargetsOnly) is { } refusal)
+            throw new IOException(refusal);
+    }
+
+    private static JsonObject InspectFile(WritePreflightRequest request, AttachedInstance instance,
+        string dataRoot, WriteOwnership ownership, bool verifyClosedDependencies, bool recursive,
+        bool allowNativeClosure, CancellationToken cancel, string? liveSource = null)
+    {
+        var app = (ISldWorks)instance.App;
+        cancel.ThrowIfCancellationRequested();
+        var output = ResolveDeclaredPath(request.OutputFolder, "Output folder");
+        var protectedRoot = Resolve(dataRoot);
+        if (Contains(output, protectedRoot) || Contains(protectedRoot, output))
+            throw new IOException($"Output folder '{output}' intersects the SW-Agent data root.");
+        var outputIdentity = FileObjectIdentity.ReadDirectory(output);
+        var targets = new JsonArray();
+        var targetPaths = new HashSet<string>(PathIdentity.Comparer);
+        var targetIdentities = new HashSet<FileObjectIdentity>();
+        if (request.NeutralSource is not null)
+            ClosedNeutralImport.RequireEmpty(app);
+        foreach (var requested in request.NeutralSource is { } input ? [input] : request.Targets)
+        {
+            cancel.ThrowIfCancellationRequested();
+            var path = ResolveDeclaredPath(requested, "Target");
+            if (request.NeutralSource is null
+                ? !ClosedStepPlan.IsPartLeaf(Path.GetFileName(path))
+                : !ClosedStepPlan.IsStepLeaf(Path.GetFileName(path)))
+                throw new IOException($"'{path}' did not resolve to the declared source file type.");
+            if ((request.NativeEdit is null && Contains(output, path)) || Contains(protectedRoot, path))
+                throw new IOException($"Target '{path}' intersects the output folder or SW-Agent data root.");
+            var identity = FileObjectIdentity.Read(path);
+            targetPaths.Add(path);
+            targetIdentities.Add(identity);
+            if (request.NeutralSource is null)
+                targets.Add(new JsonObject { ["path"] = path, ["identity"] = JsonSerializer.SerializeToNode(identity, Wire) });
+        }
+
+        var existingOutput = request.NativeEdit is null ? Inventory(output, targetIdentities, cancel, recursive) : [];
+        var affectedFiles = existingOutput.Where(entry => !entry.Directory).Select(entry => entry.Identity)
+            .Concat(targetIdentities).ToHashSet();
+        var unresolved = InspectOwnership(ownership, targetPaths, affectedFiles, output, cancel, liveSource, instance.Pid);
+
+        WriteNativeClosure? closure = null;
+        foreach (var path in targetPaths)
+        {
+            cancel.ThrowIfCancellationRequested();
+            if (request.NeutralSource is not null)
+                RequireFileAvailable(path);
+            else if (verifyClosedDependencies && !PathIdentity.Comparer.Equals(path, liveSource))
+            {
+                if (allowNativeClosure && request is { NativeEdit: { Feature: null, UpgradeVersion: false }, StepFileName: not null })
+                    closure = InspectClosure(app, ownership, path, protectedRoot, outputIdentity, cancel);
+                else
+                    RequireClosedIndependentPart(app, path, ownership);
+            }
+            if (!targetIdentities.Contains(FileObjectIdentity.Read(path)))
+                throw new IOException($"Target '{path}' changed its physical identity during preflight.");
+        }
+
+        cancel.ThrowIfCancellationRequested();
+        if (FileObjectIdentity.ReadDirectory(output) != outputIdentity)
+            throw new IOException($"Output folder '{output}' changed its physical identity during preflight.");
+        if (request.StepFileName is null)
+            RequireUnchangedOwnership(ownership, instance, cancel);
+        var report = new JsonObject
+        {
+            ["summary"] = "Inspected the closed export scope.",
+            ["outputFolder"] = output,
+            ["outputIdentity"] = JsonSerializer.SerializeToNode(outputIdentity, Wire),
+            ["targets"] = targets,
+            ["existingOutput"] = JsonSerializer.SerializeToNode(existingOutput, Wire),
+            ["unverifiedOwnership"] = new JsonArray([.. unresolved.Select(problem => JsonValue.Create(problem))]),
+            ["solidWorksInspected"] = JsonSerializer.SerializeToNode(ownership.Instances.Select(value => new { value.Pid, value.Started }), Wire),
+            ["solidWorksPid"] = instance.Pid,
+            ["solidWorksStarted"] = instance.Started,
+        };
+        if (request.StepFileName is { } leaf)
+        {
+            if (verifyClosedDependencies)
+            {
+                var destination = Path.Combine(output, leaf);
+                if (!targetPaths.Contains(destination) && existingOutput.Any(entry => !entry.Directory && PathIdentity.Comparer.Equals(entry.Path, destination)))
+                    RequireFileAvailable(destination);
+            }
+            RequireUnambiguousOwnership(unresolved);
+            var source = targetPaths.Single();
+            var stepInputs = request.NativeEdit is null
+                ? ReadStepInputs(source, targetIdentities.Single(), output, outputIdentity, leaf, existingOutput, cancel, request.NeutralSource is not null)
+                : ReadNativeInputs(source, targetIdentities.Single(), output, outputIdentity, leaf, cancel);
+            if (request.NativeEdit?.UpgradeVersion == true)
+            {
+                var version = ReadVersion(app, source, cancel);
+                if (LivePartWritePreflight.ReadFile(source) != stepInputs.SourceState)
+                    throw new IOException("The part changed while its saved version was inspected.");
+                stepInputs = stepInputs with { Version = version };
+            }
+            if (request.NeutralSource is not null && stepInputs.ExistingOutput is not null)
+                throw new IOException("STEP import requires a new native output filename.");
+            var backupBytes = request.NativeEdit is null
+                ? checked(stepInputs.SourceState.Length * (liveSource is null ? 1 : 2) +
+                    (stepInputs.OutputTree?.Sum(entry => entry.Length ?? 0) ?? stepInputs.ExistingOutput?.Length ?? 0))
+                : checked(stepInputs.SourceState.Length * 3 + (closure is null ? 0 :
+                    stepInputs.SourceState.Length + closure.Members.Skip(1).Sum(member => member.State.Length * 2)));
+            if (closure is not null && closure.Members[0].State != stepInputs.SourceState)
+                throw new IOException($"The root of the native dependency closure '{source}' changed during preflight.");
+            stepInputs = stepInputs with { NativeClosure = closure };
+            RequireBackupCapability(new DataRoot(dataRoot), outputIdentity, backupBytes);
+            report["closedStepInputs"] = stepInputs.ToJson();
+            RequireUnchangedOwnership(ownership, instance, cancel);
+        }
+        return report;
+    }
+
+    internal static NativePartVersion ReadVersion(ISldWorks app, string source, CancellationToken cancel)
+    {
+        cancel.ThrowIfCancellationRequested();
+        var latest = app.GetLatestSupportedFileVersion();
+        cancel.ThrowIfCancellationRequested();
+        return NativePartVersion.Read(ComObjects.AsStrings(app.VersionHistory(source)), latest);
+    }
+
+    private static List<string> InspectOwnership(WriteOwnership ownership, HashSet<string> targets,
+        HashSet<FileObjectIdentity> affectedFiles, string? output, CancellationToken cancel,
+        string? liveSource = null, int attachedPid = 0)
+    {
+        var unresolved = new List<string>(ownership.Problems);
+        var matchedLiveSource = false;
+        foreach (var inventory in ownership.Instances)
+        {
+            cancel.ThrowIfCancellationRequested();
+            foreach (var reference in inventory.UnloadedReferences)
+                CheckLoaded(reference.Path, reference.Path, reference.Holder, inventory.Pid, reference.State);
+            foreach (var row in inventory.Documents.Where(row => row.Visible))
+            {
+                if (!matchedLiveSource && liveSource is not null && inventory.Pid == attachedPid && row.Path.Length != 0 &&
+                    PathIdentity.Comparer.Equals(Resolve(row.Path), liveSource))
+                    matchedLiveSource = true;
+                else
+                    CheckLoaded(row.Path, row.Title, loadedBy: null, inventory.Pid);
+            }
+            foreach (var (held, holder) in inventory.References)
+                CheckLoaded(held, held, holder, inventory.Pid);
+            foreach (var row in inventory.Documents.Where(row => !row.Visible))
+                CheckLoaded(row.Path, row.Title, loadedBy: null, inventory.Pid, closureKnown: inventory.StudyScoped);
+        }
+        if (liveSource is not null && !matchedLiveSource)
+            throw new IOException("The approved live source is no longer a visible document in the attached SolidWorks process.");
+        return unresolved;
+
+        void CheckLoaded(string path, string title, string? loadedBy, int pid, string? unloadedState = null, bool closureKnown = false)
+        {
+            cancel.ThrowIfCancellationRequested();
+            if (string.IsNullOrEmpty(path))
+            {
+                unresolved.Add($"SolidWorks PID {pid}: '{title}' has no saved path; its complete reference ownership was not inspected.");
+                return;
+            }
+            var canonical = Resolve(path);
+            var affected = targets.Contains(canonical) || (unloadedState is null && output is not null && Contains(output, canonical));
+            if (!affected && File.Exists(canonical))
+            {
+                try { affected = affectedFiles.Contains(FileObjectIdentity.Read(canonical)); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+                {
+                    unresolved.Add($"SolidWorks PID {pid}: '{canonical}': physical identity of the associated open document was not established.");
+                }
+            }
+            if (affected)
+            {
+                if (unloadedState is not null)
+                    throw new IOException($"'{canonical}' is a {unloadedState} component of '{loadedBy}' in SolidWorks (PID {pid}). Close the owning assembly first.");
+                throw LoadedTarget(canonical, loadedBy, pid);
+            }
+            if (unloadedState is null && !closureKnown && !string.Equals(Path.GetExtension(canonical), ".sldprt", StringComparison.OrdinalIgnoreCase))
+                unresolved.Add($"SolidWorks PID {pid}: '{canonical}': suppressed, lightweight or other indirect ownership was not inspected.");
+        }
+    }
+
+    private static IOException LoadedTarget(string candidate, string? holder, int pid) => new(holder is null
+        ? $"'{candidate}' is open in SolidWorks (PID {pid}). Close it first."
+        : $"'{candidate}' is loaded by '{holder}' in SolidWorks (PID {pid}). Close the owning document first.");
+
+    private static void RequireUnchangedOwnership(WriteOwnership before, AttachedInstance instance, CancellationToken cancel)
+    {
+        if (!before.Matches(WriteOwnership.Capture(instance, cancel)))
+            throw new IOException("The SolidWorks document or reference inventory changed during preflight.");
+    }
+
+    private static void RequireUnambiguousOwnership(List<string> unresolved)
+    {
+        if (unresolved.Count != 0)
+            throw new IOException("Write preflight could not establish ownership: " + string.Join("; ", unresolved));
+    }
+
+    private static JsonObject InspectNativeBatch(WritePreflightRequest request, AttachedInstance instance,
+        string dataRoot, WriteOwnership ownership, CancellationToken cancel)
+    {
+        var items = new JsonArray();
+        var identities = new HashSet<WriteFileIdentity>();
+        ulong? volume = null;
+        long bytes = 0;
+        foreach (var path in request.Targets)
+        {
+            cancel.ThrowIfCancellationRequested();
+            if (InteractivePrecheck.FindBusy((ISldWorks)instance.App, instance.Pid) is { } busy)
+                throw new BusyException($"SolidWorks cannot be inspected right now: {busy}");
+            var single = new WritePreflightRequest(request.Instance, [path], Path.GetDirectoryName(path)!,
+                Path.GetFileName(path), request.NativeEdit);
+            var report = InspectFile(single, instance, dataRoot, ownership, verifyClosedDependencies: true,
+                recursive: true, allowNativeClosure: false, cancel);
+            var inputs = ClosedStepInputs.Read(report["closedStepInputs"]!)!;
+            volume ??= inputs.OutputIdentity.Volume;
+            if (volume != inputs.OutputIdentity.Volume || !identities.Add(inputs.SourceState.Identity))
+                throw new IOException($"Batch target '{path}' is a physical alias or resides on a different volume.");
+            bytes = checked(bytes + inputs.SourceState.Length * 3);
+            items.Add(inputs.ToJson());
+        }
+        var first = ClosedStepInputs.Read(items[0]!)!;
+        RequireBackupCapability(new DataRoot(dataRoot), ClosedStepAct.Identity(first.OutputIdentity), bytes);
+        return new JsonObject
+        {
+            ["summary"] = "Inspected all closed native part targets.",
+            ["nativeBatchInputs"] = items,
+        };
+    }
+
+    private static WriteNativeClosure? InspectClosure(ISldWorks app, WriteOwnership ownership, string root,
+        string protectedRoot, FileObjectIdentity outputIdentity, CancellationToken cancel)
+    {
+        var graph = ClosedPartReferenceGraph.Inspect(app, root, cancel);
+        if (graph.Count == 1)
+        {
+            RequireFileAvailable(root);
+            return null;
+        }
+
+        var paths = graph.Select(node => node.Path).ToHashSet(PathIdentity.Comparer);
+        var identities = new HashSet<FileObjectIdentity>();
+        foreach (var path in paths)
+        {
+            cancel.ThrowIfCancellationRequested();
+            var identity = FileObjectIdentity.Read(path);
+            if (Contains(protectedRoot, path) || identity.Volume != outputIdentity.Volume || !identities.Add(identity))
+                throw new IOException($"Native dependency '{path}' aliases an approved member, crosses the backup volume or intersects SW-Agent data.");
+        }
+
+        foreach (var inventory in ownership.Instances)
+            if (inventory.DirtyDocuments.FirstOrDefault(paths.Contains) is { } dirty)
+                throw new IOException($"Target '{root}' depends on '{dirty}', which has unsaved changes in SolidWorks (PID {inventory.Pid}).");
+        RequireUnambiguousOwnership(InspectOwnership(ownership, paths, identities, output: null, cancel));
+        return ClosedPartReferenceGraph.Fingerprint(app, root, cancel, graph);
+    }
+
+    private static ClosedStepInputs ReadNativeInputs(string source, FileObjectIdentity expected,
+        string parent, FileObjectIdentity parentIdentity, string leaf, CancellationToken cancel)
+    {
+        using var directory = OutputDirectory.Pin(parent, parentIdentity);
+        using var observation = FileWriteObservation.Arm([source], cancel);
+        observation.CaptureBaseline(cancel);
+        using var file = directory.OpenForBackup(leaf);
+        if (file.State.Identity != expected || observation.Verify(cancel).Count != 0)
+            throw new IOException($"The closed model '{source}' changed during native write preflight.");
+        var state = new WriteFileState(StepOutputInventory.Wire(expected), file.State.Length, file.State.Sha256);
+        return new(source, state, parent, StepOutputInventory.Wire(parentIdentity), leaf, state, null);
+    }
+
+    internal static void RequireBackupCapability(DataRoot data, FileObjectIdentity output, long backupBytes)
+    {
+        using var root = PinBackupPath(data.Root);
+        using var backups = BackupDirectoryExists(data.BackupsDir) ? PinBackupPath(data.BackupsDir) : null;
+        var backupParent = backups ?? root;
+        if (backupParent.Identity.Volume != output.Volume)
+            throw new IOException("The STEP output and private backup root must identify locations on the same volume.");
+        var drive = new DriveInfo(Path.GetPathRoot(backupParent.Path)!);
+        if (backupBytes > drive.AvailableFreeSpace / 2)
+            throw new IOException("The private backup volume does not have twice the expected backup size free.");
+    }
+
+    private static OutputDirectory PinBackupPath(string path)
+    {
+        try
+        {
+            return OutputDirectory.Pin(path, FileObjectIdentity.ReadDirectory(path));
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        {
+            throw new IOException($"Cannot securely pin the private backup path '{path}': {error.Message}", error);
+        }
+    }
+
+    private static bool BackupDirectoryExists(string path)
+    {
+        try
+        {
+            _ = File.GetAttributes(path);
+            return true;
+        }
+        catch (FileNotFoundException)
+        {
+            return false;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            throw new IOException($"Cannot inspect the private backup path '{path}': {error.Message}", error);
+        }
+    }
+
+    private static ClosedStepInputs ReadStepInputs(string source, FileObjectIdentity sourceIdentity,
+        string output, FileObjectIdentity outputIdentity, string leaf, IReadOnlyList<OutputEntry> inventory, CancellationToken cancel, bool neutral = false)
+    {
+        var destination = Path.Combine(output, leaf);
+        if (inventory.Any(entry => entry.Directory && PathIdentity.Comparer.Equals(destination, entry.Path)))
+            throw new IOException($"The selected STEP destination is an existing directory: {destination}");
+        using var pinnedOutput = OutputDirectory.Pin(output, outputIdentity);
+        using var observed = FileWriteObservation.Arm(inventory.Where(entry => !entry.Directory)
+            .Select(entry => entry.Path).Prepend(source), cancel);
+        observed.CaptureBaseline(cancel);
+        if (neutral)
+            StepPartInput.RequireStandalone(source, cancel);
+        var sourceState = FileFingerprint.Read(source);
+        if (sourceState.Identity != sourceIdentity)
+            throw new IOException($"The source changed physical identity during preflight: {source}");
+        var protectedFiles = new HashSet<FileObjectIdentity> { sourceIdentity };
+        var tree = StepOutputInventory.Read(pinnedOutput, protectedFiles, cancel);
+        var existing = tree.SingleOrDefault(entry => PathIdentity.Comparer.Equals(entry.RelativePath, leaf));
+        if (!Inventory(output, protectedFiles, cancel).SequenceEqual(inventory))
+            throw new IOException($"The output inventory changed before {destination} could be approved.");
+        var findings = observed.Verify(cancel);
+        if (findings.Count != 0)
+            throw new IOException("The approved file fingerprints could not be established: " +
+                string.Join("; ", findings.Select(finding => $"{finding.Path} ({finding.Evidence})")));
+        return new(source, new(StepOutputInventory.Wire(sourceIdentity), sourceState.Length, sourceState.Sha256),
+            output, StepOutputInventory.Wire(outputIdentity), leaf,
+            existing is null ? null : new(existing.Identity, existing.Length!.Value, existing.Sha256!), tree);
+    }
+
+    internal static IReadOnlyList<OutputEntry> Inventory(string root, IReadOnlySet<FileObjectIdentity> protectedFiles,
+        CancellationToken cancel, bool recursive = true, Predicate<string>? includeFile = null)
+    {
+        var rootAttributes = File.GetAttributes(root);
+        if ((rootAttributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
+            throw new IOException($"Output root '{root}' must be an existing ordinary directory.");
+        var result = new List<OutputEntry>();
+        var folders = new Stack<string>();
+        var canonicalPaths = new HashSet<string>(PathIdentity.Comparer) { root };
+        var fileObjects = new HashSet<FileObjectIdentity>();
+        folders.Push(root);
+        while (folders.TryPop(out var folder))
+        {
+            foreach (var path in Directory.EnumerateFileSystemEntries(folder))
+            {
+                cancel.ThrowIfCancellationRequested();
+                var attributes = File.GetAttributes(path);
+                if ((attributes & FileAttributes.ReparsePoint) != 0)
+                    throw new IOException($"Output entry '{path}' is a reparse point.");
+                var canonical = Resolve(path);
+                if (!Contains(root, canonical) || !PathIdentity.Comparer.Equals(canonical, path) || !canonicalPaths.Add(canonical))
+                    throw new IOException($"Output entry '{path}' resolves to an unsupported alias or escapes its output root.");
+                if ((attributes & FileAttributes.Directory) != 0)
+                {
+                    result.Add(new(canonical, true, FileObjectIdentity.ReadDirectory(canonical), null, Directory.GetLastWriteTimeUtc(canonical)));
+                    if (recursive)
+                        folders.Push(canonical);
+                }
+                else if (includeFile?.Invoke(canonical) != false)
+                {
+                    var identity = FileObjectIdentity.Read(canonical);
+                    if (protectedFiles.Contains(identity) || !fileObjects.Add(identity))
+                        throw new IOException($"Output file '{canonical}' is a physical alias of a protected source or another output.");
+                    var file = new FileInfo(canonical);
+                    var entry = new OutputEntry(canonical, false, identity, file.Length, file.LastWriteTimeUtc);
+                    if (FileObjectIdentity.Read(canonical) != identity)
+                        throw new IOException($"Output file '{canonical}' changed its physical identity during preflight.");
+                    result.Add(entry);
+                }
+            }
+        }
+        return [.. result.OrderBy(entry => entry.Path, PathIdentity.Comparer)];
+    }
+
+    internal static void RequireClosedIndependentPart(ISldWorks app, string path, WriteOwnership? ownership = null)
+    {
+        RequireFileAvailable(path);
+        foreach (var search in new[] { false, true })
+        {
+            var references = app.GetDocumentDependencies2(path, true, search, false);
+            if (references is null or object[] { Length: 0 })
+                continue;
+            if (references is not object[] values || values.Length % 2 != 0 ||
+                values.Any(value => value is not string { Length: > 0 }))
+                throw new IOException($"Target '{path}' has an unreadable dependency inventory.");
+            var dependencies = values.Cast<string>().Where((_, index) => index % 2 != 0).ToHashSet(PathIdentity.Comparer);
+            if (ownership is not null)
+            {
+                foreach (var instance in ownership.Instances)
+                {
+                    if (instance.DirtyDocuments.FirstOrDefault(dependencies.Contains) is { } dirty)
+                        throw new IOException($"Target '{path}' depends on '{dirty}', which has unsaved changes in SolidWorks (PID {instance.Pid}).");
+                }
+            }
+            throw new IOException($"Target '{path}' has external dependencies: {string.Join(", ", dependencies)}.");
+        }
+    }
+
+    internal static string Resolve(string path)
+    {
+        var resolved = PathCanonicalizer.Windows.ResolveForGate(path);
+        if (!resolved.Complete)
+            throw new IOException($"Cannot establish the identity of '{path}' at '{resolved.Unreachable}': {resolved.Problem}");
+        return Path.TrimEndingDirectorySeparator(resolved.Path);
+    }
+
+    internal static string ResolveDeclaredPath(string path, string role)
+    {
+        var resolved = Resolve(path);
+        if (!PathIdentity.Comparer.Equals(resolved, Path.TrimEndingDirectorySeparator(Path.GetFullPath(path))))
+            throw new IOException($"{role} '{path}' resolves through an unsupported alias to '{resolved}'.");
+        return resolved;
+    }
+
+    internal static bool Contains(string directory, string path) => PathIdentity.Comparer.Equals(directory, path) ||
+        path.StartsWith(Path.EndsInDirectorySeparator(directory) ? directory : directory + Path.DirectorySeparatorChar,
+            StringComparison.OrdinalIgnoreCase);
+
+    internal static void RequireFileAvailable(string path)
+    {
+        try
+        {
+            // The exclusive probe uses read access only, before opening our own observer handles.
+            using var file = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or Win32Exception)
+        {
+            throw new IOException($"'{path}' could not be opened exclusively. Close it if another program is using it. {error.Message}", error);
+        }
+    }
+
+    internal static void RequireOtherSessionsClear(AttachedInstance attached, IReadOnlyList<string> paths,
+        string output, CancellationToken cancel, bool inspectOutputFiles = true, bool recursive = true)
+    {
+        var targets = paths.ToHashSet(PathIdentity.Comparer);
+        var identities = targets.Where(File.Exists).Select(FileObjectIdentity.Read).ToHashSet();
+        if (inspectOutputFiles)
+            identities.UnionWith(Inventory(output, identities, cancel, recursive).Where(entry => !entry.Directory).Select(entry => entry.Identity));
+        var ownership = WriteOwnership.Capture(attached, cancel, includeAttached: false);
+        RequireUnambiguousOwnership(InspectOwnership(ownership, targets, identities, output, cancel));
+    }
+
+    internal static void RequireNativeClosureClosed(AttachedInstance attached, WriteNativeClosure closure, CancellationToken cancel)
+    {
+        var ownership = WriteOwnership.Capture(attached, cancel);
+        var paths = closure.Members.Select(member => member.Path).ToHashSet(PathIdentity.Comparer);
+        var identities = closure.Members.Select(member => ClosedStepAct.Identity(member.State.Identity)).ToHashSet();
+        identities.UnionWith(paths.Where(File.Exists).Select(FileObjectIdentity.Read));
+        RequireUnambiguousOwnership(InspectOwnership(ownership, paths, identities, output: null, cancel));
+        RequireUnchangedOwnership(ownership, attached, cancel);
+    }
+}

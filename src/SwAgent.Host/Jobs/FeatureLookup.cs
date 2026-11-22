@@ -9,7 +9,8 @@ internal static class FeatureLookup
 {
     private const int MaximumSubfeatureDepth = 4;
 
-    internal static Feature? Walk(ModelDoc2 document, string name, CancellationToken cancel, int limit = 5000)
+    internal static Feature? Walk(ModelDoc2 document, string name, CancellationToken cancel, int limit = 5000,
+        StringComparison comparison = StringComparison.Ordinal)
     {
         cancel.ThrowIfCancellationRequested();
         var remaining = limit;
@@ -37,7 +38,7 @@ internal static class FeatureLookup
                         throw new InvalidOperationException(
                             $"The feature search for '{name}' reached its traversal limit of {limit} entries.");
                     remaining--;
-                    if (string.Equals(feature.Name, name, StringComparison.Ordinal))
+                    if (string.Equals(feature.Name, name, comparison))
                     {
                         siblings.Remove(identity);
                         Marshal.Release(identity);

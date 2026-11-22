@@ -1,5 +1,8 @@
+using System.IO;
 using System.Diagnostics;
 using System.Globalization;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using ModelContextProtocol.Protocol;
 using SwAgent.Bridge.Jobs;
 using SwAgent.Bridge.Knowledge;
@@ -48,6 +51,12 @@ internal sealed record DispatcherServices(
     IBridgeLog Log,
     DispatcherOptions Options)
 {
+    public ChangeHistory? Changes { get; init; }
+    public ChangeHistory? StudyChanges { get; init; }
+    public Func<HeldWrite?>? StudyStatus { get; init; }
+
+    public WriteAdmission? Writes { get; init; }
+
     /// <summary>How many agent sessions are connected (for <c>sw_status</c>).</summary>
     public Func<int> Sessions { get; init; } = () => 0;
 
@@ -119,16 +128,21 @@ internal sealed class ToolDispatcher(DispatcherServices services)
         {
             case "sw_status":
                 var user = services.Slots.User;
-                return new(StatusTool.Answer(user.Supervisor.Snapshot(), user.Scheduler.Running, session.Caller, services.Versions,
+                var status = StatusTool.Answer(user.Supervisor.Snapshot(), user.Scheduler.Running, session.Caller, services.Versions,
                     services.KnowledgeState() with { Current = services.Knowledge.PackageVersion }, services.Drives,
-                    new StatusExtras(services.Sessions(), services.BridgeElevated, args.String("detail") == "full")));
+                    new StatusExtras(services.Sessions(), services.BridgeElevated, args.String("detail") == "full"));
+                if (services.Changes?.SlotStatus is { } write)
+                    status = status.WithField("writeChange", write.ToJson());
+                if (services.StudyStatus?.Invoke() is { } studyWrite)
+                    status = status.WithField("studyWriteChange", studyWrite.ToJson());
+                return new(status);
             case "sw_query":
                 // SPEC/02 §3.2: every SolidWorks tool goes to the user slot; Debug --test-slots lets a query name another (§3.4).
                 var slot = services.Slots.User;
                 if (args.Has(ToolCatalog.SlotArgument))
                 {
                     var name = args.String(ToolCatalog.SlotArgument);
-                    if (!SlotId.TryParse(name, out var id) || services.Slots.Find(id) is not { } named)
+                    if (!SlotId.TryParse(name, out var id) || id == SlotId.Study || services.Slots.Find(id) is not { } named)
                         return new(ToolResult.Failure(ErrorCode.InvalidArgument, $"sw_query: there is no slot '{name}'; the slots are: {string.Join(", ", services.Slots.All.Select(s => s.Id))}."));
                     slot = named;
                 }
@@ -136,20 +150,101 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                 return await RunJobAsync(slot, session, request.Name, JobKind.Query, args.ToPayload(ToolCatalog.SlotArgument), new JobDeadlines(timeout * 1000, ReadToolDeadlines.OpenMs), progress, cancellationToken).ConfigureAwait(false);
             case SnippetRequest.Tool:
                 var payload = args.ToPayload("timeoutMinutes");
-                try { _ = SnippetRequest.Parse(payload, session.Caller); }
+                if (args.String("effects") is "edits-open-document" or "writes-new-files" or "modifies-models")
+                {
+                    WritePreflightRequest? scope = null;
+                    string? closedProfileError = null;
+                    var explicitOpenSave = args.String("effects") == "modifies-models" &&
+                        args.String("code")?.Trim() == LivePartDimensionEdit.SaveCode;
+                    if (args.String("effects") != "edits-open-document" && !explicitOpenSave)
+                    {
+                        try { scope = WritePreflightRequest.FromSnippet(payload, session.Caller); }
+                        catch (ArgumentException ex) { closedProfileError = ex.Message; }
+                    }
+                    DocumentWriteInspection? inspection = null;
+                    LivePartDimensionEdit? liveEdit = null;
+                    UntitledPartFirstSave? firstSave = null;
+                    if (scope is null)
+                    {
+                        try
+                        {
+                            inspection = DocumentWriteInspection.Bind(payload, session.Caller, closedProfileError);
+                            liveEdit = LivePartDimensionEdit.Bind(payload, inspection);
+                            firstSave = UntitledPartFirstSave.Bind(payload, inspection, session.Caller);
+                        }
+                        catch (ArgumentException ex) { return new(ToolResult.Failure(ErrorCode.InvalidArgument, ex.Message)); }
+                    }
+                    if (services.Writes is not { } writes)
+                        return new(ToolResult.Failure(ErrorCode.BridgeUnavailable, "The write preflight is unavailable."));
+                    var original = args.ToPayload();
+                    var report = await (inspection is not null
+                        ? writes.InspectDocumentWriteAsync(session, inspection, original, services.Options.InlineWindow, cancellationToken,
+                            liveEdit, firstSave)
+                        : writes.RunAsync(session, scope!, original, services.Options.InlineWindow, cancellationToken)).ConfigureAwait(false);
+                    return new(services.Cut.Apply(report, report.ToJson()["changeId"]?.GetValue<string>() ?? JobId.New().Value, session.Caller));
+                }
+                SnippetRequest snippet;
+                try { snippet = SnippetRequest.Parse(payload, session.Caller); }
                 catch (ArgumentException ex) { return new(ToolResult.Failure(ErrorCode.InvalidArgument, ex.Message)); }
                 var minutes = args.Int("timeoutMinutes", 10);
-                return await RunJobAsync(services.Slots.User, session, request.Name, JobKind.Snippet, payload, new JobDeadlines(minutes * 60_000, ReadToolDeadlines.OpenMs), progress, cancellationToken).ConfigureAwait(false);
+                return await RunJobAsync(services.Slots.User, session, request.Name, JobKind.Snippet, payload,
+                    new JobDeadlines(minutes * 60_000, ReadToolDeadlines.OpenMs), progress, cancellationToken, snippet.Targets).ConfigureAwait(false);
             case VerifiedScriptRequest.PackageTool:
                 var packaged = await Task.Run(() => services.Knowledge.ResolveScript(args.String("id")!,
                     args.ObjectValue("params"), args.Bool("dryRun", false), session.Caller), cancellationToken).ConfigureAwait(false);
                 if (packaged.Error is { } packageError)
                     return new(packageError);
+                if (packaged.InspectUpgradeTargets)
+                    return await RunJobAsync(services.Slots.User, session, UpgradeTargetInspection.Tool, JobKind.Tool,
+                        packaged.Payload, ReadToolDeadlines, progress, cancellationToken).ConfigureAwait(false);
+                if (packaged.InspectConfigurationSplit)
+                    return await RunJobAsync(services.Slots.User, session, ConfigurationSplitInspection.Tool, JobKind.Tool,
+                        packaged.Payload, ReadToolDeadlines, progress, cancellationToken).ConfigureAwait(false);
+                if (packaged.Split is { } split)
+                {
+                    if (services.Writes is not { } packageWrites)
+                        return new(ToolResult.Failure(ErrorCode.BridgeUnavailable, "The packaged write gate is unavailable."));
+                    var report = await packageWrites.RunConfigurationSplitAsync(session, split,
+                        args.ToPayload(), services.Options.InlineWindow, cancellationToken).ConfigureAwait(false);
+                    return new(services.Cut.Apply(report, report.ToJson()["changeId"]?.GetValue<string>() ?? JobId.New().Value, session.Caller));
+                }
+                if (packaged.Export is { } packagedExport)
+                {
+                    if (services.Writes is not { } packageWrites)
+                        return new(ToolResult.Failure(ErrorCode.BridgeUnavailable, "The packaged write gate is unavailable."));
+                    var openUpgrade = false;
+                    if (packagedExport.AllowOpenUpgrade)
+                    {
+                        var route = await RunJobAsync(services.Slots.User, session, OpenPartVersionUpgrade.RouteTool, JobKind.Tool,
+                            UpgradeTargetInspection.Bind(args.ObjectValue("params"), session.Caller), ReadToolDeadlines, progress,
+                            cancellationToken, packagedExport.Scope.Targets).ConfigureAwait(false);
+                        if (!route.Final)
+                            return new(ToolResult.Failure(ErrorCode.SwBusy, "The upgrade target is still being inspected. No write was started."));
+                        if (!route.Result.Ok)
+                            return route;
+                        if (route.Result.ToJson()["openTarget"] is not JsonValue targetMode || !targetMode.TryGetValue(out openUpgrade))
+                            return new(ToolResult.Failure(ErrorCode.PreflightFailed, "The worker did not establish ownership of the upgrade target."));
+                    }
+                    var report = await packageWrites.RunPackagedFileWriteAsync(session, packagedExport,
+                        args.ToPayload(), services.Options.InlineWindow, cancellationToken, openUpgrade).ConfigureAwait(false);
+                    return new(services.Cut.Apply(report, report.ToJson()["changeId"]?.GetValue<string>() ?? JobId.New().Value, session.Caller));
+                }
+                if (packaged.Write is { } binding)
+                {
+                    if (services.Writes is not { } packageWrites)
+                        return new(ToolResult.Failure(ErrorCode.BridgeUnavailable, "The packaged write gate is unavailable."));
+                    var report = await packageWrites.RunPackageAsync(session, binding, packaged.TimeoutMinutes,
+                        args.ToPayload(), services.Options.InlineWindow, cancellationToken).ConfigureAwait(false);
+                    return new(services.Cut.Apply(report, report.ToJson()["changeId"]?.GetValue<string>() ?? JobId.New().Value, session.Caller));
+                }
                 return await RunJobAsync(services.Slots.User, session, request.Name, JobKind.Snippet, packaged.Payload,
-                    new JobDeadlines(packaged.TimeoutMinutes * 60_000, ReadToolDeadlines.OpenMs), progress, cancellationToken).ConfigureAwait(false);
+                    new JobDeadlines(packaged.TimeoutMinutes * 60_000, ReadToolDeadlines.OpenMs), progress, cancellationToken,
+                    packaged.ReadTargets).ConfigureAwait(false);
             case "sw_feature_tree":
             case "sw_references":
-                return await RunJobAsync(services.Slots.User, session, request.Name, JobKind.Tool, args.ToPayload(), ReadToolDeadlines, progress, cancellationToken).ConfigureAwait(false);
+                var path = PathTranslator.TryToWindows(args.String("file")!, session.Caller, out var windowsPath, out _) ? windowsPath : null;
+                return await RunJobAsync(services.Slots.User, session, request.Name, JobKind.Tool, args.ToPayload(), ReadToolDeadlines, progress,
+                    cancellationToken, path is null ? [] : [path]).ConfigureAwait(false);
             case ToolCatalog.TestSleepTool:
                 // The synthetic long job holds the worker on purpose; its deadline is its length plus the usual 30 s.
                 var seconds = args.Int("seconds", 180);
@@ -157,10 +252,41 @@ internal sealed class ToolDispatcher(DispatcherServices services)
             case ToolCatalog.TestJobTool:
                 // SPEC/02 §7.3: run {kind: "test", tool: null, payload: {what, args}}, queued and deadlined as any job.
                 var testTimeout = args.Int("timeoutSeconds", DefaultQueryTimeoutSeconds);
-                return await RunJobAsync(services.Slots.User, session, request.Name, JobKind.Test, args.ToPayload("timeoutSeconds"), new JobDeadlines(testTimeout * 1000, ReadToolDeadlines.OpenMs), progress, cancellationToken).ConfigureAwait(false);
+                var testSlot = services.Slots.User;
+#if HOLD_OFF_PROBE
+                if (args.String("what") == ToolCatalog.StudyVariantProbe)
+                {
+                    if (!SlotId.TryParse(args.String(ToolCatalog.SlotArgument), out var study) || !study.IsTest ||
+                        services.Slots.Find(study) is not { } dedicated)
+                        return new(ToolResult.Failure(ErrorCode.InvalidArgument, "studyVariantProbe requires a dedicated test slot."));
+                    testSlot = dedicated;
+                }
+                else if (args.Has(ToolCatalog.SlotArgument))
+                    return new(ToolResult.Failure(ErrorCode.InvalidArgument, "Only studyVariantProbe accepts a test job slot."));
+#endif
+                return await RunJobAsync(testSlot, session, request.Name, JobKind.Test, args.ToPayload("timeoutSeconds", ToolCatalog.SlotArgument),
+                    new JobDeadlines(testTimeout * 1000, ReadToolDeadlines.OpenMs), progress, cancellationToken).ConfigureAwait(false);
+            case "sw_changes_list":
+                return await OffThread(() => ReadHistory(() => ListChanges(args.Int("limit", 10))), session, cancellationToken).ConfigureAwait(false);
+            case WriteAdmission.UndoTool:
+            {
+                if (args.String("route") == "undo")
+                    return new(ToolResult.Failure(ErrorCode.InvalidArgument, "The supported restore route is backup."));
+                var prior = args.String("changeId")!.Trim();
+                if (!ChangeHistory.IsId(prior))
+                    return new(ToolResult.Failure(ErrorCode.InvalidArgument, "A durable c_ change ID is required."));
+                if (services.Writes is not { } writer)
+                    return new(ToolResult.Failure(ErrorCode.BridgeUnavailable, "The confirmed STEP backup route is unavailable."));
+                var restored = await writer.UndoAsync(session, prior, args.ToPayload(), services.Options.InlineWindow, cancellationToken).ConfigureAwait(false);
+                return new(services.Cut.Apply(restored, restored.ToJson()["changeId"]?.GetValue<string>() ?? JobId.New().Value, session.Caller));
+            }
+            case "sw_change" when ChangeHistory.IsId(args.String("id")!.Trim()):
+                return await PollChangeAsync(args.String("id")!.Trim(), args.Int("waitSeconds", 45), session, cancellationToken).ConfigureAwait(false);
             case "sw_change":
                 return await ChangeAsync(args.String("id")!, args.Int("waitSeconds", 45), progress, cancellationToken).ConfigureAwait(false);
             case "sw_cancel":
+                if (args.String("id")!.Trim() is { } changeId && ChangeHistory.IsId(changeId) && services.Writes is { } writeAdmission)
+                    return await OffThread(() => writeAdmission.Cancel(changeId, session.SessionId), session, cancellationToken).ConfigureAwait(false);
                 return Cancel(session, args.String("id")!);
             case "kit_help":
                 return await OffThread(() => services.KitHelp.Answer(args.String("name"), session.Caller, services.Knowledge.Package), session, cancellationToken).ConfigureAwait(false);
@@ -189,13 +315,66 @@ internal sealed class ToolDispatcher(DispatcherServices services)
     }
 
     private async Task<Answer> RunJobAsync(InstanceSlot slot, AgentSession session, string tool, JobKind kind, System.Text.Json.JsonElement payload, JobDeadlines deadlines,
-        IProgressSink? progress, CancellationToken cancellationToken)
+        IProgressSink? progress, CancellationToken cancellationToken, IReadOnlyList<string>? readPaths = null)
     {
-        var job = slot.Scheduler.Submit(new JobRequest(session.SessionId, tool, kind, payload, session.Caller, deadlines));
+        var overlap = slot.Id == SlotId.User && (kind == JobKind.Query || readPaths is not null) && services.Changes is { } changes
+            ? ReadWriteOverlap.Capture(changes, readPaths) : null;
+        var job = slot.Scheduler.Submit(new JobRequest(session.SessionId, tool, kind, payload, session.Caller, deadlines, overlap));
         var following = Follow(job, progress);
         await using (following.ConfigureAwait(false))
             await WaitAsync(job, services.Options.InlineWindow, untilDone: true, cancellationToken).ConfigureAwait(false);
         return Outcome(job, string.Create(CultureInfo.InvariantCulture, $" after {services.Options.InlineWindow.TotalSeconds:0} s"), jobTool: null) with { Slot = slot.Id };
+    }
+
+    private async Task<Answer> PollChangeAsync(string id, int waitSeconds, AgentSession session, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var change = await Task.Run(async () =>
+            {
+                var wait = TimeSpan.FromSeconds(waitSeconds);
+                return (services.Changes is { } changes
+                    ? await changes.WaitAsync(id, wait, cancellationToken).ConfigureAwait(false) : null) ??
+                    (services.StudyChanges is { } study
+                    ? await study.WaitAsync(id, wait, cancellationToken).ConfigureAwait(false) : null);
+            }, cancellationToken).ConfigureAwait(false);
+            if (change is null)
+                return new(ToolResult.Failure(ErrorCode.NotFound, $"No durable change has the id {id}."));
+            return new(services.Cut.Apply(change.ToResult(), id, session.Caller));
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return new(HistoryUnavailable(error));
+        }
+    }
+
+    private ToolResult ListChanges(int limit)
+    {
+        var changes = (services.Changes?.Recent(limit) ?? []).Concat(services.StudyChanges?.Recent(limit) ?? [])
+            .OrderByDescending(change => change.Started).Take(limit).ToArray();
+        return ToolResult.List($"Found {changes.Length} recent changes.",
+            ["id", "owner", "tool", "summary", "started", "stage", "outcome", "undoAvailable"],
+            changes.Select(change => new JsonNode?[]
+            {
+                change.Id, change.Owner.ToJson(),
+                change.Tool, change.Summary, change.Started, ChangeHistory.StageName(change.Stage),
+                change.Outcome, change.UndoAvailable,
+            }));
+    }
+
+    private ToolResult ReadHistory(Func<ToolResult> read)
+    {
+        try { return read(); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return HistoryUnavailable(error);
+        }
+    }
+
+    private ToolResult HistoryUnavailable(Exception error)
+    {
+        services.Log.Event("changes.read_failed", error.Message);
+        return ToolResult.Failure(ErrorCode.BridgeUnavailable, "The durable change history could not be read.");
     }
 
     private async Task<Answer> ChangeAsync(string id, int waitSeconds, IProgressSink? progress, CancellationToken cancellationToken)
@@ -221,9 +400,10 @@ internal sealed class ToolDispatcher(DispatcherServices services)
     private static Answer Outcome(Job job, string after, string? jobTool)
     {
         var stage = job.Stage;
-        return stage == JobStage.Done
-            ? new(job.Result!, job, Final: true, JobTool: jobTool)
-            : new(Pending(job, stage, $"Still {stage.ToWire()}{after}"), job, JobTool: jobTool);
+        var result = stage == JobStage.Done ? job.Result! : Pending(job, stage, $"Still {stage.ToWire()}{after}");
+        if (job.Request.WriteOverlap is { } overlap)
+            result = result.WithField("writeOverlap", overlap.ToJson());
+        return new(result, job, Final: stage == JobStage.Done, JobTool: jobTool);
     }
 
     private Answer Cancel(AgentSession session, string id)

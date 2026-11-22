@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
 using SwAgent.Core.Errors;
+using SwAgent.Core.Ipc;
 using SwAgent.Host.Query;
 using SwAgent.Host.Tests.Support;
 using Xunit;
@@ -12,6 +13,148 @@ namespace SwAgent.Host.Tests.Query;
 
 public sealed class ScriptContractTests
 {
+    [Theory]
+    [InlineData(ClosedPartEdit.UpgradeCode, """Kit.Docs.UpgradeClosedPart(@"C:\Work\part.SLDPRT");""", "version upgrade grant")]
+    [InlineData(ConfigurationSplitInspection.SourceCode, """Kit.Docs.SplitClosedPartConfigurations(@"C:\Work\part.SLDPRT", @"C:\Work\output", "{config}");""", "configuration split grant")]
+    [InlineData(ConfigurationSplitInspection.OpenSourceCode, """Kit.Docs.SplitPartConfigurations(@"C:\Work\part.SLDPRT", @"C:\Work\output", "{config}");""", "configuration split grant")]
+    [InlineData(PairedStandaloneEdit.Code, """Kit.Docs.EditOpenPart(@"C:\Work\part.SLDPRT", part => { });""", "live-part edit grant")]
+    [InlineData(OpenPartVersionUpgrade.Code, """Kit.Docs.UpgradePartVersion(@"C:\Work\part.SLDPRT");""", "native part version upgrade grant")]
+    public async Task The_reviewed_write_bodies_compile_and_require_an_exact_worker_grant(string body, string directBody, string grant)
+    {
+        using var cache = new QueryCache(Queries.Compiler);
+        var cancel = TestContext.Current.CancellationToken;
+        using var approved = cache.GetOrCompileScript(body, cancel);
+        Assert.True(approved.Succeeded, approved.Error?.Message);
+        using var direct = cache.GetOrCompileScript(directBody, cancel);
+        Assert.True(direct.Succeeded, direct.Error?.Message);
+        await InSta(() =>
+        {
+            var error = Assert.Throws<InvalidOperationException>(() =>
+                direct.Query.ExecuteScript(new FakeKitRuntime(cancel: cancel), Context(cancel)));
+            Assert.Contains(grant, error.Message, StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
+    public async Task The_untitled_first_save_body_requires_the_worker_issued_grant()
+    {
+        using var cache = new QueryCache(Queries.Compiler);
+        var cancel = TestContext.Current.CancellationToken;
+        using var approved = cache.GetOrCompileScript(UntitledPartFirstSave.Code, cancel);
+        Assert.True(approved.Succeeded, approved.Error?.Message);
+        using var direct = cache.GetOrCompileScript("""Kit.Docs.FirstSaveOpenPart("Part2", @"C:\Work\first.SLDPRT");""", cancel);
+        Assert.True(direct.Succeeded, direct.Error?.Message);
+        await InSta(() =>
+        {
+            var error = Assert.Throws<InvalidOperationException>(() =>
+                direct.Query.ExecuteScript(new FakeKitRuntime(cancel: cancel), Context(cancel)));
+            Assert.Contains("no untitled first-save grant", error.Message, StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
+    public async Task The_untitled_creation_body_compiles_and_checks_the_scoped_document()
+    {
+        using var cache = new QueryCache(Queries.Compiler);
+        var cancel = TestContext.Current.CancellationToken;
+        using var approved = cache.GetOrCompileScript(CreatedPartWriteScope.Code, cancel);
+        Assert.True(approved.Succeeded, approved.Error?.Message);
+        await InSta(() =>
+        {
+            var context = Context(cancel);
+            approved.Query.ExecuteScript(new FakeKitRuntime(cancel: cancel), context);
+            Assert.True(ResultOf(context)(out var result));
+            Assert.False(result!.GetValue<bool>());
+        });
+    }
+
+    [Fact]
+    public async Task The_closed_export_snippet_compiles_but_a_read_context_has_no_export_grant()
+    {
+        using var cache = new QueryCache(Queries.Compiler);
+        var cancel = TestContext.Current.CancellationToken;
+        using var approved = cache.GetOrCompileScript(ClosedStepPlan.SupportedCode, cancel);
+        Assert.True(approved.Succeeded, approved.Error?.Message);
+
+        const string direct = """Kit.Docs.Export(@"C:\Work\part.sldprt", @"C:\Work\part.step");""";
+        using var script = cache.GetOrCompileScript(direct, cancel);
+        using var query = cache.GetOrCompile(direct + " return 0;", cancel);
+        Assert.True(script.Succeeded, script.Error?.Message);
+        Assert.False(query.Succeeded);
+        Assert.Equal(ErrorCode.RejectedSymbol, query.Error.Code);
+
+        await InSta(() =>
+        {
+            var error = Assert.Throws<InvalidOperationException>(() =>
+                script.Query.ExecuteScript(new FakeKitRuntime(cancel: cancel), Context(cancel)));
+            Assert.Contains("no document export grant", error.Message, StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
+    public async Task The_reviewed_preference_export_compiles_and_requires_the_preference_grant()
+    {
+        using var cache = new QueryCache(Queries.Compiler);
+        var cancel = TestContext.Current.CancellationToken;
+        using var approved = cache.GetOrCompileScript(ClosedStepPlan.PreferenceCode, cancel);
+        Assert.True(approved.Succeeded, approved.Error?.Message);
+        const string direct = "Kit.Prefs.With(swUserPreferenceIntegerValue_e.swStepAP, 214, () => { });";
+        using var script = cache.GetOrCompileScript(direct, cancel);
+        Assert.True(script.Succeeded, script.Error?.Message);
+        await InSta(() =>
+        {
+            var error = Assert.Throws<InvalidOperationException>(() =>
+                script.Query.ExecuteScript(new FakeKitRuntime(cancel: cancel), Context(cancel)));
+            Assert.Contains("no application preference grant", error.Message, StringComparison.Ordinal);
+        });
+    }
+
+    [Theory]
+    [InlineData("""Kit.Features.SetDrivingDimension(part, ctx.Params.GetString("dimension"), ctx.Params.GetNumber("metres"));""")]
+    [InlineData("""Kit.Features.Rename(part, ctx.Params.GetString("feature"), ctx.Params.GetString("newName"));""")]
+    [InlineData("""Kit.Features.GroupInFolder(part, ctx.Params.GetString("feature"), ctx.Params.GetString("folder"));""")]
+    public async Task The_native_edit_facade_compiles_but_a_read_context_has_no_grant(string operation)
+    {
+        var body = """Kit.Docs.EditClosedPart(ctx.Params.GetFiles("targets")[0], part => { using (Kit.Batch(part)) { """
+            + operation + " } Kit.Docs.Save(part); });";
+        using var cache = new QueryCache(Queries.Compiler);
+        var cancel = TestContext.Current.CancellationToken;
+        using var approved = cache.GetOrCompileScript(body, cancel);
+        Assert.True(approved.Succeeded, approved.Error?.Message);
+        using var direct = cache.GetOrCompileScript("""Kit.Docs.EditClosedPart(@"C:\Work\part.sldprt", _ => { });""", cancel);
+        Assert.True(direct.Succeeded, direct.Error?.Message);
+        await InSta(() =>
+        {
+            var error = Assert.Throws<InvalidOperationException>(() =>
+                direct.Query.ExecuteScript(new FakeKitRuntime(cancel: cancel), Context(cancel)));
+            Assert.Contains("no closed-part edit grant", error.Message, StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
+    public async Task The_live_part_facade_compiles_without_exposing_save_or_a_read_context_grant()
+    {
+        using var cache = new QueryCache(Queries.Compiler);
+        var cancel = TestContext.Current.CancellationToken;
+        using var approved = cache.GetOrCompileScript(LivePartDimensionEdit.Code, cancel);
+        Assert.True(approved.Succeeded, approved.Error?.Message);
+        using var save = cache.GetOrCompileScript("""Kit.Docs.EditOpenPart(@"C:\Work\part.sldprt", part => Kit.Docs.Save(part));""", cancel);
+        Assert.False(save.Succeeded);
+        using var direct = cache.GetOrCompileScript("""Kit.Docs.EditOpenPart(@"C:\Work\part.sldprt", _ => { });""", cancel);
+        Assert.True(direct.Succeeded, direct.Error?.Message);
+        using var explicitSave = cache.GetOrCompileScript("""Kit.Docs.SaveOpenPart(@"C:\Work\part.sldprt");""", cancel);
+        Assert.True(explicitSave.Succeeded, explicitSave.Error?.Message);
+        await InSta(() =>
+        {
+            var error = Assert.Throws<InvalidOperationException>(() =>
+                direct.Query.ExecuteScript(new FakeKitRuntime(cancel: cancel), Context(cancel)));
+            Assert.Contains("no live-part edit grant", error.Message, StringComparison.Ordinal);
+            var refusedSave = Assert.Throws<InvalidOperationException>(() =>
+                explicitSave.Query.ExecuteScript(new FakeKitRuntime(cancel: cancel), Context(cancel)));
+            Assert.Contains("no explicit open-part save grant", refusedSave.Message, StringComparison.Ordinal);
+        });
+    }
+
     [Fact]
     public void Cache_keeps_full_api_scripts_out_of_the_query_contract()
     {

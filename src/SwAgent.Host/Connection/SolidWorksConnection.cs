@@ -126,8 +126,7 @@ internal sealed class SolidWorksConnection : IDisposable
             _lastReason = reason;
             return false;
         }
-        Adopt(found);
-        return true;
+        return Adopt(found);
     }
 
     /// <summary>
@@ -169,12 +168,12 @@ internal sealed class SolidWorksConnection : IDisposable
             _log.Event("attach.none", reason);
             return false;
         }
-        Adopt(found);
+        _ = Adopt(found);
         return false;
     }
 
     // Takes a found instance as the attached one and announces it.
-    private void Adopt(AttachedInstance found)
+    private bool Adopt(AttachedInstance found)
     {
         _lastReason = null;
 
@@ -194,11 +193,12 @@ internal sealed class SolidWorksConnection : IDisposable
             }
             ReportLost(found, "its process exited");
         });
-        lock (_gate)
+        if (!(found.Selection?.TryAdopt(found, Commit) ?? Commit(strict: false)))
         {
-            _instance = found;
-            _exitWatch = watch;
-            _state = ConnectionState.Attached;
+            watch?.Dispose();
+            ComObjects.ReleaseFinal(found.App);
+            _log.Event("attach.none", $"PID {found.Pid} is no longer an allowed running generation.");
+            return false;
         }
         _log.Event("attach.done", $"pid={found.Pid} started={found.Started:O} revision={found.Revision}");
         Raise(Message(ConnectionState.Attached, found));
@@ -210,6 +210,20 @@ internal sealed class SolidWorksConnection : IDisposable
         }
         if (lostMeanwhile)
             ReportLost(found, "its process exited while it was being attached");
+        return true;
+
+        bool Commit(bool strict)
+        {
+            lock (_gate)
+            {
+                if (strict && exitedEarly)
+                    return false;
+                _instance = found;
+                _exitWatch = watch;
+                _state = ConnectionState.Attached;
+                return true;
+            }
+        }
     }
 
     /// <summary>

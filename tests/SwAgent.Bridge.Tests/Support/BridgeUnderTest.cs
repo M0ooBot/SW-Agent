@@ -22,15 +22,31 @@ internal sealed record BridgeSetup
 
     public TimeSpan QueueWait { get; init; } = TimeSpan.FromSeconds(5);
 
+    public TimeSpan? SessionGrace { get; init; }
+
+    public IWriteApprovalPresenter? WriteApprovalPresenter { get; init; }
+
+    public TimeSpan? WriteApprovalTimeout { get; init; }
+
+    public InstanceRef? OpenStepProbeTarget { get; init; }
+
     public string? KitXml { get; init; }
 
     public bool TestCommands { get; init; }
 
+    public string? Instance { get; init; }
+
     /// <summary>Runs before the bridge starts, with its data root (files a start finds).</summary>
     public Action<DataRoot>? BeforeStart { get; init; }
 
+    public DataRoot? ExistingDataRoot { get; init; }
+
     /// <summary>The user slot's fake worker arguments.</summary>
     public IReadOnlyList<string> WorkerArgs { get; init; } = [];
+
+    public IReadOnlyList<string>? StudyWorkerArgs { get; init; }
+
+    public Func<DataRoot, ToolResult, ToolResult>? StudyOutcome { get; init; }
 
     /// <summary>Whether workers may be killed (the product's setting; off by default in these tests).</summary>
     public bool KillEnabled { get; init; }
@@ -38,11 +54,14 @@ internal sealed record BridgeSetup
     /// <summary>One entry per Debug test slot (<c>test-1…</c>): that slot's fake worker arguments.</summary>
     public IReadOnlyList<IReadOnlyList<string>> TestSlots { get; init; } = [];
 
+    public IReadOnlyDictionary<SlotId, InstanceRef> Reservations { get; init; } = new Dictionary<SlotId, InstanceRef>();
+
     /// <summary>The Debug allow list every slot starts with.</summary>
     public IReadOnlyList<InstanceRef>? AllowedOnly { get; init; }
 
     /// <summary>The process check behind the pin and the in-flight marker; every process "runs" when null.</summary>
     public Func<int, DateTimeOffset, bool?>? IsRunning { get; init; }
+    public TimeProvider Time { get; init; } = TimeProvider.System;
 
     /// <summary>Whether <c>test_job</c> is listed.</summary>
     public bool TestJobs { get; init; }
@@ -70,22 +89,31 @@ internal sealed record BridgeSetup
 internal sealed class BridgeUnderTest : IAsyncDisposable
 {
     private readonly TempFolder _temp = new();
+    private readonly InstanceSlot? _study;
 
     private BridgeUnderTest(BridgeSetup setup)
     {
-        DataRoot = new DataRoot(Path.Combine(_temp.Path, "data"));
+        DataRoot = setup.ExistingDataRoot ?? new DataRoot(Path.Combine(_temp.Path, "data"));
         if (setup.InstallPackage)
             TestPackages.Install(DataRoot);
         var kitXmlPath = Path.Combine(_temp.Path, "SwAgent.Kit.xml");
         if (setup.KitXml is not null)
             File.WriteAllText(kitXmlPath, setup.KitXml);
-        PipeName = Endpoints.AgentPipeName(CurrentUser.Sid(), FakeWorkers.NewInstance());
+        PipeName = Endpoints.AgentPipeName(CurrentUser.Sid(), setup.Instance ?? FakeWorkers.NewInstance());
         StartsFile = Path.Combine(_temp.Path, "starts.txt");
         var shape = setup.Supervisor ?? (o => o);
         SupervisorOptions Options(SlotId slot, IReadOnlyList<string> args)
         {
+            if (args.Contains("--fake-loaded-child-edit", StringComparer.Ordinal))
+                args = [.. args, "--fake-loaded-backups", DataRoot.BackupsDir];
             var options = shape(FakeWorkers.Options(setup.KillEnabled, [.. args, "--fake-starts", StartsFile]));
             return options with { Launch = options.Launch with { Slot = slot } };
+        }
+        if (setup.StudyWorkerArgs is { } studyArguments)
+        {
+            var studyConfig = new SlotConfig(SlotId.Study, Options(SlotId.Study, studyArguments));
+            _study = new InstanceSlot(studyConfig, DataRoot, null, Log, setup.Time, new ResultCut(DataRoot.ResultsDir, null), null,
+                new SchedulerOptions(setup.QueueWait, TimeSpan.FromHours(1), TimeSpan.FromMilliseconds(50)), null, (_, _) => true);
         }
         setup.BeforeStart?.Invoke(DataRoot); // before the host: it reads settings.json when it is built
         Knowledge = new KnowledgeService(DataRoot, null);
@@ -98,13 +126,24 @@ internal sealed class BridgeUnderTest : IAsyncDisposable
             new KitHelp(kitXmlPath, null),
             Log,
             null,
-            TimeProvider.System,
+            setup.Time,
             new SchedulerOptions(setup.QueueWait, TimeSpan.FromHours(1), TimeSpan.FromMilliseconds(50)),
             new DispatcherOptions(setup.InlineWindow),
             TestCommands: setup.TestCommands)
         {
-            TestSlots = [.. setup.TestSlots.Select((args, i) => new SlotConfig(SlotId.Test(i + 1), Options(SlotId.Test(i + 1), args), AllowedOnly: setup.AllowedOnly, PinRefused: "a test slot takes no pin"))],
+            TestSlots = [.. setup.TestSlots.Select((args, i) => new SlotConfig(SlotId.Test(i + 1), Options(SlotId.Test(i + 1), args),
+                AllowedOnly: setup.AllowedOnly, PinRefused: "a test slot takes no pin",
+                ReservedInstance: setup.Reservations.GetValueOrDefault(SlotId.Test(i + 1))))],
             AllowedOnly = setup.AllowedOnly,
+            SessionGrace = setup.SessionGrace,
+            WriteApprovalPresenter = setup.WriteApprovalPresenter,
+            WriteApprovalTimeout = setup.WriteApprovalTimeout,
+            OpenStepProbeTarget = setup.OpenStepProbeTarget,
+            StudyExecutor = _study is { } worker ? async (_, _, dispatch, _, cancel) =>
+            {
+                var result = await dispatch(worker, worker.Supervisor.Snapshot().Attached!, cancel).ConfigureAwait(false);
+                return setup.StudyOutcome?.Invoke(DataRoot, result) ?? result;
+            } : null,
             PinRefused = setup.PinRefused,
             IsRunning = setup.IsRunning ?? ((_, _) => true),
             Windows = setup.Windows ?? new FakeWindows(),
@@ -177,6 +216,12 @@ internal sealed class BridgeUnderTest : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(setup);
         var bridge = new BridgeUnderTest(setup);
+        if (bridge._study is { } study)
+        {
+            study.Start();
+            await FakeWorkers.Until(() => study.Supervisor.Snapshot() is { State: BridgeState.Ready, Attached: not null },
+                TimeSpan.FromSeconds(15), "the dedicated fake study worker to attach");
+        }
         _ = bridge.Host.Start();
         await FakeWorkers.Until(() => bridge.Host.Slots.All.All(s => s.Supervisor.Snapshot().State == BridgeState.Ready), TimeSpan.FromSeconds(30), "every slot's worker to be ready");
         await FakeWorkers.Until(() => bridge.Knowledge.Problem != KnowledgeService.LoadingProblem, TimeSpan.FromSeconds(30), "the knowledge queue's first operation");
@@ -184,11 +229,13 @@ internal sealed class BridgeUnderTest : IAsyncDisposable
     }
 
     /// <summary>Connects a fake shim and opens an MCP client session over the pipe.</summary>
-    public async Task<Client> ConnectAsync(string? sessionId = null, bool? resumed = null)
+    public async Task<Client> ConnectAsync(string? sessionId = null, bool? resumed = null, string? clientName = null)
     {
         var ct = TestContext.Current.CancellationToken;
         var pipe = await HelloAsync(FakeShim.Hello(sessionId) with { Resumed = resumed });
-        var mcp = await McpClient.CreateAsync(new StreamClientTransport(pipe, pipe), cancellationToken: ct);
+        var options = clientName is null ? null :
+            new McpClientOptions { ClientInfo = new Implementation { Name = clientName, Version = "1" } };
+        var mcp = await McpClient.CreateAsync(new StreamClientTransport(pipe, pipe), options, cancellationToken: ct);
         return new Client(pipe, mcp);
     }
 
@@ -224,6 +271,8 @@ internal sealed class BridgeUnderTest : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         await Host.DisposeAsync();
+        if (_study is { } study)
+            await study.DisposeAsync();
         _temp.Dispose();
     }
 

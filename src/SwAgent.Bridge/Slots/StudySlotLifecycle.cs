@@ -1,0 +1,414 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using SwAgent.Bridge.Jobs;
+using SwAgent.Bridge.Tools;
+using SwAgent.Bridge.Worker;
+using SwAgent.Core;
+using SwAgent.Core.Errors;
+using SwAgent.Core.Ipc;
+using SwAgent.Core.Paths;
+using SwAgent.Core.Processes;
+using SwAgent.Win32.Processes;
+using SwAgent.Win32.Windows;
+
+namespace SwAgent.Bridge.Slots;
+
+/// <summary>Owns the bridge's one private CAD generation and its scheduler, worker and desktop.</summary>
+internal sealed class StudySlotLifecycle : IAsyncDisposable
+{
+    private const string InventorySession = "private-study-inventory";
+    private static readonly JsonElement InventoryQuery = JsonSerializer.SerializeToElement(new { code = "OpenDocuments().Count" });
+    private static readonly TimeSpan StartupDeadline = TimeSpan.FromSeconds(45);
+    private static readonly TimeSpan CloseDeadline = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(250);
+    private readonly string _executable;
+    private readonly string _ownershipPath;
+    private readonly string _scopePath;
+    private readonly BridgeSlots _slots;
+    private readonly Func<InstanceRef, PrivateDesktop, IProcessJob, InstanceSlot> _createSlot;
+    private readonly IBridgeLog _log;
+    private readonly TimeProvider _time;
+    private readonly TimeSpan _idleClose;
+    private readonly SemaphoreSlim _admission = new(1, 1);
+    private readonly CancellationTokenSource _stop = new();
+    private CancellationTokenSource? _idle;
+    private Generation? _active;
+
+    public StudySlotLifecycle(string executable, string ownershipPath, string scopePath, BridgeSlots slots,
+        Func<InstanceRef, PrivateDesktop, IProcessJob, InstanceSlot> createSlot, IBridgeLog log, TimeProvider time,
+        TimeSpan? idleClose = null)
+    {
+        _executable = Path.GetFullPath(executable);
+        if (!string.Equals(Path.GetFileName(_executable), "SLDWORKS.exe", StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("The study executable must be an installed SLDWORKS.exe.", nameof(executable));
+        _ownershipPath = ownershipPath;
+        _scopePath = scopePath;
+        _slots = slots;
+        _createSlot = createSlot;
+        _log = log;
+        _time = time;
+        _idleClose = idleClose ?? TimeSpan.FromMinutes(10);
+        // Reserve a surviving generation before any user worker is started, even if its cleanup needs a retry.
+        try
+        {
+            if (ReadOwnership() is { } previous)
+                _slots.ReserveStudy(previous.Instance);
+        }
+        catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException)
+        {
+            // The user slot remains usable if study ownership needs operator attention.
+            _log.Event("study.ownershipUnreadable", error.Message);
+        }
+    }
+
+    /// <summary>Executes one admitted study request against the exact owned instance and its dedicated queue.</summary>
+    internal Task<ToolResult> RunAsync(Func<InstanceSlot, InstanceRef, CancellationToken, Task<ToolResult>> dispatch,
+        TimeSpan deadline, CancellationToken cancellationToken) =>
+        RunCoreAsync(null, dispatch, deadline, cancellationToken);
+
+    /// <summary>Admits verified private capture files and publishes their exact identities for interactive write preflight.</summary>
+    public Task<ToolResult> RunAsync(string captureManifest, string captureSha256,
+        Func<InstanceSlot, InstanceRef, CancellationToken, Task<ToolResult>> dispatch, TimeSpan deadline,
+        CancellationToken cancellationToken) =>
+        RunCoreAsync(instance => StudyScopePins.Open(instance, captureManifest, captureSha256), dispatch, deadline, cancellationToken);
+
+    private async Task<ToolResult> RunCoreAsync(Func<InstanceRef, StudyScopePins>? openScope,
+        Func<InstanceSlot, InstanceRef, CancellationToken, Task<ToolResult>> dispatch, TimeSpan deadline,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(dispatch);
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(deadline, TimeSpan.Zero);
+        using var request = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token, cancellationToken);
+        try
+        {
+            await _admission.WaitAsync(request.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return Cancelled();
+        }
+        try
+        {
+            await CancelIdleAsync().ConfigureAwait(false);
+            if (_active is { HasExited: true })
+                await CloseAsync("process already exited").ConfigureAwait(false);
+            if (_active is null)
+            {
+                using var startup = new CancellationTokenSource(StartupDeadline, _time);
+                using var starting = CancellationTokenSource.CreateLinkedTokenSource(startup.Token, request.Token);
+                try
+                {
+                    await StartAsync(starting.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (startup.IsCancellationRequested && !request.IsCancellationRequested)
+                {
+                    throw new StudyFailure(ErrorCode.Timeout, "The private SolidWorks did not attach within its startup deadline.");
+                }
+            }
+
+            var current = _active!;
+            Check(current);
+            using var scope = openScope?.Invoke(current.Instance);
+            if (scope is null)
+                File.Delete(_scopePath);
+            else
+                scope.Scope.Publish(_scopePath);
+            using var elapsed = new CancellationTokenSource(deadline, _time);
+            using var working = CancellationTokenSource.CreateLinkedTokenSource(elapsed.Token, request.Token);
+            var work = DispatchAndVerifyEmptyAsync(current, dispatch, working.Token);
+            try
+            {
+                while (!work.IsCompleted)
+                {
+                    await Task.WhenAny(work, Task.Delay(PollInterval, _time, working.Token)).ConfigureAwait(false);
+                    working.Token.ThrowIfCancellationRequested();
+                    Check(current);
+                }
+                working.Token.ThrowIfCancellationRequested();
+                Check(current);
+                var result = await work.ConfigureAwait(false);
+                if (!result.Ok)
+                    await CloseAsync("study needs isolated recovery").ConfigureAwait(false);
+                else
+                    ScheduleIdle();
+                return result;
+            }
+            finally
+            {
+                if (!work.IsCompleted)
+                {
+                    await working.CancelAsync().ConfigureAwait(false);
+                    _ = work.ContinueWith(static task => { _ = task.Exception; }, CancellationToken.None,
+                        TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                }
+            }
+        }
+        catch (StudyFailure failure)
+        {
+            await CloseAsync(failure.Message).ConfigureAwait(false);
+            return failure.Title is null ? ToolResult.Failure(failure.Code, failure.Message) :
+                ToolResult.Failure(failure.Code, failure.Message, [("title", JsonValue.Create(failure.Title)), ("windowClass", JsonValue.Create(failure.ClassName))]);
+        }
+        catch (OperationCanceledException)
+        {
+            await CloseAsync("study cancelled or hit its deadline").ConfigureAwait(false);
+            return request.IsCancellationRequested ? Cancelled() :
+                ToolResult.Failure(ErrorCode.Timeout, "The study exceeded its CAD deadline. The owned process was released.");
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or Win32Exception or InvalidOperationException or JsonException)
+        {
+            await CloseAsync("study failed").ConfigureAwait(false);
+            _log.Event("study.failed", error.Message);
+            return ToolResult.Failure(ErrorCode.SwNotRunning, $"The private SolidWorks could not be used. {error.Message}");
+        }
+        finally
+        {
+            _admission.Release();
+        }
+    }
+
+    private async Task StartAsync(CancellationToken cancellationToken)
+    {
+        await ReconcileAsync(cancellationToken).ConfigureAwait(false);
+        if (!StudyInstall.IsMeasuredExecutable(_executable))
+            throw new StudyFailure(ErrorCode.SwNotRunning, "The installed SolidWorks executable differs from the qualified study build.");
+        var desktop = PrivateDesktop.Create();
+        var job = new WorkerJob();
+        try
+        {
+            var command = BridgeOptions.RestartCommandLine([_executable, "/b"]);
+            using var launch = job.UseLaunchHandle(handle => SuspendedDesktopProcess.Create(
+                _executable, command, Path.GetDirectoryName(_executable)!, desktop.StartupName, handle));
+            var process = launch.Process;
+            var instance = new InstanceRef(process.Id, process.StartTime.ToUniversalTime());
+            AtomicFile.Write(_ownershipPath, JsonSerializer.SerializeToUtf8Bytes(new Ownership(instance, _executable)));
+            _slots.ReserveStudy(instance);
+            if (!await _slots.ConfirmStudyExclusionAsync().WaitAsync(cancellationToken).ConfigureAwait(false))
+                throw new StudyFailure(ErrorCode.SwBusy, "The user worker did not acknowledge the study process exclusion.");
+            if (string.Equals(PrivateDesktop.InputName(), desktop.Name, StringComparison.OrdinalIgnoreCase))
+                throw new StudyFailure(ErrorCode.SwNotRunning, "The study desktop was the current Windows input desktop.");
+            var slot = _createSlot(instance, desktop, job);
+            _active = new Generation(instance, desktop, job, process, slot);
+            launch.Resume();
+            slot.Start();
+            var started = _time.GetTimestamp();
+            while (true)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                Check(_active);
+                var state = slot.Supervisor.Snapshot();
+                if (state.Connection is { State: ConnectionState.Attached, SwPid: { } pid, SwStart: { } start } connection &&
+                    instance == new InstanceRef(pid, start) && state.State == BridgeState.Ready)
+                {
+                    if (connection.Revision != StudyInstall.QualifiedRevision)
+                        throw new StudyFailure(ErrorCode.SwNotRunning, $"SolidWorks revision {connection.Revision} is unqualified for the study slot.");
+                    break;
+                }
+                if (state.State is BridgeState.StartFailed or BridgeState.LeftOpen)
+                    throw new StudyFailure(ErrorCode.SwNotRunning, state.Problem ?? "The private study worker failed to start.");
+                await Task.Delay(PollInterval, _time, cancellationToken).ConfigureAwait(false);
+            }
+            await RequireEmptyAsync(slot, cancellationToken).ConfigureAwait(false);
+            Check(_active);
+            new StudyPeerScope(instance, []).Publish(_scopePath);
+            _log.Event("study.attached", FormattableString.Invariant(
+                $"{Endpoints.FormatInstance(instance.Pid, instance.Start)} startupMs={_time.GetElapsedTime(started).TotalMilliseconds:N0}"));
+        }
+        catch
+        {
+            if (_active is null)
+            {
+                job.Dispose();
+                desktop.Dispose();
+            }
+            throw;
+        }
+    }
+
+    private async Task<ToolResult> DispatchAndVerifyEmptyAsync(Generation current,
+        Func<InstanceSlot, InstanceRef, CancellationToken, Task<ToolResult>> dispatch, CancellationToken cancellationToken)
+    {
+        var result = await dispatch(current.Slot, current.Instance, cancellationToken).ConfigureAwait(false);
+        if (result.Ok)
+        {
+            await RequireEmptyAsync(current.Slot, cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            Check(current);
+            // Keep the exact empty proof visible to other slots before the capture file pins are released.
+            new StudyPeerScope(current.Instance, []).Publish(_scopePath);
+        }
+        return result;
+    }
+
+    private static async Task RequireEmptyAsync(InstanceSlot slot, CancellationToken cancellationToken)
+    {
+        var job = slot.Scheduler.Submit(new JobRequest(InventorySession, "sw_query", JobKind.Query, InventoryQuery,
+            CallerInfo.Windows, new JobDeadlines(10_000, 10_000)));
+        while (!job.IsDone)
+        {
+            var changed = job.ChangedAsync();
+            if (!job.IsDone)
+                await changed.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        if (job.Result is not { Ok: true } result ||
+            result.ToJson()["value"] is not JsonValue value || !value.TryGetValue<int>(out var count) || count != 0)
+            throw new StudyFailure(ErrorCode.VerifyIncomplete, "The study worker could not prove its exact native document inventory was empty.");
+    }
+
+    private static void Check(Generation generation)
+    {
+        if (generation.HasExited)
+            throw new StudyFailure(ErrorCode.SwLost, "The owned SolidWorks study process exited.");
+        if (string.Equals(PrivateDesktop.InputName(), generation.Desktop.Name, StringComparison.OrdinalIgnoreCase) ||
+            WindowSnapshot.TopLevel().Any(window => window.Pid == generation.Instance.Pid && window.Visible))
+            throw new StudyFailure(ErrorCode.SwNotRunning, "The owned SolidWorks appeared on the Windows input desktop.");
+        var windows = generation.Desktop.Windows();
+        var dialog = DialogRule.FindHold(windows, generation.Instance.Pid);
+        // Startup can briefly show an untitled #32770 shell. A standalone dialog needs its own
+        // caption unless the standard ownership rule already identified a disabled frame.
+        if (dialog is null && windows.FirstOrDefault(window => window.Pid == generation.Instance.Pid &&
+            window.Visible && window.ClassName == "#32770" && WindowSnapshot.Caption(window.Hwnd).Length != 0) is { Hwnd: not 0 } standalone)
+            dialog = standalone;
+        if (dialog is null)
+            return;
+        var title = WindowSnapshot.Caption(dialog.Value.Hwnd);
+        if (title.Length == 0)
+            title = dialog.Value.ClassName;
+        throw new StudyFailure(ErrorCode.SwModalDialog, $"The private SolidWorks displayed “{title}”.", title, dialog.Value.ClassName);
+    }
+
+    private Ownership? ReadOwnership()
+    {
+        if (!File.Exists(_ownershipPath))
+            return null;
+        var prior = JsonSerializer.Deserialize<Ownership>(File.ReadAllBytes(_ownershipPath));
+        if (prior is null || prior.Instance.Pid <= 0 || prior.Instance.Start == default ||
+            !string.Equals(prior.Executable, _executable, StringComparison.OrdinalIgnoreCase))
+            throw new IOException("The private study ownership record is invalid.");
+        return prior;
+    }
+
+    private async Task ReconcileAsync(CancellationToken cancellationToken)
+    {
+        if (ReadOwnership() is not { } prior)
+            return;
+        var instance = prior.Instance;
+        if (ProcessIdentity.IsRunning(instance.Pid, instance.Start) != false)
+        {
+            using var process = Process.GetProcessById(instance.Pid);
+            _ = process.Handle;
+            if (!process.HasExited && process.StartTime.ToUniversalTime() == instance.Start &&
+                string.Equals(process.MainModule?.FileName, prior.Executable, StringComparison.OrdinalIgnoreCase))
+            {
+                // The prior bridge's job normally removes this process at bridge exit. Its record still proves
+                // ownership if the OS has not completed that cleanup by the time this bridge starts.
+                process.Kill();
+                await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            else if (!process.HasExited && process.StartTime.ToUniversalTime() == instance.Start)
+                throw new IOException("The study ownership record no longer matches its process image.");
+        }
+        File.Delete(_scopePath);
+        File.Delete(_ownershipPath);
+        _slots.ReleaseStudy(instance);
+        _log.Event("study.reconciled", Endpoints.FormatInstance(instance.Pid, instance.Start));
+    }
+
+    private async Task CloseAsync(string reason)
+    {
+        if (_active is not { } active)
+            return;
+        _active = null;
+        // Close this study's whole process group first. A modal can hold its COM call and worker shutdown.
+        active.Job.Dispose();
+        try
+        {
+            await active.Slot.DisposeAsync().ConfigureAwait(false);
+            await active.Process.WaitForExitAsync().WaitAsync(CloseDeadline, _time).ConfigureAwait(false);
+            File.Delete(_scopePath);
+            File.Delete(_ownershipPath);
+            _slots.ReleaseStudy(active.Instance);
+            _log.Event("study.closed", $"{Endpoints.FormatInstance(active.Instance.Pid, active.Instance.Start)} {reason}");
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or Win32Exception or InvalidOperationException or TimeoutException)
+        {
+            _log.Event("study.closeIncomplete", error.Message);
+        }
+        finally
+        {
+            active.Process.Dispose();
+            active.Desktop.Dispose();
+        }
+    }
+
+    private void ScheduleIdle()
+    {
+        _idle = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
+        _ = CloseWhenIdleAsync(_idle.Token);
+    }
+
+    private async Task CloseWhenIdleAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            await Task.Delay(_idleClose, _time, cancellationToken).ConfigureAwait(false);
+            await _admission.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                if (!cancellationToken.IsCancellationRequested)
+                    await CloseAsync("idle timeout").ConfigureAwait(false);
+            }
+            finally
+            {
+                _admission.Release();
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+        }
+    }
+
+    private async Task CancelIdleAsync()
+    {
+        if (_idle is not { } idle)
+            return;
+        _idle = null;
+        await idle.CancelAsync().ConfigureAwait(false);
+        idle.Dispose();
+    }
+
+    private static ToolResult Cancelled() => ToolResult.Failure(ErrorCode.Cancelled, "The study was cancelled.");
+
+    /// <inheritdoc/>
+    public async ValueTask DisposeAsync()
+    {
+        await _stop.CancelAsync().ConfigureAwait(false);
+        await _admission.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            await CancelIdleAsync().ConfigureAwait(false);
+            await CloseAsync("bridge stopped").ConfigureAwait(false);
+        }
+        finally
+        {
+            _admission.Release();
+        }
+    }
+
+    private sealed record Ownership(InstanceRef Instance, string Executable);
+
+    private sealed record Generation(InstanceRef Instance, PrivateDesktop Desktop, WorkerJob Job, Process Process, InstanceSlot Slot)
+    {
+        public bool HasExited => Process.HasExited;
+    }
+
+    private sealed class StudyFailure(ErrorCode code, string message, string? title = null, string? className = null) : Exception(message)
+    {
+        public ErrorCode Code { get; } = code;
+        public string? Title { get; } = title;
+        public string? ClassName { get; } = className;
+    }
+}

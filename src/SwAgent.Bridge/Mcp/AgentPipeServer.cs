@@ -29,6 +29,8 @@ internal sealed class AgentPipeServer(
     /// <summary>How long a connection has to send its hello.</summary>
     public static readonly TimeSpan HelloTimeout = TimeSpan.FromSeconds(10);
 
+    public ServicePipeSession? ServiceClients { get; init; }
+
 #if DEBUG
     /// <summary>The Debug pipe commands, or null when the <c>test</c> role is refused (Debug builds only: a Release bridge refuses the role always).</summary>
     public TestCommands? TestCommands { get; init; }
@@ -126,16 +128,19 @@ internal sealed class AgentPipeServer(
 #else
         const bool servesTestRole = false;
 #endif
-        if (Refusal(hello, servesTestRole) is { } reason)
+        if (Refusal(hello, servesTestRole, ServiceClients is not null) is { } reason)
         {
             log.Event("session.refused", $"{hello.Role} protocol={hello.Protocol} client={hello.Client}: {reason}");
             await TryRefuseAsync(pipe, reason).ConfigureAwait(false);
             return;
         }
 
+        var agreement = hello.Service is { } registration ? ServicePipeSession.Negotiate(registration) : null;
         try
         {
-            await HelloLine.WriteAsync(pipe, new HelloReply(true), cancellationToken).ConfigureAwait(false);
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            limit.CancelAfter(HelloTimeout);
+            await HelloLine.WriteAsync(pipe, new HelloReply(true, Service: agreement), limit.Token).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is OperationCanceledException or IOException or ObjectDisposedException)
         {
@@ -150,6 +155,12 @@ internal sealed class AgentPipeServer(
             return;
         }
 #endif
+
+        if (agreement is not null)
+        {
+            await ServiceClients!.ServeAsync(hello, agreement, pipe, cancellationToken).ConfigureAwait(false);
+            return;
+        }
 
         var session = new AgentSession(hello.SessionId, hello.ToCallerInfo(), hello.Client);
         using var connection = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -199,8 +210,9 @@ internal sealed class AgentPipeServer(
     /// </summary>
     /// <param name="hello">The hello.</param>
     /// <param name="testCommands">Whether this bridge takes Debug pipe commands.</param>
+    /// <param name="serviceClients">Whether this bridge accepts service connections.</param>
     /// <returns>The reason, or null.</returns>
-    internal static string? Refusal(AgentHello hello, bool testCommands = false)
+    internal static string? Refusal(AgentHello hello, bool testCommands = false, bool serviceClients = false)
     {
         ArgumentNullException.ThrowIfNull(hello);
         if (hello.Protocol != HelloLine.ProtocolVersion && hello.Protocol != HelloLine.ProtocolVersion - 1)
@@ -208,6 +220,14 @@ internal sealed class AgentPipeServer(
             return hello.Protocol < HelloLine.ProtocolVersion
                 ? $"this session's shim is older than the bridge (protocol {hello.Protocol}; the bridge speaks {HelloLine.ProtocolVersion}); restart the agent session"
                 : $"this session's shim is newer than the bridge (protocol {hello.Protocol}; the bridge speaks {HelloLine.ProtocolVersion}); update SW-Agent";
+        }
+        if (hello.Role == ClientRole.App)
+        {
+            if (!serviceClients)
+                return "this bridge does not serve service clients";
+            if (hello.Service is not { } service || ServicePipeSession.Negotiate(service) is null)
+                return "no common service protocol version and CAD operation";
+            return null;
         }
         if (hello.Role == ClientRole.Test)
             return testCommands ? null : "the 'test' role is served only by a Debug bridge started with --test-commands";

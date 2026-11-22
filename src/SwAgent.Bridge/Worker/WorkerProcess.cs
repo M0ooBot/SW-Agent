@@ -2,9 +2,11 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
+using System.Runtime.InteropServices;
 using SwAgent.Bridge.Pipes;
 using SwAgent.Core;
 using SwAgent.Core.Ipc;
+using SwAgent.Win32.Processes;
 
 namespace SwAgent.Bridge.Worker;
 
@@ -18,6 +20,9 @@ internal sealed record WorkerLaunch(string ExePath, IReadOnlyList<string> Argume
 
     /// <summary>The slot's instance choice the worker starts with (<c>--selection</c>, SPEC/02 §4.1), applied before its first ranking, bind or replay; none when null.</summary>
     public SelectionMessage? Selection { get; init; }
+
+    /// <summary>The private desktop the study worker shares with its owned SolidWorks.</summary>
+    public string? Desktop { get; init; }
 }
 
 /// <summary>
@@ -103,7 +108,21 @@ internal sealed class WorkerProcess : IAsyncDisposable
         Process? process;
         try
         {
-            process = Process.Start(info);
+            if (launch.Desktop is { } desktop)
+            {
+                var command = BridgeOptions.RestartCommandLine([info.FileName, .. info.ArgumentList]);
+                SuspendedDesktopProcess Create(SafeHandle? handle) =>
+                    SuspendedDesktopProcess.Create(info.FileName, command, info.WorkingDirectory, desktop, handle);
+                using var suspended = job is WorkerJob ownedJob ? ownedJob.UseLaunchHandle(Create) : Create(null);
+                process = suspended.Process;
+                if (job is not WorkerJob)
+                    job?.Assign(process);
+                suspended.Resume();
+            }
+            else
+            {
+                process = Process.Start(info);
+            }
         }
         catch (Exception ex) when (ex is Win32Exception or IOException or InvalidOperationException)
         {
@@ -118,7 +137,8 @@ internal sealed class WorkerProcess : IAsyncDisposable
 
         try
         {
-            job?.Assign(process);
+            if (launch.Desktop is null)
+                job?.Assign(process);
         }
         catch (Win32Exception) when (process.HasExited)
         {

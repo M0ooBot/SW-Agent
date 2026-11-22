@@ -8,7 +8,6 @@ public class CodexDenyCheckTests
     [Theory]
     [InlineData("Bash", "Get-Content -LiteralPath 'C:\\CAD\\assembly.SLDASM'", true)]
     [InlineData("Bash", "cat '/mnt/c/Working Drawings/test.slddrw'", true)]
-    [InlineData("Bash", "New-Object -ComObject SldWorks.Application.34", true)]
     [InlineData("apply_patch", "*** Begin Patch\n*** Delete File: part.sldprt\n*** End Patch", true)]
     [InlineData("apply_patch", "*** Begin Patch\n*** Update File: text.txt\n*** Move to: part.sldprt\n*** End Patch", true)]
     [InlineData("Bash", "git status --short", false)]

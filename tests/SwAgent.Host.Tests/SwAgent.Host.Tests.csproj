@@ -12,6 +12,10 @@
     <UsesSolidWorksInterop>true</UsesSolidWorksInterop>
   </PropertyGroup>
 
+  <PropertyGroup Condition="'$(Configuration)' == 'Debug' And '$(EnableHoldOffProbe)' == 'true'">
+    <DefineConstants>$(DefineConstants);HOLD_OFF_PROBE</DefineConstants>
+  </PropertyGroup>
+
   <ItemGroup>
     <PackageReference Include="xunit.v3" />
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />

@@ -14,6 +14,11 @@
 # written as '\''.
 # Keep it LF, UTF-8 without a BOM. tools/test-wsl-launcher.sh checks it.
 shim='/mnt/c/Users/test/AppData/Local/SwAgentData-devtest/bin/SwAgent.Shim.exe'
+if [ "$#" -eq 1 ] && [ "$1" = --shell-warning ]; then
+  [ -x "$shim" ] || exit 0
+  "$shim" --shell-warning 2>/dev/null
+  exit 0
+fi
 deny='{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"SolidWorks files are binary; use the sw_* tools"}}'
 
 input=$(mktemp) || { echo "SW-Agent deny check: cannot create a temporary file; the call is blocked." >&2; exit 2; }

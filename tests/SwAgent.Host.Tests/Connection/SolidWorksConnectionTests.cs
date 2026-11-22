@@ -59,6 +59,32 @@ public sealed class SolidWorksConnectionTests : IDisposable
         Assert.Same(instance, Assert.Single(_watches).Instance);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Exact_adoption_never_announces_an_instance_that_becomes_excluded_or_exits_during_the_exit_watch(bool exclude)
+    {
+        var found = FakeFinder.Instance();
+        var reference = new InstanceRef(found.Pid, found.Started);
+        var selection = new SelectionState(new InstanceSelection(new SelectionMessage([], AllowedOnly: [reference])));
+        var instance = found with { Selection = selection };
+        _finder.Next(instance);
+        using var connection = new SolidWorksConnection(_sta, _finder, pinnedPid: found.Pid, _log, (_, onExit) =>
+        {
+            if (exclude)
+                selection.Set(new InstanceSelection(new SelectionMessage([reference], AllowedOnly: [reference])));
+            else
+                onExit();
+            return null;
+        });
+        connection.StateChanged += _states.Add;
+
+        Assert.False(await _sta.RunAsync(connection.TryAttach).WaitAsync(Generous, Ct));
+        Assert.Equal(ConnectionState.NoSolidWorks, connection.State);
+        Assert.Null(connection.Instance);
+        Assert.Empty(_states);
+    }
+
     [Fact]
     public async Task A_lost_instance_goes_lost_then_back_to_no_solidworks_after_its_release_on_the_sta()
     {

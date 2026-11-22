@@ -12,13 +12,18 @@ public static class WindowSnapshot
 {
     /// <summary>Every top-level window, in Z order (topmost first).</summary>
     /// <returns>The windows; one gone while it was read is left out.</returns>
-    public static unsafe List<TopWindow> TopLevel()
+    public static List<TopWindow> TopLevel() => TopLevel(0);
+
+    internal static unsafe List<TopWindow> TopLevel(nint desktop)
     {
         var all = new List<nint>();
         var handle = GCHandle.Alloc(all);
         try
         {
-            EnumWindows(&Collect, GCHandle.ToIntPtr(handle));
+            if (desktop == 0)
+                EnumWindows(&Collect, GCHandle.ToIntPtr(handle));
+            else if (!EnumDesktopWindows(desktop, &Collect, GCHandle.ToIntPtr(handle)) && Marshal.GetLastPInvokeError() is var error and not 0)
+                throw new System.ComponentModel.Win32Exception(error, "Could not read windows on the private study desktop.");
         }
         finally
         {
@@ -38,7 +43,7 @@ public static class WindowSnapshot
     /// The main window's caption of each process that has one: its first shown, unowned top-level
     /// window in Z order (the frame, for SolidWorks).
     /// </summary>
-    /// <param name="windows">A snapshot (<see cref="TopLevel"/>).</param>
+    /// <param name="windows">A snapshot (<see cref="TopLevel()"/>).</param>
     /// <returns>Captions by process id; a process whose main window has no caption maps to an empty string.</returns>
     public static IReadOnlyDictionary<int, string> MainWindowTitles(IReadOnlyList<TopWindow> windows)
     {

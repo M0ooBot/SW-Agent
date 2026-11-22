@@ -103,7 +103,10 @@ internal sealed class HiddenDoc<TDoc>
     /// <exception cref="HiddenDocumentsLeftOpenException">The work succeeded but documents the call opened would not close.</exception>
     /// <exception cref="VisibilityNotRestoredException">A visibility default could not be set back.</exception>
     /// <exception cref="IOException">The journal could not be written.</exception>
-    public T With<T>(string path, Func<TDoc, T> work, CancellationToken cancel)
+    /// <param name="allowedOpenWarnings">When provided, refuse native open errors or unexpected warning bits before work.</param>
+    /// <param name="retainedDependencies">Exact dependencies already held by a guarded live parent. They remain user-owned.</param>
+    public T With<T>(string path, Func<TDoc, T> work, CancellationToken cancel, int? allowedOpenWarnings = null,
+        IReadOnlySet<string>? retainedDependencies = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
         ArgumentNullException.ThrowIfNull(work);
@@ -149,8 +152,13 @@ internal sealed class HiddenDoc<TDoc>
                 throw new DocumentNameConflictException(path, conflict.Path.Length > 0 ? conflict.Path : conflict.Title, earlier.Contains(conflict.Path));
             }
             scope = new HashSet<string>(_host.Dependencies(path), StringComparer.OrdinalIgnoreCase) { path };
-            if (before.FirstOrDefault(d => !d.Visible && scope.Contains(d.Path)) is { Path.Length: > 0 } dependency)
-                throw new HiddenOpenBusyException($"'{dependency.Path}', a dependency of '{path}', is already loaded invisibly in SolidWorks.");
+            var loadedDependencies = before.Where(d => !d.Visible && scope.Contains(d.Path))
+                .Select(d => d.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (retainedDependencies is not null && (!loadedDependencies.SetEquals(retainedDependencies) ||
+                !scope.SetEquals(retainedDependencies.Append(path))))
+                throw new HiddenOpenBusyException($"'{path}' does not hold exactly the approved pre-existing dependencies.");
+            if (retainedDependencies is null && loadedDependencies.FirstOrDefault() is { Length: > 0 } dependency)
+                throw new HiddenOpenBusyException($"'{dependency}', a dependency of '{path}', is already loaded invisibly in SolidWorks.");
             var users = before.Where(d => !earlier.Contains(d.Path)).ToList();
             userNames = FileNames(users);
 
@@ -178,7 +186,7 @@ internal sealed class HiddenDoc<TDoc>
                 cancel.ThrowIfCancellationRequested();
                 _journal.Append([pending]);
                 openEntry = pending;
-                document = Open(path, type, () => attempted = true, out var alreadyOpen);
+                document = Open(path, type, () => attempted = true, out var alreadyOpen, out var errors, out var warnings);
                 if (alreadyOpen || !string.Equals(_host.PathOf(document), path, StringComparison.OrdinalIgnoreCase))
                 {
                     attempted = false;
@@ -186,6 +194,8 @@ internal sealed class HiddenDoc<TDoc>
                 }
                 ownedTarget = true;
                 Observe(path, document);
+                if (allowedOpenWarnings is int allowed && (errors != 0 || (warnings & ~allowed) != 0))
+                    throw new IOException($"The controlled native open of '{path}' reported errors {errors}, warnings {warnings}.");
             }
             catch (Exception ex)
             {
@@ -513,14 +523,15 @@ internal sealed class HiddenDoc<TDoc>
             throw new UserBusyException(busy);
     }
 
-    private TDoc Open(string path, int type, Action dispatching, out bool alreadyOpen)
+    private TDoc Open(string path, int type, Action dispatching, out bool alreadyOpen,
+        out int errors, out int warnings)
     {
         _options.OnOpening?.Invoke(true);
         try
         {
             ThrowIfUserBusy();
             dispatching();
-            var document = _host.Open(path, type, out var errors, out var warnings);
+            var document = _host.Open(path, type, out errors, out warnings);
             alreadyOpen = (warnings & (int)swFileLoadWarning_e.swFileLoadWarning_AlreadyOpen) != 0;
             _log.Event("hidden.open", $"'{path}' opened={document is not null} errors={errors} warnings={warnings}");
             if (document is null && errors == 0)

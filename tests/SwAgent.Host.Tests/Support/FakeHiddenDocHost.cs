@@ -80,6 +80,8 @@ internal sealed class FakeHiddenDocHost(List<string> events) : IHiddenDocHost<Fa
     /// <summary>Paths whose open fails, with the load error.</summary>
     public Action<FakeDoc>? AfterOpen { get; set; }
 
+    public Dictionary<string, int> OpenWarnings { get; } = new(StringComparer.OrdinalIgnoreCase);
+
     public Dictionary<string, int> OpenErrors { get; } = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>What each document holds in memory (its loaded components or views' models), for the visible-holder rule.</summary>
@@ -160,7 +162,7 @@ internal sealed class FakeHiddenDocHost(List<string> events) : IHiddenDocHost<Fa
     public FakeDoc? Open(string path, int type, out int errors, out int warnings)
     {
         events.Add($"open {System.IO.Path.GetFileName(path)}");
-        warnings = 0;
+        warnings = OpenWarnings.GetValueOrDefault(path);
         if (OpenErrors.TryGetValue(path, out errors))
             return null;
         var sameName = _open.FirstOrDefault(d => System.IO.Path.GetFileName(d.Path).Equals(System.IO.Path.GetFileName(path), StringComparison.OrdinalIgnoreCase));

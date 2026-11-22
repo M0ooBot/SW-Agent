@@ -100,6 +100,16 @@ public sealed partial class KillOnCloseJob : IDisposable
         Assign(process.SafeHandle);
     }
 
+    /// <summary>Uses the job handle with CreateProcess' job-list attribute, before any process can run.</summary>
+    /// <typeparam name="T">Result of the process launch.</typeparam>
+    /// <param name="launch">The launch that borrows the handle. It does not own the handle.</param>
+    /// <returns>The new process.</returns>
+    public T UseLaunchHandle<T>(Func<SafeHandle, T> launch)
+    {
+        ArgumentNullException.ThrowIfNull(launch);
+        return launch(_handle);
+    }
+
     /// <summary>Ends every process in the job now, leaving the job open.</summary>
     public void Terminate() => _ = TerminateJobObject(_handle, 1);
 

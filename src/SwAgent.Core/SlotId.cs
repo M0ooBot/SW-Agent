@@ -6,9 +6,9 @@ namespace SwAgent.Core;
 
 /// <summary>
 /// An instance slot (SPEC/02 §3.1, DESIGN.md §4.1): one SolidWorks the bridge serves and everything that
-/// serves it, its worker, queue, journal file and instance choice. <see cref="User"/> in the product;
-/// Debug builds' tests add <c>test-&lt;n&gt;</c> slots (<c>--test-slots</c>). On the wire and on command
-/// lines it is its name, a string.
+/// serves it, its worker, queue, journal file and instance choice. The product has a <see cref="User"/>
+/// slot and an internal <see cref="Study"/> slot. Debug builds can add <c>test-&lt;n&gt;</c> slots
+/// (<c>--test-slots</c>). On the wire and on command lines the slot is represented by its name.
 /// </summary>
 [JsonConverter(typeof(SlotIdJsonConverter))]
 public readonly record struct SlotId
@@ -20,7 +20,10 @@ public readonly record struct SlotId
     /// <summary>The slot that serves the user's own SolidWorks.</summary>
     public static SlotId User { get; } = new("user");
 
-    /// <summary>The slot's name: <c>user</c> or <c>test-&lt;n&gt;</c>; null for the default value, which is not a slot.</summary>
+    /// <summary>The bridge-owned SolidWorks study slot.</summary>
+    public static SlotId Study { get; } = new("study");
+
+    /// <summary>The slot's name: <c>user</c>, <c>study</c>, or <c>test-&lt;n&gt;</c>; null for the default value, which is not a slot.</summary>
     public string Value { get; }
 
     /// <summary>Whether this is a Debug-only test slot.</summary>
@@ -38,13 +41,18 @@ public readonly record struct SlotId
     /// <summary>Reads a slot name.</summary>
     /// <param name="text">The name.</param>
     /// <param name="slot">The slot, when the name is valid.</param>
-    /// <returns>True for <c>user</c> and for <c>test-&lt;n&gt;</c> with n a positive whole number written without leading zeros.</returns>
+    /// <returns>True for <c>user</c>, <c>study</c>, and <c>test-&lt;n&gt;</c> with n a positive whole number written without leading zeros.</returns>
     public static bool TryParse(string? text, out SlotId slot)
     {
         slot = default;
         if (text == User.Value)
         {
             slot = User;
+            return true;
+        }
+        if (text == Study.Value)
+        {
+            slot = Study;
             return true;
         }
         if (text is null || !text.StartsWith(TestPrefix, StringComparison.Ordinal))
@@ -62,7 +70,7 @@ public readonly record struct SlotId
     /// <returns>The slot.</returns>
     /// <exception cref="FormatException">The name is not a slot's.</exception>
     public static SlotId Parse(string text) =>
-        TryParse(text, out var slot) ? slot : throw new FormatException($"'{text}' is not an instance slot (user, or test-<n>).");
+        TryParse(text, out var slot) ? slot : throw new FormatException($"'{text}' is not an instance slot (user, study, or test-<n>).");
 
     /// <inheritdoc/>
     public override string ToString() => Value ?? string.Empty;
@@ -75,7 +83,7 @@ public sealed class SlotIdJsonConverter : JsonConverter<SlotId>
     public override SlotId Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
         reader.TokenType == JsonTokenType.String && SlotId.TryParse(reader.GetString(), out var slot)
             ? slot
-            : throw new JsonException("An instance slot is a string: user, or test-<n>.");
+            : throw new JsonException("An instance slot is a string: user, study, or test-<n>.");
 
     /// <inheritdoc/>
     public override void Write(Utf8JsonWriter writer, SlotId value, JsonSerializerOptions options)

@@ -31,7 +31,7 @@
     <Version>0.1.0</Version>
     <!-- The Kit version the worker reports in its ready message and that keys the query cache
          (SPEC/01 §5.1, §8.2). Bumped with every public Kit change. -->
-    <SwAgentKitVersion>0.2.0</SwAgentKitVersion>
+    <SwAgentKitVersion>0.6.0</SwAgentKitVersion>
 
     <RepoRoot>$(MSBuildThisFileDirectory)</RepoRoot>
   </PropertyGroup>

@@ -87,10 +87,11 @@ internal static class JobResults
         var value = message.Value!.Value;
         List<(string, JsonNode?)> fields = [];
         string summary;
-        if (job.Request.Kind == JobKind.Tool && value.ValueKind == JsonValueKind.Object
-            && value.TryGetProperty("summary", out var toolSummary) && toolSummary.ValueKind == JsonValueKind.String)
+        var toolSummary = job.Request.Kind == JobKind.Tool && value.ValueKind == JsonValueKind.Object
+            ? ToolSummary(job.Request.Tool, value) : null;
+        if (toolSummary is not null)
         {
-            summary = OneLine(toolSummary.GetString()!);
+            summary = OneLine(toolSummary);
             foreach (var property in value.EnumerateObject())
             {
                 if (property.Name is not ("summary" or "ok" or "error" or "truncated" or "fullResultPath" or "findings"))
@@ -116,6 +117,27 @@ internal static class JobResults
             summary += " Cut to the 20,000-character cap; the whole result is at fullResultPath.";
         }
         return ToolResult.Success(summary, fields);
+    }
+
+    private static string? ToolSummary(string tool, JsonElement value)
+    {
+        if (value.TryGetProperty("summary", out var summary) && summary.ValueKind == JsonValueKind.String)
+            return summary.GetString();
+        // Private STEP operations can return raw receipts from workers that omit a summary.
+        return tool switch
+        {
+            WriteActRequest.Tool => "Verified the STEP export.",
+            WriteRestoreRequest.Tool => "Verified the STEP restore.",
+            WriteRecoveryRequest.Tool => "Inspected the interrupted STEP change.",
+            ConfigurationSplitRecovery.Tool => "Inspected the interrupted configuration split.",
+            PackageDryRunActRequest.Tool => "Verified the packaged dry run.",
+            StudyCapturePreflightRequest.Tool => "Inspected the native study capture scope.",
+            StudyCaptureActRequest.Tool => "The study capture worker reported an outcome.",
+            StudyCaptureRecoveryRequest.Tool => "Inspected the interrupted native study capture.",
+            StudyVariantRequest.Tool => "The study variant worker reported an outcome.",
+            StudyVariantRecoveryRequest.Tool => "Inspected the interrupted study variant.",
+            _ => null,
+        };
     }
 
     /// <summary>The result of a job whose worker ended before answering.</summary>

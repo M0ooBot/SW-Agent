@@ -93,7 +93,7 @@ public sealed class PluginTests : IClassFixture<PluginTests.Generated>
     [MemberData(nameof(Sides))]
     public void Deny_hook_matches_exactly_the_file_tools(string side, bool instance)
     {
-        var group = Assert.Single(ReadJson(_generated.Plugin(side, instance), "hooks", "hooks.json").GetProperty("hooks").GetProperty("PreToolUse").EnumerateArray());
+        var group = ClaudeHookGroup(side, instance, "Read");
         var matcher = group.GetProperty("matcher").GetString()!;
         // Letters and '|' only: Claude Code reads it as a list of exact tool names, not a regular expression.
         Assert.Matches("^[A-Za-z|]+$", matcher);
@@ -104,7 +104,7 @@ public sealed class PluginTests : IClassFixture<PluginTests.Generated>
     [MemberData(nameof(Sides))]
     public void Deny_hook_runs_the_check_in_exec_form_without_on_failure(string side, bool instance)
     {
-        var group = Assert.Single(ReadJson(_generated.Plugin(side, instance), "hooks", "hooks.json").GetProperty("hooks").GetProperty("PreToolUse").EnumerateArray());
+        var group = ClaudeHookGroup(side, instance, "Read");
         var hook = Assert.Single(group.GetProperty("hooks").EnumerateArray());
         Assert.Equal("command", hook.GetProperty("type").GetString());
         Assert.Equal(30, hook.GetProperty("timeout").GetInt32());
@@ -127,6 +127,34 @@ public sealed class PluginTests : IClassFixture<PluginTests.Generated>
             Assert.Contains($"shim='{shim}'\n", Encoding.UTF8.GetString(script), StringComparison.Ordinal);
         }
     }
+
+    [Theory]
+    [MemberData(nameof(Sides))]
+    public void Generated_shell_hook_runs_the_advisory_once(string side, bool instance)
+    {
+        var group = ClaudeHookGroup(side, instance, "Bash");
+        var hook = Assert.Single(group.GetProperty("hooks").EnumerateArray());
+        Assert.Equal(5, hook.GetProperty("timeout").GetInt32());
+        Assert.False(hook.TryGetProperty("onFailure", out _));
+        var args = hook.GetProperty("args").EnumerateArray().Select(arg => arg.GetString()).ToArray();
+        if (side == "windows")
+        {
+            Assert.Equal("Bash|PowerShell", group.GetProperty("matcher").GetString());
+            Assert.Equal(_generated.Root(instance).ShimPath, hook.GetProperty("command").GetString());
+            Assert.Equal(["--shell-warning"], args);
+        }
+        else
+        {
+            Assert.Equal("Bash", group.GetProperty("matcher").GetString());
+            Assert.Equal("sh", hook.GetProperty("command").GetString());
+            Assert.Equal(["${CLAUDE_PLUGIN_ROOT}/hooks/deny-check.sh", "--shell-warning"], args);
+        }
+    }
+
+    private JsonElement ClaudeHookGroup(string side, bool instance, string tool) =>
+        Assert.Single(ReadJson(_generated.Plugin(side, instance), "hooks", "hooks.json").GetProperty("hooks")
+            .GetProperty("PreToolUse").EnumerateArray(), group =>
+                group.GetProperty("matcher").GetString()!.Split('|').Contains(tool, StringComparer.Ordinal));
 
     [Theory]
     [MemberData(nameof(Sides))]

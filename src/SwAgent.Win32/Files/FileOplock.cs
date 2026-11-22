@@ -178,20 +178,22 @@ internal sealed unsafe class FileOplock : IDisposable
         internal OplockOutput Output;
     }
 
-    private FileOplock(string path, SafeFileHandle file)
+    private FileOplock(string path, SafeFileHandle file, bool directory)
     {
         Path = path;
+        IsDirectory = directory;
         _file = file;
     }
 
     internal string Path { get; }
+    internal bool IsDirectory { get; }
     internal FileId Identity { get; private set; }
 
-    internal static FileOplock Arm(string path, FileOplockPort port)
+    internal static FileOplock Arm(string path, FileOplockPort port, bool directory = false)
     {
         // Request the oplock before any other operation on the new handle.
-        var file = OpenForOplock(path);
-        var operation = new FileOplock(path, file);
+        var file = directory ? OpenOrdinaryDirectory(path) : OpenForOplock(path);
+        var operation = new FileOplock(path, file, directory);
         try
         {
             operation.Submit(port);
@@ -316,7 +318,7 @@ internal sealed unsafe class FileOplock : IDisposable
     private FileObservationFinding DescribeCompletion(bool success, uint bytes, int error) =>
         success && bytes == sizeof(OplockOutput) && _request->Output.Version == 1 &&
         _request->Output.Length == sizeof(OplockOutput) && _request->Output.OriginalLevel == CacheReadAndHandle
-            ? Finding(FileObservationFindingKind.OplockBroken, "Windows broke the file oplock.")
+            ? Finding(FileObservationFindingKind.OplockBroken, "Windows broke the filesystem oplock.")
             : Finding(FileObservationFindingKind.CoverageLost, "The oplock ended unexpectedly.", error);
 
     private FileObservationFinding Finding(FileObservationFindingKind kind, string evidence, int? error = null) =>

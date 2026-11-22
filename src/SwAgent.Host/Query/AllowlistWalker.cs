@@ -495,7 +495,7 @@ internal static class AllowlistWalker
         foreach (var candidate in types)
         {
             var member = candidate.GetMembers(name).OfType<T>().FirstOrDefault(m =>
-                !m.IsStatic && m.DeclaredAccessibility == Accessibility.Public
+                !m.IsStatic && m.DeclaredAccessibility == Microsoft.CodeAnalysis.Accessibility.Public
                 && m switch { IMethodSymbol method => method.Parameters.IsEmpty, IPropertySymbol property => property.Parameters.IsEmpty, _ => true });
             if (member is not null)
                 return member;

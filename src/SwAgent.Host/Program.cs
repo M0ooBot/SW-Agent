@@ -1,5 +1,6 @@
 using System.IO.Pipes;
 using SwAgent.Core;
+using SwAgent.Core.Ipc;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Jobs;
 using SwAgent.Host.Journal;
@@ -85,7 +86,10 @@ internal static class Program
         var time = TimeProvider.System;
         using var sta = new StaRunner("SwAgent SolidWorks STA", new ComMessageFilter(heartbeat: new HeartbeatSignal(time)));
         // The slot's instance choice holds from here: before the first ranking, bind or replay (SPEC/02 §4.1).
-        var selection = new SelectionState(new InstanceSelection(options.Selection));
+        var selection = new SelectionState(new InstanceSelection(options.Selection))
+        {
+            StudyPeerScopePath = options.Slot == SlotId.User ? dataRoot.StudyPeerScopePath : null,
+        };
         var probes = new ProbeFacts();
         using var connection = new SolidWorksConnection(sta, new SolidWorksFinder(log, selection, probes), options.SwPid, log);
         var services = new WorkerServices(
@@ -100,6 +104,63 @@ internal static class Program
             options.TestDelayOpen)
         {
             Queries = queries,
+            WorkerGeneration = options.PipeName,
+            WriteCapabilities = options.Slot == SlotId.User
+                ? [WriteCapabilities.ClosedStep, WriteCapabilities.ClosedStepRestore, WriteCapabilities.ClosedStepRecovery,
+                    WriteCapabilities.PackageStepDryRun, WriteCapabilities.PackagedStepExport, WriteCapabilities.PackagedStepImport, WriteCapabilities.PackagedNativeClosedPart,
+                    WriteCapabilities.PackagedNativeFeature,
+                    WriteCapabilities.ClosedStepPreferences, WriteCapabilities.NativeClosedPart,
+                    WriteCapabilities.NativeClosedPartBatch, WriteCapabilities.NativePartClosure, WriteCapabilities.ScopedFileScripts,
+                    WriteCapabilities.DocumentWriteInspection, WriteCapabilities.OpenStepSource, StudyCaptureRecoveryRequest.Capability,
+                    StudyCaptureActRequest.Capability,
+#if !DEBUG || OPEN_PART_VERSION_UPGRADE_CANDIDATE
+                    OpenPartVersionUpgrade.Capability,
+#endif
+#if PAIRED_STANDALONE_CANDIDATE
+                    PairedStandaloneScope.Capability,
+#endif
+#if LIVE_PART_WRITE_CANDIDATE
+                    LivePartWriteScope.Capability, LivePartWriteScope.SaveCapability,
+#elif LIVE_PART_WRITE_RELEASE
+                    LivePartWriteScope.Capability,
+#if LIVE_PART_SAVE_RELEASE
+                    LivePartWriteScope.SaveCapability,
+#endif
+#endif
+#if !DEBUG || LOADED_ASSEMBLY_RESTORE_CANDIDATE
+                    WriteCapabilities.LoadedAssemblyRestore,
+#endif
+#if LIVE_PART_WRITE_RELEASE || LOADED_CHILD_WRITE_CANDIDATE
+                    LivePartWriteScope.LoadedChildCapability,
+#endif
+#if CREATED_PART_WRITE_CANDIDATE
+                    CreatedPartWriteScope.Capability,
+#endif
+#if CREATED_DOCUMENT_TYPE_WRITE_CANDIDATE
+                    CreatedPartWriteScope.OtherTypesCapability,
+#endif
+#if !DEBUG
+                    CreatedPartWriteScope.QualifiedAssemblyCapability,
+                    CreatedPartWriteScope.QualifiedPartCapability,
+                    CreatedPartWriteScope.QualifiedDrawingCapability,
+#endif
+#if !DEBUG || FIRST_SAVE_WRITE_CANDIDATE
+                    FirstSaveWriteScope.Capability,
+#endif
+#if !DEBUG || FIRST_SAVE_OVERWRITE_CANDIDATE
+                    FirstSaveWriteScope.OverwriteCapability,
+                    FirstSaveWriteScope.ResumeCapability,
+#endif
+#if !DEBUG || CLOSED_RECIPE_PORT_CANDIDATE || OPEN_PART_VERSION_UPGRADE_CANDIDATE
+                    WriteCapabilities.PackagedNativeUpgrade,
+#endif
+#if !DEBUG || CLOSED_RECIPE_PORT_CANDIDATE || OPEN_CONFIGURATION_SPLIT_CANDIDATE
+                    ConfigurationSplitInspection.WriteCapability,
+#endif
+#if !DEBUG || OPEN_CONFIGURATION_SPLIT_CANDIDATE
+                    ConfigurationSplitInspection.OpenWriteCapability,
+#endif
+                ] : [StudyVariantRequest.Capability, StudyVariantRequest.RecoveryCapability],
             TestDelayWork = options.TestDelayWork,
             Recovering = options.Recovering,
             RecoveringInstance = options.RecoveringInstance,

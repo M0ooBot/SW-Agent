@@ -7,7 +7,7 @@ namespace SwAgent;
 /// The SW-Agent helper library (DESIGN.md §11.3). Queries (<c>sw_query</c>) see <see cref="Read"/>
 /// as <c>Kit.Read.X()</c>, <c>Read.X()</c> or plain <c>X()</c>.
 /// </summary>
-public static class Kit
+public static partial class Kit
 {
     /// <summary>
     /// The read-only query surface: open documents, references, feature tree, custom properties,
@@ -87,9 +87,139 @@ public static class Kit
         public static BoundingBoxInfo BoundingBox(SwPath path) => KitReader.BoundingBox(path);
     }
 
-    /// <summary>Open document lookups for full-API scripts and snippets.</summary>
+    /// <summary>Open document lookups and approved export operations for scripts and snippets.</summary>
     public static class Docs
     {
+        /// <summary>Runs a synchronous edit of the approved closed standalone part on the worker's private copy.</summary>
+        /// <param name="source">The approved disk path.</param>
+        /// <param name="edit">The callback that borrows the editor until it returns.</param>
+        /// <entry id="curves-08-rebuild-once" />
+        [Entry("curves-08-rebuild-once")]
+        public static void EditClosedPart(SwPath source, Action<ClosedPartEditor> edit)
+        {
+            ArgumentNullException.ThrowIfNull(source);
+            ArgumentNullException.ThrowIfNull(edit);
+            EditRuntime().EditClosedPart(source, edit);
+        }
+
+        /// <summary>Edits the approved open part in memory.</summary>
+        public static void EditOpenPart(SwPath source, Action<LivePartEditor> edit)
+        {
+            ArgumentNullException.ThrowIfNull(source);
+            ArgumentNullException.ThrowIfNull(edit);
+            LiveEditRuntime().EditOpenPart(source, edit);
+        }
+
+        /// <summary>Saves an explicitly approved open part to its established path.</summary>
+        public static void SaveOpenPart(SwPath source)
+        {
+            ArgumentNullException.ThrowIfNull(source);
+            var runtime = KitRuntime.Required;
+            runtime.Cancel.ThrowIfCancellationRequested();
+            if (runtime is not ILivePartSaveRuntime save)
+                throw new InvalidOperationException("This job has no explicit open-part save grant.");
+            save.SaveOpenPart(source);
+        }
+
+        /// <summary>Gives the exact approved untitled part its first native file path.</summary>
+        public static void FirstSaveOpenPart(string untitledTitle, SwPath destination)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(untitledTitle);
+            ArgumentNullException.ThrowIfNull(destination);
+            var runtime = KitRuntime.Required;
+            runtime.Cancel.ThrowIfCancellationRequested();
+            if (runtime is not IFirstSavePartRuntime firstSave)
+                throw new InvalidOperationException("This job has no untitled first-save grant.");
+            firstSave.FirstSaveOpenPart(untitledTitle, destination);
+        }
+
+        /// <summary>Stages a copy of the approved closed part in this SolidWorks writer's native version.</summary>
+        public static void UpgradeClosedPart(SwPath source)
+        {
+            ArgumentNullException.ThrowIfNull(source);
+            var runtime = KitRuntime.Required;
+            runtime.Cancel.ThrowIfCancellationRequested();
+            if (runtime is not IClosedPartUpgradeRuntime upgrade)
+                throw new InvalidOperationException("This job has no closed-part version upgrade grant.");
+            upgrade.UpgradeClosedPart(source);
+        }
+
+        /// <summary>Upgrades one approved standalone part in the assigned closed or open write route.</summary>
+        public static void UpgradePartVersion(SwPath source)
+        {
+            ArgumentNullException.ThrowIfNull(source);
+            var runtime = KitRuntime.Required;
+            runtime.Cancel.ThrowIfCancellationRequested();
+            if (runtime is IOpenPartUpgradeRuntime open)
+                open.UpgradeOpenPartVersion(source);
+            else if (runtime is IClosedPartUpgradeRuntime closed)
+                closed.UpgradeClosedPart(source);
+            else
+                throw new InvalidOperationException("This job has no native part version upgrade grant.");
+        }
+
+        /// <summary>Stages one new native part for each configuration of the approved closed master.</summary>
+        public static void SplitClosedPartConfigurations(SwPath master, SwPath outputFolder, string nameFormat)
+        {
+            ArgumentNullException.ThrowIfNull(master);
+            ArgumentNullException.ThrowIfNull(outputFolder);
+            ArgumentException.ThrowIfNullOrWhiteSpace(nameFormat);
+            var runtime = KitRuntime.Required;
+            runtime.Cancel.ThrowIfCancellationRequested();
+            if (runtime is not IClosedPartSplitRuntime split)
+                throw new InvalidOperationException("This job has no closed-part configuration split grant.");
+            split.SplitClosedPartConfigurations(master, outputFolder, nameFormat);
+        }
+
+        /// <summary>Stages the configurations of the approved closed or already-open standalone master.</summary>
+        public static void SplitPartConfigurations(SwPath master, SwPath outputFolder, string nameFormat) =>
+            SplitClosedPartConfigurations(master, outputFolder, nameFormat);
+
+        /// <summary>Stages the approved native part after its batch has verified the rebuild.</summary>
+        /// <param name="document">The editor borrowed by the active closed-part callback.</param>
+        /// <exception cref="InvalidOperationException">The write grant does not own the editor, or its batch is incomplete.</exception>
+        /// <entry id="curves-08-rebuild-once" />
+        [Entry("curves-08-rebuild-once")]
+        public static void Save(ClosedPartEditor document)
+        {
+            ArgumentNullException.ThrowIfNull(document);
+            EditRuntime().Save(document);
+        }
+
+        /// <summary>Exports one approved closed standalone part to its approved STEP destination.</summary>
+        /// <param name="source">The approved native part path.</param>
+        /// <param name="destination">The approved STEP file path.</param>
+        /// <exception cref="InvalidOperationException">The current job does not have an export grant.</exception>
+        /// <entry id="files-04-export-a-body-to-step" />
+        [Entry("files-04-export-a-body-to-step")]
+        public static void Export(SwPath source, SwPath destination)
+        {
+            ArgumentNullException.ThrowIfNull(source);
+            ArgumentNullException.ThrowIfNull(destination);
+            var runtime = KitRuntime.Required;
+            runtime.Cancel.ThrowIfCancellationRequested();
+            if (runtime is not IDocumentExportRuntime export)
+                throw new InvalidOperationException("This job has no document export grant.");
+            export.Export(source, destination);
+        }
+
+        /// <summary>Stages a native part from an approved standalone STEP input.</summary>
+        /// <param name="source">The approved STEP input.</param>
+        /// <param name="destination">The approved new native part path.</param>
+        /// <entry id="files-01-batch-convert-step" />
+        /// <packaged-script id="convert-step-part" entry="files-06-import-standalone-step-part" />
+        [Entry("files-01-batch-convert-step")]
+        public static void ImportStepPart(SwPath source, SwPath destination)
+        {
+            ArgumentNullException.ThrowIfNull(source);
+            ArgumentNullException.ThrowIfNull(destination);
+            var runtime = KitRuntime.Required;
+            runtime.Cancel.ThrowIfCancellationRequested();
+            if (runtime is not IDocumentImportRuntime import)
+                throw new InvalidOperationException("This job has no STEP import grant.");
+            import.ImportStepPart(source, destination);
+        }
+
         /// <summary>Finds an open document in the verified scope by a case-insensitive title substring, checking the active document first.</summary>
         /// <param name="titleSubstring">A nonempty substring of the document's SolidWorks title.</param>
         /// <returns>The matching model, or null. Borrow the handle on the job's STA for this call only. The worker releases it.</returns>
@@ -116,6 +246,59 @@ public static class Kit
     /// <summary>Feature lookups for full-API scripts and snippets.</summary>
     public static class Features
     {
+        /// <summary>Renames the unique approved top-level feature and verifies the exact name SolidWorks kept.</summary>
+        /// <param name="document">The borrowed editor of the privately owned closed part.</param>
+        /// <param name="currentName">The exact existing feature name.</param>
+        /// <param name="newName">The approved unoccupied name.</param>
+        /// <entry id="curves-07-rename-a-feature" />
+        [Entry("curves-07-rename-a-feature")]
+        public static void Rename(ClosedPartEditor document, string currentName, string newName)
+        {
+            ArgumentNullException.ThrowIfNull(document);
+            ArgumentException.ThrowIfNullOrWhiteSpace(currentName);
+            ArgumentException.ThrowIfNullOrWhiteSpace(newName);
+            FeatureEditRuntime().Rename(document, currentName, newName);
+        }
+
+        /// <summary>Wraps the approved top-level feature in a new folder and verifies the exact name and membership.</summary>
+        /// <param name="document">The borrowed editor of the privately owned closed part.</param>
+        /// <param name="featureName">The exact feature name.</param>
+        /// <param name="folderName">The approved unoccupied folder name.</param>
+        /// <entry id="curves-11-feature-tree-folders" />
+        [Entry("curves-11-feature-tree-folders")]
+        public static void GroupInFolder(ClosedPartEditor document, string featureName, string folderName)
+        {
+            ArgumentNullException.ThrowIfNull(document);
+            ArgumentException.ThrowIfNullOrWhiteSpace(featureName);
+            ArgumentException.ThrowIfNullOrWhiteSpace(folderName);
+            FeatureEditRuntime().GroupInFolder(document, featureName, folderName);
+        }
+
+        /// <summary>Sets an approved driving dimension in the current configuration during a closed-part batch.</summary>
+        /// <param name="document">The editor borrowed by the active closed-part callback.</param>
+        /// <param name="name">The fully qualified SolidWorks dimension name.</param>
+        /// <param name="metres">The finite dimension value in metres.</param>
+        /// <entry id="features-04-read-a-features-dimensions" />
+        [Entry("features-04-read-a-features-dimensions")]
+        public static void SetDrivingDimension(ClosedPartEditor document, string name, double metres)
+        {
+            ArgumentNullException.ThrowIfNull(document);
+            ArgumentException.ThrowIfNullOrWhiteSpace(name);
+            if (!double.IsFinite(metres))
+                throw new ArgumentOutOfRangeException(nameof(metres), "A driving dimension value must be finite.");
+            EditRuntime().SetDrivingDimension(document, name, metres);
+        }
+
+        /// <summary>Sets an approved driving length during an in-memory part batch.</summary>
+        public static void SetDrivingDimension(LivePartEditor document, string name, double metres)
+        {
+            ArgumentNullException.ThrowIfNull(document);
+            ArgumentException.ThrowIfNullOrWhiteSpace(name);
+            if (!double.IsFinite(metres))
+                throw new ArgumentOutOfRangeException(nameof(metres), "A driving dimension value must be finite.");
+            LiveEditRuntime().SetDrivingDimension(document, name, metres);
+        }
+
         /// <summary>Finds a feature by exact, case-sensitive name, including sub-features in the bounded tree walk.</summary>
         /// <param name="document">A currently open model in the verified scope.</param>
         /// <param name="name">The feature's name as displayed by SolidWorks.</param>
@@ -131,6 +314,45 @@ public static class Kit
         }
     }
 
+    /// <summary>Defers redraw during approved edits and verifies rebuild issues when the scope is disposed.</summary>
+    /// <param name="document">The editor borrowed by the active closed-part callback.</param>
+    /// <returns>A synchronous scope that rebuilds the part once when disposed. Complete this scope before saving.</returns>
+    /// <entry id="curves-08-rebuild-once" />
+    [Entry("curves-08-rebuild-once")]
+    public static IDisposable Batch(ClosedPartEditor document)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        return EditRuntime().BeginBatch(document);
+    }
+
+    /// <summary>Starts an in-memory part batch whose disposal rebuilds the part once.</summary>
+    public static IDisposable Batch(LivePartEditor document)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        return LiveEditRuntime().BeginBatch(document);
+    }
+
+    private static ILivePartEditRuntime LiveEditRuntime()
+    {
+        var runtime = KitRuntime.Required;
+        runtime.Cancel.ThrowIfCancellationRequested();
+        return runtime as ILivePartEditRuntime ?? throw new InvalidOperationException("This job has no live-part edit grant.");
+    }
+
+    private static IClosedPartEditRuntime EditRuntime()
+    {
+        var runtime = KitRuntime.Required;
+        runtime.Cancel.ThrowIfCancellationRequested();
+        return runtime as IClosedPartEditRuntime ?? throw new InvalidOperationException("This job has no closed-part edit grant.");
+    }
+
+    private static IClosedPartFeatureEditRuntime FeatureEditRuntime()
+    {
+        var runtime = KitRuntime.Required;
+        runtime.Cancel.ThrowIfCancellationRequested();
+        return runtime as IClosedPartFeatureEditRuntime ?? throw new InvalidOperationException("This job has no closed-part feature edit grant.");
+    }
+
     /// <summary>Temporary reference-plane selection for full-API scripts and snippets.</summary>
 #pragma warning disable CA1716 // The published script language and Kit.Select API are C#.
     public static class Select
@@ -142,6 +364,8 @@ public static class Kit
         /// <param name="mark">The nonnegative selection mark.</param>
         /// <param name="read">The synchronous read. Leave the active window and selections to SolidWorks and Kit.</param>
         /// <exception cref="InvalidOperationException">Activation or selection cannot be safely performed, or a temporary UI scope is already active.</exception>
+        /// <entry id="reading-04-read-the-selection" />
+        [Entry("reading-04-read-the-selection")]
         public static void WithFeature(ModelDoc2 document, Feature feature, int mark, Action read)
         {
             ArgumentNullException.ThrowIfNull(document);

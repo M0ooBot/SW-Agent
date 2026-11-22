@@ -30,6 +30,42 @@ public sealed partial class FileWriteObservationTests : IDisposable
     }
 
     [Fact]
+    public void Directory_observation_allows_enumeration_without_a_break()
+    {
+        var nested = Directory.CreateDirectory(Path.Combine(_directory, "nested")).FullName;
+        var path = Path.Combine(nested, "keep.txt");
+        File.WriteAllText(path, "test");
+        Assert.Equal(path, Assert.Single(Directory.GetFiles(nested)));
+        Assert.Equal(nested, Assert.Single(Directory.GetDirectories(_directory)));
+        var token = TestContext.Current.CancellationToken;
+        using var observation = FileWriteObservation.ArmDirectories([nested, _directory], token);
+        observation.CaptureBaseline(token);
+
+        Assert.Equal(path, Assert.Single(Directory.GetFiles(nested)));
+        Assert.Empty(observation.Verify(token));
+    }
+
+    [Fact]
+    public void Directory_observation_detects_transient_child_with_restored_timestamp()
+    {
+        var nested = Directory.CreateDirectory(Path.Combine(_directory, "nested")).FullName;
+        var path = Path.Combine(nested, "transient.txt");
+        var token = TestContext.Current.CancellationToken;
+        using var observation = FileWriteObservation.ArmDirectories([nested, _directory], token);
+        observation.CaptureBaseline(token);
+        var before = Directory.GetLastWriteTimeUtc(nested);
+
+        File.WriteAllText(path, "test");
+        File.Delete(path);
+        Directory.SetLastWriteTimeUtc(nested, before);
+
+        Assert.Empty(Directory.EnumerateFileSystemEntries(nested));
+        Assert.Equal(before, Directory.GetLastWriteTimeUtc(nested));
+        Assert.Contains(observation.Verify(token), finding =>
+            finding.Path == nested && finding.Kind == FileObservationFindingKind.OplockBroken);
+    }
+
+    [Fact]
     public void Write_and_revert_is_seen_at_verify_with_the_original_writer_still_open()
     {
         var path = NewFile("model.txt");

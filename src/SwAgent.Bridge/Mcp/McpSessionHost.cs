@@ -38,7 +38,8 @@ internal sealed class McpSessionHost(ToolCatalog catalog, ToolDispatcher dispatc
             {
                 ListToolsHandler = (_, _) => ValueTask.FromResult(catalog.List),
                 // SPEC/02 §10.6: progress only for a call that carries _meta.progressToken.
-                CallToolHandler = async (request, ct) => await dispatcher.CallAsync(session, request.Params!, ct,
+                CallToolHandler = async (request, ct) => await dispatcher.CallAsync(
+                    session with { McpClientName = request.Server.ClientInfo?.Name }, request.Params!, ct,
                     request.Params?.ProgressToken is { } token ? new McpProgress(request.Server, token) : null).ConfigureAwait(false),
             },
         };

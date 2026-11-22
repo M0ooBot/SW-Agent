@@ -99,7 +99,7 @@ internal sealed record ReadModelContent(string[] Features, ReadModelContent.Read
         }
     }
 
-    private static ReadProperty[] ReadProperties(ModelDoc2 model, string? configuration, CancellationToken cancel)
+    internal static ReadProperty[] ReadProperties(ModelDoc2 model, string? configuration, CancellationToken cancel)
     {
         var extension = model.Extension;
         try

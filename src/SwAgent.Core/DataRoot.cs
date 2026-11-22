@@ -58,6 +58,9 @@ public sealed class DataRoot
     /// <summary><c>inflight\</c>: the bridge's in-flight markers, one per slot with a job running (SPEC/02 §4.1).</summary>
     public string InflightDir => Path.Combine(Root, "inflight");
 
+    /// <summary>The exact open-file scope published for the private SolidWorks generation.</summary>
+    public string StudyPeerScopePath => Path.Combine(Root, Ipc.StudyPeerScope.FileName);
+
     /// <summary>The file name of <see cref="QuitByUserPath"/>.</summary>
     public const string QuitByUserFileName = "quit-by-user.json";
 
@@ -75,6 +78,12 @@ public sealed class DataRoot
 
     /// <summary><c>logs\</c>: timing logs.</summary>
     public string LogsDir => Path.Combine(Root, "logs");
+
+    /// <summary>Metadata-only shell warnings from the installed shim.</summary>
+    public string DirectComFlagsDir => Path.Combine(LogsDir, DirectComFlagsFolderName);
+
+    /// <summary>The folder name used by the shell warning writer and timing report.</summary>
+    public const string DirectComFlagsFolderName = "direct-com";
 
     /// <summary><c>skills\</c>: installed knowledge packages.</summary>
     public string SkillsDir => Path.Combine(Root, "skills");
@@ -112,8 +121,17 @@ public sealed class DataRoot
     /// <summary><c>backups\</c>: change backups (Phase E).</summary>
     public string BackupsDir => Path.Combine(Root, "backups");
 
+    /// <summary>The publication authority and backups of the isolated study slot.</summary>
+    public string StudyBackupsDir => Path.Combine(BackupsDir, "study");
+
     /// <summary><c>changes\</c>: change records (Phase E).</summary>
     public string ChangesDir => Path.Combine(Root, "changes");
+
+    /// <summary>The separate change history for the isolated study slot.</summary>
+    public string StudyChangesDir => Path.Combine(ChangesDir, "study");
+
+    /// <summary>The persisted service client requests and outcomes.</summary>
+    public string ClientJobsDir => Path.Combine(Root, "client-jobs");
 
     /// <summary><c>contrib\</c>: contribution captures (later phase).</summary>
     public string ContribDir => Path.Combine(Root, "contrib");

@@ -19,6 +19,10 @@
     <ApplicationIcon>Tray\SwAgent.ico</ApplicationIcon>
   </PropertyGroup>
 
+  <PropertyGroup Condition="'$(Configuration)' == 'Debug' And '$(EnableHoldOffProbe)' == 'true'">
+    <DefineConstants>$(DefineConstants);HOLD_OFF_PROBE</DefineConstants>
+  </PropertyGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\SwAgent.Core\SwAgent.Core.csproj" />
     <!-- The watchdog's dialog rule and process reads (SPEC/02 §5.2, §9.3), no COM. -->
@@ -75,4 +79,7 @@
     <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(SwAgentKnowledgePin)', '^v[0-9A-Za-z.+-]+ sha256:[0-9a-f]{64}$'))"
            Text="knowledge.pin must hold one line, '&lt;tag&gt; sha256:&lt;64 lower-case hex digits&gt;', such as 'v2.0.0 sha256:...' (got '$(SwAgentKnowledgePin)')." />
   </Target>
+  <ItemGroup>
+    <Compile Include="..\Shared\StudyVariantPublicationProof.cs" Link="Study\StudyVariantPublicationProof.cs" />
+  </ItemGroup>
 </Project>

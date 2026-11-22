@@ -15,6 +15,7 @@ namespace SwAgent.Core.Ipc;
 /// <param name="Distro">The WSL distro (WSL callers).</param>
 /// <param name="Automount">The WSL automount root (WSL callers).</param>
 /// <param name="Resumed">True when the shim connects again after its pipe dropped (protocol 2, SPEC/02 §10.5); absent on a first connect.</param>
+/// <param name="Service">Required registration for the app role.</param>
 public sealed record AgentHello(
     ClientRole Role,
     int Protocol,
@@ -23,7 +24,8 @@ public sealed record AgentHello(
     CallerPlatform? Caller = null,
     string? Distro = null,
     string? Automount = null,
-    bool? Resumed = null)
+    bool? Resumed = null,
+    ServiceClientRegistration? Service = null)
 {
     /// <summary>The caller described by this hello.</summary>
     /// <returns>The validated caller.</returns>
@@ -48,7 +50,10 @@ public sealed record AgentHello(
         Wire.Require(Protocol >= 1, "hello: protocol must be 1 or more.");
         Wire.Require(!string.IsNullOrWhiteSpace(Client), "hello: client is empty.");
         Wire.Require(!string.IsNullOrWhiteSpace(SessionId), "hello: sessionId is empty.");
-        Wire.Require(Role != ClientRole.Agent || Caller is not null, "hello: an agent names its caller.");
+        Wire.Require(Role is not (ClientRole.Agent or ClientRole.App) || Caller is not null,
+            "hello: an agent or app names its caller.");
+        Wire.Require((Role == ClientRole.App) == (Service is not null), "hello: service registration belongs to the app role.");
+        Service?.Validate();
         Wire.Require(Caller == CallerPlatform.Wsl || (Distro is null && Automount is null), "hello: distro and automount belong to a WSL caller.");
         if (Caller is { } platform)
         {
@@ -68,12 +73,17 @@ public sealed record AgentHello(
 /// <summary>The bridge's answer to a hello: one JSON line.</summary>
 /// <param name="Ok">Whether the connection is accepted.</param>
 /// <param name="Reason">Why not, when refused.</param>
-public sealed record HelloReply(bool Ok, string? Reason = null)
+/// <param name="Service">Negotiated service capabilities for an accepted app connection.</param>
+public sealed record HelloReply(bool Ok, string? Reason = null, ServiceClientAgreement? Service = null)
 {
     /// <summary>Checks the reply: a refusal gives a reason, an acceptance none.</summary>
     /// <exception cref="IpcProtocolException">The reply is not valid.</exception>
-    public void Validate() =>
+    public void Validate()
+    {
         Wire.Require(Ok ? Reason is null : !string.IsNullOrWhiteSpace(Reason), "hello reply: a refusal, and only a refusal, gives a reason.");
+        Wire.Require(Ok || Service is null, "hello reply: a refusal has no service agreement.");
+        Service?.Validate();
+    }
 }
 
 /// <summary>Who connects to the agent pipe (DESIGN.md §6.2).</summary>

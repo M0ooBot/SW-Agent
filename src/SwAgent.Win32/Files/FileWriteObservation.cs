@@ -39,7 +39,6 @@ public sealed class FileObservationUnavailableException : IOException
 /// </summary>
 public sealed class FileWriteObservation : IDisposable
 {
-    private const FileAttributes UnsupportedAttributes = FileAttributes.ReparsePoint | FileAttributes.Directory;
     private readonly FileOplockPort _port;
     private readonly List<FileOplock> _files = [];
     private IReadOnlyList<FileStat>? _baseline;
@@ -56,23 +55,37 @@ public sealed class FileWriteObservation : IDisposable
     public static FileWriteObservation Arm(IEnumerable<string> paths, CancellationToken cancellationToken = default) =>
         Arm(paths, static () => new FileOplockPort(), cancellationToken);
 
+    /// <summary>Observe directory enumeration changes, including transient entries, with one NTFS RH oplock per directory.</summary>
+    public static FileWriteObservation ArmDirectories(IEnumerable<string> paths, CancellationToken cancellationToken = default) =>
+        ArmTree([], paths, cancellationToken);
+
+    /// <summary>Observe data streams and directory enumeration changes with one native completion fence.</summary>
+    public static FileWriteObservation ArmTree(IEnumerable<string> files, IEnumerable<string> directories,
+        CancellationToken cancellationToken = default) => Arm(files, directories, static () => new FileOplockPort(), cancellationToken);
+
     internal static FileWriteObservation Arm(IEnumerable<string> paths, Func<FileOplockPort> createPort,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken) => Arm(paths, [], createPort, cancellationToken);
+
+    private static FileWriteObservation Arm(IEnumerable<string> files, IEnumerable<string> directories,
+        Func<FileOplockPort> createPort, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(paths);
+        ArgumentNullException.ThrowIfNull(files);
+        ArgumentNullException.ThrowIfNull(directories);
         cancellationToken.ThrowIfCancellationRequested();
         var observation = new FileWriteObservation(createPort());
         try
         {
             var checkedVolumes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var checkedDirectories = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var path in paths.Distinct(StringComparer.Ordinal))
+            var items = files.Select(path => (Path: path, Directory: false))
+                .Concat(directories.Select(path => (Path: path, Directory: true))).Distinct();
+            foreach (var (path, directory) in items)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 try
                 {
                     ValidateStorage(path, checkedVolumes, checkedDirectories);
-                    var file = FileOplock.Arm(path, observation._port);
+                    var file = FileOplock.Arm(path, observation._port, directory);
                     observation._files.Add(file);
                 }
                 catch (Exception error) when (error is Win32Exception or IOException or UnauthorizedAccessException or ArgumentException)
@@ -103,7 +116,7 @@ public sealed class FileWriteObservation : IDisposable
         foreach (var file in _files)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var snapshot = ReadPath(file.Path, out var finding);
+            var snapshot = ReadPath(file, out var finding);
             if (finding is not null)
                 throw new FileObservationUnavailableException(finding.Path, finding.Evidence);
             if (snapshot.Identity != file.Identity)
@@ -136,13 +149,13 @@ public sealed class FileWriteObservation : IDisposable
         for (var index = 0; index < _files.Count; index++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var path = _files[index].Path;
-            var snapshot = ReadPath(path, out var finding);
+            var file = _files[index];
+            var snapshot = ReadPath(file, out var finding);
             if (finding is not null)
                 findings.Add(finding);
             else if (snapshot.Identity != baseline[index].Identity ||
                      snapshot.Modified != baseline[index].Modified || snapshot.Length != baseline[index].Length)
-                findings.Add(new FileObservationFinding(path, FileObservationFindingKind.MetadataChanged,
+                findings.Add(new FileObservationFinding(file.Path, FileObservationFindingKind.MetadataChanged,
                     "The file identity, modification time or length changed."));
         }
 
@@ -214,8 +227,9 @@ public sealed class FileWriteObservation : IDisposable
         }
     }
 
-    private static unsafe FileStat ReadPath(string path, out FileObservationFinding? finding)
+    private static unsafe FileStat ReadPath(FileOplock file, out FileObservationFinding? finding)
     {
+        var path = file.Path;
         try
         {
             // Query by name without holding a second file handle which could interfere with a save.
@@ -229,11 +243,12 @@ public sealed class FileWriteObservation : IDisposable
                     missing ? "The watched path no longer exists." : "File information by name is unavailable.", error);
                 return default;
             }
-            if ((stat.Attributes & UnsupportedAttributes) != 0 || stat.DeviceType != FileDeviceDisk ||
+            if (stat.Attributes.HasFlag(FileAttributes.ReparsePoint) ||
+                stat.Attributes.HasFlag(FileAttributes.Directory) != file.IsDirectory || stat.DeviceType != FileDeviceDisk ||
                 (stat.DeviceCharacteristics & FileRemoteDevice) != 0 || stat.Identity == default)
             {
                 finding = new FileObservationFinding(path, FileObservationFindingKind.CoverageLost,
-                    "The path no longer identifies a supported ordinary local file.");
+                    "The path no longer identifies a supported ordinary local filesystem object.");
                 return default;
             }
 

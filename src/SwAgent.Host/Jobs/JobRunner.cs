@@ -5,6 +5,7 @@ using SolidWorks.Interop.sldworks;
 using SwAgent.Core;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Ipc;
+using SwAgent.Core.Paths;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Journal;
@@ -39,8 +40,36 @@ internal sealed record JobRunnerServices(
     /// <summary>The Debug acceptance hold before model work, outside the visibility mutex.</summary>
     public TimeSpan TestDelayWork { get; init; }
 
+    /// <summary>Signals input release for the current job without requesting cancellation.</summary>
+    public CancellationToken ReleaseInput { get; init; }
+
     /// <summary>The compiled-query cache <c>sw_query</c> compiles through; without one, queries are refused.</summary>
     public QueryCache? Queries { get; init; }
+
+    internal SlotId Slot { get; init; } = SlotId.User;
+
+    internal bool StudyCaptures { get; init; }
+    internal bool StudyVariants { get; init; }
+    internal bool LivePartWrites { get; init; }
+    internal bool PairedStandaloneWrites { get; init; }
+    internal bool LoadedChildWrites { get; init; }
+    internal bool LoadedAssemblyRestores { get; init; }
+    internal bool LivePartSaves { get; init; }
+    internal bool OpenPartVersionUpgrades { get; init; }
+    internal bool CreatedPartWrites { get; init; }
+    internal bool CreatedDocumentTypeWrites { get; init; }
+    internal bool QualifiedAssemblyWrites { get; init; }
+    internal bool QualifiedPartWrites { get; init; }
+    internal bool QualifiedDrawingWrites { get; init; }
+    internal bool ClosedRecipePorts { get; init; }
+    internal bool OpenConfigurationSplits { get; init; }
+    internal bool ClosedPartUpgrades { get; init; }
+    internal bool FirstSaveWrites { get; init; }
+    internal bool FirstSaveOverwrites { get; init; }
+    internal bool FirstSaveResumes { get; init; }
+
+    /// <summary>The bridge's durable write boundary gate. A worker without this channel cannot act.</summary>
+    public Func<WriteBoundaryIdentity, WriteBoundaryStage, WriteBoundaryStage, CancellationToken, Task>? AcknowledgeWriteBoundary { get; init; }
 
     /// <summary>
     /// Whether <c>run {kind: "test"}</c> is served (SPEC/02 §7.3): Debug builds only; a Release worker
@@ -69,7 +98,7 @@ internal sealed record JobRunnerServices(
 /// worker honours the job's cancellation at every step: while compiling, before the run, in every
 /// <c>Kit.Read</c> call, and while the value is walked.
 /// </summary>
-internal sealed class JobRunner(JobRunnerServices services)
+internal sealed partial class JobRunner(JobRunnerServices services)
 {
     private const string NoSolidWorks = "No usable SolidWorks (2024 or newer) is running. Ask the user to start it.";
 
@@ -89,10 +118,989 @@ internal sealed class JobRunner(JobRunnerServices services)
         {
             JobKind.Query or JobKind.Snippet => await RunCompiledAsync(run, total, findings, cancel).ConfigureAwait(false),
             JobKind.Test when !services.TestJobsAllowed => Failed(run, new JobError(ErrorCode.InvalidArgument, "Test jobs (run kind \"test\") exist in Debug builds only."), new JobTiming(0, 0, 0, total.ElapsedMilliseconds)),
+#if HOLD_OFF_PROBE
+            JobKind.Test when PrivateWriteProbeCode(run.Payload) is { } probeCode =>
+                await RunPrivateWriteProbeAsync(run, total, probeCode, cancel).ConfigureAwait(false),
+#endif
             JobKind.Test => await RunOnStaAsync(run, total, () => ExecuteTest(run, cancel)).ConfigureAwait(false),
+            JobKind.Tool when run.Tool == WritePreflightRequest.Tool => await RunOnStaAsync(run, total, () => ExecuteWritePreflight(run, cancel)).ConfigureAwait(false),
+            JobKind.Tool when run.Tool is UpgradeTargetInspection.Tool or DocumentWriteInspection.Tool or ConfigurationSplitInspection.Tool or OpenPartVersionUpgrade.RouteTool => await RunOnStaAsync(run, total,
+                () => ExecuteWritePreflight(run, cancel)).ConfigureAwait(false),
+            JobKind.Tool when run.Tool == PackageDryRunPreflightRequest.Tool => await RunOnStaAsync(run, total,
+                () => ExecutePackageDryRunPreflight(run, cancel)).ConfigureAwait(false),
+            JobKind.Tool when run.Tool == PackageDryRunActRequest.Tool => await RunPackageDryRunAsync(run, total, findings, cancel).ConfigureAwait(false),
+            JobKind.Tool when run.Tool == ConfigurationSplitWriteRequest.Tool => await RunConfigurationSplitAsync(run, total, findings, cancel).ConfigureAwait(false),
+            JobKind.Tool when run.Tool == ConfigurationSplitRestoreRequest.Tool => await RunOnStaAsync(run, total,
+                () => ExecuteConfigurationSplitRestore(run, findings, cancel)).ConfigureAwait(false),
+            JobKind.Tool when run.Tool is ConfigurationSplitRestoreScope.Tool or ConfigurationSplitRecovery.Tool or
+                ConfigurationSplitRecovery.InspectCompletedTool => await RunOnStaAsync(run, total,
+                () => InspectOrRecoverConfigurationSplit(run, cancel)).ConfigureAwait(false),
+            JobKind.Tool when run.Tool is StudyCapturePreflightRequest.Tool or StudyCaptureActRequest.Tool or
+                StudyCaptureRecoveryRequest.Tool => await RunOnStaAsync(run, total,
+                    () => ExecuteStudyCapture(run, total, findings, cancel)).ConfigureAwait(false),
+            JobKind.Tool when run.Tool is StudyVariantRequest.Tool or StudyVariantRecoveryRequest.Tool => await RunOnStaAsync(run, total,
+                () => ExecuteStudyVariant(run, total, cancel)).ConfigureAwait(false),
+            JobKind.Tool when run.Tool == WriteActRequest.Tool => await RunWriteActAsync(run, total, findings, cancel).ConfigureAwait(false),
+            JobKind.Tool when run.Tool == LivePartWriteScope.Tool => await RunOnStaAsync(run, total,
+                () => ExecuteWritePreflight(run, cancel)).ConfigureAwait(false),
+            JobKind.Tool when run.Tool == LivePartWriteRequest.Tool => await RunLivePartWriteAsync(run, total, findings, cancel).ConfigureAwait(false),
+            JobKind.Tool when run.Tool == PairedStandaloneScope.Tool => await RunOnStaAsync(run, total,
+                () => ExecuteWritePreflight(run, cancel)).ConfigureAwait(false),
+            JobKind.Tool when run.Tool == PairedStandaloneWriteRequest.Tool => await RunPairedStandaloneAsync(run, total, findings, cancel).ConfigureAwait(false),
+            JobKind.Tool when run.Tool == CreatedPartWriteScope.Tool => await RunOnStaAsync(run, total,
+                () => ExecuteWritePreflight(run, cancel)).ConfigureAwait(false),
+            JobKind.Tool when run.Tool == CreatedPartWriteRequest.Tool => await RunCreatedPartWriteAsync(run, total, findings, cancel).ConfigureAwait(false),
+            JobKind.Tool when run.Tool == FirstSaveWriteScope.Tool => await RunOnStaAsync(run, total,
+                () => ExecuteWritePreflight(run, cancel)).ConfigureAwait(false),
+            JobKind.Tool when run.Tool == FirstSaveWriteRequest.Tool => await RunFirstSaveWriteAsync(run, total, findings, cancel).ConfigureAwait(false),
+            JobKind.Tool when run.Tool == WriteRestoreRequest.Tool => await RunOnStaAsync(run, total, () => ExecuteWriteRestore(run, findings, cancel)).ConfigureAwait(false),
+            JobKind.Tool when run.Tool == WriteRecoveryRequest.Tool => await RunOnStaAsync(run, total, () => ExecuteWriteRecovery(run, cancel)).ConfigureAwait(false),
+            JobKind.Tool when run.Tool == WriteRecoveryRequest.RestorePreviewTool => await RunOnStaAsync(run, total,
+                () => ExecuteWriteRecovery(run, cancel, preview: true)).ConfigureAwait(false),
             _ => await RunOnStaAsync(run, total, () => ExecuteTool(run, findings, cancel)).ConfigureAwait(false),
         };
         return findings.Count > 0 ? result with { Findings = findings } : result;
+    }
+
+    private Outcome ExecutePackageDryRunPreflight(RunMessage run, CancellationToken cancel)
+    {
+        var clock = Stopwatch.StartNew();
+        var instance = services.Connection.Instance;
+        try
+        {
+            var request = PackageDryRunPreflightRequest.Parse(run.Payload);
+            if (instance is null || request.Instance != new InstanceRef(instance.Pid, instance.Started))
+                return Outcome.Failed(new JobError(ErrorCode.SwLost, "The bound SolidWorks instance is no longer attached."), clock.ElapsedMilliseconds);
+            return new Outcome(PackageStepDryRun.Inspect(request, instance, services.DataRoot, cancel), null, clock.ElapsedMilliseconds, 0, null);
+        }
+        catch (WritePreflight.BusyException error)
+        {
+            return Outcome.Failed(new JobError(ErrorCode.UserBusy, error.Message), clock.ElapsedMilliseconds);
+        }
+        catch (Exception error) when (error is ArgumentException or JsonException or IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        {
+            return Outcome.Failed(new JobError(ErrorCode.PreflightFailed, error.Message), clock.ElapsedMilliseconds);
+        }
+#pragma warning disable CA1031 // Route cancellation and COM failure through the worker's classifier.
+        catch (Exception error)
+#pragma warning restore CA1031
+        {
+            var lost = Lost(instance, error);
+            return Outcome.Failed(JobErrors.Classify(error, cancel.IsCancellationRequested, lost), clock.ElapsedMilliseconds,
+                lost ? instance : null);
+        }
+    }
+
+    private async Task<ResultMessage> RunPackageDryRunAsync(RunMessage run, Stopwatch total, List<JobFinding> findings, CancellationToken cancel)
+    {
+        PackageDryRunActRequest request;
+        try { request = PackageDryRunActRequest.Parse(run.Payload); }
+        catch (Exception error) when (error is ArgumentException or JsonException)
+        {
+            return Failed(run, new JobError(ErrorCode.InvalidArgument, error.Message), new JobTiming(0, 0, 0, total.ElapsedMilliseconds));
+        }
+        if (services.Queries is not { } queries || services.AcknowledgeWriteBoundary is null)
+            return Failed(run, new JobError(ErrorCode.BridgeUnavailable, "The packaged dry-run executor is unavailable."),
+                new JobTiming(0, 0, 0, total.ElapsedMilliseconds));
+
+        services.Send(new PhaseMessage(run.JobId, JobPhase.Compiling));
+        try
+        {
+            using var compiled = await Task.Run(() => queries.GetOrCompileScript(request.Plan.Package.Code, cancel),
+                CancellationToken.None).ConfigureAwait(false);
+            if (!compiled.Succeeded)
+                return Failed(run, new JobError(compiled.Error.Code, compiled.Error.Message),
+                    new JobTiming(0, 0, 0, total.ElapsedMilliseconds));
+            return await RunOnStaAsync(run, total, () => ExecutePackageDryRun(run, request, compiled.Query, findings, cancel))
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+        {
+            return Failed(run, new JobError(ErrorCode.Cancelled, "The packaged dry run was cancelled."),
+                new JobTiming(0, 0, 0, total.ElapsedMilliseconds));
+        }
+    }
+
+    private async Task<ResultMessage> RunConfigurationSplitAsync(RunMessage run, Stopwatch total, List<JobFinding> findings, CancellationToken cancel)
+    {
+        ConfigurationSplitWriteRequest request;
+        try { request = ConfigurationSplitWriteRequest.Parse(run.Payload); }
+        catch (Exception error) when (error is ArgumentException or JsonException)
+        {
+            return Failed(run, new JobError(ErrorCode.InvalidArgument, error.Message), new JobTiming(0, 0, 0, total.ElapsedMilliseconds));
+        }
+        if (!services.ClosedRecipePorts || request.Plan.OpenMaster is not null && !services.OpenConfigurationSplits ||
+            services.Queries is not { } queries || services.AcknowledgeWriteBoundary is null)
+            return Failed(run, new JobError(ErrorCode.BridgeUnavailable, "The requested configuration split executor is unavailable."),
+                new JobTiming(0, 0, 0, total.ElapsedMilliseconds));
+        services.Send(new PhaseMessage(run.JobId, JobPhase.Compiling));
+        try
+        {
+            using var compiled = await Task.Run(() => queries.GetOrCompileScript(request.Plan.Package.Code!, cancel),
+                CancellationToken.None).ConfigureAwait(false);
+            if (!compiled.Succeeded)
+                return Failed(run, new JobError(compiled.Error.Code, compiled.Error.Message),
+                    new JobTiming(0, 0, 0, total.ElapsedMilliseconds));
+            return await RunOnStaAsync(run, total, () => ExecuteConfigurationSplit(run, request, compiled.Query, total, findings, cancel))
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+        {
+            return Failed(run, new JobError(ErrorCode.Cancelled, "The configuration split was cancelled."),
+                new JobTiming(0, 0, 0, total.ElapsedMilliseconds));
+        }
+    }
+
+    private Outcome ExecuteConfigurationSplit(RunMessage run, ConfigurationSplitWriteRequest request, CompiledQuery script, Stopwatch total,
+        List<JobFinding> findings, CancellationToken cancel)
+    {
+        var identity = new WriteBoundaryIdentity(run.JobId, request.ChangeId, request.OwnerSessionId,
+            request.Plan.Instance, Guid.ParseExact(request.Nonce, "N"), request.PlanHash);
+        return ExecuteControlledWrite(run, identity, (instance, boundary) =>
+        {
+            var app = (ISldWorks)instance.App;
+            var caller = CallerContext.FromCallerInfo(run.Caller);
+            var state = services.StateFor(instance);
+            var hiddenHost = new SldWorksHiddenDocHost(app, instance.Pid, instance.Started);
+            var writableHost = new SldWorksHiddenDocHost(app, instance.Pid, instance.Started, openPrivateWritable: true);
+            var hidden = new HiddenDoc<ModelDoc2>(hiddenHost, state.Journal, state.Leftovers, state.Unrestored, services.Log, services.Time);
+            var writable = new HiddenDoc<ModelDoc2>(writableHost, state.Journal, state.Leftovers, state.Unrestored, services.Log, services.Time);
+            return request.Plan.OpenMaster is null ? Split() :
+                LiveStepInputHold.Run(app, instance.Pid, request.Plan.Scope.Master, run,
+                    TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs) - total.Elapsed, services.Send, findings.Add,
+                    Split, services.ReleaseInput, cancel);
+
+            JsonObject Split() => ClosedSplitAct.Run(request, instance, services.DataRoot, caller, hidden, writable, boundary, (runtime, parameters) =>
+            {
+                var notices = new VerifiedReadFindings(path => path, publish: null);
+                var context = new ScriptContext(app, parameters, dryRun: false, document: null,
+                    new ScriptJobReporter(run.JobId, services.Log, services.Send, notices.Add, _ => { }),
+                    value => QueryResultWalker.CaptureScriptResult(value, caller, cancel), cancel);
+                script.ExecuteScript(runtime, context);
+                if (notices.Items.Any(notice => notice.Kind is "reportedWrite" or "scriptFailed"))
+                    throw new IOException("The split script reported unexpected activity.");
+            }, cancel);
+        }, findings, cancel);
+    }
+
+    private Outcome ExecuteConfigurationSplitRestore(RunMessage run, List<JobFinding> findings, CancellationToken cancel)
+    {
+        ConfigurationSplitRestoreRequest request;
+        try { request = ConfigurationSplitRestoreRequest.Parse(run.Payload); }
+        catch (Exception error) when (error is ArgumentException or JsonException)
+        {
+            return Outcome.Failed(new JobError(ErrorCode.InvalidArgument, error.Message), 0);
+        }
+        if (!services.ClosedRecipePorts || services.AcknowledgeWriteBoundary is null)
+            return Outcome.Failed(new JobError(ErrorCode.BridgeUnavailable, "The closed configuration restore executor is unavailable."), 0);
+        var identity = new WriteBoundaryIdentity(run.JobId, request.ChangeId, request.OwnerSessionId,
+            request.Plan.Instance, Guid.ParseExact(request.Nonce, "N"), request.PlanHash);
+        return ExecuteControlledWrite(run, identity, (instance, boundary) =>
+            ClosedSplitRestore.Run(request, instance, services.DataRoot, boundary, cancel), findings, cancel);
+    }
+
+    private Outcome InspectOrRecoverConfigurationSplit(RunMessage run, CancellationToken cancel)
+    {
+        var instance = services.Connection.Instance;
+        var timer = Stopwatch.StartNew();
+        try
+        {
+            if (!services.ClosedRecipePorts || instance is null)
+                return Outcome.Failed(new JobError(ErrorCode.BridgeUnavailable, "The closed configuration split executor is unavailable."), 0);
+            var report = run.Tool switch
+            {
+                ConfigurationSplitRecovery.Tool => ClosedSplitRestore.Recover(ConfigurationSplitRecovery.Parse(run.Payload), instance, services.DataRoot, cancel),
+                ConfigurationSplitRecovery.InspectCompletedTool => ClosedSplitRestore.InspectCompleted(ConfigurationSplitRecovery.Parse(run.Payload),
+                    instance, services.DataRoot, cancel),
+                _ => ClosedSplitRestore.Inspect(ConfigurationSplitRestoreScope.Parse(run.Payload), instance, services.DataRoot, cancel),
+            };
+            return new Outcome(report, null, timer.ElapsedMilliseconds, 0, null);
+        }
+        catch (Exception error)
+        {
+            var lost = Lost(instance, error);
+            return Outcome.Failed(JobErrors.Classify(error, cancel.IsCancellationRequested, lost), timer.ElapsedMilliseconds,
+                lost ? instance : null);
+        }
+    }
+
+    private Outcome ExecutePackageDryRun(RunMessage run, PackageDryRunActRequest request, CompiledQuery script,
+        List<JobFinding> findings, CancellationToken cancel)
+    {
+        var identity = new WriteBoundaryIdentity(run.JobId, request.ChangeId, request.OwnerSessionId,
+            request.Plan.Instance, Guid.ParseExact(request.Nonce, "N"), request.PlanHash);
+        return ExecuteControlledWrite(run, identity, (instance, boundary) =>
+        {
+            var app = (ISldWorks)instance.App;
+            var caller = CallerContext.FromCallerInfo(run.Caller);
+            var binding = request.Plan.Package;
+            var parameters = new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["sourceFolder"] = binding.Parameters.GetProperty("sourceFolder").GetString(),
+                ["outputFolder"] = binding.Parameters.GetProperty("outputFolder").GetString(),
+                ["recurse"] = binding.Parameters.GetProperty("recurse").GetBoolean(),
+            };
+            return PackageStepDryRun.Run(request, instance, services.DataRoot, boundary, recordProgress =>
+            {
+                var notices = new VerifiedReadFindings(path => path, publish: null);
+                var context = new ScriptContext(app, new ScriptParams(parameters), binding.DryRun, document: null,
+                    new ScriptJobReporter(run.JobId, services.Log, services.Send, notices.Add, recordProgress),
+                    value => QueryResultWalker.CaptureScriptResult(value, caller, cancel), cancel);
+                try
+                {
+                    WaitForTestDelay(cancel);
+                    script.ExecuteScript(new PackageDryRunRuntime(app, caller, cancel), context);
+                    context.TryGetResult(out var value);
+                    if (notices.Items.FirstOrDefault(notice => notice.Kind is "reportedWrite" or "scriptFailed") is { } unexpected)
+                        throw new IOException($"The dry-run script reported unexpected activity at '{unexpected.Identity}': {unexpected.Evidence}");
+                    return value;
+                }
+                finally
+                {
+                    findings.AddRange(notices.Items.Select(notice => new JobFinding(notice.Kind, notice.Identity, notice.Evidence)));
+                }
+            }, findings.Add, cancel);
+        }, findings, cancel);
+    }
+
+    private sealed class PackageDryRunRuntime(ISldWorks app, CallerContext caller, CancellationToken cancel) : IKitRuntime
+    {
+        public ISldWorks App => app;
+        public CallerContext Caller => caller;
+        public CancellationToken Cancel => cancel;
+
+        public T WithHidden<T>(SwPath path, Func<ModelDoc2, T> read) =>
+            throw new InvalidOperationException("The packaged STEP dry run does not grant a document open.");
+    }
+
+    private async Task<ResultMessage> RunWriteActAsync(RunMessage run, Stopwatch total, List<JobFinding> findings, CancellationToken cancel)
+    {
+        WriteActRequest request;
+        try { request = WriteActRequest.Parse(run.Payload); }
+        catch (Exception error) when (error is ArgumentException or JsonException)
+        {
+            return Failed(run, new JobError(ErrorCode.InvalidArgument, error.Message), new JobTiming(0, 0, 0, total.ElapsedMilliseconds));
+        }
+        if ((request.Plan.NativeEdit?.UpgradeVersion == true && !services.ClosedPartUpgrades) ||
+            services.Queries is not { } queries || services.AcknowledgeWriteBoundary is null)
+            return Failed(run, new JobError(ErrorCode.BridgeUnavailable, "The controlled STEP executor is unavailable."),
+                new JobTiming(0, 0, 0, total.ElapsedMilliseconds));
+
+        services.Send(new PhaseMessage(run.JobId, JobPhase.Compiling));
+        try
+        {
+            using var compiled = await Task.Run(() => queries.GetOrCompileScript(request.Plan.Code, cancel),
+                CancellationToken.None).ConfigureAwait(false);
+            if (!compiled.Succeeded)
+                return Failed(run, new JobError(compiled.Error.Code, compiled.Error.Message),
+                    new JobTiming(0, 0, 0, total.ElapsedMilliseconds));
+            return await RunOnStaAsync(run, total, () => ExecuteWriteAct(run, request, compiled.Query, total, findings, cancel))
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+        {
+            return Failed(run, new JobError(ErrorCode.Cancelled, "The requested export was cancelled."),
+                new JobTiming(0, 0, 0, total.ElapsedMilliseconds));
+        }
+    }
+
+    private Outcome ExecuteWriteAct(RunMessage run, WriteActRequest request, CompiledQuery script, Stopwatch total,
+        List<JobFinding> findings, CancellationToken cancel)
+    {
+        var identity = new WriteBoundaryIdentity(run.JobId, request.ChangeId, request.OwnerSessionId,
+            request.Plan.Instance, Guid.ParseExact(request.Nonce, "N"), request.PlanHash);
+        return ExecuteControlledWrite(run, identity, (instance, boundary) =>
+        {
+            var app = (ISldWorks)instance.App;
+            var state = services.StateFor(instance);
+            var host = new SldWorksHiddenDocHost(app, instance.Pid, instance.Started);
+            var hidden = new HiddenDoc<ModelDoc2>(host, state.Journal, state.Leftovers, state.Unrestored,
+                services.Log, services.Time, new HiddenDocOptions(
+                    OnOpening: opening => services.Send(new PhaseMessage(run.JobId, opening ? JobPhase.OpeningDocument : JobPhase.Acting)),
+                    OnFinding: findings.Add));
+            var caller = CallerContext.FromCallerInfo(run.Caller);
+            if (request.Plan.NativeEdit is not null)
+                return ClosedPartEditAct.Run(request, instance, services.DataRoot, caller, hidden, state.Journal, boundary,
+                    Execute, findings.Add, cancel);
+            return request.Plan.LiveSourceToken is null ? Export() :
+                LiveStepInputHold.Run(app, instance.Pid, request.Plan.Source, run, TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs) -
+                    total.Elapsed, services.Send, findings.Add, Export, services.ReleaseInput, cancel);
+
+            JsonObject Export() => ClosedStepAct.Run(request, instance, services.DataRoot, caller, hidden, state.Journal,
+                boundary, Execute, findings.Add, cancel);
+
+            void Execute(IKitRuntime runtime, ScriptParams parameters)
+            {
+                WaitForTestDelay(cancel);
+                var plan = request.Plan;
+                var outputs = plan.NativeBatch?.ToDictionary(
+                    file => Path.Combine(file.OutputFolder, file.FileName), file => file.ExistingOutput is not null, PathIdentity.Comparer)
+                    ?? new Dictionary<string, bool>(PathIdentity.Comparer)
+                    {
+                        [Path.Combine(plan.OutputFolder, plan.FileName)] = plan.ExistingOutput is not null,
+                    };
+                var claims = new VerifiedReadFindings(path => path, publish: null);
+                string? inconsistentClaim = null;
+                var context = new ScriptContext(app, parameters, dryRun: false, document: null,
+                    new ScriptJobReporter(run.JobId, services.Log, services.Send, ObserveClaim, distinguishFileClaims: true),
+                    value => QueryResultWalker.CaptureScriptResult(value, caller, cancel), cancel);
+                try
+                {
+                    script.ExecuteScript(runtime, context);
+                    if (inconsistentClaim is { } detail)
+                        throw new IOException(detail);
+                }
+                finally
+                {
+                    findings.AddRange(claims.Items.Take(Math.Max(0, SnippetWireLimits.MaxFindings - findings.Count))
+                        .Select(notice => new JobFinding(notice.Kind, notice.Identity, notice.Evidence)));
+                }
+
+                void ObserveClaim(VerifiedReadFinding notice)
+                {
+                    claims.Add(notice);
+                    // A matching claim describes the required gate operation. The actor must still
+                    // stage and verify that operation before publication and final success.
+                    var claimPath = SnippetWireLimits.Clip(notice.Identity, SnippetWireLimits.PathLength);
+                    var replaced = false;
+                    var scoped = !string.IsNullOrWhiteSpace(notice.Identity) &&
+                        outputs.TryGetValue(notice.Identity, out replaced);
+                    var problem = notice.Kind switch
+                    {
+                        "scriptFailed" => $"The script reported a failure at '{claimPath}': " +
+                            SnippetWireLimits.Clip(notice.Evidence, SnippetWireLimits.DetailLength),
+                        "reportedWrite" when !scoped || replaced =>
+                            $"The script claimed creation of '{claimPath}' outside its approved creation scope.",
+                        "reportedModification" when !scoped || !replaced =>
+                            $"The script claimed modification of '{claimPath}' outside its approved replacement scope.",
+                        "scriptSkipped" when scoped => $"The script reported skipping the approved output '{claimPath}'.",
+                        _ => null,
+                    };
+                    if (problem is not null)
+                        Interlocked.CompareExchange(ref inconsistentClaim, problem, null);
+                }
+            }
+        }, findings, cancel);
+    }
+
+    private async Task<ResultMessage> RunLivePartWriteAsync(RunMessage run, Stopwatch total, List<JobFinding> findings,
+        CancellationToken cancel)
+    {
+        LivePartWriteRequest request;
+        try { request = LivePartWriteRequest.Parse(run.Payload); }
+        catch (Exception error) when (error is ArgumentException or JsonException)
+        {
+            return Failed(run, new JobError(ErrorCode.InvalidArgument, error.Message), JobTiming.Zero);
+        }
+        if (!services.LivePartWrites || request.Plan.Scope.Edit.SaveToCurrentPath && !services.LivePartSaves ||
+            request.Plan.LoadedParent is not null && !services.LoadedChildWrites ||
+            request.Plan.Scope.OpenUpgrade is not null && !services.OpenPartVersionUpgrades ||
+            services.Queries is not { } queries)
+            return Failed(run, new JobError(ErrorCode.BridgeUnavailable, "The live part executor is unavailable."), JobTiming.Zero);
+
+        var restoring = request.Plan.Scope.PriorChangeId is not null;
+        services.Send(new PhaseMessage(run.JobId, JobPhase.Compiling));
+        try
+        {
+            using var compiled = restoring ? null : await Task.Run(
+                () => queries.GetOrCompileScript(request.Plan.Scope.OpenUpgrade is not null ? OpenPartVersionUpgrade.Code :
+                    request.Plan.Scope.Edit.SaveToCurrentPath ? LivePartDimensionEdit.SaveCode : LivePartDimensionEdit.Code, cancel), CancellationToken.None).ConfigureAwait(false);
+            if (compiled is { Succeeded: false })
+                return Failed(run, new JobError(compiled.Error.Code, compiled.Error.Message), JobTiming.Zero);
+            return await RunOnStaAsync(run, total, () =>
+            {
+                var scope = request.Plan.Scope;
+                var identity = new WriteBoundaryIdentity(run.JobId, request.ChangeId, request.OwnerSessionId,
+                    scope.Instance, Guid.ParseExact(request.Nonce, "N"), request.PlanHash);
+                return ExecuteControlledWrite(run, identity, (instance, boundary) =>
+                {
+                    var app = (ISldWorks)instance.App;
+                    var state = services.StateFor(instance);
+                    var host = new SldWorksHiddenDocHost(app, instance.Pid, instance.Started);
+                    var hidden = new HiddenDoc<ModelDoc2>(host, state.Journal, state.Leftovers, state.Unrestored,
+                        services.Log, services.Time, new HiddenDocOptions(OnFinding: findings.Add));
+                    var writableHost = new SldWorksHiddenDocHost(app, instance.Pid, instance.Started, openPrivateWritable: true);
+                    var writableHidden = new HiddenDoc<ModelDoc2>(writableHost, state.Journal, state.Leftovers, state.Unrestored,
+                        services.Log, services.Time, new HiddenDocOptions(OnFinding: findings.Add));
+                    var caller = CallerContext.FromCallerInfo(run.Caller);
+                    services.Send(new PhaseMessage(run.JobId, JobPhase.BackingUp));
+                    return LiveStepInputHold.Run(app, instance.Pid, request.Plan.LoadedParent?.Path ?? scope.Edit.Target, run,
+                        TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs) - total.Elapsed, services.Send, findings.Add,
+                        hold => request.Plan.LoadedParent is not null
+                            ? LoadedChildWrite.Run(request, instance, services.DataRoot, caller, hidden, state.Journal,
+                                boundary, Execute, findings.Add, LoadedChildCheckpoint,
+                                () => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested, cancel)
+                            : LivePartWriteAct.Run(request, instance, services.DataRoot, caller, hidden, writableHidden, state.Journal,
+                                boundary, Execute, findings.Add, RestoreFailed, () => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested, cancel),
+                        services.ReleaseInput, cancel);
+
+                    void RestoreFailed(string detail)
+                    {
+                        services.Log.Event("liveRestore.failedBeforeCompensation", $"{request.ChangeId}: {detail}");
+                        services.Send(new PhaseMessage(run.JobId, JobPhase.Compensating));
+                    }
+
+                    void LoadedChildCheckpoint(string point)
+                    {
+                        services.Log.Event("loadedChild.checkpoint", $"{request.ChangeId}: {point}");
+                        if (services.TestDelayWork > TimeSpan.Zero &&
+#if LOADED_CHILD_FORWARD_CANDIDATE
+                            point == "child-release" &&
+#endif
+                            cancel.WaitHandle.WaitOne(TimeSpan.FromSeconds(30)))
+                            cancel.ThrowIfCancellationRequested();
+                    }
+
+                    void Execute(IKitRuntime runtime, ScriptParams parameters)
+                    {
+                        WaitForTestDelay(cancel);
+                        var context = new ScriptContext(app, parameters, dryRun: false, document: null,
+                            new ScriptJobReporter(run.JobId, services.Log, services.Send,
+                                claim => findings.Add(new JobFinding(claim.Kind, claim.Identity, claim.Evidence))),
+                            value => QueryResultWalker.CaptureScriptResult(value, caller, cancel), cancel);
+                        compiled!.Query!.ExecuteScript(runtime, context);
+                    }
+                }, findings, cancel);
+            }).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+        {
+            return Failed(run, new JobError(ErrorCode.Cancelled, "The live part operation was cancelled."), JobTiming.Zero);
+        }
+    }
+
+    private async Task<ResultMessage> RunPairedStandaloneAsync(RunMessage run, Stopwatch total, List<JobFinding> findings,
+        CancellationToken cancel)
+    {
+        PairedStandaloneWriteRequest request;
+        try { request = PairedStandaloneWriteRequest.Parse(run.Payload); }
+        catch (Exception error) when (error is ArgumentException or JsonException)
+        {
+            return Failed(run, new JobError(ErrorCode.InvalidArgument, error.Message), JobTiming.Zero);
+        }
+        if (!services.PairedStandaloneWrites || services.Queries is not { } queries)
+            return Failed(run, new JobError(ErrorCode.BridgeUnavailable, "The paired standalone executor is unavailable."), JobTiming.Zero);
+        var restoring = request.Plan.Scope.PriorChangeId is not null;
+        services.Send(new PhaseMessage(run.JobId, JobPhase.Compiling));
+        try
+        {
+            using var compiled = restoring ? null : await Task.Run(
+                () => queries.GetOrCompileScript(PairedStandaloneEdit.Code, cancel), CancellationToken.None).ConfigureAwait(false);
+            if (compiled is { Succeeded: false })
+                return Failed(run, new JobError(compiled.Error.Code, compiled.Error.Message), JobTiming.Zero);
+            return await RunOnStaAsync(run, total, () =>
+            {
+                var identity = new WriteBoundaryIdentity(run.JobId, request.ChangeId, request.OwnerSessionId,
+                    request.Plan.Scope.Instance, Guid.ParseExact(request.Nonce, "N"), request.PlanHash);
+                return ExecuteControlledWrite(run, identity, (instance, boundary) =>
+                {
+                    var app = (ISldWorks)instance.App;
+                    var state = services.StateFor(instance);
+                    var caller = CallerContext.FromCallerInfo(run.Caller);
+                    var readHost = new SldWorksHiddenDocHost(app, instance.Pid, instance.Started);
+                    var writeHost = new SldWorksHiddenDocHost(app, instance.Pid, instance.Started, openPrivateWritable: true);
+                    var hidden = new HiddenDoc<ModelDoc2>(readHost, state.Journal, state.Leftovers, state.Unrestored, services.Log, services.Time);
+                    var rehearsal = new HiddenDoc<ModelDoc2>(writeHost, state.Journal, state.Leftovers, state.Unrestored, services.Log, services.Time);
+                    using var compensation = new CancellationTokenSource();
+                    services.Send(new PhaseMessage(run.JobId, JobPhase.BackingUp));
+                    return LiveStepInputHold.Run(app, instance.Pid, request.Plan.ActiveTarget, run,
+                        TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs) - total.Elapsed, services.Send, findings.Add,
+                        Apply, services.ReleaseInput, cancel);
+
+                    JsonObject Apply()
+                    {
+                        PairedStandaloneObservation.RequireOwnership(request.Plan.Scope, instance, cancel);
+                        var observation = PairedStandaloneObservation.Take(request.Plan, cancel);
+                        JsonObject? result = null;
+                        try
+                        {
+                            result = PairedStandaloneAct.Run(request, observation, services.DataRoot, caller, hidden,
+                                rehearsal, state.Journal, boundary, restoring ? null : Execute, findings.Add,
+                                AfterMember, StartCompensation, cancel, compensation.Token);
+                            if (result["stage"]?.GetValue<string>() == "verified")
+                            {
+                                try { observation.Remember(request.ChangeId, cancel); }
+                                catch (Exception error) when (PairedStandaloneRestore.IsObservedFailure(error))
+                                {
+                                    result["automaticUndo"] = false;
+                                    findings.Add(new JobFinding("coverageLost", request.Plan.ActiveTarget,
+                                        "The paired live results verified, but the worker could not retain uninterrupted undo observation."));
+                                }
+                            }
+                            return result;
+                        }
+                        finally
+                        {
+                            try { observation.DisposeUnlessRetained(); }
+                            catch (Exception error) when (result is not null && PairedStandaloneRestore.IsObservedFailure(error))
+                            {
+                                result["automaticUndo"] = false;
+                                findings.Add(new JobFinding("coverageLost", request.Plan.ActiveTarget,
+                                    "The worker could not fully release the paired model observation."));
+                            }
+                        }
+                    }
+
+                    void StartCompensation(string detail)
+                    {
+                        services.Log.Event("pairedStandalone.compensation", $"{request.ChangeId}: {detail}");
+                        services.Send(new PhaseMessage(run.JobId, JobPhase.Compensating));
+                        compensation.CancelAfter(TimeSpan.FromMinutes(2));
+                    }
+
+                    void AfterMember(int member)
+                    {
+#if HOLD_OFF_PROBE
+                        PairedStandaloneProbe.FailAfterFirstMember(app, request, member);
+#endif
+                    }
+
+                    void Execute(IKitRuntime runtime, ScriptParams parameters)
+                    {
+                        var context = new ScriptContext(app, parameters, dryRun: false, document: null,
+                            new ScriptJobReporter(run.JobId, services.Log, services.Send,
+                                claim => findings.Add(new JobFinding(claim.Kind, claim.Identity, claim.Evidence))),
+                            value => QueryResultWalker.CaptureScriptResult(value, caller, cancel), cancel);
+                        compiled!.Query!.ExecuteScript(runtime, context);
+                    }
+                }, findings, cancel);
+            }).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+        {
+            return Failed(run, new JobError(ErrorCode.Cancelled, "The paired standalone operation was cancelled."), JobTiming.Zero);
+        }
+    }
+
+    private async Task<ResultMessage> RunCreatedPartWriteAsync(RunMessage run, Stopwatch total, List<JobFinding> findings,
+        CancellationToken cancel)
+    {
+        CreatedPartWriteRequest request;
+        try { request = CreatedPartWriteRequest.Parse(run.Payload); }
+        catch (Exception error) when (error is ArgumentException or JsonException)
+        {
+            return Failed(run, new JobError(ErrorCode.InvalidArgument, error.Message), JobTiming.Zero);
+        }
+        if (!CanCreate(request.Plan.Scope) || services.Queries is not { } queries)
+            return Failed(run, new JobError(ErrorCode.BridgeUnavailable, $"The untitled {request.Plan.Scope.DocumentKind} executor is unavailable."), JobTiming.Zero);
+        services.Send(new PhaseMessage(run.JobId, JobPhase.Compiling));
+        try
+        {
+            using var compiled = request.Plan.Scope.PriorChangeId is not null ? null : await Task.Run(
+                () => queries.GetOrCompileScript(CreatedPartWriteScope.Code, cancel), CancellationToken.None).ConfigureAwait(false);
+            if (compiled is { Succeeded: false })
+                return Failed(run, new JobError(compiled.Error.Code, compiled.Error.Message), JobTiming.Zero);
+            return await RunOnStaAsync(run, total, () =>
+            {
+                var scope = request.Plan.Scope;
+                var identity = new WriteBoundaryIdentity(run.JobId, request.ChangeId, request.OwnerSessionId,
+                    scope.Instance, Guid.ParseExact(request.Nonce, "N"), request.PlanHash);
+                return ExecuteControlledWrite(run, identity, (instance, boundary) =>
+                {
+                    var app = (ISldWorks)instance.App;
+                    var caller = CallerContext.FromCallerInfo(run.Caller);
+                    services.Send(new PhaseMessage(run.JobId, JobPhase.BackingUp));
+                    return LiveStepInputHold.Run(app, instance.Pid, request.Plan.Title, run,
+                        TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs) - total.Elapsed, services.Send, findings.Add,
+                        hold => CreatedPartWrite.Run(request, instance, services.DataRoot, boundary, Execute,
+                            () => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested, cancel),
+                        services.ReleaseInput, cancel);
+
+                    void Execute(ModelDoc2 model)
+                    {
+                        var context = new ScriptContext(app, new ScriptParams(new Dictionary<string, object?>(StringComparer.Ordinal)),
+                            dryRun: false, document: model,
+                            new ScriptJobReporter(run.JobId, services.Log, services.Send,
+                                claim => findings.Add(new JobFinding(claim.Kind, claim.Identity, claim.Evidence))),
+                            value => QueryResultWalker.CaptureScriptResult(value, caller, cancel), cancel);
+                        compiled!.Query!.ExecuteScript(new PackageDryRunRuntime(app, caller, cancel), context);
+                        if (!context.TryGetResult(out var result) || result?.GetValue<bool>() != true)
+                            throw new IOException("The checked snippet did not receive the created document.");
+                    }
+                }, findings, cancel);
+            }).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+        {
+            return Failed(run, new JobError(ErrorCode.Cancelled, "The untitled creation or restore was cancelled."), JobTiming.Zero);
+        }
+    }
+
+    private bool CanCreate(CreatedPartWriteScope scope) => scope.QualifiedAssembly ? services.QualifiedAssemblyWrites :
+        scope.QualifiedPart ? services.QualifiedPartWrites :
+        scope.QualifiedDrawing ? services.QualifiedDrawingWrites :
+        scope.Kind is null ? services.CreatedPartWrites : services.CreatedDocumentTypeWrites;
+
+    private async Task<ResultMessage> RunFirstSaveWriteAsync(RunMessage run, Stopwatch total, List<JobFinding> findings,
+        CancellationToken cancel)
+    {
+        FirstSaveWriteRequest request;
+        try { request = FirstSaveWriteRequest.Parse(run.Payload); }
+        catch (Exception error) when (error is ArgumentException or JsonException)
+        {
+            return Failed(run, new JobError(ErrorCode.InvalidArgument, error.Message), JobTiming.Zero);
+        }
+        if (!CanFirstSave(request.Plan.Scope) || services.Queries is not { } queries)
+            return Failed(run, new JobError(ErrorCode.BridgeUnavailable, "The first-save executor is unavailable."), JobTiming.Zero);
+        services.Send(new PhaseMessage(run.JobId, JobPhase.Compiling));
+        try
+        {
+            using var compiled = request.Plan.Scope.Direction != FirstSaveDirection.Save ? null : await Task.Run(
+                () => queries.GetOrCompileScript(UntitledPartFirstSave.Code, cancel), CancellationToken.None).ConfigureAwait(false);
+            if (compiled is { Succeeded: false })
+                return Failed(run, new JobError(compiled.Error.Code, compiled.Error.Message), JobTiming.Zero);
+            return await RunOnStaAsync(run, total, () =>
+            {
+                var scope = request.Plan.Scope;
+                var identity = new WriteBoundaryIdentity(run.JobId, request.ChangeId, request.OwnerSessionId,
+                    scope.Instance, Guid.ParseExact(request.Nonce, "N"), request.PlanHash);
+                return ExecuteControlledWrite(run, identity, (instance, boundary) =>
+                {
+                    var app = (ISldWorks)instance.App;
+                    var caller = CallerContext.FromCallerInfo(run.Caller);
+                    services.Send(new PhaseMessage(run.JobId, JobPhase.BackingUp));
+                    return LiveStepInputHold.Run(app, instance.Pid, request.Plan.Title, run,
+                        TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs) - total.Elapsed, services.Send, findings.Add,
+                        hold => CreatedPartWrite.RunFirstSave(request, instance, services.DataRoot, boundary, Execute, findings.Add,
+                            services.FirstSaveResumes,
+                            () => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested, cancel),
+                        services.ReleaseInput, cancel);
+
+                    void Execute(Action save)
+                    {
+                        var runtime = new FirstSavePartRuntime(app, caller, request.Plan.Title, scope.Edit.Destination, save, cancel);
+                        var values = new ScriptParams(new Dictionary<string, object?>(StringComparer.Ordinal)
+                        {
+                            ["untitledTitle"] = request.Plan.Title,
+                            ["destination"] = scope.Edit.Destination,
+                        });
+                        var context = new ScriptContext(app, values, dryRun: false, document: null,
+                            new ScriptJobReporter(run.JobId, services.Log, services.Send,
+                                claim => findings.Add(new JobFinding(claim.Kind, claim.Identity, claim.Evidence))),
+                            value => QueryResultWalker.CaptureScriptResult(value, caller, cancel), cancel);
+                        compiled!.Query!.ExecuteScript(runtime, context);
+                        if (!runtime.Saved)
+                            throw new IOException("The approved snippet did not invoke first save on the exact open part.");
+                    }
+                }, findings, cancel);
+            }).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+        {
+            return Failed(run, new JobError(ErrorCode.Cancelled, "The first-save operation was cancelled."), JobTiming.Zero);
+        }
+    }
+
+    // The Debug acceptance switch can hold an acknowledged act before it executes the script.
+    private void WaitForTestDelay(CancellationToken cancel)
+    {
+        if (services.TestDelayWork > TimeSpan.Zero && cancel.WaitHandle.WaitOne(services.TestDelayWork))
+            cancel.ThrowIfCancellationRequested();
+    }
+
+    private Outcome ExecuteWriteRestore(RunMessage run, List<JobFinding> findings, CancellationToken cancel)
+    {
+        WriteRestoreRequest request;
+        try { request = WriteRestoreRequest.Parse(run.Payload); }
+        catch (Exception error) when (error is ArgumentException or JsonException)
+        {
+            return Outcome.Failed(new JobError(ErrorCode.InvalidArgument, error.Message), 0);
+        }
+        var identity = new WriteBoundaryIdentity(run.JobId, request.ChangeId, request.OwnerSessionId,
+            request.Plan.Instance, Guid.ParseExact(request.Nonce, "N"), request.PlanHash);
+        return ExecuteControlledWrite(run, identity, (instance, boundary) =>
+            request.Plan.LoadedAssembly is not null
+                ? ExecuteLoadedAssemblyRestore(run, request, instance, boundary, findings, cancel)
+                : request.Plan.NativeBatch is null
+                ? StepRestoreAct.Run(request, instance, services.DataRoot, boundary, findings.Add, cancel)
+                : ClosedFileSetRestore.Run(request, instance, services.DataRoot, boundary, cancel), findings, cancel);
+    }
+
+    private JsonObject ExecuteLoadedAssemblyRestore(RunMessage run, WriteRestoreRequest request, AttachedInstance instance,
+        Action<ChangeBoundary> boundary, List<JobFinding> findings, CancellationToken cancel)
+    {
+        if (!services.LoadedAssemblyRestores)
+            throw new IOException("The loaded assembly restore executor is unavailable.");
+        var plan = request.Plan;
+        var loaded = plan.LoadedAssembly!;
+        using var approval = LoadedAssemblyRestoreEvidence.Take(plan);
+        using var verification = ClosedStepAct.NewBackupDirectory(services.DataRoot, $"assembly-verify-{Guid.NewGuid():N}");
+        var prior = new WriteRecoveryRequest(plan.PriorChangeId, plan.Instance, plan.OutputFolder, plan.OutputIdentity,
+            plan.FileName, NativePart: true, NativeBatch: new(plan.NativeBatch!.PriorPlanHash,
+                plan.NativeBatch.Files.Select(file => file.Scope).ToArray()), LoadedPrior: plan.LoadedPrior);
+        var app = (ISldWorks)instance.App;
+        var state = services.StateFor(instance);
+        var host = new SldWorksHiddenDocHost(app, instance.Pid, instance.Started);
+        var hidden = new HiddenDoc<ModelDoc2>(host, state.Journal, state.Leftovers, state.Unrestored,
+            services.Log, services.Time, new HiddenDocOptions(OnFinding: findings.Add));
+        services.Send(new PhaseMessage(run.JobId, JobPhase.BackingUp));
+        return LiveStepInputHold.Run(app, instance.Pid, loaded.Path, run,
+            TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs), services.Send, findings.Add,
+            _ =>
+            {
+                var observer = new LiveAssemblyWriteScope(loaded.Path, plan.NativeBatch.Files[0].Scope.Destination,
+                    plan.NativeBatch.Files[1].Scope.Destination, instance);
+                observer.WithOwnedAssembly((parent, _, _) => { approval.Require(app, parent); return 0; },
+                    cancel, allowReleased: plan.LoadedPrior?.Interrupted == true);
+                var report = ClosedFileSetRestore.Inspect(prior, instance, services.DataRoot, cancel,
+                    new(loaded.Path, verification, hidden, loaded.Token));
+                var actual = StepRestoreInputs.Read(report["stepRestoreInputs"]!).Plan;
+                if (actual.ComputeHash() != plan.ComputeHash() || report["nativeRestoreItems"] is not JsonArray items)
+                    throw new IOException("The open assembly, both children or their selected archives changed since approval.");
+                var archives = items.Select(item => item?["archive"]?.GetValue<string>() ??
+                    throw new IOException("The retained component archive path is unavailable.")).ToArray();
+                return LoadedAssemblyRestoreAct.Run(request, instance, services.DataRoot, archives,
+                    hidden, boundary,
+                    failure =>
+                    {
+                        services.Log.Event("loadedAssembly.restoreFailed", $"{request.ChangeId}: {failure}");
+                        services.Send(new PhaseMessage(run.JobId, JobPhase.Compensating));
+                    }, point =>
+                    {
+#if HOLD_OFF_PROBE
+                        LiveAssemblyRestoreProbe.FailAtArmedCheckpoint(app, request, point);
+                        if (point == "first-release" && LiveAssemblyRestoreProbe.InjectArmedMate(app, request, cancel))
+                            services.Log.Event("loadedAssembly.injectedMate", request.ChangeId);
+#endif
+                        services.Log.Event("loadedAssembly.checkpoint", $"{request.ChangeId}: {point}");
+                        if (services.TestDelayWork > TimeSpan.Zero &&
+                            cancel.WaitHandle.WaitOne(TimeSpan.FromSeconds(30)))
+                            cancel.ThrowIfCancellationRequested();
+                    }, approval, cancel);
+            }, services.ReleaseInput, cancel);
+    }
+
+    private Outcome ExecuteWriteRecovery(RunMessage run, CancellationToken cancel, bool preview = false)
+    {
+        var clock = Stopwatch.StartNew();
+        var instance = services.Connection.Instance;
+        try
+        {
+            var request = WriteRecoveryRequest.Parse(run.Payload);
+            if (instance is null || request.Instance != new InstanceRef(instance.Pid, instance.Started))
+                return Outcome.Failed(new JobError(ErrorCode.SwLost, "The recovery process is no longer attached."), 0);
+            if (!preview && request.LoadedPrior is not null)
+                throw new IOException("An interrupted loaded assembly restore requires a fresh approval.");
+            var loadedParent = preview && services.LoadedAssemblyRestores && request.NativeBatch?.Files.Count == 2
+                ? ClosedFileSetRestore.LoadedParent(request, instance, cancel)
+                : null;
+            if (loadedParent is not null)
+            {
+                var app = (ISldWorks)instance.App;
+                var state = services.StateFor(instance);
+                var host = new SldWorksHiddenDocHost(app, instance.Pid, instance.Started);
+                var hidden = new HiddenDoc<ModelDoc2>(host, state.Journal, state.Leftovers, state.Unrestored,
+                    services.Log, services.Time);
+                using var directory = ClosedStepAct.NewBackupDirectory(services.DataRoot, $"assembly-preview-{Guid.NewGuid():N}");
+                var observed = ClosedFileSetRestore.Inspect(request, instance, services.DataRoot, cancel,
+                    new(loadedParent, directory, hidden, Guid.NewGuid()));
+                var plan = StepRestoreInputs.Read(observed["stepRestoreInputs"]!).Plan;
+                LoadedAssemblyRestoreEvidence.Remember(plan, instance, cancel);
+                return new Outcome(observed, null, clock.ElapsedMilliseconds, 0, null);
+            }
+            var report = request.NativeBatch is null
+                ? preview ? StepRestorePreflight.Inspect(request, instance, services.DataRoot, cancel)
+                    : StepRestoreAct.Recover(request, instance, services.DataRoot, cancel)
+                : preview ? ClosedFileSetRestore.Inspect(request, instance, services.DataRoot, cancel)
+                    : ClosedFileSetRestore.Recover(request, instance, services.DataRoot, cancel);
+            return new Outcome(report,
+                null, clock.ElapsedMilliseconds, 0, null);
+        }
+        catch (Exception error) when (error is IOException or ArgumentException or JsonException or UnauthorizedAccessException
+            or InvalidOperationException or System.ComponentModel.Win32Exception or System.Runtime.InteropServices.COMException)
+        {
+            var lost = Lost(instance, error);
+            var diagnosis = preview && !lost && !cancel.IsCancellationRequested
+                ? new JobError(ErrorCode.PreflightFailed, error.Message)
+                : JobErrors.Classify(error, cancel.IsCancellationRequested, lost);
+            return Outcome.Failed(diagnosis,
+                clock.ElapsedMilliseconds, lost ? instance : null);
+        }
+    }
+
+    private Outcome ExecuteControlledWrite(RunMessage run, WriteBoundaryIdentity identity,
+        Func<AttachedInstance, Action<ChangeBoundary>, JsonObject> execute, List<JobFinding> findings, CancellationToken cancel)
+    {
+        var clock = Stopwatch.StartNew();
+        var instance = services.Connection.Instance;
+        if (instance is null || identity.Instance != new InstanceRef(instance.Pid, instance.Started))
+            return Outcome.Failed(new JobError(ErrorCode.SwLost, "The approved SolidWorks process generation is no longer attached."), 0);
+        if (services.AcknowledgeWriteBoundary is not { } acknowledge)
+            return Outcome.Failed(new JobError(ErrorCode.BridgeUnavailable, "The write boundary is unavailable."), 0);
+        ChangeBoundary? entered = null;
+        try
+        {
+            return new Outcome(execute(instance, next =>
+            {
+                var (from, to, token, phase) = next == ChangeBoundary.Acting ?
+                    (WriteBoundaryStage.Backup, WriteBoundaryStage.Acting, cancel, JobPhase.Acting) :
+                    (WriteBoundaryStage.Acting, WriteBoundaryStage.Verifying, CancellationToken.None, JobPhase.Verifying);
+                acknowledge(identity, from, to, token).GetAwaiter().GetResult();
+                entered = next;
+                services.Send(new PhaseMessage(run.JobId, phase));
+            }), null, clock.ElapsedMilliseconds, 0, null);
+        }
+#pragma warning disable CA1031 // Uncertain act preserves its durable manifest for the bridge's recovery.
+        catch (Exception error)
+#pragma warning restore CA1031
+        {
+            var lost = Lost(instance, error);
+            var backup = Path.Combine(services.DataRoot.BackupsDir, identity.ChangeId);
+            if (Directory.Exists(backup))
+                findings.Add(new JobFinding("backupRetained", backup, "The work and manifest are retained for this change."));
+            services.Log.Event("write.failed", $"{identity.ChangeId}: {VerifiedReadFindings.Diagnosis(error)}");
+            var diagnosis = error switch
+            {
+                WritePreflight.BusyException when !lost && !cancel.IsCancellationRequested =>
+                    new JobError(ErrorCode.UserBusy, error.Message),
+                LiveEditDiskVerification.ChangedException when !lost && entered is not null =>
+                    new JobError(ErrorCode.VerifyFailed, error.Message),
+                _ when !lost && entered == ChangeBoundary.Verifying && run.Tool == PackageDryRunActRequest.Tool &&
+                    error is not OperationCanceledException => new JobError(ErrorCode.VerifyFailed, error.Message),
+                _ when lost || cancel.IsCancellationRequested || entered == ChangeBoundary.Acting =>
+                    JobErrors.Classify(error, cancel.IsCancellationRequested, lost),
+                _ => new JobError(entered == ChangeBoundary.Verifying ? ErrorCode.VerifyFailed : ErrorCode.PreflightFailed, error.Message),
+            };
+            return Outcome.Failed(diagnosis, clock.ElapsedMilliseconds, lost ? instance : null);
+        }
+    }
+
+    private bool CanFirstSave(FirstSaveWriteScope scope) =>
+        services.FirstSaveWrites && (!scope.Edit.Overwrite || services.FirstSaveOverwrites) &&
+        (scope.Direction != FirstSaveDirection.ResumeUntitled || services.FirstSaveResumes);
+
+    private Outcome ExecuteWritePreflight(RunMessage run, CancellationToken cancel)
+    {
+        var clock = Stopwatch.StartNew();
+        var instance = services.Connection.Instance;
+        try
+        {
+            if (run.Tool == PairedStandaloneScope.Tool)
+            {
+                if (instance is null || !services.PairedStandaloneWrites)
+                    return Outcome.Failed(new JobError(ErrorCode.BridgeUnavailable, "The paired standalone executor is unavailable."), clock.ElapsedMilliseconds);
+                var scope = PairedStandaloneScope.Parse(run.Payload);
+                services.Send(new PhaseMessage(run.JobId, JobPhase.Preflighting));
+                HiddenDoc<ModelDoc2>? recoveryReads = null;
+                if (scope.InterruptedFirstMember == true)
+                {
+                    var state = services.StateFor(instance);
+                    var host = new SldWorksHiddenDocHost((ISldWorks)instance.App, instance.Pid, instance.Started);
+                    recoveryReads = new(host, state.Journal, state.Leftovers, state.Unrestored, services.Log, services.Time);
+                }
+                return new Outcome(PairedStandalonePreflight.Inspect(scope, instance, services.DataRoot, services.Sta, recoveryReads, cancel), null,
+                    clock.ElapsedMilliseconds, 0, null);
+            }
+            if (run.Tool == FirstSaveWriteScope.Tool)
+            {
+                if (instance is null)
+                    return Outcome.Failed(new JobError(ErrorCode.SwNotRunning, NoSolidWorks), clock.ElapsedMilliseconds);
+                var scope = FirstSaveWriteScope.Parse(run.Payload);
+                if (!CanFirstSave(scope))
+                    return Outcome.Failed(new JobError(ErrorCode.BridgeUnavailable, "The first-save executor is unavailable."), clock.ElapsedMilliseconds);
+                services.Send(new PhaseMessage(run.JobId, JobPhase.Preflighting));
+                return new Outcome(CreatedPartWrite.InspectFirstSave(scope, instance, services.DataRoot, cancel), null,
+                    clock.ElapsedMilliseconds, 0, null);
+            }
+            if (run.Tool == CreatedPartWriteScope.Tool)
+            {
+                if (instance is null)
+                    return Outcome.Failed(new JobError(ErrorCode.SwNotRunning, NoSolidWorks), clock.ElapsedMilliseconds);
+                var scope = CreatedPartWriteScope.Parse(run.Payload);
+                if (!CanCreate(scope))
+                    return Outcome.Failed(new JobError(ErrorCode.BridgeUnavailable, "The untitled part executor is unavailable."), clock.ElapsedMilliseconds);
+                services.Send(new PhaseMessage(run.JobId, JobPhase.Preflighting));
+                HiddenDoc<ModelDoc2>? reads = null;
+                if (scope.QualifiedTemplate && scope.PriorChangeId is null)
+                {
+                    var state = services.StateFor(instance);
+                    var host = new SldWorksHiddenDocHost((ISldWorks)instance.App, instance.Pid, instance.Started);
+                    reads = new HiddenDoc<ModelDoc2>(host, state.Journal, state.Leftovers, state.Unrestored, services.Log, services.Time);
+                }
+                return new Outcome(CreatedPartWrite.Inspect(scope, instance, services.DataRoot, reads, cancel), null,
+                    clock.ElapsedMilliseconds, 0, null);
+            }
+            if (run.Tool == LivePartWriteScope.Tool)
+            {
+                if (instance is null)
+                    return Outcome.Failed(new JobError(ErrorCode.SwNotRunning, NoSolidWorks), clock.ElapsedMilliseconds);
+                if (!services.LivePartWrites)
+                    return Outcome.Failed(new JobError(ErrorCode.BridgeUnavailable, "The live part executor is unavailable."), clock.ElapsedMilliseconds);
+                var scope = LivePartWriteScope.Parse(run.Payload);
+                if ((scope.Edit.SaveToCurrentPath && !services.LivePartSaves) ||
+                    (scope.OpenUpgrade is not null && !services.OpenPartVersionUpgrades))
+                    return Outcome.Failed(new JobError(ErrorCode.BridgeUnavailable, "The explicit open-part save is unavailable."), clock.ElapsedMilliseconds);
+                services.Send(new PhaseMessage(run.JobId, JobPhase.Preflighting));
+                if (scope.Instance != new InstanceRef(instance.Pid, instance.Started))
+                    return Outcome.Failed(new JobError(ErrorCode.SwLost, "The bound SolidWorks instance is no longer attached."), clock.ElapsedMilliseconds);
+                if (scope.PriorLoadedParent is not null && !services.LoadedChildWrites)
+                    return Outcome.Failed(new JobError(ErrorCode.BridgeUnavailable, "Loaded-child restore is unavailable in this worker."), clock.ElapsedMilliseconds);
+                var observed = services.LoadedChildWrites
+                    ? LoadedChildWrite.Inspect(scope, instance, services.DataRoot, services.Sta, cancel) : null;
+                observed ??= LivePartWritePreflight.Inspect(scope, instance, services.DataRoot, services.Sta, cancel);
+                return new Outcome(observed, null, clock.ElapsedMilliseconds, 0, null);
+            }
+            if (run.Tool == DocumentWriteInspection.Tool)
+            {
+                if (instance is null)
+                    return Outcome.Failed(new JobError(ErrorCode.SwNotRunning, NoSolidWorks), clock.ElapsedMilliseconds);
+                var inspection = DocumentWriteInspection.Parse(run.Payload);
+                if (inspection.Instance != new InstanceRef(instance.Pid, instance.Started))
+                    return Outcome.Failed(new JobError(ErrorCode.SwLost, "The bound SolidWorks instance is no longer attached."), clock.ElapsedMilliseconds);
+                var refusal = DocumentWritePreflight.Inspect(inspection, instance, cancel);
+                return Outcome.Failed(new JobError(refusal is null ? ErrorCode.InvalidArgument : ErrorCode.PreflightFailed,
+                    refusal ?? inspection.ClosedProfileError ?? "The request is outside the supported document write profile."),
+                    clock.ElapsedMilliseconds);
+            }
+            if (run.Tool == OpenPartVersionUpgrade.RouteTool)
+            {
+                if (instance is null)
+                    return Outcome.Failed(new JobError(ErrorCode.SwNotRunning, NoSolidWorks), clock.ElapsedMilliseconds);
+                var target = UpgradeTargetInspection.Parse(run.Payload).Single();
+                return new Outcome(OpenPartVersionRead.Route(target, instance, cancel), null, clock.ElapsedMilliseconds, 0, null);
+            }
+            if (run.Tool == UpgradeTargetInspection.Tool)
+            {
+                if (instance is null)
+                    return Outcome.Failed(new JobError(ErrorCode.SwNotRunning, NoSolidWorks), clock.ElapsedMilliseconds);
+                WritePreflight.RequireUpgradeTargetsClosed(UpgradeTargetInspection.Parse(run.Payload), instance, cancel);
+                return Outcome.Failed(new JobError(ErrorCode.InvalidArgument,
+                    "The released upgrade-file-version script has no supported write executor."), clock.ElapsedMilliseconds);
+            }
+            if (run.Tool == ConfigurationSplitInspection.Tool)
+            {
+                if (!services.ClosedRecipePorts || instance is null)
+                    return Outcome.Failed(new JobError(ErrorCode.BridgeUnavailable, "The closed split candidate is unavailable."), clock.ElapsedMilliseconds);
+                var split = ConfigurationSplitInspection.Parse(run.Payload);
+                return new Outcome(ClosedPartConfigurationSplit.Inspect(split, instance, services.DataRoot.Root, cancel,
+                    services.Sta, services.OpenConfigurationSplits), null,
+                    clock.ElapsedMilliseconds, 0, null);
+            }
+            var request = WritePreflightRequest.Parse(run.Payload);
+            if (request.NativeEdit?.UpgradeVersion == true && !services.ClosedPartUpgrades)
+                return Outcome.Failed(new JobError(ErrorCode.BridgeUnavailable, "The closed recipe port is unavailable."), clock.ElapsedMilliseconds);
+            if (instance is null || request.Instance != new InstanceRef(instance.Pid, instance.Started))
+                return Outcome.Failed(new JobError(ErrorCode.SwLost, "The bound SolidWorks instance is no longer attached."), clock.ElapsedMilliseconds);
+            var report = WritePreflight.Inspect(request, instance, services.DataRoot.Root, cancel);
+            if (request.AllowLiveSource)
+                LiveStepSource.ScheduleExpiry(services.Sta, report["closedStepInputs"]?["liveSourceToken"]?.GetValue<string>());
+            return new Outcome(report, null, clock.ElapsedMilliseconds, 0, null);
+        }
+        catch (WritePreflight.BusyException error)
+        {
+            return Outcome.Failed(JobErrors.Classify(error, cancel.IsCancellationRequested, connectionLost: false), clock.ElapsedMilliseconds);
+        }
+        catch (Exception error) when (error is ArgumentException or JsonException or IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        {
+            return Outcome.Failed(new JobError(ErrorCode.PreflightFailed, error.Message), clock.ElapsedMilliseconds);
+        }
+#pragma warning disable CA1031 // The preflight reports COM failure and cancellation using the job's normal classifier.
+        catch (Exception error)
+#pragma warning restore CA1031
+        {
+            var lost = Lost(instance, error);
+            return Outcome.Failed(JobErrors.Classify(error, cancel.IsCancellationRequested, lost), clock.ElapsedMilliseconds, lost ? instance : null);
+        }
     }
 
     private async Task<ResultMessage> RunOnStaAsync(RunMessage run, Stopwatch total, Func<Outcome> execute)
@@ -116,8 +1124,67 @@ internal sealed class JobRunner(JobRunnerServices services)
         return ResultMessage.Success(run.JobId, value, timing, fullPath);
     }
 
+#if HOLD_OFF_PROBE
+    private static string? PrivateWriteProbeCode(JsonElement payload)
+    {
+        if (payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("what", out var what) &&
+            what.ValueKind == JsonValueKind.String && what.GetString() == "closedStepProbe" &&
+            payload.TryGetProperty("args", out var args) && args.ValueKind == JsonValueKind.Object)
+        {
+            if (args.TryGetProperty("neutralImportTransaction", out _))
+                return PackagedFileProvenance.ImportPartSourceCode;
+            if (WriteRecipeProbe.Read(args) is { } recipe)
+                return recipe.Code;
+            if (args.TryGetProperty("package", out var package) && package.ValueKind == JsonValueKind.Object &&
+                args.EnumerateObject().Count() == 2)
+            {
+                if (args.TryGetProperty("ap214Transaction", out var ap) && ap.ValueKind == JsonValueKind.True)
+                    return PackagedFileProvenance.PreferenceSourceCode;
+                if (args.TryGetProperty("nativePartTransaction", out var native) && native.ValueKind == JsonValueKind.True)
+                    return PackagedFileProvenance.NativeDimensionSourceCode;
+                if (args.TryGetProperty("renameTransaction", out var rename) && rename.ValueKind == JsonValueKind.True)
+                    return PackagedFileProvenance.RenameSourceCode;
+                if (args.TryGetProperty("groupTransaction", out var group) && group.ValueKind == JsonValueKind.True)
+                    return PackagedFileProvenance.GroupSourceCode;
+            }
+            if (args.TryGetProperty("nativePartTransaction", out var mode) && mode.ValueKind == JsonValueKind.True &&
+                args.EnumerateObject().Count() == 1)
+                return ClosedPartEdit.Code;
+            if (args.TryGetProperty("nativeBatchTransaction", out var batch) && batch.ValueKind == JsonValueKind.True &&
+                args.EnumerateObject().Count() == 1)
+                return ClosedPartGateBatchProbe.Code;
+            if (args.TryGetProperty("nativeBatchRecoveryPrepare", out var recovery) && recovery.ValueKind == JsonValueKind.True &&
+                args.EnumerateObject().Count() == 1)
+                return ClosedPartGateBatchProbe.Code;
+        }
+        return null;
+    }
+
+    private async Task<ResultMessage> RunPrivateWriteProbeAsync(RunMessage run, Stopwatch total, string code, CancellationToken cancel)
+    {
+        if (services.Queries is not { } queries)
+            return Failed(run, new JobError(ErrorCode.BridgeUnavailable, "The test script compiler is unavailable."), JobTiming.Zero);
+        try
+        {
+            using var compiled = await Task.Run(() => queries.GetOrCompileScript(code, cancel),
+                CancellationToken.None).ConfigureAwait(false);
+            if (!compiled.Succeeded)
+                return Failed(run, new JobError(compiled.Error.Code, compiled.Error.Message), JobTiming.Zero);
+            return await RunOnStaAsync(run, total, () => ExecuteTest(run, cancel, compiled.Query)).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+        {
+            return Failed(run, new JobError(ErrorCode.Cancelled, "The private write probe was cancelled."), JobTiming.Zero);
+        }
+    }
+#endif
+
     // On the STA thread. Never throws: every failure becomes the job's error.
-    private Outcome ExecuteTest(RunMessage run, CancellationToken cancel)
+    private Outcome ExecuteTest(RunMessage run, CancellationToken cancel
+#if HOLD_OFF_PROBE
+        , CompiledQuery? probeScript = null
+#endif
+        )
     {
         var clock = Stopwatch.StartNew();
         if (services.Connection.Instance is not { } instance)
@@ -156,12 +1223,387 @@ internal sealed class JobRunner(JobRunnerServices services)
                 var sample = AssemblyTimingJob.Run((ISldWorks)instance.App, run.Payload.GetProperty("args"), cancel);
                 return new Outcome(sample, null, clock.ElapsedMilliseconds, 0, null);
             }
+#if HOLD_OFF_PROBE
+            if (run.Payload.ValueKind == JsonValueKind.Object && run.Payload.TryGetProperty("what", out var variant) &&
+                variant.ValueKind == JsonValueKind.String && variant.GetString() == StudyVariantProbe.Job)
+            {
+                if (!services.Slot.IsTest)
+                    return Outcome.Failed(new JobError(ErrorCode.InvalidArgument, "The study probe requires a dedicated test worker."), 0);
+                var evidence = StudyVariantProbe.Run((ISldWorks)instance.App, run.Payload.GetProperty("args"), cancel);
+                if (evidence.ContainsKey("stepPath"))
+                    evidence["bridgeJobId"] = run.JobId.Value;
+                return new Outcome(evidence, null, clock.ElapsedMilliseconds, 0, null);
+            }
+#endif
             if (run.Payload.ValueKind == JsonValueKind.Object && run.Payload.TryGetProperty("what", out var what) &&
                 what.ValueKind == JsonValueKind.String && what.GetString() == "undoProbe")
             {
-                var sample = UndoProbeJob.Run((ISldWorks)instance.App, run.Payload.GetProperty("args"));
+#if HOLD_OFF_PROBE
+                var rehearsalArgs = run.Payload.GetProperty("args");
+                var rehearsalAction = rehearsalArgs.TryGetProperty("action", out var rehearsalName) &&
+                    rehearsalName.ValueKind == JsonValueKind.String ? rehearsalName.GetString() : null;
+                if (rehearsalAction == "finishOpenStepRecovery")
+                {
+                    var arguments = new Payload(rehearsalArgs, rehearsalAction);
+                    _ = arguments.RequiredString("action");
+                    var proof = arguments.RequiredString("proof");
+                    arguments.RejectUnknown();
+                    var data = OpenStepRecoveryProbe.Finish((ISldWorks)instance.App, proof, cancel);
+                    return new Outcome(data, null, clock.ElapsedMilliseconds, 0, null);
+                }
+                if (rehearsalAction == "inspectStudyCaptureCandidate")
+                {
+                    var arguments = new Payload(rehearsalArgs, rehearsalAction);
+                    _ = arguments.RequiredString("action");
+                    var source = arguments.RequiredString("source");
+                    var runFolder = arguments.RequiredString("runFolder");
+                    arguments.RejectUnknown();
+                    var observed = StudyCaptureEligibility.Inspect(instance, source, runFolder, cancel);
+                    return new Outcome(observed, null, clock.ElapsedMilliseconds, 0, null);
+                }
+                if (rehearsalAction == "captureStudyFixture")
+                {
+                    var arguments = new Payload(rehearsalArgs, rehearsalAction);
+                    _ = arguments.RequiredString("action");
+                    var pid = arguments.RequiredInt("pid", 1, int.MaxValue);
+                    var takeover = arguments.OptionalBool("takeover", false);
+                    var retain = arguments.OptionalBool("retain", false);
+                    arguments.RejectUnknown();
+                    if (takeover && retain)
+                        throw new ArgumentException("Retain applies only to the positive study capture case.");
+                    var app = (ISldWorks)instance.App;
+                    var generation = FixtureGeneration.Read(app);
+                    if (generation.Pid != pid || app.GetDocumentCount() != 0)
+                        throw new IOException("Study capture requires the exact empty disposable SolidWorks process.");
+                    var data = LiveStepInputHold.Run(app, instance.Pid, "Disposable study assembly", run,
+                        TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs) - clock.Elapsed, services.Send, _ => { },
+                        hold => LiveAssemblyRestoreProbe.RunStudyCapture(app, generation,
+                            () => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested,
+                            takeover ? () => hold.Release("release-input") : null, retain, cancel), services.ReleaseInput, cancel);
+                    return new Outcome(data, null, clock.ElapsedMilliseconds, 0, null);
+                }
+                if (rehearsalAction is "editRetainedStudyFixture" or "releaseStudyFixture" or "inspectPublicStudyCaptureFiles")
+                {
+                    var arguments = new Payload(rehearsalArgs, rehearsalAction);
+                    _ = arguments.RequiredString("action");
+                    var manifest = arguments.RequiredString("manifest");
+                    var inspect = rehearsalAction == "inspectPublicStudyCaptureFiles"
+                        ? PublicStudyCaptureProbe.Parse(arguments.RequiredString("publicCapture")) : null;
+                    var sha = inspect is null ? arguments.OptionalString("captureSha256") : arguments.RequiredString("captureSha256");
+                    arguments.RejectUnknown();
+                    var app = (ISldWorks)instance.App;
+                    var data = LiveAssemblyRestoreProbe.ContinueRetainedStudy(app, FixtureGeneration.Read(app), manifest,
+                        edit: rehearsalAction == "editRetainedStudyFixture", sha, cancel, inspect);
+                    return new Outcome(data, null, clock.ElapsedMilliseconds, 0, null);
+                }
+                if (rehearsalAction == "archiveRetainedPairedFailure")
+                {
+                    var app = (ISldWorks)instance.App;
+                    var state = services.StateFor(instance);
+                    var archiveHost = new SldWorksHiddenDocHost(app, instance.Pid, instance.Started);
+                    var privateHost = new SldWorksHiddenDocHost(app, instance.Pid, instance.Started, openPrivateWritable: true);
+                    var archive = new HiddenDoc<ModelDoc2>(archiveHost, state.Journal, state.Leftovers, state.Unrestored, services.Log, services.Time);
+                    var writable = new HiddenDoc<ModelDoc2>(privateHost, state.Journal, state.Leftovers, state.Unrestored, services.Log, services.Time);
+                    var retained = LiveStepInputHold.Run(app, instance.Pid, "Retain the exact disposable partial pair", run,
+                        TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs) - clock.Elapsed, services.Send, _ => { },
+                        hold => PairedStandaloneRetainedProbe.Run(instance, services.DataRoot, rehearsalArgs, archive, writable,
+                            () => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested, cancel), services.ReleaseInput, cancel);
+                    return new Outcome(retained, null, clock.ElapsedMilliseconds, 0, null);
+                }
+                if (rehearsalAction == "armPairedStandaloneAfterFirst")
+                {
+                    var arguments = new Payload(rehearsalArgs, rehearsalAction);
+                    _ = arguments.RequiredString("action");
+                    var folder = Guid.ParseExact(arguments.RequiredString("folder"), "N");
+                    var hardLoss = arguments.OptionalBool("hardLoss", false);
+                    arguments.RejectUnknown();
+                    var armed = PairedStandaloneProbe.ArmFirstMemberFailure((ISldWorks)instance.App, folder, hardLoss, cancel);
+                    return new Outcome(armed, null, clock.ElapsedMilliseconds, 0, null);
+                }
+                if (rehearsalAction == "rehearsePairedStandaloneReload")
+                {
+                    var arguments = new Payload(rehearsalArgs, rehearsalAction);
+                    _ = arguments.RequiredString("action");
+                    var folder = Guid.ParseExact(arguments.RequiredString("folder"), "N");
+                    var stopAfterFirst = arguments.OptionalBool("stopAfterFirst", false);
+                    arguments.RejectUnknown();
+                    var app = (ISldWorks)instance.App;
+                    var host = new SldWorksHiddenDocHost(app, instance.Pid, instance.Started);
+                    var state = services.StateFor(instance);
+                    var hidden = new HiddenDoc<ModelDoc2>(host, state.Journal, state.Leftovers, state.Unrestored,
+                        services.Log, services.Time);
+                    var result = LiveStepInputHold.Run(app, instance.Pid, "Disposable standalone pair", run,
+                        TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs) - clock.Elapsed, services.Send, _ => { },
+                        hold => PairedStandaloneProbe.RehearseReload(app, folder, stopAfterFirst, hidden, state.Journal,
+                            () => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested, cancel),
+                        services.ReleaseInput, cancel);
+                    return new Outcome(result, null, clock.ElapsedMilliseconds, 0, null);
+                }
+                if (rehearsalAction is "addClearPublicBatchChildProperty" or "observeClearPublicBatchChildProperty" or
+                    "removeClearPublicBatchChildProperty")
+                {
+                    var arguments = new Payload(rehearsalArgs, rehearsalAction);
+                    _ = arguments.RequiredString("action");
+                    arguments.RejectUnknown();
+                    var host = new SldWorksHiddenDocHost((ISldWorks)instance.App, instance.Pid, instance.Started);
+                    var state = services.StateFor(instance);
+                    var hidden = new HiddenDoc<ModelDoc2>(host, state.Journal, state.Leftovers, state.Unrestored,
+                        services.Log, services.Time);
+                    var app = (ISldWorks)instance.App;
+                    var observed = LiveStepInputHold.Run(app, instance.Pid, "Disposable clear-flag metadata fixture", run,
+                        TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs) - clock.Elapsed, services.Send, _ => { },
+                        hold => LiveAssemblyRestoreProbe.MeasureClearChildProperty(instance, services.DataRoot,
+                            rehearsalAction, hidden, () => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested, cancel),
+                        services.ReleaseInput, cancel);
+                    return new Outcome(observed, null, clock.ElapsedMilliseconds, 0, null);
+                }
+                if (rehearsalAction == "rehearseCleanParentRestore")
+                {
+                    var host = new SldWorksHiddenDocHost((ISldWorks)instance.App, instance.Pid, instance.Started);
+                    var state = services.StateFor(instance);
+                    var hidden = new HiddenDoc<ModelDoc2>(host, state.Journal, state.Leftovers, state.Unrestored,
+                        services.Log, services.Time);
+                    var observed = LiveAssemblyRestoreProbe.RehearseCleanParent(instance, services.DataRoot, rehearsalArgs, hidden, cancel);
+                    return new Outcome(observed, null, clock.ElapsedMilliseconds, 0, null);
+                }
+#if LOADED_CHILD_WRITE_CANDIDATE
+                if (rehearsalAction == "measureInterruptedForward")
+                {
+                    var host = new SldWorksHiddenDocHost((ISldWorks)instance.App, instance.Pid, instance.Started);
+                    var state = services.StateFor(instance);
+                    var hidden = new HiddenDoc<ModelDoc2>(host, state.Journal, state.Leftovers, state.Unrestored,
+                        services.Log, services.Time);
+                    var app = (ISldWorks)instance.App;
+                    var observed = LiveStepInputHold.Run(app, instance.Pid, "Stopped loaded-child fixture", run,
+                        TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs) - clock.Elapsed, services.Send, _ => { },
+                        hold => LiveAssemblyRestoreProbe.MeasureInterruptedForward(instance, services.DataRoot, rehearsalArgs, hidden, state.Journal,
+                            () => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested, cancel),
+                        services.ReleaseInput, cancel);
+                    return new Outcome(observed, null, clock.ElapsedMilliseconds, 0, null);
+                }
+#endif
+                if (rehearsalAction is "rehearseLoadedForward" or "rehearseLoadedForwardInverse" or
+                    "markPublicLoadedChildParentDirty" or "observePublicLoadedChild" or "sealPublicLoadedChildCleanup")
+                {
+                    var arguments = new Payload(rehearsalArgs, "rehearseLoadedForward");
+                    _ = arguments.RequiredString("action");
+                    arguments.RejectUnknown();
+                    var app = (ISldWorks)instance.App;
+                    var host = new SldWorksHiddenDocHost(app, instance.Pid, instance.Started);
+                    var state = services.StateFor(instance);
+                    var hidden = new HiddenDoc<ModelDoc2>(host, state.Journal, state.Leftovers, state.Unrestored,
+                        services.Log, services.Time);
+                    var data = LiveStepInputHold.Run(app, instance.Pid, LiveAssemblyRestoreProbe.LoadedForwardParent(instance), run,
+                        TimeSpan.FromSeconds(90), services.Send, _ => { },
+                        hold => rehearsalAction is "rehearseLoadedForward" or "rehearseLoadedForwardInverse"
+                            ? LiveAssemblyRestoreProbe.RehearseLoadedForward(instance, services.DataRoot, hidden, state.Journal,
+                                () => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested,
+                                rehearsalAction == "rehearseLoadedForwardInverse", cancel)
+                            : LiveAssemblyRestoreProbe.SamplePublicLoadedChild(instance, services.DataRoot, hidden, rehearsalAction,
+                                () => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested, cancel),
+                        services.ReleaseInput, cancel);
+                    return new Outcome(data, null, clock.ElapsedMilliseconds, 0, null);
+                }
+#endif
+#if HOLD_OFF_PROBE && LIVE_PART_WRITE_CANDIDATE
+                var args = run.Payload.GetProperty("args");
+                if (args.TryGetProperty("action", out var action) && action.ValueKind == JsonValueKind.String &&
+                    action.GetString() is "closeRetainedLiveWritePair" or "closeInterruptedLiveEdit")
+                {
+                    var app = (ISldWorks)instance.App;
+                    if (action.GetString() == "closeInterruptedLiveEdit")
+                    {
+                        var cleanup = LiveStepInputHold.Run(app, instance.Pid, "Close unchanged interrupted test fixture", run,
+                            TimeSpan.FromSeconds(45), services.Send, _ => { },
+                            hold => UndoProbeJob.CloseUnchangedInterruptedEdit(app, services.DataRoot, args,
+                                () => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested, cancel),
+                            services.ReleaseInput, cancel);
+                        return new Outcome(cleanup, null, clock.ElapsedMilliseconds, 0, null);
+                    }
+                    var state = services.StateFor(instance);
+                    var host = new SldWorksHiddenDocHost(app, instance.Pid, instance.Started);
+                    var hidden = new HiddenDoc<ModelDoc2>(host, state.Journal, state.Leftovers, state.Unrestored,
+                        services.Log, services.Time);
+                    var closed = LiveStepInputHold.Run(app, instance.Pid, "Close verified disposable fixture", run,
+                        TimeSpan.FromSeconds(45), services.Send, _ => { },
+                        hold => UndoProbeJob.CloseRetainedLiveWritePair(instance, services.DataRoot, args, hidden,
+                            () => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested, cancel),
+                        services.ReleaseInput, cancel);
+                    return new Outcome(closed, null, clock.ElapsedMilliseconds, 0, null);
+                }
+#endif
+                var sample = UndoProbeJob.Run((ISldWorks)instance.App, services.DataRoot, run.Payload.GetProperty("args"),
+                    run, services.Send, services.ReleaseInput, cancel);
                 return new Outcome(sample, null, clock.ElapsedMilliseconds, 0, null);
             }
+#if HOLD_OFF_PROBE
+#if CLOSED_RECIPE_PORT_CANDIDATE
+            if (run.Payload.ValueKind == JsonValueKind.Object && run.Payload.TryGetProperty("what", out var recipePort) &&
+                recipePort.ValueKind == JsonValueKind.String && recipePort.GetString() == "closedRecipePortProbe")
+            {
+                var app = (ISldWorks)instance.App;
+                var state = services.StateFor(instance);
+                var host = new SldWorksHiddenDocHost(app, instance.Pid, instance.Started);
+                var writableHost = new SldWorksHiddenDocHost(app, instance.Pid, instance.Started, openPrivateWritable: true);
+                var readOnly = new HiddenDoc<ModelDoc2>(host, state.Journal, state.Leftovers, state.Unrestored, services.Log, services.Time);
+                var writable = new HiddenDoc<ModelDoc2>(writableHost, state.Journal, state.Leftovers, state.Unrestored, services.Log, services.Time);
+                var args = run.Payload.GetProperty("args");
+                var action = args.GetProperty("action").GetString();
+                if (action == "verifyRetainedSplitArchives")
+                {
+                    var retained = ClosedRecipePortProbe.VerifyRetainedSplitArchives(app, services.DataRoot, args, readOnly, cancel);
+                    return new Outcome(retained, null, clock.ElapsedMilliseconds, 0, null);
+                }
+                if (action is "probeOpenSplit" or "prepareSimpleSplit")
+                {
+                    var result = LiveStepInputHold.Run(app, instance.Pid, "Disposable open configuration split", run,
+                        TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs) - clock.Elapsed, services.Send, _ => { },
+                        hold =>
+                        {
+                            bool Holding() => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested;
+                            return action == "prepareSimpleSplit"
+                                ? ClosedRecipePortProbe.PrepareSplit(app, args, writable, Holding, cancel)
+                                : ClosedRecipePortProbe.ProbeOpenSplit(app, args, readOnly, writable, Holding, cancel);
+                        },
+                        services.ReleaseInput, cancel);
+                    return new Outcome(result, null, clock.ElapsedMilliseconds, 0, null);
+                }
+                var recipeFixture = ClosedRecipePortProbe.Run(app, args, readOnly, writable, cancel);
+                return new Outcome(recipeFixture, null, clock.ElapsedMilliseconds, 0, null);
+            }
+#endif
+            if (run.Payload.ValueKind == JsonValueKind.Object && run.Payload.TryGetProperty("what", out var creation) &&
+                creation.ValueKind == JsonValueKind.String && creation.GetString() == "createdPartProbe")
+            {
+#if CREATED_PART_WRITE_CANDIDATE
+#if FIRST_SAVE_OVERWRITE_CANDIDATE
+                if (run.Payload.GetProperty("args").TryGetProperty("armFirstSaveFault", out _))
+                {
+                    var fault = CreatedPartWrite.ArmFirstSaveFault(instance, run.Payload.GetProperty("args"), cancel);
+                    return new Outcome(fault, null, clock.ElapsedMilliseconds, 0, null);
+                }
+#endif
+                if (run.Payload.GetProperty("args").TryGetProperty("sampleCreatedType", out _))
+                {
+                    var args = run.Payload.GetProperty("args");
+                    var sampleType = args.TryGetProperty("fixtureAction", out _)
+                        ? LiveStepInputHold.Run((ISldWorks)instance.App, instance.Pid, "Untitled type fixture", run,
+                            TimeSpan.FromSeconds(25), services.Send, _ => { },
+                            hold => CreatedPartWrite.ReadCreatedTypeFixture(instance, services.DataRoot, args,
+                                () => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested, cancel),
+                            services.ReleaseInput, cancel)
+                        : CreatedPartWrite.ReadCreatedTypeFixture(instance, services.DataRoot, args, () => false, cancel);
+                    return new Outcome(sampleType, null, clock.ElapsedMilliseconds, 0, null);
+                }
+                if (run.Payload.GetProperty("args").TryGetProperty("newDocumentType", out _))
+                {
+                    var app = (ISldWorks)instance.App;
+                    var state = services.StateFor(instance);
+                    var host = new SldWorksHiddenDocHost(app, instance.Pid, instance.Started);
+                    var hidden = new HiddenDoc<ModelDoc2>(host, state.Journal, state.Leftovers, state.Unrestored, services.Log, services.Time);
+                    var proof = LiveStepInputHold.Run((ISldWorks)instance.App, instance.Pid, "Untitled template fixture", run,
+                        TimeSpan.FromSeconds(55), services.Send, _ => { },
+                        hold => CreatedPartWrite.ProbeDocumentType((ISldWorks)instance.App, services.DataRoot, run.Payload.GetProperty("args"),
+                            () => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested, hidden, cancel),
+                        services.ReleaseInput, cancel);
+                    return new Outcome(proof, null, clock.ElapsedMilliseconds, 0, null);
+                }
+#if FIRST_SAVE_WRITE_CANDIDATE
+                if (run.Payload.GetProperty("args").TryGetProperty("firstSaveTitleCollision", out _))
+                {
+                    var evidence = LiveStepInputHold.Run((ISldWorks)instance.App, instance.Pid, "First-save title collision fixture", run,
+                        TimeSpan.FromSeconds(35), services.Send, _ => { },
+                        hold => CreatedPartWrite.ReadFirstSaveTitleCollision(instance, services.DataRoot, run.Payload.GetProperty("args"),
+                            () => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested, cancel),
+                        services.ReleaseInput, cancel);
+                    return new Outcome(evidence, null, clock.ElapsedMilliseconds, 0, null);
+                }
+                if (run.Payload.GetProperty("args").TryGetProperty("firstSavePublicFixture", out _))
+                {
+                    var fixture = CreatedPartWrite.FirstSavePublicFixture(instance, services.DataRoot, run.Payload.GetProperty("args"), cancel);
+                    return new Outcome(fixture, null, clock.ElapsedMilliseconds, 0, null);
+                }
+#endif
+                if (run.Payload.GetProperty("args").TryGetProperty("firstSaveCleanup", out _))
+                {
+                    var closed = LiveStepInputHold.Run((ISldWorks)instance.App, instance.Pid, "Clean first-save fixture", run,
+                        TimeSpan.FromSeconds(30), services.Send, _ => { },
+                        hold => CreatedPartWrite.CloseFirstSaveControl(instance, run.Payload.GetProperty("args"),
+                            () => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested, cancel),
+                        services.ReleaseInput, cancel);
+                    return new Outcome(closed, null, clock.ElapsedMilliseconds, 0, null);
+                }
+                if (run.Payload.GetProperty("args").TryGetProperty("firstSave", out _))
+                {
+                    var proof = LiveStepInputHold.Run((ISldWorks)instance.App, instance.Pid, "Untitled first-save fixture", run,
+                        TimeSpan.FromSeconds(60), services.Send, _ => { },
+                        hold => CreatedPartWrite.FirstSaveProbe(instance, run.Payload.GetProperty("args"),
+                            () => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested, cancel),
+                        services.ReleaseInput, cancel);
+                    return new Outcome(proof, null, clock.ElapsedMilliseconds, 0, null);
+                }
+                if (run.Payload.GetProperty("args").TryGetProperty("knownBystander", out var bystander))
+                {
+                    var evidence = CreatedPartWrite.Bystander(instance, bystander.GetString()!, cancel);
+                    return new Outcome(evidence, null, clock.ElapsedMilliseconds, 0, null);
+                }
+                if (run.Payload.GetProperty("args").TryGetProperty("fixture", out _))
+                {
+                    var fixture = CreatedPartWrite.Fixture(instance, run.Payload.GetProperty("args"), cancel);
+                    return new Outcome(fixture, null, clock.ElapsedMilliseconds, 0, null);
+                }
+#endif
+                var sample = CreatedPartProbe.Run((ISldWorks)instance.App, run.Payload.GetProperty("args"), cancel);
+                return new Outcome(sample, null, clock.ElapsedMilliseconds, 0, null);
+            }
+            if (run.Payload.ValueKind == JsonValueKind.Object && run.Payload.TryGetProperty("what", out var step) &&
+                step.ValueKind == JsonValueKind.String && step.GetString() == "closedStepProbe")
+            {
+                var app = (ISldWorks)instance.App;
+                var state = services.StateFor(instance);
+                var host = new SldWorksHiddenDocHost(app, instance.Pid, instance.Started);
+                var findings = new List<JobFinding>();
+                var hidden = new HiddenDoc<ModelDoc2>(host, state.Journal, state.Leftovers, state.Unrestored,
+                    services.Log, services.Time, new HiddenDocOptions(OnFinding: findings.Add));
+                var args = run.Payload.GetProperty("args");
+                JsonObject result;
+                if (args.TryGetProperty("nativeBatchRecovery", out var resume) && resume.ValueKind == JsonValueKind.True)
+                    result = ClosedPartGateBatchProbe.Resume(instance, services.DataRoot, args, cancel);
+                else if (probeScript is not null)
+                {
+                    var caller = CallerContext.FromCallerInfo(run.Caller);
+                    var package = args.TryGetProperty("package", out var payload)
+                        ? payload.Deserialize<PackagedFileProvenance>(JsonSerializerOptions.Web)
+                            ?? throw new ArgumentException("The test package binding is required.")
+                        : null;
+                    var recipe = WriteRecipeProbe.Read(args);
+                    var recovery = args.TryGetProperty("nativeBatchRecoveryPrepare", out _);
+                    if (args.TryGetProperty("neutralImportTransaction", out var neutral))
+                        result = NeutralImportGateProbe.Run(instance, hidden, services.DataRoot, state.Journal, caller, neutral,
+                            package ?? throw new ArgumentException("A reviewable package binding is required."), Execute, findings.Add, cancel);
+                    else if (recovery || args.TryGetProperty("nativeBatchTransaction", out _))
+                        result = ClosedPartGateBatchProbe.Run(instance, host, hidden, state.Journal, caller, Execute, findings.Add, cancel,
+                            recovery ? services.DataRoot : null);
+                    else
+                        result = recipe is { Edit: null } || args.TryGetProperty("ap214Transaction", out _)
+                            ? Ap214GateProbe.Run(instance, host, hidden, state.Journal, caller, package, Execute, findings.Add, cancel)
+                            : NativePartGateProbe.Run(instance, host, hidden, state.Journal, caller, Execute, findings.Add, cancel, package, recipe?.Edit);
+
+                    void Execute(IKitRuntime runtime, ScriptParams parameters)
+                    {
+                        var context = new ScriptContext(app, parameters, dryRun: false, document: null,
+                            new ScriptJobReporter(run.JobId, services.Log, services.Send, _ => { }),
+                            value => QueryResultWalker.CaptureScriptResult(value, caller, cancel), cancel);
+                        probeScript.ExecuteScript(runtime, context);
+                    }
+                }
+                else
+                    result = ClosedStepProbe.Run(app, host, hidden, args,
+                        new LiveStepGateProbe(instance, hidden, state.Journal, CallerContext.FromCallerInfo(run.Caller), findings.Add, cancel), cancel);
+                result["HiddenOpenFindings"] = JsonSerializer.SerializeToNode(findings);
+                return new Outcome(result, null, clock.ElapsedMilliseconds, 0, null);
+            }
+#endif
 #endif
             var value = TestJobs.Run(run.Payload, services.SettingsFor(instance), services.StateFor(instance).Journal, cancel);
             return new Outcome(value, null, clock.ElapsedMilliseconds, 0, null);

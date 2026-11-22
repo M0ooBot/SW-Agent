@@ -6,7 +6,7 @@ using SwAgent.Host.Verification;
 namespace SwAgent.Host.Jobs;
 
 internal sealed class ScriptJobReporter(JobId id, IWorkerLog log, Action<IpcMessage> send,
-    Action<VerifiedReadFinding> report) : IScriptReporter
+    Action<VerifiedReadFinding> report, Action<string>? recordProgress = null, bool distinguishFileClaims = false) : IScriptReporter
 {
     internal const int ProgressLimit = 24;
     private readonly Lock _progressGate = new();
@@ -26,20 +26,30 @@ internal sealed class ScriptJobReporter(JobId id, IWorkerLog log, Action<IpcMess
         if (_progress == ProgressLimit)
         {
             _progress++;
-            send(new ProgressMessage(id, "Additional snippet progress was suppressed."));
+            const string truncated = "Additional snippet progress was suppressed.";
+            recordProgress?.Invoke(truncated);
+            send(new ProgressMessage(id, truncated));
             return;
         }
         var text = SnippetWireLimits.Clip(line, ProgressMessage.MaxLine).ReplaceLineEndings(" ").Trim();
         if (text.Length == 0)
             return;
         _progress++;
+        recordProgress?.Invoke(text);
         log.Event("script.progress", $"{id} {text}");
         send(new ProgressMessage(id, text));
     }
 
-    public void Wrote(string path) => Safely(() => report(new("reportedWrite", path, "The read reported a write.")));
+    public void Wrote(string path) => Safely(() => report(new("reportedWrite", path,
+        distinguishFileClaims ? "The script reported creating this file." : "The read reported a write.")));
 
-    public void Modified(string path) => Wrote(path);
+    public void Modified(string path)
+    {
+        if (distinguishFileClaims)
+            Safely(() => report(new("reportedModification", path, "The script reported modifying this file.")));
+        else
+            Wrote(path);
+    }
 
     public void Skipped(string path, string why) => Safely(() =>
         report(new("scriptSkipped", path, why)));

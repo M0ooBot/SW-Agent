@@ -70,6 +70,9 @@ internal sealed class SelectionState
     /// <param name="initial">The choice at start.</param>
     public SelectionState(InstanceSelection? initial = null) => _current = initial ?? InstanceSelection.None;
 
+    /// <summary>The interactive worker's bridge-owned peer scope path, when known.</summary>
+    internal string? StudyPeerScopePath { get; init; }
+
     /// <summary>The current choice.</summary>
     public InstanceSelection Current
     {
@@ -99,6 +102,13 @@ internal sealed class SelectionState
             _current = new InstanceSelection(refused.Message with { Pinned = previous.Pinned, AllowedOnly = previous.Message.AllowedOnly });
             return true;
         }
+    }
+
+    /// <summary>Commits an attachment only while the current choice still admits its process generation.</summary>
+    internal bool TryAdopt(AttachedInstance instance, Func<bool, bool> commit)
+    {
+        lock (_gate)
+            return _current.Admits(instance.Pid, instance.Started) && commit(_current.AllowedOnly is not null);
     }
 
     /// <summary>Replaces the choice.</summary>

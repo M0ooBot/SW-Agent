@@ -1,6 +1,16 @@
+using System.Globalization;
 using System.Runtime.ExceptionServices;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using ModelContextProtocol.Client;
+using ModelContextProtocol.Protocol;
+using SwAgent.Bridge.Jobs;
+using SwAgent.Bridge.Knowledge;
 using SwAgent.Bridge.Tests.Support;
 using SwAgent.Bridge.Tray;
+using SwAgent.Bridge.Worker;
+using SwAgent.Core;
+using SwAgent.Core.Ipc;
 using Xunit;
 
 namespace SwAgent.Bridge.Tests.Tray;
@@ -16,6 +26,34 @@ public sealed class TrayIconTests
     private static bool Live => Environment.GetEnvironmentVariable("SWAGENT_TRAY_LIVE") == "1";
 
     [Fact]
+    public void Closing_the_input_notice_requests_release_and_waits_for_the_worker_to_remove_it()
+    {
+        OnSta(() =>
+        {
+            var requests = 0;
+            var closed = false;
+            var notice = new ReleaseInputNotification("Test", DateTimeOffset.UtcNow.AddSeconds(45), () =>
+            {
+                requests++;
+                return Task.FromResult(true);
+            });
+            notice.Closed += (_, _) => closed = true;
+            try
+            {
+                notice.Close();
+                notice.Close();
+                Assert.Equal(1, requests);
+                Assert.False(closed);
+            }
+            finally
+            {
+                notice.Dismiss();
+            }
+            Assert.True(closed);
+        });
+    }
+
+    [Fact]
     public async Task The_icon_is_shown_with_its_name_and_icon_and_the_log_says_where_Windows_shows_it()
     {
         Assert.SkipUnless(Live, "Puts a real icon in the notification area: set SWAGENT_TRAY_LIVE=1 to run it (CI does).");
@@ -27,6 +65,7 @@ public sealed class TrayIconTests
                 var icon = tray.NotifyIcon;
                 Assert.True(icon.Visible);
                 Assert.StartsWith("SW-Agent (traytest): ", icon.Text, StringComparison.Ordinal);
+                Assert.StartsWith("SW-Agent (traytest): ", icon.ContextMenuStrip!.Items[0].Text, StringComparison.Ordinal);
                 using (var image = icon.Icon!.ToBitmap())
                     TrayIconImageTests.AssertNode(image.GetPixel(image.Width / 2, image.Height / 2)); // SW-Agent's icon, not the stock one
                 // WinForms still keeps the icon's window and id where TrayPresence reads them.
@@ -46,6 +85,198 @@ public sealed class TrayIconTests
             }
         });
     }
+
+    [Fact]
+    public async Task The_named_windows_menu_stops_a_real_worker_and_recovers_without_solidworks()
+    {
+        var worker = Environment.GetEnvironmentVariable("SWAGENT_TEST_REAL_TRAY_WORKER");
+        Assert.SkipUnless(Live && !string.IsNullOrWhiteSpace(worker),
+            "Set SWAGENT_TRAY_LIVE=1 and SWAGENT_TEST_REAL_TRAY_WORKER to the checked Debug Host executable.");
+        Assert.True(Path.IsPathFullyQualified(worker!));
+        Assert.True(File.Exists(worker));
+        await using var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup
+        {
+            InstallPackage = false,
+            KillEnabled = true,
+            AllowedOnly = [],
+            Supervisor = options => options with { Launch = new WorkerLaunch(worker!, ["--test-sleep-job"]) },
+        });
+        await using var client = await bridge.ConnectAsync();
+        var initial = bridge.Host.Supervisor.Snapshot().WorkerPid;
+        Assert.NotNull(initial);
+        var outstanding = client.CallAsync("test_sleep", new { seconds = 120 });
+        await FakeWorkers.Until(() => bridge.Host.Supervisor.Snapshot().RunningJob is not null,
+            TimeSpan.FromSeconds(5), "the real worker's quiet job");
+
+        ClickStop(bridge, "real-tray-stop");
+
+        var (reply, error) = await outstanding.WaitAsync(TimeSpan.FromSeconds(15), TestContext.Current.CancellationToken);
+        Assert.True(error, reply.ToJsonString());
+        Assert.Equal("cancelled", reply["error"]!["code"]!.GetValue<string>());
+        Assert.Contains("stopped from the tray", reply["error"]!["message"]!.GetValue<string>(), StringComparison.Ordinal);
+        await FakeWorkers.Until(() => bridge.Host.Supervisor.Snapshot() is { State: BridgeState.Ready, WorkerPid: { } current } &&
+            current != initial, TimeSpan.FromSeconds(15), "the replacement real worker");
+        Assert.Contains(bridge.Log.Lines, line => line.Contains("worker.stopNow", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Stop_now_rolls_back_a_real_already_admitted_packaged_write_and_the_next_writer_can_finish()
+    {
+        var worker = Environment.GetEnvironmentVariable("SWAGENT_TEST_REAL_TRAY_WORKER");
+        var shim = Environment.GetEnvironmentVariable("SWAGENT_TEST_REAL_TRAY_SHIM");
+        var zip = Environment.GetEnvironmentVariable("SWAGENT_TEST_REAL_TRAY_PACKAGE");
+        var directory = Environment.GetEnvironmentVariable("SWAGENT_TEST_REAL_TRAY_EVIDENCE");
+        var generation = Environment.GetEnvironmentVariable("SWAGENT_TEST_REAL_TRAY_GENERATION");
+        Assert.SkipUnless(Live && new[] { worker, shim, zip, directory, generation }.All(value => !string.IsNullOrWhiteSpace(value)),
+            "Provide opt-in Debug Host/shim, verified package, new evidence directory and exact SolidWorks PID@start.");
+        Assert.True(Endpoints.TryParseInstance(generation, out var sw));
+        Assert.All(new[] { worker, shim, zip }, path => Assert.True(Path.IsPathFullyQualified(path!) && File.Exists(path)));
+        Assert.True(Path.IsPathFullyQualified(directory!));
+        Assert.False(Path.Exists(directory));
+        var output = Directory.CreateDirectory(Path.Combine(directory!, "output")).FullName;
+        var instance = "stop-proof-" + Guid.NewGuid().ToString("N")[..12];
+        var data = DataRoot.ForCurrentUser(instance);
+        await using var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup
+        {
+            InstallPackage = false,
+            ExistingDataRoot = data,
+            Instance = instance,
+            KillEnabled = true,
+            TestJobs = true,
+            InlineWindow = TimeSpan.FromMilliseconds(150),
+            AllowedOnly = [new(sw.Pid, sw.Start)],
+            BeforeStart = root =>
+            {
+                var verified = PackageVerifier.Verify(root, zip!, null, BuiltKit.Version, VerifierLimits.Default);
+                var store = new KnowledgeStore(root, KnowledgePin.Compiled, BuiltKit.Version, new MemoryLog());
+                store.Install(verified.Folder, verified.Package.Version, CurrentState.Empty, null, verified.Package.PackageJsonSha256);
+            },
+            Supervisor = options => options with
+            {
+                Launch = new WorkerLaunch(worker!, ["--instance", instance, "--test-delay-work", "15"]),
+            },
+        });
+        var cancel = TestContext.Current.CancellationToken;
+        await using var client = await McpClient.CreateAsync(new StdioClientTransport(new()
+        {
+            Command = shim!,
+            Arguments = ["--instance", instance, "--caller", "windows"],
+        }), cancellationToken: cancel);
+        var status = await Call("sw_status", []);
+        Assert.Equal(sw.Pid, (int?)status["solidWorks"]?["pid"]);
+        Assert.Equal(sw.Start, DateTimeOffset.Parse((string)status["solidWorks"]!["started"]!, CultureInfo.InvariantCulture));
+        await RequireEmpty();
+        var fixture = await FinishJob(await Call("test_job", new()
+        {
+            ["what"] = "undoProbe",
+            ["args"] = new { action = "prepare", pid = sw.Pid, fixtureRun = "20261119-031926-spike02" },
+            ["timeoutSeconds"] = 75,
+        }));
+        Assert.True((bool?)fixture["ok"], fixture.ToJsonString());
+        var source = Path.Combine((string)fixture["value"]!["folder"]!, "dimension" + ClosedPartExtension);
+        var before = await Measure();
+        const string leaf = "tray-stop.step";
+        var first = await Export(leaf);
+        Assert.True((bool?)first["ok"], first.ToJsonString());
+        var id = (string)first["id"]!;
+        await FakeWorkers.Until(() => bridge.Host.Changes.Active() is { Stage: ChangeStage.Acting, Id: var held } && held == id,
+            TimeSpan.FromSeconds(10), "the real write to reach durable Acting");
+        var active = bridge.Host.Changes.Find(id)!;
+        Assert.DoesNotContain(active.Stages, stage => stage.Stage == ChangeStage.Confirming);
+        var approved = WriteActRequest.Parse(active.Approval!.Value);
+        var beforeWorker = bridge.Host.Supervisor.Snapshot().WorkerPid;
+        Assert.NotNull(beforeWorker);
+        Assert.True(File.Exists(Path.Combine(data.BackupsDir, id, "manifest.json")));
+
+        ClickStop(bridge, instance);
+        var stopped = await Poll(id);
+        Assert.Equal("cancelled", (string?)stopped["error"]?["code"]);
+        Assert.Equal("restored", (string?)stopped["outcome"]);
+        Assert.Equal("restored", (string?)stopped["recovery"]?["stage"]);
+        Assert.Equal(approved.Plan.SourceState.Sha256, (string?)stopped["recovery"]?["sourceBackup"]?["sha256"], ignoreCase: true);
+        Assert.False(File.Exists(Path.Combine(output, leaf)));
+        Assert.Null(bridge.Host.Changes.SlotStatus);
+        Assert.NotEqual(beforeWorker, bridge.Host.Supervisor.Snapshot().WorkerPid);
+        Assert.True(JsonNode.DeepEquals(before, await Measure()));
+
+        var next = await FinishJob(await Export("next-writer.step"));
+        Assert.True((bool?)next["ok"], next.ToJsonString());
+        Assert.Equal("verified", (string?)next["stage"]);
+        Assert.True(File.Exists(Path.Combine(output, "next-writer.step")));
+        var after = await Call("sw_status", []);
+        await RequireEmpty();
+        Assert.Equal(sw.Pid, (int?)after["solidWorks"]?["pid"]);
+        Assert.Contains(bridge.Log.Lines, line => line.Contains("worker.stopNow", StringComparison.Ordinal));
+        var evidence = new JsonObject
+        {
+            ["residualEvidenceDataRoot"] = data.Root,
+            ["beforeWorker"] = beforeWorker,
+            ["afterWorker"] = bridge.Host.Supervisor.Snapshot().WorkerPid,
+            ["stopped"] = stopped,
+            ["nextWriter"] = next,
+            ["sourceBefore"] = before,
+            ["finalStatus"] = after,
+        };
+        await File.WriteAllTextAsync(Path.Combine(directory!, "result.json"),
+            evidence.ToJsonString(new JsonSerializerOptions { WriteIndented = true }), cancel);
+        await File.WriteAllLinesAsync(Path.Combine(directory!, "bridge.log"), bridge.Log.Lines, cancel);
+
+        Task<JsonObject> Export(string fileName) => Call("sw_run_script", new()
+        {
+            ["id"] = "export-closed-step-ap214",
+            ["params"] = new { targets = new[] { source }, output, fileName },
+        });
+
+        async Task RequireEmpty()
+        {
+            var result = await FinishJob(await Call("sw_query", new() { ["code"] = "OpenDocuments()" }));
+            Assert.Empty(result["value"]!.AsArray());
+        }
+
+        async Task<JsonNode> Measure()
+        {
+            var code = "return Kit.Read.MassProperties(" + JsonSerializer.Serialize(source) + ");";
+            var result = await FinishJob(await Call("sw_query", new() { ["code"] = code }));
+            return result["value"]!.DeepClone();
+        }
+
+        async Task<JsonObject> FinishJob(JsonObject firstReply)
+        {
+            return (bool?)firstReply["pending"] == true ? await Poll((string)firstReply["id"]!) : firstReply;
+        }
+
+        async Task<JsonObject> Poll(string id)
+        {
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+            limit.CancelAfter(TimeSpan.FromSeconds(50));
+            while (true)
+            {
+                limit.Token.ThrowIfCancellationRequested();
+                var reply = await Call("sw_change", new() { ["id"] = id, ["waitSeconds"] = 2 });
+                if ((bool?)reply["pending"] != true)
+                    return reply;
+            }
+        }
+
+        async Task<JsonObject> Call(string tool, Dictionary<string, object?> arguments)
+        {
+            var result = await client.CallToolAsync(tool, arguments, cancellationToken: cancel);
+            return JsonNode.Parse(Assert.IsType<TextContentBlock>(Assert.Single(result.Content)).Text)!.AsObject();
+        }
+    }
+
+    private const string ClosedPartExtension = "." + "SLDPRT";
+
+    private static void ClickStop(BridgeUnderTest bridge, string instance) => OnSta(() =>
+    {
+        using var tray = new TrayIcon(bridge.Host, instance, () => { }, bridge.Log);
+        var items = tray.NotifyIcon.ContextMenuStrip!.Items;
+        Assert.StartsWith($"SW-Agent ({instance}): ", items[0].Text, StringComparison.Ordinal);
+        var stop = items.Cast<System.Windows.Forms.ToolStripItem>().Single(item => item.Text == "Stop now");
+        Assert.True(stop.Available);
+        Assert.True(stop.Enabled);
+        stop.PerformClick();
+    });
 
     [Fact]
     public void A_path_under_a_known_folder_is_read_back_as_Explorer_records_it()

@@ -8,6 +8,11 @@ this repo reviews it against the code and `docs/DESIGN.md`, decides, and records
 there with dates (§19 for a phase, §20 for what stays open). Where this file and DESIGN.md
 disagree, DESIGN.md wins until that session has run.
 
+**2026-11-21 update.** [Sim D27](https://github.com/M0ooBot/SW-Agent-Sim/blob/2e3a35d4fd5b60efca88e5741b9b7fe7d7fd353d/DESIGN.md#L547-L568)
+supersedes this proposal's SolidWorks CFD workflow. Sim runs headless OpenFOAM. The hidden
+SolidWorks instance rebuilds and exports CAD variants. The current bridge contract and acceptance
+cases are in [the Phase E spec, §§8–9](../SPEC/05-phaseE-writes-and-clients.md#8-e3-bridge-contract-and-study-ownership).
+
 Background, in other repos:
 
 - [Engineering-Harness](https://github.com/M0ooBot/Engineering-Harness): `CHARTER.md`. The

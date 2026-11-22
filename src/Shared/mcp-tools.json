@@ -51,8 +51,8 @@
     },
     {
       "name": "sw_run_snippet",
-      "title": "Run a verified SolidWorks read",
-      "description": "Run trusted synchronous C# with ctx.Sw, ctx.Params, and Kit. Declare read-only effects and name every model target. Targets must already be open. Kit reads use only live verified inputs. Return one plain JSON value with ctx.SetResult; ctx.Log sends progress. Results are released after verification. Poll sw_change(id) if pending.",
+      "title": "Run a verified SolidWorks snippet",
+      "description": "Run a verified read on explicit open targets, request a guarded closed-part STEP export, or edit closed parts. On a compatible worker, the built-in STEP body can also export the active part's unsaved geometry. See the server instructions for supported parts. Use writes-new-files for export or modifies-models for supported edits. Poll sw_change(id) if pending.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -62,19 +62,22 @@
             "maxLength": 65536
           },
           "purpose": {
-            "description": "Explain why this SolidWorks read is needed.",
+            "description": "Explain why this SolidWorks operation is needed.",
             "type": "string",
             "maxLength": 4096
           },
           "effects": {
-            "description": "Declare read-only effects.",
+            "description": "Declare the operation's effect. Live writes are inspected for admission and may be refused when a preserving route is unavailable.",
             "type": "string",
             "enum": [
-              "read-only"
+              "read-only",
+              "edits-open-document",
+              "writes-new-files",
+              "modifies-models"
             ]
           },
           "targets": {
-            "description": "Explicit open model paths, or doc:Title for an untitled open model.",
+            "description": "Explicit model paths or doc:Title for an untitled document. STEP export accepts one saved part path. Closed native edits accept explicit part paths.",
             "type": "array",
             "items": {
               "type": "string",
@@ -82,7 +85,7 @@
             }
           },
           "outputFolder": {
-            "description": "Unavailable for read-only snippets. Omit it.",
+            "description": "Existing output folder for a guarded export. Omit for read-only snippets or native part edits.",
             "type": "string"
           },
           "params": {
@@ -90,8 +93,9 @@
             "type": "object"
           },
           "newDocument": {
-            "description": "Unavailable for read-only snippets. Omit it.",
-            "type": "object"
+            "description": "Visible document type for edits-open-document. Creation currently receives inspection only.",
+            "type": "string",
+            "enum": ["part", "assembly", "drawing"]
           },
           "activeConfiguration": {
             "description": "Keep the baseline configuration. The only supported value is restore.",
@@ -112,18 +116,18 @@
         "required": [
           "code",
           "purpose",
-          "effects",
-          "targets"
+          "effects"
         ]
       },
       "annotations": {
-        "readOnlyHint": true
+        "readOnlyHint": false,
+        "destructiveHint": true
       }
     },
     {
       "name": "sw_run_script",
-      "title": "Run an installed SolidWorks read script",
-      "description": "Run a verified read with a script from the active SW-Macro-Database package. Use scripts_list for IDs and parameter declarations. Choose a read-only script with an explicit targets parameter and openTargets enabled. Targets must already be open for verified execution. Returns JSON and findings once verification passes. Poll sw_change(id) if pending.",
+      "title": "Run an installed SolidWorks script",
+      "description": "Run a script from the active SW-Macro-Database package. Use scripts_list for IDs and parameter declarations. Verified read-only scripts require explicit, already-open targets and openTargets enabled. The reviewed convert-step script supports a backed-up, verified dry run with dryRun: true. Reviewed closed-part STEP exports, the standalone AP214 convert-step-part import, dimension edits, feature renames and feature folders use the write gate when installed with a compatible worker. Poll sw_change(id) if pending.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -134,7 +138,7 @@
           },
           "params": {
             "type": "object",
-            "description": "Declared parameters by name, including the explicit model target or targets. Use Windows or WSL paths."
+            "description": "Declared parameters by name. Use Windows or WSL paths."
           },
           "dryRun": {
             "type": "boolean",
@@ -148,7 +152,8 @@
         ]
       },
       "annotations": {
-        "readOnlyHint": true
+        "readOnlyHint": false,
+        "destructiveHint": true
       }
     },
     {
@@ -240,15 +245,35 @@
       }
     },
     {
+      "name": "sw_changes_list",
+      "title": "List recent changes",
+      "description": "List recent durable write changes across sessions, including their stage, outcome and undo availability. Use sw_change(id) for an individual change.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "description": "Maximum number of recent changes. Defaults to 10.",
+            "default": 10,
+            "minimum": 1,
+            "maximum": 100
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
       "name": "sw_change",
-      "title": "Wait for a pending call",
-      "description": "The state or final result of a call that returned {pending: true, id}. Waits up to waitSeconds (default 45, at most 300) for it to finish, then answers the final result or its current stage (queued, compiling, opening-document, running, serialising). Finished results are kept for an hour.",
+      "title": "Read change status or wait for a pending call",
+      "description": "Read a durable change by its c_ ID, including after restart, or poll a call with its j_ ID. An active change or job waits up to waitSeconds (default 45, at most 300) for a stage change or the final report. Finished job results are kept for an hour.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "id": {
             "type": "string",
-            "description": "The job id from the pending answer.",
+            "description": "The durable change ID or job ID from the pending answer.",
             "maxLength": 64
           },
           "waitSeconds": {
@@ -268,15 +293,29 @@
       }
     },
     {
+      "name": "sw_undo_change",
+      "title": "Restore a change from backup",
+      "description": "Request a new confirmed restore of an eligible STEP output. Review what is currently at the destination, any later edit it would displace and the backup to restore. The restore backs up the current state first. Poll its own change ID with sw_change if pending.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "changeId": { "type": "string", "maxLength": 64, "description": "The previous durable change ID." },
+          "route": { "type": "string", "enum": ["backup", "undo"], "default": "backup", "description": "Use backup. The reserved undo route returns invalid_argument." }
+        },
+        "required": ["changeId"]
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": true }
+    },
+    {
       "name": "sw_cancel",
       "title": "Cancel a pending call",
-      "description": "Cancel a queued or running call of this session, by the id of its pending answer; the call ends with cancelled. Only the session that started a call can cancel it (else not_owner).",
+      "description": "Cancel a queued or running job or guarded export owned by this session. Only the owning session can cancel. Poll sw_change(id) for the final result.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "id": {
             "type": "string",
-            "description": "The job id from the pending answer.",
+            "description": "The job or durable change ID from the pending answer.",
             "maxLength": 64
           }
         },
@@ -408,7 +447,7 @@
     {
       "name": "scripts_list",
       "title": "Packaged scripts",
-      "description": "The scripts packaged with SW-Macro-Database. Columns id, title, params, effects, irreversible, status, majors (SolidWorks revision majors it was seen working on), openTargets. This lists them only; running scripts arrives in a later version.",
+      "description": "List scripts from the active SW-Macro-Database package. Columns id, title, params, effects, irreversible, status, majors (SolidWorks revision majors with passing evidence) and openTargets. Use sw_run_script to run a script that the attached worker supports.",
       "inputSchema": {
         "type": "object",
         "properties": {}

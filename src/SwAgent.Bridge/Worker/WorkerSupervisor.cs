@@ -110,6 +110,9 @@ internal sealed record SupervisorOptions(WorkerLaunch Launch, bool KillEnabled)
 /// <param name="NotResponding">The attached SolidWorks' main window is hung (SPEC/02 §5.2); it changes no row.</param>
 /// <param name="RunningJob">The job the worker runs, or null (tray Stop now is shown while there is one).</param>
 /// <param name="KillWaitsFor">A kill waits for this dialog to close first (SPEC/02 §6), or null.</param>
+/// <param name="WriteCapabilities">Executable write routes from the current worker's ready message.</param>
+/// <param name="WorkerGeneration">The current worker's unique private pipe generation.</param>
+/// <param name="HoldOffDeadline">The reported expiry of the active input hold.</param>
 internal sealed record SupervisorSnapshot(
     BridgeState State,
     DateTimeOffset Since,
@@ -133,7 +136,10 @@ internal sealed record SupervisorSnapshot(
     string? UserDialog = null,
     bool NotResponding = false,
     JobId? RunningJob = null,
-    SeenDialog? KillWaitsFor = null)
+    SeenDialog? KillWaitsFor = null,
+    IReadOnlyList<string>? WriteCapabilities = null,
+    string? WorkerGeneration = null,
+    DateTimeOffset? HoldOffDeadline = null)
 {
     /// <summary>The dialog of SPEC/02 §5.1 rows 4 and 10 (connection <c>modal_dialog</c>): holding recovery or the running call, or (row 1) the one a stop waits for; else null.</summary>
     public SeenDialog? ModalDialog => Answer.Dialog;
@@ -202,6 +208,8 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
     private string? _problem;
     private string? _notice;
     private WorkerProcess? _worker;
+    private DateTimeOffset? _holdOffDeadline;
+    private IReadOnlyList<string>? _writeCapabilities;
     private bool _ready;
     private DateTimeOffset? _readyAt;
     private TaskCompletionSource _readyReceived = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -296,7 +304,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
     /// <inheritdoc/>
     public event Action<WorkerEnd>? WorkerEnded;
 
-    /// <summary>Raised when the state, the connection or the status changes (for the tray).</summary>
+    /// <summary>Raised when the state, connection, status or running job changes (for the tray).</summary>
     public event Action? Changed;
 
     /// <inheritdoc/>
@@ -310,6 +318,9 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
 
     /// <summary>Raised when what the watchdog should watch, or how often, may have changed (a job sent or ended, an attach, a recovery stage).</summary>
     public event Action? WatchTargetChanged;
+
+    /// <summary>Commits a requested boundary for the reserved job, returning a refusal or null after persistence.</summary>
+    public Func<WriteBoundaryRequest, string?>? CommitWriteBoundary { get; set; }
 
     /// <inheritdoc/>
     public string? NotRunningReason
@@ -437,7 +448,9 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             var userDialog = _watch.Dialog is { } up && answer.Dialog is null ? up.Title : null; // up, holding no call (SPEC/02 §5.1)
             return new(state, _since, _problem, _notice, _worker?.Pid, _kitVersion, _connection?.State ?? _readyConnectionState, _connection, _status,
                 answer, state == BridgeState.WaitingForSolidWorks ? _waitingDialog : null, _recoveryReport, _selection, PinWaitLocked(), _instances,
-                _privateBytes, _scriptsLoaded, _selectionVersion > _answeredVersion, _readyAt, userDialog, _watch.Hung && _watch.Pid is not null, _jobInFlight, _killWaitsFor);
+                _privateBytes, _scriptsLoaded, _selectionVersion > _answeredVersion, _readyAt, userDialog, _watch.Hung && _watch.Pid is not null,
+                _jobInFlight, _killWaitsFor, _writeCapabilities, _worker?.PipeName,
+                _jobInFlight is not null && _worker is not null ? _holdOffDeadline : null);
         }
     }
 
@@ -659,6 +672,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                 return false;
             worker = _worker;
             _jobInFlight = run.JobId;
+            _holdOffDeadline = null;
             _heartbeat = null;
             _deadlineKill = null;
             attached = _connection is { State: ConnectionState.Attached, SwPid: { } pid, SwStart: { } start } ? new InstanceRef(pid, start) : null;
@@ -673,6 +687,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         {
             if (attached is not null)
                 _inflight?.Write(run.JobId, attached, _time.GetUtcNow());
+            RaiseChanged(); // the tray can offer Stop now even if the job sends no status
             Raise(WatchTargetChanged, "watchTarget"); // the watchdog looks every 500 ms while a job runs
 #if DEBUG
             if (_options.BeforeRunSent is { } beforeSent)
@@ -684,7 +699,10 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                 lock (_gate)
                 {
                     if (_jobInFlight == run.JobId)
+                    {
                         _jobInFlight = null;
+                        _holdOffDeadline = null;
+                    }
                 }
             }
         }
@@ -694,6 +712,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         }
         if (written)
             return true;
+        RaiseChanged();
         DeleteMarkerFor(run.JobId);
         return false;
     }
@@ -726,6 +745,20 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         }
         if (!await worker.SendAsync(new CancelMessage(jobId)).ConfigureAwait(false))
             _log.Event("job.cancelNotSent", $"{jobId}: the pipe is closed");
+    }
+
+    /// <summary>Releases input for the exact worker generation and job shown by the tray.</summary>
+    internal async Task<bool> ReleaseInputAsync(JobId jobId, string generation)
+    {
+        WorkerProcess worker;
+        lock (_gate)
+        {
+            if (_worker is not { } current || current.PipeName != generation || _jobInFlight != jobId ||
+                _holdOffDeadline is null)
+                return false;
+            worker = current;
+        }
+        return await worker.SendAsync(new HoldOffEndMessage(jobId)).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
@@ -919,7 +952,9 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             _recoveryStage = null;
             _waitingDialog = null;
             _jobInFlight = null;
+            _holdOffDeadline = null;
             _kitVersion = null;
+            _writeCapabilities = null;
             _readyConnectionState = null;
             _connection = null;
             _status = null;
@@ -941,6 +976,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                 _waitingDialog = null;
                 _ready = false;
                 _jobInFlight = null;
+                _holdOffDeadline = null;
                 _heartbeat = null;
                 _deadlineKill = null;
                 _startClock = null;
@@ -977,7 +1013,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         if (sendSelection)
             _ = SendLatestSelectionAsync(worker);
 
-        var reader = worker.ReadAsync(OnMessage);
+        var reader = worker.ReadAsync(message => OnMessage(worker, message));
         while (true)
         {
             // Each pass waits on fresh tasks; the ones that did not finish are cancelled with the pass.
@@ -1485,6 +1521,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             _readyAt ??= _time.GetUtcNow();
             _problem = null;
             _kitVersion = ready.KitVersion;
+            _writeCapabilities = ready.WriteCapabilities?.ToArray();
             _readyConnectionState = ready.State;
             _notice = null;
             _waitingDialog = null;
@@ -1500,7 +1537,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         Raise(WatchTargetChanged, "watchTarget");
     }
 
-    private void OnMessage(IpcMessage message)
+    private void OnMessage(WorkerProcess sender, IpcMessage message)
     {
         switch (message)
         {
@@ -1556,14 +1593,28 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                 PhaseReceived?.Invoke(phase);
                 break;
 
+            case HoldOffStateMessage holdOff:
+                lock (_gate)
+                {
+                    if (!ReferenceEquals(sender, _worker) || _jobInFlight != holdOff.JobId)
+                        break;
+                    _holdOffDeadline = holdOff.State == "on" ? _time.GetUtcNow().AddSeconds(holdOff.SecondsLeft) : null;
+                }
+                _log.Event("holdoff.state", $"{holdOff.JobId}: {holdOff.State} {holdOff.Reason}");
+                RaiseChanged();
+                break;
+
             case ResultMessage result:
                 bool noticeCleared;
+                bool jobCompleted;
                 bool recycleDue;
                 lock (_gate)
                 {
-                    if (_jobInFlight == result.JobId)
+                    jobCompleted = _jobInFlight == result.JobId;
+                    if (jobCompleted)
                     {
                         _jobInFlight = null;
+                        _holdOffDeadline = null;
                         _heartbeat = null;
                         _deadlineKill = null;
                         PulseHoldLocked(); // a kill waiting on this job (its dialog, its grace) is no longer due
@@ -1573,8 +1624,8 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                     recycleDue = _recycleRequested is not null && _jobInFlight is null;
                 }
                 DeleteMarkerFor(result.JobId);
-                if (noticeCleared)
-                    RaiseChanged(); // the tray drops the "past its deadline" notice
+                if (jobCompleted || noticeCleared)
+                    RaiseChanged(); // the tray drops Stop now and any deadline notice
                 ResultReceived?.Invoke(result);
                 if (result.Findings is { Count: > 0 } findings)
                     Tell(string.Join(Environment.NewLine, findings.Select(finding =>
@@ -1617,10 +1668,48 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                 OnSelectionResult(selected);
                 break;
 
+            case WriteBoundaryRequest transition:
+                // Durable I/O cannot run on the private reader. The worker STA is waiting for this reply.
+                _ = Task.Run(() => ReplyWriteBoundaryAsync(sender, transition));
+                break;
+
             default:
                 _log.Event("worker.unexpectedMessage", message.GetType().Name);
                 break;
         }
+    }
+
+    private async Task ReplyWriteBoundaryAsync(WorkerProcess sender, WriteBoundaryRequest transition)
+    {
+        string? refusal;
+        lock (_gate)
+        {
+            var identity = transition.Identity;
+            refusal = ReferenceEquals(_worker, sender) && _connected && !_loopEnded && _jobInFlight == identity.JobId &&
+                sender.PipeName == transition.WorkerGeneration &&
+                _connection is { State: ConnectionState.Attached, SwPid: var pid, SwStart: var started } &&
+                pid == identity.Instance.Pid && started == identity.Instance.Start ? null :
+                "The requesting worker generation, job or attached SolidWorks no longer matches.";
+        }
+        if (refusal is null)
+        {
+            try
+            {
+                refusal = CommitWriteBoundary is { } commit ? commit(transition) : "No approved write is bound to this worker.";
+            }
+#pragma warning disable CA1031 // A damaged or unavailable store must fail closed at the boundary, not fault the worker reader.
+            catch (Exception error)
+#pragma warning restore CA1031
+            {
+                _log.Event("write.boundaryFailed", $"{transition.Identity.ChangeId}: {error.Message}");
+                refusal = "The bridge could not commit the requested durable stage.";
+            }
+        }
+
+        var ack = new WriteBoundaryAck(transition.Identity.JobId, transition.Identity.ChangeId,
+            transition.WorkerGeneration, transition.Nonce, transition.Next, refusal is null, refusal);
+        if (!await sender.SendAsync(ack).ConfigureAwait(false))
+            _log.Event("write.boundaryReplyLost", $"{transition.Identity.ChangeId}: {transition.Next}");
     }
 
     // At ready: the choice the worker was launched with holds; a recycle that asked for this worker is done.

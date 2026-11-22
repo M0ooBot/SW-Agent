@@ -5,15 +5,15 @@ using Xunit;
 namespace SwAgent.Shim.Tests;
 
 /// <summary>
-/// The embedded tool list, src/Shared/mcp-tools.json (SPEC/01 §7, §11): the public tools, each
-/// read-only, with a description under 2,048 characters and an object input schema.
+/// The public tool list embedded from src/Shared/mcp-tools.json (SPEC/01 §7, §11), with effect
+/// hints, descriptions under 2,048 characters and object input schemas.
 /// </summary>
 public sealed class ToolCatalogTests
 {
     /// <summary>Public tools from SPEC/01 and SPEC/04.</summary>
     private static readonly string[] PublicTools =
     [
-        "sw_status", "sw_query", "sw_run_snippet", "sw_run_script", "sw_feature_tree", "sw_references", "kit_help", "sw_change", "sw_cancel",
+        "sw_status", "sw_query", "sw_run_snippet", "sw_run_script", "sw_feature_tree", "sw_references", "kit_help", "sw_changes_list", "sw_change", "sw_undo_change", "sw_cancel",
         "db_search", "db_entry", "api_status", "gotchas_for", "scripts_list",
     ];
 
@@ -26,7 +26,7 @@ public sealed class ToolCatalogTests
         Assert.Equal(PublicTools.Order(StringComparer.Ordinal), Catalog.Names.Order(StringComparer.Ordinal));
 
     [Fact]
-    public void Every_tool_is_read_only_and_described_within_the_limit()
+    public void Write_tools_have_destructive_hints_and_all_descriptions_are_within_the_limit()
     {
         foreach (var tool in Tools)
         {
@@ -34,7 +34,11 @@ public sealed class ToolCatalogTests
             var description = tool.GetProperty("description").GetString();
             Assert.False(string.IsNullOrWhiteSpace(description), name);
             Assert.True(description!.Length < 2048, $"{name}: description is {description.Length} characters");
-            Assert.True(tool.GetProperty("annotations").GetProperty("readOnlyHint").GetBoolean(), name);
+            var annotations = tool.GetProperty("annotations");
+            var writes = name is "sw_run_script" or "sw_run_snippet" or "sw_undo_change";
+            Assert.Equal(!writes, annotations.GetProperty("readOnlyHint").GetBoolean());
+            if (writes)
+                Assert.True(annotations.GetProperty("destructiveHint").GetBoolean(), name);
         }
     }
 

@@ -20,6 +20,56 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
+  <!-- Opt-in E2 hold-off probe. The test harness is excluded from ordinary builds. -->
+  <PropertyGroup Condition="'$(EnableOpenPartVersionUpgradeCandidate)' == 'true'">
+    <DefineConstants>$(DefineConstants);OPEN_PART_VERSION_UPGRADE_CANDIDATE</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(EnablePairedStandaloneCandidate)' == 'true' Or ('$(Configuration)' == 'Release' And '$(EnablePairedStandaloneCandidate)' != 'false')">
+    <DefineConstants>$(DefineConstants);PAIRED_STANDALONE_CANDIDATE</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Debug' And '$(EnableHoldOffProbe)' == 'true'">
+    <DefineConstants>$(DefineConstants);HOLD_OFF_PROBE</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Debug' And '$(EnableLivePartWriteCandidate)' == 'true'">
+    <DefineConstants>$(DefineConstants);LIVE_PART_WRITE_CANDIDATE</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Debug' And '$(EnableLivePartWriteCandidate)' == 'true' And '$(EnableLoadedChildWriteCandidate)' == 'true'">
+    <DefineConstants>$(DefineConstants);LOADED_CHILD_WRITE_CANDIDATE</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Debug' And '$(EnableLivePartWriteCandidate)' == 'true' And '$(EnableLoadedChildWriteCandidate)' == 'true' And '$(EnableLoadedChildForwardCandidate)' == 'true'">
+    <DefineConstants>$(DefineConstants);LOADED_CHILD_FORWARD_CANDIDATE</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(EnableLoadedAssemblyRestoreCandidate)' == 'true'">
+    <DefineConstants>$(DefineConstants);LOADED_ASSEMBLY_RESTORE_CANDIDATE</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Release' And '$(EnableLivePartWriteRelease)' != 'false'">
+    <DefineConstants>$(DefineConstants);LIVE_PART_WRITE_RELEASE</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Release' And '$(EnableLivePartWriteRelease)' != 'false' And '$(EnableLivePartSaveRelease)' != 'false'">
+    <DefineConstants>$(DefineConstants);LIVE_PART_SAVE_RELEASE</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(Configuration)' == 'Debug' And '$(EnableHoldOffProbe)' == 'true' And '$(EnableLivePartWriteCandidate)' == 'true'">
+    <FrameworkReference Include="Microsoft.WindowsDesktop.App.WPF" />
+  </ItemGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Debug' And '$(EnableCreatedPartWriteCandidate)' == 'true'">
+    <DefineConstants>$(DefineConstants);CREATED_PART_WRITE_CANDIDATE</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Debug' And '$(EnableCreatedDocumentTypeWriteCandidate)' == 'true'">
+    <DefineConstants>$(DefineConstants);CREATED_DOCUMENT_TYPE_WRITE_CANDIDATE</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(EnableOpenConfigurationSplitCandidate)' == 'true'">
+    <DefineConstants>$(DefineConstants);OPEN_CONFIGURATION_SPLIT_CANDIDATE</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Debug' And '$(EnableClosedRecipePortCandidate)' == 'true'">
+    <DefineConstants>$(DefineConstants);CLOSED_RECIPE_PORT_CANDIDATE</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Debug' And '$(EnableFirstSaveWriteCandidate)' == 'true'">
+    <DefineConstants>$(DefineConstants);FIRST_SAVE_WRITE_CANDIDATE</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Debug' And '$(EnableFirstSaveWriteCandidate)' == 'true' And '$(EnableFirstSaveOverwriteCandidate)' == 'true'">
+    <DefineConstants>$(DefineConstants);FIRST_SAVE_OVERWRITE_CANDIDATE</DefineConstants>
+  </PropertyGroup>
+
   <ItemGroup>
     <Reference Include="SolidWorks.Interop.swcommands">
       <HintPath>$(SwInteropDir)SolidWorks.Interop.swcommands.dll</HintPath>
@@ -50,5 +100,8 @@
     <EmbeddedResource Include="Query/ScriptWrapper.cs.template" LogicalName="SwAgent.ScriptWrapper.cs" WithCulture="false" />
     <None Update="Query/ScriptWrapper.cs.template" TargetPath="ScriptWrapper.cs.template"
           CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\Shared\StudyVariantPublicationProof.cs" Link="Study\StudyVariantPublicationProof.cs" />
   </ItemGroup>
 </Project>

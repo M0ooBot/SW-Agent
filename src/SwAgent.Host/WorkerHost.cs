@@ -4,6 +4,7 @@ using SwAgent.Core;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Processes;
 using SwAgent.Core.Ipc;
+using SwAgent.Core.Journal;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Jobs;
@@ -94,6 +95,12 @@ internal sealed record WorkerServices(
     /// </summary>
     public TimeSpan WarmWait { get; init; } = TimeSpan.FromSeconds(30);
 
+    /// <summary>The unique pipe generation supplied by the bridge at worker launch.</summary>
+    public string? WorkerGeneration { get; init; }
+
+    /// <summary>Only executable, independently gated write capabilities are announced.</summary>
+    public IReadOnlyList<string>? WriteCapabilities { get; init; }
+
     /// <summary>The instance slot the worker serves (<c>--slot</c>, SPEC/02 §4.1).</summary>
     public SlotId Slot { get; init; } = SlotId.User;
 
@@ -149,6 +156,7 @@ internal sealed class WorkerHost
 {
     private readonly WorkerServices _services;
     private readonly IJournalReplayer _replayer;
+    private readonly WriteBoundaryBroker _writeBoundaries;
     private readonly Channel<IpcMessage> _outbox = Channel.CreateUnbounded<IpcMessage>(new UnboundedChannelOptions { SingleReader = true });
     private readonly object _gate = new();
     private bool _ready;
@@ -170,6 +178,7 @@ internal sealed class WorkerHost
     {
         ArgumentNullException.ThrowIfNull(services);
         _services = services;
+        _writeBoundaries = new(services.Time);
         _replayer = services.Replayer ?? new JournalReplayer<ModelDoc2>(
             services.States, i => new SldWorksHiddenDocHost((ISldWorks)i.App, i.Pid, i.Started), services.Log, services.Time, settingsFor: i => new SldWorksSettings((ISldWorks)i.App));
     }
@@ -322,7 +331,7 @@ internal sealed class WorkerHost
             var state = _services.Connection.Describe();
             if (state.State != ConnectionState.NoSolidWorks)
                 Post(state);
-            Post(new ReadyMessage(_services.KitVersion, state.State));
+            Post(new ReadyMessage(_services.KitVersion, state.State, _services.WriteCapabilities));
             _ready = true;
 
             // A selection that came before ready (the start already ranked and bound by it) is checked
@@ -444,6 +453,17 @@ internal sealed class WorkerHost
                 case CancelMessage cancel:
                     CancelJob(cancel.JobId);
                     break;
+                case HoldOffEndMessage release:
+                    lock (_gate)
+                    {
+                        if (_active is { } current && current.Id == release.JobId)
+                            current.ReleaseInput.Cancel();
+                    }
+                    break;
+                case WriteBoundaryAck ack:
+                    if (!_writeBoundaries.Receive(ack))
+                        _services.Log.Event("write.boundaryIgnored", $"{ack.ChangeId} {ack.Next}");
+                    break;
                 case SelectionMessage selection:
                     OnSelection(selection);
                     break;
@@ -506,6 +526,15 @@ internal sealed class WorkerHost
         try
         {
             result = await AfterSelectionAsync(run, job, selecting).ConfigureAwait(false) ?? await RunJobCoreAsync(run, job).ConfigureAwait(false);
+            if (run.Tool == WriteActRequest.Tool && result.Error is not null)
+            {
+                await _services.Sta.RunAsync(() =>
+                {
+                    if (_services.Connection.Instance is { } instance &&
+                        _services.States.For(instance).Journal.Entries.OfType<PendingNeutralImportEntry>().Any())
+                        ReplayAtAttach(instance);
+                }).ConfigureAwait(false);
+            }
         }
 #pragma warning disable CA1031 // A job failing outside its own code is still the job's result; the worker goes on.
         catch (Exception ex)
@@ -529,6 +558,7 @@ internal sealed class WorkerHost
         lock (_gate)
             StartSelectionApplyLocked();
         job.Cancel.Dispose();
+        job.ReleaseInput.Dispose();
         await SendStatusAsync().ConfigureAwait(false);
     }
 
@@ -563,9 +593,34 @@ internal sealed class WorkerHost
             _services.Sta, _services.Connection, _services.States.For, _services.Tools, _services.Log, _services.Time, _services.DataRoot, Post, _services.TestDelayOpen)
         {
             Queries = _services.Queries,
+            Slot = _services.Slot,
+            StudyCaptures = _services.WriteCapabilities?.Contains(StudyCaptureActRequest.Capability) == true,
+            StudyVariants = _services.WriteCapabilities?.Contains(StudyVariantRequest.Capability) == true,
+            LivePartWrites = _services.WriteCapabilities?.Contains(LivePartWriteScope.Capability) == true,
+            PairedStandaloneWrites = _services.WriteCapabilities?.Contains(PairedStandaloneScope.Capability) == true,
+            LoadedChildWrites = _services.WriteCapabilities?.Contains(LivePartWriteScope.LoadedChildCapability) == true,
+            LoadedAssemblyRestores = _services.WriteCapabilities?.Contains(WriteCapabilities.LoadedAssemblyRestore) == true,
+            LivePartSaves = _services.WriteCapabilities?.Contains(LivePartWriteScope.SaveCapability) == true,
+            OpenPartVersionUpgrades = _services.WriteCapabilities?.Contains(OpenPartVersionUpgrade.Capability) == true,
+            CreatedPartWrites = _services.WriteCapabilities?.Contains(CreatedPartWriteScope.Capability) == true,
+            CreatedDocumentTypeWrites = _services.WriteCapabilities?.Contains(CreatedPartWriteScope.OtherTypesCapability) == true,
+            QualifiedAssemblyWrites = _services.WriteCapabilities?.Contains(CreatedPartWriteScope.QualifiedAssemblyCapability) == true,
+            QualifiedPartWrites = _services.WriteCapabilities?.Contains(CreatedPartWriteScope.QualifiedPartCapability) == true,
+            QualifiedDrawingWrites = _services.WriteCapabilities?.Contains(CreatedPartWriteScope.QualifiedDrawingCapability) == true,
+            ClosedRecipePorts = _services.WriteCapabilities?.Contains(ConfigurationSplitInspection.WriteCapability) == true,
+            OpenConfigurationSplits = _services.WriteCapabilities?.Contains(ConfigurationSplitInspection.OpenWriteCapability) == true,
+            ClosedPartUpgrades = _services.WriteCapabilities?.Contains(WriteCapabilities.PackagedNativeUpgrade) == true,
+            FirstSaveWrites = _services.WriteCapabilities?.Contains(FirstSaveWriteScope.Capability) == true,
+            FirstSaveOverwrites = _services.WriteCapabilities?.Contains(FirstSaveWriteScope.OverwriteCapability) == true,
+            FirstSaveResumes = _services.WriteCapabilities?.Contains(FirstSaveWriteScope.ResumeCapability) == true,
             TestDelayWork = _services.TestDelayWork,
             ReplayRunning = ReplayRunning, // again on the STA: an attach queued ahead of the job may have started one
             TestJobsAllowed = _services.TestFeaturesAllowed,
+            ReleaseInput = job.ReleaseInput.Token,
+            AcknowledgeWriteBoundary = (identity, expected, next, cancel) =>
+                identity.JobId != run.JobId || _services.WorkerGeneration is not { } worker
+                    ? Task.FromException(new InvalidOperationException("The active worker generation cannot acknowledge this change."))
+                    : _writeBoundaries.CommitAsync(identity, worker, expected, next, _outbox.Writer.TryWrite, cancel, _stopping),
         });
         return runner.RunAsync(run, job.Cancel.Token);
     }
@@ -735,6 +790,11 @@ internal sealed class WorkerHost
     /// </summary>
     private void OnSelection(SelectionMessage message)
     {
+        if (_services.Slot == SlotId.Study)
+        {
+            Post(new SelectionResultMessage(false, "The study worker has a fixed owned process generation.") { Seq = message.Seq });
+            return;
+        }
         if (message.AllowedOnly is not null && !_services.TestFeaturesAllowed)
         {
             _services.Log.Event("selection.refused", "an allow list (allowedOnly) is accepted by Debug builds only; the selection is ignored");
@@ -952,6 +1012,8 @@ internal sealed class WorkerHost
         public Core.Jobs.JobId Id { get; } = id;
 
         public CancellationTokenSource Cancel { get; } = cancel;
+
+        public CancellationTokenSource ReleaseInput { get; } = new();
 
         public Task? Task { get; set; }
     }

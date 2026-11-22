@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using SwAgent.Bridge.Tools;
 using SwAgent.Bridge.Watchdog;
 using SwAgent.Core.Ipc;
@@ -29,11 +30,17 @@ internal enum JobStage
     /// <summary>Capturing the verified read baseline.</summary>
     Preflighting,
 
+    /// <summary>Capturing the approved backups.</summary>
+    BackingUp,
+
     /// <summary>Executing the verified script callback.</summary>
     Acting,
 
     /// <summary>The script body ended and its read is being verified.</summary>
     Verifying,
+
+    /// <summary>Recovering the prior state after a restore failure.</summary>
+    Compensating,
 
     /// <summary>Its call is held by a SolidWorks dialog (SPEC/02 §5.3): its deadline is suspended until the dialog closes.</summary>
     WaitingForDialog,
@@ -55,6 +62,22 @@ internal enum CancelReason
     Deadline,
 }
 
+internal sealed record ServiceJobAttribution(string ClientName, string? InitiatingSessionId, string? StudyId, string? BridgeJobId = null)
+{
+    public JsonObject ToJson()
+    {
+        var result = new JsonObject
+        {
+            ["client"] = ClientName,
+            ["initiatingSessionId"] = InitiatingSessionId,
+            ["studyId"] = StudyId,
+        };
+        if (BridgeJobId is not null)
+            result["jobId"] = BridgeJobId;
+        return result;
+    }
+}
+
 /// <summary>What a session asks the worker to do.</summary>
 /// <param name="SessionId">The owning session (the shim's session id).</param>
 /// <param name="Tool">The tool name the agent called (<c>sw_query</c> for a query).</param>
@@ -62,7 +85,10 @@ internal enum CancelReason
 /// <param name="Payload">The arguments, as the worker reads them.</param>
 /// <param name="Caller">The session's caller.</param>
 /// <param name="Deadlines">The job's deadlines.</param>
-internal sealed record JobRequest(string SessionId, string Tool, JobKind Kind, JsonElement Payload, CallerInfo Caller, JobDeadlines Deadlines);
+/// <param name="WriteOverlap">The active write overlap recorded when the read was admitted, if any.</param>
+/// <param name="Service">The registered service initiating the job, when present.</param>
+internal sealed record JobRequest(string SessionId, string Tool, JobKind Kind, JsonElement Payload, CallerInfo Caller, JobDeadlines Deadlines,
+    ReadWriteOverlap? WriteOverlap = null, ServiceJobAttribution? Service = null);
 
 /// <summary>
 /// One SolidWorks-touching call (SPEC/01 §5.3): its id, owner, stage, deadline accounting and, once
@@ -96,11 +122,14 @@ internal sealed class Job
     private readonly List<JobFinding> _findings = [];
     private string[] _recentProgress = [];
 
-    public Job(JobId id, JobRequest request, DateTimeOffset createdAt)
+    private readonly Action<ToolResult>? _onCompleted;
+
+    public Job(JobId id, JobRequest request, DateTimeOffset createdAt, Action<ToolResult>? onCompleted = null)
     {
         Id = id;
         Request = request;
         CreatedAt = createdAt;
+        _onCompleted = onCompleted;
     }
 
     public JobId Id { get; }
@@ -150,7 +179,15 @@ internal sealed class Job
     /// <summary>The time the job waited before it went to the worker.</summary>
     public TimeSpan QueueWait => (DispatchedAt ?? FinishedAt ?? CreatedAt) - CreatedAt;
 
-    public bool IsVerifying => Stage == JobStage.Verifying || (IsHeld && _stageBeforeHold == JobStage.Verifying);
+    public bool IsVerifying => Stage is JobStage.Verifying or JobStage.Compensating ||
+        (IsHeld && _stageBeforeHold is JobStage.Verifying or JobStage.Compensating);
+
+    private bool HasStagedDeadline => Request.Kind == JobKind.Snippet ||
+        Request.Tool is LivePartWriteScope.Tool or LivePartWriteRequest.Tool or CreatedPartWriteScope.Tool or CreatedPartWriteRequest.Tool
+            or FirstSaveWriteScope.Tool or FirstSaveWriteRequest.Tool ||
+        Request.Tool == WriteRestoreRequest.Tool && Request.Payload.ValueKind == JsonValueKind.Object &&
+        Request.Payload.TryGetProperty("plan", out var plan) && plan.ValueKind == JsonValueKind.Object &&
+        plan.TryGetProperty("loadedAssembly", out var loaded) && loaded.ValueKind == JsonValueKind.Object;
 
     public bool IsDone => Stage == JobStage.Done;
 
@@ -170,7 +207,7 @@ internal sealed class Job
     {
         DispatchedAt = now;
         _computeSince = now;
-        if (Request.Kind == JobKind.Snippet)
+        if (HasStagedDeadline)
         {
             _snippetPhase = JobPhase.Compiling;
             _snippetPhaseSince = now;
@@ -192,7 +229,7 @@ internal sealed class Job
     {
         if (IsHeld)
             Rebase(now); // the time held so far counts for the phase it was held in
-        if (Request.Kind == JobKind.Snippet)
+        if (HasStagedDeadline)
         {
             if (phase != _snippetPhase)
             {
@@ -318,7 +355,7 @@ internal sealed class Job
         if (DispatchedAt is null || IsDone)
             return false;
         now = _heldSince ?? now; // while held the deadline clock stands still
-        if (Request.Kind == JobKind.Snippet)
+        if (HasStagedDeadline)
         {
             what = _expiredSnippetPhase ?? ExpiredSnippetPhase(now);
             return what is not null;
@@ -339,9 +376,22 @@ internal sealed class Job
 
     private string? ExpiredSnippetPhase(DateTimeOffset now)
     {
-        var limit = _snippetPhase == JobPhase.Acting ? Request.Deadlines.ComputeMs : StandardSnippetPhaseMs;
+        var limit = _snippetPhase switch
+        {
+            JobPhase.Acting => Request.Deadlines.ComputeMs,
+            JobPhase.OpeningDocument => Request.Deadlines.OpenMs,
+            _ => StandardSnippetPhaseMs,
+        };
+        var label = Request.Tool switch
+        {
+            VerifiedScriptRequest.PackageTool => "packaged script",
+            LivePartWriteScope.Tool or LivePartWriteRequest.Tool => "live part operation",
+            CreatedPartWriteScope.Tool or CreatedPartWriteRequest.Tool => "untitled part operation",
+            FirstSaveWriteScope.Tool or FirstSaveWriteRequest.Tool => "untitled first save",
+            _ => "snippet",
+        };
         return _snippetPhaseSince is { } start && now - start > TimeSpan.FromMilliseconds(limit)
-            ? $"{(Request.Tool == VerifiedScriptRequest.PackageTool ? "packaged script" : "snippet")} {StageOf(_snippetPhase).ToWire()} ran past its {Seconds(limit)} deadline"
+            ? $"{label} {StageOf(_snippetPhase).ToWire()} ran past its {Seconds(limit)} deadline"
             : null;
     }
 
@@ -349,8 +399,10 @@ internal sealed class Job
     {
         JobPhase.Compiling => JobStage.Compiling,
         JobPhase.Preflighting => JobStage.Preflighting,
+        JobPhase.BackingUp => JobStage.BackingUp,
         JobPhase.Acting => JobStage.Acting,
         JobPhase.Verifying => JobStage.Verifying,
+        JobPhase.Compensating => JobStage.Compensating,
         JobPhase.OpeningDocument => JobStage.OpeningDocument,
         JobPhase.Serialising => JobStage.Serialising,
         _ => JobStage.Running,
@@ -358,6 +410,7 @@ internal sealed class Job
 
     internal void Complete(ToolResult result, JobTiming? timing, DateTimeOffset now)
     {
+        _onCompleted?.Invoke(result);
         Result = result;
         Timing = timing;
         FinishedAt = now;
@@ -430,8 +483,10 @@ internal static class JobStages
         JobStage.OpeningDocument => "opening-document",
         JobStage.Running => "running",
         JobStage.Preflighting => "preflighting",
+        JobStage.BackingUp => "backing-up",
         JobStage.Acting => "acting",
         JobStage.Verifying => "verifying",
+        JobStage.Compensating => "compensating",
         JobStage.Serialising => "serialising",
         JobStage.WaitingForDialog => "waiting-for-dialog",
         JobStage.Done => "done",

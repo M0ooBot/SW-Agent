@@ -15,6 +15,17 @@ public sealed class IpcMessageTests
     private static readonly JobId Job = JobId.Create(new DateTimeOffset(2026, 11, 18, 8, 0, 0, TimeSpan.Zero), new byte[10]);
     private static readonly DateTimeOffset When = new(2026, 11, 18, 9, 30, 15, 123, TimeSpan.FromHours(1));
 
+    [Fact]
+    public void Ready_accepts_combined_write_profiles_and_bounds_the_capability_list()
+    {
+        var capabilities = Enumerable.Range(0, 64).Select(index => $"write-capability-{index}").ToArray();
+        capabilities[^1] = new string('a', 64);
+        new ReadyMessage("0.5.0", ConnectionState.Attached, capabilities).Validate();
+        Assert.Throws<IpcProtocolException>(() => new ReadyMessage("0.5.0", ConnectionState.Attached, [.. capabilities, "extra"]).Validate());
+        Assert.Throws<IpcProtocolException>(() => new ReadyMessage("0.5.0", ConnectionState.Attached, [new string('a', 65)]).Validate());
+        Assert.Throws<IpcProtocolException>(() => new ReadyMessage("0.5.0", ConnectionState.Attached, [""]).Validate());
+    }
+
     public static TheoryData<string, string> Messages => new()
     {
         { "ready", Json(new ReadyMessage("0.1.0", ConnectionState.Attached)) },
@@ -29,6 +40,9 @@ public sealed class IpcMessageTests
         { "run", Json(new RunMessage(Job, JobKind.Query, Element("""{"code":"OpenDocuments()","timeoutSeconds":30}"""), CallerInfo.Wsl("Ubuntu"), new JobDeadlines(30_000, 600_000))) },
         { "run", Json(new RunMessage(Job, JobKind.Tool, Element("""{"file":"/mnt/c/a.sldprt"}"""), CallerInfo.Windows, new JobDeadlines(30_000, 600_000), "sw_feature_tree")) },
         { "cancel", Json(new CancelMessage(Job)) },
+        { "holdoff.end", Json(new HoldOffEndMessage(Job)) },
+        { "holdoff.state", Json(new HoldOffStateMessage(Job, "on", 45)) },
+        { "holdoff.state", Json(new HoldOffStateMessage(Job, "off", 20, "release-input")) },
         { "phase", Json(new PhaseMessage(Job, JobPhase.OpeningDocument)) },
         { "result", Json(ResultMessage.Success(Job, Element("""{"rows":[[1,"a"]]}"""), new JobTiming(12, 340, 5, 360))) },
         { "result", Json(ResultMessage.Success(Job, Element("[]"), JobTiming.Zero, @"C:\Users\me\AppData\Local\SwAgentData\results\x.json")) },

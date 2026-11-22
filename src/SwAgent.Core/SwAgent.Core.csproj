@@ -13,4 +13,8 @@
     <NoWarn>$(NoWarn.Replace('CS1591', ''))</NoWarn>
     <RootNamespace>SwAgent.Core</RootNamespace>
   </PropertyGroup>
+  <!-- Exact revision qualification for the disposable E3 open STEP probe only. -->
+  <PropertyGroup Condition="'$(Configuration)' == 'Debug' And '$(EnableHoldOffProbe)' == 'true' And '$(EnableOpenStepSp11Probe)' == 'true'">
+    <DefineConstants>$(DefineConstants);OPEN_STEP_SP11_PROBE</DefineConstants>
+  </PropertyGroup>
 </Project>

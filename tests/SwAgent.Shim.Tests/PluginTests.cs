@@ -23,10 +23,27 @@ public sealed class PluginTests
     public void Deny_hook_matches_exactly_the_tools_the_check_reads(string side)
     {
         using var hooks = JsonDocument.Parse(File.ReadAllText(Path.Combine(GoldenDir, side, "sw-agent-1", "hooks", "hooks.json")));
-        var group = Assert.Single(hooks.RootElement.GetProperty("hooks").GetProperty("PreToolUse").EnumerateArray());
+        var groups = hooks.RootElement.GetProperty("hooks").GetProperty("PreToolUse").EnumerateArray().ToArray();
+        var group = Assert.Single(groups, group => group.GetProperty("matcher").GetString()!.StartsWith("Read|", StringComparison.Ordinal));
         var matcher = group.GetProperty("matcher").GetString()!;
         // Letters and '|' only: Claude Code reads it as a list of exact tool names, not a regular expression.
         Assert.Matches("^[A-Za-z|]+$", matcher);
         Assert.Equal(DenyCheck.FileTools.Order(StringComparer.Ordinal), matcher.Split('|').Order(StringComparer.Ordinal));
+        var advisory = Assert.Single(groups, group => group.GetProperty("matcher").GetString()!.StartsWith("Bash", StringComparison.Ordinal));
+        Assert.Equal(side.EndsWith("windows", StringComparison.Ordinal) ? "Bash|PowerShell" : "Bash", advisory.GetProperty("matcher").GetString());
+        var command = Assert.Single(advisory.GetProperty("hooks").EnumerateArray());
+        Assert.Equal("--shell-warning", command.GetProperty("args").EnumerateArray().Last().GetString());
+    }
+
+    [Theory]
+    [InlineData("codex-windows")]
+    [InlineData("codex-wsl")]
+    [InlineData("test-instance/codex-windows")]
+    [InlineData("test-instance/codex-wsl")]
+    public void Codex_preserves_the_binary_guard_matcher(string side)
+    {
+        using var hooks = JsonDocument.Parse(File.ReadAllText(Path.Combine(GoldenDir, side, "sw-agent-1", "hooks", "hooks.json")));
+        var group = Assert.Single(hooks.RootElement.GetProperty("hooks").GetProperty("PreToolUse").EnumerateArray());
+        Assert.Equal("^(Bash|apply_patch)$", group.GetProperty("matcher").GetString());
     }
 }

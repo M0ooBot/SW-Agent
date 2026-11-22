@@ -1,4 +1,6 @@
+using System.Text.Json;
 using SolidWorks.Interop.sldworks;
+using SwAgent.Core.Journal;
 
 namespace SwAgent;
 
@@ -44,4 +46,70 @@ internal interface IScopedKitRuntime : IKitRuntime
     IReadOnlyList<DocInfo> OpenDocuments();
 
     IReadOnlyList<RefInfo> References(SwPath path, Traverse traverse, bool search);
+}
+
+/// <summary>The narrower document export capability installed only for an approved write.</summary>
+internal interface IDocumentImportRuntime : IKitRuntime
+{
+    void ImportStepPart(SwPath source, SwPath destination);
+}
+
+internal interface IDocumentExportRuntime : IKitRuntime
+{
+    void Export(SwPath source, SwPath destination);
+}
+
+/// <summary>Reserved for worker runtimes with a specific application preference grant.</summary>
+internal interface IPreferenceRuntime : IKitRuntime
+{
+    void WithPreference(PreferenceType type, int id, JsonElement value, Action action);
+}
+
+/// <summary>Installed only for an approved file-profile edit on a worker-owned private part.</summary>
+internal interface IClosedPartEditRuntime : IKitRuntime
+{
+    void EditClosedPart(SwPath source, Action<ClosedPartEditor> edit);
+    IDisposable BeginBatch(ClosedPartEditor document);
+    void SetDrivingDimension(ClosedPartEditor document, string name, double metres);
+    void Save(ClosedPartEditor document);
+}
+
+/// <summary>The capability to edit one live part without publishing a file.</summary>
+internal interface ILivePartEditRuntime : IKitRuntime
+{
+    void EditOpenPart(SwPath source, Action<LivePartEditor> edit);
+    IDisposable BeginBatch(LivePartEditor document);
+    void SetDrivingDimension(LivePartEditor document, string name, double metres);
+}
+
+internal interface ILivePartSaveRuntime : IKitRuntime
+{
+    void SaveOpenPart(SwPath source);
+}
+
+internal interface IFirstSavePartRuntime : IKitRuntime
+{
+    void FirstSaveOpenPart(string untitledTitle, SwPath destination);
+}
+
+internal interface IClosedPartUpgradeRuntime : IKitRuntime
+{
+    void UpgradeClosedPart(SwPath source);
+}
+
+internal interface IOpenPartUpgradeRuntime : IKitRuntime
+{
+    void UpgradeOpenPartVersion(SwPath source);
+}
+
+internal interface IClosedPartSplitRuntime : IKitRuntime
+{
+    void SplitClosedPartConfigurations(SwPath master, SwPath outputFolder, string nameFormat);
+}
+
+/// <summary>Additional checked feature-tree operations for approved, privately owned closed parts.</summary>
+internal interface IClosedPartFeatureEditRuntime : IKitRuntime
+{
+    void Rename(ClosedPartEditor document, string currentName, string newName);
+    void GroupInFolder(ClosedPartEditor document, string featureName, string folderName);
 }

@@ -150,8 +150,8 @@ internal static class RecipeEvidenceSmoke
                 var measured = CheckMeasure(await Script(windows, target).ConfigureAwait(false), path);
                 var wslPath = "/mnt/" + char.ToLowerInvariant(path[0]) + path[2..].Replace('\\', '/');
                 CheckMeasure(await Script(wsl, new { part = wslPath }).ConfigureAwait(false), wslPath);
-                foreach (var id in new[] { "convert-step", "split-configurations", "upgrade-file-version" })
-                    await Refused(windows, id, new { }, "invalid_argument", "Only read-only packaged scripts can run.").ConfigureAwait(false);
+                foreach (var id in new[] { "split-configurations", "upgrade-file-version" })
+                    await Refused(windows, id, new { }, "invalid_argument", "No write executor supports packaged script").ConfigureAwait(false);
                 Require(JsonNode.DeepEquals(selected, await Fixture("sample").ConfigureAwait(false)), "The installed-script cases changed the selected fixture.");
                 recorded.Add(Measure, measured +
                     " Installed execution returned both measurements via Windows and WSL paths and preserved the smaller-body selection.");

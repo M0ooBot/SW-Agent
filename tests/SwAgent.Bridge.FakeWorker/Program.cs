@@ -26,6 +26,7 @@ namespace SwAgent.FakeWorker;
 /// <c>crash</c> exits with code 3 there.</item>
 /// <item><c>--fake-after-ready &lt;stages&gt;</c>: the same, sent after ready (a replay at a later attach).</item>
 /// <item><c>--fake-attached &lt;pid&gt;</c>: report an attached SolidWorks with that pid.</item>
+/// <item><c>--fake-document-refusal &lt;message&gt;</c>: use this reason for document write preflight failures.</item>
 /// <item><c>--fake-ignore-cancel</c>: jobs ignore cancel.</item>
 /// <item><c>--fake-ignore-shutdown</c>: neither shutdown nor a closed pipe ends it (it ends when killed).</item>
 /// <item><c>--fake-shutdown-job-wait &lt;ms&gt;</c>: as the real worker (<c>WorkerHost.ShutdownJobWait</c>), a shutdown or a
@@ -76,6 +77,7 @@ internal static class Program
     private static FramedChannel? _channel;
     private static (JobId Id, CancellationTokenSource Cancel)? _job;
     private static Task? _jobTask;
+    private static TaskCompletionSource? _releaseInput;
     private static int _heartbeats = int.MaxValue;
     private static bool _ignoreCancel;
     private static int? _attached;
@@ -83,6 +85,45 @@ internal static class Program
     private static int? _unusable;
     private static bool _refuseSwitch;
     private static bool _directSwitch;
+    private static string? _workerGeneration;
+    private static bool _closedStep;
+    private static string? _openStepSource;
+    private static string _revision = "34.0.0";
+    private static bool _duplicateBoundary;
+    private static bool _wrongApproval;
+    private static bool _stopAfterActing;
+    private static bool _packageDryRun;
+    private static bool _packagedStepExport;
+    private static bool _closedStepPreferences;
+    private static bool _nativeClosedPart;
+    private static string? _documentRefusal;
+    private static bool _livePartEdit;
+    private static bool _loadedChildEdit;
+    private static string? _loadedBackups;
+    private static string? _loadedReceipt;
+    private static bool _livePartUndoUnavailable;
+    private static bool _livePartSave;
+    private static bool _createdPartWrite;
+    private static bool _createdDocumentTypesWrite;
+    private static bool _firstSaveWrite;
+    private static bool _fakeLiveDirty;
+    private static bool _packagedNativeClosedPart;
+    private static bool _packagedNativeFeature;
+    private static bool _wrongPackagedReceipt;
+    private static bool _packageDryRunWrites;
+    private static bool _packageDryRunUnsealed;
+    private static bool _packageDryRunVerifiedCancelled;
+    private static bool _verifyFailure;
+    private static bool _verifyCrash;
+    private static bool _stepRestore;
+    private static string? _captureMode;
+    private static int _captureRecoveryAttempts;
+    private static string? _studyVariantMode;
+    private static readonly string[] CapturedPartLeaves = ["captured-first.sldprt", "captured-second.sldprt"];
+    private static readonly string[] AliasedPartLeaves = ["captured-first.sldprt", "CAPTURED-FIRST.SLDPRT"];
+    private static string? _stepRecovery;
+    private static int _stepRecoveryAttempts;
+    private static TaskCompletionSource<WriteBoundaryAck>? _boundaryReply;
     private static long _privateBytes;
     private static SelectionMessage _selection = SelectionMessage.None;
     private static bool _ignoreShutdown;
@@ -94,6 +135,8 @@ internal static class Program
     private static bool _refuseAllowedOnly;
     private static bool _noComCall;
     private static bool _notRunning;
+    private static bool _holdServiceRead;
+    private static bool _largeServiceRead;
     private static int? _elevated;
 
     private static int Main(string[] args)
@@ -105,6 +148,7 @@ internal static class Program
         var silentWhenRecovering = false;
         string? recovery = null;
         int? attached = null;
+        (int Pid, int Milliseconds)? attachLater = null;
         var ignoreShutdown = false;
         int? exitAfterReady = null;
         var noConnect = false;
@@ -130,6 +174,41 @@ internal static class Program
                 case "--fake-silent-when-recovering": silentWhenRecovering = true; break;
                 case "--fake-recovery": recovery = args[++i]; break;
                 case "--fake-attached": attached = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
+                case "--fake-document-refusal": _documentRefusal = args[++i]; break;
+                case "--fake-live-part-edit": _livePartEdit = true; break;
+                case "--fake-loaded-child-edit": _livePartEdit = _loadedChildEdit = true; break;
+                case "--fake-loaded-backups": _loadedBackups = args[++i]; break;
+                case "--fake-loaded-receipt": _loadedReceipt = args[++i]; break;
+                case "--fake-live-part-undo-unavailable": _livePartUndoUnavailable = true; break;
+                case "--fake-explicit-open-save": _livePartEdit = _livePartSave = _fakeLiveDirty = true; break;
+                case "--fake-created-part-write": _createdPartWrite = true; break;
+                case "--fake-created-document-types-write": _createdDocumentTypesWrite = true; break;
+                case "--fake-first-save-write": _firstSaveWrite = true; break;
+                case "--fake-attach-later":
+                    attachLater = (int.Parse(args[++i], CultureInfo.InvariantCulture), int.Parse(args[++i], CultureInfo.InvariantCulture));
+                    break;
+                case "--fake-study-capture": _captureMode = args[++i]; break;
+                case "--fake-study-variant": _studyVariantMode = args[++i]; break;
+                case "--fake-closed-step": _closedStep = true; break;
+                case "--fake-open-step-source": _openStepSource = args[++i]; break;
+                case "--fake-revision": _revision = args[++i]; break;
+                case "--fake-duplicate-boundary": _duplicateBoundary = true; break;
+                case "--fake-wrong-approval": _wrongApproval = true; break;
+                case "--fake-stop-after-acting": _stopAfterActing = true; break;
+                case "--fake-package-dry-run": _packageDryRun = true; break;
+                case "--fake-packaged-step-export": _packagedStepExport = true; break;
+                case "--fake-closed-step-preferences": _closedStepPreferences = true; break;
+                case "--fake-native-closed-part": _nativeClosedPart = true; break;
+                case "--fake-packaged-native-closed-part": _packagedNativeClosedPart = true; break;
+                case "--fake-packaged-native-feature": _packagedNativeFeature = true; break;
+                case "--fake-wrong-packaged-receipt": _wrongPackagedReceipt = true; break;
+                case "--fake-package-dry-run-writes": _packageDryRun = _packageDryRunWrites = true; break;
+                case "--fake-package-dry-run-unsealed": _packageDryRun = _packageDryRunUnsealed = true; break;
+                case "--fake-package-dry-run-cancelled": _packageDryRun = _packageDryRunVerifiedCancelled = true; break;
+                case "--fake-verify-failed": _verifyFailure = true; break;
+                case "--fake-verify-crash": _verifyCrash = true; break;
+                case "--fake-step-restore": _stepRestore = true; break;
+                case "--fake-step-recover": _stepRecovery = args[++i]; break;
                 case "--fake-ignore-cancel": _ignoreCancel = true; break;
                 case "--fake-ignore-shutdown": ignoreShutdown = _ignoreShutdown = true; break;
                 case "--fake-exit-after-ready": exitAfterReady = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
@@ -154,6 +233,8 @@ internal static class Program
                 case "--fake-refuse-allowed-only": _refuseAllowedOnly = true; break;
                 case "--fake-no-com-call": _noComCall = true; break;
                 case "--fake-not-running": _notRunning = true; break;
+                case "--fake-hold-service-read": _holdServiceRead = true; break;
+                case "--fake-large-service-read": _largeServiceRead = true; break;
                 case "--fake-elevated": _elevated = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
                 case "--fake-shutdown-job-wait": shutdownJobWait = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
                 case "--fake-heartbeats": _heartbeats = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
@@ -169,6 +250,8 @@ internal static class Program
         }
         if (selectionArg is not null)
             _selection = SelectionMessage.FromCommandLine(selectionArg);
+        if (_captureMode == "verify-loss" && starts is not null && StartsBefore(starts))
+            _captureMode = "recovery-only";
         if (firstOnly && starts is not null && StartsBefore(starts))
             _privateBytes = 0; // a later start: lean
         if (starts is not null)
@@ -193,6 +276,7 @@ internal static class Program
         using var stream = new NamedPipeClientStream(".", pipe, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
         stream.Connect(10_000);
         _channel = new FramedChannel(stream, leaveOpen: true);
+        _workerGeneration = pipe;
 
         if (SendStages(recovery))
             return 3;
@@ -204,16 +288,77 @@ internal static class Program
                 // As the real worker: the state that names the instance, then ready (SPEC/02 §4.1 as built).
                 if (_attached is { } pid)
                 {
-                    Send(new StateMessage(ConnectionState.Attached, pid, Started, "34.0.0"));
+                    Send(new StateMessage(ConnectionState.Attached, pid, Started, _revision));
                     if (readyDelay > 0)
                         Thread.Sleep(readyDelay);
                 }
-                Send(new ReadyMessage("0.1.0", _attached is null ? ConnectionState.NoSolidWorks : ConnectionState.Attached));
+                var capabilities = new List<string>();
+                if (_closedStep)
+                    capabilities.Add(WriteCapabilities.ClosedStep);
+                if (_captureMode is not null)
+                {
+                    if (_captureMode != "recovery-only")
+                        capabilities.Add(StudyCaptureActRequest.Capability);
+                    capabilities.Add(StudyCaptureRecoveryRequest.Capability);
+                }
+                if (_studyVariantMode is not null)
+                {
+                    capabilities.Add(StudyVariantRequest.Capability);
+                    capabilities.Add(StudyVariantRequest.RecoveryCapability);
+                }
+                if (_openStepSource is not (null or "legacy"))
+                    capabilities.Add(WriteCapabilities.OpenStepSource);
+                if (_stepRestore)
+                    capabilities.Add(WriteCapabilities.ClosedStepRestore);
+                if (_stepRecovery is not null)
+                    capabilities.Add(WriteCapabilities.ClosedStepRecovery);
+                if (_packageDryRun)
+                    capabilities.Add(WriteCapabilities.PackageStepDryRun);
+                if (_packagedStepExport)
+                    capabilities.Add(WriteCapabilities.PackagedStepExport);
+                if (_closedStepPreferences)
+                    capabilities.Add(WriteCapabilities.ClosedStepPreferences);
+                if (_nativeClosedPart)
+                    capabilities.Add(WriteCapabilities.NativeClosedPart);
+                if (_packagedNativeClosedPart)
+                    capabilities.Add(WriteCapabilities.PackagedNativeClosedPart);
+                if (_packagedNativeFeature)
+                    capabilities.Add(WriteCapabilities.PackagedNativeFeature);
+                if (_packagedStepExport || _packagedNativeClosedPart || _packagedNativeFeature)
+                    capabilities.Add(WriteCapabilities.ScopedFileScripts);
+                capabilities.Add(WriteCapabilities.DocumentWriteInspection);
+                if (_livePartEdit)
+                    capabilities.Add(LivePartWriteScope.Capability);
+                if (_loadedChildEdit)
+                    capabilities.Add(LivePartWriteScope.LoadedChildCapability);
+                if (_livePartSave)
+                    capabilities.Add(LivePartWriteScope.SaveCapability);
+                if (_createdPartWrite)
+                    capabilities.Add(CreatedPartWriteScope.Capability);
+                if (_createdDocumentTypesWrite)
+                    capabilities.Add(CreatedPartWriteScope.OtherTypesCapability);
+                if (_firstSaveWrite)
+                    capabilities.Add(FirstSaveWriteScope.Capability);
+                Send(new ReadyMessage("0.1.0", _attached is null ? ConnectionState.NoSolidWorks : ConnectionState.Attached,
+                    capabilities.Count == 0 ? null : capabilities));
                 if (_attached is not null)
                 {
                     Send(new StatusMessage(1, DateTimeOffset.UtcNow, new ActiveDocumentInfo(@"C:\Work\part.SLDPRT", DocumentKind.Part, "Default"), _privateBytes));
                 }
                 SendInstances();
+            }
+            if (attachLater is { } later)
+            {
+                _ = Task.Run(async () =>
+                {
+                    await Task.Delay(later.Milliseconds).ConfigureAwait(false);
+                    lock (Gate)
+                    {
+                        _attached = later.Pid;
+                        Send(new StateMessage(ConnectionState.Attached, later.Pid, Started, _revision));
+                        SendInstances();
+                    }
+                });
             }
             if (instancesEvery > 0)
             {
@@ -310,6 +455,16 @@ internal static class Program
                             job.Cancel.Cancel();
                     }
                     break;
+                case HoldOffEndMessage release:
+                    lock (Gate)
+                    {
+                        if (_job is { } job && job.Id == release.JobId)
+                            _releaseInput?.TrySetResult();
+                    }
+                    break;
+                case WriteBoundaryAck ack:
+                    Volatile.Read(ref _boundaryReply)?.TrySetResult(ack);
+                    break;
             }
         }
     }
@@ -376,7 +531,7 @@ internal static class Program
                 Send(new StateMessage(ConnectionState.NoSolidWorks));
             _attached = next;
             if (next is { } pid)
-                Send(new StateMessage(ConnectionState.Attached, pid, Started, "34.0.0"));
+                Send(new StateMessage(ConnectionState.Attached, pid, Started, _revision));
         }
         SendInstances();
         if (answer)
@@ -424,7 +579,7 @@ internal static class Program
             ? new InstanceInfo(p, InRot: false, Usable: false, Started, "34.1.0.53", Reason: "elevation-mismatch", Certain: true, Title: "SOLIDWORKS Premium 2026")
             : p == _unusable
             ? new InstanceInfo(p, InRot: true, Usable: false, Started, "34.1.0.53", Reason: "still starting", Title: "SOLIDWORKS")
-            : new InstanceInfo(p, InRot: true, Usable: true, Started, "34.1.0.53", "34.0.0", StartupDone: true, Title: "SOLIDWORKS Premium 2026"))],
+            : new InstanceInfo(p, InRot: true, Usable: true, Started, "34.1.0.53", _revision, StartupDone: true, Title: "SOLIDWORKS Premium 2026"))],
         DateTimeOffset.UtcNow));
 
     private static bool StartsBefore(string path)
@@ -506,6 +661,175 @@ internal static class Program
     {
         switch (run.Tool)
         {
+            case DocumentWriteInspection.Tool:
+                var document = DocumentWriteInspection.Parse(run.Payload);
+                return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed,
+                    _documentRefusal ?? $"Inspected {document.Effect} targets: {string.Join(", ", document.Targets)}."), JobTiming.Zero);
+            case LivePartWriteScope.Tool when _livePartEdit:
+                var liveScope = LivePartWriteScope.Parse(run.Payload);
+                var disk = new WriteFileState(new(1, 1, 1), 100, new string('a', 64));
+                var live = new WriteFileState(new(1, 2, 3), 110, new string('b', 64));
+                var currentMetres = liveScope.Edit.SaveToCurrentPath || _fakeLiveDirty ? 0.022 : 0.020;
+                var loadedParent = _loadedChildEdit ? new LivePartLoadedParent(@"C:\models\parent.SLDASM",
+                    disk with { Identity = new(1, 1, 4) }, disk.Sha256, 55, live.Sha256, @"C:\models\sibling.SLDPRT",
+                    disk with { Identity = new(1, 1, 5) }, live.Sha256, 100, .030,
+                    SaveFlagClear: liveScope.PriorChangeId is null &&
+                        _loadedReceipt is ("clear" or "false-before" or "missing-dirtied" or "wrong-dirtied")) : null;
+                var livePlan = liveScope.PriorChangeId is null
+                    ? new LivePartWritePlan(liveScope, new string('c', 64), disk, currentMetres, _fakeLiveDirty, LoadedParent: loadedParent)
+                    : new LivePartWritePlan(liveScope, new string('c', 64), disk, currentMetres, _fakeLiveDirty,
+                        _fakeLiveDirty && loadedParent is null ? live : disk, live, _fakeLiveDirty ? 0.020 : 0.022,
+                        RestoreDirty: !_fakeLiveDirty, LoadedParent: loadedParent);
+                return Value(run, new { summary = "Observed an eligible live part.", livePartPlan = livePlan.ToJson() });
+            case LivePartWriteRequest.Tool when _livePartEdit:
+                var liveAct = LivePartWriteRequest.Parse(run.Payload);
+                _fakeLiveDirty = liveAct.Plan.Scope.PriorChangeId is null
+                    ? !liveAct.Plan.Scope.Edit.SaveToCurrentPath : liveAct.Plan.RestoreDirty;
+                return FakeWriteAct(run, liveAct.ChangeId, liveAct.OwnerSessionId, liveAct.Nonce, liveAct.PlanHash,
+                    liveAct.Plan.Scope.Instance, "", null, cancel, liveTarget: liveAct.Plan.Scope.Edit.Target,
+                    loadedParent: liveAct.Plan.LoadedParent);
+            case CreatedPartWriteScope.Tool when _createdPartWrite || _createdDocumentTypesWrite:
+                var createdScope = CreatedPartWriteScope.Parse(run.Payload);
+                var createdPlan = createdScope.PriorLease is not null
+                    ? new CreatedPartWritePlan(createdScope, Guid.NewGuid(), "Part-renamed", createdScope.Kind is null, new string('c', 64), 57)
+                    : new CreatedPartWritePlan(createdScope, Guid.NewGuid(), "Part-renamed", false,
+                        TemplateFile: createdScope.PriorChangeId is null ? @"C:\Templates\Part.prtdot" : null,
+                        TemplateState: createdScope.PriorChangeId is null ? new WriteFileState(new(1, 2, 4), 115, new string('A', 64)) : null);
+                return Value(run, new { summary = "Observed an eligible untitled part.", createdPartPlan = createdPlan.ToJson() });
+            case CreatedPartWriteRequest.Tool when _createdPartWrite || _createdDocumentTypesWrite:
+                var createdAct = CreatedPartWriteRequest.Parse(run.Payload);
+                return FakeWriteAct(run, createdAct.ChangeId, createdAct.OwnerSessionId, createdAct.Nonce, createdAct.PlanHash,
+                    createdAct.Plan.Scope.Instance, "", null, cancel, createdPart: createdAct);
+            case FirstSaveWriteScope.Tool when _firstSaveWrite:
+                var firstScope = FirstSaveWriteScope.Parse(run.Payload);
+                var firstPlan = new FirstSaveWritePlan(firstScope, Guid.NewGuid(),
+                    firstScope.Direction == FirstSaveDirection.Save ? firstScope.Edit.Title : "Part-renamed", 48, true,
+                    new string('A', 64), new(1, 2, 0), firstScope.Direction == FirstSaveDirection.RestoreUntitled
+                        ? new WriteFileState(new(1, 2, 5), 178, new string('C', 64)) : null);
+                return Value(run, new { summary = "Observed exact first-save scope.", firstSavePlan = firstPlan.ToJson() });
+            case FirstSaveWriteRequest.Tool when _firstSaveWrite:
+                var firstAct = FirstSaveWriteRequest.Parse(run.Payload);
+                return FakeWriteAct(run, firstAct.ChangeId, firstAct.OwnerSessionId, firstAct.Nonce, firstAct.PlanHash,
+                    firstAct.Plan.Scope.Instance, "", null, cancel, firstSave: firstAct);
+            case StudyCapturePreflightRequest.Tool when _captureMode is not null:
+                var captureScope = StudyCapturePreflightRequest.Parse(run.Payload);
+                if (_captureMode == "ineligible")
+                    return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed,
+                        "Capture requires an eligible live assembly with exactly two independently resolved native parts."), JobTiming.Zero);
+                var captureHash = new string('A', 64);
+                var capturePlan = new StudyCaptureInspection(captureScope.Instance, captureScope.RunFolder, new(1, 2, 3),
+                    [
+                        new(captureScope.Source, new(new(1, 2, 4), 10, captureHash), false, 1, captureHash),
+                        new(@"C:\Work\child.sldprt", new(new(1, 2, 5), 10, captureHash), true, 2, captureHash),
+                        new(@"C:\Work\sibling.sldprt", new(new(1, 2, 6), 10, captureHash), false, 3, captureHash),
+                    ], captureHash);
+                return Value(run, new { eligible = true,
+                    plan = capturePlan.ToPayload(), planSha256 = capturePlan.ComputeHash() });
+            case StudyCaptureActRequest.Tool when _captureMode is not null:
+                var captureAct = StudyCaptureActRequest.Parse(run.Payload);
+                var captureBoundary = new WriteBoundaryIdentity(run.JobId, captureAct.ChangeId, captureAct.OwnerSessionId,
+                    captureAct.Plan.Instance, Guid.ParseExact(captureAct.Nonce, "N"), captureAct.PlanHash);
+                var captureTransition = new WriteBoundaryRequest(captureBoundary, _workerGeneration!, Guid.NewGuid(),
+                    WriteBoundaryStage.Backup, WriteBoundaryStage.Acting);
+                if (!SendBoundary(captureTransition, cancel).Committed)
+                    return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed, "Capture act boundary refused."), JobTiming.Zero);
+                if (!SendBoundary(captureTransition with { Nonce = Guid.NewGuid(), Expected = WriteBoundaryStage.Acting,
+                    Next = WriteBoundaryStage.Verifying }, cancel).Committed)
+                    return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.VerifyFailed, "Capture verification boundary refused."), JobTiming.Zero);
+                return _captureMode is "ok" or "malformed-identity" or "malformed-leaves" ? FakeCaptureReceipt(run, captureAct) :
+                    ResultMessage.Failure(run.JobId, new JobError(ErrorCode.SwLost, "Lost the capture result."), JobTiming.Zero);
+            case StudyCaptureRecoveryRequest.Tool when _captureMode is not null:
+                var captureRecovery = StudyCaptureRecoveryRequest.Parse(run.Payload);
+                if (_captureMode == "verify-loss")
+                {
+                    Send(new PhaseMessage(run.JobId, JobPhase.Verifying));
+                    Environment.Exit(3);
+                }
+                if (_captureMode == "held-modal" && Interlocked.Increment(ref _captureRecoveryAttempts) == 1)
+                {
+                    Sleep(1200, cancel);
+                    return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.SwModalDialog, "Verifier held by a modal."), JobTiming.Zero);
+                }
+                return _captureMode is "published" or "recovery-only" or "held-modal" ? FakeCaptureReceipt(run, captureRecovery.Approval) :
+                    Value(run, new { status = "partial" });
+            case StudyVariantRequest.Tool when _studyVariantMode is not null:
+                var variant = StudyVariantRequest.Parse(run.Payload);
+                if (_studyVariantMode == "preflight-failed")
+                    return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed, "The worker rejected the native profile."), JobTiming.Zero);
+                if (_studyVariantMode == "hold" || (_studyVariantMode == "ok-and-hold" && variant.Input.PartLeaf == "captured-second.sldprt"))
+                    Sleep(60_000, cancel);
+                return FakeVariantReceipt(run, variant);
+            case StudyVariantRecoveryRequest.Tool when _studyVariantMode is not null:
+                return FakeVariantReceipt(run, StudyVariantRecoveryRequest.Parse(run.Payload).Approval);
+            case WritePreflightRequest.Tool:
+                var scope = WritePreflightRequest.Parse(run.Payload);
+                if (scope.OutputFolder.EndsWith("output-slow", StringComparison.Ordinal))
+                    Sleep(5000, cancel);
+                if (_openStepSource is { } mode && !scope.AllowLiveSource && mode != "unexpected-token")
+                    return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed,
+                        "The source is already open in SolidWorks."), JobTiming.Zero);
+                var inputs = _closedStep && scope.StepFileName is { } leaf ? FakeInputs(scope, leaf) : null;
+                if (_openStepSource is null or "missing-mode-and-token")
+                    return Value(run, new { summary = "Inspected the closed export scope.", scope.OutputFolder, scope.Instance,
+                        closedStepInputs = inputs?.ToJson() });
+                var sourceOpen = _openStepSource is not ("closed" or "token-on-closed");
+                if (_openStepSource is not ("closed" or "missing-token") && inputs is not null)
+                    inputs = inputs with
+                    {
+                        LiveSourceToken = _openStepSource == "invalid-token" ? new string('C', 64) : new string('c', 64),
+                        ServiceOpenStep = scope.ServiceOpenStep,
+                    };
+                return Value(run, new { summary = "Inspected the export scope.", scope.OutputFolder, scope.Instance,
+                    sourceOpen, closedStepInputs = inputs?.ToJson() });
+            case WriteActRequest.Tool:
+                var act = WriteActRequest.Parse(run.Payload);
+                if (_openStepSource == "valid" && act.Plan.LiveSourceToken != new string('c', 64))
+                    return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed,
+                        "The approved open source token is missing or differs from preflight."), JobTiming.Zero);
+                return FakeWriteAct(run, act.ChangeId, act.OwnerSessionId, act.Nonce, act.PlanHash, act.Plan.Instance,
+                    act.Plan.FileName, act.Plan.Package, cancel);
+            case PackageDryRunPreflightRequest.Tool:
+                var packageCheck = PackageDryRunPreflightRequest.Parse(run.Payload);
+                return Value(run, new { summary = "Inspected the source and output folders.", packageDryRunScope = packageCheck.Package.Parameters });
+            case PackageDryRunActRequest.Tool:
+                var packageAct = PackageDryRunActRequest.Parse(run.Payload);
+                var boundary = new WriteBoundaryIdentity(run.JobId, packageAct.ChangeId, packageAct.OwnerSessionId,
+                    packageAct.Plan.Instance, Guid.ParseExact(packageAct.Nonce, "N"), packageAct.PlanHash);
+                var next = new WriteBoundaryRequest(boundary, _workerGeneration!, Guid.NewGuid(),
+                    WriteBoundaryStage.Backup, WriteBoundaryStage.Acting);
+                if (!SendBoundary(next, cancel).Committed)
+                    return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed, "Dry-run boundary refused."), JobTiming.Zero);
+                if (_stopAfterActing)
+                    return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.QueryFailed, "The dry run stopped."), JobTiming.Zero);
+                Sleep(1500, cancel);
+                if (!SendBoundary(next with { Nonce = Guid.NewGuid(), Expected = WriteBoundaryStage.Acting,
+                    Next = WriteBoundaryStage.Verifying }, cancel).Committed)
+                    return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.VerifyFailed, "Dry-run verification refused."), JobTiming.Zero);
+                if (_packageDryRunWrites)
+                    return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.VerifyFailed, @"Unexpected write at C:\Work\converted\sample.txt."), JobTiming.Zero);
+                if (_packageDryRunVerifiedCancelled)
+                    return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.Cancelled, "The dry run was cancelled."), JobTiming.Zero)
+                        with { Findings = [new("dryRunVerified", @"C:\Work\converted", "Verified empty diff after cancellation.")] };
+                return Value(run, new { summary = "Ran the script.", dryRun = true,
+                    stage = _packageDryRunUnsealed ? null : "verified", verification = new { expectedDiff = "empty" },
+                    scriptId = PackageWriteBinding.SupportedId, packageVersion = packageAct.Plan.Package.PackageVersion,
+                    manifestSha256 = packageAct.Plan.Package.ManifestSha256, scriptSha256 = packageAct.Plan.Package.ScriptSha256,
+                    parameters = packageAct.Plan.Package.Parameters, planHash = packageAct.PlanHash });
+            case WriteRecoveryRequest.RestorePreviewTool:
+                var previous = WriteRecoveryRequest.Parse(run.Payload);
+                var review = FakeRestoreInputs(previous).ToJson();
+                return Value(run, new { summary = "Inspected the STEP and its previous backup.", stepRestoreInputs = review });
+            case WriteRestoreRequest.Tool:
+                var restore = WriteRestoreRequest.Parse(run.Payload);
+                return FakeWriteAct(run, restore.ChangeId, restore.OwnerSessionId, restore.Nonce, restore.PlanHash,
+                    restore.Plan.Instance, restore.Plan.FileName, restore.Plan.Package, cancel);
+            case WriteRecoveryRequest.Tool:
+                var interrupted = WriteRecoveryRequest.Parse(run.Payload);
+                var stage = _stepRecovery == "retryable-then-restored"
+                    ? Interlocked.Increment(ref _stepRecoveryAttempts) == 1 ? "retryable" : "restored"
+                    : _stepRecovery;
+                return Value(run, new { stage, destination = Path.Combine(interrupted.OutputFolder, interrupted.FileName),
+                    detail = stage == "conflict" ? "The destination is open in SolidWorks." : null });
             case "test_sleep":
                 var seconds = run.Payload.TryGetProperty("seconds", out var s) ? s.GetInt32() : 180;
                 Sleep(seconds * 1000, cancel);
@@ -535,11 +859,163 @@ internal static class Program
         }
     }
 
+    private static ClosedStepInputs FakeInputs(WritePreflightRequest scope, string leaf)
+    {
+        var source = new WriteFileState(new WriteFileIdentity(1, 2, 3), 100, new string('a', 64));
+        if (scope.NativeEdit is not null)
+            return new(scope.Targets[0], source, scope.OutputFolder, new WriteFileIdentity(1, 6, 7), leaf, source);
+        var destination = new WriteFileState(new WriteFileIdentity(1, 4, 5), 200, new string('b', 64));
+        return new(scope.Targets[0], source, scope.OutputFolder, new WriteFileIdentity(1, 6, 7), leaf, destination,
+            _stepRestore ? FakeOutputTree(leaf, destination) : null);
+    }
+
+    private static StepRestoreInputs FakeRestoreInputs(WriteRecoveryRequest target)
+    {
+        var current = new WriteFileState(new WriteFileIdentity(1, 9, 10), 3, new string('d', 64));
+        var archived = new WriteFileState(new WriteFileIdentity(1, 11, 12), 2, new string('e', 64));
+        var plan = new StepRestorePlan(target.Instance, target.ChangeId, target.OutputFolder, target.OutputIdentity,
+            target.FileName, current, archived, target.NativePart ? null : FakeOutputTree(target.FileName, current),
+            NativePart: target.NativePart, ServiceOpenStep: target.ServiceOpenStep);
+        return new(plan, Path.Combine(@"C:\Work\backups", target.ChangeId,
+            target.NativePart ? "original-backup.sldprt" : "original-backup.step"), CurrentChanged: true);
+    }
+
+    private static ResultMessage FakeCaptureReceipt(RunMessage run, StudyCaptureActRequest approval) =>
+        Value(run, new
+        {
+            status = "ok",
+            runFolder = approval.Plan.RunFolder,
+            manifest = Path.Combine(approval.Plan.RunFolder, "capture.json"),
+            captureSha256 = new string('F', 64),
+            capturedPartLeaves = _captureMode == "malformed-leaves" ? AliasedPartLeaves : CapturedPartLeaves,
+            manifestIdentity = new { volume = _captureMode == "malformed-identity" ? 0 : 1, low = 2, high = 3 },
+            runFolderIdentity = new { volume = 1, low = 2, high = 4 },
+            verification = new { originalsPreserved = true, nativeContentsMatched = true, referenceClosureVerified = true },
+        });
+
+    private static ResultMessage FakeVariantReceipt(RunMessage run, StudyVariantRequest approval)
+    {
+        var folder = Path.Combine(Path.GetDirectoryName(approval.CaptureManifest)!, "variant-" + approval.ServiceJobId.Value);
+        return Value(run, new
+        {
+            status = "ok",
+            changeId = approval.ChangeId,
+            captureChangeId = approval.CaptureChangeId,
+            captureJobId = approval.Input.CaptureJobId.Value,
+            serviceJobId = approval.ServiceJobId.Value,
+            clientId = approval.ClientId,
+            studyId = approval.StudyId,
+            initiatingSessionId = approval.InitiatingSessionId,
+            captureSha256 = approval.Input.CaptureSha256,
+            partLeaf = approval.Input.PartLeaf,
+            stepPath = Path.Combine(folder, "variant.step"),
+            stepSha256 = new string('D', 64),
+            manifest = Path.Combine(folder, "geometry.json"),
+            manifestSha256 = new string('E', 64),
+        });
+    }
+
+    private static WriteOutputEntry[] FakeOutputTree(string leaf, WriteFileState selected) =>
+        new WriteOutputEntry[]
+        {
+            new(leaf, selected.Identity, false, selected.Length, DateTime.UnixEpoch, selected.Sha256),
+            new("sibling.txt", new(1, 13, 14), false, 14, DateTime.UnixEpoch, new string('f', 64)),
+        }.OrderBy(entry => entry.RelativePath, StringComparer.OrdinalIgnoreCase).ToArray();
+
+    private static ResultMessage FakeWriteAct(RunMessage run, string changeId, string owner, string nonce, string planHash,
+        InstanceRef instance, string fileName, PackagedFileProvenance? package, CancellationToken cancel, string? liveTarget = null,
+        CreatedPartWriteRequest? createdPart = null, FirstSaveWriteRequest? firstSave = null,
+        LivePartLoadedParent? loadedParent = null)
+    {
+        var identity = new WriteBoundaryIdentity(run.JobId, changeId, owner, instance,
+            Guid.ParseExact(nonce, "N"), _wrongApproval ? new string('c', 64) : planHash);
+        var request = new WriteBoundaryRequest(identity, _workerGeneration!, Guid.NewGuid(), WriteBoundaryStage.Backup, WriteBoundaryStage.Acting);
+        if (!SendBoundary(request, cancel).Committed)
+            return Refused("Bridge refused the act boundary.");
+        if (_duplicateBoundary && SendBoundary(request, cancel).Committed)
+            return Refused("Bridge accepted a duplicate act boundary.");
+        if (_stopAfterActing)
+            return Refused("Worker stopped after the act began.");
+        if (!SendBoundary(request with { Nonce = Guid.NewGuid(), Expected = WriteBoundaryStage.Acting, Next = WriteBoundaryStage.Verifying }, cancel).Committed)
+            return Refused("Bridge refused the verification boundary.");
+        if (_verifyFailure)
+            return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.VerifyFailed, "Measured a bad output."), JobTiming.Zero);
+        if (_verifyCrash)
+            Environment.Exit(3);
+        if (liveTarget is not null)
+        {
+            var start = loadedParent?.Stamp + (_loadedReceipt == "stale-before" ? 1 : 0);
+            var delta = loadedParent is null ? (int?)null : _loadedReceipt switch
+            {
+                "negative" => -1,
+                "overflow" => int.MaxValue,
+                "zero" => 0,
+                _ => 2,
+            };
+            string[]? dirtiedReferencing = loadedParent is not null &&
+                (loadedParent.SaveFlagClear && _loadedReceipt != "missing-dirtied" || _loadedReceipt == "false-dirtied")
+                ? [_loadedReceipt == "wrong-dirtied" ? @"C:\models\different.SLDASM" : loadedParent.Path] : null;
+            return Value(run, new { summary = "Verified the live part.", stage = _loadedReceipt == "outside-solve" ? "partial" : "verified",
+                planHash, changeId, parentBoundaryConflict = _loadedReceipt == "outside-solve" ? (bool?)true : null,
+                target = liveTarget, manifestSha256 = new string('D', 64),
+                automaticUndo = _livePartUndoUnavailable ? (bool?)false : null,
+                parent = loadedParent?.Path, sibling = loadedParent?.SiblingPath,
+                parentSaveFlag = loadedParent is null ? (bool?)null : _loadedReceipt != "false-after",
+                parentSaveFlagBefore = loadedParent is null ? (bool?)null : _loadedReceipt == "false-before" || !loadedParent.SaveFlagClear,
+                parentStampBefore = start,
+                parentStampAfter = unchecked(start + delta + (_loadedReceipt == "wrong-delta" ? 1 : 0)),
+                parentSolveStampDelta = delta,
+                parentSolveProof = loadedParent is null ? null : Path.Combine(_loadedBackups!,
+                    _loadedReceipt == "wrong-proof" ? "wrong-change" : changeId, "private-proof-fake.json"),
+                dirtiedReferencing,
+                parentDiskSha256 = loadedParent?.Disk.Sha256, siblingDiskSha256 = loadedParent?.SiblingDisk.Sha256 });
+        }
+        if (createdPart is not null)
+            return Value(run, new { summary = "Verified the untitled document.", stage = "verified", planHash, changeId, title = createdPart.Plan.Title,
+                documentKind = createdPart.Plan.Scope.DocumentKind,
+                lease = createdPart.Plan.Scope.PriorLease is null ? Guid.NewGuid() : (Guid?)null,
+                manifestSha256 = createdPart.Plan.Scope.PriorLease is null ? null : new string('E', 64) });
+        if (firstSave is { Plan.Scope: var scope })
+            return Value(run, new { summary = "Verified first-save transition.", stage = "verified", planHash, changeId,
+                title = scope.Edit.Title, destination = scope.Edit.Destination, lease = Guid.NewGuid(),
+                path = scope.Direction == FirstSaveDirection.RestoreUntitled ? "" : scope.Edit.Destination,
+                sameWindow = scope.Direction == FirstSaveDirection.Save, manifestSha256 = new string('F', 64) });
+        if (package is null)
+            return Value(run, new { stage = "verified", planHash, fileName });
+        return Value(run, new
+        {
+            stage = "verified", planHash, fileName, scriptId = package.Id,
+            packageVersion = package.PackageVersion, manifestSha256 = package.ManifestSha256,
+            scriptSha256 = _wrongPackagedReceipt ? null : package.ScriptSha256,
+        });
+
+        ResultMessage Refused(string reason) =>
+            ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed, reason), JobTiming.Zero);
+    }
+
+    private static WriteBoundaryAck SendBoundary(WriteBoundaryRequest request, CancellationToken cancel)
+    {
+        var waiting = new TaskCompletionSource<WriteBoundaryAck>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Volatile.Write(ref _boundaryReply, waiting);
+        try
+        {
+            Send(request);
+            return waiting.Task.WaitAsync(TimeSpan.FromSeconds(5), cancel).GetAwaiter().GetResult();
+        }
+        finally { Volatile.Write(ref _boundaryReply, null); }
+    }
+
     private static ResultMessage Query(RunMessage run, CancellationToken cancel)
     {
         var code = run.Payload.GetProperty("code").GetString()!;
         switch (code)
         {
+            case "holdoff":
+                return HoldOff(run, cancel);
+            case "OpenDocuments()" when _largeServiceRead:
+                return Value(run, Enumerable.Range(0, 2000).Select(i => $"Part{i:D4}.sldprt").ToArray());
+            case "OpenDocuments()" when _holdServiceRead:
+                return HoldOff(run, cancel);
             case "hang":
                 while (true)
                     Thread.Sleep(50);
@@ -553,6 +1029,25 @@ internal static class Program
                 if (code.StartsWith("sleep:", StringComparison.Ordinal))
                     Sleep(int.Parse(code[6..], CultureInfo.InvariantCulture), cancel);
                 return Value(run, QueryValue);
+        }
+    }
+
+    private static ResultMessage HoldOff(RunMessage run, CancellationToken cancel)
+    {
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (Gate)
+            _releaseInput = release;
+        try
+        {
+            Send(new HoldOffStateMessage(run.JobId, "on", 20));
+            release.Task.WaitAsync(TimeSpan.FromSeconds(20), cancel).GetAwaiter().GetResult();
+            Send(new HoldOffStateMessage(run.JobId, "off", 10, "release-input"));
+            return Value(run, "job continued after release");
+        }
+        finally
+        {
+            lock (Gate)
+                _releaseInput = null;
         }
     }
 

@@ -1,0 +1,123 @@
+using System.Text;
+using System.IO;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Input;
+using System.Windows.Threading;
+using SwAgent.Bridge.Jobs;
+using KeyEventArgs = System.Windows.Input.KeyEventArgs;
+
+namespace SwAgent.Bridge.Tray;
+
+internal partial class WriteApprovalWindow : Window
+{
+    internal static readonly TimeSpan ArmDelay = TimeSpan.FromMilliseconds(1500);
+    private readonly DispatcherTimer _arming;
+
+    public WriteApprovalWindow(WriteApproval approval)
+    {
+        InitializeComponent();
+        var configurations = approval.Action is "Split configurations" or "Withdraw configurations" or "Restore configurations";
+        var pairedParts = approval.Action is "Edit open parts" or "Restore open parts" or
+            "Recover first open part" or "Restore first open part";
+        var capture = approval.Action == "Capture study copy";
+        Heading.Text = pairedParts ? $"{approval.Action}?" : configurations
+            ? FormattableString.Invariant($"{approval.Action} ({approval.PartCount} part files)?")
+            : approval.PartCount > 1
+            ? FormattableString.Invariant($"{approval.Action} {approval.PartCount} {(approval.LoadedParts ? "loaded" : "closed")} parts?")
+            : approval.Action + " " + Path.GetFileName(approval.Destination) + "?";
+        Heading.ToolTip = approval.Destination;
+        AutomationProperties.SetName(Heading, Heading.Text + " " + approval.Destination);
+        if (approval.Code is { } code)
+            Code.Text = code;
+        else
+            CodePanel.Visibility = Visibility.Collapsed;
+        Scope.Text = Describe(approval);
+        ConfirmButton.Content = configurations || pairedParts || capture ? approval.Action : approval.Action + (approval.UntitledDocumentKind is { } kind
+            ? $" {kind}"
+            : approval.PartCount > 1
+            ? " parts"
+            : approval.Action is "Close" or "Recover" ||
+                string.Equals(Path.GetExtension(approval.Destination), ".sldprt", StringComparison.OrdinalIgnoreCase) ? " part" : " STEP");
+        _arming = new DispatcherTimer(DispatcherPriority.Normal, Dispatcher) { Interval = ArmDelay };
+        _arming.Tick += (_, _) =>
+        {
+            _arming.Stop();
+            ConfirmButton.IsEnabled = true;
+        };
+    }
+
+    public bool Approved { get; private set; }
+
+    protected override void OnContentRendered(EventArgs e)
+    {
+        base.OnContentRendered(e);
+        BeginArming();
+    }
+
+    internal void BeginArming()
+    {
+        if (!ConfirmButton.IsEnabled)
+            _arming.Start();
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        _arming.Stop();
+        base.OnClosed(e);
+    }
+
+    protected override void OnPreviewKeyDown(KeyEventArgs e)
+    {
+        if (BlocksApprovalKey(e.Key))
+        {
+            e.Handled = true;
+            return;
+        }
+        if (e.Key == Key.Escape)
+        {
+            e.Handled = true;
+            Close();
+            return;
+        }
+        base.OnPreviewKeyDown(e);
+    }
+
+    internal static bool BlocksApprovalKey(Key key) => key is Key.Enter or Key.Space;
+
+    private void ConfirmClick(object sender, RoutedEventArgs e) => TryApprove();
+
+    internal bool TryApprove()
+    {
+        if (!ConfirmButton.IsEnabled)
+            return false;
+        Approved = true;
+        Close();
+        return true;
+    }
+
+    private void CancelClick(object sender, RoutedEventArgs e) => Close();
+
+    private static string Describe(WriteApproval approval)
+    {
+        var text = new StringBuilder();
+        foreach (var path in approval.Paths.OrderBy(path => path.Path != approval.Destination))
+            text.AppendLine(path.Role + " · " + path.Path);
+        text.AppendLine().AppendLine("Purpose · " + approval.Purpose.Replace("\n", "\n  ", StringComparison.Ordinal))
+            .AppendLine("Requested by " + approval.Owner + " (" + approval.Caller + ")")
+            .AppendLine("Effect · " + approval.Effect);
+        if (!string.Equals(approval.OutputFolder, approval.BackupDirectory, StringComparison.OrdinalIgnoreCase))
+            text.AppendLine("Output folder · " + approval.OutputFolder);
+        text.AppendLine("Backup · " + approval.BackupDirectory)
+            .AppendLine("Change " + approval.ChangeId)
+            .AppendLine();
+        var evidence = new HashSet<(string Path, string Digest)>();
+        foreach (var path in approval.Paths)
+            if (path.BeforeSha256 is { } hash && evidence.Add((path.Path, hash)))
+                text.AppendLine(path.Path + " SHA-256 · " + hash);
+        if (approval.LiveSourceToken is { } liveSourceToken)
+            text.AppendLine("Open source approval ID · " + liveSourceToken);
+        text.AppendLine("Plan SHA-256 · " + approval.PlanSha256);
+        return text.ToString();
+    }
+}

@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Windows.Threading;
 using SwAgent.Bridge.Worker;
 using SwAgent.Core.Ipc;
+using SwAgent.Core.Jobs;
 
 namespace SwAgent.Bridge.Tray;
 
@@ -54,6 +55,8 @@ internal sealed class TrayIcon : IDisposable
     private string? _reportAnnounced;
     private DispatcherTimer? _recheck;
     private Action? _balloonAction; // what a click on the balloon shown last does (SPEC/03 §17)
+    private ReleaseInputNotification? _releaseNotification;
+    private (JobId JobId, string Generation)? _releaseJob;
 
     /// <summary>Shows the icon; call on the UI thread.</summary>
     /// <param name="host">The bridge.</param>
@@ -80,6 +83,10 @@ internal sealed class TrayIcon : IDisposable
         menu.Items.Add(_status);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(_stopNow);
+        var stopStudy = new ToolStripMenuItem("Stop study job", null, (_, _) => _host.StudyVariants.CancelFromTray());
+        stopStudy.Visible = false;
+        menu.Items.Add(stopStudy);
+        menu.Opening += (_, _) => stopStudy.Visible = _host.StudyVariants.Status is not null;
         menu.Items.Add(_retry);
         menu.Items.Add(_instances);
         menu.Items.Add(_restart);
@@ -175,6 +182,7 @@ internal sealed class TrayIcon : IDisposable
         _host.Knowledge.Notice -= OnKnowledgeNotice;
         _waitingNotice.Stop();
         _recheck?.Stop();
+        _releaseNotification?.Dismiss();
         _icon.Visible = false;
         _icon.Dispose();
         _image.Dispose();
@@ -348,11 +356,12 @@ internal sealed class TrayIcon : IDisposable
         var snapshot = _host.Supervisor.Snapshot();
         ScheduleWaitingNotice(snapshot);
         var line = StatusLine(snapshot);
-        _status.Text = Fit(line, 120);
+        _status.Text = Fit(_title == "SW-Agent" ? line : _title + ": " + line, 120);
         _icon.Text = Fit(_title + ": " + line, 127);
         var quitting = _host.Quitting || snapshot.State == BridgeState.Stopping;
         _stopNow.Visible = snapshot.RunningJob is not null;
         _stopNow.Enabled = StopNowEnabled(snapshot, quitting);
+        RefreshReleaseInput(snapshot, quitting);
         _quitItem.Enabled = !quitting; // a second Quit would do nothing: the line says what the quit waits for
         _quitItem.Text = quitting ? "Quitting…" : "Quit";
         _retry.Visible = snapshot.State is BridgeState.StartFailed or BridgeState.LeftOpen;
@@ -360,6 +369,23 @@ internal sealed class TrayIcon : IDisposable
         _restart.Enabled = snapshot.State == BridgeState.Ready;
         AnnounceUnreachable(snapshot);
         Announce(snapshot);
+    }
+
+    private void RefreshReleaseInput(SupervisorSnapshot snapshot, bool quitting)
+    {
+        (JobId JobId, string Generation)? job = !quitting && snapshot.HoldOffDeadline is not null &&
+            snapshot.RunningJob is { } id && snapshot.WorkerGeneration is { } generation ? (id, generation) : null;
+        if (job == _releaseJob)
+            return;
+        _releaseJob = job;
+        _releaseNotification?.Dismiss();
+        if (job is not { } active || snapshot.HoldOffDeadline is not { } deadline)
+            return;
+        var notification = new ReleaseInputNotification(_title, deadline,
+            () => _host.Supervisor.ReleaseInputAsync(active.JobId, active.Generation));
+        _releaseNotification = notification;
+        notification.Closed += (_, _) => _releaseNotification = null;
+        notification.Show();
     }
 
     // SPEC/02 §9.3: said once per process.

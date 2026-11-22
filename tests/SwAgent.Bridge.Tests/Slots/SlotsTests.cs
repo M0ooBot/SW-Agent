@@ -70,6 +70,10 @@ public sealed class SlotsTests
             Assert.True(isError);
             Assert.Equal("invalid_argument", bad["error"]!["code"]!.GetValue<string>());
             Assert.Contains("user, test-1", bad["error"]!["message"]!.GetValue<string>(), StringComparison.Ordinal);
+            var (study, studyError) = await client.CallAsync("sw_query", new { code = "1", slot = "study" });
+            Assert.True(studyError);
+            Assert.Equal("invalid_argument", study["error"]!["code"]!.GetValue<string>());
+            Assert.Contains("user, test-1", study["error"]!["message"]!.GetValue<string>(), StringComparison.Ordinal);
             var (good, goodError) = await client.CallAsync("sw_query", new { code = "1", slot = "test-1" });
             Assert.False(goodError, good.ToJsonString());
             Assert.Contains(withSlots.Log.Lines, l => l.StartsWith("job.done", StringComparison.Ordinal));
@@ -80,6 +84,60 @@ public sealed class SlotsTests
         var (refused, refusedError) = await plainClient.CallAsync("sw_query", new { code = "1", slot = "user" });
         Assert.True(refusedError);
         Assert.Contains("unknown argument 'slot'", refused["error"]!["message"]!.GetValue<string>(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task An_exact_reservation_is_in_the_first_worker_launch_and_survives_the_owner_detaching_and_restarting()
+    {
+        var studySlot = SlotId.Test(1);
+        var study = new InstanceRef(5005, Started);
+        var reused = study with { Start = study.Start.AddMinutes(1) };
+        await using var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup
+        {
+            WorkerArgs = ["--fake-attached", "4242", "--fake-instances", "4242,5005"],
+            TestSlots = [["--fake-attached", "5005"]],
+            Reservations = new Dictionary<SlotId, InstanceRef> { [studySlot] = study },
+            BeforeStart = root =>
+            {
+                new BridgeSettings(root.SettingsJsonPath, new MemoryLog()).SetPinned(SlotId.User, study);
+                new InflightMarker(root.InflightPath(SlotId.User), new MemoryLog()).Write(JobId.New(), study, Started);
+            },
+        });
+        await Until(() => bridge.Starts.Count >= 2, "both initial selections");
+        var userInitial = bridge.Starts.First(line => line.Contains("slot=user", StringComparison.Ordinal));
+        var studyInitial = bridge.Starts.First(line => line.Contains("slot=test-1", StringComparison.Ordinal));
+        Assert.Contains(study, ReadSelection(userInitial).Excluded);
+        Assert.Null(ReadSelection(userInitial).Pinned);
+        Assert.DoesNotContain(" recovering", userInitial, StringComparison.Ordinal);
+        Assert.Equal([study], ReadSelection(studyInitial).AllowedOnly);
+        Assert.Null(new BridgeSettings(bridge.DataRoot.SettingsJsonPath, bridge.Log).Pinned(SlotId.User));
+
+        var owner = bridge.Host.Slots.Find(studySlot)!;
+        await Until(() => owner.Supervisor.Snapshot().Attached == study, "the reserved study generation to attach");
+        Assert.Contains("used by another slot", await bridge.Host.PinAsync(study), StringComparison.Ordinal);
+        await owner.AllowOnlyAsync([reused]);
+        await Until(() => owner.Supervisor.Snapshot().Attached is null, "the study to detach without adopting a reused PID");
+        Assert.Contains(study, bridge.Host.Supervisor.Selection.Excluded);
+        Assert.DoesNotContain(reused, bridge.Host.Supervisor.Selection.Excluded);
+
+        await owner.RestartWorkerAsync();
+        await Until(() => bridge.Starts.Count(line => line.Contains("slot=test-1", StringComparison.Ordinal)) >= 2,
+            "the restarted study worker's selection");
+        var studyRestart = bridge.Starts.Last(line => line.Contains("slot=test-1", StringComparison.Ordinal));
+        Assert.Empty(ReadSelection(studyRestart).AllowedOnly!);
+        Assert.Contains(study, bridge.Host.Supervisor.Selection.Excluded);
+        Assert.Contains("used by another slot", await bridge.Host.PinAsync(study), StringComparison.Ordinal);
+        _ = await bridge.Host.PinAsync(reused);
+        Assert.Contains(bridge.Log.Lines, line => line.StartsWith("slot.pin user:", StringComparison.Ordinal) &&
+            line.Contains(Endpoints.FormatInstance(reused.Pid, reused.Start), StringComparison.Ordinal));
+
+        static SelectionMessage ReadSelection(string line)
+        {
+            const string marker = " selection=";
+            var start = line.IndexOf(marker, StringComparison.Ordinal);
+            Assert.True(start >= 0, line);
+            return SelectionMessage.FromCommandLine(line[(start + marker.Length)..]);
+        }
     }
 
     [Fact]
@@ -279,17 +337,39 @@ public sealed class SlotsTests
         var marker = bridge.DataRoot.InflightPath(SlotId.User);
         await Until(() => bridge.Host.Supervisor.Snapshot().Attached is not null, "the attach after ready"); // a marker is written only while attached
 
-        var (pending, _) = await client.CallAsync("sw_query", new { code = "sleep:1500" });
-        var id = pending["id"]!.GetValue<string>();
-        using (var json = JsonDocument.Parse(File.ReadAllBytes(marker)))
+        var (pending, submitError) = await client.CallAsync("sw_query", new { code = "holdoff" });
+        Assert.False(submitError, pending.ToJsonString());
+        Assert.True(JobId.TryParse(pending["id"]?.GetValue<string>(), out var job));
+        string? generation = null;
+        // The fake reports its hold only after receiving the Run whose marker the bridge writes first.
+        await Until(() =>
         {
-            Assert.Equal(id, json.RootElement.GetProperty("jobId").GetString());
+            var running = bridge.Host.Supervisor.Snapshot();
+            if (running.RunningJob != job || running.HoldOffDeadline is null)
+                return false;
+            generation = running.WorkerGeneration;
+            return generation is not null;
+        }, "the worker receiving the marked run");
+
+        bool released;
+        try
+        {
+            using var json = JsonDocument.Parse(File.ReadAllBytes(marker));
+            Assert.Equal(job.Value, json.RootElement.GetProperty("jobId").GetString());
             Assert.Equal(4242, json.RootElement.GetProperty("swPid").GetInt32());
         }
-        JsonObject final;
-        do
-            (final, _) = await client.CallAsync("sw_change", new { id, waitSeconds = 5 });
-        while (final["pending"] is not null);
+        finally
+        {
+            released = await bridge.Host.Supervisor.ReleaseInputAsync(job, generation!);
+        }
+        Assert.True(released);
+
+        var (final, resultError) = await client.CallAsync("sw_change", new { id = job.Value, waitSeconds = 5 });
+        for (var retry = 0; retry < 5 && final["pending"] is not null; retry++)
+            (final, resultError) = await client.CallAsync("sw_change", new { id = job.Value, waitSeconds = 5 });
+        Assert.False(resultError, final.ToJsonString());
+        Assert.Null(final["pending"]);
+        Assert.Equal("job continued after release", final["value"]?.GetValue<string>());
         Assert.False(File.Exists(marker));
     }
 

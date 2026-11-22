@@ -22,6 +22,7 @@ internal sealed record SlotWatching(IWindowSource Windows, DialogReader? Reader)
 /// <param name="PinRefused">Why this slot takes no pin (Debug <c>--sw-pid</c> wins over a pin, SPEC/02 §9.2), or null.</param>
 /// <param name="Recycle">When its worker is recycled.</param>
 /// <param name="PersistsPin">Whether its pin is written to <c>settings.json</c> (the product's <c>user</c> slot).</param>
+/// <param name="ReservedInstance">The exact instance owned by a disposable test slot from bridge startup.</param>
 internal sealed record SlotConfig(
     SlotId Id,
     SupervisorOptions Supervisor,
@@ -29,7 +30,8 @@ internal sealed record SlotConfig(
     IReadOnlyList<InstanceRef>? AllowedOnly = null,
     string? PinRefused = null,
     RecycleThresholds? Recycle = null,
-    bool PersistsPin = false);
+    bool PersistsPin = false,
+    InstanceRef? ReservedInstance = null);
 
 /// <summary>
 /// An instance slot (SPEC/02 §3.1, DESIGN.md §4.1): everything that serves one SolidWorks. Its worker
@@ -113,7 +115,13 @@ internal sealed class InstanceSlot : IAsyncDisposable
     /// <summary>Starts the first worker: recovering when the previous bridge left an in-flight marker for a SolidWorks that still runs (SPEC/02 §4.1).</summary>
     public void Start()
     {
-        Supervisor.Start(_inflight.TakeAtStart(_isRunning));
+        var recover = _inflight.TakeAtStart(_isRunning);
+        if (recover is { } predecessor && Excluded.Contains(new InstanceRef(predecessor.Pid, predecessor.Start)))
+        {
+            _log.Event("slot.recoveryExcluded", $"{Id}: the prior call's SolidWorks instance belongs to another slot");
+            recover = null;
+        }
+        Supervisor.Start(recover);
         _watchdog?.Start();
     }
 
@@ -140,6 +148,8 @@ internal sealed class InstanceSlot : IAsyncDisposable
     /// <returns>Null when the worker works by the new choice; else why not.</returns>
     public async Task<string?> PinAsync(InstanceRef? pin)
     {
+        if (Id == SlotId.Study)
+            return "The study slot has a fixed owned process generation.";
         if (pin is not null && Config.PinRefused is { } refused)
             return refused;
         await _choosing.WaitAsync().ConfigureAwait(false);
@@ -277,7 +287,7 @@ internal sealed class InstanceSlot : IAsyncDisposable
     }
 
     // Sends the slot's choice as it is now (whatever changed it last), after any change being made.
-    private async Task SendChoiceAsync()
+    internal async Task<bool> SendChoiceAsync()
     {
         try
         {
@@ -285,14 +295,14 @@ internal sealed class InstanceSlot : IAsyncDisposable
         }
         catch (ObjectDisposedException)
         {
-            return; // the bridge is stopping
+            return false; // the bridge is stopping
         }
         try
         {
             SelectionMessage next;
             lock (_gate)
                 next = BuildLocked();
-            _ = await Supervisor.ChangeSelectionAsync(next).ConfigureAwait(false);
+            return (await Supervisor.ChangeSelectionAsync(next).ConfigureAwait(false)).Applied;
         }
         finally
         {
@@ -404,8 +414,13 @@ internal sealed class InstanceSlot : IAsyncDisposable
     }
 
     // Holds _gate (or runs in the constructor). Exclusions win over a pin (another slot owns that instance, SPEC/02 §3.3).
-    private SelectionMessage BuildLocked() =>
-        new([.. _excluded], _pinned is { } pin && _excluded.Contains(pin) ? null : _pinned, _allowedOnly is null ? null : [.. _allowedOnly]);
+    private SelectionMessage BuildLocked()
+    {
+        IReadOnlyList<InstanceRef>? allowed = _allowedOnly is null ? null : [.. _allowedOnly];
+        if (Config.ReservedInstance is { } reserved)
+            allowed = _allowedOnly is null || _allowedOnly.Contains(reserved) ? [reserved] : [];
+        return new([.. _excluded], _pinned is { } pin && _excluded.Contains(pin) ? null : _pinned, allowed);
+    }
 }
 
 /// <summary>What a slot's exclusions changing leaves to do outside the lock that orders them (<see cref="InstanceSlot.AfterExclusion"/>).</summary>

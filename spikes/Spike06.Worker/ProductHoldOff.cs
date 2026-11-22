@@ -21,7 +21,7 @@ namespace SwAgent.Spikes.Spike06.Worker;
 /// SolidWorks' other top-level windows (its dialogs, an undocked FeatureManager) are not covered: Esc on a dialog still
 /// reaches the dialog.
 /// </summary>
-internal sealed class ProductHoldOff(JsonLog log, int swPid, IntPtr frame, int seconds)
+internal sealed class ProductHoldOff(JsonLog log, int swPid, IntPtr frame, int seconds, bool stallOnce = false)
     : BlockingWindow(log, swPid, frame, seconds, ownedByFrame: true, mechanism: "product")
 {
     /// <summary>Two Esc presses at most this far apart (press to press) end the hold-off (P6-2: "about 0.5 s").</summary>
@@ -34,6 +34,10 @@ internal sealed class ProductHoldOff(JsonLog log, int swPid, IntPtr frame, int s
     private bool _hasLastEsc;
     private int _foregroundTries, _foregroundOk, _keysBlocked, _keysPassedTarget, _keysOther;
     private int _escSingles, _escRepeats, _escDouble, _escElsewhere;
+    private const double StallAtSeconds = 8;
+    private static readonly TimeSpan StallDuration = TimeSpan.FromSeconds(5);
+    private double _stallStarted, _stallEnded;
+    private int _callbacksAfterStall, _frameKeysBlockedAfterStall;
 
     protected override bool UsesReleaseHotKeys => false;
 
@@ -58,10 +62,24 @@ internal sealed class ProductHoldOff(JsonLog log, int swPid, IntPtr frame, int s
         if (n <= 5) Sample(new { t = Elapsed, foregroundTry = n, setForegroundWindow = set, frameIsForeground = isForeground });
     }
 
+    protected override void Tick()
+    {
+        if (stallOnce && _stallStarted == 0 && Elapsed >= StallAtSeconds)
+        {
+            // Deliberately stop pumping messages on this thread. The worker STA and pipe stay live.
+            // The thread resumes on its own even if Windows stops delivering hook callbacks.
+            Volatile.Write(ref _stallStarted, Elapsed);
+            Thread.Sleep(StallDuration);
+            Volatile.Write(ref _stallEnded, Elapsed);
+        }
+        base.Tick();
+    }
+
     private IntPtr KeyProc(int nCode, IntPtr wParam, IntPtr lParam)
     {
         if (nCode >= 0)
         {
+            if (_stallEnded > 0) Interlocked.Increment(ref _callbacksAfterStall);
             uint msg = (uint)wParam.ToInt64();
             var key = Marshal.PtrToStructure<KBDLLHOOKSTRUCT>(lParam);
             int vk = (int)key.vkCode;
@@ -82,6 +100,7 @@ internal sealed class ProductHoldOff(JsonLog log, int swPid, IntPtr frame, int s
                 return CallNextHookEx(_keyHook, nCode, wParam, lParam);
             }
             if (vk == VK_ESCAPE) return Escape(key.time);
+            if (_stallEnded > 0) Interlocked.Increment(ref _frameKeysBlockedAfterStall);
             if (Interlocked.Increment(ref _keysBlocked) <= 20) Sample(new { t = Elapsed, blocked = "key", vk });
             return new IntPtr(1);
         }
@@ -151,5 +170,12 @@ internal sealed class ProductHoldOff(JsonLog log, int swPid, IntPtr frame, int s
         escHeldRepeats = Volatile.Read(ref _escRepeats),
         escDouble = Volatile.Read(ref _escDouble),
         escElsewhere = Volatile.Read(ref _escElsewhere),
+        stall = stallOnce ? new
+        {
+            startedSeconds = Volatile.Read(ref _stallStarted),
+            endedSeconds = Volatile.Read(ref _stallEnded),
+            keyboardCallbacksAfterStall = Volatile.Read(ref _callbacksAfterStall),
+            frameKeysBlockedAfterStall = Volatile.Read(ref _frameKeysBlockedAfterStall),
+        } : null,
     };
 }

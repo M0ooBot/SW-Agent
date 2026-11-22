@@ -190,6 +190,39 @@ internal sealed class JournalReplayer<TDoc>(
             }
         }
 
+        var neutralLeft = new List<string>();
+        foreach (var entry in state.Journal.Entries.OfType<PendingNeutralImportEntry>())
+        {
+            try
+            {
+                using var gate = HiddenOpenLock.Enter(host.SessionIdentity, message => log.Event("replay.mutex", message));
+                // The recorded baseline was empty. A path or visibility change after the load
+                // cannot prove a later document belongs to the worker or belongs to someone else.
+                var possible = host.OpenDocuments()
+                    .Select(doc => doc.Path.Length == 0 ? $"'{doc.Title}' (unsaved)" :
+                        $"'{doc.Path}' ({(doc.Visible ? "visible" : "hidden")})")
+                    .ToList();
+                if (possible.Count == 0)
+                {
+                    state.Journal.Remove([entry.Id]);
+                    continue;
+                }
+                var reason = $"Ownership unproven after interrupted STEP import of '{entry.Source}' " +
+                    $"(expected title '{entry.ExpectedTitle}'); left open: {string.Join(", ", possible)}.";
+                neutralLeft.Add(reason);
+                log.Event("replay.neutralImportUnproven", reason);
+                report.Add(reason);
+            }
+            catch (Exception ex) when (ComErrors.IsDisconnect(ex))
+            {
+                return new ReplayPass(ReplayOutcome.SolidWorksLost, "SolidWorks went away while STEP import recovery listed open documents");
+            }
+            catch (Exception ex) when (ex is COMException or InvalidComObjectException or IOException or UnauthorizedAccessException or HiddenOpenBusyException)
+            {
+                neutralLeft.Add($"Could not establish whether interrupted STEP import of '{entry.Source}' left a document open: {ex.Message}");
+            }
+        }
+
         // Strays are judged once, after every entry, against every entry's scope: one open's documents
         // are never reported while another entry's replay accounts for them.
         if (entries.Count > 0)
@@ -214,9 +247,10 @@ internal sealed class JournalReplayer<TDoc>(
         }
 
         var visibilityOff = state.Unrestored.Entries.Select(e => e.Type).ToList();
-        if (stillOpen.Count == 0 && visibilityOff.Count == 0 && settingsLeft.Count == 0)
+        if (stillOpen.Count == 0 && visibilityOff.Count == 0 && settingsLeft.Count == 0 && neutralLeft.Count == 0)
             return new ReplayPass(ReplayOutcome.Done, "every journal entry for this SolidWorks is undone", report);
         var left = new List<string>(settingsLeft);
+        left.AddRange(neutralLeft);
         if (stillOpen.Count > 0)
             left.Add("still open hidden: " + string.Join(", ", stillOpen));
         if (visibilityOff.Count > 0)

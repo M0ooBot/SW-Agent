@@ -98,6 +98,7 @@ public sealed class BridgeOptionsTests
 
     [Theory]
     [InlineData("--test-commands", null)]
+    [InlineData("--test-approve-writes", null)]
     [InlineData("--test-crash-after", "70")]
     public void A_release_build_refuses_the_phase_b_test_switches(string name, string? value)
     {
@@ -113,6 +114,25 @@ public sealed class BridgeOptionsTests
         Assert.True(options.TestCommands);
         Assert.DoesNotContain("--test-commands", options.WorkerArguments());
     }
+
+#if DEBUG
+    [Fact]
+    public void Dev_write_approval_requires_an_explicit_visible_instance_and_one_bound_generation()
+    {
+        string[] valid = ["--instance", "approval-smoke", "--test-commands", "--test-approve-writes",
+            "--sw-pid", "42", "--test-allow", "42@123"];
+        var options = BridgeOptions.Parse(valid, testSwitchesAllowed: true);
+        Assert.True(options.TestApproveWrites);
+        Assert.DoesNotContain("--test-approve-writes", options.WorkerArguments());
+        Assert.False(BridgeOptions.Parse([.. valid.Where(arg => arg != "--test-approve-writes")],
+            testSwitchesAllowed: true).TestApproveWrites);
+        Assert.Throws<ArgumentException>(() => BridgeOptions.Parse(valid[2..], testSwitchesAllowed: true));
+        Assert.Throws<ArgumentException>(() => BridgeOptions.Parse([.. valid, "--test-headless"], testSwitchesAllowed: true));
+        Assert.Throws<ArgumentException>(() => BridgeOptions.Parse([.. valid[..^1], "41@123"], testSwitchesAllowed: true));
+        Assert.Throws<ArgumentException>(() => BridgeOptions.Parse([.. valid, "--test-allow", "43@123"], testSwitchesAllowed: true));
+        Assert.Throws<ArgumentException>(() => BridgeOptions.Parse([.. valid.Where(arg => arg != "--test-commands")], testSwitchesAllowed: true));
+    }
+#endif
 
     [Fact]
     public void Dump_tools_and_write_tools_json_are_separate_runs() =>
@@ -184,6 +204,22 @@ public sealed class BridgeOptionsTests
     {
         Assert.Throws<ArgumentException>(() => BridgeOptions.Parse(args, testSwitchesAllowed: true));
         Assert.False(string.IsNullOrEmpty(why));
+    }
+
+    [Fact]
+    public void A_generation_reservation_requires_one_start_time_and_one_test_slot()
+    {
+        string[] valid = ["--test-allow", "42@123", "--test-slots", "2", "--test-slot-sw-pid", "test-1=42"];
+        var config = BridgeConfig.ForProduct(BridgeOptions.Parse(valid, testSwitchesAllowed: true), new MemoryLog());
+        using var knowledge = config.Knowledge;
+        Assert.Equal(new Core.Ipc.InstanceRef(42, new DateTimeOffset(123, TimeSpan.Zero)), config.TestSlots[0].ReservedInstance);
+        Assert.Null(config.TestSlots[1].ReservedInstance);
+        var ambiguous = Assert.Throws<ArgumentException>(() => BridgeOptions.Parse(
+            [.. valid, "--test-allow", "42@124"], testSwitchesAllowed: true));
+        Assert.Contains("single --test-allow generation", ambiguous.Message, StringComparison.Ordinal);
+        var shared = Assert.Throws<ArgumentException>(() => BridgeOptions.Parse(
+            [.. valid, "--test-slot-sw-pid", "test-2=42"], testSwitchesAllowed: true));
+        Assert.Contains("reserved by only one slot", shared.Message, StringComparison.Ordinal);
     }
 
     [Theory]

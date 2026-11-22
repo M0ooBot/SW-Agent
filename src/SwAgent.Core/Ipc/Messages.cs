@@ -18,6 +18,8 @@ namespace SwAgent.Core.Ipc;
 [JsonDerivedType(typeof(RecoveryMessage), "recovery")]
 [JsonDerivedType(typeof(RunMessage), "run")]
 [JsonDerivedType(typeof(CancelMessage), "cancel")]
+[JsonDerivedType(typeof(HoldOffEndMessage), "holdoff.end")]
+[JsonDerivedType(typeof(HoldOffStateMessage), "holdoff.state")]
 [JsonDerivedType(typeof(PhaseMessage), "phase")]
 [JsonDerivedType(typeof(ResultMessage), "result")]
 [JsonDerivedType(typeof(ShutdownMessage), "shutdown")]
@@ -27,6 +29,12 @@ namespace SwAgent.Core.Ipc;
 [JsonDerivedType(typeof(InstancesMessage), "instances")]
 [JsonDerivedType(typeof(SelectionMessage), "selection")]
 [JsonDerivedType(typeof(SelectionResultMessage), "selectionResult")]
+[JsonDerivedType(typeof(WriteBoundaryRequest), "writeBoundary")]
+[JsonDerivedType(typeof(WriteBoundaryAck), "writeBoundaryAck")]
+[JsonDerivedType(typeof(ServiceSubmitMessage), "service.submit")]
+[JsonDerivedType(typeof(ServicePollMessage), "service.poll")]
+[JsonDerivedType(typeof(ServiceCancelMessage), "service.cancel")]
+[JsonDerivedType(typeof(ServiceReplyMessage), "service.reply")]
 public abstract record IpcMessage
 {
     /// <summary>Checks what JSON cannot: defined enum values, fields that belong together.</summary>
@@ -39,13 +47,20 @@ public abstract record IpcMessage
 /// <summary>Worker → bridge: started, Roslyn warm, journal replayed; carries the connection state.</summary>
 /// <param name="KitVersion">The <c>SwAgent.Kit</c> version the worker runs.</param>
 /// <param name="State">The SolidWorks connection state.</param>
-public sealed record ReadyMessage(string KitVersion, ConnectionState State) : IpcMessage
+/// <param name="WriteCapabilities">Executable write routes, or null for a read-only worker.</param>
+public sealed record ReadyMessage(string KitVersion, ConnectionState State, IReadOnlyList<string>? WriteCapabilities = null) : IpcMessage
 {
+    // Independent worker routes can be advertised together. Bound this low-volume handshake
+    // to 4,096 capability characters before JSON encoding, well below the frame budget.
+    private const int MaxWriteCapabilities = 64;
+
     /// <inheritdoc/>
     public override void Validate()
     {
         Wire.Require(!string.IsNullOrWhiteSpace(KitVersion), "ready: kitVersion is empty.");
         Wire.Defined(State, "ready.state");
+        Wire.Require(WriteCapabilities is null || WriteCapabilities.Count <= MaxWriteCapabilities &&
+            WriteCapabilities.All(capability => capability is { Length: > 0 and <= 64 }), "ready: invalid write capabilities.");
     }
 }
 
@@ -181,6 +196,27 @@ public sealed record CancelMessage(JobId JobId) : IpcMessage
 {
     /// <inheritdoc/>
     public override void Validate() => Wire.Assigned(JobId, "cancel");
+}
+
+/// <summary>Bridge → worker: release this job's input hold-off without cancelling the job.</summary>
+public sealed record HoldOffEndMessage(JobId JobId) : IpcMessage
+{
+    /// <inheritdoc/>
+    public override void Validate() => Wire.Assigned(JobId, "holdoff.end");
+}
+
+/// <summary>Worker → bridge: this job put on or removed its input hold-off.</summary>
+public sealed record HoldOffStateMessage(JobId JobId, string State, int SecondsLeft, string? Reason = null) : IpcMessage
+{
+    /// <inheritdoc/>
+    public override void Validate()
+    {
+        Wire.Assigned(JobId, "holdoff.state");
+        Wire.Require(State is "on" or "off", "holdoff.state: state must be on or off.");
+        Wire.Require(State == "on" ? Reason is null && SecondsLeft > 0 :
+            !string.IsNullOrWhiteSpace(Reason) && Reason.Length <= 64 && SecondsLeft >= 0,
+            "holdoff.state: invalid reason or secondsLeft.");
+    }
 }
 
 /// <summary>Worker → bridge: the job entered a phase (deadline accounting).</summary>
@@ -603,6 +639,10 @@ public enum JobPhase
     [JsonStringEnumMemberName("preflighting")]
     Preflighting,
 
+    /// <summary>Capturing the durable backups before an approved mutation.</summary>
+    [JsonStringEnumMemberName("backing-up")]
+    BackingUp,
+
     /// <summary>Executing a verified script callback.</summary>
     [JsonStringEnumMemberName("acting")]
     Acting,
@@ -610,6 +650,10 @@ public enum JobPhase
     /// <summary>The script returned and verification is in progress.</summary>
     [JsonStringEnumMemberName("verifying")]
     Verifying,
+
+    /// <summary>Recovering the prior state after an interrupted restore.</summary>
+    [JsonStringEnumMemberName("compensating")]
+    Compensating,
 }
 
 /// <summary>A SolidWorks document type, as the bridge sees it.</summary>

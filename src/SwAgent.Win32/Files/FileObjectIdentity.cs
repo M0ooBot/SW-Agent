@@ -8,12 +8,25 @@ namespace SwAgent.Win32.Files;
 public readonly record struct FileObjectIdentity(ulong Volume, ulong Low, ulong High)
 {
     /// <summary>Read the file identity without modifying the file or following a reparse point.</summary>
-    public static unsafe FileObjectIdentity Read(string path)
+    public static FileObjectIdentity Read(string path) => Read(path, directory: false);
+
+    /// <summary>Read an ordinary directory's identity without following a reparse point.</summary>
+    public static FileObjectIdentity ReadDirectory(string path) => Read(path, directory: true);
+
+    /// <summary>Reads the identity of a file held for a primary-data-only backup and rejects additional streams.</summary>
+    public static FileObjectIdentity ReadSingleStream(Microsoft.Win32.SafeHandles.SafeFileHandle handle)
+    {
+        ArgumentNullException.ThrowIfNull(handle);
+        RequireSingleDataStream(handle);
+        return OutputIdentity(handle);
+    }
+
+    private static unsafe FileObjectIdentity Read(string path, bool directory)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
         if (!Path.IsPathFullyQualified(path) || !char.IsAsciiLetter(path[0]) || path[1] != ':')
             throw new IOException("A fully qualified local file path is required.");
-        using var handle = OpenOrdinaryFile(path, reserveOplock: false);
+        using var handle = directory ? OpenOrdinaryDirectory(path) : OpenOrdinaryFile(path, reserveOplock: false);
         if (!GetFileInformationByHandleEx(handle, FileIdInfo, out var id, (uint)sizeof(FileId)))
             throw new Win32Exception(Marshal.GetLastPInvokeError());
         if (id == default)

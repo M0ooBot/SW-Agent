@@ -33,10 +33,10 @@ internal interface IWindowSource
 }
 
 /// <summary>The real <see cref="IWindowSource"/>.</summary>
-internal sealed class Win32WindowSource : IWindowSource
+internal sealed class Win32WindowSource(PrivateDesktop? desktop = null) : IWindowSource
 {
     /// <inheritdoc/>
-    public IReadOnlyList<TopWindow> TopLevel() => WindowSnapshot.TopLevel();
+    public IReadOnlyList<TopWindow> TopLevel() => desktop?.Windows() ?? WindowSnapshot.TopLevel();
 
     /// <inheritdoc/>
     public string Caption(nint hwnd) => WindowSnapshot.Caption(hwnd);

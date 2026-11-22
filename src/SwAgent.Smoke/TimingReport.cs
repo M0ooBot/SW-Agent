@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using SwAgent.Core;
 
 namespace SwAgent.Smoke;
 
@@ -30,6 +31,10 @@ internal static class TimingReport
     public static int Run(string logsDir, int slowest)
     {
         var files = Directory.Exists(logsDir) ? Directory.GetFiles(logsDir, "timing-*.jsonl").Order(StringComparer.Ordinal).ToList() : [];
+        var flagDir = Path.Combine(logsDir, DataRoot.DirectComFlagsFolderName);
+        var warnings = Directory.Exists(flagDir) ? Directory.EnumerateFiles(flagDir, "*.json").Count() : 0;
+        if (warnings != 0)
+            Console.WriteLine($"Direct SolidWorks COM warnings: {warnings}");
         if (files.Count == 0)
         {
             Console.Error.WriteLine($"No timing log in {logsDir} (timing-<date>.jsonl, written by the bridge).");

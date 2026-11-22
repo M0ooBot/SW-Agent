@@ -4,6 +4,7 @@ using SwAgent.Bridge.Knowledge;
 using SwAgent.Bridge.Mcp;
 using SwAgent.Bridge.Tests.Support;
 using SwAgent.Core.Ipc;
+using SwAgent.Core.Jobs;
 using SwAgent.Tests.Shared;
 using Xunit;
 
@@ -21,6 +22,10 @@ public sealed class BridgeHostTests
         var tools = await client.Mcp.ListToolsAsync(cancellationToken: TestContext.Current.CancellationToken);
         Assert.Equal(ToolCatalog.ForBridge(includeTestSleep: true).List.Tools.Select(t => t.Name), tools.Select(t => t.Name));
         Assert.Equal(ToolCatalog.Instructions, client.Mcp.ServerInstructions);
+        var snippet = Assert.Single(tools, tool => tool.Name == "sw_run_snippet");
+        Assert.Contains("guarded closed-part STEP export", snippet.Description, StringComparison.Ordinal);
+        Assert.False(snippet.ProtocolTool.Annotations?.ReadOnlyHint);
+        Assert.True(snippet.ProtocolTool.Annotations?.DestructiveHint);
 
         await FakeWorkers.Until(() => bridge.Host.Supervisor.Snapshot().Status is not null, TimeSpan.FromSeconds(10), "the status");
         var (status, isError) = await client.CallAsync("sw_status");
@@ -42,18 +47,22 @@ public sealed class BridgeHostTests
         // SPEC/01 §14 item 7, scaled: a job much longer than the client's per-call timeout.
         await using var bridge = await BridgeUnderTest.StartAsync(inlineWindow: TimeSpan.FromMilliseconds(500));
         await using var client = await bridge.ConnectAsync();
-        var clientTimeout = TimeSpan.FromSeconds(3);
+        var initialClientTimeout = TimeSpan.FromSeconds(3);
 
         var clock = Stopwatch.StartNew();
-        var (pending, _) = await client.CallAsync("test_sleep", new { seconds = 5 }, clientTimeout);
+        var (pending, _) = await client.CallAsync("test_sleep", new { seconds = 5 }, initialClientTimeout);
         Assert.True(pending["pending"]!.GetValue<bool>());
         Assert.Equal("running", pending["stage"]!.GetValue<string>());
         var id = pending["id"]!.GetValue<string>();
 
+        // Subsequent polls check completion and retention, not the initial client timeout.
+        var finishBy = clock.Elapsed + TimeSpan.FromSeconds(15);
         JsonObject final;
         do
         {
-            (final, _) = await client.CallAsync("sw_change", new { id, waitSeconds = 1 }, clientTimeout);
+            var remaining = finishBy - clock.Elapsed;
+            Assert.True(remaining > TimeSpan.Zero, "The job never reached a final result through sw_change.");
+            (final, _) = await client.CallAsync("sw_change", new { id, waitSeconds = 1 }, remaining);
         }
         while (final["pending"] is not null);
         Assert.True(final["ok"]!.GetValue<bool>(), final.ToJsonString());
@@ -72,21 +81,42 @@ public sealed class BridgeHostTests
         await using var first = await bridge.ConnectAsync();
         await using var second = await bridge.ConnectAsync();
 
-        var (pending, _) = await first.CallAsync("test_sleep", new { seconds = 4 });
+        var (pending, submitError) = await first.CallAsync("sw_query", new { code = "holdoff" });
+        Assert.False(submitError, pending.ToJsonString());
         Assert.True(pending["pending"]!.GetValue<bool>());
+        Assert.True(JobId.TryParse(pending["id"]?.GetValue<string>(), out var job));
+        string? generation = null;
+        await FakeWorkers.Until(() =>
+        {
+            var running = bridge.Host.Supervisor.Snapshot();
+            if (running.RunningJob != job || running.HoldOffDeadline is null)
+                return false;
+            generation = running.WorkerGeneration;
+            return generation is not null;
+        }, TimeSpan.FromSeconds(10), "the first worker entering its input hold");
 
-        var clock = Stopwatch.StartNew();
-        var (search, searchError) = await second.CallAsync("db_search", new { query = "fillet" });
-        Assert.False(searchError, search.ToJsonString());
-        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(1), $"db_search took {clock.Elapsed}");
+        bool released;
+        try
+        {
+            var clock = Stopwatch.StartNew();
+            var (search, searchError) = await second.CallAsync("db_search", new { query = "fillet" });
+            Assert.False(searchError, search.ToJsonString());
+            Assert.True(clock.Elapsed < TimeSpan.FromSeconds(1), $"db_search took {clock.Elapsed}");
 
-        var (busy, busyError) = await second.CallAsync("sw_feature_tree", new { file = "C:\\a.sldprt" });
-        Assert.True(busyError);
-        Assert.Equal("sw_busy", busy["error"]!["code"]!.GetValue<string>());
-        Assert.Contains("test_sleep", busy["error"]!["what"]!.GetValue<string>(), StringComparison.Ordinal);
+            var (busy, busyError) = await second.CallAsync("sw_feature_tree", new { file = "C:\\a.sldprt" });
+            Assert.True(busyError, busy.ToJsonString());
+            Assert.Equal("sw_busy", busy["error"]!["code"]!.GetValue<string>());
+            Assert.Contains("sw_query", busy["error"]!["what"]!.GetValue<string>(), StringComparison.Ordinal);
+        }
+        finally
+        {
+            released = await bridge.Host.Supervisor.ReleaseInputAsync(job, generation!);
+        }
+        Assert.True(released);
 
-        var (done, _) = await first.CallAsync("sw_change", new { id = pending["id"]!.GetValue<string>(), waitSeconds = 20 });
-        Assert.Equal("slept 4 s", done["summary"]!.GetValue<string>());
+        var (done, doneError) = await first.CallAsync("sw_change", new { id = job.Value, waitSeconds = 20 });
+        Assert.False(doneError, done.ToJsonString());
+        Assert.Equal("job continued after release", done["value"]!.GetValue<string>());
         var (tree, treeError) = await second.CallAsync("sw_feature_tree", new { file = "C:\\a.sldprt" });
         Assert.False(treeError, tree.ToJsonString());
         Assert.Equal(3, tree["rows"]!.AsArray().Count);
@@ -216,6 +246,23 @@ public sealed class BridgeHostTests
         bridge.Knowledge.Switch(KnowledgePackage.Load(rolledBack.WriteFolder(Path.Combine(bridge.DataRoot.Root, "previous"))));
         var (after, _) = await client.CallAsync("kit_help");
         Assert.Contains($"Database entry `{Id}` (status unknown).", after["text"]!.GetValue<string>(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Kit_help_reports_the_required_grant_for_journaled_preferences()
+    {
+        const string KitXml = """
+            <doc><members>
+            <member name="T:SwAgent.Kit.Prefs"><summary>Temporary application preferences.</summary></member>
+            <member name="M:SwAgent.Kit.Prefs.With(SolidWorks.Interop.swconst.swUserPreferenceIntegerValue_e,System.Int32,System.Action)"><summary>Runs under the temporary value and restores the original.</summary></member>
+            </members></doc>
+            """;
+        await using var bridge = await BridgeUnderTest.StartAsync(kitXml: KitXml);
+        await using var client = await bridge.ConnectAsync();
+        var (report, _) = await client.CallAsync("kit_help", new { name = "Kit.Prefs.With" });
+        var text = report["text"]!.GetValue<string>();
+        Assert.Contains("with an approved preference grant", text, StringComparison.Ordinal);
+        Assert.Contains("restores the original", text, StringComparison.Ordinal);
     }
 
     [Fact]

@@ -34,6 +34,10 @@ internal sealed record StatusView(
 
     /// <summary>The knowledge update waiting for review, or null.</summary>
     public string? KnowledgePending { get; init; }
+
+    public HeldWrite? WriteChange { get; init; }
+
+    public HeldWrite? StudyWriteChange { get; init; }
 }
 
 /// <summary>
@@ -152,6 +156,16 @@ internal sealed class StatusFile : IDisposable
         var status = slot.Status;
         var active = status?.ActiveDocument;
         var running = view.Running;
+        var runningFields = view.Stopped || running is null ? null : new JsonObject
+        {
+            ["id"] = running.Id.Value,
+            ["tool"] = running.Request.Tool,
+            ["stage"] = running.Stage.ToWire(),
+            ["since"] = Time(running.DispatchedAt ?? running.CreatedAt),
+            ["session"] = running.Request.SessionId,
+        };
+        if (runningFields is not null && running?.Request.Service is { } service)
+            runningFields["service"] = service.ToJson();
         return new JsonObject
         {
             ["schema"] = 1,
@@ -180,14 +194,9 @@ internal sealed class StatusFile : IDisposable
                 ["configuration"] = active.Configuration,
             },
             ["openDocuments"] = view.Stopped ? null : status?.OpenDocuments,
-            ["running"] = view.Stopped || running is null ? null : new JsonObject
-            {
-                ["id"] = running.Id.Value,
-                ["tool"] = running.Request.Tool,
-                ["stage"] = running.Stage.ToWire(),
-                ["since"] = Time(running.DispatchedAt ?? running.CreatedAt),
-                ["session"] = running.Request.SessionId,
-            },
+            ["writeChange"] = view.WriteChange?.ToJson(),
+            ["studyWriteChange"] = view.StudyWriteChange?.ToJson(),
+            ["running"] = runningFields,
             ["pendingConfirmation"] = null,
             ["currentWrite"] = null,
             ["lastCallAt"] = view.LastCallAt is { } last ? Time(last) : null,

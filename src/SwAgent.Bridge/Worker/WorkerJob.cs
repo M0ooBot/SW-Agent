@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using SwAgent.Core.Processes;
 
 namespace SwAgent.Bridge.Worker;
@@ -24,6 +25,8 @@ internal sealed class WorkerJob : IProcessJob, IDisposable
 
     /// <inheritdoc/>
     public void Assign(Process process) => _job.Assign(process);
+
+    internal T UseLaunchHandle<T>(Func<SafeHandle, T> launch) => _job.UseLaunchHandle(launch);
 
     /// <summary>Closes the job: every process still in it ends.</summary>
     public void Dispose() => _job.Dispose();

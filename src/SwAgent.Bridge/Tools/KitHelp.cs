@@ -25,7 +25,8 @@ internal sealed partial class KitHelp(string xmlPath, IPathSystem? drives)
         "SwAgent.Kit.Read", "SwAgent.DocInfo", "SwAgent.RefInfo", "SwAgent.FeatureInfo", "SwAgent.PropInfo",
         "SwAgent.ConfigInfo", "SwAgent.MassPropertiesInfo", "SwAgent.BoundingBoxInfo", "SwAgent.PointMetres",
         "SwAgent.DocType", "SwAgent.Traverse", "SwAgent.SwPath",
-        "SwAgent.Kit.Docs", "SwAgent.Kit.Features", "SwAgent.Kit.Select",
+        "SwAgent.Kit", "SwAgent.Kit.Docs", "SwAgent.Kit.Features", "SwAgent.Kit.Select", "SwAgent.Kit.Prefs",
+        "SwAgent.ClosedPartEditor",
     ];
 
     private readonly Lazy<Reference?> _reference = new(() => Load(xmlPath), LazyThreadSafetyMode.ExecutionAndPublication);
@@ -85,7 +86,8 @@ internal sealed partial class KitHelp(string xmlPath, IPathSystem? drives)
             return null;
         try
         {
-            var document = XDocument.Load(path);
+            using var input = File.OpenRead(path);
+            var document = XDocument.Load(input);
             var members = document.Root?.Element("members")?.Elements("member") ?? [];
             var entries = members
                 .Select(m => (Id: (string?)m.Attribute("name") ?? "", Element: m))
@@ -158,6 +160,8 @@ internal sealed partial class KitHelp(string xmlPath, IPathSystem? drives)
             Summary = Text(element.Element("summary"));
             Returns = Text(element.Element("returns"));
             DatabaseId = (string?)element.Element("entry")?.Attribute("id");
+            ScriptId = (string?)element.Element("packaged-script")?.Attribute("id");
+            ScriptEntry = (string?)element.Element("packaged-script")?.Attribute("entry");
             Parameters = [.. element.Elements("param").Select(p => ((string?)p.Attribute("name") ?? "", Text(p)))];
             Signature = Kind switch
             {
@@ -185,9 +189,22 @@ internal sealed partial class KitHelp(string xmlPath, IPathSystem? drives)
 
         private string? DatabaseId { get; }
 
-        public string Availability => TypeName is "SwAgent.Kit.Docs" or "SwAgent.Kit.Features" or "SwAgent.Kit.Select"
-            ? "Available in full-API calls."
-            : "Available in sw_query and full-API calls.";
+        private string? ScriptId { get; }
+
+        private string? ScriptEntry { get; }
+
+        public string Availability => FullName is "SwAgent.Kit.Batch" or "SwAgent.Kit.Docs.EditClosedPart" or "SwAgent.Kit.Docs.Save" or
+            "SwAgent.Kit.Features.SetDrivingDimension" or "SwAgent.Kit.Features.Rename" or "SwAgent.Kit.Features.GroupInFolder" or
+            "SwAgent.ClosedPartEditor"
+            ? "Available in full-API calls with an approved closed-part edit grant."
+            : ScriptId is { } scriptId
+                ? $"Available only to the approved {scriptId} package script."
+                : TypeName switch
+            {
+                "SwAgent.Kit.Prefs" => "Available in full-API calls with an approved preference grant.",
+                "SwAgent.Kit.Docs" or "SwAgent.Kit.Features" or "SwAgent.Kit.Select" => "Available in full-API calls.",
+                _ => "Available in sw_query and full-API calls.",
+            };
 
         public string? Status(KnowledgePackage? package)
         {
@@ -199,6 +216,17 @@ internal sealed partial class KitHelp(string xmlPath, IPathSystem? drives)
                 return prefix + " (status unknown).";
 
             var source = entry.Language.Count == 0 ? "entry" : string.Join(", ", entry.Language);
+            if (ScriptId is { } id)
+            {
+                var umbrella = $"{prefix} (package {package.Version}): {source}: {FormatStatus(entry.Status, entry.Majors)}.";
+                if (package.Scripts.FirstOrDefault(script => script.Id == id) is not { } script)
+                    return $"{umbrella} Packaged script `{id}` is unavailable in this package.";
+                var scriptStatus = $"Packaged script `{id}`: {FormatStatus(script.Status, script.Majors)}.";
+                var scope = ScriptEntry is { } scriptEntry && package.FindEntry(scriptEntry) is not null
+                    ? $" Scope and parameters: database entry `{scriptEntry}`."
+                    : "";
+                return $"{umbrella} {scriptStatus}{scope}";
+            }
             var languages = entry.Recipe is { } recipe
                 ? $"C# recipe: {FormatStatus(recipe.Status, recipe.Majors)}"
                 : "C# recipe: status unknown";
