@@ -181,6 +181,7 @@ $script:summary = New-Object System.Collections.Generic.List[string]
 . (Join-Path $PSScriptRoot 'lib\install.ps1')
 . (Join-Path $PSScriptRoot 'lib\task.ps1')
 . (Join-Path $PSScriptRoot 'lib\codex.ps1')
+. (Join-Path $PSScriptRoot 'lib\claude.ps1')
 $userSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $taskName = Get-BridgeTaskName $userSid $Instance
 
@@ -234,16 +235,6 @@ function Test-MsvcLinker {
         if ($path -and (Test-Path -LiteralPath (Join-Path $path 'VC\Auxiliary\Build\vcvarsall.bat'))) { return $true }
     }
     $false
-}
-
-function Find-WindowsClaude {
-    $candidates = @(Join-Path $env:USERPROFILE '.local\bin\claude.exe')
-    $candidates += @(Get-Command claude -CommandType Application -ErrorAction SilentlyContinue | ForEach-Object { $_.Source })
-    $candidates += @(Join-Path $env:APPDATA 'npm\claude.cmd')
-    foreach ($candidate in $candidates) {
-        if ($candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf)) { return $candidate }
-    }
-    $null
 }
 
 # ---------------------------------------------------------------- the running bridge
@@ -328,69 +319,14 @@ function Publish-Shim([string] $Staging) {
 
 # One local marketplace (SPEC/01 section 10): plugin\common plus plugin\<side>, with the command
 # lines, names and version filled in.
-# The claude CLI of one side: @{ Name; Exe; Environment } on Windows, @{ Name; Distro; Prefix } in
-# WSL (Prefix: the helper and its options); Dir is the side's path of its marketplace.
-function Invoke-Claude($Side, [string[]] $Arguments) {
-    $result = if ($Side.Contains('Distro')) {
-        Invoke-Wsl $Side.Distro ($Side.Prefix + @('claude') + $Arguments)
-    }
-    else {
-        Invoke-Process -FilePath $Side.Exe -Arguments $Arguments -Environment $Side.Environment
-    }
-    if ($result.ExitCode -ne 0) {
-        throw "$($Side.Name): 'claude $($Arguments -join ' ')' failed (exit $($result.ExitCode)): $(Format-ProcessOutput $result)"
-    }
-    $result
-}
-
-function Test-SameMarketplacePath($Side, [string] $Listed) {
-    if ($Side.Contains('Distro')) { return $Listed.TrimEnd('/') -ceq $Side.Dir }
-    [string]::Equals([System.IO.Path]::GetFullPath($Listed).TrimEnd('\'), $Side.Dir.TrimEnd('\'), [System.StringComparison]::OrdinalIgnoreCase)
-}
-
-# Registers the side's marketplace and installs the plugin from it, through its claude CLI.
 function Register-ClaudePlugin($Side) {
     try {
-        Register-Plugin $Side
+        $message = Install-ClaudePlugin $Side $marketplaceName $pluginId -ReplaceOtherSource
+        Write-Note "$($Side.Name): $message"
+        $script:summary.Add("$($Side.Name): $message")
     }
     catch {
         Add-InstallWarning "$($Side.Name): Claude Code plugin registration failed: $($_.Exception.Message)"
-    }
-}
-
-function Register-Plugin($Side) {
-    $name = $Side.Name
-    $dir = $Side.Dir
-    $generation = Get-ClaudeGenerationName $Side.WindowsDir
-    foreach ($path in @($dir, "$dir/$generation")) {
-        $validation = Invoke-Claude $Side @('plugin', 'validate', $path)
-        Write-Note "${name}: claude plugin validate ${path}: $(@((Format-ProcessOutput $validation) -split '\r?\n')[-1] -replace '^\W+', '')"
-    }
-
-    $marketplaces = @(ConvertFrom-JsonOutput (Invoke-Claude $Side @('plugin', 'marketplace', 'list', '--json')).StdOut 'claude plugin marketplace list --json')
-    $existing = @($marketplaces | Where-Object { $_.name -eq $marketplaceName })
-    if ($existing.Count -gt 0) {
-        $listedPath = if ($existing[0].PSObject.Properties['path']) { [string] $existing[0].path } else { '' }
-        if (-not $listedPath -or -not (Test-SameMarketplacePath $Side $listedPath)) {
-            Write-Note "${name}: marketplace $marketplaceName comes from '$listedPath'; adding it again from $dir."
-            Invoke-Claude $Side @('plugin', 'marketplace', 'remove', $marketplaceName) | Out-Null
-        }
-    }
-    Invoke-Claude $Side @('plugin', 'marketplace', 'add', $dir, '--scope', 'user') | Out-Null
-    Invoke-Claude $Side @('plugin', 'install', $pluginId, '--scope', 'user') | Out-Null
-
-    $installed = @(ConvertFrom-JsonOutput (Invoke-Claude $Side @('plugin', 'list', '--json')).StdOut 'claude plugin list --json')
-    $entry = @($installed | Where-Object { $_.id -eq $pluginId })
-    if ($entry.Count -eq 0) { throw "${name}: $pluginId is not listed after its install." }
-    $errors = @(if ($entry[0].PSObject.Properties['errors']) { $entry[0].errors })
-    if ($errors.Count -gt 0) { throw "${name}: $pluginId does not load: $($errors -join '; ')" }
-    $from = if ($entry[0].PSObject.Properties['readFromFolder']) { $entry[0].readFromFolder } else { $entry[0].installPath }
-    if ($entry[0].enabled) {
-        Write-Note "${name}: $pluginId is installed and enabled (it loads from $from)."
-        $script:summary.Add("${name}: plugin $pluginId installed and enabled")
-    }
-    else {
-        Add-InstallWarning "${name}: $pluginId is installed but disabled; 'claude plugin enable $pluginId' turns it on."
     }
 }
 
@@ -458,10 +394,15 @@ try {
     foreach ($path in $inTheWay) { Assert-OwnedOrMissing $path }
     $windowsMarketplace = Join-Path $pluginRoot 'windows'
     $wslMarketplace = Join-Path $pluginRoot 'wsl'
+    $configPath = Join-Path $pluginRoot 'generate.json'
+    $previous = if (Test-Path -LiteralPath $configPath) { Read-JsonFile $configPath }
+    $keepWsl = $previous -and $previous.PSObject.Properties['wsl'] -and $previous.wsl
+    $keepWindowsCodex = $previous -and $previous.PSObject.Properties['codexWindows'] -and $previous.codexWindows
+    $keepWslCodex = $previous -and $previous.PSObject.Properties['codexWsl'] -and $previous.codexWsl
     Assert-OwnedPluginSide $windowsMarketplace
-    if ($distros.Count -gt 0) { Assert-OwnedPluginSide $wslMarketplace }
-    if ($registerWindowsCodex) { Assert-OwnedPluginSide $codexWindows }
-    if ($registerWslCodex) { Assert-OwnedPluginSide $codexWsl }
+    if ($distros.Count -gt 0 -or $keepWsl) { Assert-OwnedPluginSide $wslMarketplace }
+    if ($registerWindowsCodex -or $keepWindowsCodex) { Assert-OwnedPluginSide $codexWindows }
+    if ($registerWslCodex -or $keepWslCodex) { Assert-OwnedPluginSide $codexWsl }
     New-Item -ItemType Directory -Path $workDir -Force | Out-Null
     $helperFile = Join-Path $workDir 'dev-install-wsl.sh'
     Write-TextFile $helperFile ([System.IO.File]::ReadAllText((Join-Path $PSScriptRoot 'dev-install-wsl.sh'), $Utf8NoBom))
@@ -526,10 +467,10 @@ try {
     Remove-LegacyKnowledgeClone $dataRoot
 
     Write-Step 'Generating local plugin marketplaces'
-    $hookRoot = $null
+    $hookRoot = if ($keepWsl) { $previous.wsl.dataRoot }
     if ($distros.Count -gt 0) {
         # One WSL Claude marketplace. Its hook uses the first path, with extension fallback elsewhere.
-        $hookRoot = $wslRoots[$distros[0]]
+        if (-not $hookRoot) { $hookRoot = $wslRoots[$distros[0]] }
         foreach ($distro in $distros) {
             if ($wslRoots[$distro] -cne $hookRoot) {
                 Add-InstallWarning "WSL distro '$distro' sees the data root at $($wslRoots[$distro]), not $hookRoot, so the Claude hook falls back to the extension check."
@@ -539,11 +480,11 @@ try {
     $codex = if ($registerWindowsCodex) { Find-WindowsCodex }
     $wslGeneration = if ($hookRoot) { [ordered] @{ dataRoot = $hookRoot } }
     New-Item -ItemType Directory -Path $pluginRoot -Force | Out-Null
-    Write-PluginGenerationConfig (Join-Path $pluginRoot 'generate.json') ([ordered] @{
+    Write-PluginGenerationConfig $configPath ([ordered] @{
         windows = $true
         wsl = $wslGeneration
-        codexWindows = $null -ne $codex
-        codexWsl = $registerWslCodex
+        codexWindows = $keepWindowsCodex -or $null -ne $codex
+        codexWsl = $keepWslCodex -or $registerWslCodex
     })
     $generationArgs = @('--generate-plugin')
     if ($Instance) { $generationArgs += @('--instance', $Instance) }

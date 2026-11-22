@@ -16,6 +16,8 @@ function Invoke-Process {
         [Parameter(Mandatory = $true)] [string] $FilePath,
         [string[]] $Arguments = @(),
         [hashtable] $Environment = @{},
+        [string] $WorkingDirectory,
+        [datetime] $Deadline = [datetime]::MaxValue,
         $InputText = $null  # untyped: a [string] parameter would turn null into ''
     )
     $utf8 = New-Object System.Text.UTF8Encoding($false)
@@ -23,12 +25,15 @@ function Invoke-Process {
     $psi.FileName = $FilePath
     $psi.Arguments = (@($Arguments | ForEach-Object { ConvertTo-CommandLineArgument $_ }) -join ' ')
     $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    if ($WorkingDirectory) { $psi.WorkingDirectory = $WorkingDirectory }
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
     $psi.RedirectStandardInput = $null -ne $InputText
     $psi.StandardOutputEncoding = $utf8
     $psi.StandardErrorEncoding = $utf8
     foreach ($name in $Environment.Keys) { $psi.EnvironmentVariables[$name] = [string] $Environment[$name] }
+    if ([datetime]::UtcNow -ge $Deadline) { throw "$FilePath did not start before the operation timed out." }
     $process = [System.Diagnostics.Process]::Start($psi)
     try {
         $stdout = $process.StandardOutput.ReadToEndAsync()
@@ -39,7 +44,19 @@ function Invoke-Process {
             try { $process.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length) } catch [System.IO.IOException] { }
             try { $process.StandardInput.Close() } catch [System.IO.IOException] { }
         }
-        $process.WaitForExit()
+        if ($Deadline -eq [datetime]::MaxValue) { $process.WaitForExit() }
+        else {
+            $milliseconds = [Math]::Max(0, ($Deadline - [datetime]::UtcNow).TotalMilliseconds)
+            if (-not $process.WaitForExit([int] $milliseconds)) {
+                try { $process.Kill() } catch [InvalidOperationException] { }
+                throw "$FilePath timed out. Retry this target to complete its registration."
+            }
+            # After exit, a descendant may still hold one of the inherited handles.
+            $milliseconds = [Math]::Max(0, ($Deadline - [datetime]::UtcNow).TotalMilliseconds)
+            if (-not [System.Threading.Tasks.Task]::WaitAll(@($stdout, $stderr), [int] $milliseconds)) {
+                throw "$FilePath timed out while closing its output."
+            }
+        }
         [pscustomobject]@{ ExitCode = $process.ExitCode; StdOut = $stdout.Result; StdErr = $stderr.Result }
     }
     finally {
@@ -53,9 +70,10 @@ function Invoke-Wsl {
     param(
         [Parameter(Mandatory = $true)] [string] $Distro,
         [Parameter(Mandatory = $true)] [string[]] $Command,
+        [datetime] $Deadline = [datetime]::MaxValue,
         $InputText = $null  # untyped: a [string] parameter would turn null into ''
     )
-    Invoke-Process -FilePath 'wsl.exe' -Arguments (@('-d', $Distro, '--exec') + $Command) -Environment @{ WSL_UTF8 = '1' } -InputText $InputText
+    Invoke-Process -FilePath 'wsl.exe' -Arguments (@('-d', $Distro, '--exec') + $Command) -Environment @{ WSL_UTF8 = '1' } -Deadline $Deadline -InputText $InputText
 }
 
 # stdout and stderr of a result, trimmed, for messages.
