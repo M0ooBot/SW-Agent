@@ -37,6 +37,13 @@ internal sealed class ResultCut(string resultsDir, IPathSystem? drives, int capC
         if (!result.Ok || whole.Length <= cap)
             return result;
 
+        if (result.FitText is { } fitText)
+        {
+            var fitted = fitText(cap);
+            if (fitted.ToJsonString().Length <= cap)
+                return fitted;
+        }
+
         var body = result.ToJson();
         var summary = body["summary"]!.GetValue<string>();
         var fullPath = body["fullResultPath"]?.GetValue<string>() ?? WriteWhole(whole, fileName, caller);
