@@ -81,6 +81,18 @@ public sealed class ResultCutTests : IDisposable
     }
 
     [Fact]
+    public void An_oversized_summary_can_make_room_for_the_hint_without_losing_its_full_result()
+    {
+        var result = ToolResult.Success("Long summary. " + new string('x', 30_000));
+        var cut = Cut().Apply(result, "j_summary", CallerInfo.Windows, 19_900);
+        var json = cut.ToJson();
+        Assert.True(cut.ToJsonString().Length <= 19_900);
+        Assert.True(json["truncated"]!.GetValue<bool>());
+        Assert.StartsWith("Long summary.", json["summary"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.Equal(result.ToJsonString(), File.ReadAllText(json["fullResultPath"]!.GetValue<string>()));
+    }
+
+    [Fact]
     public void Failures_are_never_cut()
     {
         var failure = ToolResult.Failure(ErrorCode.QueryFailed, new string('z', 30_000));

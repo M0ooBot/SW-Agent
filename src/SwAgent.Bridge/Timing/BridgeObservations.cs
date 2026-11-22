@@ -11,6 +11,7 @@ internal sealed class BridgeObservations(TimeProvider time, TimingLog log)
     private static readonly TimeSpan TurnGap = TimeSpan.FromMinutes(2);
     private static readonly byte[] Newline = [(byte)'\n'];
     private readonly Lock _gate = new();
+    private readonly Lock _completionGate = new();
     private readonly string _id = Guid.NewGuid().ToString("N");
     private readonly MonitorEnvelope?[] _events = new MonitorEnvelope[Backlog];
     private readonly Queue<MonitorCall> _calls = new();
@@ -19,6 +20,7 @@ internal sealed class BridgeObservations(TimeProvider time, TimingLog log)
     private TaskCompletionSource _changed = NewSignal();
     private MonitorState _state = new([], [], [], 0, null);
     private long _sequence;
+    private long _nextTurnKey;
     private long? _lastTurnPrune;
 
     public event Action? Changed;
@@ -66,7 +68,7 @@ internal sealed class BridgeObservations(TimeProvider time, TimingLog log)
             {
                 if (!_turns.TryGetValue(session, out turn) ||
                     turn.Active == 0 && time.GetElapsedTime(turn.LastEnd, stamp) > TurnGap)
-                    _turns[session] = turn = new Turn((turn?.Number ?? 0) + 1, stamp);
+                    _turns[session] = turn = new Turn((turn?.Number ?? 0) + 1, stamp, ++_nextTurnKey);
                 else if (turn.Active == 0)
                     turn.IdleMs += (long)time.GetElapsedTime(turn.LastEnd, stamp).TotalMilliseconds;
                 turn.RetiredAt = null;
@@ -81,34 +83,46 @@ internal sealed class BridgeObservations(TimeProvider time, TimingLog log)
     }
 
     public IReadOnlyList<string> FinishCall(CallStart start, MonitorCall call, string? effect = null,
-        int? originalCharacters = null, Func<CallObservation, ObservedCallFlags>? observe = null)
+        int? originalCharacters = null, Func<CallObservation, ObservedCallFlags>? observe = null,
+        Func<IReadOnlyList<string>, int>? deliver = null)
     {
         ObservedCallFlags? detected;
-        lock (_gate)
+        lock (_completionGate)
         {
-            if (start.Turn is { } turn)
+            lock (_gate)
             {
-                var stamp = EndTurnCallLocked(start);
-                call = call with
+                if (start.Turn is { } turn)
                 {
-                    Turn = turn.Number,
-                    TurnElapsedMs = (long)time.GetElapsedTime(turn.Started, stamp).TotalMilliseconds,
-                    EstimatedIdleMs = turn.IdleMs,
-                };
-            }
-            call = call with { CallId = start.Id, OriginalResultCharacters = originalCharacters };
-            detected = observe?.Invoke(new CallObservation(call, effect, originalCharacters ?? call.ResultCharacters));
-            if (detected is { Flags.Count: > 0 })
-            {
-                call = call with { Flags = detected.Flags.Select(flag => flag.Code).ToArray() };
-                foreach (var flag in detected.Flags)
-                    RecordFlagLocked(flag with
+                    var stamp = EndTurnCallLocked(start);
+                    call = call with
                     {
-                        SessionId = call.Session, Tool = call.Tool, JobId = call.JobId, Slot = call.Slot, CallId = call.CallId, Turn = call.Turn,
-                    });
+                        Turn = turn.Number,
+                        TurnElapsedMs = (long)time.GetElapsedTime(turn.Started, stamp).TotalMilliseconds,
+                        EstimatedIdleMs = turn.IdleMs,
+                    };
+                }
+                call = call with { CallId = start.Id, OriginalResultCharacters = originalCharacters };
             }
-            Retain(_calls, call);
-            PublishLocked(NewEnvelope("call") with { Call = call });
+            detected = observe?.Invoke(new CallObservation(call, effect, originalCharacters ?? call.ResultCharacters, start.Turn?.Key));
+            if (deliver is not null)
+            {
+                var characters = deliver(detected?.Hints ?? []);
+                call = call with { ResultCharacters = characters, EstimatedTokens = (characters + 3) / 4 };
+            }
+            lock (_gate)
+            {
+                if (detected is { Flags.Count: > 0 })
+                {
+                    call = call with { Flags = detected.Flags.Select(flag => flag.Code).ToArray() };
+                    foreach (var flag in detected.Flags)
+                        RecordFlagLocked(flag with
+                        {
+                            SessionId = call.Session, Tool = call.Tool, JobId = call.JobId, Slot = call.Slot, CallId = call.CallId, Turn = call.Turn,
+                        });
+                }
+                Retain(_calls, call);
+                PublishLocked(NewEnvelope("call") with { Call = call });
+            }
         }
         log.Write(call);
         if (detected is { Flags.Count: > 0 })
@@ -138,6 +152,7 @@ internal sealed class BridgeObservations(TimeProvider time, TimingLog log)
     {
         lock (_gate)
             RecordFlagLocked(flag);
+        log.WriteFlag(flag);
         Changed?.Invoke();
     }
 
@@ -269,10 +284,11 @@ internal sealed class BridgeObservations(TimeProvider time, TimingLog log)
         public bool TurnEnded { get; set; }
     }
 
-    internal sealed class Turn(long number, long started)
+    internal sealed class Turn(long number, long started, long key)
     {
         public long Number { get; } = number;
         public long Started { get; } = started;
+        public long Key { get; } = key;
         public int Active { get; set; }
         public long IdleMs { get; set; }
         public long LastEnd { get; set; }

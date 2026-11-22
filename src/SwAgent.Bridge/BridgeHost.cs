@@ -36,6 +36,7 @@ internal sealed class BridgeHost : IAsyncDisposable
     private readonly WorkerJob? _job; // disposed last: it ends any worker still running
     private readonly KnowledgeService _knowledge;
     private readonly StatusFile _status;
+    private readonly MonitorFlagWatch _flagWatch;
     private readonly DialogReader _dialogReader; // one MTA thread for every slot's dialogs (SPEC/02 §5.2)
     private readonly int _pid = Environment.ProcessId;
     private readonly DateTimeOffset _processStart = ProcessStart();
@@ -96,6 +97,8 @@ internal sealed class BridgeHost : IAsyncDisposable
         Versions = versions;
         Sessions = new SessionRegistry(_log, config.Time, config.SessionGrace);
         Observations = new BridgeObservations(config.Time, new TimingLog(_dataRoot, _log));
+        var monitorSettings = MonitorSettings.Read(_dataRoot.MonitorJsonPath, _log);
+        var flags = new MonitorFlags(monitorSettings);
         Changes = new ChangeHistory(_dataRoot.ChangesDir, config.Time);
         StudyChanges = new ChangeHistory(_dataRoot.StudyChangesDir, config.Time);
         var serviceLedger = new ClientJobLedger(_dataRoot.ClientJobsDir, _log, Changes, StudyChanges);
@@ -126,6 +129,7 @@ internal sealed class BridgeHost : IAsyncDisposable
             Sessions = () => Sessions.ConnectedAgents,
             BridgeElevated = config.BridgeElevated,
             Observations = Observations,
+            ObserveCompletion = flags.OnCall,
             Time = config.Time,
             KnowledgeState = () => Knowledge.Status,
         });
@@ -135,6 +139,7 @@ internal sealed class BridgeHost : IAsyncDisposable
 
         // status.json follows the user slot, its running job and the sessions (SPEC/02 §12.2).
         _status = new StatusFile(_dataRoot.StatusJsonPath, StatusView, _log, config.Time);
+        _flagWatch = new MonitorFlagWatch(Observations, monitorSettings, _dataRoot, config.Time);
         Observations.Changed += _status.Changed;
         Changes.StatusChanged += ObserveChanged;
         StudyChanges.StatusChanged += ObserveChanged;
@@ -325,6 +330,7 @@ internal sealed class BridgeHost : IAsyncDisposable
 
     private async Task StopCoreAsync()
     {
+        _flagWatch.Dispose();
         Writes.StopWaiting();
         _log.Event("bridge.stop");
         await _stop.CancelAsync().ConfigureAwait(false);

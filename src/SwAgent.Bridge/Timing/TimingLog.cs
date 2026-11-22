@@ -61,12 +61,30 @@ internal sealed class TimingLog(DataRoot dataRoot, IBridgeLog log)
                 ["client"] = service.Client, ["studyId"] = service.StudyId,
                 ["initiatingSessionId"] = service.InitiatingSessionId, ["jobId"] = service.JobId,
             };
+        Append(record.Time, line);
+    }
+
+    public void WriteFlag(MonitorFlag flag) => Append(flag.Time, new JsonObject
+    {
+        ["kind"] = "flag",
+        ["time"] = flag.Time,
+        ["flag"] = flag.Code,
+        ["session"] = flag.SessionId,
+        ["tool"] = flag.Tool,
+        ["jobId"] = flag.JobId,
+        ["slot"] = flag.Slot,
+        ["client"] = flag.Client,
+        ["sourceId"] = flag.SourceId,
+    });
+
+    private void Append(DateTimeOffset time, JsonObject line)
+    {
         try
         {
             lock (_gate)
             {
                 Directory.CreateDirectory(dataRoot.LogsDir);
-                File.AppendAllText(dataRoot.TimingLogPath(DateOnly.FromDateTime(record.Time.LocalDateTime)), line.ToJsonString() + "\n", NoBom);
+                File.AppendAllText(dataRoot.TimingLogPath(DateOnly.FromDateTime(time.LocalDateTime)), line.ToJsonString() + "\n", NoBom);
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

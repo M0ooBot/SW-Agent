@@ -41,7 +41,8 @@ public sealed record MonitorCall(DateTimeOffset StartedAt, DateTimeOffset Time, 
 
 /// <summary>A measured observation surfaced as a flag.</summary>
 public sealed record MonitorFlag(string Code, DateTimeOffset Time, string? SessionId = null, string? Tool = null,
-    string? JobId = null, string? CallId = null, string? Message = null, string? Slot = null, long? Turn = null);
+    string? JobId = null, string? CallId = null, string? Message = null, string? Slot = null, long? Turn = null,
+    string? Client = null, string? SourceId = null);
 
 /// <summary>JSON metadata for the monitor pipe.</summary>
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]

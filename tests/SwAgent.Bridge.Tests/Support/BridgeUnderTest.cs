@@ -293,7 +293,7 @@ internal sealed class BridgeUnderTest : IAsyncDisposable
                 ? new Dictionary<string, object?>()
                 : JsonSerializer.Deserialize<Dictionary<string, object?>>(JsonSerializer.Serialize(arguments))!;
             var result = await mcp.CallToolAsync(tool, args, cancellationToken: limit.Token);
-            var text = Assert.IsType<TextContentBlock>(Assert.Single(result.Content)).Text;
+            var text = Assert.IsType<TextContentBlock>(result.Content[0]).Text;
             return (JsonNode.Parse(text)!.AsObject(), result.IsError == true);
         }
 
