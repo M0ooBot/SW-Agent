@@ -16,6 +16,7 @@ function Invoke-Process {
         [Parameter(Mandatory = $true)] [string] $FilePath,
         [string[]] $Arguments = @(),
         [hashtable] $Environment = @{},
+        [string] $WorkingDirectory,
         $InputText = $null  # untyped: a [string] parameter would turn null into ''
     )
     $utf8 = New-Object System.Text.UTF8Encoding($false)
@@ -23,6 +24,8 @@ function Invoke-Process {
     $psi.FileName = $FilePath
     $psi.Arguments = (@($Arguments | ForEach-Object { ConvertTo-CommandLineArgument $_ }) -join ' ')
     $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    if ($WorkingDirectory) { $psi.WorkingDirectory = $WorkingDirectory }
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
     $psi.RedirectStandardInput = $null -ne $InputText

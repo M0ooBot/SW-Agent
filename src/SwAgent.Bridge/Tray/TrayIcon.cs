@@ -96,6 +96,18 @@ internal sealed class TrayIcon : IDisposable
         menu.Items.Add(_knowledgeCheck);
         menu.Items.Add(_knowledgeRollback);
         menu.Items.Add(new ToolStripSeparator());
+        AgentSetupWindow? agentSetup = null;
+        menu.Items.Add(new ToolStripMenuItem("Agent setup…", null, (_, _) =>
+        {
+            if (agentSetup is not null)
+            {
+                _ = agentSetup.Activate();
+                return;
+            }
+            agentSetup = new AgentSetupWindow(instance);
+            agentSetup.Closed += (_, _) => agentSetup = null;
+            agentSetup.Show();
+        }));
         menu.Items.Add(new ToolStripMenuItem("Open data folder", null, (_, _) => OpenDataFolder()));
         _quitItem = new ToolStripMenuItem("Quit", null, (_, _) => _quit());
         menu.Items.Add(_quitItem);

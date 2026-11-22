@@ -16,30 +16,38 @@ function Find-WindowsCodex {
     }
 }
 
-function Register-CodexPlugin($Side, [string] $PluginId) {
-    $commands = @(
-        ,@('plugin', 'marketplace', 'add', $Side.Dir)
-        ,@('plugin', 'add', $PluginId, '--json')
-    )
-    foreach ($arguments in $commands) {
-        try {
-            $result = if ($Side['Distro']) {
-                Invoke-Wsl $Side.Distro ($Side.Prefix + @('codex') + $arguments)
-            }
-            else {
-                Invoke-Process -FilePath $Side.Exe -Arguments ($Side.Arguments + $arguments) -Environment $Side.Environment
-            }
-        }
-        catch {
-            Add-InstallWarning "$($Side.Name): could not run 'codex $($arguments -join ' ')': $($_.Exception.Message)"
-            return
-        }
-        if ($result.ExitCode -ne 0) {
-            Add-InstallWarning "$($Side.Name): 'codex $($arguments -join ' ')' failed (exit $($result.ExitCode)): $(Format-ProcessOutput $result)"
-            return
-        }
+function Invoke-Codex($Side, [string[]] $Arguments) {
+    $result = if ($Side['Distro']) {
+        Invoke-Wsl $Side.Distro ($Side.Prefix + @('codex') + $Arguments)
     }
-    $script:summary.Add("$($Side.Name) Codex: installed $PluginId. Open a new session and review the SW-Agent guard under /hooks.")
+    else {
+        Invoke-Process -FilePath $Side.Exe -Arguments ($Side.Arguments + $Arguments) -Environment $Side.Environment -WorkingDirectory $Side['WorkingDirectory']
+    }
+    if ($result.ExitCode -ne 0) {
+        throw "'codex $($Arguments -join ' ')' failed (exit $($result.ExitCode)): $(Format-ProcessOutput $result)"
+    }
+    $result
+}
+
+function Get-CodexMarketplace($Side, [string] $MarketplaceName) {
+    $list = ConvertFrom-JsonOutput (Invoke-Codex $Side @('plugin', 'marketplace', 'list', '--json')).StdOut 'codex plugin marketplace list --json'
+    $list.marketplaces | Where-Object { $_.name -ceq $MarketplaceName } | Select-Object -First 1
+}
+
+function Install-CodexPlugin($Side, [string] $PluginId, [bool] $AddMarketplace = $true) {
+    if ($AddMarketplace) { Invoke-Codex $Side @('plugin', 'marketplace', 'add', $Side.Dir) | Out-Null }
+    # Re-add also copies the current generation into the installed cache.
+    Invoke-Codex $Side @('plugin', 'add', $PluginId, '--json') | Out-Null
+}
+
+function Register-CodexPlugin($Side, [string] $PluginId) {
+    try {
+        Install-CodexPlugin $Side $PluginId
+        $script:summary.Add("$($Side.Name) Codex: installed $PluginId. Open a new session and review the SW-Agent guard under /hooks.")
+    }
+    catch {
+        Add-InstallWarning "$($Side.Name): $($_.Exception.Message)"
+    }
 }
 
 # A test run may use an empty directory or its own previous scratch home.

@@ -23,6 +23,12 @@ set -u
 
 die() { printf 'dev-install-wsl: %s\n' "$*" >&2; exit 1; }
 
+if [ "${1:-}" = "--workspace" ]; then
+  [ $# -ge 2 ] || die "--workspace needs a folder"
+  cd -- "$2" || die "cannot enter $2"
+  shift 2
+fi
+
 if [ "${1:-}" = "--codex-home" ]; then
   [ $# -ge 2 ] || die "--codex-home needs a folder"
   case $2 in /*) ;; *) die "--codex-home must be an absolute WSL path" ;; esac
@@ -81,7 +87,7 @@ check_launcher() {
   case $name in */*|""|.*) die "not a launcher name: $name" ;; esac
   target="$HOME/.local/bin/$name"
   if [ -e "$target" ] || [ -L "$target" ]; then
-    grep -q "^# SW-Agent's WSL launcher" "$target" 2>/dev/null ||
+    [ ! -L "$target" ] && [ -f "$target" ] && grep -q "^# SW-Agent's WSL launcher" "$target" 2>/dev/null ||
       die "$target exists and is not an SW-Agent launcher; move it away and run the install again"
   fi
   return 0
@@ -94,18 +100,43 @@ case $command in
     [ $# -eq 1 ] || die "check-launcher takes <name>"
     check_launcher "$1"
     ;;
-  install-launcher)
-    [ $# -eq 2 ] || die "install-launcher takes <file> <name>"
+  install-launcher|ensure-launcher)
+    expected=2
+    [ "$command" = ensure-launcher ] && expected=3
+    [ $# -eq "$expected" ] || die "invalid arguments for $command"
     source_file=$1
     check_launcher "$2"
     [ -f "$source_file" ] || die "no launcher at $source_file"
     bin_dir="$HOME/.local/bin"
     target="$bin_dir/$2"
+    receipt="$bin_dir/.$2.sw-agent.sha256"
     mkdir -p "$bin_dir" || die "cannot create $bin_dir"
-    temp="$bin_dir/.$2.new.$$"
-    cp "$source_file" "$temp" && chmod 755 "$temp" && mv -f "$temp" "$target" || {
-      rm -f "$temp"
-      die "cannot write $target"
+    if [ -e "$receipt" ] || [ -L "$receipt" ]; then
+      [ ! -L "$receipt" ] && [ -f "$receipt" ] || die "$receipt is not a regular file"
+    fi
+
+    hash_file() { sha256sum -- "$1" | cut -d' ' -f1; }
+    if [ "$command" = ensure-launcher ] && [ -f "$target" ]; then
+      if ! cmp -s "$source_file" "$target"; then
+        recorded=
+        if [ -f "$receipt" ] && [ ! -L "$receipt" ]; then
+          IFS= read -r recorded < "$receipt"
+        fi
+        # Earlier versions of dev-install record the exact launcher source in their cache.
+        current=$(hash_file "$target")
+        if [ -z "$current" ] || { [ "$recorded" != "$current" ] && ! cmp -s "$3" "$target"; }; then
+          die "$target differs from this installation's launcher"
+        fi
+      fi
+    fi
+
+    temp=$(mktemp "$bin_dir/.$2.new.XXXXXXXX") || die "cannot stage $target"
+    marker=$(mktemp "$bin_dir/.$2.receipt.XXXXXXXX") || { rm -f "$temp"; die "cannot stage $receipt"; }
+    hash=$(hash_file "$source_file")
+    [ -n "$hash" ] && printf '%s\n' "$hash" > "$marker" &&
+      cp "$source_file" "$temp" && chmod 755 "$temp" && mv -f "$temp" "$target" && mv -f "$marker" "$receipt" || {
+      rm -f "$temp" "$marker"
+      die "cannot write $target and its ownership receipt"
     }
     printf '%s\n' "$target"
     ;;
