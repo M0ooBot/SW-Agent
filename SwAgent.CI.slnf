@@ -6,6 +6,7 @@
       "src\\SwAgent.Bridge\\SwAgent.Bridge.csproj",
       "src\\SwAgent.Shim\\SwAgent.Shim.csproj",
       "src\\SwAgent.Win32\\SwAgent.Win32.csproj",
+      "src\\SwAgent.Monitor\\SwAgent.Monitor.csproj",
       "tests\\SwAgent.Core.Tests\\SwAgent.Core.Tests.csproj",
       "tests\\SwAgent.Bridge.Tests\\SwAgent.Bridge.Tests.csproj",
       "tests\\SwAgent.Shim.Tests\\SwAgent.Shim.Tests.csproj",
