@@ -166,7 +166,7 @@ public sealed class WriteConfirmationTests
         if (!supported)
         {
             var refusal = await Poll(owner, id, terminal: true);
-            Assert.Equal("bridge_unavailable", refusal["error"]!["code"]!.GetValue<string>());
+            Assert.Equal("preflight_failed", refusal["error"]!["code"]!.GetValue<string>());
             Assert.False(presenter.Shown.Task.IsCompleted);
             return;
         }

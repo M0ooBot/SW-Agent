@@ -1,17 +1,11 @@
-SW-Agent connects you to the SolidWorks running on your Windows desktop. Start with sw_status. Use sw_query with Kit.Read for reads, or sw_feature_tree and sw_references. See kit_help for the C# wrapper. Before writing SolidWorks API code, use db_search, db_entry, api_status and gotchas_for. Never read or edit native model files directly.
+SW-Agent connects you to the SolidWorks running on your Windows desktop. Start with sw_status. Use sw_query with Kit.Read, sw_feature_tree, or sw_references for reads. See kit_help for the C# wrapper. Consult db_search, db_entry, api_status and gotchas_for for API evidence. Access native models through SolidWorks.
 
-Use scripts_list for installed scripts and parameters. Compatible workers run read-only scripts, convert-step dry runs, and reviewed closed-file writes.
+When sw_status.writeCapabilities advertises agent-v1 for the intended route, use sw_run_snippet with synchronous C#, explicit targets and effects, writeContract "agent-v1", and recoveryPolicy "agent-managed" where authorized or "verified-only" when verified reversal is required. Use checked Kit boundaries for persistent saves and exports. Use sw_describe_document for a scoped documentRef and sw_checkpoint_document for a supported checked live copy. Check approval and recovery conditions for the attached worker. First native save requires tray approval and an explicit overwrite request for an occupied destination.
 
-For a writes-new-files STEP snippet, supply one independent saved part in targets, an existing outputFolder and one STEP filename in params.fileName. Use this body for export.
+Omitting negotiation keeps installed verified behavior. Use scripts_list for installed shortcuts. For a closed-part STEP export, supply one saved standalone part, an existing outputFolder and params.fileName. The supported body is:
 
     Kit.Docs.Export(ctx.Params.GetFiles("targets")[0], Path.Combine(ctx.Params.GetFolder("output"), ctx.Params.GetString("fileName")));
 
-On SolidWorks 2026 SP0, this body also exports an active saved part's unsaved geometry when GetSaveFlag is true. The part must be the only open document, writable and fully rebuilt, with one visible solid body, no sheet bodies or external references, and one configuration named Default. Export preserves the part and its saved file.
+The legacy 2026 SP0 open STEP route requires the sole open, active, rebuilt, writable, dirty standalone part with one visible solid, no sheet bodies or references, and one Default configuration. For legacy modifies-models, supply closed parts on the backup volume with params.dimension and params.metres, or params.feature and params.newName/params.folder.
 
-For an AP214 export from a closed part, set params.stepProtocol to 214 and wrap the export in Kit.Prefs.With(swUserPreferenceIntegerValue_e.swStepAP, 214, () => { ... });.
-
-For modifies-models, omit outputFolder. Supply closed parts on the backup volume, params.dimension and params.metres. For rename or grouping of one feature use params.feature with params.newName or params.folder. This body sets a dimension in each target.
-
-    foreach (var target in ctx.Params.GetFiles("targets")) { Kit.Docs.EditClosedPart(target, part => { using (Kit.Batch(part)) { Kit.Features.SetDrivingDimension(part, ctx.Params.GetString("dimension"), ctx.Params.GetNumber("metres")); } Kit.Docs.Save(part); }); }
-
-Snippets require approval and run trusted C#. Verification covers the approved files. Poll with sw_change(id), cancel with sw_cancel(id), or review a backup restore with sw_undo_change.
+Poll pending writes with sw_change(id). A matching requestKey recovers an agent-v1 change after acknowledgement loss. Inspect the existing outcome and live state before retrying. Use sw_undo_change to review an eligible backup restore and sw_cleanup_change to review selected owned artifacts.

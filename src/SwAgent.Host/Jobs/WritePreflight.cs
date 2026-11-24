@@ -39,11 +39,17 @@ internal static class WritePreflight
     internal static JsonObject Inspect(WritePreflightRequest request, AttachedInstance instance,
         string dataRoot, CancellationToken cancel) => Inspect(request, instance, dataRoot, verifyClosedDependencies: true, cancel);
 
-    internal static void RequireSplitOutputClosed(string path, AttachedInstance instance, CancellationToken cancel)
+    internal static JsonObject InspectAgentLiveExport(WritePreflightRequest request, AttachedInstance instance,
+        string dataRoot, string source, CancellationToken cancel) =>
+        InspectFile(request, instance, dataRoot, WriteOwnership.Capture(instance, cancel, observeUntitledParts: true), verifyClosedDependencies: true,
+            recursive: true, allowNativeClosure: false, cancel, source);
+
+    internal static void RequireSplitOutputClosed(string path, AttachedInstance instance, CancellationToken cancel,
+        bool observeUntitledParts = false)
     {
         var paths = new HashSet<string>(PathIdentity.Comparer) { path };
         var identities = File.Exists(path) ? new HashSet<FileObjectIdentity> { FileObjectIdentity.Read(path) } : [];
-        var ownership = WriteOwnership.Capture(instance, cancel);
+        var ownership = WriteOwnership.Capture(instance, cancel, observeUntitledParts: observeUntitledParts);
         RequireUnambiguousOwnership(InspectOwnership(ownership, paths, identities, output: null, cancel));
         RequireUnchangedOwnership(ownership, instance, cancel);
     }
@@ -69,12 +75,13 @@ internal static class WritePreflight
     }
 
     internal static JsonObject Inspect(WritePreflightRequest request, AttachedInstance instance,
-        string dataRoot, bool verifyClosedDependencies, CancellationToken cancel, bool recursive = true, bool allowNativeClosure = true)
+        string dataRoot, bool verifyClosedDependencies, CancellationToken cancel, bool recursive = true, bool allowNativeClosure = true,
+        bool observeUntitledParts = false)
     {
         var app = (ISldWorks)instance.App;
         if (InteractivePrecheck.FindBusy(app, instance.Pid) is { } busy)
             throw new BusyException($"SolidWorks cannot be inspected right now: {busy}");
-        var ownership = WriteOwnership.Capture(instance, cancel);
+        var ownership = WriteOwnership.Capture(instance, cancel, observeUntitledParts: observeUntitledParts);
         var liveSource = request.AllowLiveSource
             ? FindVisibleLiveSource(request, instance, ownership)
             : null;
@@ -268,7 +275,7 @@ internal static class WritePreflight
                 if (!matchedLiveSource && liveSource is not null && inventory.Pid == attachedPid && row.Path.Length != 0 &&
                     PathIdentity.Comparer.Equals(Resolve(row.Path), liveSource))
                     matchedLiveSource = true;
-                else
+                else if (inventory.StandaloneUntitledParts?.Contains(row) != true)
                     CheckLoaded(row.Path, row.Title, loadedBy: null, inventory.Pid);
             }
             foreach (var (held, holder) in inventory.References)
@@ -315,7 +322,8 @@ internal static class WritePreflight
 
     private static void RequireUnchangedOwnership(WriteOwnership before, AttachedInstance instance, CancellationToken cancel)
     {
-        if (!before.Matches(WriteOwnership.Capture(instance, cancel)))
+        if (!before.Matches(WriteOwnership.Capture(instance, cancel,
+            observeUntitledParts: before.Instances.Any(inventory => inventory.StandaloneUntitledParts is not null))))
             throw new IOException("The SolidWorks document or reference inventory changed during preflight.");
     }
 

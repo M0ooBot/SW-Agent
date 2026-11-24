@@ -1,8 +1,11 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using SwAgent.Bridge.Jobs;
 using SwAgent.Bridge.Tests.Support;
+using SwAgent.Bridge.Tools;
 using SwAgent.Bridge.Worker;
 using SwAgent.Core.Ipc;
+using SwAgent.Core;
 using Xunit;
 
 namespace SwAgent.Bridge.Tests;
@@ -161,7 +164,8 @@ public sealed class WriteAdmissionTests
         var (answer, _) = await client.CallAsync("sw_run_snippet", Export(slow: false));
         if (answer["pending"] is not null)
             answer = await PollFinal(client, answer["id"]!.GetValue<string>());
-        Assert.Equal("bridge_unavailable", Code(answer));
+        Assert.Equal("preflight_failed", Code(answer));
+        Assert.Equal("capability", answer["diagnostic"]!["kind"]!.GetValue<string>());
         Assert.NotNull(answer["preflight"]);
         var saved = bridge.Host.Changes.Find(answer["changeId"]!.GetValue<string>())!;
         Assert.Equal("throw new InvalidOperationException();", saved.Request.GetProperty("original").GetProperty("code").GetString());
@@ -169,6 +173,439 @@ public sealed class WriteAdmissionTests
         Assert.DoesNotContain(saved.Stages, step => step.Stage == ChangeStage.Acting);
         Assert.False(saved.UndoAvailable);
     }
+
+    [Fact]
+    public async Task Negotiated_request_key_recovers_the_original_change_after_acknowledgement_loss()
+    {
+        using var folder = new TempFolder();
+        var setup = AgentSetup("ack-loss") with
+        {
+            ExistingDataRoot = new DataRoot(folder.Path),
+            InlineWindow = TimeSpan.FromSeconds(8),
+        };
+        var request = AgentEdit("loss-1");
+        string id;
+        await using (var bridge = await Ready(setup))
+        {
+            await using (var owner = await bridge.ConnectAsync())
+            {
+                var (status, _) = await owner.CallAsync("sw_status");
+                Assert.Contains("agent-v1", status["writeCapabilities"]!["acceptedContracts"]!
+                    .AsArray().Select(contract => contract!.GetValue<string>()));
+                var arguments = JsonSerializer.Deserialize<Dictionary<string, object?>>(JsonSerializer.Serialize(request))!;
+                using var lostAcknowledgement = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+                var awaitingResponse = owner.Mcp.CallToolAsync("sw_run_snippet", arguments, cancellationToken: lostAcknowledgement.Token);
+                await FakeWorkers.Until(() => bridge.Host.Changes.SlotStatus is { Stage: "acting" },
+                    TimeSpan.FromSeconds(5), "the negotiated act boundary");
+                id = bridge.Host.Changes.SlotStatus!.ChangeId;
+                await lostAcknowledgement.CancelAsync();
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => { _ = await awaitingResponse; });
+            }
+
+            await using var other = await bridge.ConnectAsync();
+            var (replayed, isError) = await other.CallAsync("sw_run_snippet", request);
+            Assert.False(isError);
+            Assert.Equal(id, (replayed["id"] ?? replayed["changeId"])!.GetValue<string>());
+            var (mismatch, mismatchError) = await other.CallAsync("sw_run_snippet", AgentEdit("loss-1", "verified-only"));
+            Assert.True(mismatchError);
+            Assert.Equal("invalid_argument", Code(mismatch));
+
+            var final = await PollFinal(other, id);
+            Assert.Equal("success", final["outcome"]!.GetValue<string>());
+            Assert.Equal("agent-managed", final["recoveryPolicy"]!.GetValue<string>());
+            Assert.Equal("manual-checked-copy", final["recoveryGuarantee"]!.GetValue<string>());
+            Assert.True(final["actDispatched"]!.GetValue<bool>());
+            var saved = Assert.Single(bridge.Host.Changes.Recent(10));
+            Assert.Single(saved.Stages, step => step.Stage == ChangeStage.Acting);
+        }
+
+        await using var restarted = await Ready(setup);
+        await using var reader = await restarted.ConnectAsync();
+        var (durable, durableError) = await reader.CallAsync("sw_run_snippet", request);
+        Assert.False(durableError);
+        Assert.Equal(id, durable["changeId"]!.GetValue<string>());
+        Assert.Single(restarted.Host.Changes.Recent(10));
+    }
+
+    [Theory]
+    [InlineData("missing-baseline", "agent-managed", "failed", false, "Required live baseline")]
+    [InlineData("ok", "verified-only", "failed", false, "Verified automatic reversal")]
+    [InlineData("partial", "agent-managed", "partial", true, "stopped after act")]
+    [InlineData("live-edit-wrong", "agent-managed", "partial", true, "did not prove the live checkpoint")]
+    public async Task Negotiated_write_reports_required_protections_and_releases_the_slot(
+        string mode, string policy, string outcome, bool actDispatched, string reason)
+    {
+        await using var bridge = await Ready(AgentSetup(mode));
+        await using var client = await bridge.ConnectAsync();
+        var (result, _) = await client.CallAsync("sw_run_snippet", AgentEdit("case", policy));
+        if (result["pending"] is not null)
+            result = await PollFinal(client, result["id"]!.GetValue<string>());
+        Assert.Equal(outcome, result["outcome"]!.GetValue<string>());
+        Assert.Equal(actDispatched, result["actDispatched"]!.GetValue<bool>());
+        Assert.Contains(reason, result["diagnostic"]!["failingPrerequisite"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.Equal(actDispatched, Assert.Single(bridge.Host.Changes.Recent(10)).Stages.Any(step => step.Stage == ChangeStage.Acting));
+        Assert.Null(bridge.Host.Changes.Active());
+    }
+
+    [Theory]
+    [InlineData(false, "not_confirmed")]
+    [InlineData(true, "preflight_failed")]
+    public async Task Negotiated_write_stops_before_act_on_decline_or_scope_drift(bool approve, string expectedError)
+    {
+        var presenter = new FixedApproval(approve);
+        await using var bridge = await Ready(AgentSetup("scope-drift") with { WriteApprovalPresenter = presenter });
+        await using var client = await bridge.ConnectAsync();
+        var (result, _) = await client.CallAsync("sw_run_snippet", AgentEdit("scope", discardUnsaved: true));
+        if (result["pending"] is not null)
+            result = await PollFinal(client, result["id"]!.GetValue<string>());
+        Assert.Equal(expectedError, Code(result));
+        Assert.False(result["actDispatched"]!.GetValue<bool>());
+        Assert.NotNull(presenter.Review);
+        Assert.Equal("edits-open-document", presenter.Review!.Effect);
+        var saved = Assert.Single(bridge.Host.Changes.Recent(10));
+        Assert.Contains(saved.Stages, step => step.Stage == ChangeStage.Confirming);
+        Assert.DoesNotContain(saved.Stages, step => step.Stage == ChangeStage.Acting);
+        Assert.Equal(approve, saved.Stages.Any(step => step.Stage == ChangeStage.Backup));
+        Assert.Null(bridge.Host.Changes.Active());
+    }
+
+    [Theory]
+    [InlineData("live-save", "saveOpenToCurrentPath", "modifies-models", true, "success")]
+    [InlineData("live-save-wrong", "saveOpenToCurrentPath", "modifies-models", true, "partial")]
+    [InlineData("first-save-overwrite", "firstSave", "writes-new-files", true, "success")]
+    [InlineData("first-save-wrong", "firstSave", "writes-new-files", true, "partial")]
+    [InlineData("first-save-overwrite", "firstSave", "writes-new-files", false, "failed")]
+    public async Task Negotiated_native_save_review_displays_prior_bytes_and_requires_overwrite_for_remap(
+        string mode, string capability, string effect, bool overwrite, string outcome)
+    {
+        var presenter = new FixedApproval(true);
+        await using var bridge = await Ready(AgentSetup(mode) with { WriteApprovalPresenter = presenter });
+        await using var client = await bridge.ConnectAsync();
+        var (status, _) = await client.CallAsync("sw_status");
+        Assert.Equal("agent-v1", status["writeCapabilities"]!["nativeSave"]![capability]!["acceptedContracts"]![0]!.GetValue<string>());
+        var liveSave = effect == "modifies-models";
+        var (result, _) = await client.CallAsync("sw_run_snippet", new
+        {
+            code = "ctx.SetResult(42);",
+            purpose = "Save a disposable native part.",
+            effects = effect,
+            targets = liveSave ? [@"C:\Work\fixture.SLDPRT"] : LiveTargets,
+            outputFolder = liveSave ? null : @"C:\Work",
+            @params = liveSave ? null : new { fileName = "fixture.SLDPRT", overwrite },
+            writeContract = "agent-v1",
+            recoveryPolicy = "agent-managed",
+            activeConfiguration = "Default",
+        });
+        if (result["pending"] is not null)
+            result = await PollFinal(client, result["id"]!.GetValue<string>());
+        Assert.Equal(outcome, result["outcome"]!.GetValue<string>());
+        Assert.Equal(overwrite, result["actDispatched"]!.GetValue<bool>());
+        if (!overwrite)
+        {
+            Assert.Null(presenter.Review);
+            return;
+        }
+        if (outcome == "partial")
+            Assert.Equal("verify_incomplete", Code(result));
+        var review = presenter.Review!;
+        Assert.Equal("Save", review.Action);
+        Assert.Contains("manual recovery", review.Purpose, StringComparison.Ordinal);
+        Assert.Contains("Active configuration must be Default.", review.Purpose, StringComparison.Ordinal);
+        var destination = Assert.Single(review.Paths, path => path.Role == "Back up and replace existing destination");
+        Assert.Equal(new string('c', 64), destination.BeforeSha256);
+        Assert.Equal(@"C:\Work\fixture.SLDPRT", destination.Path);
+        Assert.Contains(review.Paths, path => path.Role == "Preserve unsaved live baseline");
+    }
+
+    [Fact]
+    public async Task Status_discovers_qualified_release_part_creation_without_legacy_debug_capability()
+    {
+        await using var bridge = await Ready(Setup() with { WorkerArgs = ["--fake-attached", "4242", "--fake-qualified-part-write"] });
+        await using var client = await bridge.ConnectAsync();
+        var (result, _) = await client.CallAsync("sw_status");
+        var supported = result["writeCapabilities"]!["isolatedPartCreation"]!;
+        Assert.Equal("conditional", supported["state"]!.GetValue<string>());
+        Assert.Equal("legacy", Assert.Single(supported["acceptedContracts"]!.AsArray())!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task Native_save_reports_the_blocked_live_route_before_approval()
+    {
+        var presenter = new FixedApproval(true);
+        await using var bridge = await Ready(AgentSetup("live-save-blocked") with { WriteApprovalPresenter = presenter });
+        await using var client = await bridge.ConnectAsync();
+        var (result, _) = await client.CallAsync("sw_run_snippet", new
+        {
+            code = "ctx.SetResult(42);", purpose = "Save this active part.", effects = "modifies-models",
+            targets = SavedTargets, writeContract = "agent-v1", recoveryPolicy = "agent-managed",
+        });
+        if (result["pending"] is not null)
+            result = await PollFinal(client, result["id"]!.GetValue<string>());
+        Assert.Equal("live-native-save", result["diagnostic"]!["attemptedRoute"]!.GetValue<string>());
+        Assert.False(result["actDispatched"]!.GetValue<bool>());
+        Assert.Null(presenter.Review);
+    }
+
+    [Theory]
+    [InlineData("closed-ok", "success")]
+    [InlineData("closed-wrong-manifest", "partial")]
+    [InlineData("closed-crash", "restored")]
+    [InlineData("closed-fail", "restored")]
+    public async Task Closed_generic_file_write_checks_manifest_and_recovers_after_worker_loss(string mode, string expected)
+    {
+        var setup = AgentSetup(mode);
+        await using var bridge = await Ready(setup with
+        {
+            WorkerArgs = [.. setup.WorkerArgs, "--fake-step-restore", "--fake-step-recover", "restored"],
+            WriteApprovalPresenter = new FixedApproval(true),
+        });
+        await using var client = await bridge.ConnectAsync();
+        var (result, _) = await client.CallAsync("sw_run_snippet", new
+        {
+            code = "ctx.SetResult(42);", purpose = "Edit an independent closed part.", effects = "modifies-models",
+            targets = SavedTargets, writeContract = "agent-v1", recoveryPolicy = "verified-only", activeConfiguration = "Default",
+        });
+        if (result["pending"] is not null)
+            result = await PollFinal(client, result["id"]!.GetValue<string>());
+        Assert.Equal(expected, result["outcome"]!.GetValue<string>());
+        Assert.True(result["actDispatched"]!.GetValue<bool>());
+        var saved = Assert.Single(bridge.Host.Changes.Recent(10));
+        Assert.Equal(mode == "closed-ok", saved.UndoAvailable);
+        Assert.Equal(expected == "restored", saved.Stages.Any(stage => stage.Stage == ChangeStage.RestorePending));
+        Assert.Null(bridge.Host.Changes.SlotStatus);
+        if (expected != "restored")
+            return;
+
+        Assert.False(result["ok"]!.GetValue<bool>());
+        Assert.False(result["requestedWriteCompleted"]!.GetValue<bool>());
+        Assert.Equal("restored", result["stage"]!.GetValue<string>());
+        Assert.Equal("closed-native-edit", result["route"]!.GetValue<string>());
+        Assert.Equal(AgentWriteActRequest.Parse(saved.Approval!.Value).PlanHash, result["planHash"]!.GetValue<string>());
+        Assert.Equal("verified-baseline-restored", result["recoveryGuarantee"]!.GetValue<string>());
+        Assert.Equal("verified-only", result["recoveryPolicy"]!.GetValue<string>());
+        Assert.Equal("restored", result["recovery"]!["stage"]!.GetValue<string>());
+        var diagnosis = result["diagnostic"]!;
+        Assert.Equal("restored", diagnosis["recoveryStage"]!.GetValue<string>());
+        Assert.Equal("34.0.0", diagnosis["revision"]!.GetValue<string>());
+        Assert.Contains("before submitting a new attempt", diagnosis["nextStep"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.True(JsonNode.DeepEquals(result["interruption"]!["error"], diagnosis["originalFailure"]));
+        if (mode == "closed-fail")
+            Assert.Contains("could not be opened exclusively", diagnosis["failingPrerequisite"]!.GetValue<string>(), StringComparison.Ordinal);
+
+        await using var reader = await bridge.ConnectAsync();
+        Assert.True(JsonNode.DeepEquals(result, await PollFinal(reader, saved.Id)));
+        var (recent, _) = await reader.CallAsync("sw_changes_list");
+        var row = Assert.Single(recent["rows"]!.AsArray())!.AsArray();
+        Assert.Equal("restored", row[6]!.GetValue<string>());
+        Assert.False(row[8]!["requestedWriteCompleted"]!.GetValue<bool>());
+        Assert.Equal(result["planHash"]!.GetValue<string>(), row[8]!["planHash"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task Bridge_restart_keeps_original_failure_and_approval_in_the_recovered_file_result()
+    {
+        var instance = new InstanceRef(4242, new DateTimeOffset(2026, 11, 18, 8, 0, 0, TimeSpan.Zero));
+        var edit = new AgentWriteRequest(instance, "ctx.SetResult(42);", "modifies-models", SavedTargets, null,
+            new JsonObject(), null, null, "verified-only", "Edit a disposable part.", "earlier-worker");
+        var state = new WriteFileState(new(1, 2, 3), 100, new string('a', 64));
+        var input = new ClosedStepInputs(SavedTargets[0], state, Path.GetDirectoryName(SavedTargets[0])!,
+            new(1, 6, 7), Path.GetFileName(SavedTargets[0]), state);
+        var plan = new AgentWritePlan(edit, AgentWritePlan.ClosedEdit, "34.0.0", true, "backup-restore",
+            input.Source, input.Source, null, new JsonObject { ["files"] = input.ToJson() });
+        var setup = AgentSetup("closed-restart");
+        string? changeId = null;
+        await using var bridge = await Ready(setup with
+        {
+            WorkerArgs = [.. setup.WorkerArgs, "--fake-step-recover", "restored"],
+            BeforeStart = data =>
+            {
+                var history = new ChangeHistory(data.ChangesDir, TimeProvider.System);
+                var original = JsonSerializer.SerializeToElement(new { original = new
+                {
+                    writeContract = "agent-v1", recoveryPolicy = edit.RecoveryPolicy, effects = edit.Effect, targets = edit.Targets,
+                } });
+                Assert.True(history.TryAdmit(new ChangeOwner("owner", "test"), new ChangeInstance(instance.Pid, instance.Start),
+                    "sw_run_snippet", "Edit fixture", original, out var change));
+                changeId = change.Id;
+                var approval = new AgentWriteActRequest(change.Id, "owner", Guid.NewGuid().ToString("N"), plan.ComputeHash(), plan);
+                history.Advance(change.Id, ChangeStage.Queued, ChangeStage.Preflight);
+                history.Advance(change.Id, ChangeStage.Preflight, ChangeStage.Confirming, approval.ToPayload());
+                history.Advance(change.Id, ChangeStage.Confirming, ChangeStage.Backup);
+                history.Advance(change.Id, ChangeStage.Backup, ChangeStage.Acting);
+            },
+        });
+        await using var client = await bridge.ConnectAsync();
+        var result = await PollFinal(client, changeId!);
+        Assert.Equal("restored", result["outcome"]!.GetValue<string>());
+        Assert.Equal(plan.ComputeHash(), result["planHash"]!.GetValue<string>());
+        Assert.False(result["requestedWriteCompleted"]!.GetValue<bool>());
+        Assert.Equal("bridge_restarted", result["diagnostic"]!["originalFailure"]!["code"]!.GetValue<string>());
+        Assert.Contains("restarted before the requested file change", result["diagnostic"]!["failingPrerequisite"]!.GetValue<string>(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Cleanup_reports_the_stale_solidworks_generation_before_admission()
+    {
+        var presenter = new FixedApproval(true);
+        await using var bridge = await Ready(AgentSetup("cleanup-wrong") with { WriteApprovalPresenter = presenter });
+        var attached = bridge.Host.Supervisor.Snapshot().Attached!;
+        var history = bridge.Host.Changes;
+        var artifact = "artifact:" + Guid.NewGuid().ToString("N");
+        var old = new ChangeInstance(attached.Pid, attached.Start.AddHours(-1));
+        Assert.True(history.TryAdmit(new ChangeOwner("owner", "test"), old, "sw_run_snippet",
+            "Origin fixture", JsonSerializer.SerializeToElement(new { }), out var origin));
+        history.Advance(origin.Id, ChangeStage.Queued, ChangeStage.Preflight);
+        history.Advance(origin.Id, ChangeStage.Preflight, ChangeStage.Backup);
+        history.Advance(origin.Id, ChangeStage.Backup, ChangeStage.Acting);
+        history.Advance(origin.Id, ChangeStage.Acting, ChangeStage.Verifying);
+        history.Finish(origin.Id, ChangeStage.Verifying, "success", false, ToolResult.Success("Created fixture."));
+        await using var client = await bridge.ConnectAsync();
+        var (result, _) = await client.CallAsync("sw_cleanup_change", new { changeId = origin.Id, artifactRefs = new[] { artifact } });
+        Assert.Equal("stale_change", Code(result));
+        Assert.False(result["actDispatched"]!.GetValue<bool>());
+        var diagnostic = result["diagnostic"]!;
+        Assert.Equal("owned-untitled-part-close", diagnostic["attemptedRoute"]!.GetValue<string>());
+        Assert.Equal("identity", diagnostic["kind"]!.GetValue<string>());
+        Assert.Equal("34.0.0", diagnostic["revision"]!.GetValue<string>());
+        Assert.Contains("process generation", diagnostic["failingPrerequisite"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.Contains("sw_describe_document", diagnostic["nextStep"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.False(diagnostic["approvalCouldProceed"]!.GetValue<bool>());
+        Assert.Equal(new[] { origin.Id, artifact }, diagnostic["affectedScope"]!.AsArray().Select(entry => entry!.GetValue<string>()));
+        Assert.Null(presenter.Review);
+        Assert.Single(history.Recent(10));
+    }
+
+    [Theory]
+    [InlineData(false, "live-document-inspection")]
+    [InlineData(true, "live-document-checkpoint")]
+    public async Task Describe_and_checkpoint_preserve_worker_stale_reason_and_scoped_diagnostic(bool checkpoint, string route)
+    {
+        await using var bridge = await Ready(AgentSetup("document-stale"));
+        await using var client = await bridge.ConnectAsync();
+        var reference = "document:" + Guid.NewGuid().ToString("N");
+        var args = new Dictionary<string, string> { [checkpoint ? "documentRef" : "target"] = reference };
+        var (result, _) = await client.CallAsync(checkpoint ? "sw_checkpoint_document" : "sw_describe_document", args);
+        if (result["pending"] is not null)
+            result = await PollFinal(client, result["id"]!.GetValue<string>());
+        Assert.Equal("preflight_failed", Code(result));
+        Assert.False(result["actDispatched"]!.GetValue<bool>());
+        var diagnostic = result["diagnostic"]!;
+        Assert.Equal(route, diagnostic["attemptedRoute"]!.GetValue<string>());
+        Assert.Equal(reference, Assert.Single(diagnostic["affectedScope"]!.AsArray())!.GetValue<string>());
+        Assert.Equal("34.0.0", diagnostic["revision"]!.GetValue<string>());
+        Assert.Contains("stale or unavailable", diagnostic["failingPrerequisite"]!.GetValue<string>(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Incomplete_checkpoint_and_cleanup_receipts_cannot_report_success()
+    {
+        await using (var bridge = await Ready(AgentSetup("checkpoint-wrong")))
+        {
+            await using var client = await bridge.ConnectAsync();
+            var (checkpoint, _) = await client.CallAsync("sw_checkpoint_document",
+                new { documentRef = "document:" + Guid.NewGuid().ToString("N") });
+            if (checkpoint["pending"] is not null)
+                checkpoint = await PollFinal(client, checkpoint["id"]!.GetValue<string>());
+            Assert.Equal("verify_incomplete", Code(checkpoint));
+            Assert.False(checkpoint["actDispatched"]!.GetValue<bool>());
+        }
+
+        await using var cleanupBridge = await Ready(AgentSetup("cleanup-wrong") with { WriteApprovalPresenter = new FixedApproval(true) });
+        var attached = cleanupBridge.Host.Supervisor.Snapshot().Attached!;
+        var history = cleanupBridge.Host.Changes;
+        var artifactRef = "artifact:" + Guid.NewGuid().ToString("N");
+        Assert.True(history.TryAdmit(new ChangeOwner("owner", "test"), new ChangeInstance(attached.Pid, attached.Start),
+            "sw_run_snippet", "Origin fixture", JsonSerializer.SerializeToElement(new { }), out var origin));
+        history.Advance(origin.Id, ChangeStage.Queued, ChangeStage.Preflight);
+        history.Advance(origin.Id, ChangeStage.Preflight, ChangeStage.Backup);
+        history.Advance(origin.Id, ChangeStage.Backup, ChangeStage.Acting);
+        history.Advance(origin.Id, ChangeStage.Acting, ChangeStage.Verifying);
+        history.Finish(origin.Id, ChangeStage.Verifying, "success", false, ToolResult.Success("Created fixture."));
+        await using var cleanupClient = await cleanupBridge.ConnectAsync();
+        var (cleanup, _) = await cleanupClient.CallAsync("sw_cleanup_change", new { changeId = origin.Id, artifactRefs = new[] { artifactRef } });
+        if (cleanup["pending"] is not null)
+            cleanup = await PollFinal(cleanupClient, cleanup["id"]!.GetValue<string>());
+        Assert.Equal("verify_incomplete", Code(cleanup));
+        Assert.Equal("partial", cleanup["outcome"]!.GetValue<string>());
+        Assert.True(cleanup["actDispatched"]!.GetValue<bool>());
+        Assert.Null(history.SlotStatus);
+    }
+
+    [Theory]
+    [InlineData("ok", "Default", "success", true)]
+    [InlineData("ok", "Missing", "failed", false)]
+    [InlineData("config-drift", "Default", "failed", false)]
+    public async Task Named_configuration_binds_live_edit_and_blocks_missing_or_drifted_scope(
+        string mode, string configuration, string outcome, bool dispatched)
+    {
+        var presenter = new FixedApproval(true);
+        await using var bridge = await Ready(AgentSetup(mode) with { WriteApprovalPresenter = presenter });
+        await using var client = await bridge.ConnectAsync();
+        var request = AgentEdit("configure", discardUnsaved: mode == "config-drift", activeConfiguration: configuration);
+        var (result, _) = await client.CallAsync("sw_run_snippet", request);
+        if (result["pending"] is not null)
+            result = await PollFinal(client, result["id"]!.GetValue<string>());
+        Assert.Equal(outcome, result["outcome"]!.GetValue<string>());
+        Assert.Equal(dispatched, result["actDispatched"]!.GetValue<bool>());
+        var record = Assert.Single(bridge.Host.Changes.Recent(10));
+        Assert.Equal(configuration, record.Request.GetProperty("scope").GetProperty("activeConfiguration").GetString());
+        if (configuration == "Default")
+            Assert.Equal(configuration, AgentWriteActRequest.Parse(record.Approval!.Value).Plan.Request.ActiveConfiguration);
+        else
+            Assert.Null(record.Approval);
+        if (mode == "config-drift")
+            Assert.Equal("scope-drift", result["diagnostic"]!["kind"]!.GetValue<string>());
+
+        var (changed, rejected) = await client.CallAsync("sw_run_snippet", AgentEdit("configure", discardUnsaved: mode == "config-drift",
+            activeConfiguration: "Other"));
+        Assert.True(rejected);
+        Assert.Equal("invalid_argument", Code(changed));
+        Assert.Single(bridge.Host.Changes.Recent(10));
+    }
+
+    [Fact]
+    public async Task Legacy_write_rejects_named_configuration_instead_of_ignoring_it()
+    {
+        await using var bridge = await Ready(Setup());
+        await using var client = await bridge.ConnectAsync();
+        var (result, error) = await client.CallAsync("sw_run_snippet", new
+        {
+            code = "ctx.SetResult(42);", purpose = "Require an active configuration.", effects = "edits-open-document",
+            targets = LiveTargets, activeConfiguration = "Default",
+        });
+        Assert.True(error);
+        Assert.Equal("invalid_argument", Code(result));
+        Assert.Empty(bridge.Host.Changes.Recent(10));
+    }
+
+    private sealed class FixedApproval(bool approve) : IWriteApprovalPresenter
+    {
+        public WriteApproval? Review { get; private set; }
+
+        public Task<bool> PresentAsync(WriteApproval approval, CancellationToken cancellationToken)
+        {
+            Review = approval;
+            return Task.FromResult(approve);
+        }
+    }
+
+    private static BridgeSetup AgentSetup(string mode) => Setup() with
+    {
+        WorkerArgs = ["--fake-attached", "4242", "--fake-agent-write", mode],
+    };
+
+    private static object AgentEdit(string key, string policy = "agent-managed", bool discardUnsaved = false, string? activeConfiguration = null) => new
+    {
+        code = "ctx.SetResult(Kit.Read.OpenDocuments());",
+        purpose = "Test an admitted standalone live edit.",
+        effects = "edits-open-document",
+        targets = LiveTargets,
+        writeContract = "agent-v1",
+        recoveryPolicy = policy,
+        @params = new { discardUnsaved },
+        activeConfiguration,
+        requestKey = key,
+    };
 
     private static async Task<BridgeUnderTest> Ready(BridgeSetup setup)
     {
@@ -188,6 +625,7 @@ public sealed class WriteAdmissionTests
     };
 
     private static readonly string[] LiveTargets = ["doc:Part1"];
+    private static readonly string[] SavedTargets = [@"C:\Work\fixture.SLDPRT"];
 
     private static object LiveEdit() => new
     {

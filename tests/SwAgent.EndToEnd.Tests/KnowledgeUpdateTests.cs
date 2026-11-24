@@ -1,4 +1,5 @@
 #if DEBUG
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
@@ -367,7 +368,11 @@ public sealed partial class KnowledgeUpdateTests
         foreach (var argument in arguments)
             info.ArgumentList.Add(argument);
         using var process = Process.Start(info)!;
-        TestJob.Assign(process);
+        try { TestJob.Assign(process); }
+        catch (Win32Exception assignmentError) when (assignmentError.NativeErrorCode == 5 && process.HasExited)
+        {
+            // A short-lived CLI can exit before Windows assigns it. Its exit code and output still apply.
+        }
         var output = process.StandardOutput.ReadToEndAsync(Ct);
         var error = process.StandardError.ReadToEndAsync(Ct);
         await process.WaitForExitAsync(Ct).WaitAsync(TimeSpan.FromSeconds(50), Ct);

@@ -1,0 +1,82 @@
+using System.Diagnostics;
+using System.Text.Json;
+using SolidWorks.Interop.sldworks;
+using SwAgent.Core.Errors;
+using SwAgent.Core.Ipc;
+using SwAgent.Host.Connection;
+using SwAgent.Host.Documents;
+
+namespace SwAgent.Host.Jobs;
+
+internal sealed partial class JobRunner
+{
+    private Outcome ExecuteAgentDocumentTool(RunMessage run, Stopwatch total, List<JobFinding> findings, CancellationToken cancel)
+    {
+        var instance = services.Connection.Instance;
+        try
+        {
+            if (instance?.App is not ISldWorks app)
+                return Outcome.Failed(new JobError(ErrorCode.SwNotRunning, NoSolidWorks), total.ElapsedMilliseconds);
+            var attached = new InstanceRef(instance.Pid, instance.Started);
+            if (run.Tool == AgentDocumentTools.CleanupAct)
+            {
+                var request = AgentCleanupActRequest.Parse(run.Payload);
+                var identity = new WriteBoundaryIdentity(run.JobId, request.ChangeId, request.OwnerSessionId,
+                    request.Plan.Instance, Guid.ParseExact(request.Nonce, "N"), request.PlanHash);
+                return ExecuteControlledWrite(run, identity, (process, boundary) =>
+                {
+                    services.Send(new PhaseMessage(run.JobId, JobPhase.BackingUp));
+                    return LiveStepInputHold.Run((ISldWorks)process.App, process.Pid, request.Plan.Artifact.Document.Title, run,
+                        TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs) - total.Elapsed, services.Send, findings.Add,
+                        hold => AgentDocuments.Cleanup((ISldWorks)process.App, request,
+                            Path.Combine(services.DataRoot.BackupsDir, request.ChangeId), () => hold.IsHolding, boundary,
+                            CreateAgentCheckpointReader(process), cancel), services.ReleaseInput, cancel);
+                }, findings, cancel);
+            }
+
+            cancel.ThrowIfCancellationRequested();
+            if (InteractivePrecheck.FindBusy(app, instance.Pid) is { } busy)
+                throw new WritePreflight.BusyException($"SolidWorks cannot be inspected right now: {busy}");
+            services.Send(new PhaseMessage(run.JobId, JobPhase.Preflighting));
+            if (run.Tool == AgentDocumentTools.CleanupPreflight)
+            {
+                var request = AgentCleanupRequest.Parse(run.Payload);
+                if (request.Instance != attached)
+                    return Outcome.Failed(new JobError(ErrorCode.SwLost, "The requested SolidWorks generation is stale. The artifact was retained."),
+                        total.ElapsedMilliseconds);
+                return new Outcome(JsonSerializer.SerializeToNode(AgentDocuments.InspectCleanup(app, request, cancel), JsonSerializerOptions.Web),
+                    null, total.ElapsedMilliseconds, 0, null);
+            }
+
+            var describe = run.Tool == AgentDocumentTools.Describe;
+            var args = new Payload(run.Payload, describe ? AgentDocumentTools.Describe : AgentDocumentTools.Checkpoint);
+            var target = args.RequiredString(describe ? "target" : "documentRef");
+            args.RejectUnknown();
+            if (!describe && !target.StartsWith(AgentDocuments.ReferencePrefix, StringComparison.Ordinal))
+                throw new ArgumentException("Checkpoint requires a document reference returned by sw_describe_document.");
+            using var document = AgentDocuments.Resolve(app, target);
+            if (describe)
+                return new Outcome(JsonSerializer.SerializeToNode(document.State, JsonSerializerOptions.Web), null, total.ElapsedMilliseconds, 0, null);
+            services.Send(new PhaseMessage(run.JobId, JobPhase.BackingUp));
+            var checkpoint = LiveStepInputHold.Run(app, instance.Pid, document.State.Title, run,
+                TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs) - total.Elapsed, services.Send, findings.Add,
+                hold => AgentDocuments.CaptureCheckpoint(app, document.State, Path.Combine(services.DataRoot.BackupsDir, "checkpoints"),
+                    CreateAgentCheckpointReader(instance), () => hold.IsHolding, null, cancel), services.ReleaseInput, cancel);
+            return new Outcome(JsonSerializer.SerializeToNode(checkpoint, JsonSerializerOptions.Web), null, total.ElapsedMilliseconds, 0, null);
+        }
+        catch (Exception error)
+        {
+            var lost = Lost(instance, error);
+            var failure = JobErrors.ClassifyKnown(error, cancel.IsCancellationRequested, lost) ??
+                new JobError(error is ArgumentException or JsonException ? ErrorCode.InvalidArgument : ErrorCode.PreflightFailed, error.Message);
+            return Outcome.Failed(failure, total.ElapsedMilliseconds, lost ? instance : null);
+        }
+    }
+
+    private HiddenDoc<ModelDoc2> CreateAgentCheckpointReader(AttachedInstance attached)
+    {
+        var state = services.StateFor(attached);
+        return new HiddenDoc<ModelDoc2>(new SldWorksHiddenDocHost((ISldWorks)attached.App, attached.Pid, attached.Started),
+            state.Journal, state.Leftovers, state.Unrestored, services.Log, services.Time);
+    }
+}

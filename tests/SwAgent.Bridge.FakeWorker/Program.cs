@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.IO.Pipes;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using SwAgent.Core;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Ipc;
@@ -124,6 +125,9 @@ internal static class Program
     private static string? _stepRecovery;
     private static int _stepRecoveryAttempts;
     private static TaskCompletionSource<WriteBoundaryAck>? _boundaryReply;
+    private static string? _agentWriteMode;
+    private static string? _agentBackups;
+    private static bool _qualifiedPartWrite;
     private static long _privateBytes;
     private static SelectionMessage _selection = SelectionMessage.None;
     private static bool _ignoreShutdown;
@@ -175,6 +179,9 @@ internal static class Program
                 case "--fake-recovery": recovery = args[++i]; break;
                 case "--fake-attached": attached = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
                 case "--fake-document-refusal": _documentRefusal = args[++i]; break;
+                case "--fake-agent-write": _agentWriteMode = args[++i]; break;
+                case "--fake-agent-backups": _agentBackups = args[++i]; break;
+                case "--fake-qualified-part-write": _qualifiedPartWrite = true; break;
                 case "--fake-live-part-edit": _livePartEdit = true; break;
                 case "--fake-loaded-child-edit": _livePartEdit = _loadedChildEdit = true; break;
                 case "--fake-loaded-backups": _loadedBackups = args[++i]; break;
@@ -326,6 +333,11 @@ internal static class Program
                     capabilities.Add(WriteCapabilities.PackagedNativeFeature);
                 if (_packagedStepExport || _packagedNativeClosedPart || _packagedNativeFeature)
                     capabilities.Add(WriteCapabilities.ScopedFileScripts);
+                if (_agentWriteMode is not null)
+                {
+                    capabilities.Add(AgentWriteRequest.Capability);
+                    capabilities.Add(AgentDocumentTools.Capability);
+                }
                 capabilities.Add(WriteCapabilities.DocumentWriteInspection);
                 if (_livePartEdit)
                     capabilities.Add(LivePartWriteScope.Capability);
@@ -335,6 +347,8 @@ internal static class Program
                     capabilities.Add(LivePartWriteScope.SaveCapability);
                 if (_createdPartWrite)
                     capabilities.Add(CreatedPartWriteScope.Capability);
+                if (_qualifiedPartWrite)
+                    capabilities.Add(CreatedPartWriteScope.QualifiedPartCapability);
                 if (_createdDocumentTypesWrite)
                     capabilities.Add(CreatedPartWriteScope.OtherTypesCapability);
                 if (_firstSaveWrite)
@@ -761,6 +775,114 @@ internal static class Program
                 return FakeVariantReceipt(run, variant);
             case StudyVariantRecoveryRequest.Tool when _studyVariantMode is not null:
                 return FakeVariantReceipt(run, StudyVariantRecoveryRequest.Parse(run.Payload).Approval);
+            case AgentWriteRequest.Tool when _agentWriteMode is not null:
+                var agent = AgentWriteRequest.Parse(run.Payload);
+                if (agent.ActiveConfiguration is { } expected && expected != "Default")
+                    return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed,
+                        "The declared configuration is not currently active."), JobTiming.Zero);
+                if (_agentWriteMode == "live-save-blocked")
+                    return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed,
+                        "live-native-save: Activate the saved standalone part."), JobTiming.Zero);
+                if (_agentWriteMode == "missing-baseline" || agent.RecoveryPolicy == "verified-only" &&
+                    !_agentWriteMode.StartsWith("closed-", StringComparison.Ordinal))
+                    return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed,
+                        _agentWriteMode == "missing-baseline" ? "live-edit: Required live baseline is unavailable." :
+                            "live-edit: Verified automatic reversal is unavailable."), JobTiming.Zero);
+                var agentDocument = JsonSerializer.SerializeToNode(new AgentDocumentState("document:" + Guid.NewGuid().ToString("N"),
+                    "", "Fixture", "Default", true, 4, 1, true), JsonSerializerOptions.Web)!.AsObject();
+                var agentPlan = new AgentWritePlan(agent, AgentWritePlan.LiveEdit, _revision,
+                    RequiresApproval: _agentWriteMode is "scope-drift" or "config-drift", "manual-checked-copy",
+                    Source: null, Destination: null, agentDocument,
+                    new JsonObject { ["discardUnsaved"] = _agentWriteMode is "scope-drift" or "config-drift" });
+                var priorHash = new string('c', 64);
+                if (_agentWriteMode is "live-save" or "live-save-wrong")
+                {
+                    var liveSavePath = agent.Targets.Single();
+                    agentDocument["path"] = liveSavePath;
+                    var agentDisk = new WriteFileState(new(1, 2, 3), 10, priorHash);
+                    agentPlan = agentPlan with
+                    {
+                        Route = AgentWritePlan.LiveSave, RequiresApproval = true,
+                        Source = liveSavePath, Destination = liveSavePath,
+                        Evidence = new JsonObject { ["disk"] = JsonSerializer.SerializeToNode(agentDisk, JsonSerializerOptions.Web) },
+                    };
+                }
+                if (_agentWriteMode is "first-save-overwrite" or "first-save-wrong")
+                {
+                    var leafName = agent.Params["fileName"]!.GetValue<string>();
+                    var agentFile = new WriteOutputEntry(leafName, new(1, 2, 3), false, 10, DateTime.UnixEpoch, priorHash);
+                    agentPlan = agentPlan with
+                    {
+                        Route = AgentWritePlan.FirstSave, RequiresApproval = true,
+                        Destination = Path.Combine(agent.OutputFolder!, leafName),
+                        Evidence = new JsonObject
+                        {
+                            ["outputTree"] = JsonSerializer.SerializeToNode(new[] { agentFile }, JsonSerializerOptions.Web),
+                        },
+                    };
+                }
+                if (_agentWriteMode.StartsWith("closed-", StringComparison.Ordinal))
+                {
+                    var nativePath = agent.Targets.Single();
+                    var nativeLeaf = Path.GetFileName(nativePath);
+                    var nativeInputs = FakeInputs(new WritePreflightRequest(agent.Instance, agent.Targets,
+                        Path.GetDirectoryName(nativePath)!, NativeEdit: new ClosedPartEdit()), nativeLeaf);
+                    agentPlan = new(agent, AgentWritePlan.ClosedEdit, _revision, true, "backup-restore",
+                        nativePath, nativePath, null, new JsonObject { ["files"] = nativeInputs.ToJson() });
+                }
+                return Value(run, new { agentWritePlan = agentPlan.ToJson() });
+            case AgentWriteActRequest.Tool when _agentWriteMode is not null:
+                var agentAct = AgentWriteActRequest.Parse(run.Payload);
+                if (_agentWriteMode == "config-drift" && agentAct.Plan.Request.ActiveConfiguration == "Default")
+                    return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed,
+                        "The active configuration changed after approval."), JobTiming.Zero);
+                if (_agentWriteMode == "scope-drift")
+                    return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed,
+                        "live-edit: The live scope changed after approval."), JobTiming.Zero);
+                var agentBoundary = new WriteBoundaryIdentity(run.JobId, agentAct.ChangeId, agentAct.OwnerSessionId,
+                    agentAct.Plan.Request.Instance, Guid.ParseExact(agentAct.Nonce, "N"), agentAct.PlanHash);
+                var agentTransition = new WriteBoundaryRequest(agentBoundary, _workerGeneration!, Guid.NewGuid(),
+                    WriteBoundaryStage.Backup, WriteBoundaryStage.Acting);
+                if (!SendBoundary(agentTransition, cancel).Committed)
+                    return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed, "Act boundary refused."), JobTiming.Zero);
+                if (_agentWriteMode == "closed-crash")
+                    Environment.Exit(3);
+                if (_agentWriteMode == "closed-fail")
+                    return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.QueryFailed,
+                        "The approved file could not be opened exclusively."), JobTiming.Zero);
+                if (_agentWriteMode == "partial")
+                    return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.QueryFailed, "The live edit stopped after act."), JobTiming.Zero);
+                Sleep(_agentWriteMode == "ack-loss" ? 1600 : 600, cancel);
+                if (!SendBoundary(agentTransition with { Nonce = Guid.NewGuid(), Expected = WriteBoundaryStage.Acting,
+                    Next = WriteBoundaryStage.Verifying }, cancel).Committed)
+                    return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.VerifyFailed, "Verification boundary refused."), JobTiming.Zero);
+                if (_agentWriteMode is "closed-ok" or "closed-wrong-manifest")
+                    return FakeAgentFileReceipt(run, agentAct, _agentWriteMode == "closed-wrong-manifest");
+                return FakeAgentLiveReceipt(run, agentAct);
+            case AgentDocumentTools.Describe or AgentDocumentTools.Checkpoint when _agentWriteMode == "document-stale":
+                return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed,
+                    "The document reference is stale or unavailable on this worker."), JobTiming.Zero);
+            case AgentDocumentTools.Checkpoint when _agentWriteMode == "checkpoint-wrong":
+                return Value(run, new { documentRef = "document:" + Guid.NewGuid().ToString("N"), checkpointId = "unknown" });
+            case AgentDocumentTools.CleanupPreflight when _agentWriteMode == "cleanup-wrong":
+                var cleanupScope = AgentCleanupRequest.Parse(run.Payload);
+                var cleanupDocument = new AgentDocumentState("document:" + Guid.NewGuid().ToString("N"),
+                    "", "Fixture", "Default", true, 1, 1, true);
+                return Value(run, new { cleanupPlan = JsonSerializer.SerializeToNode(
+                    new AgentCleanupPlan(cleanupScope, new(cleanupScope.ArtifactRefs.Single(), cleanupScope.PriorChangeId, cleanupDocument)),
+                    JsonSerializerOptions.Web) });
+            case AgentDocumentTools.CleanupAct when _agentWriteMode == "cleanup-wrong":
+                var cleanupAct = AgentCleanupActRequest.Parse(run.Payload);
+                var cleanupBoundary = new WriteBoundaryIdentity(run.JobId, cleanupAct.ChangeId, cleanupAct.OwnerSessionId,
+                    cleanupAct.Plan.Instance, Guid.ParseExact(cleanupAct.Nonce, "N"), cleanupAct.PlanHash);
+                var cleanupTransition = new WriteBoundaryRequest(cleanupBoundary, _workerGeneration!, Guid.NewGuid(),
+                    WriteBoundaryStage.Backup, WriteBoundaryStage.Acting);
+                if (!SendBoundary(cleanupTransition, cancel).Committed ||
+                    !SendBoundary(cleanupTransition with { Nonce = Guid.NewGuid(), Expected = WriteBoundaryStage.Acting,
+                        Next = WriteBoundaryStage.Verifying }, cancel).Committed)
+                    return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.VerifyFailed, "Cleanup boundary refused."), JobTiming.Zero);
+                return Value(run, new { stage = "verified", changeId = cleanupAct.ChangeId, planHash = cleanupAct.PlanHash,
+                    route = cleanupAct.Plan.Route, recoveryGuarantee = cleanupAct.Plan.RecoveryGuarantee, artifacts = Array.Empty<object>() });
             case WritePreflightRequest.Tool:
                 var scope = WritePreflightRequest.Parse(run.Payload);
                 if (scope.OutputFolder.EndsWith("output-slow", StringComparison.Ordinal))
@@ -828,7 +950,8 @@ internal static class Program
                 var stage = _stepRecovery == "retryable-then-restored"
                     ? Interlocked.Increment(ref _stepRecoveryAttempts) == 1 ? "retryable" : "restored"
                     : _stepRecovery;
-                return Value(run, new { stage, destination = Path.Combine(interrupted.OutputFolder, interrupted.FileName),
+                return Value(run, new { stage, changeId = interrupted.ChangeId,
+                    destination = Path.Combine(interrupted.OutputFolder, interrupted.FileName),
                     detail = stage == "conflict" ? "The destination is open in SolidWorks." : null });
             case "test_sleep":
                 var seconds = run.Payload.TryGetProperty("seconds", out var s) ? s.GetInt32() : 180;
@@ -857,6 +980,96 @@ internal static class Program
                 var rows = Enumerable.Range(0, count).Select(i => new object[] { $"Feature{i}" + (big ? new string('x', 40) : ""), "Extrusion", false, 0 }).ToArray();
                 return Value(run, new { summary = $"{count} features", columns = FeatureColumns, rows, total = count });
         }
+    }
+
+    private static ResultMessage FakeAgentLiveReceipt(RunMessage run, AgentWriteActRequest act)
+    {
+        var fields = new JsonObject
+        {
+            ["stage"] = "verified", ["changeId"] = act.ChangeId, ["planHash"] = act.PlanHash,
+            ["recoveryPolicy"] = act.Plan.Request.RecoveryPolicy, ["recoveryGuarantee"] = act.Plan.RecoveryGuarantee,
+            ["route"] = act.Plan.Route,
+        };
+        if (_agentWriteMode == "live-edit-wrong")
+            return Value(run, fields);
+        var root = Path.Combine(_agentBackups!, act.ChangeId);
+        var prior = act.Plan.Document!.Deserialize<AgentDocumentState>(JsonSerializerOptions.Web)!;
+        var firstSave = act.Plan.Route == AgentWritePlan.FirstSave;
+        var liveEdit = act.Plan.Route == AgentWritePlan.LiveEdit;
+        var current = prior with { Path = act.Plan.Destination ?? prior.Path, Dirty = liveEdit };
+        var id = "checkpoint-" + Guid.NewGuid().ToString("N");
+        var checkpointFolder = Directory.CreateDirectory(Path.Combine(root, id)).FullName;
+        var checkpoint = new AgentDocumentCheckpoint(id, prior, "manual-recovery-from-checked-copy",
+            Path.Combine(checkpointFolder, Path.ChangeExtension(id, NativeExtension)),
+            new string('a', 64), new string('b', 64), null, ["fixture verified"], []);
+        File.WriteAllText(Path.Combine(checkpointFolder, "checkpoint.json"), JsonSerializer.Serialize(checkpoint, JsonSerializerOptions.Web));
+        fields["checkpoint"] = JsonSerializer.SerializeToNode(checkpoint, JsonSerializerOptions.Web);
+        fields["checkpointId"] = id;
+        fields["document"] = JsonSerializer.SerializeToNode(current, JsonSerializerOptions.Web);
+        fields["verification"] = new JsonObject { ["bystandersPreserved"] = true };
+        var verification = fields["verification"]!.AsObject();
+        if (liveEdit)
+        {
+            verification["savedFilesPreserved"] = true;
+            return Value(run, fields);
+        }
+        var identity = firstSave ? new WriteFileIdentity(1, 8, 9) : new WriteFileIdentity(1, 2, 3);
+        var saved = new WriteFileState(identity, 100, new string('c', 64));
+        var witness = new
+        {
+            nativePath = current.Path, previousDocumentRef = prior.DocumentRef, document = current, file = saved,
+            checkpointId = id, checkpointCopy = checkpoint.CopyPath,
+        };
+        if (_agentWriteMode != "live-save-wrong")
+        {
+            var witnessLeaf = firstSave ? "agent-first-save-observed.json" : "agent-live-save-observed.json";
+            File.WriteAllText(Path.Combine(root, witnessLeaf), JsonSerializer.Serialize(witness, JsonSerializerOptions.Web));
+        }
+        fields["nativePath"] = current.Path;
+        fields["nativeSha256"] = saved.Sha256;
+        fields["diskBackup"] = Path.Combine(root, Path.ChangeExtension("disk-backup", NativeExtension));
+        fields["savedVerificationCopy"] = Path.Combine(root, Path.ChangeExtension("verify-copy", NativeExtension));
+        verification["nativeStageIndependentlyReopened"] = true;
+        if (firstSave)
+        {
+            fields["previousDocumentRef"] = prior.DocumentRef;
+            fields["documentRef"] = _agentWriteMode == "first-save-wrong" ? "document:wrong" : current.DocumentRef;
+            fields["previousDestinationBackup"] = Path.Combine(root, Path.ChangeExtension("prior-destination", NativeExtension));
+            verification["stateRemapVerified"] = true;
+            verification["featureSketchAndBodyEvidenceMatched"] = true;
+        }
+        return Value(run, fields);
+    }
+
+    private const string NativeExtension = ".sldprt";
+
+    private static ResultMessage FakeAgentFileReceipt(RunMessage run, AgentWriteActRequest act, bool wrongDestination)
+    {
+        var inputs = ClosedStepInputs.Read(act.Plan.Evidence["files"]!)!;
+        var storage = Directory.CreateDirectory(Path.Combine(_agentBackups!, act.ChangeId)).FullName;
+        var destination = act.Plan.Destination!;
+        var staged = new WriteFileState(new(1, 8, 9), 120, new string('d', 64));
+        var manifest = new
+        {
+            stage = "verified",
+            changeId = act.ChangeId,
+            destination = wrongDestination ? destination + ".other" : destination,
+            outputDirectoryIdentity = inputs.OutputIdentity,
+            backupDirectoryIdentity = new WriteFileIdentity(1, 4, 5),
+            source = inputs.Source,
+            sourceState = inputs.SourceState,
+            sourceBackup = inputs.SourceState with { Identity = new WriteFileIdentity(1, 13, 14) },
+            removesDestination = false,
+            original = inputs.ExistingOutput,
+            originalBackup = inputs.ExistingOutput! with { Identity = new WriteFileIdentity(1, 15, 16) },
+            staged,
+        };
+        File.WriteAllText(Path.Combine(storage, "manifest.json"), JsonSerializer.Serialize(manifest, JsonSerializerOptions.Web));
+        return Value(run, new
+        {
+            stage = "verified", changeId = act.ChangeId, planHash = act.PlanHash, destination,
+            recoveryGuarantee = act.Plan.RecoveryGuarantee, backupDir = storage, staged,
+        });
     }
 
     private static ClosedStepInputs FakeInputs(WritePreflightRequest scope, string leaf)

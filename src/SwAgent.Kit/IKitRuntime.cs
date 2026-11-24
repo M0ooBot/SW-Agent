@@ -87,6 +87,12 @@ internal interface ILivePartSaveRuntime : IKitRuntime
     void SaveOpenPart(SwPath source);
 }
 
+/// <summary>Stages the exact model exposed through the negotiated closed-edit route.</summary>
+internal interface IAgentNativeSaveRuntime : IKitRuntime
+{
+    void Save(ModelDoc2 document);
+}
+
 internal interface IFirstSavePartRuntime : IKitRuntime
 {
     void FirstSaveOpenPart(string untitledTitle, SwPath destination);

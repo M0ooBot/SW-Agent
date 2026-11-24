@@ -126,9 +126,15 @@ internal static class JobResults
         // Private STEP operations can return raw receipts from workers that omit a summary.
         return tool switch
         {
+            AgentWriteRequest.Tool => "Inspected the negotiated write scope.",
+            AgentWriteActRequest.Tool => "The negotiated write worker reported an outcome.",
+            AgentDocumentTools.Describe => "Observed the live document.",
+            AgentDocumentTools.Checkpoint => "Captured a checked live document copy.",
+            AgentDocumentTools.CleanupPreflight => "Inspected the owned artifact.",
+            AgentDocumentTools.CleanupAct => "The artifact cleanup worker reported an outcome.",
             WriteActRequest.Tool => "Verified the STEP export.",
             WriteRestoreRequest.Tool => "Verified the STEP restore.",
-            WriteRecoveryRequest.Tool => "Inspected the interrupted STEP change.",
+            WriteRecoveryRequest.Tool => "Inspected the interrupted file change.",
             ConfigurationSplitRecovery.Tool => "Inspected the interrupted configuration split.",
             PackageDryRunActRequest.Tool => "Verified the packaged dry run.",
             StudyCapturePreflightRequest.Tool => "Inspected the native study capture scope.",

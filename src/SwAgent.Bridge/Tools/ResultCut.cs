@@ -67,6 +67,14 @@ internal sealed class ResultCut(string resultsDir, IPathSystem? drives, int capC
         }
 
         var note = string.Create(CultureInfo.InvariantCulture, $" The result is {whole.Length} characters, over the {capCharacters}-character cap; the whole result is at fullResultPath.");
+        if (body["changeId"] is JsonValue)
+        {
+            var kept = fields.Where(field => field.Key is "changeId" or "outcome" or "actDispatched" or "writeContract" or
+                "recoveryPolicy" or "recoveryGuarantee" or "checkpointId" or "stage" or "undo");
+            var cut = Build(summary + note, kept, fullPath);
+            if (cut.ToJsonString().Length <= capCharacters)
+                return cut;
+        }
         return Build(summary + note, fields.Where(field => field.Key == "contributable"), fullPath);
     }
 

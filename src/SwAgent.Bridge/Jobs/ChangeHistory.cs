@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using SwAgent.Bridge.Tools;
+using SwAgent.Bridge.Mcp;
 using SwAgent.Core;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Jobs;
@@ -55,11 +56,13 @@ internal sealed record HeldWrite(string Session, string Agent, string ChangeId, 
     }
 }
 
+internal sealed record ChangeRequestBinding(string CallerSid, string Key, string Sha256);
+
 internal sealed record ChangeRecord(
     string Id, ChangeOwner Owner, ChangeInstance Instance, string Tool, string Summary,
     DateTimeOffset Started, JsonElement Request, ChangeStep[] Stages, string? Outcome = null,
     bool UndoAvailable = false, JsonObject? Report = null, ErrorCode? ReportError = null, JsonElement? Approval = null,
-    JsonObject? Interruption = null, JsonObject? Recovery = null)
+    JsonObject? Interruption = null, JsonObject? Recovery = null, ChangeRequestBinding? RequestBinding = null)
 {
     [JsonIgnore]
     public ChangeStage Stage => Stages[^1].Stage;
@@ -72,6 +75,23 @@ internal sealed record ChangeRecord(
         var summary = Stage == ChangeStage.Confirming ? $"Change {Id} is waiting for confirmation in SW-Agent." :
             $"Change {Id} is at {stage}.";
         var result = ToolResult.Success(summary, ("pending", true), ("id", Id), ("stage", stage));
+        if (Request.TryGetProperty("original", out var original) && original.ValueKind == JsonValueKind.Object &&
+            original.TryGetProperty("writeContract", out var contract) && contract.ValueKind == JsonValueKind.String &&
+            contract.GetString() == AgentWriteArguments.Contract)
+        {
+            result = result.WithField("writeContract", JsonValue.Create(AgentWriteArguments.Contract)!)
+                .WithField("recoveryPolicy", JsonValue.Create(original.GetProperty("recoveryPolicy").GetString())!)
+                .WithField("actDispatched", JsonValue.Create(Stages.Any(step => step.Stage == ChangeStage.Acting))!);
+            if (Approval is { } approval && approval.TryGetProperty("plan", out var plan))
+            {
+                if (plan.TryGetProperty("recoveryGuarantee", out var guarantee) && guarantee.ValueKind == JsonValueKind.String)
+                    result = result.WithField("plannedRecoveryGuarantee", JsonValue.Create(guarantee.GetString())!);
+                if (plan.TryGetProperty("route", out var route) && route.ValueKind == JsonValueKind.String)
+                    result = result.WithField("route", JsonValue.Create(route.GetString())!);
+                if (plan.TryGetProperty("requiresApproval", out var needsApproval) && needsApproval.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                    result = result.WithField("requiresApproval", JsonValue.Create(needsApproval.GetBoolean())!);
+            }
+        }
         if (Interruption is { } interruption)
             result = result.WithField("interruption", interruption.DeepClone());
         return Recovery is { } recovery ? result.WithField("recovery", recovery.DeepClone()) : result;
@@ -90,6 +110,7 @@ internal sealed class ChangeHistory(string directory, TimeProvider time)
     private TaskCompletionSource _stageChanged = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private volatile HeldWrite? _visibleSlot;
     private bool _slotLoaded;
+    private Dictionary<(string Sid, string Key), string>? _requestKeys;
 
     public HeldWrite? SlotStatus => _visibleSlot;
 
@@ -102,7 +123,7 @@ internal sealed class ChangeHistory(string directory, TimeProvider time)
 
     /// <summary>Persist admission before returning its ID. An unfinished record keeps the slot after restart.</summary>
     public bool TryAdmit(ChangeOwner owner, ChangeInstance instance, string tool, string summary,
-        JsonElement request, out ChangeRecord record, string? reservedId = null)
+        JsonElement request, out ChangeRecord record, string? reservedId = null, ChangeRequestBinding? requestBinding = null)
     {
         lock (_gate)
         {
@@ -112,13 +133,34 @@ internal sealed class ChangeHistory(string directory, TimeProvider time)
                 return false;
             }
 
+            if (requestBinding is not null && FindByRequestKey(requestBinding) is not null)
+                throw new InvalidOperationException("A change already exists for the request key.");
+
             var now = time.GetUtcNow();
             var id = reservedId ?? "c_" + JobId.New().Value[2..];
             if (reservedId is not null && Find(reservedId) is not null)
                 throw new JsonException("A change already exists with the reserved ID.");
-            record = new(id, owner, instance, tool, summary, now, request.Clone(), [new(ChangeStage.Queued, now)]);
+            record = new(id, owner, instance, tool, summary, now, request.Clone(), [new(ChangeStage.Queued, now)], RequestBinding: requestBinding);
             Write(record);
             return true;
+        }
+    }
+
+    /// <summary>Look up a request in the authenticated principal's durable key namespace.</summary>
+    public ChangeRecord? FindByRequestKey(ChangeRequestBinding binding)
+    {
+        lock (_gate)
+        {
+            if (_requestKeys is null)
+            {
+                var keys = new Dictionary<(string Sid, string Key), string>();
+                foreach (var change in Paths().Select(Read))
+                    if (change.RequestBinding is { } saved && !keys.TryAdd((saved.CallerSid, saved.Key), change.Id))
+                        throw new JsonException("Multiple changes have the same durable request key.");
+                _requestKeys = keys;
+            }
+            return _requestKeys.TryGetValue((binding.CallerSid, binding.Key), out var id)
+                ? Read(PathFor(id)) : null;
         }
     }
 
@@ -289,15 +331,39 @@ internal sealed class ChangeHistory(string directory, TimeProvider time)
             (change.Owner.ServiceJobId is { } job && (change.Owner.Service?.BridgeJobId != job.Value ||
                 change.Id != "c_" + job.Value[2..])))
             throw new JsonException("Invalid service job identity in durable change record.");
+        if (change.RequestBinding is { } binding &&
+            (string.IsNullOrWhiteSpace(binding.CallerSid) || string.IsNullOrWhiteSpace(binding.Key) || binding.Key.Length > 128 ||
+                binding.Sha256 is not { Length: 64 } || !binding.Sha256.All(char.IsAsciiHexDigit)))
+            throw new JsonException("Invalid durable request key binding.");
         if (change.Report is { } report && (report["ok"] is not JsonValue flag ||
             !flag.TryGetValue<bool>(out var ok) || ok != (change.ReportError is null)))
             throw new JsonException("Invalid durable change report.");
         return change;
     }
 
+    private static bool IsTransientReplacement(Exception error) =>
+        error is IOException or UnauthorizedAccessException &&
+        unchecked((uint)error.HResult) is 0x80070005 or 0x80070020 or 0x80070021;
+
     private void Write(ChangeRecord record)
     {
-        AtomicFile.Write(PathFor(record.Id), JsonSerializer.SerializeToUtf8Bytes(record, Json), flushToDisk: true);
+        var path = PathFor(record.Id);
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(record, Json);
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                AtomicFile.Write(path, bytes, flushToDisk: true);
+                break;
+            }
+            catch (Exception error) when (attempt < 5 && IsTransientReplacement(error) && File.Exists(path))
+            {
+                // An external poller or scanner may briefly hold the old file without delete sharing.
+                Thread.Sleep(15 << attempt);
+            }
+        }
+        if (record.RequestBinding is { } binding && _requestKeys is not null)
+            _requestKeys[(binding.CallerSid, binding.Key)] = record.Id;
         _visibleSlot = record.Stage == ChangeStage.Done ? null : HeldWrite.From(record);
         var previous = _stageChanged;
         _stageChanged = new(TaskCreationOptions.RunContinuationsAsynchronously);

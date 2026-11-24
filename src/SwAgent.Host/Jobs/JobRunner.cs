@@ -47,6 +47,7 @@ internal sealed record JobRunnerServices(
     public QueryCache? Queries { get; init; }
 
     internal SlotId Slot { get; init; } = SlotId.User;
+    internal string? AgentWriteGeneration { get; init; }
 
     internal bool StudyCaptures { get; init; }
     internal bool StudyVariants { get; init; }
@@ -117,6 +118,11 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         var result = run.Kind switch
         {
             JobKind.Query or JobKind.Snippet => await RunCompiledAsync(run, total, findings, cancel).ConfigureAwait(false),
+            JobKind.Tool when run.Tool is AgentWriteRequest.Tool or AgentWriteActRequest.Tool =>
+                await RunAgentWriteAsync(run, total, findings, cancel).ConfigureAwait(false),
+            JobKind.Tool when run.Tool is AgentDocumentTools.Describe or AgentDocumentTools.Checkpoint or
+                AgentDocumentTools.CleanupPreflight or AgentDocumentTools.CleanupAct =>
+                await RunOnStaAsync(run, total, () => ExecuteAgentDocumentTool(run, total, findings, cancel)).ConfigureAwait(false),
             JobKind.Test when !services.TestJobsAllowed => Failed(run, new JobError(ErrorCode.InvalidArgument, "Test jobs (run kind \"test\") exist in Debug builds only."), new JobTiming(0, 0, 0, total.ElapsedMilliseconds)),
 #if HOLD_OFF_PROBE
             JobKind.Test when PrivateWriteProbeCode(run.Payload) is { } probeCode =>
@@ -1215,6 +1221,18 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                 measurement.ValueKind == JsonValueKind.String && measurement.GetString() == "measurementFixture")
             {
                 var sample = MeasurementFixtureJob.Run((ISldWorks)instance.App, run.Payload.GetProperty("args"));
+                return new Outcome(sample, null, clock.ElapsedMilliseconds, 0, null);
+            }
+            if (run.Payload.ValueKind == JsonValueKind.Object && run.Payload.TryGetProperty("what", out var phaseEFixture) &&
+                phaseEFixture.ValueKind == JsonValueKind.String && phaseEFixture.GetString() == AgentAcceptanceFixture.Job)
+            {
+                if (services.DataRoot.Instance is null)
+                    return Outcome.Failed(new JobError(ErrorCode.InvalidArgument,
+                        "Phase E fixture work requires a named test instance."), clock.ElapsedMilliseconds);
+                var sample = AgentAcceptanceFixture.Run(instance, services.StateFor(instance), CreateAgentCheckpointReader(instance),
+                    run.Payload.GetProperty("args"), (source, act) => LiveStepInputHold.Run((ISldWorks)instance.App, instance.Pid,
+                        source, run, TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs) - clock.Elapsed, services.Send, _ => { },
+                        act, services.ReleaseInput, cancel), cancel);
                 return new Outcome(sample, null, clock.ElapsedMilliseconds, 0, null);
             }
             if (run.Payload.ValueKind == JsonValueKind.Object && run.Payload.TryGetProperty("what", out var timing) &&

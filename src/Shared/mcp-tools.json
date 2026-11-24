@@ -3,7 +3,7 @@
     {
       "name": "sw_status",
       "title": "SolidWorks status",
-      "description": "Start here. SW-Agent's state from the bridge's cache; never waits for SolidWorks or queues behind other calls. Gives the connection state (attached, no_solidworks, lost, unresponsive, modal_dialog) and the worker's state (ready, starting, recovering, recycling, …), the SolidWorks revision and PID, whether an instance is pinned and what it waits for, elevation problems, the active document, the open-document count, asOf (when the worker last reported), the connected agent sessions, this session's caller kind and distro, and the bridge, protocol, Kit and knowledge-package versions. detail \"full\" adds every SolidWorks process SW-Agent can see.",
+      "description": "Start here. SW-Agent's state from the bridge's cache; never waits for SolidWorks or queues behind other calls. Gives the connection state (attached, no_solidworks, lost, unresponsive, modal_dialog) and the worker's state (ready, starting, recovering, recycling, …), the SolidWorks revision and PID, whether an instance is pinned and what it waits for, elevation problems, the active document, the open-document count, asOf (when the worker last reported), the connected agent sessions, this session's caller kind and distro, and the bridge, protocol, Kit and knowledge-package versions. Inspect writeCapabilities for the attached worker’s supported routes, contracts, recovery and approval conditions. detail \"full\" adds every SolidWorks process SW-Agent can see.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -51,8 +51,8 @@
     },
     {
       "name": "sw_run_snippet",
-      "title": "Run a verified SolidWorks snippet",
-      "description": "Run a verified read on explicit open targets, request a guarded closed-part STEP export, or edit closed parts. On a compatible worker, the built-in STEP body can also export the active part's unsaved geometry. See the server instructions for supported parts. Use writes-new-files for export or modifies-models for supported edits. Poll sw_change(id) if pending.",
+      "title": "Run a guarded SolidWorks snippet",
+      "description": "Run synchronous C# in SolidWorks. For writes, check sw_status.writeCapabilities. Where agent-v1 is advertised, explicitly select that contract and a recovery policy for generic scoped writes. Omitted negotiation keeps the existing verified routes, including guarded closed-part STEP export. Use checked Kit boundaries for native save and export. Poll sw_change(id) if pending.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -77,7 +77,7 @@
             ]
           },
           "targets": {
-            "description": "Explicit model paths or doc:Title for an untitled document. STEP export accepts one saved part path. Closed native edits accept explicit part paths.",
+            "description": "Explicit model paths or doc:Title for a live document. For agent-v1 live routes also accepts the opaque documentRef returned by sw_describe_document. State the target even when it is active.",
             "type": "array",
             "items": {
               "type": "string",
@@ -93,17 +93,30 @@
             "type": "object"
           },
           "newDocument": {
-            "description": "Visible document type for edits-open-document. Creation currently receives inspection only.",
+            "description": "Visible document type for edits-open-document. Check sw_status.writeCapabilities for supported isolated creation.",
             "type": "string",
             "enum": ["part", "assembly", "drawing"]
           },
           "activeConfiguration": {
-            "description": "Keep the baseline configuration. The only supported value is restore.",
+            "description": "Use restore (the default) to keep the baseline configuration. An agent-v1 write may require an exact configuration name that is already active on the live or saved target. This does not switch configurations.",
             "type": "string",
-            "enum": [
-              "restore"
-            ],
+            "maxLength": 512,
             "default": "restore"
+          },
+          "writeContract": {
+            "description": "Select the attached worker's advertised agent-v1 write contract. Omit for installed verified-only behavior.",
+            "type": "string",
+            "enum": ["agent-v1"]
+          },
+          "recoveryPolicy": {
+            "description": "Required with agent-v1. Use agent-managed when the user authorizes its applicable recovery guarantee. Use verified-only when verified reversal is required.",
+            "type": "string",
+            "enum": ["agent-managed", "verified-only"]
+          },
+          "requestKey": {
+            "description": "Optional durable key for agent-v1. Resubmit the same request with this key after acknowledgement loss to recover its change ID and current result.",
+            "type": "string",
+            "maxLength": 128
           },
           "timeoutMinutes": {
             "description": "Execution deadline in minutes. Default 10, at most 120.",
@@ -123,6 +136,46 @@
         "readOnlyHint": false,
         "destructiveHint": true
       }
+    },
+    {
+      "name": "sw_describe_document",
+      "title": "Describe a live SolidWorks document",
+      "description": "Inspect a live path, doc:Title or opaque documentRef. Returns a worker-scoped reference, current path, configuration, dirty state and observation stamp when the attached worker supports document tools.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "target": { "type": "string", "maxLength": 32767, "description": "Explicit live path, doc:Title, or documentRef." }
+        },
+        "required": ["target"]
+      },
+      "annotations": { "readOnlyHint": true }
+    },
+    {
+      "name": "sw_checkpoint_document",
+      "title": "Capture a SolidWorks document checkpoint",
+      "description": "Capture a checked copy of a supported live standalone part using its current documentRef. The receipt describes the available recovery guarantee. Poll sw_change(id) if pending.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "documentRef": { "type": "string", "maxLength": 512, "description": "Current scoped reference from sw_describe_document." }
+        },
+        "required": ["documentRef"]
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false }
+    },
+    {
+      "name": "sw_cleanup_change",
+      "title": "Review cleanup of SolidWorks write artifacts",
+      "description": "Request a separately confirmed cleanup of explicitly selected artifacts whose current identity and ownership are proven. A stale or changed artifact is retained. Poll sw_change(id) if pending.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "changeId": { "type": "string", "maxLength": 64, "description": "The change that owns the selected artifact." },
+          "artifactRefs": { "type": "array", "items": { "type": "string", "maxLength": 512 }, "maxItems": 1, "description": "One owned untitled part reference from the change evidence." }
+        },
+        "required": ["changeId", "artifactRefs"]
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": true }
     },
     {
       "name": "sw_run_script",

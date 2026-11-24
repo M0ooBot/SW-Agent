@@ -14,7 +14,7 @@ public sealed class ToolCatalogTests
     private static readonly string[] PublicTools =
     [
         "sw_status", "sw_query", "sw_run_snippet", "sw_run_script", "sw_feature_tree", "sw_references", "kit_help", "sw_changes_list", "sw_change", "sw_undo_change", "sw_cancel",
-        "db_search", "db_entry", "api_status", "gotchas_for", "scripts_list",
+        "sw_describe_document", "sw_checkpoint_document", "sw_cleanup_change", "db_search", "db_entry", "api_status", "gotchas_for", "scripts_list",
     ];
 
     private static readonly ToolCatalog Catalog = ToolCatalog.LoadEmbedded();
@@ -35,10 +35,10 @@ public sealed class ToolCatalogTests
             Assert.False(string.IsNullOrWhiteSpace(description), name);
             Assert.True(description!.Length < 2048, $"{name}: description is {description.Length} characters");
             var annotations = tool.GetProperty("annotations");
-            var writes = name is "sw_run_script" or "sw_run_snippet" or "sw_undo_change";
-            Assert.Equal(!writes, annotations.GetProperty("readOnlyHint").GetBoolean());
-            if (writes)
-                Assert.True(annotations.GetProperty("destructiveHint").GetBoolean(), name);
+            var destructive = name is "sw_run_script" or "sw_run_snippet" or "sw_undo_change" or "sw_cleanup_change";
+            Assert.Equal(!destructive && name != "sw_checkpoint_document", annotations.GetProperty("readOnlyHint").GetBoolean());
+            if (destructive || name == "sw_checkpoint_document")
+                Assert.Equal(destructive, annotations.GetProperty("destructiveHint").GetBoolean());
         }
     }
 

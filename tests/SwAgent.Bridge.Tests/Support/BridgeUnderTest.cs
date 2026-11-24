@@ -106,6 +106,8 @@ internal sealed class BridgeUnderTest : IAsyncDisposable
         {
             if (args.Contains("--fake-loaded-child-edit", StringComparer.Ordinal))
                 args = [.. args, "--fake-loaded-backups", DataRoot.BackupsDir];
+            if (args.Contains("--fake-agent-write", StringComparer.Ordinal))
+                args = [.. args, "--fake-agent-backups", DataRoot.BackupsDir];
             var options = shape(FakeWorkers.Options(setup.KillEnabled, [.. args, "--fake-starts", StartsFile]));
             return options with { Launch = options.Launch with { Slot = slot } };
         }

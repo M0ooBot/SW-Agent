@@ -27,10 +27,15 @@ public sealed class ToolCatalogTests
         foreach (var tool in catalog.List.Tools)
         {
             Assert.True(tool.Description!.Length < 2048, tool.Name);
-            if (tool.Name is "sw_run_script" or "sw_run_snippet" or "sw_undo_change")
+            if (tool.Name is "sw_run_script" or "sw_run_snippet" or "sw_undo_change" or "sw_cleanup_change")
             {
                 Assert.False(tool.Annotations?.ReadOnlyHint, tool.Name);
                 Assert.True(tool.Annotations?.DestructiveHint, tool.Name);
+            }
+            else if (tool.Name == "sw_checkpoint_document")
+            {
+                Assert.False(tool.Annotations?.ReadOnlyHint, tool.Name);
+                Assert.False(tool.Annotations?.DestructiveHint, tool.Name);
             }
             else
                 Assert.True(tool.Annotations?.ReadOnlyHint, tool.Name);
@@ -66,6 +71,13 @@ public sealed class ToolCatalogTests
         });
         Assert.Equal("""{"what":"setPreference","args":{"kind":"toggle","id":7,"value":true}}""", args.ToPayload("timeoutSeconds").GetRawText());
         Assert.Equal(30, args.Int("timeoutSeconds", 0));
+        using var fixture = JsonDocument.Parse("""{"action":"openBystander","pid":42,"started":"2026-11-23T17:00:00Z","path":"C:\\scratch\\part.sldprt"}""");
+        var acceptance = ToolArguments.Bind(debug.Find(ToolCatalog.TestJobTool)!, new Dictionary<string, JsonElement>
+        {
+            ["what"] = JsonSerializer.SerializeToElement("phaseEFixture"),
+            ["args"] = fixture.RootElement,
+        });
+        Assert.Equal("phaseEFixture", acceptance.ToPayload("timeoutSeconds").GetProperty("what").GetString());
         Assert.Throws<ToolArgumentException>(() => ToolArguments.Bind(debug.Find(ToolCatalog.TestJobTool)!, new Dictionary<string, JsonElement>
         {
             ["what"] = JsonDocument.Parse("\"messageBox\"").RootElement,

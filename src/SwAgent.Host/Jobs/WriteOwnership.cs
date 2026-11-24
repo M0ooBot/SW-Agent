@@ -18,7 +18,8 @@ internal sealed class WriteOwnership
     internal sealed record UnloadedReference(string Path, string Holder, string State);
 
     internal sealed record Inventory(int Pid, DateTimeOffset Started, OpenDocument[] Documents, string[] DirtyDocuments,
-        (string Held, string Holder)[] References, UnloadedReference[] UnloadedReferences, bool StudyScoped = false);
+        (string Held, string Holder)[] References, UnloadedReference[] UnloadedReferences, bool StudyScoped = false,
+        OpenDocument[]? StandaloneUntitledParts = null);
 
     internal sealed record Peer(int Pid, DateTimeOffset? Started, bool Registered, bool MayBind, string? Problem);
 
@@ -31,7 +32,8 @@ internal sealed class WriteOwnership
     internal Inventory[] Instances { get; }
     internal string[] Problems { get; }
 
-    internal static WriteOwnership Capture(AttachedInstance attached, CancellationToken cancel, bool includeAttached = true)
+    internal static WriteOwnership Capture(AttachedInstance attached, CancellationToken cancel, bool includeAttached = true,
+        bool observeUntitledParts = false)
     {
         var selection = attached.Selection?.Current ?? InstanceSelection.None;
         var scopePath = attached.Selection?.StudyPeerScopePath;
@@ -48,7 +50,7 @@ internal sealed class WriteOwnership
             if (peer.Pid == attached.Pid)
             {
                 if (includeAttached)
-                    inventories.Add(Read((ISldWorks)attached.App, attached.Pid, attached.Started));
+                    inventories.Add(Read((ISldWorks)attached.App, attached.Pid, attached.Started, observeUntitledParts));
                 continue;
             }
             if (scope is not null && IsScopedPeer(peer, selection, scope.Instance))
@@ -102,6 +104,7 @@ internal sealed class WriteOwnership
         Instances.Length == other.Instances.Length && Instances.Zip(other.Instances).All(pair =>
             pair.First.Pid == pair.Second.Pid && pair.First.Started == pair.Second.Started && pair.First.StudyScoped == pair.Second.StudyScoped &&
             pair.First.Documents.SequenceEqual(pair.Second.Documents) && pair.First.References.SequenceEqual(pair.Second.References) &&
+            (pair.First.StandaloneUntitledParts ?? []).SequenceEqual(pair.Second.StandaloneUntitledParts ?? []) &&
             pair.First.UnloadedReferences.SequenceEqual(pair.Second.UnloadedReferences));
 
     private static StudyPeerScope? ReadScope(string? path)
@@ -132,16 +135,28 @@ internal sealed class WriteOwnership
         return new(scope.Instance.Pid, scope.Instance.Start, documents, [], [], [], StudyScoped: true);
     }
 
-    private static Inventory Read(ISldWorks app, int pid, DateTimeOffset started)
+    private static Inventory Read(ISldWorks app, int pid, DateTimeOffset started, bool observeUntitledParts = false)
     {
         var host = new SldWorksHiddenDocHost(app, pid, started);
         var count = app.GetDocumentCount();
         var dirty = new List<string>();
         var unloaded = new List<UnloadedReference>();
+        var untitled = new List<OpenDocument>();
         var documents = host.OpenDocuments((row, model) =>
             {
                 if (row.Path.Length != 0 && model.GetSaveFlag())
                     dirty.Add(row.Path);
+                if (observeUntitledParts && row is { Path.Length: 0, Visible: true } && model is PartDoc)
+                {
+                    var extension = model.Extension;
+                    try
+                    {
+                        if (extension.ListExternalFileReferencesCount() == 0 &&
+                            ComObjects.AsStrings(extension.GetDependencies(false, false, false, true, false)).Length == 0)
+                            untitled.Add(row);
+                    }
+                    finally { ComObjects.Release(extension); }
+                }
             }).OrderBy(row => row.Path, StringComparer.Ordinal)
             .ThenBy(row => row.Title, StringComparer.Ordinal).ThenBy(row => row.Visible).ToArray();
         var references = host.ReferencedByVisibleDocuments((component, holder) =>
@@ -163,7 +178,23 @@ internal sealed class WriteOwnership
             throw new IOException($"The open document inventory could not be confirmed for SolidWorks PID {pid}.");
         return new(pid, started, documents, [.. dirty.Order(StringComparer.Ordinal)], references,
             [.. unloaded.OrderBy(row => row.Path, StringComparer.Ordinal).ThenBy(row => row.Holder, StringComparer.Ordinal)
-                .ThenBy(row => row.State, StringComparer.Ordinal)]);
+                .ThenBy(row => row.State, StringComparer.Ordinal)],
+            StandaloneUntitledParts: observeUntitledParts
+                ? [.. untitled.Where(part => IsUnambiguousUntitledPart(part, documents, references))
+                    .OrderBy(part => part.Title, StringComparer.Ordinal)]
+                : null);
+    }
+
+    internal static bool IsUnambiguousUntitledPart(OpenDocument candidate, OpenDocument[] documents,
+        (string Held, string Holder)[] references)
+    {
+        var alias = Path.GetFileNameWithoutExtension(candidate.Title);
+        return candidate is { Path.Length: 0, Visible: true } && !string.IsNullOrWhiteSpace(alias) &&
+            documents.Count(row => MatchesAlias(row.Title) || MatchesAlias(row.Path)) == 1 &&
+            !references.Any(row => MatchesAlias(row.Holder) || MatchesAlias(row.Held));
+
+        bool MatchesAlias(string path) =>
+            string.Equals(Path.GetFileNameWithoutExtension(path), alias, StringComparison.OrdinalIgnoreCase);
     }
 
     private static Peer[] Roster(InstanceSelection selection, InstanceRef? study) =>

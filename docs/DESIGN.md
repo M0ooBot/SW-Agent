@@ -4,6 +4,9 @@ Status: **build spec**, 2026-11-19. This document is the overview; each phase ha
 under `SPEC/` (`00-phase0-spikes.md`, `01-phaseA-thin-slice.md`, …), in the style of SW File
 Manager's `SPEC/`.
 
+The [agent-directed writes proposal](../SPEC/06-agent-directed-writes.md) describes the proposed
+default for agent-authored operations and how clients can request a verified recovery guarantee.
+
 ## 1. What SW-Agent is
 
 A Windows tray app, the **bridge**, through which AI coding agents (Claude Code, Codex) work with a
