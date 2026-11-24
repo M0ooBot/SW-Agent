@@ -1,4 +1,6 @@
+using System.Globalization;
 using System.Net;
+using Microsoft.Extensions.Time.Testing;
 using SwAgent.Bridge.Knowledge;
 using SwAgent.Core;
 using SwAgent.Core.Errors;
@@ -524,14 +526,28 @@ public sealed class KnowledgeUpdaterTests
     [Fact]
     public async Task A_due_check_runs_after_the_start_delay()
     {
-        await using var rig = await KnowledgeRig.StartAsync(shape: o => o with { StartDelay = TimeSpan.FromMilliseconds(300) });
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var startDelay = TimeSpan.FromMinutes(2);
+        await using var rig = await KnowledgeRig.StartAsync(shape: o => o with { StartDelay = startDelay }, time: clock);
         rig.Feed.Latest = FeedRelease.Of(KnowledgeRig.Release("2.1.0"));
 
         rig.Updater.Start();
 
+        await SwAgent.Bridge.Tests.Support.FakeWorkers.Until(() => rig.Log.Has("knowledge.scheduled"),
+            TimeSpan.FromSeconds(30), "the startup release check to be scheduled");
+        var dueAt = (clock.GetUtcNow() + startDelay).ToString("O", CultureInfo.InvariantCulture);
+        Assert.Contains($"knowledge.scheduled {dueAt}", rig.Log.Lines);
+        clock.Advance(startDelay - TimeSpan.FromSeconds(1));
+        Assert.DoesNotContain(rig.Feed.Requests, request => request.Path == "/releases/latest");
+        clock.Advance(TimeSpan.FromSeconds(1));
         await SwAgent.Bridge.Tests.Support.FakeWorkers.Until(
             () => rig.Service.PackageVersion == "2.1.0" && rig.Cache.LastCheck is not null,
             TimeSpan.FromSeconds(30), "the scheduled check to install the release and record its completion");
+
+        // A timer callback can already be queued when a concurrent reschedule sets the next due date.
+        var duplicate = await rig.Updater.CheckAsync(fromTray: false, Ct);
+
+        Assert.Equal(KnowledgeOutcomeKind.NothingToDo, duplicate.Kind);
         Assert.Equal(1, rig.Feed.Requests.Count(r => r.Path == "/releases/latest")); // the next is a day later
     }
 
