@@ -485,20 +485,20 @@ internal sealed class WorkerHost
             {
                 // The bridge sends jobs only after ready; the pipe is read before it to see a shutdown.
                 _services.Log.Event("job.refused", $"{run.JobId}: the worker is not ready");
-                Post(ResultMessage.Failure(run.JobId, new JobError(ErrorCode.SwBusy, "The worker is not ready yet; jobs go to it after ready."), JobTiming.Zero));
+                Post(Skipped(run, ErrorCode.SwBusy, "The worker is not ready yet; jobs go to it after ready."));
                 return;
             }
             if (!_laterRecovery.IsCompleted)
             {
                 // The bridge stops sending jobs on the replay's first stage; this one crossed it.
                 _services.Log.Event("job.refused", $"{run.JobId}: a replay is running");
-                Post(ResultMessage.Failure(run.JobId, new JobError(ErrorCode.SwBusy, JobRunner.ReplayRunningMessage), JobTiming.Zero));
+                Post(Skipped(run, ErrorCode.SwBusy, JobRunner.ReplayRunningMessage));
                 return;
             }
             if (_active is { } busy)
             {
                 _services.Log.Event("job.refused", $"{run.JobId}: {busy.Id} is still running");
-                Post(ResultMessage.Failure(run.JobId, new JobError(ErrorCode.SwBusy, $"The worker is running another job ({busy.Id}); jobs go to it one at a time."), JobTiming.Zero));
+                Post(Skipped(run, ErrorCode.SwBusy, $"The worker is running another job ({busy.Id}); jobs go to it one at a time."));
                 return;
             }
             // A selection still to apply goes first (between jobs, SPEC/02 §9.2): the job waits until it is
@@ -576,19 +576,21 @@ internal sealed class WorkerHost
             catch (OperationCanceledException) when (job.Cancel.IsCancellationRequested)
             {
                 _services.Log.Event("job.cancelled", $"{run.JobId}: cancelled while a selection was being applied");
-                return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.Cancelled, "The call was cancelled before it ran (the worker was applying an instance selection)."), JobTiming.Zero);
+                return Skipped(run, ErrorCode.Cancelled, "The call was cancelled before it ran (the worker was applying an instance selection).");
             }
         }
         if (ReplayRunning())
         {
             _services.Log.Event("job.refused", $"{run.JobId}: a replay is running");
-            return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.SwBusy, JobRunner.ReplayRunningMessage), JobTiming.Zero);
+            return Skipped(run, ErrorCode.SwBusy, JobRunner.ReplayRunningMessage);
         }
         return null;
     }
 
     private Task<ResultMessage> RunJobCoreAsync(RunMessage run, ActiveJob job)
     {
+        if (run.ReportExecutionStart)
+            Post(new RunStartedMessage(run.JobId));
         var runner = new JobRunner(new JobRunnerServices(
             _services.Sta, _services.Connection, _services.States.For, _services.Tools, _services.Log, _services.Time, _services.DataRoot, Post, _services.TestDelayOpen)
         {
@@ -626,6 +628,9 @@ internal sealed class WorkerHost
         });
         return runner.RunAsync(run, job.Cancel.Token);
     }
+
+    private static ResultMessage Skipped(RunMessage run, ErrorCode code, string message) =>
+        ResultMessage.Failure(run.JobId, new JobError(code, message), JobTiming.Zero) with { ExecutionSkipped = run.ReportExecutionStart };
 
     private void CancelJob(Core.Jobs.JobId id)
     {

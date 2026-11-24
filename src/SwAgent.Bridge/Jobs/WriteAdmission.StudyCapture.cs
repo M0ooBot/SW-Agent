@@ -190,7 +190,7 @@ internal sealed partial class WriteAdmission
                     _recoveryAttempt = null;
                     return;
                 }
-                job = slot.Scheduler.Submit(new JobRequest(record.Owner.SessionId, StudyCaptureRecoveryRequest.Tool, JobKind.Tool,
+                job = SubmitChangeJob(record.Id, "recovery", new JobRequest(record.Owner.SessionId, StudyCaptureRecoveryRequest.Tool, JobKind.Tool,
                     payload, CallerInfo.Windows, ToolDispatcher.ReadToolDeadlines, Service: record.Owner.Service));
             }
 

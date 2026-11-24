@@ -119,7 +119,11 @@ internal static partial class KitReader
     {
         var type = DocTypes.FromSolidWorks(doc.GetType());
         if (configuration is not null)
+        {
+            if (runtime is IObservedKitRuntime observed)
+                observed.RequireConfiguration(configuration);
             RequireConfiguration(doc, type, configuration, path, runtime);
+        }
 
         runtime.Cancel.ThrowIfCancellationRequested();
         var extension = doc.Extension;

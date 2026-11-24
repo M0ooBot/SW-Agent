@@ -44,6 +44,7 @@ internal static class WriteCapabilityStatus
             ["workerGeneration"] = snapshot.WorkerGeneration,
             ["acceptedContracts"] = Texts(agent ? legacy ? ["legacy", "agent-v1"] : ["agent-v1"] : legacy ? ["legacy"] : []),
             ["requestKey"] = agent,
+            ["documentStatePreconditions"] = Supports(snapshot, AgentWriteRequest.StatePreconditionCapability),
             ["closedNativeEdit"] = Boundary(restore, native,
                 "Closed standalone part on the backup volume. The worker checks the dependency scope and retained backup.",
                 "tray-confirmation", ["agent-managed", "verified-only"], "An attached executor with guarded native edit and backup restore is required."),

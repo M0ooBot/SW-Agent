@@ -674,6 +674,7 @@ public sealed class ServiceClientPipeTests
                 var receipt = await RequestAsync(first, submit, Ct);
                 Assert.True(JobId.TryParse(receipt.GetProperty("id").GetString(), out jobId), receipt.GetRawText());
                 Assert.Equal("user", receipt.GetProperty("slot").GetString());
+                Assert.Equal(jobId.Value, receipt.GetProperty("queueReceipt").GetProperty("jobId").GetString());
                 Assert.Equal(submit.InitiatingSessionId, receipt.GetProperty("initiatingSessionId").GetString());
                 Assert.Equal(submit.StudyId, receipt.GetProperty("studyId").GetString());
                 Assert.True(File.Exists(Path.Combine(bridge.DataRoot.ClientJobsDir, jobId.Value + ".json")));
@@ -724,6 +725,9 @@ public sealed class ServiceClientPipeTests
 
             Assert.True(outcome.GetProperty("ok").GetBoolean(), outcome.GetRawText());
             Assert.Equal("job continued after release", outcome.GetProperty("value").GetString());
+            var queueReceipt = outcome.GetProperty("queueReceipt");
+            Assert.True(queueReceipt.GetProperty("workerDispatched").GetBoolean());
+            Assert.Equal("succeeded", queueReceipt.GetProperty("outcome").GetString());
             Assert.Single(bridge.Log.Lines, row => row.StartsWith($"job.dispatched {jobId.Value} ", StringComparison.Ordinal));
         }
 

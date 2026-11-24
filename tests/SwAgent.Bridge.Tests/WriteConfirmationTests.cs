@@ -44,17 +44,35 @@ public sealed class WriteConfirmationTests
         Assert.Equal("declared", same["writeOverlap"]?["scope"]?.GetValue<string>());
         Assert.Null(different["writeOverlap"]);
         Assert.Equal(ChangeStage.Confirming, bridge.Host.Changes.Find(id)!.Stage);
+        var (confirming, _) = await owner.CallAsync("sw_change", new { id, waitSeconds = 0 });
+        var changeQueue = confirming["queueReceipt"]!.AsObject();
+        Assert.Equal(id, changeQueue["changeId"]!.GetValue<string>());
+        Assert.Equal("pending", changeQueue["outcome"]!.GetValue<string>());
+        var preflight = Assert.Single(changeQueue["jobs"]!.AsArray())!;
+        Assert.Equal("preflight", preflight["changeStage"]!.GetValue<string>());
+        Assert.Equal("succeeded", preflight["outcome"]!.GetValue<string>());
+        Assert.Equal(preflight["executionMs"]!.GetValue<long>(), changeQueue["executionMs"]!.GetValue<long>());
+
+        var (blocked, blockedError) = await reader.CallAsync("sw_undo_change", new { changeId = id });
+        Assert.True(blockedError, blocked.ToJsonString());
+        Assert.Equal("write_busy", blocked["queueReceipt"]?["outcome"]?.GetValue<string>());
+        Assert.False(blocked["queueReceipt"]!["workerDispatched"]!.GetValue<bool>());
+        Assert.Null(blocked["queueReceipt"]!["executionMs"]);
 
         var (opaque, opaqueError) = await reader.CallAsync("sw_query", new { code = "sleep:650" });
         Assert.False(opaqueError, opaque.ToJsonString());
         Assert.True(opaque["pending"]!.GetValue<bool>());
         Assert.Equal("unknown", opaque["writeOverlap"]?["scope"]?.GetValue<string>());
         Assert.Equal(id, opaque["writeOverlap"]?["changeId"]?.GetValue<string>());
+        Assert.Equal("pending", opaque["queueReceipt"]?["outcome"]?.GetValue<string>());
+        Assert.Equal(opaque["id"]!.GetValue<string>(), opaque["queueReceipt"]?["jobId"]?.GetValue<string>());
 
         presenter.Response.SetResult(false);
         _ = await Poll(owner, id, terminal: true);
         var completed = await Poll(reader, opaque["id"]!.GetValue<string>(), terminal: true);
         Assert.True(JsonNode.DeepEquals(opaque["writeOverlap"], completed["writeOverlap"]));
+        Assert.Equal("succeeded", completed["queueReceipt"]?["outcome"]?.GetValue<string>());
+        Assert.Equal(opaque["queueReceipt"]?["jobId"]?.GetValue<string>(), completed["queueReceipt"]?["jobId"]?.GetValue<string>());
         var (after, afterError) = await reader.CallAsync("sw_feature_tree", new { file = ExportTargets[0] });
         Assert.False(afterError, after.ToJsonString());
         Assert.Null(after["writeOverlap"]);
@@ -95,6 +113,11 @@ public sealed class WriteConfirmationTests
         Assert.Equal(1, durable.Stages.Count(step => step.Stage == ChangeStage.Acting));
         Assert.Equal(1, durable.Stages.Count(step => step.Stage == ChangeStage.Verifying));
         Assert.Equal(ChangeStage.Done, durable.Stage);
+        Assert.Collection(final["queueReceipt"]!["jobs"]!.AsArray(),
+            job => Assert.Equal("preflight", job!["changeStage"]!.GetValue<string>()),
+            job => Assert.Equal("act", job!["changeStage"]!.GetValue<string>()));
+        var reopened = new ChangeHistory(bridge.DataRoot.ChangesDir, TimeProvider.System);
+        Assert.True(JsonNode.DeepEquals(final["queueReceipt"], reopened.Find(id)!.ToResult().ToJson()["queueReceipt"]));
     }
 
     [Theory]

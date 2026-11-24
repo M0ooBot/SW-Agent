@@ -121,7 +121,7 @@ internal sealed class ServicePipeSession(ClientJobLedger ledger, JobScheduler sc
                 Service: new ServiceJobAttribution(request.ServiceName, request.InitiatingSessionId, request.StudyId));
             return scheduler.Submit(job, id, result => onCompleted(overlap is null
                 ? result
-                : result.WithField("writeOverlap", overlap.ToJson())));
+                : result.WithField("writeOverlap", overlap.ToJson())), completionReceiptSlot: request.Slot);
         }));
     }
 
@@ -204,7 +204,7 @@ internal sealed class ServicePipeSession(ClientJobLedger ledger, JobScheduler sc
     private static ToolResult Receipt(ClientJobReceipt job)
     {
         var request = job.Request;
-        return ToolResult.Success("Service job recorded.",
+        var result = ToolResult.Success("Service job recorded.",
             ("id", job.Id.Value),
             ("state", job.Stage == JobStage.Done ? job.Stage.ToWire() : job.ChangeStage ?? job.Stage.ToWire()),
             ("changeId", job.ChangeId),
@@ -216,6 +216,8 @@ internal sealed class ServicePipeSession(ClientJobLedger ledger, JobScheduler sc
             ("studyId", request.StudyId),
             ("progress", job.Progress),
             ("outcome", job.Outcome?.ToJson()));
+        var queueReceipt = job.QueueReceipt ?? job.Outcome?.ToJson()[QueueJobReceipt.Field]?.DeepClone().AsObject();
+        return queueReceipt is null ? result : result.WithField(QueueJobReceipt.Field, queueReceipt);
     }
 
     private sealed record ServiceClient(string Name, string OwnerKey, ServiceClientAgreement Agreement);

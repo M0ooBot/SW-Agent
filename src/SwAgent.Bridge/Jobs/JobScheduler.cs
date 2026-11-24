@@ -1,5 +1,6 @@
 using System.Globalization;
 using SwAgent.Bridge.Tools;
+using SwAgent.Core;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Jobs;
@@ -64,6 +65,7 @@ internal sealed class JobScheduler : IDisposable
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _port.AvailabilityChanged += Pump;
         _port.PhaseReceived += OnPhase;
+        _port.RunStarted += OnRunStarted;
         _port.ResultReceived += OnResult;
         _port.WorkerEnded += OnWorkerEnded;
         _port.ProgressReceived += OnProgress;
@@ -96,14 +98,19 @@ internal sealed class JobScheduler : IDisposable
 
     /// <summary>Queues a job. It may finish at once (<c>sw_busy</c> when the worker cannot come back by itself).</summary>
     /// <param name="request">What to run.</param>
+    /// <param name="beforeEnqueue">Optional durable registration required before the worker can receive this job.</param>
     /// <returns>The job.</returns>
-    public Job Submit(JobRequest request) => Submit(request, JobId.New(), null);
+    public Job Submit(JobRequest request, Action<Job>? beforeEnqueue = null) =>
+        Submit(request, JobId.New(), null, beforeEnqueue);
 
-    internal Job Submit(JobRequest request, JobId id, Action<ToolResult>? onCompleted)
+    internal Job Submit(JobRequest request, JobId id, Action<ToolResult>? onCompleted, Action<Job>? beforeEnqueue = null,
+        SlotId? completionReceiptSlot = null)
     {
         ArgumentNullException.ThrowIfNull(request);
         var now = _time.GetUtcNow();
-        var job = new Job(id, request, now, onCompleted);
+        var job = new Job(id, request, now, onCompleted, completionReceiptSlot);
+        // The change ledger can reject this job before it becomes visible to Pump.
+        beforeEnqueue?.Invoke(job);
         ToolResult? refused = null;
         lock (_gate)
         {
@@ -209,6 +216,7 @@ internal sealed class JobScheduler : IDisposable
         _deadlineTimer.Dispose();
         _port.AvailabilityChanged -= Pump;
         _port.PhaseReceived -= OnPhase;
+        _port.RunStarted -= OnRunStarted;
         _port.ResultReceived -= OnResult;
         _port.WorkerEnded -= OnWorkerEnded;
         _port.ProgressReceived -= OnProgress;
@@ -280,16 +288,31 @@ internal sealed class JobScheduler : IDisposable
 
     private async Task SendAsync(Job job)
     {
-        if (await _port.TrySendAsync(job.ToRunMessage()).ConfigureAwait(false))
+        if (await _port.TrySendAsync(job.ToRunMessage(), job.MarkSendAttempted).ConfigureAwait(false))
             return;
+        var requeued = false;
         lock (_gate)
         {
             if (!ReferenceEquals(_running, job) || job.IsDone)
                 return;
-            // The worker went away between the check and the send: back to the head of the queue.
             _running = null;
-            job.MarkRequeued();
-            _waiting.AddFirst(job);
+            if (job.SendAttempted)
+                job.Complete(ToolResult.Failure(ErrorCode.SwLost,
+                    "The worker connection was lost while sending the job. Its execution could not be confirmed."), null, _time.GetUtcNow());
+            else if (job.CancelReason == CancelReason.Owner)
+                job.Complete(ToolResult.Failure(ErrorCode.Cancelled, "The call was cancelled before it reached the worker."), null, _time.GetUtcNow());
+            else
+            {
+                job.MarkRequeued();
+                _waiting.AddFirst(job);
+                requeued = true;
+            }
+        }
+        RaiseChanged();
+        if (!requeued)
+        {
+            Pump();
+            return;
         }
         _log.Event("job.requeued", $"{job.Id}: the worker could not take it");
         StartQueueWait(job); // dispatched again when the worker is ready (AvailabilityChanged)
@@ -342,11 +365,20 @@ internal sealed class JobScheduler : IDisposable
         {
             if (_running is { } job && job.Id == message.JobId && !job.IsDone)
             {
-                job.EnterPhase(message.Phase, _time.GetUtcNow(), message.CallbackError);
+                var now = _time.GetUtcNow();
+                job.ConfirmDispatch(now); // the worker can reply before the send continuation resumes
+                job.EnterPhase(message.Phase, now, message.CallbackError);
                 return;
             }
         }
         _log.Event("job.strayPhase", $"{message.JobId} {message.Phase}: not the running job");
+    }
+
+    private void OnRunStarted(RunStartedMessage message)
+    {
+        lock (_gate)
+            if (_running is { } job && job.Id == message.JobId)
+                job.ConfirmDispatch(_time.GetUtcNow());
     }
 
     private void OnProgress(ProgressMessage message)
@@ -354,7 +386,10 @@ internal sealed class JobScheduler : IDisposable
         lock (_gate)
         {
             if (_running is { } job && job.Id == message.JobId && !job.IsDone)
+            {
+                job.ConfirmDispatch(_time.GetUtcNow());
                 job.AddProgressLine(message.Line);
+            }
         }
     }
 
@@ -363,7 +398,10 @@ internal sealed class JobScheduler : IDisposable
         lock (_gate)
         {
             if (_running is { Request.Kind: JobKind.Snippet } job && job.Id == message.JobId && !job.IsDone)
+            {
+                job.ConfirmDispatch(_time.GetUtcNow());
                 job.AddFinding(message.Finding);
+            }
         }
     }
 
@@ -378,7 +416,9 @@ internal sealed class JobScheduler : IDisposable
                 return;
             }
             job = running;
-            var expired = job.IsPastDeadline(_time.GetUtcNow(), out var deadline);
+            var now = _time.GetUtcNow();
+            job.MarkWorkerFinished(now, message);
+            var expired = job.IsPastDeadline(now, out var deadline);
             if (message.Ok && job.Request.Kind == JobKind.Snippet && (job.DeadlinePassed || expired))
             {
                 job.DeadlineWhat ??= deadline;

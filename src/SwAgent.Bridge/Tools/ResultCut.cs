@@ -39,7 +39,7 @@ internal sealed class ResultCut(string resultsDir, IPathSystem? drives, int capC
         var summary = body["summary"]!.GetValue<string>();
         var fullPath = body["fullResultPath"]?.GetValue<string>() ?? WriteWhole(whole, fileName, caller);
         var fields = body.Where(p => p.Key is not ("ok" or "summary" or "truncated" or "fullResultPath"))
-            .Select(p => (p.Key, p.Value?.DeepClone()))
+            .Select(p => (p.Key, Value: p.Value?.DeepClone()))
             .ToList();
 
         var listKey = body["rows"] is JsonArray ? "rows" : body["value"] is JsonArray ? "value" : null;
@@ -70,12 +70,19 @@ internal sealed class ResultCut(string resultsDir, IPathSystem? drives, int capC
         if (body["changeId"] is JsonValue)
         {
             var kept = fields.Where(field => field.Key is "changeId" or "outcome" or "actDispatched" or "writeContract" or
-                "recoveryPolicy" or "recoveryGuarantee" or "checkpointId" or "stage" or "undo");
+                "recoveryPolicy" or "recoveryGuarantee" or "checkpointId" or "stage" or "undo" or "queueReceipt");
             var cut = Build(summary + note, kept, fullPath);
             if (cut.ToJsonString().Length <= capCharacters)
                 return cut;
         }
-        return Build(summary + note, fields.Where(field => field.Key == "contributable"), fullPath);
+        var essential = fields.Where(field => field.Key == "contributable");
+        var withObservation = fields.Where(field => field.Key == "contributable" ||
+            field is { Key: "observation", Value: JsonObject observation } && observation["stateToken"] is JsonValue);
+        var withReceipt = Build(summary + note, withObservation.Concat(fields.Where(field => field.Key == "queueReceipt")), fullPath);
+        if (withReceipt.ToJsonString().Length <= capCharacters)
+            return withReceipt;
+        var observed = Build(summary + note, withObservation, fullPath);
+        return observed.ToJsonString().Length <= capCharacters ? observed : Build(summary + note, essential, fullPath);
     }
 
     private static string Suffix(int kept, int total, string noun) =>

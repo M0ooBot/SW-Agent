@@ -26,16 +26,23 @@ internal static partial class AgentDocuments
     internal static AgentDocument Resolve(ISldWorks app, string target)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(target);
-        var candidates = FindOpen(app);
+        var candidates = FindOpen(app, (_, reference, model) => target switch
+        {
+            _ when target.StartsWith(ReferencePrefix, StringComparison.Ordinal) => reference == target,
+            _ when target.StartsWith("doc:", StringComparison.OrdinalIgnoreCase) =>
+                string.Equals(model.GetTitle(), target[4..], StringComparison.OrdinalIgnoreCase),
+            _ => PathIdentity.Comparer.Equals(model.GetPathName(), target),
+        });
         OpenDocument? chosen = null;
         try
         {
-            var matches = candidates.Where(candidate => Matches(candidate.State, target)).ToArray();
-            if (matches.Length != 1)
-                throw new IOException(target.StartsWith(ReferencePrefix, StringComparison.Ordinal)
+            if (candidates.Length != 1)
+                throw new UnavailableDocumentException(target.StartsWith(ReferencePrefix, StringComparison.Ordinal)
                     ? $"Document reference '{target}' is stale or unavailable on this worker. Inspect the live document again."
-                    : $"'{target}' identifies {matches.Length} live documents. Supply an unambiguous path or doc:<title>.");
-            chosen = matches[0];
+                    : $"'{target}' identifies {candidates.Length} live documents. Supply an unambiguous path or doc:<title>.");
+            if (!Matches(candidates[0].State, target))
+                throw new InconsistentMeasurementException("The SolidWorks document changed while being resolved.");
+            chosen = candidates[0];
             return new(chosen.Model, chosen.State);
         }
         finally
@@ -51,11 +58,11 @@ internal static partial class AgentDocuments
         var wanted = Marshal.GetIUnknownForObject(model);
         try
         {
-            var candidates = FindOpen(app);
+            var candidates = FindOpen(app, (pointer, _, _) => pointer == wanted);
             try
             {
                 return candidates.SingleOrDefault(candidate => candidate.Pointer == wanted)?.State ??
-                    throw new IOException("The exact model is no longer in this SolidWorks instance's open inventory.");
+                    throw new UnavailableDocumentException("The exact model is no longer in this SolidWorks instance's open inventory.");
             }
             finally
             {
@@ -125,13 +132,14 @@ internal static partial class AgentDocuments
     internal static bool IsOriginatingDocument(string reference) => _registry?.Artifacts.Values.Any(witness =>
         witness.Artifact.Document.DocumentRef == reference) == true;
 
-    private static OpenDocument[] FindOpen(ISldWorks app)
+    private static OpenDocument[] FindOpen(ISldWorks app, Func<nint, string, ModelDoc2, bool>? include = null)
     {
         if (Thread.CurrentThread.GetApartmentState() != ApartmentState.STA)
             throw new InvalidOperationException("Agent document identities belong to the worker STA.");
         var registry = Attach(app);
         var raw = ComObjects.AsArray(app.GetDocuments());
         var found = new List<OpenDocument>(raw.Length);
+        var skipped = new List<ModelDoc2>();
         var seen = new HashSet<nint>();
         try
         {
@@ -145,13 +153,18 @@ internal static partial class AgentDocuments
                     if (!seen.Add(pointer))
                         throw new IOException("SolidWorks returned a duplicate open document identity.");
                     var reference = registry.Documents.For(pointer);
+                    if (include?.Invoke(pointer, reference, model) == false)
+                    {
+                        skipped.Add(model);
+                        continue;
+                    }
                     var type = model.GetType();
                     var stamp = model.GetUpdateStamp();
                     var config = KitReader.ActiveConfigurationOf(model, DocTypes.FromSolidWorks(type));
                     var state = new AgentDocumentState(reference, model.GetPathName() ?? "", model.GetTitle() ?? "",
                         config, model.GetSaveFlag(), stamp, type, model.Visible);
                     if (stamp != model.GetUpdateStamp())
-                        throw new IOException("A SolidWorks document changed while being observed.");
+                        throw new InconsistentMeasurementException("A SolidWorks document changed while being observed.");
                     found.Add(new(pointer, model, state));
                 }
                 finally { Marshal.Release(pointer); }
@@ -163,8 +176,12 @@ internal static partial class AgentDocuments
                 ComObjects.Release(item);
             throw;
         }
+        foreach (var model in skipped)
+            ComObjects.Release(model);
         foreach (var reference in registry.Documents.RetireMissing(seen))
         {
+            if (registry.Measurements.Remove(reference, out var measurement))
+                DisposeMeasurement(measurement);
             foreach (var artifact in registry.Artifacts.Values.Where(artifact => artifact.Artifact.Document.DocumentRef == reference).ToArray())
             {
                 registry.Artifacts.Remove(artifact.Artifact.ArtifactRef);
@@ -186,6 +203,8 @@ internal static partial class AgentDocuments
             }
             foreach (var artifact in registry.Artifacts.Values)
                 artifact.Dispose();
+            foreach (var measurement in registry.Measurements.Values)
+                DisposeMeasurement(measurement);
             registry.Documents.Dispose();
             Marshal.Release(registry.Application);
         }
@@ -198,6 +217,7 @@ internal static partial class AgentDocuments
     {
         internal AgentDocumentReferences Documents { get; } = new(
             static pointer => Marshal.AddRef(pointer), static pointer => Marshal.Release(pointer));
+        internal Dictionary<string, MeasurementWitness> Measurements { get; } = new(StringComparer.Ordinal);
         internal Dictionary<string, OwnedArtifact> Artifacts { get; } = new(StringComparer.Ordinal);
     }
 

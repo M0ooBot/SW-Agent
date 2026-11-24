@@ -12,7 +12,7 @@ internal sealed record ClientJobRequest(string ClientId, string RequestKey, stri
     SlotId Slot, string? InitiatingSessionId, string? StudyId, string ServiceName);
 
 internal sealed record ClientJobReceipt(ClientJobRequest Request, JobId Id, JobStage Stage, ToolResult? Outcome, string? Progress,
-    string? ChangeId = null, string? ChangeStage = null);
+    string? ChangeId = null, string? ChangeStage = null, JsonObject? QueueReceipt = null);
 
 internal sealed class ClientRequestConflictException() : InvalidOperationException(
     "The request key is already bound to different input.");
@@ -28,14 +28,17 @@ internal sealed class ClientJobLedger
     private readonly IBridgeLog? _log;
     private readonly ChangeHistory? _changes;
     private readonly ChangeHistory? _studyChanges;
+    private readonly TimeProvider _time;
     private bool _loaded;
 
-    public ClientJobLedger(string directory, IBridgeLog? log = null, ChangeHistory? changes = null, ChangeHistory? studyChanges = null)
+    public ClientJobLedger(string directory, IBridgeLog? log = null, ChangeHistory? changes = null,
+        ChangeHistory? studyChanges = null, TimeProvider? time = null)
     {
         _directory = Path.GetFullPath(directory);
         _log = log;
         _changes = changes;
         _studyChanges = studyChanges;
+        _time = time ?? TimeProvider.System;
     }
 
     public ClientJobReceipt Submit(ClientJobRequest request, Func<JobId, Action<ToolResult>, Job> dispatch) =>
@@ -120,7 +123,7 @@ internal sealed class ClientJobLedger
             // Reserve the change identity before admission so a restart can follow E2 recovery at every boundary.
             var changeId = isWrite ? "c_" + id.Value[2..] : null;
             var entry = new Entry(FilePath(_directory, id), new StoredJob(id, request with { Input = request.Input.Clone() },
-                ChangeId: changeId), _log, History(request.Slot));
+                ChangeId: changeId), _log, History(request.Slot), _time);
             entry.Save();
             _requests.Add(key, entry);
             _jobs.Add(id, entry);
@@ -178,7 +181,7 @@ internal sealed class ClientJobLedger
             var history = History(request.Slot);
             if (stored.ChangeId is { } changeId && (history is null || changeId != "c_" + stored.Id.Value[2..]))
                 throw new InvalidDataException($"Invalid service change link in {path}.");
-            var entry = new Entry(path, stored, _log, history);
+            var entry = new Entry(path, stored, _log, history, _time);
             entry.InterruptIfUnfinished();
             _requests.Add((request.ClientId, request.RequestKey), entry);
             _jobs.Add(stored.Id, entry);
@@ -205,7 +208,7 @@ internal sealed class ClientJobLedger
     private sealed record StoredJob(JobId Id, ClientJobRequest Request, JsonObject? Outcome = null, ErrorCode? OutcomeError = null,
         string? ChangeId = null);
 
-    private sealed class Entry(string path, StoredJob stored, IBridgeLog? log, ChangeHistory? changes)
+    private sealed class Entry(string path, StoredJob stored, IBridgeLog? log, ChangeHistory? changes, TimeProvider time)
     {
         private readonly Lock _gate = new();
         private bool _completed = stored.Outcome is not null;
@@ -321,7 +324,8 @@ internal sealed class ClientJobLedger
                     var result = change.ToResult();
                     return change.Stage == ChangeStage.Done
                         ? new(Request, Id, JobStage.Done, result, null, change.Id, stage)
-                        : new(Request, Id, JobStage.Running, null, result.ToJson()["summary"]?.GetValue<string>(), change.Id, stage);
+                        : new(Request, Id, JobStage.Running, null, result.ToJson()["summary"]?.GetValue<string>(), change.Id, stage,
+                            result.ToJson()[QueueJobReceipt.Field]?.DeepClone().AsObject());
                 }
                 if (_unsavedOutcome is { } pending)
                     Persist(pending);
@@ -333,7 +337,8 @@ internal sealed class ClientJobLedger
                     return new(Request, Id, JobStage.Done, ToolResult.FromPersisted(report, completed.OutcomeError), null);
                 }
                 return new(Request, Id, _job?.Stage ?? JobStage.Queued, null, _job?.ProgressText(),
-                    Request.Slot == SlotId.Study ? ChangeId : null);
+                    Request.Slot == SlotId.Study ? ChangeId : null,
+                    QueueReceipt: _job?.Receipt(Request.Slot, null, time.GetUtcNow()).ToJson());
             }
         }
 

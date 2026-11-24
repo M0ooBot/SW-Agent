@@ -705,7 +705,7 @@ public sealed class WorkerHostTests : IAsyncDisposable
         _release.Set();
         Assert.Null((await ResultOfAsync(a.JobId)).Result.Error);
 
-        var b = Tool("count");
+        var b = Tool("count") with { ReportExecutionStart = true };
         await SendAsync(b); // as the bridge does on reading A's result: the apply is starting
         await LoggedAsync("job.waitsForSelection");
         deciding.Set();
@@ -720,6 +720,8 @@ public sealed class WorkerHostTests : IAsyncDisposable
             refused = message is ResultMessage r && r.JobId == b.JobId ? r : null;
         }
         Assert.Equal((ErrorCode.SwBusy, JobRunner.ReplayRunningMessage), (refused.Error?.Code, refused.Error?.Message));
+        Assert.True(refused.ExecutionSkipped);
+        Assert.DoesNotContain(seen, m => m is RunStartedMessage started && started.JobId == b.JobId);
         Assert.DoesNotContain(seen, m => m is RecoveryMessage { Stage: RecoveryStage.LeftOpen });
 
         // The replay holds for the dialog, ends left_open, and the switch is refused; B never runs.
@@ -729,6 +731,33 @@ public sealed class WorkerHostTests : IAsyncDisposable
         Assert.Equal(0, Volatile.Read(ref _counted));
         Assert.Equal(0, replayer.Replays);
         Assert.Same(first, _connection.Instance);
+        await ShutdownAsync();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task The_worker_only_sends_execution_acknowledgments_to_an_opted_in_bridge(bool optIn)
+    {
+        _finder.Next(FakeFinder.Instance(4242));
+        await StartAsync();
+        await AttachedReadyAsync();
+        var run = Tool("count") with { ReportExecutionStart = optIn };
+        await SendAsync(run);
+
+        var started = false;
+        while (true)
+        {
+            var message = await ReceiveAsync();
+            if (message is RunStartedMessage acknowledgment && acknowledgment.JobId == run.JobId)
+                started = true;
+            if (message is ResultMessage result && result.JobId == run.JobId)
+            {
+                Assert.True(result.Ok);
+                Assert.Equal(optIn, started);
+                break;
+            }
+        }
         await ShutdownAsync();
     }
 

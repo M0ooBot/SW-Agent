@@ -77,6 +77,9 @@ internal sealed record SupervisorOptions(WorkerLaunch Launch, bool KillEnabled)
     /// a stop or a cancel can come between the two. Null in the product; a Release build has no such hook.
     /// </summary>
     public Func<JobId, Task>? BeforeRunSent { get; init; }
+
+    /// <summary>Tests only: simulates a transport failure after a run frame might have reached the worker.</summary>
+    public Func<JobId, bool>? ForceRunWriteFailure { get; init; }
 #endif
 
     /// <summary>A start that is not recovering and has sent nothing this long after it started is reported <c>starting</c>, "SolidWorks is not answering" (SPEC/01 §5.4).</summary>
@@ -297,6 +300,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
 
     /// <inheritdoc/>
     public event Action<PhaseMessage>? PhaseReceived;
+    public event Action<RunStartedMessage>? RunStarted;
 
     /// <inheritdoc/>
     public event Action<ResultMessage>? ResultReceived;
@@ -660,7 +664,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
     }
 
     /// <inheritdoc/>
-    public async Task<bool> TrySendAsync(RunMessage run)
+    public async Task<bool> TrySendAsync(RunMessage run, Action sending)
     {
         ArgumentNullException.ThrowIfNull(run);
         WorkerProcess worker;
@@ -682,7 +686,8 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         }
         // Written before the run goes out, while the slot is attached (SPEC/02 §4.1): a bridge that dies during the
         // job leaves it, and the next bridge's first worker for the slot starts recovering for that SolidWorks.
-        bool written;
+        var attempted = false;
+        var written = false;
         try
         {
             if (attached is not null)
@@ -693,17 +698,30 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             if (_options.BeforeRunSent is { } beforeSent)
                 await beforeSent(run.JobId).ConfigureAwait(false);
 #endif
-            written = await worker.SendAsync(run).ConfigureAwait(false);
-            if (!written)
+            lock (_gate)
+            {
+                if (ReferenceEquals(_worker, worker) && _jobInFlight == run.JobId && !worker.Exited.IsCompleted)
+                {
+                    sending();
+                    attempted = true;
+                }
+            }
+            if (attempted)
+                written = await worker.SendAsync(run).ConfigureAwait(false);
+#if DEBUG
+            if (written && _options.ForceRunWriteFailure?.Invoke(run.JobId) == true)
+                written = false;
+#endif
+            if (attempted && !written)
             {
                 lock (_gate)
                 {
-                    if (_jobInFlight == run.JobId)
-                    {
-                        _jobInFlight = null;
-                        _holdOffDeadline = null;
-                    }
+                    // A frame may have reached the worker. Keep the in-flight identity until its
+                    // result or teardown so EndedAsync restarts the worker in recovery mode.
+                    if (_jobInFlight == run.JobId && _state == BridgeState.Ready)
+                        SetStateLocked(BridgeState.Recovering);
                 }
+                worker.ClosePipe(); // a failed write can leave a partial frame or an unread result
             }
         }
         finally
@@ -713,7 +731,10 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         if (written)
             return true;
         RaiseChanged();
-        DeleteMarkerFor(run.JobId);
+        if (!attempted)
+            DeleteMarkerFor(run.JobId);
+        else
+            RaiseAvailability();
         return false;
     }
 
@@ -1591,6 +1612,10 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
 
             case PhaseMessage phase:
                 PhaseReceived?.Invoke(phase);
+                break;
+
+            case RunStartedMessage started:
+                RunStarted?.Invoke(started);
                 break;
 
             case HoldOffStateMessage holdOff:

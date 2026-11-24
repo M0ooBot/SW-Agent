@@ -91,6 +91,8 @@ package from the updated database and rerun the command on that final ZIP.
   only the part that is new, not the scaffold around it.
 - **Change gate.** Every write goes through preflight → confirm if risky → backup → act → verify →
   report, with the bridge's own confirmation dialog.
+- **Concurrent clients.** An agent can bind an edit to the live state it measured. Queue receipts
+  show how long each request waited and whether the worker ran it. [Two-client interface](docs/concurrent-clients.md)
 - **Skill package.** Installs and updates the
   [SW-Macro-Database](https://github.com/M0ooBot/SW-Macro-Database) skills and scripts from its
   GitHub releases, with lookup tools so an agent searches the database instead of reading it whole.

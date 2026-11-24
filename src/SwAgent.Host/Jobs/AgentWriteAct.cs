@@ -221,8 +221,23 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
     private void Start()
     {
         RequireHolding();
+        if (_plan.Request.ExpectedState is { } expected)
+        {
+            using var document = ResolveMeasuredTarget(expected);
+            AgentDocuments.RequireMeasurement(_app, document, _plan.Request);
+            RequireHolding();
+        }
         boundary(ChangeBoundary.Acting);
         RequireHolding();
+    }
+
+    private AgentDocument ResolveMeasuredTarget(string expected)
+    {
+        try { return AgentDocuments.Resolve(_app, _plan.Document!["documentRef"]!.GetValue<string>()); }
+        catch (AgentDocuments.UnavailableDocumentException)
+        {
+            throw new StaleMeasurementException(expected, null, "The measured part is no longer open.");
+        }
     }
 
     private void Verify()

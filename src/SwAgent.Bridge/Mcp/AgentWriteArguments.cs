@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 using SwAgent.Bridge.Jobs;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Paths;
@@ -10,7 +11,8 @@ namespace SwAgent.Bridge.Mcp;
 /// <summary>Normalizes the meaning of the public call before it is bound to a durable change.</summary>
 internal sealed record AgentWriteArguments(string Code, string Purpose, string Effect, string[] Targets,
     string? OutputFolder, JsonObject Parameters, string? NewDocument, string Configuration, string RecoveryPolicy,
-    int TimeoutMinutes)
+    int TimeoutMinutes,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ExpectedState = null)
 {
     public const string Contract = "agent-v1";
     public const string DescribeTool = "sw_describe_document";
@@ -38,6 +40,10 @@ internal sealed record AgentWriteArguments(string Code, string Purpose, string E
             throw new ArgumentException("This write requires explicit targets.");
         if (effect == "writes-new-files" ? folder is null : folder is not null)
             throw new ArgumentException("Declare outputFolder for writes-new-files and omit it for in-place or in-memory edits.");
+        var expectedState = args.String("expectedState");
+        if (expectedState is not null &&
+            (targets.Length != 1 || string.IsNullOrWhiteSpace(expectedState) || expectedState.Any(char.IsControl)))
+            throw new ArgumentException("expectedState requires one explicit live target and a nonblank observation token.");
 
         var parameters = new JsonObject();
         foreach (var field in args.ObjectValue("params").EnumerateObject().OrderBy(field => field.Name, StringComparer.Ordinal))
@@ -60,7 +66,7 @@ internal sealed record AgentWriteArguments(string Code, string Purpose, string E
             });
         }
         return new(code, purpose, effect, targets, folder, parameters, create, configuration,
-            args.String("recoveryPolicy")!, args.Int("timeoutMinutes", 10));
+            args.String("recoveryPolicy")!, args.Int("timeoutMinutes", 10), expectedState);
     }
 
     public static string Target(string target, CallerInfo caller)
@@ -82,7 +88,7 @@ internal sealed record AgentWriteArguments(string Code, string Purpose, string E
 
     public AgentWriteRequest ForWorker(InstanceRef instance, string generation) =>
         new(instance, Code, Effect, Targets, OutputFolder, Parameters, NewDocument,
-            Configuration == "restore" ? null : Configuration, RecoveryPolicy, Purpose, generation);
+            Configuration == "restore" ? null : Configuration, RecoveryPolicy, Purpose, generation, ExpectedState);
 
     public ChangeRequestBinding? BindKey(string? key)
     {

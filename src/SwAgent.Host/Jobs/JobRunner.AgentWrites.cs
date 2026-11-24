@@ -68,6 +68,8 @@ internal sealed partial class JobRunner
 #pragma warning restore CA1031
         {
             var lost = Lost(instance, error);
+            if (error is StaleMeasurementException stale)
+                findings.Add(stale.Finding(string.Join(", ", request.Targets)));
             if (!lost && !cancel.IsCancellationRequested)
                 findings.Add(new JobFinding("agentWritePreflight", string.Join(", ", request.Targets),
                     $"SolidWorks {instance.Revision}, {request.Effect}: {error.Message} Approval cannot proceed."));

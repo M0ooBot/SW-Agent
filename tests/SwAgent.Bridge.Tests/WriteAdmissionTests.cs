@@ -175,6 +175,94 @@ public sealed class WriteAdmissionTests
     }
 
     [Fact]
+    public async Task Query_observation_is_additive_and_its_token_binds_the_durable_write_request()
+    {
+        await using var bridge = await Ready(AgentSetup("observed-write"));
+        await using var client = await bridge.ConnectAsync();
+        const string target = "doc:Part1";
+        var (plain, plainError) = await client.CallAsync("sw_query", new { code = "echo" });
+        Assert.False(plainError);
+        Assert.Null(plain["observation"]);
+
+        var (read, _) = await client.CallAsync("sw_query", new { code = "sleep:350", observeDocument = "DOC:Part1" });
+        while (read["pending"] is not null)
+            (read, _) = await client.CallAsync("sw_change", new { id = read["id"]!.GetValue<string>(), waitSeconds = 5 });
+        Assert.True(read["ok"]!.GetValue<bool>());
+        Assert.Equal(target, read["value"]!.GetValue<string>());
+        var token = read["observation"]!["stateToken"]!.GetValue<string>();
+
+        var (write, _) = await client.CallAsync("sw_run_snippet", AgentEdit("state-key", expectedState: token));
+        if (write["pending"] is not null)
+            write = await PollFinal(client, write["id"]!.GetValue<string>());
+        Assert.Equal("success", write["outcome"]!.GetValue<string>());
+        var record = bridge.Host.Changes.Find(write["changeId"]!.GetValue<string>())!;
+        Assert.Equal(token, record.Request.GetProperty("original").GetProperty("expectedState").GetString());
+        Assert.Equal(token, AgentWriteActRequest.Parse(record.Approval!.Value).Plan.Request.ExpectedState);
+
+        var (replayed, replayError) = await client.CallAsync("sw_run_snippet", AgentEdit("state-key", expectedState: token));
+        Assert.False(replayError);
+        Assert.Equal(record.Id, replayed["changeId"]!.GetValue<string>());
+        var (conflict, conflictError) = await client.CallAsync("sw_run_snippet", AgentEdit("state-key", expectedState: token + "changed"));
+        Assert.True(conflictError);
+        Assert.Equal("invalid_argument", Code(conflict));
+        Assert.Single(bridge.Host.Changes.Recent(10));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Stale_state_is_durable_and_refused_before_act_even_after_approval(bool afterApproval)
+    {
+        var approval = new FixedApproval(true);
+        await using var bridge = await Ready(AgentSetup(afterApproval ? "observed-drift" : "observed-write") with
+        {
+            WriteApprovalPresenter = approval,
+        });
+        await using var client = await bridge.ConnectAsync();
+        var (read, _) = await client.CallAsync("sw_query", new { code = "echo", observeDocument = "doc:Part1" });
+        while (read["pending"] is not null)
+            (read, _) = await client.CallAsync("sw_change", new { id = read["id"]!.GetValue<string>(), waitSeconds = 5 });
+        var token = read["observation"]!["stateToken"]!.GetValue<string>();
+
+        var expected = afterApproval ? token : token + "changed";
+        var (write, _) = await client.CallAsync("sw_run_snippet", AgentEdit("stale-key",
+            discardUnsaved: afterApproval, expectedState: expected));
+        if (write["pending"] is not null)
+            write = await PollFinal(client, write["id"]!.GetValue<string>());
+        Assert.Equal("preflight_failed", Code(write));
+        Assert.False(write["actDispatched"]!.GetValue<bool>());
+        Assert.Equal("stale-state", write["diagnostic"]!["kind"]!.GetValue<string>());
+        Assert.Contains("observeDocument", write["diagnostic"]!["nextStep"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.Equal(expected, write["expectedState"]!.GetValue<string>());
+        Assert.Equal(5, write["observation"]!["stamp"]!.GetValue<int>());
+        Assert.Equal(afterApproval, approval.Review is not null);
+        var id = write["changeId"]!.GetValue<string>();
+        var record = bridge.Host.Changes.Find(id)!;
+        Assert.DoesNotContain(record.Stages, step => step.Stage == ChangeStage.Acting);
+        var replayed = await PollFinal(client, id);
+        Assert.True(JsonNode.DeepEquals(write["observation"], replayed["observation"]));
+    }
+
+    [Fact]
+    public async Task Expected_state_requires_negotiation_and_an_advertised_worker_capability()
+    {
+        await using var bridge = await Ready(AgentSetup("ok"));
+        await using var client = await bridge.ConnectAsync();
+        var (legacy, legacyError) = await client.CallAsync("sw_run_snippet", new
+        {
+            code = "ctx.SetResult(1);", purpose = "Read a value", effects = "read-only", expectedState = "token",
+        });
+        Assert.True(legacyError);
+        Assert.Equal("invalid_argument", Code(legacy));
+
+        var (guard, guardError) = await client.CallAsync("sw_run_snippet", AgentEdit("old-worker", expectedState: "token"));
+        Assert.True(guardError);
+        Assert.Equal("capability", guard["diagnostic"]!["kind"]!.GetValue<string>());
+        Assert.False(guard["actDispatched"]!.GetValue<bool>());
+        Assert.Empty(bridge.Host.Changes.Recent(10));
+    }
+
+    [Fact]
     public async Task Negotiated_request_key_recovers_the_original_change_after_acknowledgement_loss()
     {
         using var folder = new TempFolder();
@@ -594,7 +682,8 @@ public sealed class WriteAdmissionTests
         WorkerArgs = ["--fake-attached", "4242", "--fake-agent-write", mode],
     };
 
-    private static object AgentEdit(string key, string policy = "agent-managed", bool discardUnsaved = false, string? activeConfiguration = null) => new
+    private static object AgentEdit(string key, string policy = "agent-managed", bool discardUnsaved = false,
+        string? activeConfiguration = null, string? expectedState = null) => new
     {
         code = "ctx.SetResult(Kit.Read.OpenDocuments());",
         purpose = "Test an admitted standalone live edit.",
@@ -604,6 +693,7 @@ public sealed class WriteAdmissionTests
         recoveryPolicy = policy,
         @params = new { discardUnsaved },
         activeConfiguration,
+        expectedState,
         requestKey = key,
     };
 

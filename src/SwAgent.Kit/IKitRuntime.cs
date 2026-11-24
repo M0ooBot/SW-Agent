@@ -48,6 +48,12 @@ internal interface IScopedKitRuntime : IKitRuntime
     IReadOnlyList<RefInfo> References(SwPath path, Traverse traverse, bool search);
 }
 
+/// <summary>Limits an observed query to the measured active configuration.</summary>
+internal interface IObservedKitRuntime : IScopedKitRuntime
+{
+    void RequireConfiguration(string configuration);
+}
+
 /// <summary>The narrower document export capability installed only for an approved write.</summary>
 internal interface IDocumentImportRuntime : IKitRuntime
 {

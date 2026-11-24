@@ -1063,14 +1063,18 @@ Until SW File Manager becomes a client (§16) both apps drive SolidWorks, and bo
   heading or paragraph boundary before the cap instead, and its `fullResultPath` names a file
   holding the whole text; when that file already exists (an entry in the installed package) its
   own path is returned and no copy is written.
-- **No timing in results.** Timing goes to the log and the monitor (§13). When an efficiency flag
-  fires, one `hint` line is added to that result (§13.3).
+- **Timing in results.** Scheduled calls report queue and execution times in `queueReceipt`.
+  The log and monitor retain detailed timing (§13). When an efficiency flag fires, one `hint`
+  line is added to the result (§13.3).
 - Paths are `SwPath` values in the caller's style (§9). Status-like results carry `asOf`.
 
 ### 10.2 Jobs
 
 Every call that reaches the worker is a job with an id. A change (§12) is a job that went through
 the gate; its id is the `changeId`.
+
+The [two-client interface](concurrent-clients.md) describes queue receipts, measuring a live
+part, and carrying its optional state precondition into a subsequent write.
 
 - **Queue wait.** A read waits at most 5 s for the worker, then returns `sw_busy {what, since,
   changeId?}`. A write that finds the write slot taken is refused at once (§12.2).

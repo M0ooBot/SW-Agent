@@ -38,6 +38,9 @@ internal sealed partial class WriteAdmission
         var plan = AgentWritePlan.Parse(planNode);
         if (!JsonElement.DeepEquals(request.ToPayload(), plan.Request.ToPayload()) || plan.Revision != running.Revision)
             throw new ArgumentException("The observed write plan does not match the submitted request and SolidWorks revision.");
+        if (request.ExpectedState is { } token &&
+            (plan.Evidence["observation"] is not JsonObject observation || ReceiptText(observation, "stateToken") != token))
+            throw new ArgumentException("Preflight did not prove the expected target state. Run sw_query with observeDocument to remeasure before writing.");
 
         if (request.ActiveConfiguration is { } expected && plan.Document is { } inspected &&
             ReceiptText(inspected, "configuration") != expected)
@@ -118,7 +121,8 @@ internal sealed partial class WriteAdmission
         };
         var riskSummary = discardRisk ? "This edit may discard prior unsaved work after capturing its live baseline. " : "";
         var configuration = request.ActiveConfiguration is { } name ? $" Active configuration must be {name}." : "";
-        var display = Approval(running, request.Effect, $"{request.Purpose}{configuration} {riskSummary}{recoverySummary}", action,
+        var precondition = request.ExpectedState is null ? "" : " The observed document state must still match at execution.";
+        var display = Approval(running, request.Effect, $"{request.Purpose}{configuration}{precondition} {riskSummary}{recoverySummary}", action,
             plan.Destination ?? plan.Source ?? ReceiptText(plan.Document ?? new JsonObject(), "title") ?? "part",
             request.Code, paths, outputFolder, hash);
         return new(AgentWriteActRequest.Tool, payload, nonce, hash, display);
@@ -461,6 +465,8 @@ internal sealed partial class WriteAdmission
                 ? canUndo ? "backup-restore" :
                     body["recoveryGuarantee"]?.DeepClone() ?? (JsonNode?)JsonValue.Create("retain-artifacts")
                 : "no-act";
+            if (!report.Ok)
+                AddStateDiagnostic(running, body, write);
         }
         if (!report.Ok && body["diagnostic"] is null)
         {
@@ -501,6 +507,30 @@ internal sealed partial class WriteAdmission
         return changes.Finish(running.Id, stage,
             outcome ?? (report.Ok ? "success" : crossedAct ? "partial" :
                 report.Error == ErrorCode.Cancelled ? "cancelled" : "failed"), canUndo, report).ToResult();
+    }
+
+    private static void AddStateDiagnostic(RunningWrite running, JsonObject body, AgentWriteRequest write)
+    {
+        if (write.ExpectedState is not { } token || body["findings"] is not JsonArray findings)
+            return;
+        var stale = findings.OfType<JsonObject>().LastOrDefault(finding => ReceiptText(finding, "kind") == "staleState");
+        if (stale is null || ReceiptText(stale, "detail") is not { } detail)
+            return;
+        var reason = body["error"]?["message"]?.GetValue<string>() ?? "The target state could not be verified.";
+        body["diagnostic"] = Diagnostic(running.Revision,
+            running.AgentPlan?.Route ?? IntendedRoute(write.Effect, write.NewDocument, write.Params["fileName"]),
+            write.Targets, "stale-state", reason,
+            "Run sw_query with observeDocument to remeasure and use the new stateToken in a fresh write request.", write.OutputFolder);
+        body["expectedState"] = token;
+        try
+        {
+            if (JsonNode.Parse(detail) is JsonObject evidence && ReceiptText(evidence, "expectedState") == token)
+                body["observation"] = evidence["observed"]?.DeepClone();
+        }
+        catch (JsonException)
+        {
+            // The raw worker finding is retained when its detail is unavailable as structured JSON.
+        }
     }
 
     private static string? ReportedRoute(string message)

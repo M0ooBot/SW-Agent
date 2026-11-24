@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using SolidWorks.Interop.sldworks;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using SwAgent.Core;
@@ -85,6 +86,122 @@ public sealed class QueryJobTests : IDisposable
         var result = await Run(QueryJob("Read.OpenDocuments().Count"), Ct);
         Assert.Equal(ErrorCode.SwNotRunning, result.Error?.Code);
     }
+
+    [Fact]
+    public async Task An_observed_query_issues_state_only_for_a_completed_read_of_the_bound_part()
+    {
+        var reads = 0;
+        var driftOnRead = false;
+        DPartDocEvents_DimensionChangeNotifyEventHandler? dimensionChanged = null;
+        DPartDocEvents_FileSavePostNotifyEventHandler? saved = null;
+        var configuration = StandIn.Create<Configuration>(("get_Name", _ => "Default"));
+        var manager = StandIn.Create<ConfigurationManager>(("get_ActiveConfiguration", _ => configuration));
+        var eventMembers = typeof(DPartDocEvents_Event).GetMethods()
+            .Select(method => (method.Name, (Func<object?[], object?>)(_ => null)))
+            .ToDictionary(entry => entry.Name, entry => entry.Item2, StringComparer.Ordinal);
+        eventMembers["add_DimensionChangeNotify"] = args =>
+        {
+            dimensionChanged += (DPartDocEvents_DimensionChangeNotifyEventHandler)args[0]!;
+            return null;
+        };
+        eventMembers["remove_DimensionChangeNotify"] = args =>
+        {
+            dimensionChanged -= (DPartDocEvents_DimensionChangeNotifyEventHandler)args[0]!;
+            return null;
+        };
+        eventMembers["add_FileSavePostNotify"] = args =>
+        {
+            saved += (DPartDocEvents_FileSavePostNotifyEventHandler)args[0]!;
+            return null;
+        };
+        eventMembers["remove_FileSavePostNotify"] = args =>
+        {
+            saved -= (DPartDocEvents_FileSavePostNotifyEventHandler)args[0]!;
+            return null;
+        };
+        var model = StandIn.Create<MeasuredPart>([.. eventMembers.Select(entry => (entry.Key, entry.Value)),
+            ("GetType", _ => 1),
+            ("GetUpdateStamp", _ => 5),
+            ("GetSaveFlag", _ => true),
+            ("get_ConfigurationManager", _ => manager),
+            ("get_Visible", _ => true),
+            ("GetPathName", _ => ""),
+            ("GetTitle", _ => "Measured"),
+            ("FirstFeature", _ =>
+            {
+                reads++;
+                if (driftOnRead)
+                    dimensionChanged?.Invoke(new object());
+                return null;
+            })]);
+        var bystander = StandIn.Create<ModelDoc2>(("GetTitle", _ => "Bystander"),
+            ("GetUpdateStamp", _ => throw new InvalidOperationException("A bystander's state must not be sampled.")));
+        object[] documents = [model, bystander];
+        var app = StandIn.Create<ISldWorks>(("GetDocuments", _ => documents),
+            ("GetDocumentCount", _ => documents.Length), ("get_ActiveDoc", _ => null));
+        _finder.Next(FakeFinder.Instance() with { App = app });
+        await _sta.RunAsync(_connection.TryAttach).WaitAsync(Generous, Ct);
+
+        const string code = """Read.FeatureTree("doc:Measured").Count""";
+        var valid = await Run(ObservedJob(code), Ct);
+        Assert.True(valid.Ok, valid.Error?.Message);
+        var result = valid.Value!.Value;
+        Assert.Equal(0, result.GetProperty("result").GetInt32());
+        var observation = result.GetProperty("observation");
+        var token = observation.GetProperty("stateToken").GetString();
+        var reference = observation.GetProperty("documentRef").GetString()!;
+        Assert.Equal("Default", observation.GetProperty("configuration").GetString());
+        Assert.Equal(5, observation.GetProperty("stamp").GetInt32());
+        Assert.True(observation.GetProperty("dirty").GetBoolean());
+        Assert.Equal(1, reads);
+
+        var request = new AgentWriteRequest(new InstanceRef(1, DateTimeOffset.UnixEpoch), "ctx.SetResult(1);",
+            "edits-open-document", ["doc:Measured"], null, new JsonObject(), null, "Default", "agent-managed",
+            "Update a measured part", "test-worker", token);
+        await _sta.RunAsync(() =>
+        {
+            using var document = AgentDocuments.Resolve(app, reference);
+            Assert.Equal(token, AgentDocuments.RequireMeasurement(app, document, request).Token);
+            Assert.NotNull(dimensionChanged);
+            dimensionChanged.Invoke(new object());
+            Assert.Throws<StaleMeasurementException>(() => AgentDocuments.RequireMeasurement(app, document, request));
+        }).WaitAsync(Generous, Ct);
+
+        var wrongTarget = await Run(ObservedJob("""Read.FeatureTree("doc:Other").Count"""), Ct);
+        Assert.Equal(ErrorCode.QueryFailed, wrongTarget.Error?.Code);
+        Assert.Equal(1, reads);
+        var noRead = await Run(ObservedJob("1"), Ct);
+        Assert.Equal(ErrorCode.QueryFailed, noRead.Error?.Code);
+
+        driftOnRead = true;
+        var drifted = await Run(ObservedJob(code), Ct);
+        Assert.Equal(ErrorCode.QueryFailed, drifted.Error?.Code);
+        Assert.Equal(2, reads);
+
+        driftOnRead = false;
+        // Use distinct save names so the full verification log would have exceeded its history limit.
+        await _sta.RunAsync(() =>
+        {
+            Assert.NotNull(saved);
+            for (var save = 0; save < 520; save++)
+                saved.Invoke(0, "save-" + save);
+        }).WaitAsync(Generous, Ct);
+        var renewed = await Run(ObservedJob(code), Ct);
+        Assert.True(renewed.Ok, renewed.Error?.Message);
+        Assert.NotEqual(token, renewed.Value!.Value.GetProperty("observation").GetProperty("stateToken").GetString());
+
+        await _sta.RunAsync(() =>
+        {
+            documents = [];
+            Assert.Empty(AgentDocuments.Inventory(app));
+            Assert.Null(dimensionChanged);
+            Assert.Null(saved);
+        }).WaitAsync(Generous, Ct);
+    }
+
+    private static RunMessage ObservedJob(string code) => new(JobId.New(), JobKind.Query,
+        JsonSerializer.SerializeToElement(new { code, observeDocument = "doc:Measured" }), CallerInfo.Windows,
+        new JobDeadlines(30_000, 600_000));
 
     [Fact]
     public async Task A_lazy_sequence_calling_kit_while_walked_still_finds_the_jobs_runtime()
@@ -296,6 +413,7 @@ public sealed class QueryJobTests : IDisposable
         })
         {
             Queries = _cache,
+            AgentWriteGeneration = "test-worker",
         });
         return runner.RunAsync(run, cancel).WaitAsync(Generous, Ct);
     }
@@ -303,3 +421,5 @@ public sealed class QueryJobTests : IDisposable
     private static RunMessage QueryJob(string code, CallerInfo? caller = null) =>
         new(JobId.New(), JobKind.Query, JsonSerializer.SerializeToElement(new { code }), caller ?? CallerInfo.Windows, new JobDeadlines(30_000, 600_000));
 }
+
+internal interface MeasuredPart : ModelDoc2, PartDoc, DPartDocEvents_Event;

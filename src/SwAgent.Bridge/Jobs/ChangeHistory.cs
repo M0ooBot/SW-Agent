@@ -62,12 +62,20 @@ internal sealed record ChangeRecord(
     string Id, ChangeOwner Owner, ChangeInstance Instance, string Tool, string Summary,
     DateTimeOffset Started, JsonElement Request, ChangeStep[] Stages, string? Outcome = null,
     bool UndoAvailable = false, JsonObject? Report = null, ErrorCode? ReportError = null, JsonElement? Approval = null,
-    JsonObject? Interruption = null, JsonObject? Recovery = null, ChangeRequestBinding? RequestBinding = null)
+    JsonObject? Interruption = null, JsonObject? Recovery = null, ChangeRequestBinding? RequestBinding = null,
+    string? QueueSlot = null, QueueJobReceipt[]? QueueJobs = null)
 {
     [JsonIgnore]
     public ChangeStage Stage => Stages[^1].Stage;
 
     public ToolResult ToResult()
+        => WithQueueReceipt(ToResultBody());
+
+    internal ToolResult WithQueueReceipt(ToolResult result)
+        => QueueSlot is null ? result : result.WithField(QueueJobReceipt.Field, QueueJobReceipt.ForChange(
+            Id, QueueSlot, QueueJobs ?? [], Outcome is "ok" ? "succeeded" : Outcome ?? "pending"));
+
+    private ToolResult ToResultBody()
     {
         if (Report is { } report)
             return ToolResult.FromPersisted(report, ReportError);
@@ -111,6 +119,7 @@ internal sealed class ChangeHistory(string directory, TimeProvider time)
     private volatile HeldWrite? _visibleSlot;
     private bool _slotLoaded;
     private Dictionary<(string Sid, string Key), string>? _requestKeys;
+    private readonly Dictionary<string, Dictionary<string, (SlotId Slot, string Stage, Job Job)>> _liveQueueJobs = new(StringComparer.Ordinal);
 
     public HeldWrite? SlotStatus => _visibleSlot;
 
@@ -123,7 +132,8 @@ internal sealed class ChangeHistory(string directory, TimeProvider time)
 
     /// <summary>Persist admission before returning its ID. An unfinished record keeps the slot after restart.</summary>
     public bool TryAdmit(ChangeOwner owner, ChangeInstance instance, string tool, string summary,
-        JsonElement request, out ChangeRecord record, string? reservedId = null, ChangeRequestBinding? requestBinding = null)
+        JsonElement request, out ChangeRecord record, string? reservedId = null, ChangeRequestBinding? requestBinding = null,
+        SlotId? queueSlot = null)
     {
         lock (_gate)
         {
@@ -140,9 +150,29 @@ internal sealed class ChangeHistory(string directory, TimeProvider time)
             var id = reservedId ?? "c_" + JobId.New().Value[2..];
             if (reservedId is not null && Find(reservedId) is not null)
                 throw new JsonException("A change already exists with the reserved ID.");
-            record = new(id, owner, instance, tool, summary, now, request.Clone(), [new(ChangeStage.Queued, now)], RequestBinding: requestBinding);
+            record = new(id, owner, instance, tool, summary, now, request.Clone(), [new(ChangeStage.Queued, now)],
+                RequestBinding: requestBinding, QueueSlot: queueSlot?.Value);
             Write(record);
             return true;
+        }
+    }
+
+    internal void TrackQueueJob(string id, SlotId slot, string stage, Job job)
+    {
+        lock (_gate)
+        {
+            var current = Read(PathFor(id));
+            if (!_liveQueueJobs.TryGetValue(id, out var jobs))
+                _liveQueueJobs.Add(id, jobs = new(StringComparer.Ordinal));
+            jobs.Add(job.Id.Value, (slot, stage, job));
+            try { Write(current with { QueueSlot = slot.Value }); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+            {
+                jobs.Remove(job.Id.Value);
+                if (jobs.Count == 0)
+                    _liveQueueJobs.Remove(id);
+                throw;
+            }
         }
     }
 
@@ -160,7 +190,7 @@ internal sealed class ChangeHistory(string directory, TimeProvider time)
                 _requestKeys = keys;
             }
             return _requestKeys.TryGetValue((binding.CallerSid, binding.Key), out var id)
-                ? Read(PathFor(id)) : null;
+                    ? WithLiveReceipts(Read(PathFor(id))) : null;
         }
     }
 
@@ -197,14 +227,12 @@ internal sealed class ChangeHistory(string directory, TimeProvider time)
                 throw new InvalidOperationException("The exact plan must be bound once, either before confirmation or before automatic backup.");
             if (interruption is not null && next != ChangeStage.NeedsRecovery)
                 throw new InvalidOperationException("Interruption evidence belongs to the recovery boundary.");
-            var updated = current with
+            return Write(current with
             {
                 Approval = approval?.Clone() ?? current.Approval,
                 Interruption = interruption?.ToJson() ?? current.Interruption,
                 Stages = [.. current.Stages, new(next, time.GetUtcNow())],
-            };
-            Write(updated);
-            return updated;
+            });
         }
     }
 
@@ -214,15 +242,15 @@ internal sealed class ChangeHistory(string directory, TimeProvider time)
         lock (_gate)
         {
             var current = RequireStage(id, expected);
-            var updated = current with
+            var updated = Write(current with
             {
                 Stages = [.. current.Stages, new(ChangeStage.Done, time.GetUtcNow())],
                 Outcome = outcome,
                 UndoAvailable = undoAvailable,
                 Report = FinalReport(id, outcome, report),
                 ReportError = report.Error,
-            };
-            Write(updated);
+            });
+            _liveQueueJobs.Remove(id);
             return updated;
         }
     }
@@ -252,7 +280,7 @@ internal sealed class ChangeHistory(string directory, TimeProvider time)
         // Close bridge-owned read handles under the same gate as the durable stage writes.
         lock (_gate)
         {
-            try { return Read(PathFor(id)); }
+            try { return WithLiveReceipts(Read(PathFor(id))); }
             catch (FileNotFoundException) { return null; }
             catch (DirectoryNotFoundException) { return null; }
         }
@@ -345,8 +373,37 @@ internal sealed class ChangeHistory(string directory, TimeProvider time)
         error is IOException or UnauthorizedAccessException &&
         unchecked((uint)error.HResult) is 0x80070005 or 0x80070020 or 0x80070021;
 
-    private void Write(ChangeRecord record)
+    private ChangeRecord WithLiveReceipts(ChangeRecord record)
     {
+        if (record.QueueSlot is null)
+            return record;
+        var jobs = (record.QueueJobs ?? []).ToDictionary(job => job.JobId, StringComparer.Ordinal);
+        _liveQueueJobs.TryGetValue(record.Id, out var liveJobs);
+        foreach (var receipt in jobs.Values.Where(job => job.Outcome == "pending").ToArray())
+            if (liveJobs?.ContainsKey(receipt.JobId) != true)
+                jobs[receipt.JobId] = receipt with
+                {
+                    // A restart may have interrupted the transport before the next ledger write.
+                    Outcome = "bridge_restarted",
+                    WorkerDispatched = receipt.WorkerDispatched == true ? true : null,
+                };
+        if (liveJobs is not null)
+        {
+            var now = time.GetUtcNow();
+            foreach (var (slot, stage, job) in liveJobs.Values)
+            {
+                var receipt = job.Receipt(slot, stage, now);
+                jobs[job.Id.Value] = record.Stage == ChangeStage.Done && receipt.Outcome == "pending"
+                    ? receipt with { Outcome = "outcome_unavailable" }
+                    : receipt;
+            }
+        }
+        return record with { QueueJobs = [.. jobs.Values] };
+    }
+
+    private ChangeRecord Write(ChangeRecord record)
+    {
+        record = WithLiveReceipts(record);
         var path = PathFor(record.Id);
         var bytes = JsonSerializer.SerializeToUtf8Bytes(record, Json);
         for (var attempt = 0; ; attempt++)
@@ -369,5 +426,6 @@ internal sealed class ChangeHistory(string directory, TimeProvider time)
         _stageChanged = new(TaskCreationOptions.RunContinuationsAsynchronously);
         previous.SetResult();
         StatusChanged?.Invoke();
+        return record;
     }
 }

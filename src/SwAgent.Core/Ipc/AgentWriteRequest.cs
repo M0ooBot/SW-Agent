@@ -10,10 +10,15 @@ public sealed record AgentWriteRequest(InstanceRef Instance, string Code, string
     [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? OutputFolder, JsonObject Params,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? NewDocument,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? ActiveConfiguration, string RecoveryPolicy,
-    string Purpose, string WorkerGeneration)
+    string Purpose, string WorkerGeneration,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ExpectedState = null)
 {
     /// <summary>Worker handshake capability.</summary>
     public const string Capability = "agent-directed-writes-v1";
+    /// <summary>Worker support for attaching a live document observation to queries and writes.</summary>
+    public const string StatePreconditionCapability = "document-state-preconditions-v1";
+    /// <summary>Maximum length of an opaque state token.</summary>
+    public const int MaxStateTokenLength = 256;
     /// <summary>Private preflight worker tool.</summary>
     public const string Tool = "agent_write_preflight";
 
@@ -37,6 +42,8 @@ public sealed record AgentWriteRequest(InstanceRef Instance, string Code, string
             RecoveryPolicy is not ("agent-managed" or "verified-only") || Params is null ||
             string.IsNullOrWhiteSpace(Purpose) || string.IsNullOrWhiteSpace(WorkerGeneration) ||
             Targets is null || Targets.Any(string.IsNullOrWhiteSpace) ||
+            ExpectedState is { } token && (token.Length > MaxStateTokenLength || string.IsNullOrWhiteSpace(token) ||
+                token.Any(char.IsControl)) ||
             ActiveConfiguration is { } configuration && (NewDocument is not null || configuration.Length > 512 ||
                 string.IsNullOrWhiteSpace(configuration) || configuration.Any(char.IsControl)))
             throw new ArgumentException("Invalid negotiated write scope, code, or recovery policy.");

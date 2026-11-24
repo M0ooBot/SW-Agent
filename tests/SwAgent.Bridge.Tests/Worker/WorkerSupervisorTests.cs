@@ -882,6 +882,26 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
 
 #if DEBUG // BeforeRunSent, the hook that holds a run before it is written, is in Debug builds only
     [Fact]
+    public async Task An_ambiguous_run_write_failure_restarts_the_worker_in_recovery()
+    {
+        var failFirst = 1;
+        var supervisor = Start(FakeWorkers.Options(KillGate.Spike1Settled, "--fake-starts", StartsFile, "--fake-attached", "4242",
+            "--fake-recovery", "done") with
+        {
+            ForceRunWriteFailure = _ => Interlocked.Exchange(ref failFirst, 0) == 1,
+        });
+        await Ready();
+
+        var interrupted = await Done(Submit("sw_query", JobKind.Query, """{"code":"sleep:60000"}"""));
+        Assert.False(interrupted.Result!.Ok);
+        await FakeWorkers.Until(() => Starts == 2 && supervisor.Snapshot().State == BridgeState.Ready, Wait,
+            "a replacement worker after the uncertain send");
+        Assert.Contains(_log.Lines, line => line.StartsWith("worker.started ", StringComparison.Ordinal) &&
+            line.Contains("recovering=True", StringComparison.Ordinal));
+        Assert.True((await Done(Submit("sw_query", JobKind.Query, """{"code":"1"}"""))).Result!.Ok);
+    }
+
+    [Fact]
     public async Task A_stop_that_comes_while_a_job_is_being_sent_cancels_it_after_its_run_and_kills_nothing()
     {
         // B4 second verification #1: the job was marked in flight, then the stop's cancel went out ahead of the run; the

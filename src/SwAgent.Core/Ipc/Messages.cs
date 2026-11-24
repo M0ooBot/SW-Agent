@@ -21,6 +21,7 @@ namespace SwAgent.Core.Ipc;
 [JsonDerivedType(typeof(HoldOffEndMessage), "holdoff.end")]
 [JsonDerivedType(typeof(HoldOffStateMessage), "holdoff.state")]
 [JsonDerivedType(typeof(PhaseMessage), "phase")]
+[JsonDerivedType(typeof(RunStartedMessage), "run.started")]
 [JsonDerivedType(typeof(ResultMessage), "result")]
 [JsonDerivedType(typeof(ShutdownMessage), "shutdown")]
 [JsonDerivedType(typeof(HeartbeatMessage), "heartbeat")]
@@ -167,6 +168,10 @@ public sealed record RunMessage(
     JobDeadlines Deadlines,
     string? Tool = null) : IpcMessage
 {
+    /// <summary>Opt in to the worker's execution-start acknowledgment.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ReportExecutionStart { get; init; }
+
     /// <inheritdoc/>
     public override void Validate()
     {
@@ -240,6 +245,13 @@ public sealed record PhaseMessage(JobId JobId, JobPhase Phase, JobError? Callbac
     }
 }
 
+/// <summary>Worker → bridge: a job passed worker admission and is entering its runner.</summary>
+public sealed record RunStartedMessage(JobId JobId) : IpcMessage
+{
+    /// <inheritdoc/>
+    public override void Validate() => Wire.Assigned(JobId, "run.started");
+}
+
 /// <summary>
 /// Worker → bridge: a job finished. Use <see cref="Success"/> or <see cref="Failure"/>. A success
 /// carries <paramref name="Value"/> (which may be the JSON value <c>null</c>) and no error; a
@@ -263,6 +275,10 @@ public sealed record ResultMessage(
 {
     /// <summary>Observed changes or unresolved state from the job's cleanup.</summary>
     public IReadOnlyList<JobFinding>? Findings { get; init; }
+
+    /// <summary>The worker refused or cancelled the job before it entered the runner.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ExecutionSkipped { get; init; }
 
     /// <summary>A successful result.</summary>
     /// <param name="jobId">The job.</param>
@@ -301,6 +317,7 @@ public sealed record ResultMessage(
             Wire.Require(!Truncated && FullResultPath is null, "result: a failure is never truncated.");
         }
         Wire.Require(Truncated == (FullResultPath is not null), "result: truncated and fullResultPath go together.");
+        Wire.Require(!ExecutionSkipped || !Ok && Timing == JobTiming.Zero, "result: a skipped execution must be a failure with zero timings.");
     }
 }
 

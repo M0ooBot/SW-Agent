@@ -955,6 +955,8 @@ internal sealed partial class JobRunner(JobRunnerServices services)
             if (Directory.Exists(backup))
                 findings.Add(new JobFinding("backupRetained", backup, "The work and manifest are retained for this change."));
             services.Log.Event("write.failed", $"{identity.ChangeId}: {VerifiedReadFindings.Diagnosis(error)}");
+            if (error is StaleMeasurementException stale)
+                findings.Add(stale.Finding("(write target)"));
             var diagnosis = error switch
             {
                 WritePreflight.BusyException when !lost && !cancel.IsCancellationRequested =>
@@ -1641,11 +1643,15 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         var isScript = run.Kind == JobKind.Snippet;
         VerifiedScriptRequest? request = null;
         string code;
+        string? observeDocument = null;
         try
         {
             if (isScript)
                 request = VerifiedScriptRequest.Parse(run.Payload, run.Caller);
-            code = request?.Code ?? QueryArguments(run.Payload);
+            if (request is null)
+                (code, observeDocument) = QueryArguments(run.Payload);
+            else
+                code = request.Code;
         }
         catch (ArgumentException ex)
         {
@@ -1686,7 +1692,7 @@ internal sealed partial class JobRunner(JobRunnerServices services)
             if (!isScript)
                 services.Send(new PhaseMessage(run.JobId, JobPhase.Running));
             var query = compiled.Query;
-            outcome = await OnStaAsync(() => request is null ? ExecuteQuery(run, query, findings, cancel) :
+            outcome = await OnStaAsync(() => request is null ? ExecuteQuery(run, query, observeDocument, findings, cancel) :
                 ExecuteVerifiedScript(run, request, query, findings, cancel)).ConfigureAwait(false);
         }
         ReportLost(outcome);
@@ -1705,9 +1711,12 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         var shaped = ResultShaper.ShapeQuery(outcome.Value);
         string? fullPath = null;
         if (shaped.Truncated)
-            fullPath = await WriteFullResultAsync(run, ToText(outcome.Value)).ConfigureAwait(false);
+            fullPath = await WriteFullResultAsync(run, ToText(WithObservation(outcome.Value))).ConfigureAwait(false);
         services.Log.Event("job.done", $"{run.JobId} {subject} compile={compileMs}ms run={outcome.RunMs}ms serialise={outcome.SerialiseMs}ms total={timing.TotalMs}ms truncated={shaped.Truncated}");
-        return ResultMessage.Success(run.JobId, ToElement(shaped.Value), timing, fullPath);
+        return ResultMessage.Success(run.JobId, ToElement(WithObservation(shaped.Value)), timing, fullPath);
+
+        JsonNode? WithObservation(JsonNode? value) => outcome.Measurement is null ? value :
+            new JsonObject { ["result"] = value, ["observation"] = outcome.Measurement.ToJson() };
     }
 
     // The script and its verification run synchronously on the worker STA.
@@ -1849,7 +1858,8 @@ internal sealed partial class JobRunner(JobRunnerServices services)
     // On the STA thread. Never throws. A query that never calls Kit runs without SolidWorks; one that
     // does gets sw_not_running from the runtime. The value is walked into JSON inside Execute, with
     // the runtime still installed, so a lazy sequence that calls Kit.Read finds it.
-    private Outcome ExecuteQuery(RunMessage run, CompiledQuery query, List<JobFinding> findings, CancellationToken cancel)
+    private Outcome ExecuteQuery(RunMessage run, CompiledQuery query, string? observeDocument,
+        List<JobFinding> findings, CancellationToken cancel)
     {
         var clock = Stopwatch.StartNew();
         var instance = services.Connection.Instance;
@@ -1867,15 +1877,32 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         var runtime = Runtime(run, instance, caller, findings, cancel);
         try
         {
-            var value = query.Execute(runtime, result =>
+            if (observeDocument is not null)
             {
-                runMs = clock.ElapsedMilliseconds;
-                services.Send(new PhaseMessage(run.JobId, JobPhase.Serialising));
-                return QueryResultWalker.ToJson(result, caller, cancel);
-            });
-            var serialiseMs = clock.ElapsedMilliseconds - runMs;
-            runtime.VerifyRead(workSucceeded: true);
-            return new Outcome(value, null, clock.ElapsedMilliseconds - serialiseMs, serialiseMs, null);
+                if (instance?.App is not ISldWorks)
+                    throw new SolidWorksNotAttachedException(NoSolidWorks);
+                if (services.AgentWriteGeneration is not { } generation)
+                    throw new InvalidOperationException("The attached worker cannot issue document state observations.");
+                cancel.ThrowIfCancellationRequested();
+                var app = runtime.App;
+                using var document = AgentDocuments.Resolve(app, observeDocument);
+                return Run(new ObservedQueryRuntime(app, caller, generation, document, cancel));
+            }
+            return Run(runtime);
+
+            Outcome Run(IKitRuntime activeRuntime)
+            {
+                var value = query.Execute(activeRuntime, result =>
+            {
+                    runMs = clock.ElapsedMilliseconds;
+                    services.Send(new PhaseMessage(run.JobId, JobPhase.Serialising));
+                    return QueryResultWalker.ToJson(result, caller, cancel);
+                });
+                var serialiseMs = clock.ElapsedMilliseconds - runMs;
+                runtime.VerifyRead(workSucceeded: true);
+                var measurement = (activeRuntime as ObservedQueryRuntime)?.Complete();
+                return new Outcome(value, null, clock.ElapsedMilliseconds - serialiseMs, serialiseMs, null, measurement);
+            }
         }
 #pragma warning disable CA1031 // Every failure of the query is the job's result, classified for the agent.
         catch (Exception ex)
@@ -1904,14 +1931,17 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         return new JobError(mapped.Code, mapped.Message);
     }
 
-    /// <summary>A query job's arguments: <c>{code, timeoutSeconds?}</c> (the bridge has checked them; the deadline is the bridge's).</summary>
-    private static string QueryArguments(JsonElement payload)
+    /// <summary>A query's script and optional translated observation target. The bridge owns the deadline.</summary>
+    private static (string Code, string? ObserveDocument) QueryArguments(JsonElement payload)
     {
         var args = new Payload(payload, "sw_query");
         var code = args.RequiredString("code");
         _ = args.OptionalInt("timeoutSeconds", 30, 1, 300);
+        var target = args.OptionalString("observeDocument");
+        if (target is not null && (string.IsNullOrWhiteSpace(target) || target.Length > 32_767 || target.Any(char.IsControl)))
+            throw new ArgumentException("observeDocument must name a live part.", nameof(payload));
         args.RejectUnknown();
-        return code;
+        return (code, target);
     }
 
     private JobKitRuntime Runtime(RunMessage run, AttachedInstance? instance, CallerContext caller, List<JobFinding> findings, CancellationToken cancel) => new(
@@ -1988,7 +2018,8 @@ internal sealed partial class JobRunner(JobRunnerServices services)
     }
 
     /// <summary>What running a job on the STA thread gave: a value or an error, and where the time went.</summary>
-    private sealed record Outcome(JsonNode? Value, JobError? Error, long RunMs, long SerialiseMs, AttachedInstance? LostInstance)
+    private sealed record Outcome(JsonNode? Value, JobError? Error, long RunMs, long SerialiseMs, AttachedInstance? LostInstance,
+        MeasurementState? Measurement = null)
     {
         public static Outcome Failed(JobError error, long runMs, AttachedInstance? lost = null, long serialiseMs = 0) => new(null, error, runMs, serialiseMs, lost);
     }

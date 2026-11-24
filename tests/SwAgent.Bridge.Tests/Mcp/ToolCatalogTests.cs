@@ -13,6 +13,14 @@ public sealed class ToolCatalogTests
     private static string SharedToolListPath => Path.Combine(TestPaths.RepoRoot, "src", "Shared", "mcp-tools.json");
 
     [Fact]
+    public void The_advertised_state_token_limit_matches_the_worker()
+    {
+        var tool = ToolCatalog.Shared().Find("sw_run_snippet")!;
+        var parameter = tool.InputSchema.GetProperty("properties").GetProperty("expectedState");
+        Assert.Equal(SwAgent.Core.Ipc.AgentWriteRequest.MaxStateTokenLength, parameter.GetProperty("maxLength").GetInt32());
+    }
+
+    [Fact]
     public void The_served_list_is_the_embedded_shared_file()
     {
         using var shared = JsonDocument.Parse(File.ReadAllBytes(SharedToolListPath));

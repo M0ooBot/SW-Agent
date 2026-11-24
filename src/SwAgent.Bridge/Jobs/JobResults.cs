@@ -86,6 +86,20 @@ internal static class JobResults
 
         var value = message.Value!.Value;
         List<(string, JsonNode?)> fields = [];
+        if (job.Request.Kind == JobKind.Query && job.Request.Payload.TryGetProperty("observeDocument", out _))
+        {
+            if (value.ValueKind != JsonValueKind.Object || !value.TryGetProperty("result", out var queryValue) ||
+                !value.TryGetProperty("observation", out var observation) || observation.ValueKind != JsonValueKind.Object ||
+                !observation.TryGetProperty("stateToken", out var token) || token.ValueKind != JsonValueKind.String ||
+                string.IsNullOrWhiteSpace(token.GetString()))
+                return ToolResult.Failure(ErrorCode.QueryFailed, "The worker did not return a complete document state observation.");
+            var evidence = JsonNode.Parse(observation.GetRawText())!.AsObject();
+            if (evidence["path"] is JsonValue pathValue && pathValue.TryGetValue<string>(out var documentPath) &&
+                !string.IsNullOrEmpty(documentPath))
+                evidence["path"] = FindingIdentity(documentPath, job.Request.Caller, drives);
+            fields.Add(("observation", evidence));
+            value = queryValue;
+        }
         string summary;
         var toolSummary = job.Request.Kind == JobKind.Tool && value.ValueKind == JsonValueKind.Object
             ? ToolSummary(job.Request.Tool, value) : null;
@@ -94,7 +108,7 @@ internal static class JobResults
             summary = OneLine(toolSummary);
             foreach (var property in value.EnumerateObject())
             {
-                if (property.Name is not ("summary" or "ok" or "error" or "truncated" or "fullResultPath" or "findings"))
+                if (property.Name is not ("summary" or "ok" or "error" or "truncated" or "fullResultPath" or "findings" or QueueJobReceipt.Field))
                     fields.Add((property.Name, JsonNode.Parse(property.Value.GetRawText())));
             }
         }

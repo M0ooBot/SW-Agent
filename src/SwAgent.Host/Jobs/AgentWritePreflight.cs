@@ -29,6 +29,8 @@ internal static class AgentWritePreflight
         var evidence = new JsonObject();
         if (request.NewDocument is { } kind)
         {
+            if (request.ExpectedState is not null)
+                AgentDocuments.RequireMeasurement(app, null, request);
             const string route = AgentWritePlan.CreatePart;
             if (kind != "part" || request.Effect != "edits-open-document" || request.Targets.Length != 0 ||
                 request.OutputFolder is not null || request.ActiveConfiguration is not null)
@@ -45,7 +47,9 @@ internal static class AgentWritePreflight
         using var ui = new UiDocumentScope();
         var live = !Path.IsPathFullyQualified(target) || ui.Inventory(app).Any(document =>
             document.Path.Length != 0 && PathIdentity.Comparer.Equals(document.Path, target));
-        using var resolved = live ? AgentDocuments.Resolve(app, target) : null;
+        using var resolved = live ? ResolveLive() : null;
+        if (request.ExpectedState is not null)
+            evidence["observation"] = AgentDocuments.RequireMeasurement(app, resolved, request).ToJson();
         if (resolved is not null)
         {
             RequireStandaloneLive(resolved.Model, resolved.State.Path, instance, cancel);
@@ -156,6 +160,16 @@ internal static class AgentWritePreflight
                     RequireSavedConfiguration(files.Source, AgentWritePlan.Export);
                 return new(request, AgentWritePlan.Export, revision, true, "backup-restore",
                     files.Source, Path.Combine(files.OutputFolder, files.FileName), documentNode, evidence);
+        }
+
+        AgentDocument ResolveLive()
+        {
+            try { return AgentDocuments.Resolve(app, target); }
+            catch (IOException error) when (request.ExpectedState is { } expected &&
+                error is AgentDocuments.UnavailableDocumentException or AgentDocuments.InconsistentMeasurementException)
+            {
+                throw new StaleMeasurementException(expected, null, "The target could not be resolved to one stable live part.");
+            }
         }
 
         void RequireSavedConfiguration(string path, string route)

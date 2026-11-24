@@ -147,10 +147,26 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                     slot = named;
                 }
                 var timeout = args.Int("timeoutSeconds", DefaultQueryTimeoutSeconds);
-                return await RunJobAsync(slot, session, request.Name, JobKind.Query, args.ToPayload(ToolCatalog.SlotArgument), new JobDeadlines(timeout * 1000, ReadToolDeadlines.OpenMs), progress, cancellationToken).ConfigureAwait(false);
+                var queryPayload = args.ToPayload(ToolCatalog.SlotArgument);
+                if (args.String("observeDocument") is { } observedTarget)
+                {
+                    if (!WriteCapabilityStatus.Supports(slot.Supervisor.Snapshot(), AgentWriteRequest.StatePreconditionCapability))
+                        return new(ToolResult.Failure(ErrorCode.PreflightFailed,
+                            "The attached worker does not advertise document state observations. Check sw_status.writeCapabilities."));
+                    string target;
+                    try { target = AgentWriteArguments.Target(observedTarget, session.Caller); }
+                    catch (Exception error) when (error is ArgumentException or PathFormatException)
+                    {
+                        return new(ToolResult.Failure(ErrorCode.InvalidArgument, error.Message));
+                    }
+                    var withObservation = JsonNode.Parse(queryPayload.GetRawText())!.AsObject();
+                    withObservation["observeDocument"] = target;
+                    queryPayload = JsonSerializer.SerializeToElement(withObservation);
+                }
+                return await RunJobAsync(slot, session, request.Name, JobKind.Query, queryPayload, new JobDeadlines(timeout * 1000, ReadToolDeadlines.OpenMs), progress, cancellationToken).ConfigureAwait(false);
             case SnippetRequest.Tool:
                 var negotiated = args.String("writeContract") == AgentWriteArguments.Contract;
-                if (negotiated || args.Has("recoveryPolicy") || args.Has("requestKey"))
+                if (negotiated || args.Has("recoveryPolicy") || args.Has("requestKey") || args.Has("expectedState"))
                 {
                     if (!negotiated || !args.Has("recoveryPolicy") || args.String("effects") == "read-only")
                         return new(ToolResult.Failure(ErrorCode.InvalidArgument,
@@ -409,7 +425,7 @@ internal sealed class ToolDispatcher(DispatcherServices services)
         var following = Follow(job, progress);
         await using (following.ConfigureAwait(false))
             await WaitAsync(job, services.Options.InlineWindow, untilDone: true, cancellationToken).ConfigureAwait(false);
-        return Outcome(job, string.Create(CultureInfo.InvariantCulture, $" after {services.Options.InlineWindow.TotalSeconds:0} s"), jobTool: null) with { Slot = slot.Id };
+        return Outcome(job, slot.Id, string.Create(CultureInfo.InvariantCulture, $" after {services.Options.InlineWindow.TotalSeconds:0} s"), jobTool: null);
     }
 
     private async Task<Answer> PollChangeAsync(string id, int waitSeconds, AgentSession session, CancellationToken cancellationToken)
@@ -489,7 +505,7 @@ internal sealed class ToolDispatcher(DispatcherServices services)
         var following = Follow(job, progress); // sw_change's long poll sends progress the same way (SPEC/02 §10.6)
         await using (following.ConfigureAwait(false))
             await WaitAsync(job, TimeSpan.FromSeconds(waitSeconds), untilDone: false, cancellationToken).ConfigureAwait(false);
-        var answer = Outcome(job, "", job.Request.Tool) with { Slot = found.Slot.Id };
+        var answer = Outcome(job, found.Slot.Id, "", job.Request.Tool);
         return job.Request.Tool == AgentDocumentTools.Describe
             ? DescribeFailure(answer, job.Request.Payload.GetProperty("target").GetString()!, found.Slot.Supervisor.Snapshot().Connection?.Revision)
             : answer;
@@ -501,13 +517,15 @@ internal sealed class ToolDispatcher(DispatcherServices services)
 
     // The stage is read once: a job that finishes between two reads is never answered as pending
     // with stage "done".
-    private static Answer Outcome(Job job, string after, string? jobTool)
+    private Answer Outcome(Job job, SlotId slot, string after, string? jobTool)
     {
         var stage = job.Stage;
         var result = stage == JobStage.Done ? job.Result! : Pending(job, stage, $"Still {stage.ToWire()}{after}");
         if (job.Request.WriteOverlap is { } overlap)
             result = result.WithField("writeOverlap", overlap.ToJson());
-        return new(result, job, Final: stage == JobStage.Done, JobTool: jobTool);
+        result = result.WithField(QueueJobReceipt.Field,
+            job.Receipt(slot, null, services.Time.GetUtcNow(), pending: stage != JobStage.Done).ToJson());
+        return new(services.Cut.Apply(result, job.Id.Value, job.Request.Caller), job, Final: stage == JobStage.Done, JobTool: jobTool, Slot: slot);
     }
 
     private Answer Cancel(AgentSession session, string id)
@@ -516,6 +534,8 @@ internal sealed class ToolDispatcher(DispatcherServices services)
             return new(ToolResult.Failure(ErrorCode.InvalidArgument, $"'{id}' is not a call id (j_ followed by 26 characters, from a pending answer)."));
         var result = services.Slots.Cancel(jobId, session.SessionId);
         var found = services.Slots.FindJob(jobId);
+        if (result.Ok && found is { } owned)
+            result = result.WithField(QueueJobReceipt.Field, owned.Job.Receipt(owned.Slot.Id, null, services.Time.GetUtcNow()).ToJson());
         return new(result, found?.Job, JobTool: found?.Job.Request.Tool, Slot: found?.Slot.Id);
     }
 

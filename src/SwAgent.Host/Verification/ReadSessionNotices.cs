@@ -16,14 +16,18 @@ internal sealed class ReadSessionNotices : IDisposable
     private readonly List<Action> _detach = [];
     private readonly Dictionary<Guid, PartUiObservation> _parts = [];
     private readonly object _gate = new();
-    private readonly HashSet<ReadNotice> _notices = [];
+    private readonly HashSet<ReadNotice>? _notices;
     private readonly Dictionary<Guid, long> _modelEpochs = [];
     private const int NoticeLimit = 512;
     private long _epoch;
     private bool _overflowed;
 
-    internal ReadSessionNotices(ISldWorks app)
+    internal ReadSessionNotices(ISldWorks app, bool trackSession = true)
     {
+        // Long-lived model witnesses need only per-model epochs, with no app-wide subscriptions or retained history.
+        if (!trackSession)
+            return;
+        _notices = [];
         var events = (DSldWorksEvents_Event)app;
         Add(() => events.ActiveDocChangeNotify += Changed, () => events.ActiveDocChangeNotify -= Changed);
         try { Add(() => events.FileOpenPostNotify += Opened, () => events.FileOpenPostNotify -= Opened); }
@@ -56,7 +60,7 @@ internal sealed class ReadSessionNotices : IDisposable
                 report(new("noticeCoverageLost", "(session)", RetentionExceeded));
         }
     }
-    internal ReadNotice[] Notices { get { lock (_gate) return [.. _notices]; } }
+    internal ReadNotice[] Notices { get { lock (_gate) return _notices is null ? [] : [.. _notices]; } }
 
     internal PartUiObservation.Sample? PartSample(Guid identity) =>
         PartObserver(identity)?.Read();
@@ -65,7 +69,7 @@ internal sealed class ReadSessionNotices : IDisposable
 
     internal void Track(ISldWorks app, ModelDoc2 model, UiDocument identity, bool allModelItems = false,
         Func<int, string, bool>? preparedSave = null,
-        Func<string, string, string, string, int, bool>? preparedDrawingProperty = null)
+        Func<string, string, string, string, int, bool>? preparedDrawingProperty = null, bool trackPartUi = true)
     {
         var key = string.IsNullOrEmpty(identity.Path) ? "doc:" + identity.Title : identity.Path;
         switch (model)
@@ -123,7 +127,7 @@ internal sealed class ReadSessionNotices : IDisposable
                 throw new InvalidOperationException($"Event observation is unavailable for '{identity.Title}'.");
         }
 
-        if (model is PartDoc part)
+        if (trackPartUi && model is PartDoc part)
         {
             var observer = new PartUiObservation(app, part);
             _detach.Add(observer.Dispose);
@@ -176,7 +180,7 @@ internal sealed class ReadSessionNotices : IDisposable
     {
         lock (_gate)
         {
-            if (!_overflowed)
+            if (_notices is not null && !_overflowed)
             {
                 if (_notices.Count < NoticeLimit && notice.Identity is { Length: <= 4096 })
                     _notices.Add(notice);

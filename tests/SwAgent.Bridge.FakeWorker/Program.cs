@@ -337,6 +337,8 @@ internal static class Program
                 {
                     capabilities.Add(AgentWriteRequest.Capability);
                     capabilities.Add(AgentDocumentTools.Capability);
+                    if (_agentWriteMode is "observed-write" or "observed-drift")
+                        capabilities.Add(AgentWriteRequest.StatePreconditionCapability);
                 }
                 capabilities.Add(WriteCapabilities.DocumentWriteInspection);
                 if (_livePartEdit)
@@ -777,6 +779,8 @@ internal static class Program
                 return FakeVariantReceipt(run, StudyVariantRecoveryRequest.Parse(run.Payload).Approval);
             case AgentWriteRequest.Tool when _agentWriteMode is not null:
                 var agent = AgentWriteRequest.Parse(run.Payload);
+                if (agent.ExpectedState is { } token && token != FakeStateToken)
+                    return FakeStaleState(run, agent);
                 if (agent.ActiveConfiguration is { } expected && expected != "Default")
                     return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed,
                         "The declared configuration is not currently active."), JobTiming.Zero);
@@ -788,12 +792,15 @@ internal static class Program
                     return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed,
                         _agentWriteMode == "missing-baseline" ? "live-edit: Required live baseline is unavailable." :
                             "live-edit: Verified automatic reversal is unavailable."), JobTiming.Zero);
-                var agentDocument = JsonSerializer.SerializeToNode(new AgentDocumentState("document:" + Guid.NewGuid().ToString("N"),
+                var documentRef = agent.ExpectedState is null ? "document:" + Guid.NewGuid().ToString("N") : FakeObservedDocumentRef;
+                var agentDocument = JsonSerializer.SerializeToNode(new AgentDocumentState(documentRef,
                     "", "Fixture", "Default", true, 4, 1, true), JsonSerializerOptions.Web)!.AsObject();
                 var agentPlan = new AgentWritePlan(agent, AgentWritePlan.LiveEdit, _revision,
-                    RequiresApproval: _agentWriteMode is "scope-drift" or "config-drift", "manual-checked-copy",
+                    RequiresApproval: _agentWriteMode is "scope-drift" or "config-drift" or "observed-drift", "manual-checked-copy",
                     Source: null, Destination: null, agentDocument,
                     new JsonObject { ["discardUnsaved"] = _agentWriteMode is "scope-drift" or "config-drift" });
+                if (agent.ExpectedState is not null)
+                    agentPlan.Evidence["observation"] = FakeObservation(FakeStateToken);
                 var priorHash = new string('c', 64);
                 if (_agentWriteMode is "live-save" or "live-save-wrong")
                 {
@@ -833,6 +840,8 @@ internal static class Program
                 return Value(run, new { agentWritePlan = agentPlan.ToJson() });
             case AgentWriteActRequest.Tool when _agentWriteMode is not null:
                 var agentAct = AgentWriteActRequest.Parse(run.Payload);
+                if (_agentWriteMode == "observed-drift" && agentAct.Plan.Request.ExpectedState is not null)
+                    return FakeStaleState(run, agentAct.Plan.Request);
                 if (_agentWriteMode == "config-drift" && agentAct.Plan.Request.ActiveConfiguration == "Default")
                     return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed,
                         "The active configuration changed after approval."), JobTiming.Zero);
@@ -1241,8 +1250,30 @@ internal static class Program
             default:
                 if (code.StartsWith("sleep:", StringComparison.Ordinal))
                     Sleep(int.Parse(code[6..], CultureInfo.InvariantCulture), cancel);
+                if (run.Payload.TryGetProperty("observeDocument", out var target))
+                    return Value(run, new { result = target.GetString(), observation = FakeObservation(FakeStateToken) });
                 return Value(run, QueryValue);
         }
+    }
+
+    private static readonly string FakeStateToken = "state:" + new string('a', 64);
+    private const string FakeObservedDocumentRef = "document:11111111111111111111111111111111";
+
+    private static JsonObject FakeObservation(string? token) => new()
+    {
+        ["documentRef"] = FakeObservedDocumentRef,
+        ["configuration"] = "Default",
+        ["stamp"] = token is null ? 5 : 4,
+        ["dirty"] = true,
+        ["stateToken"] = token,
+    };
+
+    private static ResultMessage FakeStaleState(RunMessage run, AgentWriteRequest request)
+    {
+        var detail = new JsonObject { ["expectedState"] = request.ExpectedState, ["observed"] = FakeObservation(null) };
+        return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed,
+            "The measured document state is stale. Rerun sw_query with observeDocument."), JobTiming.Zero)
+            with { Findings = [new("staleState", request.Targets.Single(), detail.ToJsonString())] };
     }
 
     private static ResultMessage HoldOff(RunMessage run, CancellationToken cancel)
