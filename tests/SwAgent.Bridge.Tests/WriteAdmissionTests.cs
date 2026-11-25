@@ -414,6 +414,65 @@ public sealed class WriteAdmissionTests
         var supported = result["writeCapabilities"]!["isolatedPartCreation"]!;
         Assert.Equal("conditional", supported["state"]!.GetValue<string>());
         Assert.Equal("legacy", Assert.Single(supported["acceptedContracts"]!.AsArray())!.GetValue<string>());
+        Assert.Equal("none", supported["approvalPolicy"]!.GetValue<string>());
+        Assert.Equal("tray-confirmation", supported["legacyApprovalPolicy"]!.GetValue<string>());
+        Assert.Equal("retain-artifacts", supported["recoveryGuarantee"]!.GetValue<string>());
+    }
+
+    [Theory]
+    [InlineData("part", "live-ok", "writeContract: \"agent-v1\"")]
+    [InlineData("part", null, "does not advertise the agent-v1 write contract")]
+    [InlineData("part", "without-document-tools", "lacks scoped document tools")]
+    [InlineData("assembly", "live-ok", "supports parts only")]
+    [InlineData("assembly", null, "supports parts only")]
+    [InlineData("drawing", "live-ok", "supports parts only")]
+    [InlineData("drawing", null, "supports parts only")]
+    public async Task Legacy_creation_without_a_legacy_capability_reports_the_available_route(
+        string kind, string? workerMode, string prerequisite)
+    {
+        var presenter = new FixedApproval(true);
+        var agentSupported = workerMode == "live-ok";
+        var setup = workerMode is null ? Setup() : AgentSetup(workerMode);
+        await using var bridge = await Ready(setup with { WriteApprovalPresenter = presenter });
+        await using var client = await bridge.ConnectAsync();
+        var (status, _) = await client.CallAsync("sw_status");
+        var boundary = status["writeCapabilities"]!["isolatedPartCreation"]!;
+        Assert.Equal(agentSupported ? "conditional" : "unavailable", boundary["state"]!.GetValue<string>());
+        Assert.Equal("none", boundary["approvalPolicy"]!.GetValue<string>());
+        Assert.Equal("retain-artifacts", boundary["recoveryGuarantee"]!.GetValue<string>());
+        Assert.False(boundary.AsObject().ContainsKey("legacyApprovalPolicy"));
+        Assert.NotNull(boundary["nextStep"]);
+        Assert.Equal(!agentSupported, boundary["unmetPrerequisite"] is not null);
+
+        var (answer, isError) = await client.CallAsync("sw_run_snippet", new
+        {
+            code = "ctx.SetResult(Kit.Read.OpenDocuments());",
+            purpose = "Create an isolated document.",
+            effects = "edits-open-document",
+            newDocument = kind,
+        });
+        Assert.True(isError);
+        Assert.Equal("preflight_failed", Code(answer));
+        Assert.False(answer["actDispatched"]!.GetValue<bool>());
+        Assert.Null(presenter.Review);
+        var diagnostic = answer["diagnostic"]!;
+        Assert.Equal(AgentWritePlan.CreatePart, diagnostic["attemptedRoute"]!.GetValue<string>());
+        Assert.False(diagnostic["approvalCouldProceed"]!.GetValue<bool>());
+        var reason = diagnostic["failingPrerequisite"]!.GetValue<string>();
+        Assert.Contains(prerequisite, reason, StringComparison.Ordinal);
+        var nextStep = diagnostic["nextStep"]!.GetValue<string>();
+        if (kind == "part" && agentSupported)
+        {
+            Assert.Contains("study part is retained and named", reason, StringComparison.Ordinal);
+            Assert.Contains("sw_cleanup_change", reason, StringComparison.Ordinal);
+            Assert.Contains("writeContract: \"agent-v1\"", nextStep, StringComparison.Ordinal);
+            Assert.Contains("recoveryPolicy: \"agent-managed\"", nextStep, StringComparison.Ordinal);
+        }
+        else if (kind == "part")
+        {
+            Assert.Equal(boundary["unmetPrerequisite"]!.GetValue<string>(), reason);
+            Assert.Equal(boundary["nextStep"]!.GetValue<string>(), nextStep);
+        }
     }
 
     [Fact]

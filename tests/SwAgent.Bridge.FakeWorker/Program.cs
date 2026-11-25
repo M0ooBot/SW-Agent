@@ -315,9 +315,9 @@ internal static class Program
                 }
                 if (_openStepSource is not (null or "legacy"))
                     capabilities.Add(WriteCapabilities.OpenStepSource);
-                if (_stepRestore)
+                if (_stepRestore || _closedStep || _nativeClosedPart)
                     capabilities.Add(WriteCapabilities.ClosedStepRestore);
-                if (_stepRecovery is not null)
+                if (_stepRecovery is not null || _closedStep || _nativeClosedPart)
                     capabilities.Add(WriteCapabilities.ClosedStepRecovery);
                 if (_packageDryRun)
                     capabilities.Add(WriteCapabilities.PackageStepDryRun);
@@ -336,7 +336,8 @@ internal static class Program
                 if (_agentWriteMode is not null)
                 {
                     capabilities.Add(AgentWriteRequest.Capability);
-                    capabilities.Add(AgentDocumentTools.Capability);
+                    if (_agentWriteMode != "without-document-tools")
+                        capabilities.Add(AgentDocumentTools.Capability);
                     if (_agentWriteMode is "observed-write" or "observed-drift")
                         capabilities.Add(AgentWriteRequest.StatePreconditionCapability);
                 }
@@ -640,6 +641,8 @@ internal static class Program
     private static void RunJob(RunMessage run, CancellationToken cancel)
     {
         Send(new PhaseMessage(run.JobId, JobPhase.Running));
+        if (run.ReportExecutionStart)
+            Send(new RunStartedMessage(run.JobId));
         Send(new ProgressMessage(run.JobId, "fake worker: running"));
         using var done = new CancellationTokenSource();
         var heartbeat = Task.Run(async () =>
@@ -958,7 +961,7 @@ internal static class Program
                 var interrupted = WriteRecoveryRequest.Parse(run.Payload);
                 var stage = _stepRecovery == "retryable-then-restored"
                     ? Interlocked.Increment(ref _stepRecoveryAttempts) == 1 ? "retryable" : "restored"
-                    : _stepRecovery;
+                    : _stepRecovery ?? "restored";
                 return Value(run, new { stage, changeId = interrupted.ChangeId,
                     destination = Path.Combine(interrupted.OutputFolder, interrupted.FileName),
                     detail = stage == "conflict" ? "The destination is open in SolidWorks." : null });

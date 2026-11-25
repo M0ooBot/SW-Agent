@@ -1,5 +1,6 @@
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
+using SwAgent.Core.Ipc;
 using SwAgent.Core.Paths;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
@@ -31,7 +32,7 @@ internal sealed class LiveAssemblyWriteScope(string parentPath, string firstPath
         bool allowReleased = false)
     {
         var app = (ISldWorks)instance.App;
-        if (app.RevisionNumber() != "34.0.0")
+        if (!StepRevisionQualification.AllowsCapability(app.RevisionNumber(), WriteCapabilities.LoadedAssemblyRestore))
             throw new IOException("The component route requires SolidWorks 2026 SP0.");
         if (InteractivePrecheck.FindBusy(app, instance.Pid) is { } busy)
             throw new WritePreflight.BusyException($"SolidWorks cannot be inspected now: {busy}");

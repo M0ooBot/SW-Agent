@@ -35,6 +35,7 @@ internal static class AgentWritePreflight
             if (kind != "part" || request.Effect != "edits-open-document" || request.Targets.Length != 0 ||
                 request.OutputFolder is not null || request.ActiveConfiguration is not null)
                 throw Block(route, "The isolated creation route requires a new part, no prior targets, and no file effects.");
+            RequireRevision(route);
             RequireManualRecovery(route);
             var template = Template(app);
             evidence["template"] = template;
@@ -64,6 +65,7 @@ internal static class AgentWritePreflight
         switch (request.Effect)
         {
             case "edits-open-document":
+                RequireRevision(AgentWritePlan.LiveEdit);
                 RequireManualRecovery(AgentWritePlan.LiveEdit);
                 if (resolved is null || request.OutputFolder is not null)
                     throw Block(AgentWritePlan.LiveEdit, "Supply an explicitly open part reference and omit outputFolder.");
@@ -79,6 +81,7 @@ internal static class AgentWritePreflight
                 if (resolved is not null)
                 {
                     const string route = AgentWritePlan.LiveSave;
+                    RequireRevision(route);
                     RequireManualRecovery(route);
                     var path = resolved.State.Path;
                     if (path.Length == 0 || ui.Active(app) != ui.Identify(resolved.Model))
@@ -96,6 +99,7 @@ internal static class AgentWritePreflight
                     evidence["outputIdentity"] = JsonSerializer.SerializeToNode(StepOutputInventory.Wire(directory), Wire);
                     return new(request, route, revision, true, "manual-checked-copy", path, path, documentNode, evidence);
                 }
+                RequireRevision(AgentWritePlan.ClosedEdit);
                 var native = new WritePreflightRequest(request.Instance, [target], Path.GetDirectoryName(target)!,
                     Path.GetFileName(target), new ClosedPartEdit());
                 var nativeInputs = ReadInputs(WritePreflight.Inspect(native, instance, data.Root, true, cancel,
@@ -110,6 +114,7 @@ internal static class AgentWritePreflight
                 if (ClosedStepPlan.IsPartLeaf(leaf))
                 {
                     const string route = AgentWritePlan.FirstSave;
+                    RequireRevision(route);
                     RequireManualRecovery(route);
                     if (resolved is null || !string.IsNullOrEmpty(resolved.State.Path))
                         throw Block(route, "The first native save requires an explicitly targeted untitled part.");
@@ -151,6 +156,7 @@ internal static class AgentWritePreflight
                     throw Block(AgentWritePlan.Export, "The supported export is a STEP leaf from an independent saved native part.");
                 if (request.Params["stepProtocol"] is { } protocol && protocol.GetValue<int>() is not (203 or 214))
                     throw Block(AgentWritePlan.Export, "STEP export supports explicit AP203 or AP214.");
+                RequireRevision(AgentWritePlan.Export);
                 var source = resolved?.State.Path ?? target;
                 var export = new WritePreflightRequest(request.Instance, [source], output, leaf, ClosedTargetsOnly: resolved is null);
                 var files = ReadInputs(resolved is null ? WritePreflight.Inspect(export, instance, data.Root, true, cancel,
@@ -160,6 +166,12 @@ internal static class AgentWritePreflight
                     RequireSavedConfiguration(files.Source, AgentWritePlan.Export);
                 return new(request, AgentWritePlan.Export, revision, true, "backup-restore",
                     files.Source, Path.Combine(files.OutputFolder, files.FileName), documentNode, evidence);
+        }
+
+        void RequireRevision(string route)
+        {
+            if (StepRevisionQualification.Refusal(revision, route) is { } refusal)
+                throw Block(route, refusal);
         }
 
         AgentDocument ResolveLive()

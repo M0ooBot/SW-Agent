@@ -28,6 +28,9 @@ internal sealed partial class JobRunner
             if (instance is null || request.Instance != new InstanceRef(instance.Pid, instance.Started) || instance.App is not ISldWorks app)
                 return Outcome.Failed(new JobError(ErrorCode.SwLost, "The approved hidden SolidWorks generation is absent."), 0);
 
+            if (StepRevisionQualification.Refusal(app.RevisionNumber(), StudyVariantRequest.Capability) is { } refusal)
+                return Outcome.Failed(new JobError(ErrorCode.PreflightFailed, refusal), 0);
+
             var result = StudyVariantAct.Run(app, request, services.DataRoot,
                 phase => services.Send(new PhaseMessage(run.JobId, phase)), cancel);
             return new Outcome(result, null, total.ElapsedMilliseconds, 0, null);

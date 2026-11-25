@@ -17,6 +17,11 @@ internal partial class WriteApprovalWindow : Window
     public WriteApprovalWindow(WriteApproval approval)
     {
         InitializeComponent();
+        if (approval.QualificationNotice is { } qualificationNotice)
+        {
+            QualificationNotice.Text = qualificationNotice;
+            QualificationNotice.Visibility = Visibility.Visible;
+        }
         var configurations = approval.Action is "Split configurations" or "Withdraw configurations" or "Restore configurations";
         var pairedParts = approval.Action is "Edit open parts" or "Restore open parts" or
             "Recover first open part" or "Restore first open part";

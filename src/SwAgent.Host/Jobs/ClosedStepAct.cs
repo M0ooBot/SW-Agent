@@ -29,9 +29,11 @@ internal static class ClosedStepAct
         var revision = app.RevisionNumber();
         var service = plan.ServiceOpenStep;
         if (service is not null && (service.Revision != revision || plan.LiveSourceToken is null ||
-                !service.Matches(request.ChangeId, request.OwnerSessionId)) ||
-            !StepRevisionQualification.AllowsExport(revision, plan))
-            throw new IOException("The attached SolidWorks revision does not qualify for the approved STEP profile.");
+                !service.Matches(request.ChangeId, request.OwnerSessionId)))
+            throw new IOException("The attached SolidWorks revision or change does not match the recorded service STEP provenance.");
+        foreach (var capability in StepRevisionQualification.ExportCapabilities(plan))
+            if (StepRevisionQualification.Refusal(revision, capability) is { } refusal)
+                throw new IOException(refusal);
         using var live = plan.LiveSourceToken is null ? null : LiveStepSource.Take(plan, instance);
 #if DEBUG && HOLD_OFF_PROBE
         OpenStepRecoveryProbe.PauseBeforeStaleBackup(request, instance, cancel);

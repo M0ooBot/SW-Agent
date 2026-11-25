@@ -29,6 +29,15 @@ T:SwAgent.ConfigInfo
 T:SwAgent.MassPropertiesInfo
 T:SwAgent.BoundingBoxInfo
 T:SwAgent.PointMetres
+T:SwAgent.FaceSurfaceTypes
+T:SwAgent.Direction3
+T:SwAgent.FaceAxis
+T:SwAgent.FaceQuery
+T:SwAgent.FaceGeometryInfo
+T:SwAgent.BodyFaceInfo
+T:SwAgent.CylindricalFaceInfo
+T:SwAgent.PlanarFaceInfo
+T:SwAgent.FaceSurfaceCount
 T:SwAgent.DocType
 T:SwAgent.Traverse
 T:SwAgent.SwPath

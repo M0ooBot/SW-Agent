@@ -832,8 +832,7 @@ public sealed class ServiceClientPipeTests
     }
 
     [Theory]
-    [InlineData(true, "34.0.0")]
-    [InlineData(false, "34.0.0")]
+    [InlineData(false, "34.1.1")]
     [InlineData(true, "34.1.1")]
     public async Task An_open_part_export_uses_one_durable_guarded_change_across_reconnects(bool approve, string revision)
     {
@@ -924,7 +923,7 @@ public sealed class ServiceClientPipeTests
         await using var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup
         {
             InstallPackage = false,
-            WorkerArgs = ["--fake-attached", "4242", "--fake-closed-step", "--fake-open-step-source", "closed", "--fake-step-restore"],
+            WorkerArgs = ["--fake-attached", "4242", "--fake-closed-step", "--fake-open-step-source", "closed", "--fake-step-restore", "--fake-revision", "34.1.1"],
             WriteApprovalPresenter = presenter,
         });
         await WaitForWriteWorker(bridge);
@@ -957,6 +956,7 @@ public sealed class ServiceClientPipeTests
             TimeSpan.FromSeconds(10), "the write-capable fake worker");
 
     [Theory]
+    [InlineData("34.0.0")]
     [InlineData("34.1.0")]
     [InlineData("34.1.2")]
     public async Task A_service_export_does_not_qualify_an_ordinary_bridge_on_an_unapproved_revision(string revision)
@@ -972,7 +972,7 @@ public sealed class ServiceClientPipeTests
         var receipt = await RequestAsync(service, ExportSubmission(), Ct);
 
         Assert.Equal("done", receipt.GetProperty("state").GetString());
-        Assert.Equal("bridge_unavailable", receipt.GetProperty("outcome").GetProperty("error").GetProperty("code").GetString());
+        Assert.Equal("preflight_failed", receipt.GetProperty("outcome").GetProperty("error").GetProperty("code").GetString());
         Assert.DoesNotContain(bridge.Log.Lines, row => row.StartsWith("job.queued ", StringComparison.Ordinal));
     }
 

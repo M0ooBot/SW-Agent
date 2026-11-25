@@ -60,8 +60,11 @@ internal sealed partial class JobRunner
         {
             services.Send(new PhaseMessage(run.JobId, JobPhase.Preflighting));
             var plan = AgentWritePreflight.Inspect(request, instance, services.DataRoot, cancel);
-            return new Outcome(new JsonObject { [AgentWriteActRequest.ApprovalField] = plan.ToJson() }, null,
-                clock.ElapsedMilliseconds, 0, null);
+            var result = new JsonObject { [AgentWriteActRequest.ApprovalField] = plan.ToJson() };
+            var qualification = StepRevisionQualification.Describe(plan.Revision, plan.Route);
+            if (qualification.State == "unverified-revision")
+                result["qualification"] = JsonSerializer.SerializeToNode(qualification, AgentWritePreflight.Wire);
+            return new Outcome(result, null, clock.ElapsedMilliseconds, 0, null);
         }
 #pragma warning disable CA1031 // The worker reports cancellation, COM disconnect and scope checks in the normal envelope.
         catch (Exception error)

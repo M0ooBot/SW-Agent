@@ -11,9 +11,6 @@ public static class StudyInstall
     private const string SetupKey = @"SOFTWARE\SolidWorks\SOLIDWORKS 2026\Setup";
     private const string ExecutableName = "SLDWORKS.exe";
 
-    /// <summary>The measured SolidWorks API revision.</summary>
-    public const string QualifiedRevision = "34.1.1";
-
     /// <summary>The exact installed study executable from the machine's SolidWorks setup.</summary>
     public static string? Discover()
     {

@@ -10,7 +10,7 @@ namespace SwAgent.Core.Tests.Ipc;
 public sealed class WriteActRequestTests
 {
     [Fact]
-    public void Sp5_qualifies_only_closed_step_export_and_its_recovery_boundaries()
+    public void Sp5_preserves_guarded_step_variants_and_discloses_unverified_preferences()
     {
         const string revision = "32.5.0";
         Assert.True(StepRevisionQualification.AllowsCapability(revision, WriteCapabilities.ClosedStep));
@@ -19,13 +19,14 @@ public sealed class WriteActRequestTests
         Assert.False(StepRevisionQualification.AllowsCapability(revision, WriteCapabilities.NativeClosedPart));
         Assert.False(StepRevisionQualification.AllowsCapability(revision, WriteCapabilities.OpenStepSource));
         Assert.False(StepRevisionQualification.AllowsCapability(revision, WriteCapabilities.ClosedStep, serviceOpenStep: true));
-        Assert.False(StepRevisionQualification.AllowsCapability("32.4.0", WriteCapabilities.ClosedStep));
+        Assert.True(StepRevisionQualification.AllowsCapability("32.4.0", WriteCapabilities.ClosedStep));
         var plan = new ClosedStepPlan(new(123, DateTimeOffset.UnixEpoch), ClosedStepPlan.SupportedCode,
             Path.GetFullPath("model.SLDPRT"), new(new(1, 2, 0), 256, new string('a', 64)), Path.GetFullPath("output"),
             new(1, 3, 0), "model.step", null, "Default", []);
         Assert.True(StepRevisionQualification.AllowsExport(revision, plan));
         Assert.False(StepRevisionQualification.AllowsExport(revision, plan with { LiveSourceToken = new string('a', 64) }));
-        Assert.False(StepRevisionQualification.AllowsExport(revision, plan with { Code = ClosedStepPlan.PreferenceCode }));
+        Assert.True(StepRevisionQualification.AllowsExport(revision, plan with { Code = ClosedStepPlan.PreferenceCode }));
+        Assert.Equal("unverified-revision", StepRevisionQualification.Describe(revision, WriteCapabilities.ClosedStepPreferences).State);
     }
 
     [Fact]
@@ -130,10 +131,10 @@ public sealed class WriteActRequestTests
         Assert.Throws<ArgumentException>(() => WriteActRequest.Parse((approved with { Plan = closed, PlanHash = closed.ComputeHash() }).ToPayload()));
         Assert.Throws<ArgumentException>(() => (service with { Revision = "34.1.2" }).Validate());
 
-        Assert.True(StepRevisionQualification.Allows(service.Revision, serviceOpenStep: true));
-        Assert.False(StepRevisionQualification.Allows(service.Revision, serviceOpenStep: false));
-        Assert.False(StepRevisionQualification.Allows("34.1.2", serviceOpenStep: true));
-        Assert.True(StepRevisionQualification.Allows("34.0.0", serviceOpenStep: false));
+        Assert.True(StepRevisionQualification.AllowsCapability(service.Revision, WriteCapabilities.ClosedStep, serviceOpenStep: true));
+        Assert.False(StepRevisionQualification.AllowsCapability(service.Revision, WriteCapabilities.ClosedStep, serviceOpenStep: false));
+        Assert.False(StepRevisionQualification.AllowsCapability("34.1.2", WriteCapabilities.ClosedStep, serviceOpenStep: true));
+        Assert.True(StepRevisionQualification.AllowsCapability("34.0.0", WriteCapabilities.ClosedStep, serviceOpenStep: false));
     }
 
     [Fact]

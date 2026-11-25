@@ -223,7 +223,7 @@ internal sealed class StudyVariantAdmission(ChangeHistory changes, ChangeHistory
         slot.Id == SlotId.Study &&
         slot.Supervisor.Snapshot() is { State: BridgeState.Ready, SelectionPending: false, Attached: { } attached } state &&
         attached == instance &&
-        state.Connection?.Revision == "34.1.1" &&
+        StepRevisionQualification.AllowsCapability(state.Connection?.Revision, capability) &&
         state.WriteCapabilities?.Contains(capability, StringComparer.Ordinal) == true;
 
     private static ChangeOwner Owner(ClientJobRequest client, JobId id) =>

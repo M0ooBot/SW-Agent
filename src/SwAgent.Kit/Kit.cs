@@ -85,6 +85,55 @@ public static partial class Kit
         /// <entry id="reading-09-bounding-box" />
         [Entry("reading-09-bounding-box")]
         public static BoundingBoxInfo BoundingBox(SwPath path) => KitReader.BoundingBox(path);
+
+        /// <summary>Reads cylindrical and planar geometry and other surface counts in the part's active configuration. Includes hidden solid bodies. Coordinates and lengths are in metres in part space.</summary>
+        /// <param name="part">The part to read.</param>
+        /// <param name="query">Optional surface and axis filters. Omit to include every surface category.</param>
+        /// <returns>Up to 500 matching faces, grouped by body, and the total number of matches. Return selected fields from large results.</returns>
+        /// <exception cref="ArgumentException">The part or query is invalid.</exception>
+        /// <exception cref="FileNotFoundException">The part is closed and its file does not exist.</exception>
+        /// <exception cref="InvalidOperationException">The active configuration has no solid bodies or SolidWorks could not measure a face.</exception>
+        /// <exception cref="OperationCanceledException">The job was cancelled.</exception>
+        /// <example>
+        /// This query checks a known bore centered on the Z axis. Set the origin to a point
+        /// midway through the bore and use the drawing's nominal radius to select the intended
+        /// cylinder. A shorter arc with a matching planar flat is a D-bore.
+        /// <code>
+        /// var axis = new FaceAxis(new PointMetres(0, 0, 0.005), new Direction3(0, 0, 1));
+        /// var q = new FaceQuery(FaceSurfaceTypes.Cylindrical | FaceSurfaceTypes.Planar, axis,
+        ///     MaxAxisAngleDegrees: 0.01);
+        /// var geometry = Faces(@"C:\Models\Gear.sldprt", q);
+        /// if (geometry.Truncated) return new { geometry.Truncated, geometry.TotalFaceCount };
+        /// const double tolerance = 0.000001;
+        /// foreach (var body in geometry.Bodies)
+        /// {
+        ///     var bore = body.Cylinders.FirstOrDefault(c =&gt; c.Concave
+        ///         &amp;&amp; c.AxisOffsetMetres &lt;= tolerance
+        ///         &amp;&amp; Math.Abs(c.RadiusMetres - 0.005) &lt;= tolerance);
+        ///     if (bore == null) continue;
+        ///     var diameterMetres = 2 * bore.RadiusMetres;
+        ///     if (bore.AngularExtentDegrees &gt;= 359.9999)
+        ///         return new { shape = "round", diameterMetres, flatDistanceMetres = (double?)null };
+        ///     foreach (var plane in body.Planes)
+        ///     {
+        ///         if (plane.AxisDistanceMetres is not double distance || distance &gt;= bore.RadiusMetres) continue;
+        ///         var n = plane.Normal;
+        ///         var o = axis.OriginMetres;
+        ///         var travel = plane.SignedDistanceMetres - (n.X * o.X + n.Y * o.Y + n.Z * o.Z);
+        ///         var x = o.X + travel * n.X;
+        ///         var y = o.Y + travel * n.Y;
+        ///         var z = o.Z + travel * n.Z;
+        ///         if (x &gt;= plane.MinMetres.X - tolerance &amp;&amp; x &lt;= plane.MaxMetres.X + tolerance
+        ///             &amp;&amp; y &gt;= plane.MinMetres.Y - tolerance &amp;&amp; y &lt;= plane.MaxMetres.Y + tolerance
+        ///             &amp;&amp; z &gt;= plane.MinMetres.Z - tolerance &amp;&amp; z &lt;= plane.MaxMetres.Z + tolerance)
+        ///             return new { shape = "D", diameterMetres, flatDistanceMetres = distance };
+        ///     }
+        ///     return new { shape = "partial cylinder; no matching flat found", diameterMetres };
+        /// }
+        /// return new { shape = "bore not found" };
+        /// </code>
+        /// </example>
+        public static FaceGeometryInfo Faces(SwPath part, FaceQuery? query = null) => KitReader.Faces(part, query);
     }
 
     /// <summary>Open document lookups and approved export operations for scripts and snippets.</summary>

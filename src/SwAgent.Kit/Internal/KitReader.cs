@@ -207,6 +207,10 @@ internal static partial class KitReader
             }
         }
 
+        if (DocTypes.FromPath(file) != DocType.Drawing &&
+            runtime.TryWithLoadedComponent(path, doc => read(doc, runtime), out var borrowed))
+            return borrowed;
+
         if (!File.Exists(file))
             throw new KitFileNotFoundException($"'{path.ToString(runtime.Caller)}' does not exist.", file);
         return runtime.WithHidden(path, doc => read(doc, runtime));

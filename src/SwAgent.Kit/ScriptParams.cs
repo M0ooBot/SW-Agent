@@ -3,8 +3,9 @@ using System.Globalization;
 namespace SwAgent;
 
 /// <summary>
-/// A script's parameters, as declared in its <c>script.json</c> and validated by the worker
-/// before the script runs (defaults filled in). Paths arrive as Windows paths.
+/// Typed access to the snippet's <c>params</c> object or the packaged script's inputs.
+/// For packaged scripts, the worker validates against <c>script.json</c> and fills in defaults.
+/// Paths arrive as Windows paths.
 /// </summary>
 public sealed class ScriptParams
 {

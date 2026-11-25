@@ -207,8 +207,8 @@ internal sealed class StudySlotLifecycle : IAsyncDisposable
                 if (state.Connection is { State: ConnectionState.Attached, SwPid: { } pid, SwStart: { } start } connection &&
                     instance == new InstanceRef(pid, start) && state.State == BridgeState.Ready)
                 {
-                    if (connection.Revision != StudyInstall.QualifiedRevision)
-                        throw new StudyFailure(ErrorCode.SwNotRunning, $"SolidWorks revision {connection.Revision} is unqualified for the study slot.");
+                    if (StepRevisionQualification.Refusal(connection.Revision, StudyVariantRequest.Capability) is { } refusal)
+                        throw new StudyFailure(ErrorCode.PreflightFailed, refusal);
                     break;
                 }
                 if (state.State is BridgeState.StartFailed or BridgeState.LeftOpen)

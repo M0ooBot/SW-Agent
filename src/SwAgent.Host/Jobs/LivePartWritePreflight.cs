@@ -218,7 +218,7 @@ internal sealed class LivePartWritePreflight(LivePartWritePlan plan, UiDocumentS
     internal static void RequireOwnership(LivePartWriteScope scope, AttachedInstance instance, CancellationToken cancel)
     {
         var app = (ISldWorks)instance.App;
-        if (scope.Instance != new InstanceRef(instance.Pid, instance.Started) || app.RevisionNumber() != "34.0.0")
+        if (scope.Instance != new InstanceRef(instance.Pid, instance.Started) || !StepRevisionQualification.AllowsCapability(app.RevisionNumber(), LivePartWriteScope.Capability))
             throw new IOException("The standalone live part route requires the bound SolidWorks 2026 SP0 instance.");
         var ownership = WriteOwnership.Capture(instance, cancel);
         var target = DocumentWritePreflight.Classify([scope.Edit.Target], instance.Pid, ownership.Instances, ownership.Problems).Single();

@@ -40,7 +40,7 @@ internal static class StudyCaptureEligibility
             throw new IOException("The fresh run folder name must contain letters, digits, hyphens or underscores.");
 
         var app = (ISldWorks)instance.App;
-        if (app.RevisionNumber() != "34.1.1")
+        if (!StepRevisionQualification.AllowsCapability(app.RevisionNumber(), StudyCaptureActRequest.Capability))
             throw new IOException("Native study capture is qualified on SolidWorks 2026 SP1.1 (34.1.1).");
         if (InteractivePrecheck.FindBusy(app, instance.Pid) is { } busy)
             throw new WritePreflight.BusyException($"SolidWorks cannot be inspected right now: {busy}");

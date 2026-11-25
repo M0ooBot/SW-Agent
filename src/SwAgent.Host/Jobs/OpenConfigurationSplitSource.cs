@@ -37,7 +37,7 @@ internal sealed class OpenConfigurationSplitSource(ISldWorks app, ModelDoc2 mode
         CancellationToken cancel)
     {
         var app = (ISldWorks)instance.App;
-        if (app.RevisionNumber() != "34.0.0")
+        if (!StepRevisionQualification.AllowsCapability(app.RevisionNumber(), ConfigurationSplitInspection.OpenWriteCapability))
             throw new IOException("The open split master requires the measured SolidWorks 2026 SP0 profile.");
         var candidate = app.GetOpenDocumentByName(path);
         UiDocumentScope? ui = new();

@@ -1,26 +1,205 @@
+using System.Collections.ObjectModel;
+using System.Globalization;
+
 namespace SwAgent.Core.Ipc;
 
-/// <summary>SolidWorks revisions qualified for the fixed standalone STEP routes.</summary>
+/// <summary>Recorded evidence for a route on a specific SolidWorks revision.</summary>
+public sealed record RevisionEvidence(string Revision, string Evidence, IReadOnlyList<string> ChangeIds);
+
+/// <summary>A demonstrated compatibility limit for a route.</summary>
+public sealed record RevisionLimit(string Revision, string Reason, string Evidence);
+
+/// <summary>The revision policy and evidence for one write capability.</summary>
+public sealed record RevisionPolicy(bool Open, IReadOnlyList<RevisionEvidence> Verified, IReadOnlyList<RevisionLimit> KnownLimits);
+
+/// <summary>The revision qualification disclosed to callers.</summary>
+public sealed record RevisionDisclosure(string? Revision, string? Release, IReadOnlyList<string> VerifiedOn, string State);
+
+/// <summary>The shared attached-revision policy for guarded write routes.</summary>
 public static class StepRevisionQualification
 {
-    /// <summary>Whether the established STEP gate or the fixed service open-part route accepts this revision.</summary>
-    public static bool Allows(string? revision, bool serviceOpenStep) =>
-        revision == "34.0.0" || (serviceOpenStep && revision == "34.1.1");
+    /// <summary>Guarded service export of an eligible open part and its linked inverse.</summary>
+    public const string ServiceOpenStep = "service-open-step-v1";
+    /// <summary>Backup restore for the agent-v1 file routes.</summary>
+    public const string AgentFileRestore = "agent-v1-file-restore";
+    /// <summary>Interrupted-change reconciliation for the agent-v1 file routes.</summary>
+    public const string AgentFileRecovery = "agent-v1-file-recovery";
 
-    /// <summary>Qualification of the named boundary on the attached revision.</summary>
+    private const string Sp0 = "34.0.0";
+    private const string Sp11 = "34.1.1";
+    private const string Sp5 = "32.5.0";
+    private const string EvidenceRoot = "https://github.com/M0ooBot/SW-Agent/blob/main/";
+    private const string AgentEvidence = "SPEC/06-agent-directed-writes.md#windows-qualification-results";
+    private const string StepEvidence = "docs/spikes/phaseE-closed-step.md";
+    private const string ServiceEvidence = "docs/spikes/phaseE-service-step.md";
+    private const string LiveEvidence = "docs/spikes/phaseE-live-part-write.md";
+    private const string FirstSaveEvidence = "docs/spikes/phaseE-untitled-first-save.md";
+    private const string CreatedEvidence = "docs/spikes/phaseE-created-part.md";
+    private const string CaptureEvidence = "docs/spikes/phaseE-study-capture.md";
+    private const string PackageEvidence = "docs/spikes/phaseE-packaged-writes.md";
+    private const string PackagePortsEvidence = "docs/spikes/phaseE-package-ports.md";
+
+    private static readonly RevisionLimit StandardRestoreLimit = new(Sp11,
+        "Standard backup restore requires service STEP provenance on this revision.",
+        EvidenceRoot + ServiceEvidence + "#stock-release-on-exact-sp11");
+
+    /// <summary>Named route policies and historical evidence.</summary>
+    public static IReadOnlyDictionary<string, RevisionPolicy> Rows { get; } =
+        new ReadOnlyDictionary<string, RevisionPolicy>(new Dictionary<string, RevisionPolicy>(StringComparer.Ordinal)
+        {
+            [WriteCapabilities.DocumentWriteInspection] = Verified(StepEvidence, "c_01M7XA748BKSGCJMBQWNDV7R7Q"),
+            [WriteCapabilities.NativeClosedPart] = Verified(StepEvidence, "c_01M7XFHA0TTE4W74HKQPBDDGCR"),
+            [WriteCapabilities.NativeClosedPartBatch] = Verified(StepEvidence, "c_01M7XFHA0TTE4W74HKQPBDDGCR"),
+            [WriteCapabilities.LoadedAssemblyRestore] = Verified(LiveEvidence, "c_01M7ZBQ7SQ1ZVY8TG5HWPV5R84"),
+            [WriteCapabilities.NativePartClosure] = Verified(StepEvidence, "c_01M7XKB45XHZFKR0YRHGVAG9VQ"),
+            [WriteCapabilities.ScopedFileScripts] = Verified(StepEvidence, "c_01M7XMXZQRAV9VM6JJDTVFQKM4"),
+            [WriteCapabilities.PackagedNativeClosedPart] = Verified(PackageEvidence, "c_01M7XCE71CXXVPB3HV3494FVGF"),
+            [WriteCapabilities.PackagedNativeUpgrade] = Verified(PackagePortsEvidence, "c_01M7ZA96DPHE9PRBSAH80JB4FF"),
+            [WriteCapabilities.PackagedNativeFeature] = Verified(PackageEvidence, "c_01M7X91056B448GF66X067ZEHN", "c_01M7X9130HEFQ7H91E4H3S2KEB"),
+            [WriteCapabilities.ClosedStep] = OpenStep(StepEvidence, "c_01M7X2S6DCKR6FKXK6J2F0Z6XM"),
+            [WriteCapabilities.OpenStepSource] = Verified(LiveEvidence),
+            [WriteCapabilities.ClosedStepRestore] = OpenStep(StepEvidence, "c_01M7X2W1ZAYDTQW5YCZC6XNM4B"),
+            [WriteCapabilities.ClosedStepRecovery] = OpenStep(StepEvidence, "c_01M7X7WBM8NDHFVZ2TRK6SGFN9"),
+            [WriteCapabilities.PackageStepDryRun] = Verified(PackageEvidence, "c_01M7X53WKRQEJ9J2JD9GRVZQPB"),
+            [WriteCapabilities.PackagedStepExport] = Verified(PackageEvidence, "c_01M7X6Q0H55J2XP4ZJ89MXK2AD"),
+            [WriteCapabilities.PackagedStepImport] = Verified("docs/spikes/phaseE-neutral-import-ownership.md", "c_01M7XMCSCXP9RVH5H27EH0A3Q3"),
+            [WriteCapabilities.ClosedStepPreferences] = OpenFile(Evidence(Sp0, PackageEvidence, "c_01M7X95D67HW96XFMDZPZSWDHS")),
+            [ServiceOpenStep] = new(false, [Evidence(Sp11, ServiceEvidence, "c_01M80MVPC25Z4TJWRHGS7FT6T3",
+                "c_01M80MXTZVP8FG9MH0D0BK55YM", "c_01M80N1ZK6NJ89J7K65T87BH50")], []),
+            [LivePartWriteScope.Capability] = Verified(LiveEvidence, "c_01M7YE0HYFVTAJRBZ4FST7AESM"),
+            [LivePartWriteScope.SaveCapability] = Verified(LiveEvidence, "c_01M7YGFVGDBQTH3J14K6KZNMQ2"),
+            [LivePartWriteScope.LoadedChildCapability] = Verified(LiveEvidence, "c_01M7Z5RFTG977QVHJ9QXX1EPGV"),
+            [OpenPartVersionUpgrade.Capability] = Verified(PackagePortsEvidence, "c_01M7YZQA97HZR47TYM4YY2032S"),
+            [PairedStandaloneScope.Capability] = Verified(LiveEvidence, "c_01M7ZCAWHAQE09NC24DS41SVND"),
+            [FirstSaveWriteScope.Capability] = Verified(FirstSaveEvidence, "c_01M7YVEYCYEQQA0TJ3N6DM7V1X"),
+            [FirstSaveWriteScope.OverwriteCapability] = Verified(FirstSaveEvidence, "c_01M7YWJF8KBD6G2Y26F6A5SRJQ"),
+            [FirstSaveWriteScope.ResumeCapability] = Verified(FirstSaveEvidence),
+            [CreatedPartWriteScope.Capability] = Verified(CreatedEvidence, "c_01M7YF3TTYWQR58C5F8DXPCVVR"),
+            [CreatedPartWriteScope.OtherTypesCapability] = Verified(CreatedEvidence, "c_01M7YKZP8EBAJQYFCX8WCBTR4E", "c_01M7YM0A3X5Q5WCJDTKDVDHP99"),
+            [CreatedPartWriteScope.QualifiedAssemblyCapability] = Verified(CreatedEvidence, "c_01M7YT4NYSFPE6NFJSQCPYZP5H"),
+            [CreatedPartWriteScope.QualifiedPartCapability] = Verified(CreatedEvidence, "c_01M7Z1R612FV2MN1VXAKMS0FSP"),
+            [CreatedPartWriteScope.QualifiedDrawingCapability] = Verified(CreatedEvidence, "c_01M7Z3ZBPHH4JW54B4XGAFA3VE"),
+            [ConfigurationSplitInspection.WriteCapability] = Verified(PackagePortsEvidence, "c_01M7ZA3PS2VQH2Q84V6JJ8V5FP"),
+            [ConfigurationSplitInspection.OpenWriteCapability] = Verified(PackagePortsEvidence, "c_01M7ZA68NZ6Z6J7VJACSKEY22C"),
+            [StudyCaptureActRequest.Capability] = Study(CaptureEvidence, "c_01M80GZJNSQF0QQBK73AD71JAN"),
+            [StudyCaptureRecoveryRequest.Capability] = Study(CaptureEvidence),
+            [StudyVariantRequest.Capability] = Study("docs/spikes/phaseE-step-region-handoff.md"),
+            [StudyVariantRequest.RecoveryCapability] = Study("docs/spikes/phaseE-study-slot.md"),
+            [AgentWritePlan.ClosedEdit] = OpenFile(Evidence(Sp0, AgentEvidence)),
+            [AgentWritePlan.Export] = OpenFile(Evidence(Sp0, AgentEvidence, "c_01M85SHAAECVA3ZR1YAEA4NY4Q")),
+            [AgentWritePlan.LiveEdit] = AgentOpen(),
+            [AgentWritePlan.LiveSave] = AgentOpen(),
+            [AgentWritePlan.FirstSave] = AgentOpen("c_01M85SGDJDK27VVWA3MBKJHA7Z"),
+            [AgentWritePlan.CreatePart] = AgentOpen(),
+            [AgentFileRestore] = OpenFile(Evidence(Sp0, StepEvidence, "c_01M7X2W1ZAYDTQW5YCZC6XNM4B")),
+            [AgentFileRecovery] = OpenFile(Evidence(Sp0, StepEvidence, "c_01M7X7WBM8NDHFVZ2TRK6SGFN9")),
+        });
+
+    private static RevisionEvidence Evidence(string revision, string path, params string[] ids) => new(revision, EvidenceRoot + path, ids);
+    private static RevisionPolicy Verified(string path, params string[] ids) => new(false, [Evidence(Sp0, path, ids)], []);
+    private static RevisionPolicy Study(string path, params string[] ids) => new(false, [Evidence(Sp11, path, ids)], []);
+    private static RevisionPolicy AgentOpen(params string[] ids) => new(true, [Evidence(Sp0, AgentEvidence, ids)], []);
+    private static RevisionPolicy OpenFile(params RevisionEvidence[] evidence) => new(true, evidence, [StandardRestoreLimit]);
+    // The SP5 qualification record documents a completed export and backup undo. The existing
+    // recovery allowance covers the shared backup actor; it has no recorded SP5 interruption ID.
+    private static RevisionPolicy OpenStep(string path, string id) => OpenFile(Evidence(Sp0, path, id),
+        Evidence(Sp5, AgentEvidence, "c_01M85SDRWZP0Y383YSK96CY8MY", "c_01M85T0MJ4HHJC36JJ3FM082DJ"));
+
+    private static string EffectiveCapability(string capability, bool serviceOpenStep) =>
+        serviceOpenStep && capability is (WriteCapabilities.ClosedStep or WriteCapabilities.OpenStepSource or
+            WriteCapabilities.ClosedStepRestore or WriteCapabilities.ClosedStepRecovery) ? ServiceOpenStep : capability;
+
+    /// <summary>Whether the revision policy permits the route on this attachment.</summary>
     public static bool AllowsCapability(string? revision, string capability, bool serviceOpenStep = false) =>
-        revision == "32.5.0"
-            ? !serviceOpenStep && capability is (WriteCapabilities.ClosedStep or WriteCapabilities.ClosedStepRestore or
-                WriteCapabilities.ClosedStepRecovery)
-            : Allows(revision, serviceOpenStep && capability is (WriteCapabilities.ClosedStep or WriteCapabilities.OpenStepSource or
-                WriteCapabilities.ClosedStepRestore or WriteCapabilities.ClosedStepRecovery));
+        Refusal(revision, capability, serviceOpenStep) is null;
 
-    /// <summary>Apply the same qualification to the concrete plan at execution time.</summary>
+    /// <summary>Explain an attached-revision refusal, or return null when permitted.</summary>
+    public static string? Refusal(string? revision, string capability, bool serviceOpenStep = false)
+    {
+        capability = EffectiveCapability(capability, serviceOpenStep);
+        if (!Rows.TryGetValue(capability, out var policy))
+            return DescribeRefusal(revision, capability, "The route has no revision policy.");
+        if (policy.KnownLimits.FirstOrDefault(limit => limit.Revision == revision) is { } limit)
+            return DescribeRefusal(revision, capability, $"{limit.Reason} Evidence: {limit.Evidence}.");
+        if (string.IsNullOrWhiteSpace(revision))
+            return DescribeRefusal(revision, capability, "The attached worker has not reported its revision.");
+        return policy.Open || policy.Verified.Any(item => item.Revision == revision) ? null :
+            DescribeRefusal(revision, capability, "This revision is not yet verified for this capability.");
+    }
+
+    /// <summary>Use the matching historical restore mechanism for an already approved service change.</summary>
+    public static string? ServiceRestoreRefusal(string? revision, string capability, ServiceOpenStepProvenance? recorded)
+    {
+        if (recorded is not null && !string.Equals(revision, recorded.Revision, StringComparison.Ordinal))
+            return DescribeRefusal(revision, capability, "The recorded service STEP provenance belongs to a different revision.");
+        // Older SP0 service changes used the ordinary backup actor. Keep those durable approvals restorable.
+        return Refusal(revision, capability, recorded is not null && recorded.Revision != Sp0);
+    }
+
+    /// <summary>Describe an unmet protection consistently with revision-policy refusals.</summary>
+    public static string DescribeRefusal(string? revision, string capability, string reason) =>
+        $"SolidWorks {Release(revision) ?? "unknown release"} (revision {revision ?? "unknown"}), capability {capability}. " +
+        $"{reason} Approval cannot make this route available. Check sw_status for a supported attachment or route.";
+
+    /// <summary>Return the public revision information for a named route.</summary>
+    public static RevisionDisclosure Describe(string? revision, string capability, bool serviceOpenStep = false)
+    {
+        var policy = Rows[EffectiveCapability(capability, serviceOpenStep)];
+        var verified = policy.Verified.Select(item => item.Revision).ToArray();
+        var state = !AllowsCapability(revision, capability, serviceOpenStep) ? "unavailable" :
+            verified.Contains(revision, StringComparer.Ordinal) ? "verified" : "unverified-revision";
+        return new(revision, Release(revision), verified, state);
+    }
+
+    /// <summary>Translate the API revision to a year and service pack label.</summary>
+    public static string? Release(string? revision) =>
+        Version.TryParse(revision, out var version) && version.Major is >= 30 and <= 99 &&
+            version.Build >= 0 && version.Revision < 0
+            ? string.Create(CultureInfo.InvariantCulture,
+                $"{version.Major + 1992} SP{version.Minor}{(version.Build == 0 ? "" : "." + version.Build.ToString(CultureInfo.InvariantCulture))}")
+            : null;
+
+    /// <summary>Identify the capability required by the reviewed package.</summary>
+    public static string PackagedCapability(PackagedFileProvenance package) => package.Id switch
+    {
+        PackagedFileProvenance.ImportPartScriptId => WriteCapabilities.PackagedStepImport,
+        PackagedFileProvenance.NativeDimensionScriptId => WriteCapabilities.PackagedNativeClosedPart,
+        PackagedFileProvenance.UpgradePartScriptId => WriteCapabilities.PackagedNativeUpgrade,
+        PackagedFileProvenance.LinkedDimensionScriptId => WriteCapabilities.NativePartClosure,
+        PackagedFileProvenance.RenameScriptId or PackagedFileProvenance.GroupScriptId => WriteCapabilities.PackagedNativeFeature,
+        PackagedFileProvenance.ScriptId or PackagedFileProvenance.PreferenceScriptId => WriteCapabilities.PackagedStepExport,
+        _ => WriteCapabilities.ScopedFileScripts,
+    };
+
+    /// <summary>Derive every revision-policy row required by the concrete file plan.</summary>
+    public static IEnumerable<string> ExportCapabilities(ClosedStepPlan plan)
+    {
+        if (plan.ServiceOpenStep is not null)
+        {
+            yield return ServiceOpenStep;
+            yield break;
+        }
+        yield return plan.ImportsPart ? WriteCapabilities.PackagedStepImport :
+            plan.NativeBatch is not null ? WriteCapabilities.NativeClosedPartBatch :
+            plan.NativeEdit is not null ? WriteCapabilities.NativeClosedPart : WriteCapabilities.ClosedStep;
+        if (plan.LiveSourceToken is not null)
+            yield return WriteCapabilities.OpenStepSource;
+        if (plan.ScriptRoles is not null)
+            yield return WriteCapabilities.ScopedFileScripts;
+        if (plan.ScriptRoles?.StepProtocol is not null || plan.Code.Trim() == ClosedStepPlan.PreferenceCode ||
+            plan.Package?.Id == PackagedFileProvenance.PreferenceScriptId)
+            yield return WriteCapabilities.ClosedStepPreferences;
+        yield return WriteCapabilities.ClosedStepRestore;
+        yield return WriteCapabilities.ClosedStepRecovery;
+        if (plan.NativeClosure is not null)
+            yield return WriteCapabilities.NativePartClosure;
+        if (plan.Package is { } package)
+            yield return PackagedCapability(package);
+    }
+
+    /// <summary>Apply the shared revision policy to the exact approved plan.</summary>
     public static bool AllowsExport(string? revision, ClosedStepPlan plan) =>
-        revision == "32.5.0"
-            ? plan.LiveSourceToken is null && plan.ServiceOpenStep is null && plan.Package is null &&
-                plan.NativeEdit is null && plan.ScriptRoles is null && plan.Code.Trim() == ClosedStepPlan.SupportedCode
-            : Allows(revision, plan.ServiceOpenStep is not null);
+        ExportCapabilities(plan).All(capability => AllowsCapability(revision, capability));
 
     /// <summary>Whether this build may recover legacy, untyped SP1.1 experiment approvals.</summary>
     public static bool AllowsLegacyProbe

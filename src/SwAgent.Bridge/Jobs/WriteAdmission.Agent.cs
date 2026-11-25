@@ -46,6 +46,8 @@ internal sealed partial class WriteAdmission
             ReceiptText(inspected, "configuration") != expected)
             throw new ArgumentException("The live document preflight did not establish the required active configuration.");
 
+        if (AgentProtectionFailure(slot.Supervisor.Snapshot(), plan) is { } failedProtection)
+            throw new ArgumentException(failedProtection);
         var recovery = plan.Recovery(running.Id);
         var discardRisk = Flag(plan.Document, "dirty") && Flag(request.Params, "discardUnsaved");
         var valid = plan.Route switch
@@ -186,6 +188,25 @@ internal sealed partial class WriteAdmission
         var snapshot = slot.Supervisor.Snapshot();
         var expected = new InstanceRef(record.Instance.Pid, record.Instance.Started);
         return HasAgentFileCapability(snapshot, expected, snapshot.WorkerGeneration, WriteCapabilities.ClosedStepRecovery);
+    }
+
+    private static string? AgentProtectionFailure(SupervisorSnapshot snapshot, AgentWritePlan plan)
+    {
+        var revision = snapshot.Connection?.Revision;
+        if (StepRevisionQualification.Refusal(revision, plan.Route) is { } refusal)
+            return refusal;
+        if (plan.Route is AgentWritePlan.ClosedEdit or AgentWritePlan.Export)
+        {
+            var missing = new[] { WriteCapabilities.ClosedStepRestore, WriteCapabilities.ClosedStepRecovery }
+                .FirstOrDefault(required => !WriteCapabilityStatus.SupportsAgentFileCapability(snapshot, required));
+            if (missing is not null)
+                return StepRevisionQualification.DescribeRefusal(revision, plan.Route,
+                    $"The attached worker lacks the required {missing} protection.");
+        }
+        else if (!WriteCapabilityStatus.Supports(snapshot, AgentDocumentTools.Capability))
+            return StepRevisionQualification.DescribeRefusal(revision, plan.Route,
+                "The attached worker lacks the scoped document protection.");
+        return null;
     }
 
     private static bool HasAgentFileCapability(SupervisorSnapshot snapshot, InstanceRef instance, string? generation, string capability) =>
@@ -557,19 +578,40 @@ internal sealed partial class WriteAdmission
         _ => AgentWritePlan.Export,
     };
 
+    private static ToolResult LegacyCreationDiagnostic(SupervisorSnapshot supervisor, string kind, string[] targets)
+    {
+        var blocker = WriteCapabilityStatus.AgentPartCreationBlocker(supervisor);
+        var (reason, nextStep) = kind switch
+        {
+            "part" when blocker is null => (
+                "Isolated part creation is available with writeContract: \"agent-v1\" and recoveryPolicy: \"agent-managed\". " +
+                "On failure after creation, the study part is retained and named in the result. Use sw_cleanup_change to remove it.",
+                "Resubmit the request with writeContract: \"agent-v1\" and recoveryPolicy: \"agent-managed\"."),
+            "part" => (blocker!, WriteCapabilityStatus.UnavailableNextStep),
+            _ => ($"Agent-v1 creation supports parts only. No legacy creation capability is available for {kind} documents.",
+                "Check sw_status.writeCapabilities for supported document creation routes."),
+        };
+        return WriteDiagnostic(supervisor.Connection?.Revision, AgentWritePlan.CreatePart, targets, "capability", reason, nextStep);
+    }
+
     internal static ToolResult WriteDiagnostic(string? revision, string route, string[] scope, string kind,
-        string reason, string next, string? outputFolder = null, ErrorCode code = ErrorCode.PreflightFailed) =>
-        AddWriteDiagnostic(ToolResult.Failure(code, reason), revision, route, scope, kind, reason, next, outputFolder);
+        string reason, string next, string? outputFolder = null, ErrorCode code = ErrorCode.PreflightFailed, string? capability = null) =>
+        AddWriteDiagnostic(ToolResult.Failure(code, reason), revision, route, scope, kind, reason, next, outputFolder, capability);
 
     internal static ToolResult AddWriteDiagnostic(ToolResult result, string? revision, string route, string[] scope,
-        string kind, string reason, string next, string? outputFolder = null) =>
-        result.WithField("actDispatched", JsonValue.Create(false)!)
-            .WithField("diagnostic", Diagnostic(revision, route, scope, kind, reason, next, outputFolder));
+        string kind, string reason, string next, string? outputFolder = null, string? capability = null)
+    {
+        var diagnostic = Diagnostic(revision, route, scope, kind, reason, next, outputFolder);
+        if (capability is not null)
+            diagnostic["capability"] = capability;
+        return result.WithField("actDispatched", JsonValue.Create(false)!).WithField("diagnostic", diagnostic);
+    }
 
     private static JsonObject Diagnostic(string? revision, string route, string[] scope, string kind, string reason,
         string next, string? outputFolder) => new()
         {
             ["revision"] = revision,
+            ["release"] = StepRevisionQualification.Release(revision),
             ["attemptedRoute"] = route,
             ["kind"] = kind,
             ["failingPrerequisite"] = reason,

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using SwAgent.Bridge.Worker;
 using SwAgent.Core.Ipc;
@@ -12,30 +13,54 @@ internal static class WriteCapabilityStatus
         snapshot.Attached is not null && snapshot.WorkerGeneration is not null &&
         snapshot.WriteCapabilities?.Contains(capability, StringComparer.Ordinal) == true;
 
-    // The standard restore actor on 34.1.1 requires the specific service STEP provenance.
+    internal static string AgentFilePolicy(string capability) => capability == WriteCapabilities.ClosedStepRecovery
+        ? StepRevisionQualification.AgentFileRecovery : StepRevisionQualification.AgentFileRestore;
+
     internal static bool SupportsAgentFileCapability(SupervisorSnapshot snapshot, string capability) =>
-        snapshot.Connection?.Revision is { } revision && revision != "34.1.1" &&
+        StepRevisionQualification.AllowsCapability(snapshot.Connection?.Revision, AgentFilePolicy(capability)) &&
         Supports(snapshot, AgentWriteRequest.Capability) && Supports(snapshot, capability);
+
+    internal const string AgentPartCreationNextStep =
+        "Submit newDocument: \"part\" with effects: \"edits-open-document\", writeContract: \"agent-v1\", and recoveryPolicy: \"agent-managed\".";
+    internal const string UnavailableNextStep = "Check the attached worker and revision in sw_status.";
+
+    internal static string? AgentPartCreationBlocker(SupervisorSnapshot snapshot)
+    {
+        if (!Supports(snapshot, AgentWriteRequest.Capability))
+            return "The attached worker does not advertise the agent-v1 write contract.";
+        if (!Supports(snapshot, AgentDocumentTools.Capability))
+            return "The attached worker lacks scoped document tools for isolated part creation and cleanup.";
+        return StepRevisionQualification.Refusal(snapshot.Connection?.Revision, AgentWritePlan.CreatePart);
+    }
 
     internal static JsonObject Answer(SupervisorSnapshot snapshot)
     {
         var revision = snapshot.Connection?.Revision;
         var agent = Supports(snapshot, AgentWriteRequest.Capability);
         var documents = Supports(snapshot, AgentDocumentTools.Capability);
-        var restore = SupportsAgentFileCapability(snapshot, WriteCapabilities.ClosedStepRestore);
-        var native = Qualified(WriteCapabilities.NativeClosedPart);
-        var legacyExport = Qualified(WriteCapabilities.ClosedStep);
+        var restore = SupportsAgentFileCapability(snapshot, WriteCapabilities.ClosedStepRestore) &&
+            SupportsAgentFileCapability(snapshot, WriteCapabilities.ClosedStepRecovery);
+        var legacyRestore = Qualified(WriteCapabilities.ClosedStepRestore) && Qualified(WriteCapabilities.ClosedStepRecovery);
+        var native = Qualified(WriteCapabilities.NativeClosedPart) && legacyRestore;
+        var legacyExport = Qualified(WriteCapabilities.ClosedStep) && legacyRestore;
         var legacyLive = Qualified(LivePartWriteScope.Capability);
         var legacyCreate = Qualified(CreatedPartWriteScope.QualifiedPartCapability) || Qualified(CreatedPartWriteScope.Capability);
+        var creationBlocker = AgentPartCreationBlocker(snapshot);
         var legacyFirstSave = Qualified(FirstSaveWriteScope.Capability);
-        var liveSave = agent && documents;
+        var live = AgentDocumentRoute(AgentWritePlan.LiveEdit);
+        var liveSave = AgentDocumentRoute(AgentWritePlan.LiveSave);
+        var firstSave = AgentDocumentRoute(AgentWritePlan.FirstSave);
+        var closedEdit = restore && StepRevisionQualification.AllowsCapability(revision, AgentWritePlan.ClosedEdit);
+        var export = restore && StepRevisionQualification.AllowsCapability(revision, AgentWritePlan.Export);
         var legacySave = Qualified(LivePartWriteScope.SaveCapability);
         var legacy = native || legacyExport || legacyLive || legacyCreate || legacyFirstSave || legacySave;
 
         bool Qualified(string capability) => StepRevisionQualification.AllowsCapability(revision, capability) &&
             Supports(snapshot, capability);
 
-        return new JsonObject
+        bool AgentDocumentRoute(string route) => agent && documents && StepRevisionQualification.AllowsCapability(revision, route);
+
+        var answer = new JsonObject
         {
             ["solidWorksRevision"] = revision,
             ["instance"] = snapshot.Attached is { } instance
@@ -45,29 +70,31 @@ internal static class WriteCapabilityStatus
             ["acceptedContracts"] = Texts(agent ? legacy ? ["legacy", "agent-v1"] : ["agent-v1"] : legacy ? ["legacy"] : []),
             ["requestKey"] = agent,
             ["documentStatePreconditions"] = Supports(snapshot, AgentWriteRequest.StatePreconditionCapability),
-            ["closedNativeEdit"] = Boundary(restore, native,
+            ["closedNativeEdit"] = Boundary(closedEdit, native,
                 "Closed standalone part on the backup volume. The worker checks the dependency scope and retained backup.",
                 "tray-confirmation", ["agent-managed", "verified-only"], "An attached executor with guarded native edit and backup restore is required."),
-            ["liveEdit"] = Boundary(agent && documents, legacyLive,
+            ["liveEdit"] = Boundary(live, legacyLive,
                 "Explicit standalone open part with a checked live baseline. The worker checks user-owned changes and bystanders.",
                 "risk-based", ["agent-managed"], "An attached live edit executor with a checked-copy boundary is required."),
-            ["isolatedPartCreation"] = Boundary(agent && documents, legacyCreate,
+            ["isolatedPartCreation"] = Boundary(creationBlocker is null, legacyCreate,
                 "New isolated untitled part with a supported template and preserved bystanders.",
-                "risk-based", ["agent-managed"], "An attached part creation executor with scoped document identities is required."),
+                "none", ["agent-managed"], creationBlocker,
+                recoveryGuarantee: "retain-artifacts", legacyApprovalPolicy: "tray-confirmation",
+                nextStep: creationBlocker is null ? AgentPartCreationNextStep : null),
             ["nativeSave"] = new JsonObject
             {
                 ["state"] = liveSave || legacyFirstSave || legacySave || native || restore ? "conditional" : "unavailable",
-                ["saveClosedToCurrentPath"] = Boundary(restore, native,
+                ["saveClosedToCurrentPath"] = Boundary(closedEdit, native,
                     "Checked publication of a closed standalone part to its current native path.", "tray-confirmation",
                     ["agent-managed", "verified-only"], "A guarded native publication boundary and backup restore are required."),
-                ["firstSave"] = Boundary(agent && documents, legacyFirstSave,
+                ["firstSave"] = Boundary(firstSave, legacyFirstSave,
                     "Save a supported active untitled part to an explicitly declared native destination. An occupied path requires explicit overwrite and an observed backup.",
                     "tray-confirmation", ["agent-managed"], "The attached worker lacks the guarded first-save and identity remap boundary."),
                 ["saveOpenToCurrentPath"] = Boundary(liveSave, legacySave,
                     "Checked save of an eligible active standalone part to its current native path with separate live and disk backups.",
                     "tray-confirmation", ["agent-managed"], "The attached worker lacks the checked open-part save boundary.")
             },
-            ["export"] = Boundary(restore, legacyExport,
+            ["export"] = Boundary(export, legacyExport,
                 "Standalone saved part to an explicitly declared STEP destination. Live source and preservation rules depend on preflight.",
                 "tray-confirmation", ["agent-managed", "verified-only"], "An attached executor with guarded STEP export and backup restore is required."),
             ["documentTools"] = new JsonObject
@@ -79,10 +106,53 @@ internal static class WriteCapabilityStatus
                 ["nextStep"] = documents ? "Call sw_describe_document for a current identity." : "Check the attachment and worker version in sw_status."
             }
         };
+        AddQualification((JsonObject)answer["closedNativeEdit"]!, AgentWritePlan.ClosedEdit, WriteCapabilities.NativeClosedPart,
+            WriteCapabilities.NativeClosedPartBatch, WriteCapabilities.NativePartClosure, WriteCapabilities.LoadedAssemblyRestore,
+            WriteCapabilities.PackagedNativeClosedPart, WriteCapabilities.PackagedNativeFeature, WriteCapabilities.PackagedNativeUpgrade,
+            StepRevisionQualification.AgentFileRestore, StepRevisionQualification.AgentFileRecovery);
+        AddQualification((JsonObject)answer["liveEdit"]!, AgentWritePlan.LiveEdit, LivePartWriteScope.Capability,
+            LivePartWriteScope.LoadedChildCapability, PairedStandaloneScope.Capability);
+        AddQualification((JsonObject)answer["isolatedPartCreation"]!, AgentWritePlan.CreatePart, CreatedPartWriteScope.Capability,
+            CreatedPartWriteScope.QualifiedPartCapability, CreatedPartWriteScope.QualifiedAssemblyCapability,
+            CreatedPartWriteScope.QualifiedDrawingCapability, CreatedPartWriteScope.OtherTypesCapability);
+        AddQualification((JsonObject)answer["nativeSave"]!["saveClosedToCurrentPath"]!, AgentWritePlan.ClosedEdit, WriteCapabilities.NativeClosedPart);
+        AddQualification((JsonObject)answer["nativeSave"]!["firstSave"]!, AgentWritePlan.FirstSave, FirstSaveWriteScope.Capability,
+            FirstSaveWriteScope.OverwriteCapability, FirstSaveWriteScope.ResumeCapability);
+        AddQualification((JsonObject)answer["nativeSave"]!["saveOpenToCurrentPath"]!, AgentWritePlan.LiveSave, LivePartWriteScope.SaveCapability,
+            OpenPartVersionUpgrade.Capability);
+        AddQualification((JsonObject)answer["export"]!, agent ? AgentWritePlan.Export : WriteCapabilities.ClosedStep, WriteCapabilities.ClosedStep,
+            WriteCapabilities.ClosedStepRestore, WriteCapabilities.ClosedStepRecovery, WriteCapabilities.ClosedStepPreferences,
+            WriteCapabilities.OpenStepSource, StepRevisionQualification.ServiceOpenStep, WriteCapabilities.PackagedStepExport,
+            WriteCapabilities.ScopedFileScripts, WriteCapabilities.PackageStepDryRun, WriteCapabilities.PackagedStepImport,
+            StepRevisionQualification.AgentFileRestore, StepRevisionQualification.AgentFileRecovery);
+        answer["configurationSplit"] = Capabilities(ConfigurationSplitInspection.WriteCapability, ConfigurationSplitInspection.OpenWriteCapability);
+        answer["study"] = Capabilities(StudyCaptureActRequest.Capability, StudyCaptureRecoveryRequest.Capability,
+            StudyVariantRequest.Capability, StudyVariantRequest.RecoveryCapability);
+        ((JsonObject)answer["documentTools"]!)["capabilities"] = Capabilities(WriteCapabilities.DocumentWriteInspection);
+        return answer;
+
+        void AddQualification(JsonObject boundary, string primary, params string[] alternatives)
+        {
+            boundary["qualification"] = Disclosure(primary);
+            boundary["capabilities"] = Capabilities([primary, .. alternatives]);
+        }
+
+        JsonObject Capabilities(params string[] routes)
+        {
+            var capabilities = new JsonObject();
+            foreach (var capability in routes)
+                capabilities[capability] = new JsonObject { ["qualification"] = Disclosure(capability) };
+            return capabilities;
+        }
+
+        JsonNode? Disclosure(string capability) => JsonSerializer.SerializeToNode(
+            StepRevisionQualification.Describe(revision, capability), JsonSerializerOptions.Web);
     }
 
-    private static JsonObject Boundary(bool agent, bool legacy, string scope, string approval, string[] policies, string blocker) =>
-        new()
+    private static JsonObject Boundary(bool agent, bool legacy, string scope, string approval, string[] policies, string? blocker,
+        string? recoveryGuarantee = null, string? legacyApprovalPolicy = null, string? nextStep = null)
+    {
+        var boundary = new JsonObject
         {
             ["state"] = agent || legacy ? "conditional" : "unavailable",
             ["scope"] = scope,
@@ -91,8 +161,14 @@ internal static class WriteCapabilityStatus
             ["agentV1RecoveryPolicies"] = Texts(agent ? policies : []),
             ["legacyRecoveryPolicies"] = Texts(legacy ? ["verified-only"] : []),
             ["unmetPrerequisite"] = agent || legacy ? null : blocker,
-            ["nextStep"] = agent || legacy ? "Submit the exact scope for preflight." : "Check the attached worker and revision in sw_status."
+            ["nextStep"] = nextStep ?? (agent || legacy ? "Submit the exact scope for preflight." : UnavailableNextStep)
         };
+        if (recoveryGuarantee is not null)
+            boundary["recoveryGuarantee"] = recoveryGuarantee;
+        if (legacy && legacyApprovalPolicy is not null)
+            boundary["legacyApprovalPolicy"] = legacyApprovalPolicy;
+        return boundary;
+    }
 
     private static JsonArray Texts(string[] values) => new([.. values.Select(value => (JsonNode?)JsonValue.Create(value))]);
 }
