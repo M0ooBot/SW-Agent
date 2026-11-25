@@ -1,217 +1,355 @@
 # 08 — Revision gates, isolated creation follow-up, and reads on open assemblies
 
-Implementation specification for issues [#5](https://github.com/M0ooBot/SW-Agent/issues/5), [#6](https://github.com/M0ooBot/SW-Agent/issues/6) and [#7](https://github.com/M0ooBot/SW-Agent/issues/7). It builds on [SPEC/06 agent-directed writes](06-agent-directed-writes.md) and the [two-client interface](../docs/concurrent-clients.md), which reach `main` through PR #9. Start from `main` after PR #9 is merged.
+Implementation specification for issues [#5](https://github.com/M0ooBot/SW-Agent/issues/5), [#6](https://github.com/M0ooBot/SW-Agent/issues/6) and [#7](https://github.com/M0ooBot/SW-Agent/issues/7). It builds on [SPEC/06 agent-directed writes](06-agent-directed-writes.md) and the [two-client interface](../docs/concurrent-clients.md), both merged to `main` in PR #9. Start from `main`.
 
-All four parts change SolidWorks-facing code in `SwAgent.Host` or `SwAgent.Kit`. CI does not compile those projects because they need the SolidWorks interop. Build and test on the Windows side. Follow [AGENTS.md](../AGENTS.md): start each bug fix by reproducing it end to end through the installed MCP path, have a reviewer other than the author review the code, and verify the review fixes before merging.
+Every part changes SolidWorks-facing code in `SwAgent.Host` or `SwAgent.Kit`. CI does not compile those projects because they need the SolidWorks interop. Build and test on the Windows side. Follow [AGENTS.md](../AGENTS.md): start each bug fix by reproducing it end to end through the installed MCP path, have a reviewer other than the author review the code, and verify the review fixes before merging.
 
-H1 to H5 are independent and can be built in any order. H3 and H4 are the two halves of #7.
+H1 to H5 can be built in any order. H3 and H4 are the two halves of #7. H5 is a bug found in the PR #9 review.
 
 ## H1. Qualify closed-part STEP export by mechanism, not by revision
 
+### Where #5 stands
+
+SPEC/06's Windows qualification results already record #5's literal ask as done:
+- The plain closed-STEP export passes on `32.5.0`.
+- An unsupported revision (`33.3.0`) is refused with the revision, the route, the missing qualification and a next step.
+
+H1 goes further. The rule that SolidWorks versions a route may run on should follow the route's per-run protections, not a hand-maintained list of tested revision strings. Today every service pack that hasn't been tested is refused, even when every protection the route needs is available.
+
 ### Current behavior
 
-`StepRevisionQualification` (`src/SwAgent.Core/Ipc/StepRevisionQualification.cs`) is an allow-list of exact revision strings. Three places consult it:
+Revision checks are spread through the code. There are three kinds:
 
-- `AllowsCapability` decides what `sw_status.writeCapabilities` advertises, through `WriteCapabilityStatus.Qualified`, and whether admission proceeds, through `WriteAdmission.HasCapability`.
-- `AllowsExport` rechecks the concrete plan at act time in `ClosedStepAct.Run`.
-- `Allows` is called directly by `LiveStepSource` and `StepRestoreAct`.
+1. **The shared allow-list.** `StepRevisionQualification` (`src/SwAgent.Core/Ipc/StepRevisionQualification.cs`) has three methods:
+   - `AllowsCapability` is consulted by `WriteCapabilityStatus.Qualified` and `WriteAdmission.HasCapability`.
+   - `AllowsExport` is consulted at act time by `ClosedStepAct.Run`.
+   - `Allows` is consulted by `LiveStepSource` and `StepRestoreAct`.
 
-The allow-list accepts `34.0.0` for every route, the service open-part route on `34.1.1`, and, since PR #9, only the plain closed-STEP export on `32.5.0`. On `32.5.0`, `AllowsExport` also excludes:
+   It accepts:
+   - `34.0.0` for every legacy route;
+   - the service open-part route on `34.1.1`;
+   - since PR #9, `ClosedStep`, `ClosedStepRestore` and `ClosedStepRecovery` on `32.5.0`.
 
-- the AP214 `PreferenceCode` variant;
-- packaged scripts;
-- native edits;
-- script roles;
-- live sources.
+   On `32.5.0`, `AllowsExport` also refuses the variants that carry their own capabilities:
+   - the AP214 `PreferenceCode` (`ClosedStepPreferences`);
+   - packaged scripts (`PackagedStepExport`, `PackageStepDryRun`);
+   - script roles (`ScopedFileScripts`);
+   - live sources (`OpenStepSource`);
+   - native edits (`NativeClosedPart`);
+   - service open-STEP provenance.
 
-`WriteCapabilityStatus.SupportsAgentFileCapability` separately excludes `34.1.1` from the agent-v1 restore capability. This is the only exclusion with a recorded reason: the standard restore actor on `34.1.1` needs the service STEP provenance.
+   Admission checks each variant capability separately (`WriteAdmission.cs` around line 1219).
+2. **Revision literals in individual routes.**
+   - `"34.0.0"` checks in `CreatedPartWrite`, `FirstSavePartWrite`, `LivePartWritePreflight`, `PairedStandaloneObservation`, `ClosedPartEditAct`, `LiveAssemblyWriteScope`, `OpenConfigurationSplitSource` and `PackageStepDryRun`.
+   - `"34.1.1"` checks in `StepRestoreAct`, `StudyCaptureEligibility`, `WriteAdmission.StudyCapture`, `StudyVariantAdmission` and `WriteCapabilityStatus.SupportsAgentFileCapability`.
+3. **Provenance and install constants.** These compare a *recorded* revision, not the attached one:
+   - `ServiceOpenStepProvenance`;
+   - `StudyInstall`;
+   - `OpenStepRecoveryProbe`;
+   - the provenance comparisons in `WriteAdmission` (around lines 942, 945, 1161, 2070, 2715, 2723 and 2785).
 
-The allow-list records what has been tested, not what is known to fail. [phaseE-closed-step.md](../docs/spikes/phaseE-closed-step.md) lists "other revisions" as open, not as broken. SPEC/06 §1 states that missing verification on the exact revision is not by itself grounds for refusal, and that exact-revision restrictions need "a demonstrated compatibility limit or a missing safety prerequisite". The current gate contradicts that rule. A SolidWorks service pack that has never been tested, such as 2024 SP5.1, 2025 or 2026 SP2, is refused even though every per-run protection of the route is available.
+The agent-v1 routes from PR #9 have almost no revision gate:
+- **Live edit, isolated creation, first save and live save:** `WriteCapabilityStatus` advertises them as `agent && documents`, and `AgentWritePreflight` reads the revision without checking it.
+- **Closed edit and export:** these need backup restore. `WriteAdmission.Agent` (around line 67) excludes only `34.1.1` for them.
 
-Recognising the standard export text (`ClosedStepPlan.SupportedCode` and `PreferenceCode` in `WritePreflightRequest.FromSnippet`) is a separate rule of the legacy closed-STEP route on every revision. H1 does not change it. Agent-authored export code goes through the agent-v1 general path.
+The only revision restriction with a recorded reason is `34.1.1`: there the standard restore actor needs service STEP provenance (`StepRestoreAct.cs:96-103`).
+
+Two things are true of the allow-list:
+- **It records what was tested, not what failed.** [phaseE-closed-step.md](../docs/spikes/phaseE-closed-step.md) lists other revisions as open, not broken.
+- **It contradicts SPEC/06 §1.** That section says missing exact-revision verification is not by itself grounds for refusal, and that a restriction needs a demonstrated compatibility limit or a missing safety prerequisite.
+
+The legacy closed-STEP route also accepts only the standard export text (`ClosedStepPlan.SupportedCode` or `PreferenceCode`, in `WritePreflightRequest.FromSnippet`). That rule applies on every revision, and H1 doesn't change it. Agent-authored export code goes through the agent-v1 route.
 
 ### Contract
 
-1. **One qualification table.** Replace the revision conditions spread across `StepRevisionQualification`, `WriteCapabilityStatus.SupportsAgentFileCapability` and the hard-coded `"34.1.1"` checks in `WriteAdmission` with one table in `SwAgent.Core`.
-   - The table maps each write capability (`WriteCapabilities.*` and the agent-v1 boundary capabilities) to:
-     - its **verified revisions**, each with the evidence document and change IDs;
-     - its **policy** for other revisions: `open` or `verified-only`;
-     - its **known limits**: a revision or revision range, the reason, and a link to the evidence.
-   - Everything that consults revisions today asks the table, including the act-time recheck.
-   - No other code compares revision strings.
-2. **Closed-STEP capabilities are `open`.** `ClosedStep`, `ClosedStepRestore` and `ClosedStepRecovery` are available on any attached revision that has no known limit for that capability.
-   - The route's per-run protections carry the safety on every revision: preflight scope, backup, source preservation, output observation, verification, and restore.
-   - If any of those checks is unavailable on the attached worker, refuse with the existing structured diagnostic.
-   - The current `32.5.0` exclusions in `AllowsExport` are not known limits; nothing showed those variants failing. They follow the same rule as on `34.0.0`.
-   - The `34.1.1` standard-restore exclusion becomes the first known-limit entry, with its existing reason.
-3. **Other capabilities keep their current behavior in this change.** Native closed edits, live edits, isolated creation, first save and live save depend on undo, identity and checkpoint mechanisms that the spikes found revision-sensitive.
-   - Move them into the table as `verified-only`, keeping exactly the revisions they accept today.
-   - Moving any of them to `open` is a separate change with its own evidence.
-4. **Disclose unverified use, don't block it.** When an `open` capability runs on a revision outside its verified list:
-   - Add `qualification: {revision, verifiedOn: [...], state: "unverified-revision"}` to the preflight result, the `sw_status` boundary and the change record.
-   - The tray approval dialog shows one plain sentence, for example "This export route has been verified on SolidWorks 2026 SP0 and 2024 SP5. You are on 2025 SP3."
-   - It is information only: it adds no approval step and does not change the approval policy.
-5. **Refusals name the limit.** A known limit, or a `verified-only` capability on an unverified revision, refuses before dispatch. The refusal gives:
-   - the revision and the capability;
-   - the limit's reason and evidence, or "not yet verified";
-   - whether approval could help (it cannot);
+1. **One qualification table.** Put a single table in `SwAgent.Core` that every attached-revision decision consults: status, admission and the act-time recheck.
+   - It has one row for each capability, with the legacy and agent-v1 routes listed separately.
+   - The rows cover the `WriteCapabilities.*` constants and also:
+     - the agent-v1 boundaries;
+     - study capture and study variant;
+     - configuration split;
+     - paired standalone;
+     - first save;
+     - the created-part variants.
+   - Each row gives:
+     - its **policy**: `open` or `verified-only`;
+     - its **verified revisions**, each with an evidence link and change IDs;
+     - its **known limits**: a revision or range, the reason, and an evidence link.
+   - Replace every kind-1 and kind-2 check above with a table lookup. Kind-3 provenance and install constants stay where they are. They go on an explicit allow-list with a comment saying why each is an exception.
+2. **Initial policies, chosen to change only what #5 needs:**
+
+   | Rows | Policy | Verified on | Known limits |
+   |---|---|---|---|
+   | Legacy `ClosedStep`, `ClosedStepRestore`, `ClosedStepRecovery`, `ClosedStepPreferences` | `open` | `34.0.0`, `32.5.0` (not `ClosedStepPreferences`) | `34.1.1` without service STEP provenance (the restore actor) |
+   | Legacy service open-part STEP | `verified-only` | `34.1.1` | — |
+   | Every other legacy row (native closed edit, packaged and scoped-script routes, `OpenStepSource`, live edit and save, created part, first save, study, split, paired) | `verified-only` | exactly the revisions it accepts today | — |
+   | Agent-v1 live edit, isolated creation, first save, live save | `open` (today's behavior) | `34.0.0` | — |
+   | Agent-v1 closed edit and export | `open` (today's behavior) | `34.0.0` | `34.1.1`, same reason as above |
+
+   - The agent-v1 rows stay `open` because their safety comes from per-run checkpoints and observation (SPEC/06), not from the revision. Making them `verified-only` would newly refuse `32.5.0`.
+   - Moving any `verified-only` row to `open` is a separate change that needs its own evidence.
+3. **Disclose unverified use; don't block it.** When an `open` row runs on a revision outside its verified list:
+   - **Preflight result and change record:** add `qualification: {revision, release, verifiedOn: [...], state: "unverified-revision"}`.
+   - **`sw_status`:** add `qualification` to each capability entry under its boundary.
+   - **Release names:** add a revision-to-release mapping in Core. The major version gives the year (32 → 2024, 33 → 2025, 34 → 2026), the minor gives the SP, and a non-zero patch is appended: `34.1.1` → "2026 SP1.1".
+   - **Approval dialog:** one plain sentence, for example "This export route has been verified on SolidWorks 2026 SP0 and 2024 SP5. You are on 2025 SP3." It is information only: it adds no approval step and changes no approval policy.
+   - **Plan binding:** approval already binds the worker identity and revision, so the qualification needs no separate entry in the plan hash.
+4. **Refusals name the limit and use `preflight_failed`.** Refuse before dispatch when:
+   - a known limit applies;
+   - a `verified-only` row is on an unverified revision;
+   - a required protection is missing on the attached worker.
+
+   The refusal gives:
+   - the revision and release name;
+   - the capability;
+   - the reason and evidence, or "not yet verified";
+   - that approval cannot help;
    - the supported next step.
 
-   Keep the existing error envelope. `bridge_unavailable` stays reserved for transport and compatible-bridge failures (SPEC/06 §2).
-6. **A verify failure on an unverified revision.** Report it as for any revision: retain or restore through the route's existing policy. The report names the revision so the result can be turned into a known-limit entry.
+   Move the current missing-capability and missing-restore answers in `WriteAdmission` (around lines 949-978) from `bridge_unavailable` to `preflight_failed`. `bridge_unavailable` stays for transport and compatible-bridge failures only (SPEC/06 §2). Keep the existing error envelope.
+5. **A verify failure on an unverified revision.** Report it as for any revision, retaining or restoring through the route's existing policy. Name the revision, so the result can become a known-limit entry.
 
 ### Acceptance
 
-- **Unit tests for the table:**
-  - every capability's policy and verified list;
-  - an `open` capability on an arbitrary revision string;
-  - a known-limit entry that refuses with the required fields;
-  - a `verified-only` capability that refuses on a new revision;
+- **Unit tests:**
+  - each row's policy, verified list and known limits;
+  - an `open` row on an arbitrary revision string;
+  - each known limit refusing with the required fields;
+  - a `verified-only` row refusing on a new revision;
   - the act-time recheck agreeing with admission for the same plan;
-  - no code path that compares a revision string outside the table, checked by a test that searches the source for revision literals.
+  - the release-name mapping;
+  - a source test that finds every revision literal outside the table and the kind-3 allow-list. The test matches string literals of the form `"\d+\.\d+\.\d+"` in `src/`, excluding `tests/`, `docs/` and the interop assembly version strings.
 - **Windows, installed MCP path, real approval dialog, disposable fixtures:**
-  - On `32.5.0`, rerun the #5 reproduction (closed saved part, the standard snippet), first with no documents open and then with one unrelated saved part open. Also run the AP214 preference variant. All three reach approval, produce a STEP that the reader opens as one valid solid, and pass undo.
-  - On `34.0.0`, rerun the same closed export as a regression check.
-  - On any third revision available (`34.1.1` or `33.x`), the closed export runs and the approval dialog shows the unverified-revision sentence. Take a screenshot at 100% and 150% scaling and check wrapping, alignment and contrast against the existing dialog.
-  - On `34.1.1`, agent-v1 standard restore is refused with the known-limit reason.
-- Record the revisions and change IDs as verified-revision evidence in the table and in SPEC/06's qualification results.
+  - On `32.5.0`, rerun the #5 reproduction (closed saved part, standard snippet), first with no documents open and then with one unrelated saved part open. Then run the AP214 preference variant. All three reach approval, produce a STEP that opens as one valid solid, and pass undo. The AP214 run adds `32.5.0` to `ClosedStepPreferences`'s verified list.
+  - On `34.0.0`, the same closed export passes as a regression check.
+  - On `33.x`:
+    - The closed export runs.
+    - The approval dialog shows the unverified-revision sentence. Take a screenshot at 100% and 150% scaling, and check wrapping, alignment and contrast against the existing dialog.
+    - A native closed edit there is refused as `verified-only` with the required fields.
+  - On `34.1.1`, a closed export without service provenance is refused with the known-limit reason, on both the legacy and agent-v1 routes.
+- Record the revisions and change IDs as evidence in the table and in SPEC/06's qualification results.
 
 ## H2. Close out #6 on the agent-v1 creation route
 
 ### Current behavior
 
-PR #9 adds the isolated part-creation route under `writeContract: "agent-v1"` (`AgentWritePreflight`: the `CreatePart` route, `recoveryPolicy: "agent-managed"`, recovery guarantee `retain-artifacts`). SPEC/06's Windows qualification results record the #6 workflow passing on `34.0.0`:
+PR #9 adds isolated part creation under `writeContract: "agent-v1"`. In `AgentWritePreflight` this is the `CreatePart` route: part only, with `recoveryPolicy: "agent-managed"` and recovery guarantee `retain-artifacts`. It needs no approval, because the plan is created with `false` for approval.
 
-- an editable `Blend` guided loft built from nine sections and 34 guides;
+SPEC/06's Windows qualification results record the #6 workflow passing on `34.0.0`:
+- an editable `Blend` guided loft from nine sections and 34 guides;
 - one solid;
 - a STEP within 0.0033% of the native volume;
 - a forced failure that left the dirty reference part intact, with cleanup through `sw_cleanup_change`.
 
-The request in #6 (`effects: "edits-open-document"`, `newDocument: "part"`, no `writeContract`) still goes down the legacy path. It reaches the unconditional refusal at `DocumentWritePreflight.Refusal`: "Visible part creation needs a verified route that closes only the created document on restore." That message names a route the product no longer plans to build, and it doesn't mention the route that works.
+The request in #6 has `effects: "edits-open-document"`, `newDocument: "part"` and no `writeContract`, so it still takes the legacy path. That path dispatches `DocumentWriteInspection` to the worker, and `DocumentWritePreflight.Refusal` (line 142) returns: "Visible part creation needs a verified route that closes only the created document on restore."
+- This refusal comes after the earlier ownership checks.
+- It fires whenever the legacy creation capability isn't advertised. That capability is compiled in only under `CREATED_PART_WRITE_CANDIDATE`, and gated to `34.0.0`.
+- The message names a route the product no longer plans to build, and doesn't mention the one that works.
 
-The legacy route was blocked because it promised automatic restore, which means closing exactly the created document. [phaseE-created-part.md](../docs/spikes/phaseE-created-part.md) showed that untitled identity is unsafe for that: titles are suffixed and reused, and there is no path. The agent-v1 route instead keeps the study document and cleans it up through a separate gated change keyed on COM identity. The user accepted this trade on 2026-11-25.
+**Why the legacy route was blocked.** It promised automatic restore, which means closing exactly the document SW-Agent created. [phaseE-created-part.md](../docs/spikes/phaseE-created-part.md) showed that an untitled document's identity is unsafe for that: titles are suffixed and reused, and there is no path. The agent-v1 route keeps the study document instead, and cleans it up through a separate gated change keyed on COM identity. The user accepted that trade on 2026-11-25.
 
 ### Contract
 
-1. **The legacy refusal names the working route.** When the attached worker advertises `isolatedPartCreation` for agent-v1, a legacy request with `newDocument` is still refused before dispatch, with `preflight_failed`. Its diagnostic states:
-   - that isolated creation is available with `writeContract: "agent-v1"` and `recoveryPolicy: "agent-managed"`;
-   - that on failure the study document is kept and named, and removed through `sw_cleanup_change`;
-   - that resubmitting with those fields is the next step.
+1. **The refusal points to the working route.** Compose the diagnostic in the bridge: in the `DocumentSubmission` branch of `WriteAdmission`, using `WriteDiagnostic`, before `DocumentWriteInspection` is dispatched. This is needed because the agent-v1 creation boundary is derived in the bridge (`AgentWriteRequest.Capability` plus `AgentDocumentTools.Capability`), which the worker can't see.
+   - Applies to a legacy request with `newDocument` when the legacy creation capability isn't available.
+   - **`newDocument: "part"`, with the agent-v1 boundary available:** refuse with `preflight_failed`. The diagnostic states:
+     - that isolated part creation is available with `writeContract: "agent-v1"` and `recoveryPolicy: "agent-managed"`;
+     - that on failure the study part is kept and named, and is removed through `sw_cleanup_change`;
+     - that the next step is to resubmit with those fields.
+   - **`newDocument: "assembly"` or `"drawing"`:** refuse, stating that agent-v1 creation supports parts only.
+   - **The boundary unavailable:** refuse with the boundary's unmet prerequisite.
+   - Never upgrade the request automatically: a different recovery guarantee needs a new decision by the agent (SPEC/06 §2).
+2. **Client guidance.** Update:
+   - `src/Shared/mcp-instructions.md`;
+   - the `sw_run_snippet` description in `src/Shared/mcp-tools.json`;
+   - the generated Claude Code and Codex `SKILL.md`.
 
-   When the worker doesn't advertise the capability, give the capability's unmet prerequisite from `sw_status`. Do not upgrade the request automatically: a different recovery guarantee needs a new agent decision (SPEC/06 §2).
-2. **Client guidance.** Check `src/Shared/mcp-instructions.md`, the `sw_run_snippet` description in `src/Shared/mcp-tools.json`, and the generated Claude Code and Codex `SKILL.md`. Each must say that new-part creation uses agent-v1, so an agent reading only the installed instructions sends the right request the first time. Regenerate the plugin golden files.
-3. **The capability is advertised before dispatch.** `sw_status.writeCapabilities.isolatedPartCreation` reports:
-   - its state;
-   - its approval policy;
-   - its recovery guarantee (`retain-artifacts`);
-   - its unmet prerequisite and next step when unavailable.
-
-   This is #6's third requested outcome. Confirm the field is present and correct on `32.5.0` and `34.0.0`.
+   Each must say that new-part creation uses agent-v1, so an agent reading only the installed instructions sends the right request first time. Regenerate the plugin golden files.
+3. **Advertise the full capability before dispatch.** #6 asks that an agent can tell whether the operation is supported, whether approval would help, and what the next step is.
+   - Add `recoveryGuarantee` to `WriteCapabilityStatus.Boundary`. For `isolatedPartCreation` it is `retain-artifacts`.
+   - Make `approvalPolicy` report the actual policy. Creation never needs approval, so it is `"none"`, not `"risk-based"`.
+   - Keep `unmetPrerequisite` and `nextStep` filled in when the boundary is unavailable.
+   - With H1, the boundary is `open` on `32.5.0` with `qualification.state: "unverified-revision"`.
 
 ### Acceptance
 
-- On `34.0.0`, through the installed MCP path with the dirty imported reference part open:
-  1. Send the exact #6 request, without `writeContract`. It is refused with the new diagnostic.
-  2. Resubmit with `writeContract: "agent-v1"` and `recoveryPolicy: "agent-managed"`. Run `tools/e2-agent-flows.py` for the guided-loft and forced-failure cases on the merged tree. All of SPEC/06's assertions hold: the reopened SLDPRT has the editable loft and one solid, the STEP geometry matches within tolerance, and the reference document's identity, stamp and geometry are unchanged.
-- A fresh Claude Code session and a fresh Codex session, given only the #6 task wording and the installed plugin, both choose agent-v1 for the creation without being prompted.
-- Unit tests cover the legacy diagnostic with the capability available and unavailable.
+- **Unit tests** for the diagnostic covering part, assembly and drawing, with the boundary both available and unavailable, and for the new `Boundary` fields.
+- **On `34.0.0`, through the installed MCP path,** with the dirty imported reference part open:
+  1. Send the exact #6 request without `writeContract`. It is refused with the new diagnostic.
+  2. Resubmit with `writeContract: "agent-v1"` and `recoveryPolicy: "agent-managed"`.
+  3. Run `tools/e2-agent-flows.py` for the guided-loft and forced-failure cases on the merged tree. All of SPEC/06's assertions must hold:
+     - the reopened SLDPRT has the editable loft and one solid;
+     - the STEP geometry matches within tolerance;
+     - the reference document's identity, stamp and geometry are unchanged.
+- **On `32.5.0`,** `sw_status` shows the boundary with the fields from contract 3.
+- **Agent behavior.** Give the #6 task wording and the installed plugin to three fresh Claude Code sessions and three fresh Codex sessions. All six must choose agent-v1 for the creation, with no extra prompting. Save the transcripts with the evidence.
 
 ## H3. Read-only snippets on documents inside an open assembly
 
 ### Current behavior
 
-A read-only `sw_run_snippet` runs through `VerifiedReadExecutor`, which:
-
-- resolves a `ReadScope` from the targets' dependency inventory;
+A read-only `sw_run_snippet` runs through `VerifiedReadExecutor`. The executor:
+- resolves a `ReadScope` by following every dependency edge from the targets (`ReadScope.cs:81-95`);
 - baselines every open document;
-- observes disk and SolidWorks notifications during the callback;
+- arms disk observation for the inputs and every saved open document;
 - compares everything afterwards.
 
-When the dependency walk reaches an open assembly, `ReadScope.Resolve` calls `LiveReferenceInventory.Read`, which walks the assembly's whole active component tree. The walk and the dependency reader refuse the entire read on the first occurrence they can't fully describe:
+Documents in `ReadScope.Inputs` are content-fingerprinted as inputs, and a change to one is a hard `inputChanged`. A change to any other open document is a soft `changedDuringJob` (`VerifiedReadFindings.cs:24`).
+
+When the walk reaches an open assembly, `VisitLive` (`ReadScope.cs:101-117`) does two things:
+- it walks the assembly's whole active component tree through `LiveReferenceInventory.Read`;
+- it queues every occurrence's path as a further input.
+
+The walk and the dependency reader refuse the whole read on the first thing they can't fully describe:
 
 | Check | Location | Message |
 |---|---|---|
-| Virtual component | `LiveReferenceInventory.Read`, `component.IsVirtual` | Embedded component '…' has unavailable ownership evidence. |
-| Missing name, referenced configuration, or file on disk | `LiveReferenceInventory.Read` | The occurrence '…' in '…' has incomplete reference evidence. |
-| Unsuppressed component without a loaded model (lightweight) | `LiveReferenceInventory.Read` | The loaded model of occurrence '…' in '…' is unavailable. |
-| Embedded dependency name containing `^` | `ReadScope.ReadPairs` | The embedded dependency '…' of '…' could not be independently identified. |
+| Virtual component | `LiveReferenceInventory.cs:37-38` | Embedded component '…' has unavailable ownership evidence. |
+| Missing name or referenced configuration, or file not on disk | `LiveReferenceInventory.cs:42-43` | The occurrence '…' in '…' has incomplete reference evidence. |
+| Unsuppressed component with no loaded model (lightweight) | `LiveReferenceInventory.cs:50-53` | The loaded model of occurrence '…' in '…' is unavailable. |
+| Loaded model at a different path | `LiveReferenceInventory.cs:57` | The occurrence '…' does not match its loaded model path. |
+| Occurrence configuration differs from its model's active configuration | `LiveReferenceInventory.RequireComparable`, lines 103-104 | Occurrence '…' uses '…', but its live fingerprint is only available for '…'. |
+| Embedded dependency name containing `^` | `ReadScope.cs:223-224` | The embedded dependency '…' of '…' could not be independently identified. |
+| Loaded reference without a direct occurrence | `ReadScope.RequireLoadedEdges`, line 201 | Loaded reference '…' from '…' has no proven occurrence configuration. |
+| Unresolved dependency | `ReadScope.cs:164` | (unresolved dependency) |
+| Path not on a local volume | `ReadScope.Canonical` | '…' is not on a supported local model volume. |
 
-#7 hit the second check on a chain-pattern link in a lightweight sub-assembly. #8 hit the first check on an embedded belt. In both cases the read's declared targets were parts, and the failing occurrence was elsewhere in the user's open top assembly. Neither report says how a part target pulled the top assembly into the scope; in-context references from Gear Generator parts are the leading suspect. The incomplete-evidence message doesn't say which field was missing.
+**#7.** The targets were parts loaded as invisible references of the active top assembly. The read was refused by the incomplete-evidence check on a chain-pattern link inside a lightweight sub-assembly. Neither report says how a part target pulled the top assembly into the scope. The likely route is an in-context reference: Gear Generator parts can reference the assembly they were made in.
+
+**#8.** The read-only snippet targeted the top assembly itself. It was refused on an embedded belt (`Belt1-5^…`); the `^` dependency check fits the wording best.
+
+The incomplete-evidence message doesn't say which field was missing.
 
 ### Contract
 
-1. **Reproduce first.** On Windows, build a disposable fixture and record which check fires and why the assembly entered the scope. Fix that path, not a guess. The fixture is a visible top assembly containing:
-   - a sub-assembly loaded lightweight;
-   - a chain or other derived pattern of a part;
-   - an embedded virtual part;
+1. **Reproduce first.** On Windows, build a disposable fixture. The visible top assembly contains:
+   - a sub-assembly loaded lightweight, which contains a chain or other derived pattern of a part;
+   - an embedded virtual part, loaded;
    - a part with an in-context reference to the top assembly;
-   - a standalone gear part with a D-bore.
+   - a resolved gear part with a D-bore and no external references.
 
-   Run a read-only snippet targeting the gear, through the installed MCP path, on `32.5.0` and `34.0.0`.
-2. **Describe, don't refuse.** `LiveOccurrence` gains a state: `resolved`, `suppressed`, `lightweight`, `virtual` or `unavailable`, with a reason that names the missing field.
-   - A virtual component is identified by owner and `Name2`, with no file path. When its model is loaded, record the live identity.
-   - A lightweight component records its path and referenced configuration with no model.
-   - An embedded `^` dependency becomes a reference with no file, owned by its parent, not an exception.
-   - Occurrence state takes part in `SameTopology`. If the snippet resolves a lightweight component, loads a virtual part, or changes suppression, that shows up as a topology change, and the result is a `verify_failed` naming the occurrence, as with other changes today.
-3. **Gap policy.**
-   - A declared target, or a document whose content the target's value depends on (its downward dependency closure), must be fully described. A gap there refuses the read, naming the occurrence, its owner and the missing evidence.
-   - A gap anywhere else (an unrelated branch of the user's assembly) does not block the read. It becomes an `observationGap` finding with:
-     - the occurrence;
-     - the owner;
-     - the state;
-     - the reason;
-     - what could not be observed, for example "live content of the virtual part 'Belt1^SubAsm' was not compared".
+   Through the installed MCP path, on `32.5.0` and `34.0.0`, run read-only snippets targeting the gear, the in-context part and the top assembly. For each run, record:
+   - which check fires;
+   - which edge brought the top assembly into a part's scope;
+   - which field was missing on the chain link;
+   - whether a loaded virtual part appears in `ISldWorks.GetDocuments` and is identified by `UiDocumentScope`.
 
-     The value is returned with the finding.
-   - A gap never weakens disk observation: every saved file in scope stays armed.
-4. **No change to the write path.** `WriteOwnership` and `StudyCaptureEligibility` keep refusing virtual, lightweight and suppressed occurrences where they do today.
-5. **Lightweight or closed targets.** A declared target that is only loaded lightweight counts as closed for the verified-read executor, because a hidden open breaks continuous observation ([phaseD-read-in-place.md](../docs/spikes/phaseD-read-in-place.md)). The refusal says so and points to the `sw_query` geometry reads in H4, which are the supported route for that case. Making a lightweight target readable in a snippet is out of scope.
+   Each refusal reason the reproduction finds must end up in one of two places: a described occurrence state (contract 3) or a documented gap (contract 4), with the evidence in the spike notes.
+2. **Load edges and context edges.** Classify each dependency edge when the scope is resolved:
+   - A **load edge** is an edge whose source loads the endpoint: an assembly to its components, or a part to its base, derived or mirror parts.
+   - A **context edge** is an edge from a part to an assembly. A part can't load an assembly, so such an edge is always an in-context external reference.
+
+   Add the kind to `ReadReference`. Then:
+   - The **load closure** of the targets (the targets plus everything reachable over load edges) is `ReadScope.Inputs`, as today.
+   - A **context assembly** (the endpoint of a context edge) is not an input, and its components aren't queued as inputs.
+     - The assembly document itself is still baselined like every open document, and its tree is still walked, so occurrence states take part in `SameTopology`.
+     - Every component path with a file is added to the disk watch set.
+   - This deliberately weakens one check. A change to a context assembly's components becomes a soft `changedDuringJob` instead of a hard `inputChanged`. That is accepted, because the target's own content stays a hard input, and any change that reaches the target through the in-context reference changes the target's fingerprint.
+3. **Describe occurrences instead of refusing.** `LiveOccurrence` gains a state: `resolved`, `suppressed`, `lightweight`, `virtual` or `unavailable`. An `unavailable` occurrence carries a reason that names the missing field.
+   - **Lightweight:** record the path and referenced configuration with no model. It counts as fully described. Its live content doesn't exist, and its file is disk-armed.
+   - **Virtual with a loaded model:** identify it by owner and `Name2` plus its live COM identity, with no file path. It counts as fully described if contract 1 shows that the model is in the open-document inventory, so that the session baseline fingerprints it. Otherwise it is `unavailable` with that reason.
+   - **`^` dependencies:** map an embedded `^` dependency name to its virtual occurrence instead of throwing.
+   - **Topology:** occurrence state takes part in `SameTopology`. If a snippet resolves a lightweight component, loads or edits a virtual part, or changes suppression, the read fails with `verify_failed`.
+   - **Occurrence diff:** that failure now includes a diff of up to five changed occurrences, giving owner, name and the state before and after. Today only the targets are named (`VerifiedReadExecutor.cs:258-260`).
+4. **Gap policy.** A *gap* is an `unavailable` occurrence, or any other refusal in the table above.
+   - **Gap in the load closure:** the read is refused as today, but the message names the occurrence, its owner and the missing evidence.
+   - **Gap anywhere else** (in a context assembly's tree, or an unrelated branch): the read goes ahead and returns its value together with an `observationGap` finding.
+     - `observationGap` is a soft finding. Add it to the soft list in `VerifiedReadFindings`.
+     - Report one finding per context assembly, not one per occurrence. It gives the number of gaps, up to five occurrence names with their reasons, and what wasn't observed. This keeps a large assembly within `SnippetWireLimits.Findings` (12).
+   - **Disk observation:** a gap occurrence that has a path stays in the disk watch set. A loaded virtual part has no disk file, so the finding says its live content wasn't compared.
+5. **No change to the write path.** `WriteOwnership` and `StudyCaptureEligibility` keep refusing virtual, lightweight and suppressed occurrences where they do today.
+6. **Lightweight or closed targets.** A declared target that is only loaded lightweight counts as closed for the verified-read executor: a hidden open would break continuous observation ([phaseD-read-in-place.md](../docs/spikes/phaseD-read-in-place.md)). The refusal says so. If H4's acceptance shows that `sw_query` can read such a part, the refusal points there. Otherwise it points to the issue H4 files. Making a lightweight target readable in a snippet is out of scope.
 
 ### Acceptance
 
-- **Unit tests** over recorded component trees for each occurrence state, the gap policy on and off the target closure, the `^` dependency, and topology change on resolution.
-- **Windows, on both revisions, through the installed MCP path:**
-  - A read-only snippet targeting the gear returns the bore geometry with `observationGap` findings for the virtual belt and the lightweight branch, and the user's assembly is left exactly as it was: open, active, dirty state and selection unchanged.
-  - A snippet that resolves the lightweight sub-assembly returns `verify_failed` naming it.
-  - A snippet targeting the virtual part itself is refused, naming the missing evidence.
-  - A snippet targeting a part reached only through the lightweight branch is refused, pointing to `sw_query`.
+- **Unit tests over recorded component trees:**
+  - edge classification;
+  - each occurrence state;
+  - the gap policy inside and outside the load closure;
+  - `^` mapping;
+  - the aggregated finding with 98 components and several gaps;
+  - topology change on resolution, with the occurrence diff.
+- **Windows, on both revisions, through the installed MCP path, with the user's assembly left exactly as it was afterwards:** open, active, dirty state and selection unchanged.
+  - **Gear target:** the snippet returns the bore geometry.
+  - **In-context part target:** the snippet returns its value, with one `observationGap` finding for each context assembly that has gaps.
+  - **Top assembly target:** the snippet returns its value. The lightweight branch and the loaded virtual belt are described, not refused (if contract 1 shows the virtual model is inventoried). Any remaining gap is refused, naming the field.
+  - **Resolving the lightweight sub-assembly:** `verify_failed`, naming the sub-assembly in the occurrence diff.
+  - **Target reached only through the lightweight branch:** refused, with the contract 6 pointer.
 
 ## H4. Face geometry in `Kit.Read`
 
-`sw_query` compiles only `Kit.Read` members and enforces read-only use. `Kit.Read` has mass properties and bounding boxes but no face geometry. So questions like "is this bore a D or round, and what size", asked in #7 and needed throughout the #8 job, require a full-API snippet.
+`sw_query` compiles only `Kit.Read` members, and enforces read-only use. `Kit.Read` has `MassProperties` and `BoundingBox` but no face geometry. So "is this bore a D or round, and what size", the question in #7 and throughout the #8 job, needs a full-API snippet.
+
+There is a second gap. #7's parts were loaded as **invisible, resolved components** of the visible assembly, and `KitReader.WithDocument` refuses those:
+- `FindSameName` reads in place only when the document is visible (`KitReader.cs:241-242`).
+- Otherwise the read falls back to `HiddenDoc`, which throws "'…' is already loaded invisibly in SolidWorks" (`HiddenDoc.cs:148-151`).
+
+Today every `Kit.Read` member refuses the #7 scenario.
 
 ### Contract
 
-1. **Add `Kit.Read.Faces(SwPath part, FaceQuery? query = null)`.** Implement it in `KitReader.Measurements` on the same `WithSolidBodies` / `WithDocument` path as `MassProperties`, so it inherits the existing open, closed and identity handling. It returns, for each solid body in the active configuration:
-   - **Cylindrical faces:** radius, axis direction (unit vector), a point on the axis, angular extent in degrees (360 for a full bore), axial length, area, and whether the face is concave (a bore) or convex (a boss).
-   - **Planar faces:** unit normal, signed distance from the origin along the normal, area, and the face's bounding extent.
-   - **Other faces:** counted by surface type only.
+1. **Read loaded components in place.** In `KitReader.WithDocument`, an invisible document is also read in place when both of these hold:
+   - it is the loaded model of a resolved component of a visible open document;
+   - it is not in the hidden-open gate's active or leftover set, so it isn't SW-Agent's own hidden open.
+
+   The read gets the same `CheapReadStamp` / `VerifyRead` bracketing as a visible in-place read. This covers every `Kit.Read` member, not only `Faces`. Any other invisible document keeps today's behavior.
+2. **Add `Kit.Read.Faces(SwPath part, FaceQuery? query = null)`.** Implement it in `KitReader.Measurements` on `WithSolidBodies`. It returns, for each solid body in the active configuration:
+   - **Cylindrical faces:** radius, unit axis direction, a point on the axis, angular extent in degrees (360 for a full bore), axial length, area, and whether the face is concave (a bore) or convex (a boss).
+   - **Planar faces:** unit normal, signed distance from the origin along the normal, area, and bounding extent.
+   - **Other faces:** a count by surface type.
 
    All lengths are in metres (G2), in part coordinates.
-2. **`FaceQuery` filters by surface type and by an axis.** Given an origin and a direction, it adds each planar face's distance from that axis and each cylinder's offset and angle from it. "D-flat on this bore" is then a single query.
-3. **Bounded size.** At most 500 faces per call, with `truncated` and the total count when cut. The result fits the existing result-size limits and hints.
-4. **Documentation.** Add a `kit_help` entry with one worked example (classify a bore as round or D and report its diameter and flat distance). Add a knowledge note so `gotchas_for`/`db_search` on "bore" or "cylinder face" finds it.
-5. **No assembly-space geometry in this change.** Component transforms, mates and interference reads are a separate spec from #8.
+3. **`FaceQuery`.** It filters by surface type and, optionally, by an axis given as an origin and a direction. With an axis, it adds:
+   - each planar face's distance from the axis;
+   - each cylinder's offset and angle from the axis.
+
+   "Is there a D-flat on this bore" is then a single query.
+4. **Bounded size.** At most 500 faces per call. When a result is cut, it reports `truncated` and the total count. The result stays within the existing result-size limits and hints.
+5. **Wiring.** Add `FaceQuery` and the result types to:
+   - `src/SwAgent.Host/Query/allowlist.txt`;
+   - `QueryResultWalker.KitRecords`;
+   - `KitHelp.Types`.
+
+   Also:
+   - Raise the Kit version.
+   - Add a `kit_help` entry with one worked example: classify a bore as round or D, and report its diameter and flat distance.
+   - Add a knowledge note in SW-Macro-Database, so that `gotchas_for`/`db_search` on "bore" or "cylinder face" finds it. Raise its `minKit` and update `knowledge.pin`.
+6. **No assembly-space geometry in this change.** Component transforms, mates and interference reads belong to a separate spec, from #8.
 
 ### Acceptance
 
-- Unit tests over the result types and the truncation path.
-- On Windows (`32.5.0` and `34.0.0`), a gear fixture with one D-bore and one round bore is read through `sw_query`. The query classifies each correctly and gives diameters and flat distances within 1e-6 m of the modelled values. Run it with the part:
-  - open;
+- **Unit tests** over the result types, the truncation path, and the in-place eligibility rule: visible; invisible resolved component; invisible own hidden open; invisible other.
+- **On Windows, on `32.5.0` and `34.0.0`, through `sw_query`:** read a gear fixture with one D-bore and one round bore. Each bore is classified correctly, with diameters and flat distances within 1e-6 m of the modelled values. Run it with the part:
+  - open and visible;
   - closed;
-  - loaded lightweight inside the open H3 fixture assembly.
+  - loaded as an invisible resolved component of the open H3 fixture assembly;
+  - loaded lightweight in that assembly.
 
-  The lightweight case either succeeds without changing the assembly's state or is refused with a reason that names the lightweight load. Record which, and if it is refused, file an issue for the hidden read route.
-- A fresh agent session asked the #7 question ("which gears have a D-bore and which are round?") answers it with `sw_query` alone.
+  None of these may change the assembly's state.
+- **The lightweight case** either succeeds or is refused with a reason that names the lightweight load. Record which. If it is refused, file an issue for that read route and link it from H3 contract 6.
+- **Agent behavior.** Ask the #7 question ("which gears have a D-bore and which are round?") with the H3 fixture open, in three fresh agent sessions. All three must answer correctly using `sw_query` alone. Save the transcripts.
 
 ## H5. A replay refusal is reported as dispatched work
 
-Found in the PR #9 review. The bug predates the merge: it came from the two-client branch. `WorkerHost.RunJobCoreAsync` posts `RunStartedMessage` before `JobRunner.OnStaAsync` checks again for a running replay on the STA. If a replay starts between the `WorkerHost` pre-check and the job reaching the STA, the job is refused with `sw_busy` but never marked `ExecutionSkipped`. `Job.MarkWorkerFinished` then keeps the state as `Accepted`, and the queue receipt reports `workerDispatched: true` and a nonzero `executionMs` for a job that never ran. That contradicts [concurrent-clients.md](../docs/concurrent-clients.md), which tells clients to use `workerDispatched` to tell a refusal from completed work. Write safety is unaffected, because `actDispatched` comes from the change stages.
+Found in the PR #9 review. The bug predates the merge: it came from the two-client branch.
+
+**The sequence:**
+1. `WorkerHost.RunJobCoreAsync` posts `RunStartedMessage` (`WorkerHost.cs:592-593`).
+2. Only after that does `JobRunner.OnStaAsync` check again for a running replay on the STA (`JobRunner.cs:1989-1990`).
+3. If a replay starts between the `WorkerHost` pre-check and the job reaching the STA, the job is refused with `sw_busy`.
+4. Its result carries the elapsed time, including compile time (`JobRunner.cs` around line 1120).
+5. `Job.MarkWorkerFinished` (`Job.cs:220-237`) keeps the job `Accepted`, so the receipt reports `workerDispatched: true` and a nonzero `executionMs` for a job that never ran.
+
+This contradicts [concurrent-clients.md](../docs/concurrent-clients.md), which tells clients to use `workerDispatched` to tell a refusal from completed work. Write safety is not affected, because `actDispatched` comes from the change stages.
 
 ### Contract
 
-Mark a job as started only once it has passed the replay check on the STA. Either post `RunStartedMessage` from inside the STA callback, after the check, or mark the result `ExecutionSkipped` whenever `OnStaAsync` refuses because of a replay. The receipt for a refused job must then show `workerDispatched: false`, `executionMs: null` and `outcome: "sw_busy"`.
+- **A replay refusal looks like a job that never ran.** When `OnStaAsync` refuses because of a replay, return zero timings and set `ExecutionSkipped`. This satisfies the wire rule that a skipped execution has zero timings (`Messages.cs:326`).
+- **What "skipped" means.** Use `ExecutionSkipped` only for a refusal that happens before any STA callback has run for that job.
+- **When "started" is reported.** Post `RunStartedMessage` from inside the STA callback, after the replay check passes, so `Job.ConfirmDispatch` runs only for work that actually started.
 
 ### Acceptance
 
-A worker test holds a replay open between the pre-check and the STA, using the existing test delay hooks. It asserts the receipt fields above, and that a job admitted before the replay still reports dispatched.
+A worker test uses the existing test-delay hooks to hold a replay open between the pre-check and the STA. It asserts:
+- the refused job's receipt shows `workerDispatched: false`, `executionMs: null` and `outcome: "sw_busy"`;
+- a job admitted before the replay still reports dispatched, with its timings.
