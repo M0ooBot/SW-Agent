@@ -31,6 +31,8 @@ An admitted worker job has a `queueReceipt` alongside its normal result. For a p
 | `workerRunMs` | Run time reported by the worker when available. |
 | `workerDispatched`, `outcome` | Distinguish a completed operation, a pending operation, and a refusal such as `sw_busy`. An unknown dispatch after a connection loss is represented by `null`. |
 
+Queue wait ends when the scheduler offers the job to the worker. While the worker compiles a query, the receipt can still show `workerDispatched: false` and `executionMs: null`. The worker confirms dispatch when the job reaches its SolidWorks thread and passes the replay check. A replay refusal ends with `outcome: "sw_busy"` and keeps those dispatch and execution values. For an admitted query, the final execution time includes compilation.
+
 An admitted write's receipt uses `changeId` and includes `jobs` for its individual worker stages. Its queue and execution times sum those jobs. Time spent waiting for the user to approve a write is outside both totals. A preflight can reach the worker while the CAD edit itself is refused. Read `actDispatched` on an agent-directed write to determine whether the edit began. An immediate `write_busy` refusal identifies the `write-slot` resource.
 
 The default read queue timeout is five seconds. A timed-out read can report five seconds of queue wait, `workerDispatched: false`, `executionMs: null` and `outcome: "sw_busy"`. An accepted read can report substantial queue wait and only milliseconds of execution. The workbench can display each directly without estimating from the client's round-trip time.
