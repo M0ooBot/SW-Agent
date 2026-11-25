@@ -187,8 +187,50 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                     slot = named;
                 }
                 var timeout = args.Int("timeoutSeconds", DefaultQueryTimeoutSeconds);
-                return await RunJobAsync(slot, session, request.Name, JobKind.Query, args.ToPayload(ToolCatalog.SlotArgument), new JobDeadlines(timeout * 1000, ReadToolDeadlines.OpenMs), progress, cancellationToken).ConfigureAwait(false);
+                var queryPayload = args.ToPayload(ToolCatalog.SlotArgument);
+                if (args.String("observeDocument") is { } observedTarget)
+                {
+                    if (!WriteCapabilityStatus.Supports(slot.Supervisor.Snapshot(), AgentWriteRequest.StatePreconditionCapability))
+                        return new(ToolResult.Failure(ErrorCode.PreflightFailed,
+                            "The attached worker does not advertise document state observations. Check sw_status.writeCapabilities."));
+                    string target;
+                    try { target = AgentWriteArguments.Target(observedTarget, session.Caller); }
+                    catch (Exception error) when (error is ArgumentException or PathFormatException)
+                    {
+                        return new(ToolResult.Failure(ErrorCode.InvalidArgument, error.Message));
+                    }
+                    var withObservation = JsonNode.Parse(queryPayload.GetRawText())!.AsObject();
+                    withObservation["observeDocument"] = target;
+                    queryPayload = JsonSerializer.SerializeToElement(withObservation);
+                }
+                return await RunJobAsync(slot, session, request.Name, JobKind.Query, queryPayload, new JobDeadlines(timeout * 1000, ReadToolDeadlines.OpenMs), progress, cancellationToken).ConfigureAwait(false);
             case SnippetRequest.Tool:
+                var negotiated = args.String("writeContract") == AgentWriteArguments.Contract;
+                if (negotiated || args.Has("recoveryPolicy") || args.Has("requestKey") || args.Has("expectedState"))
+                {
+                    if (!negotiated || !args.Has("recoveryPolicy") || args.String("effects") == "read-only")
+                        return new(ToolResult.Failure(ErrorCode.InvalidArgument,
+                            "Negotiated writes require writeContract agent-v1, an explicit recoveryPolicy, and a write effect."));
+                    if (services.Writes is not { } agentWrites)
+                        return new(ToolResult.Failure(ErrorCode.PreflightFailed, "The write gate is unavailable."));
+                    AgentWriteArguments arguments;
+                    ChangeRequestBinding? requestBinding;
+                    try
+                    {
+                        arguments = AgentWriteArguments.Bind(args, session.Caller);
+                        requestBinding = arguments.BindKey(args.String("requestKey"));
+                    }
+                    catch (Exception error) when (error is ArgumentException or PathFormatException)
+                    {
+                        return new(ToolResult.Failure(ErrorCode.InvalidArgument, error.Message));
+                    }
+                    var answer = await agentWrites.RunAgentAsync(session, arguments, requestBinding, args.ToPayload(),
+                        services.Options.InlineWindow, cancellationToken).ConfigureAwait(false);
+                    return WriteAnswer(answer, session);
+                }
+                if (args.String("activeConfiguration") != "restore")
+                    return new(ToolResult.Failure(ErrorCode.InvalidArgument,
+                        "Legacy snippets accept activeConfiguration restore. Use an advertised agent-v1 write to require a named configuration."));
                 var payload = args.ToPayload("timeoutMinutes");
                 if (args.String("effects") is "edits-open-document" or "writes-new-files" or "modifies-models")
                 {
@@ -229,6 +271,51 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                 var minutes = args.Int("timeoutMinutes", 10);
                 return await RunJobAsync(services.Slots.User, session, request.Name, JobKind.Snippet, payload,
                     new JobDeadlines(minutes * 60_000, ReadToolDeadlines.OpenMs), progress, cancellationToken, snippet.Targets).ConfigureAwait(false);
+            case AgentWriteArguments.DescribeTool:
+                var documentSlot = services.Slots.User;
+                var snapshot = documentSlot.Supervisor.Snapshot();
+                if (!WriteCapabilityStatus.Supports(snapshot, AgentDocumentTools.Capability))
+                    return new(WriteAdmission.WriteDiagnostic(snapshot.Connection?.Revision, "live-document-inspection",
+                        [args.String("target")!], "capability", "The attached worker lacks scoped live document inspection.",
+                        "Check sw_status.writeCapabilities for supported routes."));
+                string normalizedTarget;
+                try { normalizedTarget = AgentWriteArguments.Target(args.String("target")!, session.Caller); }
+                catch (Exception error) when (error is ArgumentException or PathFormatException)
+                {
+                    return new(WriteAdmission.WriteDiagnostic(snapshot.Connection?.Revision, "live-document-inspection",
+                        [args.String("target")!], "request", error.Message, "Supply an explicit live path, doc:Title, or current documentRef.",
+                        code: ErrorCode.InvalidArgument));
+                }
+                var described = await RunJobAsync(documentSlot, session, AgentDocumentTools.Describe, JobKind.Tool,
+                    JsonSerializer.SerializeToElement(new { target = normalizedTarget }), ReadToolDeadlines,
+                    progress, cancellationToken).ConfigureAwait(false);
+                return DescribeFailure(described, normalizedTarget, snapshot.Connection?.Revision);
+            case AgentWriteArguments.CheckpointTool:
+                if (services.Writes is not { } checkpointWrites)
+                    return new(ToolResult.Failure(ErrorCode.PreflightFailed, "The write gate is unavailable."));
+                string documentRef;
+                try { documentRef = AgentWriteArguments.DocumentRef(args.String("documentRef")!); }
+                catch (ArgumentException error)
+                {
+                    return new(WriteAdmission.WriteDiagnostic(services.Slots.User.Supervisor.Snapshot().Connection?.Revision,
+                        "live-document-checkpoint", [args.String("documentRef")!], "request", error.Message,
+                        "Use sw_describe_document to obtain a current reference.", code: ErrorCode.InvalidArgument));
+                }
+                return WriteAnswer(await checkpointWrites.CheckpointAsync(session, documentRef,
+                    services.Options.InlineWindow, cancellationToken).ConfigureAwait(false), session);
+            case AgentWriteArguments.CleanupTool:
+                if (services.Writes is not { } cleanupWrites)
+                    return new(ToolResult.Failure(ErrorCode.PreflightFailed, "The write gate is unavailable."));
+                var origin = args.String("changeId")!;
+                var artifacts = args.Strings("artifactRefs")!;
+                if (!ChangeHistory.IsId(origin) || artifacts is not [var artifact] ||
+                    !artifact.StartsWith("artifact:", StringComparison.Ordinal) || !Guid.TryParseExact(artifact.AsSpan(9), "N", out _))
+                    return new(WriteAdmission.WriteDiagnostic(services.Slots.User.Supervisor.Snapshot().Connection?.Revision,
+                        "owned-untitled-part-close", [origin, .. artifacts], "request",
+                        "Supply a change ID and one artifactRef from that change.",
+                        "Read the originating change with sw_change and use its artifact reference.", code: ErrorCode.InvalidArgument));
+                return WriteAnswer(await cleanupWrites.CleanupAsync(session, origin, [.. artifacts], args.ToPayload(),
+                    services.Options.InlineWindow, cancellationToken).ConfigureAwait(false), session);
             case VerifiedScriptRequest.PackageTool:
                 var packaged = await Task.Run(() => services.Knowledge.ResolveScript(args.String("id")!,
                     args.ObjectValue("params"), args.Bool("dryRun", false), session.Caller), cancellationToken).ConfigureAwait(false);
@@ -348,6 +435,21 @@ internal sealed class ToolDispatcher(DispatcherServices services)
         }
     }
 
+    private static Answer DescribeFailure(Answer answer, string target, string? revision)
+    {
+        if (answer.Result.Ok)
+            return answer;
+        var message = answer.Result.ToJson()["error"]?["message"]?.GetValue<string>() ?? "The worker could not identify the live document.";
+        return answer with
+        {
+            Result = WriteAdmission.AddWriteDiagnostic(answer.Result, revision, "live-document-inspection", [target],
+                "identity", message, "Identify the exact current live part by path or doc:Title and request a fresh documentRef."),
+        };
+    }
+
+    private Answer WriteAnswer(ToolResult result, AgentSession session) =>
+        new(services.Cut.Apply(result, result.ToJson()["changeId"]?.GetValue<string>() ?? JobId.New().Value, session.Caller), Effect: "write");
+
     // Knowledge tools read files and SQLite synchronously: never on the transport's thread, and their
     // results get the same cap as every other (a call id names the file a cut writes).
     private async Task<Answer> OffThread(Func<ToolResult> answer, AgentSession session, CancellationToken cancellationToken)
@@ -366,7 +468,7 @@ internal sealed class ToolDispatcher(DispatcherServices services)
         var following = Follow(job, progress);
         await using (following.ConfigureAwait(false))
             await WaitAsync(job, services.Options.InlineWindow, untilDone: true, cancellationToken).ConfigureAwait(false);
-        return Outcome(job, string.Create(CultureInfo.InvariantCulture, $" after {services.Options.InlineWindow.TotalSeconds:0} s"), jobTool: null) with { Slot = slot.Id };
+        return Outcome(job, slot.Id, string.Create(CultureInfo.InvariantCulture, $" after {services.Options.InlineWindow.TotalSeconds:0} s"), jobTool: null);
     }
 
     private async Task<Answer> PollChangeAsync(string id, int waitSeconds, AgentSession session, CancellationToken cancellationToken)
@@ -399,13 +501,28 @@ internal sealed class ToolDispatcher(DispatcherServices services)
         var changes = (services.Changes?.Recent(limit) ?? []).Concat(services.StudyChanges?.Recent(limit) ?? [])
             .OrderByDescending(change => change.Started).Take(limit).ToArray();
         return ToolResult.List($"Found {changes.Length} recent changes.",
-            ["id", "owner", "tool", "summary", "started", "stage", "outcome", "undoAvailable"],
+            ["id", "owner", "tool", "summary", "started", "stage", "outcome", "undoAvailable", "interruption"],
             changes.Select(change => new JsonNode?[]
             {
                 change.Id, change.Owner.ToJson(),
                 change.Tool, change.Summary, change.Started, ChangeHistory.StageName(change.Stage),
-                change.Outcome, change.UndoAvailable,
+                change.Outcome, change.UndoAvailable, ChangeInterruption(change),
             }));
+    }
+
+    private static JsonObject? ChangeInterruption(ChangeRecord change)
+    {
+        if (change.Report is not { } report || report["requestedWriteCompleted"]?.GetValue<bool>() != false ||
+            report["diagnostic"] is not JsonObject diagnostic || diagnostic["kind"]?.GetValue<string>() != "interruption")
+            return null;
+        return new JsonObject
+        {
+            ["requestedWriteCompleted"] = false,
+            ["route"] = report["route"]?.DeepClone(),
+            ["planHash"] = report["planHash"]?.DeepClone(),
+            ["failureCode"] = diagnostic["originalFailure"]?["code"]?.DeepClone(),
+            ["recoveryStage"] = diagnostic["recoveryStage"]?.DeepClone(),
+        };
     }
 
     private ToolResult ReadHistory(Func<ToolResult> read)
@@ -434,7 +551,10 @@ internal sealed class ToolDispatcher(DispatcherServices services)
         var following = Follow(job, progress); // sw_change's long poll sends progress the same way (SPEC/02 §10.6)
         await using (following.ConfigureAwait(false))
             await WaitAsync(job, TimeSpan.FromSeconds(waitSeconds), untilDone: false, cancellationToken).ConfigureAwait(false);
-        return Outcome(job, "", job.Request.Tool) with { Slot = found.Slot.Id };
+        var answer = Outcome(job, found.Slot.Id, "", job.Request.Tool);
+        return job.Request.Tool == AgentDocumentTools.Describe
+            ? DescribeFailure(answer, job.Request.Payload.GetProperty("target").GetString()!, found.Slot.Supervisor.Snapshot().Connection?.Revision)
+            : answer;
     }
 
     // MCP progress for a call that has a progress token; nothing to dispose of otherwise.
@@ -443,13 +563,15 @@ internal sealed class ToolDispatcher(DispatcherServices services)
 
     // The stage is read once: a job that finishes between two reads is never answered as pending
     // with stage "done".
-    private static Answer Outcome(Job job, string after, string? jobTool)
+    private Answer Outcome(Job job, SlotId slot, string after, string? jobTool)
     {
         var stage = job.Stage;
         var result = stage == JobStage.Done ? job.Result! : Pending(job, stage, $"Still {stage.ToWire()}{after}");
         if (job.Request.WriteOverlap is { } overlap)
             result = result.WithField("writeOverlap", overlap.ToJson());
-        return new(result, job, Final: stage == JobStage.Done, JobTool: jobTool);
+        result = result.WithField(QueueJobReceipt.Field,
+            job.Receipt(slot, null, services.Time.GetUtcNow(), pending: stage != JobStage.Done).ToJson());
+        return new(services.Cut.Apply(result, job.Id.Value, job.Request.Caller), job, Final: stage == JobStage.Done, JobTool: jobTool, Slot: slot);
     }
 
     private Answer Cancel(AgentSession session, string id)
@@ -458,6 +580,8 @@ internal sealed class ToolDispatcher(DispatcherServices services)
             return new(ToolResult.Failure(ErrorCode.InvalidArgument, $"'{id}' is not a call id (j_ followed by 26 characters, from a pending answer)."));
         var result = services.Slots.Cancel(jobId, session.SessionId);
         var found = services.Slots.FindJob(jobId);
+        if (result.Ok && found is { } owned)
+            result = result.WithField(QueueJobReceipt.Field, owned.Job.Receipt(owned.Slot.Id, null, services.Time.GetUtcNow()).ToJson());
         return new(result, found?.Job, JobTool: found?.Job.Request.Tool, Slot: found?.Slot.Id);
     }
 

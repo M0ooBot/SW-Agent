@@ -106,7 +106,8 @@ internal partial class WriteApprovalWindow : Window
         text.AppendLine().AppendLine("Purpose · " + approval.Purpose.Replace("\n", "\n  ", StringComparison.Ordinal))
             .AppendLine("Requested by " + approval.Owner + " (" + approval.Caller + ")")
             .AppendLine("Effect · " + approval.Effect);
-        if (!string.Equals(approval.OutputFolder, approval.BackupDirectory, StringComparison.OrdinalIgnoreCase))
+        if (!string.IsNullOrEmpty(approval.OutputFolder) &&
+            !string.Equals(approval.OutputFolder, approval.BackupDirectory, StringComparison.OrdinalIgnoreCase))
             text.AppendLine("Output folder · " + approval.OutputFolder);
         text.AppendLine("Backup · " + approval.BackupDirectory)
             .AppendLine("Change " + approval.ChangeId)

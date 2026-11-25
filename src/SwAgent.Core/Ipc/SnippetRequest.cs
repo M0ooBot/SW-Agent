@@ -44,7 +44,8 @@ public sealed record SnippetRequest(string Code, string Purpose, IReadOnlyList<s
         string RequiredText(string name, int limit) => Text(fields.GetValueOrDefault(name), name, limit);
     }
 
-    internal static IReadOnlyDictionary<string, object?> ParseParameters(JsonElement supplied)
+    /// <summary>Binds the supported scalar parameters of a snippet.</summary>
+    public static IReadOnlyDictionary<string, object?> ParseParameters(JsonElement supplied)
         => supplied.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined
             ? new Dictionary<string, object?>(StringComparer.Ordinal)
             : BindParameterFields(Fields(supplied));

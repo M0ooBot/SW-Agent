@@ -48,7 +48,7 @@ internal sealed class ResultCut(string resultsDir, IPathSystem? drives, int capC
         var summary = body["summary"]!.GetValue<string>();
         var fullPath = body["fullResultPath"]?.GetValue<string>() ?? WriteWhole(whole, fileName, caller);
         var fields = body.Where(p => p.Key is not ("ok" or "summary" or "truncated" or "fullResultPath"))
-            .Select(p => (p.Key, p.Value?.DeepClone()))
+            .Select(p => (p.Key, Value: p.Value?.DeepClone()))
             .ToList();
 
         var listKey = body["rows"] is JsonArray ? "rows" : body["value"] is JsonArray ? "value" : null;
@@ -79,28 +79,48 @@ internal sealed class ResultCut(string resultsDir, IPathSystem? drives, int capC
         var note = maxCharacters is null
             ? string.Create(CultureInfo.InvariantCulture, $" The result is {whole.Length} characters, over the {cap}-character cap; the whole result is at fullResultPath.")
             : " The inline result was shortened for the hint, and the whole result is at fullResultPath.";
-        var preserved = fields.Where(field => field.Key == "contributable").ToArray();
-        var clipped = Build(summary + note, preserved, fullPath);
-        if (clipped.ToJsonString().Length > cap)
+        var originalCharacters = result.OriginalCharacters ?? whole.Length;
+        // Keep what the caller acts on, most first: a change's receipt fields, then the document observation with the
+        // queue receipt, then the observation alone, then only the contributable flag.
+        if (body["changeId"] is JsonValue && Fit(summary, note, [.. fields.Where(field => field.Key is "changeId" or "outcome" or
+                "actDispatched" or "writeContract" or "recoveryPolicy" or "recoveryGuarantee" or "checkpointId" or "stage" or
+                "undo" or "queueReceipt")], fullPath, cap) is { } change)
+            return change.WithOriginalCharacters(originalCharacters);
+        (string Key, JsonNode? Value)[] withObservation = [.. fields.Where(field => field.Key == "contributable" ||
+            field is { Key: "observation", Value: JsonObject observation } && observation["stateToken"] is JsonValue)];
+        var clipped = Fit(summary, note, [.. withObservation, .. fields.Where(field => field.Key == "queueReceipt")], fullPath, cap)
+            ?? Fit(summary, note, withObservation, fullPath, cap)
+            ?? Fit(summary, note, [.. fields.Where(field => field.Key == "contributable")], fullPath, cap, lastResort: true)!;
+        return clipped.WithOriginalCharacters(originalCharacters);
+    }
+
+    // The summary and note with these fields, the summary shortened when it alone breaks the cap. Null when even the
+    // note does not fit beside the fields, except as the last resort, which returns the note alone.
+    private static ToolResult? Fit(string summary, string note, (string Key, JsonNode? Value)[] fields, string? fullPath, int cap,
+        bool lastResort = false)
+    {
+        var whole = Build(summary + note, fields, fullPath);
+        if (whole.ToJsonString().Length <= cap)
+            return whole;
+        // Summary-only payloads can be larger than the cap by themselves.
+        var clipped = Build(note.TrimStart(), fields, fullPath);
+        if (!lastResort && clipped.ToJsonString().Length > cap)
+            return null;
+        var low = 0;
+        var high = summary.Length;
+        while (low < high)
         {
-            // Summary-only payloads can be larger than the cap by themselves.
-            var low = 0;
-            var high = summary.Length;
-            clipped = Build(note.TrimStart(), preserved, fullPath);
-            while (low < high)
+            var take = low + (high - low + 1) / 2;
+            var candidate = Build(summary[..take].TrimEnd() + "…" + note, fields, fullPath);
+            if (candidate.ToJsonString().Length <= cap)
             {
-                var take = low + (high - low + 1) / 2;
-                var candidate = Build(summary[..take].TrimEnd() + "…" + note, preserved, fullPath);
-                if (candidate.ToJsonString().Length <= cap)
-                {
-                    clipped = candidate;
-                    low = take;
-                }
-                else
-                    high = take - 1;
+                clipped = candidate;
+                low = take;
             }
+            else
+                high = take - 1;
         }
-        return clipped.WithOriginalCharacters(result.OriginalCharacters ?? whole.Length);
+        return clipped;
     }
 
     private static string Suffix(int kept, int total, string noun) =>

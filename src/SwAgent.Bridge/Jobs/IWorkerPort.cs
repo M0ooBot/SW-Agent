@@ -67,6 +67,8 @@ internal interface IWorkerPort
     /// <summary>Raised for each <c>phase</c> message.</summary>
     event Action<PhaseMessage>? PhaseReceived;
 
+    event Action<RunStartedMessage>? RunStarted;
+
     /// <summary>Raised for each <c>result</c> message.</summary>
     event Action<ResultMessage>? ResultReceived;
 
@@ -92,8 +94,9 @@ internal interface IWorkerPort
 
     /// <summary>Sends a job to the ready worker.</summary>
     /// <param name="run">The job.</param>
-    /// <returns>False when no worker could take it (it stays queued).</returns>
-    Task<bool> TrySendAsync(RunMessage run);
+    /// <param name="sending">Called immediately before attempting the transport write.</param>
+    /// <returns>False when the run could not be written.</returns>
+    Task<bool> TrySendAsync(RunMessage run, Action sending);
 
     /// <summary>Asks the worker to cancel a job (cooperative: the worker sets the job's token).</summary>
     /// <param name="jobId">The job.</param>

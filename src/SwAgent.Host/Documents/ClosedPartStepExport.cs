@@ -10,6 +10,13 @@ internal static class ClosedPartStepExport
     internal static void Write(ModelDoc2 model, string snapshot, string output, string configuration)
     {
         RequireOwnedPart(model, snapshot);
+        WriteOwned(model, output, configuration);
+        RequireOwnedPart(model, snapshot);
+    }
+
+    /// <summary>Exports an already identity-checked private part.</summary>
+    internal static void WriteOwned(ModelDoc2 model, string output, string configuration)
+    {
         var extension = model.Extension;
         try
         {
@@ -24,7 +31,6 @@ internal static class ClosedPartStepExport
                 throw new IOException($"STEP export failed (errors {errors}, warnings {warnings}).");
         }
         finally { ComObjects.Release(extension); }
-        RequireOwnedPart(model, snapshot);
     }
 
     internal static void RequireConfiguration(ModelDoc2 model, ModelDocExtension extension, string configuration)

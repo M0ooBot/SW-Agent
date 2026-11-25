@@ -2,6 +2,7 @@ using System.Text.Json;
 using SwAgent.Bridge.Jobs;
 using SwAgent.Bridge.Tests.Support;
 using SwAgent.Bridge.Tools;
+using SwAgent.Core;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Paths;
@@ -100,6 +101,11 @@ public sealed class JobSchedulerTests : IDisposable
         Assert.Equal("2 features", first.Result.ToJson()["summary"]!.GetValue<string>());
         Assert.Equal(2, first.Result.ToJson()["rows"]!.AsArray().Count);
         Assert.Equal(second.Id, _port.Sent.Last().JobId);
+        var receipt = first.Receipt(SlotId.User, null, DateTimeOffset.UtcNow);
+        Assert.True(receipt.WorkerDispatched);
+        Assert.Equal("succeeded", receipt.Outcome);
+        Assert.Equal(12, receipt.ExecutionMs);
+        Assert.Equal(10, receipt.WorkerRunMs);
     }
 
     [Fact]
@@ -116,6 +122,12 @@ public sealed class JobSchedulerTests : IDisposable
         Assert.NotNull(error["since"]);
         Assert.False(running.IsDone);
         Assert.Single(_port.Sent);
+        var receipt = waiting.Receipt(SlotId.User, null, DateTimeOffset.UtcNow);
+        Assert.Equal(waiting.Id.Value, receipt.JobId);
+        Assert.Equal("sw_busy", receipt.Outcome);
+        Assert.False(receipt.WorkerDispatched);
+        Assert.Null(receipt.ExecutionMs);
+        Assert.True(receipt.QueueWaitMs > 0);
     }
 
     [Fact]
@@ -145,6 +157,10 @@ public sealed class JobSchedulerTests : IDisposable
         Assert.Equal("sw_busy", error["code"]!.GetValue<string>());
         Assert.Equal("worker failed to start", error["what"]!.GetValue<string>());
         Assert.Equal(since, DateTimeOffset.Parse(error["since"]!.GetValue<string>(), System.Globalization.CultureInfo.InvariantCulture));
+        var receipt = job.Receipt(SlotId.User, null, DateTimeOffset.UtcNow);
+        Assert.False(receipt.WorkerDispatched);
+        Assert.Equal(0, receipt.QueueWaitMs);
+        Assert.Null(receipt.ExecutionMs);
     }
 
     [Fact]
@@ -161,6 +177,10 @@ public sealed class JobSchedulerTests : IDisposable
         Assert.True(scheduler.Cancel(queued.Id, "s1").Ok);
         Assert.True(queued.IsDone);
         Assert.Equal(ErrorCode.Cancelled, queued.Result!.Error);
+        var cancelled = queued.Receipt(SlotId.User, null, DateTimeOffset.UtcNow);
+        Assert.False(cancelled.WorkerDispatched);
+        Assert.Null(cancelled.ExecutionMs);
+        Assert.Equal("cancelled", cancelled.Outcome);
 
         Assert.True(scheduler.Cancel(running.Id, "s1").Ok);
         Assert.Equal(running.Id, _port.Cancelled.Single());
@@ -250,10 +270,67 @@ public sealed class JobSchedulerTests : IDisposable
         var job = scheduler.Submit(Request());
         await FakeWorkers.Until(() => _log.Has("job.requeued"), TimeSpan.FromSeconds(5), "the requeue");
         Assert.Equal(JobStage.Queued, job.Stage);
+        Assert.False(job.Receipt(SlotId.User, null, DateTimeOffset.UtcNow).WorkerDispatched);
 
         _port.RefuseSends = false;
         _port.SetAvailability(WorkerAvailability.ReadyNow(DateTimeOffset.UtcNow));
         await FakeWorkers.Until(() => _port.Sent.Count == 1, TimeSpan.FromSeconds(5), "dispatch");
+    }
+
+    [Fact]
+    public void A_failed_durable_registration_never_exposes_the_job_to_the_worker()
+    {
+        using var scheduler = Scheduler();
+        Assert.Throws<IOException>(() => scheduler.Submit(Request(), _ => throw new IOException("Cannot write change record.")));
+        Assert.True(scheduler.IsIdle);
+        Assert.Empty(_port.Sent);
+    }
+
+    [Fact]
+    public void A_worker_refusal_carries_no_execution_even_after_successful_pipe_write()
+    {
+        _port.WriteRun = _ => Task.FromResult(true);
+        using var scheduler = Scheduler();
+        var job = scheduler.Submit(Request());
+        _port.Result(ResultMessage.Failure(job.Id, new JobError(ErrorCode.SwBusy, "A recovery is running."), JobTiming.Zero)
+            with { ExecutionSkipped = true });
+        var receipt = job.Receipt(SlotId.User, null, DateTimeOffset.UtcNow);
+        Assert.False(receipt.WorkerDispatched);
+        Assert.Null(receipt.ExecutionMs);
+        Assert.Equal("sw_busy", receipt.Outcome);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Worker_loss_before_the_pipe_write_completes_uses_worker_evidence(bool started)
+    {
+        var send = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _port.WriteRun = _ => send.Task;
+        using var scheduler = Scheduler();
+        var job = scheduler.Submit(Request());
+        if (started)
+            _port.Start(job.Id);
+        _port.End(new WorkerEnd(WorkerEndKind.Exited, 1, "crashed"));
+        var receipt = job.Receipt(SlotId.User, null, DateTimeOffset.UtcNow);
+        Assert.Equal(started ? true : (bool?)null, receipt.WorkerDispatched);
+        Assert.Equal(started, receipt.ExecutionMs.HasValue);
+        Assert.Equal("query_failed", receipt.Outcome);
+        send.SetResult(true);
+        await send.Task;
+    }
+
+    [Fact]
+    public void Failed_pipe_write_has_unknown_dispatch_and_is_not_retried()
+    {
+        _port.WriteRun = _ => Task.FromResult(false);
+        using var scheduler = Scheduler();
+        var job = scheduler.Submit(Request());
+        var receipt = job.Receipt(SlotId.User, null, DateTimeOffset.UtcNow);
+        Assert.True(scheduler.IsIdle);
+        Assert.Equal("sw_lost", receipt.Outcome);
+        Assert.Null(receipt.WorkerDispatched);
+        Assert.Null(receipt.ExecutionMs);
     }
 
     [Fact]

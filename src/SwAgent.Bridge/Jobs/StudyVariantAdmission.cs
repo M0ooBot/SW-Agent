@@ -81,9 +81,10 @@ internal sealed class StudyVariantAdmission(ChangeHistory changes, ChangeHistory
             var payload = approval.ToPayload();
             _ = StudyVariantRequest.Parse(payload);
             if (!changes.TryAdmit(owner, new ChangeInstance(instance.Pid, instance.Start), ServiceProtocol.RebuildStudyVariant,
-                "Rebuild and export the approved study variant", client.Input, out var record, changeId))
+                "Rebuild and export the approved study variant", client.Input, out var record, changeId, queueSlot: slot.Id))
                 return ToolResult.Failure(ErrorCode.WriteBusy, "An interrupted study change is still being reconciled.")
-                    .WithField("busy", HeldWrite.From(record).ToJson());
+                    .WithField("busy", HeldWrite.From(record).ToJson())
+                    .WithField(QueueJobReceipt.Field, QueueJobReceipt.ForRefusal(slot.Id.Value, ErrorCode.WriteBusy.ToWire()));
 
             changes.Advance(changeId, ChangeStage.Queued, ChangeStage.Preflight);
             changes.Advance(changeId, ChangeStage.Preflight, ChangeStage.Backup, approval: payload);
@@ -234,8 +235,10 @@ internal sealed class StudyVariantAdmission(ChangeHistory changes, ChangeHistory
     {
         cancel.ThrowIfCancellationRequested();
         var timings = new JobDeadlines((int)deadline.TotalMilliseconds, ToolDispatcher.ReadToolDeadlines.OpenMs);
+        var trackedId = changeId;
         var job = slot.Scheduler.Submit(new JobRequest(owner.SessionId, tool, JobKind.Tool, payload, CallerInfo.Windows,
-            timings, Service: owner.Service, Durable: new(changeId, ServiceProtocol.RebuildStudyVariant)), id, onCompleted: null);
+            timings, Service: owner.Service, Durable: new(changeId, ServiceProtocol.RebuildStudyVariant)), id, onCompleted: null,
+            beforeEnqueue: trackedId is null ? null : queued => changes.TrackQueueJob(trackedId, slot.Id, "act", queued));
         using var stop = cancel.Register(() => slot.Scheduler.CancelService(id));
         var verificationRecorded = false;
         while (!job.IsDone)

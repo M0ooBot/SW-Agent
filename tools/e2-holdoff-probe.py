@@ -137,7 +137,7 @@ def stop(process, tray_instance=None):
         process.wait(timeout=5)
 
 
-def open_shim(args, stack, instance, deadline):
+def open_shim(args, stack, instance, deadline, *, submission_only=False):
     shim = Popen(
         [getattr(args, "shim_exe", args.app / "SwAgent.Shim.exe"), "--instance", instance, "--caller", "windows"],
         stdin=PIPE, stdout=PIPE, text=True, encoding="utf-8",
@@ -149,6 +149,9 @@ def open_shim(args, stack, instance, deadline):
         try:
             for line in shim.stdout:
                 output.put(line)
+                if submission_only and json.loads(line).get("id") == 1:
+                    # After the initialize response, leave all output unread.
+                    return
         finally:
             output.put(None)
 
@@ -165,6 +168,8 @@ def open_shim(args, stack, instance, deadline):
         shim.stdin.flush()
         if notification:
             return None
+        if submission_only and method != "initialize":
+            return sequence
         while True:
             remaining = deadline - monotonic()
             if remaining <= 0:

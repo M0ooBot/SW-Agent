@@ -35,6 +35,14 @@ others, by API member or by topic.
   Check `scripts_list` for an installed script, its parameter roles, effect and evidence. Run a
   supported script by ID with `sw_run_script`. Use `sw_query` for other verified reads. The
   discovery text for `sw_run_snippet` gives the supported write scope on the attached worker.
+- For an agent-authored write, read `sw_status.writeCapabilities`. When the route advertises
+  `agent-v1`, send `writeContract: "agent-v1"` with `recoveryPolicy: "agent-managed"` for an
+  authorized attempt, or `"verified-only"` when the user needs verified reversal. Use the
+  returned `documentRef` to identify a live target across calls. Include a unique `requestKey`
+  and reuse it with the identical request if the first acknowledgement is lost.
+- Use the checked Kit save or export method for the chosen effect. Inspect the reported
+  geometry and retained artifacts. `sw_checkpoint_document` captures a supported live part,
+  and `sw_cleanup_change` submits owned artifacts for guarded cleanup.
 - **Before a write**, explain the intended change and name its targets and output folder. Prefer
   a new output folder. Supply the declared effect and use the tray for any required approval.
   A supported packaged dry run takes a backup and verifies an empty diff.
