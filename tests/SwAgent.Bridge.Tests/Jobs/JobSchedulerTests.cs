@@ -292,12 +292,56 @@ public sealed class JobSchedulerTests : IDisposable
         _port.WriteRun = _ => Task.FromResult(true);
         using var scheduler = Scheduler();
         var job = scheduler.Submit(Request());
+        _port.Phase(job.Id, JobPhase.Compiling);
+        _port.Phase(job.Id, JobPhase.Running);
+        var pending = job.Receipt(SlotId.User, null, DateTimeOffset.UtcNow);
+        Assert.False(pending.WorkerDispatched);
+        Assert.Null(pending.ExecutionMs);
+        Assert.Equal("pending", pending.Outcome);
+
         _port.Result(ResultMessage.Failure(job.Id, new JobError(ErrorCode.SwBusy, "A recovery is running."), JobTiming.Zero)
             with { ExecutionSkipped = true });
         var receipt = job.Receipt(SlotId.User, null, DateTimeOffset.UtcNow);
         Assert.False(receipt.WorkerDispatched);
         Assert.Null(receipt.ExecutionMs);
         Assert.Equal("sw_busy", receipt.Outcome);
+    }
+
+    [Fact]
+    public void A_compile_failure_without_execution_start_has_no_execution_time()
+    {
+        _port.WriteRun = _ => Task.FromResult(true);
+        using var scheduler = Scheduler();
+        var job = scheduler.Submit(Request());
+        _port.Phase(job.Id, JobPhase.Compiling);
+        _port.Result(ResultMessage.Failure(job.Id, new JobError(ErrorCode.CompileError, "The query did not compile."),
+            new JobTiming(5, 0, 0, 6)));
+
+        var receipt = job.Receipt(SlotId.User, null, DateTimeOffset.UtcNow);
+        Assert.False(receipt.WorkerDispatched);
+        Assert.Null(receipt.ExecutionMs);
+        Assert.Equal("compile_error", receipt.Outcome);
+    }
+
+    [Fact]
+    public void Execution_start_confirms_dispatch_before_the_worker_returns_its_timings()
+    {
+        _port.WriteRun = _ => Task.FromResult(true);
+        using var scheduler = Scheduler();
+        var job = scheduler.Submit(Request());
+        _port.Phase(job.Id, JobPhase.Running);
+        _port.Start(job.Id);
+        var pending = job.Receipt(SlotId.User, null, DateTimeOffset.UtcNow);
+        Assert.True(pending.WorkerDispatched);
+        Assert.NotNull(pending.ExecutionMs);
+        Assert.Equal("pending", pending.Outcome);
+
+        _port.Result(Rows(job.Id));
+        var receipt = job.Receipt(SlotId.User, null, DateTimeOffset.UtcNow);
+        Assert.True(receipt.WorkerDispatched);
+        Assert.Equal(12L, receipt.ExecutionMs);
+        Assert.Equal(10L, receipt.WorkerRunMs);
+        Assert.Equal("succeeded", receipt.Outcome);
     }
 
     [Theory]

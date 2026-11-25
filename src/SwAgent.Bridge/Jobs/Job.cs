@@ -203,7 +203,7 @@ internal sealed class Job
         return new(Id.Value, slot.Value, changeStage,
             QueueJobReceipt.Elapsed(CreatedAt, receipt.Accepted ?? end),
             receipt.Accepted is { } accepted ? receipt.Timing?.TotalMs ?? QueueJobReceipt.Elapsed(accepted, end) : null,
-            receipt.Timing?.RunMs, receipt.Outcome is not null ? receipt.Dispatched : receipt.Dispatched ?? (_sendAttempted ? null : false),
+            receipt.Timing?.RunMs, receipt.Outcome is not null ? receipt.Dispatched : receipt.Dispatched ?? false,
             pending ? "pending" : receipt.Outcome ?? "pending");
     }
 
@@ -219,20 +219,12 @@ internal sealed class Job
 
     internal void MarkWorkerFinished(DateTimeOffset now, ResultMessage result)
     {
-        if (result.ExecutionSkipped)
-        {
-            _queueState = _queueState with { Accepted = null, Ended = now, Dispatched = false };
-            return;
-        }
-        // Legacy workers do not distinguish a refusal before execution from a fast runner failure.
-        if (_queueState.Accepted is null && result.Timing == JobTiming.Zero &&
-            result.Error?.Code is ErrorCode.SwBusy or ErrorCode.Cancelled)
-        {
-            _queueState = _queueState with { Ended = now };
-            return;
-        }
-        ConfirmDispatch(now);
-        _queueState = _queueState with { Ended = now, Timing = result.Timing };
+        // The bridge requests an explicit start for each job. Runner results can carry compile
+        // timings even when the job did not enter the STA.
+        var receipt = _queueState;
+        _queueState = result.ExecutionSkipped || receipt.Accepted is null
+            ? receipt with { Accepted = null, Ended = now, Dispatched = false }
+            : receipt with { Ended = now, Timing = result.Timing };
     }
 
     public bool IsVerifying => Stage is JobStage.Verifying or JobStage.Compensating ||

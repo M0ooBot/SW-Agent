@@ -374,7 +374,6 @@ internal sealed class JobScheduler : IDisposable
             {
                 var running = _running!;
                 var now = _time.GetUtcNow();
-                running.ConfirmDispatch(now); // the worker can reply before the send continuation resumes
                 running.EnterPhase(message.Phase, now, message.CallbackError);
             }
         }
@@ -396,10 +395,7 @@ internal sealed class JobScheduler : IDisposable
         lock (_gate)
         {
             if (_running is { } job && job.Id == message.JobId && !job.IsDone)
-            {
-                job.ConfirmDispatch(_time.GetUtcNow());
                 job.AddProgressLine(message.Line);
-            }
         }
     }
 
@@ -408,10 +404,7 @@ internal sealed class JobScheduler : IDisposable
         lock (_gate)
         {
             if (_running is { Request.Kind: JobKind.Snippet } job && job.Id == message.JobId && !job.IsDone)
-            {
-                job.ConfirmDispatch(_time.GetUtcNow());
                 job.AddFinding(message.Finding);
-            }
         }
     }
 

@@ -734,6 +734,59 @@ public sealed class WorkerHostTests : IAsyncDisposable
         await ShutdownAsync();
     }
 
+    [Fact]
+    public async Task A_replay_started_after_the_pipe_precheck_refuses_the_query_before_execution()
+    {
+        using var queries = new QueryCache(Query.Queries.Compiler);
+        var replayer = new FakeReplayer(hasEntries: true, ReplayOutcome.Done);
+        var dialogs = new FakeDialogs();
+        dialogs.Show("Save changes?");
+        using var attaching = new ManualResetEventSlim(false);
+        using var releaseAttach = new ManualResetEventSlim(false);
+        replayer.OnHasEntries = () =>
+        {
+            attaching.Set();
+            releaseAttach.Wait(Generous);
+        };
+
+        await StartAsync(queries: queries, replayer: replayer, dialogs: dialogs);
+        Assert.Equal(ConnectionState.NoSolidWorks, Assert.IsType<ReadyMessage>(await ReceiveAsync()).State);
+
+        var run = new RunMessage(JobId.New(), JobKind.Query, JsonSerializer.SerializeToElement(new { code = "6 * 7" }),
+            CallerInfo.Windows, new JobDeadlines(30_000, 600_000)) { ReportExecutionStart = true };
+        var seen = new List<IpcMessage>();
+        _finder.Next(FakeFinder.Instance());
+        try
+        {
+            // Hold the attach's journal check on the STA while the job passes the worker-side
+            // pre-check and compiles. The attach starts its dialog-held replay ahead of the job.
+            Assert.True(attaching.Wait(Generous, Ct));
+            await SendAsync(run);
+            while (true)
+            {
+                var message = await ReceiveAsync();
+                seen.Add(message);
+                if (message is PhaseMessage { Phase: JobPhase.Running } phase && phase.JobId == run.JobId)
+                    break;
+                Assert.False(message is ResultMessage earlyResult && earlyResult.JobId == run.JobId, "The query finished before reaching the STA gate.");
+            }
+        }
+        finally
+        {
+            releaseAttach.Set();
+        }
+
+        while (seen[^1] is not ResultMessage result || result.JobId != run.JobId)
+            seen.Add(await ReceiveAsync());
+        var refused = Assert.IsType<ResultMessage>(seen[^1]);
+        Assert.Equal((ErrorCode.SwBusy, JobRunner.ReplayRunningMessage), (refused.Error?.Code, refused.Error?.Message));
+        Assert.True(refused.ExecutionSkipped);
+        Assert.Equal(JobTiming.Zero, refused.Timing);
+        Assert.DoesNotContain(seen, message => message is RunStartedMessage started && started.JobId == run.JobId);
+        Assert.Equal(0, replayer.Replays);
+        await ShutdownAsync();
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -742,18 +795,27 @@ public sealed class WorkerHostTests : IAsyncDisposable
         _finder.Next(FakeFinder.Instance(4242));
         await StartAsync();
         await AttachedReadyAsync();
-        var run = Tool("count") with { ReportExecutionStart = optIn };
+        var run = Tool("sleep_400") with { ReportExecutionStart = optIn };
         await SendAsync(run);
 
+        var running = false;
         var started = false;
         while (true)
         {
             var message = await ReceiveAsync();
+            if (message is PhaseMessage { Phase: JobPhase.Running } phase && phase.JobId == run.JobId)
+                running = true;
             if (message is RunStartedMessage acknowledgment && acknowledgment.JobId == run.JobId)
+            {
+                Assert.True(running);
+                Assert.False(started);
                 started = true;
+            }
             if (message is ResultMessage result && result.JobId == run.JobId)
             {
                 Assert.True(result.Ok);
+                Assert.False(result.ExecutionSkipped);
+                Assert.True(result.Timing.RunMs > 0);
                 Assert.Equal(optIn, started);
                 break;
             }

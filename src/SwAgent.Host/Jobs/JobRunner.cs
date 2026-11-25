@@ -1115,10 +1115,10 @@ internal sealed partial class JobRunner(JobRunnerServices services)
     private async Task<ResultMessage> RunOnStaAsync(RunMessage run, Stopwatch total, Func<Outcome> execute)
     {
         services.Send(new PhaseMessage(run.JobId, JobPhase.Running));
-        var outcome = await OnStaAsync(execute).ConfigureAwait(false);
+        var outcome = await OnStaAsync(run, execute).ConfigureAwait(false);
         ReportLost(outcome);
         if (outcome.Error is { } error)
-            return Failed(run, error, outcome.Timing(0, 0, total.ElapsedMilliseconds));
+            return FailedOnSta(run, outcome, error, 0, total.ElapsedMilliseconds);
 
         services.Send(new PhaseMessage(run.JobId, JobPhase.Serialising));
         var serialise = Stopwatch.StartNew();
@@ -1698,12 +1698,12 @@ internal sealed partial class JobRunner(JobRunnerServices services)
             if (!isScript)
                 services.Send(new PhaseMessage(run.JobId, JobPhase.Running));
             var query = compiled.Query;
-            outcome = await OnStaAsync(() => request is null ? ExecuteQuery(run, query, observeDocument, findings, cancel) :
+            outcome = await OnStaAsync(run, () => request is null ? ExecuteQuery(run, query, observeDocument, findings, cancel) :
                 ExecuteVerifiedScript(run, request, query, findings, cancel)).ConfigureAwait(false);
         }
         ReportLost(outcome);
         if (outcome.Error is { } error)
-            return Failed(run, error, outcome.Timing(compileMs, outcome.SerialiseMs, total.ElapsedMilliseconds));
+            return FailedOnSta(run, outcome, error, compileMs, total.ElapsedMilliseconds);
 
         var timing = outcome.Timing(compileMs, outcome.SerialiseMs, total.ElapsedMilliseconds);
         if (isScript)
@@ -1980,14 +1980,16 @@ internal sealed partial class JobRunner(JobRunnerServices services)
     private bool Lost(AttachedInstance? instance, Exception ex) =>
         instance is not null && (ComErrors.IsDisconnect(ex) || !ReferenceEquals(services.Connection.Instance, instance));
 
-    private async Task<Outcome> OnStaAsync(Func<Outcome> execute)
+    private async Task<Outcome> OnStaAsync(RunMessage run, Func<Outcome> execute)
     {
         try
         {
             return await services.Sta.RunAsync(() =>
             {
                 if (services.ReplayRunning?.Invoke() == true)
-                    return Outcome.Failed(new JobError(ErrorCode.SwBusy, ReplayRunningMessage), 0);
+                    return Outcome.Failed(new JobError(ErrorCode.SwBusy, ReplayRunningMessage), 0) with { ExecutionSkipped = true };
+                if (run.ReportExecutionStart)
+                    services.Send(new RunStartedMessage(run.JobId));
                 using var measurements = new KitMeasurements();
                 var outcome = execute();
                 return outcome with { SlowMember = measurements.SlowMember, SlowMemberMs = measurements.SlowMemberMs };
@@ -2004,6 +2006,10 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         if (outcome.LostInstance is { } lost)
             services.Connection.ReportLost(lost, "a call failed with a disconnect error");
     }
+
+    private ResultMessage FailedOnSta(RunMessage run, Outcome outcome, JobError error, long compileMs, long totalMs) =>
+        Failed(run, error, outcome.ExecutionSkipped ? JobTiming.Zero : outcome.Timing(compileMs, outcome.SerialiseMs, totalMs))
+            with { ExecutionSkipped = outcome.ExecutionSkipped };
 
     private ResultMessage Failed(RunMessage run, JobError error, JobTiming timing)
     {
@@ -2037,6 +2043,7 @@ internal sealed partial class JobRunner(JobRunnerServices services)
     private sealed record Outcome(JsonNode? Value, JobError? Error, long RunMs, long SerialiseMs, AttachedInstance? LostInstance,
         MeasurementState? Measurement = null)
     {
+        public bool ExecutionSkipped { get; init; }
         public string? SlowMember { get; init; }
         public long? SlowMemberMs { get; init; }
 

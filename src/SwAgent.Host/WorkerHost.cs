@@ -526,7 +526,7 @@ internal sealed class WorkerHost
         try
         {
             result = await AfterSelectionAsync(run, job, selecting).ConfigureAwait(false) ?? await RunJobCoreAsync(run, job).ConfigureAwait(false);
-            if (run.Tool == WriteActRequest.Tool && result.Error is not null)
+            if (run.Tool == WriteActRequest.Tool && result.Error is not null && !result.ExecutionSkipped)
             {
                 await _services.Sta.RunAsync(() =>
                 {
@@ -589,8 +589,6 @@ internal sealed class WorkerHost
 
     private Task<ResultMessage> RunJobCoreAsync(RunMessage run, ActiveJob job)
     {
-        if (run.ReportExecutionStart)
-            Post(new RunStartedMessage(run.JobId));
         var runner = new JobRunner(new JobRunnerServices(
             _services.Sta, _services.Connection, _services.States.For, _services.Tools, _services.Log, _services.Time, _services.DataRoot, Post, _services.TestDelayOpen)
         {
