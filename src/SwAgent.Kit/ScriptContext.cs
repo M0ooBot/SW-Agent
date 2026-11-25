@@ -48,7 +48,7 @@ public sealed class ScriptContext
     /// <summary>When true, write nothing: log what would happen.</summary>
     public bool DryRun { get; }
 
-    /// <summary>For a script declaring <c>newDocument</c>: the document the worker created for the call; otherwise null.</summary>
+    /// <summary>The worker-created document or the negotiated route's exact live or private part, when one is supplied.</summary>
     public ModelDoc2? Document { get; }
 
     /// <summary>

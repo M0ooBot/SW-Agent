@@ -16,7 +16,7 @@ param(
     [Parameter(Mandatory)][ValidateScript({ $_ -cmatch '^c_[A-Z0-9]{26}$' })][string]$ChangeId,
     [Parameter(Mandatory)][ValidatePattern('^[A-Za-z][A-Za-z ]{0,39}$')][string]$Action,
     [Parameter(Mandatory)][string]$Destination,
-    [ValidateSet('assembly', 'drawing')][string]$DocumentKind,
+    [ValidateSet('assembly', 'drawing', 'part')][string]$DocumentKind,
     [string]$PriorChangeId,
     [string]$PriorProof,
     [ValidateRange(1, 60)][int]$TimeoutSeconds = 15,
@@ -26,7 +26,13 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $createdDocument = $PSBoundParameters.ContainsKey('DocumentKind')
-if ($createdDocument) {
+if ($DocumentKind -ceq 'part') {
+    if ($Destination -match '[\x00-\x1f/\\:]' -or $Destination.Length -gt 512 -or
+        $PriorChangeId -cnotmatch '^c_[A-Z0-9]{26}$' -or
+        $PriorProof -cnotmatch '^artifact:[0-9a-f]{32}$' -or $Action -cne 'Close') {
+        throw 'Supply the exact disposable part title, prior change and owned artifact reference.'
+    }
+} elseif ($createdDocument) {
     if ($Destination -match '[\x00-\x1f/\\:]' -or $Destination.Length -gt 512 -or
         $PriorChangeId -cnotmatch '^c_[A-Z0-9]{26}$' -or
         ($Action -ceq 'Close' -and $PriorProof -cnotmatch '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$') -or
@@ -129,6 +135,16 @@ $destination64 = [Convert]::ToBase64String($utf8.GetBytes($Destination))
 $expectedBridge = $null
 $sawUnarmed = $false
 
+function Read-BridgeJson([string]$Path) {
+    $share = [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
+    $stream = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, $share)
+    try {
+        $text = [IO.StreamReader]::new($stream)
+        try { ConvertFrom-Json -InputObject $text.ReadToEnd() }
+        finally { $text.Dispose() }
+    } finally { $stream.Dispose() }
+}
+
 function Send-Line($Pipe, [string]$Line) {
     $bytes = $utf8.GetBytes($Line + "`n")
     $Pipe.Write($bytes, 0, $bytes.Length)
@@ -162,7 +178,7 @@ while ($clock.Elapsed.TotalSeconds -lt $TimeoutSeconds) {
         $reader = [IO.StreamReader]::new($pipe)
         if (!(Receive-Reply $reader).ok) { throw 'The isolated bridge refused the Debug test role.' }
 
-        $status = Get-Content -LiteralPath (Join-Path $data 'status.json') -Raw | ConvertFrom-Json
+        $status = Read-BridgeJson (Join-Path $data 'status.json')
         $solidWorks = Get-Process -Id $SolidWorksProcessId
         if ($status.bridge.pid -ne $bridgePid -or ([DateTimeOffset]$status.bridge.start).UtcDateTime.Ticks -ne $bridgeStart -or
             $status.solidWorks.pid -ne $SolidWorksProcessId -or $solidWorks.ProcessName -ne 'SLDWORKS' -or
@@ -170,7 +186,7 @@ while ($clock.Elapsed.TotalSeconds -lt $TimeoutSeconds) {
             throw 'The isolated bridge or SolidWorks generation did not match.'
         }
 
-        $record = Get-Content -LiteralPath $recordPath -Raw | ConvertFrom-Json
+        $record = Read-BridgeJson $recordPath
         $planHash = [string]$record.approval.planHash
         $nonce = [string]$record.approval.nonce
         if ($record.id -cne $ChangeId -or $record.stages[-1].stage -cne 'confirming' -or
@@ -182,9 +198,21 @@ while ($clock.Elapsed.TotalSeconds -lt $TimeoutSeconds) {
         }
 
         $documentProof = ''
-        if ($createdDocument) {
+        if ($DocumentKind -ceq 'part') {
+            $plan = $record.approval.plan
+            $prior = Read-BridgeJson (Join-Path $data "changes\$PriorChangeId.json")
+            $owned = @($prior.report.artifacts | Where-Object { $_.artifactRef -ceq $PriorProof }) +
+                @($prior.report.findings | Where-Object { $_.kind -ceq 'artifactRetained' -and $_.path -ceq $PriorProof })
+            if ($record.tool -cne 'sw_cleanup_change' -or $plan.artifact.document.title -cne $Destination -or
+                $plan.artifact.document.path -or $plan.request.priorChangeId -cne $PriorChangeId -or
+                $plan.artifact.changeId -cne $PriorChangeId -or $plan.artifact.artifactRef -cne $PriorProof -or
+                $prior.id -cne $PriorChangeId -or $prior.stages[-1].stage -cne 'done' -or !$owned.Count) {
+                throw 'The owned disposable part does not match the pending cleanup review.'
+            }
+            $documentProof = " $DocumentKind $PriorChangeId $PriorProof"
+        } elseif ($createdDocument) {
             $plan = $record.approval.createdPartPlan
-            $prior = Get-Content -LiteralPath (Join-Path $data "changes\$PriorChangeId.json") -Raw | ConvertFrom-Json
+            $prior = Read-BridgeJson (Join-Path $data "changes\$PriorChangeId.json")
             $proof = if ($Action -ceq 'Close') { $plan.scope.priorLease } else { $plan.scope.priorManifestHash }
             $priorProofField = if ($Action -ceq 'Close') { $prior.report.lease } else { $prior.report.manifestSha256 }
             if (!$plan -or $plan.scope.kind -cne $DocumentKind -or $plan.title -cne $Destination -or

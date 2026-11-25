@@ -60,6 +60,30 @@ public sealed class ChangeHistoryTests
     }
 
     [Fact]
+    public async Task External_reader_without_delete_sharing_does_not_wedge_an_approval()
+    {
+        using var folder = new TempFolder();
+        var history = new ChangeHistory(folder.Path, TimeProvider.System);
+        Assert.True(history.TryAdmit(new ChangeOwner("owner", "test agent"), new ChangeInstance(4242, DateTimeOffset.UtcNow),
+            "sw_run_snippet", "Fixture write", JsonSerializer.SerializeToElement(new { }), out var admitted));
+        history.Advance(admitted.Id, ChangeStage.Queued, ChangeStage.Preflight);
+        var path = Path.Combine(folder.Path, admitted.Id + ".json");
+        using var reader = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var confirming = Task.Run(() =>
+        {
+            ready.SetResult();
+            return history.Advance(admitted.Id, ChangeStage.Preflight, ChangeStage.Confirming,
+                approval: JsonSerializer.SerializeToElement(new { planHash = "test" }));
+        }, TestContext.Current.CancellationToken);
+        await ready.Task;
+        await Task.Delay(70, TestContext.Current.CancellationToken);
+        reader.Dispose();
+        Assert.Equal(ChangeStage.Confirming, (await confirming).Stage);
+        Assert.Equal("confirming", history.SlotStatus?.Stage);
+    }
+
+    [Fact]
     public async Task Concurrent_polling_and_history_reads_do_not_block_durable_recovery_updates()
     {
         using var folder = new TempFolder();

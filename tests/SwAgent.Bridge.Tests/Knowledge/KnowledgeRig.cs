@@ -50,10 +50,11 @@ internal sealed class KnowledgeRig : IAsyncDisposable
     public UpdateCache Cache => UpdateCache.Read(Root.KnowledgeUpdatePath, Log);
 
     /// <summary>A rig; with <paramref name="installPinned"/> the pinned package is installed through the updater first.</summary>
-    public static async Task<KnowledgeRig> StartAsync(bool installPinned = true, Func<KnowledgeUpdaterOptions, KnowledgeUpdaterOptions>? shape = null, TestPackageBuilder? pinned = null, string? instance = null)
+    public static async Task<KnowledgeRig> StartAsync(bool installPinned = true, Func<KnowledgeUpdaterOptions, KnowledgeUpdaterOptions>? shape = null,
+        TestPackageBuilder? pinned = null, string? instance = null, TimeProvider? time = null)
     {
         var rig = new KnowledgeRig(FakeKnowledgeFeed.Start(), pinned ?? TestPackageBuilder.Standard("2.0.0"), instance);
-        rig.NewUpdater(shape);
+        rig.NewUpdater(shape, time: time);
         if (installPinned)
         {
             var outcome = await rig.Updater.InstallPinnedAsync(TestContext.Current.CancellationToken);
@@ -63,7 +64,8 @@ internal sealed class KnowledgeRig : IAsyncDisposable
     }
 
     /// <summary>Replaces the updater, with other options; with <paramref name="newProcess"/> its lookups too, as a bridge started again has nothing loaded.</summary>
-    public KnowledgeUpdater NewUpdater(Func<KnowledgeUpdaterOptions, KnowledgeUpdaterOptions>? shape = null, bool newProcess = false)
+    public KnowledgeUpdater NewUpdater(Func<KnowledgeUpdaterOptions, KnowledgeUpdaterOptions>? shape = null, bool newProcess = false,
+        TimeProvider? time = null)
     {
         if (Updater is not null)
             Task.Run(async () => await Updater.DisposeAsync()).GetAwaiter().GetResult();
@@ -72,7 +74,7 @@ internal sealed class KnowledgeRig : IAsyncDisposable
             Service.Dispose();
             Service = new KnowledgeService(Root, null);
         }
-        Updater = new KnowledgeUpdater(Root, (shape ?? (o => o))(Options), Service, Log, TimeProvider.System);
+        Updater = new KnowledgeUpdater(Root, (shape ?? (o => o))(Options), Service, Log, time ?? TimeProvider.System);
         Updater.Notice += Notices.Enqueue;
         return Updater;
     }

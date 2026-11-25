@@ -217,7 +217,7 @@ public sealed class PackagedExportTests
             @params = new { targets = new[] { Source }, dimension = "D1@Boss-Extrude1", metres = 0.025 },
         });
         Assert.True(error);
-        Assert.Equal("bridge_unavailable", result["error"]!["code"]!.GetValue<string>());
+        Assert.Equal("preflight_failed", result["error"]!["code"]!.GetValue<string>());
         Assert.Null(bridge.Host.Changes.SlotStatus);
     }
 
@@ -301,7 +301,7 @@ public sealed class PackagedExportTests
         var (refusal, error) = await client.CallAsync(VerifiedScriptRequest.PackageTool,
             new { id = Script, @params = Args, dryRun = fault == "dry-run" });
         Assert.True(error, refusal.ToJsonString());
-        Assert.Equal(fault switch { "worker" => "bridge_unavailable", "code" => "preflight_failed", _ => "invalid_argument" },
+        Assert.Equal(fault is "worker" or "code" ? "preflight_failed" : "invalid_argument",
             refusal["error"]!["code"]!.GetValue<string>());
         Assert.Empty(bridge.Host.Changes.Recent(10));
     }

@@ -84,9 +84,11 @@ internal sealed class StepOutputBackup : IDisposable
         }
     }
 
-    internal IReadOnlyList<JobFinding> FindChanges(CancellationToken cancel)
+    internal IReadOnlyList<JobFinding> FindChanges(CancellationToken cancel, string? verifiedNativeLock = null)
     {
-        var actual = StepOutputInventory.Read(_output, _protectedFiles, cancel, _selected, _recursive, _includeFile)
+        var include = verifiedNativeLock is null ? _includeFile :
+            path => !PathIdentity.Comparer.Equals(Path.GetRelativePath(_output.Path, path), verifiedNativeLock) && _includeFile?.Invoke(path) != false;
+        var actual = StepOutputInventory.Read(_output, _protectedFiles, cancel, _selected, _recursive, include)
             .ToDictionary(entry => entry.RelativePath, PathIdentity.Comparer);
         var findings = new List<JobFinding>();
         foreach (var expected in _siblings)
@@ -123,14 +125,14 @@ internal sealed class StepOutputBackup : IDisposable
     }
 
     internal static void Check(StepOutputBackup? tree, string root, string selected, bool present, bool requireApproved,
-        Action<JobFinding> report, CancellationToken cancel)
+        Action<JobFinding> report, CancellationToken cancel, string? verifiedNativeLock = null)
     {
         if (tree is null)
         {
             ClosedStepAct.RequireOutputTree(root, selected, present);
             return;
         }
-        ReportChanges(tree.FindChanges(cancel), requireApproved, report);
+        ReportChanges(tree.FindChanges(cancel, verifiedNativeLock), requireApproved, report);
     }
 
     private static void ReportChanges(IEnumerable<JobFinding> findings, bool requireApproved, Action<JobFinding> report)

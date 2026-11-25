@@ -36,7 +36,7 @@ public sealed class WriteUndoTests
             @params = new { fileName = "new.SLDPRT", overwrite = true },
         });
         Assert.True(error);
-        Assert.Equal("bridge_unavailable", (string?)report["error"]?["code"]);
+        Assert.Equal("preflight_failed", (string?)report["error"]?["code"]);
         Assert.Null(report["pending"]);
         Assert.Null(bridge.Host.Changes.SlotStatus);
     }

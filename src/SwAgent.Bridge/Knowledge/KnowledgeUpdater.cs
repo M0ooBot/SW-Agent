@@ -279,7 +279,8 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
     /// <returns>How it ended.</returns>
     public async Task<KnowledgeOutcome> CheckAsync(bool fromTray, CancellationToken cancellationToken = default)
     {
-        var outcome = await RunAsync("check", CheckCoreAsync, cancellationToken, scheduled: !fromTray).ConfigureAwait(false);
+        var outcome = await RunAsync("check", (repair, cancel) => CheckCoreAsync(repair, scheduled: !fromTray, cancel),
+            cancellationToken, scheduled: !fromTray).ConfigureAwait(false);
         _log.Event("knowledge.checked", $"{(fromTray ? "asked" : "scheduled")}: {outcome.Text}");
         Reschedule(atStart: false);
         return outcome;
@@ -795,7 +796,7 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
     }
 
     // SPEC/03 §13.2-§13.3.
-    private async Task<KnowledgeOutcome> CheckCoreAsync(RepairOutcome repair, CancellationToken cancel)
+    private async Task<KnowledgeOutcome> CheckCoreAsync(RepairOutcome repair, bool scheduled, CancellationToken cancel)
     {
         if (_options.Source is not { } source)
             return new KnowledgeOutcome(KnowledgeOutcomeKind.NoSource, "this test instance has no update source (a Debug bridge checks only with --test-knowledge-feed)");
@@ -803,6 +804,10 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
             return await PinnedCoreAsync(cancel).ConfigureAwait(false);
 
         var cache = UpdateCache.Read(_root.KnowledgeUpdatePath, _log);
+        var now = _time.GetUtcNow();
+        // A callback queued before a reschedule can run after another check refreshed the cache.
+        if (scheduled && cache.RetryAfter is null && NextCheck(cache, needsPinned: false, now, atStart: false, _options) > now)
+            return new KnowledgeOutcome(KnowledgeOutcomeKind.NothingToDo, "the next scheduled release check is not due yet");
         using var client = new ReleaseClient(source, _options.Http(), _options.BridgeVersion);
         LatestAnswer answer;
         try

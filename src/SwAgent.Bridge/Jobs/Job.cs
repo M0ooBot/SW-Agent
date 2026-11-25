@@ -3,6 +3,8 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using SwAgent.Bridge.Tools;
 using SwAgent.Bridge.Watchdog;
+using SwAgent.Core;
+using SwAgent.Core.Errors;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Jobs;
 using SwAgent.Core.Paths;
@@ -127,13 +129,21 @@ internal sealed class Job
 
     private readonly Action<ToolResult>? _onCompleted;
     private int _observedTiming;
+    private readonly SlotId? _completionReceiptSlot;
+    private volatile QueueState _queueState = new(null, null, null, null, null);
+    private volatile bool _sendAttempted;
 
-    public Job(JobId id, JobRequest request, DateTimeOffset createdAt, Action<ToolResult>? onCompleted = null)
+    private sealed record QueueState(DateTimeOffset? Accepted, DateTimeOffset? Ended, JobTiming? Timing,
+        string? Outcome, bool? Dispatched);
+
+    public Job(JobId id, JobRequest request, DateTimeOffset createdAt, Action<ToolResult>? onCompleted = null,
+        SlotId? completionReceiptSlot = null)
     {
         Id = id;
         Request = request;
         CreatedAt = createdAt;
         _onCompleted = onCompleted;
+        _completionReceiptSlot = completionReceiptSlot;
     }
 
     public JobId Id { get; }
@@ -186,6 +196,45 @@ internal sealed class Job
     /// <summary>The time the job waited before it went to the worker.</summary>
     public TimeSpan QueueWait => (DispatchedAt ?? FinishedAt ?? CreatedAt) - CreatedAt;
 
+    internal QueueJobReceipt Receipt(SlotId slot, string? changeStage, DateTimeOffset now, bool pending = false)
+    {
+        var receipt = _queueState;
+        var end = receipt.Ended ?? now;
+        return new(Id.Value, slot.Value, changeStage,
+            QueueJobReceipt.Elapsed(CreatedAt, receipt.Accepted ?? end),
+            receipt.Accepted is { } accepted ? receipt.Timing?.TotalMs ?? QueueJobReceipt.Elapsed(accepted, end) : null,
+            receipt.Timing?.RunMs, receipt.Outcome is not null ? receipt.Dispatched : receipt.Dispatched ?? (_sendAttempted ? null : false),
+            pending ? "pending" : receipt.Outcome ?? "pending");
+    }
+
+    internal bool SendAttempted => _sendAttempted;
+
+    internal void MarkSendAttempted() => _sendAttempted = true;
+
+    internal void ConfirmDispatch(DateTimeOffset now)
+    {
+        if (_queueState is { Accepted: null, Ended: null } receipt)
+            _queueState = receipt with { Accepted = now, Dispatched = true };
+    }
+
+    internal void MarkWorkerFinished(DateTimeOffset now, ResultMessage result)
+    {
+        if (result.ExecutionSkipped)
+        {
+            _queueState = _queueState with { Accepted = null, Ended = now, Dispatched = false };
+            return;
+        }
+        // Legacy workers do not distinguish a refusal before execution from a fast runner failure.
+        if (_queueState.Accepted is null && result.Timing == JobTiming.Zero &&
+            result.Error?.Code is ErrorCode.SwBusy or ErrorCode.Cancelled)
+        {
+            _queueState = _queueState with { Ended = now };
+            return;
+        }
+        ConfirmDispatch(now);
+        _queueState = _queueState with { Ended = now, Timing = result.Timing };
+    }
+
     public bool IsVerifying => Stage is JobStage.Verifying or JobStage.Compensating ||
         (IsHeld && _stageBeforeHold is JobStage.Verifying or JobStage.Compensating);
 
@@ -208,7 +257,8 @@ internal sealed class Job
         Request.Payload,
         Request.Caller,
         Request.Deadlines,
-        Request.Kind == JobKind.Tool ? Request.Tool : null);
+        Request.Kind == JobKind.Tool ? Request.Tool : null)
+        { ReportExecutionStart = true };
 
     internal void MarkDispatched(DateTimeOffset now)
     {
@@ -225,6 +275,7 @@ internal sealed class Job
     internal void MarkRequeued()
     {
         DispatchedAt = null;
+        _sendAttempted = false;
         _computeSince = null;
         _computeMs = 0;
         _snippetPhaseSince = null;
@@ -417,10 +468,19 @@ internal sealed class Job
 
     internal void Complete(ToolResult result, JobTiming? timing, DateTimeOffset now)
     {
-        _onCompleted?.Invoke(result);
         Result = result;
         Timing = timing;
         FinishedAt = now;
+        var receipt = _queueState;
+        _queueState = receipt with
+        {
+            Ended = receipt.Ended ?? now,
+            Outcome = result.Error?.ToWire() ?? "succeeded",
+            Dispatched = receipt.Dispatched ?? (_sendAttempted ? null : false),
+        };
+        _onCompleted?.Invoke(_completionReceiptSlot is { } slot
+            ? result.WithField(QueueJobReceipt.Field, Receipt(slot, null, now).ToJson())
+            : result);
         SetStage(JobStage.Done);
     }
 

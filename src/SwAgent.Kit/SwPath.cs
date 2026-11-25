@@ -38,7 +38,8 @@ public sealed class SwPath : IEquatable<SwPath>
     /// <summary>The absolute Windows path (normalised: backslashes, upper-case drive letter, no <c>.</c> or <c>..</c>).</summary>
     public string WindowsPath { get; }
 
-    internal bool IsDocumentIdentity => WindowsPath.StartsWith("doc:", StringComparison.OrdinalIgnoreCase);
+    internal bool IsDocumentIdentity => WindowsPath.StartsWith("doc:", StringComparison.OrdinalIgnoreCase) ||
+        WindowsPath.StartsWith("document:", StringComparison.Ordinal);
 
     /// <summary>The file or folder name, with its extension: <c>bracket.SLDPRT</c>.</summary>
     public string Name => System.IO.Path.GetFileName(WindowsPath);
@@ -78,7 +79,9 @@ public sealed class SwPath : IEquatable<SwPath>
     {
         ArgumentNullException.ThrowIfNull(path);
         ArgumentNullException.ThrowIfNull(caller);
-        if (KitRuntime.Current is IScopedKitRuntime && path.StartsWith("doc:", StringComparison.OrdinalIgnoreCase))
+        var runtime = KitRuntime.Current;
+        if (runtime is IScopedKitRuntime && path.StartsWith("doc:", StringComparison.OrdinalIgnoreCase) ||
+            runtime is IObservedKitRuntime && path.StartsWith("document:", StringComparison.Ordinal))
             return new SwPath(path);
         try
         {

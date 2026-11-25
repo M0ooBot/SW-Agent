@@ -87,6 +87,20 @@ internal static class JobResults
 
         var value = message.Value!.Value;
         List<(string, JsonNode?)> fields = [];
+        if (job.Request.Kind == JobKind.Query && job.Request.Payload.TryGetProperty("observeDocument", out _))
+        {
+            if (value.ValueKind != JsonValueKind.Object || !value.TryGetProperty("result", out var queryValue) ||
+                !value.TryGetProperty("observation", out var observation) || observation.ValueKind != JsonValueKind.Object ||
+                !observation.TryGetProperty("stateToken", out var token) || token.ValueKind != JsonValueKind.String ||
+                string.IsNullOrWhiteSpace(token.GetString()))
+                return ToolResult.Failure(ErrorCode.QueryFailed, "The worker did not return a complete document state observation.");
+            var evidence = JsonNode.Parse(observation.GetRawText())!.AsObject();
+            if (evidence["path"] is JsonValue pathValue && pathValue.TryGetValue<string>(out var documentPath) &&
+                !string.IsNullOrEmpty(documentPath))
+                evidence["path"] = FindingIdentity(documentPath, job.Request.Caller, drives);
+            fields.Add(("observation", evidence));
+            value = queryValue;
+        }
         string summary;
         var toolSummary = job.Request.Kind == JobKind.Tool && value.ValueKind == JsonValueKind.Object
             ? ToolSummary(job.Request.Tool, value) : null;
@@ -95,7 +109,7 @@ internal static class JobResults
             summary = OneLine(toolSummary);
             foreach (var property in value.EnumerateObject())
             {
-                if (property.Name is not ("summary" or "ok" or "error" or "truncated" or "fullResultPath" or "findings"))
+                if (property.Name is not ("summary" or "ok" or "error" or "truncated" or "fullResultPath" or "findings" or QueueJobReceipt.Field))
                     fields.Add((property.Name, JsonNode.Parse(property.Value.GetRawText())));
             }
         }
@@ -127,9 +141,15 @@ internal static class JobResults
         // Private STEP operations can return raw receipts from workers that omit a summary.
         return tool switch
         {
+            AgentWriteRequest.Tool => "Inspected the negotiated write scope.",
+            AgentWriteActRequest.Tool => "The negotiated write worker reported an outcome.",
+            AgentDocumentTools.Describe => "Observed the live document.",
+            AgentDocumentTools.Checkpoint => "Captured a checked live document copy.",
+            AgentDocumentTools.CleanupPreflight => "Inspected the owned artifact.",
+            AgentDocumentTools.CleanupAct => "The artifact cleanup worker reported an outcome.",
             WriteActRequest.Tool => "Verified the STEP export.",
             WriteRestoreRequest.Tool => "Verified the STEP restore.",
-            WriteRecoveryRequest.Tool => "Inspected the interrupted STEP change.",
+            WriteRecoveryRequest.Tool => "Inspected the interrupted file change.",
             ConfigurationSplitRecovery.Tool => "Inspected the interrupted configuration split.",
             PackageDryRunActRequest.Tool => "Verified the packaged dry run.",
             StudyCapturePreflightRequest.Tool => "Inspected the native study capture scope.",

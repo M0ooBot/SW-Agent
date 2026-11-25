@@ -105,6 +105,17 @@ public sealed class ResultCutTests : IDisposable
     }
 
     [Fact]
+    public void Cutting_a_large_query_object_preserves_its_document_observation()
+    {
+        var observation = new JsonObject { ["stateToken"] = "state:test", ["configuration"] = "Default" };
+        var result = ToolResult.Success("One large object.", ("value", new JsonObject { ["text"] = new string('y', 30_000) }),
+            ("observation", observation));
+        var cut = Cut().Apply(result, "j_observed", CallerInfo.Windows).ToJson();
+        Assert.True(cut["truncated"]!.GetValue<bool>());
+        Assert.True(JsonNode.DeepEquals(observation, cut["observation"]));
+    }
+
+    [Fact]
     public void Failures_are_never_cut()
     {
         var failure = ToolResult.Failure(ErrorCode.QueryFailed, new string('z', 30_000));

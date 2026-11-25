@@ -33,6 +33,7 @@ internal sealed class FakePort : IWorkerPort
     public ConcurrentQueue<(JobId Id, string What)> Deadlines { get; } = new();
 
     public bool RefuseSends { get; set; }
+    public Func<RunMessage, Task<bool>>? WriteRun { get; set; }
 
     /// <summary>What <see cref="HoldOf"/> answers: the dialog seen and whether it holds the call.</summary>
     public HoldState Hold { get; set; } = HoldState.None;
@@ -52,6 +53,7 @@ internal sealed class FakePort : IWorkerPort
     public event Action? AvailabilityChanged;
 
     public event Action<PhaseMessage>? PhaseReceived;
+    public event Action<RunStartedMessage>? RunStarted;
 
     public event Action<ResultMessage>? ResultReceived;
 
@@ -65,10 +67,14 @@ internal sealed class FakePort : IWorkerPort
         AvailabilityChanged?.Invoke();
     }
 
-    public Task<bool> TrySendAsync(RunMessage run)
+    public Task<bool> TrySendAsync(RunMessage run, Action sending)
     {
         if (RefuseSends || !Availability.Ready)
             return Task.FromResult(false);
+        sending();
+        if (WriteRun is { } write)
+            return write(run);
+        RunStarted?.Invoke(new(run.JobId));
         Sent.Enqueue(run);
         return Task.FromResult(true);
     }
@@ -83,6 +89,8 @@ internal sealed class FakePort : IWorkerPort
 
     public void Phase(JobId id, JobPhase phase, JobError? callbackError = null) =>
         PhaseReceived?.Invoke(new PhaseMessage(id, phase, callbackError));
+
+    public void Start(JobId id) => RunStarted?.Invoke(new(id));
 
     public void Result(ResultMessage result) => ResultReceived?.Invoke(result);
 

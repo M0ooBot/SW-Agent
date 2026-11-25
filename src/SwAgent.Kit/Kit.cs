@@ -90,6 +90,17 @@ public static partial class Kit
     /// <summary>Open document lookups and approved export operations for scripts and snippets.</summary>
     public static class Docs
     {
+        /// <summary>Stage the approved closed edit of <c>ctx.Document</c> for verified native publication.</summary>
+        public static void SaveNativePart(ModelDoc2 document)
+        {
+            ArgumentNullException.ThrowIfNull(document);
+            var runtime = KitRuntime.Required;
+            runtime.Cancel.ThrowIfCancellationRequested();
+            if (runtime is not IAgentNativeSaveRuntime save)
+                throw new InvalidOperationException("The current job does not grant a negotiated closed native save.");
+            save.Save(document);
+        }
+
         /// <summary>Runs a synchronous edit of the approved closed standalone part on the worker's private copy.</summary>
         /// <param name="source">The approved disk path.</param>
         /// <param name="edit">The callback that borrows the editor until it returns.</param>

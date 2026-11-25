@@ -67,6 +67,7 @@ internal static class StatusTool
             ("connection", snapshot.Answer.Connection is { } connection ? SlotAnswer.ToWire(connection) : null),
             ("pinned", snapshot.Pinned is not null),
             ("notResponding", snapshot.NotResponding),
+            ("writeCapabilities", WriteCapabilityStatus.Answer(snapshot)),
         ];
         // SPEC/02 §12.1: the dialog while ModalDialog (holding the running call or recovery); a dialog the user opened otherwise.
         if (snapshot.ModalDialog is { } dialog)

@@ -104,7 +104,7 @@ public sealed class PackagedDryRunTests
         await using var client = await bridge.ConnectAsync();
         var request = new { id = "convert-step", @params = Args, dryRun = true };
         var (missing, _) = await client.CallAsync(VerifiedScriptRequest.PackageTool, request);
-        Assert.Equal("bridge_unavailable", missing["error"]!["code"]!.GetValue<string>());
+        Assert.Equal("preflight_failed", missing["error"]!["code"]!.GetValue<string>());
         var path = Path.Combine(bridge.DataRoot.SkillsVersionDir(KnowledgePin.Compiled.Version.ToString()),
             "scripts", "convert-step", "script.csx");
         var bytes = File.ReadAllBytes(path);

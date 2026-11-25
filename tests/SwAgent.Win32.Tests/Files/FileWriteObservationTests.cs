@@ -66,6 +66,27 @@ public sealed partial class FileWriteObservationTests : IDisposable
     }
 
     [Fact]
+    public void A_post_save_tree_baseline_detects_transient_file_and_namespace_changes()
+    {
+        var path = NewFile("selected.txt");
+        var token = TestContext.Current.CancellationToken;
+        using var writer = OpenWriter(path);
+        long unchanged = -1;
+        Assert.True(SetFileTime(writer.SafeFileHandle, 0, 0, ref unchanged));
+        WriteAndRevert(writer);
+        using var observation = FileWriteObservation.ArmTree([path], [_directory], token);
+        observation.CaptureBaseline(token);
+
+        WriteAndRevert(writer);
+        var transient = NewFile("transient.txt");
+        File.Delete(transient);
+        var findings = observation.Verify(token);
+
+        Assert.Contains(findings, finding => finding.Path == path && finding.Kind == FileObservationFindingKind.OplockBroken);
+        Assert.Contains(findings, finding => finding.Path == _directory && finding.Kind == FileObservationFindingKind.OplockBroken);
+    }
+
+    [Fact]
     public void Write_and_revert_is_seen_at_verify_with_the_original_writer_still_open()
     {
         var path = NewFile("model.txt");
