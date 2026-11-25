@@ -10,7 +10,8 @@ public sealed record RevisionEvidence(string Revision, string Evidence, IReadOnl
 public sealed record RevisionLimit(string Revision, string Reason, string Evidence);
 
 /// <summary>The revision policy and evidence for one write capability.</summary>
-public sealed record RevisionPolicy(bool Open, IReadOnlyList<RevisionEvidence> Verified, IReadOnlyList<RevisionLimit> KnownLimits);
+public sealed record RevisionPolicy(bool Open, IReadOnlyList<RevisionEvidence> Verified, IReadOnlyList<RevisionLimit> KnownLimits,
+    bool RequiresAttachment = true);
 
 /// <summary>The revision qualification disclosed to callers.</summary>
 public sealed record RevisionDisclosure(string? Revision, string? Release, IReadOnlyList<string> VerifiedOn, string State);
@@ -82,7 +83,10 @@ public static class StepRevisionQualification
             [ConfigurationSplitInspection.WriteCapability] = Verified(PackagePortsEvidence, "c_01M7ZA3PS2VQH2Q84V6JJ8V5FP"),
             [ConfigurationSplitInspection.OpenWriteCapability] = Verified(PackagePortsEvidence, "c_01M7ZA68NZ6Z6J7VJACSKEY22C"),
             [StudyCaptureActRequest.Capability] = Study(CaptureEvidence, "c_01M80GZJNSQF0QQBK73AD71JAN"),
-            [StudyCaptureRecoveryRequest.Capability] = Study(CaptureEvidence),
+            // Recovery verifies the persisted publication authority, manifest and file identities on disk.
+            // The worker can reconcile these artifacts without any SolidWorks session.
+            [StudyCaptureRecoveryRequest.Capability] = new(true, [Evidence(Sp11, CaptureEvidence + "#recovery-after-native-publication")], [],
+                RequiresAttachment: false),
             [StudyVariantRequest.Capability] = Study("docs/spikes/phaseE-step-region-handoff.md"),
             [StudyVariantRequest.RecoveryCapability] = Study("docs/spikes/phaseE-study-slot.md"),
             [AgentWritePlan.ClosedEdit] = OpenFile(Evidence(Sp0, AgentEvidence)),
@@ -121,7 +125,7 @@ public static class StepRevisionQualification
             return DescribeRefusal(revision, capability, "The route has no revision policy.");
         if (policy.KnownLimits.FirstOrDefault(limit => limit.Revision == revision) is { } limit)
             return DescribeRefusal(revision, capability, $"{limit.Reason} Evidence: {limit.Evidence}.");
-        if (string.IsNullOrWhiteSpace(revision))
+        if (policy.RequiresAttachment && string.IsNullOrWhiteSpace(revision))
             return DescribeRefusal(revision, capability, "The attached worker has not reported its revision.");
         return policy.Open || policy.Verified.Any(item => item.Revision == revision) ? null :
             DescribeRefusal(revision, capability, "This revision is not yet verified for this capability.");
@@ -147,6 +151,7 @@ public static class StepRevisionQualification
         var policy = Rows[EffectiveCapability(capability, serviceOpenStep)];
         var verified = policy.Verified.Select(item => item.Revision).ToArray();
         var state = !AllowsCapability(revision, capability, serviceOpenStep) ? "unavailable" :
+            !policy.RequiresAttachment ? "revision-independent" :
             verified.Contains(revision, StringComparer.Ordinal) ? "verified" : "unverified-revision";
         return new(revision, Release(revision), verified, state);
     }

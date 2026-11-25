@@ -113,10 +113,10 @@ public sealed class ServiceClientPipeTests
     }
 
     [Theory]
-    [InlineData("34.0.0", "bridge_unavailable")]
-    [InlineData("34.1.2", "bridge_unavailable")]
-    [InlineData("34.1.1", "preflight_failed")]
-    public async Task Capture_refuses_other_revisions_and_unqualified_native_shapes_before_approval(string revision, string expected)
+    [InlineData("34.0.0")]
+    [InlineData("34.1.2")]
+    [InlineData("34.1.1")]
+    public async Task Capture_refuses_other_revisions_and_unqualified_native_shapes_before_approval(string revision)
     {
         var presenter = new ServiceExportApproval();
         await using var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup
@@ -133,12 +133,19 @@ public sealed class ServiceClientPipeTests
         var id = JobId.Parse(receipt.GetProperty("id").GetString()!);
         using var limit = Deadline(Ct);
         var outcome = await ServiceOutcome(service, id, limit.Token);
-        Assert.Equal(expected, outcome.GetProperty("error").GetProperty("code").GetString());
+        Assert.Equal("preflight_failed", outcome.GetProperty("error").GetProperty("code").GetString());
         Assert.False(presenter.Shown.Task.IsCompleted);
         Assert.DoesNotContain(bridge.Log.Lines, line => line.StartsWith("job.queued ", StringComparison.Ordinal) &&
             line.Contains(StudyCaptureActRequest.Tool, StringComparison.Ordinal));
         if (revision != "34.1.1")
+        {
             Assert.DoesNotContain(bridge.Log.Lines, line => line.StartsWith("job.queued ", StringComparison.Ordinal));
+            Assert.Contains("not yet verified", outcome.GetProperty("error").GetProperty("message").GetString());
+            var diagnostic = outcome.GetProperty("diagnostic");
+            Assert.Equal(revision, diagnostic.GetProperty("revision").GetString());
+            Assert.Equal(StudyCaptureActRequest.Capability, diagnostic.GetProperty("capability").GetString());
+            Assert.False(diagnostic.GetProperty("approvalCouldProceed").GetBoolean());
+        }
     }
 
     [Theory]
@@ -314,6 +321,13 @@ public sealed class ServiceClientPipeTests
         var recoveryDispatches = bridge.Log.Lines.Where(line => line.StartsWith("job.dispatched ", StringComparison.Ordinal) &&
             line.Contains(StudyCaptureRecoveryRequest.Tool, StringComparison.Ordinal));
         Assert.Equal(recoveryMode is "held-modal" or "verify-loss" ? 2 : 1, recoveryDispatches.Count());
+        if (recoveryMode == "recovery-only")
+        {
+            var worker = bridge.Host.Supervisor.Snapshot();
+            Assert.Null(worker.Attached);
+            Assert.Contains(StudyCaptureRecoveryRequest.Capability, worker.WriteCapabilities!);
+            Assert.DoesNotContain(StudyCaptureActRequest.Capability, worker.WriteCapabilities!);
+        }
         Assert.DoesNotContain(bridge.Log.Lines, line => line.StartsWith("job.queued ", StringComparison.Ordinal) &&
             line.Contains(StudyCaptureActRequest.Tool, StringComparison.Ordinal));
     }

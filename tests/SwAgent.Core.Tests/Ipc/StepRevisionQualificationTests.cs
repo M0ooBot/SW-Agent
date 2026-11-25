@@ -15,6 +15,7 @@ public sealed partial class StepRevisionQualificationTests
             WriteCapabilities.ClosedStepPreferences, AgentWritePlan.ClosedEdit, AgentWritePlan.LiveEdit,
             AgentWritePlan.CreatePart, AgentWritePlan.FirstSave, AgentWritePlan.Export, AgentWritePlan.LiveSave,
             StepRevisionQualification.AgentFileRestore, StepRevisionQualification.AgentFileRecovery,
+            StudyCaptureRecoveryRequest.Capability,
         ];
         string[] service =
         [
@@ -56,6 +57,18 @@ public sealed partial class StepRevisionQualificationTests
             Assert.Contains("Approval cannot", refusal, StringComparison.Ordinal);
             Assert.Contains("sw_status", refusal, StringComparison.Ordinal);
         }
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("32.5.0")]
+    [InlineData("34.0.0")]
+    [InlineData("future revision")]
+    public void Study_capture_recovery_requires_only_durable_file_evidence(string? revision)
+    {
+        Assert.False(StepRevisionQualification.AllowsCapability(revision, StudyCaptureActRequest.Capability));
+        Assert.True(StepRevisionQualification.AllowsCapability(revision, StudyCaptureRecoveryRequest.Capability));
+        Assert.Equal("revision-independent", StepRevisionQualification.Describe(revision, StudyCaptureRecoveryRequest.Capability).State);
     }
 
     [Theory]
