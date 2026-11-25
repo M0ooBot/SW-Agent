@@ -86,6 +86,14 @@ public sealed class ToolCatalogTests
             ["args"] = fixture.RootElement,
         });
         Assert.Equal("phaseEFixture", acceptance.ToPayload("timeoutSeconds").GetProperty("what").GetString());
+        using var baseline = JsonDocument.Parse("""{"pid":42,"started":"2026-11-23T17:00:00Z","path":"C:\\scratch\\assembly.sldasm"}""");
+        var probe = ToolArguments.Bind(debug.Find(ToolCatalog.TestJobTool)!, new Dictionary<string, JsonElement>
+        {
+            ["what"] = JsonSerializer.SerializeToElement("assemblyReadBaseline"),
+            ["args"] = baseline.RootElement,
+        }).ToPayload("timeoutSeconds");
+        Assert.Equal("assemblyReadBaseline", probe.GetProperty("what").GetString());
+        Assert.True(JsonElement.DeepEquals(baseline.RootElement, probe.GetProperty("args")));
         Assert.Throws<ToolArgumentException>(() => ToolArguments.Bind(debug.Find(ToolCatalog.TestJobTool)!, new Dictionary<string, JsonElement>
         {
             ["what"] = JsonDocument.Parse("\"messageBox\"").RootElement,

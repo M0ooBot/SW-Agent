@@ -1206,6 +1206,14 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         try
         {
 #if DEBUG
+            if (run.Payload.ValueKind == JsonValueKind.Object && run.Payload.TryGetProperty("what", out var baseline) &&
+                baseline.ValueKind == JsonValueKind.String && baseline.GetString() == AssemblyReadBaselineJob.Name)
+            {
+                if (services.DataRoot.Instance is null)
+                    return Outcome.Failed(new JobError(ErrorCode.InvalidArgument, "The assembly baseline requires a named test instance."), 0);
+                var evidence = AssemblyReadBaselineJob.Run(instance, run.Payload.GetProperty("args"), cancel);
+                return new Outcome(evidence, null, clock.ElapsedMilliseconds, 0, null);
+            }
             if (run.Payload.ValueKind == JsonValueKind.Object && run.Payload.TryGetProperty("what", out var verify) &&
                 verify.ValueKind == JsonValueKind.String && verify.GetString() == "verifiedReadProbe")
             {

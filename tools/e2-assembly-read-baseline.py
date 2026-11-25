@@ -9,8 +9,10 @@ external-reference, occurrence and selection evidence are specified in SPEC/08 H
 import argparse
 from contextlib import ExitStack
 import json
+import os
 from pathlib import Path, PureWindowsPath
 from runpy import run_path
+from subprocess import check_output
 from time import monotonic
 
 
@@ -54,6 +56,18 @@ def collect(args, evidence):
                 "sw_run_snippet", effects="read-only", targets=[path],
                 purpose="Record the verified-read preflight and findings for this disposable assembly fixture.",
                 code='ctx.SetResult(Kit.Read.FeatureTree(ctx.Params.GetFiles("targets")[0]).Count);')
+        if args.worker_probe:
+            for role, result in targets.items():
+                reply = result["workerProbe"] = tool("test_job", what="assemblyReadBaseline",
+                                                     args={"path": result["path"], "pid": args.pid, "started": started},
+                                                     timeoutSeconds=90)
+                if reply.get("ok") and reply.get("truncated"):
+                    path = reply["fullResultPath"]
+                    local_path = path if os.name == "nt" else check_output(
+                        ["wslpath", "-u", path], text=True, timeout=5).strip()
+                    result["fullWorkerProbe"] = json.loads(Path(local_path).read_text(encoding="utf-8"))
+                if not reply.get("ok"):
+                    raise RuntimeError(f"The worker probe for {role} failed. Check its result and the Debug test instance.")
         if inventory("afterDocuments") != before or attachment("afterStatus") != started:
             raise RuntimeError("Document inventory or SolidWorks process generation changed during the reproduction.")
 
@@ -67,6 +81,8 @@ def main():
     for role in ("assembly", "gear", "context", "derived", "lightweight"):
         parser.add_argument("--" + role, required=True, help=f"Absolute Windows path of the {role} model")
     parser.add_argument("--evidence", required=True, type=Path, help="New JSON evidence file")
+    parser.add_argument("--worker-probe", action="store_true",
+                        help="Collect raw API evidence from the named Debug bridge with test jobs enabled")
     args = parser.parse_args()
     if args.evidence.suffix.lower() != ".json":
         parser.error("--evidence requires a .json filename")
