@@ -387,7 +387,7 @@ internal sealed class JobScheduler : IDisposable
     {
         lock (_gate)
             if (_running is { } job && job.Id == message.JobId)
-                job.ConfirmDispatch(_time.GetUtcNow());
+                job.ConfirmDispatch();
     }
 
     private void OnProgress(ProgressMessage message)
