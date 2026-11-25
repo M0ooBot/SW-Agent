@@ -1904,7 +1904,7 @@ internal sealed partial class JobRunner(JobRunnerServices services)
             Outcome Run(IKitRuntime activeRuntime)
             {
                 var value = query.Execute(activeRuntime, result =>
-            {
+                {
                     runMs = clock.ElapsedMilliseconds;
                     services.Send(new PhaseMessage(run.JobId, JobPhase.Serialising));
                     return QueryResultWalker.ToJson(result, caller, cancel);
