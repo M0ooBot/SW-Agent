@@ -118,8 +118,12 @@ def read_full(reply):
     return json.loads(Path(path).read_text(encoding="utf-8-sig"))
 
 
+def whole_reply(reply):
+    return read_full(reply) if reply.get("truncated") else reply
+
+
 def payload(reply):
-    result = read_full(reply) if reply.get("truncated") else reply
+    result = whole_reply(reply)
     return result.get("value", result) if isinstance(result, dict) else result
 
 
@@ -156,6 +160,11 @@ def assembly_state(probe, documents):
                     and type(row.get("modelInGetDocuments")) is bool,
                     f"The assembly probe could not fully describe the loaded model for {row['name']}.")
         rows.append(dict(row, modelIdentity=model_identity is not None))
+    return {"occurrences": sorted(rows, key=lambda row: json.dumps(row, sort_keys=True)),
+            "selection": active_selection(probe, documents)}
+
+
+def active_selection(probe, documents):
     selection = probe.get("activeSelection")
     require(isinstance(selection, dict) and isinstance(selection.get("picks"), list),
             "The probe did not capture the active document's selection. Use a build with the H3 baseline probe.")
@@ -166,7 +175,7 @@ def assembly_state(probe, documents):
     require(all(type(pick.get("type")) is int and type(pick.get("mark")) is int and
                 valid_reference(pick.get("persistentRef")) for pick in selection["picks"]),
             "At least one selected item lacks a stable identity. Prepare the fixture with supported selections or clear them before running.")
-    return {"occurrences": sorted(rows, key=lambda row: json.dumps(row, sort_keys=True)), "selection": selection}
+    return selection
 
 
 def check_state(fixture, state, documents, probe):
