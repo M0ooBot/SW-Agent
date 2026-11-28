@@ -47,19 +47,20 @@ internal sealed record AppEvent(long RecordId, int EventId, DateTimeOffset At, i
 /// </summary>
 internal interface IAppEventSource
 {
-    /// <summary>The SolidWorks crash (1000) and hang (1002) reports logged at or after a time, oldest first.</summary>
+    /// <summary>The SolidWorks crash (1000) and hang (1002) reports logged at or after a time, past a record, oldest first.</summary>
     /// <param name="since">The earliest time.</param>
+    /// <param name="afterRecord">Only records with a higher id (the log numbers its records in order); 0 for all.</param>
     /// <returns>The reports, at most <see cref="AppEvents.MaxEvents"/>.</returns>
-    IReadOnlyList<AppEvent> SolidWorksEvents(DateTimeOffset since);
+    IReadOnlyList<AppEvent> SolidWorksEvents(DateTimeOffset since, long afterRecord);
 }
 
 /// <summary>The real <see cref="IAppEventSource"/>: the local Application log.</summary>
 internal sealed class WindowsAppEventSource : IAppEventSource
 {
     /// <inheritdoc/>
-    public IReadOnlyList<AppEvent> SolidWorksEvents(DateTimeOffset since)
+    public IReadOnlyList<AppEvent> SolidWorksEvents(DateTimeOffset since, long afterRecord)
     {
-        using var reader = new EventLogReader(new EventLogQuery("Application", PathType.LogName, AppEvents.Query(since)));
+        using var reader = new EventLogReader(new EventLogQuery("Application", PathType.LogName, AppEvents.Query(since, afterRecord)));
         var found = new List<AppEvent>();
         for (var read = 0; read < AppEvents.MaxEvents; read++)
         {
@@ -90,9 +91,10 @@ internal static class AppEvents
     /// fill <see cref="MaxEvents"/> ahead of SolidWorks' reports.
     /// </summary>
     /// <param name="since">The earliest time.</param>
+    /// <param name="afterRecord">Only records with a higher id; 0 for all. The reads after the first ask only for what is new.</param>
     /// <returns>The query.</returns>
-    public static string Query(DateTimeOffset since) => string.Create(CultureInfo.InvariantCulture,
-        $"*[System[((Provider[@Name='Application Error'] and EventID={AppEvent.ApplicationError}) or (Provider[@Name='Application Hang'] and EventID={AppEvent.ApplicationHang})) and TimeCreated[@SystemTime>='{since.UtcDateTime:yyyy-MM-ddTHH:mm:ss.fff}Z']] and EventData[Data[@Name='AppName']='{SolidWorksImage}' or Data='{SolidWorksImage}']]");
+    public static string Query(DateTimeOffset since, long afterRecord = 0) => string.Create(CultureInfo.InvariantCulture,
+        $"*[System[((Provider[@Name='Application Error'] and EventID={AppEvent.ApplicationError}) or (Provider[@Name='Application Hang'] and EventID={AppEvent.ApplicationHang})) and TimeCreated[@SystemTime>='{since.UtcDateTime:yyyy-MM-ddTHH:mm:ss.fff}Z']{(afterRecord > 0 ? $" and EventRecordID>{afterRecord}" : "")}] and EventData[Data[@Name='AppName']='{SolidWorksImage}' or Data='{SolidWorksImage}']]");
 
     /// <summary>
     /// Reads one event's XML (<c>EventRecord.ToXml</c>). Event 1000 names its data (checked against this machine's

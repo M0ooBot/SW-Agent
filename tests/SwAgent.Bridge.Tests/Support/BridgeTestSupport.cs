@@ -148,18 +148,21 @@ internal static class FakeShim
         new(role, protocol, "0.1.0", sessionId ?? Guid.NewGuid().ToString(), Core.Paths.CallerPlatform.Wsl, "Ubuntu", "/mnt");
 }
 
-/// <summary>The Application log for the watchdog (issue #12): the tests add SolidWorks crash and hang reports; it counts its reads.</summary>
+/// <summary>The Application log for the event-log watch (issue #12): the tests add SolidWorks crash and hang reports; it counts its reads.</summary>
 internal sealed class FakeAppEvents : IAppEventSource
 {
     private readonly Lock _gate = new();
     private readonly List<AppEvent> _events = [];
     private long _next = 1000;
 
-    /// <summary>How many times it was read, and the last <c>since</c> asked.</summary>
-    public (int Reads, DateTimeOffset? LastSince) Asked { get; private set; }
+    /// <summary>How many times it was read, and the last <c>since</c> and <c>afterRecord</c> asked.</summary>
+    public (int Reads, DateTimeOffset? LastSince, long LastAfter) Asked { get; private set; }
 
     /// <summary>When set, every read throws it.</summary>
     public Exception? Failure { get; set; }
+
+    /// <summary>When set, a read waits for it (a slow Event Log service).</summary>
+    public ManualResetEventSlim? Gate { get; set; }
 
     /// <summary>Logs an Application Error (1000) for the process.</summary>
     public AppEvent Crash(int pid, DateTimeOffset start, DateTimeOffset at, string module = "slduiu.dll", string code = "c0000005") =>
@@ -169,14 +172,15 @@ internal sealed class FakeAppEvents : IAppEventSource
     public AppEvent Hang(int pid, DateTimeOffset start, DateTimeOffset at) =>
         Add(id => new AppEvent(id, AppEvent.ApplicationHang, at, pid, start, null, null));
 
-    public IReadOnlyList<AppEvent> SolidWorksEvents(DateTimeOffset since)
+    public IReadOnlyList<AppEvent> SolidWorksEvents(DateTimeOffset since, long afterRecord)
     {
+        Gate?.Wait(TimeSpan.FromSeconds(30));
         lock (_gate)
         {
-            Asked = (Asked.Reads + 1, since);
+            Asked = (Asked.Reads + 1, since, afterRecord);
             if (Failure is { } failure)
                 throw failure;
-            return [.. _events.Where(e => e.At >= since).OrderBy(e => e.At)];
+            return [.. _events.Where(e => e.At >= since && e.RecordId > afterRecord).OrderBy(e => e.RecordId)];
         }
     }
 

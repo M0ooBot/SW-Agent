@@ -75,72 +75,120 @@ public sealed class AppEventsTests
     }
 
     [Fact]
-    public void The_watchdog_reads_the_log_from_the_process_start_every_interval_and_publishes_each_report_once()
+    public void Later_reads_ask_only_for_records_past_the_newest_seen() =>
+        Assert.Contains(" and EventRecordID>783186]", AppEvents.Query(Started, 783186), StringComparison.Ordinal);
+
+    private static (AppEventWatch Watch, FakeAppEvents Events, FakeTimeProvider Time, MemoryLog Log, List<AppEvent> Published) Watch(
+        Func<WatchTarget?> target, TimeSpan? readTimeout = null)
     {
         var time = new FakeTimeProvider(Started.AddHours(1));
         var events = new FakeAppEvents();
         var log = new MemoryLog();
-        WatchTarget? target = new(Pid, Started, Fast: false);
-        using var watchdog = new SlotWatchdog(SlotId.User, () => target, new FakeWindows(), null, time, log, events);
+        var watch = new AppEventWatch(SlotId.User, target, events, time, log, readTimeout);
         var published = new List<AppEvent>();
-        watchdog.AppEventsSeen += published.AddRange;
+        watch.Seen += published.AddRange;
+        return (watch, events, time, log, published);
+    }
 
-        Assert.Empty(watchdog.PollAppEvents());
-        Assert.Equal((1, (DateTimeOffset?)Started), events.Asked);
+    [Fact]
+    public void The_log_is_read_from_the_process_start_then_incrementally_every_interval()
+    {
+        WatchTarget? target = new(Pid, Started, Fast: false);
+        var (watch, events, time, log, published) = Watch(() => target);
+        using var owned = watch;
+
+        Assert.Empty(watch.Poll());
+        Assert.Equal((1, (DateTimeOffset?)Started, 0L), events.Asked);
 
         var crash = events.Crash(Pid, Started, Started.AddMinutes(50));
         events.Crash(Pid + 1, Started, Started.AddMinutes(51)); // another SolidWorks
         events.Crash(Pid, Started.AddDays(-1), Started.AddMinutes(52)); // the id's earlier owner, logged late
-        Assert.Empty(watchdog.PollAppEvents()); // not due yet
+        Assert.Empty(watch.Poll()); // not due yet
         Assert.Equal(1, events.Asked.Reads);
 
-        time.Advance(SlotWatchdog.AppEventInterval);
-        Assert.Equal(crash, Assert.Single(watchdog.PollAppEvents()));
+        time.Advance(AppEventWatch.Interval);
+        Assert.Equal(crash, Assert.Single(watch.Poll()));
         Assert.Equal(crash, Assert.Single(published));
-        Assert.True(log.Has("watchdog.appEvent"));
+        Assert.True(log.Has("appEvents.seen"));
 
-        time.Advance(SlotWatchdog.AppEventInterval);
-        Assert.Empty(watchdog.PollAppEvents()); // the same record is not published again
-        Assert.Equal(Started.AddMinutes(52), events.Asked.LastSince); // the next read starts at the newest seen
+        time.Advance(AppEventWatch.Interval);
+        Assert.Empty(watch.Poll()); // nothing new
+        Assert.Equal(crash.RecordId + 2, events.Asked.LastAfter); // past the newest record read, whoever's
 
         var hang = events.Hang(Pid, Started, Started.AddMinutes(53));
-        time.Advance(SlotWatchdog.AppEventInterval);
-        Assert.Equal(hang, Assert.Single(watchdog.PollAppEvents()));
+        time.Advance(AppEventWatch.Interval);
+        Assert.Equal(hang, Assert.Single(watch.Poll()));
     }
 
     [Fact]
     public void Another_target_starts_over_from_its_own_start_and_no_target_reads_nothing()
     {
-        var time = new FakeTimeProvider(Started.AddHours(1));
-        var events = new FakeAppEvents();
         WatchTarget? target = null;
-        using var watchdog = new SlotWatchdog(SlotId.User, () => target, new FakeWindows(), null, time, new MemoryLog(), events);
-        Assert.Empty(watchdog.PollAppEvents());
+        var (watch, events, time, _, _) = Watch(() => target);
+        using var owned = watch;
+        Assert.Empty(watch.Poll());
         Assert.Equal(0, events.Asked.Reads);
 
         target = new WatchTarget(Pid, Started, Fast: true);
         var crash = events.Crash(Pid, Started, Started.AddMinutes(5));
-        Assert.Equal(crash, Assert.Single(watchdog.PollAppEvents()));
+        Assert.Equal(crash, Assert.Single(watch.Poll()));
 
         var restarted = Started.AddMinutes(30);
         target = new WatchTarget(Pid, restarted, Fast: true); // the same id, another process: read at once, from its start
-        Assert.Empty(watchdog.PollAppEvents());
-        Assert.Equal((2, (DateTimeOffset?)restarted), events.Asked);
+        Assert.Empty(watch.Poll());
+        Assert.Equal((2, (DateTimeOffset?)restarted, 0L), events.Asked);
         var second = events.Crash(Pid, restarted, restarted.AddMinutes(1));
-        time.Advance(SlotWatchdog.AppEventInterval);
-        Assert.Equal(second, Assert.Single(watchdog.PollAppEvents()));
+        time.Advance(AppEventWatch.Interval);
+        Assert.Equal(second, Assert.Single(watch.Poll()));
     }
 
     [Fact]
-    public void Without_a_source_nothing_is_read_and_a_failing_read_is_the_callers_to_log()
+    public void A_failing_read_is_logged_once_until_a_read_succeeds_whatever_the_turns_between()
     {
-        var time = new FakeTimeProvider(Started.AddHours(1));
         WatchTarget? target = new(Pid, Started, Fast: false);
-        using (var none = new SlotWatchdog(SlotId.User, () => target, new FakeWindows(), null, time, new MemoryLog()))
-            Assert.Empty(none.PollAppEvents());
+        var (watch, events, time, log, _) = Watch(() => target);
+        using var owned = watch;
+        events.Failure = new UnauthorizedAccessException("The Application log is not readable.");
 
-        var events = new FakeAppEvents { Failure = new UnauthorizedAccessException("The Application log is not readable.") };
-        using var failing = new SlotWatchdog(SlotId.User, () => target, new FakeWindows(), null, time, new MemoryLog(), events);
-        Assert.Throws<UnauthorizedAccessException>(() => failing.PollAppEvents()); // the watchdog's loop logs it once and goes on
+        for (var turn = 0; turn < 6; turn++)
+        {
+            Assert.Empty(watch.Poll());
+            Assert.Empty(watch.Poll()); // a turn that is not due must not count as a success
+            time.Advance(AppEventWatch.Interval);
+        }
+        Assert.Equal(6, events.Asked.Reads);
+        Assert.Single(log.Lines, l => l.StartsWith("appEvents.failed", StringComparison.Ordinal));
+
+        events.Failure = null;
+        Assert.Empty(watch.Poll());
+        time.Advance(AppEventWatch.Interval);
+        events.Failure = new UnauthorizedAccessException("The Application log is not readable.");
+        Assert.Empty(watch.Poll());
+        Assert.Equal(2, log.Lines.Count(l => l.StartsWith("appEvents.failed", StringComparison.Ordinal))); // told again after a success
+    }
+
+    [Fact]
+    public void A_slow_read_never_blocks_a_turn_for_long_and_is_taken_when_it_finishes()
+    {
+        WatchTarget? target = new(Pid, Started, Fast: false);
+        var (watch, events, time, log, published) = Watch(() => target, TimeSpan.FromMilliseconds(50));
+        using var owned = watch;
+        var crash = events.Crash(Pid, Started, Started.AddMinutes(5));
+        using var gate = new ManualResetEventSlim(false);
+        events.Gate = gate;
+
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        Assert.Empty(watch.Poll());
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(10), $"took {clock.Elapsed}");
+        time.Advance(AppEventWatch.Interval);
+        Assert.Empty(watch.Poll()); // still running: no second read starts
+        Assert.Single(log.Lines, l => l.StartsWith("appEvents.slow", StringComparison.Ordinal));
+
+        gate.Set();
+        SpinWait.SpinUntil(() => events.Asked.Reads == 1, TimeSpan.FromSeconds(10));
+        Thread.Sleep(50);
+        Assert.Equal(crash, Assert.Single(watch.Poll()));
+        Assert.Equal(crash, Assert.Single(published));
+        Assert.Equal(1, events.Asked.Reads);
     }
 }

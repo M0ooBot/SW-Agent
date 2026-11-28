@@ -16,7 +16,7 @@ public sealed class HealthHistoryTests
     private static HealthHistory Attached()
     {
         var history = new HealthHistory();
-        Assert.False(history.Attach(Instance)); // nothing to clear yet
+        Assert.False(history.Attach(Instance, T0)); // the first: no switch
         return history;
     }
 
@@ -110,21 +110,70 @@ public sealed class HealthHistoryTests
     }
 
     [Fact]
-    public void Another_solidworks_attached_clears_the_history_and_the_same_one_keeps_it()
+    public void Each_solidworks_has_its_own_history_and_switching_back_finds_it_again()
     {
+        // A -> B -> A: SolidWorks 2026 faults, the user pins 2024, then switches back to the still-damaged 2026.
+        var a = Instance;
+        var b = new InstanceRef(Pid + 1, Started);
         var history = Attached();
         history.Observe(Seen(T0, dialog: Rollback(T0)));
-        Assert.False(history.Attach(Instance with { })); // the same process again (a worker restart)
+        Assert.False(history.Attach(a with { }, T0)); // the same process again (a worker restart)
         Assert.Single(history.Report(T0).Warnings);
 
-        Assert.True(history.Attach(Instance with { Start = Started.AddSeconds(1) })); // the PID reused by another process
+        Assert.True(history.Attach(b, T0.AddMinutes(1)));
+        Assert.Equal((HealthState.Ok, b), (history.Report(T0).State, history.Report(T0).Instance));
+        Assert.Empty(history.Observe(Seen(T0, dialog: Rollback(T0)))); // a report about A is not B's
+        history.RecordFault(a, T0.AddMinutes(2), "j_late"); // A's job's result arriving after the switch
+        Assert.Equal(HealthState.Ok, history.Report(T0).State);
+
+        Assert.True(history.Attach(a, T0.AddMinutes(3)));
+        var back = history.Report(T0.AddMinutes(3));
+        Assert.Equal((HealthState.RestartRecommended, a), (back.State, back.Instance));
+        Assert.Equal([HealthKind.Dialog, HealthKind.Fault], back.Warnings.Select(w => w.Kind));
+
+        // The PID reused by another process is another history.
+        Assert.True(history.Attach(a with { Start = Started.AddSeconds(1) }, T0.AddMinutes(4)));
         Assert.Empty(history.Report(T0).Warnings);
-        history.Observe(Seen(T0, dialog: Rollback(T0)));
-        Assert.True(history.Attach(new InstanceRef(Pid + 1, Started)));
-        var report = history.Report(T0);
-        Assert.Equal((HealthState.Ok, new InstanceRef(Pid + 1, Started)), (report.State, report.Instance));
-        // A dialog seen for the old process again is the new history's business only if it is about the new process.
-        Assert.Empty(history.Observe(Seen(T0, dialog: Rollback(T0))));
+        Assert.Empty(history.Observe(new WatchdogReport(Rollback(T0), false, T0, Pid, Started))); // the old process's start: not this one
+    }
+
+    [Fact]
+    public void Histories_of_processes_that_no_longer_run_are_dropped_and_at_most_a_few_are_kept()
+    {
+        var running = new HashSet<InstanceRef>();
+        var history = new HealthHistory(running.Contains);
+        var a = Instance;
+        running.Add(a);
+        history.Attach(a, T0);
+        history.RecordFault(a, T0, "j_a");
+        history.Attach(new InstanceRef(Pid + 1, Started), T0); // A still runs: kept
+        history.Attach(a, T0);
+        Assert.Single(history.Report(T0).Warnings);
+
+        history.Attach(new InstanceRef(Pid + 1, Started), T0);
+        running.Remove(a); // A exited
+        history.Attach(new InstanceRef(Pid + 2, Started), T0); // pruned now
+        running.Add(a); // (cannot happen for a real process; shows it is gone)
+        history.Attach(a, T0);
+        Assert.Empty(history.Report(T0).Warnings);
+
+        var bounded = new HealthHistory();
+        bounded.Attach(a, T0);
+        bounded.RecordFault(a, T0, "j_a");
+        for (var i = 1; i <= HealthHistory.Instances; i++)
+            bounded.Attach(new InstanceRef(Pid + i, Started), T0);
+        bounded.Attach(a, T0);
+        Assert.Empty(bounded.Report(T0).Warnings); // the least recently attached went
+    }
+
+    [Fact]
+    public void A_hang_open_when_another_solidworks_is_attached_ends_then()
+    {
+        var history = Attached();
+        history.Observe(Seen(T0, hung: true));
+        history.Attach(new InstanceRef(Pid + 1, Started), T0.AddSeconds(30));
+        history.Attach(Instance, T0.AddMinutes(1));
+        Assert.Equal(T0.AddSeconds(30), Assert.Single(history.Report(T0.AddMinutes(1)).Warnings).Until);
     }
 
     [Fact]
@@ -141,15 +190,28 @@ public sealed class HealthHistoryTests
         Assert.Equal(HealthState.RestartRecommended, report.State);
         Assert.Equal(fault, report.RestartReason);
 
-        // A fault reported for a SolidWorks the history is not about (no longer attached) is not this one's.
-        Assert.Null(history.RecordFault(new InstanceRef(Pid + 1, Started), T0, "j_2"));
+        // A fault reported for another SolidWorks goes to that one's history, not the shown one.
+        history.RecordFault(new InstanceRef(Pid + 1, Started), T0, "j_2");
         Assert.Equal(Instance, history.Report(T0).Instance);
         Assert.Equal(2, history.Report(T0).Warnings.Count);
 
-        // Before any attach, the fault's SolidWorks is the one the history is about.
+        // Before any attach, the fault's SolidWorks is the one shown.
         var fresh = new HealthHistory();
-        Assert.NotNull(fresh.RecordFault(Instance, T0, "j_3"));
+        fresh.RecordFault(Instance, T0, "j_3");
         Assert.Equal(Instance, fresh.Instance);
+    }
+
+    [Fact]
+    public void A_fault_a_job_caught_and_carried_on_past_only_warns_and_only_while_recent()
+    {
+        var history = Attached();
+        var caught = history.RecordIgnoredFault(Instance, T0, "j_probe");
+        Assert.False(caught.CallsForRestart);
+        Assert.Contains("carried on", caught.Message, StringComparison.Ordinal);
+        Assert.Equal(HealthState.Warning, history.Report(T0.AddMinutes(1)).State);
+        Assert.Equal(HealthState.Ok, history.Report(T0 + HealthHistory.RecentWarnings + TimeSpan.FromSeconds(1)).State);
+        Assert.True(history.HasNear(Instance, HealthKind.IgnoredFault, T0.AddSeconds(30), TimeSpan.FromMinutes(1)));
+        Assert.False(history.HasNear(Instance, HealthKind.Fault, T0, TimeSpan.FromMinutes(1)));
     }
 
     [Fact]
@@ -158,8 +220,8 @@ public sealed class HealthHistoryTests
         var history = Attached();
         history.Observe(Seen(T0, hung: true));
         history.Observe(Seen(T0.AddSeconds(8)));
-        Assert.Equal(HealthState.Warning, history.Report(T0.AddSeconds(8) + HealthHistory.RecentHangs).State);
-        var later = history.Report(T0.AddSeconds(9) + HealthHistory.RecentHangs);
+        Assert.Equal(HealthState.Warning, history.Report(T0.AddSeconds(8) + HealthHistory.RecentWarnings).State);
+        var later = history.Report(T0.AddSeconds(9) + HealthHistory.RecentWarnings);
         Assert.Equal(HealthState.Ok, later.State);
         Assert.Single(later.Warnings);
 

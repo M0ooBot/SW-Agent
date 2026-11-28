@@ -471,17 +471,25 @@ user is told which dialog is waiting and the call continues when they answer it.
   to nobody but still takes effect. Replay holds until the dialog closes (§7.4 step 3).
 - When the dialog closes, a deadline that has already passed gets 30 s of grace before the kill.
 - **Health history (issue #12).** The watchdog publishes only what it sees now, so the bridge keeps a
-  bounded history (20 entries) per attached SolidWorks, cleared when another process (PID and start
-  time) is attached: dialogs whose title or text matches a maintained list of "SolidWorks is unusable"
-  texts (`UnusableDialogs`: the assembly rollback lock, "the assembly is inaccessible"), hang windows
-  (start, end, duration), job results `sw_faulted` (sticky), and Application Error (1000) and
-  Application Hang (1002) reports Windows logged for that process since it started, read every 10 s
-  through the event log API (no COM). `sw_status.health` is `restart_recommended` after a known dialog,
-  a fault or a crash report; `warning` after hangs only. A fault or a crash report is also a tray
-  notification. A known unusable dialog the user has open is never described as harmless. Hangs
-  count toward `warning` for 15 minutes after they end. The state is advisory: calls, writes included,
-  are not refused by it (the agent is told to stop and the user decides). Event 1002 is logged only once
-  the hung process is ended, so it is rarely seen; hang windows cover a hang SolidWorks lives through.
+  bounded history (20 entries) per SolidWorks process (PID and start time): the attached one is shown,
+  one switched away from is kept (at most 4; dropped once the process no longer runs), so a pin back to
+  a damaged SolidWorks still shows it. Entries: dialogs whose title or text matches a maintained list of
+  "SolidWorks is unusable" texts (`UnusableDialogs`: the assembly rollback lock, "the assembly is
+  inaccessible"), hang windows (start, end, duration), job results `sw_faulted` or with a
+  `solidWorksFaulted` finding (sticky; credited to the SolidWorks attached when the job was sent),
+  faults a job caught and carried on past (`solidWorksFaultCaught`: a warning), and Application Error
+  (1000) and Application Hang (1002) reports Windows logged for that process. Those are read by a
+  thread of the slot's own (`AppEventWatch`, not the watchdog's, so a slow Event Log service never
+  delays dialog or hang detection) every 10 s through the event log API (no COM), from the process
+  start the first time and past the newest record id after, waiting at most 5 s per read; a failure
+  is logged once until a read succeeds. `sw_status.health` is `restart_recommended` after a known
+  dialog, a fault or a crash report; `warning` after hangs or caught faults, for 15 minutes after the
+  last; `attached` says whether the SolidWorks it describes is the attached one (false once it has
+  exited). A fault or a crash report is also one tray notification per incident. A known unusable
+  dialog the user has open is never described as harmless. The state is advisory: calls, writes
+  included, are not refused by it (the agent is told to stop and the user decides). Event 1002 is
+  logged only once the hung process is ended, so it is rarely seen; hang windows cover a hang
+  SolidWorks lives through.
 - The 5 s status refresh (§8.4) pauses while `ModalDialog` holds.
 - **In the study slot (Phase E3) nobody can answer a dialog**: the SolidWorks is hidden. There a
   dialog is never waited for: what can be suppressed is suppressed, and a dialog that holds a call
@@ -1161,7 +1169,6 @@ added only when a snippet pattern keeps recurring (§17).
 | `sw_lost` | SolidWorks exited during the call; for a change, the report says what was restored | check `sw_status`, re-plan |
 | `sw_busy` | the worker is occupied or SolidWorks is not responding; carries `what`, `since`, `changeId?` | wait, or do something else |
 | `sw_rejected` | SolidWorks kept refusing the call (retry-later) | retry shortly; the user may be mid-command |
-| `sw_faulted` | SolidWorks failed inside the call (`RPC_E_SERVERFAULT`, 0x80010105) and keeps running, possibly damaged; not a lost SolidWorks. It outranks `cancelled` for a call cancelled while it faulted. `sw_status.health` says `restart_recommended` for that SolidWorks from then on (§7.3); a job that reports such a fault under its own code (a write's `preflight_failed` or `verify_failed`) carries a `solidWorksFaulted` finding instead, with the same effect | stop changing models; tell the user to save and restart SolidWorks |
 | `sw_modal_dialog` | a SolidWorks dialog is holding the call (§7.3); carries title and text. A dialog the user opened while no call is held gives `user_busy` instead, to calls that need the precheck and to reads that need a hidden open of a closed file (P4-5); reads of already-open documents go on | tell the user; do not retry until it is answered |
 | `user_busy` | the user is in a sketch, a command, a PropertyManager page, a dialog or a tool window such as Measure; says which (§8.4) | wait for the user |
 | `write_busy` | another change holds the write slot; carries `busy` (§12.2) | wait with `sw_change`, then re-read and re-plan |
@@ -1178,6 +1185,7 @@ added only when a snippet pattern keeps recurring (§17).
 | `invalid_argument` | an argument was refused, such as a relative path (§9); names it and says why | fix the argument |
 | `not_owner` | cancel or undo of another session's running change | — |
 | `not_found` | unknown id, entry, script or member | — |
+| `sw_faulted` | SolidWorks failed inside the call (`RPC_E_SERVERFAULT`, 0x80010105) and keeps running, possibly damaged; not a lost SolidWorks. It outranks `cancelled` for a call cancelled while it faulted. `sw_status.health` says `restart_recommended` for that SolidWorks from then on (§7.3); a job that reports such a fault under its own code (a write's `preflight_failed` or `verify_failed`) carries a `solidWorksFaulted` finding instead, with the same effect; a fault a job caught and carried on past is a `solidWorksFaultCaught` finding and only a health warning | stop changing models; tell the user to save and restart SolidWorks |
 
 ## 11. Query tool, script host and `Kit`
 

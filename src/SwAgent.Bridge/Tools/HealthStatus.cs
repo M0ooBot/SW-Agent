@@ -22,6 +22,7 @@ internal static class HealthStatus
         return new JsonObject
         {
             ["state"] = ToWire(health?.State ?? HealthState.Ok),
+            ["attached"] = health?.Instance is { } shown && shown == snapshot.Attached, // false: it describes a SolidWorks that has exited (or no SolidWorks)
             ["pid"] = health?.Instance?.Pid,
             ["started"] = health?.Instance is { } instance ? Time(instance.Start) : null,
             ["warnings"] = new JsonArray([.. (health?.Warnings ?? []).Select(w => (JsonNode)Warning(w, health!.AsOf))]),
@@ -45,15 +46,18 @@ internal static class HealthStatus
                 return "";
             return $" Health: restart recommended: {reason.Message} (at {Time(reason.At)}). Do not make further changes in this SolidWorks; tell the user to save their work and restart it.";
         }
-        var hangs = health.Warnings.Where(w => HealthHistory.IsRecentHang(w, health.AsOf)).ToList();
+        var caught = health.Warnings.Where(w => w.Kind == HealthKind.IgnoredFault && HealthHistory.IsRecent(w, health.AsOf)).ToList();
+        var faults = caught.Count == 0 ? "" : string.Create(CultureInfo.InvariantCulture,
+            $" Health: SolidWorks failed inside {caught.Count} call{(caught.Count == 1 ? "" : "s")} a job caught and carried on past (last at {Time(caught[^1].At)}); watch for odd behaviour.");
+        var hangs = health.Warnings.Where(w => w.Kind is HealthKind.Hang or HealthKind.HangReport && HealthHistory.IsRecent(w, health.AsOf)).ToList();
         if (hangs.Count == 0)
-            return "";
+            return faults;
         var last = hangs[^1];
         var detail = last.Kind == HealthKind.HangReport ? "Windows logged it as hung"
             : last.Ongoing ? string.Create(CultureInfo.InvariantCulture, $"still, for {HealthHistory.Seconds(health.AsOf - last.At)} s so far")
             : string.Create(CultureInfo.InvariantCulture, $"for {HealthHistory.Seconds(last.Until!.Value - last.At)} s");
         return string.Create(CultureInfo.InvariantCulture,
-            $" Health: SolidWorks stopped responding {hangs.Count} time{(hangs.Count == 1 ? "" : "s")} in the last {HealthHistory.RecentHangs.TotalMinutes} minutes (last at {Time(last.At)}, {detail}).");
+            $" Health: SolidWorks stopped responding {hangs.Count} time{(hangs.Count == 1 ? "" : "s")} lately (last at {Time(last.At)}, {detail}).") + faults;
     }
 
     /// <summary>The wire name of a state.</summary>
@@ -69,7 +73,7 @@ internal static class HealthStatus
 
     /// <summary>The wire name of a kind.</summary>
     /// <param name="kind">The kind.</param>
-    /// <returns><c>dialog</c>, <c>hang</c>, <c>fault</c>, <c>crash</c> or <c>hang_report</c>.</returns>
+    /// <returns><c>dialog</c>, <c>hang</c>, <c>fault</c>, <c>crash</c>, <c>hang_report</c> or <c>caught_fault</c>.</returns>
     public static string ToWire(HealthKind kind) => kind switch
     {
         HealthKind.Dialog => "dialog",
@@ -77,6 +81,7 @@ internal static class HealthStatus
         HealthKind.Fault => "fault",
         HealthKind.Crash => "crash",
         HealthKind.HangReport => "hang_report",
+        HealthKind.IgnoredFault => "caught_fault",
         _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unknown health warning kind."),
     };
 

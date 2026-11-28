@@ -186,7 +186,7 @@ public sealed class StatusToolTests
         const string text = "One of the components of this assembly is in rollback state. The assembly is inaccessible now.";
         var dialog = new SeenDialog(0x2001, "SOLIDWORKS", text, When);
         var history = new HealthHistory();
-        history.Attach(new InstanceRef(4242, When));
+        history.Attach(new InstanceRef(4242, When), When);
         history.Observe(new WatchdogReport(dialog, false, When, 4242));
         var snapshot = Snapshot(BridgeState.Ready, ConnectionState.Attached, new StateMessage(ConnectionState.Attached, 4242, When, "32.5.0"))
             with { UserDialog = dialog, Health = history.Report(When.AddSeconds(5)) };
@@ -217,19 +217,21 @@ public sealed class StatusToolTests
             null, CallerInfo.Windows, Versions, Knowledge, null).ToJson();
         Assert.Contains("Health: restart recommended: SolidWorks failed inside a call of SW-Agent job j_1", faulted["summary"]!.GetValue<string>(), StringComparison.Ordinal);
         Assert.Equal(4242, faulted["health"]!["pid"]!.GetValue<int>());
+        Assert.True(faulted["health"]!["attached"]!.GetValue<bool>());
 
         // The history is about a SolidWorks no longer attached (it exited): the field says so, the summary does not.
         var gone = StatusTool.Answer(Snapshot(BridgeState.Ready, ConnectionState.NoSolidWorks) with { Health = history.Report(When.AddMinutes(2)) },
             null, CallerInfo.Windows, Versions, Knowledge, null).ToJson();
         Assert.DoesNotContain("Health:", gone["summary"]!.GetValue<string>(), StringComparison.Ordinal);
         Assert.Equal("restart_recommended", gone["health"]!["state"]!.GetValue<string>());
+        Assert.False(gone["health"]!["attached"]!.GetValue<bool>()); // agents must not ask for a restart of a closed SolidWorks
     }
 
     [Fact]
     public void Hang_windows_are_counted_with_the_last_one_and_an_ongoing_one_runs_to_now()
     {
         var history = new HealthHistory();
-        history.Attach(new InstanceRef(4242, When));
+        history.Attach(new InstanceRef(4242, When), When);
         history.Observe(new WatchdogReport(null, true, When, 4242));
         history.Observe(new WatchdogReport(null, false, When.AddSeconds(6), 4242));
         history.Observe(new WatchdogReport(null, true, When.AddMinutes(1), 4242));
@@ -243,7 +245,7 @@ public sealed class StatusToolTests
         Assert.Equal((6L, false), (hangs[0]!["seconds"]!.GetValue<long>(), hangs[0]!["ongoing"]!.GetValue<bool>()));
         Assert.Equal((12L, true), (hangs[1]!["seconds"]!.GetValue<long>(), hangs[1]!["ongoing"]!.GetValue<bool>()));
         Assert.Null(hangs[1]!["until"]);
-        Assert.Contains("Health: SolidWorks stopped responding 2 times in the last 15 minutes (last at 2026-11-18T09:01:00.0000000+00:00, still, for 12 s so far).",
+        Assert.Contains("Health: SolidWorks stopped responding 2 times lately (last at 2026-11-18T09:01:00.0000000+00:00, still, for 12 s so far).",
             json["summary"]!.GetValue<string>(), StringComparison.Ordinal);
     }
 

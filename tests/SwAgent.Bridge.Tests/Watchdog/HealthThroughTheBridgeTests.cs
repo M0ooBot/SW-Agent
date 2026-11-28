@@ -3,6 +3,8 @@ using System.Globalization;
 using System.Text.Json.Nodes;
 using SwAgent.Bridge.Tests.Support;
 using SwAgent.Bridge.Watchdog;
+using SwAgent.Bridge.Worker;
+using SwAgent.Core.Ipc;
 using Xunit;
 
 namespace SwAgent.Bridge.Tests.Watchdog;
@@ -83,6 +85,26 @@ public sealed class HealthThroughTheBridgeTests
     }
 
     [Fact]
+    public async Task A_fault_a_job_caught_and_carried_on_past_is_a_warning_with_no_tray_notice()
+    {
+        await using var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup { WorkerArgs = Attached });
+        var notices = new ConcurrentQueue<string>();
+        bridge.Host.Notice += notices.Enqueue;
+        await using var agent = await bridge.ConnectAsync();
+
+        var (value, isError) = await agent.CallAsync("sw_query", new { code = "fault-caught" });
+        Assert.False(isError, value.ToJsonString());
+        await Until(() => bridge.Host.Supervisor.Snapshot().Health?.State == HealthState.Warning, "the warning");
+        var (status, _) = await agent.CallAsync("sw_status");
+        var health = Health(status);
+        Assert.Equal(("warning", true), (health["state"]!.GetValue<string>(), health["attached"]!.GetValue<bool>()));
+        var caught = Assert.Single(health["warnings"]!.AsArray())!;
+        Assert.Equal(("caught_fault", false), (caught["kind"]!.GetValue<string>(), caught["restart"]!.GetValue<bool>()));
+        Assert.Contains("a job caught and carried on past", Summary(status), StringComparison.Ordinal);
+        Assert.DoesNotContain(notices, n => n.Contains("SolidWorks", StringComparison.Ordinal) && n.Contains("restart", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task The_rollback_lock_dialog_is_named_while_up_and_kept_after_it_closes()
     {
         var windows = new FakeWindows();
@@ -132,7 +154,7 @@ public sealed class HealthThroughTheBridgeTests
         var hang = Assert.Single(health["warnings"]!.AsArray())!;
         Assert.Equal(("hang", false, false), (hang["kind"]!.GetValue<string>(), hang["ongoing"]!.GetValue<bool>(), hang["restart"]!.GetValue<bool>()));
         Assert.True(hang["seconds"]!.GetValue<long>() >= 1);
-        Assert.Contains("Health: SolidWorks stopped responding 1 time in the last 15 minutes", Summary(status), StringComparison.Ordinal);
+        Assert.Contains("Health: SolidWorks stopped responding 1 time lately", Summary(status), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -152,5 +174,26 @@ public sealed class HealthThroughTheBridgeTests
         Assert.Equal(("crash", Pid), (crash["kind"]!.GetValue<string>(), crash["pid"]!.GetValue<int>()));
         Assert.Contains("slduiu.dll", crash["message"]!.GetValue<string>(), StringComparison.Ordinal);
         await Until(() => notices.Any(n => n.Contains("Windows logged a crash of SolidWorks", StringComparison.Ordinal)), "the tray notice");
+    }
+}
+
+/// <summary>Which SolidWorks a job's fault is credited to (issue #12).</summary>
+public sealed class FaultedInstanceTests
+{
+    private static readonly DateTimeOffset Started = new(2026, 11, 18, 8, 0, 0, TimeSpan.Zero);
+
+    [Fact]
+    public void The_solidworks_attached_when_the_job_was_sent_wins_then_the_attached_one_then_the_last_one()
+    {
+        var job = SwAgent.Core.Jobs.JobId.New();
+        var sentTo = new InstanceRef(1, Started);
+        var attached = new StateMessage(ConnectionState.Attached, 2, Started, "34.0.0");
+        Assert.Equal(sentTo, WorkerSupervisor.FaultedInstance((job, sentTo), job, attached, (3, Started)));
+        // A job sent while no SolidWorks was attached (no record of it), or another job's record: the attached one.
+        Assert.Equal(new InstanceRef(2, Started), WorkerSupervisor.FaultedInstance(null, job, attached, (3, Started)));
+        Assert.Equal(new InstanceRef(2, Started), WorkerSupervisor.FaultedInstance((SwAgent.Core.Jobs.JobId.New(), sentTo), job, attached, (3, Started)));
+        // Not attached now: the last one attached; none known: none.
+        Assert.Equal(new InstanceRef(3, Started), WorkerSupervisor.FaultedInstance(null, job, new StateMessage(ConnectionState.Lost), (3, Started)));
+        Assert.Null(WorkerSupervisor.FaultedInstance(null, job, null, null));
     }
 }

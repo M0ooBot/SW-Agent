@@ -52,6 +52,7 @@ internal sealed class InstanceSlot : IAsyncDisposable
     private readonly RecycleThresholds _recycle;
     private readonly TimeProvider _time;
     private readonly SlotWatchdog? _watchdog;
+    private readonly AppEventWatch? _appEvents;
     private int? _recycledByThreshold; // the worker (pid) last recycled for a threshold
     private bool _recycleGaveUp; // a recycle did not bring the worker under the threshold: no more until it is under
     private InstanceRef? _pinned;
@@ -92,9 +93,14 @@ internal sealed class InstanceSlot : IAsyncDisposable
         if (watching is not null)
         {
             // SPEC/02 §5.2: one watchdog thread per slot, watching what the supervisor says.
-            _watchdog = new SlotWatchdog(config.Id, Supervisor.WatchTarget, watching.Windows, watching.Reader, time, log, watching.AppEvents);
+            _watchdog = new SlotWatchdog(config.Id, Supervisor.WatchTarget, watching.Windows, watching.Reader, time, log);
             _watchdog.Changed += Supervisor.OnWatchdog;
-            _watchdog.AppEventsSeen += Supervisor.OnAppEvents;
+            if (watching.AppEvents is { } appEvents)
+            {
+                // Issue #12: crash and hang reports, on a thread of their own so the event log never delays the watchdog.
+                _appEvents = new AppEventWatch(config.Id, Supervisor.WatchTarget, appEvents, time, log);
+                _appEvents.Seen += Supervisor.OnAppEvents;
+            }
             Supervisor.WatchTargetChanged += _watchdog.Wake;
         }
     }
@@ -125,6 +131,7 @@ internal sealed class InstanceSlot : IAsyncDisposable
         }
         Supervisor.Start(recover);
         _watchdog?.Start();
+        _appEvents?.Start();
     }
 
     /// <summary>
@@ -283,8 +290,12 @@ internal sealed class InstanceSlot : IAsyncDisposable
         {
             Supervisor.WatchTargetChanged -= _watchdog.Wake;
             _watchdog.Changed -= Supervisor.OnWatchdog;
-            _watchdog.AppEventsSeen -= Supervisor.OnAppEvents;
             _watchdog.Dispose();
+        }
+        if (_appEvents is not null)
+        {
+            _appEvents.Seen -= Supervisor.OnAppEvents;
+            _appEvents.Dispose();
         }
         _choosing.Dispose();
     }

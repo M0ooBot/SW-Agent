@@ -254,7 +254,8 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
     private JobId? _markerJob;
     private Heartbeat? _heartbeat; // the running job's last
     private WatchdogReport _watch;
-    private readonly HealthHistory _health = new(); // issue #12: what the watchdog and job results said about this SolidWorks
+    // Issue #12: what the watchdog and job results said about each SolidWorks; a process that no longer runs is dropped.
+    private readonly HealthHistory _health = new(instance => Core.Processes.ProcessIdentity.IsRunning(instance.Pid, instance.Start) != false);
     private (JobId Job, InstanceRef Instance)? _jobRanOn; // the SolidWorks attached when the last job was sent, for its fault
     private bool _heldReported;
     private (nint Hwnd, DateTimeOffset Since)? _holdAnnounced;
@@ -408,11 +409,12 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
     /// The crash and hang reports Windows logged for the watched SolidWorks (issue #12): kept in the health history; a
     /// crash report is also told to the user, who is the one to save and restart.
     /// </summary>
-    /// <param name="reports">The new reports, from the slot watchdog.</param>
+    /// <param name="reports">The new reports, from the slot's event-log watch.</param>
     public void OnAppEvents(IReadOnlyList<AppEvent> reports)
     {
         ArgumentNullException.ThrowIfNull(reports);
         var recorded = new List<HealthWarning>();
+        HealthWarning? crash = null;
         lock (_gate)
         {
             foreach (var report in reports)
@@ -420,12 +422,14 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                 if (_health.RecordAppEvent(report) is { } warning)
                     recorded.Add(warning);
             }
+            // One incident, one notice: a fault told already for the same moment is the same crash.
+            crash = recorded.FirstOrDefault(w => w.Kind == HealthKind.Crash && !(_health.Instance is { } shown && _health.HasNear(shown, HealthKind.Fault, w.At, SameIncident)));
         }
         if (recorded.Count == 0)
             return;
         foreach (var warning in recorded)
             LogHealth(warning);
-        if (recorded.FirstOrDefault(w => w.Kind == HealthKind.Crash) is { } crash)
+        if (crash is not null)
             Tell(string.Create(CultureInfo.InvariantCulture, $"Windows logged a crash of SolidWorks (PID {crash.Pid}); it may keep running damaged. Save your work and restart SolidWorks."));
         RaiseChanged();
     }
@@ -1523,11 +1527,19 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
 
     private void Tell(string line) => Raise(Notice, line, "notice");
 
-    // The SolidWorks a job's result is about: the one attached when it was sent; else the attached one, else the last one.
-    private InstanceRef? FaultedInstanceLocked(JobId job) =>
-        _jobRanOn is { } ran && ran.Job == job ? ran.Instance
-        : _connection is { State: ConnectionState.Attached, SwPid: { } pid, SwStart: { } start } ? new InstanceRef(pid, start)
-        : _lastAttached is { } last ? new InstanceRef(last.Pid, last.Start)
+    // A job's fault and Windows' crash report this close together are one incident, told to the user once.
+    private static readonly TimeSpan SameIncident = TimeSpan.FromMinutes(2);
+
+    /// <summary>The SolidWorks a job's result is about: the one attached when it was sent; else the attached one, else the last one attached.</summary>
+    /// <param name="ranOn">The job last sent and the SolidWorks attached then, or null.</param>
+    /// <param name="job">The job whose result arrived.</param>
+    /// <param name="connection">The worker's last state.</param>
+    /// <param name="lastAttached">The SolidWorks last attached, or null.</param>
+    /// <returns>The SolidWorks, or null when none is known.</returns>
+    internal static InstanceRef? FaultedInstance((JobId Job, InstanceRef Instance)? ranOn, JobId job, StateMessage? connection, (int Pid, DateTimeOffset Start)? lastAttached) =>
+        ranOn is { } ran && ran.Job == job ? ran.Instance
+        : connection is { State: ConnectionState.Attached, SwPid: { } pid, SwStart: { } start } ? new InstanceRef(pid, start)
+        : lastAttached is { } last ? new InstanceRef(last.Pid, last.Start)
         : null;
 
     private void LogHealth(HealthWarning warning) =>
@@ -1633,8 +1645,8 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                     cleared = UpdateLeftOpenLocked(state);
                     if (state is { State: ConnectionState.Attached, SwPid: { } healthPid, SwStart: { } healthStart })
                     {
-                        if (_health.Attach(new InstanceRef(healthPid, healthStart)))
-                            _log.Event("health.cleared", string.Create(CultureInfo.InvariantCulture, $"another SolidWorks (PID {healthPid}) is attached"));
+                        if (_health.Attach(new InstanceRef(healthPid, healthStart), _time.GetUtcNow()))
+                            _log.Event("health.switched", string.Create(CultureInfo.InvariantCulture, $"SolidWorks PID {healthPid} is attached: its own health history is shown"));
                         seenAtAttach = _health.Observe(_watch); // what the watchdog reported before this attach (it reports only changes)
                     }
                 }
@@ -1690,12 +1702,21 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                 bool recycleDue;
                 HealthWarning? fault = null;
                 var faultUnrecorded = false;
+                var tellFault = false;
                 lock (_gate)
                 {
-                    // Issue #12: SolidWorks failed inside the job's call and kept running. Sticky for this SolidWorks.
-                    if (result.Error is { Code: ErrorCode.SwFaulted } || result.Findings?.Any(f => f.Kind == JobFinding.ServerFault) == true)
+                    // Issue #12: SolidWorks failed inside the job's call and kept running. Sticky for that SolidWorks when the
+                    // job failed of it; a warning when the job caught it and carried on.
+                    var failedOfFault = result.Error is { Code: ErrorCode.SwFaulted } || result.Findings?.Any(f => f.Kind == JobFinding.ServerFault) == true;
+                    var caughtFault = !failedOfFault && result.Findings?.Any(f => f.Kind == JobFinding.ServerFaultCaught) == true;
+                    if (failedOfFault || caughtFault)
                     {
-                        fault = FaultedInstanceLocked(result.JobId) is { } faulted ? _health.RecordFault(faulted, _time.GetUtcNow(), result.JobId.Value) : null;
+                        if (FaultedInstance(_jobRanOn, result.JobId, _connection, _lastAttached) is { } faulted)
+                        {
+                            var now = _time.GetUtcNow();
+                            tellFault = failedOfFault && !_health.HasNear(faulted, HealthKind.Crash, now, SameIncident);
+                            fault = failedOfFault ? _health.RecordFault(faulted, now, result.JobId.Value) : _health.RecordIgnoredFault(faulted, now, result.JobId.Value);
+                        }
                         faultUnrecorded = fault is null;
                     }
                     jobCompleted = _jobInFlight == result.JobId;
@@ -1713,10 +1734,11 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                 }
                 DeleteMarkerFor(result.JobId);
                 if (faultUnrecorded)
-                    _log.Event("health.faultUnrecorded", $"{result.JobId}: SolidWorks failed inside the call, but no attached SolidWorks matches the job's");
+                    _log.Event("health.faultUnrecorded", $"{result.JobId}: SolidWorks failed inside the call, but SW-Agent knows no SolidWorks the job could have run in");
                 if (fault is not null)
-                {
                     LogHealth(fault);
+                if (tellFault && fault is not null)
+                {
                     Tell(string.Create(CultureInfo.InvariantCulture, $"SolidWorks (PID {fault.Pid}) failed inside SW-Agent's call and may keep running damaged. Save your work and restart SolidWorks."));
                 }
                 if (jobCompleted || noticeCleared || fault is not null)
@@ -1726,7 +1748,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                 {
                     // The scheduler sends a dedicated, per-document notice for a read-only handoff.
                     var summary = string.Join(Environment.NewLine, findings
-                        .Where(finding => finding.Kind is not ("leftReadOnly" or JobFinding.ServerFault)) // a fault is told on its own
+                        .Where(finding => finding.Kind is not ("leftReadOnly" or JobFinding.ServerFault or JobFinding.ServerFaultCaught)) // a fault is told on its own
                         .Select(finding => $"{(finding.Path.Length == 0 ? "" : Path.GetFileName(finding.Path) + ": ")}{finding.Detail}"));
                     if (summary.Length != 0)
                         Tell(summary);
