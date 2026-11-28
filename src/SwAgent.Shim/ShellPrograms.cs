@@ -12,7 +12,7 @@ internal static class ShellPrograms
     // Programs that read or print text and run no code from their arguments. A segment of these is
     // search or display, so COM names in its arguments (grep -n GetActiveObject swcom.py) are not automation.
     // git and gh are here because their arguments are text (a commit message, a pull request body);
-    // the git subcommands that run commands of their own are not (GitRunners).
+    // the git subcommands that run commands of their own are not (GitTextSubcommands).
     private static readonly HashSet<string> TextReaders = new(StringComparer.Ordinal)
     {
         // POSIX tools.
@@ -46,10 +46,13 @@ internal static class ShellPrograms
         "-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls", "-files0-from",
     };
 
-    // git subcommands that run a command given on their command line.
-    private static readonly HashSet<string> GitRunners = new(StringComparer.Ordinal)
+    // git subcommands that take no command to run from their arguments (unlike bisect run, rebase -x,
+    // submodule foreach, or the --upload-pack and --exec options of the remote ones).
+    private static readonly HashSet<string> GitTextSubcommands = new(StringComparer.Ordinal)
     {
-        "bisect", "rebase", "submodule", "filter-branch", "difftool", "mergetool",
+        "grep", "show", "log", "diff", "blame", "annotate", "status", "ls-files", "ls-tree", "cat-file", "rev-parse",
+        "describe", "shortlog", "whatchanged", "commit", "tag", "add", "rm", "mv", "restore", "checkout", "switch",
+        "branch", "stash", "reset", "notes",
     };
 
     private static readonly HashSet<string> FolderChangers = new(StringComparer.Ordinal)
@@ -151,7 +154,9 @@ internal static class ShellPrograms
         {
             "sed" => !args.Exists(IsSedInPlace),
             "find" => !args.Exists(FindActions.Contains),
-            "git" => GitSubcommand(args) is { } subcommand && !GitRunners.Contains(subcommand),
+            // git grep -O runs a pager command on the matching files.
+            "git" => GitSubcommand(args) is { } subcommand && GitTextSubcommands.Contains(subcommand) &&
+                !(subcommand == "grep" && args.Exists(arg => arg.StartsWith("-O", StringComparison.Ordinal) || arg.StartsWith("--open-files-in-pager", StringComparison.Ordinal))),
             _ => true,
         };
     }

@@ -60,6 +60,9 @@ internal static class ShellCommand
     public static IReadOnlyList<ShellSegment>? Parse(string command, ShellDialect dialect)
     {
         ArgumentNullException.ThrowIfNull(command);
+        // PowerShell also takes typographic quotes (U+2018 to U+201E) as quotes; the reader does not follow them.
+        if (dialect == ShellDialect.PowerShell && command.AsSpan().IndexOfAnyInRange((char)0x2018, (char)0x201E) >= 0)
+            return null;
         return new Reader(command, dialect).Read();
     }
 
@@ -275,10 +278,15 @@ internal static class ShellCommand
                 EndSegment(i, samePipeline: false);
                 return i + 1;
             }
-            // PowerShell's call operator, or a background job at the end of a pipeline.
+            // PowerShell's call operator at the start of a segment; anywhere else PowerShell 7 reads it as
+            // a background job, which ends the statement.
             EndWord();
-            if (_segment.Words.Count == 0)
+            if (_segment.Words.Count == 0 && _segment.RedirectTargets.Count == 0)
+            {
                 _segment.Words.Add("&");
+                return i + 1;
+            }
+            EndSegment(i, samePipeline: false);
             return i + 1;
         }
 
@@ -470,17 +478,22 @@ internal static class ShellCommand
                 _segment.Compound = true;
                 return j;
             }
-            _redirectOutput = c == '>';
+            // <> opens its file for writing too.
+            _redirectOutput = c == '>' || following == '>';
             while (j < text.Length && text[j] is '>' or '|')
                 j++;
             if (j < text.Length && text[j] == '&')
             {
-                // >&2, 2>&1, >&-: a descriptor copy, with no file.
+                // >&2, 2>&1, >&-: a descriptor copy, with no file, when the digits or '-' end the word.
+                // Anything else (>&name, >&0/../x) is bash's >& file: both streams to that file.
                 var k = j + 1;
                 while (k < text.Length && (char.IsAsciiDigit(text[k]) || text[k] == '-'))
                     k++;
-                if (k > j + 1)
+                if (k > j + 1 && (k == text.Length || text[k] is ' ' or '\t' or '\r' or '\n' or ';' or '|' or '&' or ')' or '<' or '>'))
                     return k;
+                _redirectNext = true;
+                _redirectOutput = true;
+                return j + 1;
             }
             _redirectNext = true;
             return j;

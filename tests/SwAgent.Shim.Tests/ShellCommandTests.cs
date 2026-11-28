@@ -136,6 +136,9 @@ public sealed class ShellCommandTests
     [InlineData("grep -n model.EditSketch < edit.py", true)]
     [InlineData("git bisect run python edit.py", false)]
     [InlineData("git rebase -x 'python edit.py' main", false)]
+    [InlineData("git grep -O'python -c x' GetActiveObject", false)]
+    [InlineData("git fetch --upload-pack='python x.py' origin", false)]
+    [InlineData("python x.py <> job.py", false)]
     [InlineData("find . -name '*.py'", true)]
     [InlineData("find . -name '*.py' -exec python {} ;", false)]
     [InlineData("python swcom.py", false)]
@@ -174,6 +177,9 @@ public sealed class ShellCommandTests
     [InlineData("env -S'cat a.sldprt' ls", false)]
     [InlineData("git status --short -- a.sldprt", false)]
     [InlineData("env -u ls cat a.sldprt", false)]
+    [InlineData("echo junk >&2024-bracket.sldprt", false)]
+    [InlineData("echo junk >&0/../gear.sldprt", false)]
+    [InlineData("ls a.sldprt 2>&1 >&2", true)]
     [InlineData("exec -a ls cat a.sldprt", false)]
     [InlineData("X=1 ls a.sldprt", false)]
     [InlineData("find.exe /v \"\" a.sldprt", false)]
@@ -190,11 +196,20 @@ public sealed class ShellCommandTests
     [InlineData("find /v \"\" a.sldprt", false)]
     [InlineData("Write-Output ${c:a.sldprt}", false)]
     [InlineData("echo \"${c:a.sldprt}\"", false)]
+    [InlineData("dir a.sldprt \\& Get-Content a.sldprt", false)]
     [InlineData("Test-Path C:\\CAD\\a.sldprt", true)]
     [InlineData("Get-ChildItem -Filter *.sldprt | Select-Object FullName", true)]
     public void PowerShell_metadata_readers(string command, bool reader)
     {
         Assert.Equal(reader, Parse(command, ShellDialect.PowerShell).TrueForAll(segment => ShellPrograms.IsMetadataReader(segment, ShellDialect.PowerShell)));
+    }
+
+    [Fact]
+    public void PowerShell_typographic_quotes_make_a_command_unreadable()
+    {
+        var curly = "dir 'x" + (char)0x2019 + "; Get-Content gear.sldprt; " + (char)0x2019 + "'";
+        Assert.Null(ShellCommand.Parse(curly, ShellDialect.PowerShell));
+        Assert.NotNull(ShellCommand.Parse(curly, ShellDialect.Posix));
     }
 
     [Fact]
