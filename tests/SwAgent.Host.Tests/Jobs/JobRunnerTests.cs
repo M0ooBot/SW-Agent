@@ -169,7 +169,7 @@ public sealed class JobRunnerTests : IDisposable
     }
 
     [Fact]
-    public async Task A_fault_swallowed_inside_a_job_still_reaches_the_bridge_as_a_finding()
+    public async Task A_fault_caught_inside_a_job_that_succeeds_reaches_the_bridge_as_a_warning_finding()
     {
         _finder.Next(FakeFinder.Instance());
         await _sta.RunAsync(_connection.TryAttach).WaitAsync(Generous, Ct);
@@ -178,26 +178,31 @@ public sealed class JobRunnerTests : IDisposable
         var clean = await Run(Tool("probe", new { path = @"C:\Work\a.SLDPRT" }), Ct); // the next job starts clean
 
         Assert.True(result.Ok);
-        var finding = Assert.Single(result.Findings!, f => f.Kind == JobFinding.ServerFault);
+        var finding = Assert.Single(result.Findings!, f => f.Kind == JobFinding.ServerFaultCaught); // a warning, not a restart
         Assert.Contains("0x80010105", finding.Detail, StringComparison.Ordinal);
-        Assert.DoesNotContain(clean.Findings ?? [], f => f.Kind == JobFinding.ServerFault);
+        Assert.DoesNotContain(result.Findings!, f => f.Kind == JobFinding.ServerFault);
+        Assert.DoesNotContain(clean.Findings ?? [], f => f.Kind is JobFinding.ServerFault or JobFinding.ServerFaultCaught);
         Assert.Equal(ConnectionState.Attached, _connection.State);
     }
 
     [Theory]
-    [InlineData(ErrorCode.PreflightFailed, true, true)]
-    [InlineData(ErrorCode.VerifyIncomplete, true, true)]
-    [InlineData(ErrorCode.SwFaulted, true, false)] // the code already says so
-    [InlineData(ErrorCode.SwLost, true, false)] // gone, not faulted
-    [InlineData(ErrorCode.PreflightFailed, false, false)]
-    public void A_fault_reported_under_another_code_adds_the_server_fault_finding(ErrorCode code, bool faulted, bool finding)
+    [InlineData(ErrorCode.PreflightFailed, true, true, JobFinding.ServerFault)] // the job failed of it under its own code
+    [InlineData(ErrorCode.VerifyFailed, true, true, JobFinding.ServerFault)]
+    [InlineData(ErrorCode.VerifyIncomplete, false, true, JobFinding.ServerFaultCaught)] // caught where the failure was not classified
+    [InlineData(null, false, true, JobFinding.ServerFaultCaught)] // a job that succeeded
+    [InlineData(null, true, true, JobFinding.ServerFaultCaught)]
+    [InlineData(ErrorCode.SwFaulted, true, true, null)] // the code already says so
+    [InlineData(ErrorCode.SwLost, true, true, null)] // gone, not faulted
+    [InlineData(ErrorCode.PreflightFailed, false, false, null)]
+    public void A_fault_the_result_does_not_carry_becomes_one_finding(ErrorCode? code, bool failedOfFault, bool sawFault, string? kind)
     {
         var findings = new List<JobFinding>();
-        var result = ResultMessage.Failure(JobId.New(), new JobError(code, "x"), JobTiming.Zero);
-        Assert.Same(result, JobRunner.WithServerFault(result, findings, faulted));
-        Assert.Equal(finding, findings.Exists(f => f.Kind == JobFinding.ServerFault));
-        JobRunner.WithServerFault(result, findings, faulted);
-        Assert.Equal(finding ? 1 : 0, findings.Count); // once
+        var result = code is { } failed
+            ? ResultMessage.Failure(JobId.New(), new JobError(failed, "x"), JobTiming.Zero)
+            : ResultMessage.Success(JobId.New(), JsonSerializer.SerializeToElement(1), JobTiming.Zero);
+        Assert.Same(result, JobRunner.WithServerFault(result, findings, failedOfFault, sawFault));
+        JobRunner.WithServerFault(result, findings, failedOfFault, sawFault);
+        Assert.Equal(kind is null ? Array.Empty<string>() : [kind], findings.Select(f => f.Kind)); // once
     }
 
     [Fact]

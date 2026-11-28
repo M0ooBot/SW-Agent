@@ -84,7 +84,7 @@ internal static class ComErrors
     /// or reported under another code, so a job that installs this on the STA for its work learns that SolidWorks failed
     /// inside one of its calls.
     /// </summary>
-    /// <param name="onFault">Called once per fault seen.</param>
+    /// <param name="onFault">Called at least once for each fault seen: one failure may be checked several times, so count whether, not how many.</param>
     /// <returns>What restores the previous sink.</returns>
     public static IDisposable CountServerFaults(Action onFault)
     {

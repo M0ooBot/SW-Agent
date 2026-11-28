@@ -26,6 +26,11 @@ internal static class JobErrors
         "possibly damaged. Stop here: do not retry or make further changes in this SolidWorks session. Tell the user to save their work " +
         "if they can and restart SolidWorks. sw_status shows health \"restart_recommended\" for this SolidWorks.";
 
+    /// <summary>What the agent is told when SolidWorks failed inside a call the job caught and carried on past (issue #12).</summary>
+    internal const string ServerFaultCaughtMessage =
+        "SolidWorks failed inside a call this job made and caught (RPC_E_SERVERFAULT, 0x80010105); the job carried on. " +
+        "SolidWorks may be damaged: watch for odd behaviour. sw_status shows it as a health warning.";
+
     /// <summary>Classifies a job's failure.</summary>
     /// <param name="exception">What the job threw.</param>
     /// <param name="cancelRequested">Whether the job's cancellation was requested.</param>
