@@ -34,12 +34,17 @@ internal static class Program
         using var stdout = Console.OpenStandardOutput();
         if (command!.Mode == ShimMode.DenyCheck)
             return DenyCheck.Run(stdin, stdout, Console.Error);
-        if (command.Mode == ShimMode.CodexDenyCheck)
-            return CodexDenyCheck.Run(stdin, Console.Out, Console.Error,
-                tool => ShellComWarning.Record("codex", tool, AppContext.BaseDirectory));
-        if (command.Mode == ShimMode.ShellWarning)
-            return ShellComWarning.Run(stdin, Console.Out,
-                tool => ShellComWarning.Record("claude-code", tool, AppContext.BaseDirectory));
+        if (command.Mode is ShimMode.CodexDenyCheck or ShimMode.ShellWarning)
+        {
+            // The installed shim's data root keeps the hook's session markers and monitor records.
+            var installed = ShellComWarning.InstalledDataRoot(AppContext.BaseDirectory);
+            var client = command.Mode == ShimMode.CodexDenyCheck ? "codex" : "claude-code";
+            var context = new ShellHookContext(client, installed?.HookSessionsDir, command.WslRoot);
+            void Record(string tool) => ShellComWarning.Record(client, tool, installed);
+            return command.Mode == ShimMode.CodexDenyCheck
+                ? CodexDenyCheck.Run(stdin, Console.Out, Console.Error, context, Record)
+                : ShellComWarning.Run(stdin, Console.Out, context, Record);
+        }
 
         var caller = command.Caller!;
         var sid = CurrentUser.Sid();

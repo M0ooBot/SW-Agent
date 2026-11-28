@@ -11,7 +11,8 @@
 # tools/test-wsl-launcher.sh checks it.
 shim='@DATA_ROOT_WSL@/bin/SwAgent.Shim.exe'
 if [ "$#" -eq 1 ] && [ "$1" = --codex-deny-check ]; then
-  exec "$shim" --codex-deny-check
+  # The distro's Windows path of / (empty if wslpath fails), for the shell hook's script reads.
+  exec "$shim" --codex-deny-check --wsl-root "$(wslpath -w / 2>/dev/null)"
 fi
 root=$(awk -F= '
   /^[[:space:]]*\[/ { sec = tolower($0); next }

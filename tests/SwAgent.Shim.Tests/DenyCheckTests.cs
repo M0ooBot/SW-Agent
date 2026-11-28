@@ -262,7 +262,12 @@ public sealed partial class DenyCheckTests
         var output = document.RootElement.GetProperty("hookSpecificOutput");
         Assert.Equal("PreToolUse", output.GetProperty("hookEventName").GetString());
         Assert.Equal("deny", output.GetProperty("permissionDecision").GetString());
-        Assert.Equal("SolidWorks files are binary; use the sw_* tools", output.GetProperty("permissionDecisionReason").GetString());
+        var reason = output.GetProperty("permissionDecisionReason").GetString()!;
+        // The reason points to what to use instead: existence checks, references, contents.
+        Assert.Contains("Glob", reason, StringComparison.Ordinal);
+        Assert.Contains("sw_references", reason, StringComparison.Ordinal);
+        Assert.Contains("Kit.Read.References", reason, StringComparison.Ordinal);
+        Assert.Contains("Exists", reason, StringComparison.Ordinal);
     }
 
     private static string ShortPath(string path)
