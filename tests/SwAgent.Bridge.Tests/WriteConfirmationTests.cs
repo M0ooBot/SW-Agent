@@ -220,6 +220,39 @@ public sealed class WriteConfirmationTests
         Assert.True(JsonNode.DeepEquals(expected, reopened.Find(id)!.ToResult().ToJson()["qualification"]));
     }
 
+    [Fact]
+    public async Task A_legacy_closed_step_on_sp11_is_refused_at_admission_with_the_known_limit_and_next_step()
+    {
+        var presenter = new FakePresenter();
+        await using var bridge = await Ready(presenter, ["--fake-revision", "34.1.1"]);
+        await using var owner = await bridge.ConnectAsync();
+        var (status, _) = await owner.CallAsync("sw_status");
+        var export = status["writeCapabilities"]!["export"]!;
+        Assert.Equal("unavailable", export["state"]!.GetValue<string>());
+        Assert.Equal("2026 SP1.1", export["knownLimit"]!["release"]!.GetValue<string>());
+
+        var (refused, isError) = await owner.CallAsync("sw_run_snippet", new
+        {
+            code = ClosedStepPlan.SupportedCode,
+            purpose = "Export the reviewed fixture",
+            effects = "writes-new-files",
+            targets = ExportTargets,
+            outputFolder = @"C:\Work\export",
+            @params = new { fileName = "sample.step" },
+        });
+
+        Assert.True(isError);
+        Assert.Equal("preflight_failed", refused["error"]!["code"]!.GetValue<string>());
+        Assert.False(refused["actDispatched"]!.GetValue<bool>());
+        var diagnostic = refused["diagnostic"]!;
+        Assert.Equal(("capability", "closed-part-step-export", WriteCapabilities.ClosedStep),
+            (diagnostic["kind"]!.GetValue<string>(), diagnostic["attemptedRoute"]!.GetValue<string>(), diagnostic["capability"]!.GetValue<string>()));
+        Assert.Contains("requires service STEP provenance", diagnostic["failingPrerequisite"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.Equal(export["nextStep"]!.GetValue<string>(), diagnostic["nextStep"]!.GetValue<string>());
+        Assert.False(presenter.Shown.Task.IsCompleted);
+        Assert.Empty(bridge.Host.Changes.Recent(10));
+    }
+
     [Theory]
     [InlineData("valid")]
     [InlineData("closed")]

@@ -666,7 +666,8 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                     // A saved path can resolve to a live save or a closed edit. The worker must classify it.
                     if (agent.Effect != "modifies-models" &&
                         StepRevisionQualification.Refusal(attachedRevision, intended) is { } agentRefusal)
-                        return (null, CapabilityBlock(intended, agent.Targets, agentRefusal, agent.OutputFolder, intended));
+                        return (null, CapabilityBlock(intended, agent.Targets, agentRefusal, agent.OutputFolder, intended,
+                            ClosedRouteNextStep(supervisor, intended)));
                     if (intended == AgentWritePlan.Export)
                     {
                         var missing = MissingAgentProtection(WriteCapabilities.ClosedStepRestore, WriteCapabilities.ClosedStepRecovery);
@@ -757,7 +758,9 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                             return (null, CapabilityBlock(snippet.Scope.NativeEdit is not null ? "legacy-closed-native-edit" :
                                     snippet.Scope.NeutralSource is not null ? "step-import" : "closed-part-step-export",
                                 snippet.Scope.Targets, "The attached worker lacks the required guarded file write and restore protection.",
-                                snippet.Scope.OutputFolder, missing));
+                                snippet.Scope.OutputFolder, missing,
+                                serviceOpenStep || snippet.Scope.NeutralSource is not null ? null : ClosedRouteNextStep(supervisor,
+                                    snippet.Scope.NativeEdit is null ? AgentWritePlan.Export : AgentWritePlan.ClosedEdit)));
                         if (!serviceOpenStep && packagedExport is null && snippet.Scope.NativeEdit is null)
                             preflightQualification = UnverifiedDisclosure(attachedRevision,
                                 usesPreferences ? WriteCapabilities.ClosedStepPreferences : WriteCapabilities.ClosedStep);
@@ -1073,15 +1076,14 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                     !HasAgentFileCapability(supervisor, instance, supervisor.WorkerGeneration, capability));
 
                 ToolResult CapabilityBlock(string route, IEnumerable<string> targets, string reason, string? outputFolder = null,
-                    string? capability = null)
+                    string? capability = null, string? nextStep = null)
                 {
                     capability ??= route;
                     var explanation = StepRevisionQualification.Rows.ContainsKey(capability)
                         ? StepRevisionQualification.Refusal(attachedRevision, capability, serviceOpenStep) : null;
                     return WriteDiagnostic(attachedRevision, route, [.. targets], "capability",
                         explanation ?? StepRevisionQualification.DescribeRefusal(attachedRevision, capability, reason),
-                        "Use sw_status.writeCapabilities to find a supported attachment or route.", outputFolder,
-                        capability: capability);
+                        nextStep ?? WriteCapabilityStatus.CapabilityNextStep, outputFolder, capability: capability);
                 }
 
                 ToolResult RestoreBlock(string capability, string reason) =>
@@ -1113,7 +1115,8 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
             if (running.Cancellation.IsCancellationRequested)
                 return Finish(running, ChangeStage.Preflight, Cancelled());
             if (!check.Ok)
-                return Finish(running, ChangeStage.Preflight, LegacyPreflightDiagnostic(running, check));
+                return Finish(running, ChangeStage.Preflight,
+                    AgentRefusedCapability(running, check) ?? LegacyPreflightDiagnostic(running, check));
             if (running.Job.Request.Tool == DocumentWriteInspection.Tool)
                 return Finish(running, ChangeStage.Preflight, ToolResult.Failure(ErrorCode.PreflightFailed,
                     "The document inspection returned without a supported write route."));
@@ -1172,6 +1175,11 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                     running.Paired is { } pair ? PreparePairedStandalone(running, pair, observed) :
                     running.Package is { } package ? PreparePackage(running, package, observed) :
                     running.PreviousOutput is { } previous ? PrepareRestore(running, previous, observed) : PrepareExport(running, observed);
+            }
+            catch (AgentCapabilityException refused)
+            {
+                return Finish(running, ChangeStage.Preflight, CapabilityDiagnostic(running,
+                    ToolResult.Failure(ErrorCode.PreflightFailed, refused.Message), refused.Refusal));
             }
             catch (Exception error) when (error is ArgumentException or JsonException)
             {
@@ -1288,7 +1296,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                     return state.Attached == running.Instance && state.WorkerGeneration == running.WorkerGeneration &&
                         state.Connection?.Revision == running.Revision &&
                         WriteCapabilityStatus.Supports(state, capability) &&
-                        (running.AgentPlan is not { } plan || AgentProtectionFailure(state, plan) is null) &&
+                        (running.AgentPlan is not { } plan || AgentProtectionFailure(state, plan.Route) is null) &&
                         (running.Agent?.ExpectedState is null || WriteCapabilityStatus.Supports(state, AgentWriteRequest.StatePreconditionCapability));
                 if (running.Capture is not null)
                     return HasCaptureCapability(state, running.Instance, running.WorkerGeneration);
