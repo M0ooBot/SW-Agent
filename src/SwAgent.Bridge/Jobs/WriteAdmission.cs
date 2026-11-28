@@ -1989,19 +1989,24 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
         {
             var accepted = await presenter!.PresentAsync(review, cancellation.Token).ConfigureAwait(false);
             cancellation.Token.ThrowIfCancellationRequested();
-            return accepted ? null : ToolResult.Failure(ErrorCode.NotConfirmed, $"The {operation} was declined.");
+            return accepted ? null : ToolResult.Failure(ErrorCode.NotConfirmed, $"The {operation}{DeclinedEnding}");
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
             return running.Cancellation.IsCancellationRequested ? Cancelled() :
-                ToolResult.Failure(ErrorCode.NotConfirmed, $"The {operation} confirmation expired.");
+                ToolResult.Failure(ErrorCode.NotConfirmed, $"The {operation}{ExpiredEnding}");
         }
         catch (InvalidOperationException error)
         {
             log.Event("write.confirmationFailed", $"{running.Id}: {error.Message}");
-            return ToolResult.Failure(ErrorCode.NotConfirmed, $"The {operation} confirmation could not be displayed.");
+            return ToolResult.Failure(ErrorCode.NotConfirmed, $"The {operation}{NotShownEnding}");
         }
     }
+
+    // How a confirmation ended without approval; the agent's next step depends on which.
+    private const string DeclinedEnding = " was declined.";
+    private const string ExpiredEnding = " confirmation expired.";
+    private const string NotShownEnding = " confirmation could not be displayed.";
 
     private static RevisionDisclosure? Disclosure(RunningWrite running, string capability)
     {

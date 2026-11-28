@@ -377,10 +377,10 @@ internal sealed class JobScheduler : IDisposable
         var availability = _port.Availability;
         if (!availability.Ready)
             return (availability.What, availability.Since, QueueHolder.ForWorker(availability.What, availability.Since, now));
-        const string queued = "calls queued ahead of this one are running";
-        return _waiting.First?.Value is { } ahead && !ReferenceEquals(ahead, job)
-            ? (queued, now, QueueHolder.ForJob(ahead, now))
-            : (queued, now, QueueHolder.ForWorker(queued, now, now));
+        if (_waiting.First?.Value is { } ahead && !ReferenceEquals(ahead, job))
+            return ("a call queued ahead of this one had not reached the worker", now, QueueHolder.ForJob(ahead, now));
+        const string idle = "the worker had not taken the next call yet";
+        return (idle, now, QueueHolder.ForWorker(idle, now, now));
     }
 
     private void OnPhase(PhaseMessage message)

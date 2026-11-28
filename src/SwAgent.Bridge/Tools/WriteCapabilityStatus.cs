@@ -65,17 +65,34 @@ internal static class WriteCapabilityStatus
             .Where(item => item != revision).Distinct(StringComparer.Ordinal)
             .Select(item => "SolidWorks " + (StepRevisionQualification.Release(item) ?? item)));
         var elsewhere = verified.Length == 0 ? "" : $" (verified on {verified})";
-        var reason = $"SolidWorks {release} (revision {revision}): {limit.Reason} " +
-            $"Closed-part {(export ? "STEP export" : "native edits")} through SW-Agent {(export ? "is" : "are")} unavailable on this attachment.";
+        // Every MCP STEP route on such a release needs that restore (agent-v1 and legacy export, from closed or open
+        // parts) or is verified-only elsewhere (packaged and open-source routes). Only a registered service's linked
+        // export runs there, and MCP clients cannot reach it.
+        var reason = $"SolidWorks {release} (revision {revision}): {limit.Reason} " + (export
+            ? "STEP export through SW-Agent's MCP tools is unavailable on this attachment, from closed and open parts alike."
+            : "Closed-part native edits through SW-Agent are unavailable on this attachment.");
         var live = Supports(snapshot, AgentWriteRequest.Capability) && Supports(snapshot, AgentDocumentTools.Capability) &&
             StepRevisionQualification.AllowsCapability(revision, AgentWritePlan.LiveSave) &&
             StepRevisionQualification.AllowsCapability(revision, AgentWritePlan.LiveEdit);
-        var next = export
-            ? $"Export the STEP from a SolidWorks release without this limit{elsewhere}, or save it from SolidWorks yourself."
-            : live
-                ? "Open the part in SolidWorks and make it the active document. Then submit agent-v1 with the open part as the target: " +
-                    $"effects \"modifies-models\" for a checked save to its current path, or \"edits-open-document\" for a live edit. Or use a SolidWorks release without this limit{elsewhere}."
-                : $"Use a SolidWorks release without this limit{elsewhere}.";
+        var otherRelease = $"use a SolidWorks release without this limit{elsewhere}";
+        string next;
+        if (export)
+            next = $"Ask the user to save the STEP from SolidWorks, or {otherRelease}.";
+        else if (live)
+        {
+            // SW-Agent has no supported route that opens a document for the user, so the user opens it.
+            var liveCheck = StepRevisionQualification.Describe(revision, AgentWritePlan.LiveSave);
+            var unverified = liveCheck.State == "unverified-revision" ||
+                StepRevisionQualification.Describe(revision, AgentWritePlan.LiveEdit).State == "unverified-revision"
+                ? $" These live routes are not yet verified on SolidWorks {release}" + (liveCheck.VerifiedOn.Count == 0 ? "." : " (verified on " +
+                    string.Join(" and ", liveCheck.VerifiedOn.Select(item => "SolidWorks " + (StepRevisionQualification.Release(item) ?? item))) + ").")
+                : "";
+            next = "Ask the user to open the part in SolidWorks and make it the active document. Then submit writeContract \"agent-v1\" " +
+                "with recoveryPolicy \"agent-managed\" and the open part as the target: effects \"modifies-models\" for a checked save " +
+                $"to its current path, or \"edits-open-document\" for a live edit.{unverified} Or {otherRelease}.";
+        }
+        else
+            next = $"Use a SolidWorks release without this limit{elsewhere}.";
         return new(reason, next, limit);
     }
 

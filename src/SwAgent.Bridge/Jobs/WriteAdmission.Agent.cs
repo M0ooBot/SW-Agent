@@ -537,7 +537,7 @@ internal sealed partial class WriteAdmission
             // preflight and the user declined, the confirmation expired or could not be shown, or the owner cancelled it.
             var atApproval = stage == ChangeStage.Confirming && report.Error is ErrorCode.NotConfirmed or ErrorCode.Cancelled;
             var next = crossedAct ? "Poll sw_change for evidence and inspect surviving state before planning a new attempt." :
-                atApproval ? "The plan was eligible and stopped at confirmation. A declined change ends that attempt: ask the user before submitting it again." :
+                atApproval ? ApprovalNextStep(report.Error, message) :
                 running.Cleanup is not null ? "Inspect the originating change with sw_change. Cleanup requires current ownership evidence for the exact artifact." :
                 running.CheckpointRef is not null ? "Use sw_describe_document to identify the current live part and check checkpoint support for its scope." :
                 "Check the failing prerequisite and submit a fresh preflight if the scope changes.";
@@ -568,6 +568,18 @@ internal sealed partial class WriteAdmission
             outcome ?? (report.Ok ? "success" : crossedAct ? "partial" :
                 report.Error == ErrorCode.Cancelled ? "cancelled" : "failed"), canUndo, report).ToResult();
     }
+
+    // The attempt passed preflight and stopped at its confirmation: say why, and what the agent may do next.
+    private static string ApprovalNextStep(ErrorCode? error, string message) =>
+        error == ErrorCode.Cancelled
+            ? "The change was cancelled while it waited for confirmation, by its owner or because its session ended. Submit it again only if it is still wanted."
+            : message.EndsWith(DeclinedEnding, StringComparison.Ordinal)
+            ? "The user declined this change at confirmation, which ends the attempt. Ask the user before submitting it again."
+            : message.EndsWith(ExpiredEnding, StringComparison.Ordinal)
+            ? "The confirmation expired before the user answered. Tell the user, and submit again when they can answer the SW-Agent tray confirmation."
+            : message.EndsWith(NotShownEnding, StringComparison.Ordinal)
+            ? "SW-Agent could not show the confirmation. Ask the user to check that the SW-Agent tray is running, then submit again."
+            : "The change stopped at confirmation. Ask the user before submitting it again.";
 
     private static void AddStateDiagnostic(RunningWrite running, JsonObject body, AgentWriteRequest write)
     {

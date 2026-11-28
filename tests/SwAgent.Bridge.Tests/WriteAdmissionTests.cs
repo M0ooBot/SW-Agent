@@ -372,7 +372,32 @@ public sealed class WriteAdmissionTests
         Assert.Equal(approve ? "scope-drift" : "approval", diagnostic["kind"]!.GetValue<string>());
         Assert.Equal(!approve, diagnostic["approvalCouldProceed"]!.GetValue<bool>());
         if (!approve)
-            Assert.Contains("ask the user", diagnostic["nextStep"]!.GetValue<string>(), StringComparison.Ordinal);
+            Assert.Contains("The user declined this change", diagnostic["nextStep"]!.GetValue<string>(), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("expire", "confirmation expired", "expired before the user answered")]
+    [InlineData("fail", "could not be displayed", "check that the SW-Agent tray is running")]
+    public async Task A_confirmation_that_ends_unanswered_says_why_approval_could_still_proceed(string mode, string error, string nextStep)
+    {
+        var presenter = new UnansweredApproval(mode == "fail");
+        await using var bridge = await Ready(AgentSetup("scope-drift") with
+        {
+            WriteApprovalPresenter = presenter,
+            WriteApprovalTimeout = TimeSpan.FromMilliseconds(300),
+        });
+        await using var client = await bridge.ConnectAsync();
+        var (result, _) = await client.CallAsync("sw_run_snippet", AgentEdit("unanswered-" + mode, discardUnsaved: true));
+        if (result["pending"] is not null)
+            result = await PollFinal(client, result["id"]!.GetValue<string>());
+
+        Assert.Equal("not_confirmed", Code(result));
+        Assert.Contains(error, result["error"]!["message"]!.GetValue<string>(), StringComparison.Ordinal);
+        var diagnostic = result["diagnostic"]!;
+        Assert.Equal("approval", diagnostic["kind"]!.GetValue<string>());
+        Assert.True(diagnostic["approvalCouldProceed"]!.GetValue<bool>());
+        Assert.Contains(nextStep, diagnostic["nextStep"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.DoesNotContain("declined", diagnostic["nextStep"]!.GetValue<string>(), StringComparison.Ordinal);
     }
 
     [Theory]
@@ -412,7 +437,8 @@ public sealed class WriteAdmissionTests
         Assert.Contains("requires service STEP provenance", reason, StringComparison.Ordinal);
         Assert.Contains("Approval cannot make this route available", reason, StringComparison.Ordinal);
         var next = diagnostic["nextStep"]!.GetValue<string>();
-        Assert.Contains("make it the active document", next, StringComparison.Ordinal);
+        Assert.Contains("Ask the user to open the part", next, StringComparison.Ordinal);
+        Assert.Contains("recoveryPolicy \"agent-managed\"", next, StringComparison.Ordinal);
         Assert.Contains("SolidWorks 2026 SP0", next, StringComparison.Ordinal);
         Assert.Equal(SavedTargets, diagnostic["affectedScope"]!.AsArray().Select(item => item!.GetValue<string>()));
         Assert.Equal("failed", Assert.Single(bridge.Host.Changes.Recent(10)).Outcome);
@@ -449,6 +475,7 @@ public sealed class WriteAdmissionTests
         Assert.Contains("requires service STEP provenance", diagnostic["failingPrerequisite"]!.GetValue<string>(), StringComparison.Ordinal);
         var next = diagnostic["nextStep"]!.GetValue<string>();
         Assert.Contains("SolidWorks 2026 SP0 and SolidWorks 2024 SP5", next, StringComparison.Ordinal);
+        Assert.Contains("Ask the user to save the STEP from SolidWorks", next, StringComparison.Ordinal);
         Assert.False(diagnostic["approvalCouldProceed"]!.GetValue<bool>());
     }
 
@@ -491,9 +518,14 @@ public sealed class WriteAdmissionTests
             Assert.Contains("SolidWorks 2026 SP1.1 (revision 34.1.1): Standard backup restore requires service STEP provenance", prerequisite, StringComparison.Ordinal);
             Assert.Contains("unavailable on this attachment", prerequisite, StringComparison.Ordinal);
         }
-        Assert.Contains("STEP export through SW-Agent is unavailable", export["unmetPrerequisite"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.Contains("STEP export through SW-Agent's MCP tools is unavailable on this attachment, from closed and open parts alike",
+            export["unmetPrerequisite"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.Contains("Ask the user to save the STEP from SolidWorks", export["nextStep"]!.GetValue<string>(), StringComparison.Ordinal);
         Assert.Contains("SolidWorks 2026 SP0 and SolidWorks 2024 SP5", export["nextStep"]!.GetValue<string>(), StringComparison.Ordinal);
-        Assert.Contains("make it the active document", closedEdit["nextStep"]!.GetValue<string>(), StringComparison.Ordinal);
+        var editNext = closedEdit["nextStep"]!.GetValue<string>();
+        Assert.Contains("Ask the user to open the part in SolidWorks and make it the active document", editNext, StringComparison.Ordinal);
+        Assert.Contains("recoveryPolicy \"agent-managed\"", editNext, StringComparison.Ordinal);
+        Assert.Contains("These live routes are not yet verified on SolidWorks 2026 SP1.1 (verified on SolidWorks 2026 SP0).", editNext, StringComparison.Ordinal);
         Assert.Equal(closedEdit["nextStep"]!.GetValue<string>(), closedSave["nextStep"]!.GetValue<string>());
         // The live routes that are the next step stay available on this release.
         Assert.Equal("conditional", capabilities["liveEdit"]!["state"]!.GetValue<string>());
@@ -866,6 +898,17 @@ public sealed class WriteAdmissionTests
         Assert.True(error);
         Assert.Equal("invalid_argument", Code(result));
         Assert.Empty(bridge.Host.Changes.Recent(10));
+    }
+
+    private sealed class UnansweredApproval(bool fails) : IWriteApprovalPresenter
+    {
+        public async Task<bool> PresentAsync(WriteApproval approval, CancellationToken cancellationToken)
+        {
+            if (fails)
+                throw new InvalidOperationException("The tray is not running.");
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            return false;
+        }
     }
 
     private sealed class FixedApproval(bool approve) : IWriteApprovalPresenter
