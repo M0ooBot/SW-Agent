@@ -85,6 +85,12 @@ public sealed class DataRoot
     /// <summary>The folder name used by the shell warning writer and timing report.</summary>
     public const string DirectComFlagsFolderName = "direct-com";
 
+    /// <summary>
+    /// <c>hook-sessions\</c>: one empty marker per agent session that has had the shell hook's generic
+    /// direct-COM reminder, so it is shown once per session; the shim keeps the newest 256.
+    /// </summary>
+    public string HookSessionsDir => Path.Combine(Root, "hook-sessions");
+
     /// <summary><c>skills\</c>: installed knowledge packages.</summary>
     public string SkillsDir => Path.Combine(Root, "skills");
 

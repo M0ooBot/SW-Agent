@@ -23,12 +23,15 @@ internal enum ShimMode
 /// <param name="Mode">The mode.</param>
 /// <param name="Caller">Who is calling (agent mode only).</param>
 /// <param name="Instance">The test instance whose pipe to use (agent mode, Debug builds only), or null.</param>
-internal sealed record ShimCommand(ShimMode Mode, CallerInfo? Caller = null, string? Instance = null);
+/// <param name="WslRoot">The calling WSL distro's Windows path of <c>/</c> (shell hook modes, from the WSL hook scripts), or null.</param>
+internal sealed record ShimCommand(ShimMode Mode, CallerInfo? Caller = null, string? Instance = null, string? WslRoot = null);
 
 /// <summary>
 /// The shim's command line (SPEC/01 §11, DESIGN.md §6.1). The caller is stated, never inferred:
 /// <c>--caller windows</c>, or <c>--caller wsl --distro &lt;name&gt; --automount &lt;root&gt;</c>; or
-/// <c>--deny-check</c> alone. Debug builds also take <c>--instance &lt;name&gt;</c> with
+/// <c>--deny-check</c> alone; or <c>--codex-deny-check</c> or <c>--shell-warning</c>, each optionally with
+/// <c>--wsl-root &amp;lt;path&amp;gt;</c> (the WSL hook scripts pass <c>wslpath -w /</c>, so the hook can read the
+/// distro's files; an empty value means none). Debug builds also take <c>--instance &lt;name&gt;</c> with
 /// <c>--caller</c> (SPEC/01 §2); Release builds refuse it. Anything else is a usage error (exit 2).
 /// </summary>
 internal static class CommandLine
@@ -41,8 +44,8 @@ internal static class CommandLine
         usage: SwAgent.Shim --caller windows
                SwAgent.Shim --caller wsl --distro <name> --automount <root>
                SwAgent.Shim --deny-check
-               SwAgent.Shim --codex-deny-check
-               SwAgent.Shim --shell-warning
+               SwAgent.Shim --codex-deny-check [--wsl-root <path>]
+               SwAgent.Shim --shell-warning [--wsl-root <path>]
 
         """ + (testSwitches
             ? "  Debug build: --instance <name> with --caller connects to that test instance's bridge.\n"
@@ -67,9 +70,12 @@ internal static class CommandLine
 
         if (args.Any(arg => arg is "--deny-check" or "--codex-deny-check" or "--shell-warning"))
         {
-            if (args.Count != 1)
+            var shellHook = args[0] is "--codex-deny-check" or "--shell-warning";
+            if (!(args.Count == 1 || (shellHook && args.Count == 3 && args[1] == "--wsl-root")))
             {
-                error = "Hook modes take no other options.";
+                error = args[0] is "--deny-check" or "--codex-deny-check" or "--shell-warning"
+                    ? "Hook modes take no other options than --wsl-root <path> (--codex-deny-check and --shell-warning only)."
+                    : "Hook modes come first and take no other options than --wsl-root <path>.";
                 return false;
             }
             command = new ShimCommand(args[0] switch
@@ -77,7 +83,7 @@ internal static class CommandLine
                 "--deny-check" => ShimMode.DenyCheck,
                 "--codex-deny-check" => ShimMode.CodexDenyCheck,
                 _ => ShimMode.ShellWarning,
-            });
+            }, WslRoot: args.Count == 3 && args[2].Length > 0 ? args[2] : null);
             return true;
         }
 

@@ -1,4 +1,6 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -7,59 +9,343 @@ using SwAgent.Core;
 
 namespace SwAgent.Shim;
 
-/// <summary>Advises on plausible direct SolidWorks automation without making a permission decision.</summary>
+/// <summary>The parts of a shell tool's PreToolUse input the shell hooks read.</summary>
+/// <param name="Tool">The tool name (<c>Bash</c>, <c>PowerShell</c>).</param>
+/// <param name="Command">The command line.</param>
+/// <param name="SessionId">The agent session, when the client sends one.</param>
+/// <param name="Cwd">The session's working folder, when the client sends one.</param>
+internal sealed record HookShellCall(string Tool, string Command, string? SessionId = null, string? Cwd = null);
+
+/// <summary>Where the shell hooks keep state and how they reach the caller's files.</summary>
+/// <param name="Client">The client: <c>claude-code</c> or <c>codex</c>.</param>
+/// <param name="SessionsDirectory">The installed data root's <see cref="DataRoot.HookSessionsDir"/>, or null (an uninstalled build).</param>
+/// <param name="WslRoot">The calling WSL distro's Windows path of <c>/</c>, or null.</param>
+internal sealed record ShellHookContext(string Client, string? SessionsDirectory = null, string? WslRoot = null);
+
+/// <summary>What the shell hook found in a command and the scripts it runs.</summary>
+/// <param name="ComAutomation">Whether the command (or a script it runs) binds to SolidWorks COM.</param>
+/// <param name="WriteCalls">SolidWorks write calls found, each with where it was found.</param>
+internal sealed record ShellFindings(bool ComAutomation, IReadOnlyList<(string Member, string Source)> WriteCalls);
+
+/// <summary>
+/// The shell tools' PreToolUse advisory on direct SolidWorks COM (DESIGN.md §2). It never makes a
+/// permission decision; it adds context for the agent in two tiers:
+/// <list type="bullet">
+/// <item>Raw-COM write calls (<c>EditSketch</c>, <c>AddDimension2</c>, feature edits, rebuilds, saves),
+/// in the command or in a local script it runs: a specific warning every time. Editing a document an
+/// open assembly references through raw COM can lock the assembly in rollback state and crash
+/// SolidWorks (SW-Agent issue #12).</item>
+/// <item>Any other direct COM: a generic reminder, at most once per agent session, and never in a
+/// project whose folder (or a folder above it) holds <see cref="OptOutFileName"/>.</item>
+/// </list>
+/// Commands that only search or print text (<c>grep</c>, <c>sed -n</c>, <c>cat</c>, <c>git show</c>,
+/// <c>Select-String</c>, …) are never automation, whatever COM names they mention.
+/// </summary>
+/// <remarks>
+/// The write warning is a warning, not a denial: a hook cannot know whether the document is one an
+/// open assembly references, or which SolidWorks the script reaches, and the repository's hooks leave
+/// legitimate native development (pywin32 in SW-Macro-Database, a disposable test session) to the
+/// normal permission flow. The warning tells the agent to ask the user instead.
+/// </remarks>
 internal static partial class ShellComWarning
 {
-    private const string Advisory =
-        """{"hookSpecificOutput":{"hookEventName":"PreToolUse","additionalContext":"This command looks like direct SolidWorks COM automation. Use the SW-Agent tools for the user's SolidWorks session."}}""";
+    /// <summary>The file that marks a project as authorized for native COM (it silences the generic reminder only).</summary>
+    public const string OptOutFileName = ".sw-agent-native-com";
+
+    /// <summary>The most session markers kept; older ones are pruned.</summary>
+    internal const int MaxSessionMarkers = 256;
+
+    /// <summary>The most script files read for one command.</summary>
+    internal const int MaxScripts = 4;
+
+    internal const string ReminderText =
+        "This command looks like direct SolidWorks COM automation. Use the SW-Agent tools for the user's SolidWorks session " +
+        "(sw_status, sw_query with Kit.Read, sw_run_snippet): raw COM bypasses SW-Agent's queue, approvals, backups and checks. " +
+        "SW-Agent shows this reminder once per session. If the user has authorized native COM for this project, an empty " +
+        OptOutFileName + " file in the project folder turns the reminder off; raw-COM edits are still flagged.";
+
+    // Members that change a document. The rollback-lock incidents of issue #12 used EditSketch,
+    // AddDimension2, ChangeSketchPlane, InsertRefPlane, EditRebuild3 and Save3. The SW-Macro-Database
+    // gotcha for them is not in the installed knowledge package yet (its draft PRs #11 and #13 both
+    // used the number G118), so the warning cites no gotcha number.
+    private static readonly HashSet<string> WriteMembers = new(StringComparer.Ordinal)
+    {
+        "EditSketch", "EditSketchOrSingleSketchFeature", "ChangeSketchPlane", "InsertRefPlane", "EditRebuild3",
+        "ForceRebuild3", "Save3", "SaveAs3", "SaveAs4", "EditSuppress2", "EditUnsuppress2", "SetSuppression2",
+        "EditRollback", "ReplaceReferencedDocument", "ReplaceComponents2", "SetSystemValue3",
+        "SetEquationAndConfigurationOption", "DeleteSelection2", "EditDelete",
+    };
+
+    // Feature* members that only read.
+    private static readonly HashSet<string> FeatureReads = new(StringComparer.Ordinal)
+    {
+        "FeatureByName", "FeatureById", "FeatureByPositionReverse", "FeatureManager", "FeatureStatistics",
+    };
+
+    // Insert* members of .NET collections and XML, not SolidWorks.
+    private static readonly HashSet<string> InsertNonSolidWorks = new(StringComparer.Ordinal)
+    {
+        "InsertRange", "InsertBefore", "InsertAfter", "InsertAt", "InsertItem",
+    };
+
+    private static readonly string[] SketchCreators =
+    [
+        "Line", "Circle", "Arc", "CenterLine", "CornerRectangle", "CenterRectangle", "3PointArc", "TangentArc", "Spline",
+        "Polygon", "Ellipse", "Point",
+    ];
 
     internal static bool IsShell(string? tool) => tool is "Bash" or "PowerShell";
 
-    internal static bool TryReadCommand(JsonElement root, out string? tool, out string? command)
+    /// <summary>The dialects a client's shell tool may use. Codex names its shell Bash on Windows too, where it runs PowerShell.</summary>
+    internal static IReadOnlyList<ShellDialect> Dialects(string client, string tool) =>
+        tool == "PowerShell" ? [ShellDialect.PowerShell] :
+        client == "codex" ? [ShellDialect.Posix, ShellDialect.PowerShell] : [ShellDialect.Posix];
+
+    internal static bool TryReadCall(JsonElement root, [NotNullWhen(true)] out HookShellCall? call)
     {
-        tool = null;
-        command = null;
+        call = null;
         if (root.ValueKind != JsonValueKind.Object ||
             !root.TryGetProperty("tool_name", out var name) || name.ValueKind != JsonValueKind.String ||
             !root.TryGetProperty("tool_input", out var input) || input.ValueKind != JsonValueKind.Object ||
             !input.TryGetProperty("command", out var text) || text.ValueKind != JsonValueKind.String)
             return false;
-        tool = name.GetString();
-        command = text.GetString();
-        return command is not null;
+        call = new HookShellCall(name.GetString()!, text.GetString()!, OptionalString(root, "session_id"), OptionalString(root, "cwd"));
+        return true;
     }
 
-    internal static int Run(Stream input, TextWriter output, Action<string>? record = null)
+    [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification =
+        "An advisory hook must never fail the shell command: a crash would surface as a hook error on every call.")]
+    internal static int Run(Stream input, TextWriter output, ShellHookContext context, Action<string>? record = null)
     {
         try
         {
             using var document = JsonDocument.Parse(input);
-            if (TryReadCommand(document.RootElement, out var tool, out var command) && IsShell(tool))
-                Warn(tool!, command!, output, record);
+            if (TryReadCall(document.RootElement, out var call) && IsShell(call.Tool))
+                Warn(call, output, context, record);
         }
-        catch (JsonException)
+        catch (Exception)
         {
-            // Malformed advisory input has no effect on the shell command.
+            // Malformed input, or any other failure, has no effect on the shell command.
         }
         return 0;
     }
 
-    internal static void Warn(string tool, string command, TextWriter output, Action<string>? record)
+    /// <summary>Writes the advisory for a shell call, if any, and records its metadata.</summary>
+    internal static void Warn(HookShellCall call, TextWriter output, ShellHookContext context, Action<string>? record)
     {
-        if (!ComBinding().IsMatch(command) && !(ScriptHost().IsMatch(command) && SolidWorksScript().IsMatch(command)))
+        var findings = Inspect(call, context);
+        string text;
+        if (findings.WriteCalls.Count > 0)
+        {
+            text = WriteWarning(findings.WriteCalls);
+        }
+        else if (!findings.ComAutomation || OptedOut(call, context) || !FirstInSession(context, call.SessionId))
+        {
             return;
-        output.WriteLine(Advisory);
-        record?.Invoke(tool);
+        }
+        else
+        {
+            text = ReminderText;
+        }
+
+        var advisory = new JsonObject
+        {
+            ["hookSpecificOutput"] = new JsonObject { ["hookEventName"] = "PreToolUse", ["additionalContext"] = text },
+        };
+        output.WriteLine(advisory.ToJsonString());
+        record?.Invoke(call.Tool);
     }
 
-    // The hook uses the data root of the installed shim, including an isolated plugin's shim.
-    // An uninstalled build may warn but has no local monitor destination.
-    internal static void Record(string client, string tool, string applicationDirectory)
+    /// <summary>Reads the command, and the local scripts it runs, for direct COM and SolidWorks write calls.</summary>
+    internal static ShellFindings Inspect(HookShellCall call, ShellHookContext context)
+    {
+        var paths = new HookPaths(context.WslRoot);
+        var cwd = call.Cwd is { } folder ? paths.ToWindows(folder, null) : null;
+        var code = new StringBuilder();
+        List<string> scripts = [];
+        foreach (var dialect in Dialects(context.Client, call.Tool))
+            Collect(call.Command, dialect, cwd, paths, code, scripts);
+
+        var codeText = code.ToString();
+        var com = ComBinding().IsMatch(codeText) || (ScriptHost().IsMatch(codeText) && SolidWorksScript().IsMatch(codeText));
+        List<(string Member, string Source)> writes = [];
+        AddWriteCalls(codeText, "the command", writes);
+        foreach (var script in scripts)
+        {
+            if (HookPaths.ReadText(script) is not { } content)
+                continue;
+            com |= ComBinding().IsMatch(content);
+            AddWriteCalls(content, Path.GetFileName(script), writes);
+        }
+        return new ShellFindings(com || writes.Count > 0, writes);
+    }
+
+    // Appends the text of each pipeline that does more than read text, and the scripts it runs.
+    private static void Collect(string command, ShellDialect dialect, string? cwd, HookPaths paths, StringBuilder code, List<string> scripts)
+    {
+        var segments = ShellCommand.Parse(command, dialect);
+        if (segments is null)
+        {
+            code.AppendLine(command);
+            return;
+        }
+        var automation = segments.Where(segment => !ShellPrograms.IsTextReader(segment)).Select(segment => segment.Pipeline).ToHashSet();
+        var folder = cwd;
+        foreach (var segment in segments)
+        {
+            if (automation.Contains(segment.Pipeline))
+                code.AppendLine(command[segment.Start..segment.End]);
+            var target = ShellPrograms.FolderChange(segment, out var changes);
+            if (changes)
+            {
+                folder = target is null ? null : paths.ToWindows(target, folder);
+                continue;
+            }
+            if (scripts.Count < MaxScripts && ShellPrograms.ScriptFile(segment) is { } script &&
+                paths.ToWindows(script, folder) is { } full && !scripts.Contains(full, StringComparer.OrdinalIgnoreCase))
+                scripts.Add(full);
+        }
+    }
+
+    private static void AddWriteCalls(string text, string source, List<(string Member, string Source)> writes)
+    {
+        bool? solidWorks = null;
+        foreach (Match match in MemberAccess().Matches(text))
+        {
+            var member = match.Groups["member"].Value;
+            var kind = WriteKind(member);
+            if (kind == Kind.None)
+                continue;
+            if (kind == Kind.Generic && !(solidWorks ??= SolidWorksContext().IsMatch(text)))
+                continue;
+            if (!writes.Exists(write => write.Member == member))
+                writes.Add((member, source));
+        }
+        if (SystemValueAssignment().IsMatch(text) && (solidWorks ??= SolidWorksContext().IsMatch(text)) && !writes.Exists(write => write.Member == "SystemValue"))
+            writes.Add(("SystemValue", source));
+    }
+
+    private enum Kind
+    {
+        None,
+
+        // A SolidWorks member name that is a write on its own.
+        Specific,
+
+        // A name other libraries use too; a write only in text that also names SolidWorks.
+        Generic,
+    }
+
+    private static Kind WriteKind(string member)
+    {
+        if (WriteMembers.Contains(member))
+            return Kind.Specific;
+        if (member.Length > 7 && member.StartsWith("Feature", StringComparison.Ordinal) && char.IsAsciiLetterUpper(member[7]))
+            return FeatureReads.Contains(member) ? Kind.None : Kind.Specific;
+        if (member.StartsWith("Add", StringComparison.Ordinal) && member.Contains("Dimension", StringComparison.Ordinal))
+            return Kind.Specific;
+        if (TrimVersion(member) is "AddMate" or "AddComponent" or "AddConfiguration")
+            return member.Length > TrimVersion(member).Length ? Kind.Specific : Kind.Generic;
+        if (member.Length > 6 && member.StartsWith("Insert", StringComparison.Ordinal) && char.IsAsciiLetterUpper(member[6]))
+            return InsertNonSolidWorks.Contains(member) ? Kind.None : Kind.Generic;
+        if (member is "SaveAs" or "Rebuild")
+            return Kind.Generic;
+        if (member.StartsWith("Create", StringComparison.Ordinal) && Array.Exists(SketchCreators, shape => member.AsSpan(6).StartsWith(shape, StringComparison.Ordinal)))
+            return Kind.Generic;
+        return Kind.None;
+    }
+
+    private static string TrimVersion(string member) => member.TrimEnd("0123456789".ToCharArray());
+
+    private static string WriteWarning(IReadOnlyList<(string Member, string Source)> writes)
+    {
+        var members = string.Join(", ", writes.Take(6).Select(write => write.Member)) + (writes.Count > 6 ? ", …" : string.Empty);
+        var sources = writes.Select(write => write.Source).Distinct(StringComparer.Ordinal).ToList();
+        var where = sources.Count == 1 ? sources[0] : string.Join(", ", sources.Take(sources.Count - 1)) + " and " + sources[^1];
+        return string.Create(CultureInfo.InvariantCulture,
+            $"SW-Agent: stop before running this. It makes SolidWorks write calls through raw COM ({members}; in {where}). ") +
+            "Editing a document through raw COM while an open assembly references it can lock that assembly in rollback state " +
+            "(\"One of the components of this assembly is in rollback state. The assembly is inaccessible now.\") and crash SolidWorks, " +
+            "losing the user's unsaved work; SW-Agent cannot see, check or undo such edits. Use SW-Agent instead: read " +
+            "sw_status.writeCapabilities and make the change through sw_run_snippet (writeContract \"agent-v1\") or a checked Kit " +
+            "write when a route covers this document. If no SW-Agent route covers it, do not fall back to raw COM: ask the user, " +
+            "who can make the change in SolidWorks or authorize closing the assembly first.";
+    }
+
+    private static bool OptedOut(HookShellCall call, ShellHookContext context)
+    {
+        var paths = new HookPaths(context.WslRoot);
+        return call.Cwd is { } cwd && paths.ToWindows(cwd, null) is { } folder && paths.ExistsAbove(folder, OptOutFileName);
+    }
+
+    // True the first time a session asks (an empty marker file, created atomically). Without a session id
+    // or a state folder every call counts as the first, so the reminder is never lost.
+    internal static bool FirstInSession(ShellHookContext context, string? sessionId)
+    {
+        if (context.SessionsDirectory is not { } directory || string.IsNullOrEmpty(sessionId))
+            return true;
+        var name = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(context.Client + "\n" + sessionId)))[..32];
+        var marker = Path.Combine(directory, name);
+        try
+        {
+            Directory.CreateDirectory(directory);
+            using (new FileStream(marker, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+            }
+        }
+        catch (IOException) when (File.Exists(marker))
+        {
+            return false;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return true;
+        }
+        PruneSessions(directory);
+        return true;
+    }
+
+    private static void PruneSessions(string directory)
+    {
+        try
+        {
+            var markers = new DirectoryInfo(directory).GetFiles();
+            if (markers.Length <= MaxSessionMarkers)
+                return;
+            foreach (var old in markers.OrderByDescending(marker => marker.LastWriteTimeUtc).Skip(MaxSessionMarkers))
+            {
+                try
+                {
+                    old.Delete();
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    // Another hook may have pruned it first.
+                }
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            // Pruning is housekeeping; the next new session tries again.
+        }
+    }
+
+    /// <summary>The data root of an installed shim (its folder is the data root's <c>bin</c>), or null for any other build.</summary>
+    internal static DataRoot? InstalledDataRoot(string applicationDirectory)
     {
         var directory = new DirectoryInfo(applicationDirectory);
-        if (!string.Equals(directory.Name, "bin", StringComparison.OrdinalIgnoreCase) || directory.Parent is not { } parent)
+        return string.Equals(directory.Name, "bin", StringComparison.OrdinalIgnoreCase) && directory.Parent is { } parent
+            ? new DataRoot(parent.FullName)
+            : null;
+    }
+
+    // One metadata record per advisory the agent was shown, for the monitor and the timing report.
+    // An uninstalled build may warn but has no local monitor destination.
+    internal static void Record(string client, string tool, DataRoot? dataRoot)
+    {
+        if (dataRoot is null)
             return;
-        var flags = new DataRoot(parent.FullName).DirectComFlagsDir;
+        var flags = dataRoot.DirectComFlagsDir;
         try
         {
             Directory.CreateDirectory(flags);
@@ -80,14 +366,30 @@ internal static partial class ShellComWarning
         }
     }
 
+    private static string? OptionalString(JsonElement root, string property) =>
+        root.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+
     [GeneratedRegex(@"\b(?:SldWorks\.Application|win32com|GetActiveObject)\b",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
     private static partial Regex ComBinding();
 
-    [GeneratedRegex(@"\bcscript(?:\.exe)?\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
+    [GeneratedRegex(@"\b[cw]script(?:\.exe)?\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
     private static partial Regex ScriptHost();
 
     [GeneratedRegex(@"\b(?:solidworks|sldworks|sw[-_]?macro)[^\r\n\""'<>|;&]*\.(?:vbs|js)\b",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
     private static partial Regex SolidWorksScript();
+
+    // A member access: model.EditSketch, swModel.FeatureManager.FeatureExtrusion3, $doc.Save3.
+    [GeneratedRegex(@"\.\s*(?<member>[A-Z][A-Za-z0-9_]*)", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
+    private static partial Regex MemberAccess();
+
+    // dimension.SystemValue = 0.01 (not ==).
+    [GeneratedRegex(@"\.SystemValue\s*=[^=]", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
+    private static partial Regex SystemValueAssignment();
+
+    // Names that tie a generic member (SaveAs, Insert…, CreateLine) to SolidWorks.
+    [GeneratedRegex(@"\b(?:sldworks|solidworks|swconst|i?modeldoc2|i?featuremanager|i?sketchmanager|swapp|swmodel|swdoc|swpart|swassy|win32com|getactiveobject)\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
+    private static partial Regex SolidWorksContext();
 }

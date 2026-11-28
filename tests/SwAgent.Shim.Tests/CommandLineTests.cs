@@ -35,6 +35,33 @@ public sealed class CommandLineTests
         Assert.False(CommandLine.TryParse(["--deny-check", "--caller", "windows"], testSwitches: true, out _, out _));
     }
 
+    [Fact]
+    public void Shell_hooks_take_an_optional_wsl_root()
+    {
+        Assert.True(CommandLine.TryParse(["--shell-warning"], testSwitches: false, out var command, out _));
+        Assert.Equal(new ShimCommand(ShimMode.ShellWarning), command);
+        Assert.True(CommandLine.TryParse(["--shell-warning", "--wsl-root", @"\\wsl.localhost\Ubuntu\"], testSwitches: false, out command, out _));
+        Assert.Equal(new ShimCommand(ShimMode.ShellWarning, WslRoot: @"\\wsl.localhost\Ubuntu\"), command);
+        Assert.True(CommandLine.TryParse(["--codex-deny-check", "--wsl-root", @"\\wsl$\Debian\"], testSwitches: false, out command, out _));
+        Assert.Equal(new ShimCommand(ShimMode.CodexDenyCheck, WslRoot: @"\\wsl$\Debian\"), command);
+        // wslpath can fail in the hook script; an empty root is no root, never a usage error.
+        Assert.True(CommandLine.TryParse(["--shell-warning", "--wsl-root", ""], testSwitches: false, out command, out _));
+        Assert.Equal(new ShimCommand(ShimMode.ShellWarning), command);
+    }
+
+    [Theory]
+    [InlineData("--deny-check", "--wsl-root", "x")]
+    [InlineData("--shell-warning", "--wsl-root")]
+    [InlineData("--shell-warning", "--caller", "windows")]
+    [InlineData("--wsl-root", "x", "--shell-warning")]
+    [InlineData("--shell-warning", "--wsl-root", "x", "--wsl-root", "y")]
+    public void Hook_modes_refuse_other_options(params string[] args)
+    {
+        Assert.False(CommandLine.TryParse(args, testSwitches: true, out var command, out var error));
+        Assert.Null(command);
+        Assert.False(string.IsNullOrWhiteSpace(error));
+    }
+
     [Theory]
     [InlineData]
     [InlineData("--caller")]

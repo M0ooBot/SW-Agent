@@ -12,9 +12,10 @@ namespace SwAgent.Shim.Tests;
 /// </summary>
 public sealed class PluginTests
 {
-    private static readonly string GoldenDir = Path.Combine(
-        typeof(PluginTests).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>().Single(a => a.Key == "RepoRoot").Value!,
-        "tests", "SwAgent.Bridge.Tests", "Plugin", "golden");
+    private static readonly string RepoRoot =
+        typeof(PluginTests).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>().Single(a => a.Key == "RepoRoot").Value!;
+
+    private static readonly string GoldenDir = Path.Combine(RepoRoot, "tests", "SwAgent.Bridge.Tests", "Plugin", "golden");
 
     public static TheoryData<string> Sides => new() { "windows", "wsl", "test-instance/windows", "test-instance/wsl" };
 
@@ -45,5 +46,13 @@ public sealed class PluginTests
         using var hooks = JsonDocument.Parse(File.ReadAllText(Path.Combine(GoldenDir, side, "sw-agent-1", "hooks", "hooks.json")));
         var group = Assert.Single(hooks.RootElement.GetProperty("hooks").GetProperty("PreToolUse").EnumerateArray());
         Assert.Equal("^(Bash|apply_patch)$", group.GetProperty("matcher").GetString());
+    }
+
+    [Fact]
+    public void The_WSL_fallback_denies_with_the_shim_reason()
+    {
+        // When the Windows shim cannot run, the WSL hook script's extension check gives the same answer.
+        var template = File.ReadAllLines(Path.Combine(RepoRoot, "src", "SwAgent.Shim", "wsl", "sw-agent-deny-check.sh"));
+        Assert.Equal("deny='" + DenyCheck.DenyJson + "'", Assert.Single(template, line => line.StartsWith("deny='", StringComparison.Ordinal)));
     }
 }
