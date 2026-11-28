@@ -102,6 +102,8 @@ public sealed class ShellCommandTests
     [InlineData("uv run --quiet python x.py", 3)]
     [InlineData("if python x.py", 1)]
     [InlineData("X=1", -1)]
+    [InlineData("env -S'cat a' ls", 0)]
+    [InlineData("env --split-string='cat a' ls", 0)]
     public void The_program_follows_assignments_keywords_and_wrappers(string command, int index)
     {
         Assert.Equal(index, ShellCommand.ProgramIndex(Assert.Single(Parse(command)).Words));
@@ -126,7 +128,11 @@ public sealed class ShellCommandTests
     [InlineData("cat swcom.py", true)]
     [InlineData("git -C repo grep -n EditSketch", true)]
     [InlineData("git show HEAD:swcom.py", true)]
-    [InlineData("git commit -m 'EditSketch'", false)]
+    [InlineData("git commit -m 'Fix swModel.EditSketch call'", true)]
+    [InlineData("gh pr create --body 'Calls doc.EditSketch'", true)]
+    [InlineData("git -c core.pager='python -c x' show", false)]
+    [InlineData("grep -n GetActiveObject swcom.py > hits.txt", true)]
+    [InlineData("printf 'm.EditSketch()' > /tmp/x.py", false)]
     [InlineData("find . -name '*.py'", true)]
     [InlineData("find . -name '*.py' -exec python {} ;", false)]
     [InlineData("python swcom.py", false)]
@@ -158,9 +164,35 @@ public sealed class ShellCommandTests
     [InlineData("cat a.sldprt", false)]
     [InlineData("cp a.sldprt b.sldprt", false)]
     [InlineData("python -c \"import os; print(os.path.exists('a.sldasm'))\"", false)]
+    [InlineData("tree -o a.sldprt .", false)]
+    [InlineData("du --files0-from=a.sldprt", false)]
+    [InlineData("find . -files0-from a.sldprt", false)]
+    [InlineData("git -c core.fsmonitor='cat a.sldprt' status", false)]
+    [InlineData("env -S'cat a.sldprt' ls", false)]
+    [InlineData("git status --short -- a.sldprt", true)]
     public void Metadata_readers(string command, bool reader)
     {
-        Assert.Equal(reader, Parse(command).TrueForAll(ShellPrograms.IsMetadataReader));
+        Assert.Equal(reader, Parse(command).TrueForAll(segment => ShellPrograms.IsMetadataReader(segment, ShellDialect.Posix)));
+    }
+
+    [Theory]
+    [InlineData("find /v \"\" a.sldprt", false)]
+    [InlineData("Write-Output ${c:a.sldprt}", false)]
+    [InlineData("Test-Path C:\\CAD\\a.sldprt", true)]
+    [InlineData("Get-ChildItem -Filter *.sldprt | Select-Object FullName", true)]
+    public void PowerShell_metadata_readers(string command, bool reader)
+    {
+        Assert.Equal(reader, Parse(command, ShellDialect.PowerShell).TrueForAll(segment => ShellPrograms.IsMetadataReader(segment, ShellDialect.PowerShell)));
+    }
+
+    [Fact]
+    public void An_empty_here_string_is_read()
+    {
+        var segments = Parse("$x = @'\n'@\nWrite-Output hi", ShellDialect.PowerShell);
+        Assert.Equal(2, segments.Count);
+        Assert.True(segments[0].Compound);
+        Assert.Equal(["Write-Output", "hi"], segments[1].Words);
+        Assert.Equal(2, Parse("$x = @\"\r\n\"@\r\nWrite-Output hi", ShellDialect.PowerShell).Count);
     }
 
     [Theory]

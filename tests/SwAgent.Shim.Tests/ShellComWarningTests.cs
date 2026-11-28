@@ -194,6 +194,33 @@ public sealed class ShellComWarningTests : IDisposable
         Assert.Contains($"({members}; in {Path.GetFileName(script)})", text, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("Bash", "python -c \"m = sw.ActiveDoc; m.editsketch(); m.adddimension2(0, 0, 0)\"", "editsketch, adddimension2")]
+    [InlineData("Bash", "printf 'm.EditSketch()\\n' > job.py && python job.py", "EditSketch")]
+    [InlineData("PowerShell", "$note = @'\n'@\n$m.EditSketch()", "EditSketch")]
+    [InlineData("Bash", "python -c \"fm = doc.FeatureManager; fm.FeatureExtrusion3(True)\"", "FeatureExtrusion3")]
+    public void Lower_case_calls_script_writes_and_here_strings_are_seen(string tool, string command, string members)
+    {
+        var text = AssertWriteWarning(Hook(tool, command, sessionState: false).Context);
+        Assert.Contains($"({members}; in the command)", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_link_to_a_local_script_is_followed()
+    {
+        var project = Project();
+        var target = Script(project, "real.py", "doc.EditSketch()\n");
+        try
+        {
+            File.CreateSymbolicLink(Path.Combine(project, "link.py"), target);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            Assert.Skip("Creating symbolic links needs Developer Mode or elevation here: " + error.Message);
+        }
+        AssertWriteWarning(Hook("Bash", "python link.py", cwd: project, sessionState: false).Context);
+    }
+
     [Fact]
     public void A_script_that_only_binds_to_COM_gets_the_reminder()
     {
@@ -206,6 +233,7 @@ public sealed class ShellComWarningTests : IDisposable
     [Theory]
     [InlineData("wb = excel.Workbooks.Add()\nwb.SaveAs('report.xlsx')\nitems.Insert(0, 'x')\nlines.InsertRange(0, more)\n")]
     [InlineData("parts = []\nparts.insert(0, 'a')\nprint(doc.FeatureByName('Boss'))\nfm = doc.FeatureManager\n")]
+    [InlineData("from sklearn.feature_extraction import FeatureHasher\nh = fe.FeatureHasher(n_features=8)\n")]
     [InlineData("note = 'EditSketch then AddDimension2, as the old macro did'\n")]
     public void Generic_names_reads_and_prose_are_not_write_calls(string content)
     {

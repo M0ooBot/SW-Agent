@@ -86,9 +86,14 @@ internal static class ShellCommand
             }
             else if (name is "env" or "command" or "exec" or "nohup" or "time")
             {
-                i++;
+                var wrapper = i++;
                 while (i < words.Count && (words[i].StartsWith('-') || IsAssignment(words[i])))
+                {
+                    // env -S / --split-string runs a command line of its own: the wrapper is the program then.
+                    if (name == "env" && (words[i].StartsWith("-S", StringComparison.Ordinal) || words[i].StartsWith("--split-string", StringComparison.Ordinal)))
+                        return wrapper;
                     i++;
+                }
             }
             else if (name is "nice" or "timeout")
             {
@@ -400,11 +405,13 @@ internal static class ShellCommand
                 Append('@');
                 return i + 1;
             }
+            // An empty here-string closes on the very next line, so the search starts at the newline itself.
             var close = text.IndexOf("\n" + quote + "@", lineEnd, StringComparison.Ordinal);
             if (close < 0)
                 return -1;
             _segment.Compound = true;
-            _word.Append(text, lineEnd + 1, close - lineEnd - 1);
+            if (close > lineEnd)
+                _word.Append(text, lineEnd + 1, close - lineEnd - 1);
             _inWord = true;
             _wordQuoted = true;
             return close + 3;
@@ -415,6 +422,9 @@ internal static class ShellCommand
             var close = Close(i + 1, '}');
             if (close < 0)
                 return -1;
+            // PowerShell's ${drive:path} reads a file's content, so the hooks never take it as a plain word.
+            if (!Posix)
+                _segment.Compound = true;
             _word.Append(text, i, close - i);
             _inWord = true;
             return close;

@@ -29,8 +29,13 @@ internal sealed partial class HookPaths
     /// <param name="wslRoot">The distro's Windows path of <c>/</c> (<c>wslpath -w /</c>), or null.</param>
     public HookPaths(string? wslRoot)
     {
-        _wslRoot = wslRoot is not null && WslRoot().IsMatch(wslRoot) ? wslRoot.TrimEnd('\\') : null;
+        _wslRoot = wslRoot is not null && WslRoot().IsMatch(wslRoot) && Path.GetFileName(wslRoot.TrimEnd('\\')) is not ("." or "..")
+            ? wslRoot.TrimEnd('\\')
+            : null;
     }
+
+    /// <summary>Whether the hook runs for a WSL caller (a usable WSL root was given).</summary>
+    public bool HasWslRoot => _wslRoot is not null;
 
     /// <summary>A path as a full Windows path to read, or null when it is not local or cannot be mapped.</summary>
     /// <param name="path">A Windows, POSIX (WSL or Git Bash) or relative path.</param>
@@ -70,7 +75,7 @@ internal sealed partial class HookPaths
 
     /// <summary>The start of a local text file (at most <see cref="MaxTextChars"/> characters), or null.</summary>
     /// <param name="path">A path from <see cref="ToWindows"/>.</param>
-    public static string? ReadText(string path)
+    public string? ReadText(string path)
     {
         try
         {
@@ -78,6 +83,14 @@ internal sealed partial class HookPaths
             if (!info.Exists || (info.Attributes & (FileAttributes.Directory | FileAttributes.Device | Remote)) != 0 ||
                 info.Length == 0 || IsSolidWorksName(info.Name))
                 return null;
+            // A link is read only when its final target is a local file too (not a share, not a SolidWorks file).
+            if ((info.Attributes & FileAttributes.ReparsePoint) != 0)
+            {
+                if (info.ResolveLinkTarget(returnFinalTarget: true) is not FileInfo target || !IsLocal(target.FullName) ||
+                    IsSolidWorksName(target.Name) || (target.Attributes & Remote) != 0)
+                    return null;
+                info = target;
+            }
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 4096, FileOptions.SequentialScan);
             using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
             var buffer = new char[(int)Math.Min(MaxTextChars, info.Length)];

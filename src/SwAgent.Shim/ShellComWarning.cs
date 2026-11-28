@@ -68,7 +68,8 @@ internal static partial class ShellComWarning
     // AddDimension2, ChangeSketchPlane, InsertRefPlane, EditRebuild3 and Save3. The SW-Macro-Database
     // gotcha for them is not in the installed knowledge package yet (its draft PRs #11 and #13 both
     // used the number G118), so the warning cites no gotcha number.
-    private static readonly HashSet<string> WriteMembers = new(StringComparer.Ordinal)
+    // Matched ignoring case: pywin32's late binding, VBScript and PowerShell all accept model.editsketch().
+    private static readonly HashSet<string> WriteMembers = new(StringComparer.OrdinalIgnoreCase)
     {
         "EditSketch", "EditSketchOrSingleSketchFeature", "ChangeSketchPlane", "InsertRefPlane", "EditRebuild3",
         "ForceRebuild3", "Save3", "SaveAs3", "SaveAs4", "EditSuppress2", "EditUnsuppress2", "SetSuppression2",
@@ -96,10 +97,14 @@ internal static partial class ShellComWarning
 
     internal static bool IsShell(string? tool) => tool is "Bash" or "PowerShell";
 
-    /// <summary>The dialects a client's shell tool may use. Codex names its shell Bash on Windows too, where it runs PowerShell.</summary>
-    internal static IReadOnlyList<ShellDialect> Dialects(string client, string tool) =>
+    /// <summary>
+    /// The dialects a client's shell tool may use. Codex names its shell Bash on Windows too, where it
+    /// runs PowerShell; a Codex hook with a WSL root comes from WSL, where it runs a POSIX shell.
+    /// </summary>
+    internal static IReadOnlyList<ShellDialect> Dialects(ShellHookContext context, string tool) =>
         tool == "PowerShell" ? [ShellDialect.PowerShell] :
-        client == "codex" ? [ShellDialect.Posix, ShellDialect.PowerShell] : [ShellDialect.Posix];
+        context.Client == "codex" && !new HookPaths(context.WslRoot).HasWslRoot ? [ShellDialect.Posix, ShellDialect.PowerShell] :
+        [ShellDialect.Posix];
 
     internal static bool TryReadCall(JsonElement root, [NotNullWhen(true)] out HookShellCall? call)
     {
@@ -163,7 +168,7 @@ internal static partial class ShellComWarning
         var cwd = call.Cwd is { } folder ? paths.ToWindows(folder, null) : null;
         var code = new StringBuilder();
         List<string> scripts = [];
-        foreach (var dialect in Dialects(context.Client, call.Tool))
+        foreach (var dialect in Dialects(context, call.Tool))
             Collect(call.Command, dialect, cwd, paths, code, scripts);
 
         var codeText = code.ToString();
@@ -172,7 +177,7 @@ internal static partial class ShellComWarning
         AddWriteCalls(codeText, "the command", writes);
         foreach (var script in scripts)
         {
-            if (HookPaths.ReadText(script) is not { } content)
+            if (paths.ReadText(script) is not { } content)
                 continue;
             com |= ComBinding().IsMatch(content);
             AddWriteCalls(content, Path.GetFileName(script), writes);
@@ -240,12 +245,15 @@ internal static partial class ShellComWarning
     {
         if (WriteMembers.Contains(member))
             return Kind.Specific;
+        // FeatureExtrusion3, FeatureCut4: IFeatureManager's feature builders (other libraries have Feature* names too).
         if (member.Length > 7 && member.StartsWith("Feature", StringComparison.Ordinal) && char.IsAsciiLetterUpper(member[7]))
-            return FeatureReads.Contains(member) ? Kind.None : Kind.Specific;
-        if (member.StartsWith("Add", StringComparison.Ordinal) && member.Contains("Dimension", StringComparison.Ordinal))
+            return FeatureReads.Contains(member) ? Kind.None : Kind.Generic;
+        if (member.StartsWith("Add", StringComparison.OrdinalIgnoreCase) && member.Contains("Dimension", StringComparison.OrdinalIgnoreCase))
             return Kind.Specific;
-        if (TrimVersion(member) is "AddMate" or "AddComponent" or "AddConfiguration")
-            return member.Length > TrimVersion(member).Length ? Kind.Specific : Kind.Generic;
+        var unversioned = TrimVersion(member);
+        if (unversioned.Equals("AddMate", StringComparison.OrdinalIgnoreCase) || unversioned.Equals("AddComponent", StringComparison.OrdinalIgnoreCase) ||
+            unversioned.Equals("AddConfiguration", StringComparison.OrdinalIgnoreCase))
+            return member.Length > unversioned.Length ? Kind.Specific : Kind.Generic;
         if (member.Length > 6 && member.StartsWith("Insert", StringComparison.Ordinal) && char.IsAsciiLetterUpper(member[6]))
             return InsertNonSolidWorks.Contains(member) ? Kind.None : Kind.Generic;
         if (member is "SaveAs" or "Rebuild")
@@ -263,13 +271,14 @@ internal static partial class ShellComWarning
         var sources = writes.Select(write => write.Source).Distinct(StringComparer.Ordinal).ToList();
         var where = sources.Count == 1 ? sources[0] : string.Join(", ", sources.Take(sources.Count - 1)) + " and " + sources[^1];
         return string.Create(CultureInfo.InvariantCulture,
-            $"SW-Agent: stop before running this. It makes SolidWorks write calls through raw COM ({members}; in {where}). ") +
+            $"SW-Agent warning: this command makes SolidWorks write calls through raw COM ({members}; in {where}). ") +
             "Editing a document through raw COM while an open assembly references it can lock that assembly in rollback state " +
             "(\"One of the components of this assembly is in rollback state. The assembly is inaccessible now.\") and crash SolidWorks, " +
-            "losing the user's unsaved work; SW-Agent cannot see, check or undo such edits. Use SW-Agent instead: read " +
-            "sw_status.writeCapabilities and make the change through sw_run_snippet (writeContract \"agent-v1\") or a checked Kit " +
-            "write when a route covers this document. If no SW-Agent route covers it, do not fall back to raw COM: ask the user, " +
-            "who can make the change in SolidWorks or authorize closing the assembly first.";
+            "losing the user's unsaved work; SW-Agent cannot see, check or undo such edits. Do not run raw-COM edits against the " +
+            "user's SolidWorks: read sw_status.writeCapabilities and make the change through sw_run_snippet (writeContract " +
+            "\"agent-v1\") or a checked Kit write when a route covers this document. If no SW-Agent route covers it, ask the user, " +
+            "who can make the change in SolidWorks or authorize closing the assembly first. If this command already ran against " +
+            "the user's session, tell the user and ask them to check SolidWorks for that dialog before you go on.";
     }
 
     private static bool OptedOut(HookShellCall call, ShellHookContext context)
@@ -380,8 +389,8 @@ internal static partial class ShellComWarning
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
     private static partial Regex SolidWorksScript();
 
-    // A member access: model.EditSketch, swModel.FeatureManager.FeatureExtrusion3, $doc.Save3.
-    [GeneratedRegex(@"\.\s*(?<member>[A-Z][A-Za-z0-9_]*)", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
+    // A member access: model.EditSketch, swModel.FeatureManager.FeatureExtrusion3, $doc.Save3, m.editsketch.
+    [GeneratedRegex(@"\.\s*(?<member>[A-Za-z][A-Za-z0-9_]*)", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
     private static partial Regex MemberAccess();
 
     // dimension.SystemValue = 0.01 (not ==).

@@ -102,8 +102,11 @@ Mitigations, none of them a hard block on a determined agent:
     has authorized native COM. The write warning still applies there.
 
   Commands that only read or print text (`grep`, `rg`, `sed -n`, `cat`, `head`, `git grep`,
-  `git show`, `Select-String`, `Get-Content` and the like, in pipelines of their own) are never
-  automation, whatever COM names they mention. The hook never denies: it cannot know whether the
+  `git show`, `Select-String`, `Get-Content` and the like, in pipelines of their own), and `git`
+  or `gh` whose arguments are text (a commit message), are never automation, whatever COM names
+  they mention; one that writes a script file (`printf … > edit.py`) is. Member names are matched
+  ignoring case, as late binding accepts them; names other libraries share (`SaveAs`, `Insert…`,
+  `Feature…`) count only in text that also names SolidWorks. The hook never denies: it cannot know whether the
   target document is referenced by an open assembly, or which SolidWorks a script reaches, and
   legitimate native development (pywin32 in SW-Macro-Database, a disposable test session) keeps
   the original permission flow. Each advisory shown writes flag metadata under
@@ -113,7 +116,9 @@ Mitigations, none of them a hard block on a determined agent:
   are denied; the reason points to Glob or `ls` for existence, `sw_references` (or
   `Kit.Read.References`, whose rows carry `Exists`) for references, and the `sw_*` tools for
   content. Codex's shell guard lets metadata-only commands name those files (`ls`, `stat`,
-  `test`, `find` without `-exec` or `-delete`, `Test-Path`, `Get-Item`, `Get-ChildItem`).
+  `test`, `Test-Path`, `Get-Item`, `Get-ChildItem`, and in WSL `find` without `-exec` or
+  `-delete`), read as both shells Codex may run unless the hook came from WSL; anything it cannot
+  read with confidence is denied as before.
 - A call that declared no disk writes fails verification, by name, on any save it can be tied to
   and on any change to a target's file or its closure (§12.6).
 - The confirmation dialog cannot be confirmed by accident (§12.4).

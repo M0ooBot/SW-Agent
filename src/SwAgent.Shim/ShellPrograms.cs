@@ -11,6 +11,7 @@ internal static class ShellPrograms
 {
     // Programs that read or print text and run no code from their arguments. A segment of these is
     // search or display, so COM names in its arguments (grep -n GetActiveObject swcom.py) are not automation.
+    // git and gh are here because their arguments are text (a commit message, a pull request body).
     private static readonly HashSet<string> TextReaders = new(StringComparer.Ordinal)
     {
         // POSIX tools.
@@ -18,7 +19,7 @@ internal static class ShellPrograms
         "wc", "nl", "od", "xxd", "hexdump", "strings", "sort", "uniq", "cut", "tr", "column", "diff", "cmp", "comm",
         "file", "ls", "dir", "stat", "find", "tree", "du", "realpath", "readlink", "basename", "dirname", "pwd",
         "echo", "printf", "true", "false", "test", "[", "[[", "jq", "cd", "chdir", "pushd", "popd", "type", "which",
-        "where", "findstr", "git",
+        "where", "findstr", "git", "gh",
 
         // PowerShell cmdlets and their aliases.
         "select-string", "sls", "get-content", "gc", "get-childitem", "gci", "get-item", "gi", "test-path",
@@ -31,7 +32,7 @@ internal static class ShellPrograms
     // The Codex guard lets these name a SolidWorks file: an existence check or a listing is not opening the binary.
     private static readonly HashSet<string> MetadataReaders = new(StringComparer.Ordinal)
     {
-        "ls", "dir", "stat", "test", "[", "[[", "find", "tree", "du", "realpath", "readlink", "basename", "dirname",
+        "ls", "dir", "stat", "test", "[", "[[", "find", "realpath", "readlink", "basename", "dirname",
         "pwd", "cd", "chdir", "pushd", "popd", "git", "echo", "printf", "true", "false",
         "test-path", "get-item", "gi", "get-childitem", "gci", "resolve-path", "split-path", "select-object", "select",
         "format-table", "ft", "format-list", "fl", "measure-object", "measure", "sort-object", "get-location", "gl",
@@ -41,13 +42,7 @@ internal static class ShellPrograms
     // find primaries that run a program, write a file or delete.
     private static readonly HashSet<string> FindActions = new(StringComparer.Ordinal)
     {
-        "-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls",
-    };
-
-    private static readonly HashSet<string> GitTextReaders = new(StringComparer.Ordinal)
-    {
-        "grep", "show", "log", "diff", "blame", "annotate", "status", "ls-files", "ls-tree", "cat-file", "rev-parse",
-        "describe", "shortlog", "whatchanged",
+        "-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls", "-files0-from",
     };
 
     private static readonly HashSet<string> GitMetadataReaders = new(StringComparer.Ordinal) { "status", "ls-files" };
@@ -64,12 +59,28 @@ internal static class ShellPrograms
     // Extensions of scripts a shell or Windows runs directly (./edit.py, .\edit.ps1, edit.vbs).
     private static readonly string[] DirectScriptExtensions = [".py", ".pyw", ".ps1", ".vbs", ".vbe", ".js", ".jse", ".wsf"];
 
-    /// <summary>Whether a segment only reads or prints text (and so runs no automation).</summary>
-    public static bool IsTextReader(ShellSegment segment) => Is(segment, TextReaders, GitTextReaders);
+    /// <summary>
+    /// Whether a segment only reads or prints text (and so runs no automation). Writing a script file
+    /// (printf … &gt; edit.py) is not reading: the script may run next, before the hook can read it.
+    /// </summary>
+    public static bool IsTextReader(ShellSegment segment) =>
+        !segment.RedirectTargets.Exists(IsScriptFile) && Is(segment, TextReaders, gitSubcommands: null);
 
     /// <summary>Whether a segment only reads file metadata, with no redirection to a file.</summary>
-    public static bool IsMetadataReader(ShellSegment segment) =>
-        segment.RedirectTargets.TrueForAll(NullDevices.Contains) && Is(segment, MetadataReaders, GitMetadataReaders);
+    /// <param name="segment">The segment.</param>
+    /// <param name="dialect">The shell it runs in: find is a metadata reader only in POSIX shells (in PowerShell it is find.exe, a text search).</param>
+    public static bool IsMetadataReader(ShellSegment segment, ShellDialect dialect) =>
+        segment.RedirectTargets.TrueForAll(NullDevices.Contains) && Is(segment, MetadataReaders, GitMetadataReaders) &&
+        (dialect == ShellDialect.Posix || !IsProgram(segment, "find"));
+
+    private static bool IsScriptFile(string path) =>
+        DirectScriptExtensions.Any(extension => path.EndsWith(extension, StringComparison.OrdinalIgnoreCase));
+
+    private static bool IsProgram(ShellSegment segment, string name)
+    {
+        var i = ShellCommand.ProgramIndex(segment.Words);
+        return i >= 0 && ShellCommand.ProgramName(segment.Words[i]) == name;
+    }
 
     /// <summary>The folder a segment changes to (<c>cd</c>, <c>Set-Location</c>, <c>pushd</c>), or null.</summary>
     /// <param name="segment">The segment.</param>
@@ -106,7 +117,9 @@ internal static class ShellPrograms
         return DirectScriptExtensions.Any(extension => name.EndsWith(extension, StringComparison.Ordinal)) ? words[i] : null;
     }
 
-    private static bool Is(ShellSegment segment, HashSet<string> programs, HashSet<string> gitSubcommands)
+    // gitSubcommands: the git subcommands allowed, or null for any (git runs no code from its arguments
+    // except through configuration, which GitSubcommand refuses).
+    private static bool Is(ShellSegment segment, HashSet<string> programs, HashSet<string>? gitSubcommands)
     {
         if (segment.Compound)
             return false;
@@ -122,7 +135,7 @@ internal static class ShellPrograms
         {
             "sed" => !args.Exists(IsSedInPlace),
             "find" => !args.Exists(FindActions.Contains),
-            "git" => GitSubcommand(args) is { } subcommand && gitSubcommands.Contains(subcommand),
+            "git" => GitSubcommand(args) is { } subcommand && (gitSubcommands is null || gitSubcommands.Contains(subcommand)),
             _ => true,
         };
     }
@@ -132,13 +145,17 @@ internal static class ShellPrograms
         arg.StartsWith("--in-place", StringComparison.Ordinal) ||
         (arg.Length > 1 && arg[0] == '-' && arg[1] != '-' && arg.AsSpan(1).TrimStart("nEsrzub").StartsWith("i"));
 
-    // The git subcommand after global options (-C <path>, -c <name=value>, --no-pager, --git-dir=…).
+    // The git subcommand after global options (-C <path>, --no-pager, --git-dir=…); null when there is
+    // none, or when the options set configuration (-c core.pager=…, --config-env, --exec-path), which can run any command.
     private static string? GitSubcommand(List<string> args)
     {
         for (var i = 0; i < args.Count; i++)
         {
             var arg = args[i];
-            if (arg is "-C" or "-c" or "--git-dir" or "--work-tree" or "--namespace")
+            if (arg.StartsWith("-c", StringComparison.Ordinal) || arg.StartsWith("--config-env", StringComparison.Ordinal) ||
+                arg.StartsWith("--exec-path", StringComparison.Ordinal))
+                return null;
+            if (arg is "-C" or "--git-dir" or "--work-tree" or "--namespace")
                 i++;
             else if (!arg.StartsWith('-'))
                 return arg;

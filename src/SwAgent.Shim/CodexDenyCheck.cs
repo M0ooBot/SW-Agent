@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -8,8 +9,10 @@ internal static partial class CodexDenyCheck
 {
     /// <summary>The guard's answer for a shell command that names a SolidWorks file and does more than read its metadata.</summary>
     public const string ShellDenyJson =
-        """{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"This command names a SolidWorks file (.sldprt, .sldasm, .slddrw). Those are opaque binaries, so SW-Agent denies shell commands that may open or change them. Metadata-only commands on their own are allowed: ls, dir, stat, test, find without -exec or -delete, Test-Path, Get-Item, Get-ChildItem. For a file's references use sw_references (or Kit.Read.References, whose rows say whether each file Exists); for its contents use the sw_* tools."}}""";
+        """{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"This command names a SolidWorks file (.sldprt, .sldasm, .slddrw). Those are opaque binaries, so SW-Agent denies shell commands that may open or change them. Metadata-only commands on their own are allowed: ls, dir, stat, test, Test-Path, Get-Item, Get-ChildItem, and in WSL find without -exec or -delete. For a file's references use sw_references (or Kit.Read.References, whose rows say whether each file Exists); for its contents use the sw_* tools."}}""";
 
+    [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification =
+        "The guard always answers with JSON: a crash would let a protected command through, and the advisory must never fail a command.")]
     public static int Run(Stream input, TextWriter output, TextWriter log, ShellHookContext context, Action<string>? record = null)
     {
         try
@@ -28,14 +31,21 @@ internal static partial class CodexDenyCheck
                 }
                 else
                 {
-                    ShellComWarning.Warn(call, output, context, record);
+                    try
+                    {
+                        ShellComWarning.Warn(call, output, context, record);
+                    }
+                    catch (Exception)
+                    {
+                        // The advisory is best effort; the command goes ahead without it.
+                    }
                 }
                 return DenyCheck.ExitDecided;
             }
         }
-        catch (JsonException)
+        catch (Exception error) when (error is not OutOfMemoryException)
         {
-            // A malformed input is handled in the same way as a missing command.
+            // A malformed input, or a check that fails, is handled in the same way as a missing command.
         }
 
         log.WriteLine("SW-Agent could not parse the Codex hook input.");
@@ -48,9 +58,10 @@ internal static partial class CodexDenyCheck
     // listing) with no redirection to a file. Anything the reader cannot follow is not metadata-only.
     internal static bool IsMetadataOnly(string command, ShellHookContext context)
     {
-        foreach (var dialect in ShellComWarning.Dialects(context.Client, "Bash"))
+        foreach (var dialect in ShellComWarning.Dialects(context, "Bash"))
         {
-            if (ShellCommand.Parse(command, dialect) is not { Count: > 0 } segments || !segments.All(ShellPrograms.IsMetadataReader))
+            if (ShellCommand.Parse(command, dialect) is not { Count: > 0 } segments ||
+                !segments.All(segment => ShellPrograms.IsMetadataReader(segment, dialect)))
                 return false;
         }
         return true;

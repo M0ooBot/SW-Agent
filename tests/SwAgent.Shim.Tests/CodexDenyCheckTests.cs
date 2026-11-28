@@ -18,17 +18,40 @@ public class CodexDenyCheckTests
         Verify(Input(tool, command), denied ? (tool == "Bash" ? CodexDenyCheck.ShellDenyJson : DenyCheck.DenyJson) : string.Empty);
     }
 
+    private const string WslRoot = @"\\wsl.localhost\Ubuntu\";
+
     [Theory]
-    [InlineData("Test-Path 'C:\\CAD\\Gear Box.SLDASM'")]
-    [InlineData("Get-Item C:\\CAD\\gear.sldprt | Select-Object Length, LastWriteTime")]
-    [InlineData("Get-ChildItem -Recurse -Filter *.sldprt | Select-Object FullName")]
-    [InlineData("ls -la /mnt/c/CAD/*.SLDPRT")]
-    [InlineData("test -f /mnt/c/CAD/gear.sldprt && echo found")]
-    [InlineData("find /mnt/c/CAD -iname '*.sldasm' 2>/dev/null")]
-    [InlineData("stat -c %s gear.sldprt")]
-    public void Metadata_only_commands_may_name_SolidWorks_files(string command)
+    [InlineData("Test-Path 'C:\\CAD\\Gear Box.SLDASM'", false)]
+    [InlineData("Get-Item C:\\CAD\\gear.sldprt | Select-Object Length, LastWriteTime", false)]
+    [InlineData("Get-ChildItem -Recurse -Filter *.sldprt | Select-Object FullName", false)]
+    [InlineData("ls -la /mnt/c/CAD/*.SLDPRT", false)]
+    [InlineData("test -f /mnt/c/CAD/gear.sldprt && echo found", true)]
+    [InlineData("find /mnt/c/CAD -iname '*.sldasm' 2>/dev/null", true)]
+    [InlineData("stat -c %s gear.sldprt", true)]
+    public void Metadata_only_commands_may_name_SolidWorks_files(string command, bool wsl)
     {
-        Verify(Input("Bash", command), string.Empty);
+        Verify(Input("Bash", command), string.Empty, wsl ? WslRoot : null);
+    }
+
+    [Theory]
+    [InlineData("find /v \"\" gear.sldprt", null)]
+    [InlineData("find . -iname '*.sldasm'", null)]
+    [InlineData("Write-Output ${c:gear.sldprt}", null)]
+    [InlineData("echo ${C:\\CAD\\gear.sldprt}", null)]
+    [InlineData("env -S'cat gear.sldprt' ls", WslRoot)]
+    [InlineData("tree -o gear.sldprt .", WslRoot)]
+    [InlineData("git -c core.fsmonitor='cat gear.sldprt' status", WslRoot)]
+    [InlineData("$x = @'\n'@\nGet-Content gear.sldprt", null)]
+    public void Commands_that_only_look_like_metadata_are_denied(string command, string? wslRoot)
+    {
+        // Without a WSL root the command may be PowerShell (find is find.exe there, ${c:…} reads the file).
+        Verify(Input("Bash", command), CodexDenyCheck.ShellDenyJson, wslRoot);
+    }
+
+    [Fact]
+    public void A_command_the_reader_struggles_with_still_gets_an_answer()
+    {
+        Verify(Input("Bash", "$x = @'\n'@\nWrite-Output hi"), string.Empty);
     }
 
     [Theory]
@@ -70,12 +93,12 @@ public class CodexDenyCheckTests
         tool_input = new { command },
     });
 
-    private static void Verify(byte[] input, string expected)
+    private static void Verify(byte[] input, string expected, string? wslRoot = null)
     {
         using var stream = new MemoryStream(input);
         using var output = new StringWriter();
         using var log = new StringWriter();
-        Assert.Equal(DenyCheck.ExitDecided, CodexDenyCheck.Run(stream, output, log, new ShellHookContext("codex")));
+        Assert.Equal(DenyCheck.ExitDecided, CodexDenyCheck.Run(stream, output, log, new ShellHookContext("codex", WslRoot: wslRoot)));
         Assert.Equal(expected, output.ToString().TrimEnd());
     }
 }
