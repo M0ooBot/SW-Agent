@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Microsoft.Extensions.Time.Testing;
 using SwAgent.Bridge.Jobs;
+using SwAgent.Bridge.Mcp;
 using SwAgent.Bridge.Tests.Support;
 using SwAgent.Bridge.Tools;
 using SwAgent.Core;
@@ -129,6 +130,54 @@ public sealed class JobSchedulerTests : IDisposable
         Assert.False(receipt.WorkerDispatched);
         Assert.Null(receipt.ExecutionMs);
         Assert.True(receipt.QueueWaitMs > 0);
+        var holder = receipt.BlockedBy!;
+        Assert.Equal(("job", running.Id.Value, "sw_query", "running", AgentSession.SessionRef("s1")),
+            (holder.Kind, holder.JobId, holder.Tool, holder.Stage, holder.Session));
+        Assert.Null(holder.Caller); // no origin: the bridge does not know the owner's caller kind
+        Assert.DoesNotContain("s1", receipt.ToJson().ToJsonString(), StringComparison.Ordinal);
+        Assert.Null(holder.ChangeId);
+        Assert.Equal(running.DispatchedAt, holder.Since);
+        Assert.Equal(running.Id.Value, receipt.ToJson()["blockedBy"]!["jobId"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task A_refusal_behind_a_change_job_names_the_change_its_public_tool_and_owner()
+    {
+        using var scheduler = Scheduler(queueWait: TimeSpan.FromMilliseconds(200));
+        var running = scheduler.Submit(Request() with
+        {
+            Durable = new("c_01TESTCHANGE0000000000000000", "sw_run_snippet"),
+            Origin = new("Codex", CallerPlatform.Wsl),
+        });
+        var waiting = scheduler.Submit(Request(session: "s2"));
+
+        await FakeWorkers.Until(() => waiting.IsDone, TimeSpan.FromSeconds(5), "the queue wait to expire");
+        var holder = waiting.BlockedBy!;
+        Assert.Equal(running.Id.Value, holder.JobId);
+        Assert.Equal("c_01TESTCHANGE0000000000000000", holder.ChangeId);
+        Assert.Equal("sw_run_snippet", holder.Tool);
+        Assert.Equal("sw_feature_tree", holder.WorkerTool);
+        Assert.Equal(("Codex", "wsl"), (holder.Agent, holder.Caller));
+        var json = waiting.Receipt(SlotId.User, null, DateTimeOffset.UtcNow).ToJson()["blockedBy"]!;
+        Assert.Equal("sw_feature_tree", json["workerTool"]!.GetValue<string>());
+        Assert.Null(json["what"]);
+    }
+
+    [Fact]
+    public async Task The_queue_view_lists_the_running_job_and_a_bounded_queue_in_dispatch_order()
+    {
+        using var scheduler = Scheduler();
+        var first = scheduler.Submit(Request());
+        var second = scheduler.Submit(Request(session: "s2"));
+        var third = scheduler.Submit(Request(session: "s3"));
+        await FakeWorkers.Until(() => _port.Sent.Count == 1, TimeSpan.FromSeconds(5), "first dispatch");
+
+        var view = scheduler.Queue(1);
+        Assert.Same(first, view.Running);
+        Assert.Same(second, Assert.Single(view.Waiting));
+        Assert.Equal(2, view.WaitingCount);
+        Assert.Equal([second, third], scheduler.Queue(10).Waiting);
+        Assert.Throws<ArgumentOutOfRangeException>(() => scheduler.Queue(-1));
     }
 
     [Fact]
@@ -162,6 +211,9 @@ public sealed class JobSchedulerTests : IDisposable
         Assert.False(receipt.WorkerDispatched);
         Assert.Equal(0, receipt.QueueWaitMs);
         Assert.Null(receipt.ExecutionMs);
+        Assert.Equal(("worker", "worker failed to start", since), (receipt.BlockedBy!.Kind, receipt.BlockedBy.What, receipt.BlockedBy.Since));
+        Assert.True(receipt.BlockedBy.ElapsedMs >= 180_000);
+        Assert.Null(receipt.BlockedBy.JobId);
     }
 
     [Fact]

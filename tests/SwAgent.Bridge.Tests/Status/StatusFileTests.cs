@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Microsoft.Extensions.Time.Testing;
+using SwAgent.Bridge.Mcp;
 using SwAgent.Bridge.Jobs;
 using SwAgent.Bridge.Slots;
 using SwAgent.Bridge.Status;
@@ -92,7 +93,7 @@ public sealed class StatusFileTests : IDisposable
         Assert.Null(solidWorks["dialog"]);
         Assert.Equal(@"C:\Work\part.SLDPRT", json["activeDocument"]!["path"]!.GetValue<string>());
         Assert.Equal(3, json["openDocuments"]!.GetValue<int>());
-        Assert.Equal((job.Id.Value, "sw_query", "running", "s1"), (json["running"]!["id"]!.GetValue<string>(), json["running"]!["tool"]!.GetValue<string>(),
+        Assert.Equal((job.Id.Value, "sw_query", "running", AgentSession.SessionRef("s1")), (json["running"]!["id"]!.GetValue<string>(), json["running"]!["tool"]!.GetValue<string>(),
             json["running"]!["stage"]!.GetValue<string>(), json["running"]!["session"]!.GetValue<string>()));
         Assert.Null(json["pendingConfirmation"]);
         Assert.Null(json["currentWrite"]);

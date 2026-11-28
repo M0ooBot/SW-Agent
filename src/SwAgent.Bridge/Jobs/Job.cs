@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using SwAgent.Bridge.Mcp;
 using SwAgent.Bridge.Tools;
 using SwAgent.Bridge.Watchdog;
 using SwAgent.Core;
@@ -71,7 +72,7 @@ internal sealed record ServiceJobAttribution(string ClientName, string? Initiati
         var result = new JsonObject
         {
             ["client"] = ClientName,
-            ["initiatingSessionId"] = InitiatingSessionId,
+            ["initiatingSession"] = InitiatingSessionId is { } session ? AgentSession.SessionRef(session) : null,
             ["studyId"] = StudyId,
         };
         if (BridgeJobId is not null)
@@ -92,8 +93,15 @@ internal sealed record DurableJobAttribution(string? ChangeId, string PublicTool
 /// <param name="WriteOverlap">The active write overlap recorded when the read was admitted, if any.</param>
 /// <param name="Service">The registered service initiating the job, when present.</param>
 /// <param name="Durable">The public change that owns this worker job.</param>
+/// <param name="Origin">The owning session's display client and caller kind, when known: named to other clients this job holds up.</param>
 internal sealed record JobRequest(string SessionId, string Tool, JobKind Kind, JsonElement Payload, CallerInfo Caller, JobDeadlines Deadlines,
-    ReadWriteOverlap? WriteOverlap = null, ServiceJobAttribution? Service = null, DurableJobAttribution? Durable = null);
+    ReadWriteOverlap? WriteOverlap = null, ServiceJobAttribution? Service = null, DurableJobAttribution? Durable = null,
+    JobOrigin? Origin = null);
+
+/// <summary>Who a job works for, as other clients may see it.</summary>
+/// <param name="Agent">The owning session's display client.</param>
+/// <param name="Caller">Where the owning session runs, when known (a recovery runs for a session that may be gone).</param>
+internal sealed record JobOrigin(string Agent, CallerPlatform? Caller);
 
 /// <summary>
 /// One SolidWorks-touching call (SPEC/01 §5.3): its id, owner, stage, deadline accounting and, once
@@ -193,6 +201,9 @@ internal sealed class Job
     /// <summary>A kill fell due with a dialog seen but the call not held: it is decided at this time, after waiting for heartbeats (SPEC/02 §5.3).</summary>
     public DateTimeOffset? DecideBy { get; set; }
 
+    /// <summary>What the job waited behind when it was refused for contention (set by the scheduler before it completes).</summary>
+    public QueueHolder? BlockedBy { get; internal set; }
+
     /// <summary>The time the job waited before it went to the worker.</summary>
     public TimeSpan QueueWait => (DispatchedAt ?? FinishedAt ?? CreatedAt) - CreatedAt;
 
@@ -205,7 +216,7 @@ internal sealed class Job
             QueueJobReceipt.Elapsed(CreatedAt, queuedUntil),
             receipt.Dispatched == true ? receipt.Timing?.TotalMs ?? QueueJobReceipt.Elapsed(queuedUntil, end) : null,
             receipt.Timing?.RunMs, receipt.Outcome is not null ? receipt.Dispatched : receipt.Dispatched ?? false,
-            pending ? "pending" : receipt.Outcome ?? "pending");
+            pending ? "pending" : receipt.Outcome ?? "pending", BlockedBy);
     }
 
     internal bool SendAttempted => _sendAttempted;

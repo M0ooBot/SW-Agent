@@ -18,13 +18,15 @@ public sealed class WriteConfirmationTests
     private static readonly string[] ExportTargets = [@"C:\Work\sample.SLDPRT"];
 
     [Theory]
-    [InlineData(null, "SW-Agent shim 0.1.0 · session owner")]
-    [InlineData(" \r\n\u202E ", "SW-Agent shim 0.1.0 · session owner")]
+    [InlineData(null, null)]
+    [InlineData(" \r\n\u202E ", null)]
     [InlineData("Claude\r\n Code\u2028\u2029\u202E", "Claude Code")]
-    public void Approval_labels_use_initialized_client_names_and_keep_the_hello_session_owner(string? name, string expected)
+    public void Approval_labels_use_initialized_client_names_and_keep_the_hello_session_owner(string? name, string? expected)
     {
         var session = new AgentSession("owner", CallerInfo.Windows, "0.1.0", name);
-        Assert.Equal(expected, session.DisplayClient);
+        // Without a client name the label names the session by its digest, never by the id that authenticates it.
+        Assert.Equal(expected ?? "SW-Agent shim 0.1.0 · session " + AgentSession.SessionRef("owner"), session.DisplayClient);
+        Assert.Matches("^s-[0-9a-f]{12}$", AgentSession.SessionRef("owner"));
         Assert.Equal("owner", session.SessionId);
     }
 
@@ -218,6 +220,39 @@ public sealed class WriteConfirmationTests
         var reopened = new ChangeHistory(bridge.DataRoot.ChangesDir, TimeProvider.System);
         Assert.True(JsonNode.DeepEquals(expected, reopened.Find(id)!.Report!["qualification"]));
         Assert.True(JsonNode.DeepEquals(expected, reopened.Find(id)!.ToResult().ToJson()["qualification"]));
+    }
+
+    [Fact]
+    public async Task A_legacy_closed_step_on_sp11_is_refused_at_admission_with_the_known_limit_and_next_step()
+    {
+        var presenter = new FakePresenter();
+        await using var bridge = await Ready(presenter, ["--fake-revision", "34.1.1"]);
+        await using var owner = await bridge.ConnectAsync();
+        var (status, _) = await owner.CallAsync("sw_status");
+        var export = status["writeCapabilities"]!["export"]!;
+        Assert.Equal("unavailable", export["state"]!.GetValue<string>());
+        Assert.Equal("2026 SP1.1", export["knownLimit"]!["release"]!.GetValue<string>());
+
+        var (refused, isError) = await owner.CallAsync("sw_run_snippet", new
+        {
+            code = ClosedStepPlan.SupportedCode,
+            purpose = "Export the reviewed fixture",
+            effects = "writes-new-files",
+            targets = ExportTargets,
+            outputFolder = @"C:\Work\export",
+            @params = new { fileName = "sample.step" },
+        });
+
+        Assert.True(isError);
+        Assert.Equal("preflight_failed", refused["error"]!["code"]!.GetValue<string>());
+        Assert.False(refused["actDispatched"]!.GetValue<bool>());
+        var diagnostic = refused["diagnostic"]!;
+        Assert.Equal(("capability", "closed-part-step-export", WriteCapabilities.ClosedStep),
+            (diagnostic["kind"]!.GetValue<string>(), diagnostic["attemptedRoute"]!.GetValue<string>(), diagnostic["capability"]!.GetValue<string>()));
+        Assert.Contains("requires service STEP provenance", diagnostic["failingPrerequisite"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.Equal(export["nextStep"]!.GetValue<string>(), diagnostic["nextStep"]!.GetValue<string>());
+        Assert.False(presenter.Shown.Task.IsCompleted);
+        Assert.Empty(bridge.Host.Changes.Recent(10));
     }
 
     [Theory]

@@ -117,13 +117,18 @@ public static class StepRevisionQualification
     public static bool AllowsCapability(string? revision, string capability, bool serviceOpenStep = false) =>
         Refusal(revision, capability, serviceOpenStep) is null;
 
+    /// <summary>The demonstrated compatibility limit that refuses the route on this revision, or null.</summary>
+    public static RevisionLimit? KnownLimit(string? revision, string capability, bool serviceOpenStep = false) =>
+        Rows.TryGetValue(EffectiveCapability(capability, serviceOpenStep), out var policy)
+            ? policy.KnownLimits.FirstOrDefault(limit => limit.Revision == revision) : null;
+
     /// <summary>Explain an attached-revision refusal, or return null when permitted.</summary>
     public static string? Refusal(string? revision, string capability, bool serviceOpenStep = false)
     {
         capability = EffectiveCapability(capability, serviceOpenStep);
         if (!Rows.TryGetValue(capability, out var policy))
             return DescribeRefusal(revision, capability, "The route has no revision policy.");
-        if (policy.KnownLimits.FirstOrDefault(limit => limit.Revision == revision) is { } limit)
+        if (KnownLimit(revision, capability) is { } limit)
             return DescribeRefusal(revision, capability, $"{limit.Reason} Evidence: {limit.Evidence}.");
         if (policy.RequiresAttachment && string.IsNullOrWhiteSpace(revision))
             return DescribeRefusal(revision, capability, "The attached worker has not reported its revision.");

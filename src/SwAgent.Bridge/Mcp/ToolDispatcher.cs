@@ -106,6 +106,7 @@ internal sealed class ToolDispatcher(DispatcherServices services)
         {
             services.Called?.Invoke();
             var answer = await AnswerAsync(session, request, progress, cancellationToken).ConfigureAwait(false);
+            answer = answer with { Result = QueueHolder.ForViewer(answer.Result, session.SessionId) };
             var text = answer.Result.ToJsonString();
             List<ContentBlock> content = [new TextContentBlock { Text = text }];
             Log(session, request.Name, started, answer, text.Length, clock, hints =>
@@ -171,6 +172,7 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                 var status = StatusTool.Answer(user.Supervisor.Snapshot(), user.Scheduler.Running, session.Caller, services.Versions,
                     services.KnowledgeState() with { Current = services.Knowledge.PackageVersion }, services.Drives,
                     new StatusExtras(services.Sessions(), services.BridgeElevated, args.String("detail") == "full"));
+                status = status.WithField("queue", QueueStatus.Answer(services.Slots.All, services.Time.GetUtcNow()));
                 if (services.Changes?.SlotStatus is { } write)
                     status = status.WithField("writeChange", write.ToJson());
                 if (services.StudyStatus?.Invoke() is { } studyWrite)
@@ -464,7 +466,8 @@ internal sealed class ToolDispatcher(DispatcherServices services)
     {
         var overlap = slot.Id == SlotId.User && (kind == JobKind.Query || readPaths is not null) && services.Changes is { } changes
             ? ReadWriteOverlap.Capture(changes, readPaths) : null;
-        var job = slot.Scheduler.Submit(new JobRequest(session.SessionId, tool, kind, payload, session.Caller, deadlines, overlap, Durable: durable));
+        var job = slot.Scheduler.Submit(new JobRequest(session.SessionId, tool, kind, payload, session.Caller, deadlines, overlap, Durable: durable,
+            Origin: new(session.DisplayClient, session.Caller.Kind)));
         var following = Follow(job, progress);
         await using (following.ConfigureAwait(false))
             await WaitAsync(job, services.Options.InlineWindow, untilDone: true, cancellationToken).ConfigureAwait(false);
