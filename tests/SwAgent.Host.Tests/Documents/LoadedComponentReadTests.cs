@@ -14,8 +14,8 @@ public sealed class LoadedComponentReadTests
     private const string PartPath = @"C:\Work\borrowed.SLDPRT";
     private const string AssemblyPath = @"C:\Work\owner.SLDASM";
     private const string DrawingPath = @"C:\Work\owner.SLDDRW";
-    private readonly (int Pid, DateTimeOffset Started) _identity = (Environment.ProcessId, DateTimeOffset.UtcNow);
-    private CancellationToken Cancel => TestContext.Current.CancellationToken;
+    private readonly (int Pid, DateTimeOffset Started) _identity = (System.Environment.ProcessId, DateTimeOffset.UtcNow);
+    private static CancellationToken Cancel => TestContext.Current.CancellationToken;
     private static SwPath Part => SwPath.From(PartPath, CallerContext.Windows);
 
     [Fact]
@@ -107,7 +107,7 @@ public sealed class LoadedComponentReadTests
         var model = Model(visible);
         var app = App(model, Assembly(Component(model, swComponentSuppressionState_e.swComponentResolved)));
         var runtime = new JobKitRuntime(() => app, CallerContext.Windows,
-            _ => Hidden(new SldWorksHiddenDocHost(app, _identity.Pid, _identity.Started), out _), Cancel);
+            sw => Hidden(new SldWorksHiddenDocHost(sw, _identity.Pid, _identity.Started), out _), Cancel);
         Assert.Equal("0", Queries.Run("""Read.FeatureTree(@"C:\Work\borrowed.SLDPRT").Count""", runtime));
     }
 
