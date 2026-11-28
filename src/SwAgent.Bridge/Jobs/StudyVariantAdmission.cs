@@ -84,7 +84,8 @@ internal sealed class StudyVariantAdmission(ChangeHistory changes, ChangeHistory
                 "Rebuild and export the approved study variant", client.Input, out var record, changeId, queueSlot: slot.Id))
                 return ToolResult.Failure(ErrorCode.WriteBusy, "An interrupted study change is still being reconciled.")
                     .WithField("busy", HeldWrite.From(record).ToJson())
-                    .WithField(QueueJobReceipt.Field, QueueJobReceipt.ForRefusal(slot.Id.Value, ErrorCode.WriteBusy.ToWire()));
+                    .WithField(QueueJobReceipt.Field, QueueJobReceipt.ForRefusal(slot.Id.Value, ErrorCode.WriteBusy.ToWire(),
+                        QueueHolder.ForChange(HeldWrite.From(record), null, time.GetUtcNow())));
 
             changes.Advance(changeId, ChangeStage.Queued, ChangeStage.Preflight);
             changes.Advance(changeId, ChangeStage.Preflight, ChangeStage.Backup, approval: payload);

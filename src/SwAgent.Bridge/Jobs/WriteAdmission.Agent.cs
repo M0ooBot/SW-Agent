@@ -30,6 +30,15 @@ internal sealed partial class WriteAdmission
     private sealed record CheckpointSubmission(JsonElement Original, string DocumentRef) : Submission(Original);
     private sealed record CleanupSubmission(JsonElement Original, string PriorChangeId, string[] Artifacts) : Submission(Original);
 
+    /// <summary>A route the attached worker cannot run for a capability reason: a known limit, an unverified revision or a missing protection.</summary>
+    private sealed record AgentCapabilityRefusal(string Route, string Capability, string Reason, string NextStep);
+
+    /// <summary>Ends the preflight with a capability diagnostic instead of a request-level one.</summary>
+    private sealed class AgentCapabilityException(AgentCapabilityRefusal refusal) : ArgumentException(refusal.Reason)
+    {
+        public AgentCapabilityRefusal Refusal { get; } = refusal;
+    }
+
     private PreparedWrite PrepareAgentWrite(RunningWrite running, AgentWriteRequest request, JsonObject observed)
     {
         if ((observed[AgentWriteActRequest.ApprovalField] ?? observed["value"]?[AgentWriteActRequest.ApprovalField]) is not JsonObject planNode ||
@@ -46,8 +55,8 @@ internal sealed partial class WriteAdmission
             ReceiptText(inspected, "configuration") != expected)
             throw new ArgumentException("The live document preflight did not establish the required active configuration.");
 
-        if (AgentProtectionFailure(slot.Supervisor.Snapshot(), plan) is { } failedProtection)
-            throw new ArgumentException(failedProtection);
+        if (AgentProtectionFailure(slot.Supervisor.Snapshot(), plan.Route) is { } failedProtection)
+            throw new AgentCapabilityException(failedProtection);
         var recovery = plan.Recovery(running.Id);
         var discardRisk = Flag(plan.Document, "dirty") && Flag(request.Params, "discardUnsaved");
         var valid = plan.Route switch
@@ -66,11 +75,14 @@ internal sealed partial class WriteAdmission
         };
         if (!valid)
             throw new ArgumentException("The worker did not establish the required verified scope and approval policy.");
-        if (recovery is not null &&
-            (plan.RecoveryGuarantee != "backup-restore" ||
-                !HasAgentFileCapability(slot.Supervisor.Snapshot(), running.Instance, running.WorkerGeneration,
-                    WriteCapabilities.ClosedStepRestore)))
-            throw new ArgumentException("The required verified backup restore route is unavailable on this attachment.");
+        if (recovery is not null && plan.RecoveryGuarantee != "backup-restore")
+            throw new ArgumentException("The worker did not plan the verified backup restore this route requires.");
+        if (recovery is not null && !HasAgentFileCapability(slot.Supervisor.Snapshot(), running.Instance, running.WorkerGeneration,
+                WriteCapabilities.ClosedStepRestore))
+            throw new AgentCapabilityException(new(plan.Route, WriteCapabilities.ClosedStepRestore,
+                StepRevisionQualification.DescribeRefusal(running.Revision, WriteCapabilities.ClosedStepRestore,
+                    "The required verified backup restore route is unavailable on this attachment."),
+                ClosedRouteNextStep(slot.Supervisor.Snapshot(), plan.Route) ?? WriteCapabilityStatus.CapabilityNextStep));
         if (request.RecoveryPolicy == "verified-only" && recovery is null)
             throw new ArgumentException("The declared scope has no verified backup restore route.");
 
@@ -190,24 +202,47 @@ internal sealed partial class WriteAdmission
         return HasAgentFileCapability(snapshot, expected, snapshot.WorkerGeneration, WriteCapabilities.ClosedStepRecovery);
     }
 
-    private static string? AgentProtectionFailure(SupervisorSnapshot snapshot, AgentWritePlan plan)
+    // The capability check for an agent-v1 route, shared by preflight results, plan preparation and the act-time recheck.
+    private static AgentCapabilityRefusal? AgentProtectionFailure(SupervisorSnapshot snapshot, string route)
     {
         var revision = snapshot.Connection?.Revision;
-        if (StepRevisionQualification.Refusal(revision, plan.Route) is { } refusal)
-            return refusal;
-        if (plan.Route is AgentWritePlan.ClosedEdit or AgentWritePlan.Export)
+        var next = ClosedRouteNextStep(snapshot, route) ?? WriteCapabilityStatus.CapabilityNextStep;
+        if (StepRevisionQualification.Refusal(revision, route) is { } refusal)
+            return new(route, route, refusal, next);
+        if (route is AgentWritePlan.ClosedEdit or AgentWritePlan.Export)
         {
             var missing = new[] { WriteCapabilities.ClosedStepRestore, WriteCapabilities.ClosedStepRecovery }
                 .FirstOrDefault(required => !WriteCapabilityStatus.SupportsAgentFileCapability(snapshot, required));
             if (missing is not null)
-                return StepRevisionQualification.DescribeRefusal(revision, plan.Route,
-                    $"The attached worker lacks the required {missing} protection.");
+                return new(route, missing, StepRevisionQualification.DescribeRefusal(revision, route,
+                    $"The attached worker lacks the required {missing} protection."), next);
         }
         else if (!WriteCapabilityStatus.Supports(snapshot, AgentDocumentTools.Capability))
-            return StepRevisionQualification.DescribeRefusal(revision, plan.Route,
-                "The attached worker lacks the scoped document protection.");
+            return new(route, AgentDocumentTools.Capability, StepRevisionQualification.DescribeRefusal(revision, route,
+                "The attached worker lacks the scoped document protection."), next);
         return null;
     }
+
+    // The supported alternative when a known limit refuses a closed-file route on this attachment.
+    private static string? ClosedRouteNextStep(SupervisorSnapshot snapshot, string route) =>
+        route is AgentWritePlan.ClosedEdit or AgentWritePlan.Export ? WriteCapabilityStatus.ClosedLimit(snapshot, route)?.NextStep : null;
+
+    // The worker refuses a route its revision policy or protections exclude before it inspects any file (AgentWritePreflight
+    // RequireRevision). Classify that answer from the same table, so it reads as a capability refusal, not a request error.
+    // A modifies-models path cannot be refused before dispatch: only the worker knows whether it names the open, active
+    // part (a live save) or a closed file (a closed edit).
+    private ToolResult? AgentRefusedCapability(RunningWrite running, ToolResult check)
+    {
+        if (running.Agent is null || check.ToJson()["error"]?["message"]?.GetValue<string>() is not { } message ||
+            ReportedRoute(message) is not { } route ||
+            AgentProtectionFailure(slot.Supervisor.Snapshot(), route) is not { } refusal)
+            return null;
+        return CapabilityDiagnostic(running, check, refusal);
+    }
+
+    private static ToolResult CapabilityDiagnostic(RunningWrite running, ToolResult result, AgentCapabilityRefusal refusal) =>
+        AddWriteDiagnostic(result, running.Revision, refusal.Route, running.Agent?.Targets ?? [], "capability", refusal.Reason,
+            refusal.NextStep, running.Agent?.OutputFolder, refusal.Capability);
 
     private static bool HasAgentFileCapability(SupervisorSnapshot snapshot, InstanceRef instance, string? generation, string capability) =>
         snapshot.Attached == instance && snapshot.WorkerGeneration == generation && WriteCapabilityStatus.SupportsAgentFileCapability(snapshot, capability);
@@ -498,14 +533,18 @@ internal sealed partial class WriteAdmission
             var targets = running.Agent?.Targets ?? (running.Cleanup is { } cleanup
                 ? [cleanup.PriorChangeId, .. cleanup.ArtifactRefs]
                 : running.CheckpointRef is { } reference ? [reference] : []);
+            // Approval could have let the attempt proceed only when it stopped at the confirmation itself: the plan passed
+            // preflight and the user declined, the confirmation expired or could not be shown, or the owner cancelled it.
+            var atApproval = stage == ChangeStage.Confirming && report.Error is ErrorCode.NotConfirmed or ErrorCode.Cancelled;
             var next = crossedAct ? "Poll sw_change for evidence and inspect surviving state before planning a new attempt." :
+                atApproval ? ApprovalNextStep(report.Error, message) :
                 running.Cleanup is not null ? "Inspect the originating change with sw_change. Cleanup requires current ownership evidence for the exact artifact." :
                 running.CheckpointRef is not null ? "Use sw_describe_document to identify the current live part and check checkpoint support for its scope." :
                 "Check the failing prerequisite and submit a fresh preflight if the scope changes.";
             body["diagnostic"] = Diagnostic(running.Revision, route, targets,
                 stage == ChangeStage.Confirming ? "approval" : crossedAct ? "verification" :
                     stage == ChangeStage.Backup && message.Contains("changed after", StringComparison.OrdinalIgnoreCase) ? "scope-drift" : "request",
-                message, next, running.Agent?.OutputFolder);
+                message, next, running.Agent?.OutputFolder, atApproval);
         }
         if (crossedAct && !report.Ok)
         {
@@ -529,6 +568,18 @@ internal sealed partial class WriteAdmission
             outcome ?? (report.Ok ? "success" : crossedAct ? "partial" :
                 report.Error == ErrorCode.Cancelled ? "cancelled" : "failed"), canUndo, report).ToResult();
     }
+
+    // The attempt passed preflight and stopped at its confirmation: say why, and what the agent may do next.
+    private static string ApprovalNextStep(ErrorCode? error, string message) =>
+        error == ErrorCode.Cancelled
+            ? "The change was cancelled while it waited for confirmation, by its owner or because its session ended. Submit it again only if it is still wanted."
+            : message.EndsWith(DeclinedEnding, StringComparison.Ordinal)
+            ? "The user declined this change at confirmation, which ends the attempt. Ask the user before submitting it again."
+            : message.EndsWith(ExpiredEnding, StringComparison.Ordinal)
+            ? "The confirmation expired before the user answered. Tell the user, and submit again when they can answer the SW-Agent tray confirmation."
+            : message.EndsWith(NotShownEnding, StringComparison.Ordinal)
+            ? "SW-Agent could not show the confirmation. Ask the user to check that the SW-Agent tray is running, then submit again."
+            : "The change stopped at confirmation. Ask the user before submitting it again.";
 
     private static void AddStateDiagnostic(RunningWrite running, JsonObject body, AgentWriteRequest write)
     {
@@ -608,7 +659,7 @@ internal sealed partial class WriteAdmission
     }
 
     private static JsonObject Diagnostic(string? revision, string route, string[] scope, string kind, string reason,
-        string next, string? outputFolder) => new()
+        string next, string? outputFolder, bool approvalCouldProceed = false) => new()
         {
             ["revision"] = revision,
             ["release"] = StepRevisionQualification.Release(revision),
@@ -617,7 +668,7 @@ internal sealed partial class WriteAdmission
             ["failingPrerequisite"] = reason,
             ["affectedScope"] = new JsonArray([.. scope.Select(target => (JsonNode?)JsonValue.Create(target))]),
             ["outputFolder"] = outputFolder,
-            ["approvalCouldProceed"] = false,
+            ["approvalCouldProceed"] = approvalCouldProceed,
             ["nextStep"] = next,
         };
 }

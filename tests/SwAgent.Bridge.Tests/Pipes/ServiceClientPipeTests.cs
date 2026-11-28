@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using SwAgent.Bridge.Mcp;
 using SwAgent.Bridge.Jobs;
 using SwAgent.Bridge.Tests.Support;
 using SwAgent.Bridge.Tools;
@@ -194,6 +195,10 @@ public sealed class ServiceClientPipeTests
             Assert.Equal(jobId.Value, outcome.GetProperty("serviceJobId").GetString());
             Assert.Equal("study-001", outcome.GetProperty("studyId").GetString());
             Assert.Equal(@"C:\Work\run\capture.json", outcome.GetProperty("manifest").GetString());
+            // Any session can read the change report through sw_change: it names the initiator by label only.
+            Assert.Equal(AgentSession.SessionRef("agent-session"), outcome.GetProperty("initiatingSession").GetString());
+            Assert.False(outcome.TryGetProperty("initiatingSessionId", out _));
+            Assert.DoesNotContain("agent-session", bridge.Host.Changes.Find(changeId)!.ToResult().ToJsonString(), StringComparison.Ordinal);
         }
         else
         {
@@ -739,7 +744,8 @@ public sealed class ServiceClientPipeTests
             Assert.False(statusError, status.ToJsonString());
             var attribution = status["running"]!["service"]!;
             Assert.Equal(registration.Name, attribution["client"]!.GetValue<string>());
-            Assert.Equal(submit.InitiatingSessionId, attribution["initiatingSessionId"]!.GetValue<string>());
+            Assert.Equal(AgentSession.SessionRef(submit.InitiatingSessionId!), attribution["initiatingSession"]!.GetValue<string>());
+            Assert.DoesNotContain(submit.InitiatingSessionId!, status.ToJsonString(), StringComparison.Ordinal);
             Assert.Equal(submit.StudyId, attribution["studyId"]!.GetValue<string>());
             await FakeWorkers.Until(() =>
                 StatusJsonFile.Read(bridge.DataRoot.StatusJsonPath)?["running"]?["service"]?["studyId"]?.GetValue<string>() == submit.StudyId,

@@ -93,6 +93,31 @@ public sealed partial class StepRevisionQualificationTests
     }
 
     [Theory]
+    [InlineData("34.1.1", AgentWritePlan.Export, true)]
+    [InlineData("34.1.1", AgentWritePlan.ClosedEdit, true)]
+    [InlineData("34.1.1", WriteCapabilities.ClosedStep, true)]
+    [InlineData("34.1.1", StepRevisionQualification.AgentFileRestore, true)]
+    [InlineData("34.1.1", AgentWritePlan.LiveSave, false)]
+    [InlineData("34.1.1", WriteCapabilities.NativeClosedPart, false)]
+    [InlineData("34.0.0", AgentWritePlan.Export, false)]
+    [InlineData("32.5.0", WriteCapabilities.ClosedStep, false)]
+    [InlineData("33.3.0", AgentWritePlan.ClosedEdit, false)]
+    public void Known_limits_are_found_by_revision_and_route(string revision, string capability, bool limited)
+    {
+        var limit = StepRevisionQualification.KnownLimit(revision, capability);
+        Assert.Equal(limited, limit is not null);
+        if (limit is null)
+            return;
+        Assert.Equal(revision, limit.Revision);
+        Assert.Contains("service STEP provenance", limit.Reason, StringComparison.Ordinal);
+        Assert.Contains(limit.Reason, StepRevisionQualification.Refusal(revision, capability), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void The_service_open_step_route_has_no_sp11_limit() =>
+        Assert.Null(StepRevisionQualification.KnownLimit("34.1.1", WriteCapabilities.ClosedStep, serviceOpenStep: true));
+
+    [Theory]
     [InlineData("32.5.0", true)]
     [InlineData("33.3.0", true)]
     [InlineData("34.0.0", true)]

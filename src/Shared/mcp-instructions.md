@@ -4,7 +4,7 @@ Check sw_status.writeCapabilities for contracts, approval and recovery. Run sync
 
 For isolated part creation, check writeCapabilities.isolatedPartCreation. Send sw_run_snippet with effects "edits-open-document", newDocument "part", writeContract "agent-v1" and recoveryPolicy "agent-managed". Edit ctx.Document. Creation needs no tray approval. On failure, use sw_cleanup_change for the retained part named in the result.
 
-Omit negotiation for installed verified routes. Discover scripts with scripts_list. Closed STEP export needs one saved standalone part, an existing outputFolder and params.fileName.
+Omit negotiation for verified routes in writeCapabilities. Discover scripts with scripts_list. Closed STEP export needs one saved standalone part, an existing outputFolder and params.fileName.
 
     Kit.Docs.Export(ctx.Params.GetFiles("targets")[0], Path.Combine(ctx.Params.GetFolder("output"), ctx.Params.GetString("fileName")));
 

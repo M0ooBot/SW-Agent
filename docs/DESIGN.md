@@ -338,7 +338,9 @@ Study capture, the hidden slot and the STEP-and-manifest handoff remain open und
   one under the fixed name; old copies are deleted once unlocked.
 - **Session id.** The shim generates the `sessionId` (a GUID) when it starts and sends it in every
   hello, so a restarted bridge recognises a session it never saw, and change ownership survives a
-  bridge restart.
+  bridge restart. Because the id authenticates its session, results never show one session's id to
+  another: they name a session by `s-` and the first twelve hex digits of its SHA-256 (`session`,
+  `service.initiatingSession`), and holders and queue entries say `yours` for the calling session.
 - **Reconnecting relay.** The shim caches the client's `initialize` exchange. When the pipe
   drops it reconnects with backoff, replays `initialize` with its `sessionId`, and then sends
   `notifications/tools/list_changed` itself; the bridge's own `list_changed` notifications pass
@@ -1063,7 +1065,9 @@ Until SW File Manager becomes a client (§16) both apps drive SolidWorks, and bo
   heading or paragraph boundary before the cap instead, and its `fullResultPath` names a file
   holding the whole text; when that file already exists (an entry in the installed package) its
   own path is returned and no copy is written.
-- **Timing in results.** Scheduled calls report queue and execution times in `queueReceipt`.
+- **Timing in results.** Scheduled calls report queue and execution times in `queueReceipt`. A
+  refusal for contention names what it waited behind in `queueReceipt.blockedBy`, and
+  `sw_status.queue` lists each slot's running and queued jobs.
   The log and monitor retain detailed timing (§13). When an efficiency flag fires, one `hint`
   line is added to the result (§13.3).
 - Paths are `SwPath` values in the caller's style (§9). Status-like results carry `asOf`.
@@ -1682,7 +1686,8 @@ A constantly updating view of every tool call, for the user. It costs no tokens.
   are in the Phase F spec.
 - **`status.json`**: rewritten by the bridge on every event by atomic replace (retried when a
   reader has it open). Holds `asOf`, connection state, SolidWorks version, active document,
-  pending confirmation, current write, last-call time and flag count. The WezTerm
+  pending confirmation, current write, last-call time and flag count. Like tool results, it names
+  sessions by their `s-` label (`session`, `service.initiatingSession`), never by session id. The WezTerm
   profile and the Claude Code status line (`~/.claude/statusline.py`) read the file directly; no
   process is started per refresh.
 

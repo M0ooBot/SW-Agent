@@ -29,13 +29,20 @@ def check_queue(a, b, code, volume, record, require):
             deadline = monotonic() + 20
             running = executor.submit(b, "test_sleep", seconds=seconds, deadline=deadline)
             while not running.done():
-                holder = a("sw_status", deadline=deadline).get("running") or {}
+                status = a("sw_status", deadline=deadline)
+                holder = status.get("running") or {}
                 if holder.get("tool") == "test_sleep":
                     break
                 sleep(.05)
             else:
                 raise RuntimeError(f"The {label} queue holder never became visible.")
             record(label + "Running", holder)
+            queue = record(label + "Queue", status.get("queue") or [])
+            require(queue and queue[0].get("slot") == "user" and queue[0].get("resource") == "solidworks"
+                    and (queue[0].get("running") or {}).get("jobId") == holder["id"]
+                    and queue[0]["running"].get("tool") == "test_sleep"
+                    and isinstance(queue[0].get("waitingCount"), int),
+                    f"sw_status.queue did not show the {label} holder.")
             read = record(label + "Read", a("sw_query", code=code, deadline=deadline))
             held = record(label + "Holder", running.result())
             receipt = read["queueReceipt"]
@@ -58,6 +65,12 @@ def check_queue(a, b, code, volume, record, require):
                         and receipt["executionMs"] is None and receipt["workerRunMs"] is None
                         and 4500 <= receipt["queueWaitMs"] <= 6500,
                         "The five-second queue refusal did not exclude worker execution.")
+                blocked = receipt.get("blockedBy") or {}
+                require(blocked.get("kind") == "job" and blocked.get("jobId") == hold["jobId"]
+                        and blocked.get("tool") == "test_sleep" and blocked.get("session", "").startswith("s-")
+                        and blocked.get("yours") is False
+                        and blocked.get("elapsedMs", -1) >= 4000,
+                        "The five-second queue refusal did not name the job it waited behind.")
             polled = record(label + "PolledByB", b("sw_change", id=receipt["jobId"]))
             require(polled == read, f"Client B did not recover client A's {label} job result.")
 
@@ -213,7 +226,7 @@ def exercise(args, record):
         require(len({edit["changeId"], stale["changeId"], applied["changeId"]}) == 3,
                 "Three writes should have distinct durable change IDs.")
         require(rows[stale["changeId"]]["owner"] == rows[applied["changeId"]]["owner"]
-                and rows[edit["changeId"]]["owner"]["sessionId"] != rows[applied["changeId"]]["owner"]["sessionId"],
+                and rows[edit["changeId"]]["owner"]["session"] != rows[applied["changeId"]]["owner"]["session"],
                 "History did not attribute A's writes and B's write to their respective sessions.")
         for label, client, result in (("APollsB", a, edit), ("BPollsAStale", b, stale), ("BPollsAFresh", b, applied)):
             key = result["changeId"]

@@ -28,7 +28,7 @@ internal sealed record ChangeOwner(string SessionId, string Client, ServiceJobAt
 {
     public JsonObject ToJson()
     {
-        var result = new JsonObject { ["sessionId"] = SessionId, ["client"] = Client };
+        var result = new JsonObject { ["session"] = AgentSession.SessionRef(SessionId), ["client"] = Client };
         if (Service is not null)
             result["service"] = Service.ToJson();
         return result;
@@ -40,24 +40,32 @@ internal sealed record HeldWrite(string Session, string Agent, string ChangeId, 
 {
     public DateTimeOffset? StageSince { get; init; }
 
+    /// <summary>The public tool of the holding change, when known.</summary>
+    public string? Tool { get; init; }
+
     internal static HeldWrite From(ChangeRecord change) => new(change.Owner.SessionId, change.Owner.Client,
         change.Id, ChangeHistory.StageName(change.Stage), change.Started, change.Owner.Service)
     {
         StageSince = change.Stages[^1].At,
+        Tool = change.Tool,
     };
 
     public JsonObject ToJson()
     {
         var result = new JsonObject
         {
-            ["session"] = Session,
             ["agent"] = Agent,
             ["changeId"] = ChangeId,
             ["stage"] = Stage,
             ["since"] = Since,
         };
-        if (Service is not null)
+        // A service change runs under the service's own session: name its initiator through service instead.
+        if (Service is null)
+            result["session"] = AgentSession.SessionRef(Session);
+        else
             result["service"] = Service.ToJson();
+        if (Tool is not null)
+            result["tool"] = Tool;
         return result;
     }
 }
