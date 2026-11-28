@@ -9,8 +9,9 @@ namespace SwAgent.Bridge.Watchdog;
 /// watchdog watches (issue #12). Its own thread, apart from the watchdog's, so a slow or stuck Event Log service never
 /// delays dialog and hang detection (SPEC/02 §5.1 rows 4 and 10, held calls, kill decisions): every
 /// <see cref="Interval"/> it reads, from the process's start time the first time and only records past the newest one
-/// seen afterwards, and waits at most <see cref="ReadTimeout"/>; a read still running then is left to finish and taken
-/// at a later turn, and no second read starts meanwhile. Win32 (the event log API), never COM. A failure is logged once
+/// seen afterwards (from the start time again when the log was cleared), and waits at most <see cref="ReadTimeout"/>; a
+/// read still running then is left to finish and taken at a later turn, and no second read starts meanwhile, until it
+/// runs <see cref="AbandonAfter"/> and is abandoned. Win32 (the event log API), never COM. A failure is logged once
 /// per kind, until a read succeeds again.
 /// </summary>
 internal sealed class AppEventWatch : IDisposable
@@ -20,6 +21,16 @@ internal sealed class AppEventWatch : IDisposable
 
     /// <summary>How long one turn waits for a read.</summary>
     public static readonly TimeSpan ReadTimeout = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// A read still running this long is abandoned (left to end on its own, its answer unused) and a fresh one starts, so
+    /// one read the Event Log service never answers does not stop the watch for good. At most <see cref="MaxAbandoned"/>
+    /// abandoned reads may still be running; past that the watch waits for them, logged once.
+    /// </summary>
+    public static readonly TimeSpan AbandonAfter = TimeSpan.FromSeconds(60);
+
+    /// <summary>The most abandoned reads left running (each holds a thread-pool thread).</summary>
+    public const int MaxAbandoned = 2;
 
     private readonly SlotId _slot;
     private readonly Func<WatchTarget?> _target;
@@ -35,7 +46,9 @@ internal sealed class AppEventWatch : IDisposable
     private InstanceRef? _for;
     private long _afterRecord;
     private DateTimeOffset? _readAt;
-    private (InstanceRef For, Task<IReadOnlyList<AppEvent>> Read)? _pending;
+    private (InstanceRef For, DateTimeOffset Started, Task<Read> Read)? _pending;
+    private readonly List<Task> _abandoned = [];
+    private long? _oldest; // the log's oldest record number at the last read: lower now means it was cleared
     private string? _lastFailure;
     private bool _slowLogged;
     private string? _lastTurnFailure;
@@ -78,25 +91,47 @@ internal sealed class AppEventWatch : IDisposable
             _wake.Dispose();
     }
 
+    /// <summary>
+    /// Whether a read should drop its record-number filter: the log was cleared (its newest record is below the cursor, or
+    /// its oldest went down), so numbering started again. The read's time filter (the process start) keeps it correct, and
+    /// the history drops what it saw already (record id and time).
+    /// </summary>
+    /// <param name="afterRecord">The cursor.</param>
+    /// <param name="range">The log's records now, or null when unknown.</param>
+    /// <param name="previousOldest">The log's oldest record at the last read, or null.</param>
+    /// <returns>True when the log restarted its numbering.</returns>
+    internal static bool Restarted(long afterRecord, AppLogRange? range, long? previousOldest) =>
+        afterRecord > 0 && range is { } now && (now.Newest < afterRecord || previousOldest is { } before && now.Oldest < before);
+
     /// <summary>One turn: takes a read that finished, or starts one when due and waits for it up to the timeout.</summary>
     /// <returns>The reports published by this turn.</returns>
     internal IReadOnlyList<AppEvent> Poll()
     {
+        var target = _target();
+        var watched = target is null ? null : new InstanceRef(target.Pid, target.Start);
+        _abandoned.RemoveAll(t => t.IsCompleted);
         if (_pending is { } pending)
         {
-            if (!pending.Read.IsCompleted)
+            if (pending.Read.IsCompleted && pending.For == watched)
+            {
+                _pending = null;
+                return Take(pending.For, pending.Read);
+            }
+            if (pending.For != watched)
+                Abandon(pending.Read, "another SolidWorks is watched");
+            else if (_time.GetUtcNow() - pending.Started >= AbandonAfter && _abandoned.Count < MaxAbandoned)
+                Abandon(pending.Read, string.Create(CultureInfo.InvariantCulture, $"it ran {AbandonAfter.TotalSeconds} s"));
+            else
             {
                 if (!_slowLogged)
                     _log.Event("appEvents.slow", $"{_slot}: an Application-log read has not finished; no new one starts until it does");
                 _slowLogged = true;
                 return [];
             }
-            _pending = null;
-            return Take(pending.For, pending.Read);
         }
-        if (_target() is not { } target)
+        if (target is null || watched is null)
             return [];
-        var instance = new InstanceRef(target.Pid, target.Start);
+        var instance = watched;
         if (instance != _for)
         {
             _for = instance;
@@ -107,13 +142,18 @@ internal sealed class AppEventWatch : IDisposable
         if (_readAt is { } last && now - last < Interval)
             return [];
         _readAt = now;
-        var (since, after) = (target.Start, _afterRecord);
-        var read = Task.Run(() => _source.SolidWorksEvents(since, after));
+        var (since, after, oldest) = (target.Start, _afterRecord, _oldest);
+        var read = Task.Run(() =>
+        {
+            var range = _source.Range();
+            var restarted = Restarted(after, range, oldest);
+            return new Read(_source.SolidWorksEvents(since, restarted ? 0 : after), range, restarted);
+        });
         try
         {
             if (!read.Wait(_readTimeout))
             {
-                _pending = (instance, read);
+                _pending = (instance, now, read);
                 if (!_slowLogged)
                     _log.Event("appEvents.slow", string.Create(CultureInfo.InvariantCulture, $"{_slot}: an Application-log read took longer than {_readTimeout.TotalSeconds} s; it is taken when it finishes"));
                 _slowLogged = true;
@@ -127,7 +167,16 @@ internal sealed class AppEventWatch : IDisposable
         return Take(instance, read);
     }
 
-    private List<AppEvent> Take(InstanceRef instance, Task<IReadOnlyList<AppEvent>> read)
+    private void Abandon(Task read, string why)
+    {
+        _pending = null;
+        if (!read.IsCompleted)
+            _abandoned.Add(read);
+        _slowLogged = false;
+        _log.Event("appEvents.abandoned", $"{_slot}: an Application-log read was abandoned ({why}); a fresh one starts");
+    }
+
+    private List<AppEvent> Take(InstanceRef instance, Task<Read> read)
     {
         _slowLogged = false;
         if (read.Exception is { } failed)
@@ -140,10 +189,16 @@ internal sealed class AppEventWatch : IDisposable
             return [];
         }
         _lastFailure = null; // a read ran and succeeded: the next failure is told again
-        if (instance != _for)
-            return []; // a slow read for a process no longer watched
+        var answer = read.Result;
+        if (answer.Range is { } range)
+            _oldest = range.Oldest;
+        if (answer.Restarted)
+        {
+            _afterRecord = 0; // numbering started again; the newest record read below sets the cursor
+            _log.Event("appEvents.logCleared", $"{_slot}: the Application log was cleared; read again from the SolidWorks start time");
+        }
         var fresh = new List<AppEvent>();
-        foreach (var report in read.Result)
+        foreach (var report in answer.Events)
         {
             _afterRecord = Math.Max(_afterRecord, report.RecordId);
             if (!report.Of(instance.Pid, instance.Start))
@@ -195,4 +250,7 @@ internal sealed class AppEventWatch : IDisposable
             }
         }
     }
+
+    // One read's answer: the reports, the log's record range then, and whether the record filter was dropped for a cleared log.
+    private sealed record Read(IReadOnlyList<AppEvent> Events, AppLogRange? Range, bool Restarted);
 }

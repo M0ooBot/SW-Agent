@@ -164,6 +164,27 @@ internal sealed class FakeAppEvents : IAppEventSource
     /// <summary>When set, a read waits for it (a slow Event Log service).</summary>
     public ManualResetEventSlim? Gate { get; set; }
 
+    /// <summary>How many reads were started (counted before <see cref="Gate"/>).</summary>
+    public int Calls => Volatile.Read(ref _calls);
+
+    private int _calls;
+
+    /// <summary>Clears the log: its records go and numbering starts again at <paramref name="restartAt"/>.</summary>
+    public void Clear(long restartAt = 1)
+    {
+        lock (_gate)
+        {
+            _events.Clear();
+            _next = restartAt;
+        }
+    }
+
+    public AppLogRange? Range()
+    {
+        lock (_gate)
+            return _events.Count == 0 ? new AppLogRange(_next, 0) : new AppLogRange(_events.Min(e => e.RecordId), _events.Count);
+    }
+
     /// <summary>Logs an Application Error (1000) for the process.</summary>
     public AppEvent Crash(int pid, DateTimeOffset start, DateTimeOffset at, string module = "slduiu.dll", string code = "c0000005") =>
         Add(id => new AppEvent(id, AppEvent.ApplicationError, at, pid, start, module, code));
@@ -174,6 +195,7 @@ internal sealed class FakeAppEvents : IAppEventSource
 
     public IReadOnlyList<AppEvent> SolidWorksEvents(DateTimeOffset since, long afterRecord)
     {
+        Interlocked.Increment(ref _calls);
         Gate?.Wait(TimeSpan.FromSeconds(30));
         lock (_gate)
         {

@@ -249,7 +249,7 @@ internal sealed class HealthHistory(Func<InstanceRef, bool>? stillRuns = null)
     {
         private readonly List<HealthWarning> _warnings = [];
         private readonly Dictionary<nint, DateTimeOffset> _dialogs = []; // recorded dialogs' windows: when last seen up (or when they went)
-        private readonly HashSet<long> _events = [];
+        private readonly HashSet<(long Record, DateTimeOffset At)> _events = []; // a cleared log numbers its records again
         private nint? _shownDialog; // the recorded dialog the last report showed
 
         public InstanceRef Instance { get; } = instance;
@@ -310,7 +310,7 @@ internal sealed class HealthHistory(Func<InstanceRef, bool>? stillRuns = null)
 
         public HealthWarning? RecordAppEvent(AppEvent report)
         {
-            if (!report.Of(Instance.Pid, Instance.Start) || !_events.Add(report.RecordId))
+            if (!report.Of(Instance.Pid, Instance.Start) || !_events.Add((report.RecordId, report.At)))
                 return null;
             return report.EventId == AppEvent.ApplicationError
                 ? Add(new HealthWarning(HealthKind.Crash, report.At, report.Pid,

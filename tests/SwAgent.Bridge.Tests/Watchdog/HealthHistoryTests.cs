@@ -276,6 +276,16 @@ public sealed class HealthHistoryTests
     }
 
     [Fact]
+    public void A_record_number_reused_after_the_log_was_cleared_is_a_new_report()
+    {
+        var history = Attached();
+        Assert.NotNull(history.RecordAppEvent(new AppEvent(5, AppEvent.ApplicationError, T0, Pid, Started, null, null)));
+        Assert.Null(history.RecordAppEvent(new AppEvent(5, AppEvent.ApplicationError, T0, Pid, Started, null, null)));
+        Assert.NotNull(history.RecordAppEvent(new AppEvent(5, AppEvent.ApplicationError, T0.AddMinutes(9), Pid, Started, null, null)));
+        Assert.Equal(2, history.Report(T0.AddMinutes(9)).Warnings.Count);
+    }
+
+    [Fact]
     public void Reports_about_another_process_are_ignored()
     {
         var history = Attached();

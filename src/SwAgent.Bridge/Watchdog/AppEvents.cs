@@ -52,6 +52,19 @@ internal interface IAppEventSource
     /// <param name="afterRecord">Only records with a higher id (the log numbers its records in order); 0 for all.</param>
     /// <returns>The reports, at most <see cref="AppEvents.MaxEvents"/>.</returns>
     IReadOnlyList<AppEvent> SolidWorksEvents(DateTimeOffset since, long afterRecord);
+
+    /// <summary>The record numbers the log holds now (no scan), so a cleared log is noticed; null when it cannot tell.</summary>
+    /// <returns>The range, or null.</returns>
+    AppLogRange? Range();
+}
+
+/// <summary>The record numbers an event log holds.</summary>
+/// <param name="Oldest">The oldest record's number.</param>
+/// <param name="Count">How many records it holds.</param>
+internal sealed record AppLogRange(long Oldest, long Count)
+{
+    /// <summary>The newest record's number.</summary>
+    public long Newest => Oldest + Count - 1;
 }
 
 /// <summary>The real <see cref="IAppEventSource"/>: the local Application log.</summary>
@@ -71,6 +84,13 @@ internal sealed class WindowsAppEventSource : IAppEventSource
                 found.Add(report);
         }
         return found;
+    }
+
+    /// <inheritdoc/>
+    public AppLogRange? Range()
+    {
+        var information = EventLogSession.GlobalSession.GetLogInformation("Application", PathType.LogName);
+        return information.OldestRecordNumber is { } oldest && information.RecordCount is { } count ? new AppLogRange(oldest, count) : null;
     }
 }
 
