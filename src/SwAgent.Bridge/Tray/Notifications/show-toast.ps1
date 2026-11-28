@@ -50,13 +50,18 @@ $document.DocumentElement.SetAttribute('launch', $url)
 $labels = $document.SelectNodes('/toast/visual/binding/text')
 $labels[0].InnerText = $message.Title
 $labels[1].InnerText = $message.Body
-if ($message.Button) {
+if ($message.Button -or ($message.PSObject.Properties['Buttons'] -and $message.Buttons.Count -gt 0)) {
     $actions = $document.CreateElement('actions')
-    $button = $document.CreateElement('action')
-    $button.SetAttribute('content', $message.Button)
-    $button.SetAttribute('activationType', 'protocol')
-    $button.SetAttribute('arguments', $url)
-    [void] $actions.AppendChild($button)
+    $choices = if ($message.Button) { @(@{ Label = $message.Button; Token = $message.Token }) }
+        else { $message.Buttons }
+    foreach ($choice in $choices) {
+        if ($choice.Token -cnotmatch '^[0-9a-f]{32}$') { throw 'Invalid SW-Agent notification action.' }
+        $button = $document.CreateElement('action')
+        $button.SetAttribute('content', $choice.Label)
+        $button.SetAttribute('activationType', 'protocol')
+        $button.SetAttribute('arguments', $scheme + '://activate/' + $choice.Token)
+        [void] $actions.AppendChild($button)
+    }
     [void] $document.DocumentElement.AppendChild($actions)
 }
 

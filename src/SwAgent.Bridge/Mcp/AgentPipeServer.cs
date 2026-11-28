@@ -41,12 +41,16 @@ internal sealed class AgentPipeServer(
 #endif
     private readonly Lock _gate = new();
     private readonly HashSet<Task> _connections = [];
+    private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    internal Task Ready => _ready.Task;
 
     /// <summary>Accepts connections until cancelled, then waits for the open ones to end.</summary>
     /// <param name="cancellationToken">Stops accepting and ends every session.</param>
+    /// <param name="acceptAfter">Optional update commit signal before accepting any client.</param>
     /// <returns>A task that ends when the server has stopped.</returns>
     /// <exception cref="IOException">The pipe name is taken (another bridge, or a squatter).</exception>
-    public async Task RunAsync(CancellationToken cancellationToken)
+    public async Task RunAsync(CancellationToken cancellationToken, Task? acceptAfter = null)
     {
         var first = true;
         try
@@ -54,9 +58,12 @@ internal sealed class AgentPipeServer(
             while (!cancellationToken.IsCancellationRequested)
             {
                 var pipe = SecurePipe.CreateServer(pipeName, SecurePipe.UnlimitedInstances, firstInstance: first);
+                _ready.TrySetResult();
                 first = false;
                 try
                 {
+                    if (acceptAfter is not null)
+                        await acceptAfter.WaitAsync(cancellationToken).ConfigureAwait(false);
                     await pipe.WaitForConnectionAsync(cancellationToken).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)

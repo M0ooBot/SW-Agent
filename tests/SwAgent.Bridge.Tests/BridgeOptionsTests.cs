@@ -34,6 +34,15 @@ public sealed class BridgeOptionsTests
     }
 
     [Fact]
+    public void First_run_agent_setup_opens_only_on_an_interactive_launch()
+    {
+        Assert.True(BridgeOptions.Parse(["--first-run-agent-setup"], testSwitchesAllowed: false).FirstRunAgentSetup);
+        Assert.False(BridgeOptions.Parse([], testSwitchesAllowed: false).FirstRunAgentSetup);
+        Assert.Throws<ArgumentException>(() => BridgeOptions.Parse(
+            ["--first-run-agent-setup", "--started-by-task"], testSwitchesAllowed: false));
+    }
+
+    [Fact]
     public void Test_switches_are_forwarded_to_the_worker()
     {
         var options = BridgeOptions.Parse(
@@ -153,6 +162,7 @@ public sealed class BridgeOptionsTests
     public void The_restart_command_line_is_the_arguments_quoted_for_windows()
     {
         Assert.Equal("--started-by-task", BridgeOptions.RestartCommandLine(["--started-by-task"]));
+        Assert.Empty(BridgeOptions.RestartCommandLine(["--first-run-agent-setup"]));
         Assert.Equal(@"--write-tools-json ""C:\a b\t.json"" """" ""q\""x"" tail\", BridgeOptions.RestartCommandLine(["--write-tools-json", @"C:\a b\t.json", "", "q\"x", "tail\\"]));
     }
 

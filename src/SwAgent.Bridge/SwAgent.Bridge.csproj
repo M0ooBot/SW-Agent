@@ -34,6 +34,7 @@
     <PackageReference Include="Microsoft.Data.Sqlite" />
     <!-- MCP sessions over the agent pipe (SPEC/01 §3, §11): the official C# SDK's stream transport. -->
     <PackageReference Include="ModelContextProtocol.Core" />
+    <PackageReference Include="Velopack" />
   </ItemGroup>
 
   <ItemGroup>
@@ -76,6 +77,8 @@
   <ItemGroup>
     <None Update="Tray\Notifications\show-toast.ps1" TargetPath="notifications\show-toast.ps1"
           CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Update="Updates\apply-release.ps1" TargetPath="updates\apply-release.ps1"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
   <!--
@@ -99,5 +102,8 @@
   </Target>
   <ItemGroup>
     <Compile Include="..\Shared\StudyVariantPublicationProof.cs" Link="Study\StudyVariantPublicationProof.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\Shared\InstalledInterop.cs" Link="Release\InstalledInterop.cs" />
   </ItemGroup>
 </Project>

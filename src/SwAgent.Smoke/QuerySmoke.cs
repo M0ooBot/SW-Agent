@@ -9,7 +9,7 @@ using SwAgent.Core.Paths;
 namespace SwAgent.Smoke;
 
 /// <summary>
-/// <c>SwAgent.Smoke query</c>: <c>sw_query</c> against a SolidWorks 2026 Smoke starts itself (SPEC/01
+/// <c>SwAgent.Smoke query</c>: <c>sw_query</c> against a SolidWorks Smoke starts itself (SPEC/01
 /// §13, §14 item 3), through the real worker with Smoke standing in for the bridge: DESIGN.md
 /// §11.1's example over an open assembly, a query reading a closed part (no hidden document left),
 /// paths for a WSL caller, constructs refused by name, <c>sw_cancel</c> on a running query,
@@ -110,7 +110,13 @@ internal static class QuerySmoke
                 var paths = w.EnumerateArray().Select(p => p.GetString()).ToList();
                 checks.Check("the part comes back as /mnt/…", paths.Contains(WorkerSmoke.WslForm(fixtures.Part), StringComparer.Ordinal), string.Join(", ", paths));
             }
-            await Query("a lazy sequence calling Kit is materialised inside the job", "Read.OpenDocuments().Where(d => d.Path != null).Select(d => new { d.Title, Configurations = Read.Configurations(d.Path).Count })").ConfigureAwait(false);
+            // A resolved assembly can load its component invisibly. The lazy projection reads
+            // the visible assembly in place, without asking Kit to take ownership of its component.
+            var lazy = await Query("a lazy sequence calling Kit is materialised inside the job",
+                "Read.OpenDocuments().Where(d => d.Visible && d.Type == DocType.Assembly && d.Path != null).Select(d => new { d.Title, Configurations = Read.Configurations(d.Path).Count })").ConfigureAwait(false);
+            if (lazy is { } rows)
+                checks.Check("the lazy sequence reads configurations for the visible assembly", rows.ValueKind == JsonValueKind.Array &&
+                    rows.GetArrayLength() == 1 && rows[0].GetProperty("Configurations").GetInt32() > 0, rows.GetRawText());
             await SessionUnchanged("after the queries on the open assembly").ConfigureAwait(false);
 
             await Query("GetType is refused by name", "\"x\".GetType().Name", expectError: ErrorCode.RejectedSymbol, errorNames: "GetType").ConfigureAwait(false);

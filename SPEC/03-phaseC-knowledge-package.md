@@ -49,7 +49,7 @@ recipes with evidence (step 10, Phases D–E1; v2.0.0 has **no** `.csx` sidecars
 of `db_entry` is proven on test packages, §12.2); this repo's CI check of `Kit`'s `[Entry]` ids
 (D§15 row 10, Phase D); the scripts ported to `Kit.Docs` (step 9, E2); running packaged scripts
 (`sw_run_script`, E1); tray agent setup, the monitor and the WezTerm profile (F); the installer that
-carries the pinned package, signing (G); the contribution loop (D§17). The public
+carries the pinned package (G); the contribution loop (D§17). The public
 `SW-Agent-Releases` repo is not needed: `kit.version` is a version string in Phase C (§8.4).
 
 ## 1. Prerequisites

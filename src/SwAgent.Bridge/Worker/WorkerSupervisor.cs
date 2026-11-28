@@ -36,6 +36,8 @@ internal static class KillGate
 /// <param name="KillEnabled">Whether a live worker may be killed (deadline, start timeout, a worker that will not stop); <see cref="KillGate.Spike1Settled"/> in the product.</param>
 internal sealed record SupervisorOptions(WorkerLaunch Launch, bool KillEnabled)
 {
+    public Func<string?>? PrerequisiteProblem { get; init; }
+
     /// <summary>How long a started worker has to connect to its pipe.</summary>
     public TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(30);
 
@@ -984,6 +986,9 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             version = _selectionVersion;
             EnsureNoWorkerBeside(_previous);
         }
+        if (_options.PrerequisiteProblem?.Invoke() is { } prerequisite)
+            return FailedStart(prerequisite);
+
         WorkerProcess worker;
         try
         {

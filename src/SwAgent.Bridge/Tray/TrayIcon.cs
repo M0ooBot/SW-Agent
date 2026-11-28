@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Windows.Threading;
+using SwAgent.Bridge.Updates;
 using SwAgent.Bridge.Worker;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Jobs;
@@ -44,17 +45,30 @@ internal sealed class TrayIcon : IDisposable
     private DispatcherTimer? _recheck;
     private ReleaseInputNotification? _releaseNotification;
     private (JobId JobId, string Generation)? _releaseJob;
+    private readonly string? _instance;
+    private AgentSetupWindow? _agentSetup;
+    private readonly AppUpdater? _updater;
+    private readonly ToolStripMenuItem? _appStatus;
+    private readonly ToolStripMenuItem? _appCheck;
+    private readonly ToolStripMenuItem? _appOffer;
+    private readonly ToolStripMenuItem? _appCancel;
+    private readonly string? _appActivationResult;
+    private AppUpdateWindow? _updateWindow;
 
     /// <summary>Shows the icon; call on the UI thread.</summary>
     /// <param name="host">The bridge.</param>
     /// <param name="instance">The test instance name, shown in the tooltip; null for the product.</param>
     /// <param name="quit">Ends the application (the caller stops the bridge).</param>
     /// <param name="log">The bridge log (`tray.*`).</param>
-    public TrayIcon(BridgeHost host, string? instance, Action quit, IBridgeLog log)
+    /// <param name="updater">The packaged application's optional release updater.</param>
+    public TrayIcon(BridgeHost host, string? instance, Action quit, IBridgeLog log, AppUpdater? updater = null)
     {
         _host = host ?? throw new ArgumentNullException(nameof(host));
+        _instance = instance;
         _quit = quit ?? throw new ArgumentNullException(nameof(quit));
         _log = log ?? throw new ArgumentNullException(nameof(log));
+        _updater = updater;
+        _appActivationResult = updater?.ReadActivationResult();
         _status = new ToolStripMenuItem("Starting…") { Enabled = false };
         _stopNow = new ToolStripMenuItem("Stop now", null, (_, _) => StopNow()) { Visible = false };
         _releaseInput = new ToolStripMenuItem("Release input", null, (_, _) =>
@@ -89,18 +103,17 @@ internal sealed class TrayIcon : IDisposable
         menu.Items.Add(_knowledgeCheck);
         menu.Items.Add(_knowledgeRollback);
         menu.Items.Add(new ToolStripSeparator());
-        AgentSetupWindow? agentSetup = null;
-        menu.Items.Add(new ToolStripMenuItem("Agent setup…", null, (_, _) =>
+        if (updater is not null)
         {
-            if (agentSetup is not null)
-            {
-                _ = agentSetup.Activate();
-                return;
-            }
-            agentSetup = new AgentSetupWindow(instance);
-            agentSetup.Closed += (_, _) => agentSetup = null;
-            agentSetup.Show();
-        }));
+            _appStatus = new ToolStripMenuItem { Enabled = false };
+            _appCheck = new ToolStripMenuItem("Check for SW-Agent updates", null, (_, _) => _ = updater.CheckAsync());
+            _appOffer = new ToolStripMenuItem("Review SW-Agent update…", null,
+                (_, _) => _ = OpenAppOfferAsync(updater.Status.Offer));
+            _appCancel = new ToolStripMenuItem("Cancel SW-Agent update", null, (_, _) => updater.Cancel());
+            menu.Items.AddRange([_appStatus, _appCheck, _appOffer, _appCancel, new ToolStripSeparator()]);
+        }
+        menu.Items.Add(new ToolStripMenuItem("Agent setup…", null, (_, _) => OpenAgentSetup()));
+        menu.Items.Add(new ToolStripMenuItem("Remove agent setup…", null, (_, _) => OpenAgentSetup(remove: true)));
         menu.Items.Add(new ToolStripMenuItem("Open data folder", null, (_, _) => OpenDataFolder()));
         _quitItem = new ToolStripMenuItem("Quit", null, (_, _) => _quit());
         menu.Items.Add(_quitItem);
@@ -133,6 +146,12 @@ internal sealed class TrayIcon : IDisposable
         _host.QuitRequested += OnQuitRequested;
         _host.Knowledge.Changed += OnKnowledgeChanged;
         _host.Knowledge.Notice += OnKnowledgeNotice;
+        if (updater is not null)
+        {
+            updater.Changed += OnAppUpdateChanged;
+            updater.Offered += OnAppUpdateOffered;
+            RefreshAppUpdates();
+        }
         Refresh();
         RefreshKnowledge();
         if (_host.QuitReportAtStart is { } quitReport)
@@ -143,6 +162,22 @@ internal sealed class TrayIcon : IDisposable
 
     /// <summary>The icon, for tests.</summary>
     internal NotifyIcon NotifyIcon => _icon;
+
+    internal void OpenAgentSetup(bool firstRun = false, bool remove = false)
+    {
+        if (_agentSetup is not null)
+        {
+            _agentSetup.SetRemovalMode(remove);
+            if (_agentSetup.WindowState == System.Windows.WindowState.Minimized)
+                _agentSetup.WindowState = System.Windows.WindowState.Normal;
+            _ = _agentSetup.Activate();
+            return;
+        }
+        var setup = new AgentSetupWindow(_instance, firstRun, remove);
+        _agentSetup = setup;
+        setup.Closed += (_, _) => _agentSetup = null;
+        setup.Show();
+    }
 
     // TrayShownCheck: the icon added once more when the notification area still lacks it.
     private void AddAgain()
@@ -175,6 +210,11 @@ internal sealed class TrayIcon : IDisposable
     /// <inheritdoc/>
     public void Dispose()
     {
+        if (_updater is { } updater)
+        {
+            updater.Changed -= OnAppUpdateChanged;
+            updater.Offered -= OnAppUpdateOffered;
+        }
         _host.Supervisor.Changed -= OnChanged;
         _host.Notice -= OnNotice;
         foreach (var slot in _host.Slots.All)
@@ -192,6 +232,54 @@ internal sealed class TrayIcon : IDisposable
     }
 
     private void OnChanged() => _dispatcher.BeginInvoke(Refresh);
+
+    private void OnAppUpdateChanged() => _dispatcher.BeginInvoke(RefreshAppUpdates);
+
+    private void OnAppUpdateOffered(AppRelease release) => _dispatcher.BeginInvoke(() =>
+    {
+        var deferred = false;
+        _notifications.ShowActions($"SW-Agent {release.Version} is available", "SW-Agent will restart when SolidWorks work is complete.",
+            () => deferred ? Task.FromResult(false) : OpenAppOfferAsync(release),
+            new("Update", () => deferred ? Task.FromResult(false) : _updater!.ApproveAsync(release)),
+            new("Later", () =>
+            {
+                deferred = true;
+                return Task.FromResult(true);
+            }),
+            new("Release notes", () => Task.FromResult(AppUpdateWindow.OpenNotes(release, _log))));
+    });
+
+    private async Task<bool> OpenAppOfferAsync(AppRelease? release)
+    {
+        if (release is null || _updater is not { Status: { Phase: AppUpdatePhase.Idle, Offer: { } current } } || current != release)
+            return false;
+        if (_updateWindow is not null)
+        {
+            _ = _updateWindow.Activate();
+            return false;
+        }
+        _updateWindow = new AppUpdateWindow(release, _log);
+        var approved = false;
+        try { approved = _updateWindow.ShowDialog() == true; }
+        finally { _updateWindow = null; }
+        return approved && await _updater.ApproveAsync(release).ConfigureAwait(true);
+    }
+
+    private void RefreshAppUpdates()
+    {
+        var status = _updater!.Status;
+        var detail = status.Detail ?? (status.Phase == AppUpdatePhase.Checking
+            ? "Checking for SW-Agent updates…" : _appActivationResult);
+        _appStatus!.Text = Fit(detail ?? "", 120);
+        if (status.Phase == AppUpdatePhase.Waiting)
+            _appStatus.Text = Fit($"Update waiting: {status.Detail}", 120);
+        _appStatus.Visible = _appStatus.Text.Length > 0;
+        _appStatus.ToolTipText = detail;
+        _appOffer!.Text = $"SW-Agent {status.Offer?.Version} update…";
+        _appOffer.Visible = status is { Phase: AppUpdatePhase.Idle, Offer: not null };
+        _appCheck!.Enabled = status.Phase == AppUpdatePhase.Idle;
+        _appCancel!.Visible = status.Phase is AppUpdatePhase.Downloading or AppUpdatePhase.Waiting;
+    }
 
     private void OnQuitRequested(string _) => OnChanged();
 

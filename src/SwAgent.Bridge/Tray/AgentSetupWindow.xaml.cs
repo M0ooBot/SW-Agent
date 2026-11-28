@@ -9,13 +9,19 @@ using StackPanel = System.Windows.Controls.StackPanel;
 
 namespace SwAgent.Bridge.Tray;
 
-internal partial class AgentSetupWindow : Window
+internal sealed partial class AgentSetupWindow : Window
 {
     private readonly AgentSetup _setup;
     private readonly List<(CheckBox CheckBox, AgentSetupTarget Target)> _targets = [];
+    private readonly Dictionary<AgentSetupTarget, AgentSetupResult> _results = [];
+    private AgentSetupTarget[] _retryTargets = [];
+    private string? _retryAction;
+    private string[] _discoveryIssues = [];
     private bool _busy;
+    private bool _applying;
+    private readonly string _setupIntroduction;
 
-    public AgentSetupWindow(string? instance)
+    public AgentSetupWindow(string? instance, bool firstRun = false, bool remove = false)
     {
         _setup = new AgentSetup(instance);
         InitializeComponent();
@@ -24,92 +30,161 @@ internal partial class AgentSetupWindow : Window
             Title = $"SW-Agent setup ({instance})";
             Introduction.Text = $"Select the clients and platforms to change in the isolated {instance} test configuration.";
         }
-        Loaded += Discover;
+        else if (firstRun)
+        {
+            Introduction.Text = "Choose where to add the SW-Agent plugin. You can return to Agent setup from the tray.";
+        }
+        _setupIntroduction = Introduction.Text;
+        SetRemovalMode(remove);
+        Loaded += DiscoverOnLoad;
     }
 
-    private async void Discover(object sender, RoutedEventArgs e)
+    internal void SetRemovalMode(bool remove)
     {
-        Loaded -= Discover;
+        Introduction.Text = remove
+            ? "Choose the client installations, then select Remove to remove the SW-Agent plugin."
+            : _setupIntroduction;
+        Setup.Visibility = Refresh.Visibility = remove ? Visibility.Collapsed : Visibility.Visible;
+        UpdateActions();
+    }
+
+    private async void DiscoverOnLoad(object sender, RoutedEventArgs e)
+    {
+        Loaded -= DiscoverOnLoad;
+        await DiscoverAsync();
+    }
+
+    private async void DiscoverClicked(object sender, RoutedEventArgs e) => await DiscoverAsync();
+
+    private async Task DiscoverAsync()
+    {
+        using var discovery = new CancellationTokenSource();
+        void CancelDiscovery(object? sender, EventArgs args) => discovery.Cancel();
+        Closed += CancelDiscovery;
         SetBusy(true);
-        AddPlatform(null);
+        Status.Text = "Checking for Claude Code and Codex…";
         try
         {
-            var discovery = await _setup.DiscoverAsync();
-            foreach (var distro in discovery.Distros)
-                AddPlatform(distro);
-            Status.Text = "Choose an action for the selected targets.";
+            var found = await _setup.DiscoverAsync(discovery.Token);
+            discovery.Token.ThrowIfCancellationRequested();
+            var selected = SelectedTargets();
+            _targets.Clear();
+            Platforms.Children.Clear();
+            foreach (var platform in found.Targets.GroupBy(target => target.Distro))
+                AddPlatform(platform.Key, platform, selected);
+
+            _discoveryIssues = found.Issues;
+            Status.Text = _targets.Count > 0
+                ? "Select the client installations you want to change."
+                : "No Claude Code or Codex installations found. Install a client, then select Check again.";
+            ShowResults();
         }
+        catch (OperationCanceledException) when (discovery.IsCancellationRequested) { }
         catch (Exception ex) when (IsSetupError(ex))
         {
-            Status.Text = "WSL discovery failed. Windows targets are available.";
-            Results.Text = ex.Message;
+            Status.Text = "Agent discovery could not finish. Select Check again to retry.";
+            _discoveryIssues = [ex.Message];
+            ShowResults();
         }
         finally
         {
+            Closed -= CancelDiscovery;
             SetBusy(false);
         }
     }
 
-    private void AddPlatform(string? distro)
+    private void AddPlatform(string? distro, IEnumerable<AgentSetupTarget> targets, AgentSetupTarget[] selected)
     {
         var platform = distro is null ? "Windows" : $"WSL · {distro}";
         var clients = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(4, 5, 4, 5) };
-        foreach (var (client, label) in new[] { ("Claude", "Claude Code"), ("Codex", "Codex") })
+        foreach (var target in targets)
         {
-            var box = new CheckBox { Content = label, Margin = new Thickness(4, 0, 18, 0) };
+            var label = ClientLabel(target.Client);
+            var box = new CheckBox { Content = label, Margin = new Thickness(4, 0, 18, 0), IsChecked = selected.Contains(target) };
             System.Windows.Automation.AutomationProperties.SetName(box, $"{label} on {platform}");
             box.Checked += (_, _) => UpdateActions();
             box.Unchecked += (_, _) => UpdateActions();
             clients.Children.Add(box);
-            _targets.Add((box, new AgentSetupTarget(client, distro)));
+            _targets.Add((box, target));
         }
         Platforms.Children.Add(new GroupBox { Header = platform, Content = clients, Margin = new Thickness(0, 0, 0, 8) });
     }
 
-    private async void SetupClicked(object sender, RoutedEventArgs e) => await ApplyAsync("Setup", "Setting up the selected targets…");
-    private async void RefreshClicked(object sender, RoutedEventArgs e) => await ApplyAsync("Refresh", "Refreshing the selected targets…");
-    private async void RemoveClicked(object sender, RoutedEventArgs e) => await ApplyAsync("Remove", "Removing the plugin from the selected targets…");
+    private async void SetupClicked(object sender, RoutedEventArgs e) => await ApplyAsync("Setup", SelectedTargets());
+    private async void RefreshClicked(object sender, RoutedEventArgs e) => await ApplyAsync("Refresh", SelectedTargets());
+    private async void RemoveClicked(object sender, RoutedEventArgs e) => await ApplyAsync("Remove", SelectedTargets());
+    private async void RetryClicked(object sender, RoutedEventArgs e)
+    {
+        if (_retryAction is { } action)
+            await ApplyAsync(action, _retryTargets);
+    }
+
     private void CloseClicked(object sender, RoutedEventArgs e) => Close();
 
     protected override void OnClosing(CancelEventArgs e)
     {
-        e.Cancel = _busy;
+        e.Cancel = _applying;
         base.OnClosing(e);
     }
 
-    private async Task ApplyAsync(string action, string progress)
+    private AgentSetupTarget[] SelectedTargets() =>
+        _targets.Where(item => item.CheckBox.IsChecked == true).Select(item => item.Target).ToArray();
+
+    private async Task ApplyAsync(string action, AgentSetupTarget[] targets)
     {
-        var targets = _targets.Where(item => item.CheckBox.IsChecked == true).Select(item => item.Target).ToArray();
         if (_busy || targets.Length == 0)
             return;
+        _applying = true;
         SetBusy(true);
-        Status.Text = progress;
-        Results.Clear();
+        Status.Text = action switch
+        {
+            "Refresh" => "Refreshing the selected targets…",
+            "Remove" => "Removing the plugin from the selected targets…",
+            _ => "Setting up the selected targets…",
+        };
+        _retryAction = action;
+        _retryTargets = targets;
         try
         {
             var results = await _setup.ApplyAsync(action, targets);
-            var succeeded = results.Count(result => result.Succeeded);
-            Status.Text = $"{succeeded} of {targets.Length} targets succeeded.";
-            Results.Text = string.Join(Environment.NewLine + Environment.NewLine, results.Select(result =>
-                $"{(result.Client == "Claude" ? "Claude Code" : "Codex")} on {result.Distro ?? "Windows"} — " +
-                $"{(result.Succeeded ? "Succeeded" : "Failed")}{Environment.NewLine}{result.Detail}"));
+            var outcomes = results.ToDictionary(result => new AgentSetupTarget(result.Client, result.Distro));
+            var failures = new List<AgentSetupTarget>();
+            foreach (var target in targets)
+            {
+                var result = outcomes.GetValueOrDefault(target) ??
+                    new AgentSetupResult(target.Client, target.Distro, false, "Agent setup did not return a result for this target.");
+                _results[target] = result;
+                if (!result.Succeeded)
+                    failures.Add(target);
+            }
+            _retryTargets = failures.ToArray();
+            Status.Text = $"{targets.Length - failures.Count} of {targets.Length} targets succeeded.";
         }
         catch (Exception ex) when (IsSetupError(ex))
         {
             Status.Text = "Agent setup could not finish.";
-            Results.Text = ex.Message;
+            foreach (var target in targets)
+                _results[target] = new AgentSetupResult(target.Client, target.Distro, false, ex.Message);
         }
         finally
         {
+            ShowResults();
+            _applying = false;
             SetBusy(false);
         }
     }
+
+    private void ShowResults() =>
+        Results.Text = string.Join(Environment.NewLine + Environment.NewLine, _discoveryIssues.Concat(_results.Values.Select(result =>
+            $"{ClientLabel(result.Client)} on {result.Distro ?? "Windows"} — " +
+            $"{(result.Succeeded ? "Succeeded" : "Failed")}{Environment.NewLine}{result.Detail}")));
 
     private void SetBusy(bool busy)
     {
         _busy = busy;
         Platforms.IsEnabled = !busy;
-        CloseButton.IsEnabled = !busy;
+        DiscoverAgain.IsEnabled = !busy;
+        CloseButton.IsEnabled = !_applying;
         UpdateActions();
     }
 
@@ -117,7 +192,12 @@ internal partial class AgentSetupWindow : Window
     {
         Setup.IsEnabled = Refresh.IsEnabled = Remove.IsEnabled =
             !_busy && _targets.Any(item => item.CheckBox.IsChecked == true);
+        RetryFailed.Visibility = _retryTargets.Length > 0 && (Setup.Visibility == Visibility.Visible || _retryAction == "Remove")
+            ? Visibility.Visible : Visibility.Collapsed;
+        RetryFailed.IsEnabled = !_busy;
     }
+
+    private static string ClientLabel(string client) => client == "Claude" ? "Claude Code" : "Codex";
 
     private static bool IsSetupError(Exception ex) => ex is IOException or Win32Exception or JsonException or TimeoutException;
 }

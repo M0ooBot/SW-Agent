@@ -76,9 +76,18 @@ local function settings(options)
   if instance and (#instance > 32 or not instance:match('^[a-z0-9][a-z0-9-]*$')) then
     error('Invalid SW-Agent instance name')
   end
-  local installed = options.app_directory or (base_dir and base_dir .. '/SwAgent' .. (instance and '-' .. instance or '') .. '/app')
+  local suffix = instance and '-' .. instance or ''
+  local installed = options.app_directory or (base_dir and base_dir .. '/SwAgent' .. suffix .. '/app')
   local claude = options.claude or { os.getenv('SW_AGENT_CAD_CLAUDE') or 'claude.exe' }
-  local monitor = { options.monitor or (installed and installed .. '/monitor/SwAgent.Monitor.exe') or 'SwAgent.Monitor.exe' }
+  local monitor_path = installed and installed .. '/monitor/SwAgent.Monitor.exe'
+  if base_dir and not instance and not options.app_directory then
+    local marker = io.open(base_dir .. '/SwAgentData/cache/release-provisioned', 'r')
+    if marker then
+      marker:close()
+      monitor_path = base_dir .. '/SwAgentData/bin/SwAgent.Monitor.exe'
+    end
+  end
+  local monitor = { options.monitor or monitor_path or 'SwAgent.Monitor.exe' }
   if instance then
     monitor[#monitor + 1] = '--instance'
     monitor[#monitor + 1] = instance

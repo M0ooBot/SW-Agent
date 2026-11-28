@@ -54,6 +54,31 @@ public sealed class ServiceClientPipeTests
     }
 
     [Fact]
+    public async Task A_submission_during_app_restart_does_not_consume_the_durable_request_key()
+    {
+        await using var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup { InstallPackage = false });
+        var registration = Registration();
+        var request = new ServiceSubmitMessage("retry-after-app-restart", Operation, JsonSerializer.SerializeToElement(new { }));
+        await using (var first = await ConnectAsync(bridge, registration))
+        {
+            var (admission, reason) = bridge.Host.TryReserveUpdate();
+            Assert.Null(reason);
+            Assert.NotNull(admission);
+            using (admission)
+            {
+                var refused = await RequestAsync(first, request, Ct);
+                Assert.Equal("bridge_unavailable", refused.GetProperty("error").GetProperty("code").GetString());
+                Assert.False(Directory.Exists(bridge.DataRoot.ClientJobsDir));
+            }
+        }
+
+        await using var reconnected = await ConnectAsync(bridge, registration);
+        var accepted = await RequestAsync(reconnected, request, Ct);
+        Assert.True(accepted.GetProperty("ok").GetBoolean(), accepted.GetRawText());
+        Assert.NotNull(accepted.GetProperty("id").GetString());
+    }
+
+    [Fact]
     public async Task Invalid_service_export_input_does_not_create_a_job_or_start_preflight()
     {
         await using var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup { InstallPackage = false });

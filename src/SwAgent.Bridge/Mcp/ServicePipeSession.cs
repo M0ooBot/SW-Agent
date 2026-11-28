@@ -16,7 +16,7 @@ namespace SwAgent.Bridge.Mcp;
 /// <summary>Serves only the CAD operations negotiated for the app connection.</summary>
 internal sealed class ServicePipeSession(ClientJobLedger ledger, JobScheduler scheduler, ChangeHistory changes,
     WriteAdmission writes, StudyVariantAdmission studyVariants, IBridgeLog log, Action called, BridgeObservations? observations = null,
-    TimeProvider? time = null)
+    TimeProvider? time = null, UpdateAdmission? updateAdmission = null)
 {
     private static readonly JsonElement OpenDocumentsQuery = JsonElement.Parse("""{"code":"OpenDocuments()"}""");
 
@@ -129,6 +129,11 @@ internal sealed class ServicePipeSession(ClientJobLedger ledger, JobScheduler sc
     {
         if (!client.Agreement.Operations.Contains(message.Operation, StringComparer.Ordinal))
             return ToolResult.Failure(ErrorCode.InvalidArgument, "The operation was not negotiated for this connection.");
+
+        // The update reservation must precede durable allocation of the request key.
+        using var admission = updateAdmission?.Enter();
+        if (updateAdmission is not null && admission is null)
+            return ToolResult.Failure(ErrorCode.BridgeUnavailable, "SW-Agent is restarting to install an update. Retry this request after it reconnects.");
 
         var slot = message.Operation == ServiceProtocol.RebuildStudyVariant ? SlotId.Study : SlotId.User;
         var request = new ClientJobRequest(client.OwnerKey, message.RequestKey, message.Operation, message.Input,

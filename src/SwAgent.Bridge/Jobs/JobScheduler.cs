@@ -52,7 +52,10 @@ internal sealed class JobScheduler : IDisposable
     private readonly Dictionary<JobId, Job> _jobs = [];
     private readonly ITimer _deadlineTimer;
     private Job? _running;
+    private int _finishing;
     private bool _disposed;
+
+    internal UpdateAdmission? UpdateAdmission { get; set; }
 
     /// <summary>A scheduler over a worker port.</summary>
     /// <param name="port">The worker.</param>
@@ -97,6 +100,15 @@ internal sealed class JobScheduler : IDisposable
         }
     }
 
+    internal bool IsQuiescentForUpdate
+    {
+        get
+        {
+            lock (_gate)
+                return _running is null && _waiting.Count == 0 && _finishing == 0;
+        }
+    }
+
     /// <summary>The job the worker is running, if any.</summary>
     public Job? Running
     {
@@ -128,6 +140,7 @@ internal sealed class JobScheduler : IDisposable
         SlotId? completionReceiptSlot = null)
     {
         ArgumentNullException.ThrowIfNull(request);
+        using var admission = UpdateAdmission?.Enter();
         var now = _time.GetUtcNow();
         var job = new Job(id, request, now, onCompleted, completionReceiptSlot);
         // The change ledger can reject this job before it becomes visible to Pump.
@@ -139,7 +152,12 @@ internal sealed class JobScheduler : IDisposable
             Prune(now);
             _jobs.Add(job.Id, job);
             var availability = _port.Availability;
-            if (!availability.Ready && !availability.Waitable)
+            if (UpdateAdmission is not null && admission is null)
+            {
+                refused = ToolResult.Failure(ErrorCode.BridgeUnavailable, "SW-Agent is restarting to install an update.");
+                job.Complete(refused, null, now);
+            }
+            else if (!availability.Ready && !availability.Waitable)
             {
                 refused = Refusal(availability);
                 job.BlockedBy = Blocker(job, now).Holder;
@@ -449,17 +467,26 @@ internal sealed class JobScheduler : IDisposable
                     message.Timing) with { Findings = message.Findings };
             }
             _running = null; // off the worker: the next job can go while this result is shaped
+            _finishing++;
         }
 
-        // The cap may write the whole result to a file: outside the lock.
-        var result = _cut.Apply(JobResults.FromWorker(job, message, _drives, _port.NotRunningReason), job.Id.Value, job.Request.Caller);
-        lock (_gate)
-            job.Complete(result, message.Timing, _time.GetUtcNow());
-        _log.Event("job.done", $"{job.Id} {job.Request.Tool} ok={message.Ok}{(message.Ok ? "" : " " + message.Error!.Code.ToWire())} total={message.Timing.TotalMs}ms");
-        Pump();
-        RaiseChanged();
-        AnnounceReadOnlyHandoffs((message.Findings ?? []).Concat(job.Findings));
-        WorkerCompleted?.Invoke(job);
+        try
+        {
+            // The cap may write the whole result to a file: outside the lock.
+            var result = _cut.Apply(JobResults.FromWorker(job, message, _drives, _port.NotRunningReason), job.Id.Value, job.Request.Caller);
+            lock (_gate)
+                job.Complete(result, message.Timing, _time.GetUtcNow());
+            _log.Event("job.done", $"{job.Id} {job.Request.Tool} ok={message.Ok}{(message.Ok ? "" : " " + message.Error!.Code.ToWire())} total={message.Timing.TotalMs}ms");
+            Pump();
+            RaiseChanged();
+            AnnounceReadOnlyHandoffs((message.Findings ?? []).Concat(job.Findings));
+            WorkerCompleted?.Invoke(job);
+        }
+        finally
+        {
+            lock (_gate)
+                _finishing--;
+        }
     }
 
     private void OnWorkerEnded(WorkerEnd end)

@@ -22,6 +22,51 @@ dotnet build SwAgent.CI.slnf             # what CI builds: no interop
 dotnet test --project tests/SwAgent.Core.Tests/SwAgent.Core.Tests.csproj
 ```
 
+## Windows release
+
+Run the unsigned Windows x64 installer from the release assets. Before opening it, verify its
+SHA-256 against the release's checksum file with `Get-FileHash -Algorithm SHA256 <installer>`.
+Installation is per user and works offline with the bundled .NET runtime and pinned knowledge
+package. SolidWorks and supported agent clients can be installed later. WSL is optional.
+
+On first interactive launch, **Agent setup** in the SW-Agent notification area lets you select
+Claude Code and Codex installations independently. Open **Agent setup** from the tray at any
+time to complete setup or add a client. The release uses the SolidWorks API interop from a locally
+installed SolidWorks 2024 or 2026. After installing SolidWorks, use **Retry** in the tray.
+
+Before uninstalling through Windows **Installed apps**, choose **Remove agent setup** from the
+SW-Agent tray if you want to unregister its client plugins and WSL launchers. Windows uninstall
+removes SW-Agent's application and startup registrations. The data root
+`%LOCALAPPDATA%\SwAgentData` holds your backups, change history and recovery files and is
+retained. The release monitor is `%LOCALAPPDATA%\SwAgentData\bin\SwAgent.Monitor.exe`.
+Windows can leave a startup entry behind if it terminates the uninstaller or denies its cleanup.
+An orphaned launcher exits quietly once the application files are gone. Reinstalling and running
+uninstall again retries removal of the release-owned entries.
+
+### Building a release candidate
+
+On a controlled Windows x64 build machine, install the .NET 10 SDK, MSVC Native AOT tooling and
+SolidWorks 2024 interop. Run the packager with a stable version and a Markdown release-notes file.
+
+```powershell
+.\tools\package-release.ps1 -Version 0.1.0 -OutputDirectory C:\staging\sw-agent-0.1.0 -ReleaseNotes .\release-notes.md
+```
+
+Use `-KnowledgeZip <path>` to supply a local copy of the release pinned in `knowledge.pin`.
+The packager produces the installer, stable Windows feed metadata, full update archive, matching
+Kit reference DLL and script wrapper, package file list and SHA-256 checksums. The package uses
+`%LOCALAPPDATA%\SwAgentRelease` so it can preserve the standard development binaries under
+`%LOCALAPPDATA%\SwAgent\app` during migration. Release builders may opt into offering migration with
+`-EnableQualifiedDevMigration` after verifying takeover and failure recovery on a real standard
+development installation. A migration requires the user's consent and the development tray to
+have quit. The existing data, agent selection, hooks and named test instances are preserved.
+
+Run `powershell -ExecutionPolicy Bypass -File tools\test-release-lifecycle.ps1 -ScratchRoot <new folder>`
+to exercise rollback, startup ownership and uninstall with disposable Windows registrations.
+
+Promote the exact tested artifacts to the public releases-only repository after qualification.
+See the [Phase G acceptance requirements](SPEC/07-phaseG-team-release.md).
+
 ## Development install
 
 On Windows, from a clone (SPEC/01 §10): publishes the bridge, worker, shim and monitor, installs the
@@ -56,7 +101,9 @@ Use `-KnowledgeZip <path>` to install a schema-2 knowledge package into a test i
 
 ## CAD terminal and monitor
 
-The dev install puts the standalone monitor in `%LOCALAPPDATA%\SwAgent\app\monitor`.
+The packaged release puts the standalone monitor in `%LOCALAPPDATA%\SwAgentData\bin` and its
+terminal launcher in `%LOCALAPPDATA%\SwAgentRelease\current\wezterm`. The dev install puts its
+monitor in `%LOCALAPPDATA%\SwAgent\app\monitor`.
 Start `SwAgent.Monitor.exe` in any Windows terminal to observe a running bridge. Use the arrow
 keys to select a call, Enter for timings and attribution, Page Up and Page Down to scroll the
 detail, Space to pause auto-scroll, and Q to

@@ -11,4 +11,10 @@ public static class WorkerSwitches
     /// applied before the worker's first ranking, bind or replay; absent means <see cref="SelectionMessage.None"/>.
     /// </summary>
     public const string Selection = "--selection";
+
+    /// <summary>Probes the packaged worker runtime without requiring the SolidWorks interop or opening CAD.</summary>
+    public const string RuntimeProbe = "--check-runtime";
+
+    /// <summary>Distinct exit code returned by the worker after its runtime probe completes.</summary>
+    public const int RuntimeProbePassed = 73;
 }

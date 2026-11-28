@@ -31,14 +31,14 @@ $helper = @('sh', "$linuxRoot/cache/agent-setup/dev-install-wsl.sh")
 $linuxHome = "$linuxRoot/cache/agent-setup/client-homes/wsl/$Distro/Codex"
 $claude = @{ Name = $Distro; Distro = $Distro; Prefix = $helper + @('--config-dir', "$linuxRoot/cache/agent-setup/client-homes/wsl/$Distro/Claude") }
 
-function Invoke-SetupTest([string] $Action, [object[]] $Targets, [hashtable] $Environment = @{}) {
+function Invoke-SetupTest([string] $Action, [object[]] $Targets, [string] $Script = $setup) {
     $request = ConvertTo-Json -InputObject $Targets -Compress
     $result = Invoke-Process -FilePath $windowsPowerShell -Arguments @(
-        '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File', $setup,
+        '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File', $Script,
         '-Action', $Action, '-Instance', $Instance
-    ) -InputText $request -Environment $Environment
+    ) -InputText $request
     if ($result.ExitCode -ne 0) { throw (Format-ProcessOutput $result) }
-    $result.StdOut | ConvertFrom-Json
+    foreach ($targetResult in ($result.StdOut | ConvertFrom-Json)) { $targetResult }
 }
 
 function Assert-Results($Results, [bool[]] $Expected) {
@@ -53,7 +53,21 @@ $claudeWsl = @{ Client = 'Claude'; Distro = $Distro }
 $claudeWin = @{ Client = 'Claude'; Distro = $null }
 $codexWin = @{ Client = 'Codex'; Distro = $null }
 
-$missing = @(Invoke-SetupTest Setup @($codexWin, $claudeWin) @{ PATH = [Environment]::SystemDirectory })
+$standIn = Join-Path $app ('agent-setup-fixture-' + [Guid]::NewGuid().ToString('N'))
+try {
+    Copy-Item -LiteralPath (Split-Path -Parent $setup) -Destination $standIn -Recurse
+    # Keep bridge generation next to the staged fixture, but make this one locator
+    # return no result regardless of the user's installed CLI paths.
+    Add-Content -LiteralPath (Join-Path $standIn 'lib\codex.ps1') -Value "`nfunction Find-WindowsCodex { `$null }"
+    $missing = @(Invoke-SetupTest Setup @($codexWin, $claudeWin) (Join-Path $standIn 'agent-setup.ps1'))
+}
+finally {
+    if (Test-Path -LiteralPath $standIn) {
+        $resolved = (Resolve-Path -LiteralPath $standIn).ProviderPath
+        if ($resolved -cne $standIn) { throw "Unexpected fixture directory '$resolved'." }
+        Remove-Item -LiteralPath $resolved -Recurse -Force
+    }
+}
 Assert-Results $missing @($false, $true)
 if ($missing[0].Detail -notmatch 'CLI is unavailable') { throw $missing[0].Detail }
 Write-Host 'Missing Windows Codex CLI left Windows Claude usable.'
@@ -99,3 +113,10 @@ if ((Get-CodexMarketplace $codex $localMarket) -or -not (Get-CodexMarketplace $c
 $currentLauncher = Invoke-Wsl $Distro @('sh', '-c', 'sha256sum "$HOME/.local/bin/$1"', 'sw-agent-test', "sw-agent-shim-$Instance")
 if ($currentLauncher.StdOut -cne $launcher.StdOut) { throw 'Selective removal changed the shared launcher.' }
 Write-Host 'Repeated selective removal preserved the other marketplace, status line, Ubuntu Claude and shared launcher.'
+
+Assert-Results @(Invoke-SetupTest Remove @($claudeWsl)) @($true)
+Assert-Results @(Invoke-SetupTest Remove @($claudeWsl)) @($true)
+$absent = Invoke-Wsl $Distro @('sh', '-c', 'test ! -e "$HOME/.local/bin/$1" && test ! -L "$HOME/.local/bin/$1"',
+    'sw-agent-test', "sw-agent-shim-$Instance")
+if ($absent.ExitCode -ne 0) { throw 'Removing the last WSL plugin did not remove its launcher.' }
+Write-Host 'Repeated removal of the last WSL plugin left the launcher absent.'
