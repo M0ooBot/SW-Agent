@@ -470,6 +470,15 @@ user is told which dialog is waiting and the call continues when they answer it.
   SolidWorks still answers the next worker while it is up (spike 1); the user's answer then returns
   to nobody but still takes effect. Replay holds until the dialog closes (§7.4 step 3).
 - When the dialog closes, a deadline that has already passed gets 30 s of grace before the kill.
+- **Health history (issue #12).** The watchdog publishes only what it sees now, so the bridge keeps a
+  bounded history (20 entries) per attached SolidWorks, cleared when another process (PID and start
+  time) is attached: dialogs whose title or text matches a maintained list of "SolidWorks is unusable"
+  texts (`UnusableDialogs`: the assembly rollback lock, "the assembly is inaccessible"), hang windows
+  (start, end, duration), job results `sw_faulted` (sticky), and Application Error (1000) and
+  Application Hang (1002) reports Windows logged for that process since it started, read every 10 s
+  through the event log API (no COM). `sw_status.health` is `restart_recommended` after a known dialog,
+  a fault or a crash report; `warning` after hangs only. A fault or a crash report is also a tray
+  notification. A known unusable dialog the user has open is never described as harmless.
 - The 5 s status refresh (§8.4) pauses while `ModalDialog` holds.
 - **In the study slot (Phase E3) nobody can answer a dialog**: the SolidWorks is hidden. There a
   dialog is never waited for: what can be suppressed is suppressed, and a dialog that holds a call
@@ -1112,7 +1121,7 @@ part, and carrying its optional state precondition into a subsequent write.
 
 | Tool | Returns |
 |---|---|
-| `sw_status(detail = "summary" \| "full")` | From the bridge cache (§8.4), instantly, with `asOf`: connection state, SolidWorks version and revision, pinned instance, elevation diagnosis; active document (path, type, configuration, selection count, sketch being edited); open-document count; current write (`changeId`, stage, session, agent, since); caller kind and distro; bridge, protocol, `Kit` and package versions. `full` adds the open documents: path or title, type, active configuration, dirty, visible, opener. |
+| `sw_status(detail = "summary" \| "full")` | From the bridge cache (§8.4), instantly, with `asOf`: connection state, SolidWorks version and revision, pinned instance, elevation diagnosis; active document (path, type, configuration, selection count, sketch being edited); open-document count; current write (`changeId`, stage, session, agent, since); caller kind and distro; bridge, protocol, `Kit` and package versions; `health` (§7.3): `ok`, `warning` or `restart_recommended` with the timestamped warnings behind it. `full` adds the open documents: path or title, type, active configuration, dirty, visible, opener. |
 | `sw_feature_tree(file, filter?, detail)` | Features as name / type / suppressed / error, capped. A thin wrapper over `Kit.Read`. |
 | `sw_references(file, traverse = "direct" \| "all", search = false)` | Live `GetDocumentDependencies2` result for one file; `search` applies SolidWorks' search rules. A thin wrapper over `Kit.Read`. |
 | `sw_query(code, timeoutSeconds?)` | The read-only query tool (§11.1). |
@@ -1149,6 +1158,7 @@ added only when a snippet pattern keeps recurring (§17).
 | `sw_lost` | SolidWorks exited during the call; for a change, the report says what was restored | check `sw_status`, re-plan |
 | `sw_busy` | the worker is occupied or SolidWorks is not responding; carries `what`, `since`, `changeId?` | wait, or do something else |
 | `sw_rejected` | SolidWorks kept refusing the call (retry-later) | retry shortly; the user may be mid-command |
+| `sw_faulted` | SolidWorks failed inside the call (`RPC_E_SERVERFAULT`, 0x80010105) and keeps running, possibly damaged; not a lost SolidWorks. `sw_status.health` says `restart_recommended` for that SolidWorks from then on (§7.3) | stop changing models; tell the user to save and restart SolidWorks |
 | `sw_modal_dialog` | a SolidWorks dialog is holding the call (§7.3); carries title and text. A dialog the user opened while no call is held gives `user_busy` instead, to calls that need the precheck and to reads that need a hidden open of a closed file (P4-5); reads of already-open documents go on | tell the user; do not retry until it is answered |
 | `user_busy` | the user is in a sketch, a command, a PropertyManager page, a dialog or a tool window such as Measure; says which (§8.4) | wait for the user |
 | `write_busy` | another change holds the write slot; carries `busy` (§12.2) | wait with `sw_change`, then re-read and re-plan |
@@ -1260,7 +1270,7 @@ the proven sequences from the database.
 
 | Part | Does |
 |---|---|
-| `Kit.Read` | The query surface: open documents, references, feature tree, properties, configurations. Returns plain data with `SwPath` paths; opens closed files hidden for the call (§8.3). A feature's type is `GetTypeName2`'s, except the `ICE` SolidWorks 2026 gives cut-extrudes and later boss-extrudes, which reads `Cut` or `Extrusion`. |
+| `Kit.Read` | The query surface: open documents and their health (`Health()`: sketch edit, rollback, rebuild state, hidden documents included), references, feature tree, properties, configurations. Returns plain data with `SwPath` paths; opens closed files hidden for the call (§8.3). A feature's type is `GetTypeName2`'s, except the `ICE` SolidWorks 2026 gives cut-extrudes and later boss-extrudes, which reads `Cut` or `Extrusion`. |
 | `Kit.Docs` | Find, open hidden (mutex, read-only unless the gate granted the file), activate only when required and restore, save and save-as with reporting. Never closes what it did not open. |
 | `Kit.Units` | mm↔m, deg↔rad (the API is in metres, always). |
 | `Kit.Features` | Find by name, rename, folders; reports the type on failure. Handle caches live for one call and are dropped after any configuration add or switch (GOTCHAS §108, §113). |

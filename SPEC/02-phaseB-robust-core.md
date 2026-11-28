@@ -213,6 +213,10 @@ unit test. First matching row wins:
 - **A modal the user opened while no call is held** changes no row (D§7.3, P4-6): reads of open
   documents go on. `sw_status` shows it as `userDialog {title}`; nothing else in Phase B acts on it
   (P4-5's and P4-1's refusals are Phase D's).
+- **As built (issue #12):** a dialog whose title or text matches the bridge's list of "SolidWorks is
+  unusable" texts (the assembly rollback lock) is said as such in the summary, not as one whose reads
+  go on; `userDialog` carries `{title, text, since}`; and the bridge keeps it, hang windows,
+  `sw_faulted` results and Windows' crash reports in `sw_status.health` (D§7.3).
 - A hung main window (§5.2) is shown in `sw_status` as `notResponding: true` and in the tray status
   line, and changes no row: a long rebuild hangs the window legitimately (D§7.1).
 
@@ -726,7 +730,9 @@ Beside A§7.2's fields, for the `user` slot: `connection` (§5.1), `state` (life
 `recycling` added), `dialog {title, text, since}` while `ModalDialog`, `userDialog {title}` when a
 dialog the user opened is up and no call is held, `notResponding`, `pinned` (bool) and `waitingFor`
 (a pinned instance not yet usable, §9.2), `elevation` (§9.3), `sessions` (count of connected agent
-sessions). `detail: "full"` adds `instances` (the last `instances` report). Summary line examples:
+sessions). `detail: "full"` adds `instances` (the last `instances` report). As built (issue #12):
+`userDialog {title, text, since}` and `health {state, pid, started, warnings}` (D§7.3); `status.json`
+carries `solidWorks.health` (the state). Summary line examples:
 "Attached to SolidWorks 2026 (PID 12345), part.SLDPRT active", "SolidWorks dialog waiting: “…”".
 
 ### 12.2 `status.json` (D§13.2)
