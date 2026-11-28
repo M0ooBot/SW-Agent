@@ -533,14 +533,18 @@ internal sealed partial class WriteAdmission
             var targets = running.Agent?.Targets ?? (running.Cleanup is { } cleanup
                 ? [cleanup.PriorChangeId, .. cleanup.ArtifactRefs]
                 : running.CheckpointRef is { } reference ? [reference] : []);
+            // Approval could have let the attempt proceed only when it stopped at the confirmation itself: the plan passed
+            // preflight and the user declined, the confirmation expired or could not be shown, or the owner cancelled it.
+            var atApproval = stage == ChangeStage.Confirming && report.Error is ErrorCode.NotConfirmed or ErrorCode.Cancelled;
             var next = crossedAct ? "Poll sw_change for evidence and inspect surviving state before planning a new attempt." :
+                atApproval ? "The plan was eligible and stopped at confirmation. A declined change ends that attempt: ask the user before submitting it again." :
                 running.Cleanup is not null ? "Inspect the originating change with sw_change. Cleanup requires current ownership evidence for the exact artifact." :
                 running.CheckpointRef is not null ? "Use sw_describe_document to identify the current live part and check checkpoint support for its scope." :
                 "Check the failing prerequisite and submit a fresh preflight if the scope changes.";
             body["diagnostic"] = Diagnostic(running.Revision, route, targets,
                 stage == ChangeStage.Confirming ? "approval" : crossedAct ? "verification" :
                     stage == ChangeStage.Backup && message.Contains("changed after", StringComparison.OrdinalIgnoreCase) ? "scope-drift" : "request",
-                message, next, running.Agent?.OutputFolder);
+                message, next, running.Agent?.OutputFolder, atApproval);
         }
         if (crossedAct && !report.Ok)
         {
@@ -643,7 +647,7 @@ internal sealed partial class WriteAdmission
     }
 
     private static JsonObject Diagnostic(string? revision, string route, string[] scope, string kind, string reason,
-        string next, string? outputFolder) => new()
+        string next, string? outputFolder, bool approvalCouldProceed = false) => new()
         {
             ["revision"] = revision,
             ["release"] = StepRevisionQualification.Release(revision),
@@ -652,7 +656,7 @@ internal sealed partial class WriteAdmission
             ["failingPrerequisite"] = reason,
             ["affectedScope"] = new JsonArray([.. scope.Select(target => (JsonNode?)JsonValue.Create(target))]),
             ["outputFolder"] = outputFolder,
-            ["approvalCouldProceed"] = false,
+            ["approvalCouldProceed"] = approvalCouldProceed,
             ["nextStep"] = next,
         };
 }

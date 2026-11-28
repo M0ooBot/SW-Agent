@@ -364,6 +364,12 @@ public sealed class WriteAdmissionTests
         Assert.DoesNotContain(saved.Stages, step => step.Stage == ChangeStage.Acting);
         Assert.Equal(approve, saved.Stages.Any(step => step.Stage == ChangeStage.Backup));
         Assert.Null(bridge.Host.Changes.Active());
+        // Only an attempt that stopped at the confirmation itself could have proceeded with approval.
+        var diagnostic = result["diagnostic"]!;
+        Assert.Equal(approve ? "scope-drift" : "approval", diagnostic["kind"]!.GetValue<string>());
+        Assert.Equal(!approve, diagnostic["approvalCouldProceed"]!.GetValue<bool>());
+        if (!approve)
+            Assert.Contains("ask the user", diagnostic["nextStep"]!.GetValue<string>(), StringComparison.Ordinal);
     }
 
     [Theory]
