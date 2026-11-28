@@ -50,6 +50,26 @@ public sealed record RefInfo(SwPath Path, DocType Type, bool Exists);
 /// <param name="Depth">Its folder depth: 0 at the top level, one more inside each folder.</param>
 public sealed record FeatureInfo(string Name, string Type, bool Suppressed, int ErrorCode, int Depth);
 
+/// <summary>An entry of SolidWorks' What's Wrong list, as <see cref="Kit.Read.Health"/> reads it.</summary>
+/// <param name="Feature">The feature's name.</param>
+/// <param name="Type">Its type name (<c>GetTypeName2</c>).</param>
+/// <param name="ErrorCode">Its error code (<c>swFeatureError_e</c>).</param>
+/// <param name="Warning">True for a warning, false for an error.</param>
+public sealed record RebuildIssueInfo(string Feature, string Type, int ErrorCode, bool Warning);
+
+/// <summary>The state an open document is in, as <see cref="Kit.Read.Health"/> reads it.</summary>
+/// <param name="Path">Its path; null for a document never saved.</param>
+/// <param name="Title">Its title as SolidWorks shows it.</param>
+/// <param name="Type">Its type.</param>
+/// <param name="Visible">Whether it has a window (false for documents open only as references, or hidden).</param>
+/// <param name="InSketchEdit">Whether a sketch of it is being edited (<c>GetActiveSketch2</c>); null for a drawing, which is not asked.</param>
+/// <param name="RolledBack">Whether its last feature is below the rollback bar (<c>FeatureByPositionReverse(0).IsRolledBack()</c>); null for a drawing or a document with no feature.</param>
+/// <param name="NeedsRebuild">Whether SolidWorks says it needs a rebuild (<c>NeedsRebuild2</c>). A change made in a component's own document does not set it.</param>
+/// <param name="RebuildIssues">Its rebuild errors and warnings (What's Wrong).</param>
+/// <param name="Problems">What is wrong, in words: in sketch edit, rolled back, rebuild errors, needs rebuild; empty when nothing is.</param>
+public sealed record DocHealthInfo(SwPath? Path, string Title, DocType Type, bool Visible, bool? InSketchEdit, bool? RolledBack, bool NeedsRebuild,
+    IReadOnlyList<RebuildIssueInfo> RebuildIssues, IReadOnlyList<string> Problems);
+
 /// <summary>A custom property.</summary>
 /// <param name="Name">The property name.</param>
 /// <param name="Value">The value as written (an expression may reference other properties or dimensions).</param>

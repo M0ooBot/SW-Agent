@@ -10,7 +10,7 @@ namespace SwAgent;
 public static partial class Kit
 {
     /// <summary>
-    /// The read-only query surface: open documents, references, feature tree, custom properties,
+    /// The read-only query surface: open documents and their health, references, feature tree, custom properties,
     /// configurations and whole-part measurements. Returns plain data with <see cref="SwPath"/> paths. An open document is read
     /// in place; a closed one is opened hidden for the call and closed again. Every call checks
     /// the job's cancellation.
@@ -21,6 +21,28 @@ public static partial class Kit
         /// <returns>One row per open document, in SolidWorks' order, including documents open only as references.</returns>
         /// <exception cref="OperationCanceledException">The job was cancelled (<c>sw_cancel</c>).</exception>
         public static IReadOnlyList<DocInfo> OpenDocuments() => KitReader.OpenDocuments();
+
+        /// <summary>
+        /// The state every open document is left in, hidden ones included: in sketch edit, rolled back, needing a rebuild,
+        /// with rebuild errors. Run it before reporting that a change is finished, and when SolidWorks behaves oddly: a
+        /// document an assembly references can be left in sketch edit or rolled back while the assembly itself reads normal
+        /// (issue #12). Reads only; opens nothing.
+        /// <para>
+        /// Its SolidWorks calls are recorded as working in SW-Macro-Database's API ledger (What's Wrong and NeedsRebuild2 on
+        /// SolidWorks 2024 SP5 and 2026; FeatureByPositionReverse and IsRolledBack on 2026), but this method as a whole has not
+        /// yet been run against a live SolidWorks, and GetActiveSketch2 on a hidden document is not yet observed.
+        /// </para>
+        /// </summary>
+        /// <returns>One row per open document, in SolidWorks' order; <see cref="DocHealthInfo.Problems"/> says in words what is wrong.</returns>
+        /// <exception cref="InvalidOperationException">The call is scoped to verified targets (<c>observeDocument</c>, a full-API job), or SolidWorks counts rebuild issues it does not list.</exception>
+        /// <exception cref="OperationCanceledException">The job was cancelled (<c>sw_cancel</c>).</exception>
+        /// <example>
+        /// The documents something is wrong with:
+        /// <code>
+        /// Health().Where(d =&gt; d.Problems.Count &gt; 0).Select(d =&gt; new { d.Title, d.Visible, d.Problems })
+        /// </code>
+        /// </example>
+        public static IReadOnlyList<DocHealthInfo> Health() => KitReader.Health();
 
         /// <summary>The documents a file references, without opening it.</summary>
         /// <param name="path">The part, assembly or drawing.</param>
