@@ -13,8 +13,15 @@ Knowledge package: SW-Macro-Database 2.0.0.
 - **Start with `sw_status`.** It answers at once: whether SolidWorks is attached, its version, the
   active and open documents, and whether a call is running.
 - **Never touch SolidWorks files or COM yourself.** `.sldprt`, `.sldasm` and `.slddrw` are binary:
-  file tools on them are denied. Do not drive SolidWorks COM from a shell or script; go through the
-  bridge.
+  file tools on them are denied. Check that one exists with Glob or `ls`/`Test-Path`, and read its
+  references with `sw_references`. Do not drive SolidWorks COM from a shell or script; go through
+  the bridge.
+- **Never edit through raw COM a document an open assembly references.** It can lock the assembly
+  in rollback state and crash SolidWorks, losing the user's work. The shell hook warns every time a
+  command, or the script it runs, makes SolidWorks write calls (`EditSketch`, `AddDimension2`,
+  feature edits, rebuilds, saves). When SW-Agent has no route for the change, ask the user. The
+  hook's general direct-COM reminder comes once per session; where the user has authorized native
+  COM for a project, an empty `.sw-agent-native-com` file in its folder turns that reminder off.
 
 ## Always-list
 

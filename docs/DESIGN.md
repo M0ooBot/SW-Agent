@@ -84,13 +84,36 @@ The gate guards a **cooperative agent against mistakes**. It is not a sandbox:
 Mitigations, none of them a hard block on a determined agent:
 
 - The `sw-agent` skill says never to drive COM outside the bridge.
-- A plugin `PreToolUse` hook on the shell tool recognises commands that look like direct COM
-  (`win32com`, `GetActiveObject`, `SldWorks.Application`, `cscript` on a SolidWorks script). It
-  adds one advisory line to the agent's context and records a local monitor flag. The warning
-  lets the original permission flow continue for legitimate development such as pywin32 in
-  SW-Macro-Database. The shim writes flag metadata under `logs/direct-com`, and the
-  `--timing-report` command counts it.
-- A plugin `PreToolUse` hook denies `Read`/`Edit`/`Write` on `.sldprt/.sldasm/.slddrw`.
+- A plugin `PreToolUse` hook on the shell tools reads the command, and a local script it runs
+  (`python`/`py`, `cscript`/`wscript`, `powershell -File`, or a script run directly; read-only,
+  the first 256 KiB, local files only, failing open), for direct SolidWorks COM. It adds context
+  for the agent in two tiers:
+  - **Raw-COM write calls** (`EditSketch`, `AddDimension2`, `ChangeSketchPlane`,
+    `InsertRefPlane`, `FeatureManager` feature and `Insert…` calls, `EditRebuild3`,
+    `ForceRebuild3`, `Save3`, `SaveAs…`, suppression and reference edits): a specific warning
+    every time. Editing a document an open assembly references through raw COM can lock the
+    assembly in rollback state and crash SolidWorks, losing the user's work (issue #12); the
+    warning points to `sw_status.writeCapabilities` and the agent-v1 route, or says to ask the
+    user. It cites no SW-Macro-Database gotcha number until that gotcha is in the installed package.
+  - **Other direct COM** (`win32com`, `GetActiveObject`, `SldWorks.Application`, `cscript` on a
+    SolidWorks script): a generic reminder at most once per agent session (an empty marker per
+    session under `hook-sessions\`, the newest 256 kept), and never in a project whose folder or
+    a folder above it holds a `.sw-agent-native-com` file: the documented opt-out where the user
+    has authorized native COM. The write warning still applies there.
+
+  Commands that only read or print text (`grep`, `rg`, `sed -n`, `cat`, `head`, `git grep`,
+  `git show`, `Select-String`, `Get-Content` and the like, in pipelines of their own) are never
+  automation, whatever COM names they mention. The hook never denies: it cannot know whether the
+  target document is referenced by an open assembly, or which SolidWorks a script reaches, and
+  legitimate native development (pywin32 in SW-Macro-Database, a disposable test session) keeps
+  the original permission flow. Each advisory shown writes flag metadata under
+  `logs/direct-com`, which the monitor and the `--timing-report` command count.
+- A plugin `PreToolUse` hook denies the file tools (`Read`, `Edit`, `MultiEdit`, `Write`,
+  `NotebookEdit`, `Grep`) on `.sldprt/.sldasm/.slddrw`. None of them is metadata-only, so all
+  are denied; the reason points to Glob or `ls` for existence, `sw_references` (or
+  `Kit.Read.References`, whose rows carry `Exists`) for references, and the `sw_*` tools for
+  content. Codex's shell guard lets metadata-only commands name those files (`ls`, `stat`,
+  `test`, `find` without `-exec` or `-delete`, `Test-Path`, `Get-Item`, `Get-ChildItem`).
 - A call that declared no disk writes fails verification, by name, on any save it can be tied to
   and on any change to a target's file or its closure (§12.6).
 - The confirmation dialog cannot be confirmed by accident (§12.4).
@@ -1697,7 +1720,7 @@ Defaults; thresholds are configurable in `monitor.json` and will need tuning.
 | repeated reads | the same read tool 3+ times in a row in one turn | yes: one `sw_query` |
 | many small steps | in one turn, model time > 3× tool time with 5+ tool calls | yes: a query, a script or a `Kit` function |
 | retry loop | the same tool fails and is retried 2+ times | yes: read the error; check the database |
-| direct COM | the shell hook saw a command that looks like direct COM (§2) | yes, through the hook's own output |
+| direct COM | the shell hook showed the agent a direct-COM advisory: a raw-COM write warning, or the once-per-session reminder (§2) | yes, through the hook's own output |
 | queue wait | waiting for the worker > 1 s | no |
 | waiting on you | a confirmation dialog open > 30 s | no |
 
@@ -1771,7 +1794,9 @@ or `claude plugin update`: sessions pick it up at their next start (or `/reload-
     as Windows opens them, and falls back to an extension check when the shim cannot run (SPEC/01
     §10). (Plugins cannot carry permission rules, so this is a hook.)
   - `PreToolUse` on the shell tools (`Bash`, and `PowerShell` where Windows-native Claude Code has
-    it): the direct-COM warning (§2).
+    it): the direct-COM advisory (§2). The WSL build's script passes the distro's Windows path of
+    `/` (`wslpath -w /`) to the shim as `--wsl-root`, so the advisory can read scripts and the
+    opt-out file that live in the distro.
 - **Server instructions** are a few lines: what the server is, start with `sw_status`, use the
   `sw-agent` skill, how pending results and `sw_change` work.
 
@@ -1803,8 +1828,9 @@ if it failed, and decide about `sw_undo_change` with the user; after a restart o
   `plugin\codex-windows` and `plugin\codex-wsl`. It runs `codex plugin marketplace add` and
   `codex plugin add` on each selected side, using the Windows shim or the distro's WSL launcher.
   The plugin packages the same skill, local MCP server, and a `PreToolUse` guard. The guard blocks
-  shell and patch inputs that explicitly name a SolidWorks binary. It gives the same advisory
-  as Claude Code for plausible direct COM commands. Globs, variables, script contents, aliases,
+  shell and patch inputs that explicitly name a SolidWorks binary. It lets commands that only read
+  metadata name such a file (§2). It gives the same advisory as Claude Code for plausible direct
+  COM commands. Globs, variables, script contents, aliases,
   and other sources of indirect paths require the skill's
   rules. Use `/hooks` in Codex CLI or **Settings > Hooks** in the desktop app to review and trust
   the generated guard. In Phase F the tray can use the same registration commands. The current
