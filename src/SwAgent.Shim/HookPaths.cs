@@ -209,6 +209,6 @@ internal sealed partial class HookPaths
     }
 
     // \\wsl.localhost\<distro>\ or \\wsl$\<distro>\, as wslpath -w / prints it.
-    [GeneratedRegex(@"^\\\\wsl(?:\.localhost|\$)\\[^\\/:*?""<>|]+\\?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^\\\\wsl(?:\.localhost|\$)\\[^\\/:*?""<>|]+\\?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
     private static partial Regex WslRoot();
 }

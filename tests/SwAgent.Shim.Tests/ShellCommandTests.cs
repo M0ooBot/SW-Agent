@@ -109,6 +109,20 @@ public sealed class ShellCommandTests
         Assert.Equal(index, ShellCommand.ProgramIndex(Assert.Single(Parse(command)).Words));
     }
 
+    [Fact]
+    public void Long_arguments_are_read_in_linear_time()
+    {
+        // The hook has a 5 s budget; every shim regex is NonBacktracking, so a long, odd argument stays cheap.
+        var spaces = new string(' ', 64 * 1024);
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        Assert.True(Parse("sed '1" + spaces + "x' f").TrueForAll(ShellPrograms.IsTextReader));
+        Assert.False(Parse("sed '1" + spaces + "e cmd' f").TrueForAll(ShellPrograms.IsTextReader));
+        var findings = ShellComWarning.Inspect(new HookShellCall("Bash", "python -c 'x." + spaces + "y" + string.Concat(Enumerable.Repeat(". ", 32 * 1024)) + "'"),
+            new ShellHookContext("claude-code"));
+        Assert.Empty(findings.WriteCalls);
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(2), $"took {clock.Elapsed}");
+    }
+
     [Theory]
     [InlineData("C:\\Python312\\python.exe", "python")]
     [InlineData("/usr/bin/python3", "python3")]

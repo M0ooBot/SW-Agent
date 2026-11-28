@@ -178,9 +178,9 @@ internal static partial class ShellPrograms
 
     // GNU sed's e and w commands and the e and w flags of s/// run a command or write a file:
     // "1e cmd", "/x/w out.py", "s/a/b/e". A heuristic over the script text, so any such letter at a command
-    // position counts.
+    // position counts. NonBacktracking keeps it linear on any argument (nested \s* would backtrack).
     [GeneratedRegex(@"(?:^|[;{}\n])\s*(?:(?:\d+|\$|/(?:[^/\\]|\\.)*/)\s*(?:,\s*(?:\d+|\$|/(?:[^/\\]|\\.)*/|[+~]\d+))?\s*!?\s*)?[ewW](?:\s|$)|s/(?:[^/\\]|\\.)*/(?:[^/\\]|\\.)*/[a-zA-Z0-9]*[ew]",
-        RegexOptions.CultureInvariant)]
+        RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
     private static partial Regex SedRuns();
 
     // -i, -i.bak, -ni, --in-place[=suffix]: sed editing files in place.
