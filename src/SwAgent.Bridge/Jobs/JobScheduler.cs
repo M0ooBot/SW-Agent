@@ -126,6 +126,7 @@ internal sealed class JobScheduler : IDisposable
             if (!availability.Ready && !availability.Waitable)
             {
                 refused = Refusal(availability);
+                job.BlockedBy = Blocker(job, now).Holder;
                 job.Complete(refused, null, now);
             }
             else
@@ -267,6 +268,7 @@ internal sealed class JobScheduler : IDisposable
             var now = _time.GetUtcNow();
             foreach (var job in _waiting)
             {
+                job.BlockedBy = Blocker(job, now).Holder;
                 job.Complete(Refusal(held), null, now);
                 refused.Add(job);
             }
@@ -336,32 +338,33 @@ internal sealed class JobScheduler : IDisposable
         ToolResult busy;
         lock (_gate)
         {
-            if (!_waiting.Remove(job))
+            if (!_waiting.Contains(job))
                 return;
-            if (_port.Availability is { Dialog: not null } held)
-            {
-                busy = Refusal(held);
-            }
-            else
-            {
-                var (what, since) = Blocker();
-                busy = Busy(what, since);
-            }
-            job.Complete(busy, null, _time.GetUtcNow());
+            var now = _time.GetUtcNow();
+            var (what, since, holder) = Blocker(job, now);
+            _waiting.Remove(job);
+            busy = _port.Availability is { Dialog: not null } held ? Refusal(held) : Busy(what, since);
+            job.BlockedBy = holder;
+            job.Complete(busy, null, now);
         }
         _log.Event("job.busy", $"{job.Id} {job.Request.Tool}: not dispatched within {_options.QueueWait.TotalSeconds:0.#} s");
         RaiseChanged();
     }
 
-    // Holds _gate.
-    private (string What, DateTimeOffset Since) Blocker()
+    // Holds _gate. What keeps the job (still queued, or new) from the worker: the running job, the job queued ahead of it,
+    // or the worker's state (issue #2: a refusal names what it waited behind).
+    private (string What, DateTimeOffset Since, QueueHolder Holder) Blocker(Job job, DateTimeOffset now)
     {
         if (_running is { } running)
-            return ($"another call is running ({running.Request.Tool}, {running.Id}, stage {running.Stage.ToWire()})", running.DispatchedAt ?? running.CreatedAt);
+            return ($"another call is running ({running.Request.Tool}, {running.Id}, stage {running.Stage.ToWire()})",
+                running.DispatchedAt ?? running.CreatedAt, QueueHolder.ForJob(running, now));
         var availability = _port.Availability;
-        return availability.Ready
-            ? ("calls queued ahead of this one are running", _time.GetUtcNow())
-            : (availability.What, availability.Since);
+        if (!availability.Ready)
+            return (availability.What, availability.Since, QueueHolder.ForWorker(availability.What, availability.Since, now));
+        const string queued = "calls queued ahead of this one are running";
+        return _waiting.First?.Value is { } ahead && !ReferenceEquals(ahead, job)
+            ? (queued, now, QueueHolder.ForJob(ahead, now))
+            : (queued, now, QueueHolder.ForWorker(queued, now, now));
     }
 
     private void OnPhase(PhaseMessage message)

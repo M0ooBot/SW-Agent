@@ -92,8 +92,10 @@ internal sealed record DurableJobAttribution(string? ChangeId, string PublicTool
 /// <param name="WriteOverlap">The active write overlap recorded when the read was admitted, if any.</param>
 /// <param name="Service">The registered service initiating the job, when present.</param>
 /// <param name="Durable">The public change that owns this worker job.</param>
+/// <param name="Agent">The owning session's display client, when known: named to other clients this job holds up.</param>
 internal sealed record JobRequest(string SessionId, string Tool, JobKind Kind, JsonElement Payload, CallerInfo Caller, JobDeadlines Deadlines,
-    ReadWriteOverlap? WriteOverlap = null, ServiceJobAttribution? Service = null, DurableJobAttribution? Durable = null);
+    ReadWriteOverlap? WriteOverlap = null, ServiceJobAttribution? Service = null, DurableJobAttribution? Durable = null,
+    string? Agent = null);
 
 /// <summary>
 /// One SolidWorks-touching call (SPEC/01 §5.3): its id, owner, stage, deadline accounting and, once
@@ -193,6 +195,9 @@ internal sealed class Job
     /// <summary>A kill fell due with a dialog seen but the call not held: it is decided at this time, after waiting for heartbeats (SPEC/02 §5.3).</summary>
     public DateTimeOffset? DecideBy { get; set; }
 
+    /// <summary>What the job waited behind when it was refused for contention (set by the scheduler before it completes).</summary>
+    public QueueHolder? BlockedBy { get; internal set; }
+
     /// <summary>The time the job waited before it went to the worker.</summary>
     public TimeSpan QueueWait => (DispatchedAt ?? FinishedAt ?? CreatedAt) - CreatedAt;
 
@@ -205,7 +210,7 @@ internal sealed class Job
             QueueJobReceipt.Elapsed(CreatedAt, queuedUntil),
             receipt.Dispatched == true ? receipt.Timing?.TotalMs ?? QueueJobReceipt.Elapsed(queuedUntil, end) : null,
             receipt.Timing?.RunMs, receipt.Outcome is not null ? receipt.Dispatched : receipt.Dispatched ?? false,
-            pending ? "pending" : receipt.Outcome ?? "pending");
+            pending ? "pending" : receipt.Outcome ?? "pending", BlockedBy);
     }
 
     internal bool SendAttempted => _sendAttempted;

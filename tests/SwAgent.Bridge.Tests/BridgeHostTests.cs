@@ -107,6 +107,15 @@ public sealed class BridgeHostTests
             Assert.True(busyError, busy.ToJsonString());
             Assert.Equal("sw_busy", busy["error"]!["code"]!.GetValue<string>());
             Assert.Contains("sw_query", busy["error"]!["what"]!.GetValue<string>(), StringComparison.Ordinal);
+            // Issue #2: the refusal names what it waited behind.
+            var blockedBy = busy["queueReceipt"]!["blockedBy"]!;
+            Assert.Equal("job", blockedBy["kind"]!.GetValue<string>());
+            Assert.Equal(job.Value, blockedBy["jobId"]!.GetValue<string>());
+            Assert.Equal("sw_query", blockedBy["tool"]!.GetValue<string>());
+            Assert.Equal("wsl", blockedBy["caller"]!.GetValue<string>());
+            Assert.False(string.IsNullOrEmpty(blockedBy["sessionId"]?.GetValue<string>()));
+            Assert.False(string.IsNullOrEmpty(blockedBy["agent"]?.GetValue<string>()));
+            Assert.True(blockedBy["elapsedMs"]!.GetValue<long>() >= 0);
         }
         finally
         {

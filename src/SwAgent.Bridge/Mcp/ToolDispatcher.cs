@@ -464,7 +464,8 @@ internal sealed class ToolDispatcher(DispatcherServices services)
     {
         var overlap = slot.Id == SlotId.User && (kind == JobKind.Query || readPaths is not null) && services.Changes is { } changes
             ? ReadWriteOverlap.Capture(changes, readPaths) : null;
-        var job = slot.Scheduler.Submit(new JobRequest(session.SessionId, tool, kind, payload, session.Caller, deadlines, overlap, Durable: durable));
+        var job = slot.Scheduler.Submit(new JobRequest(session.SessionId, tool, kind, payload, session.Caller, deadlines, overlap, Durable: durable,
+            Agent: session.DisplayClient));
         var following = Follow(job, progress);
         await using (following.ConfigureAwait(false))
             await WaitAsync(job, services.Options.InlineWindow, untilDone: true, cancellationToken).ConfigureAwait(false);

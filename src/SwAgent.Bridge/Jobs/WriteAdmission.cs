@@ -357,7 +357,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                     request = request with { ServiceOpenStep = linked.Origin, ServiceRestorePriorChangeId = linked.RestoreOf };
                 job = SubmitChangeJob(id, "recovery", new JobRequest(record.Owner.SessionId, WriteRecoveryRequest.Tool, JobKind.Tool,
                     request.ToPayload(), CallerInfo.Windows, ToolDispatcher.ReadToolDeadlines, Service: record.Owner.Service,
-                    Durable: new(record.Id, record.Tool)));
+                    Durable: new(record.Id, record.Tool), Agent: record.Owner.Client));
             }
             var recovery = await JobResultAsync(job).ConfigureAwait(false);
             var result = recovery.ToJson();
@@ -469,7 +469,8 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                 active = changes.Advance(active.Id, active.Stage, ChangeStage.RestorePending);
             record = active;
             job = SubmitChangeJob(record.Id, "recovery", new JobRequest(record.Owner.SessionId, ConfigurationSplitRecovery.Tool, JobKind.Tool,
-                scope.ToPayload(), CallerInfo.Windows, ToolDispatcher.ReadToolDeadlines, Durable: new(record.Id, record.Tool)));
+                scope.ToPayload(), CallerInfo.Windows, ToolDispatcher.ReadToolDeadlines, Durable: new(record.Id, record.Tool),
+                Agent: record.Owner.Client));
         }
         var recovered = await JobResultAsync(job).ConfigureAwait(false);
         if (ReceiptText(recovered.ToJson(), "stage") == "retryable" && ++_recoveryRetries <= 2)
@@ -621,7 +622,9 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                 var supervisor = slot.Supervisor.Snapshot();
                 if (_pinChanges != 0 || supervisor.SelectionPending || supervisor.State != BridgeState.Ready)
                     return (null, ToolResult.Failure(ErrorCode.SwBusy, "Wait for the current SolidWorks attachment to settle.")
-                        .WithField(QueueJobReceipt.Field, QueueJobReceipt.ForRefusal(slot.Id.Value, ErrorCode.SwBusy.ToWire())));
+                        .WithField(QueueJobReceipt.Field, QueueJobReceipt.ForRefusal(slot.Id.Value, ErrorCode.SwBusy.ToWire(),
+                            QueueHolder.ForWorker(supervisor.State == BridgeState.Ready
+                                ? "the SolidWorks instance selection is changing" : supervisor.What, supervisor.Since, time.GetUtcNow()))));
                 if (supervisor.Attached is not { } instance)
                     return (null, ToolResult.Failure(ErrorCode.SwNotRunning, "No SolidWorks process is attached for write preflight."));
 
@@ -1051,7 +1054,8 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                 var preflightDeadlines = paired is null && capture is null ? ToolDispatcher.ReadToolDeadlines :
                     new JobDeadlines(60_000, ToolDispatcher.ReadToolDeadlines.OpenMs);
                 var job = SubmitChangeJob(admitted.Id, "preflight", new JobRequest(session.SessionId, preflightTool, JobKind.Tool,
-                    preflight, session.Caller, preflightDeadlines, Service: service?.Attribution, Durable: new(admitted.Id, admitted.Tool)));
+                    preflight, session.Caller, preflightDeadlines, Service: service?.Attribution, Durable: new(admitted.Id, admitted.Tool),
+                    Agent: session.DisplayClient));
                 var running = new RunningWrite(admitted.Id, job, session, instance, export, previous, package,
                     packagedExport, provenance, request.Original, supervisor.WorkerGeneration)
                 { Service = service, ServiceOpenStep = serviceOpenStep, LivePart = livePart, Paired = paired, CreatedPart = createdPart, FirstSave = firstSave, Split = split,
@@ -1245,7 +1249,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                         : ToolDispatcher.ReadToolDeadlines;
                     actJob = SubmitChangeJob(running.Id, "act", new JobRequest(running.Session.SessionId, prepared.Tool, JobKind.Tool,
                         prepared.Payload, running.Session.Caller, deadlines, Service: running.Service?.Attribution,
-                        Durable: running.Job.Request.Durable));
+                        Durable: running.Job.Request.Durable, Agent: running.Session.DisplayClient));
                 }
                 catch (ObjectDisposedException)
                 {
@@ -2928,7 +2932,9 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
 
     private ToolResult Busy(HeldWrite change) => ToolResult.Failure(ErrorCode.WriteBusy, "Another change holds the write slot.")
         .WithField("busy", change.ToJson())
-        .WithField(QueueJobReceipt.Field, QueueJobReceipt.ForRefusal(slot.Id.Value, ErrorCode.WriteBusy.ToWire()));
+        .WithField(QueueJobReceipt.Field, QueueJobReceipt.ForRefusal(slot.Id.Value, ErrorCode.WriteBusy.ToWire(),
+            QueueHolder.ForChange(change, slot.Scheduler.Running is { Request.Durable: { } durable } running &&
+                durable.ChangeId == change.ChangeId ? running.Id.Value : null, time.GetUtcNow())));
 
     private static bool IsLedgerFailure(Exception error) => error is IOException or UnauthorizedAccessException or JsonException;
 

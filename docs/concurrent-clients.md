@@ -30,6 +30,7 @@ An admitted worker job has a `queueReceipt` alongside its normal result. For a p
 | `executionMs` | Elapsed time attributed to dispatched work. A request that times out in the queue has no execution time. |
 | `workerRunMs` | Run time reported by the worker when available. |
 | `workerDispatched`, `outcome` | Distinguish a completed operation, a pending operation, and a refusal such as `sw_busy`. An unknown dispatch after a connection loss is represented by `null`. |
+| `blockedBy` | Present on a refusal for contention (`sw_busy`, `sw_modal_dialog`, `write_busy`). Names what the request waited behind when it was refused. See below. |
 
 Queue wait ends when the scheduler offers the job to the worker. While the worker compiles a query, the receipt can still show `workerDispatched: false` and `executionMs: null`. The worker confirms dispatch when the job reaches its SolidWorks thread and passes the replay check. A replay refusal ends with `outcome: "sw_busy"` and keeps those dispatch and execution values. For an admitted query, the final execution time includes compilation.
 
@@ -37,6 +38,25 @@ An admitted write's receipt uses `changeId` and includes `jobs` for its individu
 
 The default read queue timeout is five seconds. A timed-out read can report five seconds of queue wait, `workerDispatched: false`, `executionMs: null` and `outcome: "sw_busy"`. An accepted read can report substantial queue wait and only milliseconds of execution. The workbench can display each directly without estimating from the client's round-trip time.
 
+## See what a request waited behind
+
+`blockedBy` describes the holder at the moment of the refusal. Its `kind` is one of the following:
+
+- `job`: the worker job running on the slot, or queued ahead of the request.
+- `change`: the durable change holding the write slot.
+- `worker`: a worker state that keeps every call from the slot, such as a restart or a changing instance selection. `what` describes it.
+
+| Field | Meaning |
+|---|---|
+| `jobId`, `changeId` | The holder's worker job and the change that owns it, when they exist. Poll either with `sw_change`. A `change` holder names its `jobId` while that change has a job on the worker. |
+| `tool`, `workerTool` | The public tool the holder was called through, such as `sw_run_snippet`. `workerTool` names the internal worker stage when it differs. |
+| `stage` | The holder's job stage (`running`, `acting`, `waiting-for-dialog`, …) or change stage (`preflight`, `confirming`, …). |
+| `sessionId`, `agent`, `caller` | The owning MCP session, its display client, and whether it runs in `wsl` or `windows`. `agent` and `caller` appear when the bridge knows them. |
+| `service` | The registered service client and the session that initiated the work, for service jobs. It replaces `sessionId`. |
+| `since`, `elapsedMs` | When the holder began holding (a job's dispatch, a change's start or a worker state's start) and how long it had held when the request was refused. |
+
+The receipt of a change shows the holder of each refused worker job in `jobs`. When the change's latest job was refused, its holder is also shown at the top level.
+
 ## Verify with two sessions
 
-The [two-client acceptance test](../tools/e2-two-clients.py) opens two MCP shims against one bridge pinned to a disposable SolidWorks process. It exercises a dirty-to-dirty dimension edit, a refused stale write, a successful remeasurement and retry, and both queued and timed-out reads. It also reopens the backup copies and polls each client's change from the other session. Run the script with `--help` for the guarded fixture and installation arguments.
+The [two-client acceptance test](../tools/e2-two-clients.py) opens two MCP shims against one bridge pinned to a disposable SolidWorks process. It exercises a dirty-to-dirty dimension edit, a refused stale write, a successful remeasurement and retry, and both queued and timed-out reads. It checks that the timed-out read's `blockedBy` names the job it waited behind. It also reopens the backup copies and polls each client's change from the other session. Run the script with `--help` for the guarded fixture and installation arguments.

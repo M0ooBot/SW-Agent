@@ -40,10 +40,14 @@ internal sealed record HeldWrite(string Session, string Agent, string ChangeId, 
 {
     public DateTimeOffset? StageSince { get; init; }
 
+    /// <summary>The public tool of the holding change, when known.</summary>
+    public string? Tool { get; init; }
+
     internal static HeldWrite From(ChangeRecord change) => new(change.Owner.SessionId, change.Owner.Client,
         change.Id, ChangeHistory.StageName(change.Stage), change.Started, change.Owner.Service)
     {
         StageSince = change.Stages[^1].At,
+        Tool = change.Tool,
     };
 
     public JsonObject ToJson()
@@ -56,6 +60,8 @@ internal sealed record HeldWrite(string Session, string Agent, string ChangeId, 
             ["stage"] = Stage,
             ["since"] = Since,
         };
+        if (Tool is not null)
+            result["tool"] = Tool;
         if (Service is not null)
             result["service"] = Service.ToJson();
         return result;

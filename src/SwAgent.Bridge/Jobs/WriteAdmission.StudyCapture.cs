@@ -194,7 +194,7 @@ internal sealed partial class WriteAdmission
                 }
                 job = SubmitChangeJob(record.Id, "recovery", new JobRequest(record.Owner.SessionId, StudyCaptureRecoveryRequest.Tool, JobKind.Tool,
                     payload, CallerInfo.Windows, ToolDispatcher.ReadToolDeadlines, Service: record.Owner.Service,
-                    Durable: new(record.Id, record.Tool)));
+                    Durable: new(record.Id, record.Tool), Agent: record.Owner.Client));
             }
 
             var evidence = await JobResultAsync(job).ConfigureAwait(false);

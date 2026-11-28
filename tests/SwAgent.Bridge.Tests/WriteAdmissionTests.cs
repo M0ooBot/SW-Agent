@@ -38,6 +38,15 @@ public sealed class WriteAdmissionTests
         Assert.NotNull(busy["busy"]!["session"]);
         Assert.NotNull(busy["busy"]!["agent"]);
         Assert.NotNull(busy["busy"]!["since"]);
+        var holder = busy["queueReceipt"]!["blockedBy"]!;
+        Assert.Equal("write-slot", busy["queueReceipt"]!["resource"]!.GetValue<string>());
+        Assert.Equal("change", holder["kind"]!.GetValue<string>());
+        Assert.Equal(id, holder["changeId"]!.GetValue<string>());
+        Assert.Equal("sw_run_snippet", holder["tool"]!.GetValue<string>());
+        Assert.Equal(busy["busy"]!["stage"]!.GetValue<string>(), holder["stage"]!.GetValue<string>());
+        Assert.Equal(busy["busy"]!["agent"]!.GetValue<string>(), holder["agent"]!.GetValue<string>());
+        Assert.Equal(busy["busy"]!["session"]!.GetValue<string>(), holder["sessionId"]!.GetValue<string>());
+        Assert.True(holder["elapsedMs"]!.GetValue<long>() >= 0);
         var (liveBusy, liveBusyError) = await other.CallAsync("sw_run_snippet", LiveEdit());
         Assert.True(liveBusyError);
         Assert.Equal("write_busy", Code(liveBusy));

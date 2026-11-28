@@ -29,7 +29,8 @@ def check_queue(a, b, code, volume, record, require):
             deadline = monotonic() + 20
             running = executor.submit(b, "test_sleep", seconds=seconds, deadline=deadline)
             while not running.done():
-                holder = a("sw_status", deadline=deadline).get("running") or {}
+                status = a("sw_status", deadline=deadline)
+                holder = status.get("running") or {}
                 if holder.get("tool") == "test_sleep":
                     break
                 sleep(.05)
@@ -58,6 +59,11 @@ def check_queue(a, b, code, volume, record, require):
                         and receipt["executionMs"] is None and receipt["workerRunMs"] is None
                         and 4500 <= receipt["queueWaitMs"] <= 6500,
                         "The five-second queue refusal did not exclude worker execution.")
+                blocked = receipt.get("blockedBy") or {}
+                require(blocked.get("kind") == "job" and blocked.get("jobId") == hold["jobId"]
+                        and blocked.get("tool") == "test_sleep" and blocked.get("sessionId")
+                        and blocked.get("elapsedMs", -1) >= 4000,
+                        "The five-second queue refusal did not name the job it waited behind.")
             polled = record(label + "PolledByB", b("sw_change", id=receipt["jobId"]))
             require(polled == read, f"Client B did not recover client A's {label} job result.")
 

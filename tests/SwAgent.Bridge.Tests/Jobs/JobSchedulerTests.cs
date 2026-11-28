@@ -129,6 +129,36 @@ public sealed class JobSchedulerTests : IDisposable
         Assert.False(receipt.WorkerDispatched);
         Assert.Null(receipt.ExecutionMs);
         Assert.True(receipt.QueueWaitMs > 0);
+        var holder = receipt.BlockedBy!;
+        Assert.Equal(("job", running.Id.Value, "sw_query", "running", "s1", "windows"),
+            (holder.Kind, holder.JobId, holder.Tool, holder.Stage, holder.SessionId, holder.Caller));
+        Assert.Null(holder.ChangeId);
+        Assert.Equal(running.DispatchedAt, holder.Since);
+        Assert.Equal(running.Id.Value, receipt.ToJson()["blockedBy"]!["jobId"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task A_refusal_behind_a_change_job_names_the_change_its_public_tool_and_owner()
+    {
+        using var scheduler = Scheduler(queueWait: TimeSpan.FromMilliseconds(200));
+        var running = scheduler.Submit(Request() with
+        {
+            Durable = new("c_01TESTCHANGE0000000000000000", "sw_run_snippet"),
+            Agent = "Codex",
+            Caller = CallerInfo.Wsl("Ubuntu"),
+        });
+        var waiting = scheduler.Submit(Request(session: "s2"));
+
+        await FakeWorkers.Until(() => waiting.IsDone, TimeSpan.FromSeconds(5), "the queue wait to expire");
+        var holder = waiting.BlockedBy!;
+        Assert.Equal(running.Id.Value, holder.JobId);
+        Assert.Equal("c_01TESTCHANGE0000000000000000", holder.ChangeId);
+        Assert.Equal("sw_run_snippet", holder.Tool);
+        Assert.Equal("sw_feature_tree", holder.WorkerTool);
+        Assert.Equal(("Codex", "wsl"), (holder.Agent, holder.Caller));
+        var json = waiting.Receipt(SlotId.User, null, DateTimeOffset.UtcNow).ToJson()["blockedBy"]!;
+        Assert.Equal("sw_feature_tree", json["workerTool"]!.GetValue<string>());
+        Assert.Null(json["what"]);
     }
 
     [Fact]
@@ -162,6 +192,9 @@ public sealed class JobSchedulerTests : IDisposable
         Assert.False(receipt.WorkerDispatched);
         Assert.Equal(0, receipt.QueueWaitMs);
         Assert.Null(receipt.ExecutionMs);
+        Assert.Equal(("worker", "worker failed to start", since), (receipt.BlockedBy!.Kind, receipt.BlockedBy.What, receipt.BlockedBy.Since));
+        Assert.True(receipt.BlockedBy.ElapsedMs >= 180_000);
+        Assert.Null(receipt.BlockedBy.JobId);
     }
 
     [Fact]
