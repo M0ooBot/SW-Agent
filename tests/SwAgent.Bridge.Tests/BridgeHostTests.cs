@@ -249,6 +249,33 @@ public sealed class BridgeHostTests
     }
 
     [Fact]
+    public async Task Kit_help_covers_the_snippet_context_and_its_members()
+    {
+        const string KitXml = """
+            <doc><members>
+            <member name="T:SwAgent.ScriptContext"><summary>The snippet receives this as <c>ctx</c>.</summary></member>
+            <member name="P:SwAgent.ScriptContext.Sw"><summary>The attached SolidWorks instance.</summary></member>
+            <member name="P:SwAgent.ScriptContext.Document"><summary>The document supplied by the route.</summary></member>
+            <member name="P:SwAgent.ScriptContext.Params"><summary>The snippet parameters.</summary></member>
+            <member name="M:SwAgent.ScriptContext.SetResult(System.Object)"><summary>Sets a plain-data result once.</summary><param name="value">The result value.</param></member>
+            </members></doc>
+            """;
+        await using var bridge = await BridgeUnderTest.StartAsync(kitXml: KitXml);
+        await using var client = await bridge.ConnectAsync();
+        var (index, _) = await client.CallAsync("kit_help");
+        var text = index["text"]!.GetValue<string>();
+        Assert.Contains("## ScriptContext", text, StringComparison.Ordinal);
+        Assert.Contains("Sw: The attached SolidWorks instance.", text, StringComparison.Ordinal);
+        Assert.Contains("Document: The document supplied by the route.", text, StringComparison.Ordinal);
+        Assert.Contains("Params: The snippet parameters.", text, StringComparison.Ordinal);
+        Assert.Contains("SetResult(object value)", text, StringComparison.Ordinal);
+        var (member, _) = await client.CallAsync("kit_help", new { name = "ScriptContext.SetResult" });
+        var help = member["text"]!.GetValue<string>();
+        Assert.Contains("Available in sw_run_snippet and packaged scripts.", help, StringComparison.Ordinal);
+        Assert.Contains("Sets a plain-data result once.", help, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Kit_help_reports_the_required_grant_for_journaled_preferences()
     {
         const string KitXml = """

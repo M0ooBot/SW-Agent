@@ -14,6 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from hashlib import sha256
 import json
+import re
 from math import isclose, isfinite
 from pathlib import Path
 from runpy import run_path
@@ -27,6 +28,7 @@ SCRIPTS = Path(__file__).resolve().parent
 POWERSHELL = ["powershell.exe", "-NoProfile", "-NonInteractive"]
 FEATURE = "SD7037 guided loft"
 EXPORT = 'Kit.Docs.Export(ctx.Params.GetFiles("targets")[0], Path.Combine(ctx.Params.GetFolder("output"), ctx.Params.GetString("fileName")));'
+AP214_EXPORT = 'Kit.Prefs.With(swUserPreferenceIntegerValue_e.swStepAP, 214, () => { ' + EXPORT + ' });'
 FIRST_SAVE = 'Kit.Docs.FirstSaveOpenPart(ctx.Document.GetTitle(), Path.Combine(ctx.Params.GetFolder("output"), ctx.Params.GetString("fileName")));'
 ORIGINAL_CREATION = "ctx.SetResult(Kit.Read.OpenDocuments());"
 FORCED_FAILURE = 'throw new InvalidOperationException("SPEC/06 intentional post-creation failure");'
@@ -357,14 +359,22 @@ def closed_step(args, fixture, inventory, approve, output, record):
     initial = inventory("exportBaselineInventory")
     require(len(initial) == int(bystander is not None), "Unexpected open document before closed export.")
     destination = output / "Sample.step"
+    export_code = AP214_EXPORT if args.case == "closed-step-ap214" else EXPORT
     exported = approve("export", "Create", windows(destination), scoped=False,
-                       **file_request(EXPORT, "Export the closed standalone acceptance part.", source, destination))
+                       **file_request(export_code, "Export the closed standalone acceptance part.", source, destination))
     require(exported.get("ok") and exported.get("outcome") == "ok" and exported.get("stage") == "verified", exported)
     verified, state = exported["verification"], exported["sourceState"]
     backup = exported["sourceBackup"]
     require(verified["sourceObservation"] == "continuous" and verified["sessionPreserved"]
             and state["identity"] != backup["identity"] and state["sha256"] == backup["sha256"]
             and state["length"] == backup["length"], "Source identity or backup observation is missing.")
+    if args.case == "closed-step-ap214":
+        with destination.open("rb") as stream:
+            header = stream.read(65536).partition(b"ENDSEC;")[0]
+        schema = re.search(rb"FILE_SCHEMA\s*\(\s*\(\s*'([^']+)'\s*\)\s*\)\s*;", header)
+        require(schema and re.fullmatch(rb"AUTOMOTIVE_DESIGN(?:\s+\{[^}]+\})?", schema[1]),
+                "The exported STEP does not declare the AP214 automotive design schema.")
+        record("fileSchema", schema[1].decode("ascii"))
     step_hash = record("stepSha256", digest(destination))
     require(verified["stepHashMatched"] and step_hash == exported["staged"]["sha256"].lower(), "Published STEP hash mismatch.")
     step = record("stepGeometry", measure_step(args, destination))
@@ -403,12 +413,34 @@ def guided_loft(args, tool, fixture, inventory, approve, output, record):
     create = dict(purpose="Create a disposable isolated study beside the original reference.",
                   effects="edits-open-document", newDocument="part")
     original = record("originalCreationAdmission", tool("sw_run_snippet", code=ORIGINAL_CREATION, **create))
-    require(not original.get("ok") and original.get("outcome") == "preflight_failed", original)
+    diagnostic = original.get("diagnostic", {})
+    reason = diagnostic.get("failingPrerequisite", "")
+    next_step = diagnostic.get("nextStep", "")
+    require(not original.get("ok") and original.get("error", {}).get("code") == "preflight_failed"
+            and original.get("actDispatched") is False and diagnostic.get("approvalCouldProceed") is False
+            and diagnostic.get("revision") == args.revision
+            and diagnostic.get("attemptedRoute") == "isolated-part-creation"
+            and all(field in reason for field in ("agent-v1", "agent-managed", "sw_cleanup_change"))
+            and all(field in next_step for field in ("agent-v1", "agent-managed")), original)
     require(initial == inventory("inventoryAfterOriginalReproduction"), "Legacy reproduction created an unexpected document.")
     capability = record("creationCapability", tool("sw_status")["writeCapabilities"]["isolatedPartCreation"])
-    require(capability["state"] == "conditional" and capability["approvalPolicy"] == "risk-based"
+    require(capability["state"] == "conditional" and capability["approvalPolicy"] == "none"
+            and capability["recoveryGuarantee"] == "retain-artifacts"
             and "agent-v1" in capability["acceptedContracts"]
             and "agent-managed" in capability["agentV1RecoveryPolicies"], capability)
+
+    resubmitted = record("resubmittedCreation", tool("sw_run_snippet", **agent_request(code=ORIGINAL_CREATION, **create)))
+    require_success(resubmitted)
+    require(resubmitted.get("recoveryGuarantee") == "retain-artifacts" and len(resubmitted["artifacts"]) == 1, resubmitted)
+    study = resubmitted["document"]
+    artifact = resubmitted["artifacts"][0]["artifactRef"]
+    prior = resubmitted["changeId"]
+    cleaned = approve("resubmittedCreationCleanup", "Close", study["title"], "sw_cleanup_change",
+                      proof=(prior, artifact), changeId=prior, artifactRefs=[artifact])
+    require_success(cleaned)
+    require(initial == inventory("inventoryAfterResubmittedCreationCleanup"), cleaned)
+    preserved("referenceAfterResubmittedCreationCleanup")
+
     declined = record("unavailableReversal", tool("sw_run_snippet", code=ORIGINAL_CREATION,
         writeContract="agent-v1", recoveryPolicy="verified-only", requestKey=uuid4().hex, **create))
     diagnostic = declined.get("diagnostic", {})
@@ -485,7 +517,7 @@ def main():
         return
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("case", choices=("closed-step", "closed-step-bystander", "guided-loft", "approval-drift"))
+    parser.add_argument("case", choices=("closed-step", "closed-step-ap214", "closed-step-bystander", "guided-loft", "approval-drift"))
     parser.add_argument("app", type=Path, help="Matching Debug Smoke bin directory as a WSL path")
     parser.add_argument("--shim-exe", type=Path, default=argparse.SUPPRESS,
                         help="Separate compatible Windows shim executable as a WSL path")

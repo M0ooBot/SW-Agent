@@ -11,24 +11,27 @@
     <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="*" MinHeight="120" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
         <TextBlock x:Name="Heading" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,14"
                    TextWrapping="Wrap" TextTrimming="CharacterEllipsis" MaxHeight="66" />
-        <DockPanel Grid.Row="1" Margin="0,0,0,12" LastChildFill="True">
+        <TextBlock x:Name="QualificationNotice" Grid.Row="1" TextWrapping="Wrap" Margin="0,0,0,12"
+                   Visibility="Collapsed" />
+        <DockPanel Grid.Row="2" Margin="0,0,0,12" LastChildFill="True">
             <TextBlock Text="Scope and backup" DockPanel.Dock="Top" FontWeight="SemiBold" Margin="0,0,0,4" />
             <TextBox x:Name="Scope" AutomationProperties.Name="Resolved scope and backup" IsReadOnly="True"
                      AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" Padding="8,5" />
         </DockPanel>
-        <DockPanel x:Name="CodePanel" Grid.Row="2" Margin="0,0,0,14" LastChildFill="True">
+        <DockPanel x:Name="CodePanel" Grid.Row="3" Margin="0,0,0,14" LastChildFill="True">
             <TextBlock Text="C# to run" DockPanel.Dock="Top" FontWeight="SemiBold" Margin="0,0,0,4" />
             <TextBox x:Name="Code" AutomationProperties.Name="Exact C# to run" IsReadOnly="True" AcceptsReturn="True"
                      FontFamily="Cascadia Mono, Consolas" Padding="8,5" TextWrapping="Wrap" Height="82"
                      VerticalScrollBarVisibility="Auto" />
         </DockPanel>
-        <StackPanel Grid.Row="3" HorizontalAlignment="Right" Orientation="Horizontal" Margin="0,2,0,0">
+        <StackPanel Grid.Row="4" HorizontalAlignment="Right" Orientation="Horizontal" Margin="0,2,0,0">
             <Button x:Name="CancelButton" MinWidth="96" Padding="12,5" Margin="0,0,8,0" Click="CancelClick">Cancel</Button>
             <Button x:Name="ConfirmButton" MinWidth="138" Padding="12,5" Click="ConfirmClick"
                     IsEnabled="False" IsDefault="False" Focusable="False"

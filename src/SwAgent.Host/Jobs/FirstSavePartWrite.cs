@@ -1081,7 +1081,7 @@ internal static partial class CreatedPartWrite
     private static ISldWorks CheckFirstSaveInstance(FirstSaveWriteScope scope, AttachedInstance instance)
     {
         var app = (ISldWorks)instance.App;
-        if (scope.Instance != new InstanceRef(instance.Pid, instance.Started) || app.RevisionNumber() != "34.0.0")
+        if (scope.Instance != new InstanceRef(instance.Pid, instance.Started) || !StepRevisionQualification.AllowsCapability(app.RevisionNumber(), scope.RequiredCapability))
             throw new IOException("First save requires the bound SolidWorks 2026 SP0 generation.");
         return app;
     }

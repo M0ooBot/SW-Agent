@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SwAgent.Internal;
+using SwHiddenOpen;
 
 namespace SwAgent.Host.Documents;
 
@@ -131,27 +132,75 @@ internal sealed class SldWorksHiddenDocHost(ISldWorks app, int pid, DateTimeOffs
         ReferencedByVisibleDocuments(inspectUnloadedComponent: null);
 
     internal IReadOnlyList<(string Held, string Holder)> ReferencedByVisibleDocuments(
-        Action<Component2, string>? inspectUnloadedComponent)
+        Action<Component2, string>? inspectUnloadedComponent,
+        bool assemblyComponentsOnly = false,
+        Func<Component2, ModelDoc2, string, bool>? takeLoadedComponent = null)
     {
         var held = new List<(string, string)>();
-        foreach (var item in ComObjects.AsArray(app.GetDocuments()))
+        var documents = ComObjects.AsArray(app.GetDocuments());
+        try
         {
-            try
+            foreach (var item in documents)
             {
                 if (item is not ModelDoc2 { Visible: true } model)
                     continue;
-                var holder = model.GetPathName() is { Length: > 0 } saved ? saved : model.GetTitle() ?? string.Empty;
                 if (model is AssemblyDoc assembly)
-                    AddComponents(assembly, holder, held, inspectUnloadedComponent);
-                else if (model is DrawingDoc drawing)
-                    AddViewModels(drawing, holder, held);
-            }
-            finally
-            {
-                ComObjects.Release(item);
+                {
+                    if (AddComponents(assembly, HolderName(model), held, inspectUnloadedComponent, takeLoadedComponent))
+                        break;
+                }
+                else if (!assemblyComponentsOnly && model is DrawingDoc drawing)
+                    AddViewModels(drawing, HolderName(model), held);
             }
         }
+        finally
+        {
+            foreach (var item in documents)
+                ComObjects.Release(item);
+        }
         return held;
+    }
+
+    private static string HolderName(ModelDoc2 model) =>
+        model.GetPathName() is { Length: > 0 } saved ? saved : model.GetTitle() ?? string.Empty;
+
+    public ModelDoc2? BorrowLoadedComponent(SwPath path)
+    {
+        ModelDoc2? result = null;
+        string? lightweightHolder = null;
+        try
+        {
+            ReferencedByVisibleDocuments((component, holder) =>
+                {
+                    if (lightweightHolder is null && MatchesPath(component.GetPathName()) &&
+                        (swComponentSuppressionState_e)component.GetSuppression2() is
+                            swComponentSuppressionState_e.swComponentLightweight or swComponentSuppressionState_e.swComponentFullyLightweight)
+                        lightweightHolder = holder;
+                },
+                assemblyComponentsOnly: true,
+                takeLoadedComponent: (component, model, modelPath) =>
+                {
+                    if (result is not null || !MatchesPath(modelPath) || model.Visible ||
+                        (swComponentSuppressionState_e)component.GetSuppression2() is not
+                            (swComponentSuppressionState_e.swComponentResolved or swComponentSuppressionState_e.swComponentFullyResolved))
+                        return false;
+                    result = model;
+                    return true;
+                });
+            if (result is null && lightweightHolder is not null)
+                throw new HiddenOpenBusyException($"'{path.WindowsPath}' is loaded lightweight in '{lightweightHolder}'. A query cannot read its loaded model in place.");
+            return result;
+        }
+        catch
+        {
+            ComObjects.Release(result);
+            throw;
+        }
+
+        bool MatchesPath(string? candidate) =>
+            candidate is not null && Path.IsPathFullyQualified(candidate) &&
+            string.Equals(Path.GetFileName(candidate), path.Name, StringComparison.OrdinalIgnoreCase) &&
+            KitPaths.FromSolidWorks(candidate) == path;
     }
 
     internal IReadOnlyList<string> LoadedAssemblyComponents(string path)
@@ -169,29 +218,43 @@ internal sealed class SldWorksHiddenDocHost(ISldWorks app, int pid, DateTimeOffs
         finally { ComObjects.Release(candidate); }
     }
 
-    private static void AddComponents(AssemblyDoc assembly, string holder, List<(string, string)> held,
-        Action<Component2, string>? inspectUnloadedComponent)
+    private static bool AddComponents(AssemblyDoc assembly, string holder, List<(string, string)> held,
+        Action<Component2, string>? inspectUnloadedComponent,
+        Func<Component2, ModelDoc2, string, bool>? takeLoadedComponent = null)
     {
-        foreach (var item in ComObjects.AsArray(assembly.GetComponents(false)))
+        var components = ComObjects.AsArray(assembly.GetComponents(false));
+        try
         {
-            object? loaded = null;
-            try
+            foreach (var item in components)
             {
                 if (item is not Component2 component)
                     continue;
-                if (!component.IsSuppressed())
-                    loaded = component.GetModelDoc2();
-                if (loaded is ModelDoc2 model && model.GetPathName() is { Length: > 0 } path)
-                    held.Add((path, holder));
-                else
-                    inspectUnloadedComponent?.Invoke(component, holder);
-            }
-            finally
-            {
-                ComObjects.Release(loaded);
-                ComObjects.Release(item);
+                object? loaded = null;
+                try
+                {
+                    if (!component.IsSuppressed())
+                        loaded = component.GetModelDoc2();
+                    if (loaded is ModelDoc2 model && model.GetPathName() is { Length: > 0 } path)
+                    {
+                        held.Add((path, holder));
+                        if (takeLoadedComponent?.Invoke(component, model, path) == true)
+                        {
+                            loaded = null; // Transfer this one COM reference to the borrowing read.
+                            return true;
+                        }
+                    }
+                    else
+                        inspectUnloadedComponent?.Invoke(component, holder);
+                }
+                finally { ComObjects.Release(loaded); }
             }
         }
+        finally
+        {
+            foreach (var item in components)
+                ComObjects.Release(item);
+        }
+        return false;
     }
 
     private static void AddViewModels(DrawingDoc drawing, string holder, List<(string, string)> held)

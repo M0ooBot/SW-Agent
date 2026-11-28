@@ -6,7 +6,9 @@ namespace SwAgent;
 /// <summary>
 /// What a packaged script or a snippet gets as <c>ctx</c> (DESIGN.md §11.2): the SolidWorks
 /// connection, its parameters, dry-run and cancellation, and the calls that report progress and
-/// per-file results. Scripts never attach to or launch SolidWorks; they use <see cref="Sw"/>.
+/// per-file results. Use <see cref="Sw"/> for the attached instance and <see cref="Document"/>
+/// for a document supplied by the write route. <see cref="SetResult"/> returns plain data
+/// to the caller after verification.
 /// </summary>
 public sealed class ScriptContext
 {
@@ -42,13 +44,17 @@ public sealed class ScriptContext
     /// <summary>The worker's SolidWorks connection. Raw API calls need Windows paths.</summary>
     public ISldWorks Sw { get; }
 
-    /// <summary>The script's parameters; paths arrive as Windows paths.</summary>
+    /// <summary>Parameters from the snippet's <c>params</c> object or the packaged script's declared inputs. Paths arrive as Windows paths.</summary>
     public ScriptParams Params { get; }
 
     /// <summary>When true, write nothing: log what would happen.</summary>
     public bool DryRun { get; }
 
-    /// <summary>The worker-created document or the negotiated route's exact live or private part, when one is supplied.</summary>
+    /// <summary>
+    /// The worker-created document or the negotiated route's exact live or private part.
+    /// For isolated agent-v1 creation, this is the new part to edit. It is <see langword="null"/>
+    /// when the route supplies no document.
+    /// </summary>
     public ModelDoc2? Document { get; }
 
     /// <summary>

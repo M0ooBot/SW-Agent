@@ -24,9 +24,11 @@ internal sealed partial class KitHelp(string xmlPath, IPathSystem? drives)
     [
         "SwAgent.Kit.Read", "SwAgent.DocInfo", "SwAgent.RefInfo", "SwAgent.FeatureInfo", "SwAgent.PropInfo",
         "SwAgent.ConfigInfo", "SwAgent.MassPropertiesInfo", "SwAgent.BoundingBoxInfo", "SwAgent.PointMetres",
-        "SwAgent.DocType", "SwAgent.Traverse", "SwAgent.SwPath",
+        "SwAgent.FaceQuery", "SwAgent.FaceSurfaceTypes", "SwAgent.FaceAxis", "SwAgent.Direction3",
+        "SwAgent.FaceGeometryInfo", "SwAgent.BodyFaceInfo", "SwAgent.CylindricalFaceInfo", "SwAgent.PlanarFaceInfo",
+        "SwAgent.FaceSurfaceCount", "SwAgent.DocType", "SwAgent.Traverse", "SwAgent.SwPath",
         "SwAgent.Kit", "SwAgent.Kit.Docs", "SwAgent.Kit.Features", "SwAgent.Kit.Select", "SwAgent.Kit.Prefs",
-        "SwAgent.ClosedPartEditor",
+        "SwAgent.ClosedPartEditor", "SwAgent.ScriptContext", "SwAgent.ScriptParams",
     ];
 
     private readonly Lazy<Reference?> _reference = new(() => Load(xmlPath), LazyThreadSafetyMode.ExecutionAndPublication);
@@ -159,6 +161,10 @@ internal sealed partial class KitHelp(string xmlPath, IPathSystem? drives)
             DisplayName = FullName.Replace("SwAgent.", "", StringComparison.Ordinal);
             Summary = Text(element.Element("summary"));
             Returns = Text(element.Element("returns"));
+            var example = element.Element("example");
+            Example = example is null ? null : string.Join(" ", example.Nodes().OfType<XText>()
+                .Select(node => Collapse(node.Value)).Where(t => t.Length > 0));
+            ExampleCode = example?.Element("code")?.Value.Trim();
             DatabaseId = (string?)element.Element("entry")?.Attribute("id");
             ScriptId = (string?)element.Element("packaged-script")?.Attribute("id");
             ScriptEntry = (string?)element.Element("packaged-script")?.Attribute("entry");
@@ -187,6 +193,10 @@ internal sealed partial class KitHelp(string xmlPath, IPathSystem? drives)
 
         public string Returns { get; }
 
+        private string? Example { get; }
+
+        private string? ExampleCode { get; }
+
         private string? DatabaseId { get; }
 
         private string? ScriptId { get; }
@@ -202,6 +212,7 @@ internal sealed partial class KitHelp(string xmlPath, IPathSystem? drives)
                 : TypeName switch
             {
                 "SwAgent.Kit.Prefs" => "Available in full-API calls with an approved preference grant.",
+                "SwAgent.ScriptContext" or "SwAgent.ScriptParams" => "Available in sw_run_snippet and packaged scripts.",
                 "SwAgent.Kit.Docs" or "SwAgent.Kit.Features" or "SwAgent.Kit.Select" => "Available in full-API calls.",
                 _ => "Available in sw_query and full-API calls.",
             };
@@ -257,6 +268,10 @@ internal sealed partial class KitHelp(string xmlPath, IPathSystem? drives)
                 text.Append("- ").Append(name).Append(": ").Append(about).Append('\n');
             if (Returns.Length > 0)
                 text.Append("- returns: ").Append(Returns).Append('\n');
+            if (Example is { Length: > 0 })
+                text.Append('\n').Append(Example).Append('\n');
+            if (ExampleCode is { Length: > 0 })
+                text.Append("\n```csharp\n").Append(ExampleCode).Append("\n```\n");
             return text.ToString();
         }
 

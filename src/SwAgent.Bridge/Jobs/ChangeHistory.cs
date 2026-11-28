@@ -7,6 +7,7 @@ using SwAgent.Bridge.Mcp;
 using SwAgent.Core;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Jobs;
+using SwAgent.Core.Ipc;
 
 namespace SwAgent.Bridge.Jobs;
 
@@ -68,13 +69,18 @@ internal sealed record ChangeRecord(
     DateTimeOffset Started, JsonElement Request, ChangeStep[] Stages, string? Outcome = null,
     bool UndoAvailable = false, JsonObject? Report = null, ErrorCode? ReportError = null, JsonElement? Approval = null,
     JsonObject? Interruption = null, JsonObject? Recovery = null, ChangeRequestBinding? RequestBinding = null,
-    string? QueueSlot = null, QueueJobReceipt[]? QueueJobs = null)
+    string? QueueSlot = null, QueueJobReceipt[]? QueueJobs = null, RevisionDisclosure? Qualification = null)
 {
     [JsonIgnore]
     public ChangeStage Stage => Stages[^1].Stage;
 
     public ToolResult ToResult()
-        => WithQueueReceipt(ToResultBody());
+    {
+        var result = ToResultBody();
+        if (Report is null && Qualification is { } qualification)
+            result = result.WithField("qualification", JsonSerializer.SerializeToNode(qualification, JsonSerializerOptions.Web)!);
+        return WithQueueReceipt(result);
+    }
 
     internal ToolResult WithQueueReceipt(ToolResult result)
         => QueueSlot is null ? result : result.WithField(QueueJobReceipt.Field, QueueJobReceipt.ForChange(
@@ -220,7 +226,7 @@ internal sealed class ChangeHistory(string directory, TimeProvider time)
 
     /// <summary>Persist a boundary synchronously before its caller starts the next stage.</summary>
     public ChangeRecord Advance(string id, ChangeStage expected, ChangeStage next, JsonElement? approval = null,
-        ToolResult? interruption = null)
+        ToolResult? interruption = null, RevisionDisclosure? qualification = null)
     {
         lock (_gate)
         {
@@ -235,6 +241,7 @@ internal sealed class ChangeHistory(string directory, TimeProvider time)
             return Write(current with
             {
                 Approval = approval?.Clone() ?? current.Approval,
+                Qualification = qualification ?? current.Qualification,
                 Interruption = interruption?.ToJson() ?? current.Interruption,
                 Stages = [.. current.Stages, new(next, time.GetUtcNow())],
             });
@@ -252,7 +259,9 @@ internal sealed class ChangeHistory(string directory, TimeProvider time)
                 Stages = [.. current.Stages, new(ChangeStage.Done, time.GetUtcNow())],
                 Outcome = outcome,
                 UndoAvailable = undoAvailable,
-                Report = FinalReport(id, outcome, report),
+                Report = FinalReport(id, outcome, current.Qualification is { } qualification
+                    ? report.WithField("qualification", JsonSerializer.SerializeToNode(qualification, JsonSerializerOptions.Web)!)
+                    : report),
                 ReportError = report.Error,
             });
             _liveQueueJobs.Remove(id);

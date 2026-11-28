@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Microsoft.Extensions.Time.Testing;
 using SwAgent.Bridge.Jobs;
 using SwAgent.Bridge.Tests.Support;
 using SwAgent.Bridge.Tools;
@@ -20,8 +21,8 @@ public sealed class JobSchedulerTests : IDisposable
 
     public void Dispose() => _temp.Dispose();
 
-    private JobScheduler Scheduler(TimeSpan? queueWait = null, TimeSpan? retention = null) => new(
-        _port, _log, null, new ResultCut(Path.Combine(_temp.Path, "results"), null), TimeProvider.System,
+    private JobScheduler Scheduler(TimeSpan? queueWait = null, TimeSpan? retention = null, TimeProvider? time = null) => new(
+        _port, _log, null, new ResultCut(Path.Combine(_temp.Path, "results"), null), time ?? TimeProvider.System,
         new SchedulerOptions(queueWait ?? TimeSpan.FromSeconds(5), retention ?? TimeSpan.FromHours(1), TimeSpan.FromMilliseconds(20)));
 
     private static JobRequest Request(string session = "s1", string tool = "sw_feature_tree", JobKind kind = JobKind.Tool, JobDeadlines? deadlines = null) =>
@@ -292,12 +293,72 @@ public sealed class JobSchedulerTests : IDisposable
         _port.WriteRun = _ => Task.FromResult(true);
         using var scheduler = Scheduler();
         var job = scheduler.Submit(Request());
+        _port.Phase(job.Id, JobPhase.Compiling);
+        _port.Phase(job.Id, JobPhase.Running);
+        var pending = job.Receipt(SlotId.User, null, DateTimeOffset.UtcNow);
+        Assert.False(pending.WorkerDispatched);
+        Assert.Null(pending.ExecutionMs);
+        Assert.Equal("pending", pending.Outcome);
+
         _port.Result(ResultMessage.Failure(job.Id, new JobError(ErrorCode.SwBusy, "A recovery is running."), JobTiming.Zero)
             with { ExecutionSkipped = true });
         var receipt = job.Receipt(SlotId.User, null, DateTimeOffset.UtcNow);
         Assert.False(receipt.WorkerDispatched);
         Assert.Null(receipt.ExecutionMs);
         Assert.Equal("sw_busy", receipt.Outcome);
+    }
+
+    [Fact]
+    public void A_compile_failure_without_execution_start_has_no_execution_time()
+    {
+        _port.WriteRun = _ => Task.FromResult(true);
+        using var scheduler = Scheduler();
+        var job = scheduler.Submit(Request());
+        _port.Phase(job.Id, JobPhase.Compiling);
+        _port.Result(ResultMessage.Failure(job.Id, new JobError(ErrorCode.CompileError, "The query did not compile."),
+            new JobTiming(5, 0, 0, 6)));
+
+        var receipt = job.Receipt(SlotId.User, null, DateTimeOffset.UtcNow);
+        Assert.False(receipt.WorkerDispatched);
+        Assert.Null(receipt.ExecutionMs);
+        Assert.Equal("compile_error", receipt.Outcome);
+    }
+
+    [Fact]
+    public void Compilation_does_not_extend_the_queue_wait_and_execution_start_confirms_dispatch()
+    {
+        var clock = new FakeTimeProvider();
+        _port.WriteRun = _ => Task.FromResult(true);
+        using var scheduler = Scheduler(time: clock);
+        var blocker = scheduler.Submit(Request());
+        _port.Start(blocker.Id);
+        var job = scheduler.Submit(Request());
+        clock.Advance(TimeSpan.FromMilliseconds(700));
+        _port.Result(Rows(blocker.Id));
+
+        _port.Phase(job.Id, JobPhase.Compiling);
+        clock.Advance(TimeSpan.FromMilliseconds(2000));
+        var compiling = job.Receipt(SlotId.User, null, clock.GetUtcNow());
+        Assert.False(compiling.WorkerDispatched);
+        Assert.Null(compiling.ExecutionMs);
+        Assert.Equal(700L, compiling.QueueWaitMs);
+
+        _port.Phase(job.Id, JobPhase.Running);
+        _port.Start(job.Id);
+        clock.Advance(TimeSpan.FromMilliseconds(1000));
+        var pending = job.Receipt(SlotId.User, null, clock.GetUtcNow());
+        Assert.True(pending.WorkerDispatched);
+        Assert.Equal(3000L, pending.ExecutionMs);
+        Assert.Equal(700L, pending.QueueWaitMs);
+        Assert.Equal("pending", pending.Outcome);
+
+        _port.Result(Rows(job.Id) with { Timing = new JobTiming(2000, 999, 1, 3000) });
+        var receipt = job.Receipt(SlotId.User, null, clock.GetUtcNow());
+        Assert.True(receipt.WorkerDispatched);
+        Assert.Equal(700L, receipt.QueueWaitMs);
+        Assert.Equal(3000L, receipt.ExecutionMs);
+        Assert.Equal(999L, receipt.WorkerRunMs);
+        Assert.Equal("succeeded", receipt.Outcome);
     }
 
     [Theory]

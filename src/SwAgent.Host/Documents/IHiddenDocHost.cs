@@ -59,6 +59,12 @@ internal interface IHiddenDocHost<TDoc>
     IReadOnlyList<(string Held, string Holder)> ReferencedByVisibleDocuments();
 
     /// <summary>
+    /// Borrows one reference to an invisible, resolved model held by a visible assembly. The
+    /// caller releases that reference and leaves the document open.
+    /// </summary>
+    TDoc? BorrowLoadedComponent(SwPath path) => null;
+
+    /// <summary>
     /// A file's dependencies at every level, as written in it and as SolidWorks' search rules resolve
     /// them (<c>GetDocumentDependencies2</c>), without opening it: full paths.
     /// </summary>

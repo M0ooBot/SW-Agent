@@ -10,6 +10,7 @@ public sealed record ServiceOpenStepProvenance(JobId JobId, string Revision)
     /// <summary>Checks that the operation identifies an assigned service job and an exact known revision.</summary>
     public void Validate()
     {
+        // This validates recorded approval data, including service approvals issued on SP0 before qualification was centralized.
         if (JobId == default || Revision is not ("34.0.0" or "34.1.1"))
             throw new ArgumentException("The service-open STEP provenance is invalid.");
     }

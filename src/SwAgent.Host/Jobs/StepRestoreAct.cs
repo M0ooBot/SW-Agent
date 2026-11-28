@@ -93,20 +93,18 @@ internal static class StepRestoreAct
         }
     }
 
-    internal static void RequireServiceRevision(AttachedInstance instance, ServiceOpenStepProvenance? service)
+    internal static void RequireServiceRevision(AttachedInstance instance, ServiceOpenStepProvenance? service,
+        string capability = WriteCapabilities.ClosedStepRestore)
     {
-        if (service is null && instance.Revision != "34.1.1")
-            return;
         var revision = ((SolidWorks.Interop.sldworks.ISldWorks)instance.App).RevisionNumber();
-        if (service is null || !string.Equals(revision, service.Revision, StringComparison.Ordinal) ||
-            !StepRevisionQualification.Allows(revision, serviceOpenStep: true))
-            throw new IOException("The attached worker cannot restore the bound service STEP profile on this SolidWorks revision.");
+        if (StepRevisionQualification.ServiceRestoreRefusal(revision, capability, service) is { } refusal)
+            throw new IOException(refusal);
     }
 
     internal static JsonObject Recover(WriteRecoveryRequest request, AttachedInstance instance, DataRoot data,
         CancellationToken cancel)
     {
-        RequireServiceRevision(instance, request.ServiceOpenStep);
+        RequireServiceRevision(instance, request.ServiceOpenStep, WriteCapabilities.ClosedStepRecovery);
         var directory = Path.Combine(data.BackupsDir, request.ChangeId);
         OutputDirectory? output = null;
         OutputDirectory? work = null;

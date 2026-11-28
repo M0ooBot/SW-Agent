@@ -39,6 +39,11 @@ others, by API member or by topic.
   authorized attempt, or `"verified-only"` when the user needs verified reversal. Use the
   returned `documentRef` to identify a live target across calls. Include a unique `requestKey`
   and reuse it with the identical request if the first acknowledgement is lost.
+- **Create an isolated new part with agent-v1.** Check `sw_status.writeCapabilities.isolatedPartCreation`
+  and send `sw_run_snippet` with `effects: "edits-open-document"`, `newDocument: "part"`,
+  `writeContract: "agent-v1"`, and `recoveryPolicy: "agent-managed"`. Edit the worker-created part
+  through `ctx.Document`. Creation needs no tray approval. A study part retained after a failure
+  is named in the result and can be removed through `sw_cleanup_change`.
 - Use the checked Kit save or export method for the chosen effect. Inspect the reported
   geometry and retained artifacts. `sw_checkpoint_document` captures a supported live part,
   and `sw_cleanup_change` submits owned artifacts for guarded cleanup.

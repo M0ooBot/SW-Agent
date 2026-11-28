@@ -133,7 +133,7 @@ internal sealed class Job
     private volatile QueueState _queueState = new(null, null, null, null, null);
     private volatile bool _sendAttempted;
 
-    private sealed record QueueState(DateTimeOffset? Accepted, DateTimeOffset? Ended, JobTiming? Timing,
+    private sealed record QueueState(DateTimeOffset? Offered, DateTimeOffset? Ended, JobTiming? Timing,
         string? Outcome, bool? Dispatched);
 
     public Job(JobId id, JobRequest request, DateTimeOffset createdAt, Action<ToolResult>? onCompleted = null,
@@ -153,7 +153,7 @@ internal sealed class Job
     public DateTimeOffset CreatedAt { get; }
 
     /// <summary>When the job went to the worker.</summary>
-    public DateTimeOffset? DispatchedAt { get; private set; }
+    public DateTimeOffset? DispatchedAt => _queueState.Offered;
 
     /// <summary>When the job finished.</summary>
     public DateTimeOffset? FinishedAt { get; private set; }
@@ -200,10 +200,11 @@ internal sealed class Job
     {
         var receipt = _queueState;
         var end = receipt.Ended ?? now;
+        var queuedUntil = receipt.Offered ?? end;
         return new(Id.Value, slot.Value, changeStage,
-            QueueJobReceipt.Elapsed(CreatedAt, receipt.Accepted ?? end),
-            receipt.Accepted is { } accepted ? receipt.Timing?.TotalMs ?? QueueJobReceipt.Elapsed(accepted, end) : null,
-            receipt.Timing?.RunMs, receipt.Outcome is not null ? receipt.Dispatched : receipt.Dispatched ?? (_sendAttempted ? null : false),
+            QueueJobReceipt.Elapsed(CreatedAt, queuedUntil),
+            receipt.Dispatched == true ? receipt.Timing?.TotalMs ?? QueueJobReceipt.Elapsed(queuedUntil, end) : null,
+            receipt.Timing?.RunMs, receipt.Outcome is not null ? receipt.Dispatched : receipt.Dispatched ?? false,
             pending ? "pending" : receipt.Outcome ?? "pending");
     }
 
@@ -211,28 +212,20 @@ internal sealed class Job
 
     internal void MarkSendAttempted() => _sendAttempted = true;
 
-    internal void ConfirmDispatch(DateTimeOffset now)
+    internal void ConfirmDispatch()
     {
-        if (_queueState is { Accepted: null, Ended: null } receipt)
-            _queueState = receipt with { Accepted = now, Dispatched = true };
+        if (_queueState is { Dispatched: null, Ended: null } receipt)
+            _queueState = receipt with { Dispatched = true };
     }
 
     internal void MarkWorkerFinished(DateTimeOffset now, ResultMessage result)
     {
-        if (result.ExecutionSkipped)
-        {
-            _queueState = _queueState with { Accepted = null, Ended = now, Dispatched = false };
-            return;
-        }
-        // Legacy workers do not distinguish a refusal before execution from a fast runner failure.
-        if (_queueState.Accepted is null && result.Timing == JobTiming.Zero &&
-            result.Error?.Code is ErrorCode.SwBusy or ErrorCode.Cancelled)
-        {
-            _queueState = _queueState with { Ended = now };
-            return;
-        }
-        ConfirmDispatch(now);
-        _queueState = _queueState with { Ended = now, Timing = result.Timing };
+        // The bridge requests an explicit start for each job. Runner results can carry compile
+        // timings even when the job did not enter the STA.
+        var receipt = _queueState;
+        _queueState = result.ExecutionSkipped || receipt.Dispatched != true
+            ? receipt with { Ended = now, Dispatched = false }
+            : receipt with { Ended = now, Timing = result.Timing };
     }
 
     public bool IsVerifying => Stage is JobStage.Verifying or JobStage.Compensating ||
@@ -262,7 +255,7 @@ internal sealed class Job
 
     internal void MarkDispatched(DateTimeOffset now)
     {
-        DispatchedAt = now;
+        _queueState = _queueState with { Offered = now };
         _computeSince = now;
         if (HasStagedDeadline)
         {
@@ -274,7 +267,7 @@ internal sealed class Job
 
     internal void MarkRequeued()
     {
-        DispatchedAt = null;
+        _queueState = _queueState with { Offered = null };
         _sendAttempted = false;
         _computeSince = null;
         _computeMs = 0;

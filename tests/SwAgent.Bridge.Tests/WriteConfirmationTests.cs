@@ -189,6 +189,38 @@ public sealed class WriteConfirmationTests
     }
 
     [Theory]
+    [InlineData(false, "ok")]
+    [InlineData(true, "verify_failed")]
+    public async Task Unverified_closed_step_discloses_revision_in_status_review_and_durable_report(
+        bool verifyFailure, string outcome)
+    {
+        var presenter = new FakePresenter();
+        string[] flags = verifyFailure ? ["--fake-revision", "33.3.0", "--fake-verify-failed"] : ["--fake-revision", "33.3.0"];
+        await using var bridge = await Ready(presenter, flags);
+        await using var owner = await bridge.ConnectAsync();
+        var (status, _) = await owner.CallAsync("sw_status");
+        var export = status["writeCapabilities"]!["export"]!;
+        Assert.Equal("conditional", export["state"]!.GetValue<string>());
+        var expected = export["capabilities"]![WriteCapabilities.ClosedStep]!["qualification"];
+        Assert.Equal("unverified-revision", expected!["state"]!.GetValue<string>());
+        Assert.Equal("2025 SP3", expected["release"]!.GetValue<string>());
+
+        var id = await Start(owner);
+        var approval = await presenter.Shown.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        Assert.Equal("This export route has been verified on SolidWorks 2026 SP0 and 2024 SP5. You are on 2025 SP3.",
+            approval.QualificationNotice);
+        var (confirming, _) = await owner.CallAsync("sw_change", new { id, waitSeconds = 0 });
+        Assert.True(JsonNode.DeepEquals(expected, confirming["qualification"]));
+        presenter.Response.SetResult(true);
+        var final = await Poll(owner, id, terminal: true);
+        Assert.Equal(outcome, final["outcome"]!.GetValue<string>());
+        Assert.True(JsonNode.DeepEquals(expected, final["qualification"]));
+        var reopened = new ChangeHistory(bridge.DataRoot.ChangesDir, TimeProvider.System);
+        Assert.True(JsonNode.DeepEquals(expected, reopened.Find(id)!.Report!["qualification"]));
+        Assert.True(JsonNode.DeepEquals(expected, reopened.Find(id)!.ToResult().ToJson()["qualification"]));
+    }
+
+    [Theory]
     [InlineData("valid")]
     [InlineData("closed")]
     public async Task A_capable_worker_binds_the_observed_step_source_mode_to_public_approval(string mode)
@@ -253,15 +285,25 @@ public sealed class WriteConfirmationTests
         var presenter = new FakePresenter();
         await using var bridge = await Ready(presenter, supported ? ["--fake-closed-step-preferences"] : []);
         await using var owner = await bridge.ConnectAsync();
-        var id = await Start(owner, ClosedStepPlan.PreferenceCode, allowEarlyFailure: !supported);
         if (!supported)
         {
-            var refusal = await Poll(owner, id, terminal: true);
+            var (refusal, isError) = await owner.CallAsync("sw_run_snippet", new
+            {
+                code = ClosedStepPlan.PreferenceCode,
+                purpose = "Export the reviewed fixture",
+                effects = "writes-new-files",
+                targets = ExportTargets,
+                outputFolder = @"C:\Work\export",
+                @params = new { fileName = "sample.step" },
+            });
+            Assert.True(isError);
+            Assert.False(refusal["actDispatched"]!.GetValue<bool>());
             Assert.Equal("preflight_failed", refusal["error"]!["code"]!.GetValue<string>());
             Assert.False(presenter.Shown.Task.IsCompleted);
             return;
         }
 
+        var id = await Start(owner, ClosedStepPlan.PreferenceCode);
         var approval = await presenter.Shown.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         Assert.Equal(ClosedStepPlan.PreferenceCode, approval.Code);
         Assert.Equal(ClosedStepPlan.PreferenceCode, WriteActRequest.Parse(bridge.Host.Changes.Find(id)!.Approval!.Value).Plan.Code);
@@ -346,12 +388,13 @@ public sealed class WriteConfirmationTests
         var id = await Start(owner);
         await presenter.Shown.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         presenter.Response.SetResult(true);
-        var result = await Poll(owner, id, terminal: !recovery);
+        var result = await Poll(owner, id, terminal: true);
         var recorded = bridge.Host.Changes.Find(id)!;
         if (recovery)
         {
-            Assert.Equal("needs_recovery", result["stage"]!.GetValue<string>());
-            Assert.Equal(id, bridge.Host.Changes.Active()!.Id);
+            Assert.Equal("restored", result["outcome"]!.GetValue<string>());
+            Assert.Contains(recorded.Stages, step => step.Stage == ChangeStage.NeedsRecovery);
+            Assert.Contains(recorded.Stages, step => step.Stage == ChangeStage.RestorePending);
             Assert.DoesNotContain(recorded.Stages, step => step.Stage == ChangeStage.Verifying);
         }
         else

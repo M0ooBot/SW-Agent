@@ -279,7 +279,7 @@ public sealed record ResultMessage(
     /// <summary>Observed changes or unresolved state from the job's cleanup.</summary>
     public IReadOnlyList<JobFinding>? Findings { get; init; }
 
-    /// <summary>The worker refused or cancelled the job before it entered the runner.</summary>
+    /// <summary>The worker refused or cancelled the job before its STA work started.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool ExecutionSkipped { get; init; }
 

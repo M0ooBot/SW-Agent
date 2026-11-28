@@ -40,7 +40,7 @@ internal sealed class PairedStandaloneObservation(AttachedInstance instance, ISl
     internal static void RequireOwnership(PairedStandaloneScope scope, AttachedInstance instance, CancellationToken cancel)
     {
         var app = (ISldWorks)instance.App;
-        if (scope.Instance != new InstanceRef(instance.Pid, instance.Started) || app.RevisionNumber() != "34.0.0")
+        if (scope.Instance != new InstanceRef(instance.Pid, instance.Started) || !StepRevisionQualification.AllowsCapability(app.RevisionNumber(), PairedStandaloneScope.Capability))
             throw new IOException("The paired standalone route requires the bound SolidWorks 2026 SP0 instance.");
         if (InteractivePrecheck.FindBusy(app, instance.Pid) is { } busy)
             throw new WritePreflight.BusyException($"SolidWorks cannot be inspected right now: {busy}");

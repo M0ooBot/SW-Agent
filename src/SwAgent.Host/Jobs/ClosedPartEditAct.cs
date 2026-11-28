@@ -147,8 +147,10 @@ internal static class ClosedPartEditAct
         var plan = request.Plan;
         var edit = plan.NativeEdit ?? throw new ArgumentException("A closed native edit grant is required.", nameof(request));
         var app = (ISldWorks)instance.App;
-        if (app.RevisionNumber() != "34.0.0")
-            throw new IOException("Closed native part editing is limited to SolidWorks 2026 SP0.");
+        var revision = app.RevisionNumber();
+        foreach (var capability in StepRevisionQualification.ExportCapabilities(plan))
+            if (StepRevisionQualification.Refusal(revision, capability) is { } refusal)
+                throw new IOException(refusal);
         var approved = new WritePreflightRequest(plan.Instance, [plan.Source], plan.OutputFolder, plan.FileName, edit);
         var current = ClosedStepInputs.Read(WritePreflight.Inspect(approved, instance, data.Root, verifyClosedDependencies: true,
             cancel, allowNativeClosure: allowNativeClosure)["closedStepInputs"]!)!;

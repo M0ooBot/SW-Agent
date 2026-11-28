@@ -7,6 +7,7 @@ internal sealed record WriteApproval(string ChangeId, string Owner, string Calle
     string Action, string Destination, string? Code, ImmutableArray<WriteApprovalPath> Paths,
     string OutputFolder, string BackupDirectory, string PlanSha256, int PartCount = 0, string? LiveSourceToken = null)
 {
+    internal string? QualificationNotice { get; init; }
     internal bool LoadedParts { get; init; }
     internal string? UntitledDocumentKind { get; init; }
 

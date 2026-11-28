@@ -26,13 +26,15 @@ internal sealed partial class WriteAdmission
 
     private static bool HasCaptureCapability(SupervisorSnapshot state, InstanceRef instance, string? generation) =>
         state.Attached == instance && generation is not null && state.WorkerGeneration == generation &&
-        state is { State: BridgeState.Ready, SelectionPending: false, Connection.Revision: "34.1.1" } &&
+        state is { State: BridgeState.Ready, SelectionPending: false } &&
+        StepRevisionQualification.AllowsCapability(state.Connection?.Revision, StudyCaptureActRequest.Capability) &&
         state.WriteCapabilities?.Contains(StudyCaptureActRequest.Capability, StringComparer.Ordinal) == true;
 
     private static bool HasCaptureRecoveryCapability(SupervisorSnapshot state, string? generation) =>
         state is { State: BridgeState.Ready, SelectionPending: false, Answer.Call: CallAnswer.Run, UserDialog: null } &&
         generation is not null &&
         state.WorkerGeneration == generation &&
+        StepRevisionQualification.AllowsCapability(state.Connection?.Revision, StudyCaptureRecoveryRequest.Capability) &&
         state.WriteCapabilities?.Contains(StudyCaptureRecoveryRequest.Capability, StringComparer.Ordinal) == true;
 
     private PreparedWrite PrepareCapture(RunningWrite running, StudyCapturePreflightRequest scope, JsonObject observation)

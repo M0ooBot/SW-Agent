@@ -44,9 +44,10 @@ internal sealed class LiveStepSource : IDisposable
         var app = (ISldWorks)instance.App;
         var revision = app.RevisionNumber();
         var service = scope.ServiceOpenStep;
-        if (service is not null && service.Revision != revision ||
-            !StepRevisionQualification.Allows(revision, serviceOpenStep: service is not null))
-            throw new IOException("Open STEP export is verified only on SolidWorks 2026 SP0.");
+        if (service is not null && service.Revision != revision)
+            throw new IOException("The attached SolidWorks revision does not match the recorded service STEP provenance.");
+        if (StepRevisionQualification.Refusal(revision, WriteCapabilities.OpenStepSource, service is not null) is { } refusal)
+            throw new IOException(refusal);
         var ui = new UiDocumentScope();
         LiveStepGeometry? geometry = null;
         try

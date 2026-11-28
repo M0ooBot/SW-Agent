@@ -1,5 +1,6 @@
 using SwAgent.Core.Ipc;
 using SwHiddenOpen;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using SolidWorks.Interop.swconst;
@@ -89,6 +90,34 @@ internal sealed class HiddenDoc<TDoc>
         _time = time;
         _options = options ?? new HiddenDocOptions();
         _restorer = new VisibilityRestorer(host.SetDocumentVisible, journal, unrestored, log, "hidden");
+    }
+
+    internal bool TryWithLoadedComponent<T>(SwPath path, Func<TDoc, T> read, CancellationToken cancel,
+        [MaybeNullWhen(false)] out T result)
+    {
+        TDoc? model = null;
+        using var claim = new HiddenOpenClaim();
+        try
+        {
+            using (var gate = HiddenOpenLock.Enter(_host.SessionIdentity, message => _log.Event("hidden.mutex", message), cancel))
+            {
+                if (gate.ActiveNames().Contains(path.Name))
+                    throw new HiddenOpenBusyException($"'{path.Name}' is in use by another SolidWorks hidden read.");
+                model = _host.BorrowLoadedComponent(path);
+                if (model is null)
+                {
+                    result = default;
+                    return false;
+                }
+
+                claim.Acquire(gate, [path.WindowsPath]);
+            }
+
+            cancel.ThrowIfCancellationRequested();
+            result = read(model);
+            return true;
+        }
+        finally { ComObjects.Release(model); }
     }
 
     /// <summary>Runs <paramref name="work"/> on <paramref name="path"/> opened hidden and read-only, then closes what the call opened.</summary>

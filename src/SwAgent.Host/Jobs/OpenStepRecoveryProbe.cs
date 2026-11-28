@@ -172,7 +172,7 @@ internal static class OpenStepRecoveryProbe
     private static void RequireRevision(ISldWorks app)
     {
         var revision = app.RevisionNumber();
-        if (revision != "34.1.1" || !StepRevisionQualification.AllowsLegacyProbe)
+        if (!StepRevisionQualification.AllowsCapability(revision, StepRevisionQualification.ServiceOpenStep) || !StepRevisionQualification.AllowsLegacyProbe)
             throw new IOException("The SP1.1 recovery fixture requires the explicit Debug qualification build.");
     }
 

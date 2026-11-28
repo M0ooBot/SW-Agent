@@ -150,7 +150,7 @@ internal static class PackageStepDryRun
         if (expected != new InstanceRef(instance.Pid, instance.Started))
             throw new IOException("The bound SolidWorks process generation is no longer attached.");
         var app = (ISldWorks)instance.App;
-        if (!string.Equals(app.RevisionNumber(), "34.0.0", StringComparison.Ordinal))
+        if (!StepRevisionQualification.AllowsCapability(app.RevisionNumber(), WriteCapabilities.PackageStepDryRun))
             throw new IOException("The packaged STEP dry run is currently scoped to SolidWorks 2026 SP0.");
 
         var sourcePath = WritePreflight.ResolveDeclaredPath(package.Parameters.GetProperty("sourceFolder").GetString()!, "Source folder");

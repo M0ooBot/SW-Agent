@@ -6,6 +6,13 @@ Every part changes SolidWorks-facing code in `SwAgent.Host` or `SwAgent.Kit`. CI
 
 H1 to H5 can be built in any order. H3 and H4 are the two halves of #7. H5 is a bug found in the PR #9 review.
 
+### Running the Windows acceptance checks
+
+- For H1, run the installed [export runner](../tools/e2-agent-flows.py) with `closed-step`, `closed-step-bystander` and `closed-step-ap214`. It checks published geometry and undo. The AP214 case also reads the schema from the STEP header. Use `--revision` for the attached build and keep a separate evidence file per case.
+- For H2, the same runner's `guided-loft` case sends the original request, retries with the explicit creation contract, cleans up its test part and checks the loft and forced-failure workflows.
+- For H3, prepare the disposable assembly described below on each revision. Run the [assembly baseline collector](../tools/e2-assembly-read-baseline.py) on the original build for the public calls. Repeat with `--worker-probe` on the instrumented Debug build to capture the raw external-reference arrays, occurrence fields and loaded-model identities. Each invocation takes a new JSON evidence path. Compare the two revisions before changing the verifier's dependency rules.
+- For H4, build `SwAgent.sln` on Windows, run `SwAgent.Host.Tests` and use the [bore measurement runner](../tools/e2-bore-faces.py) on the two-bore fixture in each loading state below. It calls the installed `sw_query` and checks both diameters and the flat distance to one micrometre. The hosted CI solution excludes Host and Kit.
+
 ## H1. Qualify closed-part STEP export by mechanism, not by revision
 
 ### Where #5 stands

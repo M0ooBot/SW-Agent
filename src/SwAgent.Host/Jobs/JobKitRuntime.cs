@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using SolidWorks.Interop.sldworks;
 using SwAgent.Host.Documents;
 using SwAgent.Internal;
@@ -73,5 +74,14 @@ internal sealed class JobKitRuntime : IKitRuntime
         ArgumentNullException.ThrowIfNull(read);
         KitPaths.RequireNotOnWslFileSystem(path, Caller);
         return _hiddenDoc(App).With(path.WindowsPath, read, Cancel);
+    }
+
+    /// <inheritdoc/>
+    public bool TryWithLoadedComponent<T>(SwPath path, Func<ModelDoc2, T> read, [MaybeNullWhen(false)] out T result)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        ArgumentNullException.ThrowIfNull(read);
+        KitPaths.RequireNotOnWslFileSystem(path, Caller);
+        return _hiddenDoc(App).TryWithLoadedComponent(path, read, Cancel, out result);
     }
 }

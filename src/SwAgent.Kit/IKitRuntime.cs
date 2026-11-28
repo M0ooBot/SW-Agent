@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 using SolidWorks.Interop.sldworks;
 using SwAgent.Core.Journal;
@@ -30,6 +31,21 @@ public interface IKitRuntime
     /// <param name="read">The work to do on the open document.</param>
     /// <returns>What <paramref name="read"/> returned.</returns>
     T WithHidden<T>(SwPath path, Func<ModelDoc2, T> read);
+
+    /// <summary>
+    /// Reads the invisible model of a resolved component owned by a visible assembly.
+    /// The worker protects the borrowed model through the shared hidden-open gate.
+    /// </summary>
+    /// <typeparam name="T">Plain result data.</typeparam>
+    /// <param name="path">The saved model path.</param>
+    /// <param name="read">The in-place read.</param>
+    /// <param name="result">The result when a model was borrowed.</param>
+    /// <returns>Whether the read ran on a borrowed model.</returns>
+    bool TryWithLoadedComponent<T>(SwPath path, Func<ModelDoc2, T> read, [MaybeNullWhen(false)] out T result)
+    {
+        result = default;
+        return false;
+    }
 }
 
 /// <summary>The document reads of a full-API job are limited to its verified scope.</summary>
