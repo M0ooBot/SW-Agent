@@ -13,12 +13,16 @@ namespace SwAgent.Shim;
 /// Only local files are read: drive paths on fixed, removable or RAM drives, and the calling WSL
 /// distro's own files through its <c>\\wsl.localhost\&lt;distro&gt;\</c> root (passed by the WSL hook
 /// script as <c>--wsl-root</c>). Other UNC paths, device paths, mapped network drives and cloud
-/// placeholders that would download on access are never opened.
+/// placeholders that would download on access are never opened, and neither is a path through a
+/// symbolic link or junction whose target is not local (<see cref="RealPath"/>).
 /// </remarks>
 internal sealed partial class HookPaths
 {
-    /// <summary>The most characters read from one file.</summary>
+    /// <summary>The most characters (not bytes) read from one file.</summary>
     public const int MaxTextChars = 256 * 1024;
+
+    /// <summary>The most symbolic links and junctions followed for one path.</summary>
+    internal const int MaxLinkHops = 16;
 
     // FILE_ATTRIBUTE_RECALL_ON_OPEN and FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: cloud files not on this disk.
     private const FileAttributes Remote = FileAttributes.Offline | (FileAttributes)0x00040000 | (FileAttributes)0x00400000;
@@ -79,19 +83,14 @@ internal sealed partial class HookPaths
     {
         try
         {
-            var info = new FileInfo(path);
-            // A symbolic link is read only when its final target is a local file too (not a share, not a
-            // SolidWorks file). Other reparse points (a hydrated OneDrive file) are read as they are.
-            if (info.LinkTarget is not null)
-            {
-                if (info.ResolveLinkTarget(returnFinalTarget: true) is not FileInfo target || !IsLocal(target.FullName))
-                    return null;
-                info = target;
-            }
-            if (!info.Exists || (info.Attributes & (FileAttributes.Directory | FileAttributes.Device | Remote)) != 0 ||
-                info.Length == 0 || IsSolidWorksName(info.Name))
+            if (RealPath(path) is not { } real)
                 return null;
-            using var stream = new FileStream(info.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 4096, FileOptions.SequentialScan);
+            var info = new FileInfo(real);
+            // DenyCheck's judgment also catches a SolidWorks file behind an 8.3 alias (GEAR~1.SLD).
+            if (!info.Exists || (info.Attributes & (FileAttributes.Directory | FileAttributes.Device | Remote)) != 0 ||
+                info.Length == 0 || DenyCheck.IsSolidWorksFile(real))
+                return null;
+            using var stream = new FileStream(real, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 4096, FileOptions.SequentialScan);
             using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
             var buffer = new char[(int)Math.Min(MaxTextChars, info.Length)];
             var read = reader.ReadBlock(buffer, 0, buffer.Length);
@@ -110,7 +109,8 @@ internal sealed partial class HookPaths
     {
         try
         {
-            string? folder = directory;
+            // Once the folder's own path holds no link, neither do the folders above it.
+            string? folder = RealPath(directory);
             for (var depth = 0; folder is not null && depth < 64 && IsLocal(folder); depth++)
             {
                 if (File.Exists(Path.Combine(folder, name)))
@@ -123,6 +123,58 @@ internal sealed partial class HookPaths
             // An unreadable folder is treated as having no such file.
         }
         return false;
+    }
+
+    /// <summary>
+    /// The path with every symbolic link and junction along it resolved, or null when one points
+    /// somewhere that is not local (a share, a volume GUID path), the chain is longer than
+    /// <see cref="MaxLinkHops"/>, or a part of the path does not exist. Each link's target is read from
+    /// the link itself, one hop at a time, and judged before anything below it is touched, so a link to
+    /// <c>\\host\share</c> never opens a connection to that host.
+    /// </summary>
+    internal string? RealPath(string path)
+    {
+        var current = Path.GetFullPath(path);
+        for (var hops = 0; ;)
+        {
+            if (!IsLocal(current) || Path.GetPathRoot(current) is not { Length: > 0 } root)
+                return null;
+            var parts = current[root.Length..].Split(['\\', '/'], StringSplitOptions.RemoveEmptyEntries);
+            var built = root;
+            string? redirected = null;
+            for (var i = 0; i < parts.Length; i++)
+            {
+                built = Path.Join(built, parts[i]);
+                FileSystemInfo info = Directory.Exists(built) ? new DirectoryInfo(built) : new FileInfo(built);
+                if (!info.Exists)
+                    return null;
+                if (info.LinkTarget is not { } target)
+                    continue;
+                if (++hops > MaxLinkHops)
+                    return null;
+                var next = Win32Path(target);
+                if (!Path.IsPathFullyQualified(next))
+                    next = Path.Join(Path.GetDirectoryName(built), next);
+                redirected = Path.GetFullPath(Path.Join(next, string.Join('\\', parts[(i + 1)..])));
+                break;
+            }
+            if (redirected is null)
+                return current;
+            current = redirected;
+        }
+    }
+
+    // A link target as a Win32 path: \??\C:\x is C:\x, \??\UNC\host\share is \\host\share; a volume
+    // GUID path stays a \\?\ path, which IsLocal refuses.
+    private static string Win32Path(string target)
+    {
+        if (target.StartsWith(@"\??\", StringComparison.Ordinal))
+            target = @"\\?\" + target[4..];
+        if (target.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase))
+            return @"\\" + target[8..];
+        if (target.StartsWith(@"\\?\", StringComparison.Ordinal) && target.Length >= 6 && char.IsAsciiLetter(target[4]) && target[5] == ':')
+            return target[4..];
+        return target;
     }
 
     // /mnt/<d>/… is a drive in WSL (and /<d>/… in Git Bash); any other POSIX path is the distro's own.
@@ -155,10 +207,6 @@ internal sealed partial class HookPaths
         }
         return false;
     }
-
-    private static bool IsSolidWorksName(string name) =>
-        name.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase) ||
-        name.EndsWith(".slddrw", StringComparison.OrdinalIgnoreCase);
 
     // \\wsl.localhost\<distro>\ or \\wsl$\<distro>\, as wslpath -w / prints it.
     [GeneratedRegex(@"^\\\\wsl(?:\.localhost|\$)\\[^\\/:*?""<>|]+\\?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using Xunit;
 
@@ -204,6 +205,100 @@ public sealed class ShellComWarningTests : IDisposable
     {
         var text = AssertWriteWarning(Hook(tool, command, sessionState: false).Context);
         Assert.Contains($"({members}; in the command)", text, StringComparison.Ordinal);
+    }
+
+    // A junction needs no symbolic-link privilege, so these run without Developer Mode.
+    private static bool TryJunction(string link, string target)
+    {
+        var start = new ProcessStartInfo("cmd.exe") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
+        foreach (var arg in new[] { "/c", "mklink", "/J", link, target })
+            start.ArgumentList.Add(arg);
+        using var process = Process.Start(start)!;
+        process.StandardOutput.ReadToEnd();
+        process.StandardError.ReadToEnd();
+        process.WaitForExit();
+        return process.ExitCode == 0 && Directory.Exists(link);
+    }
+
+    private static string? VolumeGuidPath(string drive)
+    {
+        var start = new ProcessStartInfo("mountvol.exe") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true };
+        start.ArgumentList.Add(drive);
+        start.ArgumentList.Add("/L");
+        using var process = Process.Start(start)!;
+        var text = process.StandardOutput.ReadToEnd().Trim();
+        process.WaitForExit();
+        return process.ExitCode == 0 && text.StartsWith(@"\\?\Volume{", StringComparison.OrdinalIgnoreCase) ? text : null;
+    }
+
+    [Fact]
+    public void A_local_junction_along_the_path_is_followed()
+    {
+        var project = Project();
+        var real = Path.Combine(project, "real");
+        var script = Script(real, "edit.py", "doc.EditSketch()\n");
+        var linked = Path.Combine(project, "linked");
+        if (!TryJunction(linked, real))
+            Assert.Skip("mklink /J failed here.");
+        try
+        {
+            Assert.Equal(script, new HookPaths(null).RealPath(Path.Combine(linked, "edit.py")));
+            AssertWriteWarning(Hook("Bash", "python linked/edit.py", cwd: project, sessionState: false).Context);
+            File.WriteAllText(Path.Combine(project, ShellComWarning.OptOutFileName), "");
+            Assert.Null(Hook("Bash", "python -c 'import win32com.client'", cwd: linked, sessionState: false).Context);
+        }
+        finally
+        {
+            Directory.Delete(linked);
+        }
+    }
+
+    [Fact]
+    public void A_junction_to_a_path_that_is_not_a_drive_path_is_never_followed()
+    {
+        // A junction to the same disk by its volume GUID path: real and readable, but its target is
+        // judged before it is opened, and only drive paths (and the WSL root) count as local.
+        var project = Project();
+        var script = Script(project, "edit.py", "doc.EditSketch()\n");
+        var root = Path.GetPathRoot(project)!;
+        if (VolumeGuidPath(root) is not { } volume)
+        {
+            Assert.Skip("mountvol gave no volume GUID path here.");
+            return;
+        }
+        var link = Path.Combine(project, "vol");
+        if (!TryJunction(link, volume))
+            Assert.Skip("mklink /J to a volume GUID path failed here.");
+        try
+        {
+            var through = Path.Combine(link, Path.GetRelativePath(root, script));
+            Assert.True(File.Exists(through));
+            Assert.Null(new HookPaths(null).RealPath(through));
+            Assert.Null(Hook("Bash", $"python '{through}'", cwd: project, sessionState: false).Context);
+        }
+        finally
+        {
+            Directory.Delete(link);
+        }
+    }
+
+    [Fact]
+    public void A_missing_path_has_no_real_path()
+    {
+        Assert.Null(new HookPaths(null).RealPath(Path.Combine(Project(), "missing", "edit.py")));
+    }
+
+    [Fact]
+    public void Concurrent_hooks_of_one_session_remind_once()
+    {
+        var context = new ShellHookContext("claude-code", Sessions);
+        var firsts = 0;
+        Parallel.For(0, 16, _ =>
+        {
+            if (ShellComWarning.FirstInSession(context, "busy"))
+                Interlocked.Increment(ref firsts);
+        });
+        Assert.Equal(1, firsts);
     }
 
     [Fact]
