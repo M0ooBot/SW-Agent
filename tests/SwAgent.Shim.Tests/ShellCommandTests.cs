@@ -1,0 +1,196 @@
+using Xunit;
+
+namespace SwAgent.Shim.Tests;
+
+/// <summary>The shell command reader the shell hooks use (ShellCommand, ShellPrograms).</summary>
+public sealed class ShellCommandTests
+{
+    private static List<ShellSegment> Parse(string command, ShellDialect dialect = ShellDialect.Posix) =>
+        [.. Assert.IsAssignableFrom<IReadOnlyList<ShellSegment>>(ShellCommand.Parse(command, dialect))];
+
+    private static ShellDialect Dialect(bool powerShell) => powerShell ? ShellDialect.PowerShell : ShellDialect.Posix;
+
+    private static string[][] Words(string command, ShellDialect dialect = ShellDialect.Posix) =>
+        [.. Parse(command, dialect).Select(segment => segment.Words.ToArray())];
+
+    [Fact]
+    public void Splits_lists_and_pipelines_and_unquotes_words()
+    {
+        var segments = Parse("cd '/mnt/c/My Dir' && grep -n \"a|b;c\" x.py | head -5; python run.py || echo failed");
+        Assert.Equal(
+            [["cd", "/mnt/c/My Dir"], ["grep", "-n", "a|b;c", "x.py"], ["head", "-5"], ["python", "run.py"], ["echo", "failed"]],
+            segments.Select(segment => segment.Words.ToArray()));
+        Assert.Equal(segments[1].Pipeline, segments[2].Pipeline);
+        Assert.Equal(4, segments.Select(segment => segment.Pipeline).Distinct().Count());
+    }
+
+    [Fact]
+    public void Raw_text_of_each_segment_is_kept()
+    {
+        const string command = "grep x a.py && python -c 'import win32com'";
+        var segments = Parse(command);
+        Assert.Equal("grep x a.py", command[segments[0].Start..segments[0].End].Trim());
+        Assert.Equal("python -c 'import win32com'", command[segments[1].Start..segments[1].End].Trim());
+    }
+
+    [Fact]
+    public void Posix_backslashes_escape_and_double_quotes_keep_other_backslashes()
+    {
+        Assert.Equal([["grep", "-n", "GetActiveObject\\|Dispatch(", "swcom.py"]], Words("grep -n \"GetActiveObject\\|Dispatch(\" swcom.py"));
+        Assert.Equal([["echo", "a b"]], Words("echo a\\ b"));
+        Assert.Equal([["python", "C:\\work\\edit.py"]], Words("python \"C:\\work\\edit.py\""));
+    }
+
+    [Fact]
+    public void PowerShell_keeps_backslashes_and_escapes_with_backticks()
+    {
+        Assert.Equal([["python", "C:\\work\\edit.py"]], Words("python C:\\work\\edit.py", ShellDialect.PowerShell));
+        Assert.Equal([["Write-Output", "it's"]], Words("Write-Output 'it''s'", ShellDialect.PowerShell));
+        Assert.Equal([["Write-Output", "a b"]], Words("Write-Output a` b", ShellDialect.PowerShell));
+        Assert.Equal([["&", "C:\\Python\\python.exe", "x.py"]], Words("& 'C:\\Python\\python.exe' x.py", ShellDialect.PowerShell));
+    }
+
+    [Theory]
+    [InlineData("echo $(python -c 'import win32com')", false)]
+    [InlineData("echo `whoami`", false)]
+    [InlineData("diff <(cat a) b", false)]
+    [InlineData("( cd x; python y.py )", false)]
+    [InlineData("{ python y.py; }", false)]
+    [InlineData("python - <<'EOF'\nimport win32com\nEOF", false)]
+    [InlineData("Get-ChildItem | ForEach-Object { python $_ }", true)]
+    [InlineData("Write-Output (Get-Content x)", true)]
+    [InlineData("python -c @'\nimport win32com\n'@", true)]
+    public void Substitutions_groups_blocks_and_heredocs_are_compound(string command, bool powerShell)
+    {
+        Assert.Contains(Parse(command, Dialect(powerShell)), segment => segment.Compound);
+    }
+
+    [Fact]
+    public void A_heredoc_body_belongs_to_its_segment_and_the_next_line_starts_a_new_one()
+    {
+        const string command = "cat > x.py <<'EOF'\ndoc.EditSketch()\nEOF\ngrep x y";
+        var segments = Parse(command);
+        Assert.Equal(2, segments.Count);
+        Assert.Contains("doc.EditSketch()", command[segments[0].Start..segments[0].End], StringComparison.Ordinal);
+        Assert.Equal(["x.py"], segments[0].RedirectTargets);
+        Assert.Equal(["grep", "x", "y"], segments[1].Words);
+    }
+
+    [Fact]
+    public void Redirections_are_targets_not_words()
+    {
+        var segment = Assert.Single(Parse("grep -rn x . 2>/dev/null >out.txt 2>&1"));
+        Assert.Equal(["grep", "-rn", "x", "."], segment.Words);
+        Assert.Equal(["/dev/null", "out.txt"], segment.RedirectTargets);
+    }
+
+    [Theory]
+    [InlineData("echo 'unterminated", false)]
+    [InlineData("echo \"unterminated", false)]
+    [InlineData("echo $(unterminated", false)]
+    [InlineData("Get-ChildItem | ForEach-Object { x", true)]
+    public void Unreadable_commands_give_null(string command, bool powerShell)
+    {
+        Assert.Null(ShellCommand.Parse(command, Dialect(powerShell)));
+    }
+
+    [Theory]
+    [InlineData("FOO=1 BAR=2 python x.py", 2)]
+    [InlineData("env -i PATH=/bin python x.py", 3)]
+    [InlineData("timeout 10 python x.py", 2)]
+    [InlineData("nice -n 5 python x.py", 3)]
+    [InlineData("uv run --quiet python x.py", 3)]
+    [InlineData("if python x.py", 1)]
+    [InlineData("X=1", -1)]
+    public void The_program_follows_assignments_keywords_and_wrappers(string command, int index)
+    {
+        Assert.Equal(index, ShellCommand.ProgramIndex(Assert.Single(Parse(command)).Words));
+    }
+
+    [Theory]
+    [InlineData("C:\\Python312\\python.exe", "python")]
+    [InlineData("/usr/bin/python3", "python3")]
+    [InlineData("Select-String", "select-string")]
+    public void Program_names_drop_folders_case_and_exe(string word, string name)
+    {
+        Assert.Equal(name, ShellCommand.ProgramName(word));
+    }
+
+    [Theory]
+    [InlineData("grep -n GetActiveObject swcom.py", true)]
+    [InlineData("rg -n win32com", true)]
+    [InlineData("sed -n '1,40p' swcom.py", true)]
+    [InlineData("sed -i 's/a/b/' swcom.py", false)]
+    [InlineData("sed -ni 's/a/b/p' swcom.py", false)]
+    [InlineData("sed --in-place=.bak 's/a/b/' swcom.py", false)]
+    [InlineData("cat swcom.py", true)]
+    [InlineData("git -C repo grep -n EditSketch", true)]
+    [InlineData("git show HEAD:swcom.py", true)]
+    [InlineData("git commit -m 'EditSketch'", false)]
+    [InlineData("find . -name '*.py'", true)]
+    [InlineData("find . -name '*.py' -exec python {} ;", false)]
+    [InlineData("python swcom.py", false)]
+    [InlineData("echo $(python x.py)", false)]
+    [InlineData("xargs python", false)]
+    public void Text_readers(string command, bool reader)
+    {
+        Assert.Equal(reader, Parse(command).TrueForAll(ShellPrograms.IsTextReader));
+    }
+
+    [Theory]
+    [InlineData("Select-String -Pattern GetActiveObject -Path swcom.py", true)]
+    [InlineData("Get-Content swcom.py | Select-String win32com", true)]
+    [InlineData("Get-Content swcom.py | Invoke-Expression", false)]
+    [InlineData("Get-ChildItem | Where-Object { $_.Name -like '*.py' }", false)]
+    public void PowerShell_text_readers(string command, bool reader)
+    {
+        Assert.Equal(reader, Parse(command, ShellDialect.PowerShell).TrueForAll(ShellPrograms.IsTextReader));
+    }
+
+    [Theory]
+    [InlineData("ls -la /mnt/c/CAD/*.sldprt", true)]
+    [InlineData("test -f a.sldprt && echo found", true)]
+    [InlineData("[ -e a.SLDASM ]", true)]
+    [InlineData("stat a.sldprt 2>/dev/null", true)]
+    [InlineData("find . -iname '*.sldprt'", true)]
+    [InlineData("find . -name '*.sldprt' -delete", false)]
+    [InlineData("ls > a.sldprt", false)]
+    [InlineData("cat a.sldprt", false)]
+    [InlineData("cp a.sldprt b.sldprt", false)]
+    [InlineData("python -c \"import os; print(os.path.exists('a.sldasm'))\"", false)]
+    public void Metadata_readers(string command, bool reader)
+    {
+        Assert.Equal(reader, Parse(command).TrueForAll(ShellPrograms.IsMetadataReader));
+    }
+
+    [Theory]
+    [InlineData("python edit.py --flag", "edit.py")]
+    [InlineData("python3 -u -W ignore edit.py", "edit.py")]
+    [InlineData("py -3.12 edit.py", "edit.py")]
+    [InlineData("python -m pytest tests", null)]
+    [InlineData("python -c 'print(1)'", null)]
+    [InlineData("python - < edit.py", null)]
+    [InlineData("cscript.exe //nologo //B edit.vbs", "edit.vbs")]
+    [InlineData("wscript edit.js", "edit.js")]
+    [InlineData("powershell.exe -NoProfile -ExecutionPolicy Bypass -File edit.ps1 -Size 3", "edit.ps1")]
+    [InlineData("pwsh edit.ps1", "edit.ps1")]
+    [InlineData("powershell -Command Get-Date", null)]
+    [InlineData("./edit.py", "./edit.py")]
+    [InlineData("grep x edit.py", null)]
+    public void Script_files(string command, string? script)
+    {
+        Assert.Equal(script, ShellPrograms.ScriptFile(Assert.Single(Parse(command))));
+    }
+
+    [Theory]
+    [InlineData("cd /mnt/c/work", true, "/mnt/c/work")]
+    [InlineData("cd", true, null)]
+    [InlineData("cd ~/work", true, null)]
+    [InlineData("pushd scripts", true, "scripts")]
+    [InlineData("python x.py", false, null)]
+    public void Folder_changes(string command, bool changes, string? target)
+    {
+        Assert.Equal(target, ShellPrograms.FolderChange(Assert.Single(Parse(command)), out var changed));
+        Assert.Equal(changes, changed);
+    }
+}

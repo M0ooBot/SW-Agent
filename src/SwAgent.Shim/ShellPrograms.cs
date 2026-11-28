@@ -1,0 +1,199 @@
+using System.Buffers;
+
+namespace SwAgent.Shim;
+
+/// <summary>
+/// What the hooks need to know about the programs in a shell segment (<see cref="ShellCommand"/>):
+/// whether it only reads text, whether it only reads file metadata, where it changes folder, and
+/// which script file it runs.
+/// </summary>
+internal static class ShellPrograms
+{
+    // Programs that read or print text and run no code from their arguments. A segment of these is
+    // search or display, so COM names in its arguments (grep -n GetActiveObject swcom.py) are not automation.
+    private static readonly HashSet<string> TextReaders = new(StringComparer.Ordinal)
+    {
+        // POSIX tools.
+        "grep", "egrep", "fgrep", "rg", "ag", "ack", "sed", "cat", "bat", "batcat", "head", "tail", "less", "more",
+        "wc", "nl", "od", "xxd", "hexdump", "strings", "sort", "uniq", "cut", "tr", "column", "diff", "cmp", "comm",
+        "file", "ls", "dir", "stat", "find", "tree", "du", "realpath", "readlink", "basename", "dirname", "pwd",
+        "echo", "printf", "true", "false", "test", "[", "[[", "jq", "cd", "chdir", "pushd", "popd", "type", "which",
+        "where", "findstr", "git",
+
+        // PowerShell cmdlets and their aliases.
+        "select-string", "sls", "get-content", "gc", "get-childitem", "gci", "get-item", "gi", "test-path",
+        "resolve-path", "split-path", "join-path", "measure-object", "measure", "select-object", "select",
+        "sort-object", "format-table", "ft", "format-list", "fl", "out-string", "out-host", "write-output",
+        "write-host", "get-location", "gl", "set-location", "sl", "push-location", "pop-location",
+    };
+
+    // Programs that read file metadata (names, sizes, times) or print their arguments, never file content.
+    // The Codex guard lets these name a SolidWorks file: an existence check or a listing is not opening the binary.
+    private static readonly HashSet<string> MetadataReaders = new(StringComparer.Ordinal)
+    {
+        "ls", "dir", "stat", "test", "[", "[[", "find", "tree", "du", "realpath", "readlink", "basename", "dirname",
+        "pwd", "cd", "chdir", "pushd", "popd", "git", "echo", "printf", "true", "false",
+        "test-path", "get-item", "gi", "get-childitem", "gci", "resolve-path", "split-path", "select-object", "select",
+        "format-table", "ft", "format-list", "fl", "measure-object", "measure", "sort-object", "get-location", "gl",
+        "set-location", "sl", "push-location", "pop-location", "write-output", "write-host",
+    };
+
+    // find primaries that run a program, write a file or delete.
+    private static readonly HashSet<string> FindActions = new(StringComparer.Ordinal)
+    {
+        "-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls",
+    };
+
+    private static readonly HashSet<string> GitTextReaders = new(StringComparer.Ordinal)
+    {
+        "grep", "show", "log", "diff", "blame", "annotate", "status", "ls-files", "ls-tree", "cat-file", "rev-parse",
+        "describe", "shortlog", "whatchanged",
+    };
+
+    private static readonly HashSet<string> GitMetadataReaders = new(StringComparer.Ordinal) { "status", "ls-files" };
+
+    private static readonly HashSet<string> FolderChangers = new(StringComparer.Ordinal)
+    {
+        "cd", "chdir", "pushd", "set-location", "sl", "push-location",
+    };
+
+    private static readonly HashSet<string> NullDevices = new(StringComparer.OrdinalIgnoreCase) { "/dev/null", "$null", "nul" };
+
+    private static readonly SearchValues<char> VersionCharacters = SearchValues.Create("0123456789.");
+
+    // Extensions of scripts a shell or Windows runs directly (./edit.py, .\edit.ps1, edit.vbs).
+    private static readonly string[] DirectScriptExtensions = [".py", ".pyw", ".ps1", ".vbs", ".vbe", ".js", ".jse", ".wsf"];
+
+    /// <summary>Whether a segment only reads or prints text (and so runs no automation).</summary>
+    public static bool IsTextReader(ShellSegment segment) => Is(segment, TextReaders, GitTextReaders);
+
+    /// <summary>Whether a segment only reads file metadata, with no redirection to a file.</summary>
+    public static bool IsMetadataReader(ShellSegment segment) =>
+        segment.RedirectTargets.TrueForAll(NullDevices.Contains) && Is(segment, MetadataReaders, GitMetadataReaders);
+
+    /// <summary>The folder a segment changes to (<c>cd</c>, <c>Set-Location</c>, <c>pushd</c>), or null.</summary>
+    /// <param name="segment">The segment.</param>
+    /// <param name="changes">Whether the segment changes folder at all (a <c>cd</c> to an unknown place gives true and null).</param>
+    public static string? FolderChange(ShellSegment segment, out bool changes)
+    {
+        var words = segment.Words;
+        var i = ShellCommand.ProgramIndex(words);
+        changes = i >= 0 && FolderChangers.Contains(ShellCommand.ProgramName(words[i]));
+        if (!changes || segment.Compound)
+            return null;
+        var target = words.Skip(i + 1).LastOrDefault(word => !word.StartsWith('-'));
+        return target is null or "~" || target.StartsWith("~/", StringComparison.Ordinal) ? null : target;
+    }
+
+    /// <summary>
+    /// The script file a segment runs: <c>python</c>/<c>py</c> with a script, <c>cscript</c>/<c>wscript</c>,
+    /// <c>powershell</c>/<c>pwsh -File</c>, or a script named as the program; null for anything else.
+    /// </summary>
+    public static string? ScriptFile(ShellSegment segment)
+    {
+        var words = segment.Words;
+        var i = ShellCommand.ProgramIndex(words);
+        if (i < 0)
+            return null;
+        var name = ShellCommand.ProgramName(words[i]);
+        var args = words.Skip(i + 1).ToList();
+        if (IsPython(name))
+            return PythonScript(args);
+        if (name is "cscript" or "wscript")
+            return args.FirstOrDefault(arg => !arg.StartsWith("//", StringComparison.Ordinal));
+        if (name is "powershell" or "pwsh")
+            return PowerShellScript(args);
+        return DirectScriptExtensions.Any(extension => name.EndsWith(extension, StringComparison.Ordinal)) ? words[i] : null;
+    }
+
+    private static bool Is(ShellSegment segment, HashSet<string> programs, HashSet<string> gitSubcommands)
+    {
+        if (segment.Compound)
+            return false;
+        var words = segment.Words;
+        var i = ShellCommand.ProgramIndex(words);
+        if (i < 0)
+            return true;
+        var name = ShellCommand.ProgramName(words[i]);
+        if (!programs.Contains(name))
+            return false;
+        var args = words.Skip(i + 1).ToList();
+        return name switch
+        {
+            "sed" => !args.Exists(IsSedInPlace),
+            "find" => !args.Exists(FindActions.Contains),
+            "git" => GitSubcommand(args) is { } subcommand && gitSubcommands.Contains(subcommand),
+            _ => true,
+        };
+    }
+
+    // -i, -i.bak, -ni, --in-place[=suffix]: sed editing files in place.
+    private static bool IsSedInPlace(string arg) =>
+        arg.StartsWith("--in-place", StringComparison.Ordinal) ||
+        (arg.Length > 1 && arg[0] == '-' && arg[1] != '-' && arg.AsSpan(1).TrimStart("nEsrzub").StartsWith("i"));
+
+    // The git subcommand after global options (-C <path>, -c <name=value>, --no-pager, --git-dir=…).
+    private static string? GitSubcommand(List<string> args)
+    {
+        for (var i = 0; i < args.Count; i++)
+        {
+            var arg = args[i];
+            if (arg is "-C" or "-c" or "--git-dir" or "--work-tree" or "--namespace")
+                i++;
+            else if (!arg.StartsWith('-'))
+                return arg;
+        }
+        return null;
+    }
+
+    private static bool IsPython(string name)
+    {
+        if (name is "py" or "pyw" or "pythonw")
+            return true;
+        if (!name.StartsWith("python", StringComparison.Ordinal))
+            return false;
+        return name.AsSpan(6).IndexOfAnyExcept(VersionCharacters) < 0;
+    }
+
+    // python [options] script [args]: -c and -m run no file, '-' reads stdin; -W and -X take a value.
+    private static string? PythonScript(List<string> args)
+    {
+        for (var i = 0; i < args.Count; i++)
+        {
+            var arg = args[i];
+            if (arg is "-c" or "-m" or "-")
+                return null;
+            if (arg is "-W" or "-X" or "--check-hash-based-pycs")
+            {
+                i++;
+                continue;
+            }
+            if (!arg.StartsWith('-'))
+                return arg;
+        }
+        return null;
+    }
+
+    // powershell -File script, or a first positional .ps1; -Command and -EncodedCommand run no file.
+    private static string? PowerShellScript(List<string> args)
+    {
+        for (var i = 0; i < args.Count; i++)
+        {
+            var arg = args[i].ToLowerInvariant();
+            if (arg is "-file" or "-f" or "/file")
+                return i + 1 < args.Count ? args[i + 1] : null;
+            if (arg is "-command" or "-c" or "-encodedcommand" or "-enc" or "-e" or "-ec")
+                return null;
+            if (arg is "-executionpolicy" or "-ep" or "-ex" or "-windowstyle" or "-w" or "-outputformat" or "-of" or
+                "-inputformat" or "-if" or "-version" or "-v" or "-configurationname" or "-config" or "-workingdirectory" or
+                "-wd" or "-settingsfile" or "-psconsolefile")
+            {
+                i++;
+                continue;
+            }
+            if (!arg.StartsWith('-'))
+                return arg.EndsWith(".ps1", StringComparison.Ordinal) ? args[i] : null;
+        }
+        return null;
+    }
+}
