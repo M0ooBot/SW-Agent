@@ -233,6 +233,24 @@ public sealed class QueryJobTests : IDisposable
     }
 
     [Fact]
+    public async Task A_fault_inside_solidworks_during_a_query_is_sw_faulted_and_the_connection_stays()
+    {
+        // Issue #12: the call Kit made raised RPC_E_SERVERFAULT. Not query_failed, and not a lost SolidWorks.
+        var app = StandIn.Create<SolidWorks.Interop.sldworks.ISldWorks>(
+            ("GetDocumentCount", _ => 0),
+            ("get_ActiveDoc", _ => null),
+            ("GetDocuments", _ => throw Marshal.GetExceptionForHR(unchecked((int)0x80010105))!));
+        _finder.Next(FakeFinder.Instance() with { App = app });
+        await _sta.RunAsync(_connection.TryAttach).WaitAsync(Generous, Ct);
+
+        var result = await Run(QueryJob("Read.OpenDocuments().Count"), Ct);
+        await _sta.RunAsync(() => { }).WaitAsync(Generous, Ct);
+
+        Assert.Equal(ErrorCode.SwFaulted, result.Error?.Code);
+        Assert.Equal(ConnectionState.Attached, _connection.State);
+    }
+
+    [Fact]
     public async Task A_compile_error_is_compile_error_and_nothing_runs()
     {
         var result = await Run(QueryJob("return 1 +;"), Ct);

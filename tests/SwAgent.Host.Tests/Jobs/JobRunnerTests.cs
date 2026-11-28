@@ -153,6 +153,22 @@ public sealed class JobRunnerTests : IDisposable
     }
 
     [Fact]
+    public async Task A_fault_inside_solidworks_is_sw_faulted_and_the_connection_stays()
+    {
+        // Issue #12: RPC_E_SERVERFAULT means SolidWorks failed inside the call and still runs; it must not look lost.
+        var instance = FakeFinder.Instance();
+        _finder.Next(instance);
+        await _sta.RunAsync(_connection.TryAttach).WaitAsync(Generous, Ct);
+
+        var result = await Run(Tool("serverfault", new { }), Ct);
+        await _sta.RunAsync(() => { }).WaitAsync(Generous, Ct);
+
+        Assert.Equal(ErrorCode.SwFaulted, result.Error?.Code);
+        Assert.Contains("restart SolidWorks", result.Error?.Message, StringComparison.Ordinal);
+        Assert.Equal(ConnectionState.Attached, _connection.State);
+    }
+
+    [Fact]
     public async Task A_disconnect_in_the_final_stamp_retains_the_read_error_and_releases_the_connection()
     {
         var reads = 0;
@@ -259,6 +275,7 @@ public sealed class JobRunnerTests : IDisposable
             new FakeTool("big", false, (_, _) => ReadTools.Table("big", ["name"], Enumerable.Range(0, 5_000).Select(i => new JsonArray("Feature" + i)), 5_000)),
             new FakeTool("references", true, (payload, _) => new JsonObject { ["summary"] = Kit.Read.References(SwPath.FromString(payload.GetProperty("path").GetString()!)).Count }),
             new FakeTool("disconnect", true, (_, _) => throw Marshal.GetExceptionForHR(unchecked((int)0x80010108))!), // RPC_E_DISCONNECTED
+            new FakeTool("serverfault", true, (_, _) => throw Marshal.GetExceptionForHR(unchecked((int)0x80010105))!), // RPC_E_SERVERFAULT
         }.ToDictionary(t => t.Name);
         var states = new InstanceStateProvider(_dataRoot, _log, TimeProvider.System);
         var runner = new JobRunner(new JobRunnerServices(_sta, _connection, states.For, tools, _log, TimeProvider.System, _dataRoot, m =>

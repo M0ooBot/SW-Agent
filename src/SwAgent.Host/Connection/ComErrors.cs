@@ -12,6 +12,13 @@ internal static class ComErrors
     /// <summary>RPC_E_SERVERCALL_RETRYLATER: the server is busy.</summary>
     public const int ServerCallRetryLater = unchecked((int)0x8001010A);
 
+    /// <summary>
+    /// RPC_E_SERVERFAULT: the server raised an exception inside the call. From SolidWorks it means SolidWorks failed
+    /// internally and COM absorbed it: on 2026-11-26 an access violation in <c>slduiu.dll</c> (Application log event 1000
+    /// at the same second) came back as this, and SolidWorks kept running, damaged (issue #12). It is not a disconnect.
+    /// </summary>
+    public const int ServerFault = unchecked((int)0x80010105);
+
     /// <summary>Whether an HRESULT means SolidWorks is gone (its process exited or its connection broke).</summary>
     /// <param name="hr">The HRESULT.</param>
     /// <returns>True for the RPC failures that mean the server is gone.</returns>
@@ -39,6 +46,23 @@ internal static class ComErrors
     /// <returns>True for a disconnect HRESULT.</returns>
     public static bool IsDisconnect(Exception exception) =>
         exception is COMException com && IsDisconnect(com.HResult);
+
+    /// <summary>
+    /// Whether an exception, or one it wraps, is RPC_E_SERVERFAULT (<see cref="ServerFault"/>): SolidWorks failed inside
+    /// the call and is still running. Kit or a script may have wrapped the <see cref="COMException"/>, so the whole
+    /// chain of inner exceptions is looked at.
+    /// </summary>
+    /// <param name="exception">The exception.</param>
+    /// <returns>True when a <see cref="COMException"/> with that HRESULT is in the chain.</returns>
+    public static bool IsServerFault(Exception exception)
+    {
+        for (var ex = exception; ex is not null; ex = ex is AggregateException { InnerExceptions.Count: 1 } single ? single.InnerExceptions[0] : ex.InnerException)
+        {
+            if (ex is COMException { HResult: ServerFault })
+                return true;
+        }
+        return false;
+    }
 
     /// <summary>An HRESULT as text: <c>0x80010108</c>.</summary>
     /// <param name="hr">The HRESULT.</param>

@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Text.Json;
 using System.Runtime.InteropServices;
 using SwAgent.Core.Errors;
+using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Jobs;
 using Xunit;
@@ -35,6 +36,35 @@ public sealed class JobErrorsTests
     [InlineData(unchecked((int)0x8001010A))] // RPC_E_SERVERCALL_RETRYLATER
     public void A_call_solidworks_kept_refusing_is_sw_rejected(int hr) =>
         Assert.Equal(ErrorCode.SwRejected, Code(ComError(hr)));
+
+    [Fact]
+    public void A_fault_inside_solidworks_is_sw_faulted_not_a_lost_solidworks()
+    {
+        // RPC_E_SERVERFAULT: SolidWorks raised inside the call and COM absorbed it (issue #12). It keeps running, damaged.
+        var error = JobErrors.Classify(Marshal.GetExceptionForHR(unchecked((int)0x80010105))!, false, false);
+        Assert.Equal(ErrorCode.SwFaulted, error.Code);
+        Assert.Contains("0x80010105", error.Message, StringComparison.Ordinal);
+        Assert.Contains("restart SolidWorks", error.Message, StringComparison.Ordinal);
+        Assert.Contains("do not retry", error.Message, StringComparison.Ordinal);
+        Assert.Equal(ErrorCode.SwFaulted, Code(ComError(unchecked((int)0x80010105))));
+        Assert.False(ComErrors.IsDisconnect(unchecked((int)0x80010105)));
+        Assert.False(ComErrors.IsDisconnect(ComError(unchecked((int)0x80010105))));
+    }
+
+    [Fact]
+    public void A_fault_is_found_inside_whatever_wrapped_it_and_wins_over_a_cancellation()
+    {
+        var fault = ComError(unchecked((int)0x80010105));
+        Assert.Equal(ErrorCode.SwFaulted, Code(new InvalidOperationException("Kit could not read the part.", fault)));
+        Assert.Equal(ErrorCode.SwFaulted, Code(new TargetInvocationException(new AggregateException(fault))));
+        Assert.Equal(ErrorCode.SwFaulted, Code(new OperationCanceledException("cancelled", fault), cancelRequested: true));
+        Assert.True(ComErrors.IsServerFault(new InvalidOperationException("outer", new IOException("middle", fault))));
+        Assert.False(ComErrors.IsServerFault(new InvalidOperationException("outer", ComError(unchecked((int)0x80010001)))));
+    }
+
+    [Fact]
+    public void A_lost_solidworks_stays_sw_lost_even_when_the_call_faulted_first() =>
+        Assert.Equal(ErrorCode.SwLost, Code(ComError(unchecked((int)0x80010105)), connectionLost: true));
 
     [Fact]
     public void Arguments_kit_or_the_worker_refused_and_missing_files_are_invalid_argument()

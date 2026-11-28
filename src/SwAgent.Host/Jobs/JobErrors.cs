@@ -20,6 +20,12 @@ internal static class JobErrors
     private const int CallersFileErrors =
         (int)swFileLoadError_e.swFutureVersion | (int)swFileLoadError_e.swFileNotFoundError | (int)swFileLoadError_e.swInvalidFileTypeError;
 
+    /// <summary>What the agent is told when SolidWorks failed inside the call (RPC_E_SERVERFAULT, issue #12).</summary>
+    internal const string ServerFaultMessage =
+        "SolidWorks failed inside the call (RPC_E_SERVERFAULT, 0x80010105): it may have crashed internally and is still running, " +
+        "possibly damaged. Stop here: do not retry or make further changes in this SolidWorks session. Tell the user to save their work " +
+        "if they can and restart SolidWorks. sw_status reports health \"restart_recommended\" until another SolidWorks is attached.";
+
     /// <summary>Classifies a job's failure.</summary>
     /// <param name="exception">What the job threw.</param>
     /// <param name="cancelRequested">Whether the job's cancellation was requested.</param>
@@ -36,8 +42,9 @@ internal static class JobErrors
     }
 
     /// <summary>
-    /// The failures the runner classifies itself, whatever code ran: SolidWorks lost, rejecting calls
-    /// or not attached, the job cancelled, and the arguments and files Kit or the worker refused. A
+    /// The failures the runner classifies itself, whatever code ran: SolidWorks lost, failing inside a
+    /// call (<see cref="ErrorCode.SwFaulted"/>: not lost, it keeps running), rejecting calls or not
+    /// attached, the job cancelled, and the arguments and files Kit or the worker refused. A
     /// query's other failures are its own (<see cref="Query.QueryFailures"/>); a tool's are
     /// <c>query_failed</c> (<see cref="Classify"/>).
     /// </summary>
@@ -51,6 +58,8 @@ internal static class JobErrors
         var ex = Unwrap(exception);
         if (connectionLost || ComErrors.IsDisconnect(ex))
             return new(ErrorCode.SwLost, "SolidWorks exited or its connection broke during the call. Check sw_status before going on.");
+        if (ComErrors.IsServerFault(exception))
+            return new(ErrorCode.SwFaulted, ServerFaultMessage);
         if (ex is OperationCanceledException && cancelRequested)
             return new(ErrorCode.Cancelled, "The job was cancelled.");
         if (ex is COMException com && ComErrors.IsRejected(com.HResult))

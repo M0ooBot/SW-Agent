@@ -38,6 +38,13 @@ public enum ErrorCode
     [JsonStringEnumMemberName("sw_rejected")]
     SwRejected,
 
+    /// <summary>
+    /// SolidWorks failed inside the call (RPC_E_SERVERFAULT, 0x80010105) and keeps running, possibly damaged: not a lost
+    /// SolidWorks. The bridge marks that SolidWorks as needing a restart (<c>sw_status.health</c>).
+    /// </summary>
+    [JsonStringEnumMemberName("sw_faulted")]
+    SwFaulted,
+
     /// <summary>SolidWorks is showing a dialog.</summary>
     [JsonStringEnumMemberName("sw_modal_dialog")]
     SwModalDialog,
@@ -117,6 +124,7 @@ public static class ErrorCodes
         ErrorCode.SwLost => "sw_lost",
         ErrorCode.SwBusy => "sw_busy",
         ErrorCode.SwRejected => "sw_rejected",
+        ErrorCode.SwFaulted => "sw_faulted",
         ErrorCode.SwModalDialog => "sw_modal_dialog",
         ErrorCode.UserBusy => "user_busy",
         ErrorCode.WriteBusy => "write_busy",
