@@ -1064,7 +1064,8 @@ Until SW File Manager becomes a client (§16) both apps drive SolidWorks, and bo
   holding the whole text; when that file already exists (an entry in the installed package) its
   own path is returned and no copy is written.
 - **Timing in results.** Scheduled calls report queue and execution times in `queueReceipt`. A
-  refusal for contention names what it waited behind in `queueReceipt.blockedBy`.
+  refusal for contention names what it waited behind in `queueReceipt.blockedBy`, and
+  `sw_status.queue` lists each slot's running and queued jobs.
   The log and monitor retain detailed timing (§13). When an efficiency flag fires, one `hint`
   line is added to the result (§13.3).
 - Paths are `SwPath` values in the caller's style (§9). Status-like results carry `asOf`.

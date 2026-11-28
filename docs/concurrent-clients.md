@@ -57,6 +57,19 @@ The default read queue timeout is five seconds. A timed-out read can report five
 
 The receipt of a change shows the holder of each refused worker job in `jobs`. When the change's latest job was refused, its holder is also shown at the top level.
 
+## See the queue in sw_status
+
+`sw_status.queue` lists each SolidWorks slot that MCP clients can reach. It reads the scheduler without queuing.
+
+| Field | Meaning |
+|---|---|
+| `slot`, `resource` | The slot and its `solidworks` resource, as in queue receipts. |
+| `running` | The job on the worker, or `null`. It has the identity fields of a `job` holder, without `kind`. Its `elapsedMs` counts from dispatch. |
+| `waiting` | Up to 10 queued jobs in dispatch order, with the same fields. Their `since` is the time they were queued and `elapsedMs` the time they have waited. |
+| `waitingCount` | How many jobs are queued in all. |
+
+The write slot is separate. It does not queue: `sw_status.writeChange` names the change that holds it, including its `tool`, and a competing write is refused at once with `write_busy`. The private study slot used by registered study services is not listed.
+
 ## Verify with two sessions
 
-The [two-client acceptance test](../tools/e2-two-clients.py) opens two MCP shims against one bridge pinned to a disposable SolidWorks process. It exercises a dirty-to-dirty dimension edit, a refused stale write, a successful remeasurement and retry, and both queued and timed-out reads. It checks that the timed-out read's `blockedBy` names the job it waited behind. It also reopens the backup copies and polls each client's change from the other session. Run the script with `--help` for the guarded fixture and installation arguments.
+The [two-client acceptance test](../tools/e2-two-clients.py) opens two MCP shims against one bridge pinned to a disposable SolidWorks process. It exercises a dirty-to-dirty dimension edit, a refused stale write, a successful remeasurement and retry, and both queued and timed-out reads. It checks that `sw_status.queue` shows the holding job and that the timed-out read's `blockedBy` names it. It also reopens the backup copies and polls each client's change from the other session. Run the script with `--help` for the guarded fixture and installation arguments.

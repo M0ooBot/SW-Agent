@@ -37,6 +37,12 @@ def check_queue(a, b, code, volume, record, require):
             else:
                 raise RuntimeError(f"The {label} queue holder never became visible.")
             record(label + "Running", holder)
+            queue = record(label + "Queue", status.get("queue") or [])
+            require(queue and queue[0].get("slot") == "user" and queue[0].get("resource") == "solidworks"
+                    and (queue[0].get("running") or {}).get("jobId") == holder["id"]
+                    and queue[0]["running"].get("tool") == "test_sleep"
+                    and isinstance(queue[0].get("waitingCount"), int),
+                    f"sw_status.queue did not show the {label} holder.")
             read = record(label + "Read", a("sw_query", code=code, deadline=deadline))
             held = record(label + "Holder", running.result())
             receipt = read["queueReceipt"]

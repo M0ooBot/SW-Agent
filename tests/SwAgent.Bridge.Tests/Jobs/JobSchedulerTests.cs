@@ -162,6 +162,23 @@ public sealed class JobSchedulerTests : IDisposable
     }
 
     [Fact]
+    public async Task The_queue_view_lists_the_running_job_and_a_bounded_queue_in_dispatch_order()
+    {
+        using var scheduler = Scheduler();
+        var first = scheduler.Submit(Request());
+        var second = scheduler.Submit(Request(session: "s2"));
+        var third = scheduler.Submit(Request(session: "s3"));
+        await FakeWorkers.Until(() => _port.Sent.Count == 1, TimeSpan.FromSeconds(5), "first dispatch");
+
+        var view = scheduler.Queue(1);
+        Assert.Same(first, view.Running);
+        Assert.Same(second, Assert.Single(view.Waiting));
+        Assert.Equal(2, view.WaitingCount);
+        Assert.Equal([second, third], scheduler.Queue(10).Waiting);
+        Assert.Throws<ArgumentOutOfRangeException>(() => scheduler.Queue(-1));
+    }
+
+    [Fact]
     public async Task A_waitable_worker_that_becomes_ready_within_the_wait_takes_the_call()
     {
         _port.SetAvailability(new WorkerAvailability(false, true, "the SolidWorks worker is starting", DateTimeOffset.UtcNow));

@@ -107,7 +107,7 @@ public sealed class BridgeHostTests
             Assert.True(busyError, busy.ToJsonString());
             Assert.Equal("sw_busy", busy["error"]!["code"]!.GetValue<string>());
             Assert.Contains("sw_query", busy["error"]!["what"]!.GetValue<string>(), StringComparison.Ordinal);
-            // Issue #2: the refusal names what it waited behind.
+            // Issue #2: the refusal names what it waited behind, and sw_status shows the slot's holder.
             var blockedBy = busy["queueReceipt"]!["blockedBy"]!;
             Assert.Equal("job", blockedBy["kind"]!.GetValue<string>());
             Assert.Equal(job.Value, blockedBy["jobId"]!.GetValue<string>());
@@ -116,6 +116,14 @@ public sealed class BridgeHostTests
             Assert.False(string.IsNullOrEmpty(blockedBy["sessionId"]?.GetValue<string>()));
             Assert.False(string.IsNullOrEmpty(blockedBy["agent"]?.GetValue<string>()));
             Assert.True(blockedBy["elapsedMs"]!.GetValue<long>() >= 0);
+            var (status, statusError) = await second.CallAsync("sw_status");
+            Assert.False(statusError, status.ToJsonString());
+            var queue = Assert.Single(status["queue"]!.AsArray())!;
+            Assert.Equal("user", queue["slot"]!.GetValue<string>());
+            Assert.Equal(job.Value, queue["running"]!["jobId"]!.GetValue<string>());
+            Assert.Equal(blockedBy["sessionId"]!.GetValue<string>(), queue["running"]!["sessionId"]!.GetValue<string>());
+            Assert.Empty(queue["waiting"]!.AsArray());
+            Assert.Equal(0, queue["waitingCount"]!.GetValue<int>());
         }
         finally
         {

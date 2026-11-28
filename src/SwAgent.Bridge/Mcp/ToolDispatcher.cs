@@ -171,6 +171,7 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                 var status = StatusTool.Answer(user.Supervisor.Snapshot(), user.Scheduler.Running, session.Caller, services.Versions,
                     services.KnowledgeState() with { Current = services.Knowledge.PackageVersion }, services.Drives,
                     new StatusExtras(services.Sessions(), services.BridgeElevated, args.String("detail") == "full"));
+                status = status.WithField("queue", QueueStatus.Answer(services.Slots.All, services.Time.GetUtcNow()));
                 if (services.Changes?.SlotStatus is { } write)
                     status = status.WithField("writeChange", write.ToJson());
                 if (services.StudyStatus?.Invoke() is { } studyWrite)

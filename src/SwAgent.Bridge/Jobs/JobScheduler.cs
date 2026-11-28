@@ -18,6 +18,12 @@ internal sealed record SchedulerOptions(TimeSpan QueueWait, TimeSpan Retention, 
     public static SchedulerOptions Default { get; } = new(TimeSpan.FromSeconds(5), TimeSpan.FromHours(1), TimeSpan.FromMilliseconds(250));
 }
 
+/// <summary>The scheduler's queue at one moment (for <c>sw_status</c>).</summary>
+/// <param name="Running">The job the worker is running, if any.</param>
+/// <param name="Waiting">The first queued jobs, in dispatch order.</param>
+/// <param name="WaitingCount">How many jobs are queued in all.</param>
+internal sealed record QueueView(Job? Running, IReadOnlyList<Job> Waiting, int WaitingCount);
+
 /// <summary>
 /// The job queue (SPEC/01 §5.3, DESIGN.md §4.1, §10.2): every SolidWorks-touching call is a
 /// <see cref="Job"/>; one at a time goes to the worker, in arrival order. A call that cannot reach
@@ -99,6 +105,16 @@ internal sealed class JobScheduler : IDisposable
             lock (_gate)
                 return _running;
         }
+    }
+
+    /// <summary>The running job and up to <paramref name="limit"/> queued jobs in dispatch order.</summary>
+    /// <param name="limit">The most queued jobs to return.</param>
+    /// <returns>The view.</returns>
+    public QueueView Queue(int limit)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(limit);
+        lock (_gate)
+            return new(_running, [.. _waiting.Take(limit)], _waiting.Count);
     }
 
     /// <summary>Queues a job. It may finish at once (<c>sw_busy</c> when the worker cannot come back by itself).</summary>
