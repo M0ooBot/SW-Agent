@@ -22,7 +22,8 @@ internal sealed record SeenDialog(nint Hwnd, string Title, string? Text, DateTim
 /// <param name="Hung">The main frame is not answering (<c>IsHungAppWindow</c>).</param>
 /// <param name="AsOf">When it looked.</param>
 /// <param name="Pid">The SolidWorks it looked at, or null when there was none to watch.</param>
-internal sealed record WatchdogReport(SeenDialog? Dialog, bool Hung, DateTimeOffset AsOf, int? Pid = null)
+/// <param name="Start">That process's start time (a reused PID is another process), or null when there was none.</param>
+internal sealed record WatchdogReport(SeenDialog? Dialog, bool Hung, DateTimeOffset AsOf, int? Pid = null, DateTimeOffset? Start = null)
 {
     /// <summary>Nothing seen.</summary>
     /// <param name="at">When.</param>
@@ -33,7 +34,7 @@ internal sealed record WatchdogReport(SeenDialog? Dialog, bool Hung, DateTimeOff
     /// <param name="other">The other report.</param>
     /// <returns>True when the dialog, the hung state and the process are the same.</returns>
     public bool SameAs(WatchdogReport other) =>
-        other is not null && Dialog == other.Dialog && Hung == other.Hung && Pid == other.Pid;
+        other is not null && Dialog == other.Dialog && Hung == other.Hung && Pid == other.Pid && Start == other.Start;
 }
 
 /// <summary>
@@ -178,7 +179,7 @@ internal sealed class SlotWatchdog : IDisposable
         }
         var frame = MainFrame(windows, target.Pid, found);
         var hung = frame != 0 && _windows.IsHung(frame);
-        return new WatchdogReport(dialog, hung, now, target.Pid);
+        return new WatchdogReport(dialog, hung, now, target.Pid, target.Start);
     }
 
     /// <summary>

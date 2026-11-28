@@ -22,7 +22,7 @@ internal sealed partial class KitHelp(string xmlPath, IPathSystem? drives)
     /// <summary>The types the reference covers, in the order the index lists them.</summary>
     private static readonly string[] Types =
     [
-        "SwAgent.Kit.Read", "SwAgent.DocInfo", "SwAgent.RefInfo", "SwAgent.FeatureInfo", "SwAgent.PropInfo",
+        "SwAgent.Kit.Read", "SwAgent.DocInfo", "SwAgent.DocHealthInfo", "SwAgent.RebuildIssueInfo", "SwAgent.RefInfo", "SwAgent.FeatureInfo", "SwAgent.PropInfo",
         "SwAgent.ConfigInfo", "SwAgent.MassPropertiesInfo", "SwAgent.BoundingBoxInfo", "SwAgent.PointMetres",
         "SwAgent.FaceQuery", "SwAgent.FaceSurfaceTypes", "SwAgent.FaceAxis", "SwAgent.Direction3",
         "SwAgent.FaceGeometryInfo", "SwAgent.BodyFaceInfo", "SwAgent.CylindricalFaceInfo", "SwAgent.PlanarFaceInfo",

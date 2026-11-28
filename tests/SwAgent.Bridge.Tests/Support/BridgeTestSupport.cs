@@ -148,6 +148,93 @@ internal static class FakeShim
         new(role, protocol, "0.1.0", sessionId ?? Guid.NewGuid().ToString(), Core.Paths.CallerPlatform.Wsl, "Ubuntu", "/mnt");
 }
 
+/// <summary>The Application log for the event-log watch (issue #12): the tests add SolidWorks crash and hang reports; it counts its reads.</summary>
+internal sealed class FakeAppEvents : IAppEventSource
+{
+    private readonly Lock _gate = new();
+    private readonly List<AppEvent> _events = [];
+    private long _next = 1000;
+
+    /// <summary>How many times it was read, and the last <c>since</c> and <c>afterRecord</c> asked.</summary>
+    public (int Reads, DateTimeOffset? LastSince, long LastAfter) Asked { get; private set; }
+
+    /// <summary>When set, every read throws it.</summary>
+    public Exception? Failure { get; set; }
+
+    /// <summary>When set, a read waits for it (a slow Event Log service).</summary>
+    public ManualResetEventSlim? Gate { get; set; }
+
+    /// <summary>How many reads were started (counted before <see cref="Gate"/>).</summary>
+    public int Calls => Volatile.Read(ref _calls);
+
+    private int _calls;
+
+    private long? _newest;
+
+    /// <summary>Clears the log: its records go and numbering starts again at <paramref name="restartAt"/>.</summary>
+    public void Clear(long restartAt = 1)
+    {
+        lock (_gate)
+        {
+            _events.Clear();
+            _next = restartAt;
+            _newest = null;
+        }
+    }
+
+    /// <summary>Other programs log records: the newest record number moves past SolidWorks' last one.</summary>
+    public void Others(int records)
+    {
+        lock (_gate)
+        {
+            _next += records * Gap;
+            _newest = _next - Gap;
+        }
+    }
+
+    // Record numbers have gaps in a real log (GetLogInformation's oldest + count is not the newest).
+    private const long Gap = 7;
+
+    public long? NewestRecord()
+    {
+        lock (_gate)
+            return _newest;
+    }
+
+    /// <summary>Logs an Application Error (1000) for the process.</summary>
+    public AppEvent Crash(int pid, DateTimeOffset start, DateTimeOffset at, string module = "slduiu.dll", string code = "c0000005") =>
+        Add(id => new AppEvent(id, AppEvent.ApplicationError, at, pid, start, module, code));
+
+    /// <summary>Logs an Application Hang (1002) for the process.</summary>
+    public AppEvent Hang(int pid, DateTimeOffset start, DateTimeOffset at) =>
+        Add(id => new AppEvent(id, AppEvent.ApplicationHang, at, pid, start, null, null));
+
+    public IReadOnlyList<AppEvent> SolidWorksEvents(DateTimeOffset since, long afterRecord)
+    {
+        Interlocked.Increment(ref _calls);
+        Gate?.Wait(TimeSpan.FromSeconds(30));
+        lock (_gate)
+        {
+            Asked = (Asked.Reads + 1, since, afterRecord);
+            if (Failure is { } failure)
+                throw failure;
+            return [.. _events.Where(e => e.At >= since && e.RecordId > afterRecord).OrderBy(e => e.RecordId)];
+        }
+    }
+
+    private AppEvent Add(Func<long, AppEvent> make)
+    {
+        lock (_gate)
+        {
+            var report = make(_next);
+            _newest = _next;
+            _next += Gap;
+            _events.Add(report);
+            return report;
+        }
+    }
+}
+
 /// <summary>
 /// A recorded desktop for the watchdog (SPEC/02 §16: recorded window snapshots): the tests set the top-level windows,
 /// their captions and which are hung; every process "runs" unless listed as gone.

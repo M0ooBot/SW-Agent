@@ -9,10 +9,11 @@ using SwAgent.Core.Paths;
 
 namespace SwAgent.Bridge.Slots;
 
-/// <summary>What a slot's watchdog reads (SPEC/02 §5.2): the desktop, and the bridge's one dialog reader.</summary>
+/// <summary>What a slot's watchdog reads (SPEC/02 §5.2): the desktop, the bridge's one dialog reader, and the Application log (issue #12).</summary>
 /// <param name="Windows">The desktop, through Win32.</param>
 /// <param name="Reader">The dialog reader thread (shared by every slot).</param>
-internal sealed record SlotWatching(IWindowSource Windows, DialogReader? Reader);
+/// <param name="AppEvents">The Application log's SolidWorks crash and hang reports; null to read none.</param>
+internal sealed record SlotWatching(IWindowSource Windows, DialogReader? Reader, IAppEventSource? AppEvents = null);
 
 /// <summary>What one slot is built from.</summary>
 /// <param name="Id">The slot.</param>
@@ -51,6 +52,7 @@ internal sealed class InstanceSlot : IAsyncDisposable
     private readonly RecycleThresholds _recycle;
     private readonly TimeProvider _time;
     private readonly SlotWatchdog? _watchdog;
+    private readonly AppEventWatch? _appEvents;
     private int? _recycledByThreshold; // the worker (pid) last recycled for a threshold
     private bool _recycleGaveUp; // a recycle did not bring the worker under the threshold: no more until it is under
     private InstanceRef? _pinned;
@@ -93,6 +95,12 @@ internal sealed class InstanceSlot : IAsyncDisposable
             // SPEC/02 §5.2: one watchdog thread per slot, watching what the supervisor says.
             _watchdog = new SlotWatchdog(config.Id, Supervisor.WatchTarget, watching.Windows, watching.Reader, time, log);
             _watchdog.Changed += Supervisor.OnWatchdog;
+            if (watching.AppEvents is { } appEvents)
+            {
+                // Issue #12: crash and hang reports, on a thread of their own so the event log never delays the watchdog.
+                _appEvents = new AppEventWatch(config.Id, Supervisor.WatchTarget, appEvents, time, log);
+                _appEvents.Seen += Supervisor.OnAppEvents;
+            }
             Supervisor.WatchTargetChanged += _watchdog.Wake;
         }
     }
@@ -123,6 +131,7 @@ internal sealed class InstanceSlot : IAsyncDisposable
         }
         Supervisor.Start(recover);
         _watchdog?.Start();
+        _appEvents?.Start();
     }
 
     /// <summary>
@@ -282,6 +291,11 @@ internal sealed class InstanceSlot : IAsyncDisposable
             Supervisor.WatchTargetChanged -= _watchdog.Wake;
             _watchdog.Changed -= Supervisor.OnWatchdog;
             _watchdog.Dispose();
+        }
+        if (_appEvents is not null)
+        {
+            _appEvents.Seen -= Supervisor.OnAppEvents;
+            _appEvents.Dispose();
         }
         _choosing.Dispose();
     }

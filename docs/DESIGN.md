@@ -507,6 +507,26 @@ user is told which dialog is waiting and the call continues when they answer it.
   SolidWorks still answers the next worker while it is up (spike 1); the user's answer then returns
   to nobody but still takes effect. Replay holds until the dialog closes (§7.4 step 3).
 - When the dialog closes, a deadline that has already passed gets 30 s of grace before the kill.
+- **Health history (issue #12).** The watchdog publishes only what it sees now, so the bridge keeps a
+  bounded history (20 entries) per SolidWorks process (PID and start time): the attached one is shown,
+  one switched away from is kept (at most 4; dropped once the process no longer runs), so a pin back to
+  a damaged SolidWorks still shows it. Entries: dialogs whose title or text matches a maintained list of
+  "SolidWorks is unusable" texts (`UnusableDialogs`: the assembly rollback lock, "the assembly is
+  inaccessible"), hang windows (start, end, duration), job results `sw_faulted` or with a
+  `solidWorksFaulted` finding (sticky; credited to the SolidWorks attached when the job was sent),
+  faults a job caught and carried on past (`solidWorksFaultCaught`: a warning), and Application Error
+  (1000) and Application Hang (1002) reports Windows logged for that process. Those are read by a
+  thread of the slot's own (`AppEventWatch`, not the watchdog's, so a slow Event Log service never
+  delays dialog or hang detection) every 10 s through the event log API (no COM), from the process
+  start the first time and past the newest record id after, waiting at most 5 s per read; a failure
+  is logged once until a read succeeds. `sw_status.health` is `restart_recommended` after a known
+  dialog, a fault or a crash report; `warning` after hangs or caught faults, for 15 minutes after the
+  last; `attached` says whether the SolidWorks it describes is the attached one (false once it has
+  exited). A fault or a crash report is also one tray notification per incident. A known unusable
+  dialog the user has open is never described as harmless. The state is advisory: calls, writes
+  included, are not refused by it (the agent is told to stop and the user decides). Event 1002 is
+  logged only once the hung process is ended, so it is rarely seen; hang windows cover a hang
+  SolidWorks lives through.
 - The 5 s status refresh (§8.4) pauses while `ModalDialog` holds.
 - **In the study slot (Phase E3) nobody can answer a dialog**: the SolidWorks is hidden. There a
   dialog is never waited for: what can be suppressed is suppressed, and a dialog that holds a call
@@ -1151,7 +1171,7 @@ part, and carrying its optional state precondition into a subsequent write.
 
 | Tool | Returns |
 |---|---|
-| `sw_status(detail = "summary" \| "full")` | From the bridge cache (§8.4), instantly, with `asOf`: connection state, SolidWorks version and revision, pinned instance, elevation diagnosis; active document (path, type, configuration, selection count, sketch being edited); open-document count; current write (`changeId`, stage, session, agent, since); caller kind and distro; bridge, protocol, `Kit` and package versions. `full` adds the open documents: path or title, type, active configuration, dirty, visible, opener. |
+| `sw_status(detail = "summary" \| "full")` | From the bridge cache (§8.4), instantly, with `asOf`: connection state, SolidWorks version and revision, pinned instance, elevation diagnosis; active document (path, type, configuration, selection count, sketch being edited); open-document count; current write (`changeId`, stage, session, agent, since); caller kind and distro; bridge, protocol, `Kit` and package versions; `health` (§7.3): `ok`, `warning` or `restart_recommended` with the timestamped warnings behind it. `full` adds the open documents: path or title, type, active configuration, dirty, visible, opener. |
 | `sw_feature_tree(file, filter?, detail)` | Features as name / type / suppressed / error, capped. A thin wrapper over `Kit.Read`. |
 | `sw_references(file, traverse = "direct" \| "all", search = false)` | Live `GetDocumentDependencies2` result for one file; `search` applies SolidWorks' search rules. A thin wrapper over `Kit.Read`. |
 | `sw_query(code, timeoutSeconds?)` | The read-only query tool (§11.1). |
@@ -1204,6 +1224,7 @@ added only when a snippet pattern keeps recurring (§17).
 | `invalid_argument` | an argument was refused, such as a relative path (§9); names it and says why | fix the argument |
 | `not_owner` | cancel or undo of another session's running change | — |
 | `not_found` | unknown id, entry, script or member | — |
+| `sw_faulted` | SolidWorks failed inside the call (`RPC_E_SERVERFAULT`, 0x80010105) and keeps running, possibly damaged; not a lost SolidWorks. It outranks `cancelled` for a call cancelled while it faulted. `sw_status.health` says `restart_recommended` for that SolidWorks from then on (§7.3); a job that reports such a fault under its own code (a write's `preflight_failed` or `verify_failed`) carries a `solidWorksFaulted` finding instead, with the same effect; a fault a job caught and carried on past is a `solidWorksFaultCaught` finding and only a health warning | stop changing models; tell the user to save and restart SolidWorks |
 
 ## 11. Query tool, script host and `Kit`
 
@@ -1299,7 +1320,7 @@ the proven sequences from the database.
 
 | Part | Does |
 |---|---|
-| `Kit.Read` | The query surface: open documents, references, feature tree, properties, configurations. Returns plain data with `SwPath` paths; opens closed files hidden for the call (§8.3). A feature's type is `GetTypeName2`'s, except the `ICE` SolidWorks 2026 gives cut-extrudes and later boss-extrudes, which reads `Cut` or `Extrusion`. |
+| `Kit.Read` | The query surface: open documents and their health (`Health()`: sketch edit, rollback, rebuild state, hidden documents included), references, feature tree, properties, configurations. Returns plain data with `SwPath` paths; opens closed files hidden for the call (§8.3). A feature's type is `GetTypeName2`'s, except the `ICE` SolidWorks 2026 gives cut-extrudes and later boss-extrudes, which reads `Cut` or `Extrusion`. |
 | `Kit.Docs` | Find, open hidden (mutex, read-only unless the gate granted the file), activate only when required and restore, save and save-as with reporting. Never closes what it did not open. |
 | `Kit.Units` | mm↔m, deg↔rad (the API is in metres, always). |
 | `Kit.Features` | Find by name, rename, folders; reports the type on failure. Handle caches live for one call and are dropped after any configuration add or switch (GOTCHAS §108, §113). |

@@ -58,7 +58,7 @@ others, by API member or by topic.
 - **Before a write**, explain the intended change and name its targets and output folder. Prefer
   a new output folder. Supply the declared effect and use the tray for any required approval.
   A supported packaged dry run takes a backup and verifies an empty diff.
-- **`sw_query` code reads through `Kit.Read`:** `OpenDocuments()`, `References(path)`,
+- **`sw_query` code reads through `Kit.Read`:** `OpenDocuments()`, `Health()`, `References(path)`,
   `FeatureTree(path, filter)`, `Properties(path, configuration)`, `Configurations(path)`. `kit_help`
   documents them and their result types.
 - **Keep every call self-contained.** Name the document in each call; do not rely on what an
@@ -72,3 +72,7 @@ others, by API member or by topic.
   active job, then read the current state and plan again. After a restart or lost response, use
   `sw_changes_list` to find the original change before retrying. An eligible file change has a
   backup undo route through `sw_undo_change`, with a separate confirmation.
+- **Heed `sw_status.health`.** `restart_recommended` means SolidWorks showed a dialog known to leave it
+  unusable, failed inside a call (`sw_faulted`) or crashed: make no further changes and tell the user to
+  save their work and restart it. Before reporting a change finished, run `Health()` in `sw_query` for
+  documents left in sketch edit, rolled back or with rebuild errors, hidden ones included.

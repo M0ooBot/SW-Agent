@@ -110,7 +110,7 @@ public sealed class HeldCallTests
         await using var client = await bridge.ConnectAsync();
         var supervisor = bridge.Host.Supervisor;
         windows.Dialog(Pid, "System Options - General"); // the user's Tools > Options
-        await Until(() => supervisor.Snapshot().UserDialog == "System Options - General", "the user's dialog");
+        await Until(() => supervisor.Snapshot().UserDialog?.Title == "System Options - General", "the user's dialog");
         var (status, _) = await client.CallAsync("sw_status");
         Assert.Equal("attached", status["connection"]!.GetValue<string>());
         Assert.Equal("System Options - General", status["userDialog"]!["title"]!.GetValue<string>());
@@ -333,7 +333,7 @@ public sealed class HeldCallTests
             await using var client = await bridge.ConnectAsync();
             var supervisor = bridge.Host.Supervisor;
             windows.Dialog(Pid, "System Options - General"); // the user's; the job works outside COM
-            await Until(() => supervisor.Snapshot().UserDialog == "System Options - General", "the user's dialog");
+            await Until(() => supervisor.Snapshot().UserDialog?.Title == "System Options - General", "the user's dialog");
 
             var (pending, _) = await client.CallAsync("test_sleep", new { seconds = 60 });
             await Until(() => supervisor.Snapshot().RunningJob is not null, "the job to run");

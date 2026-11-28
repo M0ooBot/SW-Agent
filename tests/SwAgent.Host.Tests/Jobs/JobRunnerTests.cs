@@ -153,6 +153,59 @@ public sealed class JobRunnerTests : IDisposable
     }
 
     [Fact]
+    public async Task A_fault_inside_solidworks_is_sw_faulted_and_the_connection_stays()
+    {
+        // Issue #12: RPC_E_SERVERFAULT means SolidWorks failed inside the call and still runs; it must not look lost.
+        var instance = FakeFinder.Instance();
+        _finder.Next(instance);
+        await _sta.RunAsync(_connection.TryAttach).WaitAsync(Generous, Ct);
+
+        var result = await Run(Tool("serverfault", new { }), Ct);
+        await _sta.RunAsync(() => { }).WaitAsync(Generous, Ct);
+
+        Assert.Equal(ErrorCode.SwFaulted, result.Error?.Code);
+        Assert.Contains("restart SolidWorks", result.Error?.Message, StringComparison.Ordinal);
+        Assert.Equal(ConnectionState.Attached, _connection.State);
+    }
+
+    [Fact]
+    public async Task A_fault_caught_inside_a_job_that_succeeds_reaches_the_bridge_as_a_warning_finding()
+    {
+        _finder.Next(FakeFinder.Instance());
+        await _sta.RunAsync(_connection.TryAttach).WaitAsync(Generous, Ct);
+
+        var result = await Run(Tool("swallowedfault", new { }), Ct);
+        var clean = await Run(Tool("probe", new { path = @"C:\Work\a.SLDPRT" }), Ct); // the next job starts clean
+
+        Assert.True(result.Ok);
+        var finding = Assert.Single(result.Findings!, f => f.Kind == JobFinding.ServerFaultCaught); // a warning, not a restart
+        Assert.Contains("0x80010105", finding.Detail, StringComparison.Ordinal);
+        Assert.DoesNotContain(result.Findings!, f => f.Kind == JobFinding.ServerFault);
+        Assert.DoesNotContain(clean.Findings ?? [], f => f.Kind is JobFinding.ServerFault or JobFinding.ServerFaultCaught);
+        Assert.Equal(ConnectionState.Attached, _connection.State);
+    }
+
+    [Theory]
+    [InlineData(ErrorCode.PreflightFailed, true, true, JobFinding.ServerFault)] // the job failed of it under its own code
+    [InlineData(ErrorCode.VerifyFailed, true, true, JobFinding.ServerFault)]
+    [InlineData(ErrorCode.VerifyIncomplete, false, true, JobFinding.ServerFaultCaught)] // caught where the failure was not classified
+    [InlineData(null, false, true, JobFinding.ServerFaultCaught)] // a job that succeeded
+    [InlineData(null, true, true, JobFinding.ServerFaultCaught)]
+    [InlineData(ErrorCode.SwFaulted, true, true, null)] // the code already says so
+    [InlineData(ErrorCode.SwLost, true, true, null)] // gone, not faulted
+    [InlineData(ErrorCode.PreflightFailed, false, false, null)]
+    public void A_fault_the_result_does_not_carry_becomes_one_finding(ErrorCode? code, bool failedOfFault, bool sawFault, string? kind)
+    {
+        var findings = new List<JobFinding>();
+        var result = code is { } failed
+            ? ResultMessage.Failure(JobId.New(), new JobError(failed, "x"), JobTiming.Zero)
+            : ResultMessage.Success(JobId.New(), JsonSerializer.SerializeToElement(1), JobTiming.Zero);
+        Assert.Same(result, JobRunner.WithServerFault(result, findings, failedOfFault, sawFault));
+        JobRunner.WithServerFault(result, findings, failedOfFault, sawFault);
+        Assert.Equal(kind is null ? Array.Empty<string>() : [kind], findings.Select(f => f.Kind)); // once
+    }
+
+    [Fact]
     public async Task A_disconnect_in_the_final_stamp_retains_the_read_error_and_releases_the_connection()
     {
         var reads = 0;
@@ -259,6 +312,18 @@ public sealed class JobRunnerTests : IDisposable
             new FakeTool("big", false, (_, _) => ReadTools.Table("big", ["name"], Enumerable.Range(0, 5_000).Select(i => new JsonArray("Feature" + i)), 5_000)),
             new FakeTool("references", true, (payload, _) => new JsonObject { ["summary"] = Kit.Read.References(SwPath.FromString(payload.GetProperty("path").GetString()!)).Count }),
             new FakeTool("disconnect", true, (_, _) => throw Marshal.GetExceptionForHR(unchecked((int)0x80010108))!), // RPC_E_DISCONNECTED
+            new FakeTool("serverfault", true, (_, _) => throw Marshal.GetExceptionForHR(unchecked((int)0x80010105))!), // RPC_E_SERVERFAULT
+            new FakeTool("swallowedfault", true, (_, _) =>
+            {
+                try
+                {
+                    throw Marshal.GetExceptionForHR(unchecked((int)0x80010105))!;
+                }
+                catch (COMException error) when (!ComErrors.IsDisconnect(error)) // as the worker's best-effort cleanups catch
+                {
+                    return new JsonObject { ["summary"] = "carried on" };
+                }
+            }),
         }.ToDictionary(t => t.Name);
         var states = new InstanceStateProvider(_dataRoot, _log, TimeProvider.System);
         var runner = new JobRunner(new JobRunnerServices(_sta, _connection, states.For, tools, _log, TimeProvider.System, _dataRoot, m =>

@@ -331,7 +331,20 @@ public sealed record ResultMessage(
 /// <param name="Kind">The stable outcome name.</param>
 /// <param name="Path">The affected Windows document path, if saved.</param>
 /// <param name="Detail">What the worker observed.</param>
-public sealed record JobFinding(string Kind, string Path, string Detail);
+public sealed record JobFinding(string Kind, string Path, string Detail)
+{
+    /// <summary>
+    /// The kind of the finding a job carries when SolidWorks failed inside one of its calls (RPC_E_SERVERFAULT) and the
+    /// job reported another code: the bridge marks that SolidWorks as needing a restart (issue #12).
+    /// </summary>
+    public const string ServerFault = "solidWorksFaulted";
+
+    /// <summary>
+    /// The kind of the finding a job carries when SolidWorks failed inside one of its calls (RPC_E_SERVERFAULT) and the job
+    /// caught it and carried on: the bridge keeps a warning, not a restart (issue #12).
+    /// </summary>
+    public const string ServerFaultCaught = "solidWorksFaultCaught";
+}
 
 /// <summary>A job's error: a D§10.5 code and a message for the agent.</summary>
 /// <param name="Code">The code.</param>

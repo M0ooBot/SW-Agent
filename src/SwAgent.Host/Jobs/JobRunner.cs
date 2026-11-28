@@ -104,6 +104,9 @@ internal sealed partial class JobRunner(JobRunnerServices services)
 {
     private const string NoSolidWorks = "No usable SolidWorks (2024 or newer) is running. Ask the user to start it.";
 
+    private int _faultsFailing; // RPC_E_SERVERFAULTs this job's failure was classified from (Lost); a runner serves one job
+    private int _faultsSeen; // RPC_E_SERVERFAULTs any COM check saw in this job's STA work, caught and carried on past included
+
     /// <summary>Why a job is refused while a replay owns SolidWorks.</summary>
     internal const string ReplayRunningMessage = "The worker is setting SolidWorks back after an earlier stopped call; try again in a moment.";
 
@@ -166,7 +169,33 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                 () => ExecuteWriteRecovery(run, cancel, preview: true)).ConfigureAwait(false),
             _ => await RunOnStaAsync(run, total, () => ExecuteTool(run, findings, cancel)).ConfigureAwait(false),
         };
+        result = WithServerFault(result, findings, Volatile.Read(ref _faultsFailing) > 0, Volatile.Read(ref _faultsSeen) > 0);
         return findings.Count > 0 ? result with { Findings = findings } : result;
+    }
+
+    /// <summary>
+    /// Issue #12: a job that failed of a call SolidWorks failed inside (RPC_E_SERVERFAULT) but reported it under its own
+    /// code (a write's preflight_failed or verify_failed; the bridge's change records depend on those codes, so they stay)
+    /// gets a <see cref="JobFinding.ServerFault"/> finding: the bridge marks that SolidWorks as needing a restart, as
+    /// <c>sw_faulted</c> does. A fault the job caught and carried on past (a best-effort probe, a cleanup) gets a
+    /// <see cref="JobFinding.ServerFaultCaught"/> finding instead: a warning, not a restart.
+    /// </summary>
+    /// <param name="result">The job's result.</param>
+    /// <param name="findings">The job's findings, added to.</param>
+    /// <param name="failedOfFault">Whether a site that classified the job's failure saw a fault (<c>Lost</c>).</param>
+    /// <param name="sawFault">Whether any COM check in the job's work saw one (<see cref="ComErrors.CountServerFaults"/>).</param>
+    /// <returns>The result, unchanged.</returns>
+    internal static ResultMessage WithServerFault(ResultMessage result, List<JobFinding> findings, bool failedOfFault, bool sawFault)
+    {
+        ArgumentNullException.ThrowIfNull(result);
+        ArgumentNullException.ThrowIfNull(findings);
+        if (result.Error?.Code is ErrorCode.SwFaulted or ErrorCode.SwLost || findings.Exists(f => f.Kind is JobFinding.ServerFault or JobFinding.ServerFaultCaught))
+            return result;
+        if (failedOfFault && result.Error is not null)
+            findings.Add(new JobFinding(JobFinding.ServerFault, "", JobErrors.ServerFaultMessage));
+        else if (failedOfFault || sawFault)
+            findings.Add(new JobFinding(JobFinding.ServerFaultCaught, "", JobErrors.ServerFaultCaughtMessage));
+        return result;
     }
 
     private Outcome ExecutePackageDryRunPreflight(RunMessage run, CancellationToken cancel)
@@ -1985,8 +2014,15 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         cancel,
         instance?.App is ISldWorks stampApp ? new CheapReadStamp(() => ReadSessionStamp.Capture(stampApp), findings) : null);
 
-    private bool Lost(AttachedInstance? instance, Exception ex) =>
-        instance is not null && (ComErrors.IsDisconnect(ex) || !ReferenceEquals(services.Connection.Instance, instance));
+    private bool Lost(AttachedInstance? instance, Exception ex)
+    {
+        // Every job catch site asks this, on the STA or after it: a fault is noted even when the site reports another code.
+        if (ComErrors.IsServerFault(ex))
+            Interlocked.Increment(ref _faultsFailing);
+        return instance is not null && (ComErrors.IsDisconnect(ex) || !ReferenceEquals(services.Connection.Instance, instance));
+    }
+
+    private void NoteServerFault() => Interlocked.Increment(ref _faultsSeen);
 
     private async Task<Outcome> OnStaAsync(RunMessage run, Func<Outcome> execute)
     {
@@ -1999,6 +2035,7 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                 if (run.ReportExecutionStart)
                     services.Send(new RunStartedMessage(run.JobId));
                 using var measurements = new KitMeasurements();
+                using var faults = ComErrors.CountServerFaults(NoteServerFault); // faults caught anywhere in the job's STA work
                 var outcome = execute();
                 return outcome with { SlowMember = measurements.SlowMember, SlowMemberMs = measurements.SlowMemberMs };
             }).ConfigureAwait(false);

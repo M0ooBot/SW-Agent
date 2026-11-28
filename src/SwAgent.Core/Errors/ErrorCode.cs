@@ -101,6 +101,13 @@ public enum ErrorCode
     /// <summary>Unknown id, entry, script or member.</summary>
     [JsonStringEnumMemberName("not_found")]
     NotFound,
+
+    /// <summary>
+    /// Appended last: the compile server's protocol carries codes as numbers (CompileProtocol). SolidWorks failed inside the call (RPC_E_SERVERFAULT, 0x80010105) and keeps running, possibly damaged: not a lost
+    /// SolidWorks. The bridge marks that SolidWorks as needing a restart (<c>sw_status.health</c>).
+    /// </summary>
+    [JsonStringEnumMemberName("sw_faulted")]
+    SwFaulted,
 }
 
 /// <summary>Wire names of <see cref="ErrorCode"/>.</summary>
@@ -133,6 +140,7 @@ public static class ErrorCodes
         ErrorCode.InvalidArgument => "invalid_argument",
         ErrorCode.NotOwner => "not_owner",
         ErrorCode.NotFound => "not_found",
+        ErrorCode.SwFaulted => "sw_faulted",
         _ => throw new ArgumentOutOfRangeException(nameof(code), code, "Unknown error code."),
     };
 

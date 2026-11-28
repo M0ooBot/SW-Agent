@@ -67,7 +67,7 @@ internal sealed class BridgeHost : IAsyncDisposable
         var cut = new ResultCut(_dataRoot.ResultsDir, config.Drives);
         Settings = new BridgeSettings(_dataRoot.SettingsJsonPath, _log);
         _dialogReader = new DialogReader(config.DialogText, config.Time, _log);
-        var watching = new SlotWatching(config.Windows, _dialogReader);
+        var watching = new SlotWatching(config.Windows, _dialogReader, config.AppEvents);
         Slots = new BridgeSlots([.. SlotConfigs(config).Select(slot => new InstanceSlot(
             slot, _dataRoot, _job, _log, config.Time, cut, config.Drives, config.Scheduler, Settings, config.IsRunning, watching))], _log);
         if (config.StudyExecutable is { } studyExecutable)
@@ -83,7 +83,7 @@ internal sealed class BridgeHost : IAsyncDisposable
                     var study = new SlotConfig(SlotId.Study, config.Supervisor with { Launch = launch },
                         AllowedOnly: [instance], PinRefused: "The study slot has a fixed owned process generation.");
                     var slot = new InstanceSlot(study, _dataRoot, job, _log, config.Time, cut, config.Drives, config.Scheduler,
-                        Settings, config.IsRunning, new SlotWatching(new Win32WindowSource(desktop), _dialogReader));
+                        Settings, config.IsRunning, new SlotWatching(new Win32WindowSource(desktop), _dialogReader, config.AppEvents));
                     slot.Supervisor.Changed += ObserveChanged;
                     slot.Scheduler.Changed += ObserveChanged;
                     slot.Scheduler.WorkerCompleted += ObserveStudyCompletion;
@@ -766,6 +766,9 @@ internal sealed record BridgeConfig(
 
     /// <summary>What reads a dialog's text on the dialog reader thread (SPEC/02 §5.2); tests give a fake.</summary>
     public IDialogTextReader DialogText { get; init; } = new Win32DialogTextReader();
+
+    /// <summary>Where the slots' watchdogs read SolidWorks crash and hang reports (issue #12); tests give recorded ones or none (null).</summary>
+    public IAppEventSource? AppEvents { get; init; } = new WindowsAppEventSource();
 
     /// <summary>Whether a process with that id and start time runs (null: cannot tell): the pin and in-flight checks.</summary>
     public Func<int, DateTimeOffset, bool?> IsRunning { get; init; } = ProcessIdentity.IsRunning;

@@ -13,7 +13,7 @@ public sealed class ErrorCodeTests
         "bridge_unavailable", "bridge_restarted", "sw_not_running", "sw_lost", "sw_busy", "sw_rejected",
         "sw_modal_dialog", "user_busy", "write_busy", "preflight_failed", "not_confirmed", "cancelled",
         "timeout", "verify_failed", "verify_incomplete", "stale_change", "compile_error", "rejected_symbol",
-        "query_failed", "invalid_argument", "not_owner", "not_found",
+        "query_failed", "invalid_argument", "not_owner", "not_found", "sw_faulted",
     ];
 
     [Fact]

@@ -67,7 +67,7 @@ internal sealed class QueryResultWalker
     /// <summary>The records <c>Kit.Read</c> returns (SPEC/01 §8.1).</summary>
     private static readonly HashSet<Type> KitRecords =
     [
-        typeof(DocInfo), typeof(RefInfo), typeof(FeatureInfo), typeof(PropInfo), typeof(ConfigInfo),
+        typeof(DocInfo), typeof(DocHealthInfo), typeof(RebuildIssueInfo), typeof(RefInfo), typeof(FeatureInfo), typeof(PropInfo), typeof(ConfigInfo),
         typeof(MassPropertiesInfo), typeof(BoundingBoxInfo), typeof(PointMetres),
         typeof(Direction3), typeof(FaceAxis), typeof(FaceQuery), typeof(FaceGeometryInfo), typeof(BodyFaceInfo),
         typeof(CylindricalFaceInfo), typeof(PlanarFaceInfo), typeof(FaceSurfaceCount),

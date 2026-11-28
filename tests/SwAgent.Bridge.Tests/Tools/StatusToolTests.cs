@@ -158,7 +158,7 @@ public sealed class StatusToolTests
     [Fact]
     public void A_dialog_the_user_opened_and_a_hung_window_are_reported_and_change_nothing_else()
     {
-        var snapshot = Snapshot(BridgeState.Ready, ConnectionState.Attached, new StateMessage(ConnectionState.Attached, 4242, When, "34.0.0")) with { UserDialog = "System Options - General", NotResponding = true };
+        var snapshot = Snapshot(BridgeState.Ready, ConnectionState.Attached, new StateMessage(ConnectionState.Attached, 4242, When, "34.0.0")) with { UserDialog = new SeenDialog(0x2001, "System Options - General", null, When), NotResponding = true };
 
         var json = StatusTool.Answer(snapshot, null, CallerInfo.Windows, Versions, Knowledge, null).ToJson();
 
@@ -169,6 +169,84 @@ public sealed class StatusToolTests
         var summary = json["summary"]!.GetValue<string>();
         Assert.Contains("The user has a SolidWorks dialog open (“System Options - General”)", summary, StringComparison.Ordinal);
         Assert.Contains("main window is not responding", summary, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Health_is_ok_with_no_warnings_until_something_is_seen()
+    {
+        var json = StatusTool.Answer(Snapshot(BridgeState.Ready, ConnectionState.NoSolidWorks), null, CallerInfo.Windows, Versions, Knowledge, null).ToJson();
+        Assert.Equal("ok", json["health"]!["state"]!.GetValue<string>());
+        Assert.Null(json["health"]!["pid"]);
+        Assert.Empty(json["health"]!["warnings"]!.AsArray());
+    }
+
+    [Fact]
+    public void A_dialog_that_says_solidworks_is_unusable_is_not_called_harmless()
+    {
+        const string text = "One of the components of this assembly is in rollback state. The assembly is inaccessible now.";
+        var dialog = new SeenDialog(0x2001, "SOLIDWORKS", text, When);
+        var history = new HealthHistory();
+        history.Attach(new InstanceRef(4242, When), When);
+        history.Observe(new WatchdogReport(dialog, false, When, 4242));
+        var snapshot = Snapshot(BridgeState.Ready, ConnectionState.Attached, new StateMessage(ConnectionState.Attached, 4242, When, "32.5.0"))
+            with { UserDialog = dialog, Health = history.Report(When.AddSeconds(5)) };
+
+        var json = StatusTool.Answer(snapshot, null, CallerInfo.Windows, Versions, Knowledge, null).ToJson();
+
+        Assert.Equal(("SOLIDWORKS", text), (json["userDialog"]!["title"]!.GetValue<string>(), json["userDialog"]!["text"]!.GetValue<string>()));
+        Assert.Equal(When, DateTimeOffset.Parse(json["userDialog"]!["since"]!.GetValue<string>(), System.Globalization.CultureInfo.InvariantCulture));
+        var summary = json["summary"]!.GetValue<string>();
+        Assert.Contains($"SolidWorks shows “SOLIDWORKS” (“{text}”): a component of the open assembly is locked in rollback state", summary, StringComparison.Ordinal);
+        Assert.DoesNotContain("reads of open documents go on", summary, StringComparison.Ordinal);
+        Assert.DoesNotContain("Health:", summary, StringComparison.Ordinal); // said once, by the dialog
+        Assert.Equal("restart_recommended", json["health"]!["state"]!.GetValue<string>());
+        var warning = Assert.Single(json["health"]!["warnings"]!.AsArray())!;
+        Assert.Equal(("dialog", "assembly-rollback-lock", 4242), (warning["kind"]!.GetValue<string>(), warning["pattern"]!.GetValue<string>(), warning["pid"]!.GetValue<int>()));
+        Assert.Null(warning["until"]); // only hangs carry their end
+    }
+
+    [Fact]
+    public void The_summary_speaks_of_health_only_for_the_attached_solidworks()
+    {
+        var history = new HealthHistory();
+        var instance = new InstanceRef(4242, When);
+        history.RecordFault(instance, When.AddMinutes(1), "j_1");
+        var attached = new StateMessage(ConnectionState.Attached, 4242, When, "34.0.0");
+
+        var faulted = StatusTool.Answer(Snapshot(BridgeState.Ready, ConnectionState.Attached, attached) with { Health = history.Report(When.AddMinutes(2)) },
+            null, CallerInfo.Windows, Versions, Knowledge, null).ToJson();
+        Assert.Contains("Health: restart recommended: SolidWorks failed inside a call of SW-Agent job j_1", faulted["summary"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.Equal(4242, faulted["health"]!["pid"]!.GetValue<int>());
+        Assert.True(faulted["health"]!["attached"]!.GetValue<bool>());
+
+        // The history is about a SolidWorks no longer attached (it exited): the field says so, the summary does not.
+        var gone = StatusTool.Answer(Snapshot(BridgeState.Ready, ConnectionState.NoSolidWorks) with { Health = history.Report(When.AddMinutes(2)) },
+            null, CallerInfo.Windows, Versions, Knowledge, null).ToJson();
+        Assert.DoesNotContain("Health:", gone["summary"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.Equal("restart_recommended", gone["health"]!["state"]!.GetValue<string>());
+        Assert.False(gone["health"]!["attached"]!.GetValue<bool>()); // agents must not ask for a restart of a closed SolidWorks
+    }
+
+    [Fact]
+    public void Hang_windows_are_counted_with_the_last_one_and_an_ongoing_one_runs_to_now()
+    {
+        var history = new HealthHistory();
+        history.Attach(new InstanceRef(4242, When), When);
+        history.Observe(new WatchdogReport(null, true, When, 4242));
+        history.Observe(new WatchdogReport(null, false, When.AddSeconds(6), 4242));
+        history.Observe(new WatchdogReport(null, true, When.AddMinutes(1), 4242));
+        var snapshot = Snapshot(BridgeState.Ready, ConnectionState.Attached, new StateMessage(ConnectionState.Attached, 4242, When, "34.0.0"))
+            with { Health = history.Report(When.AddMinutes(1).AddSeconds(12)), NotResponding = true };
+
+        var json = StatusTool.Answer(snapshot, null, CallerInfo.Windows, Versions, Knowledge, null).ToJson();
+
+        Assert.Equal("warning", json["health"]!["state"]!.GetValue<string>());
+        var hangs = json["health"]!["warnings"]!.AsArray();
+        Assert.Equal((6L, false), (hangs[0]!["seconds"]!.GetValue<long>(), hangs[0]!["ongoing"]!.GetValue<bool>()));
+        Assert.Equal((12L, true), (hangs[1]!["seconds"]!.GetValue<long>(), hangs[1]!["ongoing"]!.GetValue<bool>()));
+        Assert.Null(hangs[1]!["until"]);
+        Assert.Contains("Health: SolidWorks stopped responding 2 times lately (last at 2026-11-18T09:01:00.0000000+00:00, still, for 12 s so far).",
+            json["summary"]!.GetValue<string>(), StringComparison.Ordinal);
     }
 
     [Fact]

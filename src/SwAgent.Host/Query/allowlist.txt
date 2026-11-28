@@ -22,6 +22,8 @@
 # Only Kit.Read, not T:SwAgent.Kit: that would also allow every type nested in Kit, writes included.
 T:SwAgent.Kit.Read
 T:SwAgent.DocInfo
+T:SwAgent.DocHealthInfo
+T:SwAgent.RebuildIssueInfo
 T:SwAgent.RefInfo
 T:SwAgent.FeatureInfo
 T:SwAgent.PropInfo
