@@ -168,6 +168,22 @@ public sealed class JobRunnerTests : IDisposable
         Assert.Equal(ConnectionState.Attached, _connection.State);
     }
 
+    [Fact]
+    public async Task A_fault_swallowed_inside_a_job_still_reaches_the_bridge_as_a_finding()
+    {
+        _finder.Next(FakeFinder.Instance());
+        await _sta.RunAsync(_connection.TryAttach).WaitAsync(Generous, Ct);
+
+        var result = await Run(Tool("swallowedfault", new { }), Ct);
+        var clean = await Run(Tool("probe", new { path = @"C:\Work\a.SLDPRT" }), Ct); // the next job starts clean
+
+        Assert.True(result.Ok);
+        var finding = Assert.Single(result.Findings!, f => f.Kind == JobFinding.ServerFault);
+        Assert.Contains("0x80010105", finding.Detail, StringComparison.Ordinal);
+        Assert.DoesNotContain(clean.Findings ?? [], f => f.Kind == JobFinding.ServerFault);
+        Assert.Equal(ConnectionState.Attached, _connection.State);
+    }
+
     [Theory]
     [InlineData(ErrorCode.PreflightFailed, true, true)]
     [InlineData(ErrorCode.VerifyIncomplete, true, true)]
@@ -292,6 +308,17 @@ public sealed class JobRunnerTests : IDisposable
             new FakeTool("references", true, (payload, _) => new JsonObject { ["summary"] = Kit.Read.References(SwPath.FromString(payload.GetProperty("path").GetString()!)).Count }),
             new FakeTool("disconnect", true, (_, _) => throw Marshal.GetExceptionForHR(unchecked((int)0x80010108))!), // RPC_E_DISCONNECTED
             new FakeTool("serverfault", true, (_, _) => throw Marshal.GetExceptionForHR(unchecked((int)0x80010105))!), // RPC_E_SERVERFAULT
+            new FakeTool("swallowedfault", true, (_, _) =>
+            {
+                try
+                {
+                    throw Marshal.GetExceptionForHR(unchecked((int)0x80010105))!;
+                }
+                catch (COMException error) when (!ComErrors.IsDisconnect(error)) // as the worker's best-effort cleanups catch
+                {
+                    return new JsonObject { ["summary"] = "carried on" };
+                }
+            }),
         }.ToDictionary(t => t.Name);
         var states = new InstanceStateProvider(_dataRoot, _log, TimeProvider.System);
         var runner = new JobRunner(new JobRunnerServices(_sta, _connection, states.For, tools, _log, TimeProvider.System, _dataRoot, m =>

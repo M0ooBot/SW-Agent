@@ -89,13 +89,20 @@ internal sealed class HealthHistory
     public const int Capacity = 20;
 
     /// <summary>
+    /// A recorded dialog's window seen again within this long after it went is the same dialog (one missed watchdog poll,
+    /// or the hold moving to a child box, restarts its <see cref="SeenDialog.Since"/>); later, a reused handle is a new one.
+    /// </summary>
+    public static readonly TimeSpan DialogGap = TimeSpan.FromMinutes(1);
+
+    /// <summary>
     /// How long a finished hang counts toward <see cref="HealthState.Warning"/>: long rebuilds trip the hung-window test
     /// routinely, so an old one stays in the list as history but no longer colours the state.
     /// </summary>
     public static readonly TimeSpan RecentHangs = TimeSpan.FromMinutes(15);
 
     private readonly List<HealthWarning> _warnings = [];
-    private readonly HashSet<(nint Hwnd, DateTimeOffset Since)> _dialogs = []; // a window handle can be reused by a later dialog
+    private readonly Dictionary<nint, DateTimeOffset> _dialogs = []; // recorded dialogs' windows: when last seen up (or when they went)
+    private nint? _shownDialog; // the recorded dialog the last report showed
     private readonly HashSet<long> _events = [];
     private InstanceRef? _instance;
 
@@ -114,6 +121,7 @@ internal sealed class HealthHistory
         _instance = instance;
         _warnings.Clear();
         _dialogs.Clear();
+        _shownDialog = null;
         _events.Clear();
         return cleared;
     }
@@ -149,15 +157,26 @@ internal sealed class HealthHistory
             changed.Add(Add(new HealthWarning(HealthKind.Hang, report.AsOf, report.Pid!.Value,
                 "SolidWorks' main window is not responding (a long rebuild does this too).")));
         }
-        if (report.Dialog is { Text: { } text } shown && _dialogs.Contains((shown.Hwnd, shown.Since))
-            && _warnings.FindIndex(w => w.Kind == HealthKind.Dialog && w.Hwnd == shown.Hwnd && w.At == shown.Since && w.Text is null) is var untold and >= 0)
+        var dialog = report.Dialog;
+        if (_shownDialog is { } shownBefore && dialog?.Hwnd != shownBefore)
+            _dialogs[shownBefore] = report.AsOf; // it went now
+        var known = dialog is not null && _dialogs.TryGetValue(dialog.Hwnd, out var lastSeen)
+            && (dialog.Hwnd == _shownDialog || report.AsOf - lastSeen <= DialogGap);
+        _shownDialog = known ? dialog!.Hwnd : null;
+        if (known)
         {
-            _warnings[untold] = _warnings[untold] with { Text = text }; // matched on its title before the reader had its text
-            changed.Add(_warnings[untold]);
+            _dialogs[dialog!.Hwnd] = report.AsOf;
+            if (dialog.Text is { } text && _warnings.FindLastIndex(w => w.Kind == HealthKind.Dialog && w.Hwnd == dialog.Hwnd) is var entry and >= 0
+                && _warnings[entry].Text is null)
+            {
+                _warnings[entry] = _warnings[entry] with { Text = text }; // matched on its title before the reader had its text
+                changed.Add(_warnings[entry]);
+            }
         }
-        if (report.Dialog is { } dialog && !_dialogs.Contains((dialog.Hwnd, dialog.Since)) && UnusableDialogs.Match(dialog.Title, dialog.Text) is { } pattern)
+        else if (dialog is not null && UnusableDialogs.Match(dialog.Title, dialog.Text) is { } pattern)
         {
-            _dialogs.Add((dialog.Hwnd, dialog.Since));
+            _dialogs[dialog.Hwnd] = report.AsOf;
+            _shownDialog = dialog.Hwnd;
             changed.Add(Add(new HealthWarning(HealthKind.Dialog, dialog.Since, report.Pid!.Value,
                 $"SolidWorks showed “{dialog.Title}”: {pattern.Meaning}.")
             {

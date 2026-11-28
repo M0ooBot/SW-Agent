@@ -255,6 +255,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
     private Heartbeat? _heartbeat; // the running job's last
     private WatchdogReport _watch;
     private readonly HealthHistory _health = new(); // issue #12: what the watchdog and job results said about this SolidWorks
+    private (JobId Job, InstanceRef Instance)? _jobRanOn; // the SolidWorks attached when the last job was sent, for its fault
     private bool _heldReported;
     private (nint Hwnd, DateTimeOffset Since)? _holdAnnounced;
     private JobId? _deadlineKill; // a kill decided for this job (§5.1 row 11) until the worker ends
@@ -713,6 +714,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             _heartbeat = null;
             _deadlineKill = null;
             attached = _connection is { State: ConnectionState.Attached, SwPid: { } pid, SwStart: { } start } ? new InstanceRef(pid, start) : null;
+            _jobRanOn = attached is null ? null : (run.JobId, attached);
             if (attached is not null && _inflight is not null)
                 _markerJob = run.JobId;
             _runSent = (run.JobId, sent);
@@ -1521,9 +1523,10 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
 
     private void Tell(string line) => Raise(Notice, line, "notice");
 
-    // The SolidWorks a job's result is about: the attached one, else the last one attached.
-    private InstanceRef? FaultedInstanceLocked() =>
-        _connection is { State: ConnectionState.Attached, SwPid: { } pid, SwStart: { } start } ? new InstanceRef(pid, start)
+    // The SolidWorks a job's result is about: the one attached when it was sent; else the attached one, else the last one.
+    private InstanceRef? FaultedInstanceLocked(JobId job) =>
+        _jobRanOn is { } ran && ran.Job == job ? ran.Instance
+        : _connection is { State: ConnectionState.Attached, SwPid: { } pid, SwStart: { } start } ? new InstanceRef(pid, start)
         : _lastAttached is { } last ? new InstanceRef(last.Pid, last.Start)
         : null;
 
@@ -1692,7 +1695,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                     // Issue #12: SolidWorks failed inside the job's call and kept running. Sticky for this SolidWorks.
                     if (result.Error is { Code: ErrorCode.SwFaulted } || result.Findings?.Any(f => f.Kind == JobFinding.ServerFault) == true)
                     {
-                        fault = FaultedInstanceLocked() is { } faulted ? _health.RecordFault(faulted, _time.GetUtcNow(), result.JobId.Value) : null;
+                        fault = FaultedInstanceLocked(result.JobId) is { } faulted ? _health.RecordFault(faulted, _time.GetUtcNow(), result.JobId.Value) : null;
                         faultUnrecorded = fault is null;
                     }
                     jobCompleted = _jobInFlight == result.JobId;

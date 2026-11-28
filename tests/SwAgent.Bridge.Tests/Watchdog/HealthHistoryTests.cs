@@ -168,13 +168,20 @@ public sealed class HealthHistoryTests
     }
 
     [Fact]
-    public void A_window_handle_reused_by_a_later_dialog_is_a_new_entry()
+    public void A_window_handle_reused_by_a_later_dialog_is_a_new_entry_but_a_missed_poll_is_not()
     {
         var history = Attached();
         Assert.Single(history.Observe(Seen(T0, dialog: Rollback(T0))));
-        history.Observe(Seen(T0.AddSeconds(5)));
-        Assert.Single(history.Observe(Seen(T0.AddMinutes(1), dialog: Rollback(T0.AddMinutes(1)))));
-        Assert.Equal(2, history.Report(T0.AddMinutes(2)).Warnings.Count);
+        history.Observe(Seen(T0.AddMinutes(10), hung: true, dialog: Rollback(T0))); // still up, long after
+        history.Observe(Seen(T0.AddMinutes(10).AddSeconds(1), dialog: Rollback(T0)));
+        Assert.Empty(history.Observe(Seen(T0.AddMinutes(11)))); // one poll missed it
+        Assert.Empty(history.Observe(Seen(T0.AddMinutes(11).AddSeconds(1), dialog: Rollback(T0.AddMinutes(11).AddSeconds(1))))); // its since restarted
+        Assert.Single(history.Report(T0.AddMinutes(12)).Warnings, w => w.Kind == HealthKind.Dialog);
+
+        history.Observe(Seen(T0.AddMinutes(12)));
+        var later = T0.AddMinutes(12) + HealthHistory.DialogGap + TimeSpan.FromSeconds(1);
+        Assert.Single(history.Observe(Seen(later, dialog: Rollback(later)))); // the handle reused by a new box
+        Assert.Equal(2, history.Report(later).Warnings.Count(w => w.Kind == HealthKind.Dialog));
     }
 
     [Fact]

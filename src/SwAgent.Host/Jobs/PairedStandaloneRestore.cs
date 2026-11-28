@@ -5,6 +5,7 @@ using SwAgent.Core.Paths;
 using SwAgent.Host.Documents;
 using SwAgent.Internal;
 using SwAgent.Win32.Files;
+using SwAgent.Host.Connection;
 
 namespace SwAgent.Host.Jobs;
 
@@ -230,7 +231,11 @@ internal static class PairedStandaloneRestore
         PathIdentity.Comparer.Equals(current.Path, prior.Path) && current.Dimension == prior.Dimension &&
         current.Disk == prior.Disk && current.SavedModel == prior.SavedModel;
 
-    internal static bool IsObservedFailure(Exception error) => error is IOException or COMException or
-        InvalidComObjectException or InvalidOperationException or OperationCanceledException or System.ComponentModel.Win32Exception or
-        System.Reflection.TargetInvocationException;
+    internal static bool IsObservedFailure(Exception error)
+    {
+        ComErrors.NoteServerFault(error); // issue #12: a fault caught here still marks the job
+        return error is IOException or COMException or
+            InvalidComObjectException or InvalidOperationException or OperationCanceledException or System.ComponentModel.Win32Exception or
+            System.Reflection.TargetInvocationException;
+    }
 }
