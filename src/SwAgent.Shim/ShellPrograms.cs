@@ -154,9 +154,8 @@ internal static class ShellPrograms
         {
             "sed" => !args.Exists(IsSedInPlace),
             "find" => !args.Exists(FindActions.Contains),
-            // git grep -O runs a pager command on the matching files.
             "git" => GitSubcommand(args) is { } subcommand && GitTextSubcommands.Contains(subcommand) &&
-                !(subcommand == "grep" && args.Exists(arg => arg.StartsWith("-O", StringComparison.Ordinal) || arg.StartsWith("--open-files-in-pager", StringComparison.Ordinal))),
+                !(subcommand == "grep" && args.Exists(IsGitGrepPager)),
             _ => true,
         };
     }
@@ -165,6 +164,12 @@ internal static class ShellPrograms
     private static bool IsSedInPlace(string arg) =>
         arg.StartsWith("--in-place", StringComparison.Ordinal) ||
         (arg.Length > 1 && arg[0] == '-' && arg[1] != '-' && arg.AsSpan(1).TrimStart("nEsrzub").StartsWith("i"));
+
+    // git grep -O / --open-files-in-pager runs a command on the matching files. git takes abbreviated long
+    // options (--open) and bundled short ones (-iOcmd), so any such spelling counts.
+    private static bool IsGitGrepPager(string arg) =>
+        (arg.Length > 3 && arg.StartsWith("--o", StringComparison.Ordinal) && "--open-files-in-pager".StartsWith(arg.Split('=')[0], StringComparison.Ordinal)) ||
+        (arg.Length > 1 && arg[0] == '-' && arg[1] != '-' && arg.Contains('O', StringComparison.Ordinal));
 
     // The git subcommand after global options (-C <path>, --no-pager, --git-dir=…); null when there is
     // none, or when the options set configuration (-c core.pager=…, --config-env, --exec-path), which can run any command.

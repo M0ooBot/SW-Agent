@@ -137,6 +137,9 @@ public sealed class ShellCommandTests
     [InlineData("git bisect run python edit.py", false)]
     [InlineData("git rebase -x 'python edit.py' main", false)]
     [InlineData("git grep -O'python -c x' GetActiveObject", false)]
+    [InlineData("git grep --open=python GetActiveObject", false)]
+    [InlineData("git grep -iOpython GetActiveObject", false)]
+    [InlineData("git grep -n --heading GetActiveObject", true)]
     [InlineData("git fetch --upload-pack='python x.py' origin", false)]
     [InlineData("python x.py <> job.py", false)]
     [InlineData("find . -name '*.py'", true)]
@@ -197,6 +200,8 @@ public sealed class ShellCommandTests
     [InlineData("Write-Output ${c:a.sldprt}", false)]
     [InlineData("echo \"${c:a.sldprt}\"", false)]
     [InlineData("dir a.sldprt \\& Get-Content a.sldprt", false)]
+    [InlineData("dir a.sldprt\rGet-Content a.sldprt", false)]
+    [InlineData("dir a.sldprt\r\nGet-ChildItem *.sldprt", true)]
     [InlineData("Test-Path C:\\CAD\\a.sldprt", true)]
     [InlineData("Get-ChildItem -Filter *.sldprt | Select-Object FullName", true)]
     public void PowerShell_metadata_readers(string command, bool reader)

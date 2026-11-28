@@ -178,7 +178,8 @@ internal static class ShellCommand
             var c = text[i];
             var next = i + 1 < text.Length ? text[i + 1] : '\0';
 
-            if (c == '\n')
+            // PowerShell also ends a statement at a carriage return on its own.
+            if (c == '\n' || (c == '\r' && !Posix && next != '\n'))
                 return NewLine(i);
             if (c is ' ' or '\t' or '\r')
             {
