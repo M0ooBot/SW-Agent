@@ -11,7 +11,8 @@ internal static class ShellPrograms
 {
     // Programs that read or print text and run no code from their arguments. A segment of these is
     // search or display, so COM names in its arguments (grep -n GetActiveObject swcom.py) are not automation.
-    // git and gh are here because their arguments are text (a commit message, a pull request body).
+    // git and gh are here because their arguments are text (a commit message, a pull request body);
+    // the git subcommands that run commands of their own are not (GitRunners).
     private static readonly HashSet<string> TextReaders = new(StringComparer.Ordinal)
     {
         // POSIX tools.
@@ -32,8 +33,8 @@ internal static class ShellPrograms
     // The Codex guard lets these name a SolidWorks file: an existence check or a listing is not opening the binary.
     private static readonly HashSet<string> MetadataReaders = new(StringComparer.Ordinal)
     {
-        "ls", "dir", "stat", "test", "[", "[[", "find", "realpath", "readlink", "basename", "dirname",
-        "pwd", "cd", "chdir", "pushd", "popd", "git", "echo", "printf", "true", "false",
+        "ls", "dir", "stat", "test", "[", "find", "realpath", "readlink", "basename", "dirname",
+        "pwd", "cd", "chdir", "pushd", "popd", "echo", "true", "false",
         "test-path", "get-item", "gi", "get-childitem", "gci", "resolve-path", "split-path", "select-object", "select",
         "format-table", "ft", "format-list", "fl", "measure-object", "measure", "sort-object", "get-location", "gl",
         "set-location", "sl", "push-location", "pop-location", "write-output", "write-host",
@@ -45,7 +46,11 @@ internal static class ShellPrograms
         "-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls", "-files0-from",
     };
 
-    private static readonly HashSet<string> GitMetadataReaders = new(StringComparer.Ordinal) { "status", "ls-files" };
+    // git subcommands that run a command given on their command line.
+    private static readonly HashSet<string> GitRunners = new(StringComparer.Ordinal)
+    {
+        "bisect", "rebase", "submodule", "filter-branch", "difftool", "mergetool",
+    };
 
     private static readonly HashSet<string> FolderChangers = new(StringComparer.Ordinal)
     {
@@ -64,23 +69,36 @@ internal static class ShellPrograms
     /// (printf … &gt; edit.py) is not reading: the script may run next, before the hook can read it.
     /// </summary>
     public static bool IsTextReader(ShellSegment segment) =>
-        !segment.RedirectTargets.Exists(IsScriptFile) && Is(segment, TextReaders, gitSubcommands: null);
+        !segment.OutputTargets.Exists(IsScriptFile) && Is(segment, TextReaders);
 
-    /// <summary>Whether a segment only reads file metadata, with no redirection to a file.</summary>
+    /// <summary>
+    /// Whether a segment only reads file metadata. It is deliberately narrow, because it lets a command
+    /// name a SolidWorks file: the program is the segment's first word, a bare name (no folder, no
+    /// <c>.exe</c>, so WSL never runs a Windows program of that name), no word holds an expansion
+    /// (<c>$</c>, a backtick), and nothing is redirected to a file.
+    /// </summary>
     /// <param name="segment">The segment.</param>
     /// <param name="dialect">The shell it runs in: find is a metadata reader only in POSIX shells (in PowerShell it is find.exe, a text search).</param>
-    public static bool IsMetadataReader(ShellSegment segment, ShellDialect dialect) =>
-        segment.RedirectTargets.TrueForAll(NullDevices.Contains) && Is(segment, MetadataReaders, GitMetadataReaders) &&
-        (dialect == ShellDialect.Posix || !IsProgram(segment, "find"));
+    public static bool IsMetadataReader(ShellSegment segment, ShellDialect dialect)
+    {
+        var words = segment.Words;
+        if (segment.Compound || words.Count == 0 || !segment.RedirectTargets.TrueForAll(NullDevices.Contains))
+            return false;
+        var program = words[0];
+        if (program.AsSpan().IndexOfAny('/', '\\') >= 0 || program.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ||
+            words.Exists(word => word.AsSpan().IndexOfAny('$', Backtick) >= 0))
+            return false;
+        var name = ShellCommand.ProgramName(program);
+        if (!MetadataReaders.Contains(name))
+            return false;
+        return name != "find" || (dialect == ShellDialect.Posix && !words.Exists(FindActions.Contains));
+    }
+
+    private const char Backtick = '`';
 
     private static bool IsScriptFile(string path) =>
         DirectScriptExtensions.Any(extension => path.EndsWith(extension, StringComparison.OrdinalIgnoreCase));
 
-    private static bool IsProgram(ShellSegment segment, string name)
-    {
-        var i = ShellCommand.ProgramIndex(segment.Words);
-        return i >= 0 && ShellCommand.ProgramName(segment.Words[i]) == name;
-    }
 
     /// <summary>The folder a segment changes to (<c>cd</c>, <c>Set-Location</c>, <c>pushd</c>), or null.</summary>
     /// <param name="segment">The segment.</param>
@@ -117,9 +135,7 @@ internal static class ShellPrograms
         return DirectScriptExtensions.Any(extension => name.EndsWith(extension, StringComparison.Ordinal)) ? words[i] : null;
     }
 
-    // gitSubcommands: the git subcommands allowed, or null for any (git runs no code from its arguments
-    // except through configuration, which GitSubcommand refuses).
-    private static bool Is(ShellSegment segment, HashSet<string> programs, HashSet<string>? gitSubcommands)
+    private static bool Is(ShellSegment segment, HashSet<string> programs)
     {
         if (segment.Compound)
             return false;
@@ -135,7 +151,7 @@ internal static class ShellPrograms
         {
             "sed" => !args.Exists(IsSedInPlace),
             "find" => !args.Exists(FindActions.Contains),
-            "git" => GitSubcommand(args) is { } subcommand && (gitSubcommands is null || gitSubcommands.Contains(subcommand)),
+            "git" => GitSubcommand(args) is { } subcommand && !GitRunners.Contains(subcommand),
             _ => true,
         };
     }

@@ -35,7 +35,7 @@ internal static partial class CodexDenyCheck
                     {
                         ShellComWarning.Warn(call, output, context, record);
                     }
-                    catch (Exception)
+                    catch (Exception error) when (error is not OutOfMemoryException)
                     {
                         // The advisory is best effort; the command goes ahead without it.
                     }

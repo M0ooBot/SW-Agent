@@ -75,6 +75,10 @@ internal static partial class ShellComWarning
         "ForceRebuild3", "Save3", "SaveAs3", "SaveAs4", "EditSuppress2", "EditUnsuppress2", "SetSuppression2",
         "EditRollback", "ReplaceReferencedDocument", "ReplaceComponents2", "SetSystemValue3",
         "SetEquationAndConfigurationOption", "DeleteSelection2", "EditDelete",
+
+        // Common IFeatureManager and ISketchManager builders, so their lower-case late-bound spellings match too.
+        "FeatureExtrusion2", "FeatureExtrusion3", "FeatureCut3", "FeatureCut4", "FeatureRevolve2", "FeatureFillet3",
+        "FeatureChamfer", "InsertSketch",
     };
 
     // Feature* members that only read.
@@ -248,7 +252,8 @@ internal static partial class ShellComWarning
         // FeatureExtrusion3, FeatureCut4: IFeatureManager's feature builders (other libraries have Feature* names too).
         if (member.Length > 7 && member.StartsWith("Feature", StringComparison.Ordinal) && char.IsAsciiLetterUpper(member[7]))
             return FeatureReads.Contains(member) ? Kind.None : Kind.Generic;
-        if (member.StartsWith("Add", StringComparison.OrdinalIgnoreCase) && member.Contains("Dimension", StringComparison.OrdinalIgnoreCase))
+        if (member.StartsWith("Add", StringComparison.OrdinalIgnoreCase) && member.Contains("Dimension", StringComparison.OrdinalIgnoreCase) &&
+            !member.Contains('_', StringComparison.Ordinal))
             return Kind.Specific;
         var unversioned = TrimVersion(member);
         if (unversioned.Equals("AddMate", StringComparison.OrdinalIgnoreCase) || unversioned.Equals("AddComponent", StringComparison.OrdinalIgnoreCase) ||

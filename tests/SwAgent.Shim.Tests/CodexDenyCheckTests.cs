@@ -42,6 +42,12 @@ public class CodexDenyCheckTests
     [InlineData("tree -o gear.sldprt .", WslRoot)]
     [InlineData("git -c core.fsmonitor='cat gear.sldprt' status", WslRoot)]
     [InlineData("$x = @'\n'@\nGet-Content gear.sldprt", null)]
+    [InlineData("echo \"${c:gear.sldprt}\"", null)]
+    [InlineData("env -u ls cat gear.sldprt", WslRoot)]
+    [InlineData("exec -a ls cat gear.sldprt", WslRoot)]
+    [InlineData("GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.fsmonitor GIT_CONFIG_VALUE_0='cat gear.sldprt' git status", WslRoot)]
+    [InlineData("[[ -v 'x[$(cat gear.sldprt)]' ]]", WslRoot)]
+    [InlineData("find.exe /v \"\" gear.sldprt", WslRoot)]
     public void Commands_that_only_look_like_metadata_are_denied(string command, string? wslRoot)
     {
         // Without a WSL root the command may be PowerShell (find is find.exe there, ${c:…} reads the file).

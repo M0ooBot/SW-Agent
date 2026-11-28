@@ -133,6 +133,9 @@ public sealed class ShellCommandTests
     [InlineData("git -c core.pager='python -c x' show", false)]
     [InlineData("grep -n GetActiveObject swcom.py > hits.txt", true)]
     [InlineData("printf 'm.EditSketch()' > /tmp/x.py", false)]
+    [InlineData("grep -n model.EditSketch < edit.py", true)]
+    [InlineData("git bisect run python edit.py", false)]
+    [InlineData("git rebase -x 'python edit.py' main", false)]
     [InlineData("find . -name '*.py'", true)]
     [InlineData("find . -name '*.py' -exec python {} ;", false)]
     [InlineData("python swcom.py", false)]
@@ -169,7 +172,15 @@ public sealed class ShellCommandTests
     [InlineData("find . -files0-from a.sldprt", false)]
     [InlineData("git -c core.fsmonitor='cat a.sldprt' status", false)]
     [InlineData("env -S'cat a.sldprt' ls", false)]
-    [InlineData("git status --short -- a.sldprt", true)]
+    [InlineData("git status --short -- a.sldprt", false)]
+    [InlineData("env -u ls cat a.sldprt", false)]
+    [InlineData("exec -a ls cat a.sldprt", false)]
+    [InlineData("X=1 ls a.sldprt", false)]
+    [InlineData("find.exe /v \"\" a.sldprt", false)]
+    [InlineData("/usr/bin/ls a.sldprt", false)]
+    [InlineData("[[ -v 'x[$(cat a.sldprt)]' ]]", false)]
+    [InlineData("test -v 'x[$(cat a.sldprt)]'", false)]
+    [InlineData("printf -v 'x[$(cat a.sldprt)]' 1", false)]
     public void Metadata_readers(string command, bool reader)
     {
         Assert.Equal(reader, Parse(command).TrueForAll(segment => ShellPrograms.IsMetadataReader(segment, ShellDialect.Posix)));
@@ -178,6 +189,7 @@ public sealed class ShellCommandTests
     [Theory]
     [InlineData("find /v \"\" a.sldprt", false)]
     [InlineData("Write-Output ${c:a.sldprt}", false)]
+    [InlineData("echo \"${c:a.sldprt}\"", false)]
     [InlineData("Test-Path C:\\CAD\\a.sldprt", true)]
     [InlineData("Get-ChildItem -Filter *.sldprt | Select-Object FullName", true)]
     public void PowerShell_metadata_readers(string command, bool reader)

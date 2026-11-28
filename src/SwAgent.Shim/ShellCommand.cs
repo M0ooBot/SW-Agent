@@ -21,6 +21,9 @@ internal sealed class ShellSegment
     /// <summary>The targets of the segment's redirections (<c>&gt; file</c>, <c>&lt; file</c>).</summary>
     public List<string> RedirectTargets { get; } = [];
 
+    /// <summary>The targets the segment writes (<c>&gt; file</c>, <c>&gt;&gt; file</c>, <c>&amp;&gt; file</c>), a subset of <see cref="RedirectTargets"/>.</summary>
+    public List<string> OutputTargets { get; } = [];
+
     /// <summary>
     /// Whether the segment holds code or data the hooks do not read word by word: a command or
     /// process substitution, a group, a script block, a heredoc or a here-string.
@@ -141,6 +144,7 @@ internal static class ShellCommand
         private bool _inWord;
         private bool _wordQuoted;
         private bool _redirectNext;
+        private bool _redirectOutput;
         private bool _heredocNext;
         private bool _heredocStripTabs;
         private int _pipeline;
@@ -380,6 +384,9 @@ internal static class ShellCommand
                     j += 2;
                     continue;
                 }
+                // PowerShell expands ${drive:path} inside double quotes too, reading the file.
+                if (c == '$' && next == '{' && !Posix)
+                    _segment.Compound = true;
                 if ((c == '$' && next == '(') || (c == Backtick && Posix))
                 {
                     var close = c == '$' ? Close(j + 1, ')') : Close(j, Backtick);
@@ -453,6 +460,7 @@ internal static class ShellCommand
                 if (j < text.Length && text[j] == '<')
                 {
                     _redirectNext = true;
+                    _redirectOutput = false;
                     return j + 1;
                 }
                 _heredocStripTabs = j < text.Length && text[j] == '-';
@@ -462,6 +470,7 @@ internal static class ShellCommand
                 _segment.Compound = true;
                 return j;
             }
+            _redirectOutput = c == '>';
             while (j < text.Length && text[j] is '>' or '|')
                 j++;
             if (j < text.Length && text[j] == '&')
@@ -550,6 +559,8 @@ internal static class ShellCommand
             else if (_redirectNext)
             {
                 _segment.RedirectTargets.Add(word);
+                if (_redirectOutput)
+                    _segment.OutputTargets.Add(word);
                 _redirectNext = false;
             }
             else

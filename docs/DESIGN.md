@@ -103,7 +103,8 @@ Mitigations, none of them a hard block on a determined agent:
 
   Commands that only read or print text (`grep`, `rg`, `sed -n`, `cat`, `head`, `git grep`,
   `git show`, `Select-String`, `Get-Content` and the like, in pipelines of their own), and `git`
-  or `gh` whose arguments are text (a commit message), are never automation, whatever COM names
+  or `gh` whose arguments are text (a commit message; not `git bisect run`, `rebase -x` or
+  `submodule foreach`, which run commands), are never automation, whatever COM names
   they mention; one that writes a script file (`printf … > edit.py`) is. Member names are matched
   ignoring case, as late binding accepts them; names other libraries share (`SaveAs`, `Insert…`,
   `Feature…`) count only in text that also names SolidWorks. The hook never denies: it cannot know whether the
@@ -117,8 +118,10 @@ Mitigations, none of them a hard block on a determined agent:
   `Kit.Read.References`, whose rows carry `Exists`) for references, and the `sw_*` tools for
   content. Codex's shell guard lets metadata-only commands name those files (`ls`, `stat`,
   `test`, `Test-Path`, `Get-Item`, `Get-ChildItem`, and in WSL `find` without `-exec` or
-  `-delete`), read as both shells Codex may run unless the hook came from WSL; anything it cannot
-  read with confidence is denied as before.
+  `-delete`), read as both shells Codex may run unless the hook came from WSL. The exemption is
+  deliberately narrow: the program must be the first word and a bare name (no wrapper, assignment,
+  folder or `.exe`), no word may hold an expansion, and nothing may be redirected to a file;
+  anything else is denied as before.
 - A call that declared no disk writes fails verification, by name, on any save it can be tied to
   and on any change to a target's file or its closure (§12.6).
 - The confirmation dialog cannot be confirmed by accident (§12.4).

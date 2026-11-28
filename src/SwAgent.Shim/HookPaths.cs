@@ -80,18 +80,18 @@ internal sealed partial class HookPaths
         try
         {
             var info = new FileInfo(path);
-            if (!info.Exists || (info.Attributes & (FileAttributes.Directory | FileAttributes.Device | Remote)) != 0 ||
-                info.Length == 0 || IsSolidWorksName(info.Name))
-                return null;
-            // A link is read only when its final target is a local file too (not a share, not a SolidWorks file).
-            if ((info.Attributes & FileAttributes.ReparsePoint) != 0)
+            // A symbolic link is read only when its final target is a local file too (not a share, not a
+            // SolidWorks file). Other reparse points (a hydrated OneDrive file) are read as they are.
+            if (info.LinkTarget is not null)
             {
-                if (info.ResolveLinkTarget(returnFinalTarget: true) is not FileInfo target || !IsLocal(target.FullName) ||
-                    IsSolidWorksName(target.Name) || (target.Attributes & Remote) != 0)
+                if (info.ResolveLinkTarget(returnFinalTarget: true) is not FileInfo target || !IsLocal(target.FullName))
                     return null;
                 info = target;
             }
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 4096, FileOptions.SequentialScan);
+            if (!info.Exists || (info.Attributes & (FileAttributes.Directory | FileAttributes.Device | Remote)) != 0 ||
+                info.Length == 0 || IsSolidWorksName(info.Name))
+                return null;
+            using var stream = new FileStream(info.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 4096, FileOptions.SequentialScan);
             using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
             var buffer = new char[(int)Math.Min(MaxTextChars, info.Length)];
             var read = reader.ReadBlock(buffer, 0, buffer.Length);

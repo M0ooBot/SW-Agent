@@ -199,6 +199,7 @@ public sealed class ShellComWarningTests : IDisposable
     [InlineData("Bash", "printf 'm.EditSketch()\\n' > job.py && python job.py", "EditSketch")]
     [InlineData("PowerShell", "$note = @'\n'@\n$m.EditSketch()", "EditSketch")]
     [InlineData("Bash", "python -c \"fm = doc.FeatureManager; fm.FeatureExtrusion3(True)\"", "FeatureExtrusion3")]
+    [InlineData("Bash", "python -c \"m.featureextrusion3(True); m.insertsketch(True)\"", "featureextrusion3, insertsketch")]
     public void Lower_case_calls_script_writes_and_here_strings_are_seen(string tool, string command, string members)
     {
         var text = AssertWriteWarning(Hook(tool, command, sessionState: false).Context);
@@ -234,6 +235,7 @@ public sealed class ShellComWarningTests : IDisposable
     [InlineData("wb = excel.Workbooks.Add()\nwb.SaveAs('report.xlsx')\nitems.Insert(0, 'x')\nlines.InsertRange(0, more)\n")]
     [InlineData("parts = []\nparts.insert(0, 'a')\nprint(doc.FeatureByName('Boss'))\nfm = doc.FeatureManager\n")]
     [InlineData("from sklearn.feature_extraction import FeatureHasher\nh = fe.FeatureHasher(n_features=8)\n")]
+    [InlineData("cube.add_dimension('time')\n")]
     [InlineData("note = 'EditSketch then AddDimension2, as the old macro did'\n")]
     public void Generic_names_reads_and_prose_are_not_write_calls(string content)
     {
