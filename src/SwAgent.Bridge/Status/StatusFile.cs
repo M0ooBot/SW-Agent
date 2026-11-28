@@ -3,6 +3,7 @@ using System.IO;
 using System.Text;
 using System.Text.Json.Nodes;
 using SwAgent.Bridge.Jobs;
+using SwAgent.Bridge.Mcp;
 using SwAgent.Bridge.Slots;
 using SwAgent.Bridge.Worker;
 using SwAgent.Core;
@@ -168,7 +169,7 @@ internal sealed class StatusFile : IDisposable
             ["tool"] = running.Request.Tool,
             ["stage"] = running.Stage.ToWire(),
             ["since"] = Time(running.DispatchedAt ?? running.CreatedAt),
-            ["session"] = running.Request.SessionId,
+            ["session"] = running.Request.Service is null ? AgentSession.SessionRef(running.Request.SessionId) : null,
         };
         if (runningFields is not null && running?.Request.Service is { } service)
             runningFields["service"] = service.ToJson();
@@ -305,14 +306,15 @@ internal sealed class StatusFile : IDisposable
             return null;
         var result = new JsonObject
         {
-            ["changeId"] = write.ChangeId, ["session"] = write.SessionId, ["agent"] = write.Agent,
+            ["changeId"] = write.ChangeId, ["session"] = write.Service is null && write.SessionId is { } session ? AgentSession.SessionRef(session) : null, ["agent"] = write.Agent,
             ["stage"] = write.Stage, ["since"] = Time(write.Since), ["slot"] = write.Slot,
         };
         if (write.Service is { } service)
             result["service"] = new JsonObject
             {
                 ["client"] = service.Client, ["studyId"] = service.StudyId,
-                ["initiatingSessionId"] = service.InitiatingSessionId, ["jobId"] = service.JobId,
+                ["initiatingSession"] = service.InitiatingSessionId is { } initiator ? AgentSession.SessionRef(initiator) : null,
+                ["jobId"] = service.JobId,
             };
         return result;
     }

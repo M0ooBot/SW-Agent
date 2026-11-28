@@ -16,10 +16,12 @@
 shim='/mnt/c/Users/O'\''Brien/AppData/Local/SwAgentData/bin/SwAgent.Shim.exe'
 if [ "$#" -eq 1 ] && [ "$1" = --shell-warning ]; then
   [ -x "$shim" ] || exit 0
-  "$shim" --shell-warning 2>/dev/null
+  # The distro's Windows path of / (empty if wslpath fails) lets the shim read the scripts a command
+  # runs and the project's opt-out file when they live in the distro.
+  "$shim" --shell-warning --wsl-root "$(wslpath -w / 2>/dev/null)" 2>/dev/null
   exit 0
 fi
-deny='{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"SolidWorks files are binary; use the sw_* tools"}}'
+deny='{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"SolidWorks files (.sldprt, .sldasm, .slddrw) are opaque binaries, so SW-Agent denies file tools on them. To check that a file exists or to list files, use Glob, or ls / Test-Path in the shell. For its references use sw_references (or Kit.Read.References, whose rows say whether each file Exists); for features, properties or geometry use sw_feature_tree or sw_query with Kit.Read; to change it use the sw_* write tools."}}'
 
 input=$(mktemp) || { echo "SW-Agent deny check: cannot create a temporary file; the call is blocked." >&2; exit 2; }
 trap 'rm -f "$input"' EXIT

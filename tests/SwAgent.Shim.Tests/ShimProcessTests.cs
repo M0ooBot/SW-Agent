@@ -204,6 +204,40 @@ public sealed class ShimProcessTests
     }
 
     [Fact]
+    public async Task Shell_hooks_as_processes_advise_deny_and_exit_zero()
+    {
+        using var deadline = Deadline();
+        var ct = deadline.Token;
+
+        async Task<(int Exit, string Stdout)> Check(string input, params string[] args)
+        {
+            await using var shim = ShimProcess.Start(args);
+            await StreamText.WriteAsync(shim.Stdin, input, ct);
+            shim.CloseStdin();
+            var stdout = await StreamText.ReadToEndAsync(shim.Stdout, ct);
+            return (await shim.WaitForExitAsync(ct), System.Text.Encoding.UTF8.GetString(stdout));
+        }
+
+        // The WSL hook script passes --wsl-root, empty when wslpath fails.
+        var write = await Check("""{"session_id":"s","tool_name":"Bash","tool_input":{"command":"python -c \"d.EditSketch()\""}}""",
+            "--shell-warning", "--wsl-root", "");
+        Assert.Equal(0, write.Exit);
+        Assert.Contains("rollback state", write.Stdout, StringComparison.Ordinal);
+
+        var reading = await Check("""{"tool_name":"Bash","tool_input":{"command":"grep -n GetActiveObject swcom.py"}}""", "--shell-warning");
+        Assert.Equal((0, ""), reading);
+
+        var existence = await Check("""{"tool_name":"Bash","tool_input":{"command":"ls -l /mnt/c/CAD/gear.SLDASM"}}""",
+            "--codex-deny-check", "--wsl-root", @"\\wsl.localhost\Ubuntu\");
+        Assert.Equal((0, ""), existence);
+        var windowsExistence = await Check("""{"tool_name":"Bash","tool_input":{"command":"Test-Path C:\\CAD\\gear.SLDASM"}}""", "--codex-deny-check");
+        Assert.Equal((0, ""), windowsExistence);
+
+        var content = await Check("""{"tool_name":"Bash","tool_input":{"command":"cat gear.SLDASM"}}""", "--codex-deny-check");
+        Assert.Equal((0, CodexDenyCheck.ShellDenyJson + Environment.NewLine), content);
+    }
+
+    [Fact]
     public async Task A_release_shim_refuses_the_instance_switch()
     {
         Assert.SkipWhen(DebugShim, "Checked against a Release shim.");

@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using SwAgent.Bridge.Jobs;
+using SwAgent.Bridge.Mcp;
 using SwAgent.Bridge.Tests.Support;
 using SwAgent.Bridge.Tools;
 using SwAgent.Core;
@@ -188,7 +189,8 @@ public sealed class ChangeHistoryTests
             Assert.Equal(2, rows.Count);
             Assert.Equal("Second export", rows[0]![3]!.GetValue<string>());
             Assert.Equal(id, rows[1]![0]!.GetValue<string>());
-            Assert.Equal("owner", rows[1]![1]!["sessionId"]!.GetValue<string>());
+            Assert.Equal(AgentSession.SessionRef("owner"), rows[1]![1]!["session"]!.GetValue<string>());
+            Assert.Null(rows[1]![1]!["sessionId"]);
             Assert.Equal("done", rows[1]![5]!.GetValue<string>());
             Assert.Equal("verify_failed", rows[1]![6]!.GetValue<string>());
             Assert.True(rows[1]![7]!.GetValue<bool>());

@@ -24,7 +24,7 @@ internal static partial class DenyCheck
 {
     /// <summary>The hook's answer for a SolidWorks file, printed on stdout with exit code 0.</summary>
     public const string DenyJson =
-        """{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"SolidWorks files are binary; use the sw_* tools"}}""";
+        """{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"SolidWorks files (.sldprt, .sldasm, .slddrw) are opaque binaries, so SW-Agent denies file tools on them. To check that a file exists or to list files, use Glob, or ls / Test-Path in the shell. For its references use sw_references (or Kit.Read.References, whose rows say whether each file Exists); for features, properties or geometry use sw_feature_tree or sw_query with Kit.Read; to change it use the sw_* write tools."}}""";
 
     /// <summary>Exit code: decided (allowed, or denied with <see cref="DenyJson"/> on stdout).</summary>
     public const int ExitDecided = 0;

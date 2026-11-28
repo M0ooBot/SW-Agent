@@ -78,19 +78,37 @@ check "CRLF config"                  "[automount]\r\nroot=/crlf/\r\n"           
 check "last root wins"               "[automount]\nroot=/a\nroot=/b\n"                 /b
 check "root is /"                    "[automount]\nroot = /\n"                         /
 check "launcher arguments follow"    "-"                                              /mnt "--instance smoke"
-if [ "$(sh "$launcher" --codex-deny-check)" = '--codex-deny-check' ]; then
-  echo 'ok   Codex guard switch goes straight to the shim'
+# A stub wslpath that answers -w / with $1 (or fails, for "-").
+stubs="$scratch/stubs"
+mkdir -p "$stubs"
+stub_wslpath() {
+  if [ "$1" = "-" ]; then
+    printf '#!/bin/sh\nexit 1\n' > "$stubs/wslpath"
+  else
+    printf '#!/bin/sh\n[ "$1 $2" = "-w /" ] || exit 1\nprintf "%%s\\n" '"'%s'"'\n' "$1" > "$stubs/wslpath"
+  fi
+  chmod +x "$stubs/wslpath"
+}
+
+# The Codex guard goes straight to the shim, with the distro's root so the shim can read its scripts.
+stub_wslpath '\\wsl.localhost\Test\'
+if [ "$(PATH="$stubs:$PATH" sh "$launcher" --codex-deny-check | tr '\n' ' ')" = '--codex-deny-check --wsl-root \\wsl.localhost\Test\ ' ]; then
+  echo 'ok   Codex guard switch goes straight to the shim with the WSL root'
 else
-  echo 'FAIL Codex guard switch did not reach the shim on its own' >&2
+  echo 'FAIL Codex guard switch did not reach the shim with the WSL root' >&2
+  failures=$((failures + 1))
+fi
+stub_wslpath -
+if [ "$(PATH="$stubs:$PATH" sh "$launcher" --codex-deny-check | tr '\n' ' ')" = '--codex-deny-check --wsl-root  ' ]; then
+  echo 'ok   Codex guard without wslpath passes an empty WSL root'
+else
+  echo 'FAIL Codex guard without wslpath did not pass an empty WSL root' >&2
   failures=$((failures + 1))
 fi
 
 # The distro when the client gives no WSL_DISTRO_NAME: from wslpath -w /, stubbed here.
-stubs="$scratch/stubs"
-mkdir -p "$stubs"
 check_distro() { # name, WSL_DISTRO_NAME, what the stub wslpath -w / prints, expected distro
-  printf '#!/bin/sh\n[ "$1 $2" = "-w /" ] || exit 1\nprintf "%%s\\n" '"'%s'"'\n' "$3" > "$stubs/wslpath"
-  chmod +x "$stubs/wslpath"
+  stub_wslpath "$3"
   launcher="$scratch/sw-agent-shim"
   sed -e "s|/etc/wsl.conf|$scratch/none.conf|" -e "s|@DATA_ROOT_WSL@|$sed_escaped|" "$template" > "$launcher"
   got=$(PATH="$stubs:$PATH" WSL_DISTRO_NAME="$2" sh "$launcher" | sed -n '4p')
@@ -109,21 +127,21 @@ check_distro "no distro to be found"         ""        'C:\'                    
 
 # The WSL deny check (sw-agent-deny-check.sh): the shim's answer passes through; when the shim
 # cannot run, the extension check still denies SolidWorks paths by name.
-deny_json='{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"SolidWorks files are binary; use the sw_* tools"}}'
-check_hook() { # name, stub mode ("missing": no shim at all), input, stdout, exit, stderr part, optional hook mode
+deny_json='{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"SolidWorks files (.sldprt, .sldasm, .slddrw) are opaque binaries, so SW-Agent denies file tools on them. To check that a file exists or to list files, use Glob, or ls / Test-Path in the shell. For its references use sw_references (or Kit.Read.References, whose rows say whether each file Exists); for features, properties or geometry use sw_feature_tree or sw_query with Kit.Read; to change it use the sw_* write tools."}}'
+check_hook() { # name, stub mode ("missing": no shim at all), input, stdout, exit, stderr part, optional hook mode, optional shim arguments
   root_for_hook=$sed_escaped
   [ "$2" = "missing" ] && root_for_hook="$scratch/no such data root"
   hook="$scratch/deny-check.sh"
   sed -e "s|^shim=.*|shim='$root_for_hook/bin/SwAgent.Shim.exe'|" "$hook_template" > "$hook"
   rm -f "$scratch/seen" "$scratch/args"
-  out=$(printf '%s' "$3" | STUB_MODE="$2" STUB_SEEN="$scratch/seen" STUB_ARGS="$scratch/args" sh "$hook" ${7:+"$7"} 2> "$scratch/err") && code=0 || code=$?
+  out=$(printf '%s' "$3" | PATH="$stubs:$PATH" STUB_MODE="$2" STUB_SEEN="$scratch/seen" STUB_ARGS="$scratch/args" sh "$hook" ${7:+"$7"} 2> "$scratch/err") && code=0 || code=$?
   ok=1
   [ "$out" = "$4" ] || ok=0
   [ "$code" = "$5" ] || ok=0
   [ -z "$6" ] || grep -qF -- "$6" "$scratch/err" || ok=0
   if [ "$2" = "deny" ]; then
     [ "$(cat "$scratch/seen")" = "$3" ] || ok=0
-    [ "$(cat "$scratch/args")" = "${7:---deny-check}" ] || ok=0
+    [ "$(cat "$scratch/args")" = "${8:-${7:---deny-check}}" ] || ok=0
   fi
   if [ "$ok" = 1 ]; then
     echo "ok   $1"
@@ -148,7 +166,10 @@ check_hook "hook: no shim, content mentions only"    missing '{"tool_name":"Writ
 check_hook "hook: no shim, other extension"          missing '{"tool_name":"Read","tool_input":{"file_path":"a.sldprt.bak"}}' "" 0 ""
 check_hook "hook: no shim, Grep without a path"      missing '{"tool_name":"Grep","tool_input":{"pattern":"sldprt"}}' "" 0 ""
 shell='{"tool_name":"Bash","tool_input":{"command":"echo inert"}}'
-check_hook "shell warning: uses the advisory argument" deny "$shell" "DENY-FROM-SHIM" 0 "" --shell-warning
+stub_wslpath '\\wsl.localhost\Test\'
+check_hook "shell warning: uses the advisory argument and the WSL root" deny "$shell" "DENY-FROM-SHIM" 0 "" --shell-warning '--shell-warning --wsl-root \\wsl.localhost\Test\'
+stub_wslpath -
+check_hook "shell warning: no wslpath gives an empty WSL root" deny "$shell" "DENY-FROM-SHIM" 0 "" --shell-warning '--shell-warning --wsl-root '
 check_hook "shell warning: an unavailable shim allows the command" missing "$shell" "" 0 "" --shell-warning
 check_hook "shell warning: shim failure allows the command" block "$shell" "" 0 "" --shell-warning
 

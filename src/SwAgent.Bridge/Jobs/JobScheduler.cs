@@ -18,6 +18,12 @@ internal sealed record SchedulerOptions(TimeSpan QueueWait, TimeSpan Retention, 
     public static SchedulerOptions Default { get; } = new(TimeSpan.FromSeconds(5), TimeSpan.FromHours(1), TimeSpan.FromMilliseconds(250));
 }
 
+/// <summary>The scheduler's queue at one moment (for <c>sw_status</c>).</summary>
+/// <param name="Running">The job the worker is running, if any.</param>
+/// <param name="Waiting">The first queued jobs, in dispatch order.</param>
+/// <param name="WaitingCount">How many jobs are queued in all.</param>
+internal sealed record QueueView(Job? Running, IReadOnlyList<Job> Waiting, int WaitingCount);
+
 /// <summary>
 /// The job queue (SPEC/01 §5.3, DESIGN.md §4.1, §10.2): every SolidWorks-touching call is a
 /// <see cref="Job"/>; one at a time goes to the worker, in arrival order. A call that cannot reach
@@ -101,6 +107,16 @@ internal sealed class JobScheduler : IDisposable
         }
     }
 
+    /// <summary>The running job and up to <paramref name="limit"/> queued jobs in dispatch order.</summary>
+    /// <param name="limit">The most queued jobs to return.</param>
+    /// <returns>The view.</returns>
+    public QueueView Queue(int limit)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(limit);
+        lock (_gate)
+            return new(_running, [.. _waiting.Take(limit)], _waiting.Count);
+    }
+
     /// <summary>Queues a job. It may finish at once (<c>sw_busy</c> when the worker cannot come back by itself).</summary>
     /// <param name="request">What to run.</param>
     /// <param name="beforeEnqueue">Optional durable registration required before the worker can receive this job.</param>
@@ -126,6 +142,7 @@ internal sealed class JobScheduler : IDisposable
             if (!availability.Ready && !availability.Waitable)
             {
                 refused = Refusal(availability);
+                job.BlockedBy = Blocker(job, now).Holder;
                 job.Complete(refused, null, now);
             }
             else
@@ -267,6 +284,7 @@ internal sealed class JobScheduler : IDisposable
             var now = _time.GetUtcNow();
             foreach (var job in _waiting)
             {
+                job.BlockedBy = Blocker(job, now).Holder;
                 job.Complete(Refusal(held), null, now);
                 refused.Add(job);
             }
@@ -336,32 +354,33 @@ internal sealed class JobScheduler : IDisposable
         ToolResult busy;
         lock (_gate)
         {
-            if (!_waiting.Remove(job))
+            if (!_waiting.Contains(job))
                 return;
-            if (_port.Availability is { Dialog: not null } held)
-            {
-                busy = Refusal(held);
-            }
-            else
-            {
-                var (what, since) = Blocker();
-                busy = Busy(what, since);
-            }
-            job.Complete(busy, null, _time.GetUtcNow());
+            var now = _time.GetUtcNow();
+            var (what, since, holder) = Blocker(job, now);
+            _waiting.Remove(job);
+            busy = _port.Availability is { Dialog: not null } held ? Refusal(held) : Busy(what, since);
+            job.BlockedBy = holder;
+            job.Complete(busy, null, now);
         }
         _log.Event("job.busy", $"{job.Id} {job.Request.Tool}: not dispatched within {_options.QueueWait.TotalSeconds:0.#} s");
         RaiseChanged();
     }
 
-    // Holds _gate.
-    private (string What, DateTimeOffset Since) Blocker()
+    // Holds _gate. What keeps the job (still queued, or new) from the worker: the running job, the job queued ahead of it,
+    // or the worker's state (issue #2: a refusal names what it waited behind).
+    private (string What, DateTimeOffset Since, QueueHolder Holder) Blocker(Job job, DateTimeOffset now)
     {
         if (_running is { } running)
-            return ($"another call is running ({running.Request.Tool}, {running.Id}, stage {running.Stage.ToWire()})", running.DispatchedAt ?? running.CreatedAt);
+            return ($"another call is running ({running.Request.Tool}, {running.Id}, stage {running.Stage.ToWire()})",
+                running.DispatchedAt ?? running.CreatedAt, QueueHolder.ForJob(running, now));
         var availability = _port.Availability;
-        return availability.Ready
-            ? ("calls queued ahead of this one are running", _time.GetUtcNow())
-            : (availability.What, availability.Since);
+        if (!availability.Ready)
+            return (availability.What, availability.Since, QueueHolder.ForWorker(availability.What, availability.Since, now));
+        if (_waiting.First?.Value is { } ahead && !ReferenceEquals(ahead, job))
+            return ("a call queued ahead of this one had not reached the worker", now, QueueHolder.ForJob(ahead, now));
+        const string idle = "the worker had not taken the next call yet";
+        return (idle, now, QueueHolder.ForWorker(idle, now, now));
     }
 
     private void OnPhase(PhaseMessage message)

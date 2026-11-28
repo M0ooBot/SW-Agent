@@ -78,7 +78,8 @@ public sealed class BridgeHostTests
     {
         // The queue wait is shorter than the inline window, as in the product (5 s and 20 s).
         await using var bridge = await BridgeUnderTest.StartAsync(inlineWindow: TimeSpan.FromSeconds(1.5), queueWait: TimeSpan.FromMilliseconds(500));
-        await using var first = await bridge.ConnectAsync();
+        const string firstSession = "first-session-0123456789";
+        await using var first = await bridge.ConnectAsync(firstSession);
         await using var second = await bridge.ConnectAsync();
 
         var (pending, submitError) = await first.CallAsync("sw_query", new { code = "holdoff" });
@@ -107,6 +108,30 @@ public sealed class BridgeHostTests
             Assert.True(busyError, busy.ToJsonString());
             Assert.Equal("sw_busy", busy["error"]!["code"]!.GetValue<string>());
             Assert.Contains("sw_query", busy["error"]!["what"]!.GetValue<string>(), StringComparison.Ordinal);
+            // Issue #2: the refusal names what it waited behind, and sw_status shows the slot's holder.
+            var blockedBy = busy["queueReceipt"]!["blockedBy"]!;
+            Assert.Equal("job", blockedBy["kind"]!.GetValue<string>());
+            Assert.Equal(job.Value, blockedBy["jobId"]!.GetValue<string>());
+            Assert.Equal("sw_query", blockedBy["tool"]!.GetValue<string>());
+            Assert.Equal("wsl", blockedBy["caller"]!.GetValue<string>());
+            // Session ids authenticate sessions: other clients see a label and whether the holder is theirs.
+            Assert.Equal(AgentSession.SessionRef(firstSession), blockedBy["session"]!.GetValue<string>());
+            Assert.False(blockedBy["yours"]!.GetValue<bool>());
+            Assert.DoesNotContain(firstSession, busy.ToJsonString(), StringComparison.Ordinal);
+            Assert.False(string.IsNullOrEmpty(blockedBy["agent"]?.GetValue<string>()));
+            Assert.DoesNotContain(firstSession, blockedBy["agent"]!.GetValue<string>(), StringComparison.Ordinal);
+            Assert.True(blockedBy["elapsedMs"]!.GetValue<long>() >= 0);
+            var (status, statusError) = await second.CallAsync("sw_status");
+            Assert.False(statusError, status.ToJsonString());
+            var queue = Assert.Single(status["queue"]!.AsArray())!;
+            Assert.Equal("user", queue["slot"]!.GetValue<string>());
+            Assert.Equal(job.Value, queue["running"]!["jobId"]!.GetValue<string>());
+            Assert.Equal(blockedBy["session"]!.GetValue<string>(), queue["running"]!["session"]!.GetValue<string>());
+            Assert.False(queue["running"]!["yours"]!.GetValue<bool>());
+            Assert.Empty(queue["waiting"]!.AsArray());
+            Assert.Equal(0, queue["waitingCount"]!.GetValue<int>());
+            var (ownStatus, _) = await first.CallAsync("sw_status");
+            Assert.True(ownStatus["queue"]![0]!["running"]!["yours"]!.GetValue<bool>());
         }
         finally
         {

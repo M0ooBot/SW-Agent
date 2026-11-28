@@ -706,8 +706,10 @@ WSL). Where it differs from the earlier text, the documentation was followed:
 MultiEdit), `notebook_path` (NotebookEdit) and `path` (Grep; a Grep without one searches the
 working folder and is allowed), and
 denies when one names a `.sldprt`, `.sldasm` or `.slddrw` file **ignoring case**: it prints
-`{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"SolidWorks files are binary; use the sw_* tools"}}`
-and exits 0. Windows build: the shim's `--deny-check` mode (the one mode that needs no `--caller`).
+`{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"…"}}`
+and exits 0. (The reason was "SolidWorks files are binary; use the sw_* tools"; since issue #8 it names the
+alternatives: Glob or `ls` for existence, `sw_references` for references, the `sw_*` tools for content.
+`DenyCheck.DenyJson` holds the text.) Windows build: the shim's `--deny-check` mode (the one mode that needs no `--caller`).
 It reads the input as a stream with no size limit, keeping only those fields; judges a path as
 Windows opens it (`Path.GetFullPath` unless `\\?\`, a stream suffix such as `::$DATA` dropped,
 `/mnt/<d>/…` and `/<d>/…` also as `<D>:\…`, and for a file that exists its long name, so an 8.3

@@ -57,7 +57,7 @@
     {
       "name": "sw_run_snippet",
       "title": "Run a guarded SolidWorks snippet",
-      "description": "Run synchronous C# in SolidWorks. For writes, check sw_status.writeCapabilities. For isolated new-part creation, use effects edits-open-document, newDocument part, writeContract agent-v1, and recoveryPolicy agent-managed. Edit the worker-created part through ctx.Document. Creation needs no tray approval. A retained study part is named in the result and can be removed through sw_cleanup_change. Where agent-v1 is advertised, explicitly select that contract and a recovery policy for generic scoped writes. Omitted negotiation keeps the existing verified routes, including guarded closed-part STEP export. Use checked Kit boundaries for native save and export. Poll sw_change(id) if pending.",
+      "description": "Run synchronous C# in SolidWorks. For writes, check sw_status.writeCapabilities. For isolated new-part creation, use effects edits-open-document, newDocument part, writeContract agent-v1, and recoveryPolicy agent-managed. Edit the worker-created part through ctx.Document. Creation needs no tray approval. A retained study part is named in the result and can be removed through sw_cleanup_change. Where agent-v1 is advertised, explicitly select that contract and a recovery policy for generic scoped writes. Omitted negotiation keeps the existing verified routes, including guarded closed-part STEP export where sw_status.writeCapabilities.export is not unavailable. Use checked Kit boundaries for native save and export. Poll sw_change(id) if pending.",
       "inputSchema": {
         "type": "object",
         "properties": {
