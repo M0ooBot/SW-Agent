@@ -102,7 +102,7 @@ public sealed class AppEventsTests
 
         var crash = events.Crash(Pid, Started, Started.AddMinutes(50));
         events.Crash(Pid + 1, Started, Started.AddMinutes(51)); // another SolidWorks
-        events.Crash(Pid, Started.AddDays(-1), Started.AddMinutes(52)); // the id's earlier owner, logged late
+        var lateOther = events.Crash(Pid, Started.AddDays(-1), Started.AddMinutes(52)); // the id's earlier owner, logged late
         Assert.Empty(watch.Poll()); // not due yet
         Assert.Equal(1, events.Asked.Reads);
 
@@ -113,7 +113,7 @@ public sealed class AppEventsTests
 
         time.Advance(AppEventWatch.Interval);
         Assert.Empty(watch.Poll()); // nothing new
-        Assert.Equal(crash.RecordId + 2, events.Asked.LastAfter); // past the newest record read, whoever's
+        Assert.Equal(lateOther.RecordId, events.Asked.LastAfter); // past the newest record read, whoever's
 
         var hang = events.Hang(Pid, Started, Started.AddMinutes(53));
         time.Advance(AppEventWatch.Interval);
@@ -193,16 +193,35 @@ public sealed class AppEventsTests
     }
 
     [Theory]
-    [InlineData(0L, 1L, 10L, null, false)] // the first read has no record filter to drop
-    [InlineData(500L, 1L, 600L, 1L, false)] // nothing changed
-    [InlineData(500L, 50L, 600L, 1L, false)] // old records rolled off: the oldest went up
-    [InlineData(500L, 1L, 20L, 1L, true)] // cleared and refilled below the cursor
-    [InlineData(500L, 1L, 900L, 300L, true)] // cleared: the oldest went down, though the newest is past the cursor again
-    public void A_cleared_log_drops_the_record_filter_once(long after, long oldest, long count, long? previousOldest, bool restarted) =>
-        Assert.Equal(restarted, AppEventWatch.Restarted(after, new AppLogRange(oldest, count), previousOldest));
+    [InlineData(0L, 10L, false)] // the first read has no record filter to drop
+    [InlineData(500L, 900L, false)] // records were added
+    [InlineData(500L, 500L, false)] // nothing new
+    [InlineData(500L, 20L, true)] // cleared: numbering started again below the cursor
+    public void A_cleared_log_drops_the_record_filter_once(long after, long newest, bool restarted) =>
+        Assert.Equal(restarted, AppEventWatch.Restarted(after, newest));
 
     [Fact]
-    public void An_unknown_range_keeps_the_record_filter() => Assert.False(AppEventWatch.Restarted(500, null, 1));
+    public void An_unknown_newest_record_keeps_the_record_filter() => Assert.False(AppEventWatch.Restarted(500, null));
+
+    [Fact]
+    public void Record_numbers_with_gaps_and_other_programs_records_are_not_a_cleared_log()
+    {
+        WatchTarget? target = new(Pid, Started, Fast: false);
+        var (watch, events, time, log, published) = Watch(() => target);
+        using var owned = watch;
+        for (var i = 0; i < 3; i++)
+        {
+            events.Crash(Pid, Started, Started.AddMinutes(10 + i));
+            events.Others(i * 50);
+            watch.Poll();
+            time.Advance(AppEventWatch.Interval);
+            watch.Poll(); // a read with nothing new for SolidWorks
+            time.Advance(AppEventWatch.Interval);
+        }
+        Assert.Equal(3, published.Count);
+        Assert.False(log.Has("appEvents.logCleared"));
+        Assert.Equal(3, log.Lines.Count(l => l.StartsWith("appEvents.seen", StringComparison.Ordinal))); // each report once
+    }
 
     [Fact]
     public void After_the_log_is_cleared_a_new_report_is_still_read()
@@ -270,6 +289,27 @@ public sealed class AppEventsTests
         target = new WatchTarget(Pid + 1, Started, Fast: false); // a pin moved the slot to another SolidWorks
         Assert.Empty(watch.Poll());
         Assert.Empty(published); // the old process's crash is not published as the new one's
-        Assert.True(log.Has("appEvents.abandoned"));
+        Assert.False(log.Has("appEvents.abandoned")); // it had finished: nothing was abandoned
+    }
+
+    [Fact]
+    public void A_read_still_running_when_the_target_changes_is_abandoned_within_the_cap()
+    {
+        WatchTarget? target = new(Pid, Started, Fast: false);
+        var (watch, events, _, log, _) = Watch(() => target, TimeSpan.FromMilliseconds(20));
+        using var owned = watch;
+        using var gate = new ManualResetEventSlim(false);
+        events.Gate = gate;
+        Assert.Empty(watch.Poll());
+        for (var i = 1; i <= AppEventWatch.MaxAbandoned + 1; i++)
+        {
+            target = new WatchTarget(Pid + i, Started, Fast: false);
+            Assert.Empty(watch.Poll());
+        }
+        Assert.True(SpinWait.SpinUntil(() => events.Calls == 1 + AppEventWatch.MaxAbandoned, TimeSpan.FromSeconds(10)));
+        Thread.Sleep(50);
+        Assert.Equal(1 + AppEventWatch.MaxAbandoned, events.Calls); // past the cap the watch waits instead of starting more reads
+        Assert.Equal(AppEventWatch.MaxAbandoned, log.Lines.Count(l => l.StartsWith("appEvents.abandoned", StringComparison.Ordinal)));
+        gate.Set();
     }
 }

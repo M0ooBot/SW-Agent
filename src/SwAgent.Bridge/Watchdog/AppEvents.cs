@@ -53,18 +53,12 @@ internal interface IAppEventSource
     /// <returns>The reports, at most <see cref="AppEvents.MaxEvents"/>.</returns>
     IReadOnlyList<AppEvent> SolidWorksEvents(DateTimeOffset since, long afterRecord);
 
-    /// <summary>The record numbers the log holds now (no scan), so a cleared log is noticed; null when it cannot tell.</summary>
-    /// <returns>The range, or null.</returns>
-    AppLogRange? Range();
-}
-
-/// <summary>The record numbers an event log holds.</summary>
-/// <param name="Oldest">The oldest record's number.</param>
-/// <param name="Count">How many records it holds.</param>
-internal sealed record AppLogRange(long Oldest, long Count)
-{
-    /// <summary>The newest record's number.</summary>
-    public long Newest => Oldest + Count - 1;
+    /// <summary>
+    /// The newest record's number in the log, whoever wrote it (one record read backwards, no scan), so a cleared log is
+    /// noticed. Never throws: null when it cannot tell, or the log is empty.
+    /// </summary>
+    /// <returns>The number, or null.</returns>
+    long? NewestRecord();
 }
 
 /// <summary>The real <see cref="IAppEventSource"/>: the local Application log.</summary>
@@ -87,10 +81,23 @@ internal sealed class WindowsAppEventSource : IAppEventSource
     }
 
     /// <inheritdoc/>
-    public AppLogRange? Range()
+    /// <remarks>
+    /// Record numbers have gaps, so GetLogInformation's oldest number and count do not give the newest (on this machine,
+    /// 2026-11-28: oldest 771183 + 13343 records - 1 = 784525, while the newest was 785197; its oldest did not match the
+    /// real oldest either). The newest record is read instead.
+    /// </remarks>
+    public long? NewestRecord()
     {
-        var information = EventLogSession.GlobalSession.GetLogInformation("Application", PathType.LogName);
-        return information.OldestRecordNumber is { } oldest && information.RecordCount is { } count ? new AppLogRange(oldest, count) : null;
+        try
+        {
+            using var reader = new EventLogReader(new EventLogQuery("Application", PathType.LogName, "*") { ReverseDirection = true });
+            using var newest = reader.ReadEvent();
+            return newest?.RecordId;
+        }
+        catch (Exception ex) when (ex is EventLogException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            return null; // the reports are still read, with the record filter as it was
+        }
     }
 }
 

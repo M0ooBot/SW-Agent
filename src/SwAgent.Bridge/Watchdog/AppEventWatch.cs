@@ -48,7 +48,6 @@ internal sealed class AppEventWatch : IDisposable
     private DateTimeOffset? _readAt;
     private (InstanceRef For, DateTimeOffset Started, Task<Read> Read)? _pending;
     private readonly List<Task> _abandoned = [];
-    private long? _oldest; // the log's oldest record number at the last read: lower now means it was cleared
     private string? _lastFailure;
     private bool _slowLogged;
     private string? _lastTurnFailure;
@@ -92,16 +91,16 @@ internal sealed class AppEventWatch : IDisposable
     }
 
     /// <summary>
-    /// Whether a read should drop its record-number filter: the log was cleared (its newest record is below the cursor, or
-    /// its oldest went down), so numbering started again. The read's time filter (the process start) keeps it correct, and
-    /// the history drops what it saw already (record id and time).
+    /// Whether a read should drop its record-number filter: the log was cleared, so numbering started again and its newest
+    /// record is below the cursor. The read's time filter (the process start) keeps it correct, and the history drops
+    /// what it saw already (record id and time). A log cleared and refilled past the cursor between two reads (10 s) is
+    /// not noticed; reports in it below the cursor are missed.
     /// </summary>
     /// <param name="afterRecord">The cursor.</param>
-    /// <param name="range">The log's records now, or null when unknown.</param>
-    /// <param name="previousOldest">The log's oldest record at the last read, or null.</param>
+    /// <param name="newestRecord">The log's newest record now, or null when unknown.</param>
     /// <returns>True when the log restarted its numbering.</returns>
-    internal static bool Restarted(long afterRecord, AppLogRange? range, long? previousOldest) =>
-        afterRecord > 0 && range is { } now && (now.Newest < afterRecord || previousOldest is { } before && now.Oldest < before);
+    internal static bool Restarted(long afterRecord, long? newestRecord) =>
+        afterRecord > 0 && newestRecord is { } newest && newest < afterRecord;
 
     /// <summary>One turn: takes a read that finished, or starts one when due and waits for it up to the timeout.</summary>
     /// <returns>The reports published by this turn.</returns>
@@ -117,10 +116,10 @@ internal sealed class AppEventWatch : IDisposable
                 _pending = null;
                 return Take(pending.For, pending.Read);
             }
-            if (pending.For != watched)
-                Abandon(pending.Read, "another SolidWorks is watched");
-            else if (_time.GetUtcNow() - pending.Started >= AbandonAfter && _abandoned.Count < MaxAbandoned)
-                Abandon(pending.Read, string.Create(CultureInfo.InvariantCulture, $"it ran {AbandonAfter.TotalSeconds} s"));
+            if (pending.For != watched && pending.Read.IsCompleted)
+                _pending = null; // finished, but about a SolidWorks no longer watched: its answer is not wanted
+            else if (_abandoned.Count < MaxAbandoned && (pending.For != watched || _time.GetUtcNow() - pending.Started >= AbandonAfter))
+                Abandon(pending.Read, pending.For != watched ? "another SolidWorks is watched" : string.Create(CultureInfo.InvariantCulture, $"it ran {AbandonAfter.TotalSeconds} s"));
             else
             {
                 if (!_slowLogged)
@@ -142,12 +141,11 @@ internal sealed class AppEventWatch : IDisposable
         if (_readAt is { } last && now - last < Interval)
             return [];
         _readAt = now;
-        var (since, after, oldest) = (target.Start, _afterRecord, _oldest);
+        var (since, after) = (target.Start, _afterRecord);
         var read = Task.Run(() =>
         {
-            var range = _source.Range();
-            var restarted = Restarted(after, range, oldest);
-            return new Read(_source.SolidWorksEvents(since, restarted ? 0 : after), range, restarted);
+            var restarted = Restarted(after, _source.NewestRecord());
+            return new Read(_source.SolidWorksEvents(since, restarted ? 0 : after), restarted);
         });
         try
         {
@@ -170,8 +168,7 @@ internal sealed class AppEventWatch : IDisposable
     private void Abandon(Task read, string why)
     {
         _pending = null;
-        if (!read.IsCompleted)
-            _abandoned.Add(read);
+        _abandoned.Add(read);
         _slowLogged = false;
         _log.Event("appEvents.abandoned", $"{_slot}: an Application-log read was abandoned ({why}); a fresh one starts");
     }
@@ -190,8 +187,6 @@ internal sealed class AppEventWatch : IDisposable
         }
         _lastFailure = null; // a read ran and succeeded: the next failure is told again
         var answer = read.Result;
-        if (answer.Range is { } range)
-            _oldest = range.Oldest;
         if (answer.Restarted)
         {
             _afterRecord = 0; // numbering started again; the newest record read below sets the cursor
@@ -251,6 +246,6 @@ internal sealed class AppEventWatch : IDisposable
         }
     }
 
-    // One read's answer: the reports, the log's record range then, and whether the record filter was dropped for a cleared log.
-    private sealed record Read(IReadOnlyList<AppEvent> Events, AppLogRange? Range, bool Restarted);
+    // One read's answer: the reports, and whether the record filter was dropped for a cleared log.
+    private sealed record Read(IReadOnlyList<AppEvent> Events, bool Restarted);
 }

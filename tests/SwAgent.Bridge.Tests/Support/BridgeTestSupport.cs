@@ -169,6 +169,8 @@ internal sealed class FakeAppEvents : IAppEventSource
 
     private int _calls;
 
+    private long? _newest;
+
     /// <summary>Clears the log: its records go and numbering starts again at <paramref name="restartAt"/>.</summary>
     public void Clear(long restartAt = 1)
     {
@@ -176,13 +178,27 @@ internal sealed class FakeAppEvents : IAppEventSource
         {
             _events.Clear();
             _next = restartAt;
+            _newest = null;
         }
     }
 
-    public AppLogRange? Range()
+    /// <summary>Other programs log records: the newest record number moves past SolidWorks' last one.</summary>
+    public void Others(int records)
     {
         lock (_gate)
-            return _events.Count == 0 ? new AppLogRange(_next, 0) : new AppLogRange(_events.Min(e => e.RecordId), _events.Count);
+        {
+            _next += records * Gap;
+            _newest = _next - Gap;
+        }
+    }
+
+    // Record numbers have gaps in a real log (GetLogInformation's oldest + count is not the newest).
+    private const long Gap = 7;
+
+    public long? NewestRecord()
+    {
+        lock (_gate)
+            return _newest;
     }
 
     /// <summary>Logs an Application Error (1000) for the process.</summary>
@@ -210,7 +226,9 @@ internal sealed class FakeAppEvents : IAppEventSource
     {
         lock (_gate)
         {
-            var report = make(_next++);
+            var report = make(_next);
+            _newest = _next;
+            _next += Gap;
             _events.Add(report);
             return report;
         }
