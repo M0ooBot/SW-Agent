@@ -65,7 +65,13 @@ internal sealed class ToolResult
         ArgumentNullException.ThrowIfNull(edit);
         var body = ToJson();
         edit(body);
-        return new ToolResult(body, Error) { OriginalCharacters = OriginalCharacters, OriginalList = OriginalList, FitText = FitText };
+        // A later refit starts from the unedited result: apply the same edit to it.
+        var fit = FitText;
+        return new ToolResult(body, Error)
+        {
+            OriginalCharacters = OriginalCharacters, OriginalList = OriginalList,
+            FitText = fit is null ? null : characters => fit(characters).Edit(edit),
+        };
     }
 
     internal ToolResult WithField(string name, JsonNode value)

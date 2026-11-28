@@ -109,6 +109,29 @@ public sealed class QueueJobReceiptTests
     }
 
     [Fact]
+    public void A_service_write_holder_is_yours_when_you_initiated_it()
+    {
+        var service = new ServiceJobAttribution("workbench", "session-a", "study-1", "j_01SERVICE");
+        var held = new HeldWrite("service:j_01SERVICE", "workbench", "c_01STUDY", "acting", When, service);
+        var json = held.ToJson();
+        Assert.Null(json["session"]); // the service's own session is not the work's owner
+        var result = ToolResult.Success("Status.").WithField("writeChange", json);
+
+        Assert.True(QueueHolder.ForViewer(result, "session-a").ToJson()["writeChange"]!["yours"]!.GetValue<bool>());
+        Assert.False(QueueHolder.ForViewer(result, "session-b").ToJson()["writeChange"]!["yours"]!.GetValue<bool>());
+    }
+
+    [Fact]
+    public void A_refit_after_marking_keeps_the_marks()
+    {
+        var result = ToolResult.Success("Long.").WithTextFit(100, characters => ToolResult.Success("Refit."));
+
+        var edited = result.Edit(body => body["mark"] = true);
+
+        Assert.True(edited.FitText!(50).ToJson()["mark"]!.GetValue<bool>());
+    }
+
+    [Fact]
     public void A_persisted_receipt_keeps_its_holder()
     {
         var receipt = new QueueJobReceipt("j_01ACT", "user", "act", 5000, null, null, false, "sw_busy",

@@ -54,16 +54,18 @@ internal sealed record HeldWrite(string Session, string Agent, string ChangeId, 
     {
         var result = new JsonObject
         {
-            ["session"] = AgentSession.SessionRef(Session),
             ["agent"] = Agent,
             ["changeId"] = ChangeId,
             ["stage"] = Stage,
             ["since"] = Since,
         };
+        // A service change runs under the service's own session: name its initiator through service instead.
+        if (Service is null)
+            result["session"] = AgentSession.SessionRef(Session);
+        else
+            result["service"] = Service.ToJson();
         if (Tool is not null)
             result["tool"] = Tool;
-        if (Service is not null)
-            result["service"] = Service.ToJson();
         return result;
     }
 }

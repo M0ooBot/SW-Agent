@@ -112,7 +112,8 @@ internal sealed record QueueHolder(string Kind, DateTimeOffset Since, long Elaps
         {
             if (node is not JsonObject entry)
                 return;
-            var owner = entry["session"] ?? entry["service"]?["initiatingSession"];
+            // Service work is the calling session's when that session initiated it through the service.
+            var owner = entry["service"] is JsonObject service ? service["initiatingSession"] : entry["session"];
             if (owner is JsonValue value && value.TryGetValue<string>(out var label))
                 entry["yours"] = label == viewer;
             else if (entry["kind"]?.GetValue<string>() is not "worker")

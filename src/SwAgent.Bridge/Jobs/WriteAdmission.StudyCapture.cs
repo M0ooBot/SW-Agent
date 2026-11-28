@@ -149,7 +149,8 @@ internal sealed partial class WriteAdmission
         body["serviceJobId"] = approval.ServiceJobId.Value;
         body["client"] = approval.ClientId;
         body["studyId"] = approval.StudyId;
-        body["initiatingSessionId"] = approval.InitiatingSessionId;
+        // The report is readable by any session through sw_change: name the initiator by its label, never its id.
+        body["initiatingSession"] = approval.InitiatingSessionId is { } initiator ? AgentSession.SessionRef(initiator) : null;
         body["planHash"] = approval.PlanHash;
         body["authorizeVariants"] = approval.AuthorizeVariants == true;
         return changes.Finish(record.Id, record.Stage, "ok", undoAvailable: false,

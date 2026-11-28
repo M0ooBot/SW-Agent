@@ -1686,7 +1686,8 @@ A constantly updating view of every tool call, for the user. It costs no tokens.
   are in the Phase F spec.
 - **`status.json`**: rewritten by the bridge on every event by atomic replace (retried when a
   reader has it open). Holds `asOf`, connection state, SolidWorks version, active document,
-  pending confirmation, current write, last-call time and flag count. The WezTerm
+  pending confirmation, current write, last-call time and flag count. Like tool results, it names
+  sessions by their `s-` label (`session`, `service.initiatingSession`), never by session id. The WezTerm
   profile and the Claude Code status line (`~/.claude/statusline.py`) read the file directly; no
   process is started per refresh.
 

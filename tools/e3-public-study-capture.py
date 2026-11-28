@@ -95,7 +95,8 @@ def exercise(args, evidence):
             require(outcome.get("ok"), f"The approved capture failed: {outcome}")
             require(outcome["changeId"] == ack["changeId"] and outcome["serviceJobId"] == ack["id"] and
                     outcome["studyId"] == study and outcome["client"] == "sim" and
-                    outcome["initiatingSessionId"] == request["initiatingSessionId"] and
+                    outcome["initiatingSession"] == "s-" + sha256(request["initiatingSessionId"].encode("utf-8")).hexdigest()[:12] and
+                    "initiatingSessionId" not in outcome and
                     outcome["planHash"].lower() == evidence["approval"]["planHash"].lower(),
                     "The capture outcome does not match the approved service request.")
             manifest = Path(outcome["manifest"])

@@ -195,6 +195,10 @@ public sealed class ServiceClientPipeTests
             Assert.Equal(jobId.Value, outcome.GetProperty("serviceJobId").GetString());
             Assert.Equal("study-001", outcome.GetProperty("studyId").GetString());
             Assert.Equal(@"C:\Work\run\capture.json", outcome.GetProperty("manifest").GetString());
+            // Any session can read the change report through sw_change: it names the initiator by label only.
+            Assert.Equal(AgentSession.SessionRef("agent-session"), outcome.GetProperty("initiatingSession").GetString());
+            Assert.False(outcome.TryGetProperty("initiatingSessionId", out _));
+            Assert.DoesNotContain("agent-session", bridge.Host.Changes.Find(changeId)!.ToResult().ToJsonString(), StringComparison.Ordinal);
         }
         else
         {

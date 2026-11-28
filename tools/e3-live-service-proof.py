@@ -238,7 +238,9 @@ def main():
                             f"Reconnect resubmitted the export: {duplicate}")
                     _, evidence["preapprovalPolls"] = poll(service, job, lambda r: r["state"] == "confirming", seconds=45)
                     status = tool("sw_status")["writeChange"]
-                    attribution = dict(client="sim", initiatingSessionId=initiator, studyId=study, jobId=job)
+                    # sw_status and status.json name the initiating session by its label, never its id.
+                    label = "s-" + sha256(initiator.encode("utf-8")).hexdigest()[:12]
+                    attribution = dict(client="sim", initiatingSession=label, studyId=study, jobId=job)
                     status_path = root / "status.json"
                     deadline = monotonic() + 8
                     while monotonic() < deadline:
@@ -252,7 +254,7 @@ def main():
                     else:
                         raise TimeoutError("status.json did not report the confirming service change.")
                     for entry in (status, status_file):
-                        require(entry["changeId"] == change and entry["service"] == attribution,
+                        require(entry["changeId"] == change and entry["service"] == attribution and "session" not in entry,
                                 f"Status did not attribute the service change: {entry}")
                     evidence["statusAtConfirmation"], evidence["statusJsonAtConfirmation"] = status, status_file
                     before = dispatches(root)
