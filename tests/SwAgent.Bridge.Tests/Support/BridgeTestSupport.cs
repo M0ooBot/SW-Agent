@@ -148,6 +148,49 @@ internal static class FakeShim
         new(role, protocol, "0.1.0", sessionId ?? Guid.NewGuid().ToString(), Core.Paths.CallerPlatform.Wsl, "Ubuntu", "/mnt");
 }
 
+/// <summary>The Application log for the watchdog (issue #12): the tests add SolidWorks crash and hang reports; it counts its reads.</summary>
+internal sealed class FakeAppEvents : IAppEventSource
+{
+    private readonly Lock _gate = new();
+    private readonly List<AppEvent> _events = [];
+    private long _next = 1000;
+
+    /// <summary>How many times it was read, and the last <c>since</c> asked.</summary>
+    public (int Reads, DateTimeOffset? LastSince) Asked { get; private set; }
+
+    /// <summary>When set, every read throws it.</summary>
+    public Exception? Failure { get; set; }
+
+    /// <summary>Logs an Application Error (1000) for the process.</summary>
+    public AppEvent Crash(int pid, DateTimeOffset start, DateTimeOffset at, string module = "slduiu.dll", string code = "c0000005") =>
+        Add(id => new AppEvent(id, AppEvent.ApplicationError, at, pid, start, module, code));
+
+    /// <summary>Logs an Application Hang (1002) for the process.</summary>
+    public AppEvent Hang(int pid, DateTimeOffset start, DateTimeOffset at) =>
+        Add(id => new AppEvent(id, AppEvent.ApplicationHang, at, pid, start, null, null));
+
+    public IReadOnlyList<AppEvent> SolidWorksEvents(DateTimeOffset since)
+    {
+        lock (_gate)
+        {
+            Asked = (Asked.Reads + 1, since);
+            if (Failure is { } failure)
+                throw failure;
+            return [.. _events.Where(e => e.At >= since).OrderBy(e => e.At)];
+        }
+    }
+
+    private AppEvent Add(Func<long, AppEvent> make)
+    {
+        lock (_gate)
+        {
+            var report = make(_next++);
+            _events.Add(report);
+            return report;
+        }
+    }
+}
+
 /// <summary>
 /// A recorded desktop for the watchdog (SPEC/02 §16: recorded window snapshots): the tests set the top-level windows,
 /// their captions and which are hung; every process "runs" unless listed as gone.

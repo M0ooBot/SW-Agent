@@ -191,7 +191,8 @@ internal sealed class StatusFile : IDisposable
                     ["text"] = dialog.Text,
                     ["since"] = Time(dialog.Since),
                 },
-                ["userDialog"] = view.Stopped || slot.UserDialog is not { } userDialog ? null : new JsonObject { ["title"] = userDialog },
+                ["userDialog"] = view.Stopped || slot.UserDialog is not { } userDialog ? null : new JsonObject { ["title"] = userDialog.Title },
+                ["health"] = view.Stopped ? null : Tools.HealthStatus.ToWire(slot.Health?.State ?? Watchdog.HealthState.Ok), // issue #12
             },
             ["activeDocument"] = view.Stopped || active is null ? null : new JsonObject
             {

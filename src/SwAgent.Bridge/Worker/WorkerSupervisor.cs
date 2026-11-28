@@ -109,13 +109,14 @@ internal sealed record SupervisorOptions(WorkerLaunch Launch, bool KillEnabled)
 /// <param name="ScriptsLoaded">The packaged scripts the worker has loaded, from its last <c>status</c>.</param>
 /// <param name="SelectionPending">A change of the instance choice has not been answered by a worker yet (on its way, or, in <c>start_failed</c>, kept for the next start).</param>
 /// <param name="ReadyAt">When the current worker sent <c>ready</c>, or null while it has not.</param>
-/// <param name="UserDialog">A dialog the user opened is up and no call is held (SPEC/02 §5.1): its title; it changes no row.</param>
+/// <param name="UserDialog">A dialog the user opened is up and no call is held (SPEC/02 §5.1); it changes no row.</param>
 /// <param name="NotResponding">The attached SolidWorks' main window is hung (SPEC/02 §5.2); it changes no row.</param>
 /// <param name="RunningJob">The job the worker runs, or null (tray Stop now is shown while there is one).</param>
 /// <param name="KillWaitsFor">A kill waits for this dialog to close first (SPEC/02 §6), or null.</param>
 /// <param name="WriteCapabilities">Executable write routes from the current worker's ready message.</param>
 /// <param name="WorkerGeneration">The current worker's unique private pipe generation.</param>
 /// <param name="HoldOffDeadline">The reported expiry of the active input hold.</param>
+/// <param name="Health">The health history of the attached (or last attached) SolidWorks (issue #12); null reads as nothing seen.</param>
 internal sealed record SupervisorSnapshot(
     BridgeState State,
     DateTimeOffset Since,
@@ -136,13 +137,14 @@ internal sealed record SupervisorSnapshot(
     int ScriptsLoaded = 0,
     bool SelectionPending = false,
     DateTimeOffset? ReadyAt = null,
-    string? UserDialog = null,
+    SeenDialog? UserDialog = null,
     bool NotResponding = false,
     JobId? RunningJob = null,
     SeenDialog? KillWaitsFor = null,
     IReadOnlyList<string>? WriteCapabilities = null,
     string? WorkerGeneration = null,
-    DateTimeOffset? HoldOffDeadline = null)
+    DateTimeOffset? HoldOffDeadline = null,
+    HealthReport? Health = null)
 {
     /// <summary>The dialog of SPEC/02 §5.1 rows 4 and 10 (connection <c>modal_dialog</c>): holding recovery or the running call, or (row 1) the one a stop waits for; else null.</summary>
     public SeenDialog? ModalDialog => Answer.Dialog;
@@ -252,6 +254,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
     private JobId? _markerJob;
     private Heartbeat? _heartbeat; // the running job's last
     private WatchdogReport _watch;
+    private readonly HealthHistory _health = new(); // issue #12: what the watchdog and job results said about this SolidWorks
     private bool _heldReported;
     private (nint Hwnd, DateTimeOffset Since)? _holdAnnounced;
     private JobId? _deadlineKill; // a kill decided for this job (§5.1 row 11) until the worker ends
@@ -382,18 +385,48 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(report);
         bool changed;
+        IReadOnlyList<HealthWarning> health;
         lock (_gate)
         {
             changed = !report.SameAs(_watch);
             _watch = report;
             if (changed)
                 PulseHoldLocked();
+            health = _health.Observe(report);
         }
+        foreach (var warning in health)
+            LogHealth(warning);
         RefreshHold();
-        if (!changed)
+        if (!changed && health.Count == 0)
             return;
         RaiseChanged();
         RaiseAvailability(); // rows 4 and 10 carry the dialog
+    }
+
+    /// <summary>
+    /// The crash and hang reports Windows logged for the watched SolidWorks (issue #12): kept in the health history; a
+    /// crash report is also told to the user, who is the one to save and restart.
+    /// </summary>
+    /// <param name="reports">The new reports, from the slot watchdog.</param>
+    public void OnAppEvents(IReadOnlyList<AppEvent> reports)
+    {
+        ArgumentNullException.ThrowIfNull(reports);
+        var recorded = new List<HealthWarning>();
+        lock (_gate)
+        {
+            foreach (var report in reports)
+            {
+                if (_health.RecordAppEvent(report) is { } warning)
+                    recorded.Add(warning);
+            }
+        }
+        if (recorded.Count == 0)
+            return;
+        foreach (var warning in recorded)
+            LogHealth(warning);
+        if (recorded.FirstOrDefault(w => w.Kind == HealthKind.Crash) is { } crash)
+            Tell(string.Create(CultureInfo.InvariantCulture, $"Windows logged a crash of SolidWorks (PID {crash.Pid}); it may keep running damaged. Save your work and restart SolidWorks."));
+        RaiseChanged();
     }
 
     /// <inheritdoc/>
@@ -449,12 +482,12 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         {
             var state = EffectiveStateLocked();
             var answer = AnswerLocked();
-            var userDialog = _watch.Dialog is { } up && answer.Dialog is null ? up.Title : null; // up, holding no call (SPEC/02 §5.1)
+            var userDialog = _watch.Dialog is { } up && answer.Dialog is null ? up : null; // up, holding no call (SPEC/02 §5.1)
             return new(state, _since, _problem, _notice, _worker?.Pid, _kitVersion, _connection?.State ?? _readyConnectionState, _connection, _status,
                 answer, state == BridgeState.WaitingForSolidWorks ? _waitingDialog : null, _recoveryReport, _selection, PinWaitLocked(), _instances,
                 _privateBytes, _scriptsLoaded, _selectionVersion > _answeredVersion, _readyAt, userDialog, _watch.Hung && _watch.Pid is not null,
                 _jobInFlight, _killWaitsFor, _writeCapabilities, _worker?.PipeName,
-                _jobInFlight is not null && _worker is not null ? _holdOffDeadline : null);
+                _jobInFlight is not null && _worker is not null ? _holdOffDeadline : null, _health.Report(_time.GetUtcNow()));
         }
     }
 
@@ -1488,6 +1521,16 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
 
     private void Tell(string line) => Raise(Notice, line, "notice");
 
+    // The SolidWorks a job's result is about: the attached one, else the last one attached.
+    private InstanceRef? FaultedInstanceLocked() =>
+        _connection is { State: ConnectionState.Attached, SwPid: { } pid, SwStart: { } start } ? new InstanceRef(pid, start)
+        : _lastAttached is { } last ? new InstanceRef(last.Pid, last.Start)
+        : null;
+
+    private void LogHealth(HealthWarning warning) =>
+        _log.Event("health.warning", string.Create(CultureInfo.InvariantCulture,
+            $"{warning.Kind} PID {warning.Pid} at {warning.At:O}{(warning.Until is { } until ? $" until {until:O}" : "")}: {warning.Message}"));
+
     private async Task<bool> WaitForExitAsync(WorkerProcess worker, TimeSpan timeout)
     {
         try
@@ -1584,6 +1627,8 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                     if (state.State != ConnectionState.Attached || previous?.SwPid != state.SwPid || previous?.SwStart != state.SwStart)
                         _status = null;
                     cleared = UpdateLeftOpenLocked(state);
+                    if (state is { State: ConnectionState.Attached, SwPid: { } healthPid, SwStart: { } healthStart } && _health.Attach(new InstanceRef(healthPid, healthStart)))
+                        _log.Event("health.cleared", string.Create(CultureInfo.InvariantCulture, $"another SolidWorks (PID {healthPid}) is attached"));
                 }
                 _log.Event("worker.state", $"{state.State} pid={state.SwPid?.ToString(CultureInfo.InvariantCulture) ?? "-"} revision={state.Revision ?? "-"}");
                 RaiseChanged();
@@ -1633,8 +1678,12 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                 bool noticeCleared;
                 bool jobCompleted;
                 bool recycleDue;
+                HealthWarning? fault = null;
                 lock (_gate)
                 {
+                    // Issue #12: SolidWorks failed inside the job's call and kept running. Sticky for this SolidWorks.
+                    if (result.Error is { Code: ErrorCode.SwFaulted } && FaultedInstanceLocked() is { } faulted)
+                        fault = _health.RecordFault(faulted, _time.GetUtcNow(), result.JobId.Value);
                     jobCompleted = _jobInFlight == result.JobId;
                     if (jobCompleted)
                     {
@@ -1649,8 +1698,13 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                     recycleDue = _recycleRequested is not null && _jobInFlight is null;
                 }
                 DeleteMarkerFor(result.JobId);
-                if (jobCompleted || noticeCleared)
-                    RaiseChanged(); // the tray drops Stop now and any deadline notice
+                if (fault is not null)
+                {
+                    LogHealth(fault);
+                    Tell(string.Create(CultureInfo.InvariantCulture, $"SolidWorks (PID {fault.Pid}) failed inside SW-Agent's call and may keep running damaged. Save your work and restart SolidWorks."));
+                }
+                if (jobCompleted || noticeCleared || fault is not null)
+                    RaiseChanged(); // the tray drops Stop now and any deadline notice; sw_status shows the fault
                 ResultReceived?.Invoke(result);
                 if (result.Findings is { Count: > 0 } findings)
                 {

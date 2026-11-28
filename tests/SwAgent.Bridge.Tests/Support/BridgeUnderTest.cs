@@ -78,6 +78,9 @@ internal sealed record BridgeSetup
     /// <summary>The dialog texts the reader finds; none when null.</summary>
     public FakeDialogText? DialogText { get; init; }
 
+    /// <summary>The Application-log reports the watchdogs read; none (and the real log never read) when null.</summary>
+    public FakeAppEvents? AppEvents { get; init; }
+
     /// <summary>The knowledge updater's options; the compiled pin and Kit and no source (no HTTP) when null.</summary>
     public KnowledgeUpdaterOptions? KnowledgeUpdates { get; init; }
 
@@ -151,6 +154,7 @@ internal sealed class BridgeUnderTest : IAsyncDisposable
             IsRunning = setup.IsRunning ?? ((_, _) => true),
             Windows = setup.Windows ?? new FakeWindows(),
             DialogText = setup.DialogText ?? new FakeDialogText(),
+            AppEvents = setup.AppEvents,
             KnowledgeUpdates = setup.KnowledgeUpdates ?? new KnowledgeUpdaterOptions(KnowledgePin.Compiled, BuiltKit.Version, "0.1.0-test"),
         });
         Host.QuitRequested += why => QuitRequests.Enqueue(why);

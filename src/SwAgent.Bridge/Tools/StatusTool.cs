@@ -73,7 +73,8 @@ internal static class StatusTool
         if (snapshot.ModalDialog is { } dialog)
             fields.Add(("dialog", new JsonObject { ["title"] = dialog.Title, ["text"] = dialog.Text, ["since"] = Time(dialog.Since) }));
         if (snapshot.UserDialog is { } userDialog)
-            fields.Add(("userDialog", new JsonObject { ["title"] = userDialog }));
+            fields.Add(("userDialog", new JsonObject { ["title"] = userDialog.Title, ["text"] = userDialog.Text, ["since"] = Time(userDialog.Since) }));
+        fields.Add(("health", HealthStatus.Answer(snapshot))); // issue #12
         if (snapshot.PinWaitingFor is { } waiting)
         {
             var seen = snapshot.Instances?.List.FirstOrDefault(i => i.Pid == waiting.Pid);
@@ -167,7 +168,7 @@ internal static class StatusTool
             ["packageInstalled"] = knowledge.Current is not null,
         }));
         var update = knowledge.Pending is { } pending ? $" Knowledge update {pending} waiting for review (the user reviews it from the SW-Agent tray)." : "";
-        return ToolResult.Success(Summary(snapshot, attached, status, activePath) + Watched(snapshot) + Elevation(bridge, unreachable) + update, fields);
+        return ToolResult.Success(Summary(snapshot, attached, status, activePath) + Watched(snapshot) + HealthStatus.Summary(snapshot) + Elevation(bridge, unreachable) + update, fields);
     }
 
     // The SolidWorks processes SW-Agent sees but cannot reach (SPEC/02 §9.3), from the instances report.
@@ -192,8 +193,12 @@ internal static class StatusTool
     }
 
     // What the watchdog adds to the summary (SPEC/02 §5.1): a dialog the user opened, a hung main window; neither changes what calls get.
+    // A dialog that says SolidWorks is unusable (issue #12) is said as such: reads may still be answered, but nothing should go on.
     private static string Watched(SupervisorSnapshot snapshot) =>
-        (snapshot.UserDialog is { } title ? $" The user has a SolidWorks dialog open (“{title}”); reads of open documents go on." : "")
+        (snapshot.UserDialog is not { } dialog ? ""
+            : Watchdog.UnusableDialogs.Match(dialog.Title, dialog.Text) is { } unusable
+                ? $" SolidWorks shows “{dialog.Title}”{(dialog.Text is { } text ? $" (“{text}”)" : "")}: {unusable.Meaning}. Do not make further changes; tell the user."
+                : $" The user has a SolidWorks dialog open (“{dialog.Title}”); reads of open documents go on.")
         + (snapshot.NotResponding ? " SolidWorks' main window is not responding (a long rebuild can do this)." : "");
 
     private static string Summary(SupervisorSnapshot snapshot, StateMessage? attached, StatusMessage? status, string? activePath)

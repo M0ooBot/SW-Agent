@@ -1,5 +1,6 @@
 using System.Globalization;
 using SwAgent.Core;
+using SwAgent.Core.Ipc;
 using SwAgent.Win32.Windows;
 
 namespace SwAgent.Bridge.Watchdog;
@@ -42,8 +43,9 @@ internal sealed record WatchdogReport(SeenDialog? Dialog, bool Hung, DateTimeOff
 /// waits for (<see cref="WatchTarget"/>), every 500 ms while a job runs or recovery holds and every 2 s otherwise: a
 /// dialog by A§5.4's rule (<see cref="DialogRule"/>, the one copy the worker's replay hold uses too), with its title read
 /// at once and its text asked of the <see cref="DialogReader"/>, which never makes it wait; and a hung main frame. It
-/// publishes what it saw (<see cref="Changed"/>) when that changes. It never activates, focuses or answers anything:
-/// the bridge never answers a SolidWorks dialog.
+/// publishes what it saw (<see cref="Changed"/>) when that changes. Every <see cref="AppEventInterval"/> it also reads the
+/// Application log for crash and hang reports about that SolidWorks (<see cref="PollAppEvents"/>, issue #12). It never
+/// activates, focuses or answers anything: the bridge never answers a SolidWorks dialog.
 /// </summary>
 internal sealed class SlotWatchdog : IDisposable
 {
@@ -53,10 +55,14 @@ internal sealed class SlotWatchdog : IDisposable
     /// <summary>The interval otherwise.</summary>
     public static readonly TimeSpan SlowInterval = TimeSpan.FromSeconds(2);
 
+    /// <summary>How often the Application log is read for SolidWorks crash and hang reports (issue #12).</summary>
+    public static readonly TimeSpan AppEventInterval = TimeSpan.FromSeconds(10);
+
     private readonly SlotId _slot;
     private readonly Func<WatchTarget?> _target;
     private readonly IWindowSource _windows;
     private readonly DialogReader? _reader;
+    private readonly IAppEventSource? _appEvents;
     private readonly TimeProvider _time;
     private readonly IBridgeLog _log;
     private readonly AutoResetEvent _wake = new(false);
@@ -67,6 +73,14 @@ internal sealed class SlotWatchdog : IDisposable
     private WatchTarget? _lastTarget;
     private string? _lastFailure;
 
+    // The Application-log reads (issue #12), on the watchdog's thread only: which process, the records already published,
+    // where the next read starts, when the last one ran, and the last failure (logged once per kind).
+    private InstanceRef? _eventsFor;
+    private readonly HashSet<long> _eventsSeen = [];
+    private DateTimeOffset _eventsSince;
+    private DateTimeOffset? _eventsReadAt;
+    private string? _lastEventFailure;
+
     /// <summary>A watchdog; <see cref="Start"/> starts its thread (tests call <see cref="Poll"/> instead).</summary>
     /// <param name="slot">The slot, for the log.</param>
     /// <param name="target">What to watch now (asked before each look).</param>
@@ -74,12 +88,14 @@ internal sealed class SlotWatchdog : IDisposable
     /// <param name="reader">The dialog reader, or null to report dialogs without their text.</param>
     /// <param name="time">The clock.</param>
     /// <param name="log">The bridge log.</param>
-    public SlotWatchdog(SlotId slot, Func<WatchTarget?> target, IWindowSource windows, DialogReader? reader, TimeProvider time, IBridgeLog log)
+    /// <param name="appEvents">The Application log, for SolidWorks crash and hang reports; null to read none.</param>
+    public SlotWatchdog(SlotId slot, Func<WatchTarget?> target, IWindowSource windows, DialogReader? reader, TimeProvider time, IBridgeLog log, IAppEventSource? appEvents = null)
     {
         _slot = slot;
         _target = target ?? throw new ArgumentNullException(nameof(target));
         _windows = windows ?? throw new ArgumentNullException(nameof(windows));
         _reader = reader;
+        _appEvents = appEvents;
         _time = time ?? throw new ArgumentNullException(nameof(time));
         _log = log ?? throw new ArgumentNullException(nameof(log));
         _report = WatchdogReport.None(time.GetUtcNow());
@@ -89,6 +105,9 @@ internal sealed class SlotWatchdog : IDisposable
 
     /// <summary>Raised, on the watchdog's thread, when what it sees changes (a dialog, its text, the hung state).</summary>
     public event Action<WatchdogReport>? Changed;
+
+    /// <summary>Raised, on the watchdog's thread, with the crash and hang reports Windows logged for the watched SolidWorks since the last ones (issue #12).</summary>
+    public event Action<IReadOnlyList<AppEvent>>? AppEventsSeen;
 
     /// <summary>What it saw last.</summary>
     public WatchdogReport Report
@@ -182,6 +201,56 @@ internal sealed class SlotWatchdog : IDisposable
     }
 
     /// <summary>
+    /// Reads the Application log for crash (1000) and hang (1002) reports about the watched SolidWorks (issue #12), at most
+    /// every <see cref="AppEventInterval"/>, from its start time on, and raises <see cref="AppEventsSeen"/> with the ones
+    /// not published yet. Through the event log API: no COM, nothing sent to SolidWorks. Called on the watchdog's thread
+    /// (tests call it directly).
+    /// </summary>
+    /// <returns>The reports published by this call; empty when none, when it was not due or when there is nothing to watch.</returns>
+    internal IReadOnlyList<AppEvent> PollAppEvents()
+    {
+        if (_appEvents is null || _target() is not { } target)
+            return [];
+        var now = _time.GetUtcNow();
+        var instance = new InstanceRef(target.Pid, target.Start);
+        if (instance != _eventsFor)
+        {
+            _eventsFor = instance;
+            _eventsSeen.Clear();
+            _eventsSince = target.Start;
+            _eventsReadAt = null;
+        }
+        if (_eventsReadAt is { } last && now - last < AppEventInterval)
+            return [];
+        _eventsReadAt = now;
+        var fresh = new List<AppEvent>();
+        foreach (var report in _appEvents.SolidWorksEvents(_eventsSince))
+        {
+            if (report.At > _eventsSince)
+                _eventsSince = report.At; // the next read starts at the newest seen; the record ids drop the overlap
+            if (report.Of(target.Pid, target.Start) && _eventsSeen.Add(report.RecordId))
+            {
+                fresh.Add(report);
+                var detail = string.Create(CultureInfo.InvariantCulture, $"{_slot}: SolidWorks PID {report.Pid}: event {report.EventId} at {report.At:O} {report.ExceptionCode} {report.Module}");
+                _log.Event("watchdog.appEvent", detail.TrimEnd());
+            }
+        }
+        if (fresh.Count == 0)
+            return fresh;
+        try
+        {
+            AppEventsSeen?.Invoke(fresh);
+        }
+#pragma warning disable CA1031 // A listener must not stop the watchdog.
+        catch (Exception ex)
+#pragma warning restore CA1031
+        {
+            _log.Event("watchdog.listenerFailed", $"{_slot}: {ex.GetType().Name}: {ex.Message}");
+        }
+        return fresh;
+    }
+
+    /// <summary>
     /// The SolidWorks main frame, for the hung test (SPEC/02 §5.2). While a dialog is up, the root of its owner chain
     /// when that is a shown, unowned window of the process (the frame the box is modal to; a minimized frame is its own).
     /// Otherwise the shown, unowned window of the process that owns the most windows, the first in Z order on a tie: the
@@ -248,6 +317,20 @@ internal sealed class SlotWatchdog : IDisposable
                 if (failure != _lastFailure)
                     _log.Event("watchdog.failed", $"{_slot}: {failure}");
                 _lastFailure = failure;
+            }
+            try
+            {
+                PollAppEvents();
+                _lastEventFailure = null;
+            }
+#pragma warning disable CA1031 // An unreadable Application log costs only the crash reports; it is logged once per kind.
+            catch (Exception ex)
+#pragma warning restore CA1031
+            {
+                var failure = $"{ex.GetType().Name}: {ex.Message}";
+                if (failure != _lastEventFailure)
+                    _log.Event("watchdog.appEventsFailed", $"{_slot}: {failure}");
+                _lastEventFailure = failure;
             }
             WatchTarget? target;
             lock (_gate)
