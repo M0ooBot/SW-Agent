@@ -15,7 +15,7 @@ public class CodexDenyCheckTests
     [InlineData("apply_patch", "*** Begin Patch\n*** Add File: README.md\n+sample.sldprt\n*** End Patch", false)]
     public void Checks_Codex_commands(string tool, string command, bool denied)
     {
-        Verify(Input(tool, command), denied ? (tool == "Bash" ? CodexDenyCheck.ShellDenyJson : DenyCheck.DenyJson) : string.Empty);
+        Verify(Input(tool, command), denied ? (tool == "Bash" ? CodexDenyCheck.ShellDenyJson : CodexDenyCheck.PatchDenyJson) : string.Empty);
     }
 
     private const string WslRoot = @"\\wsl.localhost\Ubuntu\";
@@ -28,6 +28,7 @@ public class CodexDenyCheckTests
     [InlineData("test -f /mnt/c/CAD/gear.sldprt && echo found", true)]
     [InlineData("find /mnt/c/CAD -iname '*.sldasm' 2>/dev/null", true)]
     [InlineData("stat -c %s gear.sldprt", true)]
+    [InlineData("Get-Item gear.sldprt 2> $null", false)]
     public void Metadata_only_commands_may_name_SolidWorks_files(string command, bool wsl)
     {
         Verify(Input("Bash", command), string.Empty, wsl ? WslRoot : null);
@@ -48,6 +49,11 @@ public class CodexDenyCheckTests
     [InlineData("GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.fsmonitor GIT_CONFIG_VALUE_0='cat gear.sldprt' git status", WslRoot)]
     [InlineData("[[ -v 'x[$(cat gear.sldprt)]' ]]", WslRoot)]
     [InlineData("find.exe /v \"\" gear.sldprt", WslRoot)]
+    [InlineData("LS gear.sldprt", WslRoot)]
+    [InlineData("sl gear.sldprt", WslRoot)]
+    [InlineData("ls gear.sldprt > nul", WslRoot)]
+    [InlineData("stat gear.sldprt", null)]
+    [InlineData("test -f gear.sldprt", null)]
     public void Commands_that_only_look_like_metadata_are_denied(string command, string? wslRoot)
     {
         // Without a WSL root the command may be PowerShell (find is find.exe there, ${c:…} reads the file).
@@ -90,7 +96,7 @@ public class CodexDenyCheckTests
     [Fact]
     public void Unreadable_hook_payload_is_denied()
     {
-        Verify("invalid"u8.ToArray(), DenyCheck.DenyJson);
+        Verify("invalid"u8.ToArray(), CodexDenyCheck.UnreadableDenyJson);
     }
 
     private static byte[] Input(string tool, string command) => JsonSerializer.SerializeToUtf8Bytes(new

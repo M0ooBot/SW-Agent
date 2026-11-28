@@ -9,7 +9,15 @@ internal static partial class CodexDenyCheck
 {
     /// <summary>The guard's answer for a shell command that names a SolidWorks file and does more than read its metadata.</summary>
     public const string ShellDenyJson =
-        """{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"This command names a SolidWorks file (.sldprt, .sldasm, .slddrw). Those are opaque binaries, so SW-Agent denies shell commands that may open or change them. Metadata-only commands on their own are allowed: ls, dir, stat, test, Test-Path, Get-Item, Get-ChildItem, and in WSL find without -exec or -delete. For a file's references use sw_references (or Kit.Read.References, whose rows say whether each file Exists); for its contents use the sw_* tools."}}""";
+        """{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"This command names a SolidWorks file (.sldprt, .sldasm, .slddrw). Those are opaque binaries, so SW-Agent denies shell commands that may open or change them. Metadata-only commands on their own are allowed: in WSL ls, stat, test and find without -exec or -delete; on Windows Test-Path, Get-Item, Get-ChildItem and dir. For a file's references use sw_references (or Kit.Read.References, whose rows say whether each file Exists); for its contents use the sw_* tools."}}""";
+
+    /// <summary>The guard's answer for a patch that adds, deletes, updates or moves a SolidWorks file.</summary>
+    public const string PatchDenyJson =
+        """{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"This patch adds, deletes, updates or moves a SolidWorks file (.sldprt, .sldasm, .slddrw). Those are opaque binaries, so SW-Agent denies patching them. Change a model through the sw_* tools (see sw_status.writeCapabilities); read it with sw_feature_tree, sw_references or sw_query with Kit.Read."}}""";
+
+    /// <summary>The guard's answer when it cannot read the hook input.</summary>
+    public const string UnreadableDenyJson =
+        """{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"SW-Agent's SolidWorks-file guard could not read this hook input, so it denied the call. Retry the call; if this keeps happening, the SW-Agent install needs checking."}}""";
 
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification =
         "The guard always answers with JSON: a crash would let a protected command through, and the advisory must never fail a command.")]
@@ -23,7 +31,7 @@ internal static partial class CodexDenyCheck
                 if (call.Tool == "apply_patch")
                 {
                     if (ProtectedPatchPath().IsMatch(call.Command))
-                        output.WriteLine(DenyCheck.DenyJson);
+                        output.WriteLine(PatchDenyJson);
                 }
                 else if (ProtectedCommand().IsMatch(call.Command) && !IsMetadataOnly(call.Command, context))
                 {
@@ -50,18 +58,21 @@ internal static partial class CodexDenyCheck
 
         log.WriteLine("SW-Agent could not parse the Codex hook input.");
         // JSON denial survives hook shells that normalize a native program's nonzero exit code.
-        output.WriteLine(DenyCheck.DenyJson);
+        output.WriteLine(UnreadableDenyJson);
         return DenyCheck.ExitDecided;
     }
 
-    // Every segment, read as each shell Codex may run, only reads file metadata (an existence check, a
-    // listing) with no redirection to a file. Anything the reader cannot follow is not metadata-only.
+    // Every segment only reads file metadata (an existence check, a listing) with no redirection to a file.
+    // The shell that runs the command decides what its program names mean: POSIX in WSL, PowerShell on
+    // Windows. Without a WSL root the command is also read as bash, so a separator or quote only one of the
+    // two shells sees cannot hide a second statement. Anything the reader cannot follow is not metadata-only.
     internal static bool IsMetadataOnly(string command, ShellHookContext context)
     {
+        var shell = new HookPaths(context.WslRoot).HasWslRoot ? ShellDialect.Posix : ShellDialect.PowerShell;
         foreach (var dialect in ShellComWarning.Dialects(context, "Bash"))
         {
             if (ShellCommand.Parse(command, dialect) is not { Count: > 0 } segments ||
-                !segments.All(segment => ShellPrograms.IsMetadataReader(segment, dialect)))
+                !segments.All(segment => ShellPrograms.IsMetadataReader(segment, shell)))
                 return false;
         }
         return true;

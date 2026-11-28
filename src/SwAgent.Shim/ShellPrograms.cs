@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Text.RegularExpressions;
 
 namespace SwAgent.Shim;
 
@@ -7,7 +8,7 @@ namespace SwAgent.Shim;
 /// whether it only reads text, whether it only reads file metadata, where it changes folder, and
 /// which script file it runs.
 /// </summary>
-internal static class ShellPrograms
+internal static partial class ShellPrograms
 {
     // Programs that read or print text and run no code from their arguments. A segment of these is
     // search or display, so COM names in its arguments (grep -n GetActiveObject swcom.py) are not automation.
@@ -31,13 +32,20 @@ internal static class ShellPrograms
 
     // Programs that read file metadata (names, sizes, times) or print their arguments, never file content.
     // The Codex guard lets these name a SolidWorks file: an existence check or a listing is not opening the binary.
-    private static readonly HashSet<string> MetadataReaders = new(StringComparer.Ordinal)
+    // One list per shell, as each resolves the name: POSIX commands are case-sensitive; PowerShell cmdlets and
+    // aliases are not, and a name PowerShell would look up on PATH (stat, test) is not in its list.
+    private static readonly HashSet<string> PosixMetadataReaders = new(StringComparer.Ordinal)
     {
         "ls", "dir", "stat", "test", "[", "find", "realpath", "readlink", "basename", "dirname",
-        "pwd", "cd", "chdir", "pushd", "popd", "echo", "true", "false",
-        "test-path", "get-item", "gi", "get-childitem", "gci", "resolve-path", "split-path", "select-object", "select",
-        "format-table", "ft", "format-list", "fl", "measure-object", "measure", "sort-object", "get-location", "gl",
-        "set-location", "sl", "push-location", "pop-location", "write-output", "write-host",
+        "pwd", "cd", "pushd", "popd", "echo", "true", "false",
+    };
+
+    private static readonly HashSet<string> PowerShellMetadataReaders = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Test-Path", "Get-Item", "gi", "Get-ChildItem", "gci", "ls", "dir", "Resolve-Path", "rvpa", "Split-Path",
+        "Select-Object", "select", "Format-Table", "ft", "Format-List", "fl", "Measure-Object", "measure", "Sort-Object",
+        "Get-Location", "gl", "pwd", "Set-Location", "sl", "cd", "chdir", "Push-Location", "pushd", "Pop-Location", "popd",
+        "Write-Output", "echo", "write", "Write-Host",
     };
 
     // find primaries that run a program, write a file or delete.
@@ -57,10 +65,11 @@ internal static class ShellPrograms
 
     private static readonly HashSet<string> FolderChangers = new(StringComparer.Ordinal)
     {
-        "cd", "chdir", "pushd", "set-location", "sl", "push-location",
+        "cd", "chdir", "pushd", "set-location", "sl", "push-location", "popd", "pop-location",
     };
 
-    private static readonly HashSet<string> NullDevices = new(StringComparer.OrdinalIgnoreCase) { "/dev/null", "$null", "nul" };
+    // Changes to a folder the hook cannot know (the top of the folder stack).
+    private static readonly HashSet<string> FolderPoppers = new(StringComparer.Ordinal) { "popd", "pop-location" };
 
     private static readonly SearchValues<char> VersionCharacters = SearchValues.Create("0123456789.");
 
@@ -77,24 +86,26 @@ internal static class ShellPrograms
     /// <summary>
     /// Whether a segment only reads file metadata. It is deliberately narrow, because it lets a command
     /// name a SolidWorks file: the program is the segment's first word, a bare name (no folder, no
-    /// <c>.exe</c>, so WSL never runs a Windows program of that name), no word holds an expansion
-    /// (<c>$</c>, a backtick), and nothing is redirected to a file.
+    /// <c>.exe</c>, so WSL never runs a Windows program of that name) in the list of the shell that
+    /// runs it, no word holds an expansion (<c>$</c>, a backtick), and nothing is redirected but to
+    /// that shell's null device (<c>/dev/null</c>; <c>$null</c> or <c>NUL</c> in PowerShell).
     /// </summary>
     /// <param name="segment">The segment.</param>
-    /// <param name="dialect">The shell it runs in: find is a metadata reader only in POSIX shells (in PowerShell it is find.exe, a text search).</param>
-    public static bool IsMetadataReader(ShellSegment segment, ShellDialect dialect)
+    /// <param name="shell">The shell that runs it, which decides what its program name means.</param>
+    public static bool IsMetadataReader(ShellSegment segment, ShellDialect shell)
     {
         var words = segment.Words;
-        if (segment.Compound || words.Count == 0 || !segment.RedirectTargets.TrueForAll(NullDevices.Contains))
+        var posix = shell == ShellDialect.Posix;
+        if (segment.Compound || words.Count == 0 ||
+            !segment.RedirectTargets.TrueForAll(target => posix ? target == "/dev/null" : target.Equals("$null", StringComparison.OrdinalIgnoreCase) || target.Equals("nul", StringComparison.OrdinalIgnoreCase)))
             return false;
         var program = words[0];
         if (program.AsSpan().IndexOfAny('/', '\\') >= 0 || program.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ||
             words.Exists(word => word.AsSpan().IndexOfAny('$', Backtick) >= 0))
             return false;
-        var name = ShellCommand.ProgramName(program);
-        if (!MetadataReaders.Contains(name))
+        if (!(posix ? PosixMetadataReaders : PowerShellMetadataReaders).Contains(program))
             return false;
-        return name != "find" || (dialect == ShellDialect.Posix && !words.Exists(FindActions.Contains));
+        return program != "find" || !words.Exists(FindActions.Contains);
     }
 
     private const char Backtick = '`';
@@ -111,7 +122,7 @@ internal static class ShellPrograms
         var words = segment.Words;
         var i = ShellCommand.ProgramIndex(words);
         changes = i >= 0 && FolderChangers.Contains(ShellCommand.ProgramName(words[i]));
-        if (!changes || segment.Compound)
+        if (!changes || segment.Compound || FolderPoppers.Contains(ShellCommand.ProgramName(words[i])))
             return null;
         var target = words.Skip(i + 1).LastOrDefault(word => !word.StartsWith('-'));
         return target is null or "~" || target.StartsWith("~/", StringComparison.Ordinal) ? null : target;
@@ -152,13 +163,25 @@ internal static class ShellPrograms
         var args = words.Skip(i + 1).ToList();
         return name switch
         {
-            "sed" => !args.Exists(IsSedInPlace),
+            "sed" => !args.Exists(IsSedInPlace) && !args.Exists(arg => SedRuns().IsMatch(arg)),
+            // rg --pre runs a preprocessor on each file; sort --compress-program runs a compressor; -o writes a file.
+            "rg" => !args.Exists(arg => arg.StartsWith("--pre", StringComparison.Ordinal)),
+            "sort" => !args.Exists(arg => arg.StartsWith("--compress-program", StringComparison.Ordinal) ||
+                arg.StartsWith("--output", StringComparison.Ordinal) || arg.StartsWith("-o", StringComparison.Ordinal)),
+            "tree" => !args.Exists(arg => arg.StartsWith("-o", StringComparison.Ordinal)),
             "find" => !args.Exists(FindActions.Contains),
             "git" => GitSubcommand(args) is { } subcommand && GitTextSubcommands.Contains(subcommand) &&
                 !(subcommand == "grep" && args.Exists(IsGitGrepPager)),
             _ => true,
         };
     }
+
+    // GNU sed's e and w commands and the e and w flags of s/// run a command or write a file:
+    // "1e cmd", "/x/w out.py", "s/a/b/e". A heuristic over the script text, so any such letter at a command
+    // position counts.
+    [GeneratedRegex(@"(?:^|[;{}\n])\s*(?:(?:\d+|\$|/(?:[^/\\]|\\.)*/)\s*(?:,\s*(?:\d+|\$|/(?:[^/\\]|\\.)*/|[+~]\d+))?\s*!?\s*)?[ewW](?:\s|$)|s/(?:[^/\\]|\\.)*/(?:[^/\\]|\\.)*/[a-zA-Z0-9]*[ew]",
+        RegexOptions.CultureInvariant)]
+    private static partial Regex SedRuns();
 
     // -i, -i.bak, -ni, --in-place[=suffix]: sed editing files in place.
     private static bool IsSedInPlace(string arg) =>

@@ -227,9 +227,11 @@ public sealed class ShimProcessTests
         var reading = await Check("""{"tool_name":"Bash","tool_input":{"command":"grep -n GetActiveObject swcom.py"}}""", "--shell-warning");
         Assert.Equal((0, ""), reading);
 
-        var existence = await Check("""{"tool_name":"Bash","tool_input":{"command":"Test-Path C:\\CAD\\gear.SLDASM"}}""",
+        var existence = await Check("""{"tool_name":"Bash","tool_input":{"command":"ls -l /mnt/c/CAD/gear.SLDASM"}}""",
             "--codex-deny-check", "--wsl-root", @"\\wsl.localhost\Ubuntu\");
         Assert.Equal((0, ""), existence);
+        var windowsExistence = await Check("""{"tool_name":"Bash","tool_input":{"command":"Test-Path C:\\CAD\\gear.SLDASM"}}""", "--codex-deny-check");
+        Assert.Equal((0, ""), windowsExistence);
 
         var content = await Check("""{"tool_name":"Bash","tool_input":{"command":"cat gear.SLDASM"}}""", "--codex-deny-check");
         Assert.Equal((0, CodexDenyCheck.ShellDenyJson + Environment.NewLine), content);

@@ -86,7 +86,8 @@ Mitigations, none of them a hard block on a determined agent:
 - The `sw-agent` skill says never to drive COM outside the bridge.
 - A plugin `PreToolUse` hook on the shell tools reads the command, and a local script it runs
   (`python`/`py`, `cscript`/`wscript`, `powershell -File`, or a script run directly; read-only,
-  the first 256 KiB, local files only, failing open), for direct SolidWorks COM. It adds context
+  the first 256 K characters, local files only, failing open; every symbolic link or junction
+  along its path is resolved one hop at a time and must stay local before anything is opened), for direct SolidWorks COM. It adds context
   for the agent in two tiers:
   - **Raw-COM write calls** (`EditSketch`, `AddDimension2`, `ChangeSketchPlane`,
     `InsertRefPlane`, `FeatureManager` feature and `Insert…` calls, `EditRebuild3`,
@@ -116,12 +117,15 @@ Mitigations, none of them a hard block on a determined agent:
   `NotebookEdit`, `Grep`) on `.sldprt/.sldasm/.slddrw`. None of them is metadata-only, so all
   are denied; the reason points to Glob or `ls` for existence, `sw_references` (or
   `Kit.Read.References`, whose rows carry `Exists`) for references, and the `sw_*` tools for
-  content. Codex's shell guard lets metadata-only commands name those files (`ls`, `stat`,
-  `test`, `Test-Path`, `Get-Item`, `Get-ChildItem`, and in WSL `find` without `-exec` or
-  `-delete`), read as both shells Codex may run unless the hook came from WSL. The exemption is
-  deliberately narrow: the program must be the first word and a bare name (no wrapper, assignment,
-  folder or `.exe`), no word may hold an expansion, and nothing may be redirected to a file;
-  anything else is denied as before.
+  content. Codex's shell guard lets metadata-only commands name those files: in WSL `ls`, `stat`,
+  `test`, `find` without `-exec` or `-delete`; on Windows, where Codex runs PowerShell,
+  `Test-Path`, `Get-Item`, `Get-ChildItem`, `dir` and the like. Each shell has its own list,
+  matched as that shell resolves names (POSIX case-sensitive), and its own null device. Without a
+  WSL root the command is also read as bash, so a separator or quote only one shell sees cannot
+  hide a second statement. The exemption is deliberately narrow: the program must be the first
+  word and a bare name (no wrapper, assignment, folder or `.exe`), no word may hold an
+  expansion, and nothing may be redirected but to the null device; anything else is denied as
+  before, and patches and unreadable hook input get Codex-specific reasons.
 - A call that declared no disk writes fails verification, by name, on any save it can be tied to
   and on any change to a target's file or its closure (§12.6).
 - The confirmation dialog cannot be confirmed by accident (§12.4).
