@@ -18,13 +18,15 @@ public sealed class WriteConfirmationTests
     private static readonly string[] ExportTargets = [@"C:\Work\sample.SLDPRT"];
 
     [Theory]
-    [InlineData(null, "SW-Agent shim 0.1.0 · session owner")]
-    [InlineData(" \r\n\u202E ", "SW-Agent shim 0.1.0 · session owner")]
+    [InlineData(null, null)]
+    [InlineData(" \r\n\u202E ", null)]
     [InlineData("Claude\r\n Code\u2028\u2029\u202E", "Claude Code")]
-    public void Approval_labels_use_initialized_client_names_and_keep_the_hello_session_owner(string? name, string expected)
+    public void Approval_labels_use_initialized_client_names_and_keep_the_hello_session_owner(string? name, string? expected)
     {
         var session = new AgentSession("owner", CallerInfo.Windows, "0.1.0", name);
-        Assert.Equal(expected, session.DisplayClient);
+        // Without a client name the label names the session by its digest, never by the id that authenticates it.
+        Assert.Equal(expected ?? "SW-Agent shim 0.1.0 · session " + AgentSession.SessionRef("owner"), session.DisplayClient);
+        Assert.Matches("^s-[0-9a-f]{12}$", AgentSession.SessionRef("owner"));
         Assert.Equal("owner", session.SessionId);
     }
 

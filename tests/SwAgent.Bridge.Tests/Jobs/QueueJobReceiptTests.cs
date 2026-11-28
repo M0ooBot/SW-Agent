@@ -1,5 +1,7 @@
 using System.Text.Json;
 using SwAgent.Bridge.Jobs;
+using SwAgent.Bridge.Mcp;
+using SwAgent.Bridge.Tools;
 using Xunit;
 
 namespace SwAgent.Bridge.Tests.Jobs;
@@ -10,7 +12,7 @@ public sealed class QueueJobReceiptTests
     private static readonly DateTimeOffset When = new(2026, 11, 27, 9, 0, 0, TimeSpan.Zero);
 
     private static readonly QueueHolder Holder = new("job", When, 4200, "j_01HOLDER", "c_01CHANGE", "sw_run_snippet",
-        "agent_write_act", "acting", "session-a", "Claude Code", "wsl");
+        "agent_write_act", "acting", AgentSession.SessionRef("session-a"), "Claude Code", "wsl");
 
     [Fact]
     public void A_change_names_the_holder_of_its_latest_refused_job()
@@ -53,9 +55,10 @@ public sealed class QueueJobReceiptTests
 
         Assert.Equal("write-slot", receipt["resource"]!.GetValue<string>());
         var holder = receipt["blockedBy"]!;
-        Assert.Equal(("change", "c_01HELD", "sw_run_snippet", "confirming", "session-a", "Codex"),
+        Assert.Equal(("change", "c_01HELD", "sw_run_snippet", "confirming", AgentSession.SessionRef("session-a"), "Codex"),
             (holder["kind"]!.GetValue<string>(), holder["changeId"]!.GetValue<string>(), holder["tool"]!.GetValue<string>(),
-                holder["stage"]!.GetValue<string>(), holder["sessionId"]!.GetValue<string>(), holder["agent"]!.GetValue<string>()));
+                holder["stage"]!.GetValue<string>(), holder["session"]!.GetValue<string>(), holder["agent"]!.GetValue<string>()));
+        Assert.DoesNotContain("session-a", receipt.ToJsonString(), StringComparison.Ordinal);
         Assert.Equal(90_000, holder["elapsedMs"]!.GetValue<long>());
         Assert.Null(holder["jobId"]);
     }
@@ -68,10 +71,41 @@ public sealed class QueueJobReceiptTests
 
         var holder = QueueHolder.ForChange(change, "j_01SERVICE", When).ToJson();
 
-        Assert.Null(holder["sessionId"]);
+        Assert.Null(holder["session"]);
         Assert.Equal("workbench", holder["service"]!["client"]!.GetValue<string>());
-        Assert.Equal("session-b", holder["service"]!["initiatingSessionId"]!.GetValue<string>());
+        Assert.Equal(AgentSession.SessionRef("session-b"), holder["service"]!["initiatingSession"]!.GetValue<string>());
+        Assert.DoesNotContain("session-b", holder.ToJsonString(), StringComparison.Ordinal);
         Assert.Equal("j_01SERVICE", holder["jobId"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void Holders_and_queue_entries_say_whether_the_calling_session_owns_them()
+    {
+        var mine = Holder;
+        var theirs = Holder with { Session = AgentSession.SessionRef("session-c") };
+        var service = Holder with { Session = null, Service = new("workbench", "session-a", null) };
+        var worker = QueueHolder.ForWorker("the SolidWorks worker is starting", When, When);
+        var queueEntry = theirs.ToJson();
+        var result = ToolResult.Failure(Core.Errors.ErrorCode.SwBusy, "busy")
+            .WithField(QueueJobReceipt.Field, QueueJobReceipt.ForChange("c_01OWN", "user",
+            [
+                new("j_01A", "user", "preflight", 5000, null, null, false, "sw_busy", service),
+                new("j_01B", "user", "act", 5000, null, null, false, "sw_busy", mine),
+            ], "failed"))
+            .WithField("queue", new System.Text.Json.Nodes.JsonArray(new System.Text.Json.Nodes.JsonObject
+            {
+                ["running"] = worker.ToJson(),
+                ["waiting"] = new System.Text.Json.Nodes.JsonArray(queueEntry),
+            }));
+
+        var json = QueueHolder.ForViewer(result, "session-a").ToJson();
+
+        Assert.True(json["queueReceipt"]!["blockedBy"]!["yours"]!.GetValue<bool>());
+        Assert.True(json["queueReceipt"]!["jobs"]![0]!["blockedBy"]!["yours"]!.GetValue<bool>());
+        Assert.False(json["queue"]![0]!["waiting"]![0]!["yours"]!.GetValue<bool>());
+        Assert.Null(json["queue"]![0]!["running"]!["yours"]); // a worker state belongs to no session
+        var plain = ToolResult.Success("No holders.");
+        Assert.Same(plain, QueueHolder.ForViewer(plain, "session-a")); // nothing to mark: no copy
     }
 
     [Fact]

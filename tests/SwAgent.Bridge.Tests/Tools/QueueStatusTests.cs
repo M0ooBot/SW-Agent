@@ -1,5 +1,6 @@
 using System.Text.Json;
 using SwAgent.Bridge.Jobs;
+using SwAgent.Bridge.Mcp;
 using SwAgent.Bridge.Tools;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Jobs;
@@ -16,7 +17,7 @@ public sealed class QueueStatusTests
 
     private static Job NewJob(string session, string tool, DateTimeOffset created, DurableJobAttribution? durable = null) =>
         new(JobId.New(), new JobRequest(session, tool, JobKind.Tool, NoArguments, CallerInfo.Windows, new JobDeadlines(30_000, 600_000),
-            Durable: durable, Agent: "Codex"), created);
+            Durable: durable, Origin: new("Codex", CallerPlatform.Windows)), created);
 
     [Fact]
     public void A_slot_lists_its_holder_and_the_queued_jobs_with_their_waiting_time()
@@ -42,8 +43,9 @@ public sealed class QueueStatusTests
         Assert.Equal("queued", queued["stage"]!.GetValue<string>());
         Assert.Equal(When.AddSeconds(2), queued["since"]!.GetValue<DateTimeOffset>());
         Assert.Equal(3000, queued["elapsedMs"]!.GetValue<long>());
-        Assert.Equal(("s2", "Codex", "windows"),
-            (queued["sessionId"]!.GetValue<string>(), queued["agent"]!.GetValue<string>(), queued["caller"]!.GetValue<string>()));
+        Assert.Equal((AgentSession.SessionRef("s2"), "Codex", "windows"),
+            (queued["session"]!.GetValue<string>(), queued["agent"]!.GetValue<string>(), queued["caller"]!.GetValue<string>()));
+        Assert.Null(queued["sessionId"]);
         Assert.Equal(12, slot["waitingCount"]!.GetValue<int>());
     }
 

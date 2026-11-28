@@ -28,7 +28,7 @@ internal sealed record ChangeOwner(string SessionId, string Client, ServiceJobAt
 {
     public JsonObject ToJson()
     {
-        var result = new JsonObject { ["sessionId"] = SessionId, ["client"] = Client };
+        var result = new JsonObject { ["session"] = AgentSession.SessionRef(SessionId), ["client"] = Client };
         if (Service is not null)
             result["service"] = Service.ToJson();
         return result;
@@ -54,7 +54,7 @@ internal sealed record HeldWrite(string Session, string Agent, string ChangeId, 
     {
         var result = new JsonObject
         {
-            ["session"] = Session,
+            ["session"] = AgentSession.SessionRef(Session),
             ["agent"] = Agent,
             ["changeId"] = ChangeId,
             ["stage"] = Stage,

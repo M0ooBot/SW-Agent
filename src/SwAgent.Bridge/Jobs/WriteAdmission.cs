@@ -357,7 +357,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                     request = request with { ServiceOpenStep = linked.Origin, ServiceRestorePriorChangeId = linked.RestoreOf };
                 job = SubmitChangeJob(id, "recovery", new JobRequest(record.Owner.SessionId, WriteRecoveryRequest.Tool, JobKind.Tool,
                     request.ToPayload(), CallerInfo.Windows, ToolDispatcher.ReadToolDeadlines, Service: record.Owner.Service,
-                    Durable: new(record.Id, record.Tool), Agent: record.Owner.Client));
+                    Durable: new(record.Id, record.Tool), Origin: new(record.Owner.Client, null)));
             }
             var recovery = await JobResultAsync(job).ConfigureAwait(false);
             var result = recovery.ToJson();
@@ -470,7 +470,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
             record = active;
             job = SubmitChangeJob(record.Id, "recovery", new JobRequest(record.Owner.SessionId, ConfigurationSplitRecovery.Tool, JobKind.Tool,
                 scope.ToPayload(), CallerInfo.Windows, ToolDispatcher.ReadToolDeadlines, Durable: new(record.Id, record.Tool),
-                Agent: record.Owner.Client));
+                Origin: new(record.Owner.Client, null)));
         }
         var recovered = await JobResultAsync(job).ConfigureAwait(false);
         if (ReceiptText(recovered.ToJson(), "stage") == "retryable" && ++_recoveryRetries <= 2)
@@ -1058,7 +1058,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                     new JobDeadlines(60_000, ToolDispatcher.ReadToolDeadlines.OpenMs);
                 var job = SubmitChangeJob(admitted.Id, "preflight", new JobRequest(session.SessionId, preflightTool, JobKind.Tool,
                     preflight, session.Caller, preflightDeadlines, Service: service?.Attribution, Durable: new(admitted.Id, admitted.Tool),
-                    Agent: session.DisplayClient));
+                    Origin: new(session.DisplayClient, session.Caller.Kind)));
                 var running = new RunningWrite(admitted.Id, job, session, instance, export, previous, package,
                     packagedExport, provenance, request.Original, supervisor.WorkerGeneration)
                 { Service = service, ServiceOpenStep = serviceOpenStep, LivePart = livePart, Paired = paired, CreatedPart = createdPart, FirstSave = firstSave, Split = split,
@@ -1257,7 +1257,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                         : ToolDispatcher.ReadToolDeadlines;
                     actJob = SubmitChangeJob(running.Id, "act", new JobRequest(running.Session.SessionId, prepared.Tool, JobKind.Tool,
                         prepared.Payload, running.Session.Caller, deadlines, Service: running.Service?.Attribution,
-                        Durable: running.Job.Request.Durable, Agent: running.Session.DisplayClient));
+                        Durable: running.Job.Request.Durable, Origin: new(running.Session.DisplayClient, running.Session.Caller.Kind)));
                 }
                 catch (ObjectDisposedException)
                 {

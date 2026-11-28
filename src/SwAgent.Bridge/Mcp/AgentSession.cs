@@ -25,7 +25,19 @@ internal sealed record AgentSession(string SessionId, CallerInfo Caller, string 
     }
 
     public string DisplayClient => SafeLabel(McpClientName) is { Length: > 0 } name ? name :
-        $"SW-Agent shim {SafeLabel(Client)} · session {SafeLabel(SessionId)}";
+        $"SW-Agent shim {SafeLabel(Client)} · session {SessionRef(SessionId)}";
+
+    /// <summary>
+    /// A stable label for a session that other clients may see. A session id authenticates its session (a hello with
+    /// the same id resumes it), so results shown to other sessions carry this SHA-256 prefix instead of the id.
+    /// </summary>
+    /// <param name="sessionId">The session id.</param>
+    /// <returns><c>s-</c> and twelve hex digits.</returns>
+    internal static string SessionRef(string sessionId)
+    {
+        ArgumentNullException.ThrowIfNull(sessionId);
+        return "s-" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(sessionId)).AsSpan(0, 6));
+    }
 
     internal static string SafeLabel(string? value) => value is null ? string.Empty :
         new string(value.Where(character => !char.IsControl(character) &&

@@ -67,7 +67,8 @@ def check_queue(a, b, code, volume, record, require):
                         "The five-second queue refusal did not exclude worker execution.")
                 blocked = receipt.get("blockedBy") or {}
                 require(blocked.get("kind") == "job" and blocked.get("jobId") == hold["jobId"]
-                        and blocked.get("tool") == "test_sleep" and blocked.get("sessionId")
+                        and blocked.get("tool") == "test_sleep" and blocked.get("session", "").startswith("s-")
+                        and blocked.get("yours") is False
                         and blocked.get("elapsedMs", -1) >= 4000,
                         "The five-second queue refusal did not name the job it waited behind.")
             polled = record(label + "PolledByB", b("sw_change", id=receipt["jobId"]))
@@ -225,7 +226,7 @@ def exercise(args, record):
         require(len({edit["changeId"], stale["changeId"], applied["changeId"]}) == 3,
                 "Three writes should have distinct durable change IDs.")
         require(rows[stale["changeId"]]["owner"] == rows[applied["changeId"]]["owner"]
-                and rows[edit["changeId"]]["owner"]["sessionId"] != rows[applied["changeId"]]["owner"]["sessionId"],
+                and rows[edit["changeId"]]["owner"]["session"] != rows[applied["changeId"]]["owner"]["session"],
                 "History did not attribute A's writes and B's write to their respective sessions.")
         for label, client, result in (("APollsB", a, edit), ("BPollsAStale", b, stale), ("BPollsAFresh", b, applied)):
             key = result["changeId"]

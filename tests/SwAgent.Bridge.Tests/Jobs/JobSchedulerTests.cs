@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Microsoft.Extensions.Time.Testing;
 using SwAgent.Bridge.Jobs;
+using SwAgent.Bridge.Mcp;
 using SwAgent.Bridge.Tests.Support;
 using SwAgent.Bridge.Tools;
 using SwAgent.Core;
@@ -130,8 +131,10 @@ public sealed class JobSchedulerTests : IDisposable
         Assert.Null(receipt.ExecutionMs);
         Assert.True(receipt.QueueWaitMs > 0);
         var holder = receipt.BlockedBy!;
-        Assert.Equal(("job", running.Id.Value, "sw_query", "running", "s1", "windows"),
-            (holder.Kind, holder.JobId, holder.Tool, holder.Stage, holder.SessionId, holder.Caller));
+        Assert.Equal(("job", running.Id.Value, "sw_query", "running", AgentSession.SessionRef("s1")),
+            (holder.Kind, holder.JobId, holder.Tool, holder.Stage, holder.Session));
+        Assert.Null(holder.Caller); // no origin: the bridge does not know the owner's caller kind
+        Assert.DoesNotContain("s1", receipt.ToJson().ToJsonString(), StringComparison.Ordinal);
         Assert.Null(holder.ChangeId);
         Assert.Equal(running.DispatchedAt, holder.Since);
         Assert.Equal(running.Id.Value, receipt.ToJson()["blockedBy"]!["jobId"]!.GetValue<string>());
@@ -144,8 +147,7 @@ public sealed class JobSchedulerTests : IDisposable
         var running = scheduler.Submit(Request() with
         {
             Durable = new("c_01TESTCHANGE0000000000000000", "sw_run_snippet"),
-            Agent = "Codex",
-            Caller = CallerInfo.Wsl("Ubuntu"),
+            Origin = new("Codex", CallerPlatform.Wsl),
         });
         var waiting = scheduler.Submit(Request(session: "s2"));
 

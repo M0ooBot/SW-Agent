@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using SwAgent.Bridge.Mcp;
 using SwAgent.Bridge.Tools;
 using SwAgent.Bridge.Watchdog;
 using SwAgent.Core;
@@ -71,7 +72,7 @@ internal sealed record ServiceJobAttribution(string ClientName, string? Initiati
         var result = new JsonObject
         {
             ["client"] = ClientName,
-            ["initiatingSessionId"] = InitiatingSessionId,
+            ["initiatingSession"] = InitiatingSessionId is { } session ? AgentSession.SessionRef(session) : null,
             ["studyId"] = StudyId,
         };
         if (BridgeJobId is not null)
@@ -92,10 +93,15 @@ internal sealed record DurableJobAttribution(string? ChangeId, string PublicTool
 /// <param name="WriteOverlap">The active write overlap recorded when the read was admitted, if any.</param>
 /// <param name="Service">The registered service initiating the job, when present.</param>
 /// <param name="Durable">The public change that owns this worker job.</param>
-/// <param name="Agent">The owning session's display client, when known: named to other clients this job holds up.</param>
+/// <param name="Origin">The owning session's display client and caller kind, when known: named to other clients this job holds up.</param>
 internal sealed record JobRequest(string SessionId, string Tool, JobKind Kind, JsonElement Payload, CallerInfo Caller, JobDeadlines Deadlines,
     ReadWriteOverlap? WriteOverlap = null, ServiceJobAttribution? Service = null, DurableJobAttribution? Durable = null,
-    string? Agent = null);
+    JobOrigin? Origin = null);
+
+/// <summary>Who a job works for, as other clients may see it.</summary>
+/// <param name="Agent">The owning session's display client.</param>
+/// <param name="Caller">Where the owning session runs, when known (a recovery runs for a session that may be gone).</param>
+internal sealed record JobOrigin(string Agent, CallerPlatform? Caller);
 
 /// <summary>
 /// One SolidWorks-touching call (SPEC/01 §5.3): its id, owner, stage, deadline accounting and, once

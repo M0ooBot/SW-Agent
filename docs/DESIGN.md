@@ -338,7 +338,9 @@ Study capture, the hidden slot and the STEP-and-manifest handoff remain open und
   one under the fixed name; old copies are deleted once unlocked.
 - **Session id.** The shim generates the `sessionId` (a GUID) when it starts and sends it in every
   hello, so a restarted bridge recognises a session it never saw, and change ownership survives a
-  bridge restart.
+  bridge restart. Because the id authenticates its session, results never show one session's id to
+  another: they name a session by `s-` and the first twelve hex digits of its SHA-256 (`session`,
+  `service.initiatingSession`), and holders and queue entries say `yours` for the calling session.
 - **Reconnecting relay.** The shim caches the client's `initialize` exchange. When the pipe
   drops it reconnects with backoff, replays `initialize` with its `sessionId`, and then sends
   `notifications/tools/list_changed` itself; the bridge's own `list_changed` notifications pass

@@ -45,7 +45,10 @@ public sealed class WriteAdmissionTests
         Assert.Equal("sw_run_snippet", holder["tool"]!.GetValue<string>());
         Assert.Equal(busy["busy"]!["stage"]!.GetValue<string>(), holder["stage"]!.GetValue<string>());
         Assert.Equal(busy["busy"]!["agent"]!.GetValue<string>(), holder["agent"]!.GetValue<string>());
-        Assert.Equal(busy["busy"]!["session"]!.GetValue<string>(), holder["sessionId"]!.GetValue<string>());
+        Assert.Equal(busy["busy"]!["session"]!.GetValue<string>(), holder["session"]!.GetValue<string>());
+        Assert.StartsWith("s-", holder["session"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.False(holder["yours"]!.GetValue<bool>());
+        Assert.False(busy["busy"]!["yours"]!.GetValue<bool>());
         Assert.True(holder["elapsedMs"]!.GetValue<long>() >= 0);
         var (liveBusy, liveBusyError) = await other.CallAsync("sw_run_snippet", LiveEdit());
         Assert.True(liveBusyError);

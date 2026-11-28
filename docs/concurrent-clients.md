@@ -48,11 +48,12 @@ The default read queue timeout is five seconds. A timed-out read can report five
 
 | Field | Meaning |
 |---|---|
-| `jobId`, `changeId` | The holder's worker job and the change that owns it, when they exist. Poll either with `sw_change`. A `change` holder names its `jobId` while that change has a job on the worker. |
+| `jobId`, `changeId` | The holder's worker job and the change that owns it, when they exist. Poll a `changeId`, or the `jobId` of an MCP client's job, with `sw_change`. A registered service's jobs are visible only to that service. A `change` holder names its `jobId` while that change has a job on the worker. |
 | `tool`, `workerTool` | The public tool the holder was called through, such as `sw_run_snippet`. `workerTool` names the internal worker stage when it differs. |
 | `stage` | The holder's job stage (`running`, `acting`, `waiting-for-dialog`, …) or change stage (`preflight`, `confirming`, …). |
-| `sessionId`, `agent`, `caller` | The owning MCP session, its display client, and whether it runs in `wsl` or `windows`. `agent` and `caller` appear when the bridge knows them. |
-| `service` | The registered service client and the session that initiated the work, for service jobs. It replaces `sessionId`. |
+| `session`, `yours` | A label for the owning MCP session (`s-` and twelve hex digits of the session id's SHA-256), and whether it is the calling session. A session id authenticates its session, so no result shows it to another session. |
+| `agent`, `caller` | The owning session's display client, and whether it runs in `wsl` or `windows`. Each appears when the bridge knows it. A recovery job runs for its change's owner and has no `caller`. |
+| `service` | The registered service client and the label of the session that initiated the work (`initiatingSession`), for service jobs. It replaces `session`. |
 | `since`, `elapsedMs` | When the holder began holding (a job's dispatch, a change's start or a worker state's start) and how long it had held when the request was refused. |
 
 The receipt of a change shows the holder of each refused worker job in `jobs`. When the change's latest job was refused, its holder is also shown at the top level.
@@ -64,11 +65,11 @@ The receipt of a change shows the holder of each refused worker job in `jobs`. W
 | Field | Meaning |
 |---|---|
 | `slot`, `resource` | The slot and its `solidworks` resource, as in queue receipts. |
-| `running` | The job on the worker, or `null`. It has the identity fields of a `job` holder, without `kind`. Its `elapsedMs` counts from dispatch. |
+| `running` | The job on the worker, or `null`. It has the identity fields of a `job` holder, including `yours`, without `kind`. Its `elapsedMs` counts from dispatch. |
 | `waiting` | Up to 10 queued jobs in dispatch order, with the same fields. Their `since` is the time they were queued and `elapsedMs` the time they have waited. |
 | `waitingCount` | How many jobs are queued in all. |
 
-The write slot is separate. It does not queue: `sw_status.writeChange` names the change that holds it, including its `tool`, and a competing write is refused at once with `write_busy`. The private study slot used by registered study services is not listed.
+The write slot is separate. It does not queue: `sw_status.writeChange` names the change that holds it, including its `tool`, session label and `yours`, and a competing write is refused at once with `write_busy`. The private study slot used by registered study services is not listed.
 
 ## Verify with two sessions
 

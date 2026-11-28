@@ -56,6 +56,18 @@ internal sealed class ToolResult
     internal static ToolResult FromPersisted(JsonObject report, ErrorCode? error) =>
         new((JsonObject)report.DeepClone(), error);
 
+    /// <summary>Whether the result has a top-level field.</summary>
+    internal bool Has(string name) => _body.ContainsKey(name);
+
+    /// <summary>A copy edited in place, keeping the cut's bookkeeping.</summary>
+    internal ToolResult Edit(Action<JsonObject> edit)
+    {
+        ArgumentNullException.ThrowIfNull(edit);
+        var body = ToJson();
+        edit(body);
+        return new ToolResult(body, Error) { OriginalCharacters = OriginalCharacters, OriginalList = OriginalList, FitText = FitText };
+    }
+
     internal ToolResult WithField(string name, JsonNode value)
     {
         var body = ToJson();

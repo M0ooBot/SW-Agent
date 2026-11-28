@@ -106,6 +106,7 @@ internal sealed class ToolDispatcher(DispatcherServices services)
         {
             services.Called?.Invoke();
             var answer = await AnswerAsync(session, request, progress, cancellationToken).ConfigureAwait(false);
+            answer = answer with { Result = QueueHolder.ForViewer(answer.Result, session.SessionId) };
             var text = answer.Result.ToJsonString();
             List<ContentBlock> content = [new TextContentBlock { Text = text }];
             Log(session, request.Name, started, answer, text.Length, clock, hints =>
@@ -466,7 +467,7 @@ internal sealed class ToolDispatcher(DispatcherServices services)
         var overlap = slot.Id == SlotId.User && (kind == JobKind.Query || readPaths is not null) && services.Changes is { } changes
             ? ReadWriteOverlap.Capture(changes, readPaths) : null;
         var job = slot.Scheduler.Submit(new JobRequest(session.SessionId, tool, kind, payload, session.Caller, deadlines, overlap, Durable: durable,
-            Agent: session.DisplayClient));
+            Origin: new(session.DisplayClient, session.Caller.Kind)));
         var following = Follow(job, progress);
         await using (following.ConfigureAwait(false))
             await WaitAsync(job, services.Options.InlineWindow, untilDone: true, cancellationToken).ConfigureAwait(false);
