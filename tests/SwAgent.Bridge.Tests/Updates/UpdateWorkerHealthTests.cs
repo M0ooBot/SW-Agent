@@ -13,7 +13,9 @@ public sealed class UpdateWorkerHealthTests
         var worker = Path.Combine(folder.Path, "SwAgent.Host.exe");
         var cancel = TestContext.Current.CancellationToken;
         await Assert.ThrowsAsync<FileNotFoundException>(() => UpdateWorkerHealth.VerifyRuntimeAsync(worker, cancel));
-        await File.WriteAllBytesAsync(worker, "MZ"u8.ToArray(), cancel);
+        // An empty image fails CreateProcess quietly. A bare "MZ" stub is classified as a 16-bit
+        // program and makes Windows show an "Unsupported 16-Bit Application" dialog.
+        await File.WriteAllBytesAsync(worker, [], cancel);
         await Assert.ThrowsAsync<Win32Exception>(() => UpdateWorkerHealth.VerifyRuntimeAsync(worker, cancel));
     }
 }
