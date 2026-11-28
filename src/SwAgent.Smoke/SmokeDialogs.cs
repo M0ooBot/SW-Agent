@@ -1,6 +1,8 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
+using SwAgent.Bridge.Watchdog;
 using SwAgent.Host.Connection;
 using SwAgent.Win32.Windows;
 
@@ -40,30 +42,75 @@ internal static partial class SmokeDialogs
     }
 
     /// <summary>
-    /// Answers OK to the box: a task dialog (SolidWorks 2026's boxes, spike 1) is posted
-    /// <c>TDM_CLICK_BUTTON(IDOK)</c>, and, if it is still there a moment later, a classic one
-    /// <c>WM_COMMAND(IDOK)</c>. Waits for the window to go.
+    /// Revalidates the fixture and posts OK to its native button, or to the task dialog's OK
+    /// command when its controls are drawn by DirectUI. Waits for the window to go.
     /// </summary>
-    /// <param name="hwnd">The box.</param>
+    /// <param name="swPid">The PID Smoke started.</param>
+    /// <param name="dialog">The candidate fixture box.</param>
+    /// <param name="text">The exact fixture message.</param>
     /// <param name="timeout">How long to wait for it to close.</param>
     /// <returns>Whether it closed.</returns>
-    public static async Task<bool> PressOkAsync(nint hwnd, TimeSpan timeout)
+    public static async Task<bool> PressOkAsync(int swPid, SolidWorksDialog dialog, string text, TimeSpan timeout)
     {
-        PostMessage(hwnd, TdmClickButton, IdOk, 0);
-        var clock = System.Diagnostics.Stopwatch.StartNew();
-        var fallback = false;
-        while (IsWindow(hwnd))
+        var hwnd = dialog.Hwnd;
+        if (await ReadFixtureAsync(swPid, hwnd, text).ConfigureAwait(false) != dialog)
+            return !IsWindow(hwnd);
+        var buttons = VisibleNativeButtons(hwnd);
+        var posted = buttons switch
         {
-            if (clock.Elapsed > timeout)
-                return false;
-            if (!fallback && clock.Elapsed > TimeSpan.FromSeconds(2))
+            [var button] => PostNativeOk(swPid, hwnd, button),
+            [] when FindWindowEx(hwnd, 0, "DirectUIHWND", null) is var directUi && directUi != 0 && IsWindowVisible(directUi)
+                => IsCandidate(swPid, hwnd) && PostMessage(hwnd, TdmClickButton, IdOk, 0),
+            _ => false,
+        };
+        return posted && await WaitUntilClosedAsync(hwnd, timeout).ConfigureAwait(false);
+    }
+
+    public static async Task<SolidWorksDialog?> WaitForFixtureAsync(int swPid, string text, Task? call = null)
+    {
+        var clock = Stopwatch.StartNew();
+        while (clock.Elapsed < TimeSpan.FromSeconds(30))
+        {
+            // The production detector may report other windows that block recovery. Only a
+            // dialog owned by this process with the complete fixture message can be answered.
+            foreach (var window in Win32DialogDetector.Snapshot().Where(w => IsFixtureCandidate(w, swPid)))
             {
-                PostMessage(hwnd, WmCommand, IdOk, 0);
-                fallback = true;
+                if (await ReadFixtureAsync(swPid, window.Hwnd, text).ConfigureAwait(false) is { } dialog)
+                    return dialog;
             }
-            await Task.Delay(50).ConfigureAwait(false);
+            if (call?.IsCompleted == true)
+                break;
+            await Task.Delay(100).ConfigureAwait(false);
         }
-        return true;
+        return null;
+    }
+
+    private static bool IsFixtureCandidate(TopWindow window, int swPid) =>
+        window.Pid == swPid && window.Owner != 0 && window.Visible && window.ClassName == "#32770";
+
+    private static bool IsCandidate(int swPid, nint hwnd) =>
+        Win32DialogDetector.Snapshot().Any(w => w.Hwnd == hwnd && IsFixtureCandidate(w, swPid));
+
+    private static async Task<SolidWorksDialog?> ReadFixtureAsync(int swPid, nint hwnd, string text)
+    {
+        if (!IsCandidate(swPid, hwnd) || Text(hwnd) is not { Length: > 0 } title)
+            return null;
+
+        // UI Automation uses a background MTA thread. An unresponsive provider leaves the
+        // dialog unanswered.
+        string? shown;
+        try
+        {
+            shown = await Task.Run(() => new Win32DialogTextReader().Read(hwnd))
+                .WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            return null;
+        }
+        return string.Equals(shown, text, StringComparison.Ordinal) &&
+            string.Equals(Text(hwnd), title, StringComparison.Ordinal) && IsCandidate(swPid, hwnd)
+            ? new SolidWorksDialog(hwnd, "#32770", title) : null;
     }
 
     /// <summary>
@@ -71,7 +118,7 @@ internal static partial class SmokeDialogs
     /// Auto recover will not work. Another session of SOLIDWORKS may already be running on this machine." with OK only.
     /// It holds the start-up of a second instance (<c>StartupProcessCompleted</c> stays false) until answered.
     /// </summary>
-    public const string SecondSessionJournalBox = "A journal file could not be created.";
+    public const string SecondSessionJournalBox = "A journal file could not be created. Auto recover will not work. Another session of SOLIDWORKS may already be running on this machine.";
 
     /// <summary>
     /// The second-session journal box (<see cref="SecondSessionJournalBox"/>) when it is up in this SolidWorks, or null.
@@ -83,33 +130,50 @@ internal static partial class SmokeDialogs
     /// <returns>The box's handle, or 0.</returns>
     public static nint FindSecondSessionJournalBox(int swPid)
     {
-        foreach (var box in Win32DialogDetector.Snapshot().Where(w => w.Pid == swPid && w.Visible && w.ClassName == "#32770"))
-        {
-            for (var child = FindWindowEx(box.Hwnd, 0, "Static", null); child != 0; child = FindWindowEx(box.Hwnd, child, "Static", null))
-            {
-                if (Text(child).StartsWith(SecondSessionJournalBox, StringComparison.Ordinal))
-                    return box.Hwnd;
-            }
-        }
-        return 0;
+        return Win32DialogDetector.Snapshot()
+            .FirstOrDefault(w => IsFixtureCandidate(w, swPid) && JournalOkButton(swPid, w.Hwnd) != 0).Hwnd;
     }
 
-    /// <summary>
-    /// Presses a dialog's button by its caption: the dialog is posted <c>WM_COMMAND(BN_CLICKED)</c> from the button, with
-    /// the button's own control id (the second-session journal box's OK is id 2, so <c>WM_COMMAND(IDOK)</c> does not
-    /// close it). No keyboard, no mouse, no activation. Waits for the dialog to go.
-    /// </summary>
-    /// <param name="hwnd">The dialog.</param>
-    /// <param name="caption">The button's caption, such as "OK".</param>
-    /// <param name="timeout">How long to wait for it to close.</param>
-    /// <returns>Whether it closed.</returns>
-    public static async Task<bool> PressButtonAsync(nint hwnd, string caption, TimeSpan timeout)
+    public static async Task<bool> PressSecondSessionJournalOkAsync(int swPid, nint hwnd, TimeSpan timeout)
     {
-        var button = FindWindowEx(hwnd, 0, "Button", caption);
-        if (button == 0)
-            return false;
-        PostMessage(hwnd, WmCommand, GetDlgCtrlID(button), button); // BN_CLICKED is 0: the high word stays 0
-        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var button = JournalOkButton(swPid, hwnd);
+        return button != 0 && PostNativeOk(swPid, hwnd, button) &&
+            await WaitUntilClosedAsync(hwnd, timeout).ConfigureAwait(false);
+    }
+
+    private static nint JournalOkButton(int swPid, nint hwnd)
+    {
+        if (!IsCandidate(swPid, hwnd))
+            return 0;
+        var texts = string.Join(' ', Win32DialogTextReader.StaticTexts(hwnd));
+        var message = string.Join(' ', texts.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        return string.Equals(message, SecondSessionJournalBox, StringComparison.Ordinal) &&
+            VisibleNativeButtons(hwnd) is [var button] && string.Equals(Text(button), "OK", StringComparison.Ordinal)
+            ? button : 0;
+    }
+
+    private static List<nint> VisibleNativeButtons(nint hwnd)
+    {
+        var buttons = new List<nint>();
+        for (var button = FindWindowEx(hwnd, 0, "Button", null); button != 0; button = FindWindowEx(hwnd, button, "Button", null))
+        {
+            if (IsWindowVisible(button))
+                buttons.Add(button);
+        }
+        return buttons;
+    }
+
+    private static bool PostNativeOk(int swPid, nint hwnd, nint button)
+    {
+        var id = GetDlgCtrlID(button);
+        return id > 0 && string.Equals(Text(button), "OK", StringComparison.Ordinal)
+            && VisibleNativeButtons(hwnd) is [var current] && current == button && IsCandidate(swPid, hwnd)
+            && PostMessage(hwnd, WmCommand, id, button); // BN_CLICKED is 0: the high word stays 0
+    }
+
+    private static async Task<bool> WaitUntilClosedAsync(nint hwnd, TimeSpan timeout)
+    {
+        var clock = Stopwatch.StartNew();
         while (IsWindow(hwnd))
         {
             if (clock.Elapsed > timeout)
@@ -147,4 +211,8 @@ internal static partial class SmokeDialogs
     [LibraryImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool IsWindow(nint hwnd);
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool IsWindowVisible(nint hwnd);
 }

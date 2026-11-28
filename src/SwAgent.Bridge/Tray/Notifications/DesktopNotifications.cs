@@ -10,6 +10,8 @@ using SwAgent.Core.Ipc;
 
 namespace SwAgent.Bridge.Tray;
 
+internal sealed record DesktopNoticeAction(string Label, Func<Task<bool>> Invoke);
+
 internal sealed class DesktopNotifications : IDisposable
 {
     private const string SchemePrefix = "sw-agent-notice";
@@ -42,10 +44,17 @@ internal sealed class DesktopNotifications : IDisposable
     }
 
     public void Show(string title, string body, string? button = null, Func<Task<bool>>? action = null)
+        => Enqueue(title, body, action, button, []);
+
+    public void ShowActions(string title, string body, Func<Task<bool>> activate, params DesktopNoticeAction[] actions)
+        => Enqueue(title, body, activate, null, [.. actions.Select(action =>
+            new MessageButton(action.Label, _actions.Add(action.Invoke).ToString("N")))]);
+
+    private void Enqueue(string title, string body, Func<Task<bool>>? action, string? button, MessageButton[] buttons)
     {
         var token = action is null ? Guid.NewGuid() : _actions.Add(action);
         var exe = Path.Combine(AppContext.BaseDirectory, "SwAgent.Bridge.exe");
-        if (_outbox.Writer.TryWrite(new Message(_appId, _appName, _scheme, exe, token.ToString("N"), Text(title), Text(body), button)))
+        if (_outbox.Writer.TryWrite(new Message(_appId, _appName, _scheme, exe, token.ToString("N"), Text(title), Text(body), button, buttons)))
             _log.Event("tray.toast", $"{token:N} {title} · {body}");
         else
             _log.Event("tray.toastFailed", $"Notification queue is full: {title}");
@@ -217,5 +226,8 @@ internal sealed class DesktopNotifications : IDisposable
 
     private static string PipeName(string? instance) => Endpoints.AgentPipeName(CurrentUser.Sid(), instance) + ".notifications";
 
-    private sealed record Message(string AppId, string AppName, string Scheme, string BridgeExe, string Token, string Title, string Body, string? Button);
+    private sealed record Message(string AppId, string AppName, string Scheme, string BridgeExe, string Token,
+        string Title, string Body, string? Button, MessageButton[] Buttons);
+
+    private sealed record MessageButton(string Label, string Token);
 }

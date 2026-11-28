@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!--
-    Tests and measurements against a SolidWorks 2026 it starts itself (SPEC/01 §2, §13). Build
+    Tests and measurements against a SolidWorks it starts itself (SPEC/01 §2, §13). Build
     step 3 adds "worker": the worker against Smoke's own SolidWorks; the integration step "query"
     (sw_query, §14 item 3) and the timing report (§12, reads logs only); build step 10 the rest.
     Never run it without the user's consent: it shows SolidWorks windows.

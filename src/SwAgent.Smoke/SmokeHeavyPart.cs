@@ -40,7 +40,7 @@ internal static class SmokeHeavyPart
         {
             var path = System.IO.Path.Combine(folder, $"heavy-{perSide}x{perSide}.SLDPRT");
             var n = perSide;
-            var seconds = await sw.RunAsync(app => Build(app, n, path)).ConfigureAwait(false);
+            var seconds = await sw.RunAsync(app => Build(app, n, path, sw.Install.Template("Part.PRTDOT"))).ConfigureAwait(false);
             tried.Add((n, seconds));
             say($"heavy part {n} x {n}: one rebuild took {seconds:0.0} s");
             if (seconds >= TargetSeconds || n >= MaxPerSide || attempt >= Attempts)
@@ -55,7 +55,7 @@ internal static class SmokeHeavyPart
         }
     }
 
-    private static double Build(ISldWorks app, int perSide, string path)
+    private static double Build(ISldWorks app, int perSide, string path, string template)
     {
         var held = new List<object?>();
         T Hold<T>(T value)
@@ -66,7 +66,7 @@ internal static class SmokeHeavyPart
         object? Keep(object? value) => Hold(value);
         try
         {
-            var doc = Hold(SmokeFixtures.NewDocument(app, SmokeFixtures.Template("Part.PRTDOT"), swDocumentTypes_e.swDocPART));
+            var doc = Hold(SmokeFixtures.NewDocument(app, template, swDocumentTypes_e.swDocPART));
             var front = Hold(SmokeFixtures.FirstPlane(doc));
             var features = Hold(doc.FeatureManager);
             var plate = Extrude(doc, front, features, sm => sm.CreateCenterRectangle(0, 0, 0, 500 * Mm, 500 * Mm, 0), 5 * Mm, Keep);

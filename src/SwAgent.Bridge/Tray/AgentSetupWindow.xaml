@@ -11,7 +11,9 @@
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
-        <StackPanel Margin="0,0,0,12">
+        <Button x:Name="DiscoverAgain" Content="Check _again" Grid.Row="0" HorizontalAlignment="Right" VerticalAlignment="Top"
+                Click="DiscoverClicked" Padding="10,5" IsEnabled="False" />
+        <StackPanel Margin="0,0,116,12">
             <TextBlock Text="SW-Agent setup" FontSize="22" FontWeight="SemiBold" />
             <TextBlock x:Name="Introduction" Margin="0,5,0,0" TextWrapping="Wrap"
                        Text="Select the clients and platforms you want to change." />
@@ -19,8 +21,12 @@
         <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
             <StackPanel x:Name="Platforms" />
         </ScrollViewer>
-        <TextBlock Grid.Row="2" x:Name="Status" Text="Finding Windows and WSL targets…"
-                   AutomationProperties.LiveSetting="Polite" Margin="0,12,0,4" TextWrapping="Wrap" />
+        <DockPanel Grid.Row="2" Margin="0,12,0,4">
+            <Button x:Name="RetryFailed" Content="Retry _failed" DockPanel.Dock="Right" VerticalAlignment="Center"
+                    Click="RetryClicked" Padding="10,5" Margin="12,0,0,0" Visibility="Collapsed" />
+            <TextBlock x:Name="Status" Text="Finding Windows and WSL targets…"
+                       AutomationProperties.LiveSetting="Polite" VerticalAlignment="Center" TextWrapping="Wrap" />
+        </DockPanel>
         <TextBox Grid.Row="3" x:Name="Results" IsReadOnly="True"
                  AutomationProperties.Name="Agent setup results" TextWrapping="Wrap"
                  VerticalScrollBarVisibility="Auto" Padding="8,6" />

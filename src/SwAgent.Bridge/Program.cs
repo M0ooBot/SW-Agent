@@ -5,8 +5,10 @@ using System.Windows;
 using System.Windows.Threading;
 using SwAgent.Bridge.Knowledge;
 using SwAgent.Bridge.Mcp;
+using SwAgent.Bridge.Release;
 using SwAgent.Bridge.Tools;
 using SwAgent.Bridge.Tray;
+using SwAgent.Bridge.Updates;
 using SwAgent.Core;
 using SwAgent.Core.Ipc;
 using Application = System.Windows.Application;
@@ -30,6 +32,20 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        if (ReleaseLifecycle.IsPackaged)
+        {
+            ReleaseLifecycle.CreateVelopackApp().Run();
+            if (!ReleaseLifecycle.IsInstalled(DataRoot.ForCurrentUser(null)))
+            {
+                const string message = "Start SW-Agent from its Windows installer or Start menu shortcut.";
+                if (args.Length == 0)
+                    MessageBox.Show(message, "SW-Agent", MessageBoxButton.OK, MessageBoxImage.Information);
+                else
+                    Console.Error.WriteLine(message);
+                return 1;
+            }
+            args = ReleaseLifecycle.WithFirstRunSetup(args);
+        }
         if (args is ["--activate-notification", var uri])
             return DesktopNotifications.Activate(uri);
 
@@ -55,11 +71,47 @@ internal static class Program
 
         var dataRoot = DataRoot.ForCurrentUser(options.Instance);
         var log = new FileBridgeLog(dataRoot.LogsDir);
+        var activation = options.Instance is null ? ReleaseActivation.ForProduct(dataRoot) : null;
+        string? trial = null;
+        if (activation is { IsPending: true })
+        {
+            try
+            {
+                trial = activation.ReadTrial();
+                if (trial is null)
+                {
+                    log.Event("appUpdate.awaitingRestart", "The update helper owns this restart.");
+                    return 0;
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+            {
+                log.Event("appUpdate.trialRefused", ex.Message);
+                return 1;
+            }
+        }
+        bool migrateDev;
+        try
+        {
+            if (trial is null)
+                ReleaseLifecycle.RecoverInterruptedStartup(dataRoot);
+            if (!ReleaseLifecycle.ConfirmMigration(options, dataRoot, out migrateDev))
+                return 0;
+        }
+        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or IOException or UnauthorizedAccessException)
+        {
+            log.Event("release.recoveryFailed", ex.Message);
+            StartFailed(options, dataRoot, log, $"SW-Agent could not restore its startup configuration: {ex.Message}");
+            return 1;
+        }
         var sid = CurrentUser.Sid();
         using var instance = SingleInstance.TryAcquire(Endpoints.BridgeMutexName(sid, options.Instance));
         if (instance is null)
         {
             log.Event("bridge.alreadyRunning", "another bridge holds the mutex; exiting");
+            if (migrateDev)
+                MessageBox.Show("Quit the development tray, then launch the packaged SW-Agent again.",
+                    "SW-Agent", MessageBoxButton.OK, MessageBoxImage.Information);
             return 0;
         }
 
@@ -72,7 +124,8 @@ internal static class Program
         catch (Exception ex) when (QuitEvent.IsCreateFailure(ex))
         {
             log.Event("bridge.failed", "quit event: " + ex);
-            StartFailed(options, dataRoot, log, $"SW-Agent could not create its quit event: {ex.Message}");
+            if (trial is null)
+                StartFailed(options, dataRoot, log, $"SW-Agent could not create its quit event: {ex.Message}");
             return 1;
         }
         using var quitEventLease = quitEvent;
@@ -81,6 +134,8 @@ internal static class Program
         BridgeHost host;
         try
         {
+            if (trial is null)
+                ReleaseLifecycle.Prepare(dataRoot, migrateDev);
             var approvals = options.TestHeadless ? null : new WriteApprovalPresenter(Dispatcher.CurrentDispatcher);
 #if DEBUG
             if (approvals is not null && options.TestApproveWrites)
@@ -88,10 +143,11 @@ internal static class Program
 #endif
             host = new BridgeHost(BridgeConfig.ForProduct(options, log) with { WriteApprovalPresenter = approvals });
         }
-        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or IOException)
+        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or IOException or UnauthorizedAccessException)
         {
             log.Event("bridge.failed", ex.ToString());
-            StartFailed(options, dataRoot, log, $"SW-Agent could not start: {ex.Message}");
+            if (trial is null)
+                StartFailed(options, dataRoot, log, $"SW-Agent could not start: {ex.Message}");
             return 1;
         }
 
@@ -112,22 +168,53 @@ internal static class Program
         using var review = new KnowledgeReviewController(host.Knowledge, app.Dispatcher, !options.TestDialogNoActivate, log);
         int exitCode;
         quitEvent.Listen(() => host.RequestQuit("the quit event"));
-        using (options.TestHeadless ? QuitWhenInputCloses(host, log) : new TrayIcon(host, options.Instance, host.QuitByUser, log))
+        using (var updater = options.TestHeadless ? null : activation?.CreateUpdater(host, log))
+        using (options.TestHeadless ? QuitWhenInputCloses(host, log) : null)
         using (CrashLater(options, log))
         {
-            var pipe = host.Start();
-            _ = pipe.ContinueWith(
-                t => app.Dispatcher.BeginInvoke(() =>
-                {
-                    var why = $"SW-Agent cannot open its agent pipe: {t.Exception?.GetBaseException().Message}. Is another SW-Agent running?";
-                    log.Event("bridge.pipeFailed", why);
-                    StartFailed(options, dataRoot, log, why);
-                    app.Shutdown(1);
-                }),
-                CancellationToken.None,
-                TaskContinuationOptions.OnlyOnFaulted,
-                TaskScheduler.Default);
-            exitCode = app.Run();
+            TrayIcon? tray = null;
+            void StartTray()
+            {
+                if (!options.TestHeadless)
+                    tray = new TrayIcon(host, options.Instance, host.QuitByUser, log, updater);
+                updater?.Start();
+                if (options.FirstRunAgentSetup)
+                    tray?.OpenAgentSetup(firstRun: true);
+            }
+
+            try
+            {
+                if (trial is null)
+                    StartTray();
+                var pipe = host.Start(updateTrial: trial is not null);
+                if (trial is not null && activation is not null)
+                    _ = activation.CompleteTrialAsync(trial, host, log, () =>
+                    {
+                        ReleaseLifecycle.Prepare(dataRoot, migrate: false, updateTrial: trial);
+                        host.CompleteStartup(updateTrial: true);
+                    }, () =>
+                    {
+                        host.CommitStartup();
+                        _ = app.Dispatcher.BeginInvoke(StartTray);
+                    });
+                _ = pipe.ContinueWith(
+                    t => app.Dispatcher.BeginInvoke(() =>
+                    {
+                        var why = $"SW-Agent cannot open its agent pipe: {t.Exception?.GetBaseException().Message}. Is another SW-Agent running?";
+                        log.Event("bridge.pipeFailed", why);
+                        if (trial is null)
+                            StartFailed(options, dataRoot, log, why);
+                        app.Shutdown(1);
+                    }),
+                    CancellationToken.None,
+                    TaskContinuationOptions.OnlyOnFaulted,
+                    TaskScheduler.Default);
+                exitCode = app.Run();
+            }
+            finally
+            {
+                tray?.Dispose();
+            }
         }
         quitEvent.StopListening(); // no quit through the event while the host stops
 

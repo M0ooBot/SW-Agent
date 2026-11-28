@@ -11,12 +11,15 @@
 #                                    an SW-Agent launcher already
 #   ensure-launcher <file> <name> <legacy-file> <receipt-base>
 #                                    upgrade a launcher only with matching prior ownership
+#   remove-launcher <name> <legacy-file> <receipt-base>
+#                                    remove a launcher only when its exact ownership can be verified
 #   locate-claude                    print the path of Claude Code's claude command (exit 3 when
 #                                    there is none)
 #   claude <args>...                 run that claude with <args>; its output and exit code pass
 #                                    through
 #
 #   locate-codex / codex <args>...  find or run the distro's Codex CLI
+#   discover-clients                list the available SW-Agent client targets
 #
 # --codex-home sets CODEX_HOME for codex (a scratch home for tests).
 # --config-dir sets CLAUDE_CONFIG_DIR for claude (a scratch configuration for tests).
@@ -95,6 +98,8 @@ check_launcher() {
   return 0
 }
 
+hash_file() { sha256sum -- "$1" | cut -d' ' -f1; }
+
 command=${1:-}
 [ $# -gt 0 ] && shift
 case $command in
@@ -113,7 +118,6 @@ case $command in
     target="$bin_dir/$2"
     mkdir -p "$bin_dir" || die "cannot create $bin_dir"
 
-    hash_file() { sha256sum -- "$1" | cut -d' ' -f1; }
     if [ "$command" = ensure-launcher ]; then
       # A receipt is scoped to this Windows data root, WSL distro and user ID.
       receipt="$4.$(id -u).sha256"
@@ -121,49 +125,63 @@ case $command in
         [ ! -L "$receipt" ] && [ -f "$receipt" ] || die "$receipt is not a regular file"
       fi
       replace_launcher=yes
-      recorded=
-      if [ -f "$receipt" ]; then IFS= read -r recorded < "$receipt"; fi
       hash=$(hash_file "$source_file")
       [ -n "$hash" ] || die "cannot hash $source_file"
+      current=
       if [ -f "$target" ]; then
         if cmp -s "$source_file" "$target"; then
           if [ -x "$target" ]; then
-            [ "$recorded" != "$hash" ] || exit 0
+            if [ -f "$receipt" ] && grep -qxF "$hash" "$receipt"; then exit 0; fi
             replace_launcher=no
           fi
         else
           # Earlier dev installers record the exact launcher source in their cache.
           current=$(hash_file "$target")
-          if [ -z "$current" ] || { [ "$recorded" != "$current" ] && ! { [ -f "$3" ] && cmp -s "$3" "$target"; }; }; then
+          if [ -z "$current" ] || { ! { [ -f "$receipt" ] && grep -qxF "$current" "$receipt"; } && ! { [ -f "$3" ] && cmp -s "$3" "$target"; }; }; then
             die "$target differs from this installation's launcher"
           fi
         fi
       fi
       marker=$(mktemp "$receipt.new.XXXXXXXX") || die "cannot stage $receipt"
-      if ! printf '%s\n' "$hash" > "$marker"; then
+      # Record both owned versions before changing the launcher. An interruption can
+      # leave either one in place, and a later removal can recognize both.
+      if ! { printf '%s\n' "$hash"; [ -z "$current" ] || printf '%s\n' "$current"; } > "$marker" ||
+         ! mv -fT "$marker" "$receipt"; then
         rm -f "$marker"
         die "cannot stage $receipt"
       fi
-      if [ "$replace_launcher" = no ]; then
-        mv -fT "$marker" "$receipt" || { rm -f "$marker"; die "cannot write $receipt"; }
-        exit 0
-      fi
+      [ "$replace_launcher" = yes ] || exit 0
     fi
 
-    temp=$(mktemp "$bin_dir/.$2.new.XXXXXXXX") || {
-      [ -z "${marker:-}" ] || rm -f "$marker"
-      die "cannot stage $target"
-    }
+    temp=$(mktemp "$bin_dir/.$2.new.XXXXXXXX") || die "cannot stage $target"
     if ! { cp "$source_file" "$temp" && chmod 755 "$temp" && mv -fT "$temp" "$target"; }; then
       rm -f "$temp"
-      [ -z "${marker:-}" ] || rm -f "$marker"
       die "cannot write $target"
     fi
-    if [ -n "${marker:-}" ] && ! mv -fT "$marker" "$receipt"; then
-      rm -f "$marker"
-      die "cannot write $receipt"
-    fi
     printf '%s\n' "$target"
+    ;;
+  remove-launcher)
+    [ $# -eq 3 ] || die "remove-launcher takes <name> <legacy-file> <receipt-base>"
+    case $1 in */*|""|.*) die "not a launcher name: $1" ;; esac
+    target="$HOME/.local/bin/$1"
+    receipt="$3.$(id -u).sha256"
+    clear_receipt() {
+      if [ ! -L "$receipt" ] && [ -f "$receipt" ]; then rm -- "$receipt" || die "cannot remove $receipt"; fi
+    }
+    if [ ! -e "$target" ] && [ ! -L "$target" ]; then clear_receipt; exit 0; fi
+    if [ -L "$target" ] || [ ! -f "$target" ] || [ "$(stat -c %a -- "$target")" != 755 ]; then
+      printf '%s\n' 'Kept the WSL launcher because it was modified or its ownership could not be verified.'
+      exit 0
+    fi
+    current=$(hash_file "$target")
+    if [ -n "$current" ] && { { [ ! -L "$receipt" ] && [ -f "$receipt" ] && grep -qxF "$current" "$receipt"; } ||
+        { [ ! -L "$2" ] && [ -f "$2" ] && cmp -s "$2" "$target"; }; }; then
+      rm -- "$target" || die "cannot remove $target"
+      printf '%s\n' 'Removed the unused WSL launcher.'
+      clear_receipt
+    else
+      printf '%s\n' 'Kept the WSL launcher because it was modified or its ownership could not be verified.'
+    fi
     ;;
   init-codex-test-home)
     case ${CODEX_HOME:-} in /*) ;; *) die 'init-codex-test-home requires an absolute --codex-home' ;; esac
@@ -177,6 +195,10 @@ case $command in
     cli=${command#locate-}
     locate_cli "$cli" || { printf 'dev-install-wsl: no %s command found for %s\n' "$cli" "$(id -un)" >&2; exit 3; }
     ;;
+  discover-clients)
+    if locate_cli claude >/dev/null; then printf 'Claude\n'; fi
+    if locate_cli codex >/dev/null; then printf 'Codex\n'; fi
+    ;;
   claude|codex)
     exe=$(locate_cli "$command") || { printf 'dev-install-wsl: no %s command found for %s\n' "$command" "$(id -un)" >&2; exit 3; }
     # An nvm or npm install runs on the node beside it.
@@ -185,6 +207,6 @@ case $command in
     exec "$exe" "$@"
     ;;
   *)
-    die "usage: dev-install-wsl.sh [--config-dir <dir> | --codex-home <dir>] init-codex-test-home | check-launcher <name> | install-launcher <file> <name> | ensure-launcher <file> <name> <legacy-file> <receipt-base> | locate-claude | locate-codex | claude <args>... | codex <args>..."
+    die "usage: dev-install-wsl.sh [--config-dir <dir> | --codex-home <dir>] init-codex-test-home | check-launcher <name> | install-launcher <file> <name> | ensure-launcher <file> <name> <legacy-file> <receipt-base> | discover-clients | locate-claude | locate-codex | claude <args>... | codex <args>..."
     ;;
 esac

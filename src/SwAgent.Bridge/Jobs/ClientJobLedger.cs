@@ -31,6 +31,8 @@ internal sealed class ClientJobLedger
     private readonly TimeProvider _time;
     private bool _loaded;
 
+    internal UpdateAdmission? UpdateAdmission { get; init; }
+
     public ClientJobLedger(string directory, IBridgeLog? log = null, ChangeHistory? changes = null,
         ChangeHistory? studyChanges = null, TimeProvider? time = null)
     {
@@ -70,7 +72,8 @@ internal sealed class ClientJobLedger
     {
         if (request.Slot != SlotId.Study || _studyChanges is null)
             throw new InvalidOperationException("A study mutation requires separate durable study change history.");
-        return Submit(request, isWrite: true, entry => entry.RunStudy(token => dispatch(entry.Id, entry.ChangeId!, token)));
+        return Submit(request, isWrite: true, entry =>
+            entry.RunStudy(token => dispatch(entry.Id, entry.ChangeId!, token), UpdateAdmission?.Enter()));
     }
 
     public void ResumeStudy(Func<ClientJobRequest, JobId, string, CancellationToken, Task<ToolResult>> recover)
@@ -82,7 +85,7 @@ internal sealed class ClientJobLedger
             EnsureLoaded();
             foreach (var entry in _jobs.Values.Where(entry => entry.Request.Slot == SlotId.Study && entry.ChangeId is not null &&
                 entry.Receipt().Stage != JobStage.Done))
-                entry.RunStudy(token => recover(entry.Request, entry.Id, entry.ChangeId!, token));
+                entry.RunStudy(token => recover(entry.Request, entry.Id, entry.ChangeId!, token), UpdateAdmission?.Enter());
         }
     }
 
@@ -229,12 +232,15 @@ internal sealed class ClientJobLedger
             }
         }
 
-        public void RunStudy(Func<CancellationToken, Task<ToolResult>> dispatch)
+        public void RunStudy(Func<CancellationToken, Task<ToolResult>> dispatch, IDisposable? admission)
         {
             lock (_gate)
             {
                 if (_study is not null || _completed)
+                {
+                    admission?.Dispose();
                     return;
+                }
                 var source = new CancellationTokenSource();
                 _study = source;
                 _studyTask = Task.Run(async () =>
@@ -254,6 +260,7 @@ internal sealed class ClientJobLedger
                     }
                     finally
                     {
+                        admission?.Dispose();
                         lock (_gate)
                         {
                             _study = null;

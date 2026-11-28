@@ -9,24 +9,18 @@ using SwAgent.Host.Sta;
 namespace SwAgent.Smoke;
 
 /// <summary>
-/// A SolidWorks 2026 that Smoke started itself (SPEC/01 §2): launched through WMI without
+/// A SolidWorks that Smoke started itself (SPEC/01 §2): launched through WMI without
 /// activation (it shows its windows, but does not take the foreground), attached by exactly its
 /// own process id's moniker, closed at the end only when nothing but Smoke's own documents is
 /// open in it. Smoke never touches any other SolidWorks.
 /// </summary>
 internal sealed class OwnSolidWorks : IDisposable
 {
-    /// <summary>SolidWorks 2026 on the development machine (SPEC/01 §1).</summary>
-    public const string Exe = @"C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS (3)\SLDWORKS.exe";
-
-    /// <summary>The major of <c>RevisionNumber</c> for 2026.</summary>
-    public const int Major = 34;
-
     private static readonly TimeSpan StartTimeout = TimeSpan.FromMinutes(3);
     private readonly Process _process;
     private ISldWorks? _app;
 
-    private OwnSolidWorks(StaRunner sta, Process process, DateTimeOffset started, ISldWorks app, string revision, ForegroundWatch foreground)
+    private OwnSolidWorks(StaRunner sta, Process process, DateTimeOffset started, ISldWorks app, string revision, ForegroundWatch foreground, SolidWorksInstall install)
     {
         Sta = sta;
         _process = process;
@@ -34,6 +28,7 @@ internal sealed class OwnSolidWorks : IDisposable
         _app = app;
         Revision = revision;
         Foreground = foreground;
+        Install = install;
     }
 
     /// <summary>The STA thread Smoke's own SolidWorks calls run on.</summary>
@@ -50,6 +45,9 @@ internal sealed class OwnSolidWorks : IDisposable
 
     /// <summary><c>RevisionNumber</c>.</summary>
     public string Revision { get; }
+
+    /// <summary>The verified installation used by this process.</summary>
+    public SolidWorksInstall Install { get; }
 
     /// <summary>Whether this SolidWorks has held the foreground since its launch.</summary>
     public ForegroundWatch Foreground { get; }
@@ -78,27 +76,26 @@ internal sealed class OwnSolidWorks : IDisposable
     }
 
     /// <summary>
-    /// Starts SolidWorks 2026 without activation (<see cref="Launch"/>) and waits until its own moniker answers
+    /// Starts the selected SolidWorks without activation (<see cref="Launch"/>) and waits until its own moniker answers
     /// and it says its start-up has completed (<c>StartupProcessCompleted</c>): a SolidWorks 2026
     /// asked to do work before that showed a box hidden and stopped answering for good (spike runs,
     /// 2026-11-18). On a failure SolidWorks is left running for the user to look at.
     /// </summary>
     /// <param name="sta">The STA thread for Smoke's own calls.</param>
+    /// <param name="install">The verified installation to start.</param>
     /// <param name="say">Progress lines.</param>
     /// <returns>The instance.</returns>
-    public static async Task<OwnSolidWorks> StartAsync(StaRunner sta, Action<string> say)
+    public static async Task<OwnSolidWorks> StartAsync(StaRunner sta, SolidWorksInstall install, Action<string> say)
     {
-        if (!File.Exists(Exe))
-            throw new FileNotFoundException("SolidWorks 2026 is not installed where SPEC/01 §1 says.", Exe);
         var before = ForegroundWatch.DescribeCurrent();
         var clock = Stopwatch.StartNew();
-        var process = Launch();
+        var process = Launch(install.Exe);
         var foreground = new ForegroundWatch(process.Id, clock, before);
         try
         {
             var started = new DateTimeOffset(process.StartTime.ToUniversalTime(), TimeSpan.Zero);
-            say($"started SolidWorks 2026, PID {process.Id}; waiting for it to register");
-            var (app, revision) = await AttachAsync(sta, process, clock).ConfigureAwait(false);
+            say($"started SolidWorks {install.Year}, PID {process.Id}, from {install.Exe}; waiting for it to register");
+            var (app, revision) = await AttachAsync(sta, process, clock, install.Major).ConfigureAwait(false);
             say($"SolidWorks {revision} answered after {clock.Elapsed.TotalSeconds:0} s; waiting for its start-up to complete");
             try
             {
@@ -110,7 +107,7 @@ internal sealed class OwnSolidWorks : IDisposable
                 throw;
             }
             say($"SolidWorks start-up completed after {clock.Elapsed.TotalSeconds:0} s");
-            return new OwnSolidWorks(sta, process, started, app, revision, foreground);
+            return new OwnSolidWorks(sta, process, started, app, revision, foreground, install);
         }
         catch
         {
@@ -120,7 +117,7 @@ internal sealed class OwnSolidWorks : IDisposable
         }
     }
 
-    private static async Task<(ISldWorks App, string Revision)> AttachAsync(StaRunner sta, Process process, Stopwatch clock)
+    private static async Task<(ISldWorks App, string Revision)> AttachAsync(StaRunner sta, Process process, Stopwatch clock, int major)
     {
         string problem = "not registered yet";
         while (clock.Elapsed < StartTimeout)
@@ -130,10 +127,10 @@ internal sealed class OwnSolidWorks : IDisposable
             var attached = await sta.RunAsync(() => TryAttach(process.Id)).ConfigureAwait(false);
             if (attached.App is { } app)
             {
-                if (InstanceRanking.ParseRevision(attached.Revision) is not [Major, ..])
+                if (InstanceRanking.ParseRevision(attached.Revision) is not [var reportedMajor, ..] || reportedMajor != major)
                 {
                     await sta.RunAsync(() => Marshal.FinalReleaseComObject(app)).ConfigureAwait(false);
-                    throw new InvalidOperationException($"PID {process.Id} reports revision {attached.Revision}, not {Major}.x.");
+                    throw new InvalidOperationException($"PID {process.Id} reports revision {attached.Revision}; expected {major}.x.");
                 }
                 return (app, attached.Revision!);
             }
@@ -169,9 +166,9 @@ internal sealed class OwnSolidWorks : IDisposable
             // that box, read and answered by Win32 (SmokeDialogs).
             if (SmokeDialogs.FindSecondSessionJournalBox(process.Id) is var box and not 0)
             {
-                say($"SolidWorks PID {process.Id} shows its second-session box (\"{SmokeDialogs.SecondSessionJournalBox} … Another session of SOLIDWORKS may already be running\"); Smoke answers OK, as it started this instance");
-                if (!await SmokeDialogs.PressButtonAsync(box, "OK", TimeSpan.FromSeconds(10)).ConfigureAwait(false))
-                    throw new InvalidOperationException($"SolidWorks (PID {process.Id}) kept its second-session journal box up after OK. It is left running for you to look at and close.");
+                say($"SolidWorks PID {process.Id} shows its second-session box (\"{SmokeDialogs.SecondSessionJournalBox}\"); Smoke answers OK, as it started this instance");
+                if (!await SmokeDialogs.PressSecondSessionJournalOkAsync(process.Id, box, TimeSpan.FromSeconds(10)).ConfigureAwait(false))
+                    throw new InvalidOperationException($"SolidWorks (PID {process.Id}) did not close its second-session journal box after verification and an OK attempt. It is left running for you to look at and close.");
                 continue;
             }
             await Task.Delay(500).ConfigureAwait(false);
@@ -308,7 +305,7 @@ internal sealed class OwnSolidWorks : IDisposable
     /// opened at once and checked to be a SLDWORKS process started after the request whose parent is
     /// WMI's host (<see cref="WmiParentProblem"/>), so a reused id is never taken for it.
     /// </summary>
-    private static Process Launch()
+    private static Process Launch(string exe)
     {
         var asked = DateTime.Now; // Process.StartTime is local time
         uint code;
@@ -319,15 +316,15 @@ internal sealed class OwnSolidWorks : IDisposable
         using (var input = processes.GetMethodParameters("Create"))
         {
             startup["ShowWindow"] = SwShowMinNoActive;
-            input["CommandLine"] = "\"" + Exe + "\"";
-            input["CurrentDirectory"] = Path.GetDirectoryName(Exe);
+            input["CommandLine"] = "\"" + exe + "\"";
+            input["CurrentDirectory"] = Path.GetDirectoryName(exe);
             input["ProcessStartupInformation"] = startup;
             using var output = processes.InvokeMethod("Create", input, null);
             code = Convert.ToUInt32(output["ReturnValue"], CultureInfo.InvariantCulture);
             pid = code == 0 ? (int)Convert.ToUInt32(output["ProcessId"], CultureInfo.InvariantCulture) : 0;
         }
         if (code != 0)
-            throw new InvalidOperationException($"WMI could not start {Exe}: Win32_Process.Create returned {code}.");
+            throw new InvalidOperationException($"WMI could not start {exe}: Win32_Process.Create returned {code}.");
 
         Process process;
         try

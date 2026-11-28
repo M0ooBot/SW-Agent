@@ -26,7 +26,7 @@ internal sealed record PhaseBCase(string Name, int Item, string Title, bool Need
 }
 
 /// <summary>
-/// The SolidWorks 2026 instances Smoke starts for the Phase B cases (at most two at a time: the pin and the two
+/// The SolidWorks instances Smoke starts for the Phase B cases (at most two at a time: the pin and the two
 /// slots cases need both), the fixtures, made once in the first of them, and the heavy part. Every instance it
 /// started is closed at the end (only when nothing but Smoke's own documents is open in it). Never any other.
 /// </summary>
@@ -34,10 +34,12 @@ internal sealed class SmokeRig : IAsyncDisposable
 {
     private readonly List<OwnSolidWorks> _running = [];
     private readonly List<string> _foreground = [];
+    private readonly SolidWorksInstall _install;
 
     /// <summary>Makes the rig; nothing starts yet.</summary>
-    public SmokeRig()
+    public SmokeRig(SolidWorksInstall install)
     {
+        _install = install;
         Sta = new StaRunner("SwAgent.Smoke STA", new ComMessageFilter());
         Folder = WorkerSmoke.NewFixtureFolder();
     }
@@ -62,11 +64,11 @@ internal sealed class SmokeRig : IAsyncDisposable
     /// <returns>True for Smoke's own.</returns>
     public bool IsOwn(string path) => path.Length == 0 || path.StartsWith(Folder, StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>Starts another SolidWorks 2026 of Smoke's own.</summary>
+    /// <summary>Starts another SolidWorks of Smoke's own.</summary>
     /// <returns>It.</returns>
     public async Task<OwnSolidWorks> StartAsync()
     {
-        var sw = await OwnSolidWorks.StartAsync(Sta, WorkerSmoke.Say).ConfigureAwait(false);
+        var sw = await OwnSolidWorks.StartAsync(Sta, _install, WorkerSmoke.Say).ConfigureAwait(false);
         _running.Add(sw);
         return sw;
     }
@@ -78,7 +80,7 @@ internal sealed class SmokeRig : IAsyncDisposable
         var sw = _running.FirstOrDefault(s => !s.HasExited) ?? await StartAsync().ConfigureAwait(false);
         if (Fixtures is null)
         {
-            Fixtures = await sw.RunAsync(app => SmokeFixtures.Create(app, Folder)).ConfigureAwait(false);
+            Fixtures = await sw.RunAsync(app => SmokeFixtures.Create(app, Folder, _install)).ConfigureAwait(false);
             WorkerSmoke.Say($"fixtures in {Folder}");
         }
         return sw;
@@ -191,7 +193,7 @@ internal sealed class SmokeRig : IAsyncDisposable
 /// <summary>
 /// Smoke's Phase B cases (SPEC/02 §16, "SwAgent.Smoke against SolidWorks 2026 it starts itself"), in SPEC/02 §17's
 /// order, each through the real Debug bridge (<c>--test-jobs</c>, <c>--test-commands</c>) and the real shim, against
-/// SolidWorks 2026 instances Smoke starts itself. A case that runs a worker without <c>--sw-pid</c> limits it with the
+/// SolidWorks instances Smoke starts itself. A case that runs a worker without <c>--sw-pid</c> limits it with the
 /// Debug allow list to Smoke's own instances (SPEC/02 §2). Each case has a test instance of its own
 /// (<c>smoke-b-…</c>, a fresh data root). The cases that need batch B4 are left waiting when the bridge has no
 /// <c>stop-now</c> command, unless asked for by name.
@@ -226,16 +228,17 @@ internal static class PhaseBSmoke
     /// <summary>Runs cases in order, each in its section of the table.</summary>
     /// <param name="cases">The cases.</param>
     /// <param name="named">Whether they were asked for by name (then a case that needs B4 runs anyway).</param>
+    /// <param name="install">The verified SolidWorks installation to start.</param>
     /// <param name="checks">The table.</param>
     /// <returns>A task that ends when every SolidWorks Smoke started is closed.</returns>
-    public static async Task RunAsync(IReadOnlyList<PhaseBCase> cases, bool named, Checks checks)
+    public static async Task RunAsync(IReadOnlyList<PhaseBCase> cases, bool named, SolidWorksInstall install, Checks checks)
     {
         ArgumentNullException.ThrowIfNull(cases);
         ArgumentNullException.ThrowIfNull(checks);
         var b4 = (Has: (bool?)true, Detail: "");
         if (!named && cases.Any(c => c.NeedsB4))
             b4 = await ProbeB4Async().ConfigureAwait(false);
-        var rig = new SmokeRig();
+        var rig = new SmokeRig(install);
         await using (rig.ConfigureAwait(false))
         {
             foreach (var c in cases)
@@ -389,7 +392,7 @@ internal static class PhaseBSmoke
                 var worker = UserWorker(bridge);
                 var clock = Stopwatch.StartNew();
                 var job = shim.StartCallAsync("test_job", new { what = "messageBox", args = new { text }, timeoutSeconds = deadline }, TimeSpan.FromMinutes(3));
-                var dialog = await FindDialogAsync(sw, job).ConfigureAwait(false);
+                var dialog = await SmokeDialogs.WaitForFixtureAsync(sw.Pid, text, job).ConfigureAwait(false);
                 checks.Check("the test job's SendMsgToUser2 box is up", dialog is not null, dialog is null ? new Win32DialogDetector().Describe(sw.Pid) : $"'{dialog.Name}' ({dialog.ClassName})");
                 if (dialog is null)
                     return;
@@ -415,7 +418,7 @@ internal static class PhaseBSmoke
                         $"after {asked.Elapsed.TotalSeconds:0.0} s: {Describe(busy)}");
 
                     var pressedAt = clock.Elapsed;
-                    var closed = await SmokeDialogs.PressOkAsync(dialog.Hwnd, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+                    var closed = await SmokeDialogs.PressOkAsync(sw.Pid, dialog, text, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
                     checks.Check("Smoke answered its own box (a posted OK)", closed, "");
                     var (done, _) = await job.ConfigureAwait(false);
                     if (done["pending"]?.GetValue<bool>() == true && done["id"]?.GetValue<string>() is { } id)
@@ -428,7 +431,7 @@ internal static class PhaseBSmoke
                 finally
                 {
                     // Smoke raised this box (through its test job): a check that failed early leaves it for no one else.
-                    await AnswerIfStillUpAsync(sw, dialog).ConfigureAwait(false);
+                    await SmokeDialogs.PressOkAsync(sw.Pid, dialog, text, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
                 }
             }
         }
@@ -457,9 +460,13 @@ internal static class PhaseBSmoke
                 if (!await ReadyAsync(shim, sw, checks).ConfigureAwait(false))
                     return;
                 using var boxThread = new StaRunner("SwAgent.Smoke box STA", new ComMessageFilter());
-                var box = boxThread.RunAsync(() => SmokeDialogs.Raise(sw.Pid, "SW-Agent Smoke: a box of Smoke's own, holding no call of SW-Agent's; Smoke answers it itself."));
-                var dialog = await FindDialogAsync(sw, box).ConfigureAwait(false);
-                checks.Check("Smoke's own box is up, owned by the frame", dialog is not null, dialog is null ? new Win32DialogDetector().Describe(sw.Pid) : $"'{dialog.Name}' ({dialog.ClassName})");
+                const string text = "SW-Agent Smoke: a box of Smoke's own, holding no call of SW-Agent's; Smoke answers it itself.";
+                var box = boxThread.RunAsync(() => SmokeDialogs.Raise(sw.Pid, text));
+                var dialog = await SmokeDialogs.WaitForFixtureAsync(sw.Pid, text, box).ConfigureAwait(false);
+                var detector = new Win32DialogDetector();
+                checks.Check("Smoke's own box is up, owned by the frame",
+                    dialog is not null && detector.FindModal(sw.Pid)?.Hwnd == dialog.Hwnd,
+                    dialog is null ? detector.Describe(sw.Pid) : $"'{dialog.Name}' ({dialog.ClassName})");
                 if (dialog is null)
                     return; // the box stays up for whoever looks; SolidWorks is closed at the end of the run
                 try
@@ -482,7 +489,7 @@ internal static class PhaseBSmoke
                     checks.Check("before OK is pressed, the recovering worker has logged recovery.dialogHold and no recovery.done", holdLogged && doneBeforeOk == 0,
                         $"recovery.dialogHold {(holdLogged ? "logged" : "not logged")}; recovery.done logged {doneBeforeOk} time(s) before OK");
 
-                    var closed = await SmokeDialogs.PressOkAsync(dialog.Hwnd, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+                    var closed = await SmokeDialogs.PressOkAsync(sw.Pid, dialog, text, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
                     var answer = await box.WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
                     checks.Check("Smoke answered its own box (a posted OK)", closed, $"SendMsgToUser2 returned {answer}");
                     status = await WaitStatusAsync(shim, s => State(s) == "ready" && Connection(s) == "attached", TimeSpan.FromMinutes(2)).ConfigureAwait(false);
@@ -495,7 +502,7 @@ internal static class PhaseBSmoke
                 finally
                 {
                     // A check that failed early must not leave Smoke's own box up: its STA thread waits on it.
-                    await AnswerIfStillUpAsync(sw, dialog).ConfigureAwait(false);
+                    await SmokeDialogs.PressOkAsync(sw.Pid, dialog, text, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
                     await box.WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
                 }
             }
@@ -1042,26 +1049,5 @@ internal static class PhaseBSmoke
             return true;
         checks.Fail("no dialog is up in Smoke's SolidWorks before the case", $"'{up.Name}' is up; Smoke answers only a box it raised itself");
         return false;
-    }
-
-    // Presses OK on a box Smoke raised, only while that very window is still the dialog of that SolidWorks (never a
-    // handle that may since name another window).
-    private static async Task AnswerIfStillUpAsync(OwnSolidWorks sw, SolidWorksDialog dialog)
-    {
-        if (new Win32DialogDetector().FindModal(sw.Pid) is { } still && still.Hwnd == dialog.Hwnd)
-            await SmokeDialogs.PressOkAsync(dialog.Hwnd, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
-    }
-
-    // The box a call raised in Smoke's SolidWorks, waited for up to 30 s (or until the call ended).
-    private static async Task<SolidWorksDialog?> FindDialogAsync(OwnSolidWorks sw, Task call)
-    {
-        var dialogs = new Win32DialogDetector();
-        for (var waited = TimeSpan.Zero; !call.IsCompleted && waited < TimeSpan.FromSeconds(30); waited += TimeSpan.FromMilliseconds(100))
-        {
-            if (dialogs.FindModal(sw.Pid) is { } found)
-                return found;
-            await Task.Delay(100).ConfigureAwait(false);
-        }
-        return dialogs.FindModal(sw.Pid);
     }
 }

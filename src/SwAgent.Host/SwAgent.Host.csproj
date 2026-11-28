@@ -104,4 +104,7 @@
   <ItemGroup>
     <Compile Include="..\Shared\StudyVariantPublicationProof.cs" Link="Study\StudyVariantPublicationProof.cs" />
   </ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\Shared\InstalledInterop.cs" Link="Release\InstalledInterop.cs" />
+  </ItemGroup>
 </Project>

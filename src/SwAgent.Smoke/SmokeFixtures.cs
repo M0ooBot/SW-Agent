@@ -12,15 +12,13 @@ internal sealed record SmokeFixtureSet(string Folder, string Part, string Assemb
 
 /// <summary>
 /// Builds the fixtures (SPEC/01 §13: through the API, as the spike harness does) from SolidWorks
-/// 2026's own templates named explicitly, in millimetres (GOTCHAS §25), into a fresh folder, and
+/// the selected release's standard templates, in millimetres (GOTCHAS §25), into a fresh folder, and
 /// closes every document it made. Runs on Smoke's STA thread, in the SolidWorks Smoke started.
 /// </summary>
 internal static class SmokeFixtures
 {
     private const double Mm = 0.001;
-    private const string Templates = @"C:\ProgramData\SOLIDWORKS\SOLIDWORKS 2026\templates";
-
-    public static SmokeFixtureSet Create(ISldWorks app, string folder)
+    public static SmokeFixtureSet Create(ISldWorks app, string folder, SolidWorksInstall install)
     {
         if (Directory.Exists(folder) && Directory.EnumerateFileSystemEntries(folder).Any())
             throw new InvalidOperationException($"{folder} is not empty; fixtures are made fresh per run.");
@@ -28,7 +26,7 @@ internal static class SmokeFixtures
         var part = Path.Combine(folder, "part.SLDPRT");
         var assembly = Path.Combine(folder, "assembly.SLDASM");
 
-        var partDoc = NewDocument(app, Template("Part.PRTDOT"), swDocumentTypes_e.swDocPART);
+        var partDoc = NewDocument(app, install.Template("Part.PRTDOT"), swDocumentTypes_e.swDocPART);
         try
         {
             var front = FirstPlane(partDoc);
@@ -59,7 +57,7 @@ internal static class SmokeFixtures
             SaveAs(partDoc, part);
 
             // The part stays open: an assembly inserts only open parts (GOTCHAS §99).
-            var asmDoc = NewDocument(app, Template("Assembly.ASMDOT"), swDocumentTypes_e.swDocASSEMBLY);
+            var asmDoc = NewDocument(app, install.Template("Assembly.ASMDOT"), swDocumentTypes_e.swDocASSEMBLY);
             try
             {
                 Release(((AssemblyDoc)asmDoc).AddComponent5(part, 0, string.Empty, false, string.Empty, 0, 0, 0)
@@ -92,12 +90,6 @@ internal static class SmokeFixtures
     /// </summary>
     public static bool HasPartFeatureTypes(IReadOnlyCollection<string?> types) =>
         types.Count(t => t == "Extrusion") == 2 && types.Count(t => t == "Cut") == 1 && !types.Contains("ICE");
-
-    internal static string Template(string name)
-    {
-        var path = Path.Combine(Templates, name);
-        return File.Exists(path) ? path : throw new FileNotFoundException("A SolidWorks 2026 template the fixtures name explicitly is missing.", path);
-    }
 
     internal static ModelDoc2 NewDocument(ISldWorks app, string template, swDocumentTypes_e type)
     {

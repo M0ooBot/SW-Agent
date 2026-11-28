@@ -29,6 +29,8 @@ internal sealed class StudyVariantAdmission(ChangeHistory changes, ChangeHistory
     private readonly Lock _stages = new();
     private volatile HeldWrite? _starting;
 
+    internal UpdateAdmission? UpdateAdmission { get; set; }
+
     public HeldWrite? Status => changes.SlotStatus ?? _starting;
     public event Action? StatusChanged;
 
@@ -334,6 +336,9 @@ internal sealed class StudyVariantAdmission(ChangeHistory changes, ChangeHistory
 
     private async Task<ToolResult> SerializeAsync(Func<Task<ToolResult>> run, CancellationToken cancel)
     {
+        using var admission = UpdateAdmission?.Enter();
+        if (UpdateAdmission is not null && admission is null)
+            return ToolResult.Failure(ErrorCode.BridgeUnavailable, "SW-Agent is restarting to install an update.");
         try
         {
             await _queue.WaitAsync(cancel).ConfigureAwait(false);
