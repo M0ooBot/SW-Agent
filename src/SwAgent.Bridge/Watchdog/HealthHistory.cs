@@ -79,7 +79,7 @@ internal sealed record HealthReport(HealthState State, InstanceRef? Instance, IR
 /// The bounded, retained health history of the slot's SolidWorks (issue #12). The watchdog only ever publishes what it
 /// sees now; this keeps what mattered after it is gone: a dialog that matches <see cref="UnusableDialogs"/>, each hang
 /// window (start, end, duration), each internal fault of a worker job's call (<c>sw_faulted</c>) and each crash or hang
-/// report Windows logged. Every entry carries its time and the SolidWorks PID. It belongs to one SolidWorks process (its
+/// report Windows logged. Hangs make the state <see cref="HealthState.Warning"/> only while recent (<see cref="RecentHangs"/>). Every entry carries its time and the SolidWorks PID. It belongs to one SolidWorks process (its
 /// PID and start time): another one attached clears it. At most <see cref="Capacity"/> entries are kept; past that the
 /// oldest finished hang goes first, then the oldest entry. Not thread-safe: the supervisor uses it under its lock.
 /// </summary>
@@ -88,8 +88,14 @@ internal sealed class HealthHistory
     /// <summary>The most entries kept.</summary>
     public const int Capacity = 20;
 
+    /// <summary>
+    /// How long a finished hang counts toward <see cref="HealthState.Warning"/>: long rebuilds trip the hung-window test
+    /// routinely, so an old one stays in the list as history but no longer colours the state.
+    /// </summary>
+    public static readonly TimeSpan RecentHangs = TimeSpan.FromMinutes(15);
+
     private readonly List<HealthWarning> _warnings = [];
-    private readonly HashSet<nint> _dialogs = [];
+    private readonly HashSet<(nint Hwnd, DateTimeOffset Since)> _dialogs = []; // a window handle can be reused by a later dialog
     private readonly HashSet<long> _events = [];
     private InstanceRef? _instance;
 
@@ -143,15 +149,15 @@ internal sealed class HealthHistory
             changed.Add(Add(new HealthWarning(HealthKind.Hang, report.AsOf, report.Pid!.Value,
                 "SolidWorks' main window is not responding (a long rebuild does this too).")));
         }
-        if (report.Dialog is { Text: { } text } shown && _dialogs.Contains(shown.Hwnd)
-            && _warnings.FindIndex(w => w.Kind == HealthKind.Dialog && w.Hwnd == shown.Hwnd && w.Text is null) is var untold and >= 0)
+        if (report.Dialog is { Text: { } text } shown && _dialogs.Contains((shown.Hwnd, shown.Since))
+            && _warnings.FindIndex(w => w.Kind == HealthKind.Dialog && w.Hwnd == shown.Hwnd && w.At == shown.Since && w.Text is null) is var untold and >= 0)
         {
             _warnings[untold] = _warnings[untold] with { Text = text }; // matched on its title before the reader had its text
             changed.Add(_warnings[untold]);
         }
-        if (report.Dialog is { } dialog && !_dialogs.Contains(dialog.Hwnd) && UnusableDialogs.Match(dialog.Title, dialog.Text) is { } pattern)
+        if (report.Dialog is { } dialog && !_dialogs.Contains((dialog.Hwnd, dialog.Since)) && UnusableDialogs.Match(dialog.Title, dialog.Text) is { } pattern)
         {
-            _dialogs.Add(dialog.Hwnd);
+            _dialogs.Add((dialog.Hwnd, dialog.Since));
             changed.Add(Add(new HealthWarning(HealthKind.Dialog, dialog.Since, report.Pid!.Value,
                 $"SolidWorks showed “{dialog.Title}”: {pattern.Meaning}.")
             {
@@ -164,15 +170,21 @@ internal sealed class HealthHistory
         return changed;
     }
 
-    /// <summary>Records a worker job's call that SolidWorks failed inside (<c>sw_faulted</c>): sticky until another SolidWorks is attached.</summary>
+    /// <summary>
+    /// Records a worker job's call that SolidWorks failed inside (<c>sw_faulted</c>, or the job's server-fault finding):
+    /// sticky until another SolidWorks is attached.
+    /// </summary>
     /// <param name="instance">The SolidWorks the job ran in.</param>
     /// <param name="at">When the result arrived.</param>
     /// <param name="job">The job, as the agent knows it.</param>
-    /// <returns>The entry.</returns>
-    public HealthWarning RecordFault(InstanceRef instance, DateTimeOffset at, string job)
+    /// <returns>The entry; null when the history is about another SolidWorks (the job's is no longer the attached one).</returns>
+    public HealthWarning? RecordFault(InstanceRef instance, DateTimeOffset at, string job)
     {
         ArgumentNullException.ThrowIfNull(instance);
-        Attach(instance);
+        if (_instance is null)
+            Attach(instance);
+        else if (instance != _instance)
+            return null;
         return Add(new HealthWarning(HealthKind.Fault, at, instance.Pid,
             $"SolidWorks failed inside a call of SW-Agent job {job} (RPC_E_SERVERFAULT, 0x80010105): it may have crashed internally and keeps running damaged."));
     }
@@ -198,9 +210,19 @@ internal sealed class HealthHistory
     public HealthReport Report(DateTimeOffset now)
     {
         var state = _warnings.Any(w => w.CallsForRestart) ? HealthState.RestartRecommended
-            : _warnings.Count > 0 ? HealthState.Warning
+            : _warnings.Any(w => IsRecentHang(w, now)) ? HealthState.Warning
             : HealthState.Ok;
         return new HealthReport(state, _instance, [.. _warnings], now);
+    }
+
+    /// <summary>Whether an entry is a hang (a window or a report) that is ongoing or ended within <see cref="RecentHangs"/>.</summary>
+    /// <param name="warning">The entry.</param>
+    /// <param name="now">The time.</param>
+    /// <returns>True when it is.</returns>
+    public static bool IsRecentHang(HealthWarning warning, DateTimeOffset now)
+    {
+        ArgumentNullException.ThrowIfNull(warning);
+        return warning.Kind is HealthKind.Hang or HealthKind.HangReport && (warning.Ongoing || now - (warning.Until ?? warning.At) <= RecentHangs);
     }
 
     /// <summary>Whole seconds, at least 1.</summary>
@@ -210,12 +232,13 @@ internal sealed class HealthHistory
 
     private HealthWarning Add(HealthWarning warning)
     {
-        _warnings.Add(warning);
-        while (_warnings.Count > Capacity)
+        // Make room first, so the entry just recorded is never the one dropped.
+        while (_warnings.Count >= Capacity)
         {
             var finishedHang = _warnings.FindIndex(w => w.Kind is HealthKind.Hang or HealthKind.HangReport && !w.Ongoing);
             _warnings.RemoveAt(finishedHang >= 0 ? finishedHang : _warnings.FindIndex(w => !w.Ongoing));
         }
+        _warnings.Add(warning);
         return warning;
     }
 

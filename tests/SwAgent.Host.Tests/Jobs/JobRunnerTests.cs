@@ -168,6 +168,22 @@ public sealed class JobRunnerTests : IDisposable
         Assert.Equal(ConnectionState.Attached, _connection.State);
     }
 
+    [Theory]
+    [InlineData(ErrorCode.PreflightFailed, true, true)]
+    [InlineData(ErrorCode.VerifyIncomplete, true, true)]
+    [InlineData(ErrorCode.SwFaulted, true, false)] // the code already says so
+    [InlineData(ErrorCode.SwLost, true, false)] // gone, not faulted
+    [InlineData(ErrorCode.PreflightFailed, false, false)]
+    public void A_fault_reported_under_another_code_adds_the_server_fault_finding(ErrorCode code, bool faulted, bool finding)
+    {
+        var findings = new List<JobFinding>();
+        var result = ResultMessage.Failure(JobId.New(), new JobError(code, "x"), JobTiming.Zero);
+        Assert.Same(result, JobRunner.WithServerFault(result, findings, faulted));
+        Assert.Equal(finding, findings.Exists(f => f.Kind == JobFinding.ServerFault));
+        JobRunner.WithServerFault(result, findings, faulted);
+        Assert.Equal(finding ? 1 : 0, findings.Count); // once
+    }
+
     [Fact]
     public async Task A_disconnect_in_the_final_stamp_retains_the_read_error_and_releases_the_connection()
     {

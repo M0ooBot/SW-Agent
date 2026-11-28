@@ -131,7 +131,7 @@ public sealed class HealthHistoryTests
     public void A_fault_is_sticky_for_its_solidworks_and_follows_it()
     {
         var history = Attached();
-        var fault = history.RecordFault(Instance, T0, "j_1");
+        var fault = history.RecordFault(Instance, T0, "j_1")!;
         Assert.Equal((HealthKind.Fault, T0, Pid), (fault.Kind, fault.At, fault.Pid));
         Assert.Contains("0x80010105", fault.Message, StringComparison.Ordinal);
         Assert.Contains("j_1", fault.Message, StringComparison.Ordinal);
@@ -141,11 +141,53 @@ public sealed class HealthHistoryTests
         Assert.Equal(HealthState.RestartRecommended, report.State);
         Assert.Equal(fault, report.RestartReason);
 
-        // A fault reported for another SolidWorks starts that one's history.
-        var other = new InstanceRef(Pid + 1, Started);
-        history.RecordFault(other, T0, "j_2");
-        Assert.Equal(other, history.Report(T0).Instance);
-        Assert.Single(history.Report(T0).Warnings);
+        // A fault reported for a SolidWorks the history is not about (no longer attached) is not this one's.
+        Assert.Null(history.RecordFault(new InstanceRef(Pid + 1, Started), T0, "j_2"));
+        Assert.Equal(Instance, history.Report(T0).Instance);
+        Assert.Equal(2, history.Report(T0).Warnings.Count);
+
+        // Before any attach, the fault's SolidWorks is the one the history is about.
+        var fresh = new HealthHistory();
+        Assert.NotNull(fresh.RecordFault(Instance, T0, "j_3"));
+        Assert.Equal(Instance, fresh.Instance);
+    }
+
+    [Fact]
+    public void A_finished_hang_stops_counting_toward_the_state_after_a_while_but_stays_listed()
+    {
+        var history = Attached();
+        history.Observe(Seen(T0, hung: true));
+        history.Observe(Seen(T0.AddSeconds(8)));
+        Assert.Equal(HealthState.Warning, history.Report(T0.AddSeconds(8) + HealthHistory.RecentHangs).State);
+        var later = history.Report(T0.AddSeconds(9) + HealthHistory.RecentHangs);
+        Assert.Equal(HealthState.Ok, later.State);
+        Assert.Single(later.Warnings);
+
+        history.Observe(Seen(T0.AddHours(1), hung: true)); // an ongoing hang always counts
+        Assert.Equal(HealthState.Warning, history.Report(T0.AddHours(3)).State);
+    }
+
+    [Fact]
+    public void A_window_handle_reused_by_a_later_dialog_is_a_new_entry()
+    {
+        var history = Attached();
+        Assert.Single(history.Observe(Seen(T0, dialog: Rollback(T0))));
+        history.Observe(Seen(T0.AddSeconds(5)));
+        Assert.Single(history.Observe(Seen(T0.AddMinutes(1), dialog: Rollback(T0.AddMinutes(1)))));
+        Assert.Equal(2, history.Report(T0.AddMinutes(2)).Warnings.Count);
+    }
+
+    [Fact]
+    public void A_full_history_never_drops_the_entry_just_recorded()
+    {
+        var history = Attached();
+        for (var i = 0; i < HealthHistory.Capacity; i++)
+            history.RecordFault(Instance, T0.AddSeconds(i), $"j_{i}");
+        var report = history.RecordAppEvent(new AppEvent(9, AppEvent.ApplicationHang, T0.AddHours(1), Pid, Started, null, null));
+        var warnings = history.Report(T0.AddHours(1)).Warnings;
+        Assert.Equal(HealthHistory.Capacity, warnings.Count);
+        Assert.Equal(report, warnings[^1]);
+        Assert.Contains("j_1 ", warnings[0].Message, StringComparison.Ordinal); // the oldest fault went
     }
 
     [Fact]

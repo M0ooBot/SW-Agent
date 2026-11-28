@@ -30,7 +30,7 @@ internal static class HealthStatus
 
     /// <summary>
     /// The summary's health sentence, while the history is about the attached SolidWorks: a restart recommended and why
-    /// (unless the dialog that says why is the user dialog the summary already names), or how often it stopped responding.
+    /// (unless the dialog that says why is the user dialog the summary already names), or how often it stopped responding lately.
     /// </summary>
     /// <param name="snapshot">What the slot's supervisor knows.</param>
     /// <returns>The sentence with a leading space, or empty.</returns>
@@ -45,7 +45,7 @@ internal static class HealthStatus
                 return "";
             return $" Health: restart recommended: {reason.Message} (at {Time(reason.At)}). Do not make further changes in this SolidWorks; tell the user to save their work and restart it.";
         }
-        var hangs = health.Warnings.Where(w => w.Kind is HealthKind.Hang or HealthKind.HangReport).ToList();
+        var hangs = health.Warnings.Where(w => HealthHistory.IsRecentHang(w, health.AsOf)).ToList();
         if (hangs.Count == 0)
             return "";
         var last = hangs[^1];
@@ -53,7 +53,7 @@ internal static class HealthStatus
             : last.Ongoing ? string.Create(CultureInfo.InvariantCulture, $"still, for {HealthHistory.Seconds(health.AsOf - last.At)} s so far")
             : string.Create(CultureInfo.InvariantCulture, $"for {HealthHistory.Seconds(last.Until!.Value - last.At)} s");
         return string.Create(CultureInfo.InvariantCulture,
-            $" Health: SolidWorks stopped responding {hangs.Count} time{(hangs.Count == 1 ? "" : "s")} since it was attached (last at {Time(last.At)}, {detail}).");
+            $" Health: SolidWorks stopped responding {hangs.Count} time{(hangs.Count == 1 ? "" : "s")} in the last {HealthHistory.RecentHangs.TotalMinutes} minutes (last at {Time(last.At)}, {detail}).");
     }
 
     /// <summary>The wire name of a state.</summary>

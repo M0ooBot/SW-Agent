@@ -63,6 +63,26 @@ public sealed class HealthThroughTheBridgeTests
     }
 
     [Fact]
+    public async Task A_fault_a_job_reported_under_another_code_is_recorded_from_its_finding_and_told_once()
+    {
+        await using var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup { WorkerArgs = Attached });
+        var notices = new ConcurrentQueue<string>();
+        bridge.Host.Notice += notices.Enqueue;
+        await using var agent = await bridge.ConnectAsync();
+
+        var (failed, isError) = await agent.CallAsync("sw_query", new { code = "fault-in-preflight" });
+        Assert.True(isError);
+        Assert.Equal("preflight_failed", failed["error"]!["code"]!.GetValue<string>()); // the code the bridge's change records rely on stays
+
+        await Until(() => bridge.Host.Supervisor.Snapshot().Health?.State == HealthState.RestartRecommended, "the fault");
+        var (status, _) = await agent.CallAsync("sw_status");
+        Assert.Equal("fault", Assert.Single(Health(status)["warnings"]!.AsArray())!["kind"]!.GetValue<string>());
+        Assert.Equal("attached", status["connection"]!.GetValue<string>());
+        await Until(() => !notices.IsEmpty, "the tray notice");
+        Assert.Single(notices, n => n.Contains("RPC_E_SERVERFAULT", StringComparison.Ordinal) || n.Contains("restart SolidWorks", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task The_rollback_lock_dialog_is_named_while_up_and_kept_after_it_closes()
     {
         var windows = new FakeWindows();
@@ -112,7 +132,7 @@ public sealed class HealthThroughTheBridgeTests
         var hang = Assert.Single(health["warnings"]!.AsArray())!;
         Assert.Equal(("hang", false, false), (hang["kind"]!.GetValue<string>(), hang["ongoing"]!.GetValue<bool>(), hang["restart"]!.GetValue<bool>()));
         Assert.True(hang["seconds"]!.GetValue<long>() >= 1);
-        Assert.Contains("Health: SolidWorks stopped responding 1 time since it was attached", Summary(status), StringComparison.Ordinal);
+        Assert.Contains("Health: SolidWorks stopped responding 1 time in the last 15 minutes", Summary(status), StringComparison.Ordinal);
     }
 
     [Fact]

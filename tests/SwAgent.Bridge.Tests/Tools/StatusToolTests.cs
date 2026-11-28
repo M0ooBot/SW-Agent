@@ -243,7 +243,7 @@ public sealed class StatusToolTests
         Assert.Equal((6L, false), (hangs[0]!["seconds"]!.GetValue<long>(), hangs[0]!["ongoing"]!.GetValue<bool>()));
         Assert.Equal((12L, true), (hangs[1]!["seconds"]!.GetValue<long>(), hangs[1]!["ongoing"]!.GetValue<bool>()));
         Assert.Null(hangs[1]!["until"]);
-        Assert.Contains("Health: SolidWorks stopped responding 2 times since it was attached (last at 2026-11-18T09:01:00.0000000+00:00, still, for 12 s so far).",
+        Assert.Contains("Health: SolidWorks stopped responding 2 times in the last 15 minutes (last at 2026-11-18T09:01:00.0000000+00:00, still, for 12 s so far).",
             json["summary"]!.GetValue<string>(), StringComparison.Ordinal);
     }
 

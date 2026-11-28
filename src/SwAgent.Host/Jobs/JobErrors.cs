@@ -24,7 +24,7 @@ internal static class JobErrors
     internal const string ServerFaultMessage =
         "SolidWorks failed inside the call (RPC_E_SERVERFAULT, 0x80010105): it may have crashed internally and is still running, " +
         "possibly damaged. Stop here: do not retry or make further changes in this SolidWorks session. Tell the user to save their work " +
-        "if they can and restart SolidWorks. sw_status reports health \"restart_recommended\" until another SolidWorks is attached.";
+        "if they can and restart SolidWorks. sw_status shows health \"restart_recommended\" for this SolidWorks.";
 
     /// <summary>Classifies a job's failure.</summary>
     /// <param name="exception">What the job threw.</param>

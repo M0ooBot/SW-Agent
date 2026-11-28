@@ -65,7 +65,7 @@ namespace SwAgent.FakeWorker;
 /// Jobs: <c>test_sleep {seconds}</c> sleeps; <c>sw_feature_tree {file}</c> returns rows (<c>file</c>
 /// containing "big": 2,000 long rows, uncut); <c>sw_references {file}</c> opens for the ms in the file
 /// name (<c>open-&lt;ms&gt;</c>) with opening-document phases; queries run <c>code</c>: <c>hang</c>,
-/// <c>sleep:&lt;ms&gt;</c>, <c>crash</c>, <c>overflow</c> (exits 0xC00000FD), <c>fault</c> (<c>sw_faulted</c>), else
+/// <c>sleep:&lt;ms&gt;</c>, <c>crash</c>, <c>overflow</c> (exits 0xC00000FD), <c>fault</c> (<c>sw_faulted</c>), <c>fault-in-preflight</c> (<c>preflight_failed</c> with the server-fault finding), else
 /// <c>[1,2,3]</c>.
 /// </summary>
 internal static class Program
@@ -1256,6 +1256,9 @@ internal static class Program
             case "crash":
                 Environment.Exit(3);
                 return null!;
+            case "fault-in-preflight": // a fault a write path reported under its own code, with the worker's finding
+                return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed, "The preflight stopped."), JobTiming.Zero)
+                    with { Findings = [new JobFinding(JobFinding.ServerFault, "", "SolidWorks failed inside the call (RPC_E_SERVERFAULT, 0x80010105).")] };
             case "fault": // SolidWorks failed inside the call and kept running (RPC_E_SERVERFAULT), as the real worker classifies it
                 return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.SwFaulted, "SolidWorks failed inside the call (RPC_E_SERVERFAULT, 0x80010105)."), new JobTiming(0, 1, 0, 1));
             case "overflow":

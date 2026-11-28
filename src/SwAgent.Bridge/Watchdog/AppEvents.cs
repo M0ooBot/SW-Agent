@@ -9,7 +9,10 @@ namespace SwAgent.Bridge.Watchdog;
 /// A report Windows Error Reporting wrote to the Application log about a SolidWorks process (issue #12): event 1000
 /// (Application Error: an exception SolidWorks did not handle; it can survive it, as on 2026-11-26, when COM absorbed an
 /// access violation in <c>slduiu.dll</c> and SolidWorks kept running damaged) or event 1002 (Application Hang: Windows
-/// found it not responding and it was closed or ended).
+/// found it not responding and it was closed or ended). Windows logs 1002 only once the hung process has been ended, by
+/// when the watchdog usually watches it no longer (it reads the log only for the SolidWorks it watches, which includes
+/// the one recovery waits for), so 1002 is rarely seen; the hang windows of <see cref="HealthHistory"/> are what reports
+/// a hang that SolidWorks lives through.
 /// </summary>
 /// <param name="RecordId">The event's record id in the log (unique in it).</param>
 /// <param name="EventId">1000 or 1002.</param>
@@ -81,11 +84,15 @@ internal static class AppEvents
 
     private static readonly XNamespace Ns = "http://schemas.microsoft.com/win/2004/08/events/event";
 
-    /// <summary>The event log XPath for crash and hang reports logged at or after a time (every application's: the name is in the event data).</summary>
+    /// <summary>
+    /// The event log XPath for SolidWorks crash and hang reports logged at or after a time. The application name is
+    /// matched in the query (event 1000 names its data, event 1002 does not), so another program crashing in a loop cannot
+    /// fill <see cref="MaxEvents"/> ahead of SolidWorks' reports.
+    /// </summary>
     /// <param name="since">The earliest time.</param>
     /// <returns>The query.</returns>
     public static string Query(DateTimeOffset since) => string.Create(CultureInfo.InvariantCulture,
-        $"*[System[((Provider[@Name='Application Error'] and EventID={AppEvent.ApplicationError}) or (Provider[@Name='Application Hang'] and EventID={AppEvent.ApplicationHang})) and TimeCreated[@SystemTime>='{since.UtcDateTime:yyyy-MM-ddTHH:mm:ss.fff}Z']]]");
+        $"*[System[((Provider[@Name='Application Error'] and EventID={AppEvent.ApplicationError}) or (Provider[@Name='Application Hang'] and EventID={AppEvent.ApplicationHang})) and TimeCreated[@SystemTime>='{since.UtcDateTime:yyyy-MM-ddTHH:mm:ss.fff}Z']] and EventData[Data[@Name='AppName']='{SolidWorksImage}' or Data='{SolidWorksImage}']]");
 
     /// <summary>
     /// Reads one event's XML (<c>EventRecord.ToXml</c>). Event 1000 names its data (checked against this machine's

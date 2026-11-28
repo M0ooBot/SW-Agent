@@ -63,11 +63,12 @@ internal static partial class KitReader
         var extension = doc.Extension;
         bool needsRebuild;
         List<RebuildIssueInfo> issues;
+        int unlisted;
         try
         {
             needsRebuild = extension.NeedsRebuild2 != (int)swModelRebuildStatus_e.swModelRebuildStatus_FullyRebuilt;
             cancel.ThrowIfCancellationRequested();
-            issues = RebuildIssues(extension);
+            issues = RebuildIssues(extension, out unlisted);
         }
         finally
         {
@@ -85,6 +86,8 @@ internal static partial class KitReader
         var errors = issues.Count(i => !i.Warning);
         if (errors > 0)
             problems.Add(string.Create(CultureInfo.InvariantCulture, $"{errors} rebuild error{(errors == 1 ? "" : "s")}"));
+        if (unlisted > 0)
+            problems.Add(string.Create(CultureInfo.InvariantCulture, $"SolidWorks counts {unlisted} rebuild error{(unlisted == 1 ? "" : "s")} or warning{(unlisted == 1 ? "" : "s")} but did not list them"));
         if (needsRebuild)
             problems.Add("needs rebuild");
         return new DocHealthInfo(KitPaths.FromSolidWorks(path), title, type, visible, inSketch, rolledBack, needsRebuild, issues, problems);
@@ -92,8 +95,9 @@ internal static partial class KitReader
 
     // What's Wrong (IModelDocExtension.GetWhatsWrongCount / GetWhatsWrong, verified on 2024 SP5 and 2026 by the API
     // ledger): the features, their error codes and whether each is only a warning.
-    private static List<RebuildIssueInfo> RebuildIssues(ModelDocExtension extension)
+    private static List<RebuildIssueInfo> RebuildIssues(ModelDocExtension extension, out int unlisted)
     {
+        unlisted = 0;
         var count = extension.GetWhatsWrongCount();
         if (count <= 0)
             return [];
@@ -103,7 +107,10 @@ internal static partial class KitReader
             if (!extension.GetWhatsWrong(out features, out var errors, out var warnings)
                 || features is not Array { Rank: 1 } models || errors is not Array { Rank: 1 } codes || warnings is not Array { Rank: 1 } flags
                 || models.Length != codes.Length || models.Length != flags.Length)
-                throw new InvalidOperationException(string.Create(CultureInfo.InvariantCulture, $"SolidWorks counts {count} rebuild errors or warnings but did not list them."));
+            {
+                unlisted = count; // a damaged session, the case this read is for: said as a problem, not thrown
+                return [];
+            }
             var rows = new List<RebuildIssueInfo>(models.Length);
             for (var i = 0; i < models.Length; i++)
             {

@@ -66,7 +66,7 @@ public sealed record RebuildIssueInfo(string Feature, string Type, int ErrorCode
 /// <param name="RolledBack">Whether its last feature is below the rollback bar (<c>FeatureByPositionReverse(0).IsRolledBack()</c>); null for a drawing or a document with no feature.</param>
 /// <param name="NeedsRebuild">Whether SolidWorks says it needs a rebuild (<c>NeedsRebuild2</c>). A change made in a component's own document does not set it.</param>
 /// <param name="RebuildIssues">Its rebuild errors and warnings (What's Wrong).</param>
-/// <param name="Problems">What is wrong, in words: in sketch edit, rolled back, rebuild errors, needs rebuild; empty when nothing is.</param>
+/// <param name="Problems">What is wrong, in words: in sketch edit, rolled back, rebuild errors (or ones SolidWorks counts but does not list), needs rebuild; empty when nothing is.</param>
 public sealed record DocHealthInfo(SwPath? Path, string Title, DocType Type, bool Visible, bool? InSketchEdit, bool? RolledBack, bool NeedsRebuild,
     IReadOnlyList<RebuildIssueInfo> RebuildIssues, IReadOnlyList<string> Problems);
 

@@ -75,15 +75,16 @@ public sealed class KitHealthTests
     }
 
     [Fact]
-    public void Issues_solidworks_counts_but_does_not_list_fail_the_read()
+    public void Issues_solidworks_counts_but_does_not_list_are_a_problem_not_a_failed_read()
     {
         var extension = StandIn.Create<ModelDocExtension>(
             ("get_NeedsRebuild2", _ => 0),
             ("GetWhatsWrongCount", _ => 1),
             ("GetWhatsWrong", _ => false));
         var part = Document(PartPath, 1, visible: true, extension, sketch: null, Last(rolledBack: false));
-        var error = Assert.Throws<InvalidOperationException>(() => Read("Health()", part));
-        Assert.Contains("did not list them", error.Message, StringComparison.Ordinal);
+        var row = Assert.Single(Read("Health()", part).AsArray())!;
+        Assert.Empty(row["RebuildIssues"]!.AsArray());
+        Assert.Equal("SolidWorks counts 1 rebuild error or warning but did not list them", Assert.Single(row["Problems"]!.AsArray())!.GetValue<string>());
     }
 
     private static JsonNode Read(string code, params ModelDoc2[] documents)

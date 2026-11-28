@@ -1614,6 +1614,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
 
             case StateMessage state:
                 bool cleared;
+                IReadOnlyList<HealthWarning> seenAtAttach = [];
                 lock (_gate)
                 {
                     var previous = _connection;
@@ -1627,9 +1628,15 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                     if (state.State != ConnectionState.Attached || previous?.SwPid != state.SwPid || previous?.SwStart != state.SwStart)
                         _status = null;
                     cleared = UpdateLeftOpenLocked(state);
-                    if (state is { State: ConnectionState.Attached, SwPid: { } healthPid, SwStart: { } healthStart } && _health.Attach(new InstanceRef(healthPid, healthStart)))
-                        _log.Event("health.cleared", string.Create(CultureInfo.InvariantCulture, $"another SolidWorks (PID {healthPid}) is attached"));
+                    if (state is { State: ConnectionState.Attached, SwPid: { } healthPid, SwStart: { } healthStart })
+                    {
+                        if (_health.Attach(new InstanceRef(healthPid, healthStart)))
+                            _log.Event("health.cleared", string.Create(CultureInfo.InvariantCulture, $"another SolidWorks (PID {healthPid}) is attached"));
+                        seenAtAttach = _health.Observe(_watch); // what the watchdog reported before this attach (it reports only changes)
+                    }
                 }
+                foreach (var warning in seenAtAttach)
+                    LogHealth(warning);
                 _log.Event("worker.state", $"{state.State} pid={state.SwPid?.ToString(CultureInfo.InvariantCulture) ?? "-"} revision={state.Revision ?? "-"}");
                 RaiseChanged();
                 RaiseAvailability(); // the connection is a row of the table, and the pin's wait ends with an attach
@@ -1679,11 +1686,15 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                 bool jobCompleted;
                 bool recycleDue;
                 HealthWarning? fault = null;
+                var faultUnrecorded = false;
                 lock (_gate)
                 {
                     // Issue #12: SolidWorks failed inside the job's call and kept running. Sticky for this SolidWorks.
-                    if (result.Error is { Code: ErrorCode.SwFaulted } && FaultedInstanceLocked() is { } faulted)
-                        fault = _health.RecordFault(faulted, _time.GetUtcNow(), result.JobId.Value);
+                    if (result.Error is { Code: ErrorCode.SwFaulted } || result.Findings?.Any(f => f.Kind == JobFinding.ServerFault) == true)
+                    {
+                        fault = FaultedInstanceLocked() is { } faulted ? _health.RecordFault(faulted, _time.GetUtcNow(), result.JobId.Value) : null;
+                        faultUnrecorded = fault is null;
+                    }
                     jobCompleted = _jobInFlight == result.JobId;
                     if (jobCompleted)
                     {
@@ -1698,6 +1709,8 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                     recycleDue = _recycleRequested is not null && _jobInFlight is null;
                 }
                 DeleteMarkerFor(result.JobId);
+                if (faultUnrecorded)
+                    _log.Event("health.faultUnrecorded", $"{result.JobId}: SolidWorks failed inside the call, but no attached SolidWorks matches the job's");
                 if (fault is not null)
                 {
                     LogHealth(fault);
@@ -1710,7 +1723,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                 {
                     // The scheduler sends a dedicated, per-document notice for a read-only handoff.
                     var summary = string.Join(Environment.NewLine, findings
-                        .Where(finding => finding.Kind != "leftReadOnly")
+                        .Where(finding => finding.Kind is not ("leftReadOnly" or JobFinding.ServerFault)) // a fault is told on its own
                         .Select(finding => $"{(finding.Path.Length == 0 ? "" : Path.GetFileName(finding.Path) + ": ")}{finding.Detail}"));
                     if (summary.Length != 0)
                         Tell(summary);

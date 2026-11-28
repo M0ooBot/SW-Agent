@@ -65,11 +65,12 @@ public sealed class AppEventsTests
         Assert.Null(AppEvents.Parse(Crash.Replace(find, replace, StringComparison.Ordinal)));
 
     [Fact]
-    public void The_query_asks_for_both_providers_events_since_the_time_in_utc()
+    public void The_query_asks_for_solidworks_reports_of_both_providers_since_the_time_in_utc()
     {
         var query = AppEvents.Query(new DateTimeOffset(2026, 11, 26, 18, 0, 0, 500, TimeSpan.FromHours(-5)));
         Assert.Equal(
-            "*[System[((Provider[@Name='Application Error'] and EventID=1000) or (Provider[@Name='Application Hang'] and EventID=1002)) and TimeCreated[@SystemTime>='2026-11-26T23:00:00.500Z']]]",
+            "*[System[((Provider[@Name='Application Error'] and EventID=1000) or (Provider[@Name='Application Hang'] and EventID=1002)) and TimeCreated[@SystemTime>='2026-11-26T23:00:00.500Z']]" +
+            " and EventData[Data[@Name='AppName']='SLDWORKS.exe' or Data='SLDWORKS.exe']]",
             query);
     }
 

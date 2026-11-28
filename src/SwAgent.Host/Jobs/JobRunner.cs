@@ -104,6 +104,8 @@ internal sealed partial class JobRunner(JobRunnerServices services)
 {
     private const string NoSolidWorks = "No usable SolidWorks (2024 or newer) is running. Ask the user to start it.";
 
+    private bool _serverFault; // the running job saw RPC_E_SERVERFAULT (one job at a time; set on the STA, read after it)
+
     /// <summary>Why a job is refused while a replay owns SolidWorks.</summary>
     internal const string ReplayRunningMessage = "The worker is setting SolidWorks back after an earlier stopped call; try again in a moment.";
 
@@ -116,6 +118,7 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         ArgumentNullException.ThrowIfNull(run);
         var total = Stopwatch.StartNew();
         var findings = new List<JobFinding>();
+        Volatile.Write(ref _serverFault, false);
         var result = run.Kind switch
         {
             JobKind.Query or JobKind.Snippet => await RunCompiledAsync(run, total, findings, cancel).ConfigureAwait(false),
@@ -166,7 +169,27 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                 () => ExecuteWriteRecovery(run, cancel, preview: true)).ConfigureAwait(false),
             _ => await RunOnStaAsync(run, total, () => ExecuteTool(run, findings, cancel)).ConfigureAwait(false),
         };
+        result = WithServerFault(result, findings, Volatile.Read(ref _serverFault));
         return findings.Count > 0 ? result with { Findings = findings } : result;
+    }
+
+    /// <summary>
+    /// Issue #12: a job whose failure path saw SolidWorks fail inside a call (RPC_E_SERVERFAULT) but reported it under
+    /// its own code (a write's preflight_failed or verify_failed, a verified read's verify_incomplete; the bridge's
+    /// change records depend on those codes, so they stay) gets a <see cref="JobFinding.ServerFault"/> finding, which tells
+    /// the agent and makes the bridge mark that SolidWorks as needing a restart, as <c>sw_faulted</c> does.
+    /// </summary>
+    /// <param name="result">The job's result.</param>
+    /// <param name="findings">The job's findings, added to.</param>
+    /// <param name="faulted">Whether a server fault was seen during the job.</param>
+    /// <returns>The result, unchanged.</returns>
+    internal static ResultMessage WithServerFault(ResultMessage result, List<JobFinding> findings, bool faulted)
+    {
+        ArgumentNullException.ThrowIfNull(result);
+        ArgumentNullException.ThrowIfNull(findings);
+        if (faulted && result.Error?.Code is not (ErrorCode.SwFaulted or ErrorCode.SwLost) && !findings.Exists(f => f.Kind == JobFinding.ServerFault))
+            findings.Add(new JobFinding(JobFinding.ServerFault, "", JobErrors.ServerFaultMessage));
+        return result;
     }
 
     private Outcome ExecutePackageDryRunPreflight(RunMessage run, CancellationToken cancel)
@@ -1985,8 +2008,14 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         cancel,
         instance?.App is ISldWorks stampApp ? new CheapReadStamp(() => ReadSessionStamp.Capture(stampApp), findings) : null);
 
-    private bool Lost(AttachedInstance? instance, Exception ex) =>
-        instance is not null && (ComErrors.IsDisconnect(ex) || !ReferenceEquals(services.Connection.Instance, instance));
+    // Every catch site of a job asks this first, so it is also where a server fault is noted (WithServerFault), whatever
+    // code the site then reports. A fault is never a lost SolidWorks.
+    private bool Lost(AttachedInstance? instance, Exception ex)
+    {
+        if (ComErrors.IsServerFault(ex))
+            Volatile.Write(ref _serverFault, true);
+        return instance is not null && (ComErrors.IsDisconnect(ex) || !ReferenceEquals(services.Connection.Instance, instance));
+    }
 
     private async Task<Outcome> OnStaAsync(RunMessage run, Func<Outcome> execute)
     {

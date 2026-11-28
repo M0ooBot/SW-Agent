@@ -34,7 +34,7 @@ public static partial class Kit
         /// </para>
         /// </summary>
         /// <returns>One row per open document, in SolidWorks' order; <see cref="DocHealthInfo.Problems"/> says in words what is wrong.</returns>
-        /// <exception cref="InvalidOperationException">The call is scoped to verified targets (<c>observeDocument</c>, a full-API job), or SolidWorks counts rebuild issues it does not list.</exception>
+        /// <exception cref="InvalidOperationException">The call is scoped to verified targets (<c>observeDocument</c>, a full-API job).</exception>
         /// <exception cref="OperationCanceledException">The job was cancelled (<c>sw_cancel</c>).</exception>
         /// <example>
         /// The documents something is wrong with:
