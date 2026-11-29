@@ -71,7 +71,9 @@ internal static class Program
 
         var dataRoot = DataRoot.ForCurrentUser(options.Instance);
         var log = new FileBridgeLog(dataRoot.LogsDir);
-        var activation = options.Instance is null ? ReleaseActivation.ForProduct(dataRoot) : null;
+        // Only the packaged release runs VelopackApp, so only it can ask Velopack about its install. A development
+        // install's bridge reading VelopackLocator.Current throws and crashes at every start.
+        var activation = options.Instance is null && ReleaseLifecycle.IsPackaged ? ReleaseActivation.ForProduct(dataRoot) : null;
         string? trial = null;
         if (activation is { IsPending: true })
         {
