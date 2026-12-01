@@ -49,7 +49,7 @@ All seven cases ran on a single disposable SolidWorks process. The [guarded runn
 
 ## Installed live-edit candidate
 
-The Debug candidate verifies one assembly configuration with resolved top-level saved part occurrences. It refuses other occurrence graphs or unverified structure before executing a snippet and checks the same supported boundary after act. Its current verification covers standard assembly reference planes and supported sketches, component states, ordinary document properties, supported mate definitions and exact endpoint witnesses, and the active equation table. Newly introduced occurrences require explicit saved native part inputs. The owned-artifact cleanup keeps objects whenever a configuration, dependent feature, mate or endpoint cannot be verified. A durable receipt binds the exact SolidWorks generation, owning session, target assembly, source file state, and created object references. Untitled cleanup requires the original worker and document reference. The saved-assembly cleanup candidate can rebind a document after worker replacement using the bridge-held native lock identity and the other lifetime checks below.
+The first Debug candidate verified one assembly configuration with resolved top-level saved part occurrences. Release now advertises the qualified route. It also describes directly suppressed and embedded virtual parts, verifies the same supported structures after act and refuses graphs it cannot check. [Later installed occurrence-state checks](#installed-occurrence-state-checks) Its current verification covers standard assembly reference planes and supported sketches, component states, ordinary document properties, supported mate definitions and exact endpoint witnesses, and the active equation table. Newly introduced occurrences require explicit saved native part inputs. The owned-artifact cleanup keeps objects whenever a configuration, dependent feature, mate or endpoint cannot be verified. A durable receipt binds the exact SolidWorks generation, owning session, target assembly, source file state, and created object references. Untitled cleanup requires the original worker and document reference. Saved-assembly cleanup can rebind a document after worker replacement using the bridge-held native lock identity and the other lifetime checks below.
 
 The scoped edit compares its final native snapshot with its entry state. A failed exit observation remains a verification failure if the snippet catches it. Intermediate motion is recorded on native rebuild notifications, with a separate explicit observation available for a move that issued no rebuild. The [installed runner](../../tools/e3-assembly-live-edit.py) checks the rebuild-driven turn without explicit sampling. It also checks no-op equivalence, a caught explicit-scope failure followed by cleanup, and a caught ordinary-feature rename. Its optional settings cases exercise the normal preference and Batch path and the replacement worker's journal replay. The focused whole-change restoring run is recorded below. The remaining cases have separate acceptance criteria.
 
@@ -157,7 +157,7 @@ The [32.5.0 pilot](#installed-3250-live-edit-pilot) and [34.1.1 pilot](#installe
 | `whole-left-mate` | `c_01M8RCY62JX2TAJNSFFM14B13R`<br>`c_01M8RCZE7NG4NV7AX5JW65ME4V` | `c_01M8RFW3E7N0K3PTF7YFZ85HWG`<br>`c_01M8RFXDBDT1AJ6ZHDZKZFT2DS` |
 | `cleanup-altered` | `c_01M8RCFMT53ZRP805X5VXJA0SF`<br>`c_01M8RCKHPQ1ETY6SHBMV8DQDY6` | `c_01M8RER3AN27ZE7A8VQVKFT3DN`<br>`c_01M8REVEFNTYJHN16DQFD1NTCA` |
 | `busy` | `c_01M8RAB6H765N4GWVP7809SAPZ` | `c_01M8RDKK24ARGXX28KK509HKNX` |
-| `unprotected` | `c_01M8RADG9T3DN73YQ6T8556SMQ` | `c_01M8RE5D03MZRTMAXDF6ARRQMM` |
+| `unprotected` | `c_01M8RJSKGGWAY8WY5T0WD55JDW` | `c_01M8RE5D03MZRTMAXDF6ARRQMM` |
 
 Original failed attempts remain in their receipt directories under `C:\SwAgentBuild\x3-assembly-prod`. Each passing receipt has a matching native retirement record.
 
@@ -167,20 +167,31 @@ Each revision first reproduced the old rejection on three fresh assemblies conta
 
 | Revision | Describe without loading | Resolve and report change | Rebind native occurrence |
 |---|---|---|---|
-| 32.5.0 | `c_01M8RJ4225W2EX9PT71TSHP3VH` | `c_01M8RJ5122PQG9JGY8AJ04221C` | `c_01M8RJ5VJS8X8MVD46M13TRQRY` |
-| 34.1.1 | `c_01M8RJC4EH5ZTQPXDNF4Y99PVM` | `c_01M8RJCYESPJ7CPPT32SNM667S` | `c_01M8RJDM9D246M0PG2N8DYEPYC` |
+| 32.5.0 | `c_01M8RKJ07519NDN17H9EG33P17` | `c_01M8RKKMRQMQRPWQXDKX9355B6` | `c_01M8RKMG88381CTB5RYR8W87SA` |
+| 34.1.1 | `c_01M8RMAS1ZGGVSSPTZPVHA08TP` | `c_01M8RMBJWPKM4KPHT8G4XT483C` | `c_01M8RMC948H6S7R9MZGTTDECSY` |
+
+The saved virtual-part case generated a new assembly family, saved its embedded part in the assembly and reopened it from an empty inventory. The initial embedded model was clean and hidden. The worker checked a no-op, suppression and reload. Each transition kept the same native occurrence identity. The fixture compared face and edge counts and the body bounding box. The checked-copy verifier separately compared the loaded source and copy using distinct native child models, active configuration and native solid coincidence. All saved file hashes matched through shutdown. Each run ended with zero open documents and a normal process exit.
+
+| Revision | Clean virtual no-op | Suppress | Reload | Rebind |
+|---|---|---|---|---|
+| 32.5.0 | `c_01M8RKQRBZDQ3316239E4XBJY2` | `c_01M8RKRVPWNWVM3XGCACPSV3ES` | `c_01M8RKSYK1GMGS41MHHXJVDBFX` | `c_01M8RKTW11CTKQDJVJNSB38D9V` |
+| 34.1.1 | `c_01M8RKYJTW4BFNCECWSKT3YJ46` | `c_01M8RKZHF12JB1A3A5WSR8B09Z` | `c_01M8RM07Y5V9Y6PTTFP59QEQFE` | `c_01M8RM0TK6P99M943N9MP7GZ2N` |
+
+A no-op on a dirty hidden embedded part preserved its loaded model on both releases (`c_01M8RM2TQ7MZNK2CPQH5N193JQ` and `c_01M8RM6QNM668RQK8RRG1NYEDC`). A separate fixture deliberately suppressed a **dirty** hidden embedded part. SolidWorks unloaded the model. On each revision the worker detected the loss during verification, reported a partial edit and retained the pre-edit assembly copy. The occurrence and the saved files remained identifiable. The operation did not undo the in-memory suppression. The failure changes were `c_01M8RK5QK8E46E4X6WAFGTKXRF` on 32.5.0 and `c_01M8RKBXZ94B5TETBCP1AD7WT3` on 34.1.1.
 
 ### Lightweight checkpoint compatibility with SOLIDWORKS CAM
 
 On 32.5.0, the installed worker accepted the direct lightweight occurrence in preflight. The native `SaveAs3(Copy | Silent)` checkpoint call then displayed a SOLIDWORKS CAM warning that continuing would lose previous CAM data. The client timed out while the bridge held the call for the dialog. The checkpoint folder contained a zero-byte assembly leaf, and the edit never crossed its act boundary. The fixture owner verified unchanged saved bytes and an empty inventory before sending `ExitApp`. The exact owned PID 72820 then exited with `0xc0000409`. Windows Application Error record 789325 and Windows Error Reporting record 789326 identify `SLDWORKS.exe` 32.5.0.48, `ucrtbase.dll`, and report `27b26a89-b8e0-4523-9331-323f48d89a7b`. The matched WER text lists the loaded CAM add-in module `cwaddinu.dll` and its `CAMWORKSu.dll` dependency.
 
-The candidate checks the attached Windows process generation and its loaded modules before taking a checkpoint when the native graph includes a lightweight occurrence. It refuses the CAM combination before native Save As and checks again at capture. It uses the existing native save path when the measured CAM module is absent. Native evidence for that path and for the new no-act refusal remains pending. The installed request is `C:\SwAgentBuild\x3-assembly-prod\occ-v4-2024-ab7becd328bb\lightweight.json`. Its ownership and shutdown record is `C:\SwAgentBuild\x3-assembly-runs\2024-d5892958a5d04112be8d36cc49ff3aff\stdout.jsonl`.
+The worker checks the attached Windows process generation and its loaded modules before taking a checkpoint when the native graph includes a lightweight occurrence. It refuses the CAM combination before native Save As and checks again at capture. It uses the existing native save path when the measured CAM module is absent. The original request that triggered the warning is `C:\SwAgentBuild\x3-assembly-prod\occ-v4-2024-ab7becd328bb\lightweight.json`. Its ownership and shutdown record is `C:\SwAgentBuild\x3-assembly-runs\2024-d5892958a5d04112be8d36cc49ff3aff\stdout.jsonl`.
 
 The official `SaveAs3` options cover native copies, document configurations, and reference destinations. The Document Manager copy API works from named saved files. A fresh checkpoint verifier still needs a successful capture of the live assembly. [SOLIDWORKS SaveAs3](https://help.solidworks.com/2026/english/api/sldworksapi/SolidWorks.Interop.sldworks~SolidWorks.Interop.sldworks.IModelDocExtension~SaveAs3.html) [Document Manager CopyDocument](https://help.solidworks.com/2024/English/api/swdocmgrapi/SOLIDWORKS.Interop.swdocumentmgr~SOLIDWORKS.Interop.swdocumentmgr.ISwDMApplication~CopyDocument.html)
 
-With CAM loaded, the revised installed worker refused the lightweight request at preflight on both 32.5.0 (`c_01M8RJNGMT9VGMNCXAYV03C2DN`) and 34.1.1 (`c_01M8RJQ5S6BDEYE1A68R314TR3`). The harness verified that neither run dispatched an edit, created a checkpoint directory or showed a confirmation. Both fixtures closed normally with their saved bytes intact.
+With CAM loaded, the revised installed worker refused the lightweight request at preflight on both 32.5.0 (`c_01M8RKEJET9NQY4NTXQ3CJBFTN`) and 34.1.1 (`c_01M8RKG6EFMJJREHSPQVHK2750`). The harness verified that neither run dispatched an edit, created a checkpoint directory or showed a confirmation. Both fixtures closed normally with their saved bytes intact.
 
 A separate 32.5.0 trial called the native add-in unload method on an empty disposable process. The API returned success but the CAM DLL remained mapped. The fixture stopped before opening any model. On process exit the 2024 CAM startup value changed from 1 to 0. The test owner restored the recorded 2024 value and verified that the complete add-in startup fingerprint matched the original, including the unchanged 2026 value. The receipt is `2024-eaa1516b47254b5a9f8c57222b514ff7/cam-startup-restored.jsonl` under the native run directory. The maintained harness only observes CAM state. Successful lightweight editing on a machine where CAM is inactive remains unqualified.
+
+The final native audit records nine supplemental cases with an empty fixture inventory and a normal exit. It also verifies the full restored startup fingerprint and the original user process generation. The audit is `occ-v8final-suppressed-2026-4e5b416f26ad/final-native-audit.jsonl` under the installed qualification directory.
 
 ## Installed multi-file first save
 

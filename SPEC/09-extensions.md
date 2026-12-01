@@ -7,6 +7,8 @@ records the user's decisions of that day, including the answers listed near the 
 
 **Qualification update (2026-11-30).** The user approved SolidWorks 2026 SP1.1 (`34.1.1`) for this implementation's 2026 acceptance runs. Where the acceptance cases below call for `34.0.0`, run them on `34.1.1` and record the actual revision alongside the 2024 SP5 (`32.5.0`) result.
 
+**Implementation status (2026-12-01).** The service grant, worker library, package lifecycle, routed front end, per-session catalogue and attribution are implemented. The production user worker advertises assembly creation, multi-file first save and live assembly edit. All 14 live-assembly matrix cases passed on both accepted revisions. Existing suppressed and virtual parts have separate installed checks. An active SOLIDWORKS CAM add-in can prompt about data loss while checkpointing a lightweight assembly. The worker refuses that combination before editing. See the [assembly evidence and qualification limits](../docs/spikes/09-assembly-edits.md#installed-x32-qualification) and [Claude Code and Codex client trials](../docs/spikes/09-extension-client-production.md).
+
 The first extension is Gear Generator. Its plan is `docs/PLAN-MCP.md` in the Gear Generator repository (branch `mcp`),
 written beside this spec; its phases M0 to M6 are named below where they depend on a part of this one. The second is
 the Airfoil Converter. Third parties come only after the extension API has held steady through both.
