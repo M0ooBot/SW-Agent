@@ -90,6 +90,9 @@ internal sealed class ToolDispatcher(DispatcherServices services)
 
     private const int DefaultQueryTimeoutSeconds = 30;
 
+    // The sw_run_snippet arguments that make a call a negotiated (agent-v1) write.
+    private static readonly string[] NegotiationArguments = ["writeContract", "recoveryPolicy", "requestKey", "expectedState"];
+
     /// <summary>Answers one tool call.</summary>
     /// <param name="session">The calling session.</param>
     /// <param name="request">The call.</param>
@@ -208,11 +211,14 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                 return await RunJobAsync(slot, session, request.Name, JobKind.Query, queryPayload, new JobDeadlines(timeout * 1000, ReadToolDeadlines.OpenMs), progress, cancellationToken).ConfigureAwait(false);
             case SnippetRequest.Tool:
                 var negotiated = args.String("writeContract") == AgentWriteArguments.Contract;
-                if (negotiated || args.Has("recoveryPolicy") || args.Has("requestKey") || args.Has("expectedState"))
+                string[] negotiation = [.. NegotiationArguments.Where(args.Has)];
+                if (negotiation.Length > 0)
                 {
                     if (!negotiated || !args.Has("recoveryPolicy") || args.String("effects") == "read-only")
                         return new(ToolResult.Failure(ErrorCode.InvalidArgument,
-                            "Negotiated writes require writeContract agent-v1, an explicit recoveryPolicy, and a write effect."));
+                            $"{string.Join(" and ", negotiation)} {(negotiation.Length == 1 ? "makes" : "make")} this a negotiated write. " +
+                            "Negotiated writes require writeContract agent-v1, an explicit recoveryPolicy, and a write effect. " +
+                            $"Omit {string.Join(" and ", negotiation)} for a read-only snippet."));
                     if (services.Writes is not { } agentWrites)
                         return new(ToolResult.Failure(ErrorCode.PreflightFailed, "The write gate is unavailable."));
                     AgentWriteArguments arguments;

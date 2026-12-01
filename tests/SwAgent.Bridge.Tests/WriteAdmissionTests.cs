@@ -670,6 +670,23 @@ public sealed class WriteAdmissionTests
     }
 
     [Fact]
+    public async Task A_request_key_on_a_read_only_snippet_is_named_as_what_made_it_a_negotiated_write()
+    {
+        await using var bridge = await Ready(Setup());
+        await using var client = await bridge.ConnectAsync();
+        var (result, isError) = await client.CallAsync("sw_run_snippet", new
+        {
+            code = "ctx.SetResult(1);", purpose = "Read a value", effects = "read-only", requestKey = "read-1",
+        });
+        Assert.True(isError);
+        Assert.Equal("invalid_argument", Code(result));
+        Assert.Equal("requestKey makes this a negotiated write. Negotiated writes require writeContract agent-v1, " +
+            "an explicit recoveryPolicy, and a write effect. Omit requestKey for a read-only snippet.",
+            result["error"]!["message"]!.GetValue<string>());
+        Assert.Empty(bridge.Host.Changes.Recent(10));
+    }
+
+    [Fact]
     public async Task Status_discovers_qualified_release_part_creation_without_legacy_debug_capability()
     {
         await using var bridge = await Ready(Setup() with { WorkerArgs = ["--fake-attached", "4242", "--fake-qualified-part-write"] });
