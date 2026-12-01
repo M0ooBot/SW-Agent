@@ -358,7 +358,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                 if (record.Tool == UndoTool && ServiceStepRecovery(record, attached, supervisor) is { } linked)
                     request = request with { ServiceOpenStep = linked.Origin, ServiceRestorePriorChangeId = linked.RestoreOf };
                 job = SubmitChangeJob(id, "recovery", new JobRequest(record.Owner.SessionId, WriteRecoveryRequest.Tool, JobKind.Tool,
-                    request.ToPayload(), CallerInfo.Windows, ToolDispatcher.ReadToolDeadlines, Service: record.Owner.Service,
+                    request.ToPayload(), CallerInfo.Windows, ToolDispatcher.ReadToolDeadlines, JobResultReader.Bridge, Service: record.Owner.Service,
                     Durable: new(record.Id, record.Tool), Origin: new(record.Owner.Client, null)));
             }
             var recovery = await JobResultAsync(job).ConfigureAwait(false);
@@ -471,7 +471,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                 active = changes.Advance(active.Id, active.Stage, ChangeStage.RestorePending);
             record = active;
             job = SubmitChangeJob(record.Id, "recovery", new JobRequest(record.Owner.SessionId, ConfigurationSplitRecovery.Tool, JobKind.Tool,
-                scope.ToPayload(), CallerInfo.Windows, ToolDispatcher.ReadToolDeadlines, Durable: new(record.Id, record.Tool),
+                scope.ToPayload(), CallerInfo.Windows, ToolDispatcher.ReadToolDeadlines, JobResultReader.Bridge, Durable: new(record.Id, record.Tool),
                 Origin: new(record.Owner.Client, null)));
         }
         var recovered = await JobResultAsync(job).ConfigureAwait(false);
@@ -1062,7 +1062,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                 var preflightDeadlines = paired is null && capture is null ? ToolDispatcher.ReadToolDeadlines :
                     new JobDeadlines(60_000, ToolDispatcher.ReadToolDeadlines.OpenMs);
                 var job = SubmitChangeJob(admitted.Id, "preflight", new JobRequest(session.SessionId, preflightTool, JobKind.Tool,
-                    preflight, session.Caller, preflightDeadlines, Service: service?.Attribution, Durable: new(admitted.Id, admitted.Tool),
+                    preflight, session.Caller, preflightDeadlines, JobResultReader.Bridge, Service: service?.Attribution, Durable: new(admitted.Id, admitted.Tool),
                     Origin: new(session.DisplayClient, session.Caller.Kind)));
                 var running = new RunningWrite(admitted.Id, job, session, instance, export, previous, package,
                     packagedExport, provenance, request.Original, supervisor.WorkerGeneration)
@@ -1122,6 +1122,8 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
             if (!check.Ok)
                 return Finish(running, ChangeStage.Preflight,
                     AgentRefusedCapability(running, check) ?? LegacyPreflightDiagnostic(running, check));
+            if (check.Has("truncated"))
+                return Finish(running, ChangeStage.Preflight, ToolResult.Failure(ErrorCode.PreflightFailed, CutPreflight(check)));
             if (running.Job.Request.Tool == DocumentWriteInspection.Tool)
                 return Finish(running, ChangeStage.Preflight, ToolResult.Failure(ErrorCode.PreflightFailed,
                     "The document inspection returned without a supported write route."));
@@ -1261,7 +1263,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                         ? new JobDeadlines(checked(timeout * 60_000), ToolDispatcher.ReadToolDeadlines.OpenMs)
                         : ToolDispatcher.ReadToolDeadlines;
                     actJob = SubmitChangeJob(running.Id, "act", new JobRequest(running.Session.SessionId, prepared.Tool, JobKind.Tool,
-                        prepared.Payload, running.Session.Caller, deadlines, Service: running.Service?.Attribution,
+                        prepared.Payload, running.Session.Caller, deadlines, JobResultReader.Bridge, Service: running.Service?.Attribution,
                         Durable: running.Job.Request.Durable, Origin: new(running.Session.DisplayClient, running.Session.Caller.Kind)));
                 }
                 catch (ObjectDisposedException)
@@ -2934,10 +2936,14 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
 
     private static ToolResult Cancelled() => ToolResult.Failure(ErrorCode.Cancelled, "The owner cancelled before the export ran.");
 
-    private Job SubmitChangeJob(string id, string stage, JobRequest request) =>
-        slot.Scheduler.Submit(request, job => changes.TrackQueueJob(id, slot.Id, stage, job));
+    // A change's preflight, act and recovery results are its evidence: the bridge reads them whole (issue #18). The client sees
+    // only the report built from them, bounded in the change record and capped where it is answered.
+    private Job SubmitChangeJob(string id, string stage, JobRequest request) => request.ResultReader == JobResultReader.Bridge
+        ? slot.Scheduler.Submit(request, job => changes.TrackQueueJob(id, slot.Id, stage, job))
+        : throw new ArgumentException("A change's worker jobs are read by the bridge.", nameof(request));
 
-    private static async Task<ToolResult> JobResultAsync(Job job)
+    // The whole result, taken once: the job keeps only its bounded form for sw_change.
+    private async Task<ToolResult> JobResultAsync(Job job)
     {
         while (!job.IsDone)
         {
@@ -2945,7 +2951,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
             if (!job.IsDone)
                 await changed.ConfigureAwait(false);
         }
-        return job.Result!;
+        return slot.Scheduler.TakeResult(job);
     }
 
     private ToolResult Busy(HeldWrite change) => ToolResult.Failure(ErrorCode.WriteBusy, "Another change holds the write slot.")

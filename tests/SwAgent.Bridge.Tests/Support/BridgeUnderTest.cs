@@ -293,14 +293,20 @@ internal sealed class BridgeUnderTest : IAsyncDisposable
         /// <summary>Calls a tool and returns its JSON result and whether the call was marked as an error.</summary>
         public async Task<(JsonObject Result, bool IsError)> CallAsync(string tool, object? arguments = null, TimeSpan? timeout = null)
         {
+            var (text, isError) = await CallTextAsync(tool, arguments, timeout);
+            return (JsonNode.Parse(text)!.AsObject(), isError);
+        }
+
+        /// <summary>Calls a tool and returns its result text as sent (what the result cap measures) and whether the call was marked as an error.</summary>
+        public async Task<(string Text, bool IsError)> CallTextAsync(string tool, object? arguments = null, TimeSpan? timeout = null)
+        {
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
             limit.CancelAfter(timeout ?? TimeSpan.FromSeconds(60));
             var args = arguments is null
                 ? new Dictionary<string, object?>()
                 : JsonSerializer.Deserialize<Dictionary<string, object?>>(JsonSerializer.Serialize(arguments))!;
             var result = await mcp.CallToolAsync(tool, args, cancellationToken: limit.Token);
-            var text = Assert.IsType<TextContentBlock>(result.Content[0]).Text;
-            return (JsonNode.Parse(text)!.AsObject(), result.IsError == true);
+            return (Assert.IsType<TextContentBlock>(result.Content[0]).Text, result.IsError == true);
         }
 
         public async ValueTask DisposeAsync()

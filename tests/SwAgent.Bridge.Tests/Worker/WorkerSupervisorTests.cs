@@ -87,7 +87,7 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
     }
 
     private Job Submit(string tool, JobKind kind, string payload, JobDeadlines? deadlines = null) =>
-        _scheduler!.Submit(new JobRequest("s1", tool, kind, JsonDocument.Parse(payload).RootElement.Clone(), CallerInfo.Windows, deadlines ?? new JobDeadlines(30_000, 600_000)));
+        _scheduler!.Submit(new JobRequest("s1", tool, kind, JsonDocument.Parse(payload).RootElement.Clone(), CallerInfo.Windows, deadlines ?? new JobDeadlines(30_000, 600_000), JobResultReader.Client));
 
     private static async Task<Job> Done(Job job)
     {

@@ -118,6 +118,7 @@ internal static class Program
     private static bool _verifyCrash;
     private static bool _stepRestore;
     private static string? _captureMode;
+    private static bool _largeReceipts;
     private static int _captureRecoveryAttempts;
     private static string? _studyVariantMode;
     private static readonly string[] CapturedPartLeaves = ["captured-first.sldprt", "captured-second.sldprt"];
@@ -195,6 +196,7 @@ internal static class Program
                     attachLater = (int.Parse(args[++i], CultureInfo.InvariantCulture), int.Parse(args[++i], CultureInfo.InvariantCulture));
                     break;
                 case "--fake-study-capture": _captureMode = args[++i]; break;
+                case "--fake-large-receipts": _largeReceipts = true; break;
                 case "--fake-study-variant": _studyVariantMode = args[++i]; break;
                 case "--fake-closed-step": _closedStep = true; break;
                 case "--fake-open-step-source": _openStepSource = args[++i]; break;
@@ -755,7 +757,7 @@ internal static class Program
                 if (!SendBoundary(captureTransition with { Nonce = Guid.NewGuid(), Expected = WriteBoundaryStage.Acting,
                     Next = WriteBoundaryStage.Verifying }, cancel).Committed)
                     return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.VerifyFailed, "Capture verification boundary refused."), JobTiming.Zero);
-                return _captureMode is "ok" or "malformed-identity" or "malformed-leaves" ? FakeCaptureReceipt(run, captureAct) :
+                return _captureMode is "ok" or "malformed-identity" or "malformed-leaves" ? WithWorkerLog(FakeCaptureReceipt(run, captureAct)) :
                     ResultMessage.Failure(run.JobId, new JobError(ErrorCode.SwLost, "Lost the capture result."), JobTiming.Zero);
             case StudyCaptureRecoveryRequest.Tool when _captureMode is not null:
                 var captureRecovery = StudyCaptureRecoveryRequest.Parse(run.Payload);
@@ -777,7 +779,7 @@ internal static class Program
                     return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed, "The worker rejected the native profile."), JobTiming.Zero);
                 if (_studyVariantMode == "hold" || (_studyVariantMode == "ok-and-hold" && variant.Input.PartLeaf == "captured-second.sldprt"))
                     Sleep(60_000, cancel);
-                return FakeVariantReceipt(run, variant);
+                return WithWorkerLog(FakeVariantReceipt(run, variant));
             case StudyVariantRecoveryRequest.Tool when _studyVariantMode is not null:
                 return FakeVariantReceipt(run, StudyVariantRecoveryRequest.Parse(run.Payload).Approval);
             case AgentWriteRequest.Tool when _agentWriteMode is not null:
@@ -795,6 +797,18 @@ internal static class Program
                     return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed,
                         _agentWriteMode == "missing-baseline" ? "live-edit: Required live baseline is unavailable." :
                             "live-edit: Verified automatic reversal is unavailable."), JobTiming.Zero);
+                // A worker that cut its own preflight result (as ResultShaper does to a long list) sends only part of the plan.
+                if (_agentWriteMode == "cut-preflight")
+                    return ResultMessage.Success(run.JobId, JsonSerializer.SerializeToElement(new { summary = "Inspected the scope." }),
+                        new JobTiming(0, 5, 1, 6), @"C:\SwAgentData\results\preflight.json") with { OriginalResultCharacters = 48_000 };
+                // As AgentWritePreflight: a new document is the isolated part creation route, inspected from the default template.
+                if (agent.NewDocument == "part")
+                    return Value(run, new
+                    {
+                        agentWritePlan = new AgentWritePlan(agent, AgentWritePlan.CreatePart, _revision, RequiresApproval: false,
+                            "retain-artifacts", Source: null, Destination: null, Document: null,
+                            new JsonObject { ["template"] = @"C:\ProgramData\SOLIDWORKS\templates\Part.prtdot" }).ToJson(),
+                    });
                 var documentRef = agent.ExpectedState is null ? "document:" + Guid.NewGuid().ToString("N") : FakeObservedDocumentRef;
                 var agentDocument = JsonSerializer.SerializeToNode(new AgentDocumentState(documentRef,
                     "", "Fixture", "Default", true, 4, 1, true), JsonSerializerOptions.Web)!.AsObject();
@@ -876,6 +890,8 @@ internal static class Program
                     return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.VerifyFailed, "Verification boundary refused."), JobTiming.Zero);
                 if (_agentWriteMode is "closed-ok" or "closed-wrong-manifest")
                     return FakeAgentFileReceipt(run, agentAct, _agentWriteMode == "closed-wrong-manifest");
+                if (agentAct.Plan.Route == AgentWritePlan.CreatePart)
+                    return FakeAgentCreatedReceipt(run, agentAct);
                 return FakeAgentLiveReceipt(run, agentAct);
             case AgentDocumentTools.Describe or AgentDocumentTools.Checkpoint when _agentWriteMode == "document-stale":
                 return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed,
@@ -926,8 +942,8 @@ internal static class Program
                 if (_openStepSource == "valid" && act.Plan.LiveSourceToken != new string('c', 64))
                     return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed,
                         "The approved open source token is missing or differs from preflight."), JobTiming.Zero);
-                return FakeWriteAct(run, act.ChangeId, act.OwnerSessionId, act.Nonce, act.PlanHash, act.Plan.Instance,
-                    act.Plan.FileName, act.Plan.Package, cancel);
+                return WithWorkerLog(FakeWriteAct(run, act.ChangeId, act.OwnerSessionId, act.Nonce, act.PlanHash, act.Plan.Instance,
+                    act.Plan.FileName, act.Plan.Package, cancel));
             case PackageDryRunPreflightRequest.Tool:
                 var packageCheck = PackageDryRunPreflightRequest.Parse(run.Payload);
                 return Value(run, new { summary = "Inspected the source and output folders.", packageDryRunScope = packageCheck.Package.Parameters });
@@ -968,9 +984,9 @@ internal static class Program
                 var stage = _stepRecovery == "retryable-then-restored"
                     ? Interlocked.Increment(ref _stepRecoveryAttempts) == 1 ? "retryable" : "restored"
                     : _stepRecovery ?? "restored";
-                return Value(run, new { stage, changeId = interrupted.ChangeId,
+                return WithWorkerLog(Value(run, new { stage, changeId = interrupted.ChangeId,
                     destination = Path.Combine(interrupted.OutputFolder, interrupted.FileName),
-                    detail = stage == "conflict" ? "The destination is open in SolidWorks." : null });
+                    detail = stage == "conflict" ? "The destination is open in SolidWorks." : null }));
             case "test_sleep":
                 var seconds = run.Payload.TryGetProperty("seconds", out var s) ? s.GetInt32() : 180;
                 Sleep(seconds * 1000, cancel);
@@ -1007,6 +1023,32 @@ internal static class Program
                 var rows = Enumerable.Range(0, count).Select(i => new object[] { $"Feature{i}" + (big ? new string('x', 40) : ""), "Extrusion", false, 0 }).ToArray();
                 return Value(run, new { summary = $"{count} features", columns = FeatureColumns, rows, total = count });
         }
+    }
+
+    // As AgentWriteAct's Create: the verified receipt names the retained untitled part, and "result" is what the snippet returned
+    // ("large-result" returns a value far over the 20,000-character result cap; "large-result-wrong" also names another plan).
+    private static ResultMessage FakeAgentCreatedReceipt(RunMessage run, AgentWriteActRequest act)
+    {
+        var document = new AgentDocumentState("document:" + Guid.NewGuid().ToString("N"), "", "Part1", "Default", true, 1, 1, true);
+        var artifact = "artifact:" + Guid.NewGuid().ToString("N");
+        return Value(run, new JsonObject
+        {
+            ["summary"] = "Created and verified an isolated untitled part.",
+            ["result"] = _agentWriteMode is "large-result" or "large-result-wrong"
+                ? (JsonNode)string.Concat(Enumerable.Repeat("<\"é\\中>", 6_000))
+                : act.Plan.Request.Code.Length,
+            ["document"] = JsonSerializer.SerializeToNode(document, JsonSerializerOptions.Web),
+            ["artifacts"] = new JsonArray(JsonSerializer.SerializeToNode(
+                new AgentDocumentArtifact(artifact, act.ChangeId, document), JsonSerializerOptions.Web)),
+            ["verification"] = new JsonObject { ["bystandersPreserved"] = true, ["noNativeSave"] = true },
+            ["changeId"] = act.ChangeId,
+            ["planHash"] = _agentWriteMode == "large-result-wrong" ? new string('0', 64) : act.PlanHash,
+            ["stage"] = "verified",
+            ["route"] = act.Plan.Route,
+            ["revision"] = act.Plan.Revision,
+            ["recoveryPolicy"] = act.Plan.Request.RecoveryPolicy,
+            ["recoveryGuarantee"] = act.Plan.RecoveryGuarantee,
+        });
     }
 
     private static ResultMessage FakeAgentLiveReceipt(RunMessage run, AgentWriteActRequest act)
@@ -1120,8 +1162,9 @@ internal static class Program
             target.NativePart ? "original-backup.sldprt" : "original-backup.step"), CurrentChanged: true);
     }
 
-    private static ResultMessage FakeCaptureReceipt(RunMessage run, StudyCaptureActRequest approval) =>
-        Value(run, new
+    private static ResultMessage FakeCaptureReceipt(RunMessage run, StudyCaptureActRequest approval)
+    {
+        var receipt = JsonSerializer.SerializeToNode(new
         {
             status = "ok",
             runFolder = approval.Plan.RunFolder,
@@ -1131,7 +1174,20 @@ internal static class Program
             manifestIdentity = new { volume = _captureMode == "malformed-identity" ? 0 : 1, low = 2, high = 3 },
             runFolderIdentity = new { volume = 1, low = 2, high = 4 },
             verification = new { originalsPreserved = true, nativeContentsMatched = true, referenceClosureVerified = true },
-        });
+        })!.AsObject();
+        return Value(run, receipt);
+    }
+
+    // "--fake-large-receipts": a verified export, capture, variant or recovery receipt also carries a worker log far over the
+    // 20,000-character result cap (issue #18), which the bridge must read whole and no client may receive inline.
+    private static ResultMessage WithWorkerLog(ResultMessage result)
+    {
+        if (!_largeReceipts || !result.Ok || result.Value is not { ValueKind: JsonValueKind.Object } value)
+            return result;
+        var body = JsonNode.Parse(value.GetRawText())!.AsObject();
+        body["workerLog"] = new string('x', 30_000);
+        return result with { Value = JsonSerializer.SerializeToElement(body) };
+    }
 
     private static ResultMessage FakeVariantReceipt(RunMessage run, StudyVariantRequest approval)
     {

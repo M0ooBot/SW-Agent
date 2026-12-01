@@ -1120,6 +1120,13 @@ Until SW File Manager becomes a client (§16) both apps drive SolidWorks, and bo
   heading or paragraph boundary before the cap instead, and its `fullResultPath` names a file
   holding the whole text; when that file already exists (an entry in the installed package) its
   own path is returned and no copy is written.
+- **The cap is for the agent.** It applies where an agent receives a result. A job result the
+  bridge reads itself, such as a write's preflight plan (which carries the exact code) or its act
+  receipt, is kept whole until the bridge has read it. A failure or change report over the cap
+  keeps its error and every receipt field and leaves out only bulk (a snippet's returned value,
+  a log), largest first, then the tail of its receipt lists. A change record keeps its reports,
+  with the queue receipt read with them, within the cap (whole report in the results folder). A
+  service reply carries that recorded outcome and always fits the 256 KiB service frame.
 - **Timing in results.** Scheduled calls report queue and execution times in `queueReceipt`. A
   refusal for contention names what it waited behind in `queueReceipt.blockedBy`, and
   `sw_status.queue` lists each slot's running and queued jobs.

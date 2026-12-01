@@ -126,7 +126,11 @@ internal sealed record ChangeRecord(
 }
 
 /// <summary>Bridge-only history. The bridge is the single writer for its data root.</summary>
-internal sealed class ChangeHistory(string directory, TimeProvider time)
+/// <param name="directory">The records' folder.</param>
+/// <param name="time">The clock.</param>
+/// <param name="cut">Bounds the reports a record keeps (its final report, interruption and recovery evidence) to the result cap:
+/// bulk goes to the pruned results folder, named by <c>fullResultPath</c> (issue #18). Null keeps them whole.</param>
+internal sealed class ChangeHistory(string directory, TimeProvider time, ResultCut? cut = null)
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
@@ -250,7 +254,7 @@ internal sealed class ChangeHistory(string directory, TimeProvider time)
             {
                 Approval = approval?.Clone() ?? current.Approval,
                 Qualification = qualification ?? current.Qualification,
-                Interruption = interruption?.ToJson() ?? current.Interruption,
+                Interruption = interruption is null ? current.Interruption : Bounded(interruption, id + "-interruption").ToJson(),
                 Stages = [.. current.Stages, new(next, time.GetUtcNow())],
             });
         }
@@ -262,16 +266,20 @@ internal sealed class ChangeHistory(string directory, TimeProvider time)
         lock (_gate)
         {
             var current = RequireStage(id, expected);
-            var updated = Write(current with
+            var whole = ToolResult.FromPersisted(FinalReport(id, outcome, current.Qualification is { } qualification
+                ? report.WithField("qualification", JsonSerializer.SerializeToNode(qualification, JsonSerializerOptions.Web)!)
+                : report), report.Error);
+            var finished = WithLiveReceipts(current with
             {
                 Stages = [.. current.Stages, new(ChangeStage.Done, time.GetUtcNow())],
                 Outcome = outcome,
                 UndoAvailable = undoAvailable,
-                Report = FinalReport(id, outcome, current.Qualification is { } qualification
-                    ? report.WithField("qualification", JsonSerializer.SerializeToNode(qualification, JsonSerializerOptions.Web)!)
-                    : report),
+                Report = whole.ToJson(),
                 ReportError = report.Error,
             });
+            // A client reads the report with its queue receipt attached: bound the two together.
+            var receipt = finished.ToResult().ToJsonString().Length - whole.ToJsonString().Length;
+            var updated = Write(finished with { Report = Bounded(whole, WholeReportName(current), Math.Max(receipt, 0)).ToJson() });
             _liveQueueJobs.Remove(id);
             return updated;
         }
@@ -282,9 +290,16 @@ internal sealed class ChangeHistory(string directory, TimeProvider time)
         lock (_gate)
         {
             var current = RequireStage(id, ChangeStage.RestorePending);
-            Write(current with { Recovery = report.ToJson() });
+            Write(current with { Recovery = Bounded(report, id + "-recovery").ToJson() });
         }
     }
+
+    // A service change's whole report is named by its service job, whose results file is kept as long as the job's record.
+    private static string WholeReportName(ChangeRecord change) => change.Owner.ServiceJobId?.Value ?? change.Id;
+
+    // What a record keeps of a report: within the cap (less room for what is attached when it is read), or whole without a cut.
+    private ToolResult Bounded(ToolResult report, string fileName, int reserveCharacters = 0) =>
+        cut?.Bound(report, fileName, reserveCharacters) ?? report;
 
     private static JsonObject FinalReport(string id, string outcome, ToolResult report)
     {

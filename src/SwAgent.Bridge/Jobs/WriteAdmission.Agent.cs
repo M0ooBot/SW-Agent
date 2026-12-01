@@ -1,9 +1,11 @@
+using System.Globalization;
 using System.IO;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using SwAgent.Bridge.Mcp;
 using SwAgent.Bridge.Tools;
 using SwAgent.Bridge.Worker;
+using SwAgent.Core;
 using SwAgent.Core.Paths;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Ipc;
@@ -39,10 +41,14 @@ internal sealed partial class WriteAdmission
         public AgentCapabilityRefusal Refusal { get; } = refusal;
     }
 
+    // Why a preflight result is incomplete when it was cut (checked before any route prepares its plan). The bridge reads
+    // preflight results whole (issue #18), so only the worker's own cut of a long list at the shared cap can do this.
+    private static string CutPreflight(ToolResult check) => string.Create(CultureInfo.InvariantCulture,
+        $"The worker cut its preflight result at the {ResultJson.CapCharacters:N0}-character result cap{(check.OriginalCharacters is { } characters ? $" (it was {characters:N0} characters)" : "")}, so the preflight evidence is incomplete and cannot be checked. No write was started.");
+
     private PreparedWrite PrepareAgentWrite(RunningWrite running, AgentWriteRequest request, JsonObject observed)
     {
-        if ((observed[AgentWriteActRequest.ApprovalField] ?? observed["value"]?[AgentWriteActRequest.ApprovalField]) is not JsonObject planNode ||
-            observed["truncated"] is not null)
+        if ((observed[AgentWriteActRequest.ApprovalField] ?? observed["value"]?[AgentWriteActRequest.ApprovalField]) is not JsonObject planNode)
             throw new ArgumentException("Preflight did not provide the complete write plan.");
         var plan = AgentWritePlan.Parse(planNode);
         if (!JsonElement.DeepEquals(request.ToPayload(), plan.Request.ToPayload()) || plan.Revision != running.Revision)

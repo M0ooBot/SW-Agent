@@ -25,7 +25,7 @@ public sealed class ClientJobLedgerTests : IDisposable
         new(client, "request-key", "listOpenDocuments", ReadJson(arguments), SlotId.User, "agent-session", "study-1", "Sim");
 
     private static JobRequest ToJobRequest(ClientJobRequest request) => new("sim-service", request.Operation,
-        JobKind.Tool, request.Input, CallerInfo.Windows, new JobDeadlines(5000, 5000),
+        JobKind.Tool, request.Input, CallerInfo.Windows, new JobDeadlines(5000, 5000), JobResultReader.Client,
         Service: new ServiceJobAttribution(request.ServiceName, request.InitiatingSessionId, request.StudyId));
 
     private static JsonElement ReadJson(string text)
