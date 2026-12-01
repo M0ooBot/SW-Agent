@@ -28,10 +28,10 @@ internal sealed class ResultCut(string resultsDir, IPathSystem? drives, int capC
 {
     /// <summary>A field over this many characters of JSON is bulk, which a report may leave out. Smaller fields are receipt
     /// details (an ID, a hash, a path, a flag) a client may need, and are always kept.</summary>
+    internal const int BulkCharacters = 1_000;
+
     // The results folder, canonical: the files the bridge writes there, and only those, are its own whole results.
     private readonly string _folder = Path.TrimEndingDirectorySeparator(Path.GetFullPath(resultsDir));
-
-    internal const int BulkCharacters = 1_000;
 
     // Fields a report keeps however long they are: what an agent acts on and the protocol a client or the bridge reads back.
     private static readonly HashSet<string> ReceiptFields = new(StringComparer.Ordinal)
