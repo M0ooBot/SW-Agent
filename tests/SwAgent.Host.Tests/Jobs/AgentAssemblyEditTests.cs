@@ -95,6 +95,17 @@ public sealed class AgentAssemblyEditTests
     }
 
     [Fact]
+    public void Detached_native_sink_releases_its_managed_callback()
+    {
+        int calls = 0;
+        var sink = new AssemblyRebuildStaSink(_ => ++calls);
+        Assert.Equal(1, sink.RegenPostNotify2(null));
+        sink.Deactivate();
+        Assert.Equal(0, sink.RegenPostNotify2(null));
+        Assert.Equal(1, calls);
+    }
+
+    [Fact]
     public void Cleanup_does_not_remove_from_unverified_feature_or_configuration_graphs()
     {
         var baseline = new AgentAssemblySnapshot("Default", [], [], [], Features: [],

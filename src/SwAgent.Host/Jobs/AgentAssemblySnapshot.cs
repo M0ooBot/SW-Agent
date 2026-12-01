@@ -78,7 +78,9 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
         var budget = 65_536;
         var mateGroups = 0;
         bool? notesEmpty = null;
-        int? lightCount = null;
+        int lightCount = model.GetLightSourceCount();
+        if (lightCount is < 0 or > 128)
+            throw new IOException("The native assembly light inventory exceeds the verified bounds.");
         var lightIds = new HashSet<int>();
         for (var feature = NativeFeature(model.FirstFeature()); feature is not null;
              feature = NativeFeature(feature.GetNextFeature()))
@@ -92,7 +94,7 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
             else if (feature.GetTypeName2() != "Reference")
                 ReadFeature(feature, "", "", 0);
         }
-        if (lightCount is { } nativeLightCount && lightIds.Count != nativeLightCount)
+        if (lightIds.Count != lightCount)
             throw new IOException("The native assembly light inventory is incomplete.");
 
         var manager = reads.Keep(model.GetEquationMgr()) ?? throw new IOException("The assembly equation manager is unavailable.");
@@ -299,8 +301,7 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
                 if (reads.Keep(feature.GetSpecificFeature2()) is not Light light)
                     throw new IOException($"The native light '{name}' could not be bound to its feature.");
                 int id = light.GetID();
-                lightCount ??= model.GetLightSourceCount();
-                if (lightCount is < 1 or > 128 || id < 0 || id >= lightCount || !lightIds.Add(id) ||
+                if (id < 0 || id >= lightCount || !lightIds.Add(id) ||
                     model.LightSourcePropertyValues[id] is not double[] { Length: 19 } properties ||
                     properties.Any(value => !double.IsFinite(value)))
                     throw new IOException($"The native light '{name}' has incomplete properties.");

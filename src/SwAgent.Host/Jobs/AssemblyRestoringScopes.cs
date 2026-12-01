@@ -10,9 +10,8 @@ internal sealed class AssemblyRestoringScopes(ModelDoc2 model, string target, st
 {
     private readonly List<RestoringScope> _scopes = [];
     private readonly Dictionary<string, AssemblyStateChange<AssemblyOccurrence>> _returned = new(StringComparer.Ordinal);
-    private readonly DAssemblyDocEvents_Event _events = (DAssemblyDocEvents_Event)model;
     private readonly AssemblyScopeFailure _failure = new();
-    private bool _watching;
+    private AssemblyRebuildSubscription? _rebuild;
     private bool _sampling;
     private readonly int _staThread = System.Environment.CurrentManagedThreadId;
     internal int NativeRebuildSamples { get; private set; }
@@ -24,11 +23,7 @@ internal sealed class AssemblyRestoringScopes(ModelDoc2 model, string target, st
         RequireSta();
         if (_scopes.Count >= 16) throw new IOException("The assembly restoring scope nesting limit was reached.");
         var scope = new RestoringScope(this, AgentAssemblySnapshot.Read(model, cancel));
-        if (!_watching)
-        {
-            _events.RegenPostNotify2 += Rebuilt;
-            _watching = true;
-        }
+        _rebuild ??= new(model, Rebuilt);
         _scopes.Add(scope);
         return scope;
     }
@@ -71,7 +66,7 @@ internal sealed class AssemblyRestoringScopes(ModelDoc2 model, string target, st
         finally { _sampling = false; }
     }
 
-    private int Rebuilt(object _)
+    private int Rebuilt(object? _)
     {
         // Never propagate a managed exception through the SolidWorks notification sink.
 #pragma warning disable CA1031
@@ -103,11 +98,8 @@ internal sealed class AssemblyRestoringScopes(ModelDoc2 model, string target, st
 
     public void Dispose()
     {
-        if (_watching)
-        {
-            _events.RegenPostNotify2 -= Rebuilt;
-            _watching = false;
-        }
+        _rebuild?.Dispose();
+        _rebuild = null;
     }
 
     private void End(RestoringScope scope) => _failure.Check(() => FinalObservation(scope));
