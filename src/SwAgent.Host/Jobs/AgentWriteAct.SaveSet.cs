@@ -181,7 +181,7 @@ internal sealed partial class AgentWriteAct
             var projectedAssembly = part is null ? ExpectedAssembly(live.Model) : null;
             var assemblyFeatures = part is null ? AgentAssemblyCheckpoint.Features(live.Model, cancel) : null;
             var checkpoint = part is null
-                ? AgentAssemblyCheckpoint.Capture(_app, live, projectedAssembly!, memberWork.Path, hidden,
+                ? AgentAssemblyCheckpoint.Capture(_app, live, projectedAssembly!, _plan.Request.Instance, memberWork.Path, hidden,
                     RequireHolding, AgentAssemblySnapshot.DefaultTolerance, cancel)
                 : AgentDocuments.CaptureCheckpoint(_app, live.State, memberWork.Path, hidden, () => hold.IsHolding,
                     saveCopy: null, cancel);

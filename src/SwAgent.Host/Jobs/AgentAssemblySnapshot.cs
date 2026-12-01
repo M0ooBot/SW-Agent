@@ -411,15 +411,62 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
         Configuration == candidate.Configuration && SameEquations(candidate) && SameFeatures(candidate) &&
         SameConfigurations(candidate) &&
         Components.Length == candidate.Components.Length && Mates.Length == candidate.Mates.Length &&
-        Components.Zip(candidate.Components).All(pair =>
+        Components.Zip(candidate.Components).All(pair => SameCopyOccurrence(pair.First, pair.Second, tolerance, pathRemap)) &&
+        Mates.Zip(candidate.Mates).All(pair => SameCopyMate(pair.First, pair.Second));
+
+    private static bool SameCopyOccurrence(AssemblyOccurrence source, AssemblyOccurrence copy, double tolerance,
+        IReadOnlyDictionary<string, string>? pathRemap = null)
+    {
+        var path = pathRemap?.GetValueOrDefault(source.Path) ?? source.Path;
+        return SameOccurrence(source with { Path = path }, copy) && SameTransform(source.Transform, copy.Transform, tolerance);
+    }
+
+    private static bool SameCopyMate(AssemblyMate source, AssemblyMate copy) =>
+        IsSupportedMate(source) && IsSupportedMate(copy) && SameMate(source, copy, compareEntityTokens: false);
+
+    internal string DescribeCopyDifference(AgentAssemblySnapshot candidate, double tolerance)
+    {
+        const int cap = 4;
+        List<string> differences = [];
+        if (!SameConfigurations(candidate)) differences.Add("configurations");
+        if (!SameEquations(candidate)) differences.Add("equations");
+        if (!SameFeatures(candidate))
         {
-            var path = pair.First.Virtual && pair.Second.Virtual ? pair.Second.Path :
-                pathRemap?.GetValueOrDefault(pair.First.Path) ?? pair.First.Path;
-            return SameOccurrence(pair.First with { Path = path }, pair.Second) &&
-                SameTransform(pair.First.Transform, pair.Second.Transform, tolerance);
-        }) &&
-        Mates.Zip(candidate.Mates).All(pair => IsSupportedMate(pair.First) && IsSupportedMate(pair.Second) &&
-            SameMate(pair.First, pair.Second, compareEntityTokens: false));
+            differences.Add("ordinary features or properties");
+            differences.AddRange((Features ?? []).Zip(candidate.Features ?? []).Where(pair => !SameFeature(pair.First, pair.Second))
+                .Take(cap).Select(pair => $"feature '{Short(pair.First.Name)}' ({pair.First.Type}) -> '{Short(pair.Second.Name)}' ({pair.Second.Type})"));
+        }
+
+        if (Components.Length != candidate.Components.Length)
+            differences.Add($"occurrence count {Components.Length} -> {candidate.Components.Length}");
+        foreach (var (source, copy) in Components.Zip(candidate.Components)
+            .Where(pair => !SameCopyOccurrence(pair.First, pair.Second, tolerance)).Take(cap))
+        {
+            List<string> fields = [];
+            if (source.Name != copy.Name) fields.Add("name");
+            if (!PathIdentity.Comparer.Equals(source.Path, copy.Path)) fields.Add("path");
+            if (source.Configuration != copy.Configuration) fields.Add("configuration");
+            if (source.Suppression != copy.Suppression) fields.Add("suppression");
+            if (source.Fixed != copy.Fixed) fields.Add("fixed");
+            if (source.Virtual != copy.Virtual) fields.Add("virtual");
+            if ((source.DocumentDirty is null) != (copy.DocumentDirty is null)) fields.Add("loaded");
+            if (!SameTransform(source.Transform, copy.Transform, tolerance)) fields.Add("transform");
+            differences.Add($"occurrence {Occurrence(source)} -> {Occurrence(copy)} [{string.Join(", ", fields)}]");
+        }
+
+        if (Mates.Length != candidate.Mates.Length) differences.Add($"mate count {Mates.Length} -> {candidate.Mates.Length}");
+        differences.AddRange(Mates.Zip(candidate.Mates).Where(pair => !SameCopyMate(pair.First, pair.Second)).Take(cap)
+            .Select(pair => $"mate {Mate(pair.First)} -> {Mate(pair.Second)}"));
+        return string.Join("; ", differences);
+
+        static string Short(string value) => value.Length <= 112 ? value : "…" + value[^112..];
+        static string Occurrence(AssemblyOccurrence item) =>
+            $"'{Short(item.Name)}' ({Short(item.Path)}, configuration '{Short(item.Configuration)}', " +
+            $"suppression {item.Suppression}, loaded {item.DocumentDirty is not null}, virtual {item.Virtual})";
+        static string Mate(AssemblyMate item) =>
+            $"'{Short(item.Name)}' [{string.Join(", ", item.Endpoints.Take(4).Select(endpoint =>
+                $"{Short(endpoint.Component)}:{endpoint.Type}:{Short(endpoint.PortableEntity ?? "-")}"))}]";
+    }
 
     internal AssemblyDifference Compare(ModelDoc2 model, AgentAssemblySnapshot after, double tolerance)
     {
@@ -546,10 +593,11 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
         var left = Features ?? [];
         var right = other.Features ?? [];
         return (Properties ?? []).SequenceEqual(other.Properties ?? []) &&
-            left.Length == right.Length && left.Zip(right).All(pair =>
-            pair.First with { Dimensions = pair.Second.Dimensions } == pair.Second &&
-            pair.First.Dimensions.SequenceEqual(pair.Second.Dimensions));
+            left.Length == right.Length && left.Zip(right).All(pair => SameFeature(pair.First, pair.Second));
     }
+
+    private static bool SameFeature(AssemblyFeature before, AssemblyFeature after) =>
+        before with { Dimensions = after.Dimensions } == after && before.Dimensions.SequenceEqual(after.Dimensions);
 
     internal static object?[] ReadNativeArray(object? value, string description) => value switch
     {

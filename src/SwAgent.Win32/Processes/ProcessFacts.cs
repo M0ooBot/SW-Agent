@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using static SwAgent.Win32.NativeMethods;
 
 namespace SwAgent.Win32.Processes;
@@ -37,10 +38,10 @@ public sealed record ProcessFacts(int Pid, DateTimeOffset? Start, string? ExePat
 }
 
 /// <summary>
-/// Reads processes without opening them for more than `PROCESS_QUERY_LIMITED_INFORMATION` (never
-/// `Process.MainModule`, which needs `PROCESS_VM_READ` and fails on an elevated process). Any thread.
+/// Reads process facts without modifying another process. Generation and image queries use limited
+/// access. Explicit loaded-module inspection also requires memory-read access. Any thread.
 /// </summary>
-public static class ProcessScan
+public static partial class ProcessScan
 {
     /// <summary>The processes of an executable that run in this process's Windows session, with their facts.</summary>
     /// <param name="processName">The name without `.exe`, for example `SLDWORKS`.</param>
@@ -117,6 +118,64 @@ public static class ProcessScan
             CloseHandle(handle);
         }
     }
+
+    /// <summary>Reads module paths on the same read-only handle used to check the exact process generation.</summary>
+    public static unsafe IReadOnlyList<string> LoadedModulePaths(int pid, DateTimeOffset expectedStart)
+    {
+        const uint queryInformation = 0x0400;
+        const uint vmRead = 0x0010;
+        const uint synchronize = 0x00100000;
+        const uint stillRunning = 0x00000102;
+        const int maxModules = 4096;
+
+        var process = OpenProcess(queryInformation | vmRead | synchronize, false, pid);
+        if (process == 0)
+            throw new Win32Exception(Marshal.GetLastPInvokeError());
+        try
+        {
+            if (StartTime(process) != expectedStart || WaitForProcess(process, 0) != stillRunning)
+                throw new IOException("The requested process generation is not running.");
+
+            var modules = new nint[maxModules];
+            uint capacity = (uint)(modules.Length * sizeof(nint));
+            uint needed;
+            fixed (nint* addresses = modules)
+                if (!EnumProcessModules(process, addresses, capacity, out needed))
+                    throw new Win32Exception(Marshal.GetLastPInvokeError());
+            if (needed == 0 || needed > capacity || needed % (uint)sizeof(nint) != 0)
+                throw new IOException("The loaded module inventory is incomplete.");
+
+            string[] paths = new string[needed / (uint)sizeof(nint)];
+            var pathBuffer = new char[32_768];
+            fixed (char* path = pathBuffer)
+            {
+                for (int index = 0; index < paths.Length; index++)
+                {
+                    var length = GetModuleFileName(process, modules[index], path, (uint)pathBuffer.Length);
+                    if (length == 0)
+                        throw new Win32Exception(Marshal.GetLastPInvokeError());
+                    if (length >= pathBuffer.Length)
+                        throw new IOException("A loaded module path exceeds the Windows path bound.");
+                    paths[index] = new string(pathBuffer, 0, (int)length);
+                }
+            }
+
+            if (WaitForProcess(process, 0) != stillRunning)
+                throw new IOException("The requested process exited during module enumeration.");
+            return paths;
+        }
+        finally { CloseHandle(process); }
+    }
+
+    [LibraryImport("kernel32.dll", EntryPoint = "K32EnumProcessModules", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static unsafe partial bool EnumProcessModules(nint process, nint* modules, uint capacity, out uint needed);
+
+    [LibraryImport("kernel32.dll", EntryPoint = "K32GetModuleFileNameExW", SetLastError = true)]
+    private static unsafe partial uint GetModuleFileName(nint process, nint module, char* path, uint capacity);
+
+    [LibraryImport("kernel32.dll", EntryPoint = "WaitForSingleObject", SetLastError = true)]
+    private static partial uint WaitForProcess(nint process, uint milliseconds);
 
     /// <summary>This process's own elevation.</summary>
     /// <returns>True when it runs elevated; false when not, or when it cannot tell.</returns>

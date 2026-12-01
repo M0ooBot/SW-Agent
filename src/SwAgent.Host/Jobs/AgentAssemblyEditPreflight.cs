@@ -60,6 +60,8 @@ internal static class AgentAssemblyEditPreflight
         var snapshot = AgentAssemblySnapshot.Read(resolved.Model, cancel);
         if (snapshot.VerifiedStructureBlocker() is { } structuralReason)
             throw AgentWritePreflight.Block(route, structuralReason);
+        if (AgentAssemblyCheckpoint.LightweightCamBlocker(snapshot, request.Instance) is { } camBlocker)
+            throw AgentWritePreflight.Block(route, camBlocker);
         var allowedMoves = new List<string>(options.MayChange.Length);
         using (var reads = new AssemblyReads())
         {

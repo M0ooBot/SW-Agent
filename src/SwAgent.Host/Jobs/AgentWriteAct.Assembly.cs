@@ -42,8 +42,8 @@ internal sealed partial class AgentWriteAct
         CaptureProtectedPartContent();
         if (baseline.Fingerprint() != _plan.Evidence["assemblySnapshotSha256"]?.GetValue<string>())
             throw new IOException("The live assembly state changed after approval.");
-        var checkpoint = AgentAssemblyCheckpoint.Capture(_app, live, baseline, work.Path, hidden,
-            RequireHolding, options.TransformTolerance, cancel, allowUnprotectedChildRegen: true);
+        var checkpoint = AgentAssemblyCheckpoint.Capture(_app, live, baseline, _plan.Request.Instance, work.Path, hidden,
+            RequireHolding, options.TransformTolerance, cancel, allowUnprotectedChildRegen: true, phase: checkpointPhase);
         var checkpointFile = LivePartWritePreflight.ReadFile(checkpoint.CopyPath);
         ClosedStepAct.RequireSession(_app, ui, beforeSession, cancel);
         VerifyDisk();

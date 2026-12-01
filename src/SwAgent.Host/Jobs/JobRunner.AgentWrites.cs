@@ -126,7 +126,8 @@ internal sealed partial class JobRunner
             return LiveStepInputHold.Run(app, instance.Pid, request.Plan.Source ?? request.Plan.Route, run, remaining,
                 services.Send, findings.Add, hold =>
                     new AgentWriteAct(request, instance, services.DataRoot, caller, hidden, state.Journal,
-                        hold, boundary, Execute, findings.Add, cancel).Run(),
+                        hold, boundary, Execute, findings.Add, cancel,
+                        phase => services.Log.Event("assembly.checkpoint", $"{request.ChangeId}: {phase}")).Run(),
                 services.ReleaseInput, cancel);
 
             JsonNode? Execute(IKitRuntime runtime, ModelDoc2? model, ScriptParams parameters)

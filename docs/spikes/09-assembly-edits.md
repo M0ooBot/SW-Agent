@@ -161,6 +161,27 @@ The [32.5.0 pilot](#installed-3250-live-edit-pilot) and [34.1.1 pilot](#installe
 
 Original failed attempts remain in their receipt directories under `C:\SwAgentBuild\x3-assembly-prod`. Each passing receipt has a matching native retirement record.
 
+### Installed occurrence-state checks
+
+Each revision first reproduced the old rejection on three fresh assemblies containing a suppressed, lightweight or virtual part. The suppressed-component checks below then exercised the public worker. It first reported the suppressed occurrence without loading its model. A separate edit resolved it and reported a change to the same occurrence. Native rebinding confirmed its identity. The three original bystander parts and all saved file hashes matched after the edit.
+
+| Revision | Describe without loading | Resolve and report change | Rebind native occurrence |
+|---|---|---|---|
+| 32.5.0 | `c_01M8RJ4225W2EX9PT71TSHP3VH` | `c_01M8RJ5122PQG9JGY8AJ04221C` | `c_01M8RJ5VJS8X8MVD46M13TRQRY` |
+| 34.1.1 | `c_01M8RJC4EH5ZTQPXDNF4Y99PVM` | `c_01M8RJCYESPJ7CPPT32SNM667S` | `c_01M8RJDM9D246M0PG2N8DYEPYC` |
+
+### Lightweight checkpoint compatibility with SOLIDWORKS CAM
+
+On 32.5.0, the installed worker accepted the direct lightweight occurrence in preflight. The native `SaveAs3(Copy | Silent)` checkpoint call then displayed a SOLIDWORKS CAM warning that continuing would lose previous CAM data. The client timed out while the bridge held the call for the dialog. The checkpoint folder contained a zero-byte assembly leaf, and the edit never crossed its act boundary. The fixture owner verified unchanged saved bytes and an empty inventory before sending `ExitApp`. The exact owned PID 72820 then exited with `0xc0000409`. Windows Application Error record 789325 and Windows Error Reporting record 789326 identify `SLDWORKS.exe` 32.5.0.48, `ucrtbase.dll`, and report `27b26a89-b8e0-4523-9331-323f48d89a7b`. The matched WER text lists the loaded CAM add-in module `cwaddinu.dll` and its `CAMWORKSu.dll` dependency.
+
+The candidate checks the attached Windows process generation and its loaded modules before taking a checkpoint when the native graph includes a lightweight occurrence. It refuses the CAM combination before native Save As and checks again at capture. It uses the existing native save path when the measured CAM module is absent. Native evidence for that path and for the new no-act refusal remains pending. The installed request is `C:\SwAgentBuild\x3-assembly-prod\occ-v4-2024-ab7becd328bb\lightweight.json`. Its ownership and shutdown record is `C:\SwAgentBuild\x3-assembly-runs\2024-d5892958a5d04112be8d36cc49ff3aff\stdout.jsonl`.
+
+The official `SaveAs3` options cover native copies, document configurations, and reference destinations. The Document Manager copy API works from named saved files. A fresh checkpoint verifier still needs a successful capture of the live assembly. [SOLIDWORKS SaveAs3](https://help.solidworks.com/2026/english/api/sldworksapi/SolidWorks.Interop.sldworks~SolidWorks.Interop.sldworks.IModelDocExtension~SaveAs3.html) [Document Manager CopyDocument](https://help.solidworks.com/2024/English/api/swdocmgrapi/SOLIDWORKS.Interop.swdocumentmgr~SOLIDWORKS.Interop.swdocumentmgr.ISwDMApplication~CopyDocument.html)
+
+With CAM loaded, the revised installed worker refused the lightweight request at preflight on both 32.5.0 (`c_01M8RJNGMT9VGMNCXAYV03C2DN`) and 34.1.1 (`c_01M8RJQ5S6BDEYE1A68R314TR3`). The harness verified that neither run dispatched an edit, created a checkpoint directory or showed a confirmation. Both fixtures closed normally with their saved bytes intact.
+
+A separate 32.5.0 trial called the native add-in unload method on an empty disposable process. The API returned success but the CAM DLL remained mapped. The fixture stopped before opening any model. On process exit the 2024 CAM startup value changed from 1 to 0. The test owner restored the recorded 2024 value and verified that the complete add-in startup fingerprint matched the original, including the unchanged 2026 value. The receipt is `2024-eaa1516b47254b5a9f8c57222b514ff7/cam-startup-restored.jsonl` under the native run directory. The maintained harness only observes CAM state. Successful lightweight editing on a machine where CAM is inactive remains unqualified.
+
 ## Installed multi-file first save
 
 The installed bridge and shim exercised the same tray-approved sequence on both revisions. Declining left both destinations absent. The owner saved two parts in one approval, inserted them by saved path and saved the assembly in a separate approval. After closing the originals, an independent reopen from empty inventory loaded both expected paths with matching file hashes. A failure after the first native save identified the published file in a partial receipt. The overwrite case required explicit permission and retained its checked backup. The foreign-session check refused the write before dispatch. Both disposable instances ended with empty inventories.

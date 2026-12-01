@@ -17,7 +17,7 @@ namespace SwAgent.Host.Jobs;
 internal sealed partial class AgentWriteAct(AgentWriteActRequest request, AttachedInstance instance, DataRoot data,
     CallerContext caller, HiddenDoc<ModelDoc2> hidden, WorkerJournal journal, FrameInputHold hold,
     Action<ChangeBoundary> boundary, Func<IKitRuntime, ModelDoc2?, ScriptParams, JsonNode?> execute,
-    Action<JobFinding> report, CancellationToken cancel)
+    Action<JobFinding> report, CancellationToken cancel, Action<string>? checkpointPhase = null)
 {
     private readonly ISldWorks _app = (ISldWorks)instance.App;
     private readonly AgentWritePlan _plan = request.Plan;

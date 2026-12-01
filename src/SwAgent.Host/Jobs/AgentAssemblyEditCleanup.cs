@@ -77,7 +77,7 @@ internal static class AgentAssemblyEditCleanup
             .Concat(inventory.Select(doc => doc.Path)).Where(path => path.Length != 0).Distinct(PathIdentity.Comparer).ToArray();
         using var disk = protectedPaths.Length == 0 ? null : FileWriteObservation.Arm(protectedPaths, cancel);
         disk?.CaptureBaseline(cancel);
-        var checkpoint = AgentAssemblyCheckpoint.Capture(app, document, baseline, root, hidden, RequireHold, receipt.Tolerance,
+        var checkpoint = AgentAssemblyCheckpoint.Capture(app, document, baseline, request.Instance, root, hidden, RequireHold, receipt.Tolerance,
             cancel, allowUnprotectedChildRegen: true);
         ClosedStepAct.RequireSession(app, ui, session, cancel);
         report(new("checkpointRetained", checkpoint.CopyPath, checkpoint.CheckpointId));

@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
+using SwAgent.Host.Documents;
 using SwAgent.Host.Jobs;
 using SwAgent.Host.Tests.Support;
 using Xunit;
@@ -322,6 +323,179 @@ public sealed class AgentAssemblyEditTests
         sink.Deactivate();
         Assert.Equal(0, sink.RegenPostNotify2(null));
         Assert.Equal(1, calls);
+    }
+
+    [Theory]
+    [InlineData(0, true, false)]
+    [InlineData(1, true, true)]
+    [InlineData(1, false, false)]
+    [InlineData(2, true, false)]
+    [InlineData(3, true, false)]
+    [InlineData(4, true, true)]
+    [InlineData(4, false, false)]
+    public void The_cam_checkpoint_block_is_specific_to_lightweight_occurrences_in_a_cam_process(
+        int suppression, bool loadedCam, bool blocksCopy)
+    {
+        var occurrence = new AssemblyOccurrence("token", "Part-1", @"C:\fixture\Part.sldprt", "Default", suppression,
+            false, false, null, null);
+        var baseline = new AgentAssemblySnapshot("Default", [occurrence], [], []);
+        int probes = 0;
+        var reason = AgentAssemblyCheckpoint.LightweightCamBlocker(baseline, () =>
+        {
+            probes++;
+            return loadedCam;
+        });
+        Assert.Equal(suppression is 1 or 4 ? 1 : 0, probes);
+        Assert.Equal(blocksCopy, reason is not null);
+        if (blocksCopy)
+            Assert.Contains("prompt to discard CAM data", reason, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("cwaddinu.dll", "CAMWorks", true)]
+    [InlineData("CWAddinU.DLL", "CAMWorks", true)]
+    [InlineData("CAMWORKSu.dll", "CAMWorks", false)]
+    [InlineData("cwaddinu.dll", "Unrelated", false)]
+    public void The_loaded_module_guard_identifies_the_actual_CAMWorks_application_dll(string module, string product, bool expected) =>
+        Assert.Equal(expected, AgentAssemblyCheckpoint.IsCamModule(module, () => product));
+
+    [Fact]
+    public void A_candidate_cam_module_requires_readable_product_metadata()
+    {
+        Assert.Throws<IOException>(() => AgentAssemblyCheckpoint.IsCamModule("cwaddinu.dll", () => null));
+        Assert.Throws<UnauthorizedAccessException>(() => AgentAssemblyCheckpoint.IsCamModule("cwaddinu.dll",
+            () => throw new UnauthorizedAccessException()));
+        Assert.False(AgentAssemblyCheckpoint.IsCamModule("unrelated.dll", () => throw new InvalidOperationException()));
+    }
+
+    [Theory]
+    [InlineData("match", true)]
+    [InlineData("foreign owner", false)]
+    [InlineData("foreign member", false)]
+    [InlineData("foreign directory", false)]
+    [InlineData("changed suffix", false)]
+    [InlineData("changed configuration", false)]
+    [InlineData("changed geometry", false)]
+    [InlineData("ambiguous final name", false)]
+    public void A_virtual_checkpoint_rewrites_only_a_verified_owner_qualification(string scenario, bool matches)
+    {
+        const string originalName = "Member^Drive-1";
+        var part = new AssemblyOccurrence("token", originalName, @"C:\temp\swx123\VC~~\Drive\Member^Drive.sldprt", "Default", 2,
+            false, true, new double[16], false);
+        var original = new AgentAssemblySnapshot("Default", [part], [], []);
+        string owner = scenario == "foreign owner" ? "Unrelated" : "Checkpoint";
+        string member = scenario == "foreign member" ? "Different" : "Member";
+        string ordinal = scenario == "changed suffix" ? "2" : "1";
+        string name = $"{member}^{owner}-{ordinal}";
+        var candidate = part with
+        {
+            Name = name,
+            Path = scenario == "foreign directory" ? $@"C:\temp\swx999\VC~~\789\{member}^{owner}.sldprt" :
+                $@"C:\temp\swx123\VC~~\789\{member}^{owner}.sldprt",
+            Configuration = scenario == "changed configuration" ? "Other" : "Default",
+        };
+        var copy = original with
+        {
+            Components = scenario == "ambiguous final name"
+                ? [part with { Virtual = false }, candidate] : [candidate],
+        };
+        var content = new AssemblyVirtualCheckpoint.PartContent("native shape", 1);
+        var sourceParts = new Dictionary<string, AssemblyVirtualCheckpoint.PartContent> { [originalName] = content };
+        var copyParts = new Dictionary<string, AssemblyVirtualCheckpoint.PartContent>
+        {
+            [name] = scenario == "changed geometry" ? content with { BodyCount = 2 } : content,
+        };
+
+        if (!matches)
+        {
+            Assert.Throws<IOException>(() => AssemblyVirtualCheckpoint.NormalizeCopy(
+                original, copy, "Drive", "Checkpoint", @"C:\temp\swx123\VC~~", sourceParts, copyParts));
+            return;
+        }
+
+        var normalized = AssemblyVirtualCheckpoint.NormalizeCopy(original, copy, "Drive", "Checkpoint", @"C:\temp\swx123\VC~~", sourceParts, copyParts);
+        Assert.True(original.EquivalentCopy(normalized.Snapshot, AgentAssemblySnapshot.DefaultTolerance));
+
+        string[] features = [$"Reference:{name}:False", $"RefPlane:{name}:False", $"Reference:Other{name}:False"];
+        var rewritten = AssemblyVirtualCheckpoint.NormalizeReferenceFeatures(features, normalized.ReferenceNames);
+        Assert.Equal("Reference:Member^Drive-1:False", rewritten[0]);
+        Assert.Equal(features[1], rewritten[1]);
+        Assert.Equal(features[2], rewritten[2]);
+    }
+
+    [Fact]
+    public void A_virtual_owner_rewrite_does_not_mask_a_changed_native_mate_endpoint_token()
+    {
+        var part = new AssemblyOccurrence("token", "Member^Drive-1", @"C:\temp\swx123\VC~~\Drive\Member^Drive.sldprt", "Default", 2,
+            false, true, new double[16], false);
+        var mate = new AssemblyMate("mate", "Angle", "MatePlanarAngleDim", false, 0, false, [0.4],
+            [new(part.Name, "native", 1, "component-plane:exact"), new("", "assembly", 1, "assembly-plane:Front Plane")],
+            NativeType: 6, Alignment: 0, Definition: "definition");
+        var source = new AgentAssemblySnapshot("Default", [part], [mate], []);
+        var copiedPart = part with { Name = "Member^Checkpoint-1", Path = @"C:\temp\swx123\VC~~\789\Member^Checkpoint.sldprt" };
+        var copiedEndpoint = mate.Endpoints[0] with { Component = copiedPart.Name };
+        var copied = source with
+        {
+            Components = [copiedPart],
+            Mates = [mate with { Endpoints = [copiedEndpoint, mate.Endpoints[1]] }],
+        };
+        var content = new AssemblyVirtualCheckpoint.PartContent("native shape", 1);
+        var sourceParts = new Dictionary<string, AssemblyVirtualCheckpoint.PartContent> { [part.Name] = content };
+        var copyParts = new Dictionary<string, AssemblyVirtualCheckpoint.PartContent> { [copiedPart.Name] = content };
+
+        Assert.True(source.EquivalentCopy(AssemblyVirtualCheckpoint.NormalizeCopy(source, copied, "Drive", "Checkpoint", @"C:\temp\swx123\VC~~",
+            sourceParts, copyParts).Snapshot, AgentAssemblySnapshot.DefaultTolerance));
+
+        var reboundEndpoint = copiedEndpoint with { PortableEntity = "component-plane:other" };
+        var rebound = copied with { Mates = [mate with { Endpoints = [reboundEndpoint, mate.Endpoints[1]] }] };
+        Assert.False(source.EquivalentCopy(AssemblyVirtualCheckpoint.NormalizeCopy(source, rebound, "Drive", "Checkpoint", @"C:\temp\swx123\VC~~",
+            sourceParts, copyParts).Snapshot, AgentAssemblySnapshot.DefaultTolerance));
+    }
+
+    [Fact]
+    public void Embedded_copy_rejects_the_same_native_model_and_same_count_noncoincident_geometry()
+    {
+        var bodyCopy = StandIn.Create<Body2>(
+            (nameof(Body2.GetFaceCount), _ => 6),
+            (nameof(Body2.GetEdgeCount), _ => 12),
+            (nameof(Body2.GetVertexCount), _ => 8),
+            (nameof(Body2.GetCoincidenceTransform2), args => { args[1] = null; return false; }));
+        var body = StandIn.Create<Body2>((nameof(Body2.Copy), _ => bodyCopy));
+        object[] solid = [body];
+        var part = StandIn.Create<PartDoc>((nameof(PartDoc.GetBodies2), args =>
+            (int)args[0]! == (int)swBodyType_e.swSolidBody ? solid : Array.Empty<object>()));
+        using var source = new AssemblyVirtualCheckpoint.EmbeddedChildren();
+        using var copy = new AssemblyVirtualCheckpoint.EmbeddedChildren();
+        var originalIdentity = Guid.NewGuid();
+        var names = new Dictionary<string, string> { ["copy"] = "original" };
+        source.Children.Add("original", new(originalIdentity, part, LiveStepGeometry.Capture(part)));
+        copy.Children.Add("copy", new(originalIdentity, part, null));
+        Assert.Throws<IOException>(() => AssemblyVirtualCheckpoint.VerifyChildren(source, copy, names, independentCopy: true));
+
+        copy.Children["copy"] = new(Guid.NewGuid(), part, null);
+        Assert.Throws<IOException>(() => AssemblyVirtualCheckpoint.VerifyChildren(source, copy, names, independentCopy: true));
+    }
+
+    [Fact]
+    public void A_virtual_copy_mismatch_records_both_native_names_and_lifetime_states()
+    {
+        var tracked = new AssemblyOccurrence("token", "Insert^Drive-1", @"C:\source\Insert^Drive.sldprt", "Default", 0,
+            false, true, null, null);
+        var source = new AgentAssemblySnapshot("Default", [tracked], [], []);
+        var copy = source with
+        {
+            Components = [tracked with
+            {
+                Name = "Insert^Checkpoint-1", Path = @"C:\copy\Insert^Checkpoint.sldprt",
+                Suppression = 2, DocumentDirty = false, Transform = new double[16],
+            }],
+        };
+        var diagnostic = source.DescribeCopyDifference(copy, AgentAssemblySnapshot.DefaultTolerance);
+        Assert.False(source.EquivalentCopy(copy, AgentAssemblySnapshot.DefaultTolerance));
+        Assert.Contains("Insert^Drive-1", diagnostic, StringComparison.Ordinal);
+        Assert.Contains("Insert^Checkpoint-1", diagnostic, StringComparison.Ordinal);
+        Assert.Contains("suppression 0, loaded False, virtual True", diagnostic, StringComparison.Ordinal);
+        Assert.Contains("suppression 2, loaded True, virtual True", diagnostic, StringComparison.Ordinal);
     }
 
     [Fact]
