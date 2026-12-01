@@ -160,7 +160,8 @@ internal static class WriteCapabilityStatus
                 "risk-based", ["agent-managed"], "An attached live edit executor with a checked-copy boundary is required."),
             ["liveAssemblyEdit"] = Boundary(assemblyEdit, false,
                 "Open visible writable assembly with one observed configuration and direct part occurrences. " +
-                "Preflight checks an assembly copy and reports child coverage. Preflight refuses lightweight occurrences when SOLIDWORKS CAM is loaded.",
+                "Preflight checks an assembly copy and reports child coverage. It refuses lightweight occurrences when SOLIDWORKS CAM is loaded. " +
+                "Successful lightweight editing with SOLIDWORKS CAM inactive still needs native qualification.",
                 "risk-based", ["agent-managed"], StepRevisionQualification.Refusal(revision, AgentWritePlan.LiveAssemblyEdit) ??
                     "An attached worker with agent-v1 document tools and guarded live assembly editing is required.",
                 recoveryGuarantee: "manual-assembly-copy"),
