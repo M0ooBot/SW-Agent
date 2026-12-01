@@ -135,8 +135,10 @@ internal sealed class HiddenDoc<TDoc>
     /// <param name="allowedOpenWarnings">When provided, refuse native open errors or unexpected warning bits before work.</param>
     /// <param name="retainedDependencies">Exact dependencies already held by a guarded live parent. They remain user-owned.</param>
     /// <param name="allowVisibleRetainedDependencies">Whether the same exact retained dependencies may have visible windows.</param>
+    /// <param name="observeOpenWarnings">Records the native warning bits after the checked open is accepted.</param>
     public T With<T>(string path, Func<TDoc, T> work, CancellationToken cancel, int? allowedOpenWarnings = null,
-        IReadOnlySet<string>? retainedDependencies = null, bool allowVisibleRetainedDependencies = false)
+        IReadOnlySet<string>? retainedDependencies = null, bool allowVisibleRetainedDependencies = false,
+        Action<int>? observeOpenWarnings = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
         ArgumentNullException.ThrowIfNull(work);
@@ -227,8 +229,12 @@ internal sealed class HiddenDoc<TDoc>
                 }
                 ownedTarget = true;
                 Observe(path, document);
-                if (allowedOpenWarnings is int allowed && (errors != 0 || (warnings & ~allowed) != 0))
-                    throw new IOException($"The controlled native open of '{path}' reported errors {errors}, warnings {warnings}.");
+                if (allowedOpenWarnings is int allowed)
+                {
+                    if (errors != 0 || (warnings & ~allowed) != 0)
+                        throw new IOException($"The controlled native open of '{path}' reported errors {errors}, warnings {warnings}.");
+                    observeOpenWarnings?.Invoke(warnings);
+                }
             }
             catch (Exception ex)
             {

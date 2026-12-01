@@ -105,6 +105,20 @@ public sealed class AgentAssemblyEditTests
         Assert.Equal(1, calls);
     }
 
+    [Theory]
+    [InlineData(true, true, 32)]
+    [InlineData(true, false, 0)]
+    [InlineData(false, true, 0)]
+    [InlineData(true, null, 0)]
+    public void Checkpoint_needs_regen_is_limited_to_an_observed_dirty_child_on_the_opted_in_route(
+        bool allowed, bool? childDirty, int expected)
+    {
+        var child = new AssemblyOccurrence("component", "Part-1", @"C:\fixture\Part.sldprt", "Default", 2,
+            false, false, null, childDirty);
+        var baseline = new AgentAssemblySnapshot("Default", [child], [], []);
+        Assert.Equal(expected, AgentAssemblyCheckpoint.PermittedOpenWarnings(baseline, allowed));
+    }
+
     [Fact]
     public void Cleanup_does_not_remove_from_unverified_feature_or_configuration_graphs()
     {

@@ -13,7 +13,8 @@ namespace SwAgent.Host.Jobs;
 internal static class AgentAssemblyCheckpoint
 {
     internal static AgentDocumentCheckpoint Capture(ISldWorks app, AgentDocument live, AgentAssemblySnapshot baseline,
-        string root, HiddenDoc<ModelDoc2> hidden, Action requireHold, double tolerance, CancellationToken cancel)
+        string root, HiddenDoc<ModelDoc2> hidden, Action requireHold, double tolerance, CancellationToken cancel,
+        bool allowUnprotectedChildRegen = false)
     {
         string id = "checkpoint-" + Guid.NewGuid().ToString("N");
         string directory = Path.Combine(root, id);
@@ -44,6 +45,8 @@ internal static class AgentAssemblyCheckpoint
             throw new IOException("SolidWorks produced an empty native assembly copy.");
         var references = baseline.Components.Where(item => !item.Virtual).Select(item => item.Path).ToHashSet(PathIdentity.Comparer);
         var retained = AgentDocuments.Inventory(app).Select(item => item.Path).Where(references.Contains).ToHashSet(PathIdentity.Comparer);
+        int permittedOpenWarnings = PermittedOpenWarnings(baseline, allowUnprotectedChildRegen);
+        int nativeOpenWarnings = 0;
         requireHold();
         _ = hidden.With(path, model =>
         {
@@ -51,7 +54,8 @@ internal static class AgentAssemblyCheckpoint
             if (!baseline.EquivalentCopy(state, tolerance) || !assemblyFeatures.SequenceEqual(Features(model, cancel)))
                 throw new IOException("The reopened assembly copy's native features, occurrences, mates, transforms or equations differ.");
             return true;
-        }, cancel, allowedOpenWarnings: 0, retainedDependencies: retained, allowVisibleRetainedDependencies: true);
+        }, cancel, allowedOpenWarnings: permittedOpenWarnings, retainedDependencies: retained, allowVisibleRetainedDependencies: true,
+            observeOpenWarnings: warnings => nativeOpenWarnings = warnings);
 
         storage.RequireCurrent();
         if (pin.ReadCurrentState() != pin.State)
@@ -68,16 +72,28 @@ internal static class AgentAssemblyCheckpoint
         if (LivePartWritePreflight.ReadFile(path) != copy)
             throw new IOException("The checkpoint path no longer names the verified assembly copy.");
 
+        string[] observationGaps = ["reopened in the source process with original dependency paths",
+            "loaded child geometry and unsaved component state are outside the checkpoint"];
+        if (nativeOpenWarnings == (int)swFileLoadWarning_e.swFileLoadWarning_NeedsRegen)
+        {
+            var dirtyOccurrences = baseline.Components.Where(component => component.DocumentDirty == true).Select(component => component.Name);
+            observationGaps = [.. observationGaps,
+                $"SolidWorks reported NeedsRegen (32) on the copy with dirty loaded occurrences ({string.Join(", ", dirtyOccurrences)}). Capture verified the observed assembly state without rebuilding it."];
+        }
         var witness = new AgentDocumentCheckpoint(id, source, "manual-assembly-copy", path, copy.Sha256,
             baseline.Fingerprint(), original,
             ["native assembly features, occurrence paths and poses, mate features and equations matched the reopened copy",
                 "source identity, stamp, save flag and saved bytes matched"],
-            ["reopened in the source process with original dependency paths",
-                "loaded child geometry and unsaved component state are outside the checkpoint"]);
+            observationGaps);
         AtomicFile.Write(Path.Combine(directory, "checkpoint.json"),
             JsonSerializer.SerializeToUtf8Bytes(witness, AgentWritePreflight.Wire), flushToDisk: true);
         return witness;
     }
+
+    internal static int PermittedOpenWarnings(AgentAssemblySnapshot baseline, bool allowUnprotectedChildRegen) =>
+        allowUnprotectedChildRegen && baseline.Components.Any(component => component.DocumentDirty == true)
+            ? (int)swFileLoadWarning_e.swFileLoadWarning_NeedsRegen
+            : 0;
 
     internal static string[] Features(ModelDoc2 model, CancellationToken cancel)
     {
