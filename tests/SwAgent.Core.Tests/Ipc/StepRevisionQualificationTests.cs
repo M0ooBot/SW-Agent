@@ -6,13 +6,15 @@ namespace SwAgent.Core.Tests.Ipc;
 
 public sealed partial class StepRevisionQualificationTests
 {
+    private static readonly string[] VerifiedAssemblyRevisions = ["32.5.0", "34.1.1"];
+
     [Fact]
     public void Rows_preserve_legacy_policies_and_distinguish_agent_routes()
     {
         string[] open =
         [
             WriteCapabilities.ClosedStep, WriteCapabilities.ClosedStepRestore, WriteCapabilities.ClosedStepRecovery,
-            WriteCapabilities.ClosedStepPreferences, AgentWritePlan.ClosedEdit, AgentWritePlan.LiveEdit,
+            WriteCapabilities.ClosedStepPreferences, AgentWritePlan.ClosedEdit, AgentWritePlan.LiveEdit, AgentWritePlan.LiveAssemblyEdit,
             AgentWritePlan.CreatePart, AgentWritePlan.CreateAssembly, AgentWritePlan.FirstSave, AgentWritePlan.FirstSaveSet, AgentWritePlan.Export, AgentWritePlan.LiveSave,
             StepRevisionQualification.AgentFileRestore, StepRevisionQualification.AgentFileRecovery,
             StudyCaptureRecoveryRequest.Capability,
@@ -35,8 +37,8 @@ public sealed partial class StepRevisionQualificationTests
         foreach (var (capability, policy) in StepRevisionQualification.Rows)
         {
             Assert.Equal(open.Contains(capability), policy.Open);
-            string[] expectedRevisions = capability == AgentWritePlan.LiveAssemblyEdit ? [] :
-                capability is AgentWritePlan.CreateAssembly or AgentWritePlan.FirstSaveSet ? ["32.5.0", "34.1.1"] : service.Contains(capability) ? ["34.1.1"] :
+            string[] expectedRevisions = capability is AgentWritePlan.LiveAssemblyEdit or AgentWritePlan.CreateAssembly or AgentWritePlan.FirstSaveSet
+                ? ["32.5.0", "34.1.1"] : service.Contains(capability) ? ["34.1.1"] :
                 availableOnSp5.Contains(capability) ? ["34.0.0", "32.5.0"] : ["34.0.0"];
             Assert.Equal(expectedRevisions, policy.Verified.Select(evidence => evidence.Revision));
             Assert.All(policy.Verified, evidence => Assert.StartsWith("https://", evidence.Evidence, StringComparison.Ordinal));
@@ -60,19 +62,24 @@ public sealed partial class StepRevisionQualificationTests
         }
     }
 
-    [Fact]
-    public void Unqualified_live_assembly_edit_is_debug_only_on_the_measured_revisions()
+    [Theory]
+    [InlineData("32.5.0", "verified")]
+    [InlineData("34.1.1", "verified")]
+    [InlineData("34.0.0", "unverified-revision")]
+    [InlineData("future revision", "unverified-revision")]
+    [InlineData(null, "unavailable")]
+    public void Open_live_assembly_edit_discloses_verified_revisions_and_requires_an_attachment(string? revision, string state)
     {
         const string route = AgentWritePlan.LiveAssemblyEdit;
-#if DEBUG
-        const bool candidateEnabled = true;
-#else
-        const bool candidateEnabled = false;
-#endif
-        foreach (string revision in new[] { "32.5.0", "34.1.1" })
-            Assert.Equal(candidateEnabled, StepRevisionQualification.AllowsCapability(revision, route));
-        Assert.False(StepRevisionQualification.AllowsCapability(null, route));
-        Assert.False(StepRevisionQualification.AllowsCapability("future revision", route));
+        Assert.Equal(revision is not null, StepRevisionQualification.AllowsCapability(revision, route));
+        var disclosure = StepRevisionQualification.Describe(revision, route);
+        Assert.Equal(state, disclosure.State);
+        Assert.Equal(VerifiedAssemblyRevisions, disclosure.VerifiedOn);
+        Assert.All(StepRevisionQualification.Rows[route].Verified, evidence =>
+        {
+            Assert.EndsWith("docs/spikes/09-assembly-edits.md#installed-x32-qualification", evidence.Evidence, StringComparison.Ordinal);
+            Assert.Equal(3, evidence.ChangeIds.Count);
+        });
     }
 
     [Theory]

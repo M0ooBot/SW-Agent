@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using SwAgent.Bridge.Jobs;
+using SwAgent.Bridge.Slots;
 using SwAgent.Bridge.Tests.Support;
 using SwAgent.Bridge.Tools;
 using SwAgent.Bridge.Worker;
@@ -14,6 +15,8 @@ namespace SwAgent.Bridge.Tests;
 
 public sealed class WriteAdmissionTests
 {
+    private static readonly string[] VerifiedAssemblyRevisions = ["32.5.0", "34.1.1"];
+
     private static BridgeSetup Setup() => new()
     {
         WorkerArgs = ["--fake-attached", "4242"],
@@ -753,6 +756,36 @@ public sealed class WriteAdmissionTests
             "an explicit recoveryPolicy, and a write effect. Omit requestKey for a read-only snippet.",
             result["error"]!["message"]!.GetValue<string>());
         Assert.Empty(bridge.Host.Changes.Recent(10));
+    }
+
+    [Theory]
+    [InlineData("32.5.0", true, "conditional", "verified")]
+    [InlineData("34.1.1", true, "conditional", "verified")]
+    [InlineData("34.0.0", true, "conditional", "unverified-revision")]
+    [InlineData("future revision", true, "conditional", "unverified-revision")]
+    [InlineData("34.1.1", false, "unavailable", "verified")]
+    [InlineData(null, true, "unavailable", "unavailable")]
+    public void Live_assembly_edit_status_requires_an_attached_worker_and_discloses_revision(
+        string? revision, bool advertisesRoute, string boundaryState, string qualificationState)
+    {
+        var now = DateTimeOffset.UnixEpoch;
+        var connection = revision is null ? new StateMessage(ConnectionState.NoSolidWorks)
+            : new StateMessage(ConnectionState.Attached, 4242, now, revision);
+        List<string> capabilities = [AgentWriteRequest.Capability, AgentDocumentTools.Capability];
+        if (advertisesRoute)
+            capabilities.Add(AgentWritePlan.LiveAssemblyEdit);
+        var snapshot = new SupervisorSnapshot(BridgeState.Ready, now, null, null, 4243, null,
+            connection.State, connection, null, new("8", null, CallAnswer.Run, "ready"),
+            WriteCapabilities: capabilities, WorkerGeneration: "worker");
+        var boundary = WriteCapabilityStatus.Answer(snapshot)["liveAssemblyEdit"]!;
+        Assert.Equal(boundaryState, boundary["state"]!.GetValue<string>());
+        Assert.Equal(qualificationState, boundary["qualification"]!["state"]!.GetValue<string>());
+        Assert.Equal(VerifiedAssemblyRevisions, boundary["qualification"]!["verifiedOn"]!.AsArray()
+            .Select(value => value!.GetValue<string>()));
+        Assert.Equal("manual-assembly-copy", boundary["recoveryGuarantee"]!.GetValue<string>());
+        Assert.Equal(boundaryState == "conditional" ? ["agent-v1"] : Array.Empty<string>(),
+            boundary["acceptedContracts"]!.AsArray().Select(value => value!.GetValue<string>()));
+        Assert.Equal(boundaryState == "unavailable", boundary["unmetPrerequisite"] is not null);
     }
 
     [Fact]

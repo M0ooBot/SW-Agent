@@ -38,6 +38,7 @@ public static class StepRevisionQualification
     private const string CreatedEvidence = "docs/spikes/phaseE-created-part.md";
     private const string SaveSetEvidence = "docs/spikes/09-assembly-edits.md#installed-multi-file-first-save";
     private const string AssemblyCreationEvidence = "docs/spikes/09-assembly-edits.md#installed-x31-assembly-creation-and-cleanup";
+    private const string AssemblyEditEvidence = "docs/spikes/09-assembly-edits.md#installed-x32-qualification";
     private const string CaptureEvidence = "docs/spikes/phaseE-study-capture.md";
     private const string PackageEvidence = "docs/spikes/phaseE-packaged-writes.md";
     private const string PackagePortsEvidence = "docs/spikes/phaseE-package-ports.md";
@@ -94,7 +95,11 @@ public static class StepRevisionQualification
             [AgentWritePlan.ClosedEdit] = OpenFile(Evidence(Sp0, AgentEvidence)),
             [AgentWritePlan.Export] = OpenFile(Evidence(Sp0, AgentEvidence, "c_01M85SHAAECVA3ZR1YAEA4NY4Q")),
             [AgentWritePlan.LiveEdit] = AgentOpen(),
-            [AgentWritePlan.LiveAssemblyEdit] = new(false, [], []),
+            [AgentWritePlan.LiveAssemblyEdit] = new(true,
+                [Evidence(Sp5, AssemblyEditEvidence, "c_01M8R98HQ0V0NZ5JMZV80DV6FV",
+                    "c_01M8R9AKTK33DAXPR6MR4BDHTE", "c_01M8R9HB5SKKR18M87X032NP20"),
+                 Evidence(Sp11, AssemblyEditEvidence, "c_01M8R9REXZCYYXDB039A9JGQJ7",
+                    "c_01M8R9TK8BGXHHYVHKYVE108YF", "c_01M8RA09148QKZ6CXW8DSGDEDH")], []),
             [AgentWritePlan.LiveSave] = AgentOpen(),
             [AgentWritePlan.FirstSave] = AgentOpen("c_01M85SGDJDK27VVWA3MBKJHA7Z"),
             [AgentWritePlan.FirstSaveSet] = new(true,
@@ -145,10 +150,6 @@ public static class StepRevisionQualification
             return DescribeRefusal(revision, capability, $"{limit.Reason} Evidence: {limit.Evidence}.");
         if (policy.RequiresAttachment && string.IsNullOrWhiteSpace(revision))
             return DescribeRefusal(revision, capability, "The attached worker has not reported its revision.");
-#if DEBUG
-        if (revision is Sp5 or Sp11 && capability == AgentWritePlan.LiveAssemblyEdit)
-            return null;
-#endif
         return policy.Open || policy.Verified.Any(item => item.Revision == revision) ? null :
             DescribeRefusal(revision, capability, "This revision is not yet verified for this capability.");
     }

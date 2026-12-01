@@ -1227,6 +1227,12 @@ added only when a snippet pattern keeps recurring (§17).
 
 The agent-v1 assembly creation route accepts declared, saved native parts. First save can name multiple owned untitled parts in one request. The tray lists every destination, and the worker remaps each document to its verified saved path. The supported assembly workflow saves the parts first, inserts them by path, then saves the assembly in a second approval. The `isolatedAssemblyCreation` and `firstSaveSet` entries in `sw_status.writeCapabilities` report the attached worker's boundaries. [Assembly experiments and installed acceptance](spikes/09-assembly-edits.md)
 
+The agent-v1 live assembly edit route targets one open, visible and writable assembly in one supported configuration with resolved top-level saved part occurrences. Declare any saved part paths the snippet will insert. Preflight checks the supported structure and reopens an assembly-only native copy. The copy retains the original child paths, and the receipt names unsaved child state outside its coverage.
+
+The worker reports created, removed, changed, moved and returned objects. Use `preserveExisting` with `mayChange` to allow movement of components identified by their exact identities. Use `expectNoNetChange` for the whole edit or `Kit.Assembly.Restoring` for a temporary scope. A caught scope verification failure still fails the change. The tray confirms cleanup of retained created objects. For a saved assembly, cleanup can survive worker replacement while the bridge retains the original native lock identity and verifies the same open document lifetime. [Installed live assembly evidence](spikes/09-assembly-edits.md#installed-x32-qualification)
+
+`sw_status.writeCapabilities.liveAssemblyEdit` reports the boundary. Under SPEC/08's open policy, the guarded route is available to an attached worker that advertises it. The receipt distinguishes verified revisions (32.5.0 and 34.1.1) from other attached revisions.
+
 ### 10.5 Error codes
 
 | Code | Meaning | Agent should |

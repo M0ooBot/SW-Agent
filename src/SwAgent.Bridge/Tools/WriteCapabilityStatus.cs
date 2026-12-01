@@ -159,8 +159,10 @@ internal static class WriteCapabilityStatus
                 "Explicit standalone open part with a checked live baseline. The worker checks user-owned changes and bystanders.",
                 "risk-based", ["agent-managed"], "An attached live edit executor with a checked-copy boundary is required."),
             ["liveAssemblyEdit"] = Boundary(assemblyEdit, false,
-                "Open writable assembly with a checked native copy, persistent object identities and unsaved child disclosure.",
-                "risk-based", ["agent-managed"], "The attached worker lacks a qualified live assembly edit candidate.",
+                "Open visible writable assembly in one supported configuration with resolved top-level saved parts. " +
+                "The checked assembly-only copy retains original child paths and reports unsaved child state outside its coverage.",
+                "risk-based", ["agent-managed"], StepRevisionQualification.Refusal(revision, AgentWritePlan.LiveAssemblyEdit) ??
+                    "An attached worker with agent-v1 document tools and guarded live assembly editing is required.",
                 recoveryGuarantee: "manual-assembly-copy"),
             ["isolatedPartCreation"] = Boundary(creationBlocker is null, legacyCreate,
                 "New isolated untitled part with a supported template and preserved bystanders.",
