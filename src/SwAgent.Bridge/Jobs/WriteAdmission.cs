@@ -1272,6 +1272,10 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                         : running.Split?.TimeoutMinutes ?? running.Package?.TimeoutMinutes ?? running.PackagedExport?.TimeoutMinutes);
                     var deadlines = running.Capture is not null
                         ? new JobDeadlines(120_000, ToolDispatcher.ReadToolDeadlines.OpenMs)
+                        // Measured native assembly cleanup needed 24 s before its first deletion was permitted.
+                        // Its worker uses the same bounded deadline for the input hold.
+                        : running.CleanupPlan is { AssemblyEditEvidence: not null }
+                        ? new JobDeadlines(60_000, ToolDispatcher.ReadToolDeadlines.OpenMs)
                         // The recorded SP1.1 service profile includes a private native copy and SolidWorks SaveAs.
                         : running.Export?.ServiceOpenStep?.Revision == "34.1.1"
                         ? new JobDeadlines(60_000, ToolDispatcher.ReadToolDeadlines.OpenMs)

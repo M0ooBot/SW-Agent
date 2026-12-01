@@ -31,7 +31,9 @@ internal sealed partial class JobRunner
                         hold => request.Plan.AssemblyEditEvidence is not null
                             ? AgentAssemblyEditCleanup.Cleanup((ISldWorks)process.App, services.DataRoot, request,
                                 Path.Combine(services.DataRoot.BackupsDir, request.ChangeId), CreateAgentCheckpointReader(process),
-                                () => hold.IsHolding, boundary, findings.Add, services.AgentWriteGeneration, cancel)
+                                () => hold.IsHolding, boundary, findings.Add,
+                                point => services.Log.Event("assemblyCleanup.checkpoint", $"{request.ChangeId}: {point}"),
+                                services.AgentWriteGeneration, cancel)
                             : AgentDocuments.Cleanup((ISldWorks)process.App, request,
                             Path.Combine(services.DataRoot.BackupsDir, request.ChangeId), () => hold.IsHolding, boundary,
                             CreateAgentCheckpointReader(process), cancel, findings.Add), services.ReleaseInput, cancel);

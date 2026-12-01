@@ -994,20 +994,25 @@ public sealed class WriteAdmissionTests
     }
 
     [Fact]
-    public async Task Incomplete_checkpoint_and_cleanup_receipts_cannot_report_success()
+    public async Task Incomplete_checkpoint_receipt_cannot_report_success()
     {
-        await using (var bridge = await Ready(AgentSetup("checkpoint-wrong")))
-        {
-            await using var client = await bridge.ConnectAsync();
-            var (checkpoint, _) = await client.CallAsync("sw_checkpoint_document",
-                new { documentRef = "document:" + Guid.NewGuid().ToString("N") });
-            if (checkpoint["pending"] is not null)
-                checkpoint = await PollFinal(client, checkpoint["id"]!.GetValue<string>());
-            Assert.Equal("verify_incomplete", Code(checkpoint));
-            Assert.False(checkpoint["actDispatched"]!.GetValue<bool>());
-        }
+        await using var bridge = await Ready(AgentSetup("checkpoint-wrong"));
+        await using var client = await bridge.ConnectAsync();
+        var (checkpoint, _) = await client.CallAsync("sw_checkpoint_document",
+            new { documentRef = "document:" + Guid.NewGuid().ToString("N") });
+        if (checkpoint["pending"] is not null)
+            checkpoint = await PollFinal(client, checkpoint["id"]!.GetValue<string>());
+        Assert.Equal("verify_incomplete", Code(checkpoint));
+        Assert.False(checkpoint["actDispatched"]!.GetValue<bool>());
+    }
 
-        await using var cleanupBridge = await Ready(AgentSetup("cleanup-wrong") with { WriteApprovalPresenter = new FixedApproval(true) });
+    [Theory]
+    [InlineData("cleanup-wrong", "owned-untitled-part-close", 30_000)]
+    [InlineData("assembly-cleanup-wrong", "live-assembly-edit-cleanup", 60_000)]
+    public async Task Cleanup_dispatches_with_its_route_budget_and_rejects_incomplete_evidence(
+        string mode, string route, int computeMs)
+    {
+        await using var cleanupBridge = await Ready(AgentSetup(mode) with { WriteApprovalPresenter = new FixedApproval(true) });
         var attached = cleanupBridge.Host.Supervisor.Snapshot().Attached!;
         var history = cleanupBridge.Host.Changes;
         var artifactRef = "artifact:" + Guid.NewGuid().ToString("N");
@@ -1025,6 +1030,9 @@ public sealed class WriteAdmissionTests
         Assert.Equal("verify_incomplete", Code(cleanup));
         Assert.Equal("partial", cleanup["outcome"]!.GetValue<string>());
         Assert.True(cleanup["actDispatched"]!.GetValue<bool>());
+        var observed = cleanup["observation"]!;
+        Assert.Equal(route, observed["route"]!.GetValue<string>());
+        Assert.Equal(computeMs, observed["computeMs"]!.GetValue<int>());
         Assert.Null(history.SlotStatus);
     }
 

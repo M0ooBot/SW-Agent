@@ -54,11 +54,19 @@ internal static class AgentAssemblyCheckpoint
         }, cancel, allowedOpenWarnings: 0, retainedDependencies: retained, allowVisibleRetainedDependencies: true);
 
         storage.RequireCurrent();
-        if (pin.ReadCurrentState() != pin.State || AgentDocuments.Observe(app, live.Model) != source ||
-            !baseline.Compare(live.Model, AgentAssemblySnapshot.Read(live.Model, cancel), tolerance).IsEmpty ||
-            (original is not null && LivePartWritePreflight.ReadFile(source.Path) != original) ||
-            LivePartWritePreflight.ReadFile(path) != copy)
-            throw new IOException("The source state or verified copy changed during assembly capture.");
+        if (pin.ReadCurrentState() != pin.State)
+            throw new IOException("The retained assembly copy changed while its native checkpoint was verified.");
+        var observedSource = AgentDocuments.Observe(app, live.Model);
+        if (observedSource.Stamp != source.Stamp)
+            throw new IOException($"The live assembly update stamp changed during checkpoint capture ({source.Stamp} to {observedSource.Stamp}).");
+        if (observedSource != source)
+            throw new IOException("The live assembly identity, configuration, visibility or save state changed during checkpoint capture.");
+        if (!baseline.Compare(live.Model, AgentAssemblySnapshot.Read(live.Model, cancel), tolerance).IsEmpty)
+            throw new IOException("The live assembly structure changed during checkpoint capture.");
+        if (original is not null && LivePartWritePreflight.ReadFile(source.Path) != original)
+            throw new IOException("The original saved assembly changed during checkpoint capture.");
+        if (LivePartWritePreflight.ReadFile(path) != copy)
+            throw new IOException("The checkpoint path no longer names the verified assembly copy.");
 
         var witness = new AgentDocumentCheckpoint(id, source, "manual-assembly-copy", path, copy.Sha256,
             baseline.Fingerprint(), original,

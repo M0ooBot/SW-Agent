@@ -38,22 +38,28 @@ internal static class AgentAssemblyEditCleanup
         using var document = Resolve(app, receipt, workerGeneration, request.AssemblyLifetime);
         var baseline = AgentAssemblySnapshot.Read(document.Model, cancel);
         var selection = PlanRemovals(document.Model, baseline, receipt);
+        return BuildPlan(request, receipt, hash, document.State, selection);
+    }
+
+    private static AgentCleanupPlan BuildPlan(AgentCleanupRequest request, Receipt receipt, string hash,
+        AgentDocumentState document, Removals selection)
+    {
         if (selection.Mates.Length == 0 && selection.Components.Length == 0)
             throw new IOException("No created assembly object could be safely removed. Retained: " + string.Join("; ", selection.Retained));
-        return new(request, receipt.Artifact with { Document = document.State }, AssemblyEditEvidence:
+        return new(request, receipt.Artifact with { Document = document }, AssemblyEditEvidence:
             JsonSerializer.SerializeToNode(new { hash, selection }, Wire)!.AsObject());
     }
 
     internal static JsonObject Cleanup(ISldWorks app, DataRoot data, AgentCleanupActRequest act, string root,
         HiddenDoc<ModelDoc2> hidden, Func<bool> isHolding, Action<ChangeBoundary> boundary, Action<JobFinding> report,
-        string? workerGeneration,
+        Action<string> trace, string? workerGeneration,
         CancellationToken cancel)
     {
         var request = act.Plan.Request;
-        var (receipt, _) = Read(data, request);
+        var (receipt, hash) = Read(data, request);
         if (receipt.Owner != act.OwnerSessionId)
             throw new IOException("The cleanup requester does not own the recorded live assembly change.");
-        RequirePlan();
+        RequireHold();
         using var document = Resolve(app, receipt, workerGeneration, request.AssemblyLifetime);
         using var ui = new UiDocumentScope();
         var target = ui.Identify(document.Model);
@@ -61,6 +67,8 @@ internal static class AgentAssemblyEditCleanup
             throw new IOException("Activate the exact original assembly before removing created objects.");
         var baseline = AgentAssemblySnapshot.Read(document.Model, cancel);
         var eligible = PlanRemovals(document.Model, baseline, receipt);
+        RequirePlan(document.State, receipt, hash, eligible);
+        trace("initialPlanVerified");
         var inventory = ui.Inventory(app);
         var session = ClosedStepAct.CaptureSession(app, ui, cancel);
         if (session.Models[target.Identity].Selection.Picks.Count != 0)
@@ -72,8 +80,18 @@ internal static class AgentAssemblyEditCleanup
         var checkpoint = AgentAssemblyCheckpoint.Capture(app, document, baseline, root, hidden, RequireHold, receipt.Tolerance, cancel);
         ClosedStepAct.RequireSession(app, ui, session, cancel);
         report(new("checkpointRetained", checkpoint.CopyPath, checkpoint.CheckpointId));
-        RequirePlan();
+        trace("checkpointVerified");
+        var (latestReceipt, latestHash) = Read(data, request);
+        RequireHold();
+        using var revalidated = Resolve(app, latestReceipt, workerGeneration, request.AssemblyLifetime);
+        var afterCopy = AgentAssemblySnapshot.Read(revalidated.Model, cancel);
+        RequirePlan(revalidated.State, latestReceipt, latestHash, PlanRemovals(revalidated.Model, afterCopy, latestReceipt));
+        if (!baseline.Compare(document.Model, afterCopy, receipt.Tolerance).IsEmpty)
+            throw new IOException("The assembly graph changed across the checked cleanup copy.");
+        RequireHold();
+        trace("postCheckpointPlanVerified");
         boundary(ChangeBoundary.Acting);
+        AgentAssemblySnapshot? nextSnapshot = afterCopy;
         var removed = new List<string>();
         using var reads = new AssemblyReads();
         var ext = reads.Keep(document.Model.Extension);
@@ -82,7 +100,7 @@ internal static class AgentAssemblyEditCleanup
             foreach (var item in eligible.Mates)
             {
                 RequireHold();
-                var current = AgentAssemblySnapshot.Read(document.Model, cancel);
+                var current = SnapshotForRemoval();
                 if (FindMate(ext, reads, item.Identity, current) is not { } mate ||
                     !AgentAssemblySnapshot.SameMate(item, mate, extension: ext) ||
                     AgentAssemblySnapshot.Resolve(ext, item.Identity, reads) is not Feature feature)
@@ -94,7 +112,7 @@ internal static class AgentAssemblyEditCleanup
             foreach (var item in eligible.Components)
             {
                 RequireHold();
-                var current = AgentAssemblySnapshot.Read(document.Model, cancel);
+                var current = SnapshotForRemoval();
                 if (FindComponent(ext, reads, item.Identity, current) is not { } occurrence ||
                     !SameComponent(item, occurrence, receipt.Tolerance) || Referrers(current, occurrence.Name).Any() ||
                     AgentAssemblySnapshot.Resolve(ext, item.Identity, reads) is not Component2 component)
@@ -113,6 +131,7 @@ internal static class AgentAssemblyEditCleanup
         }
 
         boundary(ChangeBoundary.Verifying);
+        trace("verifying");
         if (!inventory.ToHashSet().SetEquals(ui.Inventory(app)))
             throw new IOException("The open document inventory changed while removing assembly objects.");
         var survivingSession = ClosedStepAct.CaptureSession(app, ui, cancel);
@@ -155,6 +174,13 @@ internal static class AgentAssemblyEditCleanup
             retained = eligible.Retained,
         }, Wire)!.AsObject();
 
+        AgentAssemblySnapshot SnapshotForRemoval()
+        {
+            var current = nextSnapshot ?? AgentAssemblySnapshot.Read(document.Model, cancel);
+            nextSnapshot = null;
+            return current;
+        }
+
         void Delete(Func<bool> select, string name, string identity)
         {
             if (!SameEpoch(receipt.WorkerGeneration, workerGeneration))
@@ -166,6 +192,7 @@ internal static class AgentAssemblyEditCleanup
                 reads.Keep(selection.GetSelectedObject6(1, -1)) is not { } item ||
                 !AgentAssemblySnapshot.SameIdentity(ext, identity, AgentAssemblySnapshot.Token(ext, item)))
                 throw new IOException($"SolidWorks did not select the approved assembly object '{name}'.");
+            trace("deleteReady:" + name);
             RequireHold();
             if (!SameEpoch(receipt.WorkerGeneration, workerGeneration))
                 RequireSavedLifetime(receipt, request.AssemblyLifetime);
@@ -173,6 +200,7 @@ internal static class AgentAssemblyEditCleanup
             if (!ext.DeleteSelection2(0))
                 throw new IOException($"SolidWorks did not remove the approved assembly object '{name}'.");
             removed.Add(name);
+            trace("deleteCompleted:" + name);
             report(new("assemblyObjectRemoved", document.State.Path, name));
         }
 
@@ -183,10 +211,10 @@ internal static class AgentAssemblyEditCleanup
                 throw new IOException("SolidWorks input was released before assembly cleanup completed.");
         }
 
-        void RequirePlan()
+        void RequirePlan(AgentDocumentState state, Receipt candidate, string candidateHash, Removals selection)
         {
             RequireHold();
-            if (!JsonNode.DeepEquals(JsonSerializer.SerializeToNode(Inspect(app, data, request, workerGeneration, cancel), Wire),
+            if (!JsonNode.DeepEquals(JsonSerializer.SerializeToNode(BuildPlan(request, candidate, candidateHash, state, selection), Wire),
                     JsonSerializer.SerializeToNode(act.Plan, Wire)))
                 throw new IOException("The approved assembly cleanup state changed.");
         }

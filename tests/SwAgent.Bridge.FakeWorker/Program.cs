@@ -901,14 +901,16 @@ internal static class Program
                     "The document reference is stale or unavailable on this worker."), JobTiming.Zero);
             case AgentDocumentTools.Checkpoint when _agentWriteMode == "checkpoint-wrong":
                 return Value(run, new { documentRef = "document:" + Guid.NewGuid().ToString("N"), checkpointId = "unknown" });
-            case AgentDocumentTools.CleanupPreflight when _agentWriteMode == "cleanup-wrong":
+            case AgentDocumentTools.CleanupPreflight when _agentWriteMode is "cleanup-wrong" or "assembly-cleanup-wrong":
                 var cleanupScope = AgentCleanupRequest.Parse(run.Payload);
+                var assemblyCleanup = _agentWriteMode == "assembly-cleanup-wrong";
                 var cleanupDocument = new AgentDocumentState("document:" + Guid.NewGuid().ToString("N"),
-                    "", "Fixture", "Default", true, 1, 1, true);
+                    "", "Fixture", "Default", true, 1, assemblyCleanup ? 2 : 1, true);
                 return Value(run, new { cleanupPlan = JsonSerializer.SerializeToNode(
-                    new AgentCleanupPlan(cleanupScope, new(cleanupScope.ArtifactRefs.Single(), cleanupScope.PriorChangeId, cleanupDocument)),
+                    new AgentCleanupPlan(cleanupScope, new(cleanupScope.ArtifactRefs.Single(), cleanupScope.PriorChangeId, cleanupDocument),
+                        AssemblyEditEvidence: assemblyCleanup ? new JsonObject() : null),
                     JsonSerializerOptions.Web) });
-            case AgentDocumentTools.CleanupAct when _agentWriteMode == "cleanup-wrong":
+            case AgentDocumentTools.CleanupAct when _agentWriteMode is "cleanup-wrong" or "assembly-cleanup-wrong":
                 var cleanupAct = AgentCleanupActRequest.Parse(run.Payload);
                 var cleanupBoundary = new WriteBoundaryIdentity(run.JobId, cleanupAct.ChangeId, cleanupAct.OwnerSessionId,
                     cleanupAct.Plan.Instance, Guid.ParseExact(cleanupAct.Nonce, "N"), cleanupAct.PlanHash);
@@ -919,7 +921,8 @@ internal static class Program
                         Next = WriteBoundaryStage.Verifying }, cancel).Committed)
                     return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.VerifyFailed, "Cleanup boundary refused."), JobTiming.Zero);
                 return Value(run, new { stage = "verified", changeId = cleanupAct.ChangeId, planHash = cleanupAct.PlanHash,
-                    route = cleanupAct.Plan.Route, recoveryGuarantee = cleanupAct.Plan.RecoveryGuarantee, artifacts = Array.Empty<object>() });
+                    route = cleanupAct.Plan.Route, recoveryGuarantee = cleanupAct.Plan.RecoveryGuarantee,
+                    computeMs = run.Deadlines.ComputeMs, artifacts = Array.Empty<object>() });
             case WritePreflightRequest.Tool:
                 var scope = WritePreflightRequest.Parse(run.Payload);
                 if (scope.OutputFolder.EndsWith("output-slow", StringComparison.Ordinal))
