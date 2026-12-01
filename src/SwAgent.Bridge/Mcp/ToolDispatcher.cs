@@ -110,6 +110,9 @@ internal sealed class ToolDispatcher(DispatcherServices services)
             services.Called?.Invoke();
             var answer = await AnswerAsync(session, request, progress, cancellationToken).ConfigureAwait(false);
             answer = answer with { Result = QueueHolder.ForViewer(answer.Result, session.SessionId) };
+            // Each tool caps its answer, naming the file for the whole result by its job or change. Every answer passes this cap as
+            // well, so a path that forgets its own can never send a client more (issue #18).
+            answer = answer with { Result = services.Cut.Apply(answer.Result, answer.Job?.Id.Value ?? answer.ChangeId ?? JobId.New().Value, session.Caller) };
             var text = answer.Result.ToJsonString();
             List<ContentBlock> content = [new TextContentBlock { Text = text }];
             Log(session, request.Name, started, answer, text.Length, clock, hints =>
@@ -208,7 +211,7 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                     withObservation["observeDocument"] = target;
                     queryPayload = JsonSerializer.SerializeToElement(withObservation);
                 }
-                return await RunJobAsync(slot, session, request.Name, JobKind.Query, queryPayload, new JobDeadlines(timeout * 1000, ReadToolDeadlines.OpenMs), progress, cancellationToken).ConfigureAwait(false);
+                return await RunJobAsync(slot, session, request.Name, JobKind.Query, queryPayload, new JobDeadlines(timeout * 1000, ReadToolDeadlines.OpenMs), JobResultReader.Client, progress, cancellationToken).ConfigureAwait(false);
             case SnippetRequest.Tool:
                 var negotiated = args.String("writeContract") == AgentWriteArguments.Contract;
                 string[] negotiation = [.. NegotiationArguments.Where(args.Has)];
@@ -278,7 +281,7 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                 catch (ArgumentException ex) { return new(ToolResult.Failure(ErrorCode.InvalidArgument, ex.Message)); }
                 var minutes = args.Int("timeoutMinutes", 10);
                 return await RunJobAsync(services.Slots.User, session, request.Name, JobKind.Snippet, payload,
-                    new JobDeadlines(minutes * 60_000, ReadToolDeadlines.OpenMs), progress, cancellationToken, snippet.Targets).ConfigureAwait(false);
+                    new JobDeadlines(minutes * 60_000, ReadToolDeadlines.OpenMs), JobResultReader.Client, progress, cancellationToken, snippet.Targets).ConfigureAwait(false);
             case AgentWriteArguments.DescribeTool:
                 var documentSlot = services.Slots.User;
                 var snapshot = documentSlot.Supervisor.Snapshot();
@@ -295,7 +298,7 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                         code: ErrorCode.InvalidArgument));
                 }
                 var described = await RunJobAsync(documentSlot, session, AgentDocumentTools.Describe, JobKind.Tool,
-                    JsonSerializer.SerializeToElement(new { target = normalizedTarget }), ReadToolDeadlines,
+                    JsonSerializer.SerializeToElement(new { target = normalizedTarget }), ReadToolDeadlines, JobResultReader.Client,
                     progress, cancellationToken).ConfigureAwait(false);
                 return DescribeFailure(described, normalizedTarget, snapshot.Connection?.Revision);
             case AgentWriteArguments.CheckpointTool:
@@ -331,10 +334,10 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                     return new(packageError);
                 if (packaged.InspectUpgradeTargets)
                     return (await RunJobAsync(services.Slots.User, session, UpgradeTargetInspection.Tool, JobKind.Tool,
-                        packaged.Payload, ReadToolDeadlines, progress, cancellationToken).ConfigureAwait(false)) with { Effect = "read" };
+                        packaged.Payload, ReadToolDeadlines, JobResultReader.Client, progress, cancellationToken).ConfigureAwait(false)) with { Effect = "read" };
                 if (packaged.InspectConfigurationSplit)
                     return (await RunJobAsync(services.Slots.User, session, ConfigurationSplitInspection.Tool, JobKind.Tool,
-                        packaged.Payload, ReadToolDeadlines, progress, cancellationToken).ConfigureAwait(false)) with { Effect = "read" };
+                        packaged.Payload, ReadToolDeadlines, JobResultReader.Client, progress, cancellationToken).ConfigureAwait(false)) with { Effect = "read" };
                 if (packaged.Split is { } split)
                 {
                     if (services.Writes is not { } packageWrites)
@@ -351,14 +354,15 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                     if (packagedExport.AllowOpenUpgrade)
                     {
                         var route = await RunJobAsync(services.Slots.User, session, OpenPartVersionUpgrade.RouteTool, JobKind.Tool,
-                            UpgradeTargetInspection.Bind(args.ObjectValue("params"), session.Caller), ReadToolDeadlines, progress,
+                            UpgradeTargetInspection.Bind(args.ObjectValue("params"), session.Caller), ReadToolDeadlines, JobResultReader.Bridge, progress,
                             cancellationToken, packagedExport.Scope.Targets,
                             new DurableJobAttribution(null, VerifiedScriptRequest.PackageTool)).ConfigureAwait(false);
                         if (!route.Final)
                             return new(ToolResult.Failure(ErrorCode.SwBusy, "The upgrade target is still being inspected. No write was started."));
-                        if (!route.Result.Ok)
+                        var inspected = services.Slots.User.Scheduler.TakeResult(route.Job!);
+                        if (!inspected.Ok)
                             return route;
-                        if (route.Result.ToJson()["openTarget"] is not JsonValue targetMode || !targetMode.TryGetValue(out openUpgrade))
+                        if (inspected.ToJson()["openTarget"] is not JsonValue targetMode || !targetMode.TryGetValue(out openUpgrade))
                             return new(ToolResult.Failure(ErrorCode.PreflightFailed, "The worker did not establish ownership of the upgrade target."));
                     }
                     var report = await packageWrites.RunPackagedFileWriteAsync(session, packagedExport,
@@ -375,17 +379,17 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                     return new(services.Cut.Apply(report, report.ToJson()["changeId"]?.GetValue<string>() ?? JobId.New().Value, session.Caller), Effect: "read");
                 }
                 return await RunJobAsync(services.Slots.User, session, request.Name, JobKind.Snippet, packaged.Payload,
-                    new JobDeadlines(packaged.TimeoutMinutes * 60_000, ReadToolDeadlines.OpenMs), progress, cancellationToken,
+                    new JobDeadlines(packaged.TimeoutMinutes * 60_000, ReadToolDeadlines.OpenMs), JobResultReader.Client, progress, cancellationToken,
                     packaged.ReadTargets).ConfigureAwait(false);
             case "sw_feature_tree":
             case "sw_references":
                 var path = PathTranslator.TryToWindows(args.String("file")!, session.Caller, out var windowsPath, out _) ? windowsPath : null;
-                return await RunJobAsync(services.Slots.User, session, request.Name, JobKind.Tool, args.ToPayload(), ReadToolDeadlines, progress,
+                return await RunJobAsync(services.Slots.User, session, request.Name, JobKind.Tool, args.ToPayload(), ReadToolDeadlines, JobResultReader.Client, progress,
                     cancellationToken, path is null ? [] : [path]).ConfigureAwait(false);
             case ToolCatalog.TestSleepTool:
                 // The synthetic long job holds the worker on purpose; its deadline is its length plus the usual 30 s.
                 var seconds = args.Int("seconds", 180);
-                return await RunJobAsync(services.Slots.User, session, request.Name, JobKind.Tool, args.ToPayload(), new JobDeadlines((seconds + 30) * 1000, ReadToolDeadlines.OpenMs), progress, cancellationToken).ConfigureAwait(false);
+                return await RunJobAsync(services.Slots.User, session, request.Name, JobKind.Tool, args.ToPayload(), new JobDeadlines((seconds + 30) * 1000, ReadToolDeadlines.OpenMs), JobResultReader.Client, progress, cancellationToken).ConfigureAwait(false);
             case ToolCatalog.TestJobTool:
                 // SPEC/02 §7.3: run {kind: "test", tool: null, payload: {what, args}}, queued and deadlined as any job.
                 var testTimeout = args.Int("timeoutSeconds", DefaultQueryTimeoutSeconds);
@@ -402,7 +406,7 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                     return new(ToolResult.Failure(ErrorCode.InvalidArgument, "Only studyVariantProbe accepts a test job slot."));
 #endif
                 return await RunJobAsync(testSlot, session, request.Name, JobKind.Test, args.ToPayload("timeoutSeconds", ToolCatalog.SlotArgument),
-                    new JobDeadlines(testTimeout * 1000, ReadToolDeadlines.OpenMs), progress, cancellationToken).ConfigureAwait(false);
+                    new JobDeadlines(testTimeout * 1000, ReadToolDeadlines.OpenMs), JobResultReader.Client, progress, cancellationToken).ConfigureAwait(false);
             case "sw_changes_list":
                 return await OffThread(() => ReadHistory(() => ListChanges(args.Int("limit", 10))), session, cancellationToken).ConfigureAwait(false);
             case WriteAdmission.UndoTool:
@@ -466,13 +470,15 @@ internal sealed class ToolDispatcher(DispatcherServices services)
         return new(services.Cut.Apply(result, JobId.New().Value, session.Caller));
     }
 
+    // A job run to answer a client: its result is capped in Outcome. The bridge reads the whole result itself only for a
+    // Bridge job, which it then takes with JobScheduler.TakeResult.
     private async Task<Answer> RunJobAsync(InstanceSlot slot, AgentSession session, string tool, JobKind kind, System.Text.Json.JsonElement payload, JobDeadlines deadlines,
-        IProgressSink? progress, CancellationToken cancellationToken, IReadOnlyList<string>? readPaths = null,
+        JobResultReader reader, IProgressSink? progress, CancellationToken cancellationToken, IReadOnlyList<string>? readPaths = null,
         DurableJobAttribution? durable = null)
     {
         var overlap = slot.Id == SlotId.User && (kind == JobKind.Query || readPaths is not null) && services.Changes is { } changes
             ? ReadWriteOverlap.Capture(changes, readPaths) : null;
-        var job = slot.Scheduler.Submit(new JobRequest(session.SessionId, tool, kind, payload, session.Caller, deadlines, overlap, Durable: durable,
+        var job = slot.Scheduler.Submit(new JobRequest(session.SessionId, tool, kind, payload, session.Caller, deadlines, reader, overlap, Durable: durable,
             Origin: new(session.DisplayClient, session.Caller.Kind)));
         var following = Follow(job, progress);
         await using (following.ConfigureAwait(false))

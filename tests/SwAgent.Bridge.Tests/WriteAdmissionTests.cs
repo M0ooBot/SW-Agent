@@ -6,6 +6,7 @@ using SwAgent.Bridge.Tools;
 using SwAgent.Bridge.Worker;
 using SwAgent.Core.Ipc;
 using SwAgent.Core;
+using SwAgent.Core.Jobs;
 using SwAgent.Core.Paths;
 using Xunit;
 
@@ -610,8 +611,10 @@ public sealed class WriteAdmissionTests
         Assert.Equal(approved.PlanHash, result["planHash"]!.GetValue<string>());
     }
 
+    // Issue #18 review: an act receipt over the cap verifies whole, the change record keeps it bounded, and the agent's capped answer
+    // keeps every receipt field it needs to name and clean up the part it created.
     [Fact]
-    public async Task Agent_part_creation_verifies_an_act_receipt_over_the_result_cap_and_shows_it_capped()
+    public async Task Agent_part_creation_verifies_an_act_receipt_over_the_result_cap_and_keeps_its_receipt_fields()
     {
         await using var bridge = await Ready(AgentSetup("large-result"));
         await using var client = await bridge.ConnectAsync();
@@ -625,9 +628,42 @@ public sealed class WriteAdmissionTests
         Assert.Equal("success", result["outcome"]!.GetValue<string>());
         Assert.True(text.Length <= ResultText.MaxResultChars, $"{text.Length} characters");
         Assert.True(result["truncated"]!.GetValue<bool>());
+        Assert.False(result.ContainsKey("result"));
+        var changeId = result["changeId"]!.GetValue<string>();
+        var record = bridge.Host.Changes.Find(changeId)!;
+        var approved = AgentWriteActRequest.Parse(record.Approval!.Value);
+        Assert.Equal(approved.PlanHash, result["planHash"]!.GetValue<string>());
+        Assert.Equal(AgentWritePlan.CreatePart, result["route"]!.GetValue<string>());
+        Assert.Equal("Part1", result["document"]!["title"]!.GetValue<string>());
+        Assert.StartsWith("artifact:", Assert.Single(result["artifacts"]!.AsArray())!["artifactRef"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.Equal("retain-artifacts", result["recoveryGuarantee"]!.GetValue<string>());
         var whole = WholeResult(result);
         Assert.Equal(36_000, whole["result"]!.GetValue<string>().Length);
-        Assert.Equal(result["changeId"]!.GetValue<string>(), whole["changeId"]!.GetValue<string>());
+        Assert.Equal(changeId, whole["changeId"]!.GetValue<string>());
+
+        // The durable record keeps the bounded report; the whole one is in the pruned results folder, written once.
+        Assert.True(record.Report!.ToJsonString().Length <= ResultText.MaxResultChars);
+        Assert.False(record.Report.ContainsKey("result"));
+        var wholeFile = Path.Combine(bridge.DataRoot.ResultsDir, changeId + ".json");
+        Assert.Equal(record.Report["fullResultPath"]!.GetValue<string>(), wholeFile, ignoreCase: true);
+        var written = new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        File.SetLastWriteTimeUtc(wholeFile, written);
+        var (again, _) = await client.CallTextAsync("sw_change", new { id = changeId, waitSeconds = 0 });
+        Assert.Equal(text, again);
+        Assert.Equal(written, File.GetLastWriteTimeUtc(wholeFile));
+
+        // The act job's own id shows its capped receipt; the job no longer holds the whole one.
+        var act = result["queueReceipt"]!["jobs"]!.AsArray().Single(job => job!["changeStage"]!.GetValue<string>() == "act")!;
+        var actId = act["jobId"]!.GetValue<string>();
+        var (jobText, jobError) = await client.CallTextAsync("sw_change", new { id = actId, waitSeconds = 0 });
+        Assert.False(jobError, jobText);
+        Assert.True(jobText.Length <= ResultText.MaxResultChars, $"{jobText.Length} characters");
+        var jobAnswer = JsonNode.Parse(jobText)!.AsObject();
+        Assert.True(jobAnswer["truncated"]!.GetValue<bool>());
+        Assert.Equal(approved.PlanHash, jobAnswer["planHash"]!.GetValue<string>());
+        Assert.Equal(36_000, WholeResult(jobAnswer)["result"]!.GetValue<string>().Length);
+        var retained = bridge.Host.Slots.FindJob(JobId.Parse(actId))!.Value.Job.Result!;
+        Assert.True(retained.ToJsonString().Length <= ResultText.MaxResultChars);
     }
 
     [Fact]
@@ -649,7 +685,9 @@ public sealed class WriteAdmissionTests
         Assert.Equal("verification", result["diagnostic"]!["kind"]!.GetValue<string>());
         Assert.Equal("partial", result["outcome"]!.GetValue<string>());
         Assert.True(result["truncated"]!.GetValue<bool>());
-        Assert.False(result.ContainsKey("observation"));
+        var observation = result["observation"]!.AsObject();
+        Assert.False(observation.ContainsKey("result"));
+        Assert.Equal(new string('0', 64), observation["planHash"]!.GetValue<string>());
         Assert.Equal(36_000, WholeResult(result)["observation"]!["result"]!.GetValue<string>().Length);
     }
 
@@ -664,9 +702,40 @@ public sealed class WriteAdmissionTests
 
         Assert.True(isError);
         Assert.Equal("preflight_failed", Code(result));
-        Assert.Equal("The preflight result was cut at the 20,000-character result cap from 48,000 characters, " +
-            "so the write plan it carries is incomplete. No write was started.", result["error"]!["message"]!.GetValue<string>());
+        Assert.Equal("The worker cut its preflight result at the 20,000-character result cap (it was 48,000 characters), " +
+            "so the preflight evidence is incomplete and cannot be checked. No write was started.",
+            result["error"]!["message"]!.GetValue<string>());
         Assert.False(result["actDispatched"]!.GetValue<bool>());
+    }
+
+    // A recovery receipt over the cap is read whole: the interrupted closed edit is restored, and its report keeps the recovery
+    // receipt's own fields within the cap.
+    [Fact]
+    public async Task A_recovery_receipt_over_the_result_cap_still_restores_the_interrupted_write()
+    {
+        var setup = AgentSetup("closed-crash");
+        await using var bridge = await Ready(setup with
+        {
+            WorkerArgs = [.. setup.WorkerArgs, "--fake-step-restore", "--fake-step-recover", "restored", "--fake-large-receipts"],
+            WriteApprovalPresenter = new FixedApproval(true),
+        });
+        await using var client = await bridge.ConnectAsync();
+        var (text, _) = await client.CallTextAsync("sw_run_snippet", new
+        {
+            code = "ctx.SetResult(42);", purpose = "Edit an independent closed part.", effects = "modifies-models",
+            targets = SavedTargets, writeContract = "agent-v1", recoveryPolicy = "verified-only", activeConfiguration = "Default",
+        });
+        var result = JsonNode.Parse(text)!.AsObject();
+        if (result["pending"] is not null)
+            (text, _) = await PollFinalText(client, result["id"]!.GetValue<string>());
+        result = JsonNode.Parse(text)!.AsObject();
+
+        Assert.Equal("restored", result["outcome"]!.GetValue<string>());
+        Assert.True(text.Length <= ResultText.MaxResultChars, $"{text.Length} characters");
+        Assert.Equal("restored", result["recovery"]!["stage"]!.GetValue<string>());
+        Assert.False(result["recovery"]!.AsObject().ContainsKey("workerLog"));
+        Assert.Equal(30_000, WholeResult(result)["recovery"]!["workerLog"]!.GetValue<string>().Length);
+        Assert.Contains(Assert.Single(bridge.Host.Changes.Recent(10)).Stages, stage => stage.Stage == ChangeStage.RestorePending);
     }
 
     [Fact]
@@ -1098,26 +1167,21 @@ public sealed class WriteAdmissionTests
         targets = LiveTargets,
     };
 
-    private static async Task<JsonObject> PollFinal(BridgeUnderTest.Client client, string id)
-    {
-        for (var attempt = 0; attempt < 10; attempt++)
-        {
-            var (answer, _) = await client.CallAsync("sw_change", new { id, waitSeconds = 1 });
-            if (answer["pending"] is null)
-                return answer;
-        }
-        throw new TimeoutException("The write preflight did not finish.");
-    }
+    private static async Task<JsonObject> PollFinal(BridgeUnderTest.Client client, string id) =>
+        JsonNode.Parse((await PollFinalText(client, id)).Text)!.AsObject();
 
+    // Long-polls until the change finishes: sw_change answers as soon as its stage moves, so this waits no longer than the
+    // change takes, and the generous deadline only bounds a hung change.
     private static async Task<(string Text, bool IsError)> PollFinalText(BridgeUnderTest.Client client, string id)
     {
-        for (var attempt = 0; attempt < 10; attempt++)
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(90);
+        while (DateTime.UtcNow < deadline)
         {
-            var (text, isError) = await client.CallTextAsync("sw_change", new { id, waitSeconds = 1 });
+            var (text, isError) = await client.CallTextAsync("sw_change", new { id, waitSeconds = 10 });
             if (JsonNode.Parse(text)!["pending"] is null)
                 return (text, isError);
         }
-        throw new TimeoutException("The write did not finish.");
+        throw new TimeoutException($"Change {id} did not finish within 90 s.");
     }
 
     // The whole result a capped answer names: fullResultPath is in the WSL test caller's form.

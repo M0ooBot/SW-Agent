@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.Extensions.Time.Testing;
 using SwAgent.Bridge.Jobs;
 using SwAgent.Bridge.Mcp;
@@ -27,7 +28,7 @@ public sealed class JobSchedulerTests : IDisposable
         new SchedulerOptions(queueWait ?? TimeSpan.FromSeconds(5), retention ?? TimeSpan.FromHours(1), TimeSpan.FromMilliseconds(20)));
 
     private static JobRequest Request(string session = "s1", string tool = "sw_feature_tree", JobKind kind = JobKind.Tool, JobDeadlines? deadlines = null) =>
-        new(session, tool, kind, NoArguments, CallerInfo.Windows, deadlines ?? new JobDeadlines(30_000, 600_000));
+        new(session, tool, kind, NoArguments, CallerInfo.Windows, deadlines ?? new JobDeadlines(30_000, 600_000), JobResultReader.Client);
 
     private static ResultMessage Rows(SwAgent.Core.Jobs.JobId id) =>
         ResultMessage.Success(id, JsonDocument.Parse("""{"summary":"2 features","columns":["name"],"rows":[["a"],["b"]],"total":2}""").RootElement.Clone(), new JobTiming(0, 10, 1, 12));
@@ -55,9 +56,9 @@ public sealed class JobSchedulerTests : IDisposable
         using var scheduler = Scheduler();
         var value = JsonSerializer.SerializeToElement(new { agentWritePlan = new { code = new string('"', 20_000) } });
         var bridgeJob = scheduler.Submit(Request(tool: AgentWriteRequest.Tool) with { ResultReader = JobResultReader.Bridge });
+        var clientJob = scheduler.Submit(Request(tool: AgentWriteRequest.Tool));
         await FakeWorkers.Until(() => _port.Sent.Count == 1, TimeSpan.FromSeconds(5), "the private job's dispatch");
         _port.Result(ResultMessage.Success(bridgeJob.Id, value, new JobTiming(0, 10, 1, 12)));
-        var clientJob = scheduler.Submit(Request(tool: AgentWriteRequest.Tool));
         await FakeWorkers.Until(() => _port.Sent.Count == 2, TimeSpan.FromSeconds(5), "the client job's dispatch");
         _port.Result(ResultMessage.Success(clientJob.Id, value, new JobTiming(0, 10, 1, 12)));
 
@@ -68,6 +69,14 @@ public sealed class JobSchedulerTests : IDisposable
         Assert.True(cut.ToJsonString().Length <= ResultText.MaxResultChars);
         Assert.True(cut.ToJson()["truncated"]!.GetValue<bool>());
         Assert.False(File.Exists(Path.Combine(_temp.Path, "results", bridgeJob.Id.Value + ".json")));
+
+        // The bridge takes the whole result once; the job then holds only the result within the cap.
+        var taken = scheduler.TakeResult(bridgeJob);
+        Assert.True(JsonNode.DeepEquals(whole, taken.ToJson()));
+        var kept = bridgeJob.Result!;
+        Assert.True(kept.ToJsonString().Length <= ResultText.MaxResultChars);
+        Assert.Equal(taken.ToJsonString(), File.ReadAllText(kept.ToJson()["fullResultPath"]!.GetValue<string>()));
+        Assert.Same(cut, scheduler.TakeResult(clientJob));
     }
 
     [Fact]

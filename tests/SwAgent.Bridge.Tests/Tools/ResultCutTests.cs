@@ -130,13 +130,14 @@ public sealed class ResultCutTests : IDisposable
         Assert.Same(failure, Cut().Apply(failure, "j_small", CallerInfo.Windows));
     }
 
-    // Issue #18: write reports carry whole worker evidence; a failure that embeds it is capped where the client receives it.
+    // Issue #18: write reports carry whole worker evidence; a failure that embeds it is capped where the client receives it,
+    // leaving out the bulk inside the embedded receipt so the receipt's own fields stay.
     [Fact]
-    public void A_failure_over_the_cap_keeps_its_error_and_actionable_fields_and_leaves_out_the_largest_evidence()
+    public void A_failure_over_the_cap_keeps_its_error_and_receipt_fields_and_leaves_out_only_bulk()
     {
         var diagnostic = new JsonObject { ["kind"] = "verification", ["nextStep"] = "Poll sw_change." };
         var failure = ToolResult.Failure(ErrorCode.VerifyIncomplete, "The worker did not return verified evidence.")
-            .WithField("observation", new JsonObject { ["result"] = new string('o', 30_000) })
+            .WithField("observation", new JsonObject { ["planHash"] = "abc", ["result"] = new string('o', 30_000) })
             .WithField("interruption", new JsonObject { ["log"] = new string('i', 15_000) })
             .WithField("diagnostic", diagnostic)
             .WithField("changeId", "c_1");
@@ -148,11 +149,61 @@ public sealed class ResultCutTests : IDisposable
         Assert.True(JsonNode.DeepEquals(failure.ToJson()["error"], json["error"]));
         Assert.True(JsonNode.DeepEquals(diagnostic, json["diagnostic"]));
         Assert.Equal("c_1", json["changeId"]!.GetValue<string>());
-        Assert.False(json.ContainsKey("observation"));
+        Assert.Equal("abc", json["observation"]!["planHash"]!.GetValue<string>());
+        Assert.False(json["observation"]!.AsObject().ContainsKey("result"));
         Assert.True(json.ContainsKey("interruption"), "only what must go is left out");
         Assert.True(json["truncated"]!.GetValue<bool>());
-        Assert.Contains("observation is left out", json["summary"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.Contains("observation.result is left out", json["summary"]!.GetValue<string>(), StringComparison.Ordinal);
         Assert.Equal(failure.ToJsonString().Length, cut.OriginalCharacters);
         Assert.Equal(failure.ToJsonString(), File.ReadAllText(json["fullResultPath"]!.GetValue<string>()));
+    }
+
+    [Fact]
+    public void A_failure_whose_error_alone_is_over_the_cap_keeps_every_receipt_field_and_loses_only_its_bulk()
+    {
+        var failure = ToolResult.Failure(ErrorCode.QueryFailed, new string('z', 30_000))
+            .WithField("changeId", "c_1").WithField("outcome", "partial").WithField("stage", "verifying")
+            .WithField("actDispatched", true).WithField("retainedArtifacts", new JsonArray(new JsonObject { ["artifactRef"] = "artifact:1" }))
+            .WithField("diagnostic", new JsonObject { ["kind"] = "verification" })
+            .WithField("observation", new JsonObject { ["result"] = new string('o', 5_000) });
+        var json = Cut().Apply(failure, "j_error", CallerInfo.Windows).ToJson();
+        var expected = failure.ToJson();
+        foreach (var field in new[] { "error", "changeId", "outcome", "stage", "actDispatched", "retainedArtifacts", "diagnostic" })
+            Assert.True(JsonNode.DeepEquals(expected[field], json[field]), field);
+        Assert.False(json["observation"]!.AsObject().ContainsKey("result"));
+        Assert.True(json["truncated"]!.GetValue<bool>());
+    }
+
+    // An agent's change report keeps what names the change and its artifacts; a snippet's returned value is the bulk.
+    [Fact]
+    public void A_change_report_over_the_cap_keeps_its_receipt_and_leaves_out_the_returned_value()
+    {
+        var report = ToolResult.Success("Created and verified an isolated untitled part.", ("changeId", "c_1"), ("outcome", "success"),
+            ("planHash", new string('a', 64)), ("route", "isolated-part-creation"), ("document", new JsonObject { ["title"] = "Part1" }),
+            ("artifacts", new JsonArray(new JsonObject { ["artifactRef"] = "artifact:1" })), ("result", new string('r', 40_000)),
+            ("manifest", @"C:\Work\run\capture.json"));
+        var json = Cut().Apply(report, "c_1", CallerInfo.Wsl("Ubuntu")).ToJson();
+        Assert.True(json.ToJsonString(ToolResult.WireOptions).Length <= ResultText.MaxResultChars);
+        foreach (var field in new[] { "changeId", "outcome", "planHash", "route", "document", "artifacts", "manifest" })
+            Assert.True(JsonNode.DeepEquals(report.ToJson()[field], json[field]), field);
+        Assert.False(json.ContainsKey("result"));
+        Assert.StartsWith("/mnt/", json["fullResultPath"]!.GetValue<string>(), StringComparison.Ordinal);
+    }
+
+    // A kept report is bounded once and names its whole report by Windows path; each caller gets the path in its own form, and
+    // reading it again writes nothing.
+    [Fact]
+    public void A_bounded_report_is_rendered_for_each_caller_without_rewriting_its_file()
+    {
+        var report = ToolResult.Success("Done.", ("changeId", "c_2"), ("result", new string('r', 40_000)));
+        var kept = Cut().Bound(report, "c_2");
+        var path = kept.ToJson()["fullResultPath"]!.GetValue<string>();
+        Assert.Equal(Path.Combine(ResultsDir, "c_2.json"), path);
+        var written = new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        File.SetLastWriteTimeUtc(path, written);
+        Assert.Same(kept, Cut().Apply(kept, "c_2", CallerInfo.Windows));
+        Assert.Equal(PathTranslator.ToCaller(path, CallerInfo.Wsl("Ubuntu")),
+            Cut().Apply(kept, "c_2", CallerInfo.Wsl("Ubuntu")).ToJson()["fullResultPath"]!.GetValue<string>());
+        Assert.Equal(written, File.GetLastWriteTimeUtc(path));
     }
 }

@@ -250,14 +250,14 @@ internal sealed class StudySlotLifecycle : IAsyncDisposable
     private static async Task RequireEmptyAsync(InstanceSlot slot, CancellationToken cancellationToken)
     {
         var job = slot.Scheduler.Submit(new JobRequest(InventorySession, "sw_query", JobKind.Query, InventoryQuery,
-            CallerInfo.Windows, new JobDeadlines(10_000, 10_000), ResultReader: JobResultReader.Bridge));
+            CallerInfo.Windows, new JobDeadlines(10_000, 10_000), JobResultReader.Bridge));
         while (!job.IsDone)
         {
             var changed = job.ChangedAsync();
             if (!job.IsDone)
                 await changed.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
-        if (job.Result is not { Ok: true } result ||
+        if (slot.Scheduler.TakeResult(job) is not { Ok: true } result ||
             result.ToJson()["value"] is not JsonValue value || !value.TryGetValue<int>(out var count) || count != 0)
             throw new StudyFailure(ErrorCode.VerifyIncomplete, "The study worker could not prove its exact native document inventory was empty.");
     }

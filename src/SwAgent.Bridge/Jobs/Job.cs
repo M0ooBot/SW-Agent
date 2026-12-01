@@ -90,14 +90,15 @@ internal sealed record DurableJobAttribution(string? ChangeId, string PublicTool
 /// <param name="Payload">The arguments, as the worker reads them.</param>
 /// <param name="Caller">The session's caller.</param>
 /// <param name="Deadlines">The job's deadlines.</param>
+/// <param name="ResultReader">Who reads the result: the scheduler applies the client result cap only to a result a client reads.
+/// Every submitter states it: there is no default (issue #18).</param>
 /// <param name="WriteOverlap">The active write overlap recorded when the read was admitted, if any.</param>
 /// <param name="Service">The registered service initiating the job, when present.</param>
 /// <param name="Durable">The public change that owns this worker job.</param>
 /// <param name="Origin">The owning session's display client and caller kind, when known: named to other clients this job holds up.</param>
-/// <param name="ResultReader">Who reads the result: the scheduler applies the client result cap only to a result a client reads.</param>
 internal sealed record JobRequest(string SessionId, string Tool, JobKind Kind, JsonElement Payload, CallerInfo Caller, JobDeadlines Deadlines,
-    ReadWriteOverlap? WriteOverlap = null, ServiceJobAttribution? Service = null, DurableJobAttribution? Durable = null,
-    JobOrigin? Origin = null, JobResultReader ResultReader = JobResultReader.Client);
+    JobResultReader ResultReader, ReadWriteOverlap? WriteOverlap = null, ServiceJobAttribution? Service = null,
+    DurableJobAttribution? Durable = null, JobOrigin? Origin = null);
 
 /// <summary>
 /// Who reads a job's result. The 20,000-character result cap (DESIGN.md §10.1) is a presentation limit for what a client sees;
@@ -110,8 +111,9 @@ internal enum JobResultReader
 
     /// <summary>
     /// The bridge: a job whose result is the bridge's own evidence, such as a write's private preflight, act and recovery jobs,
-    /// a study variant's act and the study slot's inventory check. The result is kept whole; whatever the bridge passes on to a
-    /// client is capped where the client receives it.
+    /// a study variant's act and the study slot's inventory check. The scheduler keeps the result whole until the bridge takes it
+    /// (<see cref="JobScheduler.TakeResult"/>); then the job keeps only the result within the cap. Whatever the bridge passes on
+    /// to a client is capped where the client receives it.
     /// </summary>
     Bridge,
 }
@@ -487,6 +489,9 @@ internal sealed class Job
         JobPhase.Serialising => JobStage.Serialising,
         _ => JobStage.Running,
     };
+
+    // Once the bridge has taken a whole result, the job keeps only the result within the cap: what sw_change shows for its id.
+    internal void Keep(ToolResult bounded) => Result = bounded;
 
     internal void Complete(ToolResult result, JobTiming? timing, DateTimeOffset now)
     {

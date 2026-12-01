@@ -22,7 +22,7 @@ internal sealed record ShapedResult(JsonObject Value, bool Truncated);
 internal static class ResultShaper
 {
     /// <summary>The default cap: 20,000 characters.</summary>
-    public const int DefaultCapCharacters = 20_000;
+    public const int DefaultCapCharacters = ResultJson.CapCharacters;
 
     /// <summary>
     /// Room left in the cap for what the bridge puts around a query's value (<c>ok</c>, the summary,

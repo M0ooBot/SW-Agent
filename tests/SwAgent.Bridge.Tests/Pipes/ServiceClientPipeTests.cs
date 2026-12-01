@@ -174,16 +174,17 @@ public sealed class ServiceClientPipeTests
         }
     }
 
-    // Issue #18: the bridge verifies a capture receipt whole, so one over the result cap verifies; the app reads the outcome
-    // capped like any other result, with the whole report in the service job's results file.
+    // Issue #18: the bridge verifies a capture receipt whole, so one over the result cap verifies. The change record keeps it
+    // bounded, and the app's outcome keeps every handoff field it reads (tools/e3-public-study-capture.py); only the bulky worker log
+    // is left out, to the service job's kept results file.
     [Fact]
-    public async Task A_verified_capture_receipt_over_the_result_cap_reaches_the_app_capped_with_its_whole_report()
+    public async Task A_verified_capture_receipt_over_the_result_cap_keeps_every_handoff_field_for_the_app()
     {
         var presenter = new ServiceExportApproval();
         await using var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup
         {
             InstallPackage = false,
-            WorkerArgs = ["--fake-attached", "4242", "--fake-revision", "34.1.1", "--fake-study-capture", "large"],
+            WorkerArgs = ["--fake-attached", "4242", "--fake-revision", "34.1.1", "--fake-study-capture", "ok", "--fake-large-receipts"],
             WriteApprovalPresenter = presenter,
         });
         await WaitForWriteWorker(bridge);
@@ -202,14 +203,84 @@ public sealed class ServiceClientPipeTests
         Assert.True(outcome.GetProperty("ok").GetBoolean(), outcome.GetRawText());
         Assert.Equal("ok", outcome.GetProperty("outcome").GetString());
         Assert.Equal(changeId, outcome.GetProperty("changeId").GetString());
-        Assert.True(outcome.GetRawText().Length <= ResultText.MaxResultChars, $"{outcome.GetRawText().Length} characters");
+        Assert.Equal(jobId.Value, outcome.GetProperty("serviceJobId").GetString());
+        Assert.Equal("study-001", outcome.GetProperty("studyId").GetString());
+        Assert.Equal(registration.Name, outcome.GetProperty("client").GetString());
+        Assert.Equal(AgentSession.SessionRef("agent-session"), outcome.GetProperty("initiatingSession").GetString());
+        Assert.Equal(64, outcome.GetProperty("planHash").GetString()!.Length);
+        Assert.Equal(@"C:\Work\run\capture.json", outcome.GetProperty("manifest").GetString());
+        Assert.Equal(@"C:\Work\run", outcome.GetProperty("runFolder").GetString());
+        Assert.Equal(new string('F', 64), outcome.GetProperty("captureSha256").GetString());
+        Assert.True(outcome.GetProperty("verification").GetProperty("referenceClosureVerified").GetBoolean());
+        Assert.False(outcome.TryGetProperty("workerLog", out _));
         Assert.True(outcome.GetProperty("truncated").GetBoolean());
         var path = outcome.GetProperty("fullResultPath").GetString()!;
         Assert.Equal(bridge.DataRoot.ResultPath(jobId), path, ignoreCase: true);
         using var whole = JsonDocument.Parse(await File.ReadAllTextAsync(path, Ct));
         Assert.Equal(30_000, whole.RootElement.GetProperty("workerLog").GetString()!.Length);
-        Assert.Equal(@"C:\Work\run\capture.json", whole.RootElement.GetProperty("manifest").GetString());
-        Assert.Equal(30_000, bridge.Host.Changes.Find(changeId)!.Report!["workerLog"]!.GetValue<string>().Length);
+        Assert.True(bridge.Host.Changes.Find(changeId)!.Report!.ToJsonString().Length <= ResultText.MaxResultChars);
+    }
+
+    [Fact]
+    public async Task A_verified_export_receipt_over_the_result_cap_keeps_every_handoff_field_for_the_app()
+    {
+        var presenter = new ServiceExportApproval();
+        await using var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup
+        {
+            InstallPackage = false,
+            WorkerArgs = ["--fake-attached", "4242", "--fake-closed-step", "--fake-open-step-source", "valid", "--fake-step-restore",
+                "--fake-revision", "34.1.1", "--fake-large-receipts"],
+            WriteApprovalPresenter = presenter,
+        });
+        await WaitForWriteWorker(bridge);
+        var submit = ExportSubmission(Guid.NewGuid().ToString());
+        await using var initiator = await bridge.ConnectAsync(submit.InitiatingSessionId);
+        await using var service = await ConnectAsync(bridge, ExportRegistration());
+        var receipt = await RequestAsync(service, submit, Ct);
+        Assert.True(receipt.GetProperty("ok").GetBoolean(), receipt.GetRawText());
+        var jobId = JobId.Parse(receipt.GetProperty("id").GetString()!);
+        var changeId = receipt.GetProperty("changeId").GetString()!;
+        using var limit = Deadline(Ct);
+        _ = await presenter.Shown.Task.WaitAsync(limit.Token);
+        presenter.Response.SetResult(true);
+
+        var outcome = await ServiceOutcome(service, jobId, limit.Token);
+        Assert.True(outcome.GetProperty("ok").GetBoolean(), outcome.GetRawText());
+        Assert.Equal(changeId, outcome.GetProperty("changeId").GetString());
+        Assert.False(outcome.TryGetProperty("workerLog", out _));
+        Assert.True(outcome.GetProperty("truncated").GetBoolean());
+        // Every field of the export receipt except the bulky log reaches the app as the worker reported it.
+        using var whole = JsonDocument.Parse(await File.ReadAllTextAsync(outcome.GetProperty("fullResultPath").GetString()!, Ct));
+        foreach (var field in whole.RootElement.EnumerateObject().Where(field => field.Name is not ("workerLog" or "summary")))
+            Assert.True(JsonElement.DeepEquals(field.Value, outcome.GetProperty(field.Name)), field.Name);
+    }
+
+    // A service reply is the app's protocol, not an agent's view: an outcome over the agent cap is sent whole, and one over the
+    // service frame leaves out only its bulk, never a handoff field.
+    [Theory]
+    [InlineData(100_000, false)]
+    [InlineData(400_000, true)]
+    public void A_service_outcome_is_held_to_its_frame_not_the_agent_cap(int logCharacters, bool overFrame)
+    {
+        using var temp = new TempFolder();
+        var cut = new ResultCut(temp.Path, null);
+        var replies = new ServicePipeSession(null!, null!, null!, null!, null!, cut, new MemoryLog(), () => { });
+        var job = JobId.New();
+        var request = new ClientJobRequest("owner", "key", ServiceProtocol.RebuildStudyVariant, JsonSerializer.SerializeToElement(new { }),
+            SlotId.Study, "agent-session", "study-001", "Sim");
+        var outcome = ToolResult.Success("Published the variant.", ("changeId", "c_" + new string('1', 26)), ("outcome", "ok"),
+            ("serviceJobId", job.Value), ("stepPath", @"C:\Work\run\variant.step"), ("stepSha256", new string('D', 64)),
+            ("manifest", @"C:\Work\run\geometry.json"), ("manifestSha256", new string('E', 64)), ("workerLog", new string('x', logCharacters)));
+        var reply = replies.Receipt(new ClientJobReceipt(request, job, JobStage.Done, outcome, null)).ToJson();
+
+        Assert.True(IpcSerializer.Serialize(new ServiceReplyMessage(JsonElement.Parse(reply.ToJsonString()))).Length <= ServiceProtocol.MaxFrameBytes);
+        var sent = reply["outcome"]!.AsObject();
+        foreach (var field in new[] { "changeId", "outcome", "serviceJobId", "stepPath", "stepSha256", "manifest", "manifestSha256" })
+            Assert.True(JsonNode.DeepEquals(outcome.ToJson()[field], sent[field]), field);
+        Assert.Equal(overFrame, !sent.ContainsKey("workerLog"));
+        Assert.Equal(overFrame, sent["truncated"]?.GetValue<bool>() == true);
+        if (overFrame)
+            Assert.Equal(outcome.ToJsonString(), File.ReadAllText(sent["fullResultPath"]!.GetValue<string>()));
     }
 
     [Theory]

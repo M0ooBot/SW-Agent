@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
@@ -14,7 +15,7 @@ using SwAgent.Core.Paths;
 namespace SwAgent.Bridge.Mcp;
 
 /// <summary>Serves only the CAD operations negotiated for the app connection.</summary>
-/// <remarks>A job's outcome is a result the app reads: it gets the result cap at the reply, as an MCP answer does (issue #18).</remarks>
+/// <remarks>A job's outcome is sent whole while its reply fits one service frame (issue #18).</remarks>
 internal sealed class ServicePipeSession(ClientJobLedger ledger, JobScheduler scheduler, ChangeHistory changes,
     WriteAdmission writes, StudyVariantAdmission studyVariants, ResultCut cut, IBridgeLog log, Action called, BridgeObservations? observations = null,
     TimeProvider? time = null, UpdateAdmission? updateAdmission = null)
@@ -158,7 +159,7 @@ internal sealed class ServicePipeSession(ClientJobLedger ledger, JobScheduler sc
             var overlap = ReadWriteOverlap.Capture(changes, readPaths: null);
             // Keep document paths consistent across service reconnects.
             var job = new JobRequest(request.ServiceName, request.Operation, JobKind.Query, OpenDocumentsQuery, CallerInfo.Windows,
-                ToolDispatcher.ReadToolDeadlines, overlap,
+                ToolDispatcher.ReadToolDeadlines, JobResultReader.Client, overlap,
                 Service: new ServiceJobAttribution(request.ServiceName, request.InitiatingSessionId, request.StudyId));
             return scheduler.Submit(job, id, result => onCompleted(overlap is null
                 ? result
@@ -242,7 +243,18 @@ internal sealed class ServicePipeSession(ClientJobLedger ledger, JobScheduler sc
         throw new ArgumentException($"{request.Operation} requires a nonempty {name} string of at most {limit} characters.");
     }
 
-    private ToolResult Receipt(ClientJobReceipt job)
+    // A job's reply. The outcome is protocol for the app, not an agent's view: it is sent whole while the reply fits one service
+    // frame; past that only its bulk is left out, never a receipt or handoff field (issue #18).
+    internal ToolResult Receipt(ClientJobReceipt job)
+    {
+        var outcome = job.Outcome is { } whole
+            ? cut.FitWithin(whole, job.Id.Value, CallerInfo.Windows, candidate => FrameBytes(Reply(job, candidate)) <= ServiceProtocol.MaxFrameBytes,
+                string.Create(CultureInfo.InvariantCulture, $"{ServiceProtocol.MaxFrameBytes}-byte service frame"))
+            : null;
+        return Reply(job, outcome);
+    }
+
+    private static ToolResult Reply(ClientJobReceipt job, ToolResult? outcome)
     {
         var request = job.Request;
         var result = ToolResult.Success("Service job recorded.",
@@ -256,10 +268,14 @@ internal sealed class ServicePipeSession(ClientJobLedger ledger, JobScheduler sc
             ("initiatingSessionId", request.InitiatingSessionId),
             ("studyId", request.StudyId),
             ("progress", job.Progress),
-            ("outcome", job.Outcome is { } outcome ? cut.Apply(outcome, job.Id.Value, CallerInfo.Windows).ToJson() : null));
+            ("outcome", outcome?.ToJson()));
         var queueReceipt = job.QueueReceipt ?? job.Outcome?.ToJson()[QueueJobReceipt.Field]?.DeepClone().AsObject();
         return queueReceipt is null ? result : result.WithField(QueueJobReceipt.Field, queueReceipt);
     }
+
+    // The reply's size on the pipe, as the channel writes it.
+    private static int FrameBytes(ToolResult reply) =>
+        IpcSerializer.Serialize(new ServiceReplyMessage(JsonElement.Parse(reply.ToJsonString()))).Length;
 
     private sealed record ServiceClient(string Name, string OwnerKey, ServiceClientAgreement Agreement);
 }

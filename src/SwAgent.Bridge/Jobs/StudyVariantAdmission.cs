@@ -239,7 +239,7 @@ internal sealed class StudyVariantAdmission(ChangeHistory changes, ChangeHistory
         cancel.ThrowIfCancellationRequested();
         var timings = new JobDeadlines((int)deadline.TotalMilliseconds, ToolDispatcher.ReadToolDeadlines.OpenMs);
         var job = slot.Scheduler.Submit(new JobRequest(owner.SessionId, tool, JobKind.Tool, payload, CallerInfo.Windows,
-            timings, Service: owner.Service, Durable: new(changeId, ServiceProtocol.RebuildStudyVariant), ResultReader: JobResultReader.Bridge),
+            timings, JobResultReader.Bridge, Service: owner.Service, Durable: new(changeId, ServiceProtocol.RebuildStudyVariant)),
             id, onCompleted: null,
             beforeEnqueue: queued => changes.TrackQueueJob(changeId, slot.Id, "act", queued));
         using var stop = cancel.Register(() => slot.Scheduler.CancelService(id));
@@ -259,7 +259,7 @@ internal sealed class StudyVariantAdmission(ChangeHistory changes, ChangeHistory
             if (!job.IsDone)
                 await changed.WaitAsync(cancel).ConfigureAwait(false);
         }
-        var result = job.Result!;
+        var result = slot.Scheduler.TakeResult(job);
         if (job.Timing is not null)
             workerAnswered(result);
         return result;

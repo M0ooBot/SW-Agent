@@ -129,6 +129,25 @@ internal sealed class JobScheduler : IDisposable
             return new(_running, [.. _waiting.Take(limit)], _waiting.Count);
     }
 
+    /// <summary>
+    /// Hands the bridge the whole result of a finished job it reads itself (<see cref="JobResultReader.Bridge"/>), once, and
+    /// keeps in the job only the result within the cap, so no whole result is held for the retention hour. Over the cap, the
+    /// whole result is then in the job's results file.
+    /// </summary>
+    /// <param name="job">The finished job.</param>
+    /// <returns>The whole result; for a job a client reads, its result (already within the cap).</returns>
+    public ToolResult TakeResult(Job job)
+    {
+        ArgumentNullException.ThrowIfNull(job);
+        var whole = job.Result ?? throw new InvalidOperationException($"Job {job.Id} has not finished.");
+        if (job.Request.ResultReader != JobResultReader.Bridge)
+            return whole;
+        var bounded = _cut.Apply(whole, job.Id.Value, job.Request.Caller); // may write the whole result: outside the lock
+        lock (_gate)
+            job.Keep(bounded);
+        return whole;
+    }
+
     /// <summary>Queues a job. It may finish at once (<c>sw_busy</c> when the worker cannot come back by itself).</summary>
     /// <param name="request">What to run.</param>
     /// <param name="beforeEnqueue">Optional durable registration required before the worker can receive this job.</param>
