@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SwAgent.Core.Ipc;
@@ -38,7 +39,7 @@ public sealed class LiveStepGeometryTests
         var live = modeler.Live(Gear);
         using var stored = LiveStepGeometry.Capture(live.Part);
 
-        Assert.True(stored.Matches(live.Part, symmetryFallback: true));
+        Assert.True(stored.Matches(live.Part, allowBooleanProof: true));
         Assert.Equal(["SWBODYCUT", "SWBODYCUT", "SWBODYINTERSECT"], modeler.Operations);
     }
 
@@ -64,6 +65,94 @@ public sealed class LiveStepGeometryTests
         Assert.Equal(["SWBODYCUT"], modeler.Operations);
     }
 
+    [Fact]
+    public void Owned_cleanup_can_prove_an_unchanged_solid_when_native_coincidence_returns_false()
+    {
+        // SolidWorks 2026 returned false with no transform for even a self-comparison of the 40-tooth gear.
+        var modeler = new StandInModeler { Coincident = false, Transform = null };
+        var live = modeler.Live(Gear);
+        using var stored = LiveStepGeometry.Capture(live.Part);
+
+        Assert.False(stored.Matches(live.Part));
+        Assert.Empty(modeler.Operations);
+        Assert.True(stored.Matches(live.Part, allowBooleanProof: true));
+        Assert.Equal(["SWBODYCUT", "SWBODYCUT", "SWBODYINTERSECT", "SWBODYINTERSECT"], modeler.Operations);
+    }
+
+    [Fact]
+    public void Owned_cleanup_refuses_changed_material_even_when_native_coincidence_returns_false()
+    {
+        var modeler = new StandInModeler { Coincident = false, Transform = null };
+        var live = modeler.Live(Gear);
+        using var stored = LiveStepGeometry.Capture(live.Part);
+        live.Cells = [.. Gear, new Cell(2, 1, 0)];
+
+        Assert.False(stored.Matches(live.Part, allowBooleanProof: true));
+        Assert.Equal(["SWBODYCUT", "SWBODYCUT"], modeler.Operations);
+    }
+
+    [Theory]
+    [InlineData("split")]
+    [InlineData("wrong topology")]
+    [InlineData("reverse intersection empty")]
+    [InlineData("unavailable")]
+    [InlineData("malformed cut result")]
+    public void False_coincidence_requires_a_matching_single_solid_from_both_intersections(string fault)
+    {
+        const int Intersect = (int)swBodyOperationType_e.SWBODYINTERSECT;
+        var modeler = new StandInModeler { Coincident = false, Transform = null };
+        var live = modeler.Live(Gear);
+        using var stored = LiveStepGeometry.Capture(live.Part);
+        var wrongTopology = modeler.Live(Gear);
+        wrongTopology.Faces = 7;
+
+        var intersections = 0;
+        modeler.Override = (operation, _) => operation == Intersect ? (++intersections, fault) switch
+        {
+            (_, "split") => new(0, [modeler.Temporary(Gear), modeler.Temporary(Gear)]),
+            (_, "wrong topology") => new(0, [wrongTopology.Solid.Body]),
+            (2, "reverse intersection empty") => new(0, null),
+            (_, "unavailable") => new((int)swBodyOperationError_e.swBodyOperationBooleanFail, null),
+            _ => null,
+        } : fault == "malformed cut result" ? new(0, new object[0, 0]) : null;
+
+        Assert.Throws<IOException>(() => stored.Matches(live.Part, allowBooleanProof: true));
+    }
+
+    [Fact]
+    public void A_reopened_cleanup_checkpoint_can_prove_its_geometry_when_native_coincidence_returns_false()
+    {
+        var modeler = new StandInModeler { Coincident = false, Transform = null };
+        var live = modeler.Live(Gear);
+        var copy = modeler.Live(Gear);
+        using var stored = LiveStepGeometry.Capture(live.Part);
+        var expected = new AgentDocumentState("owned", "", "Private.SLDPRT", null, true, 1,
+            (int)swDocumentTypes_e.swDocPART, true);
+
+        var publicCheckpoint = AgentDocuments.CompareCheckpointCopy((ModelDoc2)live.Part, (ModelDoc2)copy.Part,
+            expected, 1, stored, "", ownedArtifact: false, CancellationToken.None);
+        Assert.Contains("native geometry mismatch: the solids did not match in place", publicCheckpoint.Mismatches);
+        Assert.Empty(modeler.Operations);
+
+        var ownedCheckpoint = AgentDocuments.CompareCheckpointCopy((ModelDoc2)live.Part, (ModelDoc2)copy.Part,
+            expected, 1, stored, "", ownedArtifact: true, CancellationToken.None);
+        Assert.Equal(["content was not compared because the copy reported no active configuration"], ownedCheckpoint.Mismatches);
+        Assert.Equal(["SWBODYCUT", "SWBODYCUT", "SWBODYINTERSECT", "SWBODYINTERSECT"], modeler.Operations);
+    }
+
+    [Fact]
+    public void Unavailable_native_coincidence_never_tries_a_Boolean()
+    {
+        var failure = Assert.IsType<COMException>(Marshal.GetExceptionForHR(unchecked((int)0x80004005)));
+        var modeler = new StandInModeler { CoincidenceFailure = failure };
+        var live = modeler.Live(Gear);
+        using var stored = LiveStepGeometry.Capture(live.Part);
+
+        Assert.Same(failure, Assert.Throws<COMException>(
+            () => stored.Matches(live.Part, allowBooleanProof: true)));
+        Assert.Empty(modeler.Operations);
+    }
+
     public static TheoryData<string> NonIdentityCoincidence => ["unchanged symmetric", "moved by its symmetry", "rotated off it"];
 
     [Theory]
@@ -86,7 +175,7 @@ public sealed class LiveStepGeometryTests
         };
 
         Assert.False(stored.Matches(live.Part));
-        Assert.False(stored.Matches(live.Part, symmetryFallback: false));
+        Assert.False(stored.Matches(live.Part, allowBooleanProof: false));
         Assert.Empty(modeler.Operations);
     }
 
@@ -99,7 +188,7 @@ public sealed class LiveStepGeometryTests
 
         // The identity answer is the proof on every route, so the fallback adds no Boolean and no new failure.
         Assert.True(stored.Matches(live.Part));
-        Assert.True(stored.Matches(live.Part, symmetryFallback: true));
+        Assert.True(stored.Matches(live.Part, allowBooleanProof: true));
         Assert.Empty(modeler.Operations);
     }
 
@@ -114,7 +203,7 @@ public sealed class LiveStepGeometryTests
         live.Cells = Rotate180(Gear);
         modeler.Transform = [-1, 0, 0, 0, -1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
 
-        Assert.True(stored.Matches(live.Part, symmetryFallback: true));
+        Assert.True(stored.Matches(live.Part, allowBooleanProof: true));
     }
 
     [Fact]
@@ -126,7 +215,22 @@ public sealed class LiveStepGeometryTests
         live.Cells = Rotate90(Gear);
         modeler.Transform = [0, 1, 0, -1, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
 
-        Assert.False(stored.Matches(live.Part, symmetryFallback: true));
+        Assert.False(stored.Matches(live.Part, allowBooleanProof: true));
+    }
+
+    [Fact]
+    public void Owned_cleanup_refuses_a_malformed_reserved_transform_slot_before_any_Boolean()
+    {
+        double[] malformedIdentity = [.. Identity];
+        malformedIdentity[15] = double.NaN;
+        var modeler = new StandInModeler { Transform = malformedIdentity };
+        var live = modeler.Live(LShape);
+        using var stored = LiveStepGeometry.Capture(live.Part);
+
+        // Ordinary callers retain the existing check of just the rotation, translation and scale.
+        Assert.True(stored.Matches(live.Part));
+        Assert.False(stored.Matches(live.Part, allowBooleanProof: true));
+        Assert.Empty(modeler.Operations);
     }
 
     public static TheoryData<string> AsymmetricMoves => ["translated", "rotated90", "rotated180"];
@@ -146,7 +250,7 @@ public sealed class LiveStepGeometryTests
         };
         modeler.Transform = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0.001, 0, 0, 1, 0, 0, 0];
 
-        Assert.False(stored.Matches(live.Part, symmetryFallback: true));
+        Assert.False(stored.Matches(live.Part, allowBooleanProof: true));
         Assert.Equal("SWBODYCUT", modeler.Operations[0]);
     }
 
@@ -158,7 +262,7 @@ public sealed class LiveStepGeometryTests
         using var stored = LiveStepGeometry.Capture(live.Part);
         live.Cells = [.. Gear.Where(cell => cell != new Cell(1, 1, 0)), new Cell(2, 1, 0)];
 
-        Assert.False(stored.Matches(live.Part, symmetryFallback: true));
+        Assert.False(stored.Matches(live.Part, allowBooleanProof: true));
     }
 
     [Fact]
@@ -169,7 +273,7 @@ public sealed class LiveStepGeometryTests
         using var stored = LiveStepGeometry.Capture(live.Part);
         live.Cells = [.. LShape, new Cell(1, 1, 0)];
 
-        Assert.False(stored.Matches(live.Part, symmetryFallback: true));
+        Assert.False(stored.Matches(live.Part, allowBooleanProof: true));
         Assert.Equal(["SWBODYCUT", "SWBODYCUT"], modeler.Operations);
     }
 
@@ -181,7 +285,7 @@ public sealed class LiveStepGeometryTests
         using var stored = LiveStepGeometry.Capture(live.Part);
         live.Faces = 7;
 
-        Assert.False(stored.Matches(live.Part, symmetryFallback: true));
+        Assert.False(stored.Matches(live.Part, allowBooleanProof: true));
         Assert.Empty(modeler.Operations);
     }
 
@@ -202,7 +306,7 @@ public sealed class LiveStepGeometryTests
         var live = modeler.Live(LShape);
         using var stored = LiveStepGeometry.Capture(live.Part);
 
-        Assert.False(stored.Matches(live.Part, symmetryFallback: true));
+        Assert.False(stored.Matches(live.Part, allowBooleanProof: true));
         Assert.Empty(modeler.Operations);
     }
 
@@ -214,7 +318,7 @@ public sealed class LiveStepGeometryTests
         using var stored = LiveStepGeometry.Capture(live.Part, compareName: true);
         live.Name = "Renamed";
 
-        Assert.False(stored.Matches(live.Part, symmetryFallback: true));
+        Assert.False(stored.Matches(live.Part, allowBooleanProof: true));
         Assert.Empty(modeler.Operations);
     }
 
@@ -228,7 +332,7 @@ public sealed class LiveStepGeometryTests
         var live = modeler.Live(Gear);
         using var stored = LiveStepGeometry.Capture(live.Part);
 
-        Assert.True(stored.Matches(live.Part, symmetryFallback: true));
+        Assert.True(stored.Matches(live.Part, allowBooleanProof: true));
     }
 
     [Fact]
@@ -244,7 +348,7 @@ public sealed class LiveStepGeometryTests
         var live = modeler.Live(LShape);
         using var stored = LiveStepGeometry.Capture(live.Part);
 
-        Assert.False(stored.Matches(live.Part, symmetryFallback: true));
+        Assert.False(stored.Matches(live.Part, allowBooleanProof: true));
     }
 
     public static TheoryData<string> Unavailable =>
@@ -273,7 +377,7 @@ public sealed class LiveStepGeometryTests
         };
         modeler.FailCopyAfter = fault == "copy failed" ? 1 : null;
 
-        Assert.Throws<IOException>(() => stored.Matches(live.Part, symmetryFallback: true));
+        Assert.Throws<IOException>(() => stored.Matches(live.Part, allowBooleanProof: true));
     }
 
     [Fact]
@@ -285,8 +389,8 @@ public sealed class LiveStepGeometryTests
         var live = modeler.Live(Gear);
         using var stored = LiveStepGeometry.Capture(live.Part);
 
-        Assert.True(stored.Matches(live.Part, symmetryFallback: true));
-        Assert.True(stored.Matches(live.Part, symmetryFallback: true));
+        Assert.True(stored.Matches(live.Part, allowBooleanProof: true));
+        Assert.True(stored.Matches(live.Part, allowBooleanProof: true));
         Assert.Equal(6, modeler.Operations.Count);
         Assert.All(modeler.Solids.Where(solid => solid.Depth < 2), solid => Assert.False(solid.Used));
     }
@@ -297,7 +401,10 @@ public sealed class LiveStepGeometryTests
 
     private readonly record struct Cell(int X, int Y, int Z);
 
-    private sealed record Answer(int Code, object?[]? Results);
+    private sealed record Answer(int Code, object? Results)
+    {
+        internal Answer(int code, object?[]? results) : this(code, (object?)results) { }
+    }
 
     private sealed class Solid
     {
@@ -333,6 +440,7 @@ public sealed class LiveStepGeometryTests
         public List<string> Operations { get; } = [];
         public bool Coincident { get; set; } = true;
         public int CoincidenceChecks { get; private set; }
+        public COMException? CoincidenceFailure { get; init; }
         public double[]? Transform { get; set; } = Identity;
         public int EmptyCode { get; set; } = (int)swBodyOperationError_e.swBodyOperationNoError;
         public Func<int, Solid, Answer?>? Override { get; set; }
@@ -367,6 +475,8 @@ public sealed class LiveStepGeometryTests
                 (nameof(Body2.GetCoincidenceTransform2), args =>
                 {
                     CoincidenceChecks++;
+                    if (CoincidenceFailure is { } exception)
+                        throw exception;
                     args[1] = Transform is null ? null : StandIn.Create<MathTransform>(("get_ArrayData", _ => Transform));
                     return Coincident;
                 }),

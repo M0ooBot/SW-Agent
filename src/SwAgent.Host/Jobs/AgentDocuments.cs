@@ -471,7 +471,7 @@ internal static partial class AgentDocuments
             {
                 try
                 {
-                    return _geometry?.Matches(part, symmetryFallback: true) == false
+                    return _geometry?.Matches(part, allowBooleanProof: true) == false
                         ? "native geometry mismatch: the solid no longer occupies the originating native region."
                         : null;
                 }

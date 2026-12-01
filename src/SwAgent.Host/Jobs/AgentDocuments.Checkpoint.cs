@@ -24,7 +24,7 @@ internal static partial class AgentDocuments
         CancellationToken cancel, bool ownedArtifact = false)
     {
         // Only cleanup of an owned artifact, whose originating proof already recorded its splines, compares Equation
-        // Driven Curves, accepts a symmetric solid through the native Boolean fallback and recognizes a reopened copy
+        // Driven Curves, can prove the solid through native Booleans and recognizes a reopened copy
         // that reports an unchanged curve's full clamped knot support from a zero origin. Every other capture keeps
         // refusing all splines and requires the identity coincidence.
         using var document = Resolve(app, expected.DocumentRef);
@@ -69,7 +69,7 @@ internal static partial class AgentDocuments
 
         if (Observe(app, document.Model) != expected ||
             ReadCheckpointContent(document.Model, expected.Configuration!, cancel, ownedArtifact) != baseline ||
-            geometry?.Matches((PartDoc)document.Model, symmetryFallback: ownedArtifact) == false ||
+            geometry?.Matches((PartDoc)document.Model, allowBooleanProof: ownedArtifact) == false ||
             (initialDisk is not null && LivePartWritePreflight.ReadFile(expected.Path) != initialDisk) ||
             ActiveReference(app) != initialActive ||
             !initialInventory.ToHashSet().SetEquals(Inventory(app)) ||
@@ -84,7 +84,7 @@ internal static partial class AgentDocuments
                 "feature inventory, displayed dimensions, custom properties and supported sketch geometry and relations matched",
                 .. FullSupportObservation(rebased),
                 kind == 0 ? "both parts reported zero bodies" : ownedArtifact
-                    ? "single solid topology matched with in-place coincidence, or for a symmetric solid empty native Boolean differences"
+                    ? "single solid topology matched with in-place coincidence or native Boolean proof"
                     : "single solid topology and in-place coincidence matched",
                 "live identity, stamp, dirty state, active document and inventory were preserved",
                 initialDisk is null ? "the source remained untitled" : "the source disk identity and bytes were unchanged",
@@ -246,7 +246,7 @@ internal static partial class AgentDocuments
         {
             try
             {
-                if (!geometry.Matches(copiedPart, symmetryFallback: ownedArtifact))
+                if (!geometry.Matches(copiedPart, allowBooleanProof: ownedArtifact))
                     mismatches.Add("native geometry mismatch: the solids did not match in place");
             }
             catch (IOException)

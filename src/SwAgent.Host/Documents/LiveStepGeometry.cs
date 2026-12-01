@@ -9,19 +9,14 @@ namespace SwAgent.Host.Documents;
 /// material region in the same part coordinates.
 /// </summary>
 /// <remarks>
-/// Every route accepts the identity coincidence transform as that proof, and by default nothing else.
-/// A rotationally symmetric solid such as a gear is congruent to itself under non-identity rotations, and
-/// <c>GetCoincidenceTransform2</c> may report any of them for two exact copies (86.4 degrees for a 25-tooth
-/// spur gear on SolidWorks 2024), while a moved asymmetric solid is congruent under its displacement. So a
-/// non-identity answer is refused unless the caller opts into the symmetry fallback, which only the owned
-/// artifact cleanup proof and its checkpoint do. The fallback proof is the native regularized Boolean on
-/// fresh temporary copies, which involves no transform at all: the stored solid minus the current one and
-/// the current one minus the stored one must both be empty, and their intersection must be a nonempty solid
-/// as the positive control that the modeler really compared them. With the fallback, a false result is
-/// evidence that the solids differ; a native outcome outside the recognised codes, or one that contradicts
-/// itself, is unavailable evidence and throws <see cref="IOException"/>, so the caller fails closed either
-/// way. The fallback inherits the modeler's linear tolerance: a change smaller than that tolerance is not
-/// detected.
+/// Every route accepts the identity coincidence transform. For unchanged solids, SolidWorks may instead return
+/// a non-identity rotation (a 25-tooth gear on SolidWorks 2024) or false with no transform (a 40-tooth gear on
+/// SolidWorks 2026). Owned artifact cleanup and its checkpoint can prove the same material region in both cases
+/// with native regularized Booleans on fresh temporary copies, without applying any transform. Both directed cuts
+/// must be empty, with a solid intersection as a positive control. A false coincidence answer additionally requires
+/// that both directed intersections each produce one solid with the original topology counts. Unrecognised or
+/// contradictory Boolean results make the proof unavailable. Owned cleanup also requires every value of a reported
+/// transform to be finite. The Boolean proof inherits the modeler's linear tolerance.
 /// </remarks>
 internal sealed class LiveStepGeometry : IDisposable
 {
@@ -77,48 +72,68 @@ internal sealed class LiveStepGeometry : IDisposable
 
     /// <summary>Whether the part's solid coincides with the captured solid under the identity transform.</summary>
     /// <exception cref="IOException">The current solid could not be captured.</exception>
-    internal bool Matches(PartDoc part) => Matches(part, symmetryFallback: false);
+    internal bool Matches(PartDoc part) => Matches(part, allowBooleanProof: false);
 
     /// <summary>Whether the part's solid is the captured material region in the same coordinates. Only the owned
-    /// artifact cleanup proof and its checkpoint set <paramref name="symmetryFallback"/>.</summary>
+    /// artifact cleanup proof and its checkpoint set <paramref name="allowBooleanProof"/>.</summary>
     /// <exception cref="IOException">The solid could not be captured or the native comparison was unavailable.</exception>
-    internal bool Matches(PartDoc part, bool symmetryFallback)
+    internal bool Matches(PartDoc part, bool allowBooleanProof)
     {
         using var current = Capture(part, compareName: OriginalName is not null);
-        if (OriginalName != current.OriginalName || _body.GetFaceCount() != current._body.GetFaceCount() ||
-            _body.GetEdgeCount() != current._body.GetEdgeCount() ||
-            _body.GetVertexCount() != current._body.GetVertexCount())
+        if (OriginalName != current.OriginalName || !SameTopology(_body, current._body))
             return false;
-        var coincidence = Coincidence(_body, current._body);
-        if (coincidence is null)
-            return false;
-        if (IsIdentity(coincidence))
+        var coincidence = ReadCoincidence(_body, current._body, requireFiniteArray: allowBooleanProof);
+        if (coincidence == Coincidence.Identity)
             return true;
-        // A congruent solid under any other transform is the same region only if both differences are empty.
-        if (!symmetryFallback || !coincidence.All(double.IsFinite))
+        if (!allowBooleanProof || coincidence == Coincidence.Malformed)
             return false;
+
         // Each direction alone proves only containment; both together prove the same region.
-        if (Operate(_body, current._body, swBodyOperationType_e.SWBODYCUT) != Region.Empty ||
-            Operate(current._body, _body, swBodyOperationType_e.SWBODYCUT) != Region.Empty)
+        var requireFullIntersection = coincidence == Coincidence.NotCoincident;
+        if (Operate(_body, current._body, swBodyOperationType_e.SWBODYCUT, requireFullIntersection) != Region.Empty ||
+            Operate(current._body, _body, swBodyOperationType_e.SWBODYCUT, requireFullIntersection) != Region.Empty)
             return false;
-        if (Operate(_body, current._body, swBodyOperationType_e.SWBODYINTERSECT) != Region.Material)
+        if (requireFullIntersection)
+        {
+            Operate(_body, current._body, swBodyOperationType_e.SWBODYINTERSECT, requireFullIntersection);
+            Operate(current._body, _body, swBodyOperationType_e.SWBODYINTERSECT, requireFullIntersection);
+        }
+        else if (Operate(_body, current._body, swBodyOperationType_e.SWBODYINTERSECT) != Region.Material)
+        {
             throw new IOException("The native Boolean comparison contradicted itself: both differences were empty but " +
                 "the intersection was not a solid.");
+        }
         return true;
     }
 
     public void Dispose() => ComObjects.Release(_body);
 
-    /// <summary>The native coincidence transform, or null when the solids are not congruent or it is malformed.</summary>
-    private static double[]? Coincidence(Body2 stored, Body2 current)
+    private enum Coincidence
     {
-        var coincident = stored.GetCoincidenceTransform2(current, out var transform);
+        Identity,
+        OtherTransform,
+        NotCoincident,
+        Malformed,
+    }
+
+    private static Coincidence ReadCoincidence(Body2 stored, Body2 current, bool requireFiniteArray)
+    {
+        MathTransform? transform = null;
         try
         {
-            return coincident && transform?.ArrayData is double[] { Length: 16 } data ? data : null;
+            if (!stored.GetCoincidenceTransform2(current, out transform))
+                return transform is null ? Coincidence.NotCoincident : Coincidence.Malformed;
+            if (transform?.ArrayData is not double[] { Length: 16 } data ||
+                (requireFiniteArray && !data.All(double.IsFinite)))
+                return Coincidence.Malformed;
+            return IsIdentity(data) ? Coincidence.Identity : Coincidence.OtherTransform;
         }
         finally { ComObjects.Release(transform); }
     }
+
+    private static bool SameTopology(Body2 expected, Body2 actual) =>
+        expected.GetFaceCount() == actual.GetFaceCount() && expected.GetEdgeCount() == actual.GetEdgeCount() &&
+        expected.GetVertexCount() == actual.GetVertexCount();
 
     /// <summary>The identity check every route has always used: rotation, translation and scale only.</summary>
     private static bool IsIdentity(double[] actual)
@@ -135,7 +150,8 @@ internal sealed class LiveStepGeometry : IDisposable
     /// <summary>One regularized Boolean on fresh temporary copies, so neither held solid is ever an operand.</summary>
     /// <remarks>SolidWorks 2024 consumes the operands: after a cut the target copy reported no faces, and after an
     /// intersection the tool copy reported none, so a copy is never reused.</remarks>
-    private static Region Operate(Body2 target, Body2 tool, swBodyOperationType_e operation)
+    private static Region Operate(Body2 target, Body2 tool, swBodyOperationType_e operation,
+        bool requireFullIntersection = false)
     {
         object? targetCopy = null, toolCopy = null;
         object?[] results = [];
@@ -145,8 +161,18 @@ internal sealed class LiveStepGeometry : IDisposable
             toolCopy = tool.Copy();
             if (targetCopy is not Body2 operand || toolCopy is not Body2 other)
                 throw new IOException("The exact solid body could not be copied for the native Boolean comparison.");
-            results = ComObjects.AsArray(operand.Operations2((int)operation, other, out var code));
-            return Classify(operation, code, results);
+            var nativeResult = operand.Operations2((int)operation, other, out var code);
+            results = ComObjects.AsArray(nativeResult);
+            if (requireFullIntersection && nativeResult is not (null or Array { Rank: 1 }))
+                throw new IOException("The native Boolean comparison returned a malformed body array.");
+            var region = Classify(operation, code, results);
+            if (requireFullIntersection && operation == swBodyOperationType_e.SWBODYINTERSECT &&
+                (region != Region.Material || results is not [Body2 solid] || !SameTopology(target, solid)))
+            {
+                throw new IOException("The native Boolean comparison contradicted itself: both differences were empty but " +
+                    "the intersection did not return one solid with matching topology.");
+            }
+            return region;
         }
         finally
         {
