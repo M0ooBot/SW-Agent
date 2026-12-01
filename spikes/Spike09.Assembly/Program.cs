@@ -69,16 +69,29 @@ if (args is ["--run-beside", var generation, .. var remainingArgs])
 
 if (args.Length == 0 || args.Contains("--help", StringComparer.Ordinal))
 {
-    Console.WriteLine("Spike09.Assembly [--run-beside PID@UTC-start-ticks] 2024|2026 [1,2,3,4,5,6,7 or 8 for lock lifetime]");
+    Console.WriteLine("Spike09.Assembly [--run-beside PID@UTC-start-ticks] [--revision MAJOR.MINOR.BUILD] 2024|2026 [1,2,3,4,5,6,7 or 8 for lock lifetime]");
     return 0;
 }
 
-var (version, expected) = args[0] switch
+string? requestedRevision = null;
+if (args is ["--revision", var revision, .. var yearAndCases])
+{
+    requestedRevision = revision;
+    args = yearAndCases;
+}
+if (args.Length == 0)
+    throw new ArgumentException("Select SolidWorks 2024 or 2026.");
+
+var (version, historicalRevision) = args[0] switch
 {
     "2024" => (SwVersion.Sw2024, "32.5.0"),
     "2026" => (SwVersion.Sw2026, "34.1.1"),
     _ => throw new ArgumentException("Use 2024 or 2026."),
 };
+var expected = requestedRevision ?? historicalRevision;
+if (!Version.TryParse(expected, out var parsed) || parsed.Major != SwInstalls.Major(version) ||
+    parsed.Build < 0 || parsed.Revision >= 0 || parsed.ToString(3) != expected)
+    throw new ArgumentException("Use an exact three-part revision matching the selected SolidWorks year.");
 var cases = args.Length == 1
     ? Enumerable.Range(1, 7).ToArray()
     : args[1].Split(',').Select(value => int.Parse(value, System.Globalization.CultureInfo.InvariantCulture)).ToArray();

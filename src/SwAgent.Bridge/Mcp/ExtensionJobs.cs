@@ -26,7 +26,7 @@ internal static class ExtensionJobs
         var fields = SnippetRequest.Fields(arguments, "runExtensionJob");
         if (fields.Keys.Any(key => key is not ("extension" or "entry" or "job" or "purpose" or "summary" or "effects" or
             "targets" or "outputFolder" or "newDocument" or "activeConfiguration" or "writeContract" or "recoveryPolicy" or
-            "expectedState" or "timeoutMinutes" or "params")))
+            "expectedState" or "timeoutMinutes" or "params" or "batch")))
             throw new ArgumentException("runExtensionJob contains an unsupported field.");
         var id = SnippetRequest.Text(fields.GetValueOrDefault("extension"), "extension", 40, "runExtensionJob");
         var entry = SnippetRequest.Text(fields.GetValueOrDefault("entry"), "entry", 150, "runExtensionJob");

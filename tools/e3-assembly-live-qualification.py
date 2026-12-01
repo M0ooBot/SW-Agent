@@ -44,6 +44,8 @@ def qualify_case(args, case, family, hashes):
     launch = ["powershell.exe", "-NoProfile", "-File", windows(args.fixture_launcher),
               "-Year", args.year, "-FixturePath", windows(args.assembly), "-FixtureState", fixture_state,
               "-SpikeExe", windows(args.spike)]
+    if args.revision != REVISIONS[args.year]:
+        launch += ["-Revision", args.revision]
     if args.cam_mode != "default":
         launch += ["-CamMode", args.cam_mode]
     if hashes is None:
@@ -80,7 +82,7 @@ def qualify_case(args, case, family, hashes):
     if (len(launches) != 1 or launches[0].get("pid") != pid or launches[0].get("gracefulOnly") is not True or
             launches[0].get("startTimeUtcTicks") != ready["utcStartTicks"]):
         raise RuntimeError(f"The fixture did not launch under the exact graceful-only policy. See {fixture_log}.")
-    if (pid <= 0 or pid == args.excluded_pid or ready["utcStartTicks"] <= 0 or ready["revision"] != REVISIONS[args.year] or
+    if (pid <= 0 or pid == args.excluded_pid or ready["utcStartTicks"] <= 0 or ready["revision"] != args.revision or
             ready.get("preExisting") != args.pre_existing or
             ready["fixtureState"] != fixture_state or ready["target"].casefold() != windows(args.assembly).casefold() or
             release.parent.parent != fixture_root / "data" / "runs" or release.name != "release-fixture"):
@@ -114,7 +116,7 @@ def qualify_case(args, case, family, hashes):
                     reopened[0].get("witness") != ready["occurrence"]):
                 raise RuntimeError(f"The generated embedded part lacks an exact save and clean reopen witness. See {fixture_log}.")
         command = [sys.executable, str(TOOLS / "e3-assembly-live-edit.py"), str(args.app), str(pid),
-                   str(ready["utcStartTicks"]), str(result), "--revision", REVISIONS[args.year],
+                   str(ready["utcStartTicks"]), str(result), "--revision", args.revision,
                    "--assembly", str(args.assembly), "--approval-helper", str(args.approval_helper),
                    "--fixture-log", str(fixture_log), "--disposable"]
         focused_options = {"pilot": ["--settings", "--recycle-cleanup"],
@@ -192,6 +194,7 @@ def main():
     parser.add_argument("assembly", type=Path)
     parser.add_argument("app", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--revision", help="Exact installed revision to qualify for the selected year")
     parser.add_argument("--spike", type=Path, required=True)
     parser.add_argument("--approval-helper", type=Path, required=True)
     parser.add_argument("--allow-unavailable-input-desktop", action="store_true")
@@ -205,6 +208,11 @@ def main():
     parser.add_argument("--expect-occurrence-refusal", action="store_true",
                         help="Reproduce the current preflight refusal instead of expecting occurrence support.")
     args = parser.parse_args()
+    default_revision = REVISIONS[args.year]
+    args.revision = args.revision or default_revision
+    major = default_revision.split(".")[0]
+    if not re.fullmatch(rf"{major}\.[0-9]+\.[0-9]+", args.revision):
+        parser.error("--revision must identify an exact revision of the selected SolidWorks year.")
     args.excluded_pid = None
     args.pre_existing = None
     if args.run_beside:

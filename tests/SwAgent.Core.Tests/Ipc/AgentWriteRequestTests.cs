@@ -77,6 +77,7 @@ public sealed class AgentWriteRequestTests
     [InlineData("[1]")]
     [InlineData("[\"swinputdimvaloncreate\"]")]
     [InlineData("[\"swStepAP\"]")]
+    [InlineData("[\"swInputDimValOnCreate\",\"swInputDimValOnCreate\"]")]
     public void Creation_rejects_malformed_or_unlisted_preference_declarations(string declaration)
     {
         var request = new AgentWriteRequest(new InstanceRef(123, DateTimeOffset.UnixEpoch),
@@ -92,6 +93,52 @@ public sealed class AgentWriteRequestTests
     {
         Assert.False(AgentWriteRequest.DeclaresInputDimensionToggle(new JsonObject()));
         Assert.False(AgentWriteRequest.DeclaresInputDimensionToggle(new JsonObject { ["preferences"] = new JsonArray() }));
+    }
+
+    [Fact]
+    public void Creation_preference_is_scoped_to_the_exact_approved_request()
+    {
+        var request = new AgentWriteRequest(new InstanceRef(123, DateTimeOffset.UnixEpoch),
+            "ctx.SetResult(1);", "edits-open-document", [], null,
+            new JsonObject { ["preferences"] = new JsonArray(AgentWriteRequest.InputDimensionToggle) },
+            "part", null, "agent-managed", "Create a study", "test-worker");
+        var parsed = AgentWriteRequest.Parse(request.ToPayload());
+        Assert.True(parsed.RequiresInMemoryPreferences);
+
+        var plan = new AgentWritePlan(parsed, AgentWritePlan.CreatePart, "34.0.0", false, "retain-artifacts",
+            null, null, null, new JsonObject());
+        var approved = new AgentWriteActRequest("c_00000000000000000000000001", "session", Guid.NewGuid().ToString("N"),
+            plan.ComputeHash(), plan);
+        Assert.True(AgentWriteActRequest.Parse(approved.ToPayload()).Plan.Request.RequiresInMemoryPreferences);
+        var withoutPreference = plan with { Request = parsed with { Params = new JsonObject() } };
+        Assert.Throws<ArgumentException>(() =>
+            AgentWriteActRequest.Parse((approved with { Plan = withoutPreference }).ToPayload()));
+        var live = request with { NewDocument = null, Targets = ["doc:Model"] };
+        Assert.True(AgentWriteRequest.Parse(live.ToPayload()).RequiresInMemoryPreferences);
+        Assert.Throws<ArgumentException>(() =>
+            AgentWriteRequest.Parse((live with { Effect = "modifies-models" }).ToPayload()));
+    }
+
+    [Fact]
+    public void Batch_intent_round_trips_and_is_bound_to_its_approved_plan()
+    {
+        var request = new AgentWriteRequest(new InstanceRef(123, DateTimeOffset.UnixEpoch),
+            "using (Kit.Batch(ctx.Document!)) { }", "edits-open-document", ["doc:Fixture"], null, new JsonObject(),
+            null, null, "agent-managed", "Edit a study assembly", "test-worker", Batch: true);
+        var parsed = AgentWriteRequest.Parse(request.ToPayload());
+        Assert.True(parsed.Batch == true);
+        var plan = new AgentWritePlan(parsed, AgentWritePlan.LiveAssemblyEdit, "32.5.0", false,
+            "manual-assembly-copy", null, null, null, new JsonObject());
+        var act = new AgentWriteActRequest("c_00000000000000000000000001", "session", Guid.NewGuid().ToString("N"),
+            plan.ComputeHash(), plan);
+        Assert.True(AgentWriteActRequest.Parse(act.ToPayload()).Plan.Request.Batch == true);
+        var undeclared = plan with { Request = parsed with { Batch = null } };
+        Assert.Throws<ArgumentException>(() => AgentWriteActRequest.Parse((act with { Plan = undeclared }).ToPayload()));
+        var wrongRoute = plan with { Route = AgentWritePlan.LiveSave };
+        Assert.Throws<ArgumentException>(() => AgentWriteActRequest.Parse(
+            (act with { Plan = wrongRoute, PlanHash = wrongRoute.ComputeHash() }).ToPayload()));
+        Assert.Throws<ArgumentException>(() => AgentWriteRequest.Parse((parsed with { Effect = "modifies-models" }).ToPayload()));
+        Assert.Throws<ArgumentException>(() => AgentWriteRequest.Parse((parsed with { NewDocument = "drawing" }).ToPayload()));
     }
 
     [Fact]

@@ -681,6 +681,9 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                         OwnerSessionId = session.SessionId,
                     };
                     var intended = IntendedRoute(negotiated.Arguments);
+                    if (MissingInMemoryEditCapability(supervisor, agent) is { } missingFeature)
+                        return (null, CapabilityBlock(intended, agent.Targets, missingFeature.Reason, agent.OutputFolder,
+                            missingFeature.Capability));
                     // A saved path can resolve to a live save or a closed edit. The worker must classify it.
                     if (agent.Effect != "modifies-models" &&
                         StepRevisionQualification.Refusal(attachedRevision, intended) is { } agentRefusal)
@@ -1331,7 +1334,8 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                         state.Connection?.Revision == running.Revision &&
                         WriteCapabilityStatus.Supports(state, capability) &&
                         (running.AgentPlan is not { } plan || AgentProtectionFailure(state, plan.Route) is null) &&
-                        (running.Agent?.ExpectedState is null || WriteCapabilityStatus.Supports(state, AgentWriteRequest.StatePreconditionCapability));
+                        (running.Agent?.ExpectedState is null || WriteCapabilityStatus.Supports(state, AgentWriteRequest.StatePreconditionCapability)) &&
+                        MissingInMemoryEditCapability(state, running.Agent) is null;
                 if (running.Capture is not null)
                     return HasCaptureCapability(state, running.Instance, running.WorkerGeneration);
                 return state.Connection?.Revision == running.Revision &&
@@ -1398,7 +1402,8 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                 var capability = running.Agent is not null ? AgentWriteRequest.Capability : AgentDocumentTools.Capability;
                 if (state.Attached != running.Instance || state.WorkerGeneration != running.WorkerGeneration ||
                     !WriteCapabilityStatus.Supports(state, capability) ||
-                    running.Agent?.ExpectedState is not null && !WriteCapabilityStatus.Supports(state, AgentWriteRequest.StatePreconditionCapability))
+                    running.Agent?.ExpectedState is not null && !WriteCapabilityStatus.Supports(state, AgentWriteRequest.StatePreconditionCapability) ||
+                    MissingInMemoryEditCapability(state, running.Agent) is not null)
                     return "The negotiated write attachment changed before act.";
             }
             if (transition.Next == WriteBoundaryStage.Acting && running.Capture is not null &&

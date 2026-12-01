@@ -1426,6 +1426,30 @@ public sealed class ServiceClientPipeTests
         var (mint, _) = await agent.CallAsync(ServiceGrants.ToolName, new { service = registration.Name, effects = "edits-open-document" });
         var token = mint["grant"]!.GetValue<string>();
         var request = CreateSubmission(token);
+        foreach (var (capability, declaration, reason) in new (string, Action<JsonObject>, string)[]
+        {
+            ("preferences", input => input["params"] = new JsonObject
+            {
+                ["preferences"] = new JsonArray(AgentWriteRequest.InputDimensionToggle),
+            }, "lacks journaled preferences"),
+            ("batch", input => input["batch"] = true, "lacks journaled batch support"),
+        })
+        {
+            var input = JsonNode.Parse(request.Input.GetRawText())!.AsObject();
+            declaration(input);
+            var refused = await RequestAsync(service, request with
+            {
+                RequestKey = $"create-with-{capability}",
+                Input = JsonSerializer.SerializeToElement(input),
+            }, Ct);
+            using var refusalDeadline = Deadline(Ct);
+            var refusedId = JobId.Parse(refused.GetProperty("id").GetString()!);
+            var outcome = await ServiceOutcome(service, refusedId, refusalDeadline.Token);
+            Assert.Equal("preflight_failed", outcome.GetProperty("error").GetProperty("code").GetString());
+            Assert.Contains(reason, outcome.GetRawText(), StringComparison.Ordinal);
+            Assert.False(outcome.GetProperty("actDispatched").GetBoolean());
+        }
+
         var submitted = await RequestAsync(service, request, Ct);
         var change = submitted.GetProperty("changeId").GetString()!;
         var id = submitted.GetProperty("id").GetString()!;

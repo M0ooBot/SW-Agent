@@ -5,7 +5,7 @@ records the user's decisions of that day, including the answers listed near the 
 [SPEC/05 §§8–9](05-phaseE-writes-and-clients.md) and [DESIGN §6.2](../docs/DESIGN.md#service-clients), on
 [agent-directed writes](06-agent-directed-writes.md), and on the [two-client interface](../docs/concurrent-clients.md).
 
-**Qualification update (2026-11-30).** The user approved SolidWorks 2026 SP1.1 (`34.1.1`) for this implementation's 2026 acceptance runs. Where the acceptance cases below call for `34.0.0`, run them on `34.1.1` and record the actual revision alongside the 2024 SP5 (`32.5.0`) result.
+**Qualification update (2026-11-30).** The original extension acceptance used SolidWorks 2026 SP1.1 (`34.1.1`) for its 2026 runs and 2024 SP5 (`32.5.0`) for its 2024 runs. For SPEC/10 integration reruns, use and record the exact installed revision. Prior SP0 evidence covers isolated part creation. On SP0, the revision policy admits assembly creation, live assembly edits and first-save sets when the worker supports them. Their `sw_status` qualification state is `unverified-revision` until SP0 has evidence for each route.
 
 **Implementation status (2026-12-01).** The service grant, worker library, package lifecycle, routed front end, per-session catalogue and attribution are implemented. The production user worker advertises assembly creation, multi-file first save and live assembly edit. All 14 live-assembly matrix cases passed on both accepted revisions. Existing suppressed and virtual parts have separate installed checks. An active SOLIDWORKS CAM add-in can prompt about data loss while checkpointing a lightweight assembly. The worker requires all lightweight occurrences to be resolved before live editing, including when CAM is inactive. See the [assembly evidence and qualification limits](../docs/spikes/09-assembly-edits.md#installed-x32-qualification) and [Claude Code and Codex client trials](../docs/spikes/09-extension-client-production.md).
 
@@ -608,7 +608,7 @@ The installed-layout Debug bridge and public MCP shim ran against a disposable p
 | 32.5.0 | `c_01M8QV228GM3817EYH8Y6FB39S` | `c_01M8QV2V62R3C68CQEETYFHR0D` |
 | 34.1.1 | `c_01M8QV66DQZFTZXKSW1EY7SKB7` | `c_01M8QV6RSMXVQW5FXEDCY942R6` |
 
-The original driver accepted either starting value for the prompt preference. These historical receipts establish restoration, but the acceptance case also requires a run beginning with the prompt enabled. Both interrupted changes reported a partial outcome. The replacement worker replayed the two journal entries. An independent read found the original values for the dimension toggle and `CommandInProgress`, and the journal was empty. Each interrupted change left its clean, untitled test part visible. The reproducible driver is [tools/e3-created-part-settings.py](../tools/e3-created-part-settings.py). These runs cover the isolated part-creation route.
+The original driver accepted either starting value for the prompt preference. These historical receipts establish restoration, but the acceptance case also requires a run beginning with the prompt enabled. Both interrupted changes reported a partial outcome. The replacement worker replayed the two journal entries. An independent read found the original values for the dimension toggle and `CommandInProgress`, and the journal was empty. Each interrupted change left its clean, untitled test part visible. [Runner used for these receipts](https://github.com/M0ooBot/SW-Agent/blob/068ed727e3ac987d8b291d4ba32e1f73c9025feb/tools/e3-created-part-settings.py). These runs cover the isolated part-creation route. The parallel X3.4 implementation ran separate [25 mm, exception and deadline cases](../docs/spikes/phaseE-created-part-preferences.md) on 32.5.0 and 34.0.0 before integration.
 
 The December 1 isolated-part reruns explicitly enabled the input prompt and read it back before submission. Each run created the 30 mm dimension with the prompt disabled inside the scope. The setting returned to true after creation and again after an intentional worker interruption. The fixture then restored the initial application setting of false.
 
@@ -616,6 +616,15 @@ The December 1 isolated-part reruns explicitly enabled the input prompt and read
 |---|---|---|---|
 | 32.5.0 | `c_01M8RV650B37DKN4SDT6NDB6TP` | `c_01M8RV6HMAMADAF1BTGA28AB7W` | `part-2024-2610436bd563.json` |
 | 34.1.1 | `c_01M8RV2RH0WD595EX7EP2E1ES5` | `c_01M8RV330V4J7J7E6PYANJBQEF` | `part-2026-e888c9d1761b.json` |
+
+For the integrated acceptance, run [the settings driver](../tools/e3-created-part-settings.py) on both installed
+revisions. Use a fresh empty disposable SolidWorks process pinned by PID and .NET UTC start ticks for each run.
+The driver takes the Windows-local Debug app directory and an unused JSON evidence path as WSL paths, plus
+`--revision`, `--approval-helper` pointing to the Windows-local copy of `tools/approve-dev-write.ps1`, and
+`--disposable`. Run it in default mode for creation, negative declarations, exception restoration and exact
+worker interruption. Run it again with `--deadline` for the product deadline and journal replay, and with
+`--live-part` for live edits. Use [the assembly edit driver](../tools/e3-assembly-live-edit.py) with
+`--settings-only` for the assembly route. Interruption runs identify the retained fixture in their receipts.
 
 ### Windows evidence for X3.4 live part edits
 
@@ -677,8 +686,8 @@ dialog below.
   "version": "0.4.0",
   "publisher": { "name": "…", "github": "…" },
   "description": "Build, place, mesh and check gears as parametric SolidWorks parts.",
-  "requires": { "extensionApi": 1, "swAgent": ">=0.2.0", "kit": ">=1.0.0" },
-  "verifiedOn": ["32.5.0", "34.0.0"],
+  "requires": { "extensionApi": 1, "swAgent": ">=0.2.0", "kit": ">=0.9.0" },
+  "verifiedOn": ["32.5.0", "34.1.1"],
   "toolPrefix": "gear_",
   "worker": {
     "assembly": "worker/GearGenerator.Worker.dll",

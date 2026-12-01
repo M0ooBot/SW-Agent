@@ -12,7 +12,8 @@ namespace SwAgent.Bridge.Mcp;
 internal sealed record AgentWriteArguments(string Code, string Purpose, string Effect, string[] Targets,
     string? OutputFolder, JsonObject Parameters, string? NewDocument, string Configuration, string RecoveryPolicy,
     int TimeoutMinutes,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ExpectedState = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ExpectedState = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Batch = null)
 {
     public const string Contract = "agent-v1";
     public const string DescribeTool = "sw_describe_document";
@@ -65,10 +66,11 @@ internal sealed record AgentWriteArguments(string Code, string Purpose, string E
                 _ => throw new ArgumentException($"Parameter '{field.Name}' must be a string, boolean, finite number, string array, or null."),
             });
         }
-        if (effect == "edits-open-document")
-            _ = AgentWriteRequest.DeclaresInputDimensionToggle(parameters);
+        AgentWriteRequest.ValidatePreferences(parameters, effect);
+        bool? batch = args.Has("batch") ? args.Bool("batch", false) : null;
+        AgentWriteRequest.ValidateBatch(batch, effect, create);
         return new(code, purpose, effect, targets, folder, parameters, create, configuration,
-            args.String("recoveryPolicy")!, args.Int("timeoutMinutes", 10), expectedState);
+            args.String("recoveryPolicy")!, args.Int("timeoutMinutes", 10), expectedState, batch);
     }
 
     public static string Target(string target, CallerInfo caller)
@@ -90,7 +92,7 @@ internal sealed record AgentWriteArguments(string Code, string Purpose, string E
 
     public AgentWriteRequest ForWorker(InstanceRef instance, string generation) =>
         new(instance, Code, Effect, Targets, OutputFolder, Parameters, NewDocument,
-            Configuration == "restore" ? null : Configuration, RecoveryPolicy, Purpose, generation, ExpectedState);
+            Configuration == "restore" ? null : Configuration, RecoveryPolicy, Purpose, generation, ExpectedState, Batch: Batch);
 
     public ChangeRequestBinding? BindKey(string? key)
     {

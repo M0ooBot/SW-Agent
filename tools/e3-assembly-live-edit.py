@@ -218,10 +218,11 @@ def qualify(args, report):
                     "The complete result is inconsistent with its public reply.")
             return full
 
-        def write(label, code, *, extra_targets=(), **params):
+        def write(label, code, *, extra_targets=(), batch_requested=False, **params):
             reply = tool("sw_run_snippet", code=code, purpose=label, effects="edits-open-document",
                          targets=[assembly, *extra_targets], writeContract="agent-v1", recoveryPolicy="agent-managed",
-                         params=params, requestKey=uuid4().hex, deadline=monotonic() + 110)
+                         params=params, requestKey=uuid4().hex, deadline=monotonic() + 110,
+                         **({"batch": True} if batch_requested else {}))
             reply = full_reply(label, reply)
             report[label] = reply
             return reply
@@ -266,17 +267,27 @@ def qualify(args, report):
                 return dict(preference=toggled["value"]["old"], preferenceId=preference_id,
                             command=command_state["value"]["old"])
 
+            status = report["assemblySettingsStatus"] = tool("sw_status")
+            require(preference in status["writeCapabilities"]["liveAssemblyEdit"]["preferences"], status)
             original = stack.enter_context(helpers["dimension_prompt_fixture"](tool, read_settings, report, root, args))
+            bare = write("assemblyWithoutToggle", helpers["FLAGS_CHECK"], batch_requested=True)
+            helpers["require_unchanged_flags"](bare, original)
             code = helpers["DIMENSION_SKETCH"].replace("(PartDoc)doc", "(AssemblyDoc)doc")
-            settings = write("normalAssemblySettings", code, preferences=[preference])
+            settings = write("normalAssemblySettings", code, preferences=[preference], batch_requested=True)
             require(settings.get("ok") and read_settings() == original, settings)
             helpers["check_dimension"](settings["result"], original)
 
-            def edit(code, purpose, *, preferences=None, request_key=None, deadline=None):
+            def edit(code, purpose, *, preferences=None, batch_requested=False, request_key=None, deadline=None):
                 return tool("sw_run_snippet", code=code, purpose=purpose, effects="edits-open-document",
                             targets=[assembly], writeContract="agent-v1", recoveryPolicy="agent-managed",
                             params={"preferences": preferences or []}, requestKey=request_key or uuid4().hex,
-                            deadline=deadline)
+                            deadline=deadline, **({"batch": True} if batch_requested else {}))
+
+            duplicate = report["assemblyDuplicatePreference"] = edit(
+                "ctx.SetResult(true);", "Refuse duplicate declarations on a disposable assembly",
+                preferences=[preference, preference])
+            require(not duplicate.get("ok") and duplicate.get("error", {}).get("code") == "invalid_argument"
+                    and duplicate.get("actDispatched") is not True, duplicate)
 
             def ready():
                 limit = monotonic() + 45
@@ -445,7 +456,7 @@ def main():
     parser.add_argument("pid", type=int)
     parser.add_argument("utc_start_ticks", type=int)
     parser.add_argument("evidence", type=Path)
-    parser.add_argument("--revision", choices=["32.5.0", "34.1.1"], required=True)
+    parser.add_argument("--revision", required=True)
     parser.add_argument("--assembly", required=True, type=Path)
     parser.add_argument("--approval-helper", required=True, type=Path)
     parser.add_argument("--allow-unavailable-input-desktop", action="store_true")

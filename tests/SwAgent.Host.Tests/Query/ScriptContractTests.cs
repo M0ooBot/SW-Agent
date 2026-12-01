@@ -69,6 +69,21 @@ public sealed class ScriptContractTests
     }
 
     [Fact]
+    public async Task A_created_part_batch_snippet_compiles_and_requires_the_worker_grant()
+    {
+        using var cache = new QueryCache(Queries.Compiler);
+        var cancel = TestContext.Current.CancellationToken;
+        using var script = cache.GetOrCompileScript("using (Kit.Batch(ctx.Document!)) { }", cancel);
+        Assert.True(script.Succeeded, script.Error?.Message);
+        await InSta(() =>
+        {
+            var error = Assert.Throws<InvalidOperationException>(() =>
+                script.Query.ExecuteScript(new FakeKitRuntime(cancel: cancel), Context(cancel, StandIn.Create<ModelDoc2>())));
+            Assert.Contains("no model batch grant", error.Message, StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
     public async Task The_closed_export_snippet_compiles_but_a_read_context_has_no_export_grant()
     {
         using var cache = new QueryCache(Queries.Compiler);

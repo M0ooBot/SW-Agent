@@ -94,7 +94,7 @@
             "type": "string"
           },
           "params": {
-            "description": "Named primitive values or string arrays. Reserved names are targets, output, fileName, fileNames, overwrite, discardUnsaved, stepProtocol, preferences, preserveExisting, mayChange, expectNoNetChange, and transformTolerance. For agent-v1 part creation and live part edits, declare planned Kit.Prefs.With toggles in preferences as an array of exact enum names. The supported toggle is swInputDimValOnCreate. Use Kit.Batch(ctx.Document!) to set CommandInProgress temporarily and rebuild the approved part once at scope exit.",
+            "description": "Named primitive values or string arrays. Reserved names are targets, output, fileName, fileNames, overwrite, discardUnsaved, stepProtocol, preferences, preserveExisting, mayChange, expectNoNetChange, and transformTolerance. For agent-v1 in-memory edits, declare planned Kit.Prefs.With toggles in preferences as an array of distinct exact enum names. The supported toggle is swInputDimValOnCreate. When sw_status.writeCapabilities advertises batch for the route, use Kit.Batch(ctx.Document!) to set CommandInProgress temporarily and rebuild the approved document once at scope exit.",
             "type": "object"
           },
           "newDocument": {
@@ -117,6 +117,10 @@
             "description": "Required with agent-v1. Use agent-managed when the user authorizes its applicable recovery guarantee. Use verified-only when verified reversal is required.",
             "type": "string",
             "enum": ["agent-managed", "verified-only"]
+          },
+          "batch": {
+            "description": "Set true when an agent-v1 in-memory edit requires Kit.Batch(ctx.Document). The worker must advertise batch support for the route.",
+            "type": "boolean"
           },
           "expectedState": {
             "description": "Optional observation.stateToken from sw_query for the single live target of an agent-v1 write. If the target state changed or cannot be verified, the write is refused.",

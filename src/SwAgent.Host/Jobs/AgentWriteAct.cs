@@ -219,7 +219,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
                             FileWriteObservation.Arm(openedInputs.Select(input => input.Path), cancel))
                         {
                             monitoredInputs?.CaptureBaseline(cancel);
-                            try { _result["result"] = ExecuteInMemoryEdit(runtime, model, parameters, ui, created); }
+                            try { _result["result"] = ExecuteInMemoryEdit(runtime, model, parameters, ui, created, requireCreatedPart: !createAssembly); }
                             finally
                             {
                                 if (monitoredInputs is not null)
@@ -395,7 +395,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
     }
 
     private JsonNode? ExecuteInMemoryEdit(Runtime runtime, ModelDoc2 model, ScriptParams parameters,
-        UiDocumentScope ui, UiDocument target)
+        UiDocumentScope ui, UiDocument target, bool requireCreatedPart = false)
     {
         const int inputDimensionToggle = (int)swUserPreferenceToggle_e.swInputDimValOnCreate;
         var prefs = new JournaledPreferences(new SldWorksSettings(_app), journal);
@@ -409,7 +409,23 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
                 throw runtime.Reject($"{AgentWriteRequest.InputDimensionToggle} was not declared in params.preferences.");
             if (HasPendingToggle())
                 throw runtime.Reject($"{AgentWriteRequest.InputDimensionToggle} already has an active or unrestored journal entry.");
-            prefs.With(type, id, value, action, cancel);
+            try
+            {
+                prefs.With(type, id, value, () =>
+                {
+                    RequireHolding();
+                    action();
+                }, cancel);
+            }
+            finally
+            {
+                if (HasPendingToggle())
+                {
+                    runtime.Deny();
+                    report(new("preferenceUnrestored", AgentWriteRequest.InputDimensionToggle,
+                        "The original application preference is retained in the worker journal for replay."));
+                }
+            }
         };
 
         JournaledPartBatch? batch = null;
@@ -418,7 +434,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
         runtime.Batch = document =>
         {
             RequireHolding();
-            if (ui.Identify(document) != target)
+            if ((requireCreatedPart && !ReferenceEquals(document, model)) || ui.Identify(document) != target)
                 throw runtime.Reject("The batch requires the exact part supplied through ctx.Document.");
             if (batchStarted)
                 throw runtime.Reject("The approved model supports one batch.");
@@ -458,7 +474,8 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
             // while restoring after cancellation, when checking the cancellation token would skip cleanup.
             var matches = ui.Inventory(_app).Where(document =>
                 document.Identity == target.Identity).ToArray();
-            if (matches is not [var match] || match != target || !model.Visible)
+            if (matches is not [var match] || match != target || !model.Visible ||
+                (requireCreatedPart && ui.Active(_app) != target))
                 throw runtime.Reject("The approved part is no longer the exact visible document held by this batch.");
         }
     }
@@ -564,8 +581,10 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
             (AssemblyMotion ?? throw Reject("The route does not grant assembly motion observations."))(document);
         internal IOException Reject(string reason)
         {
-            Denied = true;
+            Deny();
             return new(reason);
         }
+
+        internal void Deny() => Denied = true;
     }
 }

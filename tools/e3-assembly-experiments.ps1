@@ -2,6 +2,7 @@
 param(
     [Parameter(Mandatory)][ValidateSet('2024','2026')][string]$Year,
     [string]$Cases,
+    [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+$')][string]$Revision,
     [string]$FixturePath,
     [string]$CheckpointReceipt,
     [switch]$PreloadCheckpointParts,
@@ -35,7 +36,11 @@ if (-not $Cases) { $Cases = if ($Year -eq '2024') { '6' } else { '1,2,3,4,5,6,7'
 if ($Cases -notmatch '^[1-8](,[1-8])*$') { throw "Invalid case list: $Cases" }
 if (-not (Test-Path -LiteralPath $SpikeExe -PathType Leaf)) { throw "Build the spike first: $SpikeExe" }
 
-$expected = @{ '2024' = '32.5.0'; '2026' = '34.1.1' }[$Year]
+$historicalRevision = @{ '2024' = '32.5.0'; '2026' = '34.1.1' }[$Year]
+$expected = if ($Revision) { $Revision } else { $historicalRevision }
+if ($expected.Split('.')[0] -ne $historicalRevision.Split('.')[0]) {
+    throw "Revision $expected does not identify SolidWorks $Year."
+}
 $registered = Get-ItemPropertyValue -LiteralPath "HKLM:\SOFTWARE\SolidWorks\SOLIDWORKS $Year\Setup" -Name 'SolidWorks Folder'
 $image = Join-Path $registered 'SLDWORKS.exe'
 $version = (Get-Item -LiteralPath $image).VersionInfo
@@ -155,6 +160,7 @@ $oldRoot = $env:SWAGENT_SPIKES_ROOT
 $env:SWAGENT_SPIKES_ROOT = $data
 try {
     $options = @($Year,$Cases)
+    if ($Revision) { $options = @('--revision',$expected) + $options }
     if ($RunBeside) { $options = @('--run-beside',$RunBeside) + $options }
     if ($CheckpointReceipt) {
         if ($PreloadCheckpointParts) { $options = @('--preload-checkpoint-parts') + $options }

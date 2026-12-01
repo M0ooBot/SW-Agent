@@ -34,6 +34,25 @@ Apply the existing effect vocabulary. `edits-open-document` permits a declared l
 
 Example sequence for a direct live edit: call `sw_status`, then call `sw_describe_document` for an explicitly named live target and receive `{documentRef, stamp, dirty}`. Submit `sw_run_snippet` with `effects: "edits-open-document"` and the returned reference in `targets` alongside the negotiated contract and policy. The worker independently checks the target and captures any mandatory checkpoint in the reserved change. Fetch `sw_change(id)` for `{outcome, recoveryPolicy, checkpointId, recoveryGuarantee, artifacts}` and re-inspect the returned document reference. The observation stamp is evidence for agent inspection. The bridge rechecks live identity and scope for admission and after approval. For an edit derived from a measurement, use the optional observation token described in the [two-client interface](../docs/concurrent-clients.md).
 
+For isolated part creation and live part and assembly edits under `agent-v1`, the corresponding
+`sw_status.writeCapabilities` entry lists the application toggles supported by the attached worker. To suppress the value dialog during
+`AddDimension2`, declare `params.preferences: ["swInputDimValOnCreate"]` and wrap dimension creation in
+`Kit.Prefs.With(swUserPreferenceToggle_e.swInputDimValOnCreate, false, () => { /* add dimensions */ });`.
+Preflight and the plan bind the exact declaration. The worker verifies the temporary value before running
+the callback, verifies restoration on exit, and durably journals the original for replay if interrupted.
+Declare each preference name at most once. The STEP export preference continues to use `params.stepProtocol`.
+
+When `sw_status.writeCapabilities.isolatedPartCreation.batch` is true, the attached worker accepts
+`using (Kit.Batch(ctx.Document!)) { /* build the part */ }` on the isolated `agent-v1` creation route.
+Live edit and isolated assembly creation routes also list their batch support. Set the optional top-level
+`batch: true` on an `agent-v1` in-memory edit that requires a journaled batch. The bridge checks worker support
+at admission and again before acting, and the approved plan binds the declaration. Existing snippets can
+continue to use the overload without declaring intent. Use the batch with the target document and dispose it
+before the snippet returns. An isolated creation batch requires the worker-created part to stay active. The scope journals
+`CommandInProgress` before changing it, checks the part's rebuild once on disposal, and verifies that
+the original flag was restored. The worker replays an interrupted flag restoration when it reattaches.
+This overload manages the command flag and leaves document-local graphics settings alone.
+
 ## 3. Approval, evidence, and recovery
 
 For negotiated writes, an explicitly authorized in-memory edit to a named document, or creation and editing of a new study document, proceeds without a separate tray prompt when it preserves prior user work and no Phase E confirmation trigger applies. Dirty state requires capturing the unsaved baseline. If the plan would discard existing unsaved work, identify that loss and require confirmation before acting. First save requires tray confirmation even for a vacant destination. An occupied first-save destination also requires an explicit overwrite request. Approval covers the declared operation sequence.
@@ -67,6 +86,12 @@ Use the installed Windows MCP path, actual SolidWorks versions, disposable fixtu
 Roll out by introducing additive capability and diagnostic reporting, wiring general admission to the existing gate, and qualifying native creation/save and export mechanisms with the release cases above. Keep existing safe routes available as the general path takes over their admission. Record unsupported prerequisites before release and resolve the acceptance blockers for #5 and #6. The [two-client interface](../docs/concurrent-clients.md) extends this contract with queue receipts and optional measurement preconditions. The existing ownership and revalidation rules continue to apply. [Issue #2](https://github.com/M0ooBot/SW-Agent/issues/2)
 
 ### Windows qualification results
+
+The historical isolated-part preference and batch tests exercised dimensioning, refusal, scope restoration
+and recovery after a worker deadline on SolidWorks 2024 SP5 and 2026 SP0. The extension implementation
+separately recorded isolated creation and live edit results on 2024 SP5 and 2026 SP1.1.
+[Creation, exception and deadline evidence](../docs/spikes/phaseE-created-part-preferences.md)
+[Extension implementation evidence](09-extensions.md#windows-evidence-for-x34-isolated-part-creation)
 
 The following tests used the Windows MCP shim, bridge, worker and licensed SolidWorks processes dedicated to disposable models. The named development installation included the published bridge and worker and the native AOT shim. The approval driver clicked the actual tray dialogs for the displayed change and destination.
 

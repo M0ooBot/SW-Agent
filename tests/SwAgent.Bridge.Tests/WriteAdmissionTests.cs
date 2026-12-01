@@ -788,6 +788,95 @@ public sealed class WriteAdmissionTests
         Assert.Equal(boundaryState == "unavailable", boundary["unmetPrerequisite"] is not null);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task An_in_memory_preference_requires_an_attachment_that_can_restore_it(bool create)
+    {
+        await using var bridge = await Ready(AgentSetup("live-ok"));
+        await using var client = await bridge.ConnectAsync();
+        var (status, _) = await client.CallAsync("sw_status");
+        var boundary = status["writeCapabilities"]![create ? "isolatedPartCreation" : "liveEdit"]!;
+        Assert.Equal("conditional", boundary["state"]!.GetValue<string>());
+        Assert.Empty(boundary["preferences"]!.AsArray());
+
+        var (answer, isError) = await client.CallAsync("sw_run_snippet", new
+        {
+            code = "ctx.SetResult(1);",
+            purpose = "Edit an in-memory part with an application preference.",
+            effects = "edits-open-document",
+            newDocument = create ? "part" : null,
+            targets = create ? null : LiveTargets,
+            writeContract = "agent-v1",
+            recoveryPolicy = "agent-managed",
+            @params = new { preferences = InputDimensionPreferences },
+        });
+
+        Assert.True(isError);
+        Assert.Equal("preflight_failed", Code(answer));
+        Assert.False(answer["actDispatched"]!.GetValue<bool>());
+        Assert.Contains("lacks journaled preferences",
+            answer["diagnostic"]!["failingPrerequisite"]!.GetValue<string>(), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("live-ok", "lacks journaled batch support")]
+    [InlineData("lost-batch-intent", "does not match the submitted request")]
+    public async Task A_declared_batch_is_refused_before_act_when_unsupported_or_missing_from_the_plan(string mode, string reason)
+    {
+        await using var bridge = await Ready(AgentSetup(mode));
+        await using var client = await bridge.ConnectAsync();
+        var (result, _) = await client.CallAsync("sw_run_snippet", new
+        {
+            code = "using (Kit.Batch(ctx.Document!)) { }",
+            purpose = "Create a part with a journaled batch.",
+            effects = "edits-open-document",
+            newDocument = "part",
+            writeContract = "agent-v1",
+            recoveryPolicy = "agent-managed",
+            batch = true,
+        });
+        if (result["pending"] is not null)
+            result = await PollFinal(client, result["id"]!.GetValue<string>());
+        Assert.Equal("preflight_failed", Code(result));
+        Assert.False(result["actDispatched"]!.GetValue<bool>());
+        Assert.Contains(reason, result.ToJsonString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_live_assembly_edit_binds_its_preference_and_batch_to_the_approved_plan()
+    {
+        var setup = AgentSetup("live-assembly-features");
+        await using var bridge = await Ready(setup with
+        {
+            WorkerArgs = [.. setup.WorkerArgs, "--fake-revision", "32.5.0"],
+        });
+        await using var client = await bridge.ConnectAsync();
+        var (status, _) = await client.CallAsync("sw_status");
+        var boundary = status["writeCapabilities"]!["liveAssemblyEdit"]!;
+        Assert.True(boundary["batch"]!.GetValue<bool>());
+        Assert.Equal(AgentWriteRequest.InputDimensionToggle, Assert.Single(boundary["preferences"]!.AsArray())!.GetValue<string>());
+
+        var (result, _) = await client.CallAsync("sw_run_snippet", new
+        {
+            code = "using (Kit.Batch(ctx.Document!)) { }",
+            purpose = "Edit the open assembly with journaled settings.",
+            effects = "edits-open-document",
+            targets = LiveAssemblyTargets,
+            writeContract = "agent-v1",
+            recoveryPolicy = "agent-managed",
+            @params = new { preferences = InputDimensionPreferences },
+            batch = true,
+        });
+        if (result["pending"] is not null)
+            result = await PollFinal(client, result["id"]!.GetValue<string>());
+        Assert.Equal("success", result["outcome"]!.GetValue<string>());
+        var approved = AgentWriteActRequest.Parse(Assert.Single(bridge.Host.Changes.Recent(10)).Approval!.Value);
+        Assert.Equal(AgentWritePlan.LiveAssemblyEdit, approved.Plan.Route);
+        Assert.True(approved.Plan.Request.RequiresInMemoryPreferences);
+        Assert.True(approved.Plan.Request.Batch == true);
+    }
+
     [Fact]
     public async Task Status_discovers_qualified_release_part_creation_without_legacy_debug_capability()
     {
@@ -800,6 +889,27 @@ public sealed class WriteAdmissionTests
         Assert.Equal("none", supported["approvalPolicy"]!.GetValue<string>());
         Assert.Equal("tray-confirmation", supported["legacyApprovalPolicy"]!.GetValue<string>());
         Assert.Equal("retain-artifacts", supported["recoveryGuarantee"]!.GetValue<string>());
+    }
+
+    [Theory]
+    [InlineData("live-ok", false)]
+    [InlineData("in-memory-edit-features", true)]
+    public async Task Status_reports_supported_in_memory_edit_features(string mode, bool supported)
+    {
+        await using var bridge = await Ready(AgentSetup(mode));
+        await using var client = await bridge.ConnectAsync();
+        var (status, _) = await client.CallAsync("sw_status");
+        foreach (var route in InMemoryPartRoutes)
+        {
+            var boundary = status["writeCapabilities"]![route]!;
+            Assert.Equal("conditional", boundary["state"]!.GetValue<string>());
+            Assert.Equal(supported, boundary["batch"]!.GetValue<bool>());
+            var preferences = boundary["preferences"]!.AsArray();
+            if (supported)
+                Assert.Equal(AgentWriteRequest.InputDimensionToggle, Assert.Single(preferences)!.GetValue<string>());
+            else
+                Assert.Empty(preferences);
+        }
     }
 
     [Theory]
@@ -1198,6 +1308,9 @@ public sealed class WriteAdmissionTests
     };
 
     private static readonly string[] LiveTargets = ["doc:Part1"];
+    private static readonly string[] LiveAssemblyTargets = ["doc:Fixture"];
+    private static readonly string[] InputDimensionPreferences = [AgentWriteRequest.InputDimensionToggle];
+    private static readonly string[] InMemoryPartRoutes = ["isolatedPartCreation", "liveEdit"];
     private static readonly string[] SavedTargets = [@"C:\Work\fixture.SLDPRT"];
 
     private static object LiveEdit() => new

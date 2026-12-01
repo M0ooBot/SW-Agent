@@ -15,12 +15,37 @@ public sealed record AgentWriteRequest(InstanceRef Instance, string Code, string
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ExpectedState = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ExtensionInvocation? Extension = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ExtensionBinding = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? OwnerSessionId = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? OwnerSessionId = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Batch = null)
 {
     /// <summary>Worker handshake capability.</summary>
     public const string Capability = "agent-directed-writes-v1";
     /// <summary>Worker support for attaching a live document observation to queries and writes.</summary>
     public const string StatePreconditionCapability = "document-state-preconditions-v1";
+    /// <summary>Worker support for a journaled batch on the approved in-memory model.</summary>
+    public const string CreatedPartBatchCapability = "created-part-batch-v1";
+    /// <summary>Worker support for journaled application toggles during in-memory edits.</summary>
+    public const string CreatedPartPreferencesCapability = "created-part-preferences-v1";
+    /// <summary>Validate the reserved preference declaration before it is bound to a write.</summary>
+    public static void ValidatePreferences(JsonObject parameters, string effect)
+    {
+        if (effect == "edits-open-document")
+            _ = DeclaresInputDimensionToggle(parameters);
+        else if (parameters.ContainsKey("preferences"))
+            throw new ArgumentException("params.preferences requires an agent-v1 in-memory edit.");
+    }
+
+    /// <summary>Validate optional batch intent against the supported in-memory routes.</summary>
+    public static void ValidateBatch(bool? batch, string effect, string? newDocument)
+    {
+        if (batch is not null && (effect != "edits-open-document" || newDocument is not (null or "part" or "assembly")))
+            throw new ArgumentException("batch is available for agent-v1 live edits and isolated part or assembly creation.");
+    }
+
+    /// <summary>Whether the validated request needs the journaled preference capability.</summary>
+    [JsonIgnore]
+    public bool RequiresInMemoryPreferences => Params["preferences"] is JsonArray { Count: > 0 };
+
     /// <summary>Maximum length of an opaque state token.</summary>
     public const int MaxStateTokenLength = 256;
     /// <summary>Private preflight worker tool.</summary>
@@ -34,9 +59,9 @@ public sealed record AgentWriteRequest(InstanceRef Instance, string Code, string
     {
         if (!parameters.TryGetPropertyValue("preferences", out var declaration))
             return false;
-        if (declaration is not JsonArray names || names.Any(name =>
+        if (declaration is not JsonArray names || names.Count > 1 || names.Any(name =>
                 name is not JsonValue value || !value.TryGetValue<string>(out var text) || text != InputDimensionToggle))
-            throw new ArgumentException($"params.preferences must be a string array of supported toggle names. In-memory edits support {InputDimensionToggle}.");
+            throw new ArgumentException($"params.preferences must be a string array of distinct supported toggle names. In-memory edits support {InputDimensionToggle}.");
         return names.Count != 0;
     }
 
@@ -74,8 +99,8 @@ public sealed record AgentWriteRequest(InstanceRef Instance, string Code, string
             ActiveConfiguration is { } configuration && (NewDocument is not null || configuration.Length > 512 ||
                 string.IsNullOrWhiteSpace(configuration) || configuration.Any(char.IsControl)))
             throw new ArgumentException("Invalid negotiated write scope, code, or recovery policy.");
-        if (Effect == "edits-open-document")
-            _ = DeclaresInputDimensionToggle(Params);
+        ValidatePreferences(Params, Effect);
+        ValidateBatch(Batch, Effect, NewDocument);
     }
 }
 
@@ -145,6 +170,10 @@ public sealed record AgentWriteActRequest(string ChangeId, string OwnerSessionId
         var request = payload.Deserialize(IpcJsonContext.Default.AgentWriteActRequest)
             ?? throw new ArgumentException("An agent write dispatch is required.", nameof(payload));
         request.Plan.Request.Validate();
+        if (request.Plan.Request.Batch is not null &&
+            request.Plan.Route is not (AgentWritePlan.CreatePart or AgentWritePlan.CreateAssembly or
+                AgentWritePlan.LiveEdit or AgentWritePlan.LiveAssemblyEdit))
+            throw new ArgumentException("The approved route does not support batch intent.", nameof(payload));
         request.Extension?.Validate();
         if (request.Plan.Request.Extension is not null ||
             !string.Equals(request.Extension?.ApprovalBinding(), request.Plan.Request.ExtensionBinding, StringComparison.Ordinal))

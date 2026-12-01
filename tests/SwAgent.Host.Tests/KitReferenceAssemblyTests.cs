@@ -3,6 +3,7 @@ using System.Xml.Linq;
 using Basic.Reference.Assemblies;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using Xunit;
 
@@ -43,9 +44,7 @@ public sealed class KitReferenceAssemblyTests
     [Fact]
     public void Query_compiles_against_kit_reference_assembly_alone()
     {
-        var kitRef = typeof(KitReferenceAssemblyTests).Assembly
-            .GetCustomAttributes<AssemblyMetadataAttribute>()
-            .Single(a => a.Key == "KitReferenceAssembly").Value!;
+        var kitRef = KitReferencePath();
         Assert.Contains($"{Path.DirectorySeparatorChar}ref{Path.DirectorySeparatorChar}", kitRef, StringComparison.OrdinalIgnoreCase);
 
         var compilation = CSharpCompilation.Create(
@@ -59,6 +58,33 @@ public sealed class KitReferenceAssemblyTests
         var errors = result.Diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).Select(d => d.ToString()).ToList();
         Assert.Empty(errors);
         Assert.True(result.Success);
+    }
+
+    [Fact]
+    public void The_reference_assembly_exports_a_batch_for_the_created_document()
+    {
+        const string code = """
+            using SwAgent;
+
+            public static class Snippet
+            {
+                public static void Run(ScriptContext ctx)
+                {
+                    using (Kit.Batch(ctx.Document!)) { }
+                }
+            }
+            """;
+        var cancel = TestContext.Current.CancellationToken;
+        var compilation = CSharpCompilation.Create(
+            "snippet",
+            [CSharpSyntaxTree.ParseText(code, cancellationToken: cancel)],
+            [.. Net100.References.All, MetadataReference.CreateFromFile(KitReferencePath()),
+                MetadataReference.CreateFromFile(typeof(ModelDoc2).Assembly.Location)],
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
+
+        Assert.Empty(compilation.GetDiagnostics(cancel).Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error));
+        const string member = "M:SwAgent.Kit.Batch(SolidWorks.Interop.sldworks.ModelDoc2)";
+        Assert.Single(KitReferenceMembers(), element => (string?)element.Attribute("name") == member);
     }
 
     [Theory]
@@ -113,6 +139,9 @@ public sealed class KitReferenceAssemblyTests
         using var input = File.OpenRead(Path.ChangeExtension(typeof(Kit).Assembly.Location, ".xml"));
         return XDocument.Load(input).Descendants("member");
     }
+
+    private static string KitReferencePath() => typeof(KitReferenceAssemblyTests).Assembly
+        .GetCustomAttributes<AssemblyMetadataAttribute>().Single(a => a.Key == "KitReferenceAssembly").Value!;
 
     private static string? LinkedEntry(XElement member) => (string?)member.Element("entry")?.Attribute("id");
 }

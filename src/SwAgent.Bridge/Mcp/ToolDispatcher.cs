@@ -100,7 +100,7 @@ internal sealed class ToolDispatcher(DispatcherServices services)
     private const int DefaultQueryTimeoutSeconds = 30;
 
     // The sw_run_snippet arguments that make a call a negotiated (agent-v1) write.
-    private static readonly string[] NegotiationArguments = ["writeContract", "recoveryPolicy", "requestKey", "expectedState"];
+    private static readonly string[] NegotiationArguments = ["writeContract", "recoveryPolicy", "requestKey", "expectedState", "batch"];
 
     /// <summary>Answers one tool call.</summary>
     /// <param name="session">The calling session.</param>
@@ -281,6 +281,9 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                         inline, cancellationToken, extension).ConfigureAwait(false);
                     return WriteAnswer(answer, session);
                 }
+                if (args.ObjectValue("params").TryGetProperty("preferences", out _))
+                    return new(ToolResult.Failure(ErrorCode.InvalidArgument,
+                        "params.preferences requires an agent-v1 in-memory edit."));
                 if (args.String("activeConfiguration") != "restore")
                     return new(ToolResult.Failure(ErrorCode.InvalidArgument,
                         "Legacy snippets accept activeConfiguration restore. Use an advertised agent-v1 write to require a named configuration."));

@@ -247,7 +247,7 @@ def main():
     parser.add_argument("digest")
     parser.add_argument("pid",type=int)
     parser.add_argument("ticks",type=int)
-    parser.add_argument("revision", choices=["32.5.0","34.1.1"])
+    parser.add_argument("revision", help="Exact SolidWorks revision expected")
     parser.add_argument("helper",type=Path)
     parser.add_argument("evidence",type=Path)
     parser.add_argument("--approval-screenshots", type=Path)

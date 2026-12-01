@@ -205,6 +205,10 @@ internal static class WriteCapabilityStatus
                 ["nextStep"] = documents ? "Call sw_describe_document for a current identity." : "Check the attachment and worker version in sw_status."
             }
         };
+        AddInMemoryEditFeatures(answer["isolatedPartCreation"]!, creationBlocker is null);
+        AddInMemoryEditFeatures(answer["isolatedAssemblyCreation"]!, assemblyCreation);
+        AddInMemoryEditFeatures(answer["liveEdit"]!, live);
+        AddInMemoryEditFeatures(answer["liveAssemblyEdit"]!, assemblyEdit);
         AddQualification((JsonObject)answer["closedNativeEdit"]!, AgentWritePlan.ClosedEdit, WriteCapabilities.NativeClosedPart,
             WriteCapabilities.NativeClosedPartBatch, WriteCapabilities.NativePartClosure, WriteCapabilities.LoadedAssemblyRestore,
             WriteCapabilities.PackagedNativeClosedPart, WriteCapabilities.PackagedNativeFeature, WriteCapabilities.PackagedNativeUpgrade,
@@ -232,6 +236,13 @@ internal static class WriteCapabilityStatus
             StudyVariantRequest.Capability, StudyVariantRequest.RecoveryCapability);
         ((JsonObject)answer["documentTools"]!)["capabilities"] = Capabilities(WriteCapabilities.DocumentWriteInspection);
         return answer;
+
+        void AddInMemoryEditFeatures(JsonNode boundary, bool available)
+        {
+            boundary["preferences"] = Texts(available &&
+                Supports(snapshot, AgentWriteRequest.CreatedPartPreferencesCapability) ? [AgentWriteRequest.InputDimensionToggle] : []);
+            boundary["batch"] = available && Supports(snapshot, AgentWriteRequest.CreatedPartBatchCapability);
+        }
 
         void AddQualification(JsonObject boundary, string primary, params string[] alternatives)
         {

@@ -503,7 +503,7 @@ def main():
     parser.add_argument("pid", type=int, help="Disposable SolidWorks PID")
     parser.add_argument("utc_start_ticks", type=int, help="Exact SolidWorks generation")
     parser.add_argument("evidence", type=Path, help="New JSON report path")
-    parser.add_argument("--revision", required=True, choices=("32.5.0", "34.1.1"))
+    parser.add_argument("--revision", required=True)
     parser.add_argument("--approval-helper", type=Path, required=True)
     parser.add_argument("--disposable", action="store_true", required=True)
     args = parser.parse_args()

@@ -36,6 +36,8 @@ public static class StepRevisionQualification
     private const string LiveEvidence = "docs/spikes/phaseE-live-part-write.md";
     private const string FirstSaveEvidence = "docs/spikes/phaseE-untitled-first-save.md";
     private const string CreatedEvidence = "docs/spikes/phaseE-created-part.md";
+    private const string X34CreationEvidence = "SPEC/09-extensions.md#windows-evidence-for-x34-isolated-part-creation";
+    private const string X34DeadlineEvidence = "docs/spikes/phaseE-created-part-preferences.md";
     private const string SaveSetEvidence = "docs/spikes/09-assembly-edits.md#installed-multi-file-first-save";
     private const string AssemblyCreationEvidence = "docs/spikes/09-assembly-edits.md#installed-x31-assembly-creation-and-cleanup";
     private const string AssemblyEditEvidence = "docs/spikes/09-assembly-edits.md#installed-x32-qualification";
@@ -109,7 +111,14 @@ public static class StepRevisionQualification
                     "c_01M8R609B6YQ3NPCVZYAKMTVRH", "c_01M8R60MG564Q06860PW8ZN0GV"),
                  Evidence(Sp11, SaveSetEvidence, "c_01M8R6CNHHTV1EEZP82CT9F26Y", "c_01M8R6DJB27KE2R1GW537M9F7S",
                     "c_01M8R6E49WW1CKAWBPKFZFDBS7", "c_01M8R6EECDDSK8XFQYTMFEQD9D")], []),
-            [AgentWritePlan.CreatePart] = AgentOpen(),
+            [AgentWritePlan.CreatePart] = new(true,
+                [Evidence(Sp0, AgentEvidence),
+                 Evidence(Sp0, X34DeadlineEvidence),
+                 Evidence(Sp5, X34DeadlineEvidence),
+                 Evidence(Sp5, X34CreationEvidence, "c_01M8QV228GM3817EYH8Y6FB39S", "c_01M8QV2V62R3C68CQEETYFHR0D",
+                    "c_01M8RV650B37DKN4SDT6NDB6TP", "c_01M8RV6HMAMADAF1BTGA28AB7W"),
+                 Evidence(Sp11, X34CreationEvidence, "c_01M8QV66DQZFTZXKSW1EY7SKB7", "c_01M8QV6RSMXVQW5FXEDCY942R6",
+                    "c_01M8RV2RH0WD595EX7EP2E1ES5", "c_01M8RV330V4J7J7E6PYANJBQEF")], []),
             [AgentWritePlan.CreateAssembly] = new(true,
                 [Evidence(Sp5, AssemblyCreationEvidence, "c_01M8R4HMVQ2Y9GD6RS0RKE50KM",
                     "c_01M8R4J7F852GRA4ET0BQ9KHWJ", "c_01M8R4JPXZHVAG86FF6ST5M9NP"),
@@ -174,7 +183,7 @@ public static class StepRevisionQualification
     public static RevisionDisclosure Describe(string? revision, string capability, bool serviceOpenStep = false)
     {
         var policy = Rows[EffectiveCapability(capability, serviceOpenStep)];
-        var verified = policy.Verified.Select(item => item.Revision).ToArray();
+        var verified = policy.Verified.Select(item => item.Revision).Distinct(StringComparer.Ordinal).ToArray();
         var state = !AllowsCapability(revision, capability, serviceOpenStep) ? "unavailable" :
             !policy.RequiresAttachment ? "revision-independent" :
             verified.Contains(revision, StringComparer.Ordinal) ? "verified" : "unverified-revision";

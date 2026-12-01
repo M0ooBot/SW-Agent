@@ -244,7 +244,19 @@ internal sealed partial class WriteAdmission
         return HasAgentFileCapability(snapshot, expected, snapshot.WorkerGeneration, WriteCapabilities.ClosedStepRecovery);
     }
 
-    // The capability check for an agent-v1 route, shared by preflight results, plan preparation and the act-time recheck.
+    private static (string Capability, string Reason)? MissingInMemoryEditCapability(SupervisorSnapshot snapshot,
+        AgentWriteRequest? request)
+    {
+        if (request?.RequiresInMemoryPreferences == true &&
+            !WriteCapabilityStatus.Supports(snapshot, AgentWriteRequest.CreatedPartPreferencesCapability))
+            return (AgentWriteRequest.CreatedPartPreferencesCapability, "The attached worker lacks journaled preferences for in-memory edits.");
+        if (request?.Batch == true &&
+            !WriteCapabilityStatus.Supports(snapshot, AgentWriteRequest.CreatedPartBatchCapability))
+            return (AgentWriteRequest.CreatedPartBatchCapability, "The attached worker lacks journaled batch support for in-memory edits.");
+        return null;
+    }
+
+    // The route capability check is shared by preflight results, plan preparation and the act-time recheck.
     private static AgentCapabilityRefusal? AgentProtectionFailure(SupervisorSnapshot snapshot, string route)
     {
         var revision = snapshot.Connection?.Revision;

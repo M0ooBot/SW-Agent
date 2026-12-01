@@ -392,7 +392,7 @@ def main():
     parser.add_argument("pid", type=int)
     parser.add_argument("utc_start_ticks", type=int)
     parser.add_argument("evidence", type=Path)
-    parser.add_argument("--revision", required=True, choices=("32.5.0", "34.1.1"))
+    parser.add_argument("--revision", required=True)
     parser.add_argument("--approval-helper", type=Path, required=True)
     parser.add_argument("--disposable", action="store_true", required=True)
     parser.add_argument("--crash-tests", action="store_true", help="Also exercise three worker losses and quarantine.")

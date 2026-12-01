@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Qualify the isolated part settings scopes through a pinned Debug bridge and its installed shim."""
+"""Qualify X3.4 creation and live part edits through a pinned Windows Debug bridge and its MCP shim."""
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from hashlib import sha256
+from math import isclose
 import json
 import os
 from pathlib import Path
@@ -18,7 +19,8 @@ from uuid import uuid4
 TOOLS = Path(__file__).resolve().parent
 POWERSHELL = ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass"]
 PREFERENCE = "swInputDimValOnCreate"
-PREFERENCE_ID = f"(int)swUserPreferenceToggle_e.{PREFERENCE}"
+ENUM = f"swUserPreferenceToggle_e.{PREFERENCE}"
+PREFERENCE_ID = f"(int){ENUM}"
 PREFS_ONLY = f"""
 Kit.Prefs.With(swUserPreferenceToggle_e.{PREFERENCE}, false, () => {{
     ctx.SetResult(ctx.Sw.GetUserPreferenceToggle({PREFERENCE_ID}));
@@ -67,9 +69,105 @@ ctx.SetResult(new {{ commandBefore, commandInside, preferenceBefore, preferenceI
 """
 
 
+FLAGS = f"""new {{
+    prompt = ctx.Sw.GetUserPreferenceToggle((int){ENUM}),
+    batch = ctx.Sw.CommandInProgress
+}}"""
+SCOPED = f"""
+using (Kit.Batch(ctx.Document!))
+{{
+    Kit.Prefs.With({ENUM}, SCOPED_PROMPT, () =>
+    {{
+        if (ctx.Sw.GetUserPreferenceToggle((int){ENUM}) != SCOPED_PROMPT || !ctx.Sw.CommandInProgress)
+            throw new InvalidOperationException("Both X3.4 scopes must take effect before the callback.");
+        CALLBACK
+    }});
+    if (ctx.Sw.GetUserPreferenceToggle((int){ENUM}) != INITIAL_PROMPT || !ctx.Sw.CommandInProgress)
+        throw new InvalidOperationException("Disposing the preference scope must preserve the batch.");
+}}
+"""
+DIMENSION = """
+var sketchManager = model.SketchManager;
+model.ClearSelection2(true);
+var plane = (Feature?)model.FirstFeature();
+while (plane is not null && plane.GetTypeName2() != "RefPlane")
+    plane = (Feature?)plane.GetNextFeature();
+if (plane is null || !plane.Select2(false, 0))
+    throw new InvalidOperationException("The part template has no selectable reference plane.");
+sketchManager.InsertSketch(true);
+try
+{
+    var line = sketchManager.CreateLine(.010, .010, 0, .035, .010, 0);
+    model.ClearSelection2(true);
+    if (line is null || !line.Select4(false, null))
+        throw new InvalidOperationException("Could not select the disposable sketch line.");
+    if (model.AddDimension2(.020, .025, 0) is not DisplayDimension)
+        throw new InvalidOperationException("AddDimension2 did not return a display dimension.");
+}
+finally
+{
+    model.ClearSelection2(true);
+    sketchManager.InsertSketch(true);
+}
+"""
+MEASURE = """
+var sketch = (Feature?)model.FirstFeature();
+while (sketch is not null && sketch.GetTypeName2() != "ProfileFeature")
+    sketch = (Feature?)sketch.GetNextFeature();
+if (sketch is null)
+    throw new InvalidOperationException("The sketch is missing after batch disposal.");
+var display = (DisplayDimension?)sketch.GetFirstDisplayDimension()
+    ?? throw new InvalidOperationException("The sketch has no display dimension.");
+if (sketch.GetNextDisplayDimension(display) is not null)
+    throw new InvalidOperationException("Expected exactly one display dimension.");
+var dimension = (Dimension?)display.GetDimension2(0)
+    ?? throw new InvalidOperationException("The display dimension has no system value.");
+ctx.SetResult(new { metres = dimension.SystemValue, count = 1, state = FLAGS });
+""".replace("FLAGS", FLAGS)
+THROWN = "X34 intentional callback failure"
+FLAGS_CHECK = f"""
+var before = {FLAGS};
+object? inside;
+using (Kit.Batch(ctx.Document!))
+    inside = {FLAGS};
+ctx.SetResult(new {{ before, inside, after = {FLAGS} }});
+"""
+
+
+def scoped(callback, initial_prompt, scoped_prompt):
+    return (SCOPED.replace("CALLBACK", callback)
+            .replace("INITIAL_PROMPT", str(initial_prompt).lower())
+            .replace("SCOPED_PROMPT", str(scoped_prompt).lower()))
+
+
 def require(condition, message):
     if not condition:
         raise RuntimeError(message)
+
+
+@contextmanager
+def follow_through(action, evidence, label):
+    failure = None
+    try:
+        yield
+    except BaseException as error:
+        failure = error
+        evidence[label + "PrimaryError"] = repr(error)
+        raise
+    finally:
+        try:
+            action()
+        except Exception as error:
+            evidence[label + "FinalizationError"] = repr(error)
+            if failure is None:
+                raise
+            failure.add_note(f"{label} also failed during finalization: {error!r}")
+
+
+def owned_artifact_refs(receipt):
+    artifacts = receipt.get("artifacts") or receipt.get("retainedArtifacts", [])
+    return list(dict.fromkeys(item["artifactRef"] for item in artifacts
+                              if item.get("artifactRef", "").startswith("artifact:")))
 
 
 def command(argv, timeout=15):
@@ -93,6 +191,12 @@ def journal_entries(root, pid):
     instances = read_json(journal)["instances"]
     require(all(item["swPid"] == pid for item in instances), "The isolated journal names another CAD process.")
     return [entry for instance in instances for entry in instance["entries"]]
+
+
+def matching_logs(root, component, pattern):
+    return [match for path in (root / "logs").glob(f"{component}-*.log")
+            for line in path.read_text(encoding="utf-8-sig").splitlines()
+            if (match := re.search(pattern, line))]
 
 
 def kill_worker(args, checkpoint, bridge, instance):
@@ -170,10 +274,12 @@ def dimension_prompt_fixture(tool, read_settings, report, root, args):
             marker.unlink()
 
 
-def replay(args, root, report, bridge, ready, read_settings, inventory, edit, original, saved=None, *, route=None, verify_inventory=None):
+def replay(args, root, report, bridge, ready, read_settings, inventory, edit, original, saved=None, *,
+           route=None, verify_inventory=None, use_deadline=False):
     report["phase"] = "worker interruption checkpoint"
     checkpoint = root / "created-part-settings.checkpoint"
     temporary_preference = not original["preference"]
+    marker = "X34 entered both scopes " + uuid4().hex
     code = f"""
 using (Kit.Batch(ctx.Document))
 {{
@@ -187,14 +293,16 @@ using (Kit.Batch(ctx.Document))
             ctx.Sw.GetUserPreferenceToggle({PREFERENCE_ID}).ToString()
         }});
         System.IO.File.Move(path + ".tmp", path);
-        System.Threading.Thread.Sleep(60000);
+        ctx.Log("{marker}");
+        System.Threading.Thread.Sleep({100_000 if use_deadline else 60_000});
     }});
 }}
 """
     request_key = uuid4().hex
     with ThreadPoolExecutor(max_workers=1) as pool:
         pending = pool.submit(edit, code, "Hold both journaled scopes for exact worker interruption",
-                              preferences=[PREFERENCE], request_key=request_key, deadline=monotonic() + 110)
+                              preferences=[PREFERENCE], batch_requested=True, request_key=request_key,
+                              deadline=monotonic() + 110)
         # A cold assembly checkpoint can take longer than a part-only write.
         stop = monotonic() + 75
         while not checkpoint.exists() and not pending.done() and monotonic() < stop:
@@ -208,7 +316,8 @@ using (Kit.Batch(ctx.Document))
                 f"The checkpoint did not measure both changed settings: {observed}")
         report["interruptionCheckpoint"] = observed
         entries = report["interruptionJournal"] = journal_entries(root, args.pid)
-        require(any(entry["kind"] == "preference" and entry["preference"] == original["preferenceId"]
+        require(len(entries) == 2
+                and any(entry["kind"] == "preference" and entry["preference"] == original["preferenceId"]
                     and entry["old"] is original["preference"] for entry in entries)
                 and any(entry["kind"] == "commandInProgress" and entry["old"] is False for entry in entries),
                 f"The two live settings did not have durable prior values: {entries}")
@@ -221,15 +330,26 @@ using (Kit.Batch(ctx.Document))
                 and plan["route"] == (route or ("live-edit" if saved else "isolated-part-creation"))
                 and (saved is None or plan["document"]["path"].casefold() == windows(saved).casefold())
                 and plan["requiresApproval"] is False
-                and plan["request"]["params"]["preferences"] == [PREFERENCE],
+                and plan["request"]["params"]["preferences"] == [PREFERENCE]
+                and plan["request"]["batch"] is True,
                 f"The active plan did not bind the claimed setting: {plan}")
         report["interruptedChangeId"] = record["id"]
         status = read_json(root / "status.json")
         require(status["solidWorks"]["pid"] == args.pid and status["solidWorks"]["revision"] == args.revision,
                 "The isolated bridge status no longer names the qualified SolidWorks process.")
         report["phase"] = "exact worker interruption"
-        report["interruptedWorker"] = kill_worker(args, observed, status["bridge"], report["instance"])
-        interrupted = report["interruptionCall"] = pending.result(timeout=75)
+        if not use_deadline:
+            report["interruptedWorker"] = kill_worker(args, observed, status["bridge"], report["instance"])
+        interrupted = report["interruptionCall"] = pending.result(timeout=80)
+        if use_deadline:
+            progress = matching_logs(root, "worker",
+                                     rf"\[{int(observed[0])}\] script\.progress (j_[A-Z0-9]+) {marker}$")
+            require(len(progress) == 1, "The deadline worker did not log entering both scopes.")
+            job = progress[0][1]
+            kills = matching_logs(root, "bridge", rf"worker\.deadlineKill pid={int(observed[0])} job={job}$")
+            require(len(kills) == 1 and interrupted.get("error", {}).get("code") == "timeout"
+                    and interrupted.get("outcome") == "partial", interrupted)
+            report["deadlineKill"] = kills[0][0]
     report["phase"] = "replacement worker replay"
     require(interrupted.get("changeId") == record["id"] and interrupted.get("actDispatched") is True
             and not interrupted.get("ok") and interrupted.get("requestedWriteCompleted") is False,
@@ -274,7 +394,8 @@ def main():
     parser.add_argument("pid", type=int, help="Disposable SolidWorks PID")
     parser.add_argument("utc_start_ticks", type=int, help="Exact SolidWorks process generation")
     parser.add_argument("evidence", type=Path, help="New JSON report path")
-    parser.add_argument("--revision", required=True, help="Exact SolidWorks revision expected")
+    parser.add_argument("--revision", required=True,
+                        help="Exact SolidWorks revision expected")
     parser.add_argument("--approval-helper", required=True, type=Path,
                         help="Reviewed approve-dev-write.ps1 copied to Windows-local storage as a WSL path")
     parser.add_argument("--allow-unavailable-input-desktop", action="store_true")
@@ -283,6 +404,8 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--live-part", action="store_true",
                        help="Measure the scopes on an already open part and interrupt a subsequent live edit")
+    modes.add_argument("--deadline", action="store_true",
+                       help="Use the product deadline to kill the worker inside both isolated creation scopes")
     modes.add_argument("--baseline", action="store_true",
                         help="Reproduce the original grant refusal without sketching or killing a worker")
     args = parser.parse_args()
@@ -296,7 +419,7 @@ def main():
     root = Path(command(["wslpath", "-u", local])) / f"SwAgentData-{instance}"
     report = dict(instance=instance, dataRoot=str(root), revision=args.revision, pid=args.pid,
                   startTicks=str(args.utc_start_ticks),
-                  mode="baseline" if args.baseline else "live-part" if args.live_part else "acceptance",
+                  mode="baseline" if args.baseline else "live-part" if args.live_part else "deadline" if args.deadline else "acceptance",
                   phase="attach and inspect pinned fixture", passed=False)
     with args.evidence.open("x", encoding="utf-8") as output:
         try:
@@ -367,40 +490,38 @@ def qualify(args, root, helper, report):
             require(result.get("ok"), result)
             return result["value"]
 
-        def create(code, purpose, *, preferences=None, request_key=None, deadline=None):
+        def create(code, purpose, *, preferences=None, batch_requested=False, request_key=None, deadline=None):
             parameters = {} if preferences is None else dict(preferences=preferences)
             return tool("sw_run_snippet", code=code, purpose=purpose, effects="edits-open-document",
                         newDocument="part", writeContract="agent-v1", recoveryPolicy="agent-managed",
-                        params=parameters, requestKey=request_key or uuid4().hex, deadline=deadline)
+                        params=parameters, requestKey=request_key or uuid4().hex, deadline=deadline,
+                        **({"batch": True} if batch_requested else {}),
+                        **({"timeoutMinutes": 1} if args.deadline else {}))
 
         def clean(label, receipt):
-            windows_open = inventory()
+            windows_open = report[label + "InventoryBefore"] = inventory()
             if not windows_open:
                 return
-            artifacts = receipt.get("artifacts") or receipt.get("retainedArtifacts") or []
-            refs = [item["artifactRef"] for item in artifacts if item.get("artifactRef", "").startswith("artifact:")]
+            refs = owned_artifact_refs(receipt)
             require(len(windows_open) == len(refs) == 1 and not windows_open[0]["Path"] and windows_open[0]["Visible"],
                     f"The exact owned fixture cannot be cleaned safely: {windows_open}, {receipt}")
             original = receipt["changeId"]
             with ThreadPoolExecutor(max_workers=1) as pool:
                 operation = pool.submit(tool, "sw_cleanup_change", changeId=original, artifactRefs=refs,
                                         deadline=monotonic() + 100)
-                try:
-                    change = pending_change(root / "changes", operation, "sw_cleanup_change", args.pid)
-                    approval = [*POWERSHELL, "-File", helper, "-Instance", instance,
-                                "-SolidWorksProcessId", str(args.pid), "-SolidWorksStartTicks", str(args.utc_start_ticks),
-                                "-ChangeId", change, "-Action", "Close", "-Destination", windows_open[0]["Title"],
-                                "-DocumentKind", "part", "-PriorChangeId", original, "-PriorProof", refs[0], "-AsJson"]
-                    if args.allow_unavailable_input_desktop:
-                        approval.append("-AllowUnavailableInputDesktop")
-                    approved = json.loads(command(approval, timeout=35))
-                    result = report[label] = operation.result(timeout=65)
-                    require(result.get("ok") and result.get("outcome") == "success"
-                            and result.get("changeId") == change and result.get("planHash") == approved["planHash"], result)
-                except BaseException:
-                    stack.close()
-                    raise
-            require(inventory() == [], "Exact cleanup left an unexpected model open.")
+                change = pending_change(root / "changes", operation, "sw_cleanup_change", args.pid)
+                approval = [*POWERSHELL, "-File", helper, "-Instance", instance,
+                            "-SolidWorksProcessId", str(args.pid), "-SolidWorksStartTicks", str(args.utc_start_ticks),
+                            "-ChangeId", change, "-Action", "Close", "-Destination", windows_open[0]["Title"],
+                            "-DocumentKind", "part", "-PriorChangeId", original, "-PriorProof", refs[0], "-AsJson"]
+                if args.allow_unavailable_input_desktop:
+                    approval.append("-AllowUnavailableInputDesktop")
+                approved = json.loads(command(approval, timeout=35))
+                result = report[label] = operation.result(timeout=65)
+                require(result.get("ok") and result.get("outcome") == "success"
+                        and result.get("changeId") == change and result.get("planHash") == approved["planHash"], result)
+            remaining = report[label + "InventoryAfter"] = inventory()
+            require(remaining == [], "Exact cleanup left an unexpected model open.")
 
         report["attachment"] = ready()
         require(inventory() == [], "Start with an empty disposable SolidWorks process.")
@@ -417,9 +538,35 @@ def qualify(args, root, helper, report):
                 clean("baselineCleanup", refusal)
             require(read_settings() == original, "The baseline changed a setting.")
             return
+        def current_flags():
+            reply = tool("test_job", what="readCreatedPartFlags", timeoutSeconds=15)
+            require(reply.get("ok"), reply)
+            require(type(reply["value"]["prompt"]) is bool and type(reply["value"]["batch"]) is bool, reply)
+            return dict(preference=reply["value"]["prompt"], preferenceId=preference_id,
+                        command=reply["value"]["batch"])
+
+        require(current_flags() == original, "The independent flags probe disagrees with the journaled probes.")
+        read_settings = current_flags
+        status = report["initialStatus"] = tool("sw_status")
+        creation = status["writeCapabilities"]["isolatedPartCreation"]
+        require(PREFERENCE in creation["preferences"] and creation["batch"] is True, status)
         original = stack.enter_context(dimension_prompt_fixture(tool, read_settings, report, root, args))
 
+        if args.deadline:
+            def verify_replacement():
+                ready()
+                require(read_settings() == original and journal_entries(root, args.pid) == [],
+                        "The product deadline left application settings changed.")
+                remaining = report["afterDeadlineInventory"] = inventory()
+                require(len(remaining) <= 1 and all(doc["Visible"] and not doc["Path"] and not doc["Dirty"]
+                                                    for doc in remaining), remaining)
+
+            with follow_through(verify_replacement, report, "deadline"):
+                replay(args, root, report, bridge, ready, read_settings, inventory, create, original, use_deadline=True)
+            return
+
         if args.live_part:
+            require(PREFERENCE in status["writeCapabilities"]["liveEdit"]["preferences"], status)
             report["phase"] = "live part dimension and settings"
             output = Path("/mnt/c/SwAgentSpikes") / (instance + "-output")
             output.mkdir(exist_ok=False)
@@ -444,15 +591,19 @@ def qualify(args, root, helper, report):
             require(blank.get("ok") and len(docs) == 1 and docs[0]["Visible"] and not docs[0]["Path"], docs)
             title = docs[0]["Title"]
 
-            def edit(code, purpose, *, preferences, request_key=None, deadline=None):
+            def edit(code, purpose, *, preferences, batch_requested=False, request_key=None, deadline=None):
                 return tool("sw_run_snippet", code=code, purpose=purpose, effects="edits-open-document",
                             targets=[target], writeContract="agent-v1", recoveryPolicy="agent-managed",
-                            params=dict(preferences=preferences), requestKey=request_key or uuid4().hex,
-                            deadline=deadline)
+                            params={} if preferences is None else dict(preferences=preferences),
+                            requestKey=request_key or uuid4().hex, deadline=deadline,
+                            **({"batch": True} if batch_requested else {}))
 
             target = "doc:" + title
+            without_toggle = report["liveWithoutToggle"] = edit(FLAGS_CHECK, "Read flags inside a live batch",
+                                                               preferences=None, batch_requested=True)
+            require_unchanged_flags(without_toggle, original)
             dimensioned = report["dimensioned"] = edit(DIMENSION_SKETCH, "Dimension a line on the open target",
-                                                        preferences=[PREFERENCE])
+                                                        preferences=[PREFERENCE], batch_requested=True)
             require(dimensioned.get("ok") and dimensioned.get("outcome") == "success", dimensioned)
             check_dimension(dimensioned["result"], original)
             plan = read_json(root / "changes" / (dimensioned["changeId"] + ".json"))["approval"]["plan"]
@@ -483,27 +634,38 @@ def qualify(args, root, helper, report):
             report["savedSha256"] = before
             return
 
+        report["phase"] = "creation without a declared toggle"
+        bare = report["createWithoutToggle"] = create(FLAGS_CHECK, "Verify the isolated batch without a toggle",
+                                                            batch_requested=True)
+        with follow_through(lambda: clean("createWithoutToggleCleanup", bare), report, "createWithoutToggle"):
+            require_unchanged_flags(bare, original)
+
         report["phase"] = "negative preference cases"
         unlisted = report["unlisted"] = create("ctx.SetResult(true);", "Refuse a preference outside the list",
-                                               preferences=[PREFERENCE, "swInputDimValOnCreate_unsupported"])
+                                               preferences=["swStepAP"])
         require(not unlisted.get("ok") and unlisted.get("error", {}).get("code") == "invalid_argument"
                 and "params.preferences" in json.dumps(unlisted["error"])
                 and unlisted.get("actDispatched") is not True and inventory() == [], unlisted)
+        duplicate = report["duplicatePreference"] = create("ctx.SetResult(true);", "Refuse duplicate declarations",
+                                                           preferences=[PREFERENCE, PREFERENCE])
+        require(not duplicate.get("ok") and duplicate.get("error", {}).get("code") == "invalid_argument"
+                and duplicate.get("actDispatched") is not True and inventory() == [], duplicate)
         undeclared = report["undeclared"] = create(PREFS_ONLY, "Refuse a toggle absent from the request")
-        clean("undeclaredCleanup", undeclared)
-        require(not undeclared.get("ok") and undeclared.get("actDispatched") is True
-                and "not declared in params.preferences" in json.dumps(undeclared.get("error")), undeclared)
+        with follow_through(lambda: clean("undeclaredCleanup", undeclared), report, "undeclared"):
+            require(not undeclared.get("ok") and undeclared.get("actDispatched") is True
+                    and "not declared in params.preferences" in json.dumps(undeclared.get("error")), undeclared)
+            require(read_settings() == original, "The undeclared request changed a setting.")
         outside_scope = report["unsupportedToggle"] = create(
             UNSUPPORTED_TOGGLE, "Refuse a different toggle even with the allowed declaration", preferences=[PREFERENCE])
-        clean("unsupportedToggleCleanup", outside_scope)
-        require(not outside_scope.get("ok") and outside_scope.get("actDispatched") is True
-                and f"only supports the {PREFERENCE} toggle" in json.dumps(outside_scope.get("error")), outside_scope)
+        with follow_through(lambda: clean("unsupportedToggleCleanup", outside_scope), report, "unsupportedToggle"):
+            require(not outside_scope.get("ok") and outside_scope.get("actDispatched") is True
+                    and f"only supports the {PREFERENCE} toggle" in json.dumps(outside_scope.get("error")), outside_scope)
         require(read_settings() == original and journal_entries(root, args.pid) == [],
                 "A refused request changed a setting or left journal entries.")
 
         report["phase"] = "normal preference and batch scopes"
         positive = report["dimensioned"] = create(DIMENSION_SKETCH, "Dimension one line in the isolated part",
-                                                  preferences=[PREFERENCE])
+                                                  preferences=[PREFERENCE], batch_requested=True)
         try:
             require(positive.get("ok") and positive.get("outcome") == "success", positive)
             check_dimension(positive["result"], original)
@@ -517,9 +679,53 @@ def qualify(args, root, helper, report):
         finally:
             clean("dimensionedCleanup", positive)
 
+        report["phase"] = "25 mm readback after batch disposal"
+        started = monotonic()
+        measured = report["dimension25"] = create(
+            "var model = ctx.Document ?? throw new InvalidOperationException();\n"
+            + scoped(DIMENSION, original["preference"], False) + MEASURE,
+            "Read one 25 mm dimension after batch disposal", preferences=[PREFERENCE], batch_requested=True)
+        with follow_through(lambda: clean("dimension25Cleanup", measured), report, "dimension25"):
+            elapsed = report["dimension25Seconds"] = monotonic() - started
+            require(elapsed < 45 and measured.get("ok") and measured["result"]["count"] == 1
+                    and isclose(measured["result"]["metres"], .025, abs_tol=1e-8)
+                    and measured["result"]["state"] == {"prompt": original["preference"], "batch": original["command"]},
+                    measured)
+            documents = report["dimension25Inventory"] = inventory()
+            document = measured["document"]
+            artifacts = measured["artifacts"]
+            require(len(documents) == 1 and documents[0]["Visible"] is True and documents[0]["Dirty"] is True
+                    and not documents[0]["Path"] and documents[0]["Title"] == document["title"]
+                    and document["type"] == 1 and document["visible"] is True and document["dirty"] is True
+                    and not document["path"] and measured["verification"]["noNativeSave"] is True
+                    and len(artifacts) == 1 and artifacts[0]["document"] == document
+                    and artifacts[0]["changeId"] == measured["changeId"] and len(owned_artifact_refs(measured)) == 1,
+                    (documents, measured))
+            after = report["afterDimension25Status"] = tool("sw_status")
+            require(not {"dialog", "userDialog"}.intersection(after), after)
+            require(read_settings() == original and journal_entries(root, args.pid) == [], "25 mm run left altered settings.")
+
+        report["phase"] = "callback exception inside both settings scopes"
+        thrown = report["thrown"] = create(
+            scoped(f'throw new InvalidOperationException("{THROWN}");', original["preference"], not original["preference"]),
+            "Throw after confirming both settings changed", preferences=[PREFERENCE], batch_requested=True)
+        with follow_through(lambda: clean("thrownCleanup", thrown), report, "thrown"):
+            require(not thrown.get("ok") and thrown.get("outcome") == "partial"
+                    and THROWN in json.dumps(thrown.get("error")), thrown)
+            require(read_settings() == original and journal_entries(root, args.pid) == [],
+                    "The throwing callback left altered settings or a replay obligation.")
+
         # Worker recycle invalidates live ownership witnesses. Run interruption last and leave
         # its exact untitled fixture named in the report if it survives, without guessing ownership.
         replay(args, root, report, bridge, ready, read_settings, inventory, create, original)
+
+
+def require_unchanged_flags(receipt, original):
+    expected = {"prompt": original["preference"], "batch": original["command"]}
+    require(receipt.get("ok") and receipt.get("outcome") == "success", receipt)
+    observed = receipt["result"]
+    require(observed["before"] == observed["after"] == expected
+            and observed["inside"] == {**expected, "batch": True}, observed)
 
 
 def check_dimension(measure, original):

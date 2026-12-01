@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using SolidWorks.Interop.swconst;
 using SwAgent.Core;
 using SwAgent.Core.Journal;
 using SwAgent.Host.Connection;
@@ -53,6 +54,31 @@ public sealed class JournalReplayerSettingsTests : IDisposable
         Assert.Equal(["commandInProgress False", "preference 77 3", "graphics part.SLDPRT View [True,False]", "setVisible 1 True"], _events);
         Assert.Empty(Store.Load()?.EntriesFor(42, Start) ?? []);
         Assert.True(_log.Has("replay.preference"));
+    }
+
+    [Fact]
+    public void A_created_part_toggle_is_replayed_after_the_scope_cannot_restore_it()
+    {
+        const PreferenceType type = PreferenceType.Toggle;
+        const int id = (int)swUserPreferenceToggle_e.swInputDimValOnCreate;
+        var journal = WorkerJournal.Open(Store, Instance.Pid, Start, (_, _) => true, _log,
+            TimeProvider.System, swMajor: 34);
+        var preference = new JournaledPreferences(_settings, journal);
+
+        Assert.Throws<InvalidOperationException>(() => preference.With(type, id, PreferenceEntry.ToJson(false), () =>
+        {
+            Assert.False(_settings.GetPreference(type, id).GetBoolean());
+            var durable = Assert.IsType<PreferenceEntry>(Assert.Single(Store.Load()!.EntriesFor(Instance.Pid, Start)));
+            Assert.Equal(id, durable.Preference);
+            Assert.True(durable.Old.GetBoolean());
+            _settings.Sticky.Add(id);
+        }, TestContext.Current.CancellationToken));
+
+        Assert.False(_settings.GetPreference(type, id).GetBoolean());
+        _settings.Sticky.Clear();
+        Assert.Equal(ReplayOutcome.Done, Replayer().Replay(Instance).Outcome);
+        Assert.True(_settings.GetPreference(type, id).GetBoolean());
+        Assert.Empty(Store.Load()!.EntriesFor(Instance.Pid, Start));
     }
 
     [Fact]

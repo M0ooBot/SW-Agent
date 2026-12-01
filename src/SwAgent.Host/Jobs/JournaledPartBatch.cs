@@ -56,6 +56,8 @@ internal sealed class JournaledPartBatch : IDisposable
         Func<RebuildIssue[]> issues, Func<bool> rebuild, Action requireOwned, Action<RebuildIssue[]> completed,
         CancellationToken cancel, bool hasTreeWindow = true, bool suppressGraphics = true)
     {
+        if (journal.Entries.OfType<CommandInProgressEntry>().Any())
+            throw new IOException("A previous CommandInProgress change still needs to be restored before starting a part batch.");
         var batch = new JournaledPartBatch(settings, journal, document, issues, rebuild, requireOwned, completed, cancel);
         try
         {
