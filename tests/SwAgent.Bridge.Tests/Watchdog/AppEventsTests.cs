@@ -1,3 +1,5 @@
+using System.Reflection;
+using System.Runtime.CompilerServices;
 using Microsoft.Extensions.Time.Testing;
 using SwAgent.Bridge.Tests.Support;
 using SwAgent.Bridge.Watchdog;
@@ -273,7 +275,7 @@ public sealed class AppEventsTests
     }
 
     [Fact]
-    public void A_pending_read_for_a_process_no_longer_watched_is_dropped()
+    public async Task A_pending_read_for_a_process_no_longer_watched_is_dropped()
     {
         WatchTarget? target = new(Pid, Started, Fast: false);
         var (watch, events, _, log, published) = Watch(() => target, TimeSpan.FromMilliseconds(20));
@@ -283,9 +285,14 @@ public sealed class AppEventsTests
         events.Gate = gate;
         Assert.Empty(watch.Poll());
         gate.Set();
-        Assert.True(SpinWait.SpinUntil(() => events.Asked.Reads == 1, TimeSpan.FromSeconds(10)));
-        Thread.Sleep(50);
+        // Asked.Reads is incremented before the source returns. Wait for the actual background read.
+        var field = typeof(AppEventWatch).GetField("_pending", BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert.True(field is not null, "The test must observe the watchdog's pending read task.");
+        var pending = Assert.IsAssignableFrom<ITuple>(field.GetValue(watch));
+        var read = Assert.IsAssignableFrom<Task>(pending[2]);
+        await read.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
 
+        events.Gate = null;
         target = new WatchTarget(Pid + 1, Started, Fast: false); // a pin moved the slot to another SolidWorks
         Assert.Empty(watch.Poll());
         Assert.Empty(published); // the old process's crash is not published as the new one's

@@ -8,13 +8,17 @@ using SwAgent.Win32.Windows;
 namespace SwAgent.Host.Tests.Support;
 
 /// <summary>A log that keeps its lines.</summary>
-internal sealed class TestLog : IWorkerLog
+internal sealed class TestLog(Action<string>? beforeEvent = null) : IWorkerLog
 {
     private readonly ConcurrentQueue<string> _lines = new();
 
     public IReadOnlyList<string> Lines => [.. _lines];
 
-    public void Event(string name, string detail = "") => _lines.Enqueue((name + " " + detail).TrimEnd());
+    public void Event(string name, string detail = "")
+    {
+        beforeEvent?.Invoke(name);
+        _lines.Enqueue((name + " " + detail).TrimEnd());
+    }
 
     public bool Has(string name) => _lines.Any(l => l.StartsWith(name + " ", StringComparison.Ordinal) || l == name);
 }
