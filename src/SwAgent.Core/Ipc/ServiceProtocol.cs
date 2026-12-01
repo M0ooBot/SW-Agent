@@ -39,8 +39,23 @@ public sealed record ServiceClientAgreement(int Version, IReadOnlyList<string> O
 /// <summary>The service-client contract on the agent pipe.</summary>
 public static class ServiceProtocol
 {
-    /// <summary>The current version of the service message contract.</summary>
+    /// <summary>The version of the original fixed service operations.</summary>
     public const int Version = 1;
+
+    /// <summary>The version that supports generic jobs and session grants.</summary>
+    public const int DelegatedVersion = 2;
+
+    /// <summary>Submits a query through the same admission path as sw_query.</summary>
+    public const string RunQuery = "runQuery";
+
+    /// <summary>Submits a snippet through the same admission path as sw_run_snippet.</summary>
+    public const string RunSnippet = "runSnippet";
+
+    /// <summary>Inspects a live document through sw_describe_document admission.</summary>
+    public const string DescribeDocument = "describeDocument";
+
+    /// <summary>Cleans up an owned artifact through sw_cleanup_change admission.</summary>
+    public const string CleanupChange = "cleanupChange";
 
     /// <summary>The maximum frame payload, including JSON metadata.</summary>
     public const int MaxFrameBytes = 256 * 1024;
@@ -69,7 +84,8 @@ public static class ServiceProtocol
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record ServiceSubmitMessage(
     string RequestKey, string Operation, JsonElement Input, string? InitiatingSessionId = null,
-    string? StudyId = null) : IpcMessage
+    string? StudyId = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Grant = null) : IpcMessage
 {
     /// <inheritdoc/>
     public override void Validate()
@@ -77,10 +93,13 @@ public sealed record ServiceSubmitMessage(
         Wire.Require(ServiceProtocol.IsIdentifier(RequestKey), "service submit: invalid requestKey.");
         Wire.Require(ServiceProtocol.IsIdentifier(Operation), "service submit: invalid operation.");
         Wire.Require(Input.ValueKind == JsonValueKind.Object, "service submit: input must be an object.");
-        Wire.Require(InitiatingSessionId is null || ServiceProtocol.IsIdentifier(InitiatingSessionId),
+        Wire.Require(Grant is not null || InitiatingSessionId is null || ServiceProtocol.IsIdentifier(InitiatingSessionId),
             "service submit: invalid initiatingSessionId.");
         Wire.Require(StudyId is null || ServiceProtocol.IsIdentifier(StudyId), "service submit: invalid studyId.");
     }
+
+    /// <inheritdoc/>
+    public override string ToString() => $"ServiceSubmitMessage {{ RequestKey = {RequestKey}, Operation = {Operation} }}";
 }
 
 /// <summary>Retrieves the persisted state of one job owned by this service instance.</summary>

@@ -67,6 +67,8 @@ internal enum CancelReason
 
 internal sealed record ServiceJobAttribution(string ClientName, string? InitiatingSessionId, string? StudyId, string? BridgeJobId = null)
 {
+    public bool SessionOwned { get; init; }
+
     public JsonObject ToJson()
     {
         var result = new JsonObject

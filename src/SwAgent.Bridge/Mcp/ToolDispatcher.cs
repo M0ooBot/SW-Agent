@@ -56,6 +56,8 @@ internal sealed record DispatcherServices(
 
     public WriteAdmission? Writes { get; init; }
 
+    public ServiceGrants? Grants { get; init; }
+
     public BridgeObservations? Observations { get; init; }
 
     public Func<CallObservation, ObservedCallFlags>? ObserveCompletion { get; init; }
@@ -156,23 +158,34 @@ internal sealed class ToolDispatcher(DispatcherServices services)
         return content;
     }
 
-    private async Task<Answer> AnswerAsync(AgentSession session, CallToolRequestParams request, IProgressSink? progress, CancellationToken cancellationToken)
+    internal async Task<ToolResult> DispatchServiceAsync(AgentSession session, CallToolRequestParams request, ToolArguments args)
     {
-        if (services.Catalog.Find(request.Name) is not { } tool)
+        var answer = await AnswerAsync(session, request, null, CancellationToken.None, args).ConfigureAwait(false);
+        var id = session.ServiceDispatch!.JobId.Value;
+        return services.Cut.Apply(QueueHolder.ForViewer(answer.Result, session.SessionId), id, session.Caller);
+    }
+
+    private async Task<Answer> AnswerAsync(AgentSession session, CallToolRequestParams request, IProgressSink? progress, CancellationToken cancellationToken,
+        ToolArguments? bound = null)
+    {
+        if (services.Catalog.Find(request.Name, services.Grants?.DeveloperEnabled == true) is not { } tool)
             return new(ToolResult.Failure(ErrorCode.NotFound, $"SW-Agent has no tool '{request.Name}'."));
 
         ToolArguments args;
         try
         {
-            args = ToolArguments.Bind(tool, request.Arguments);
+            args = bound ?? ToolArguments.Bind(tool, request.Arguments);
         }
         catch (ToolArgumentException ex)
         {
             return new(ToolResult.Failure(ErrorCode.InvalidArgument, ex.Message));
         }
 
+        var inline = session.ServiceDispatch is null ? services.Options.InlineWindow : Timeout.InfiniteTimeSpan;
         switch (request.Name)
         {
+            case ServiceGrants.ToolName:
+                return new(services.Grants!.Ask(session, args.String("service")!, args.String("effects")!, args.Int("minutes", 10)));
             case "sw_status":
                 var user = services.Slots.User;
                 var status = StatusTool.Answer(user.Supervisor.Snapshot(), user.Scheduler.Running, session.Caller, services.Versions,
@@ -236,7 +249,7 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                         return new(ToolResult.Failure(ErrorCode.InvalidArgument, error.Message));
                     }
                     var answer = await agentWrites.RunAgentAsync(session, arguments, requestBinding, args.ToPayload(),
-                        services.Options.InlineWindow, cancellationToken).ConfigureAwait(false);
+                        inline, cancellationToken).ConfigureAwait(false);
                     return WriteAnswer(answer, session);
                 }
                 if (args.String("activeConfiguration") != "restore")
@@ -271,9 +284,9 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                         return new(ToolResult.Failure(ErrorCode.BridgeUnavailable, "The write preflight is unavailable."));
                     var original = args.ToPayload();
                     var report = await (inspection is not null
-                        ? writes.InspectDocumentWriteAsync(session, inspection, original, services.Options.InlineWindow, cancellationToken,
+                        ? writes.InspectDocumentWriteAsync(session, inspection, original, inline, cancellationToken,
                             liveEdit, firstSave)
-                        : writes.RunAsync(session, scope!, original, services.Options.InlineWindow, cancellationToken)).ConfigureAwait(false);
+                        : writes.RunAsync(session, scope!, original, inline, cancellationToken)).ConfigureAwait(false);
                     return new(services.Cut.Apply(report, report.ToJson()["changeId"]?.GetValue<string>() ?? JobId.New().Value, session.Caller), Effect: "write");
                 }
                 SnippetRequest snippet;
@@ -326,7 +339,7 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                         "Supply a change ID and one artifactRef from that change.",
                         "Read the originating change with sw_change and use its artifact reference.", code: ErrorCode.InvalidArgument));
                 return WriteAnswer(await cleanupWrites.CleanupAsync(session, origin, [.. artifacts], args.ToPayload(),
-                    services.Options.InlineWindow, cancellationToken).ConfigureAwait(false), session);
+                    inline, cancellationToken).ConfigureAwait(false), session);
             case VerifiedScriptRequest.PackageTool:
                 var packaged = await Task.Run(() => services.Knowledge.ResolveScript(args.String("id")!,
                     args.ObjectValue("params"), args.Bool("dryRun", false), session.Caller), cancellationToken).ConfigureAwait(false);
@@ -424,7 +437,7 @@ internal sealed class ToolDispatcher(DispatcherServices services)
             case "sw_change" when ChangeHistory.IsId(args.String("id")!.Trim()):
                 return await PollChangeAsync(args.String("id")!.Trim(), args.Int("waitSeconds", 45), session, cancellationToken).ConfigureAwait(false);
             case "sw_change":
-                return await ChangeAsync(args.String("id")!, args.Int("waitSeconds", 45), progress, cancellationToken).ConfigureAwait(false);
+                return await ChangeAsync(args.String("id")!, args.Int("waitSeconds", 45), session, progress, cancellationToken).ConfigureAwait(false);
             case "sw_cancel":
                 if (args.String("id")!.Trim() is { } changeId && ChangeHistory.IsId(changeId) && services.Writes is { } writeAdmission)
                     return await OffThread(() => writeAdmission.Cancel(changeId, session.SessionId), session, cancellationToken).ConfigureAwait(false);
@@ -478,11 +491,15 @@ internal sealed class ToolDispatcher(DispatcherServices services)
     {
         var overlap = slot.Id == SlotId.User && (kind == JobKind.Query || readPaths is not null) && services.Changes is { } changes
             ? ReadWriteOverlap.Capture(changes, readPaths) : null;
-        var job = slot.Scheduler.Submit(new JobRequest(session.SessionId, tool, kind, payload, session.Caller, deadlines, reader, overlap, Durable: durable,
-            Origin: new(session.DisplayClient, session.Caller.Kind)));
+        var service = session.ServiceDispatch;
+        var jobRequest = new JobRequest(session.SessionId, tool, kind, payload, session.Caller, deadlines, reader, overlap,
+            Service: service?.Attribution, Durable: durable, Origin: new(session.DisplayClient, (service?.SessionCaller ?? session.Caller).Kind));
+        var job = service is null ? slot.Scheduler.Submit(jobRequest) :
+            slot.Scheduler.Submit(jobRequest, service.JobId, null, beforeEnqueue: service.Track);
         var following = Follow(job, progress);
         await using (following.ConfigureAwait(false))
-            await WaitAsync(job, services.Options.InlineWindow, untilDone: true, cancellationToken).ConfigureAwait(false);
+            await WaitAsync(job, service is null ? services.Options.InlineWindow : Timeout.InfiniteTimeSpan,
+                untilDone: true, cancellationToken).ConfigureAwait(false);
         return Outcome(job, slot.Id, string.Create(CultureInfo.InvariantCulture, $" after {services.Options.InlineWindow.TotalSeconds:0} s"), jobTool: null);
     }
 
@@ -500,7 +517,10 @@ internal sealed class ToolDispatcher(DispatcherServices services)
             }, cancellationToken).ConfigureAwait(false);
             if (change is null)
                 return new(ToolResult.Failure(ErrorCode.NotFound, $"No durable change has the id {id}."));
-            return new(services.Cut.Apply(change.ToResult(), id, session.Caller), JobTool: change.Tool,
+            if (change.Owner.Service is { SessionOwned: true } && change.Owner.SessionId != session.SessionId)
+                return new(ToolResult.Failure(ErrorCode.NotOwner, $"Change {id} belongs to another session."));
+            return new(services.Cut.Apply(change.Owner.Service is { SessionOwned: true }
+                ? RenderServicePaths(change.ToResult(), session.Caller) : change.ToResult(), id, session.Caller), JobTool: change.Tool,
                 Slot: change.Owner.Service?.StudyId is not null && change.Tool == ServiceProtocol.RebuildStudyVariant ? SlotId.Study : SlotId.User,
                 ChangeId: change.Id, OriginSessionId: change.Owner.Service is { } service ? service.InitiatingSessionId : change.Owner.SessionId,
                 Service: change.Owner.Service);
@@ -555,7 +575,7 @@ internal sealed class ToolDispatcher(DispatcherServices services)
         return ToolResult.Failure(ErrorCode.BridgeUnavailable, "The durable change history could not be read.");
     }
 
-    private async Task<Answer> ChangeAsync(string id, int waitSeconds, IProgressSink? progress, CancellationToken cancellationToken)
+    private async Task<Answer> ChangeAsync(string id, int waitSeconds, AgentSession session, IProgressSink? progress, CancellationToken cancellationToken)
     {
         if (!JobId.TryParse(id.Trim(), out var jobId))
             return new(ToolResult.Failure(ErrorCode.InvalidArgument, $"'{id}' is not a call id (j_ followed by 26 characters, from a pending answer)."));
@@ -563,13 +583,63 @@ internal sealed class ToolDispatcher(DispatcherServices services)
             return new(ToolResult.Failure(ErrorCode.NotFound, $"No call has the id {jobId}: it never existed, or finished more than an hour ago (SW-Agent may have restarted since it was started)."));
 
         var job = found.Job;
+        if (job.Request.Service is { SessionOwned: true } && job.Request.SessionId != session.SessionId)
+            return new(ToolResult.Failure(ErrorCode.NotOwner, $"Call {jobId} belongs to another session."));
         var following = Follow(job, progress); // sw_change's long poll sends progress the same way (SPEC/02 §10.6)
         await using (following.ConfigureAwait(false))
             await WaitAsync(job, TimeSpan.FromSeconds(waitSeconds), untilDone: false, cancellationToken).ConfigureAwait(false);
         var answer = Outcome(job, found.Slot.Id, "", job.Request.Tool);
-        return job.Request.Tool == AgentDocumentTools.Describe
+        var described = job.Request.Tool == AgentDocumentTools.Describe
             ? DescribeFailure(answer, job.Request.Payload.GetProperty("target").GetString()!, found.Slot.Supervisor.Snapshot().Connection?.Revision)
             : answer;
+        return job.Request.Service is { SessionOwned: true }
+            ? described with { Result = RenderServicePaths(described.Result, session.Caller) }
+            : described;
+    }
+
+    private ToolResult RenderServicePaths(ToolResult result, CallerInfo caller)
+    {
+        if (caller.Kind == CallerPlatform.Windows)
+            return result;
+
+        // Render the protocol's known path fields and leave arbitrary query and snippet values alone.
+        return result.Edit(body =>
+        {
+            Walk(body["observation"]);
+            Walk(body["findings"]);
+            Walk(body["document"]);
+            Walk(body["retainedArtifacts"]);
+            Walk(body["artifacts"]);
+            Walk(body["outputs"]);
+            Walk(body["checkpoint"]);
+            Walk(body["undo"]);
+            ConvertPath(body, "backupDir");
+            ConvertPath(body, "path");
+        });
+
+        void Walk(JsonNode? node)
+        {
+            if (node is JsonArray list)
+                foreach (var entry in list)
+                    Walk(entry);
+            if (node is not JsonObject obj)
+                return;
+            foreach (var field in obj.Select(pair => pair.Key).ToArray())
+            {
+                if (field is "path" or "source" or "destination" or "backupPath" or "checkpointPath")
+                    ConvertPath(obj, field);
+                else
+                    Walk(obj[field]);
+            }
+        }
+
+        void ConvertPath(JsonObject node, string field)
+        {
+            if (node[field] is not JsonValue value || !value.TryGetValue<string>(out var path) || !Path.IsPathFullyQualified(path))
+                return;
+            try { node[field] = PathTranslator.ToCaller(path, caller, services.Drives); }
+            catch (PathFormatException) { /* Opaque identities and document titles keep their original text. */ }
+        }
     }
 
     // MCP progress for a call that has a progress token; nothing to dispose of otherwise.
@@ -672,7 +742,7 @@ internal sealed class ToolDispatcher(DispatcherServices services)
             started?.StartedAt ?? end - elapsed, end,
             session.SessionId,
             session.MonitorLabel,
-            services.Catalog.Find(tool) is null ? "(unknown tool)" : tool,
+            services.Catalog.Find(tool, services.Grants?.DeveloperEnabled == true) is null ? "(unknown tool)" : tool,
             outcome,
             (long)elapsed.TotalMilliseconds,
             characters,

@@ -114,6 +114,37 @@ internal sealed class BridgeSettings
         }
     }
 
+    internal bool DeveloperExtensions
+    {
+        get
+        {
+            lock (_gate)
+                return Read(out _)?["developerExtensions"] is JsonValue value && value.TryGetValue<bool>(out var enabled) && enabled;
+        }
+    }
+
+    internal bool SetDeveloperExtensions(bool enabled)
+    {
+        lock (_gate)
+        {
+            var root = Read(out var missing);
+            if (root is null && !missing)
+                return false;
+            root ??= new JsonObject();
+            root["developerExtensions"] = enabled;
+            try
+            {
+                AtomicFile.Write(_path, Encoding.UTF8.GetBytes(root.ToJsonString(Indented)));
+                return true;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                _log.Event("settings.notWritten", $"{_path}: {error.Message}");
+                return false;
+            }
+        }
+    }
+
     // The file's object; null with missing = true when there is no file, null with missing = false when it is there and
     // cannot be read (locked, not JSON, not an object), which is logged.
     private JsonObject? Read(out bool missing)

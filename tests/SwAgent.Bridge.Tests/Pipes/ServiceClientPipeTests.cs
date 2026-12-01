@@ -40,11 +40,17 @@ public sealed class ServiceClientPipeTests
         await using var service = await ConnectAsync(bridge, registration with
         {
             Versions = [99, ServiceProtocol.Version],
-            Operations = ["exportStep", Operation],
+            Operations = ["exportStep", Operation, ServiceProtocol.RunQuery],
         });
         var denied = await RequestAsync(service,
             new ServiceSubmitMessage("export-001", "exportStep", JsonSerializer.SerializeToElement(new { })), Ct);
         Assert.False(denied.GetProperty("ok").GetBoolean());
+        var delegated = await RequestAsync(service, new ServiceSubmitMessage("delegated-v1", ServiceProtocol.RunQuery,
+            JsonSerializer.SerializeToElement(new { code = "OpenDocuments()" }), Grant: "unknown"), Ct);
+        Assert.Contains("operation was not negotiated", delegated.GetRawText(), StringComparison.Ordinal);
+        var legacyWithGrant = await RequestAsync(service, new ServiceSubmitMessage("grant-v1", Operation,
+            JsonSerializer.SerializeToElement(new { }), Grant: "unknown"), Ct);
+        Assert.Contains("operation does not accept a service grant", legacyWithGrant.GetRawText(), StringComparison.Ordinal);
         Assert.DoesNotContain(bridge.Log.Lines, row => row.StartsWith("job.queued ", StringComparison.Ordinal));
 
         await using var agent = await bridge.ConnectAsync();
@@ -1223,6 +1229,295 @@ public sealed class ServiceClientPipeTests
         Assert.DoesNotContain(bridge.Log.Lines, row => row.StartsWith("job.queued ", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public async Task V2_grants_are_discoverable_only_in_developer_mode_and_authorize_the_first_owner()
+    {
+        await using var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup { InstallPackage = false });
+        await using var agent = await bridge.ConnectAsync(clientName: "Owner client");
+        await using var stranger = await bridge.ConnectAsync(clientName: "Other client");
+        var registration = DelegatedRegistration();
+        await using var service = await ConnectAsync(bridge, registration);
+        await using var sameName = await ConnectAsync(bridge, DelegatedRegistration());
+
+        Assert.DoesNotContain(await agent.Mcp.ListToolsAsync(cancellationToken: Ct), tool => tool.Name == ServiceGrants.ToolName);
+        var (hidden, _) = await agent.CallAsync(ServiceGrants.ToolName, new { service = registration.Name });
+        Assert.Equal("not_found", hidden["error"]!["code"]!.GetValue<string>());
+        var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var notification = stranger.Mcp.RegisterNotificationHandler(
+            ModelContextProtocol.Protocol.NotificationMethods.ToolListChangedNotification, (_, _) =>
+            {
+                changed.TrySetResult();
+                return ValueTask.CompletedTask;
+            });
+        bridge.Host.SetDeveloperExtensions(true);
+        using var deadline = Deadline(Ct);
+        await changed.Task.WaitAsync(deadline.Token);
+        Assert.Contains(await stranger.Mcp.ListToolsAsync(cancellationToken: Ct), tool => tool.Name == ServiceGrants.ToolName);
+
+        var token = await AskAsync(agent, registration.Name);
+        var query = new ServiceSubmitMessage("first", ServiceProtocol.RunQuery,
+            JsonSerializer.SerializeToElement(new { code = "sleep:2000" }), InitiatingSessionId: "ignored", Grant: token);
+        var admitted = await RequestAsync(service, query, Ct);
+        Assert.Equal("Owner client", admitted.GetProperty("sessionClient").GetString());
+        Assert.StartsWith("s-", admitted.GetProperty("sessionLabel").GetString());
+        Assert.Null(admitted.GetProperty("initiatingSessionId").GetString());
+        Assert.DoesNotContain(token, admitted.GetRawText(), StringComparison.Ordinal);
+        var id = admitted.GetProperty("id").GetString()!;
+        foreach (var (viewer, yours) in new[] { (agent, true), (stranger, false) })
+        {
+            var queue = (await viewer.CallAsync("sw_status")).Result["queue"]![0]!;
+            var running = queue["running"];
+            var entry = running?["jobId"]?.GetValue<string>() == id ? running :
+                queue["waiting"]!.AsArray().Single(job => job!["jobId"]!.GetValue<string>() == id);
+            Assert.Equal(yours, entry!["yours"]!.GetValue<bool>());
+            Assert.Equal(registration.Name, entry["service"]!["client"]!.GetValue<string>());
+        }
+
+        var wrongOwner = await RequestAsync(sameName, query, Ct);
+        Assert.Equal("invalid_argument", wrongOwner.GetProperty("error").GetProperty("code").GetString());
+        Assert.Contains("another service owner", wrongOwner.GetRawText(), StringComparison.Ordinal);
+        var overCeiling = await RequestAsync(service, CreateSubmission(token), Ct);
+        Assert.Contains("effect ceiling", overCeiling.GetRawText(), StringComparison.Ordinal);
+        var missing = await RequestAsync(service, CreateSubmission(null), Ct);
+        Assert.Contains("requires a service grant", missing.GetRawText(), StringComparison.Ordinal);
+        var otherService = DelegatedRegistration() with { Name = "OtherService" };
+        await using var other = await ConnectAsync(bridge, otherService);
+        var wrongService = await RequestAsync(other, query, Ct);
+        Assert.Contains("another service", wrongService.GetRawText(), StringComparison.Ordinal);
+
+        var deniedPoll = await stranger.CallAsync("sw_change", new { id, waitSeconds = 0 });
+        Assert.Equal("not_owner", deniedPoll.Result["error"]!["code"]!.GetValue<string>());
+        var polled = await agent.CallAsync("sw_change", new { id });
+        Assert.False(polled.IsError, polled.Result.ToJsonString());
+        var retrieved = await RequestAsync(service, query with { Grant = "unknown", InitiatingSessionId = null }, Ct);
+        Assert.Equal(id, retrieved.GetProperty("id").GetString());
+        Assert.DoesNotContain(Directory.EnumerateFiles(bridge.DataRoot.ClientJobsDir), path =>
+            File.ReadAllText(path).Contains(token, StringComparison.Ordinal));
+        var observed = bridge.Host.Observations.Snapshot("test").Calls!
+            .First(call => call.JobId == id && call.Tool == "sw_query" && !call.IsWorkerObservation);
+        Assert.Equal(admitted.GetProperty("sessionLabel").GetString(), observed.SessionLabel);
+        Assert.Equal(observed.SessionLabel, observed.Service!.InitiatingSessionId);
+        Assert.Equal("Owner client", admitted.GetProperty("sessionClient").GetString());
+
+        var serviceOnly = await RequestAsync(service, query with { RequestKey = "service-only", Grant = null }, Ct);
+        var serviceOnlyId = serviceOnly.GetProperty("id").GetString();
+        foreach (var client in new[] { agent, stranger })
+        {
+            var read = await client.CallAsync("sw_change", new { id = serviceOnlyId });
+            Assert.Equal("not_found", read.Result["error"]!["code"]!.GetValue<string>());
+            var cancel = await client.CallAsync("sw_cancel", new { id = serviceOnlyId });
+            Assert.Equal("not_found", cancel.Result["error"]!["code"]!.GetValue<string>());
+        }
+
+        bridge.Host.SetDeveloperExtensions(false);
+        Assert.DoesNotContain(await agent.Mcp.ListToolsAsync(cancellationToken: Ct), tool => tool.Name == ServiceGrants.ToolName);
+    }
+
+    [Fact]
+    public async Task V2_replays_a_request_after_restart_with_either_the_original_or_a_fresh_grant()
+    {
+        using var folder = new TempFolder();
+        var setup = new BridgeSetup { InstallPackage = false, ExistingDataRoot = new DataRoot(folder.Path) };
+        var registration = DelegatedRegistration();
+        var session = Guid.NewGuid().ToString();
+        string id;
+        ServiceSubmitMessage query;
+        await using (var first = await BridgeUnderTest.StartAsync(setup))
+        {
+            first.Host.SetDeveloperExtensions(true);
+            await using var agent = await first.ConnectAsync(session);
+            await using var service = await ConnectAsync(first, registration);
+            query = new ServiceSubmitMessage("replay", ServiceProtocol.RunQuery,
+                JsonSerializer.SerializeToElement(new { code = "OpenDocuments()" }), Grant: await AskAsync(agent, registration.Name));
+            var submitted = await RequestAsync(service, query, Ct);
+            id = submitted.GetProperty("id").GetString()!;
+        }
+        await using var restart = await BridgeUnderTest.StartAsync(setup);
+        await using var resumed = await restart.ConnectAsync(session, resumed: true);
+        await using var reconnected = await ConnectAsync(restart, registration);
+        Assert.True(restart.Host.Grants.DeveloperEnabled);
+        var fresh = await AskAsync(resumed, registration.Name);
+        Assert.NotEqual(query.Grant, fresh);
+        foreach (var token in new[] { query.Grant, fresh, null })
+        {
+            var replay = await RequestAsync(reconnected, query with { Grant = token }, Ct);
+            Assert.Equal(id, replay.GetProperty("id").GetString());
+        }
+        var unknown = await RequestAsync(reconnected, query with { RequestKey = "new" }, Ct);
+        Assert.Contains("Grants do not outlive the bridge", unknown.GetRawText(), StringComparison.Ordinal);
+        Assert.DoesNotContain(restart.Log.Lines, line => line.StartsWith("job.queued ", StringComparison.Ordinal));
+        foreach (var path in Directory.EnumerateFiles(folder.Path, "*.json*", SearchOption.AllDirectories))
+        {
+            var contents = File.ReadAllText(path);
+            Assert.DoesNotContain(query.Grant!, contents, StringComparison.Ordinal);
+            Assert.DoesNotContain(fresh, contents, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public async Task V2_creation_uses_the_same_durable_write_gate_and_keeps_the_session_owner()
+    {
+        var presenter = new ServiceExportApproval();
+        await using var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup
+        {
+            InstallPackage = false,
+            WorkerArgs = ["--fake-attached", "4321", "--fake-agent-write", "live-ok"],
+            WriteApprovalPresenter = presenter,
+        });
+        await FakeWorkers.Until(() => bridge.Host.Supervisor.Snapshot().Attached is not null,
+            TimeSpan.FromSeconds(10), "the write fixture worker attachment");
+        bridge.Host.SetDeveloperExtensions(true);
+        var ownerId = Guid.NewGuid().ToString();
+        await using var agent = await bridge.ConnectAsync(ownerId, clientName: "Create owner");
+        await using var other = await bridge.ConnectAsync(clientName: "Foreign session");
+        var registration = DelegatedRegistration();
+        await using var service = await ConnectAsync(bridge, registration);
+        var (mint, _) = await agent.CallAsync(ServiceGrants.ToolName, new { service = registration.Name, effects = "edits-open-document" });
+        var token = mint["grant"]!.GetValue<string>();
+        var request = CreateSubmission(token);
+        var submitted = await RequestAsync(service, request, Ct);
+        var change = submitted.GetProperty("changeId").GetString()!;
+        var id = submitted.GetProperty("id").GetString()!;
+        using var completion = Deadline(Ct);
+        await ServiceOutcome(service, JobId.Parse(id), completion.Token);
+        var created = await agent.CallAsync("sw_change", new { id = change });
+        Assert.False(created.IsError, created.Result.ToJsonString());
+        Assert.Equal("success", created.Result["outcome"]!.GetValue<string>());
+        Assert.DoesNotContain(ownerId, created.Result.ToJsonString(), StringComparison.Ordinal);
+        Assert.False(presenter.Shown.Task.IsCompleted);
+        Assert.Equal(ownerId, bridge.Host.Changes.Find(change)!.Owner.SessionId);
+        var denied = await other.CallAsync("sw_cancel", new { id = change });
+        Assert.Equal("not_owner", denied.Result["error"]!["code"]!.GetValue<string>());
+
+        var replay = await RequestAsync(service, request with { Grant = "unknown" }, Ct);
+        Assert.Equal(id, replay.GetProperty("id").GetString());
+        Assert.Equal(change, replay.GetProperty("changeId").GetString());
+        Assert.Equal("success", replay.GetProperty("outcome").GetProperty("outcome").GetString());
+        Assert.DoesNotContain(token, File.ReadAllText(Path.Combine(bridge.DataRoot.ChangesDir, change + ".json")), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task V2_legacy_snippet_STEP_uses_the_normal_closed_source_route(bool approve)
+    {
+        var presenter = new ServiceExportApproval();
+        await using var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup
+        {
+            InstallPackage = false,
+            WorkerArgs = ["--fake-attached", "4242", "--fake-closed-step", "--fake-step-restore", "--fake-revision", "32.5.0"],
+            WriteApprovalPresenter = presenter,
+        });
+        await WaitForWriteWorker(bridge);
+        bridge.Host.SetDeveloperExtensions(true);
+        await using var agent = await bridge.ConnectAsync();
+        var registration = DelegatedRegistration();
+        await using var service = await ConnectAsync(bridge, registration);
+        var (mint, _) = await agent.CallAsync(ServiceGrants.ToolName, new { service = registration.Name, effects = "writes-new-files" });
+        string[] targets = [@"C:\Work\sample.sldprt"];
+        var submission = new ServiceSubmitMessage("legacy-step", ServiceProtocol.RunSnippet,
+            JsonSerializer.SerializeToElement(new
+            {
+                code = ClosedStepPlan.SupportedCode,
+                purpose = "Test the regular legacy STEP profile on a closed source.",
+                effects = "writes-new-files",
+                targets,
+                outputFolder = @"C:\Work\export",
+                @params = new { fileName = "sample.step" },
+            }), Grant: mint["grant"]!.GetValue<string>());
+        var receipt = await RequestAsync(service, submission, Ct);
+        var id = JobId.Parse(receipt.GetProperty("id").GetString()!);
+        using var completion = Deadline(Ct);
+        var review = await presenter.Shown.Task.WaitAsync(completion.Token);
+        Assert.Equal(@"C:\Work\export\sample.step", review.Destination);
+        presenter.Response.TrySetResult(approve);
+        var outcome = await ServiceOutcome(service, id, completion.Token);
+        var change = bridge.Host.Changes.Find(receipt.GetProperty("changeId").GetString()!)!;
+        Assert.False(change.Approval!.Value.GetProperty("plan").TryGetProperty("serviceOpenStep", out var provenance) &&
+            provenance.ValueKind != JsonValueKind.Null);
+        if (!approve)
+        {
+            Assert.Equal("not_confirmed", outcome.GetProperty("error").GetProperty("code").GetString());
+            return;
+        }
+        Assert.True(outcome.GetProperty("ok").GetBoolean(), outcome.GetRawText());
+        var windowsPath = outcome.GetProperty("backupDir").GetString()!;
+        Assert.True(Path.IsPathFullyQualified(windowsPath));
+        var (asWsl, isError) = await agent.CallAsync("sw_change", new { id = change.Id });
+        Assert.False(isError, asWsl.ToJsonString());
+        var wslPath = PathTranslator.ToCaller(windowsPath, new CallerInfo(CallerPlatform.Wsl, "Ubuntu", "/mnt"));
+        Assert.Equal(wslPath, asWsl["backupDir"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task V2_windows_service_and_wsl_owner_render_the_same_result_spill_in_their_own_style()
+    {
+        await using var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup
+        {
+            InstallPackage = false,
+            WorkerArgs = ["--fake-large-service-read"],
+        });
+        bridge.Host.SetDeveloperExtensions(true);
+        await using var wsl = await bridge.ConnectAsync(clientName: "WSL result owner");
+        var registration = DelegatedRegistration();
+        await using var service = await ConnectAsync(bridge, registration);
+        var submit = new ServiceSubmitMessage("wsl-spill", ServiceProtocol.RunQuery,
+            JsonSerializer.SerializeToElement(new { code = "OpenDocuments()" }), Grant: await AskAsync(wsl, registration.Name));
+        var receipt = await RequestAsync(service, submit, Ct);
+        var id = receipt.GetProperty("id").GetString()!;
+        using var completion = Deadline(Ct);
+        var outcome = await ServiceOutcome(service, JobId.Parse(id), completion.Token);
+        var windowsPath = outcome.GetProperty("fullResultPath").GetString()!;
+        Assert.True(Path.IsPathFullyQualified(windowsPath));
+        var (asWsl, isError) = await wsl.CallAsync("sw_change", new { id });
+        Assert.False(isError, asWsl.ToJsonString());
+        var expected = PathTranslator.ToCaller(windowsPath, new CallerInfo(CallerPlatform.Wsl, "Ubuntu", "/mnt"));
+        Assert.Equal(expected, asWsl["fullResultPath"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void V2_injected_grants_bind_the_exact_connection_and_are_revocable()
+    {
+        var time = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
+        var grants = new ServiceGrants(time);
+        var agent = new AgentSession("private-owner-id", CallerInfo.Windows, "test");
+        var connection = Guid.NewGuid();
+        var token = grants.Inject(agent, "extension", "writes-new-files", time.GetUtcNow().AddMinutes(1), connection);
+        var other = grants.Authorize(token, "extension", "owner", Guid.NewGuid(), "read-only");
+        Assert.Contains("another service connection", other.Error!.ToJsonString(), StringComparison.Ordinal);
+        Assert.DoesNotContain(agent.SessionId, other.Error.ToJsonString(), StringComparison.Ordinal);
+        Assert.Equal(agent.SessionId, grants.Authorize(token, "extension", "owner", connection, "read-only").Session?.SessionId);
+        time.Advance(TimeSpan.FromMinutes(1));
+        Assert.Contains("expired", grants.Authorize(token, "extension", "owner", connection, "read-only").Error!.ToJsonString(), StringComparison.Ordinal);
+        var revoked = grants.Inject(agent, "extension", "read-only", time.GetUtcNow().AddMinutes(1), connection);
+        grants.RevokeSession(agent.SessionId);
+        Assert.Contains("revoked", grants.Authorize(revoked, "extension", "owner", connection, "read-only").Error!.ToJsonString(), StringComparison.Ordinal);
+    }
+
+    private static ServiceSubmitMessage CreateSubmission(string? token) =>
+        new("create", ServiceProtocol.RunSnippet, JsonSerializer.SerializeToElement(new
+        {
+            code = "ctx.SetResult(true);",
+            purpose = "Create a disposable part.",
+            effects = "edits-open-document",
+            writeContract = "agent-v1",
+            recoveryPolicy = "agent-managed",
+            newDocument = "part",
+        }), Grant: token);
+
+    private static async Task<string> AskAsync(BridgeUnderTest.Client agent, string service)
+    {
+        var (grant, isError) = await agent.CallAsync(ServiceGrants.ToolName, new { service });
+        Assert.False(isError, grant.ToJsonString());
+        return grant["grant"]!.GetValue<string>();
+    }
+
+    private static ServiceClientRegistration DelegatedRegistration() => Registration() with
+    {
+        Versions = [ServiceProtocol.Version, ServiceProtocol.DelegatedVersion],
+        Operations = [ServiceProtocol.RunQuery, ServiceProtocol.RunSnippet, ServiceProtocol.DescribeDocument, ServiceProtocol.CleanupChange],
+    };
+
     private static ServiceSubmitMessage ExportSubmission(string? initiatingSession = null) =>
         new("write-001", ServiceProtocol.ExportOpenPartStep, JsonSerializer.SerializeToElement(new
         {
@@ -1277,9 +1572,12 @@ public sealed class ServiceClientPipeTests
             var reply = await HelloLine.ReadReplyAsync(pipe, limit.Token);
             Assert.True(reply.Ok, reply.Reason);
             var agreement = Assert.IsType<ServiceClientAgreement>(reply.Service);
-            Assert.Equal(ServiceProtocol.Version, agreement.Version);
+            var version = registration.Versions.Contains(ServiceProtocol.DelegatedVersion) ? ServiceProtocol.DelegatedVersion : ServiceProtocol.Version;
+            Assert.Equal(version, agreement.Version);
             Assert.Equal(registration.Operations.Where(operation => operation is Operation or ServiceProtocol.ExportOpenPartStep or
-                ServiceProtocol.CaptureStudy or ServiceProtocol.RebuildStudyVariant).Order(StringComparer.Ordinal),
+                ServiceProtocol.CaptureStudy or ServiceProtocol.RebuildStudyVariant || (version == ServiceProtocol.DelegatedVersion &&
+                operation is ServiceProtocol.RunQuery or ServiceProtocol.RunSnippet or ServiceProtocol.DescribeDocument or
+                    ServiceProtocol.CleanupChange)).Order(StringComparer.Ordinal),
                 agreement.Operations.Order(StringComparer.Ordinal));
             return new FramedChannel(pipe, maxFrameBytes: ServiceProtocol.MaxFrameBytes);
         }

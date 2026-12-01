@@ -137,19 +137,26 @@ def stop(process, tray_instance=None):
         process.wait(timeout=5)
 
 
-def open_shim(args, stack, instance, deadline, *, submission_only=False):
+def open_shim(args, stack, instance, deadline, *, submission_only=False, caller=("windows",),
+              client_name="E2HoldOffProbe", notifications=None, started=None, shim_command=None):
     shim = Popen(
-        [getattr(args, "shim_exe", args.app / "SwAgent.Shim.exe"), "--instance", instance, "--caller", "windows"],
+        [*(shim_command or [getattr(args, "shim_exe", args.app / "SwAgent.Shim.exe")]),
+         "--instance", instance, "--caller", *caller],
         stdin=PIPE, stdout=PIPE, text=True, encoding="utf-8",
     )
     stack.callback(stop, shim)
+    if started is not None:
+        started(shim)
     output = Queue()
 
     def read_output():
         try:
             for line in shim.stdout:
-                output.put(line)
-                if submission_only and json.loads(line).get("id") == 1:
+                message = json.loads(line)
+                if notifications is not None and "id" not in message:
+                    notifications.append(message)
+                output.put(message)
+                if submission_only and message.get("id") == 1:
                     # After the initialize response, leave all output unread.
                     return
         finally:
@@ -180,7 +187,7 @@ def open_shim(args, stack, instance, deadline, *, submission_only=False):
                 raise TimeoutError(f"Shim timed out while awaiting {method}.") from ex
             if line is None:
                 raise RuntimeError(f"Shim exited while awaiting {method}.")
-            reply = json.loads(line)
+            reply = line
             if reply.get("id") == sequence:
                 if "error" in reply:
                     raise RuntimeError(f"Shim {method} failed: {json.dumps(reply['error'])}")
@@ -200,7 +207,7 @@ def open_shim(args, stack, instance, deadline, *, submission_only=False):
         raise TimeoutError(f"Bridge did not complete {name} before the client deadline.")
 
     rpc("initialize", dict(protocolVersion="2024-11-05", capabilities={},
-                           clientInfo=dict(name="E2HoldOffProbe", version="1")), deadline=deadline)
+                           clientInfo=dict(name=client_name, version="1")), deadline=deadline)
     rpc("notifications/initialized", {}, notification=True, deadline=deadline)
     return rpc, tool
 

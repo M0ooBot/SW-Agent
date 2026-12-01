@@ -117,6 +117,8 @@ internal sealed class BridgeHost : IAsyncDisposable
         Writes = new WriteAdmission(Changes, Slots.User, _log, config.Time, _dataRoot.BackupsDir,
             config.WriteApprovalPresenter, config.IsRunning, config.WriteApprovalTimeout, config.OpenStepProbeTarget)
         { UpdateAdmission = _updateAdmission };
+        Grants = new ServiceGrants(config.Time) { DeveloperEnabled = Settings.DeveloperExtensions };
+        Sessions.Expired += Grants.RevokeSession;
         Sessions.Expired += Writes.SessionExpired;
         Supervisor.CommitWriteBoundary = Writes.CommitBoundary;
         Supervisor.Changed += Writes.WorkerChanged;
@@ -136,6 +138,7 @@ internal sealed class BridgeHost : IAsyncDisposable
             StudyChanges = StudyChanges,
             StudyStatus = () => StudyVariants.Status,
             Writes = Writes,
+            Grants = Grants,
             Sessions = () => Sessions.ConnectedAgents,
             BridgeElevated = config.BridgeElevated,
             Observations = Observations,
@@ -143,9 +146,9 @@ internal sealed class BridgeHost : IAsyncDisposable
             Time = config.Time,
             KnowledgeState = () => Knowledge.Status,
         });
-        var mcp = new McpSessionHost(config.Catalog, dispatcher, versions.Bridge);
+        var mcp = new McpSessionHost(config.Catalog, dispatcher, versions.Bridge, Grants);
         var serviceClients = new ServicePipeSession(serviceLedger, UserSlot.Scheduler, Changes, Writes, StudyVariants, cut, _log,
-            static () => { }, Observations, config.Time, _updateAdmission);
+            static () => { }, Observations, config.Time, _updateAdmission, dispatcher, Grants);
 
         // status.json follows the user slot, its running job and the sessions (SPEC/02 §12.2).
         _status = new StatusFile(_dataRoot.StatusJsonPath, StatusView, _log, config.Time);
@@ -218,8 +221,17 @@ internal sealed class BridgeHost : IAsyncDisposable
 
     /// <summary>The agent sessions, connected and in their grace.</summary>
     public SessionRegistry Sessions { get; }
+    public BridgeObservations Observations { get; }
 
-    internal BridgeObservations Observations { get; }
+    internal ServiceGrants Grants { get; }
+
+    internal bool SetDeveloperExtensions(bool enabled)
+    {
+        if (!Settings.SetDeveloperExtensions(enabled))
+            return false;
+        Grants.DeveloperEnabled = enabled;
+        return true;
+    }
 
 #if DEBUG
     /// <summary>The Debug pipe commands, or null when they are off (SPEC/02 §16).</summary>
@@ -487,8 +499,26 @@ internal sealed class BridgeHost : IAsyncDisposable
     private TestCommands NewTestCommands(IWriteApprovalPresenter? presenter)
     {
         var commands = new TestCommands();
+        commands.Add("developer-extensions", (args, _) => Task.FromResult(args is [var value] &&
+            bool.TryParse(value, out var enabled)
+                ? (SetDeveloperExtensions(enabled) ? TestCommandOutcome.Ok() : TestCommandOutcome.Fail("could not write developer extension settings"))
+                : TestCommandOutcome.Fail("developer-extensions takes true or false")));
         if (presenter is Tray.WriteApprovalPresenter { TestApprovalTarget: not null } approvals)
+        {
             commands.Add("approve-write", (args, cancel) => DevWriteApprovalCommand.RunAsync(approvals, args, cancel));
+            commands.Add("decline-write", (args, cancel) => DevWriteApprovalCommand.RunAsync(approvals, args, cancel, decline: true));
+            commands.Add("inject-service-grant", (args, _) =>
+            {
+                if (args is not [var sessionLabel, var service])
+                    return Task.FromResult(TestCommandOutcome.Fail("inject-service-grant takes the session label and service name"));
+                var session = Sessions.Snapshot().SingleOrDefault(item => AgentSession.SessionRef(item.SessionId) == sessionLabel &&
+                    item.Role == ClientRole.Agent && item.DisconnectedAt is null);
+                var token = session is null ? null : Grants.InjectForTest(new AgentSession(session.SessionId, CallerInfo.Windows,
+                    session.Client, session.ClientName), service);
+                return Task.FromResult(token is null ? TestCommandOutcome.Fail("No unique fixture connection and active session matched.") :
+                    TestCommandOutcome.Answer(token));
+            });
+        }
         commands.Add("quit-by-user", (args, _) => Task.FromResult(args.Count == 0
             ? TestCommandOutcome.Ok(after: QuitByUser)
             : TestCommandOutcome.Fail("quit-by-user takes no arguments")));

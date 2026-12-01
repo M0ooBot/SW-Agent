@@ -61,7 +61,7 @@ internal sealed class TestCommands
         }
 
         var words = line.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        var loggedCommand = words is ["approve-write", ..] ? "approve-write [arguments omitted]" : line;
+        var loggedCommand = words is ["approve-write" or "decline-write", ..] ? words[0] + " [arguments omitted]" : line;
         TestCommandOutcome outcome;
         if (words.Length == 0)
         {

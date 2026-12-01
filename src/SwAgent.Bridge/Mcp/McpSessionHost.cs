@@ -14,7 +14,8 @@ namespace SwAgent.Bridge.Mcp;
 /// <param name="catalog">The tools.</param>
 /// <param name="dispatcher">Answers tool calls.</param>
 /// <param name="version">The bridge's version, for <c>serverInfo</c>.</param>
-internal sealed class McpSessionHost(ToolCatalog catalog, ToolDispatcher dispatcher, string version)
+/// <param name="grants">Controls availability of the service grant tool.</param>
+internal sealed class McpSessionHost(ToolCatalog catalog, ToolDispatcher dispatcher, string version, ServiceGrants? grants = null)
 {
     /// <summary>The server name in <c>serverInfo</c>.</summary>
     public const string ServerName = "sw-agent";
@@ -50,7 +51,7 @@ internal sealed class McpSessionHost(ToolCatalog catalog, ToolDispatcher dispatc
             },
             Handlers = new McpServerHandlers
             {
-                ListToolsHandler = (_, _) => ValueTask.FromResult(catalog.List),
+                ListToolsHandler = (_, _) => ValueTask.FromResult(catalog.ListFor(grants?.DeveloperEnabled == true)),
                 // SPEC/02 §10.6: progress only for a call that carries _meta.progressToken.
                 CallToolHandler = async (request, ct) =>
                 {
@@ -67,6 +68,12 @@ internal sealed class McpSessionHost(ToolCatalog catalog, ToolDispatcher dispatc
             var server = McpServer.Create(transport, options);
             await using (server.ConfigureAwait(false))
             {
+                using var end = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                var notifications = System.Threading.Channels.Channel.CreateBounded<bool>(1);
+                void ToolsChanged() => notifications.Writer.TryWrite(true);
+                if (grants is not null)
+                    grants.ToolListChanged += ToolsChanged;
+                var notify = NotifyToolChangesAsync(server, notifications.Reader, end.Token);
                 try
                 {
                     await server.RunAsync(cancellationToken).ConfigureAwait(false);
@@ -75,8 +82,25 @@ internal sealed class McpSessionHost(ToolCatalog catalog, ToolDispatcher dispatc
                 {
                     // the bridge is stopping
                 }
+                finally
+                {
+                    if (grants is not null)
+                        grants.ToolListChanged -= ToolsChanged;
+                    await end.CancelAsync().ConfigureAwait(false);
+                    try { await notify.ConfigureAwait(false); }
+                    catch (OperationCanceledException) when (end.IsCancellationRequested) { }
+                    catch (IOException) { /* The pipe closed before the notification could be sent. */ }
+                }
             }
         }
+    }
+
+    private static async Task NotifyToolChangesAsync(McpServer server,
+        System.Threading.Channels.ChannelReader<bool> changes, CancellationToken cancellationToken)
+    {
+        await foreach (var _ in changes.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+            if (server.ClientInfo is not null)
+                await server.SendNotificationAsync(NotificationMethods.ToolListChangedNotification, cancellationToken).ConfigureAwait(false);
     }
 
     // notifications/progress for one call's token, through the session's server.

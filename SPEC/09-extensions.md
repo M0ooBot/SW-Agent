@@ -192,6 +192,26 @@ real shim sessions beside it. Disposable SolidWorks, the real tray.
 | `wsl_session` | A grant minted by a session in Ubuntu WSL: the job is that session's; its `sw_change` shows paths in its own style while the service was sent Windows paths. |
 | `no_grant_text` | After every case above, each grant's text is searched for under the data root (`jobs\`, `changes\`, `logs\`, `results\`, `status.json`) and in every tool result and monitor event captured: it appears nowhere but in the reply that minted it. |
 
+### Windows evidence for X1
+
+The [service-grants driver](../tools/e3-service-grants.py) passed against disposable SolidWorks 2024 SP5
+(`32.5.0`) and 2026 SP1.1 (`34.1.1`) using the public service pipe, installed-layout bridge and shims,
+the real tray confirmation, and an Ubuntu WSL shim. The specified `34.0.0` revision remains untested.
+
+| Revision | Created change | Owner cleanup | Interrupted change | Single preflight dispatch |
+|---|---|---|---|---|
+| `32.5.0` | `c_01M8QX2D5X5KYWRH7PK182D2Z0` | `c_01M8QX4HDRW3MD3A3V9Z9P6JXS` | `c_01M8QX4VG8ZH9TA62FC0C1NZW7` | `j_01M8QX4VH5ATZBKNPXQJH0DGJ5` |
+| `34.1.1` | `c_01M8QX7QR14ZNDH1DM13Z9JQ60` | `c_01M8QXA0EHAF4837FEZER5ZCG3` | `c_01M8QXAABRA5Y673H3RM09TH30` | `j_01M8QXAACN793CCVFYEE9CA9SF` |
+
+On each revision the service owner replayed the original job with the old grant, a new grant, and no grant.
+A foreign owner could not retrieve it, and changed input under the same key was refused. The interrupted save
+left one clean, visible, untitled fixture part and no output file. The Windows service and the Ubuntu owner
+received their respective path styles for the same spilled result. Captured traffic and persisted probe
+artifacts contained no grant text. Receipts are `service32-06.json`, `service32-06-residual.log`, and
+`service34-01.json` under `C:\SwAgentBuild\extensions-verified`. The Windows service-pipe suite passed
+49 tests, including rejection of generic operations and grants on version 1 connections and caller-specific
+rendering of a durable write's backup directory.
+
 ---
 
 ## X2. Worker libraries: jobs that carry data

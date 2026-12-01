@@ -46,7 +46,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
         var attribution = new ServiceJobAttribution(request.ServiceName, request.InitiatingSessionId, request.StudyId,
             serviceJobId.Value);
         var session = new AgentSession("service:" + serviceJobId.Value, CallerInfo.Windows, "", request.ServiceName);
-        return Start(session, new ExportSubmission(serverSnippet, scope), new ServiceWrite(serviceJobId, changeId, attribution)).Refusal;
+        return Start(session, new ExportSubmission(serverSnippet, scope), new ServiceWrite(serviceJobId, changeId, attribution, FixedOpenStep: true)).Refusal;
     }
 
     public Task<ToolResult> InspectDocumentWriteAsync(AgentSession session, DocumentWriteInspection request, JsonElement original,
@@ -75,7 +75,9 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
     {
         if (request is not AgentSubmission { Binding: not null } && changes.SlotStatus is { } held)
             return Busy(held);
-        var started = await Task.Run(() => Start(session, request), clientCancel).ConfigureAwait(false);
+        var started = session.ServiceDispatch is { ChangeId: { } id } delegated
+            ? Start(session, request, new ServiceWrite(delegated.JobId, id, delegated.Attribution))
+            : await Task.Run(() => Start(session, request), clientCancel).ConfigureAwait(false);
         if (started.Refusal is { } refusal)
             return refusal;
         var active = started.Active!;
@@ -99,8 +101,8 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
             {
                 if (changes.Find(id) is not { } record)
                     return ToolResult.Failure(ErrorCode.NotFound, $"No durable change has the id {id}.");
-                if (record.Owner.ServiceJobId != serviceJobId ||
-                    (serviceJobId is null && record.Owner.SessionId != sessionId))
+                if (serviceJobId is not null ? record.Owner.ServiceJobId != serviceJobId :
+                    record.Owner.Service is { SessionOwned: false } || record.Owner.SessionId != sessionId)
                     return ToolResult.Failure(ErrorCode.NotOwner, $"Only the owning session can cancel change {id}.");
                 if (record.Stage == ChangeStage.Done)
                     return record.WithQueueReceipt(ToolResult.Failure(ErrorCode.InvalidArgument, $"Change {id} has already completed."));
@@ -119,7 +121,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
     {
         lock (_gate)
         {
-            if (_running is { } running && running.Service is null && running.Session.SessionId == sessionId &&
+            if (_running is { } running && running.Service?.Attribution.SessionOwned != false && running.Session.SessionId == sessionId &&
                 changes.SlotStatus is { Stage: "preflight" or "confirming" })
                 RequestCancellation(running);
         }
@@ -745,7 +747,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                             StepRevisionQualification.PackagedCapability(packagedExport.Provenance)))
                         return (null, CapabilityBlock(StepRevisionQualification.PackagedCapability(packagedExport.Provenance), snippet.Scope.Targets,
                             "The attached worker lacks the execution and evidence boundary for this reviewed package.", snippet.Scope.OutputFolder));
-                    serviceOpenStep = service is not null && packagedExport is null;
+                    serviceOpenStep = service?.FixedOpenStep == true;
                     if (snippet.Scope.StepFileName is not null)
                     {
                         var required = new List<string> { WriteCapabilities.ClosedStepRestore, WriteCapabilities.ClosedStepRecovery };
@@ -773,7 +775,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                     export = snippet.Scope with
                     {
                         Instance = instance,
-                        ServiceOpenStep = service is not null && supervisor.Connection?.Revision is { } revision
+                        ServiceOpenStep = service is { FixedOpenStep: true } && supervisor.Connection?.Revision is { } revision
                             ? new ServiceOpenStepProvenance(service.JobId, revision) : null,
                         ClosedTargetsOnly = packagedExport is not null &&
                             HasCapability(supervisor, instance, supervisor.WorkerGeneration, WriteCapabilities.DocumentWriteInspection),
@@ -781,7 +783,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                             request.Original.GetProperty("code").GetString()?.Trim() == ClosedStepPlan.SupportedCode &&
                             HasCapability(supervisor, instance, supervisor.WorkerGeneration, WriteCapabilities.OpenStepSource, serviceOpenStep),
                     };
-                    if (service is not null && !export.AllowLiveSource)
+                    if (serviceOpenStep && !export.AllowLiveSource)
                         return (null, CapabilityBlock("service-open-step", export.Targets,
                             "The attached worker cannot export a STEP file from an open part.", export.OutputFolder,
                             StepRevisionQualification.ServiceOpenStep));
@@ -1404,7 +1406,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
         if ((reportsSourceMode && (sourceKind is not JsonValue value || !value.TryGetValue(out sourceOpen))) ||
             (!reportsSourceMode && allowsLiveSource) || (sourceOpen && !allowsLiveSource))
             throw new ArgumentException("The observed STEP source mode and its evidence do not match the requested scope.");
-        if (running.Service is not null && !sourceOpen)
+        if (running.ServiceOpenStep && !sourceOpen)
             throw new ArgumentException("The requested STEP source must still be open in the user's SolidWorks session.");
         if (running.Export?.NativeBatch == true)
             return PrepareNativeBatch(running, observed);
@@ -1968,11 +1970,14 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
     private WriteApproval Approval(RunningWrite running, string effect, string purpose, string action, string destination,
         string? code, IEnumerable<WriteApprovalPath> paths, string outputFolder, string planHash, int partCount = 0)
     {
-        var caller = running.Session.Caller.Kind == CallerPlatform.Wsl ? $"WSL · {running.Session.Caller.Distro}" : "Windows";
+        var originatingCaller = running.Session.ServiceDispatch?.SessionCaller ?? running.Session.Caller;
+        var caller = originatingCaller.Kind == CallerPlatform.Wsl ? $"WSL · {originatingCaller.Distro}" : "Windows";
         var owner = running.Session.DisplayClient;
         if (running.Service?.Attribution is { } service)
         {
-            if (service.InitiatingSessionId is { } session)
+            if (service is { SessionOwned: true, InitiatingSessionId: { } initiating })
+                owner = $"{service.ClientName} for {owner} · {AgentSession.SessionRef(initiating)}";
+            else if (service.InitiatingSessionId is { } session)
                 owner += $" · initiating session {session}";
             if (service.StudyId is { } study)
                 owner += $" · study {study}";
@@ -2969,7 +2974,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
         return id is null ? result : result.WithField("changeId", JsonValue.Create(id)!);
     }
 
-    private sealed record ServiceWrite(JobId JobId, string ChangeId, ServiceJobAttribution Attribution);
+    private sealed record ServiceWrite(JobId JobId, string ChangeId, ServiceJobAttribution Attribution, bool FixedOpenStep = false);
 
     private sealed record PreparedWrite(string Tool, JsonElement Payload, Guid Nonce, string PlanHash, WriteApproval? Display);
     private sealed record ApprovedStepOutput(WriteRecoveryRequest Request, PackagedFileProvenance? Package, bool OpenSource = false);

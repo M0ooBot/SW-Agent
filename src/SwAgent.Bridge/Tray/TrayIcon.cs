@@ -112,6 +112,10 @@ internal sealed class TrayIcon : IDisposable
             _appCancel = new ToolStripMenuItem("Cancel SW-Agent update", null, (_, _) => updater.Cancel());
             menu.Items.AddRange([_appStatus, _appCheck, _appOffer, _appCancel, new ToolStripSeparator()]);
         }
+        var developerExtensions = new ToolStripMenuItem("Developer extensions", null,
+            (_, _) => _host.SetDeveloperExtensions(!_host.Grants.DeveloperEnabled));
+        menu.Opening += (_, _) => developerExtensions.Checked = _host.Grants.DeveloperEnabled;
+        menu.Items.Add(developerExtensions);
         menu.Items.Add(new ToolStripMenuItem("Agent setup…", null, (_, _) => OpenAgentSetup()));
         menu.Items.Add(new ToolStripMenuItem("Remove agent setup…", null, (_, _) => OpenAgentSetup(remove: true)));
         menu.Items.Add(new ToolStripMenuItem("Open data folder", null, (_, _) => OpenDataFolder()));

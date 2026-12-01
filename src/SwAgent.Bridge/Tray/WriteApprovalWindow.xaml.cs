@@ -103,6 +103,11 @@ internal partial class WriteApprovalWindow : Window
 
     private void CancelClick(object sender, RoutedEventArgs e) => Close();
 
+#if DEBUG
+    internal string OwnerLineForTest() => Scope.Text.Split('\n')
+        .First(line => line.StartsWith("Requested by ", StringComparison.Ordinal)).TrimEnd('\r');
+#endif
+
     private static string Describe(WriteApproval approval)
     {
         var text = new StringBuilder();

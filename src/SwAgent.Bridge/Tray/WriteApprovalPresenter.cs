@@ -27,6 +27,23 @@ internal sealed class WriteApprovalPresenter(Dispatcher dispatcher) : IWriteAppr
             return pending.Window.TryApprove() ? null : "The exact write confirmation is not armed.";
         }, DispatcherPriority.Normal, cancellationToken).Task;
 
+    internal Task<(string? Refusal, string? Owner)> DeclineForTestAsync(string changeId, Guid nonce, string planHash,
+        string action, string destination, CancellationToken cancellationToken) =>
+        dispatcher.InvokeAsync<(string?, string?)>(() =>
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (_pending is not { } pending || pending.Closed.IsCompleted || pending.Cancellation.IsCancellationRequested)
+                return ("No write confirmation is pending.", null);
+            var approval = pending.Approval;
+            if (approval.TestBinding is not { } binding || binding.Instance != TestApprovalTarget || binding.Nonce != nonce ||
+                approval.ChangeId != changeId || approval.PlanSha256 != planHash || approval.Action != action ||
+                !MatchesDestination(approval, destination, null))
+                return ("The pending review does not match the requested change, plan, action and destination.", null);
+            var owner = pending.Window.OwnerLineForTest();
+            pending.Window.Close();
+            return (null, owner);
+        }, DispatcherPriority.Normal, cancellationToken).Task;
+
     private static bool MatchesDestination(WriteApproval approval, string destination, TestCreatedDocumentApproval? expectedCreated)
     {
         if (expectedCreated is null)

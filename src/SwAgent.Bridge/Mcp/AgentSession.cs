@@ -12,6 +12,8 @@ namespace SwAgent.Bridge.Mcp;
 /// <param name="McpClientName">Optional name from the initialized MCP client. It is a display label.</param>
 internal sealed record AgentSession(string SessionId, CallerInfo Caller, string Client, string? McpClientName = null)
 {
+    internal ServiceDispatch? ServiceDispatch { get; init; }
+
     public Action<string?>? Initialized { get; init; }
 
     public string MonitorLabel => Label(SessionId, Caller.Distro, Caller.Kind.ToString().ToLowerInvariant(), Client, SafeLabel(McpClientName));

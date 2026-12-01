@@ -9,7 +9,8 @@ using SwAgent.Core.Jobs;
 namespace SwAgent.Bridge.Jobs;
 
 internal sealed record ClientJobRequest(string ClientId, string RequestKey, string Operation, JsonElement Input,
-    SlotId Slot, string? InitiatingSessionId, string? StudyId, string ServiceName);
+    SlotId Slot, string? InitiatingSessionId, string? StudyId, string ServiceName, bool Delegated = false,
+    string? OwnerSessionId = null, string? OwnerDisplayClient = null);
 
 internal sealed record ClientJobReceipt(ClientJobRequest Request, JobId Id, JobStage Stage, ToolResult? Outcome, string? Progress,
     string? ChangeId = null, string? ChangeStage = null, JsonObject? QueueReceipt = null);
@@ -106,6 +107,31 @@ internal sealed class ClientJobLedger
 
     private ChangeHistory? History(SlotId slot) => slot == SlotId.Study ? _studyChanges : _changes;
 
+    internal ClientJobReceipt? Replay(ClientJobRequest request)
+    {
+        lock (_gate)
+        {
+            EnsureLoaded();
+            if (!_requests.TryGetValue((request.ClientId, request.RequestKey), out var existing))
+                return null;
+            CheckReplay(existing.Request, request);
+            return existing.Receipt();
+        }
+    }
+
+    internal ClientJobReceipt SubmitDelegated(ClientJobRequest request, bool isWrite,
+        Func<JobId, string?, Action<Job>, Task<ToolResult>> dispatch) =>
+        Submit(request, isWrite, entry => entry.RunDelegated(dispatch));
+
+    private static void CheckReplay(ClientJobRequest previous, ClientJobRequest request)
+    {
+        if (previous.Operation != request.Operation || previous.Slot != request.Slot ||
+            (!previous.Delegated && previous.InitiatingSessionId != request.InitiatingSessionId) ||
+            previous.StudyId != request.StudyId || previous.ServiceName != request.ServiceName ||
+            !JsonElement.DeepEquals(previous.Input, request.Input))
+            throw new ClientRequestConflictException();
+    }
+
     private ClientJobReceipt Submit(ClientJobRequest request, bool isWrite, Action<Entry> dispatch)
     {
         lock (_gate)
@@ -114,11 +140,7 @@ internal sealed class ClientJobLedger
             var key = (request.ClientId, request.RequestKey);
             if (_requests.TryGetValue(key, out var existing))
             {
-                var previous = existing.Request;
-                if (previous.Operation != request.Operation || previous.Slot != request.Slot ||
-                    previous.InitiatingSessionId != request.InitiatingSessionId || previous.StudyId != request.StudyId ||
-                    previous.ServiceName != request.ServiceName || !JsonElement.DeepEquals(previous.Input, request.Input))
-                    throw new ClientRequestConflictException();
+                CheckReplay(existing.Request, request);
                 return existing.Receipt();
             }
 
@@ -133,6 +155,12 @@ internal sealed class ClientJobLedger
             dispatch(entry);
             return entry.Receipt();
         }
+    }
+
+    internal ClientJobRequest? FindRequest(string clientId, JobId id)
+    {
+        lock (_gate)
+            return _jobs.TryGetValue(id, out var entry) && entry.Request.ClientId == clientId ? entry.Request : null;
     }
 
     public ClientJobReceipt? Find(string clientId, JobId id)
@@ -229,6 +257,22 @@ internal sealed class ClientJobLedger
             {
                 if (!_completed && _unsavedOutcome is null)
                     _job = job;
+            }
+        }
+
+        internal void RunDelegated(Func<JobId, string?, Action<Job>, Task<ToolResult>> dispatch) =>
+            _ = CompleteDelegatedAsync(dispatch);
+
+        private async Task CompleteDelegatedAsync(Func<JobId, string?, Action<Job>, Task<ToolResult>> dispatch)
+        {
+            try
+            {
+                RecordOutcome(await dispatch(Id, ChangeId, Attach).ConfigureAwait(false));
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or JsonException)
+            {
+                log?.Event("service.job.failed", $"{Id}: {error.GetType().Name}");
+                RecordOutcome(ToolResult.Failure(ErrorCode.BridgeUnavailable, "The bridge could not process the service job."));
             }
         }
 
@@ -343,7 +387,12 @@ internal sealed class ClientJobLedger
                         throw new InvalidDataException($"Missing outcome in service job record {path}.");
                     return new(Request, Id, JobStage.Done, ToolResult.FromPersisted(report, completed.OutcomeError), null);
                 }
-                return new(Request, Id, _job?.Stage ?? JobStage.Queued, null, _job?.ProgressText(),
+                return new(Request, Id, _job?.Stage switch
+                {
+                    JobStage.Done when Request.Delegated => JobStage.Running,
+                    { } stage => stage,
+                    _ => JobStage.Queued,
+                }, null, _job?.ProgressText(),
                     Request.Slot == SlotId.Study ? ChangeId : null,
                     QueueReceipt: _job?.Receipt(Request.Slot, null, time.GetUtcNow()).ToJson());
             }

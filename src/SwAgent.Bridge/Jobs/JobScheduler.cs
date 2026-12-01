@@ -240,8 +240,9 @@ internal sealed class JobScheduler : IDisposable
             job = _jobs.GetValueOrDefault(id);
             if (job is null)
                 return ToolResult.Failure(ErrorCode.NotFound, $"No call has the id {id}: it never existed, or finished more than an hour ago.");
-            if (isService != (job.Request.Service is not null) ||
-                (!isService && !string.Equals(job.Request.SessionId, sessionId, StringComparison.Ordinal)))
+            if (isService ? job.Request.Service is null :
+                job.Request.Service is { SessionOwned: false } ||
+                !string.Equals(job.Request.SessionId, sessionId, StringComparison.Ordinal))
                 return ToolResult.Failure(ErrorCode.NotOwner, $"Call {id} belongs to another session; only the session that started it can cancel it.");
             if (job.IsDone)
                 return ToolResult.Success($"Call {id} had already finished; nothing to cancel.", ("id", id.Value), ("stage", job.Stage.ToWire()));
