@@ -1,4 +1,5 @@
 using SwAgent.Bridge.Knowledge;
+using SwAgent.Core;
 
 namespace SwAgent.Bridge.Tools;
 
@@ -10,7 +11,7 @@ namespace SwAgent.Bridge.Tools;
 internal static class ResultText
 {
     /// <summary>The result cap in characters (DESIGN.md §10.1).</summary>
-    public const int MaxResultChars = 20_000;
+    public const int MaxResultChars = ResultJson.CapCharacters;
 
     /// <summary>
     /// Builds a result around a text value and, when the result is over the cap, cuts the text at

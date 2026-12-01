@@ -38,7 +38,7 @@ public sealed class DeadlineHoldTests : IDisposable
     }
 
     private Job Submit(int computeMs = 10_000, int openMs = 600_000) =>
-        _scheduler.Submit(new JobRequest("s1", "sw_query", JobKind.Query, NoArguments, CallerInfo.Windows, new JobDeadlines(computeMs, openMs)));
+        _scheduler.Submit(new JobRequest("s1", "sw_query", JobKind.Query, NoArguments, CallerInfo.Windows, new JobDeadlines(computeMs, openMs), JobResultReader.Client));
 
     // The deadline check runs every 250 ms: the clock moves in those steps.
     private void Run(TimeSpan span)
@@ -55,7 +55,7 @@ public sealed class DeadlineHoldTests : IDisposable
     public void Snippet_act_and_verification_have_separate_deadlines_and_no_late_value_escapes()
     {
         var job = _scheduler.Submit(new JobRequest("s1", SnippetRequest.Tool, JobKind.Snippet,
-            NoArguments, CallerInfo.Windows, new JobDeadlines(100, 600_000)));
+            NoArguments, CallerInfo.Windows, new JobDeadlines(100, 600_000), JobResultReader.Client));
         _port.Phase(job.Id, JobPhase.Compiling);
         _time.Advance(TimeSpan.FromSeconds(5));
         _port.Phase(job.Id, JobPhase.Preflighting);
@@ -86,7 +86,7 @@ public sealed class DeadlineHoldTests : IDisposable
     {
         var now = _time.GetUtcNow();
         var job = new Job(SwAgent.Core.Jobs.JobId.New(), new JobRequest("s1", SnippetRequest.Tool,
-            JobKind.Snippet, NoArguments, CallerInfo.Windows, new JobDeadlines(100, 600_000)), now);
+            JobKind.Snippet, NoArguments, CallerInfo.Windows, new JobDeadlines(100, 600_000), JobResultReader.Client), now);
         job.MarkDispatched(now);
         job.EnterPhase(phase, now);
         now = now.AddMilliseconds(durationMs);
@@ -105,7 +105,7 @@ public sealed class DeadlineHoldTests : IDisposable
     {
         var now = _time.GetUtcNow();
         var job = new Job(SwAgent.Core.Jobs.JobId.New(), new JobRequest("s1", LivePartWriteRequest.Tool,
-            JobKind.Tool, NoArguments, CallerInfo.Windows, new JobDeadlines(30_000, 600_000)), now);
+            JobKind.Tool, NoArguments, CallerInfo.Windows, new JobDeadlines(30_000, 600_000), JobResultReader.Client), now);
         job.MarkDispatched(now);
         job.EnterPhase(JobPhase.BackingUp, now);
         now += TimeSpan.FromSeconds(25);
@@ -127,7 +127,7 @@ public sealed class DeadlineHoldTests : IDisposable
     public void Verification_time_does_not_consume_the_snippet_act_budget()
     {
         var job = _scheduler.Submit(new JobRequest("s1", SnippetRequest.Tool, JobKind.Snippet,
-            NoArguments, CallerInfo.Windows, new JobDeadlines(100, 600_000)));
+            NoArguments, CallerInfo.Windows, new JobDeadlines(100, 600_000), JobResultReader.Client));
         _port.Phase(job.Id, JobPhase.Preflighting);
         _time.Advance(TimeSpan.FromSeconds(5));
         _port.Phase(job.Id, JobPhase.Acting);

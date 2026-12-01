@@ -18,7 +18,7 @@ public sealed class JobProgressTests
     private readonly FakeTimeProvider _time = new(Start);
     private readonly Sink _sink = new();
 
-    private static Job NewJob() => new(JobId.New(), new JobRequest("s1", "sw_query", JobKind.Query, JsonDocument.Parse("{}").RootElement.Clone(), CallerInfo.Windows, new JobDeadlines(30_000, 600_000)), Start);
+    private static Job NewJob() => new(JobId.New(), new JobRequest("s1", "sw_query", JobKind.Query, JsonDocument.Parse("{}").RootElement.Clone(), CallerInfo.Windows, new JobDeadlines(30_000, 600_000), JobResultReader.Client), Start);
 
     private Task Sent(int count) => FakeWorkers.Until(() => _sink.Sent.Count >= count, TimeSpan.FromSeconds(5), $"{count} progress notifications");
 

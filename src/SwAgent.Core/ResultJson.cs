@@ -11,6 +11,12 @@ namespace SwAgent.Core;
 public static class ResultJson
 {
     /// <summary>
+    /// The result cap in characters of this JSON (DESIGN.md §10.1): the worker cuts a long list to it, and the bridge cuts a
+    /// result to it where a client receives it.
+    /// </summary>
+    public const int CapCharacters = 20_000;
+
+    /// <summary>
     /// Non-ASCII text and <c>&lt;</c>, <c>&gt;</c>, <c>&amp;</c>, <c>'</c> are written as they are (results go to
     /// MCP clients and files, never into HTML): a name in Japanese stays readable and costs its own
     /// length against the cap, not six characters a letter.

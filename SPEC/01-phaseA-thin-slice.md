@@ -354,7 +354,25 @@ inside fenced code do not count; a boundary counts only if it keeps at least hal
 else the text is cut at the allowance without splitting a surrogate pair), with `truncated: true`
 and `fullResultPath` naming a file that holds the whole text: for `db_entry`, the entry's own file
 in the package, rendered for the caller (no copy is written). A failure carries a one-line `summary`
-too. Paths are `SwPath` values rendered in the caller's style (D§9). A SolidWorks document path on
+too. A failure or a change report over the cap keeps its `error` and every receipt field (IDs,
+hashes, paths, the document and artifacts, the diagnostic, any field of at most 1,000 characters);
+only bulk, such as a snippet's returned value or the log inside an embedded worker receipt, is
+left out, largest first, with `truncated: true` and `fullResultPath` (issue #18).
+
+The cap applies where an agent receives a result. A job result the bridge reads itself, such as a
+write's preflight plan or act receipt, is kept whole until the bridge has read it; the job then
+keeps only its capped form. A change record keeps its report, interruption and recovery evidence
+within the cap, with the whole report in `results\<id>.json` (pruned with the other results; a
+service change's file is named by its service job and kept with it), and the record's report is
+bounded together with the queue receipt read with it. An agent's answer still over the cap after its
+bulk is left out keeps the first elements of its `findings`, `items` and `outputs` that fit, with
+`omittedElements` counting the rest; a kept record never loses list elements, which undo and
+recovery read. A service reply carries the job's outcome as recorded: a write's or study's bounded
+change report, a read's capped result. The reply must also fit one 256 KiB service frame (UTF-8
+bytes as sent): past that the outcome loses its bulk, then list elements, then all but the fields
+that identify it, so every reply can be sent.
+
+Paths are `SwPath` values rendered in the caller's style (D§9). A SolidWorks document path on
 the WSL filesystem (`\\wsl.localhost\…` or `\\wsl$\…`, including a WSL caller's `/home/…`) is
 refused with `invalid_argument` naming the path and advising a Windows drive, before anything is
 opened, by `Kit`'s path resolution (§8.1), so `sw_query` gets the same refusal (D§9, spike 8; part

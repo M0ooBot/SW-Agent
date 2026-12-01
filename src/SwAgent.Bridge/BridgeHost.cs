@@ -108,8 +108,8 @@ internal sealed class BridgeHost : IAsyncDisposable
         Observations = new BridgeObservations(config.Time, new TimingLog(_dataRoot, _log));
         var monitorSettings = MonitorSettings.Read(_dataRoot.MonitorJsonPath, _log);
         _monitorFlags = new MonitorFlags(monitorSettings);
-        Changes = new ChangeHistory(_dataRoot.ChangesDir, config.Time);
-        StudyChanges = new ChangeHistory(_dataRoot.StudyChangesDir, config.Time);
+        Changes = new ChangeHistory(_dataRoot.ChangesDir, config.Time, cut);
+        StudyChanges = new ChangeHistory(_dataRoot.StudyChangesDir, config.Time, cut);
         var serviceLedger = new ClientJobLedger(_dataRoot.ClientJobsDir, _log, Changes, StudyChanges, config.Time)
         { UpdateAdmission = _updateAdmission };
         StudyVariants = new StudyVariantAdmission(StudyChanges, Changes, serviceLedger, config.StudyExecutor ?? (Study is { } lifecycle ? lifecycle.RunAsync : null),
@@ -144,7 +144,7 @@ internal sealed class BridgeHost : IAsyncDisposable
             KnowledgeState = () => Knowledge.Status,
         });
         var mcp = new McpSessionHost(config.Catalog, dispatcher, versions.Bridge);
-        var serviceClients = new ServicePipeSession(serviceLedger, UserSlot.Scheduler, Changes, Writes, StudyVariants, _log,
+        var serviceClients = new ServicePipeSession(serviceLedger, UserSlot.Scheduler, Changes, Writes, StudyVariants, cut, _log,
             static () => { }, Observations, config.Time, _updateAdmission);
 
         // status.json follows the user slot, its running job and the sessions (SPEC/02 §12.2).

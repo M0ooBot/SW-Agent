@@ -61,7 +61,7 @@ internal sealed class JobScheduler : IDisposable
     /// <param name="port">The worker.</param>
     /// <param name="log">The bridge log.</param>
     /// <param name="drives">Mapped-drive answers for rendering paths for WSL callers; null treats every drive as fixed.</param>
-    /// <param name="cut">The result cap, applied to each job's result as it finishes.</param>
+    /// <param name="cut">The result cap, applied as it finishes to the result of each job a client reads (<see cref="JobResultReader"/>).</param>
     /// <param name="time">The clock.</param>
     /// <param name="options">The timings.</param>
     public JobScheduler(IWorkerPort port, IBridgeLog log, IPathSystem? drives, ResultCut cut, TimeProvider time, SchedulerOptions options)
@@ -127,6 +127,33 @@ internal sealed class JobScheduler : IDisposable
         ArgumentOutOfRangeException.ThrowIfNegative(limit);
         lock (_gate)
             return new(_running, [.. _waiting.Take(limit)], _waiting.Count);
+    }
+
+    /// <summary>
+    /// Hands the bridge the whole result of a finished job it reads itself (<see cref="JobResultReader.Bridge"/>), once, and
+    /// keeps in the job only the result within the cap, so no whole result is held for the retention hour. Over the cap, the
+    /// whole result is then in the job's results file.
+    /// </summary>
+    /// <param name="job">The finished job.</param>
+    /// <returns>The whole result; for a job a client reads, its result (already within the cap).</returns>
+    /// <exception cref="InvalidOperationException">The job has not finished, or its whole result was already taken.</exception>
+    public ToolResult TakeResult(Job job)
+    {
+        ArgumentNullException.ThrowIfNull(job);
+        ToolResult whole;
+        lock (_gate)
+        {
+            whole = job.Result ?? throw new InvalidOperationException($"Job {job.Id} has not finished.");
+            if (job.Request.ResultReader != JobResultReader.Bridge)
+                return whole;
+            if (job.ResultTaken)
+                throw new InvalidOperationException($"The whole result of job {job.Id} was already taken.");
+            job.ResultTaken = true;
+        }
+        var bounded = _cut.Apply(whole, job.WholeResultName, job.Request.Caller); // may write the whole result: outside the lock
+        lock (_gate)
+            job.Keep(bounded);
+        return whole;
     }
 
     /// <summary>Queues a job. It may finish at once (<c>sw_busy</c> when the worker cannot come back by itself).</summary>
@@ -472,8 +499,10 @@ internal sealed class JobScheduler : IDisposable
 
         try
         {
-            // The cap may write the whole result to a file: outside the lock.
-            var result = _cut.Apply(JobResults.FromWorker(job, message, _drives, _port.NotRunningReason), job.Id.Value, job.Request.Caller);
+            // The cap may write the whole result to a file: outside the lock. A result the bridge reads itself stays whole.
+            var result = JobResults.FromWorker(job, message, _drives, _port.NotRunningReason);
+            if (job.Request.ResultReader == JobResultReader.Client)
+                result = _cut.Apply(result, job.WholeResultName, job.Request.Caller);
             lock (_gate)
                 job.Complete(result, message.Timing, _time.GetUtcNow());
             _log.Event("job.done", $"{job.Id} {job.Request.Tool} ok={message.Ok}{(message.Ok ? "" : " " + message.Error!.Code.ToWire())} total={message.Timing.TotalMs}ms");

@@ -16,7 +16,7 @@ public sealed class QueueStatusTests
     private static readonly JsonElement NoArguments = JsonDocument.Parse("{}").RootElement.Clone();
 
     private static Job NewJob(string session, string tool, DateTimeOffset created, DurableJobAttribution? durable = null) =>
-        new(JobId.New(), new JobRequest(session, tool, JobKind.Tool, NoArguments, CallerInfo.Windows, new JobDeadlines(30_000, 600_000),
+        new(JobId.New(), new JobRequest(session, tool, JobKind.Tool, NoArguments, CallerInfo.Windows, new JobDeadlines(30_000, 600_000), JobResultReader.Client,
             Durable: durable, Origin: new("Codex", CallerPlatform.Windows)), created);
 
     [Fact]

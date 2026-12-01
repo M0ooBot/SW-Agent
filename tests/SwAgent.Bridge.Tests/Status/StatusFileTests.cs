@@ -76,7 +76,7 @@ public sealed class StatusFileTests : IDisposable
     [Fact]
     public void The_contents_are_the_specs_with_windows_paths()
     {
-        var job = new Job(JobId.New(), new JobRequest("s1", "sw_query", JobKind.Query, JsonDocument.Parse("{}").RootElement.Clone(), CallerInfo.Windows, new JobDeadlines(1, 1)), When);
+        var job = new Job(JobId.New(), new JobRequest("s1", "sw_query", JobKind.Query, JsonDocument.Parse("{}").RootElement.Clone(), CallerInfo.Windows, new JobDeadlines(1, 1), JobResultReader.Client), When);
         job.MarkDispatched(When);
         _running = job;
         _slot = Snapshot(BridgeState.Ready, new InstanceRef(4242, When));

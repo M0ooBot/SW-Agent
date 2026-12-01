@@ -27,7 +27,7 @@ public sealed class UpdateAdmissionSchedulerTests : IDisposable
         };
 
     private static JobRequest Read() => new("agent-session", "sw_query", JobKind.Query,
-        JsonElement.Parse("""{"code":"OpenDocuments()"}"""), CallerInfo.Windows, new JobDeadlines(5000, 5000));
+        JsonElement.Parse("""{"code":"OpenDocuments()"}"""), CallerInfo.Windows, new JobDeadlines(5000, 5000), JobResultReader.Client);
 
     [Fact]
     public void A_job_queued_behind_a_starting_worker_keeps_the_scheduler_from_being_idle_for_an_update()

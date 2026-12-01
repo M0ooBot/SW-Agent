@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.Extensions.Time.Testing;
 using SwAgent.Bridge.Jobs;
 using SwAgent.Bridge.Mcp;
@@ -27,7 +28,7 @@ public sealed class JobSchedulerTests : IDisposable
         new SchedulerOptions(queueWait ?? TimeSpan.FromSeconds(5), retention ?? TimeSpan.FromHours(1), TimeSpan.FromMilliseconds(20)));
 
     private static JobRequest Request(string session = "s1", string tool = "sw_feature_tree", JobKind kind = JobKind.Tool, JobDeadlines? deadlines = null) =>
-        new(session, tool, kind, NoArguments, CallerInfo.Windows, deadlines ?? new JobDeadlines(30_000, 600_000));
+        new(session, tool, kind, NoArguments, CallerInfo.Windows, deadlines ?? new JobDeadlines(30_000, 600_000), JobResultReader.Client);
 
     private static ResultMessage Rows(SwAgent.Core.Jobs.JobId id) =>
         ResultMessage.Success(id, JsonDocument.Parse("""{"summary":"2 features","columns":["name"],"rows":[["a"],["b"]],"total":2}""").RootElement.Clone(), new JobTiming(0, 10, 1, 12));
@@ -46,6 +47,39 @@ public sealed class JobSchedulerTests : IDisposable
         Assert.Equal("doc:Part1", result["findings"]![0]!["path"]!.GetValue<string>());
         Assert.False(result.ContainsKey("value"));
         Assert.False(result.ContainsKey("fullResultPath"));
+    }
+
+    // Issue #18: the client result cap must not cut protocol data the bridge reads itself, such as a write plan.
+    [Fact]
+    public async Task Only_a_result_a_client_reads_is_cut_to_the_result_cap()
+    {
+        using var scheduler = Scheduler();
+        var value = JsonSerializer.SerializeToElement(new { agentWritePlan = new { code = new string('"', 20_000) } });
+        var bridgeJob = scheduler.Submit(Request(tool: AgentWriteRequest.Tool) with { ResultReader = JobResultReader.Bridge });
+        var clientJob = scheduler.Submit(Request(tool: AgentWriteRequest.Tool));
+        await FakeWorkers.Until(() => _port.Sent.Count == 1, TimeSpan.FromSeconds(5), "the private job's dispatch");
+        _port.Result(ResultMessage.Success(bridgeJob.Id, value, new JobTiming(0, 10, 1, 12)));
+        await FakeWorkers.Until(() => _port.Sent.Count == 2, TimeSpan.FromSeconds(5), "the client job's dispatch");
+        _port.Result(ResultMessage.Success(clientJob.Id, value, new JobTiming(0, 10, 1, 12)));
+
+        var whole = bridgeJob.Result!.ToJson();
+        Assert.False(whole.ContainsKey("truncated"));
+        Assert.Equal(20_000, whole["agentWritePlan"]!["code"]!.GetValue<string>().Length);
+        var cut = clientJob.Result!;
+        Assert.True(cut.ToJsonString().Length <= ResultText.MaxResultChars);
+        Assert.True(cut.ToJson()["truncated"]!.GetValue<bool>());
+        Assert.False(File.Exists(Path.Combine(_temp.Path, "results", bridgeJob.Id.Value + ".json")));
+
+        // The bridge takes the whole result once; the job then holds only the result within the cap.
+        var taken = scheduler.TakeResult(bridgeJob);
+        Assert.True(JsonNode.DeepEquals(whole, taken.ToJson()));
+        var kept = bridgeJob.Result!;
+        Assert.True(kept.ToJsonString().Length <= ResultText.MaxResultChars);
+        Assert.Equal(taken.ToJsonString(), File.ReadAllText(kept.ToJson()["fullResultPath"]!.GetValue<string>()));
+        Assert.Same(cut, scheduler.TakeResult(clientJob));
+        // Review item C: the whole result can be taken once.
+        Assert.Throws<InvalidOperationException>(() => scheduler.TakeResult(bridgeJob));
+        Assert.EndsWith(bridgeJob.Id.Value + "-worker.json", kept.ToJson()["fullResultPath"]!.GetValue<string>(), StringComparison.Ordinal);
     }
 
     [Fact]
