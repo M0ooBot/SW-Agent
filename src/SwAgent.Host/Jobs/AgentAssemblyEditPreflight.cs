@@ -64,16 +64,21 @@ internal static class AgentAssemblyEditPreflight
         using (var reads = new AssemblyReads())
         {
             var extension = reads.Keep(resolved.Model.Extension);
+            var model = (AssemblyDoc)resolved.Model;
+            OccurrenceIdentityIndex<Component2>? suppressed = null;
+            var byName = snapshot.Components.ToDictionary(item => item.Name, StringComparer.Ordinal);
             foreach (var identity in options.MayChange)
             {
                 var nativeToken = AssemblyObjectReference.Decode(identity, resolved.State.DocumentRef, "component");
-                if (AgentAssemblySnapshot.ResolveOccurrence(extension, nativeToken, reads) is not Component2 native ||
-                    snapshot.Components.SingleOrDefault(component =>
-                        AgentAssemblySnapshot.SameIdentity(extension, component.Identity, nativeToken)) is not { } allowed ||
-                    allowed.Name != native.Name2)
+                if (AgentAssemblySnapshot.ResolveOccurrence(model, extension, nativeToken, reads, FindSuppressed) is not Component2 native ||
+                    !byName.TryGetValue(native.Name2, out var allowed) ||
+                    !AgentAssemblySnapshot.SameIdentity(extension, allowed.Identity, nativeToken))
                     throw AgentWritePreflight.Block(route, "params.mayChange contains a component identity absent from the assembly.");
                 allowedMoves.Add(allowed.Identity);
             }
+
+            Component2? FindSuppressed(string identity) =>
+                (suppressed ??= AgentAssemblySnapshot.SuppressedOccurrences(model, extension, reads)).Find(identity);
         }
         var componentInputs = AgentAssemblyCreate.InspectInputs(request.Targets.Skip(1), instance, data, route, cancel);
         var openPaths = AgentDocuments.Inventory(app).Select(item => item.Path).ToHashSet(PathIdentity.Comparer);

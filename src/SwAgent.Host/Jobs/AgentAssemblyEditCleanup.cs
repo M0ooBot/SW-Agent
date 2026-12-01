@@ -114,9 +114,9 @@ internal static class AgentAssemblyEditCleanup
             {
                 RequireHold();
                 var current = SnapshotForRemoval();
-                if (FindComponent(ext, reads, item.Identity, current) is not { } occurrence ||
+                if (FindComponent((AssemblyDoc)document.Model, ext, reads, item.Identity, current) is not { } occurrence ||
                     !SameComponent(item, occurrence, receipt.Tolerance) || Referrers(current, occurrence.Name).Any() ||
-                    AgentAssemblySnapshot.ResolveOccurrence(ext, item.Identity, reads) is not Component2 component)
+                    AgentAssemblySnapshot.ResolveOccurrence((AssemblyDoc)document.Model, ext, item.Identity, reads) is not Component2 component)
                     throw new IOException($"The created occurrence '{item.Name}' changed or is still referenced.");
                 var sources = NativeDependents(OccurrenceFeature(document.Model, component, reads), reads);
                 if (sources.Length != 0 || HasNativeMates(component, reads))
@@ -305,9 +305,9 @@ internal static class AgentAssemblyEditCleanup
         var removing = mates.Select(mate => mate.Name).ToHashSet(StringComparer.Ordinal);
         foreach (var prior in receipt.Created.Components)
         {
-            var match = FindComponent(ext, reads, prior.Identity, baseline);
+            var match = FindComponent((AssemblyDoc)model, ext, reads, prior.Identity, baseline);
             if (match is not null && SameComponent(prior, match, receipt.Tolerance) &&
-                AgentAssemblySnapshot.ResolveOccurrence(ext, prior.Identity, reads) is Component2 native &&
+                AgentAssemblySnapshot.ResolveOccurrence((AssemblyDoc)model, ext, prior.Identity, reads) is Component2 native &&
                 Referrers(baseline, match.Name).All(mate => removing.Contains(mate.Name)) &&
                 NativeDependents(OccurrenceFeature(model, native, reads), reads).All(feature => removing.Contains(feature.Name)) &&
                 !baseline.Components.Any(item => item.Name.StartsWith(match.Name + "/", StringComparison.Ordinal)))
@@ -370,9 +370,11 @@ internal static class AgentAssemblyEditCleanup
         AgentAssemblySnapshot.Resolve(extension, identity, reads) is Feature feature
             ? state.Mates.SingleOrDefault(item => item.Name == feature.Name) : null;
 
-    private static AssemblyOccurrence? FindComponent(ModelDocExtension extension, AssemblyReads reads, string identity, AgentAssemblySnapshot state) =>
-        AgentAssemblySnapshot.ResolveOccurrence(extension, identity, reads) is Component2 component
-            ? state.Components.SingleOrDefault(item => item.Name == component.Name2) : null;
+    private static AssemblyOccurrence? FindComponent(AssemblyDoc assembly, ModelDocExtension extension, AssemblyReads reads,
+        string identity, AgentAssemblySnapshot state) =>
+        AgentAssemblySnapshot.ResolveOccurrence(assembly, extension, identity, reads) is Component2 component
+            ? state.Components.SingleOrDefault(item => item.Name == component.Name2 &&
+                AgentAssemblySnapshot.SameIdentity(extension, identity, item.Identity)) : null;
 
     private static bool SameComponent(AssemblyOccurrence left, AssemblyOccurrence right, double tolerance) =>
         AgentAssemblySnapshot.SameOccurrence(left, right) && AgentAssemblySnapshot.SameTransform(left.Transform, right.Transform, tolerance);

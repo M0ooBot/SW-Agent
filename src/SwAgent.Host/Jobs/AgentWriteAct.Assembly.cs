@@ -206,7 +206,7 @@ internal sealed partial class AgentWriteAct
             foreach (var occurrence in created)
             {
                 var input = inputs.Single(value => PathIdentity.Comparer.Equals(value.Path, occurrence.Path));
-                if (AgentAssemblySnapshot.ResolveOccurrence(extension, occurrence.Identity, reads) is not Component2 native ||
+                if (AgentAssemblySnapshot.ResolveOccurrence((AssemblyDoc)model, extension, occurrence.Identity, reads) is not Component2 native ||
                     reads.Keep(native.GetModelDoc2() as ModelDoc2) is not (ModelDoc2 child and PartDoc) ||
                     !PathIdentity.Comparer.Equals(child.GetPathName(), input.Path) ||
                     LivePartWritePreflight.ReadFile(input.Path) != input.Disk)
@@ -222,8 +222,7 @@ internal sealed partial class AgentWriteAct
         {
             using var reads = new AssemblyReads();
             var extension = reads.Keep(model.Extension);
-            var native = AgentAssemblySnapshot.ResolveOccurrence(extension, occurrence.Identity, reads) ??
-                reads.Keep(((AssemblyDoc)model).GetComponentByName(occurrence.Name));
+            var native = AgentAssemblySnapshot.ResolveOccurrence((AssemblyDoc)model, extension, occurrence.Identity, reads);
             if (native is null || !AgentAssemblySnapshot.SameIdentity(extension, occurrence.Identity,
                     AgentAssemblySnapshot.Token(extension, native)) ||
                 native.Name2 != occurrence.Name || native.IsVirtual != occurrence.Virtual || native.GetSuppression2() != occurrence.Suppression ||
@@ -317,14 +316,15 @@ internal sealed partial class AgentWriteAct
             using (var reads = new AssemblyReads())
             {
                 var extension = reads.Keep(model.Extension);
+                var assembly = (AssemblyDoc)model;
+                var byName = after.Components.ToDictionary(item => item.Name, StringComparer.Ordinal);
+                OccurrenceIdentityIndex<Component2>? suppressed = null;
                 foreach (var before in baseline.Components.Where(item => item.Virtual && item.DocumentDirty is not null))
                 {
                     var previous = virtualBefore[before.Name];
-                    var native = AgentAssemblySnapshot.ResolveOccurrence(extension, before.Identity, reads);
-                    var item = after.Components.SingleOrDefault(candidate =>
-                        candidate.Name == (native?.Name2 ?? before.Name) &&
-                        AgentAssemblySnapshot.SameIdentity(extension, before.Identity, candidate.Identity));
-                    if (item is null || item.DocumentDirty is null)
+                    var native = AgentAssemblySnapshot.ResolveOccurrence(assembly, extension, before.Identity, reads, FindSuppressed);
+                    if (!byName.TryGetValue(native?.Name2 ?? before.Name, out var item) || item.DocumentDirty is null ||
+                        !AgentAssemblySnapshot.SameIdentity(extension, before.Identity, item.Identity))
                     {
                         if (before.DocumentDirty == true && !current.Models.ContainsKey(previous.Document.Identity))
                             throw new IOException($"The edited assembly did not preserve dirty virtual component '{before.Name}'.");
@@ -335,6 +335,9 @@ internal sealed partial class AgentWriteAct
                         binding.Document.Identity != previous.Document.Identity || previous.EmbeddedContent != binding.EmbeddedContent)
                         throw new IOException($"The live assembly edit changed the protected virtual component '{item.Name}'.");
                 }
+
+                Component2? FindSuppressed(string identity) =>
+                    (suppressed ??= AgentAssemblySnapshot.SuppressedOccurrences(assembly, extension, reads)).Find(identity);
             }
 
             foreach (var identity in expected.Where(identity => identity != target.Identity && !admitted.Contains(identity)))

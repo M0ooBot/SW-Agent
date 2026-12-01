@@ -192,6 +192,117 @@ public sealed class AgentAssemblyEditTests
         }
     }
 
+    [Theory]
+    [InlineData(true, 1)]
+    [InlineData(false, 1)]
+    [InlineData(true, 2)]
+    public void Suppressed_native_reference_uses_only_unique_semantic_identity_in_enumeration(bool sameIdentity, int matches)
+    {
+        const string identity = "AQ==";
+        const string newIdentity = "Ag==";
+        var original = new AssemblyOccurrence(identity, "Original-1", @"C:\fixture\Part.sldprt", "Default", 0,
+            false, false, null, null);
+        var renamed = original with { Name = "Renamed-1", Identity = newIdentity };
+        var native = StandIn.Create<Component2>((nameof(Component2.GetSuppression2), _ =>
+            (int)swComponentSuppressionState_e.swComponentSuppressed));
+        var assembly = StandIn.Create<AssemblyDoc>(
+            (nameof(AssemblyDoc.GetComponents), args =>
+            {
+                Assert.Equal(true, args[0]);
+                return Enumerable.Repeat<object>(native, matches).ToArray();
+            }),
+            (nameof(AssemblyDoc.GetComponentCount), args =>
+            {
+                Assert.Equal(true, args[0]);
+                return matches;
+            }));
+        var extension = StandIn.Create<ModelDocExtension>(
+            (nameof(ModelDocExtension.GetObjectByPersistReference3), args =>
+            {
+                args[1] = (int)swPersistReferencedObjectStates_e.swPersistReferencedObject_Suppressed;
+                return null;
+            }),
+            (nameof(ModelDocExtension.GetPersistReference3), _ => Convert.FromBase64String(newIdentity)),
+            (nameof(ModelDocExtension.IsSamePersistentID), _ =>
+                sameIdentity ? (int)swObjectEquality.swObjectSame : (int)swObjectEquality.swObjectNotSame));
+        using var reads = new AssemblyReads();
+        var model = StandIn.Create<ModelDoc2>(("get_Extension", _ => extension));
+        var baseline = new AgentAssemblySnapshot("Default", [original], [], []);
+        var after = baseline with
+        {
+            Components = matches == 1 ? [renamed] : [renamed, renamed with { Name = "Other-1" }],
+        };
+        if (matches == 2)
+        {
+            Assert.Throws<IOException>(() => AgentAssemblySnapshot.ResolveOccurrence(assembly, extension, identity, reads));
+            Assert.Throws<IOException>(() => baseline.Compare(model, after, AgentAssemblySnapshot.DefaultTolerance));
+            return;
+        }
+
+        Assert.Same(sameIdentity ? native : null, AgentAssemblySnapshot.ResolveOccurrence(assembly, extension, identity, reads));
+        var difference = baseline.Compare(model, after, AgentAssemblySnapshot.DefaultTolerance);
+        if (sameIdentity)
+        {
+            Assert.Equal("Renamed-1", Assert.Single(difference.ChangedComponents).After.Name);
+            Assert.Empty(difference.Created.Components);
+            Assert.Empty(difference.Removed.Components);
+        }
+        else
+        {
+            Assert.Empty(difference.ChangedComponents);
+            Assert.Equal(renamed, Assert.Single(difference.Created.Components));
+            Assert.Equal(original, Assert.Single(difference.Removed.Components));
+        }
+    }
+
+    [Fact]
+    public void A_suppressed_status_requires_a_suppressed_component_and_reuses_the_native_observation()
+    {
+        const string suppressedToken = "AQ==";
+        const string otherToken = "Ag==";
+        int enumerations = 0, semanticCalls = 0;
+        var suppressed = StandIn.Create<Component2>((nameof(Component2.GetSuppression2), _ =>
+            (int)swComponentSuppressionState_e.swComponentSuppressed));
+        var resolved = StandIn.Create<Component2>((nameof(Component2.GetSuppression2), _ =>
+            (int)swComponentSuppressionState_e.swComponentFullyResolved));
+        object[] native = [suppressed, resolved];
+        var assembly = StandIn.Create<AssemblyDoc>(
+            (nameof(AssemblyDoc.GetComponents), _ => { enumerations++; return native; }),
+            (nameof(AssemblyDoc.GetComponentCount), _ => native.Length));
+        var extension = StandIn.Create<ModelDocExtension>(
+            (nameof(ModelDocExtension.GetObjectByPersistReference3), args =>
+            {
+                args[1] = (int)swPersistReferencedObjectStates_e.swPersistReferencedObject_Suppressed;
+                return resolved; // Status, rather than a non-null or misleading API object, governs fallback.
+            }),
+            (nameof(ModelDocExtension.GetPersistReference3), args =>
+                Convert.FromBase64String(ReferenceEquals(args[0], suppressed) ? suppressedToken : otherToken)),
+            (nameof(ModelDocExtension.IsSamePersistentID), _ =>
+            {
+                semanticCalls++;
+                return (int)swObjectEquality.swObjectNotSame;
+            }));
+        using var reads = new AssemblyReads();
+        var index = AgentAssemblySnapshot.SuppressedOccurrences(assembly, extension, reads);
+        for (int i = 0; i < 5; i++)
+            Assert.Same(suppressed, AgentAssemblySnapshot.ResolveOccurrence(assembly, extension, suppressedToken, reads, index.Find));
+        Assert.Equal(1, enumerations);
+        Assert.Equal(0, semanticCalls);
+        Assert.Null(AgentAssemblySnapshot.ResolveOccurrence(assembly, extension, otherToken, reads, index.Find));
+        Assert.Null(AgentAssemblySnapshot.ResolveOccurrence(assembly, extension, otherToken, reads, index.Find));
+        Assert.Equal(1, semanticCalls);
+    }
+
+    [Fact]
+    public void A_raw_exact_suppressed_token_still_refuses_a_differently_encoded_semantic_alias()
+    {
+        var extension = StandIn.Create<ModelDocExtension>(
+            (nameof(ModelDocExtension.IsSamePersistentID), _ => (int)swObjectEquality.swObjectSame));
+        var index = new OccurrenceIdentityIndex<string>(extension, [("AQ==", "exact"), ("Ag==", "alias")]);
+
+        Assert.Throws<IOException>(() => index.Find("AQ=="));
+    }
+
     [Fact]
     public void Caught_final_snapshot_failure_is_sticky()
     {
@@ -211,6 +322,22 @@ public sealed class AgentAssemblyEditTests
         sink.Deactivate();
         Assert.Equal(0, sink.RegenPostNotify2(null));
         Assert.Equal(1, calls);
+    }
+
+    [Fact]
+    public void A_checkpoint_source_mismatch_names_occurrence_state_and_token_with_bounded_output()
+    {
+        var before = new AssemblyOccurrence("token", "Tracked-1", @"C:\fixture\Part.sldprt", "Default", 0,
+            false, false, null, null);
+        var after = before with { Suppression = 2, DocumentDirty = false, Transform = new double[16] };
+        AssemblyOccurrence[] removed = [.. Enumerable.Range(0, 100).Select(index => before with { Name = "Removed-" + index })];
+        var delta = new AssemblyDifference(new([], []), new(removed, []), [new(before, after)], [], [], true);
+        var diagnostic = AgentAssemblyCheckpoint.DescribeSourceDifference(delta);
+        Assert.Contains("removed occurrences (100)", diagnostic, StringComparison.Ordinal);
+        Assert.Contains("'Tracked-1' token", diagnostic, StringComparison.Ordinal);
+        Assert.Contains("suppression 0 to 2, loaded False to True, transform availability", diagnostic, StringComparison.Ordinal);
+        Assert.DoesNotContain("Removed-4", diagnostic, StringComparison.Ordinal);
+        Assert.Contains("equations", diagnostic, StringComparison.Ordinal);
     }
 
     [Theory]

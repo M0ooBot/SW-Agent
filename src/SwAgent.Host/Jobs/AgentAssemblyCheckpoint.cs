@@ -65,8 +65,9 @@ internal static class AgentAssemblyCheckpoint
             throw new IOException($"The live assembly update stamp changed during checkpoint capture ({source.Stamp} to {observedSource.Stamp}).");
         if (observedSource != source)
             throw new IOException("The live assembly identity, configuration, visibility or save state changed during checkpoint capture.");
-        if (!baseline.Compare(live.Model, AgentAssemblySnapshot.Read(live.Model, cancel), tolerance).IsEmpty)
-            throw new IOException("The live assembly structure changed during checkpoint capture.");
+        var sourceDifference = baseline.Compare(live.Model, AgentAssemblySnapshot.Read(live.Model, cancel), tolerance);
+        if (!sourceDifference.IsEmpty)
+            throw new IOException("The live assembly structure changed during checkpoint capture: " + DescribeSourceDifference(sourceDifference));
         if (original is not null && LivePartWritePreflight.ReadFile(source.Path) != original)
             throw new IOException("The original saved assembly changed during checkpoint capture.");
         if (LivePartWritePreflight.ReadFile(path) != copy)
@@ -88,6 +89,53 @@ internal static class AgentAssemblyCheckpoint
         AtomicFile.Write(Path.Combine(directory, "checkpoint.json"),
             JsonSerializer.SerializeToUtf8Bytes(witness, AgentWritePreflight.Wire), flushToDisk: true);
         return witness;
+    }
+
+    internal static string DescribeSourceDifference(AssemblyDifference difference)
+    {
+        const int itemLimit = 4;
+        List<string> details = [];
+        Add("created occurrences", difference.Created.Components, DescribeOccurrence);
+        Add("removed occurrences", difference.Removed.Components, DescribeOccurrence);
+        Add("changed occurrences", difference.ChangedComponents, change =>
+        {
+            var before = change.Before;
+            var after = change.After;
+            List<string> fields = [];
+            if (before.Name != after.Name) fields.Add("name");
+            if (!PathIdentity.Comparer.Equals(before.Path, after.Path)) fields.Add("path");
+            if (before.Configuration != after.Configuration) fields.Add("configuration");
+            if (before.Suppression != after.Suppression) fields.Add($"suppression {before.Suppression} to {after.Suppression}");
+            if (before.Fixed != after.Fixed) fields.Add("fixed");
+            if (before.Virtual != after.Virtual) fields.Add("virtual");
+            if ((before.DocumentDirty is null) != (after.DocumentDirty is null))
+                fields.Add($"loaded {before.DocumentDirty is not null} to {after.DocumentDirty is not null}");
+            if ((before.Transform is null) != (after.Transform is null)) fields.Add("transform availability");
+            return $"{DescribeOccurrence(before)} [{string.Join(", ", fields)}]";
+        });
+        Add("moved occurrences", difference.Moved, move => DescribeOccurrence(move.Before));
+        Add("created mates", difference.Created.Mates, item => Label(item.Name, item.Identity));
+        Add("removed mates", difference.Removed.Mates, item => Label(item.Name, item.Identity));
+        Add("changed mates", difference.ChangedMates, item => Label(item.Before.Name, item.Before.Identity));
+        if (difference.EquationsChanged) details.Add("equations");
+        if (difference.FeaturesChanged is not null) details.Add("ordinary features or properties");
+        if (difference.ConfigurationsChanged) details.Add("configurations");
+        return string.Join("; ", details) + ".";
+
+        void Add<T>(string category, T[] values, Func<T, string> describe)
+        {
+            if (values.Length != 0)
+                details.Add($"{category} ({values.Length}) [{string.Join(", ", values.Take(itemLimit).Select(describe))}]");
+        }
+
+        static string DescribeOccurrence(AssemblyOccurrence item) => Label(item.Name, item.Identity) +
+            $" (suppression {item.Suppression}, loaded {item.DocumentDirty is not null})";
+
+        static string Label(string name, string identity)
+        {
+            var token = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(identity)))[..12];
+            return $"'{name[..Math.Min(name.Length, 48)]}' token {token}";
+        }
     }
 
     internal static int PermittedOpenWarnings(AgentAssemblySnapshot baseline, bool allowUnprotectedChildRegen) =>

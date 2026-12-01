@@ -432,17 +432,22 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
         var changedComponents = new List<AssemblyStateChange<AssemblyOccurrence>>();
         var changedMates = new List<AssemblyStateChange<AssemblyMate>>();
         var moved = new List<AssemblyStateChange<AssemblyOccurrence>>();
+        OccurrenceIdentityIndex<AssemblyOccurrence>? suppressedIndex = null;
         foreach (var before in Components)
         {
-            var component = ResolveOccurrence(extension, before.Identity, reads);
-            var name = component?.Name2 ?? before.Name;
-            if (!currentComponents.TryGetValue(name, out var current) ||
-                !SameIdentity(extension, before.Identity, current.Identity))
+            var component = ResolveOccurrenceReference(extension, before.Identity, reads, out bool suppressed);
+            var current = component is not null && currentComponents.TryGetValue(component.Name2, out var named) &&
+                SameIdentity(extension, before.Identity, named.Identity) ? named :
+                suppressed ? (suppressedIndex ??= new(extension, after.Components
+                    .Where(item => item.Suppression == (int)swComponentSuppressionState_e.swComponentSuppressed &&
+                        !item.Name.Contains('/')).Select(item => (item.Identity, item)))).Find(before.Identity) : null;
+            if (current is null)
             {
                 removedComponents.Add(before);
                 continue;
             }
-            currentComponents.Remove(name);
+            if (!currentComponents.Remove(current.Name))
+                throw new IOException("Two recorded component identities matched the same current occurrence.");
             current = current with { Identity = before.Identity };
             if (!SameOccurrence(before, current))
                 changedComponents.Add(new(before, current));
@@ -473,9 +478,37 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
         return status == 0 ? item : null;
     }
 
-    internal static Component2? ResolveOccurrence(ModelDocExtension extension, string identity, AssemblyReads reads)
+    internal static Component2? ResolveOccurrence(AssemblyDoc assembly, ModelDocExtension extension, string identity,
+        AssemblyReads reads, Func<string, Component2?>? findSuppressed = null)
     {
-        var found = Resolve(extension, identity, reads);
+        var resolved = ResolveOccurrenceReference(extension, identity, reads, out bool suppressed);
+        if (resolved is not null || !suppressed)
+            return resolved;
+
+        return findSuppressed is null ? SuppressedOccurrences(assembly, extension, reads).Find(identity) :
+            findSuppressed(identity);
+    }
+
+    internal static OccurrenceIdentityIndex<Component2> SuppressedOccurrences(AssemblyDoc assembly,
+        ModelDocExtension extension, AssemblyReads reads)
+    {
+        // A suppressed occurrence can still be enumerated with an exact token on an otherwise readable graph.
+        var raw = ReadNativeArray(assembly.GetComponents(true), "direct assembly occurrences");
+        reads.KeepAll(raw);
+        if (raw.Length > 65_536 || assembly.GetComponentCount(true) != raw.Length || raw.Any(item => item is not Component2))
+            throw new IOException("SolidWorks returned an incomplete direct occurrence inventory during persistent rebind.");
+        return new(extension, raw.Cast<Component2>()
+            .Where(component => component.GetSuppression2() == (int)swComponentSuppressionState_e.swComponentSuppressed)
+            .Select(component => (Token(extension, component), component)));
+    }
+
+    private static Component2? ResolveOccurrenceReference(ModelDocExtension extension, string identity, AssemblyReads reads,
+        out bool suppressed)
+    {
+        var found = reads.Keep(extension.GetObjectByPersistReference3(Convert.FromBase64String(identity), out var status));
+        suppressed = status == (int)swPersistReferencedObjectStates_e.swPersistReferencedObject_Suppressed;
+        if (status != 0)
+            return null;
         var component = found as Component2 ?? (found is Feature feature ? reads.Keep(feature.GetSpecificFeature2()) as Component2 : null);
         return component is not null && SameIdentity(extension, identity, Token(extension, component)) ? component : null;
     }
@@ -571,6 +604,47 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
         var seen = new HashSet<string>(StringComparer.Ordinal);
         if (names.Any(name => string.IsNullOrEmpty(name) || !seen.Add(name)))
             throw new IOException($"The assembly returned missing or duplicate {kind} names.");
+    }
+}
+
+/// <summary>Reuses one observed set of suppressed occurrences and bounds native token comparisons.</summary>
+internal sealed class OccurrenceIdentityIndex<T> where T : class
+{
+    private const int ComparisonLimit = 4 * 65_536;
+    private readonly ModelDocExtension _extension;
+    private readonly Dictionary<string, T> _entries = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, T?> _semantic = new(StringComparer.Ordinal);
+    private int _remaining = ComparisonLimit;
+
+    internal OccurrenceIdentityIndex(ModelDocExtension extension, IEnumerable<(string Identity, T Item)> entries)
+    {
+        _extension = extension;
+        foreach (var (identity, item) in entries)
+            if (!_entries.TryAdd(identity, item))
+                throw new IOException("A persistent component token matched more than one direct occurrence.");
+    }
+
+    internal T? Find(string identity)
+    {
+        if (_semantic.TryGetValue(identity, out var prior))
+            return prior;
+
+        // An exact entry does not prove that another raw encoding is not an alias.
+        T? match = _entries.GetValueOrDefault(identity);
+        foreach (var (token, item) in _entries)
+        {
+            if (token == identity)
+                continue;
+            if (_remaining-- <= 0)
+                throw new IOException("Suppressed component identities exceeded the native comparison budget for this observation.");
+            if (!AgentAssemblySnapshot.SameIdentity(_extension, identity, token))
+                continue;
+            if (match is not null)
+                throw new IOException("A persistent component token matched more than one direct occurrence.");
+            match = item;
+        }
+        _semantic.Add(identity, match);
+        return match;
     }
 }
 

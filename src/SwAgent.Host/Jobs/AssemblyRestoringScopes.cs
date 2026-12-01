@@ -40,12 +40,15 @@ internal sealed class AssemblyRestoringScopes(ModelDoc2 model, string target, st
         {
             using var reads = new AssemblyReads();
             var extension = reads.Keep(model.Extension);
+            var assembly = (AssemblyDoc)model;
+            OccurrenceIdentityIndex<Component2>? suppressed = null;
             foreach (var scope in _scopes)
             {
                 foreach (var before in scope.Baseline.Components)
                 {
                     cancel.ThrowIfCancellationRequested();
-                    if (AgentAssemblySnapshot.ResolveOccurrence(extension, before.Identity, reads) is not Component2 component)
+                    if (before.Transform is null ||
+                        AgentAssemblySnapshot.ResolveOccurrence(assembly, extension, before.Identity, reads, FindSuppressed) is not Component2 component)
                         continue; // disappearance is checked by the complete exit witness
                     var pose = reads.Keep(component.Transform2)?.ArrayData;
                     if (pose is not null && (pose is not double[] frame || frame.Length != 16 || frame.Any(value => !double.IsFinite(value))))
@@ -55,6 +58,9 @@ internal sealed class AssemblyRestoringScopes(ModelDoc2 model, string target, st
                         scope.Moved.TryAdd(before.Identity, new(before, observed));
                 }
             }
+
+            Component2? FindSuppressed(string identity) =>
+                (suppressed ??= AgentAssemblySnapshot.SuppressedOccurrences(assembly, extension, reads)).Find(identity);
         }
 #pragma warning disable CA1031 // Every failed observation is sticky, including one caught in the snippet.
         catch (Exception failure)
