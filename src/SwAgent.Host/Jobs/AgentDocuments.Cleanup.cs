@@ -72,6 +72,15 @@ internal static partial class AgentDocuments
             throw new IOException("The owned document has an ambiguous close title. The artifact was retained.");
     }
 
+    internal static void CloseUnchangedArtifact(Action inspectReferences, Action requireUnchanged,
+        Action requireNoMutationNotices, Action close)
+    {
+        inspectReferences();
+        requireUnchanged();
+        requireNoMutationNotices();
+        close();
+    }
+
     internal static void RequireNoIncomingReferences(ISldWorks app, ModelDoc2 model, UiDocumentScope identities,
         IEnumerable<string> exclude, CancellationToken cancel)
     {
@@ -114,7 +123,8 @@ internal static partial class AgentDocuments
             var witness = _registry!.Artifacts[artifact.ArtifactRef];
             var checkpoint = artifact.Document.Type == (int)swDocumentTypes_e.swDocASSEMBLY
                 ? CaptureAssemblyCleanupCheckpoint(app, artifact.Document, backupRoot, hidden, isHolding, witness, cancel)
-                : CaptureCheckpoint(app, artifact.Document, backupRoot, hidden, isHolding, witness.WithCheckpointCopy, cancel);
+                : CaptureCheckpoint(app, artifact.Document, backupRoot, hidden, isHolding, witness.WithCheckpointCopy, cancel,
+                    ownedArtifact: true);
             checkpoints.Add(checkpoint);
         }
 
@@ -143,24 +153,35 @@ internal static partial class AgentDocuments
             if (document.Type == (int)swDocumentTypes_e.swDocASSEMBLY)
                 ValidateAssemblyCleanupCheckpoint(app, checkpoint, cancel);
             else
-                ValidateCheckpoint(app, checkpoint, cancel);
+                ValidateCheckpoint(app, checkpoint, ownedArtifact: true, cancel);
 
             if (!expectedInventory.SetEquals(Inventory(app)))
                 throw new IOException("The open inventory changed during cleanup. Remaining artifacts were kept.");
             RequireUniqueCloseAlias([.. expectedInventory], document);
+            var witness = _registry!.Artifacts[artifact.ArtifactRef];
+            var workerInputs = witness.WorkerAssemblyInputs;
             using (var live = Resolve(app, document.DocumentRef))
             {
-                _registry!.Artifacts[artifact.ArtifactRef].RequireUnchanged(live.Model, cancel);
-                RequireNoIncomingReferences(app, live.Model, ui, [], cancel);
-                if (Observe(app, live.Model) != document)
-                    throw new IOException($"'{document.Title}' changed during reference inspection and was retained.");
+                witness.RequireUnchanged(live.Model, cancel);
+                CloseUnchangedArtifact(
+                    inspectReferences: () =>
+                    {
+                        RequireNoIncomingReferences(app, live.Model, ui, [], cancel);
+                        checkpointDirectory.RequireCurrent();
+                        if (checkpointCopy.State.Sha256 != checkpoint.Sha256 ||
+                            checkpointCopy.ReadCurrentState() != checkpointCopy.State)
+                            throw new IOException("The required native checkpoint no longer matches its verified bytes. The artifact was retained.");
+                    },
+                    requireUnchanged: () =>
+                    {
+                        witness.RequireUnchanged(live.Model, cancel);
+                        if (Observe(app, live.Model) != document)
+                            throw new IOException($"'{document.Title}' changed during reference inspection and was retained.");
+                        RequireHold();
+                    },
+                    requireNoMutationNotices: witness.RequireNoMutationBeforeClose,
+                    close: () => app.CloseDoc(document.Title));
             }
-            checkpointDirectory.RequireCurrent();
-            if (checkpointCopy.State.Sha256 != checkpoint.Sha256 || checkpointCopy.ReadCurrentState() != checkpointCopy.State)
-                throw new IOException("The required native checkpoint no longer matches its verified bytes. The artifact was retained.");
-            RequireHold();
-            var workerInputs = _registry!.Artifacts[artifact.ArtifactRef].WorkerAssemblyInputs;
-            app.CloseDoc(document.Title);
             var observed = Inventory(app);
             expectedInventory.Remove(document);
             // SolidWorks may unload a read-only dependency when its last assembly closes.

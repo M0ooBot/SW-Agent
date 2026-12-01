@@ -298,8 +298,13 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
 
             }
 
-            void ReportRetained(string reference, AgentDocumentState state) =>
+            void ReportRetained(string reference, AgentDocumentState state)
+            {
                 report(new("artifactRetained", reference, $"{state.DocumentRef} {state.Title} (stamp {state.Stamp}, dirty {state.Dirty})"));
+                // Every ownership record states its own proof, so a later record supersedes an earlier refusal.
+                // Ownership stays recorded either way; cleanup refuses an unproven artifact for the stated reason.
+                report(AgentDocuments.CleanupProofFinding(reference, AgentDocuments.CleanupProofRefusal(reference), state.Stamp));
+            }
         }
 
         JsonObject Edit()

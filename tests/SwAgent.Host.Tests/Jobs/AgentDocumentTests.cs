@@ -1,6 +1,7 @@
 using SwAgent.Core.Ipc;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Jobs;
+using SwAgent.Host.Verification;
 using Xunit;
 
 namespace SwAgent.Host.Tests.Jobs;
@@ -65,6 +66,81 @@ public sealed class AgentDocumentTests
         Assert.False(AgentAssemblyReferences.MatchesReference(@"C:\User\Part1.SLDPRT", target));
         var saved = target with { Path = @"C:\User\Part1.SLDPRT" };
         Assert.True(AgentAssemblyReferences.MatchesReference(@"c:\user\part1.sldprt", saved));
+    }
+
+    [Fact]
+    public void ARefusedOriginatingProofNamesTheStateThatMoved()
+    {
+        var recorded = new AgentDocumentState(DocumentRef, "", "Gear1", "Default", true, 61, 1, true);
+
+        var drift = AgentDocuments.StateDrift(recorded, recorded with { Stamp = 63, Dirty = false });
+        Assert.Contains("update stamp 61 to 63", drift, StringComparison.Ordinal);
+        Assert.Contains("dirty True to False", drift, StringComparison.Ordinal);
+        Assert.DoesNotContain("configuration", drift, StringComparison.Ordinal);
+
+        // Names of configurations, titles and paths are user data: only the kind of state that moved is named.
+        var renamed = AgentDocuments.StateDrift(recorded,
+            recorded with { Configuration = "Customer Long", Title = "Secret", Path = @"C:\Users\Someone\Secret.sldprt" });
+        Assert.Contains("active configuration, title, path", renamed, StringComparison.Ordinal);
+        Assert.DoesNotContain("Customer", renamed, StringComparison.Ordinal);
+        Assert.DoesNotContain("Secret", renamed, StringComparison.Ordinal);
+        Assert.DoesNotContain("Default", renamed, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ANoticeIsNamedByKindWithoutItsIdentityOrOrigin()
+    {
+        var save = new ReadNotice(Guid.NewGuid(), @"C:\Users\Someone\Secret.sldprt", ReadNoticeKind.Save, SaveKind: 2,
+            Origin: "ChangeCustomPropertyNotify (Customer, configuration Secret)");
+        Assert.Equal("a save (SolidWorks save type 2)", AgentDocuments.NoticeName(save));
+        Assert.Equal("a feature, dimension, property, undo or redo change",
+            AgentDocuments.NoticeName(save with { Kind = ReadNoticeKind.Content, SaveKind = null }));
+        Assert.All(Enum.GetValues<ReadNoticeKind>(), kind =>
+        {
+            var name = AgentDocuments.NoticeName(save with { Kind = kind });
+            Assert.DoesNotContain("Secret", name, StringComparison.Ordinal);
+            Assert.DoesNotContain("Customer", name, StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
+    public void AContentMismatchNamesTheDifferingSectionsButNoValues()
+    {
+        static string Content(string feature = "Boss-Extrude1", double length = 0.01, string sketch = "line|False|0|0|0")
+        {
+            string[] properties = ["Material=Customer Alloy"], tree = ["0|Sketch1|ProfileFeature"];
+            return System.Text.Json.JsonSerializer.Serialize(new
+            {
+                Features = new[] { feature },
+                Properties = properties,
+                Dimensions = new[] { new { Name = "D1@Sketch1", Value = length } },
+                Structure = new { Features = tree, Sketches = new[] { sketch } },
+            });
+        }
+
+        var recorded = Content();
+        Assert.Empty(AgentDocuments.ContentDifferences(recorded, Content()));
+        Assert.Equal(["dimensions"], AgentDocuments.ContentDifferences(recorded, Content(length: 0.02)));
+        Assert.Equal(["sketch geometry and relations"],
+            AgentDocuments.ContentDifferences(recorded, Content(sketch: "line|False|0|0|1e-06")));
+        var both = AgentDocuments.ContentDifferences(recorded, Content(feature: "Cut-Extrude1", length: 0.02));
+        Assert.Equal(["feature inventory", "dimensions"], both);
+        Assert.Equal(["unreadable content"], AgentDocuments.ContentDifferences(recorded, "not json"));
+        Assert.DoesNotContain(both, name => name.Contains("Customer", StringComparison.Ordinal) ||
+            name.Contains("0.02", StringComparison.Ordinal) || name.Contains("Cut-Extrude1", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void EveryOwnershipRecordStatesItsOwnCleanupProof()
+    {
+        var unproven = AgentDocuments.CleanupProofFinding(ArtifactRef, "SolidWorks reported a change to the document.", 61);
+        Assert.Equal(new JobFinding("artifactCleanupUnproven", ArtifactRef, "SolidWorks reported a change to the document."), unproven);
+
+        // A later record of the same artifact supersedes the earlier refusal instead of leaving it standing.
+        var recorded = AgentDocuments.CleanupProofFinding(ArtifactRef, null, 63);
+        Assert.Equal("artifactCleanupProofRecorded", recorded.Kind);
+        Assert.Equal(ArtifactRef, recorded.Path);
+        Assert.Contains("stamp 63", recorded.Detail, StringComparison.Ordinal);
     }
 
     [Fact]

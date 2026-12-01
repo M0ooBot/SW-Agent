@@ -18,6 +18,7 @@ internal sealed class ReadSessionNotices : IDisposable
     private readonly object _gate = new();
     private readonly HashSet<ReadNotice>? _notices;
     private readonly Dictionary<Guid, long> _modelEpochs = [];
+    private readonly Dictionary<Guid, ReadNotice> _firstModelNotices = [];
     private const int NoticeLimit = 512;
     private long _epoch;
     private bool _overflowed;
@@ -40,6 +41,10 @@ internal sealed class ReadSessionNotices : IDisposable
 
     internal long Epoch { get { lock (_gate) return _epoch; } }
     internal long ModelEpoch(Guid identity) { lock (_gate) return _modelEpochs.GetValueOrDefault(identity); }
+
+    /// <summary>The first notice attributed to a tracked model, kept even when session history is not.</summary>
+    internal ReadNotice? FirstModelNotice(Guid identity) { lock (_gate) return _firstModelNotices.GetValueOrDefault(identity); }
+
     internal Checkpoint Observation { get { lock (_gate) return new(_epoch, _overflowed); } }
 
     internal readonly record struct Checkpoint(long Epoch, bool Overflowed)
@@ -192,7 +197,10 @@ internal sealed class ReadSessionNotices : IDisposable
             }
             _epoch++;
             if (notice.Model is { } model)
+            {
                 _modelEpochs[model] = _epoch;
+                _firstModelNotices.TryAdd(model, notice);
+            }
         }
         return 0;
     }

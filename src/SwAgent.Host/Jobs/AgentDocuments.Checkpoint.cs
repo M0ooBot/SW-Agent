@@ -1,6 +1,8 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SwAgent.Core;
@@ -19,8 +21,12 @@ internal static partial class AgentDocuments
 
     internal static AgentDocumentCheckpoint CaptureCheckpoint(ISldWorks app, AgentDocumentState expected,
         string checkpointRoot, HiddenDoc<ModelDoc2> hidden, Func<bool>? isHolding, Action<string, Action>? saveCopy,
-        CancellationToken cancel)
+        CancellationToken cancel, bool ownedArtifact = false)
     {
+        // Only cleanup of an owned artifact, whose originating proof already recorded its splines, compares Equation
+        // Driven Curves, accepts a symmetric solid through the native Boolean fallback and recognizes a reopened copy
+        // that reports an unchanged curve's full clamped knot support from a zero origin. Every other capture keeps
+        // refusing all splines and requires the identity coincidence.
         using var document = Resolve(app, expected.DocumentRef);
         if (document.State != expected)
             throw new IOException("The live document changed after its scope was observed.");
@@ -28,7 +34,7 @@ internal static partial class AgentDocuments
         var initialDisk = expected.Path.Length == 0 ? null : LivePartWritePreflight.ReadFile(expected.Path);
         var initialInventory = Inventory(app);
         var initialActive = ActiveReference(app);
-        var baseline = ReadCheckpointContent(document.Model, expected.Configuration!, cancel);
+        var baseline = ReadCheckpointContent(document.Model, expected.Configuration!, cancel, ownedArtifact);
         var kind = BodyCount((PartDoc)document.Model);
         using var geometry = kind == 0 ? null : LiveStepGeometry.Capture((PartDoc)document.Model);
 
@@ -50,19 +56,20 @@ internal static partial class AgentDocuments
         if (captured.Length == 0)
             throw new IOException("SolidWorks produced an empty native checkpoint.");
         RequireHold();
+        var rebased = 0;
         _ = hidden.With(path, copy =>
         {
-            var configuration = KitReader.ActiveConfigurationOf(copy, DocType.Part);
-            if (copy is not PartDoc copiedPart || configuration != expected.Configuration ||
-                BodyCount(copiedPart) != kind || geometry?.Matches(copiedPart) == false ||
-                ReadCheckpointContent(copy, configuration!, cancel) != baseline)
-                throw new IOException("The reopened native checkpoint does not match the observed live feature, sketch and body evidence.");
+            var comparison = CompareCheckpointCopy(document.Model, copy, expected, kind, geometry, baseline, ownedArtifact,
+                cancel);
+            if (comparison.Mismatches.Length != 0)
+                throw new IOException(CopyMismatchMessage(comparison.Mismatches));
+            rebased = comparison.Rebased;
             return true;
         }, cancel, allowedOpenWarnings: 0);
 
         if (Observe(app, document.Model) != expected ||
-            ReadCheckpointContent(document.Model, expected.Configuration!, cancel) != baseline ||
-            geometry?.Matches((PartDoc)document.Model) == false ||
+            ReadCheckpointContent(document.Model, expected.Configuration!, cancel, ownedArtifact) != baseline ||
+            geometry?.Matches((PartDoc)document.Model, symmetryFallback: ownedArtifact) == false ||
             (initialDisk is not null && LivePartWritePreflight.ReadFile(expected.Path) != initialDisk) ||
             ActiveReference(app) != initialActive ||
             !initialInventory.ToHashSet().SetEquals(Inventory(app)) ||
@@ -75,7 +82,10 @@ internal static partial class AgentDocuments
             [
                 "native copy reopened with the source configuration",
                 "feature inventory, displayed dimensions, custom properties and supported sketch geometry and relations matched",
-                kind == 0 ? "both parts reported zero bodies" : "single solid topology and in-place coincidence matched",
+                .. FullSupportObservation(rebased),
+                kind == 0 ? "both parts reported zero bodies" : ownedArtifact
+                    ? "single solid topology matched with in-place coincidence, or for a symmetric solid empty native Boolean differences"
+                    : "single solid topology and in-place coincidence matched",
                 "live identity, stamp, dirty state, active document and inventory were preserved",
                 initialDisk is null ? "the source remained untitled" : "the source disk identity and bytes were unchanged",
             ],
@@ -105,13 +115,18 @@ internal static partial class AgentDocuments
         }
     }
 
-    internal static void ValidateCheckpoint(ISldWorks app, AgentDocumentCheckpoint checkpoint, CancellationToken cancel = default)
+    internal static void ValidateCheckpoint(ISldWorks app, AgentDocumentCheckpoint checkpoint, CancellationToken cancel = default) =>
+        ValidateCheckpoint(app, checkpoint, ownedArtifact: false, cancel);
+
+    /// <summary>Revalidates a checkpoint. Only an owned artifact's cleanup checkpoint compares Equation Driven Curves.</summary>
+    internal static void ValidateCheckpoint(ISldWorks app, AgentDocumentCheckpoint checkpoint, bool ownedArtifact,
+        CancellationToken cancel)
     {
         using var live = Resolve(app, checkpoint.Document.DocumentRef);
         if (live.State != checkpoint.Document ||
             LivePartWritePreflight.ReadFile(checkpoint.CopyPath).Sha256 != checkpoint.Sha256 ||
             (checkpoint.SourceDisk is not null && LivePartWritePreflight.ReadFile(live.State.Path) != checkpoint.SourceDisk) ||
-            ContentHash(ReadCheckpointContent(live.Model, live.State.Configuration!, cancel)) != checkpoint.LiveContentSha256 ||
+            ContentHash(ReadCheckpointContent(live.Model, live.State.Configuration!, cancel, ownedArtifact)) != checkpoint.LiveContentSha256 ||
             Observe(app, live.Model) != checkpoint.Document)
             throw new IOException("The checkpoint no longer matches the approved live identity, state or verified copy.");
     }
@@ -124,10 +139,14 @@ internal static partial class AgentDocuments
         var extension = model.Extension;
         try
         {
-            if (extension.NeedsRebuild2 != (int)swModelRebuildStatus_e.swModelRebuildStatus_FullyRebuilt ||
-                extension.GetWhatsWrongCount() != 0 || extension.ListExternalFileReferencesCount() != 0 ||
-                ComObjects.AsStrings(extension.GetDependencies(false, false, false, true, false)).Length != 0)
-                throw new IOException("The native checkpoint needs a fully rebuilt part without diagnostics or external references.");
+            // Name the first unmet condition by kind and count only; the referenced paths stay private.
+            var unmet = extension.NeedsRebuild2 != (int)swModelRebuildStatus_e.swModelRebuildStatus_FullyRebuilt ? "it needs a rebuild" :
+                extension.GetWhatsWrongCount() is var whatsWrong and not 0 ? $"it has {whatsWrong} What's Wrong entries" :
+                extension.ListExternalFileReferencesCount() is var external and not 0 ? $"it has {external} external references" :
+                ComObjects.AsStrings(extension.GetDependencies(false, false, false, true, false)).Length is var dependencies and not 0
+                    ? $"it reports {dependencies} file dependency entries" : null;
+            if (unmet is not null)
+                throw new IOException($"The native checkpoint needs a fully rebuilt part without diagnostics or external references: {unmet}.");
         }
         finally { ComObjects.Release(extension); }
     }
@@ -150,17 +169,32 @@ internal static partial class AgentDocuments
         }
     }
 
-    internal static string ReadCheckpointContent(ModelDoc2 model, string configuration, CancellationToken cancel)
+    /// <summary>The compared feature, property, dimension and sketch content of a part. With <c>ownedArtifact</c> it also
+    /// records 2D Equation Driven Curves. Only an owned artifact's cleanup proof and its checkpoint capture and validation
+    /// set it; the content of a part without splines is identical either way.</summary>
+    internal static string ReadCheckpointContent(ModelDoc2 model, string configuration, CancellationToken cancel,
+        bool ownedArtifact = false) =>
+        ReadCheckpointContent(model, configuration, ownedArtifact ? SplineRecord.Exact : SplineRecord.Refused, cancel);
+
+    private static string ReadCheckpointContent(ModelDoc2 model, string configuration, SplineRecord splines,
+        CancellationToken cancel) => ReadCheckpointContent(model, configuration, splines, null, out _, cancel);
+
+    private static string ReadCheckpointContent(ModelDoc2 model, string configuration, SplineRecord splines,
+        LivePartStructure.NativeCurveEvidence? evidence, out string? raw, CancellationToken cancel)
     {
         var content = ReadModelContent.Capture(model, configuration, cancel);
-        var structure = LivePartStructure.Capture(model, cancel, compareRelations: true);
-        return JsonSerializer.Serialize(new
+        var structure = LivePartStructure.Capture(model, cancel, compareRelations: true, splines: splines, evidence: evidence);
+        var dimensions = content.Dimensions.Select(row => row with { Name = WithoutDocument(row.Name) })
+            .OrderBy(row => row.Name, StringComparer.Ordinal).ThenBy(row => row.Value).ToArray();
+        raw = evidence?.RawStructure is { } rawStructure ? Serialize(rawStructure) : null;
+        return Serialize(structure);
+
+        string Serialize(LivePartStructure captured) => JsonSerializer.Serialize(new
         {
             content.Features,
             content.Properties,
-            Dimensions = content.Dimensions.Select(row => row with { Name = WithoutDocument(row.Name) })
-                .OrderBy(row => row.Name, StringComparer.Ordinal).ThenBy(row => row.Value),
-            Structure = structure,
+            Dimensions = dimensions,
+            Structure = captured,
         });
     }
 
@@ -172,4 +206,311 @@ internal static partial class AgentDocuments
 
     private static string ContentHash(string content) =>
         Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(content)));
+
+    // ---- Reopened copy comparison --------------------------------------------------------------------------------
+    //
+    // A refusal names each failed comparison and, for content, the first difference by section, row position, kind
+    // and field. Numeric differences report only their size.
+
+    internal const string CopyMismatchPrefix =
+        "The reopened native checkpoint does not match the observed live feature, sketch and body evidence";
+
+    private const int MaxDetailLength = 2000;
+
+    /// <summary>The failed comparisons of a reopened copy. <c>Rebased</c> counts the Equation Driven Curves the copy
+    /// matched only with its zero-origin full-support native range read at the absolute knot support
+    /// (<see cref="LivePartStructure.FullSupportOrigin"/>); it is zero unless the copy matched.</summary>
+    internal readonly record struct CopyComparison(string[] Mismatches, int Rebased);
+
+    internal static string CopyMismatchMessage(IReadOnlyList<string> mismatches)
+    {
+        var detail = string.Join("; ", mismatches);
+        if (detail.Length > MaxDetailLength)
+            detail = detail[..MaxDetailLength] + " ...";
+        return $"{CopyMismatchPrefix}: {detail}.";
+    }
+
+    internal static CopyComparison CompareCheckpointCopy(ModelDoc2 live, ModelDoc2 copy, AgentDocumentState expected, int kind,
+        LiveStepGeometry? geometry, string baseline, bool ownedArtifact, CancellationToken cancel)
+    {
+        if (copy is not PartDoc copiedPart)
+            return new(["the copy did not reopen as a part"], 0);
+        var mismatches = new List<string>();
+        var configuration = KitReader.ActiveConfigurationOf(copy, DocType.Part);
+        if (configuration != expected.Configuration)
+            mismatches.Add("the copy reopened in a different configuration");
+        var bodies = BodyCount(copiedPart);
+        if (bodies != kind)
+            mismatches.Add(FormattableString.Invariant($"body count {kind} in the live part but {bodies} in the copy"));
+        else if (geometry is not null)
+        {
+            try
+            {
+                if (!geometry.Matches(copiedPart, symmetryFallback: ownedArtifact))
+                    mismatches.Add("native geometry mismatch: the solids did not match in place");
+            }
+            catch (IOException)
+            {
+                mismatches.Add("native geometry comparison unavailable");
+            }
+        }
+        if (configuration is null)
+            return new([.. mismatches, "content was not compared because the copy reported no active configuration"], 0);
+
+        var rebased = 0;
+        try
+        {
+            var actual = ReadCheckpointContent(copy, configuration, cancel, ownedArtifact);
+            if (actual != baseline)
+            {
+                string? detail = "content mismatch: " + FirstContentDifference(baseline, actual);
+                // Only an owned artifact's cleanup copy may report an unchanged Equation Driven Curve's full clamped knot
+                // support from a zero origin, and only that reading is rebased; everything else stays exact.
+                if (ownedArtifact)
+                {
+                    (string? Mismatch, int Rebased) identity;
+                    try { identity = FullSupportIdentity(live, copy, expected.Configuration!, configuration, baseline, actual, cancel); }
+                    catch (IOException)
+                    {
+                        identity = ("the native curve evidence could not be read", 0);
+                    }
+                    if (identity.Mismatch is null)
+                    {
+                        rebased = identity.Rebased;
+                        detail = null;
+                    }
+                    else
+                        detail += "; " + identity.Mismatch;
+                }
+                if (detail is not null)
+                    mismatches.Add(detail);
+            }
+        }
+        catch (IOException)
+        {
+            mismatches.Add("the content could not be read for comparison");
+        }
+        return new([.. mismatches], mismatches.Count == 0 ? rebased : 0);
+    }
+
+    /// <summary>The exact identity of an owned checkpoint's reopened copy whose strict content differed. Both parts are read
+    /// again with each Equation Driven Curve's native trace; only the copy's zero-origin full-support readings are recorded
+    /// at the absolute knot support (<see cref="LivePartStructure.FullSupportOrigin"/>).</summary>
+    private static (string? Mismatch, int Rebased) FullSupportIdentity(ModelDoc2 live, ModelDoc2 copy,
+        string liveConfiguration, string copyConfiguration, string baseline, string firstCopy, CancellationToken cancel)
+    {
+        var liveEvidence = new LivePartStructure.NativeCurveEvidence(copy: false);
+        var copyEvidence = new LivePartStructure.NativeCurveEvidence(copy: true);
+        var liveContent = ReadCheckpointContent(live, liveConfiguration, SplineRecord.Exact, liveEvidence, out _, cancel);
+        var copyContent = ReadCheckpointContent(copy, copyConfiguration, SplineRecord.Exact, copyEvidence, out var rawCopy, cancel);
+        return FullSupportVerdict(baseline, liveContent, liveEvidence, firstCopy, rawCopy, copyContent, copyEvidence);
+    }
+
+    /// <summary>Accepts the copy only when the live part reads its baseline again, at least one copy curve was rebased,
+    /// the copy's raw content from the trace capture matches the initial raw capture, the rebased copy content equals the
+    /// baseline exactly and every curve's native length and sampled points are equal.
+    /// Otherwise names the first condition that failed, with the first difference and only its size.</summary>
+    internal static (string? Mismatch, int Rebased) FullSupportVerdict(string baseline, string liveContent,
+        LivePartStructure.NativeCurveEvidence live, string firstCopy, string? rawCopy, string copyContent,
+        LivePartStructure.NativeCurveEvidence copy)
+    {
+        const string rebased = "with the copy's zero-origin full-support native ranges at their absolute knot support";
+        if (liveContent != baseline)
+            return ("the live part read differently when read again: " + FirstContentDifference(baseline, liveContent), 0);
+        if (firstCopy != rawCopy)
+            return ("the reopened copy read differently when read again", 0);
+        if (copy.Rebased == 0)
+            return ("no native range in the copy was a zero-origin reading of a full clamped knot support", 0);
+        if (copyContent != baseline)
+            return ($"{rebased}: {FirstContentDifference(baseline, copyContent)}", 0);
+        if (LivePartStructure.NativeCurveEvidence.Difference(live, copy) is { } trace)
+            return ($"{rebased}, native curve trace: {trace}", 0);
+        return (null, copy.Rebased);
+    }
+
+    /// <summary>The checkpoint observation for a copy that matched only with rebased curves; none when no curve was.</summary>
+    internal static string[] FullSupportObservation(int curves) => curves == 0 ? [] :
+    [
+        FormattableString.Invariant($"the copy reported the native parameter range of {curves} Equation Driven Curve(s) as ") +
+        "[0, last knot - first knot] of the full clamped knot support; each matched the live curve at [first knot, last " +
+        "knot] with its equation definition and sketch end points on the first and last control points, bitwise equal " +
+        FormattableString.Invariant($"control points and knots, and the native length and {LivePartStructure.TraceSamples} ") +
+        "evaluated points across each side's own range equal at 12 decimals",
+    ];
+
+    // ---- First content difference --------------------------------------------------------------------------------
+
+    /// <summary>The first difference between two <see cref="ReadCheckpointContent(ModelDoc2, string, CancellationToken, bool)"/>
+    /// contents: its section, row position, row kind and field, then the other sections that also differ.</summary>
+    internal static string FirstContentDifference(string liveContent, string copyContent)
+    {
+        JsonObject? live, copy;
+        try
+        {
+            live = JsonNode.Parse(liveContent) as JsonObject;
+            copy = JsonNode.Parse(copyContent) as JsonObject;
+        }
+        catch (JsonException)
+        {
+            return "unreadable content";
+        }
+        if (live is null || copy is null)
+            return "unreadable content";
+        (string Name, JsonNode? Live, JsonNode? Copy, Func<List<JsonNode?>, List<JsonNode?>, string> First)[] sections =
+        [
+            ("feature inventory", live["Features"], copy["Features"], ByPosition),
+            ("custom properties", live["Properties"], copy["Properties"], PropertyDifference),
+            ("dimensions", live["Dimensions"], copy["Dimensions"], DimensionDifference),
+            ("feature tree", (live["Structure"] as JsonObject)?["Features"], (copy["Structure"] as JsonObject)?["Features"],
+                ByPosition),
+            ("sketch geometry and relations", (live["Structure"] as JsonObject)?["Sketches"],
+                (copy["Structure"] as JsonObject)?["Sketches"], (a, b) => SketchDifference([.. a.Select(Text)], [.. b.Select(Text)])),
+        ];
+        var differing = sections.Where(section => !JsonNode.DeepEquals(section.Live, section.Copy)).ToList();
+        if (differing.Count == 0)
+            return liveContent == copyContent ? "none" : "content layout";
+        var (name, before, after, first) = differing[0];
+        var text = $"{name}: {first(Items(before), Items(after))}";
+        return differing.Count == 1 ? text : text + "; also differs: " + string.Join(", ", differing.Skip(1).Select(item => item.Name));
+    }
+
+    private static List<JsonNode?> Items(JsonNode? node) => node is JsonArray array ? [.. array] : [];
+
+    private static string Text(JsonNode? node) =>
+        node is JsonValue value && value.TryGetValue<string>(out var text) ? text : node?.ToJsonString() ?? "null";
+
+    private static string Text(JsonObject row, string name) => Text(row[name]);
+
+    private static int FirstDifference(List<JsonNode?> live, List<JsonNode?> copy)
+    {
+        var index = 0;
+        while (index < live.Count && index < copy.Count && JsonNode.DeepEquals(live[index], copy[index]))
+            index++;
+        return index;
+    }
+
+    private static string ByPosition(List<JsonNode?> live, List<JsonNode?> copy)
+    {
+        var index = FirstDifference(live, copy);
+        return index == copy.Count ? FormattableString.Invariant($"position {index} only in the live part")
+            : index == live.Count ? FormattableString.Invariant($"position {index} only in the copy")
+            : FormattableString.Invariant($"position {index} differs");
+    }
+
+    private static string PropertyDifference(List<JsonNode?> live, List<JsonNode?> copy)
+    {
+        var index = FirstDifference(live, copy);
+        if (index == live.Count || index == copy.Count || live[index] is not JsonObject before || copy[index] is not JsonObject after ||
+            Text(before, "Configuration") != Text(after, "Configuration") || Text(before, "Name") != Text(after, "Name"))
+            return ByPosition(live, copy);
+        string[] fields = [.. PropertyFields.Where(field => !JsonNode.DeepEquals(before[field], after[field]))];
+        return fields.Length == 0 ? ByPosition(live, copy)
+            : FormattableString.Invariant($"position {index}: ") + string.Join(", ", fields).ToLowerInvariant() + " differs";
+    }
+
+    private static readonly string[] PropertyFields = ["Value", "Type", "Linked"];
+
+    private static string DimensionDifference(List<JsonNode?> live, List<JsonNode?> copy)
+    {
+        var index = FirstDifference(live, copy);
+        if (index == live.Count || index == copy.Count || live[index] is not JsonObject before || copy[index] is not JsonObject after ||
+            Text(before, "Name") != Text(after, "Name"))
+            return ByPosition(live, copy);
+        return FormattableString.Invariant($"position {index} value differs by ") + Delta(Text(before, "Value"), Text(after, "Value"));
+    }
+
+    private static string SketchDifference(string[] live, string[] copy)
+    {
+        var index = 0;
+        while (index < live.Length && index < copy.Length && live[index] == copy[index])
+            index++;
+        // The sketch that holds the first difference is the last header of the common prefix.
+        var header = index == 0 ? -1
+            : Array.FindLastIndex(live, index - 1, index, row => row.StartsWith("sketch|", StringComparison.Ordinal));
+        var where = header < 0 ? FormattableString.Invariant($"row {index}")
+            : FormattableString.Invariant($"sketch row {index - header} (position {index})");
+        if (index == live.Length && index == copy.Length)
+            return "sketch row layout differs";
+        if (index == copy.Length)
+            return $"{where}: {RowKind(live[index])} row only in the live part";
+        if (index == live.Length)
+            return $"{where}: {RowKind(copy[index])} row only in the copy";
+        var (before, after) = (live[index], copy[index]);
+        if (RowKind(before) != RowKind(after))
+            return $"{where}: live {RowKind(before)} row, copy {RowKind(after)} row";
+        var left = before.Split('|', ';');
+        var right = after.Split('|', ';');
+        var field = 0;
+        while (field < left.Length && field < right.Length && left[field] == right[field])
+            field++;
+        if (field == left.Length || field == right.Length)
+            return $"{where} ({RowKind(before)}): a different number of fields";
+        return $"{where} ({RowKind(before)}): {FieldName(left, field)} differs" +
+            (IsNumber(left[field]) && IsNumber(right[field]) ? " by " + Delta(left[field], right[field]) : "");
+    }
+
+    /// <summary>The kind of a sketch row, with no captured names or values.</summary>
+    private static string RowKind(string row)
+    {
+        var fields = row.Split('|');
+        return fields[0] switch
+        {
+            "sketch" or "plane" or "line" or "arc" or "circle" or "spline" => fields[0],
+            "relation" when fields.Length > 1 && int.TryParse(fields[1], CultureInfo.InvariantCulture, out var type) =>
+                $"relation ({LivePartStructure.RelationName(type)})",
+            var head when IsNumber(head) => "point",
+            _ => "unrecognized",
+        };
+    }
+
+    // The fields that follow each keyword of a sketch row, as LivePartStructure writes them; the last name repeats.
+    private static readonly Dictionary<string, string[]> RowFields = new(StringComparer.Ordinal)
+    {
+        ["sketch"] = ["sketch name"],
+        ["plane"] = ["sketch plane transform"],
+        ["line"] = ["construction flag", .. Repeat("start point", 3), "end point"],
+        ["arc"] = ["construction flag", .. Repeat("centre", 3), "radius", "direction", .. Repeat("start point", 3), "end point"],
+        ["circle"] = ["construction flag", .. Repeat("centre", 3), "radius"],
+        ["spline"] = ["construction flag"],
+        ["equation"] = ["equation text", "equation range start", "equation range end", "angle range flag", "equation rotation",
+            "equation x offset", "equation y offset", "start lock", "end lock"],
+        ["points"] = ["spline point coordinate"],
+        ["handles"] = ["handle count"],
+        ["bspline"] = ["native curve type", "native start parameter", "native end parameter", "native closure",
+            "native dimension", "native order", "native control point count", "native knot count"],
+        ["controls"] = ["native control points"],
+        ["knots"] = ["native knots"],
+        ["relation"] = ["relation type", "relation suppression"],
+        ["segment"] = ["entity identifier"],
+        ["point"] = ["entity identifier", "entity identifier", "point coordinate"],
+    };
+
+    private static string[] Repeat(string name, int count) => [.. Enumerable.Repeat(name, count)];
+
+    /// <summary>Names a field of a tokenized sketch row by the nearest keyword before it. A relation field also names
+    /// its entity.</summary>
+    internal static string FieldName(string[] fields, int index)
+    {
+        var keyword = index;
+        while (keyword >= 0 && !RowFields.ContainsKey(fields[keyword]))
+            keyword--;
+        if (keyword < 0)
+            return "point coordinate";
+        var names = RowFields[fields[keyword]];
+        var offset = index - keyword;
+        var name = offset == 0 ? fields[keyword] + " marker" : names[Math.Min(offset, names.Length) - 1];
+        if (fields[0] != "relation" || index < 3)
+            return name;
+        var entity = fields.Take(index + 1).Skip(3).Count(field => field is "segment" or "point");
+        return FormattableString.Invariant($"entity {entity} ") + name;
+    }
+
+    private static bool IsNumber(string text) =>
+        double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out _);
+
+    private static string Delta(string live, string copy) =>
+        double.TryParse(live, NumberStyles.Float, CultureInfo.InvariantCulture, out var a) &&
+        double.TryParse(copy, NumberStyles.Float, CultureInfo.InvariantCulture, out var b)
+            ? FormattableString.Invariant($"{Math.Abs(a - b):G3}")
+            : "of an unreadable size";
 }

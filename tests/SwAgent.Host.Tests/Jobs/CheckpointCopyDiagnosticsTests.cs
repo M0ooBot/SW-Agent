@@ -1,0 +1,217 @@
+using System.Text.Json;
+using SwAgent.Host.Jobs;
+using SwAgent.Host.Verification;
+using Xunit;
+
+namespace SwAgent.Host.Tests.Jobs;
+
+/// <summary>The reopened native checkpoint comparison names the first differing position, kind and field.</summary>
+public sealed class CheckpointCopyDiagnosticsTests
+{
+    private const string Sketch = "Tooth Space Sketch";
+
+    private static readonly LivePartStructure.BSplineShape Cubic = new(Identity: 3005, Start: 0, End: 1, Closed: false,
+        Periodic: false, Dimension: 3, Order: 4, PeriodicData: 0, ControlPoints: 4, Knots: 8);
+    private static readonly double[] Controls = [0.01, 0, 0, 0.011, 0.001, 0, 0.012, 0.0025, 0, 0.0125, 0.004, 0];
+    private static readonly double[] Knots = [0, 0, 0, 0, 1, 1, 1, 1];
+    private static readonly LivePartStructure.EquationDefinition Involute = new(
+        "\"Base Radius\" * ( cos ( t ) + t * sin ( t ) )", "\"Base Radius\" * ( sin ( t ) - t * cos ( t ) )",
+        "", 0, 0.62, false, 0, 0, 0, false, false);
+
+    private sealed record Part(
+        string[]? Features = null,
+        ReadModelContent.ReadProperty[]? Properties = null,
+        ReadModelContent.ReadDimension[]? Dimensions = null,
+        string[]? Tree = null,
+        string[]? Sketches = null)
+    {
+        /// <summary>The same shape <see cref="AgentDocuments.ReadCheckpointContent(SolidWorks.Interop.sldworks.ModelDoc2, string, CancellationToken, bool)"/>
+        /// serializes.</summary>
+        public string Content() => JsonSerializer.Serialize(new
+        {
+            Features = Features ?? ["Origin", "Front Plane", "Sketch1", "Boss-Extrude1", Sketch],
+            Properties = Properties ?? [new ReadModelContent.ReadProperty("", "Description", "Spur gear, involute flank", 30, false)],
+            Dimensions = (Dimensions ?? [new ReadModelContent.ReadDimension("D1@Sketch1", 0.02)]).AsEnumerable(),
+            Structure = new LivePartStructure(Tree ?? ["0|Sketch1|ProfileFeature", "0|Boss-Extrude1|Extrusion"],
+                Sketches ?? SketchRows()),
+        });
+    }
+
+    private static string[] SketchRows(string? spline = null, string point = "0.01|0|0", string? relation = null) =>
+        ["sketch|" + Sketch, "plane|1|0|0|0|1|0|0|0|1|0|0|0|1|0|0|0", point, "line|True|0|0|0|0.02|0|0",
+            spline ?? Spline(Involute, Cubic, Knots),
+            relation ?? $"relation|4|False|segment|1|2|{spline ?? Spline(Involute, Cubic, Knots)}"];
+
+    private static string Spline(LivePartStructure.EquationDefinition equation, LivePartStructure.BSplineShape shape,
+        double[] knots, double[]? controls = null) =>
+        LivePartStructure.EquationSpline(false, equation, ["0.01|0|0", "0.0125|0.004|0"], 0,
+            LivePartStructure.BSpline(shape, controls ?? Controls, knots, Sketch), Sketch);
+
+    private static string First(Part live, Part copy) => AgentDocuments.FirstContentDifference(live.Content(), copy.Content());
+
+    [Fact]
+    public void A_native_parameter_change_is_named_by_sketch_row_kind_and_field_with_only_its_size()
+    {
+        var reparameterized = new Part(Sketches: SketchRows(Spline(Involute, Cubic with { End = 1.0313 },
+            [0, 0, 0, 0, 1.0313, 1.0313, 1.0313, 1.0313])));
+
+        var detail = First(new Part(), reparameterized);
+        Assert.Equal("sketch geometry and relations: sketch row 4 (position 4) (spline): native end parameter " +
+            "differs by 0.0313", detail);
+        Assert.DoesNotContain("Base Radius", detail, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Each_spline_field_is_named_and_the_equation_text_never_appears()
+    {
+        var moved = Controls.ToArray();
+        moved[4] += 1e-9;
+        Assert.EndsWith("(spline): native control points differs",
+            First(new Part(), new Part(Sketches: SketchRows(Spline(Involute, Cubic, Knots, moved)))), StringComparison.Ordinal);
+        Assert.EndsWith("(spline): native knots differs",
+            First(new Part(), new Part(Sketches: SketchRows(Spline(Involute, Cubic, [0, 0, 0, 0, 1, 1, 1, 1.5])))),
+            StringComparison.Ordinal);
+        Assert.EndsWith("(spline): equation range end differs by 0.01",
+            First(new Part(), new Part(Sketches: SketchRows(Spline(Involute with { RangeEnd = 0.63 }, Cubic, Knots)))),
+            StringComparison.Ordinal);
+
+        var equation = First(new Part(), new Part(Sketches: SketchRows(Spline(Involute with { X = "\"Base Radius\" * t" },
+            Cubic, Knots))));
+        Assert.EndsWith("(spline): equation text differs", equation, StringComparison.Ordinal);
+        Assert.DoesNotContain("Base Radius", equation, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_relation_difference_names_the_relation_type_and_the_entity()
+    {
+        var live = new Part(Sketches: SketchRows(relation: "relation|4|False|segment|1|2|line|True|0|0|0|0.02|0|0;point|3|4|0|0|0"));
+        var copy = new Part(Sketches: SketchRows(relation: "relation|4|False|segment|1|2|line|True|0|0|0|0.02|0|0;point|3|4|0|0|0.5"));
+
+        Assert.Equal("sketch geometry and relations: sketch row 5 (position 5) (relation (horizontal)): entity 2 " +
+            "point coordinate differs by 0.5", First(live, copy));
+    }
+
+    [Fact]
+    public void Sketch_rows_that_exist_on_one_side_or_change_kind_are_named()
+    {
+        var live = new Part();
+        Assert.Equal("sketch geometry and relations: sketch row 6 (position 6): relation (tangent) row only " +
+            "in the copy", First(live, new Part(Sketches: [.. SketchRows(), "relation|6|False|point|1|2|0|0|0"])));
+        Assert.Equal("sketch geometry and relations: sketch row 2 (position 2) (point): point coordinate differs " +
+            "by 1E-13", First(live, new Part(Sketches: SketchRows(point: "0.0100000000001|0|0"))));
+        Assert.Equal("sketch geometry and relations: row 0 (sketch): sketch name differs",
+            First(live, new Part(Sketches: ["sketch|Sketch1", "plane|1"])));
+    }
+
+    [Fact]
+    public void Feature_property_and_dimension_differences_name_positions_without_captured_names()
+    {
+        var live = new Part(Properties: [new("Default", "Material", "Customer Alloy 7", 30, false)]);
+
+        Assert.Equal("feature inventory: position 5 only in the copy; also differs: feature tree",
+            First(new Part(), new Part(Features: ["Origin", "Front Plane", "Sketch1", "Boss-Extrude1", Sketch, "History"],
+                Tree: ["0|Sketch1|ProfileFeature", "0|Boss-Extrude1|Extrusion", "0|History|HistoryFolder"])));
+        var property = First(live, new Part(Properties: [new("Default", "Material", "Customer Alloy 8x", 30, true)]));
+        Assert.Equal("custom properties: position 0: value, linked differs", property);
+        Assert.DoesNotContain("Customer", property, StringComparison.Ordinal);
+        Assert.DoesNotContain("Default", property, StringComparison.Ordinal);
+        Assert.Equal("custom properties: position 1 only in the copy",
+            First(new Part(), new Part(Properties: [new("", "Description", "Spur gear, involute flank", 30, false),
+                new("", "SW_UnitsLinear", "0", 3, false)])));
+        Assert.Equal("dimensions: position 0 value differs by 1E-13",
+            First(new Part(), new Part(Dimensions: [new("D1@Sketch1", 0.02 + 1e-13)])));
+        Assert.Equal("feature tree: position 0 differs", First(new Part(), new Part(Tree: ["0|Boss-Extrude1|Extrusion", "0|Sketch1|ProfileFeature"])));
+    }
+
+    [Fact]
+    public void Unreadable_or_identical_content_and_long_messages_are_bounded()
+    {
+        var content = new Part().Content();
+        Assert.Equal("unreadable content", AgentDocuments.FirstContentDifference(content, "not json"));
+        Assert.Equal("none", AgentDocuments.FirstContentDifference(content, content));
+
+        var message = AgentDocuments.CopyMismatchMessage([new string('x', 5000)]);
+        Assert.StartsWith(AgentDocuments.CopyMismatchPrefix + ": ", message, StringComparison.Ordinal);
+        Assert.True(message.Length < 2200);
+    }
+
+    [Fact]
+    public void Field_names_follow_the_nearest_row_keyword()
+    {
+        string[] arc = "arc|False|0|0|0|0.01|1|0.01|0|0|0|0.01|0".Split('|');
+        Assert.Equal("radius", AgentDocuments.FieldName(arc, 5));
+        Assert.Equal("direction", AgentDocuments.FieldName(arc, 6));
+        Assert.Equal("end point", AgentDocuments.FieldName(arc, 12));
+        string[] plane = "plane|1|0|0".Split('|');
+        Assert.Equal("sketch plane transform", AgentDocuments.FieldName(plane, 3));
+        string[] relation = "relation|2|False|segment|5|6|line|False|0|0|0|1|0|0".Split('|', ';');
+        Assert.Equal("relation suppression", AgentDocuments.FieldName(relation, 2));
+        Assert.Equal("entity 1 entity identifier", AgentDocuments.FieldName(relation, 5));
+        Assert.Equal("entity 1 end point", AgentDocuments.FieldName(relation, 11));
+    }
+
+    [Fact]
+    public void A_checkpoint_refusal_does_not_echo_captured_names_or_paths()
+    {
+        const string name = @"C:\private\ConfidentialGear.sldprt";
+        var refusal = AgentDocuments.CopyMismatchMessage(
+        [
+            First(new Part(Features: [name]), new Part(Features: [])),
+            First(new Part(Tree: [$"0|{name}|Extrusion"]), new Part(Tree: [])),
+            First(new Part(Sketches: [$"sketch|{name}", "plane|1"]), new Part(Sketches: ["sketch|Copy", "plane|1"])),
+            First(new Part(Properties: [new(name, name, name, 30, false)]), new Part(Properties: [])),
+            First(new Part(Dimensions: [new($"D1@Sketch@{name}", 0.02)]), new Part(Dimensions: [])),
+        ]);
+
+        Assert.DoesNotContain("ConfidentialGear", refusal, StringComparison.Ordinal);
+        Assert.DoesNotContain("private", refusal, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void Cleanup_checks_the_witness_after_incoming_references_and_before_close(bool changeDuringInspection,
+        bool changeDuringFinalObservation)
+    {
+        var changed = false;
+        var calls = new List<string>();
+        void Close() => AgentDocuments.CloseUnchangedArtifact(
+            inspectReferences: () =>
+            {
+                calls.Add("references");
+                changed = changeDuringInspection;
+            },
+            requireUnchanged: () =>
+            {
+                calls.Add("witness");
+                if (changed)
+                    throw new IOException("The originating witness recorded a mutation.");
+                calls.Add("final observation");
+                changed = changeDuringFinalObservation;
+            },
+            requireNoMutationNotices: () =>
+            {
+                calls.Add("final notices");
+                if (changed)
+                    throw new IOException("The last observation raised a mutation notice.");
+            },
+            close: () => calls.Add("close"));
+
+        if (changeDuringInspection)
+        {
+            Assert.Throws<IOException>(Close);
+            Assert.Equal(["references", "witness"], calls);
+        }
+        else if (changeDuringFinalObservation)
+        {
+            Assert.Throws<IOException>(Close);
+            Assert.Equal(["references", "witness", "final observation", "final notices"], calls);
+        }
+        else
+        {
+            Close();
+            Assert.Equal(["references", "witness", "final observation", "final notices", "close"], calls);
+        }
+    }
+}
