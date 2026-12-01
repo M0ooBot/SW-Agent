@@ -1,9 +1,15 @@
 # 09 — Extensions: service jobs for a session, worker libraries and routed tools
 
-Design specification, written 2026-11-30 on `spec/extensions` from `main`. **Reviewed and revised that day; nothing built.** It
+Design specification, written and reviewed 2026-11-30 on `spec/extensions` from `main`. It
 records the user's decisions of that day, including the answers listed near the end, and designs within them. It builds on the service clients of
 [SPEC/05 §§8–9](05-phaseE-writes-and-clients.md) and [DESIGN §6.2](../docs/DESIGN.md#service-clients), on
 [agent-directed writes](06-agent-directed-writes.md), and on the [two-client interface](../docs/concurrent-clients.md).
+
+**Implementation status, 2026-12-01.** The isolated-part half of X3.4 passed on
+SolidWorks 2026 SP0 and 2024 SP5. A new part can use the declared dimension-prompt
+toggle and `Kit.Batch(ctx.Document)`. The worker restored both settings after a
+callback exception and after a deadline killed the worker. The remaining extension
+and assembly routes in this specification are pending. [Acceptance evidence](../docs/spikes/phaseE-created-part-preferences.md)
 
 The first extension is Gear Generator. Its plan is `docs/PLAN-MCP.md` in the Gear Generator repository (branch `mcp`),
 written beside this spec; its phases M0 to M6 are named below where they depend on a part of this one. The second is

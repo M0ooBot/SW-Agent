@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Runtime.ExceptionServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using SolidWorks.Interop.swconst;
 using SwAgent.Core.Journal;
 using SwAgent.Host.Journal;
 using SwAgent.Internal;
@@ -16,6 +17,7 @@ namespace SwAgent.Host.Jobs;
 /// that checks the job's token every 50 ms), set the state back, remove the entry; a cancelled hold still
 /// sets the state back. <c>what</c>:
 /// <list type="bullet">
+/// <item><c>readCreatedPartFlags {}</c>: read the dimension prompt preference and CommandInProgress for X3.4 proofs.</item>
 /// <item><c>setPreference {kind: toggle|integer|double|string, id, value, holdMs}</c>: a user preference.</item>
 /// <item><c>setGraphics {path, kind: view|featureTree|featureTreeWindow, holdMs}</c>: a graphics or FeatureManager update setting of an open document, turned off.</item>
 /// <item><c>setCommandInProgress {holdMs}</c>: <c>CommandInProgress</c>, set true.</item>
@@ -53,12 +55,24 @@ internal static class TestJobs
         var args = new Payload(argsElement, $"{Name} {what}");
         return what switch
         {
+            "readCreatedPartFlags" => ReadCreatedPartFlags(args, settings),
             "setPreference" => SetPreference(args, settings, journal, cancel),
             "setGraphics" => SetGraphics(args, settings, journal, cancel),
             "setCommandInProgress" => SetCommandInProgress(args, settings, journal, cancel),
             "messageBox" => MessageBox(args, settings),
             "busyCall" => BusyCall(args, settings),
-            _ => throw Bad($"{Name}: unknown test job '{what}' (setPreference, setGraphics, setCommandInProgress, messageBox, busyCall).", "what"),
+            _ => throw Bad($"{Name}: unknown test job '{what}' (readCreatedPartFlags, setPreference, setGraphics, setCommandInProgress, messageBox, busyCall).", "what"),
+        };
+    }
+
+    private static JsonObject ReadCreatedPartFlags(Payload args, ISolidWorksSettings settings)
+    {
+        args.RejectUnknown();
+        return new JsonObject
+        {
+            ["summary"] = "Read the dimension prompt preference and CommandInProgress.",
+            ["prompt"] = settings.GetPreference(PreferenceType.Toggle, (int)swUserPreferenceToggle_e.swInputDimValOnCreate).GetBoolean(),
+            ["batch"] = settings.CommandInProgress,
         };
     }
 

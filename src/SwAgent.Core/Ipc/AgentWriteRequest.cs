@@ -17,6 +17,30 @@ public sealed record AgentWriteRequest(InstanceRef Instance, string Code, string
     public const string Capability = "agent-directed-writes-v1";
     /// <summary>Worker support for attaching a live document observation to queries and writes.</summary>
     public const string StatePreconditionCapability = "document-state-preconditions-v1";
+    /// <summary>Worker support for a journaled batch on the isolated created part.</summary>
+    public const string CreatedPartBatchCapability = "created-part-batch-v1";
+    /// <summary>Worker support for journaled application toggles during isolated part creation.</summary>
+    public const string CreatedPartPreferencesCapability = "created-part-preferences-v1";
+    /// <summary>Application toggle allowed during isolated part creation.</summary>
+    public const string InputDimensionPreference = "swInputDimValOnCreate";
+
+    /// <summary>Validate the reserved preference declaration before it is bound to a write.</summary>
+    public static void ValidatePreferences(JsonObject parameters, string? newDocument, string effect)
+    {
+        if (!parameters.TryGetPropertyValue("preferences", out var declared))
+            return;
+        if (newDocument != "part" || effect != "edits-open-document")
+            throw new ArgumentException("params.preferences is scoped to agent-v1 isolated part creation.");
+        if (declared is not JsonArray names || names.Count > 1 ||
+            names.Count == 1 && (names[0] is not JsonValue item || !item.TryGetValue<string>(out var name) ||
+                name != InputDimensionPreference))
+            throw new ArgumentException($"params.preferences must be a string array of distinct allowed names ({InputDimensionPreference}).");
+    }
+
+    /// <summary>Whether the validated request needs the isolated part preference capability.</summary>
+    [JsonIgnore]
+    public bool UsesCreatedPartPreferences => Params["preferences"] is JsonArray { Count: > 0 };
+
     /// <summary>Maximum length of an opaque state token.</summary>
     public const int MaxStateTokenLength = 256;
     /// <summary>Private preflight worker tool.</summary>
@@ -47,6 +71,7 @@ public sealed record AgentWriteRequest(InstanceRef Instance, string Code, string
             ActiveConfiguration is { } configuration && (NewDocument is not null || configuration.Length > 512 ||
                 string.IsNullOrWhiteSpace(configuration) || configuration.Any(char.IsControl)))
             throw new ArgumentException("Invalid negotiated write scope, code, or recovery policy.");
+        ValidatePreferences(Params, NewDocument, Effect);
     }
 }
 

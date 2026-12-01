@@ -87,6 +87,12 @@ internal interface IPreferenceRuntime : IKitRuntime
     void WithPreference(PreferenceType type, int id, JsonElement value, Action action);
 }
 
+/// <summary>The batch grant for the untitled part created by an agent-v1 job.</summary>
+internal interface ICreatedPartBatchRuntime : IKitRuntime
+{
+    IDisposable BeginBatch(ModelDoc2 document);
+}
+
 /// <summary>Installed only for an approved file-profile edit on a worker-owned private part.</summary>
 internal interface IClosedPartEditRuntime : IKitRuntime
 {

@@ -158,6 +158,7 @@ internal sealed partial class KitHelp(string xmlPath, IPathSystem? drives)
             FullName = paren >= 0 ? name[..paren] : name;
             TypeName = Kind == 'T' ? FullName : FullName[..FullName.LastIndexOf('.')];
             MemberName = FullName[(FullName.LastIndexOf('.') + 1)..];
+            BatchDocument = FullName == "SwAgent.Kit.Batch" ? parameters : null;
             DisplayName = FullName.Replace("SwAgent.", "", StringComparison.Ordinal);
             Summary = Text(element.Element("summary"));
             Returns = Text(element.Element("returns"));
@@ -203,7 +204,16 @@ internal sealed partial class KitHelp(string xmlPath, IPathSystem? drives)
 
         private string? ScriptEntry { get; }
 
-        public string Availability => FullName is "SwAgent.Kit.Batch" or "SwAgent.Kit.Docs.EditClosedPart" or "SwAgent.Kit.Docs.Save" or
+        private string? BatchDocument { get; }
+
+        public string Availability => BatchDocument switch
+        {
+            "SolidWorks.Interop.sldworks.ModelDoc2" => "Available on the agent-v1 isolated part-creation route for ctx.Document.",
+            "SwAgent.LivePartEditor" => "Available in full-API calls with an approved live-part edit grant.",
+            _ => DefaultAvailability,
+        };
+
+        private string DefaultAvailability => FullName is "SwAgent.Kit.Batch" or "SwAgent.Kit.Docs.EditClosedPart" or "SwAgent.Kit.Docs.Save" or
             "SwAgent.Kit.Features.SetDrivingDimension" or "SwAgent.Kit.Features.Rename" or "SwAgent.Kit.Features.GroupInFolder" or
             "SwAgent.ClosedPartEditor"
             ? "Available in full-API calls with an approved closed-part edit grant."
@@ -211,7 +221,7 @@ internal sealed partial class KitHelp(string xmlPath, IPathSystem? drives)
                 ? $"Available only to the approved {scriptId} package script."
                 : TypeName switch
             {
-                "SwAgent.Kit.Prefs" => "Available in full-API calls with an approved preference grant.",
+                "SwAgent.Kit.Prefs" => "Available in full-API calls with an approved preference grant. For agent-v1 isolated part creation, declare swInputDimValOnCreate in params.preferences when advertised by sw_status.",
                 "SwAgent.ScriptContext" or "SwAgent.ScriptParams" => "Available in sw_run_snippet and packaged scripts.",
                 "SwAgent.Kit.Docs" or "SwAgent.Kit.Features" or "SwAgent.Kit.Select" => "Available in full-API calls.",
                 _ => "Available in sw_query and full-API calls.",

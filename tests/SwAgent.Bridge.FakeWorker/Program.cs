@@ -342,6 +342,8 @@ internal static class Program
                         capabilities.Add(AgentDocumentTools.Capability);
                     if (_agentWriteMode is "observed-write" or "observed-drift")
                         capabilities.Add(AgentWriteRequest.StatePreconditionCapability);
+                    if (_agentWriteMode == "created-part-batch")
+                        capabilities.Add(AgentWriteRequest.CreatedPartBatchCapability);
                 }
                 capabilities.Add(WriteCapabilities.DocumentWriteInspection);
                 if (_livePartEdit)

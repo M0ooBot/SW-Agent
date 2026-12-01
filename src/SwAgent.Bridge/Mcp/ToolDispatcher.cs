@@ -239,6 +239,9 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                         services.Options.InlineWindow, cancellationToken).ConfigureAwait(false);
                     return WriteAnswer(answer, session);
                 }
+                if (args.ObjectValue("params").TryGetProperty("preferences", out _))
+                    return new(ToolResult.Failure(ErrorCode.InvalidArgument,
+                        "params.preferences requires agent-v1 isolated part creation."));
                 if (args.String("activeConfiguration") != "restore")
                     return new(ToolResult.Failure(ErrorCode.InvalidArgument,
                         "Legacy snippets accept activeConfiguration restore. Use an advertised agent-v1 write to require a named configuration."));

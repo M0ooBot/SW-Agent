@@ -205,7 +205,7 @@ def open_shim(args, stack, instance, deadline, *, submission_only=False):
     return rpc, tool
 
 
-def connect(args, stack, *, instance=None, expected_documents=0, bridge_options=(), bridge_started=None):
+def connect(args, stack, *, instance=None, expected_documents=0, bridge_options=(), bridge_started=None, revision_major="34"):
     instance = instance or "e2holdoff" + uuid4().hex[:12]
     allow = f"{args.pid}@{args.utc_start_ticks}"
     bridge = Popen(
@@ -225,8 +225,8 @@ def connect(args, stack, *, instance=None, expected_documents=0, bridge_options=
         status = tool("sw_status", deadline=deadline)
         sw = status.get("solidWorks", {})
         if status.get("state") == "ready" and status.get("connection") == "attached" and sw.get("pid") == args.pid:
-            if not sw.get("revision", "").startswith("34."):
-                raise RuntimeError("Expected a pinned SolidWorks 2026 process.")
+            if not sw.get("revision", "").startswith(revision_major + "."):
+                raise RuntimeError(f"Expected pinned SolidWorks major revision {revision_major}.")
             break
         sleep(0.5)
     else:

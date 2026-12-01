@@ -756,6 +756,34 @@ public sealed class WriteAdmissionTests
     }
 
     [Fact]
+    public async Task A_created_part_preference_requires_an_attachment_that_can_restore_it()
+    {
+        await using var bridge = await Ready(AgentSetup("live-ok"));
+        await using var client = await bridge.ConnectAsync();
+        var (status, _) = await client.CallAsync("sw_status");
+        var creation = status["writeCapabilities"]!["isolatedPartCreation"]!;
+        Assert.Equal("conditional", creation["state"]!.GetValue<string>());
+        Assert.Empty(creation["preferences"]!.AsArray());
+
+        var (answer, isError) = await client.CallAsync("sw_run_snippet", new
+        {
+            code = "ctx.SetResult(1);",
+            purpose = "Create an isolated part with an application preference.",
+            effects = "edits-open-document",
+            newDocument = "part",
+            writeContract = "agent-v1",
+            recoveryPolicy = "agent-managed",
+            @params = new { preferences = new[] { AgentWriteRequest.InputDimensionPreference } },
+        });
+
+        Assert.True(isError);
+        Assert.Equal("preflight_failed", Code(answer));
+        Assert.False(answer["actDispatched"]!.GetValue<bool>());
+        Assert.Contains("lacks journaled preferences",
+            answer["diagnostic"]!["failingPrerequisite"]!.GetValue<string>(), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Status_discovers_qualified_release_part_creation_without_legacy_debug_capability()
     {
         await using var bridge = await Ready(Setup() with { WorkerArgs = ["--fake-attached", "4242", "--fake-qualified-part-write"] });
@@ -767,6 +795,19 @@ public sealed class WriteAdmissionTests
         Assert.Equal("none", supported["approvalPolicy"]!.GetValue<string>());
         Assert.Equal("tray-confirmation", supported["legacyApprovalPolicy"]!.GetValue<string>());
         Assert.Equal("retain-artifacts", supported["recoveryGuarantee"]!.GetValue<string>());
+    }
+
+    [Theory]
+    [InlineData("live-ok", false)]
+    [InlineData("created-part-batch", true)]
+    public async Task Status_reports_whether_the_attached_worker_supports_a_created_part_batch(string mode, bool batch)
+    {
+        await using var bridge = await Ready(AgentSetup(mode));
+        await using var client = await bridge.ConnectAsync();
+        var (status, _) = await client.CallAsync("sw_status");
+        var creation = status["writeCapabilities"]!["isolatedPartCreation"]!;
+        Assert.Equal("conditional", creation["state"]!.GetValue<string>());
+        Assert.Equal(batch, creation["batch"]!.GetValue<bool>());
     }
 
     [Theory]

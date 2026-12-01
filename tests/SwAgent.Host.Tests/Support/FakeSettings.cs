@@ -22,6 +22,8 @@ internal sealed class FakeSettings(List<string> events) : ISolidWorksSettings
     /// <summary>Preferences whose set is ignored (a value that does not take).</summary>
     public HashSet<int> Sticky { get; } = [];
 
+    public bool IgnoreCommandInProgressSet { get; set; }
+
     /// <summary>Thrown by the next settings call, once.</summary>
     public Exception? ThrowNext { get; set; }
 
@@ -38,7 +40,8 @@ internal sealed class FakeSettings(List<string> events) : ISolidWorksSettings
         set
         {
             Fail();
-            _commandInProgress = value;
+            if (!IgnoreCommandInProgressSet)
+                _commandInProgress = value;
             Record($"commandInProgress {value}");
         }
     }

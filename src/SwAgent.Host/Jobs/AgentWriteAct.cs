@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
+using SolidWorks.Interop.swconst;
 using SwAgent.Core;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Journal;
@@ -110,11 +111,73 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
                     throw new IOException("The new part is not the active window.");
                 var initial = AgentDocuments.Observe(_app, model);
                 var artifact = AgentDocuments.Own(_app, request.ChangeId, initial, () => hold.IsHolding, cancel);
+                void RequireCreatedPart()
+                {
+                    RequireHolding();
+                    if (ui.Active(_app) != created || !ui.Inventory(_app).Contains(created) || !model.Visible)
+                        throw runtime.Reject("The created part must remain visible, active, and untitled during the batch.");
+                }
+
                 ReportRetained(artifact, initial);
+                if (_plan.Request.UsesCreatedPartPreferences)
+                {
+                    var preferences = new JournaledPreferences(new SldWorksSettings(_app), journal);
+                    runtime.Preference = (type, id, value, action) =>
+                    {
+                        if (type != PreferenceType.Toggle || id != (int)swUserPreferenceToggle_e.swInputDimValOnCreate)
+                            throw runtime.Reject("The requested application preference is outside the approved isolated part creation scope.");
+                        RequireHolding();
+                        if (PreferencePending())
+                            throw runtime.Reject("The original application preference still needs to be restored.");
+                        try
+                        {
+                            preferences.With(type, id, value, () =>
+                            {
+                                RequireHolding();
+                                action();
+                            }, cancel);
+                        }
+                        finally
+                        {
+                            if (PreferencePending())
+                            {
+                                runtime.Deny();
+                                report(new("preferenceUnrestored", AgentWriteRequest.InputDimensionPreference,
+                                    "The original application preference is retained in the worker journal for replay."));
+                            }
+                        }
+
+                        bool PreferencePending() => journal.Entries.OfType<PreferenceEntry>()
+                            .Any(entry => entry.ValueType == type && entry.Preference == id);
+                    };
+                }
                 try
                 {
-                    _result["result"] = execute(runtime, model, parameters);
+                    JournaledPartBatch? batch = null;
+                    var batchStarted = false;
+                    var batchCompleted = false;
+                    runtime.CreatedPartBatch = requested =>
+                    {
+                        if (!ReferenceEquals(requested, model) || batchStarted)
+                            throw runtime.Reject("The isolated creation route grants one batch for ctx.Document.");
+                        batchStarted = true;
+                        batch = JournaledPartBatch.Begin(_app, model, initial.Title, journal, RequireCreatedPart, warnings =>
+                        {
+                            foreach (var warning in warnings)
+                                report(new("rebuildWarning", initial.DocumentRef, $"{warning.Feature} ({warning.Type}): {warning.Code}"));
+                            batchCompleted = true;
+                        }, cancel, suppressGraphics: false);
+                        return batch;
+                    };
+                    try { _result["result"] = execute(runtime, model, parameters); }
+                    finally
+                    {
+                        runtime.CreatedPartBatch = null;
+                        batch?.Abort();
+                    }
                     Verify();
+                    if (batchStarted && !batchCompleted)
+                        throw new IOException("The created-part batch did not complete and verify before the snippet returned.");
                     if (runtime.Denied)
                         throw new IOException("The snippet attempted a Kit operation outside the isolated creation scope.");
                     RequireBystanders();
@@ -273,12 +336,14 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
     }
 
     private sealed class Runtime(ISldWorks app, CallerContext caller, CancellationToken cancel)
-        : IAgentNativeSaveRuntime, IDocumentExportRuntime, IFirstSavePartRuntime, ILivePartSaveRuntime, IPreferenceRuntime
+        : IAgentNativeSaveRuntime, IDocumentExportRuntime, IFirstSavePartRuntime, ILivePartSaveRuntime, IPreferenceRuntime,
+            ICreatedPartBatchRuntime
     {
         internal Action<ModelDoc2>? SaveNative { get; set; }
         internal Action<SwPath, SwPath>? ExportPart { get; set; }
         internal Action<SwPath>? SaveLive { get; set; }
         internal Action<string, SwPath>? FirstSavePart { get; set; }
+        internal Func<ModelDoc2, IDisposable>? CreatedPartBatch { get; set; }
         internal Action<PreferenceType, int, JsonElement, Action>? Preference { get; set; }
         internal bool Denied { get; private set; }
         public ISldWorks App => app;
@@ -296,10 +361,14 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
             (SaveLive ?? throw Reject("The route does not grant a native save of a live model."))(source);
         public void WithPreference(PreferenceType type, int id, JsonElement value, Action action) =>
             (Preference ?? throw Reject("The route does not grant changes to application preferences."))(type, id, value, action);
+        public IDisposable BeginBatch(ModelDoc2 document) =>
+            (CreatedPartBatch ?? throw Reject("The route does not grant a created-part batch."))(document);
         internal IOException Reject(string reason)
         {
-            Denied = true;
+            Deny();
             return new(reason);
         }
+
+        internal void Deny() => Denied = true;
     }
 }

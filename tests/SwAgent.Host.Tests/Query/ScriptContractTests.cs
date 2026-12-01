@@ -69,6 +69,21 @@ public sealed class ScriptContractTests
     }
 
     [Fact]
+    public async Task A_created_part_batch_snippet_compiles_and_requires_the_worker_grant()
+    {
+        using var cache = new QueryCache(Queries.Compiler);
+        var cancel = TestContext.Current.CancellationToken;
+        using var script = cache.GetOrCompileScript("using (Kit.Batch(ctx.Document!)) { }", cancel);
+        Assert.True(script.Succeeded, script.Error?.Message);
+        await InSta(() =>
+        {
+            var error = Assert.Throws<InvalidOperationException>(() =>
+                script.Query.ExecuteScript(new FakeKitRuntime(cancel: cancel), Context(cancel, StandIn.Create<ModelDoc2>())));
+            Assert.Contains("no created-part batch grant", error.Message, StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
     public async Task The_closed_export_snippet_compiles_but_a_read_context_has_no_export_grant()
     {
         using var cache = new QueryCache(Queries.Compiler);
@@ -372,7 +387,7 @@ public sealed class ScriptContractTests
 
     private sealed record Measurement(SwPath Path, double MassKg);
 
-    private static ScriptContext Context(CancellationToken cancel)
+    private static ScriptContext Context(CancellationToken cancel, ModelDoc2? document = null)
     {
         // Kit keeps its construction ABI internal to the worker.
         var ctor = typeof(ScriptContext).GetConstructors(BindingFlags.NonPublic | BindingFlags.Instance).Single();
@@ -381,7 +396,7 @@ public sealed class ScriptContractTests
             args: [new Dictionary<string, object?>()], culture: null);
         var reporter = DispatchProxy.Create(ctor.GetParameters()[4].ParameterType, typeof(StandIn));
         Func<object?, JsonNode?> capture = value => QueryResultWalker.CaptureScriptResult(value, CallerContext.Wsl("Ubuntu"), cancel);
-        return (ScriptContext)ctor.Invoke([StandIn.Create<ISldWorks>(), scriptParams, false, null, reporter, capture, cancel]);
+        return (ScriptContext)ctor.Invoke([StandIn.Create<ISldWorks>(), scriptParams, false, document, reporter, capture, cancel]);
     }
 
     private delegate bool TryGetResult(out JsonNode? value);

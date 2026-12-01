@@ -94,11 +94,11 @@
             "type": "string"
           },
           "params": {
-            "description": "Named primitive values or string arrays. The names targets and output are reserved.",
+            "description": "Named primitive values or string arrays. The names targets and output are reserved. Route-specific keys include fileName, overwrite, discardUnsaved, stepProtocol, and preferences. On agent-v1 isolated part creation, preferences lists the application toggles permitted in Kit.Prefs.With (currently swInputDimValOnCreate).",
             "type": "object"
           },
           "newDocument": {
-            "description": "Visible document type for edits-open-document. Check sw_status.writeCapabilities for supported isolated creation.",
+            "description": "Visible document type for edits-open-document. Check sw_status.writeCapabilities for supported isolated creation. When isolatedPartCreation.batch is true, use Kit.Batch(ctx.Document) for a journaled batch on the agent-v1 created part.",
             "type": "string",
             "enum": ["part", "assembly", "drawing"]
           },

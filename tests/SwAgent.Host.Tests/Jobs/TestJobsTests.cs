@@ -33,6 +33,17 @@ public sealed class TestJobsTests : IDisposable
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Fact]
+    public void Read_created_part_flags_leaves_settings_and_journal_intact()
+    {
+        var state = Run("readCreatedPartFlags", new { });
+
+        Assert.True(state["prompt"]!.GetValue<bool>());
+        Assert.False(state["batch"]!.GetValue<bool>());
+        Assert.Empty(_events);
+        Assert.Empty(OnDisk());
+    }
+
+    [Fact]
     public void Set_preference_is_journaled_before_the_change_and_cleared_after_it_is_set_back()
     {
         var result = Run("setPreference", new { kind = "toggle", id = 123, value = false, holdMs = 10 });

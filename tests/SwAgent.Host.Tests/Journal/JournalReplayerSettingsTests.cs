@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using SolidWorks.Interop.swconst;
 using SwAgent.Core;
 using SwAgent.Core.Journal;
 using SwAgent.Host.Connection;
@@ -56,6 +57,31 @@ public sealed class JournalReplayerSettingsTests : IDisposable
     }
 
     [Fact]
+    public void A_created_part_toggle_is_replayed_after_the_scope_cannot_restore_it()
+    {
+        const PreferenceType type = PreferenceType.Toggle;
+        const int id = (int)swUserPreferenceToggle_e.swInputDimValOnCreate;
+        var journal = WorkerJournal.Open(Store, Instance.Pid, Start, (_, _) => true, _log,
+            TimeProvider.System, swMajor: 34);
+        var preference = new JournaledPreferences(_settings, journal);
+
+        Assert.Throws<InvalidOperationException>(() => preference.With(type, id, PreferenceEntry.ToJson(false), () =>
+        {
+            Assert.False(_settings.GetPreference(type, id).GetBoolean());
+            var durable = Assert.IsType<PreferenceEntry>(Assert.Single(Store.Load()!.EntriesFor(Instance.Pid, Start)));
+            Assert.Equal(id, durable.Preference);
+            Assert.True(durable.Old.GetBoolean());
+            _settings.Sticky.Add(id);
+        }, TestContext.Current.CancellationToken));
+
+        Assert.False(_settings.GetPreference(type, id).GetBoolean());
+        _settings.Sticky.Clear();
+        Assert.Equal(ReplayOutcome.Done, Replayer().Replay(Instance).Outcome);
+        Assert.True(_settings.GetPreference(type, id).GetBoolean());
+        Assert.Empty(Store.Load()!.EntriesFor(Instance.Pid, Start));
+    }
+
+    [Fact]
     public void Nested_changes_go_back_to_the_oldest_value()
     {
         Seed(
@@ -87,6 +113,25 @@ public sealed class JournalReplayerSettingsTests : IDisposable
         _settings.Sticky.Clear();
         Assert.Equal(ReplayOutcome.Done, replayer.Replay(Instance).Outcome);
         Assert.Empty(Store.Load()?.EntriesFor(42, Start) ?? []);
+    }
+
+    [Fact]
+    public void A_command_flag_that_does_not_restore_stays_in_the_journal_for_retry()
+    {
+        _settings.CommandInProgress = true;
+        _settings.IgnoreCommandInProgressSet = true;
+        Seed(new CommandInProgressEntry("c", Start, false));
+        var replayer = Replayer();
+
+        var pass = replayer.Replay(Instance);
+
+        Assert.Equal(ReplayOutcome.Incomplete, pass.Outcome);
+        Assert.Contains("CommandInProgress did not read back as False.", pass.Summary, StringComparison.Ordinal);
+        Assert.Single(Store.Load()!.EntriesFor(42, Start));
+        _settings.IgnoreCommandInProgressSet = false;
+        Assert.Equal(ReplayOutcome.Done, replayer.Replay(Instance).Outcome);
+        Assert.False(_settings.CommandInProgress);
+        Assert.Empty(Store.Load()!.EntriesFor(42, Start));
     }
 
     [Fact]

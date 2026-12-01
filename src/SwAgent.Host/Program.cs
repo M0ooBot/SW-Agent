@@ -120,6 +120,7 @@ internal static class Program
             WriteCapabilities = options.Slot == SlotId.User
                 ? [WriteCapabilities.ClosedStep, WriteCapabilities.ClosedStepRestore, WriteCapabilities.ClosedStepRecovery,
                     AgentWriteRequest.Capability, AgentDocumentTools.Capability, AgentWriteRequest.StatePreconditionCapability,
+                    AgentWriteRequest.CreatedPartPreferencesCapability, AgentWriteRequest.CreatedPartBatchCapability,
                     WriteCapabilities.PackageStepDryRun, WriteCapabilities.PackagedStepExport, WriteCapabilities.PackagedStepImport, WriteCapabilities.PackagedNativeClosedPart,
                     WriteCapabilities.PackagedNativeFeature,
                     WriteCapabilities.ClosedStepPreferences, WriteCapabilities.NativeClosedPart,

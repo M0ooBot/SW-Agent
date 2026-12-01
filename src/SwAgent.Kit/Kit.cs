@@ -414,6 +414,18 @@ public static partial class Kit
         return LiveEditRuntime().BeginBatch(document);
     }
 
+    /// <summary>Sets CommandInProgress for an isolated part batch, then rebuilds once and restores the setting on disposal.</summary>
+    /// <param name="document">The untitled part exposed through <c>ctx.Document</c> on the agent-v1 part-creation route.</param>
+    /// <returns>A synchronous scope. Dispose it on the job thread before returning.</returns>
+    public static IDisposable Batch(ModelDoc2 document)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        var runtime = KitRuntime.Required;
+        runtime.Cancel.ThrowIfCancellationRequested();
+        return (runtime as ICreatedPartBatchRuntime
+            ?? throw new InvalidOperationException("This job has no created-part batch grant.")).BeginBatch(document);
+    }
+
     private static ILivePartEditRuntime LiveEditRuntime()
     {
         var runtime = KitRuntime.Required;

@@ -186,6 +186,10 @@ internal static class WriteCapabilityStatus
                 ["nextStep"] = documents ? "Call sw_describe_document for a current identity." : "Check the attachment and worker version in sw_status."
             }
         };
+        answer["isolatedPartCreation"]!["preferences"] = Texts(creationBlocker is null &&
+            Supports(snapshot, AgentWriteRequest.CreatedPartPreferencesCapability) ? [AgentWriteRequest.InputDimensionPreference] : []);
+        answer["isolatedPartCreation"]!["batch"] = creationBlocker is null &&
+            Supports(snapshot, AgentWriteRequest.CreatedPartBatchCapability);
         AddQualification((JsonObject)answer["closedNativeEdit"]!, AgentWritePlan.ClosedEdit, WriteCapabilities.NativeClosedPart,
             WriteCapabilities.NativeClosedPartBatch, WriteCapabilities.NativePartClosure, WriteCapabilities.LoadedAssemblyRestore,
             WriteCapabilities.PackagedNativeClosedPart, WriteCapabilities.PackagedNativeFeature, WriteCapabilities.PackagedNativeUpgrade,

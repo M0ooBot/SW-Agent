@@ -19,6 +19,7 @@ internal sealed class JournaledPartBatch : IDisposable
     private readonly CancellationToken _cancel;
     private readonly RebuildIssue[] _baseline;
     private readonly List<Action> _restore = [];
+    private readonly int _thread = System.Environment.CurrentManagedThreadId;
     private bool _disposed;
 
     private JournaledPartBatch(ISolidWorksSettings settings, WorkerJournal journal, string document,
@@ -39,18 +40,20 @@ internal sealed class JournaledPartBatch : IDisposable
     }
 
     internal static JournaledPartBatch Begin(ISldWorks app, ModelDoc2 part, string path, WorkerJournal journal,
-        Action requireOwned, Action<RebuildIssue[]> completed, CancellationToken cancel) =>
+        Action requireOwned, Action<RebuildIssue[]> completed, CancellationToken cancel, bool suppressGraphics = true) =>
         Begin(new SldWorksSettings(app), journal, path, () => ReadIssues(part),
-            part.EditRebuild3, requireOwned, completed, cancel, hasTreeWindow: part.Visible);
+            part.EditRebuild3, requireOwned, completed, cancel, hasTreeWindow: !suppressGraphics || part.Visible, suppressGraphics);
 
     internal static JournaledPartBatch Begin(ISolidWorksSettings settings, WorkerJournal journal, string document,
         Func<RebuildIssue[]> issues, Func<bool> rebuild, Action requireOwned, Action<RebuildIssue[]> completed,
-        CancellationToken cancel, bool hasTreeWindow = true)
+        CancellationToken cancel, bool hasTreeWindow = true, bool suppressGraphics = true)
     {
+        if (!suppressGraphics && journal.Entries.OfType<CommandInProgressEntry>().Any())
+            throw new IOException("A previous CommandInProgress change still needs to be restored before starting a created-part batch.");
         var batch = new JournaledPartBatch(settings, journal, document, issues, rebuild, requireOwned, completed, cancel);
         try
         {
-            batch.SuppressUpdates(hasTreeWindow);
+            batch.SuppressUpdates(hasTreeWindow, suppressGraphics);
             return batch;
         }
 #pragma warning disable CA1031 // Try all readback-verified cleanup before propagating a failed begin.
@@ -62,9 +65,9 @@ internal sealed class JournaledPartBatch : IDisposable
         }
     }
 
-    private void SuppressUpdates(bool hasTreeWindow)
+    private void SuppressUpdates(bool hasTreeWindow, bool suppressGraphics)
     {
-        if (!hasTreeWindow)
+        if (suppressGraphics && !hasTreeWindow)
         {
             // Hidden documents have no interactive feature-tree window. SolidWorks ignores its setter.
             var original = ReadGraphics(GraphicsTarget.FeatureTreeWindow);
@@ -86,6 +89,10 @@ internal sealed class JournaledPartBatch : IDisposable
             SetCommand(true);
         }
 
+        // A created untitled part has no stable key for document-local graphics replay.
+        if (!suppressGraphics)
+            return;
+
         foreach (var target in new[] { GraphicsTarget.View, GraphicsTarget.FeatureTree, GraphicsTarget.FeatureTreeWindow })
         {
             if (target == GraphicsTarget.FeatureTreeWindow && !hasTreeWindow)
@@ -105,6 +112,7 @@ internal sealed class JournaledPartBatch : IDisposable
 
     public void Dispose()
     {
+        RequireThread();
         if (_disposed)
             return;
         _disposed = true;
@@ -129,6 +137,21 @@ internal sealed class JournaledPartBatch : IDisposable
 #pragma warning restore CA1031
         CompleteOrThrow(failed, Restore());
         _completed(findings);
+    }
+
+    internal void Abort()
+    {
+        RequireThread();
+        if (_disposed)
+            return;
+        _disposed = true;
+        CompleteOrThrow(null, Restore());
+    }
+
+    private void RequireThread()
+    {
+        if (_thread != System.Environment.CurrentManagedThreadId)
+            throw new InvalidOperationException("The batch must be disposed on its owning worker thread.");
     }
 
     private List<Exception> Restore()
