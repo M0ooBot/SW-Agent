@@ -388,6 +388,35 @@ public sealed class QueryJobTests : IDisposable
         Assert.True(result.Timing.TotalMs >= result.Timing.CompileMs + result.Timing.RunMs);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Negotiated_write_stages_report_compilation_and_reuse_the_same_script(bool actFirst)
+    {
+        var request = new AgentWriteRequest(new InstanceRef(42, DateTimeOffset.UnixEpoch), "ctx.SetResult(1);",
+            "edits-open-document", [], null, new JsonObject(), "part", null, "agent-managed", "Test timing", "test-worker");
+        var plan = new AgentWritePlan(request, AgentWritePlan.CreatePart, "34.0.0", false,
+            "retain-artifacts", null, null, null, new JsonObject());
+        var act = new AgentWriteActRequest("c_" + JobId.New().ToString()[2..], "test-session",
+            Guid.NewGuid().ToString("N"), plan.ComputeHash(), plan);
+        RunMessage Stage(bool acting) => new(JobId.New(), JobKind.Tool, acting ? act.ToPayload() : request.ToPayload(),
+            CallerInfo.Windows, new JobDeadlines(30_000, 600_000),
+            Tool: acting ? AgentWriteActRequest.Tool : AgentWriteRequest.Tool);
+        var cold = Stage(actFirst);
+        var warm = Stage(!actFirst);
+
+        // Both compile and enter the STA path, which then discovers the fixture has no SolidWorks.
+        var first = await Run(cold, Ct);
+        var second = await Run(warm, Ct);
+        Assert.Equal(ErrorCode.SwLost, first.Error?.Code);
+        Assert.Equal(ErrorCode.SwLost, second.Error?.Code);
+        Assert.True(first.Timing.CompileMs > 0);
+        Assert.True(first.Timing.TotalMs >= first.Timing.CompileMs);
+        Assert.True(second.Timing.TotalMs >= second.Timing.CompileMs);
+        Assert.Contains($"snippet.compiled {cold.JobId} {cold.Tool} compiled in {first.Timing.CompileMs} ms", _log.Lines);
+        Assert.Contains($"snippet.compiled {warm.JobId} {warm.Tool} cached in {second.Timing.CompileMs} ms", _log.Lines);
+    }
+
     [Fact]
     public async Task Unknown_arguments_are_invalid_argument()
     {
@@ -432,6 +461,7 @@ public sealed class QueryJobTests : IDisposable
         {
             Queries = _cache,
             AgentWriteGeneration = "test-worker",
+            AcknowledgeWriteBoundary = (_, _, _, _) => Task.CompletedTask,
         });
         return runner.RunAsync(run, cancel).WaitAsync(Generous, Ct);
     }

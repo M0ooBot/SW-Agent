@@ -1145,13 +1145,13 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         }
     }
 
-    private async Task<ResultMessage> RunOnStaAsync(RunMessage run, Stopwatch total, Func<Outcome> execute)
+    private async Task<ResultMessage> RunOnStaAsync(RunMessage run, Stopwatch total, Func<Outcome> execute, long compileMs = 0)
     {
         services.Send(new PhaseMessage(run.JobId, JobPhase.Running));
         var outcome = await OnStaAsync(run, execute).ConfigureAwait(false);
         ReportLost(outcome);
         if (outcome.Error is { } error)
-            return FailedOnSta(run, outcome, error, 0, total.ElapsedMilliseconds);
+            return FailedOnSta(run, outcome, error, compileMs, total.ElapsedMilliseconds);
 
         services.Send(new PhaseMessage(run.JobId, JobPhase.Serialising));
         var serialise = Stopwatch.StartNew();
@@ -1166,7 +1166,7 @@ internal sealed partial class JobRunner(JobRunnerServices services)
             fullPath = await WriteFullResultAsync(run, fullText).ConfigureAwait(false);
         }
         var value = ToElement(shaped.Value);
-        var timing = outcome.Timing(0, serialise.ElapsedMilliseconds, total.ElapsedMilliseconds);
+        var timing = outcome.Timing(compileMs, serialise.ElapsedMilliseconds, total.ElapsedMilliseconds);
         services.Log.Event("job.done", $"{run.JobId} {run.Tool ?? run.Kind.ToString()} run={outcome.RunMs}ms total={timing.TotalMs}ms truncated={shaped.Truncated}");
         return ResultMessage.Success(run.JobId, value, timing, fullPath) with { OriginalResultCharacters = rawCharacters };
     }

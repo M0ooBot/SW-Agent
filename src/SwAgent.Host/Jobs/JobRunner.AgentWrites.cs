@@ -61,20 +61,26 @@ internal sealed partial class JobRunner
                         services.ExtensionJobStarted),
                     total, findings, cancel)).ConfigureAwait(false);
         }
+        var compileClock = Stopwatch.StartNew();
         try
         {
             using var compiled = await Task.Run(() => queries.GetOrCompileScript(request.Code, cancel),
                 CancellationToken.None).ConfigureAwait(false);
+            compileClock.Stop();
+            var compileMs = compileClock.ElapsedMilliseconds;
             if (!compiled.Succeeded)
                 return Failed(run, new JobError(compiled.Error.Code, compiled.Error.Message),
-                    new JobTiming(0, 0, 0, total.ElapsedMilliseconds));
+                    new JobTiming(compileMs, 0, 0, total.ElapsedMilliseconds));
+            services.Log.Event("snippet.compiled",
+                $"{run.JobId} {run.Tool} {(compiled.FromCache ? "cached" : "compiled")} in {compileMs} ms");
             return await RunOnStaAsync(run, total, () => act is null
                 ? InspectAgentWrite(run, request, findings, cancel)
-                : ExecuteAgentWrite(run, act, compiled.Query.ExecuteScript, total, findings, cancel)).ConfigureAwait(false);
+                : ExecuteAgentWrite(run, act, compiled.Query.ExecuteScript, total, findings, cancel), compileMs).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancel.IsCancellationRequested)
         {
-            return Failed(run, new JobError(ErrorCode.Cancelled, "The negotiated write was cancelled."), JobTiming.Zero);
+            return Failed(run, new JobError(ErrorCode.Cancelled, "The negotiated write was cancelled."),
+                new JobTiming(compileClock.ElapsedMilliseconds, 0, 0, total.ElapsedMilliseconds));
         }
     }
 

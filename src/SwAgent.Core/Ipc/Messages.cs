@@ -354,7 +354,7 @@ public sealed record JobError(ErrorCode Code, string Message,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] JsonElement? ExtensionResult = null);
 
 /// <summary>Where a job's time went in the worker, in milliseconds (for the timing log, SPEC/01 §12).</summary>
-/// <param name="CompileMs">Compiling the query (0 for tools and cache hits).</param>
+/// <param name="CompileMs">Elapsed compile or cache lookup time in whole milliseconds, or 0 when there was no compile stage.</param>
 /// <param name="RunMs">Running it, SolidWorks calls included.</param>
 /// <param name="SerialiseMs">Converting the value to JSON.</param>
 /// <param name="TotalMs">The whole job in the worker.</param>
