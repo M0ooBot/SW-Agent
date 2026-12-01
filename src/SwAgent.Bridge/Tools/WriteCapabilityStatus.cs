@@ -159,8 +159,8 @@ internal static class WriteCapabilityStatus
                 "Explicit standalone open part with a checked live baseline. The worker checks user-owned changes and bystanders.",
                 "risk-based", ["agent-managed"], "An attached live edit executor with a checked-copy boundary is required."),
             ["liveAssemblyEdit"] = Boundary(assemblyEdit, false,
-                "Open visible writable assembly in one supported configuration with resolved top-level saved parts. " +
-                "The checked assembly-only copy retains original child paths and reports unsaved child state outside its coverage.",
+                "Open visible writable assembly with one observed configuration and direct part occurrences. " +
+                "Preflight checks an assembly copy and reports child coverage. Preflight refuses lightweight occurrences when SOLIDWORKS CAM is loaded.",
                 "risk-based", ["agent-managed"], StepRevisionQualification.Refusal(revision, AgentWritePlan.LiveAssemblyEdit) ??
                     "An attached worker with agent-v1 document tools and guarded live assembly editing is required.",
                 recoveryGuarantee: "manual-assembly-copy"),
