@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <UsesSolidWorksInterop>true</UsesSolidWorksInterop>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="SwAgent.Extensions" HintPath="$(FixtureReferenceDir)\SwAgent.Extensions.dll" Private="false" />
+    <Reference Include="SwAgent.Kit" HintPath="$(FixtureReferenceDir)\SwAgent.Kit.dll" Private="false" />
+    <ProjectReference Include="..\dependency\FixtureDependency.csproj" />
+  </ItemGroup>
+</Project>

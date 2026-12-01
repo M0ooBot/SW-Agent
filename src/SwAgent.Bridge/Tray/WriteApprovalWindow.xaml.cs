@@ -13,10 +13,29 @@ internal partial class WriteApprovalWindow : Window
 {
     internal static readonly TimeSpan ArmDelay = TimeSpan.FromMilliseconds(1500);
     private readonly DispatcherTimer _arming;
+    private readonly WriteApproval _approval;
+
+    private void ToggleJobData(object sender, RoutedEventArgs e)
+    {
+        bool expanded = ViewJobData.IsChecked == true;
+        Code.Text = expanded ? _approval.ExtensionJobData : _approval.Code;
+        CodeLabel.Text = expanded ? "Job data (JSON)" : "Extension job";
+        ViewJobData.Content = expanded ? "View summary" : "View job data";
+        AutomationProperties.SetName(ViewJobData, (string)ViewJobData.Content);
+        AutomationProperties.SetName(Code, CodeLabel.Text);
+        Code.ScrollToHome();
+    }
 
     public WriteApprovalWindow(WriteApproval approval)
     {
+        _approval = approval;
         InitializeComponent();
+        if (approval.ExtensionJobData is not null)
+        {
+            CodeLabel.Text = "Extension job";
+            ViewJobData.Visibility = Visibility.Visible;
+            AutomationProperties.SetName(Code, CodeLabel.Text);
+        }
         if (approval.QualificationNotice is { } qualificationNotice)
         {
             QualificationNotice.Text = qualificationNotice;
@@ -26,7 +45,10 @@ internal partial class WriteApprovalWindow : Window
         var pairedParts = approval.Action is "Edit open parts" or "Restore open parts" or
             "Recover first open part" or "Restore first open part";
         var capture = approval.Action == "Capture study copy";
-        Heading.Text = pairedParts ? $"{approval.Action}?" : configurations
+        var firstSaveSet = approval.FirstSaveDocumentCount > 1;
+        Heading.Text = firstSaveSet
+            ? FormattableString.Invariant($"First save of {approval.FirstSaveDocumentCount} documents?")
+            : pairedParts ? $"{approval.Action}?" : configurations
             ? FormattableString.Invariant($"{approval.Action} ({approval.PartCount} part files)?")
             : approval.PartCount > 1
             ? FormattableString.Invariant($"{approval.Action} {approval.PartCount} {(approval.LoadedParts ? "loaded" : "closed")} parts?")
@@ -38,7 +60,7 @@ internal partial class WriteApprovalWindow : Window
         else
             CodePanel.Visibility = Visibility.Collapsed;
         Scope.Text = Describe(approval);
-        ConfirmButton.Content = configurations || pairedParts || capture ? approval.Action : approval.Action + (approval.UntitledDocumentKind is { } kind
+        ConfirmButton.Content = firstSaveSet ? "Save documents" : configurations || pairedParts || capture ? approval.Action : approval.Action + (approval.UntitledDocumentKind is { } kind
             ? $" {kind}"
             : approval.PartCount > 1
             ? " parts"
@@ -104,6 +126,8 @@ internal partial class WriteApprovalWindow : Window
     private void CancelClick(object sender, RoutedEventArgs e) => Close();
 
 #if DEBUG
+    internal bool IsRenderedForTest => IsVisible && ConfirmButton.IsEnabled;
+
     internal string OwnerLineForTest() => Scope.Text.Split('\n')
         .First(line => line.StartsWith("Requested by ", StringComparison.Ordinal)).TrimEnd('\r');
 #endif

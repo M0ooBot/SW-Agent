@@ -113,18 +113,24 @@ public sealed class SwSession
     /// Refuses to go on if any SolidWorks is running, unless the user confirmed running beside it. Reads process
     /// information only; never attaches to or touches another instance.
     /// </summary>
-    public static void Preflight(ForeignInstancePolicy policy, JsonLog log)
+    public static void Preflight(ForeignInstancePolicy policy, JsonLog log) => _ = ReadPreflight(policy, log, null);
+
+    private static IReadOnlyList<SwProcess> ReadPreflight(ForeignInstancePolicy policy, JsonLog log,
+        (int Pid, long StartTicks)? allowedExisting)
     {
         ArgumentNullException.ThrowIfNull(log);
         var running = ProcessInfo.SolidWorksProcesses();
         log.Event("preflight", new { policy = policy.ToString(), running });
-        if (running.Count == 0) return;
+        if (allowedExisting is { } exact && (running.Count != 1 || running[0].Pid != exact.Pid || running[0].StartTimeUtcTicks != exact.StartTicks))
+            throw new InvalidOperationException("The immediate startup inventory does not match the exact authorized SolidWorks generation.");
+        if (running.Count == 0) return running;
         if (policy != ForeignInstancePolicy.RunBesideConfirmedByUser) throw new SolidWorksAlreadyRunningException(running);
         log.Event("preflight.runningBeside", new
         {
             note = "the user confirmed the spike may run beside these instances; it touches only the PID it starts",
             pids = running.Select(p => p.Pid).ToArray(),
         });
+        return running;
     }
 
     // ---- start -------------------------------------------------------------------------------
@@ -140,18 +146,19 @@ public sealed class SwSession
         string runId,
         SwVersion version = SwVersion.Sw2026,
         TimeSpan? timeout = null,
+        string? registeredExecutable = null,
+        (int Pid, long StartTicks)? allowedExisting = null,
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(sta);
         ArgumentNullException.ThrowIfNull(log);
         ct.ThrowIfCancellationRequested(); // Ctrl+C during a restart's Stop must never launch another SolidWorks
-        Preflight(policy, log);
 
-        string exe = SwInstalls.Exe(version);
+        string exe = registeredExecutable ?? SwInstalls.Exe(version);
         if (!File.Exists(exe)) throw new FileNotFoundException($"SolidWorks {(int)version} is not installed where expected.", exe);
         ct.ThrowIfCancellationRequested();
 
-        var before = ProcessInfo.SolidWorksProcesses().Select(p => p.Pid).ToHashSet();
+        var before = ReadPreflight(policy, log, allowedExisting).Select(p => p.Pid).ToHashSet();
         var foregroundBefore = Win32Windows.Foreground();
         var (process, startTicks) = Launch(exe);
         int pid = process.Id;

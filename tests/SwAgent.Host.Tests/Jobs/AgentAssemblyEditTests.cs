@@ -1,0 +1,188 @@
+using System.Text.Json.Nodes;
+using SwAgent.Host.Jobs;
+using Xunit;
+
+namespace SwAgent.Host.Tests.Jobs;
+
+public sealed class AgentAssemblyEditTests
+{
+    [Fact]
+    public void Undeclared_options_use_the_default_scope()
+    {
+        var options = AssemblyEditOptions.Read(new JsonObject());
+        Assert.False(options.PreserveExisting);
+        Assert.False(options.ExpectNoNetChange);
+        Assert.False(options.DiscardUnsaved);
+        Assert.Empty(options.MayChange);
+        Assert.Equal(AgentAssemblySnapshot.DefaultTolerance, options.TransformTolerance);
+    }
+
+    [Theory]
+    [InlineData("""{"preserveExisting":"true"}""")]
+    [InlineData("""{"expectNoNetChange":null}""")]
+    [InlineData("""{"transformTolerance":-1}""")]
+    [InlineData("""{"transformTolerance":"1e-9"}""")]
+    [InlineData("""{"mayChange":[7]}""")]
+    public void Invalid_scope_options_are_refused(string payload)
+    {
+        Assert.Throws<ArgumentException>(() => AssemblyEditOptions.Read(JsonNode.Parse(payload)!.AsObject()));
+    }
+
+    [Fact]
+    public void Assembly_copy_matches_new_native_tokens_at_the_approved_paths_and_tolerance()
+    {
+        var part = new AssemblyOccurrence("source", "Part-1", @"C:\fixture\Part.sldprt", "Default", 2, true, false,
+            [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0], true);
+        var mate = new AssemblyMate("sourceMate", "Angle1", "MatePlanarAngleDim", false, 0, false, [0.4],
+            [new(part.Name, "sourceEntity", 1, "component-plane:Front Plane"), new("", "sourcePlane", 1, "assembly-plane:Top Plane")], NativeType: 6, Alignment: 0, Definition: "angle");
+        var source = new AgentAssemblySnapshot("Default", [part], [mate], [new("\"Drive\" = 30deg", true, 30)]);
+        var translated = part.Transform!.ToArray();
+        translated[9] += 1e-10;
+        var copy = source with
+        {
+            Components = [part with { Identity = "copy", Path = @"C:\saved\Part.sldprt", Transform = translated, DocumentDirty = false }],
+            Mates = [mate with { Identity = "copyMate", Endpoints = [new(part.Name, "copyEntity", 1, "component-plane:Front Plane"), new("", "copyPlane", 1, "assembly-plane:Top Plane")] }],
+        };
+        Assert.False(source.EquivalentCopy(copy, AgentAssemblySnapshot.DefaultTolerance));
+        var remap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [part.Path] = copy.Components[0].Path };
+        Assert.True(source.EquivalentCopy(copy, AgentAssemblySnapshot.DefaultTolerance, remap));
+        Assert.False(source.EquivalentCopy(copy, 1e-12, remap));
+        Assert.False(source.EquivalentCopy(copy with { Mates = [mate with { Endpoints = [new(part.Name, "new", 1, "component-plane:Top Plane"), mate.Endpoints[1]] }] }, 1e-9, remap));
+        Assert.False(source.EquivalentCopy(copy with { Equations = [new("\"Drive\" = 31deg", true, 31)] }, 1e-9, remap));
+    }
+
+    [Fact]
+    public void A_changed_mate_definition_is_ineligible_for_removal()
+    {
+        var mate = new AssemblyMate("mate", "Angle1", "MatePlanarAngleDim", false, 0, false, [0.4],
+            [new("Part-1", "entity")]);
+        Assert.True(AgentAssemblySnapshot.SameMate(mate, mate with { Identity = "new native token" }));
+        Assert.False(AgentAssemblySnapshot.SameMate(mate, mate with { Name = "Renamed" }));
+        Assert.False(AgentAssemblySnapshot.SameMate(mate, mate with { Dimensions = [0.5] }));
+        Assert.False(AgentAssemblySnapshot.SameMate(mate, mate with { Endpoints = [new("Part-1", "other entity")] }));
+    }
+
+    [Theory]
+    [InlineData("Pattern-1", @"C:\fixture\allowed.sldprt", false, false)]
+    [InlineData("Part-1", @"C:\fixture\allowed.sldprt", true, true)]
+    [InlineData("Sub-1/Part-1", @"C:\fixture\allowed.sldprt", false, true)]
+    [InlineData("Part-1", "", false, false)]
+    [InlineData("Part-1", @"C:\fixture\inUse.sldprt", false, false)]
+    public void Insertions_require_exact_declared_top_level_nonvirtual_saved_parts(string name, string path, bool virtualPart,
+        bool explicitlyDeclared)
+    {
+        var occurrence = new AssemblyOccurrence("id", name, path, "Default", 2, false, virtualPart, [1], false);
+        var changed = new AssemblyDifference(new([occurrence], []), new([], []), [], [], [], false);
+        var declared = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (explicitlyDeclared)
+            declared.Add(path);
+        Assert.Throws<IOException>(() => AgentWriteAct.ValidateAssemblyDelta(changed, declared));
+        if (name == "Pattern-1")
+        {
+            declared.Add(path);
+            AgentWriteAct.ValidateAssemblyDelta(changed, declared);
+        }
+    }
+
+    [Fact]
+    public void Caught_final_snapshot_failure_is_sticky()
+    {
+        var failures = new AssemblyScopeFailure();
+        var native = new IOException("unreadable final snapshot");
+        Assert.Same(native, Assert.Throws<IOException>(() => failures.Check(() => throw native)));
+        failures.Check(() => { });
+        Assert.Same(native, Assert.Throws<AssemblyVerificationException>(failures.RequireClean).InnerException);
+    }
+
+    [Fact]
+    public void Cleanup_does_not_remove_from_unverified_feature_or_configuration_graphs()
+    {
+        var baseline = new AgentAssemblySnapshot("Default", [], [], [], Features: [],
+            EquationSettings: new(true, true, 0, "", false), Configurations: ["Default"]);
+        Assert.Null(AgentAssemblyEditCleanup.CleanupGraphBlocker(baseline));
+        Assert.Contains("configuration", AgentAssemblyEditCleanup.CleanupGraphBlocker(
+            baseline with { Configurations = ["Default", "Another"] }), StringComparison.Ordinal);
+        Assert.Contains("features", AgentAssemblyEditCleanup.CleanupGraphBlocker(
+            baseline with { Features = [new("", "Pattern", "LocalLPattern", false, 0, false, [])] }), StringComparison.Ordinal);
+        Assert.Contains("mate", AgentAssemblyEditCleanup.CleanupGraphBlocker(
+            baseline with { Mates = [new("id", "Mate", "Mate", false, 0, false, [], [])] }), StringComparison.Ordinal);
+        Assert.Throws<IOException>(() => AgentAssemblySnapshot.ReadNativeArray("unexpected native shape", "mate graph"));
+    }
+
+    [Fact]
+    public void Ordinary_feature_and_equation_settings_are_part_of_copy_equivalence()
+    {
+        var plane = new AssemblyFeature("", "Plane", "RefPlane", false, 0, false, [], "[1,0,0]");
+        var settings = new AssemblyEquationSettings(true, true, 0, "", false);
+        var baseline = new AgentAssemblySnapshot("Default", [], [], [], Features: [plane], EquationSettings: settings);
+        Assert.True(baseline.EquivalentCopy(baseline with { Features = [plane with { Dimensions = [] }] }, 1e-9));
+        Assert.False(baseline.EquivalentCopy(baseline with { Features = [plane with { Name = "Renamed" }] }, 1e-9));
+        Assert.False(baseline.EquivalentCopy(baseline with { Features = [plane with { StructuralDefinition = "[0,1,0]" }] }, 1e-9));
+        Assert.False(baseline.EquivalentCopy(baseline with { Features = [plane, new("", "Sketch1", "ProfileFeature", false, 0, false, [])] }, 1e-9));
+        Assert.False(baseline.EquivalentCopy(baseline with { EquationSettings = settings with { AutomaticSolveOrder = false } }, 1e-9));
+    }
+
+    [Fact]
+    public void Template_notes_and_light_features_require_a_native_witness()
+    {
+        var notes = new AssemblyFeature("/Annotations", "Notes", "NotesAreaFtrFolder", false, 0, false, []);
+        var light = new AssemblyFeature("/Lights and Cameras", "Ambient", "AmbientLight", false, 0, false, []);
+        var assembly = new AgentAssemblySnapshot("Default", [], [], [], Features: [notes, light],
+            EquationSettings: new(true, true, 0, "", false), Configurations: ["Default"]);
+        Assert.Contains("NotesAreaFtrFolder", assembly.VerifiedStructureBlocker(), StringComparison.Ordinal);
+        Assert.Contains("AmbientLight", assembly.VerifiedStructureBlocker(), StringComparison.Ordinal);
+        Assert.NotNull(AgentAssemblyEditCleanup.CleanupGraphBlocker(assembly));
+
+        notes = notes with { StructuralDefinition = "native-empty-notes-marker" };
+        light = light with { StructuralDefinition = "{\"intensity\":0.7,\"enabledInRender\":false}" };
+        assembly = assembly with { Features = [notes, light] };
+        Assert.Null(assembly.VerifiedStructureBlocker());
+        Assert.Null(AgentAssemblyEditCleanup.CleanupGraphBlocker(assembly));
+        Assert.NotNull(AgentAssemblyEditCleanup.CleanupGraphBlocker(assembly with
+        {
+            Features = [notes, light, new("", "Sketch1", "ProfileFeature", false, 0, false, [], "[]")],
+        }));
+        Assert.False(assembly.EquivalentCopy(assembly with
+        {
+            Features = [notes, light with { StructuralDefinition = "{\"intensity\":0.9}" }],
+        }, 1e-9));
+        Assert.False(assembly.EquivalentCopy(assembly with
+        {
+            Features = [notes, light with { StructuralDefinition = "{\"intensity\":0.7,\"enabledInRender\":true}" }],
+        }, 1e-9));
+    }
+
+    [Fact]
+    public void An_inactive_configuration_still_changes_the_structural_scope()
+    {
+        var source = new AgentAssemblySnapshot("Default", [], [], [], Features: [],
+            EquationSettings: new(true, true, 0, "", false), Configurations: ["Default"]);
+        var after = source with { Configurations = ["Default", "NewConfig"] };
+        Assert.False(source.SameConfigurations(after));
+        Assert.NotNull(after.VerifiedStructureBlocker());
+        var difference = new AssemblyDifference(new([], []), new([], []), [], [], [], false, ConfigurationsChanged: true);
+        Assert.False(difference.IsEmpty);
+    }
+
+    [Fact]
+    public void Assembly_references_are_admitted_only_by_document_and_kind()
+    {
+        const string token = "AwQF";
+        const string origin = "document:source";
+        var component = AssemblyObjectReference.Encode(origin, "component", token);
+        Assert.Equal(token, AssemblyObjectReference.Decode(component, origin, "component"));
+        Assert.Throws<ArgumentException>(() => AssemblyObjectReference.Decode(component, "document:another", "component"));
+        Assert.Throws<ArgumentException>(() => AssemblyObjectReference.Decode(component, origin, "mate"));
+        Assert.Throws<ArgumentException>(() => AssemblyObjectReference.Decode(token, origin, "component"));
+        Assert.Throws<ArgumentException>(() => AssemblyObjectReference.Decode(
+            AssemblyObjectReference.Encode(origin, "component", " " + token), origin, "component"));
+    }
+
+    [Fact]
+    public void Cleanup_must_keep_objects_when_the_original_worker_epoch_is_unavailable()
+    {
+        AgentAssemblyEditCleanup.RequireOriginalEpoch("original", "original");
+        Assert.Throws<IOException>(() => AgentAssemblyEditCleanup.RequireOriginalEpoch("original", "replacement"));
+        Assert.Throws<IOException>(() => AgentAssemblyEditCleanup.RequireOriginalEpoch(null, null));
+    }
+}

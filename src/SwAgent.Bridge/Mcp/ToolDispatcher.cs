@@ -10,6 +10,7 @@ using SwAgent.Bridge.Timing;
 using SwAgent.Bridge.Tools;
 using SwAgent.Core;
 using SwAgent.Core.Errors;
+using SwAgent.Core.Extensions;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Jobs;
 using SwAgent.Core.Paths;
@@ -52,11 +53,17 @@ internal sealed record DispatcherServices(
 {
     public ChangeHistory? Changes { get; init; }
     public ChangeHistory? StudyChanges { get; init; }
+    public ClientJobLedger? ServiceJobs { get; init; }
     public Func<HeldWrite?>? StudyStatus { get; init; }
 
     public WriteAdmission? Writes { get; init; }
 
     public ServiceGrants? Grants { get; init; }
+    public string? ExtensionDataRoot { get; init; }
+    public int CurrentExtensionApi { get; init; } = ExtensionJobs.CurrentExtensionApi;
+    public ExtensionLifecycle? ExtensionLifecycle { get; init; }
+    public ExtensionRouter? ExtensionRouter { get; init; }
+    public ExtensionCatalog? ExtensionCatalog { get; init; }
 
     public BridgeObservations? Observations { get; init; }
 
@@ -158,18 +165,29 @@ internal sealed class ToolDispatcher(DispatcherServices services)
         return content;
     }
 
-    internal async Task<ToolResult> DispatchServiceAsync(AgentSession session, CallToolRequestParams request, ToolArguments args)
+    internal async Task<ToolResult> DispatchServiceAsync(AgentSession session, CallToolRequestParams request, ToolArguments args,
+        ExtensionInvocation? extension = null)
     {
-        var answer = await AnswerAsync(session, request, null, CancellationToken.None, args).ConfigureAwait(false);
+        if (extension is not null && services.ExtensionLifecycle is { } lifecycle &&
+            await lifecycle.PrepareWorkerAsync(extension).ConfigureAwait(false) is { } refusal)
+            return refusal;
+        session.ServiceDispatch!.Cancellation.ThrowIfCancellationRequested();
+        var answer = await AnswerAsync(session, request, null, CancellationToken.None, args, extension).ConfigureAwait(false);
         var id = session.ServiceDispatch!.JobId.Value;
         return services.Cut.Apply(QueueHolder.ForViewer(answer.Result, session.SessionId), id, session.Caller);
     }
 
     private async Task<Answer> AnswerAsync(AgentSession session, CallToolRequestParams request, IProgressSink? progress, CancellationToken cancellationToken,
-        ToolArguments? bound = null)
+        ToolArguments? bound = null, ExtensionInvocation? extension = null)
     {
         if (services.Catalog.Find(request.Name, services.Grants?.DeveloperEnabled == true) is not { } tool)
+        {
+            ExtensionRouteStatus? route = null;
+            if (session.ServiceDispatch is null && services.ExtensionCatalog is { } extensions &&
+                await extensions.CallAsync(session, request, progress, cancellationToken, started => route = started).ConfigureAwait(false) is { } routed)
+                return new(routed, Route: route, CatalogTool: true);
             return new(ToolResult.Failure(ErrorCode.NotFound, $"SW-Agent has no tool '{request.Name}'."));
+        }
 
         ToolArguments args;
         try
@@ -196,6 +214,17 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                     status = status.WithField("writeChange", write.ToJson());
                 if (services.StudyStatus?.Invoke() is { } studyWrite)
                     status = status.WithField("studyWriteChange", studyWrite.ToJson());
+                if (args.String("detail") == "full" && services.ExtensionDataRoot is { } extensionRoot)
+                {
+                    status = status.WithField("extensionApis", new JsonArray([.. Enumerable.Range(
+                        ExtensionJobs.MinimumExtensionApi(services.CurrentExtensionApi), Math.Min(2, services.CurrentExtensionApi))
+                        .Select(api => (JsonNode?)JsonValue.Create(api))]));
+                    try { status = status.WithField("extensions", ExtensionFaults.Status(extensionRoot, services.Grants?.DeveloperEnabled == true, services.CurrentExtensionApi)); }
+                    catch (Exception error) when (error is IOException or InvalidDataException or JsonException or UnauthorizedAccessException)
+                    {
+                        status = status.WithField("extensionStatusError", JsonValue.Create(error.Message));
+                    }
+                }
                 return new(status);
             case "sw_query":
                 // SPEC/02 §3.2: every SolidWorks tool goes to the user slot; Debug --test-slots lets a query name another (§3.4).
@@ -249,7 +278,7 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                         return new(ToolResult.Failure(ErrorCode.InvalidArgument, error.Message));
                     }
                     var answer = await agentWrites.RunAgentAsync(session, arguments, requestBinding, args.ToPayload(),
-                        inline, cancellationToken).ConfigureAwait(false);
+                        inline, cancellationToken, extension).ConfigureAwait(false);
                     return WriteAnswer(answer, session);
                 }
                 if (args.String("activeConfiguration") != "restore")
@@ -293,6 +322,8 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                 try { snippet = SnippetRequest.Parse(payload, session.Caller); }
                 catch (ArgumentException ex) { return new(ToolResult.Failure(ErrorCode.InvalidArgument, ex.Message)); }
                 var minutes = args.Int("timeoutMinutes", 10);
+                if (extension is not null)
+                    payload = JsonSerializer.SerializeToElement(new { verifiedSnippet = payload, extension }, JsonSerializerOptions.Web);
                 return await RunJobAsync(services.Slots.User, session, request.Name, JobKind.Snippet, payload,
                     new JobDeadlines(minutes * 60_000, ReadToolDeadlines.OpenMs), JobResultReader.Client, progress, cancellationToken, snippet.Targets).ConfigureAwait(false);
             case AgentWriteArguments.DescribeTool:
@@ -332,11 +363,10 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                     return new(ToolResult.Failure(ErrorCode.PreflightFailed, "The write gate is unavailable."));
                 var origin = args.String("changeId")!;
                 var artifacts = args.Strings("artifactRefs")!;
-                if (!ChangeHistory.IsId(origin) || artifacts is not [var artifact] ||
-                    !artifact.StartsWith("artifact:", StringComparison.Ordinal) || !Guid.TryParseExact(artifact.AsSpan(9), "N", out _))
+                if (!ChangeHistory.IsId(origin) || !AgentCleanupRequest.ValidArtifactRefs([.. artifacts]))
                     return new(WriteAdmission.WriteDiagnostic(services.Slots.User.Supervisor.Snapshot().Connection?.Revision,
                         "owned-untitled-part-close", [origin, .. artifacts], "request",
-                        "Supply a change ID and one artifactRef from that change.",
+                        "Supply a change ID and the distinct artifact references from that change.",
                         "Read the originating change with sw_change and use its artifact reference.", code: ErrorCode.InvalidArgument));
                 return WriteAnswer(await cleanupWrites.CleanupAsync(session, origin, [.. artifacts], args.ToPayload(),
                     inline, cancellationToken).ConfigureAwait(false), session);
@@ -421,7 +451,7 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                 return await RunJobAsync(testSlot, session, request.Name, JobKind.Test, args.ToPayload("timeoutSeconds", ToolCatalog.SlotArgument),
                     new JobDeadlines(testTimeout * 1000, ReadToolDeadlines.OpenMs), JobResultReader.Client, progress, cancellationToken).ConfigureAwait(false);
             case "sw_changes_list":
-                return await OffThread(() => ReadHistory(() => ListChanges(args.Int("limit", 10))), session, cancellationToken).ConfigureAwait(false);
+                return await OffThread(() => ReadHistory(() => ListChanges(session, args.Int("limit", 10))), session, cancellationToken).ConfigureAwait(false);
             case WriteAdmission.UndoTool:
             {
                 if (args.String("route") == "undo")
@@ -436,9 +466,18 @@ internal sealed class ToolDispatcher(DispatcherServices services)
             }
             case "sw_change" when ChangeHistory.IsId(args.String("id")!.Trim()):
                 return await PollChangeAsync(args.String("id")!.Trim(), args.Int("waitSeconds", 45), session, cancellationToken).ConfigureAwait(false);
+            case "sw_change" when services.ExtensionRouter is { } router && ExtensionRouter.IsCallId(args.String("id")!.Trim()):
+            {
+                var routeId = args.String("id")!.Trim();
+                var result = await router.PollAsync(session, routeId, TimeSpan.FromSeconds(args.Int("waitSeconds", 45)),
+                    progress, cancellationToken).ConfigureAwait(false);
+                return new(result, Route: router.CallStatus(routeId, session.SessionId));
+            }
             case "sw_change":
                 return await ChangeAsync(args.String("id")!, args.Int("waitSeconds", 45), session, progress, cancellationToken).ConfigureAwait(false);
             case "sw_cancel":
+                if (services.ExtensionRouter is { } extensionRouter && ExtensionRouter.IsCallId(args.String("id")!.Trim()))
+                    return new(await extensionRouter.CancelAsync(session, args.String("id")!.Trim()).ConfigureAwait(false));
                 if (args.String("id")!.Trim() is { } changeId && ChangeHistory.IsId(changeId) && services.Writes is { } writeAdmission)
                     return await OffThread(() => writeAdmission.Cancel(changeId, session.SessionId), session, cancellationToken).ConfigureAwait(false);
                 return Cancel(session, args.String("id")!);
@@ -496,6 +535,7 @@ internal sealed class ToolDispatcher(DispatcherServices services)
             Service: service?.Attribution, Durable: durable, Origin: new(session.DisplayClient, (service?.SessionCaller ?? session.Caller).Kind));
         var job = service is null ? slot.Scheduler.Submit(jobRequest) :
             slot.Scheduler.Submit(jobRequest, service.JobId, null, beforeEnqueue: service.Track);
+        using var serviceCancel = service?.Cancellation.Register(() => slot.Scheduler.CancelService(job.Id)) ?? default;
         var following = Follow(job, progress);
         await using (following.ConfigureAwait(false))
             await WaitAsync(job, service is null ? services.Options.InlineWindow : Timeout.InfiniteTimeSpan,
@@ -531,19 +571,41 @@ internal sealed class ToolDispatcher(DispatcherServices services)
         }
     }
 
-    private ToolResult ListChanges(int limit)
+    private ToolResult ListChanges(AgentSession session, int limit)
     {
-        var changes = (services.Changes?.Recent(limit) ?? []).Concat(services.StudyChanges?.Recent(limit) ?? [])
-            .OrderByDescending(change => change.Started).Take(limit).ToArray();
+        var writes = (services.Changes?.Recent(limit) ?? []).Concat(services.StudyChanges?.Recent(limit) ?? [])
+            .Select(change => new ChangeListRow(change.Started,
+                [change.Id, change.Owner.ToJson(), change.Tool, change.Summary, change.Started,
+                    ChangeHistory.StageName(change.Stage), change.Outcome, change.UndoAvailable, ChangeInterruption(change)],
+                change.Extension is { } extension ? JobResults.DescribeExtension(extension) : null));
+        ClientJobReceipt[] reads;
+        try { reads = services.ServiceJobs?.RecentExtensionReads(session.SessionId, limit) ?? []; }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or JsonException)
+        {
+            services.Log.Event("extensions.readHistoryUnavailable", error.GetType().Name);
+            reads = [];
+        }
+        var changes = writes.Concat(reads.Select(ExtensionReadRow)).OrderByDescending(row => row.Started).Take(limit).ToArray();
+        var extensions = changes.Any(row => row.Extension is not null);
+        string[] columns = ["id", "owner", "tool", "summary", "started", "stage", "outcome", "undoAvailable", "interruption"];
         return ToolResult.List($"Found {changes.Length} recent changes.",
-            ["id", "owner", "tool", "summary", "started", "stage", "outcome", "undoAvailable", "interruption"],
-            changes.Select(change => new JsonNode?[]
-            {
-                change.Id, change.Owner.ToJson(),
-                change.Tool, change.Summary, change.Started, ChangeHistory.StageName(change.Stage),
-                change.Outcome, change.UndoAvailable, ChangeInterruption(change),
-            }));
+            extensions ? [.. columns, "extension"] : columns,
+            changes.Select(row => extensions ? [.. row.Fields, row.Extension] : row.Fields));
     }
+
+    private static ChangeListRow ExtensionReadRow(ClientJobReceipt receipt)
+    {
+        var request = receipt.Request;
+        var read = request.ExtensionRead!;
+        var owner = new ChangeOwner(request.OwnerSessionId!, request.OwnerDisplayClient ?? request.ServiceName,
+            new ServiceJobAttribution(request.ServiceName, request.OwnerSessionId, null, receipt.Id.Value) { SessionOwned = true });
+        var outcome = receipt.Outcome?.Error?.ToWire() ?? (receipt.Outcome is null ? null : "ok");
+        return new(read.Started,
+            [receipt.Id.Value, owner.ToJson(), request.Operation, read.Summary, read.Started,
+                receipt.Stage.ToWire(), outcome, false, null], read.Describe());
+    }
+
+    private sealed record ChangeListRow(DateTimeOffset Started, JsonNode?[] Fields, JsonObject? Extension);
 
     private static JsonObject? ChangeInterruption(ChangeRecord change)
     {
@@ -580,7 +642,7 @@ internal sealed class ToolDispatcher(DispatcherServices services)
         if (!JobId.TryParse(id.Trim(), out var jobId))
             return new(ToolResult.Failure(ErrorCode.InvalidArgument, $"'{id}' is not a call id (j_ followed by 26 characters, from a pending answer)."));
         if (services.Slots.FindJob(jobId) is not { } found)
-            return new(ToolResult.Failure(ErrorCode.NotFound, $"No call has the id {jobId}: it never existed, or finished more than an hour ago (SW-Agent may have restarted since it was started)."));
+            return await OffThread(() => PollRetainedExtensionRead(session, jobId), session, cancellationToken).ConfigureAwait(false);
 
         var job = found.Job;
         if (job.Request.Service is { SessionOwned: true } && job.Request.SessionId != session.SessionId)
@@ -595,6 +657,26 @@ internal sealed class ToolDispatcher(DispatcherServices services)
         return job.Request.Service is { SessionOwned: true }
             ? described with { Result = RenderServicePaths(described.Result, session.Caller) }
             : described;
+    }
+
+    private ToolResult PollRetainedExtensionRead(AgentSession session, JobId id)
+    {
+        try
+        {
+            if (services.ServiceJobs?.FindExtensionRead(session.SessionId, id) is { } receipt)
+            {
+                if (receipt.Outcome is { } outcome)
+                    return services.Cut.Apply(RenderServicePaths(outcome, session.Caller), id.Value, session.Caller);
+                var stage = receipt.Stage.ToWire();
+                return ToolResult.Success($"Extension job {id} is {stage}. Poll sw_change for the result.",
+                    ("pending", true), ("id", id.Value), ("stage", stage));
+            }
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or JsonException)
+        {
+            services.Log.Event("extensions.readHistoryUnavailable", error.GetType().Name);
+        }
+        return ToolResult.Failure(ErrorCode.NotFound, $"No call has the id {id}: it never existed, or finished more than an hour ago (SW-Agent may have restarted since it was started).");
     }
 
     private ToolResult RenderServicePaths(ToolResult result, CallerInfo caller)
@@ -736,18 +818,18 @@ internal sealed class ToolDispatcher(DispatcherServices services)
         var elapsed = services.Time.GetElapsedTime(started?.Stamp ?? clock);
         var end = services.Time.GetUtcNow();
         var service = answer.Service is { } attribution
-            ? new MonitorService(attribution.ClientName, attribution.StudyId, attribution.InitiatingSessionId, attribution.BridgeJobId)
-            : null;
+            ? new MonitorService(attribution.ClientName, attribution.StudyId, attribution.MonitorInitiator, attribution.BridgeJobId, attribution.Extension)
+            : answer.Route is { } route ? new MonitorService(route.ExtensionId, null, route.SessionLabel, route.Id, route.ExtensionId) : null;
         var call = new MonitorCall(
             started?.StartedAt ?? end - elapsed, end,
             session.SessionId,
             session.MonitorLabel,
-            services.Catalog.Find(tool, services.Grants?.DeveloperEnabled == true) is null ? "(unknown tool)" : tool,
+            answer.CatalogTool || services.Catalog.Find(tool, services.Grants?.DeveloperEnabled == true) is not null ? AgentSession.SafeLabel(tool) : "(unknown tool)",
             outcome,
             (long)elapsed.TotalMilliseconds,
             characters,
             service?.JobId ?? job?.Id.Value ?? answer.ChangeId ?? changeId,
-            answer.JobTool,
+            answer.JobTool ?? answer.Route?.Tool,
             answer.Slot?.Value ?? (changeId is null ? null : SlotId.User.Value),
             job?.DispatchedAt is not null || final ? (long)job!.QueueWait.TotalMilliseconds : null,
             timing?.CompileMs, timing?.RunMs, timing?.SerialiseMs, timing?.TotalMs,
@@ -764,7 +846,8 @@ internal sealed class ToolDispatcher(DispatcherServices services)
     }
 
     private sealed record Answer(ToolResult Result, Job? Job = null, bool Final = false, string? JobTool = null, SlotId? Slot = null,
-        string? Effect = null, string? ChangeId = null, string? OriginSessionId = null, ServiceJobAttribution? Service = null);
+        string? Effect = null, string? ChangeId = null, string? OriginSessionId = null, ServiceJobAttribution? Service = null,
+        ExtensionRouteStatus? Route = null, bool CatalogTool = false);
 
     private sealed class NoProgress : IAsyncDisposable
     {

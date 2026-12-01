@@ -147,6 +147,9 @@ public sealed record ClosedStepPlan(InstanceRef Instance, string Code, string So
     /// <summary>Checks whether a file name alone denotes a native part.</summary>
     public static bool IsPartLeaf(string? value) => IsSafeLeaf(value) && value!.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>Checks whether a file name alone denotes a native assembly.</summary>
+    public static bool IsAssemblyLeaf(string? value) => IsSafeLeaf(value) && value!.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase);
+
     private static bool IsSafeLeaf(string? value)
     {
         if (string.IsNullOrWhiteSpace(value) || value.Length > 255 ||

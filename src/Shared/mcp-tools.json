@@ -57,7 +57,7 @@
     {
       "name": "sw_run_snippet",
       "title": "Run a guarded SolidWorks snippet",
-      "description": "Run synchronous C# in SolidWorks. For writes, check sw_status.writeCapabilities. For isolated new-part creation, use effects edits-open-document, newDocument part, writeContract agent-v1, and recoveryPolicy agent-managed. Edit the worker-created part through ctx.Document. Creation needs no tray approval. A retained study part is named in the result and can be removed through sw_cleanup_change. Where agent-v1 is advertised, explicitly select that contract and a recovery policy for generic scoped writes. Omitted negotiation keeps the existing verified routes, including guarded closed-part STEP export where sw_status.writeCapabilities.export is not unavailable. Use checked Kit boundaries for native save and export. Poll sw_change(id) if pending.",
+      "description": "Run synchronous C# in SolidWorks. For writes, check sw_status.writeCapabilities. For isolated native document creation, use effects edits-open-document, newDocument part or assembly, writeContract agent-v1, and recoveryPolicy agent-managed. Edit the worker-created model through ctx.Document. An assembly can declare saved native part paths in targets. Creation needs no tray approval. A retained study document is named in the result and can be removed through sw_cleanup_change. Where agent-v1 is advertised, explicitly select that contract and a recovery policy for generic scoped writes. Omitted negotiation keeps the existing verified routes, including guarded closed-part STEP export where sw_status.writeCapabilities.export is not unavailable. Use checked Kit boundaries for native save and export. Poll sw_change(id) if pending.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -94,7 +94,7 @@
             "type": "string"
           },
           "params": {
-            "description": "Named primitive values or string arrays. Reserved names are targets, output, fileName, fileNames, overwrite, discardUnsaved, stepProtocol, preferences, preserveExisting, mayChange, expectNoNetChange, and transformTolerance. For agent-v1 isolated part creation, declare planned Kit.Prefs.With toggles in preferences as an array of exact enum names. The supported toggle is swInputDimValOnCreate. Use Kit.Batch(ctx.Document!) to set CommandInProgress temporarily and rebuild the created part once at scope exit.",
+            "description": "Named primitive values or string arrays. Reserved names are targets, output, fileName, fileNames, overwrite, discardUnsaved, stepProtocol, preferences, preserveExisting, mayChange, expectNoNetChange, and transformTolerance. For agent-v1 part creation and live part edits, declare planned Kit.Prefs.With toggles in preferences as an array of exact enum names. The supported toggle is swInputDimValOnCreate. Use Kit.Batch(ctx.Document!) to set CommandInProgress temporarily and rebuild the approved part once at scope exit.",
             "type": "object"
           },
           "newDocument": {
@@ -181,7 +181,7 @@
         "type": "object",
         "properties": {
           "changeId": { "type": "string", "maxLength": 64, "description": "The change that owns the selected artifact." },
-          "artifactRefs": { "type": "array", "items": { "type": "string", "maxLength": 512 }, "maxItems": 1, "description": "One owned untitled part reference from the change evidence." }
+          "artifactRefs": { "type": "array", "items": { "type": "string", "maxLength": 512 }, "maxItems": 32, "description": "Owned untitled assembly or part references from the change evidence." }
         },
         "required": ["changeId", "artifactRefs"]
       },

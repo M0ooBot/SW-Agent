@@ -2,7 +2,9 @@ using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
+using SwAgent.Core;
 using SwAgent.Core.Errors;
+using SwAgent.Core.Extensions;
 using SwAgent.Core.Ipc;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Query;
@@ -33,6 +35,31 @@ internal sealed partial class JobRunner
                 "The negotiated write or its bound worker generation is unavailable. Discover the attached write capabilities again."), JobTiming.Zero);
 
         services.Send(new PhaseMessage(run.JobId, JobPhase.Compiling));
+        var extension = act?.Extension ?? request.Extension;
+        if (extension is not null)
+        {
+            if (services.Slot != SlotId.User)
+                return Failed(run, new JobError(ErrorCode.InvalidArgument, "Extension jobs run only on the user slot."), JobTiming.Zero);
+            var resolved = Stopwatch.StartNew();
+            Dictionary<string, string> files;
+            try
+            {
+                files = await Task.Run(() => WorkerLibraryFiles.Resolve(extension), cancel).ConfigureAwait(false);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or OperationCanceledException)
+            {
+                return Failed(run, new JobError(cancel.IsCancellationRequested ? ErrorCode.Cancelled :
+                    act is null ? ErrorCode.PreflightFailed : ErrorCode.ExtensionFailed,
+                    $"Extension '{extension.Id}', entry '{extension.Entry}': {error.Message}"), JobTiming.Zero);
+            }
+            services.Log.Event("extension.resolved", $"{run.JobId} {extension.Id}:{extension.Entry} {resolved.ElapsedMilliseconds} ms");
+            return await RunOnStaAsync(run, total, () => act is null
+                ? InspectAgentWrite(run, request.ForPlan(), findings, cancel)
+                : ExecuteAgentWrite(run, act,
+                    (runtime, context) => ExtensionJobRunner.Execute(extension, files, runtime, context,
+                        milliseconds => services.Log.Event("extension.entryReady", $"{run.JobId} {extension.Id}:{extension.Entry} {milliseconds} ms")),
+                    total, findings, cancel)).ConfigureAwait(false);
+        }
         try
         {
             using var compiled = await Task.Run(() => queries.GetOrCompileScript(request.Code, cancel),
@@ -42,7 +69,7 @@ internal sealed partial class JobRunner
                     new JobTiming(0, 0, 0, total.ElapsedMilliseconds));
             return await RunOnStaAsync(run, total, () => act is null
                 ? InspectAgentWrite(run, request, findings, cancel)
-                : ExecuteAgentWrite(run, act, compiled.Query, total, findings, cancel)).ConfigureAwait(false);
+                : ExecuteAgentWrite(run, act, compiled.Query.ExecuteScript, total, findings, cancel)).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancel.IsCancellationRequested)
         {
@@ -82,8 +109,8 @@ internal sealed partial class JobRunner
         }
     }
 
-    private Outcome ExecuteAgentWrite(RunMessage run, AgentWriteActRequest request, CompiledQuery script, Stopwatch total,
-        List<JobFinding> findings, CancellationToken cancel)
+    private Outcome ExecuteAgentWrite(RunMessage run, AgentWriteActRequest request,
+        Action<IKitRuntime, ScriptContext> execute, Stopwatch total, List<JobFinding> findings, CancellationToken cancel)
     {
         var identity = new WriteBoundaryIdentity(run.JobId, request.ChangeId, request.OwnerSessionId,
             request.Plan.Request.Instance, Guid.ParseExact(request.Nonce, "N"), request.PlanHash);
@@ -113,12 +140,14 @@ internal sealed partial class JobRunner
                     if (finding.Kind == "scriptFailed")
                         failure ??= finding.Evidence;
                     if (finding.Kind is "reportedWrite" or "reportedModification" &&
-                        !string.Equals(finding.Identity, request.Plan.Destination, StringComparison.OrdinalIgnoreCase))
+                        !string.Equals(finding.Identity, request.Plan.Destination, StringComparison.OrdinalIgnoreCase) &&
+                        (request.Plan.Route != AgentWritePlan.FirstSaveSet || !AgentFirstSaveSetScope.Read(request.Plan).Targets.Any(
+                            target => string.Equals(finding.Identity, target.Destination, StringComparison.OrdinalIgnoreCase))))
                         failure ??= $"The claimed file '{finding.Identity}' is outside the approved destination.";
                 }, _ => { }, distinguishFileClaims: true);
                 var context = new ScriptContext(app, parameters, dryRun: false, model, reporter,
                     value => QueryResultWalker.CaptureScriptResult(value, caller, cancel), cancel);
-                script.ExecuteScript(runtime, context);
+                execute(runtime, context);
                 if (failure is not null)
                     throw new IOException($"The snippet reported a failure: {failure}");
                 return context.TryGetResult(out var result) ? result : null;

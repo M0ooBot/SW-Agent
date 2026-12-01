@@ -9,7 +9,12 @@ public sealed record MonitorEnvelope(int Schema, string BridgeId, long Sequence,
 
 /// <summary>Current activity, with the user slot first and the study slot second.</summary>
 public sealed record MonitorState(IReadOnlyList<MonitorSession> Sessions, IReadOnlyList<MonitorSlot> Slots,
-    IReadOnlyList<MonitorWrite> PendingConfirmations, long FlagCount, DateTimeOffset? LastCallAt);
+    IReadOnlyList<MonitorWrite> PendingConfirmations, long FlagCount, DateTimeOffset? LastCallAt,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<ExtensionRouteStatus>? ExtensionCalls = null);
+
+/// <summary>One active front-end call. The session label is a display-only digest.</summary>
+public sealed record ExtensionRouteStatus(string Id, string ExtensionId, string Tool, string SessionLabel, string Client,
+    string Stage, string? ChangeId);
 
 /// <summary>A shim session, connected or in its reconnect grace.</summary>
 public sealed record MonitorSession(string SessionId, string Label, string? ClientName, string? Caller,
@@ -28,7 +33,8 @@ public sealed record MonitorWrite(string ChangeId, string? SessionId, string Age
     string Slot, MonitorService? Service);
 
 /// <summary>Attribution for work done on behalf of a registered service.</summary>
-public sealed record MonitorService(string Client, string? StudyId, string? InitiatingSessionId, string? JobId);
+public sealed record MonitorService(string Client, string? StudyId, string? InitiatingSessionId, string? JobId,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Extension = null);
 
 /// <summary>Metadata and measurements for one completed bridge call. Null timings were unavailable.</summary>
 public sealed record MonitorCall(DateTimeOffset StartedAt, DateTimeOffset Time, string? Session, string? SessionLabel,

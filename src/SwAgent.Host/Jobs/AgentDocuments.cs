@@ -85,7 +85,11 @@ internal static partial class AgentDocuments
     }
 
     internal static string Own(ISldWorks app, string changeId, AgentDocumentState state,
-        Func<bool>? isHolding = null, CancellationToken cancel = default)
+        Func<bool>? isHolding = null, CancellationToken cancel = default) =>
+        Own(app, changeId, state, isHolding, null, cancel);
+
+    internal static string Own(ISldWorks app, string changeId, AgentDocumentState state,
+        Func<bool>? isHolding, string? ownerSessionId, CancellationToken cancel = default)
     {
         using var live = Resolve(app, state.DocumentRef);
         if (live.State != state)
@@ -93,7 +97,9 @@ internal static partial class AgentDocuments
         var artifacts = _registry!.Artifacts;
         var prior = artifacts.Values.SingleOrDefault(item => item.Artifact.Document.DocumentRef == state.DocumentRef);
         var artifact = NewOrRefreshedArtifact(prior?.Artifact, changeId, state);
-        var witness = new OwnedArtifact(artifact);
+        if (prior is not null && ownerSessionId != prior.OwnerSessionId)
+            throw new IOException("The artifact belongs to a different owner session.");
+        var witness = new OwnedArtifact(artifact, ownerSessionId);
         try
         {
             witness.Track(app, live.Model, cancel);
@@ -131,6 +137,34 @@ internal static partial class AgentDocuments
 
     internal static bool IsOriginatingDocument(string reference) => _registry?.Artifacts.Values.Any(witness =>
         witness.Artifact.Document.DocumentRef == reference) == true;
+
+    internal static void BindAssemblyInputs(ISldWorks app, string artifactRef, IEnumerable<string> paths)
+    {
+        var witness = _registry!.Artifacts[artifactRef];
+        var inventory = Inventory(app);
+        witness.WorkerAssemblyInputs = paths.Select(path => inventory.Single(document =>
+            PathIdentity.Comparer.Equals(path, document.Path) && !document.Visible && !document.Dirty)).ToArray();
+    }
+
+    internal static void RequireNoForeignFirstSaveOwner(AgentDocumentState document, string? requestingSession)
+    {
+        var owner = _registry?.Artifacts.Values.SingleOrDefault(item =>
+            item.Artifact.Document.DocumentRef == document.DocumentRef)?.OwnerSessionId;
+        if (!CanFirstSaveSingle(owner, requestingSession))
+            throw new IOException($"Document '{document.Title}' belongs to another first-save owner session.");
+    }
+
+    internal static bool CanFirstSaveSingle(string? existingOwner, string? requestingSession) =>
+        existingOwner is null || string.Equals(existingOwner, requestingSession, StringComparison.Ordinal);
+
+    internal static AgentDocumentArtifact RequireFirstSaveOwner(ISldWorks app, string documentRef, string ownerSessionId)
+    {
+        using var live = Resolve(app, documentRef);
+        var owner = _registry?.Artifacts.Values.SingleOrDefault(item => item.Artifact.Document.DocumentRef == documentRef);
+        if (owner is null || owner.OwnerSessionId != ownerSessionId || live.State.Path.Length != 0 || !live.State.Visible)
+            throw new IOException($"Document '{live.State.Title}' is not an open untitled artifact of this owner session.");
+        return owner.Artifact;
+    }
 
     private static OpenDocument[] FindOpen(ISldWorks app, Func<nint, string, ModelDoc2, bool>? include = null)
     {
@@ -221,31 +255,56 @@ internal static partial class AgentDocuments
         internal Dictionary<string, OwnedArtifact> Artifacts { get; } = new(StringComparer.Ordinal);
     }
 
-    private sealed class OwnedArtifact(AgentDocumentArtifact artifact) : IDisposable
+    private sealed class OwnedArtifact(AgentDocumentArtifact artifact, string? ownerSessionId) : IDisposable
     {
+        // SaveAs3(Copy | Silent) emits temporary document-unit property notifications.
+        // The copy and the unchanged source are compared separately after this authorized call.
+        private static readonly HashSet<string> CopyUnitProperties = new(StringComparer.Ordinal)
+        {
+            "SW_UnitSystem", "SW_UnitsLinear", "SW_UnitsLinearDecimalDisplay", "SW_UnitsLinearDecimalPlaces",
+            "SW_UnitsLinearFractionDenominator", "SW_UnitsDualLinear", "SW_UnitsTimeUnits", "SW_UnitsPowerUnits",
+            "SW_UnitsEnergyUnits", "SW_UnitsDualLinearDecimalDisplay", "SW_UnitsDualLinearDecimalPlaces",
+            "SW_UnitsDualLinearFractionDenominator", "SW_UnitsAngular", "SW_UnitsAngularDecimalPlaces",
+            "SW_UnitsMassPropLength", "SW_UnitsMassPropDecimalPlaces", "SW_UnitsMassPropMass", "SW_UnitsMassPropVolume",
+            "SW_UnitsTimeDecimalPlaces", "SW_UnitsForce", "SW_UnitsForceDecimalPlaces", "SW_UnitsPowerDecimalPlaces",
+            "SW_UnitsEnergyDecimalPlaces", "SW_UnitsDecimalRounding", "SW_UnitsLinearFeetAndInchesFormat",
+            "SW_UnitsLinearRoundToNearestFraction", "SW_UnitsDualLinearRoundToNearestFraction",
+            "SW_UnitsDualLinearFeetAndInchesFormat",
+        };
+
         private readonly Guid _identity = Guid.NewGuid();
         private ReadSessionNotices? _notices;
+        private AgentDocument? _observed;
         private LiveStepGeometry? _geometry;
         private string? _content;
         private int _bodyCount;
         private string? _copyPath;
 
         internal AgentDocumentArtifact Artifact => artifact;
+        internal string? OwnerSessionId => ownerSessionId;
+        internal AgentDocumentState[] WorkerAssemblyInputs { get; set; } = [];
 
         internal void Track(ISldWorks app, ModelDoc2 model, CancellationToken cancel)
         {
-            if (model is not PartDoc part || artifact.Document.Configuration is not { } config)
+            if (model is not (PartDoc or AssemblyDoc) || artifact.Document.Configuration is not { } config)
                 return;
             try
             {
+                _observed = Resolve(app, artifact.Document.DocumentRef);
                 _notices = new(app);
-                _notices.Track(app, model, new(artifact.Document.Path, artifact.Document.Title, _identity),
+                _notices.Track(app, _observed.Model, new(artifact.Document.Path, artifact.Document.Title, _identity),
                     allModelItems: true, preparedSave: (kind, path) =>
                         kind == (int)SolidWorks.Interop.swconst.swFileSaveTypes_e.swFileSaveAsCopy &&
-                        PathIdentity.Comparer.Equals(path, Volatile.Read(ref _copyPath)));
-                _bodyCount = BodyCount(part);
-                _geometry = _bodyCount == 0 ? null : LiveStepGeometry.Capture(part);
-                _content = ReadCheckpointContent(model, config, cancel);
+                        PathIdentity.Comparer.Equals(path, Volatile.Read(ref _copyPath)),
+                    preparedNativeProperty: (name, configuration) => Volatile.Read(ref _copyPath) is not null &&
+                        string.IsNullOrEmpty(configuration) && CopyUnitProperties.Contains(name));
+                if (model is PartDoc part)
+                {
+                    _bodyCount = BodyCount(part);
+                    _geometry = _bodyCount == 0 ? null : LiveStepGeometry.Capture(part);
+                }
+                _content = model is AssemblyDoc ? AgentAssemblyReferences.Content(model, cancel) :
+                    ReadCheckpointContent(model, config, cancel);
                 if (Observe(app, model) != artifact.Document)
                     _content = null;
             }
@@ -258,10 +317,16 @@ internal static partial class AgentDocuments
 
         internal void RequireUnchanged(ModelDoc2 model, CancellationToken cancel)
         {
-            if (model is not PartDoc part || _content is null || !HasNoMutation ||
-                BodyCount(part) != _bodyCount || _geometry?.Matches(part) == false ||
-                ReadCheckpointContent(model, artifact.Document.Configuration!, cancel) != _content || !HasNoMutation)
+            if (_content is null || !HasNoMutation || !MatchesContent() || !HasNoMutation)
                 throw new IOException($"Artifact '{artifact.ArtifactRef}' lacks uninterrupted proof of unchanged originating content and was retained.");
+
+            bool MatchesContent() => model switch
+            {
+                AssemblyDoc => AgentAssemblyReferences.Content(model, cancel) == _content,
+                PartDoc part => BodyCount(part) == _bodyCount && _geometry?.Matches(part) != false &&
+                    ReadCheckpointContent(model, artifact.Document.Configuration!, cancel) == _content,
+                _ => false,
+            };
         }
 
         private bool HasNoMutation => _notices is { } observer && !observer.Observation.Overflowed &&
@@ -281,7 +346,11 @@ internal static partial class AgentDocuments
             {
                 // The registry has already dropped this closed or detached model.
             }
-            finally { _geometry?.Dispose(); }
+            finally
+            {
+                _observed?.Dispose();
+                _geometry?.Dispose();
+            }
         }
     }
 }

@@ -81,6 +81,8 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
         if (started.Refusal is { } refusal)
             return refusal;
         var active = started.Active!;
+        using var serviceCancel = session.ServiceDispatch is { } service
+            ? service.Cancellation.Register(() => CancelService(active.Id, service.JobId)) : default;
         try { return await active.Completion.WaitAsync(inlineWindow, time, clientCancel).ConfigureAwait(false); }
         catch (TimeoutException)
         {
@@ -668,13 +670,19 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                             negotiated.Arguments.Targets, "capability", "The attached worker cannot enforce expectedState.",
                             "Check sw_status.writeCapabilities and obtain a fresh sw_query observation on a supported attachment.",
                             negotiated.Arguments.OutputFolder));
-                    agent = negotiated.Arguments.ForWorker(instance, supervisor.WorkerGeneration!);
+                    agent = negotiated.Arguments.ForWorker(instance, supervisor.WorkerGeneration!) with
+                    {
+                        Extension = negotiated.Extension,
+                        OwnerSessionId = session.SessionId,
+                    };
                     var intended = IntendedRoute(negotiated.Arguments);
                     // A saved path can resolve to a live save or a closed edit. The worker must classify it.
                     if (agent.Effect != "modifies-models" &&
                         StepRevisionQualification.Refusal(attachedRevision, intended) is { } agentRefusal)
                         return (null, CapabilityBlock(intended, agent.Targets, agentRefusal, agent.OutputFolder, intended,
                             ClosedRouteNextStep(supervisor, intended)));
+                    if (intended == AgentWritePlan.FirstSaveSet && AgentProtectionFailure(supervisor, intended) is { } blockedSet)
+                        return (null, CapabilityBlock(intended, agent.Targets, blockedSet.Reason, agent.OutputFolder, blockedSet.Capability));
                     if (intended == AgentWritePlan.Export)
                     {
                         var missing = MissingAgentProtection(WriteCapabilities.ClosedStepRestore, WriteCapabilities.ClosedStepRecovery);
@@ -682,7 +690,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                             return (null, CapabilityBlock(intended, agent.Targets,
                                 $"The attached worker lacks the required {missing} protection.", agent.OutputFolder, intended));
                     }
-                    if (intended is AgentWritePlan.CreatePart or AgentWritePlan.LiveEdit or AgentWritePlan.FirstSave &&
+                    if (intended is AgentWritePlan.CreatePart or AgentWritePlan.CreateAssembly or AgentWritePlan.LiveEdit or AgentWritePlan.FirstSave &&
                         !WriteCapabilityStatus.Supports(supervisor, AgentDocumentTools.Capability))
                         return (null, CapabilityBlock(intended, agent.Targets,
                             "The attached worker lacks scoped document tools for this route.", agent.OutputFolder, intended));
@@ -705,7 +713,8 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                             "The originating change has no completed act on the attached SolidWorks process generation.",
                             "Inspect the originating change with sw_change and identify the current live document with sw_describe_document. Cleanup requires current artifact ownership evidence.",
                             code: ErrorCode.StaleChange));
-                    cleanup = new AgentCleanupRequest(instance, origin.Id, requestedCleanup.Artifacts);
+                    cleanup = new AgentCleanupRequest(instance, origin.Id, requestedCleanup.Artifacts,
+                        CurrentAssemblyLifetime(origin.Id, instance, session.SessionId));
                     preflight = cleanup.ToPayload();
                     _ = AgentCleanupRequest.Parse(preflight);
                     (preflightTool, publicTool, summary) = (AgentDocumentTools.CleanupPreflight, AgentWriteArguments.CleanupTool, "Inspect owned write artifacts");
@@ -1050,7 +1059,12 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                 var frozen = JsonSerializer.SerializeToElement(new
                 {
                     original = request.Original,
-                    scope = preflight,
+                    scope = agent?.Extension is null ? preflight : agent.ForPlan().ToPayload(),
+                    extension = agent?.Extension is { } invocation ? new
+                    {
+                        id = invocation.Id, version = invocation.Version, digest = invocation.Digest, entry = invocation.Entry,
+                        development = invocation.Development, jobHash = invocation.JobHash,
+                    } : null,
                     package = provenance,
                     code = packagedExport?.Code,
                     agentFileRestore,
@@ -1393,7 +1407,12 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
             var to = transition.Next == WriteBoundaryStage.Acting ? ChangeStage.Acting : ChangeStage.Verifying;
             if (changes.Find(bound.ChangeId)?.Stage != from)
                 return "The durable change stage has already advanced or no longer matches.";
+            if (to == ChangeStage.Acting && running.Cleanup is { AssemblyLifetime: { } cleanupProof } cleanup &&
+                cleanupProof != CurrentAssemblyLifetime(cleanup.PriorChangeId, running.Instance, running.Session.SessionId))
+                return "The original assembly lock lifetime ended before cleanup. All created objects were retained.";
             changes.Advance(bound.ChangeId, from, to);
+            if (to == ChangeStage.Acting)
+                RememberAssemblyLifetime(running);
             return null;
         }
     }

@@ -63,7 +63,7 @@ internal sealed record UiSelection(UiDocument Document, IReadOnlyList<UiPick> Pi
         var count = selection.GetSelectedObjectCount2(-1);
         if (count < 0)
             throw new InvalidOperationException($"Selection count unavailable for {doc.GetTitle()}.");
-        if (count != 0 && doc is not PartDoc)
+        if (count != 0 && doc is not (PartDoc or AssemblyDoc))
             throw new InvalidOperationException($"The selection context in {doc.GetTitle()} is unsupported.");
         var picks = new UiPick[count];
         for (var index = 1; index <= count; index++)

@@ -121,6 +121,11 @@ internal interface IAgentNativeSaveRuntime : IKitRuntime
     void Save(ModelDoc2 document);
 }
 
+internal interface IFirstSaveOwnedRuntime : IKitRuntime
+{
+    void FirstSaveOwned(string documentRef, SwPath destination);
+}
+
 internal interface IFirstSavePartRuntime : IKitRuntime
 {
     void FirstSaveOpenPart(string untitledTitle, SwPath destination);

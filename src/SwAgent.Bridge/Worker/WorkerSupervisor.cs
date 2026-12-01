@@ -1569,12 +1569,15 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         int? exitCode = worker.Exited.IsCompleted ? await worker.Exited.ConfigureAwait(false) : null;
         DateTimeOffset? readyAt;
         bool hadJob;
+        InstanceRef? ranOn;
         lock (_gate)
         {
             readyAt = _readyAt;
             hadJob = _jobInFlight is not null;
+            ranOn = _jobInFlight is { } job ? FaultedInstance(_jobRanOn, job, _connection, _lastAttached) : null;
         }
-        var end = new WorkerEnd(kind, exitCode, why);
+        var solidWorksExited = ranOn is { } sw && Core.Processes.ProcessIdentity.IsRunning(sw.Pid, sw.Start) == false;
+        var end = new WorkerEnd(kind, exitCode, why, worker.Pid, solidWorksExited);
         var text = $"the worker (pid {worker.Pid}) ended: {why}, exit code {(exitCode is { } c ? ExitText(c) : "unknown")}"
             + (end.IsStackOverflow ? " (STATUS_STACK_OVERFLOW: a query probably recursed without end)" : "");
         _log.Event("worker.ended", text);

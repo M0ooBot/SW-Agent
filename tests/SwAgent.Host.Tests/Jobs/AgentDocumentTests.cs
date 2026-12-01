@@ -1,4 +1,5 @@
 using SwAgent.Core.Ipc;
+using SwAgent.Host.Documents;
 using SwAgent.Host.Jobs;
 using Xunit;
 
@@ -37,6 +38,33 @@ public sealed class AgentDocumentTests
         Assert.Throws<IOException>(() => AgentDocuments.RequireOwnedArtifact(request, null, [original]));
         Assert.Throws<IOException>(() => AgentDocuments.RequireOwnedArtifact(request, ownership, [replacement]));
         Assert.Throws<IOException>(() => AgentDocuments.RequireOwnedArtifact(request, ownership, [laterEdit]));
+    }
+
+    [Fact]
+    public void UntitledAssemblyAndPartAreEligibleBesideAnUnrelatedAssembly()
+    {
+        const string origin = "c_00000000000000000000000001";
+        var request = new AgentCleanupRequest(new InstanceRef(1000, DateTimeOffset.UnixEpoch), origin, [ArtifactRef]);
+        var owned = new AgentDocumentState(DocumentRef, "", "Study1", "Default", true, 61, 2, true);
+        var bystander = new AgentDocumentState("document:user", @"C:\User\Other.SLDASM", "Other", "Default", true, 42, 2, true);
+        var artifact = new AgentDocumentArtifact(ArtifactRef, origin, owned);
+
+        Assert.Equal(artifact, AgentDocuments.RequireOwnedArtifact(request, artifact, [owned, bystander]));
+        var part = owned with { Type = 1 };
+        Assert.Equal(part, AgentDocuments.RequireOwnedArtifact(request, artifact with { Document = part }, [part, bystander]).Document);
+        var saved = owned with { Path = @"C:\User\Study1.SLDASM" };
+        Assert.Throws<IOException>(() => AgentDocuments.RequireOwnedArtifact(request, artifact with { Document = saved }, [saved, bystander]));
+    }
+
+    [Fact]
+    public void ATitleReferenceCanIdentifyAnUntitledArtifactWithoutEquatingASavedFile()
+    {
+        var target = new UiDocument("", "Part1", Guid.NewGuid());
+        Assert.True(AgentAssemblyReferences.MatchesReference("Part1.SLDPRT", target));
+        Assert.False(AgentAssemblyReferences.MatchesReference("Part2.SLDPRT", target));
+        Assert.False(AgentAssemblyReferences.MatchesReference(@"C:\User\Part1.SLDPRT", target));
+        var saved = target with { Path = @"C:\User\Part1.SLDPRT" };
+        Assert.True(AgentAssemblyReferences.MatchesReference(@"c:\user\part1.sldprt", saved));
     }
 
     [Fact]

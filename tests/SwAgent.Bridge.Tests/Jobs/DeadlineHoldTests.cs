@@ -100,6 +100,24 @@ public sealed class DeadlineHoldTests : IDisposable
         Assert.False(body.ContainsKey("value"));
     }
 
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void Extension_deadline_charges_use_the_dialog_evidence_at_the_kill_decision(bool dialog, bool charge)
+    {
+        var job = _scheduler.Submit(new JobRequest("s1", SnippetRequest.Tool, JobKind.Snippet,
+            NoArguments, CallerInfo.Windows, new JobDeadlines(100, 600_000), JobResultReader.Client));
+        _port.Phase(job.Id, JobPhase.Acting);
+        _port.Hold = dialog ? Seen : HoldState.None;
+        Run(TimeSpan.FromSeconds(5));
+        Assert.Single(_port.Deadlines);
+        _port.Hold = HoldState.None;
+        bool? attributed = null;
+        _scheduler.WorkerLost += (_, _, acting) => attributed = acting;
+        _port.End(new WorkerEnd(WorkerEndKind.DeadlineKill, -1, "deadline"));
+        Assert.Equal(charge, attributed);
+    }
+
     [Fact]
     public void Approved_live_restore_has_independent_backup_act_verification_and_compensation_deadlines()
     {

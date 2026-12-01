@@ -6,6 +6,15 @@ namespace SwAgent.Host.Tests.Jobs;
 
 public sealed class AgentUntitledOwnershipTests
 {
+    [Theory]
+    [InlineData(null, "another-session", true)]
+    [InlineData("owner", "owner", true)]
+    [InlineData("owner", "another-session", false)]
+    [InlineData("owner", null, false)]
+    public void Single_part_first_save_preserves_untracked_user_parts_and_active_owner_boundaries(
+        string? existingOwner, string? requester, bool accepted) =>
+        Assert.Equal(accepted, AgentDocuments.CanFirstSaveSingle(existingOwner, requester));
+
     [Fact]
     public void The_observed_visible_untitled_part_can_be_an_independent_bystander()
     {

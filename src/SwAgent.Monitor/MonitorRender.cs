@@ -40,13 +40,19 @@ internal static class MonitorRender
                 Line($"{Friendly(slot.Slot)} · {Friendly(slot.State)}{suffix}", Bright);
             }
 
+            foreach (var call in status.ExtensionCalls ?? [])
+            {
+                if (lines.Count >= height - 5)
+                    break;
+                Line($"{call.ExtensionId} · {call.Tool} · {Friendly(call.Stage)} · {call.Client}");
+            }
             if (!frame.Detail)
             {
                 var optionalLimit = Math.Max(lines.Count, height - 6);
                 foreach (var slot in status.Slots)
                 {
                     if (lines.Count < optionalLimit && slot.Running is { } running)
-                        Line($"  {Friendly(running.Stage)} · {running.SessionLabel ?? running.Service?.Client ?? "unattributed"}");
+                        Line($"  {Friendly(running.Stage)} · {running.Service?.Extension ?? running.SessionLabel ?? running.Service?.Client ?? "unattributed"}");
                     if (lines.Count < optionalLimit && slot.CurrentWrite is { } change && change.Stage != "confirming")
                         Line($"  Write · {Friendly(change.Stage)} · {change.Agent}");
                 }
@@ -135,6 +141,8 @@ internal static class MonitorRender
             line($"Submitting session · {submitting}", "");
         if (call.Service is { } service)
         {
+            if (service.Extension is { } extension)
+                line($"Extension · {extension}", "");
             line($"Service · {service.Client}", "");
             line($"Study · {service.StudyId ?? "unknown"}", "");
             line($"Initiating session · {service.InitiatingSessionId ?? "unknown"}", "");

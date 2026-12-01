@@ -36,6 +36,8 @@ public static class StepRevisionQualification
     private const string LiveEvidence = "docs/spikes/phaseE-live-part-write.md";
     private const string FirstSaveEvidence = "docs/spikes/phaseE-untitled-first-save.md";
     private const string CreatedEvidence = "docs/spikes/phaseE-created-part.md";
+    private const string SaveSetEvidence = "docs/spikes/09-assembly-edits.md#installed-multi-file-first-save";
+    private const string AssemblyCreationEvidence = "docs/spikes/09-assembly-edits.md#installed-x31-assembly-creation-and-cleanup";
     private const string CaptureEvidence = "docs/spikes/phaseE-study-capture.md";
     private const string PackageEvidence = "docs/spikes/phaseE-packaged-writes.md";
     private const string PackagePortsEvidence = "docs/spikes/phaseE-package-ports.md";
@@ -92,9 +94,20 @@ public static class StepRevisionQualification
             [AgentWritePlan.ClosedEdit] = OpenFile(Evidence(Sp0, AgentEvidence)),
             [AgentWritePlan.Export] = OpenFile(Evidence(Sp0, AgentEvidence, "c_01M85SHAAECVA3ZR1YAEA4NY4Q")),
             [AgentWritePlan.LiveEdit] = AgentOpen(),
+            [AgentWritePlan.LiveAssemblyEdit] = new(false, [], []),
             [AgentWritePlan.LiveSave] = AgentOpen(),
             [AgentWritePlan.FirstSave] = AgentOpen("c_01M85SGDJDK27VVWA3MBKJHA7Z"),
+            [AgentWritePlan.FirstSaveSet] = new(true,
+                [Evidence(Sp5, SaveSetEvidence, "c_01M8R5YM3B5S4HKDJDXV8F8KTW", "c_01M8R5ZJMDWMN2PQ8JQK218MFR",
+                    "c_01M8R609B6YQ3NPCVZYAKMTVRH", "c_01M8R60MG564Q06860PW8ZN0GV"),
+                 Evidence(Sp11, SaveSetEvidence, "c_01M8R6CNHHTV1EEZP82CT9F26Y", "c_01M8R6DJB27KE2R1GW537M9F7S",
+                    "c_01M8R6E49WW1CKAWBPKFZFDBS7", "c_01M8R6EECDDSK8XFQYTMFEQD9D")], []),
             [AgentWritePlan.CreatePart] = AgentOpen(),
+            [AgentWritePlan.CreateAssembly] = new(true,
+                [Evidence(Sp5, AssemblyCreationEvidence, "c_01M8R4HMVQ2Y9GD6RS0RKE50KM",
+                    "c_01M8R4J7F852GRA4ET0BQ9KHWJ", "c_01M8R4JPXZHVAG86FF6ST5M9NP"),
+                 Evidence(Sp11, AssemblyCreationEvidence, "c_01M8R4SRQ4ZFS9Q70H4K1Q743T",
+                    "c_01M8R4T6ZWV8T2F66ZNFT3JXKN", "c_01M8R4VS90V6KKWYBSJ8SHST9P")], []),
             [AgentFileRestore] = OpenFile(Evidence(Sp0, StepEvidence, "c_01M7X2W1ZAYDTQW5YCZC6XNM4B")),
             [AgentFileRecovery] = OpenFile(Evidence(Sp0, StepEvidence, "c_01M7X7WBM8NDHFVZ2TRK6SGFN9")),
         });
@@ -132,6 +145,10 @@ public static class StepRevisionQualification
             return DescribeRefusal(revision, capability, $"{limit.Reason} Evidence: {limit.Evidence}.");
         if (policy.RequiresAttachment && string.IsNullOrWhiteSpace(revision))
             return DescribeRefusal(revision, capability, "The attached worker has not reported its revision.");
+#if DEBUG
+        if (revision is Sp5 or Sp11 && capability == AgentWritePlan.LiveAssemblyEdit)
+            return null;
+#endif
         return policy.Open || policy.Verified.Any(item => item.Revision == revision) ? null :
             DescribeRefusal(revision, capability, "This revision is not yet verified for this capability.");
     }

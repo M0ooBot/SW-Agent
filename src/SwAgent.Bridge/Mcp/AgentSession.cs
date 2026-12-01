@@ -38,8 +38,11 @@ internal sealed record AgentSession(string SessionId, CallerInfo Caller, string 
     internal static string SessionRef(string sessionId)
     {
         ArgumentNullException.ThrowIfNull(sessionId);
-        return "s-" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(sessionId)).AsSpan(0, 6));
+        return "s-" + SessionDigest(sessionId)[..12];
     }
+
+    internal static string SessionDigest(string sessionId) =>
+        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(sessionId)));
 
     internal static string SafeLabel(string? value) => value is null ? string.Empty :
         new string(value.Where(character => !char.IsControl(character) &&

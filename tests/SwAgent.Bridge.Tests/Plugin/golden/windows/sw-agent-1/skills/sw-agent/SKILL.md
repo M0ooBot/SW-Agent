@@ -72,6 +72,12 @@ others, by API member or by topic.
   active job, then read the current state and plan again. After a restart or lost response, use
   `sw_changes_list` to find the original change before retrying. An eligible file change has a
   backup undo route through `sw_undo_change`, with a separate confirmation.
+- **Manage extensions from the tray.** Ask the user to open **SW-Agent → Extensions** to install,
+  enable, update or remove an extension. Find enabled extensions in the `extension_open`
+  description and open one by id for its tools and skill. If the client keeps its initial list,
+  use `extension_tools(name)` for descriptions and schemas, then `extension_call(name, tool, args)`.
+  The fallback bypasses agent rules keyed to individual tool names. SolidWorks approvals still
+  apply. To use per-tool rules, deny `extension_call` in your agent and open the extension's tools.
 - **Heed `sw_status.health`.** `restart_recommended` means SolidWorks showed a dialog known to leave it
   unusable, failed inside a call (`sw_faulted`) or crashed: make no further changes and tell the user to
   save their work and restart it. Before reporting a change finished, run `Health()` in `sw_query` for

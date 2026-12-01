@@ -31,6 +31,12 @@ internal static class AgentWritePreflight
         {
             if (request.ExpectedState is not null)
                 AgentDocuments.RequireMeasurement(app, null, request);
+            if (kind == "assembly")
+            {
+                RequireRevision(AgentWritePlan.CreateAssembly);
+                RequireManualRecovery(AgentWritePlan.CreateAssembly);
+                return AgentAssemblyCreate.Inspect(request, instance, data, revision, cancel);
+            }
             const string route = AgentWritePlan.CreatePart;
             if (kind != "part" || request.Effect != "edits-open-document" || request.Targets.Length != 0 ||
                 request.OutputFolder is not null || request.ActiveConfiguration is not null)
@@ -43,12 +49,23 @@ internal static class AgentWritePreflight
             return new(request, route, revision, false, "retain-artifacts", null, null, null, evidence);
         }
 
-        if (request.Targets is not [var target])
+        if (AgentFirstSaveSetScope.IsRequested(request.Effect, request.Params))
+        {
+            RequireRevision(AgentWritePlan.FirstSaveSet);
+            RequireManualRecovery(AgentWritePlan.FirstSaveSet);
+            return AgentFirstSaveSet.Inspect(request, instance, data, revision, cancel);
+        }
+
+        if (request.Targets is not [var target, ..])
             throw Block(request.Effect, "Supply exactly one independent part target for this route.");
         using var ui = new UiDocumentScope();
         var live = !Path.IsPathFullyQualified(target) || ui.Inventory(app).Any(document =>
             document.Path.Length != 0 && PathIdentity.Comparer.Equals(document.Path, target));
         using var resolved = live ? ResolveLive() : null;
+        if (resolved?.Model is AssemblyDoc && request.Effect == "edits-open-document")
+            return AgentAssemblyEditPreflight.Inspect(request, instance, data, resolved, cancel);
+        if (request.Targets.Length != 1)
+            throw Block(request.Effect, "Supply exactly one independent part target for this route.");
         if (request.ExpectedState is not null)
             evidence["observation"] = AgentDocuments.RequireMeasurement(app, resolved, request).ToJson();
         if (resolved is not null)
@@ -118,6 +135,7 @@ internal static class AgentWritePreflight
                     RequireManualRecovery(route);
                     if (resolved is null || !string.IsNullOrEmpty(resolved.State.Path))
                         throw Block(route, "The first native save requires an explicitly targeted untitled part.");
+                    AgentDocuments.RequireNoForeignFirstSaveOwner(resolved.State, request.OwnerSessionId);
                     if (ui.Active(app) != ui.Identify(resolved.Model))
                         throw Block(route, "Activate the exact untitled part before submitting first save.");
                     output = WritePreflight.ResolveDeclaredPath(output, "Output folder");

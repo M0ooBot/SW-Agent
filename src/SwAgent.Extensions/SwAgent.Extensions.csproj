@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <UsesSolidWorksInterop>true</UsesSolidWorksInterop>
+    <Version>1.0.0</Version>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\SwAgent.Kit\SwAgent.Kit.csproj" />
+    <InternalsVisibleTo Include="SwAgent.Host" />
+  </ItemGroup>
+</Project>

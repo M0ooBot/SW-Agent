@@ -39,7 +39,7 @@ internal sealed record LivePartStructure(string[] Features, string[] Sketches)
                             new[] { alsoUnsuppressedIn })) != false))
                         throw new IOException($"The live replay profile cannot verify suppressed feature '{feature.Name}'.");
                     if (type is "ProfileFeature" or "3DProfileFeature")
-                        ReadSketch(feature, type == "3DProfileFeature");
+                        ReadSketch(feature, type == "3DProfileFeature", sketches, cancel, requireUnconstrained, compareRelations);
                     Walk(feature.GetFirstSubFeature(), nesting + 1);
                     next = nesting == 0 ? feature.GetNextFeature() : feature.GetNextSubFeature();
                 }
@@ -55,58 +55,60 @@ internal sealed record LivePartStructure(string[] Features, string[] Sketches)
             _ => null,
         };
 
-        void ReadSketch(Feature feature, bool is3D)
+    }
+
+    internal static void ReadSketch(Feature feature, bool is3D, List<string> sketches, CancellationToken cancel,
+        bool requireUnconstrained = false, bool compareRelations = true)
+    {
+        var details = feature.GetSpecificFeature2();
+        try
         {
-            var details = feature.GetSpecificFeature2();
-            try
+            if (details is not Sketch sketch)
+                throw new IOException($"Sketch '{feature.Name}' cannot be verified.");
+            if (requireUnconstrained)
             {
-                if (details is not Sketch sketch)
-                    throw new IOException($"Sketch '{feature.Name}' cannot be verified.");
-                if (requireUnconstrained)
-                {
-                    var relations = sketch.RelationManager;
-                    try
-                    {
-                        if (relations is null || relations.GetRelationsCount((int)swSketchRelationFilterType_e.swAll) != 0)
-                            throw new IOException($"The untitled recovery candidate cannot verify constraints in sketch '{feature.Name}'.");
-                    }
-                    finally { ComObjects.Release(relations); }
-                }
-                sketches.Add($"sketch|{feature.Name}");
-                if (!is3D)
-                {
-                    var transform = sketch.ModelToSketchTransform;
-                    try
-                    {
-                        if (transform?.ArrayData is not double[] { Length: 16 } coordinates)
-                            throw new IOException($"The plane of sketch '{feature.Name}' cannot be verified.");
-                        sketches.Add("plane|" + string.Join("|", coordinates.Select(Number)));
-                    }
-                    finally { ComObjects.Release(transform); }
-                }
-                var points = sketch.GetSketchPoints2();
-                var segments = sketch.GetSketchSegments();
-                var blocks = sketch.GetSketchBlockInstances();
-                var text = sketch.GetSketchTextSegments();
+                var relations = sketch.RelationManager;
                 try
                 {
-                    if (blocks is Array { Length: > 0 } || text is Array { Length: > 0 })
-                        throw new IOException($"Sketch '{feature.Name}' contains blocks or text whose live geometry cannot be verified.");
-                    sketches.AddRange(ComObjects.AsArray(points).Select(Point).Order(StringComparer.Ordinal));
-                    sketches.AddRange(ComObjects.AsArray(segments).Select(segment => Segment(segment, is3D)).Order(StringComparer.Ordinal));
-                    if (compareRelations)
-                        sketches.AddRange(ReadRelations(sketch, is3D, cancel));
+                    if (relations is null || relations.GetRelationsCount((int)swSketchRelationFilterType_e.swAll) != 0)
+                        throw new IOException($"The untitled recovery candidate cannot verify constraints in sketch '{feature.Name}'.");
                 }
-                finally
-                {
-                    ReleaseItems(points);
-                    ReleaseItems(segments);
-                    ReleaseItems(blocks);
-                    ReleaseItems(text);
-                }
+                finally { ComObjects.Release(relations); }
             }
-            finally { ComObjects.Release(details); }
+            sketches.Add($"sketch|{feature.Name}");
+            if (!is3D)
+            {
+                var transform = sketch.ModelToSketchTransform;
+                try
+                {
+                    if (transform?.ArrayData is not double[] { Length: 16 } coordinates)
+                        throw new IOException($"The plane of sketch '{feature.Name}' cannot be verified.");
+                    sketches.Add("plane|" + string.Join("|", coordinates.Select(Number)));
+                }
+                finally { ComObjects.Release(transform); }
+            }
+            var points = sketch.GetSketchPoints2();
+            var segments = sketch.GetSketchSegments();
+            var blocks = sketch.GetSketchBlockInstances();
+            var text = sketch.GetSketchTextSegments();
+            try
+            {
+                if (blocks is Array { Length: > 0 } || text is Array { Length: > 0 })
+                    throw new IOException($"Sketch '{feature.Name}' contains blocks or text whose live geometry cannot be verified.");
+                sketches.AddRange(ComObjects.AsArray(points).Select(Point).Order(StringComparer.Ordinal));
+                sketches.AddRange(ComObjects.AsArray(segments).Select(segment => Segment(segment, is3D)).Order(StringComparer.Ordinal));
+                if (compareRelations)
+                    sketches.AddRange(ReadRelations(sketch, is3D, cancel));
+            }
+            finally
+            {
+                ReleaseItems(points);
+                ReleaseItems(segments);
+                ReleaseItems(blocks);
+                ReleaseItems(text);
+            }
         }
+        finally { ComObjects.Release(details); }
     }
 
     private static string[] ReadRelations(Sketch sketch, bool is3D, CancellationToken cancel)

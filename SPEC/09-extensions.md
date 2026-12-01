@@ -196,7 +196,7 @@ real shim sessions beside it. Disposable SolidWorks, the real tray.
 
 The [service-grants driver](../tools/e3-service-grants.py) passed against disposable SolidWorks 2024 SP5
 (`32.5.0`) and 2026 SP1.1 (`34.1.1`) using the public service pipe, installed-layout bridge and shims,
-the real tray confirmation, and an Ubuntu WSL shim. The specified `34.0.0` revision remains untested.
+the real tray confirmation, and an Ubuntu WSL shim. The user selected installed revision `34.1.1` as the 2026 acceptance target.
 
 | Revision | Created change | Owner cleanup | Interrupted change | Single preflight dispatch |
 |---|---|---|---|---|
@@ -349,6 +349,24 @@ third-party dependency and loads it lazily. `echo`'s library has a module initia
 - **Record:** the time to resolve and load on first use, and the overhead of a job against the same work as a
   cached snippet.
 
+### Worker-library qualification on Windows
+
+The pinned Windows bridge and shim exercised the development copies on SolidWorks 2024 SP5 and 2026 SP1.1. On both revisions, declining the first save through the real tray kept the initializer from running. The coordinate fixture created a named coordinate system and read its transform back. Each extension resolved its own private dependency. Replacement of a private dependency, an undeclared write effect, and a native library request were refused. A second job succeeded after an ordinary library exception.
+
+| Revision | Declined change | Coordinate creation |
+|---|---|---|
+| 32.5.0 | `c_01M8R2SZSCGW6WMFX5VBP5RZAT` | `c_01M8R2T849BKCSGJV0N511C3H6` |
+| 34.1.1 | `c_01M8R349M40HNP6MEE39Y9E7QJ` | `c_01M8R34ETHAKDSRWZWCPEYVHG9` |
+
+On both revisions a failed creation returned its structured reason, and its retained part was cleaned through the shim. A real stack overflow returned `extension_failed` and the next read succeeded. A spinning job returned `timeout`. An escaped thread caused a third worker loss within 74 seconds of the first and quarantined only `echo`. The other extension still answered and the sole saved fixture remained clean. Both runs used normal Windows crash reporting. Receipts are `x2-32-04.json` and `x2-34-05.json` under `C:\SwAgentBuild\extensions-verified`.
+
+| Revision | First preflight resolution | First entry load at act | Warm extension round trip, median of 3 | Cached snippet round trip, median of 3 |
+|---|---:|---:|---:|---:|
+| 32.5.0 | 19 ms | 30 ms | 819 ms | 979 ms |
+| 34.1.1 | 16 ms | 7 ms | 555 ms | 433 ms |
+
+The resolution measurement is from the declined first save. The first load is from the subsequent coordinate-system creation. The round trips include client polling. These runs used development copies on one computer with both SolidWorks versions installed. During the timeout the owning session answered `sw_status` and `kit_help`. On both 32.5.0 and 34.1.1, a second shim searched the installed macro database during the spinning job and returned `sketches-10-is-the-sketch-fully-defined`. On each revision, three independent deadlines with an observed native modal dialog each returned `timeout`, left the extension fault history empty, and allowed a subsequent revision read. Each run then charged three actual worker losses and quarantined only Echo. See `observer-2024-7bac33e431f7.json` and `observer-2026-e130413196e2.json`. A supplementary process explicitly loaded the licensed 34.1.1.11 interop assemblies and used the production extension load context with the 2024-built Echo DLL. The shared `ISldWorks` type matched and the entry returned the running disposable revision `34.1.1` and private dependency `1.0.0.0`. The receipt is `pia34-6dd644f2eb13.json`. This measures cross-version binding on the side-by-side machine. Automatic selection on a machine with only 2026 installed remains unqualified.
+
 ---
 
 ## X3. Gate routes the first extension needs
@@ -373,9 +391,14 @@ mesh's change and with no approval of its own.
    disk bytes), except that a named part may now be referenced by the new assembly; nothing is saved. No tray
    prompt, as for part creation. Recovery guarantee `retain-artifacts`.
 
-   **Cleanup needs a new rule.** Today's closes only an untitled part, and refuses whenever any assembly or drawing
-   is open (`AgentDocuments.Cleanup.cs:41-44`). Applied here it would refuse the created assembly itself, and refuse
-   a retained part as soon as any assembly is open, the user's own included. The rule becomes:
+   The worker verifies the template's single configuration and binds the loaded occurrence identities to the
+   declared part inputs. If the newly allocated assembly has an unsupported configuration inventory, the worker
+   stops before the snippet and closes the allocation only while its exact clean state, close identity, and
+   unchanged bystanders and inputs can still be verified. An uncertain close is reported for inspection.
+   Worker-opened inputs are read-only. The worker hides only a used input's window and
+   releases an unused input when it can verify the input's unchanged state and absence of open references.
+
+   **Reference-aware cleanup.**
    - An owned untitled **assembly** may be closed when it is visible, unchanged since the change that owns it, and
      no other open document references it.
    - An owned untitled **part** may be closed when it is visible, unchanged, and no open assembly or drawing
@@ -420,16 +443,18 @@ mesh's change and with no approval of its own.
        what the change created and moves nothing (decided: agent-managed recovery).
      - *The save flag is outside the promise.* SolidWorks sets it and has no call that clears it, so an assembly
        that was clean ends marked modified. The report says `saveFlagSet: true`.
-   - **Identity** of a component and of a mate is whatever experiment 3 chooses. It must hold across the act,
-     across a rename by the user, and across a worker recycle, which a COM pointer does not.
+   - **Identity.** Bind component and mate-feature identities to the assembly and use `GetPersistReference3`
+     with native rebinding. Rebind the original tokens across edits, renames and client processes. The component
+     instance ID is an additional measured witness.
    - **Nothing is saved.** The disk bytes of the assembly and of every component are unchanged, checked by
      observation. A component document that turns dirty is reported by name.
-   - **The checked copy, and what it does not protect.** A part's checked copy is reopened independently and
-     compared. An assembly's cannot simply follow: its copy references its components by path, and reopened in the
-     same session it resolves to the documents already loaded. Experiment 2 decides what the copy is and where, if
-     anywhere, it is reopened; until then this route's recovery guarantee is only what that experiment shows.
-     Whatever it turns out to hold, a component document that is dirty before the edit has unsaved state no copy of
-     the assembly holds. Preflight and the report list those under `unprotected`, and the recovery guarantee says so.
+   - **The checked copy.** Use native `SaveAs3(Copy | Silent)` to capture the assembly document. Check the source
+     stamp, save flag and saved-file fingerprints, and compare the copy's captured assembly structures against
+     the pre-act state. The copy keeps its original child paths. A reopen in the source session reads the
+     loaded child models, so it verifies the assembly structures and references only. Report independently
+     verified child content only if the reopen uses an independently qualified mechanism. A component
+     document already dirty has unsaved state outside this capture. Preflight and the report list it under
+     `unprotected`, and the recovery guarantee says so.
    - Suppressed, lightweight and virtual components are described, not refused (SPEC/08 H3's occurrence states).
      Code that resolves or loads one changes the topology and is reported under `changed`.
    - The user-busy precheck applies, including a component being edited in context (clause 4, DESIGN §20 P4-9).
@@ -446,6 +471,9 @@ mesh's change and with no approval of its own.
    first save keeps `params.fileName`). **One approval** lists every destination. First save's rules hold for each
    file (a vacant path, or an explicit overwrite; no lock entry; the identity remap recorded). Parts are saved before
    the assembly. A failure after some files were saved ends `partial`, naming each file as saved or not.
+   On both measured releases an untitled standalone part cannot be inserted through the tested calls without
+   a native Save As. For the gearbox workflow, first save the owned parts in one approval, then create the
+   assembly from those saved parts and first-save the assembly in a separate approval.
 4. **Preference toggles and a batch scope, on every agent-v1 route that edits a document in memory**: isolated part
    creation and live part edit, which exist, and the two assembly routes above. The part-creation half can be built
    first, alone, before anything else in this spec: Gear Generator's M0 needs it, and the user has ruled out a raw
@@ -470,7 +498,7 @@ mesh's change and with no approval of its own.
 1. Whether an **untitled** part the same owner created can be a component of a new assembly, and what saving that
    assembly then does. If it can, a gearbox is one set and one approval; if not, the parts are saved first and the
    assembly second, two approvals. The Gear Generator's own probes found that `AddComponent5` refuses a part that is
-   saved and closed and takes one that is open (its `swcom.py:2202-2213`); the untitled case was never tried.
+   saved and closed and takes one that is open (its `swcom.py:2202-2213`); the measurements below cover untitled input.
 2. **What a checked copy of a live assembly can be.** The assembly document alone, or its closure; made by which
    call; reopened where to verify it (the same session resolves its references to the loaded, edited documents;
    the study slot does not; not reopening proves less); and what making it does to the source's save flag, stamp
@@ -492,9 +520,32 @@ mesh's change and with no approval of its own.
    and turns the train; whether every frame returns within tolerance; whether the Equation Manager reads as before;
    what an under-defined component mated to the turned one does, on the way round and on the way back.
 
+### Measured assembly mechanisms
+
+These are disposable native API experiments. They do not qualify the installed MCP routes or the tray acceptance cases below. See [the fixture measurements and receipts](../docs/spikes/09-assembly-edits.md).
+
+| Experiment | SOLIDWORKS 32.5.0 and 34.1.1 |
+|---|---|
+| 1. Untitled source | Inserting by title through `AddComponent5` or `AddComponent4` opened Save As for the untitled part. Cancelling inserted nothing. |
+| 2. Checked copy | `SaveAs3(Copy \| Silent)` preserved the source assembly stamp, save flag, and original file hashes for both clean and dirty sources. The dirty capture carried the unsaved mate and referenced its original child paths. A same-session reopen picked up the loaded, dirty child. Reopening from an empty inventory kept the mate but read the child's saved contents. Both captures reopened from separate empty inventories on each revision. |
+| 3. Identity | The original `GetPersistReference3` tokens resolved to the component and mate feature after another insertion, after renaming both, and in a fresh client process attached to the same SolidWorks. The component instance ID also matched. |
+| 4. Dirty parts | Two saved inserted parts and an uninserted comparison part kept their clean flags, stamps and disk hashes through insertion and a coincident mate. |
+| 5. Held-off mate | A native coincident mate rebuilt with zero error while the owned frame and input overlay remained visible and `CommandInProgress` was set. Hold-off and command state were restored. |
+| 6. Interference | The marked plane yielded zero results. Selecting the two intersecting components yielded one positive-volume interference. Both calls cleared the selection and dirtied the assembly. Neither call changed any part document from its own baseline. Saved hashes were unchanged. This manager invocation fails the verified-read contract. |
+| 7. Angle drive | The assembly-plane angle, global and equation turned the 1:1 gear pair and carried a floating follower through a 30° step. All five frames returned within 1.11e-16 and the original mates, equations and disk hashes matched. The assembly save flag was set. |
+
+#### Implementation sequence
+
+1. Add isolated assembly creation with saved part inputs, owned untitled retention, and reference-aware cleanup. Use the existing no-prompt creation policy.
+2. Add live assembly preflight, native before/after state, checked copy and identity-based removal of unchanged created occurrences and mate features. Record references and unprotected dirty children separately. Verify disk fingerprints for the target and each resolved saved reference. Implement nested and whole-job restoring scopes against the same native snapshot, with an in-scope turn witness for reporting returned components.
+3. Add first save of the owned part set, then first save of the assembly. Exercise consent and failure through the installed tray path. Keep capability reporting behind the corresponding installed-route acceptance.
+4. Run interference jobs as edits with the measured assembly save-flag behavior. The job must explicitly restore and verify its prior selection if the caller requires selection preservation.
+
+The assembly-only copy evidence covers direct resolved parts in the fixture. It does not qualify a general dependency-closure capture or a study-slot verification route.
+
 ### Acceptance
 
-Disposable fixtures, the installed MCP path, `32.5.0` and `34.0.0`, the real tray.
+Disposable fixtures, the installed MCP path, `32.5.0` and `34.1.1`, the real tray.
 
 | Case | Required assertions |
 |---|---|
@@ -502,17 +553,36 @@ Disposable fixtures, the installed MCP path, `32.5.0` and `34.0.0`, the real tra
 | `cleanup_beside_assembly` | With a user assembly open: a retained untitled part from a failed creation is closed by cleanup. The same after the user's assembly has come to reference the part: it is kept and named. A created assembly and the owned parts only it references are cleaned as a set, the assembly first. |
 | `assembly_edit_clean`, `assembly_edit_dirty` | On a user-like assembly with an unsaved mate and a renamed plane: one component and two mates are added; `created` lists exactly those; `changed` is empty; the unsaved mate and the rename are still there; every disk hash is unchanged; the checked copy holds the state before the edit, verified the way experiment 2 settled. |
 | `assembly_edit_moved` | Code adds a mate that makes a floating existing component move. By default the change succeeds and lists it under `moved` with both transforms. With `preserveExisting` it is `verify_failed`, naming the component. With `preserveExisting` and the component in `mayChange` it succeeds. |
-| `assembly_edit_scope` | On a user-like assembly, dirty, holding an under-defined (floating) component of the user's mated to a part the code will turn. The code adds a mate, which it keeps; then, inside the scope, adds a global, an equation and an angle mate to the assembly's own plane, turns the part 30° so the floating component is carried round, sets the angle back and removes all three. The change succeeds with no tray prompt. `created` is the kept mate alone; `returned` names the carried component; `moved` and `changed` are empty; the Equation Manager reads as before; every disk hash is unchanged. With `preserveExisting` and the turned part in `mayChange` it still succeeds. On `32.5.0` and `34.0.0`. |
+| `assembly_edit_scope` | On a user-like assembly, dirty, holding an under-defined (floating) component of the user's mated to a part the code will turn. The code adds a mate, which it keeps; then, inside the scope, adds a global, an equation and an angle mate to the assembly's own plane, turns the part 30° so the floating component is carried round, sets the angle back and removes all three. The change succeeds with no tray prompt. `created` is the kept mate alone; `returned` names the carried component; `moved` and `changed` are empty; the Equation Manager reads as before; every disk hash is unchanged. With `preserveExisting` and the turned part in `mayChange` it still succeeds. On `32.5.0` and `34.1.1`. |
 | `assembly_edit_scope_fails` | The same, leaving the angle mate behind: the change fails, naming the mate. The same, with code that moves the floating component inside the scope and does not put it back: the change fails, naming the component with both transforms. In each, `sw_cleanup_change` then removes the kept mate and moves nothing; the component is still where the code left it; the checked copy holds the state before the change. The same with a body that throws half-way: the failure carries the exit read's findings. |
 | `assembly_edit_restoring` | The whole-change form, `expectNoNetChange`: code adds a global, an equation and an angle mate, turns a component, sets it back and removes all three: success, `saveFlagSet: true` on an assembly that was clean. The same leaving the mate behind: `verify_failed`, naming the mate. |
 | `assembly_edit_unprotected` | With a component document dirty before the edit: preflight and the report name it under `unprotected`; its unsaved state is still there afterwards. |
 | `identity_recycle` | The worker is recycled between an edit and its cleanup, and the user renames a created mate's neighbour: cleanup still finds exactly what the change created. |
 | `assembly_edit_cleanup` | `sw_cleanup_change` removes the created component and mates; the assembly reads as before. After the user edits one created mate by hand, cleanup leaves that mate, names it, and removes the rest. |
 | `assembly_edit_busy` | With a component open for editing in context: `user_busy`, nothing changed. |
-| `save_set` | Two parts and their assembly saved under one approval; the dialog lists three files; reopened from disk the assembly resolves both parts at the saved paths. Decline: nothing written. A failure injected after the first file: `partial`, the first file kept and named. |
+| `save_set` | First-save two parts in one approval that lists both destinations. Insert them from their saved paths, then first-save the assembly through a separate approval. Reopened from disk the assembly resolves both parts at those paths. Declining first save leaves that request's destinations unchanged. A failure after the first part save returns `partial` and names that file. |
 | `preference` | On the existing part-creation route and on a live assembly edit: code that dimensions a sketch with `params.preferences: ["swInputDimValOnCreate"]` runs with no modal box; the user's setting is the same afterwards; a worker killed mid-job restores it on replay. A preference not on the list, and a toggle the request did not name, are refused. `Kit.Batch` on the created document turns `CommandInProgress` on and off again, also after a kill. |
 
 ---
+
+### Windows evidence for X3.1
+
+The installed MCP runs on `32.5.0` and `34.1.1` verified `assembly_create` and the unreferenced
+failed-part case from `cleanup_beside_assembly`. Both inserted two saved parts, produced one healthy mate,
+preserved the visible dirty bystanders and saved inputs, and closed the created assembly through the tray
+approval flow. The 32.5.0 run also verified an empty assembly and its cleanup. The 34.1.1 run verified
+reconciliation when the assembly snippet failed before or after inserting a saved input. Simulated faults
+cover a second open failing and the native assembly allocation failing after both inputs opened. See
+[installed X3.1 receipts and scope](../docs/spikes/09-assembly-edits.md#installed-x31-assembly-creation-and-cleanup).
+
+The measured insertion APIs cannot produce a native same-origin set containing an assembly and still-untitled
+standalone child parts on either revision. The approval contract binds assembly-first cleanup and names
+retained documents when an open reference blocks a close. The live cases that require an untitled standalone
+part to be a component remain unqualified.
+
+### Windows evidence for X3.3
+
+Both revisions passed the two-part save, separate assembly save, independent reopen from empty inventory, decline, foreign-owner refusal, partial publication and explicit overwrite checks through the installed bridge. [Per-revision saved-file and reopen receipts](../docs/spikes/09-assembly-edits.md#installed-multi-file-first-save)
 
 ### Windows evidence for X3.4 isolated part creation
 
@@ -524,6 +594,15 @@ The installed-layout Debug bridge and public MCP shim ran against a disposable p
 | 34.1.1 | `c_01M8QV66DQZFTZXKSW1EY7SKB7` | `c_01M8QV6RSMXVQW5FXEDCY942R6` |
 
 Both interrupted changes reported a partial outcome. The replacement worker replayed the two journal entries. An independent read found the original values for the dimension toggle and `CommandInProgress`, and the journal was empty. Each interrupted change left its clean, untitled test part visible. The reproducible driver is [tools/e3-created-part-settings.py](../tools/e3-created-part-settings.py). These runs cover the isolated part-creation route.
+
+### Windows evidence for X3.4 live part edits
+
+On each revision the driver also targeted an already open part through `live-edit`. It measured a 30 mm sketch dimension, restored both settings, and gave the part its first native file path through the tray. During a second live edit the driver interrupted the exact worker while both settings had changed. Its replacement restored both original values and cleared the journal. The sole saved part remained clean, with the same file hash. Run the same driver with `--live-part`.
+
+| Revision | Live dimension change | Interrupted live edit | Receipt under `C:\SwAgentBuild\extensions-verified` |
+|---|---|---|---|
+| 32.5.0 | `c_01M8R65GNT1FMFJCMQ0906A1YR` | `c_01M8R65ZC05Z5R9P8JKNJJXBDS` | `part-2024-8154953eb2ad.json` |
+| 34.1.1 | `c_01M8R68CPDZ5BT6SYREX2HW5ER` | `c_01M8R68RCDKKJNJ3YW9BSNW2NB` | `part-2026-2ccda6eba9c4.json` |
 
 ---
 
@@ -652,6 +731,14 @@ extension, and the skill tells agents to ask the user.
 - **Compatibility:** with a bridge that offers extension API 2 and its previous version 1, `echo` (API 1) still runs;
   with one that offers only 2 and 3 it is disabled with the reason.
 
+### Windows package lifecycle evidence
+
+The Windows fake-feed suite built and verified a fixture release ZIP and exercised installation, update, rollback, removal and quarantine. Through two connected MCP sessions, a declined update retained the process and opened tools. Disable, enable, update and rollback changed tool availability in both sessions. The API 1 fixture front end also ran against an API 2 bridge, submitted a service job, and received a successful fake-worker receipt. API 3 disabled the existing API 1 install and refused the proposed release. All 25 tests in the follow-up passed, including the cases where startup or a delegated job overlaps a management operation. The test log is `C:\SwAgentSpikes\runs\x4-audit-native\x4-tests.txt`.
+
+The release, file and update review windows were rendered at 96 and 144 DPI. Those renders do not measure focus while SolidWorks owns the active window.
+
+On 2026-12-01, the opt-in Windows `ExtensionsWorkflowTests` case opened the main Extensions window through the real tray menu and used its controls to install Echo from the loopback feed, disable and enable it, decline and accept an update, roll back, and remove it while preserving its data. The test used an isolated bridge with a fake worker and an empty CAD allow list. It sent synthetic routed Enter and Space events from the review window's HWND-backed WPF presentation source before and after the confirmation button armed. Both keys were handled without approving the review. Physical keyboard input and foreground retention with SolidWorks active remain unmeasured. The run log is `C:\SwAgentBuild\x46-tray-workflow-test.log`.
+
 ---
 
 ## X5. The front end: its process and how tool calls reach it
@@ -664,6 +751,9 @@ extension, and the skill tells agents to ask the user.
    this launch, and the extension's data folder `<data root>\extension-data\<id>\`, the one place it should write. One
    process serves every session. It is stopped after ten minutes with no open session and no running job, and when
    the extension is disabled.
+   The variables are `SW_AGENT_PIPE`, `SW_AGENT_SERVICE_TOKEN`, and `SW_AGENT_EXTENSION_DATA`. Start SW-Agent
+   without administrator elevation to run extension front ends.
+   `frontend.startupSeconds` must be from 1 to 60.
 2. **The bridge is its MCP client**, over stdio: `initialize`, `tools/list`, `tools/call`, `ping`, cancellation and
    progress. The list it answers must equal the package's `tools.json`; if it differs the extension is refused with
    `extension_invalid` and the difference logged. A front end's own `list_changed` is ignored in extension API 1: an
@@ -677,16 +767,22 @@ extension, and the skill tells agents to ask the user.
      the routed call. `sw_change(id)` long-polls it and returns the front end's own result when it comes, so what
      the front end worked out after its jobs is not lost. While it waits, `stage` is the stage of the gate job
      admitted under the call's grant, with its `changeId`: an agent sees `confirming` and can tell the user.
+     The bridge caps its first wait at 19 s to leave time for serialization and transport.
    - The deadline is the tool's `_meta["sw-agent/timeoutMinutes"]` in `tools.json` (2 when absent, at most 150). Past
      it the front end is sent a cancellation and the agent gets `extension_timeout`.
    - `sw_cancel(id)` from the owning session cancels the routed call and every job admitted under its grant.
    - The call outlives a dropped session, and its result is kept for an hour, as a read job's is. It does not
      outlive the bridge: after a restart the id is `not_found`, and the gate's own records say what was done.
+     Routed call IDs start with `e_`. The owner can still see an admitted extension read's `j_` ID in
+     `sw_changes_list` and read its job outcome with `sw_change` after a bridge restart.
 4. **Its SolidWorks work** goes back through the pipe: the front end connects with the hello role `app`, the service
    name from its manifest and the minted token, and uses service version 2 (X1, X2). The token is how the bridge
    tells the process it launched from another that merely registers the same service name. It is not secret from a
    program running as the same user, which can read a child's environment; that is outside what SW-Agent defends
    against (DESIGN §2).
+   Connect before the first SolidWorks tool call. Set `service.launchToken` in the hello to
+   `SW_AGENT_SERVICE_TOKEN` and choose a separate, persistent `service.ownerToken` for the job ledger.
+   A launch token can authenticate only one live connection at a time.
 5. **Results** follow DESIGN §10.1: `ok`, a one-line `summary`, then fields; terse by default. The bridge enforces the
    20,000-character cap by the existing cut, and adds nothing else.
 6. **Paths.** An argument whose schema says `"format": "sw-path"` is translated from the caller's style to a Windows
@@ -718,6 +814,22 @@ extension, and the skill tells agents to ask the user.
 - A WSL caller's `/mnt/c/…` argument reaches the front end as `C:\…` and a returned `swPath` comes back as `/mnt/c/…`.
 - A connection presenting the service name without the minted token cannot run `echo`'s entries.
 - Quitting the bridge leaves no front-end process.
+
+Windows `ExtensionRoutingTests` and `ExtensionObservationTests` passed all 18 cases. They exercise the real
+router, child-process job object and authenticated service pipe with a disposable stdio peer and fake worker.
+The held-job case crosses the 15 s heartbeat interval, admits a second session’s job over the same connection,
+answers its no-CAD call immediately, and observes cancellation and success for the two distinct jobs.
+
+The five-tool Echo archive was digest-verified and installed in a disposable Windows instance. With SolidWorks
+disallowed, two real shim sessions received distinct labels and the expected sums. Pending replies arrived in
+19.01–19.03 s. The delayed call completed in 40.02 s, the front end received the cancellation for a separate
+call, and the slow call reported `extension_timeout` in 60.14 s. The same front end answered the next call
+and exited with the bridge. The archive SHA-256 was
+`a906301ceaef9e30cf201188389af339a6b5822fdaa1ec15bf865dc6c50645a1`.
+Evidence is in `C:/SwAgentBuild/x5-echo-qualification/evidence-async-five.json`. See the
+[fixture instructions](../tests/fixtures/extensions/README.md) for the archive builder and no-CAD driver.
+
+On 32.5.0 the installed front end reported `confirming` and the first-save change ID to its owner while the tray was open. A read from the saved file returned the native revision and the managed dependency version. A second read was executing on the native worker when the exact fixture front end exited. The routed call returned `extension_unavailable`, the underlying job `j_01M8R8AE5D4B4C785DWZ63F52R` completed on the worker, and a replacement front end answered the next call. Before and after bridge restart the original session recovered the same native value and job hash. A different session could neither list nor read the job. The receipt is `routed-2024-b2a77f3fba4c.json`. On 34.1.1 the same sequence passed for first-save change `c_01M8R8FH5TR67AJ903FBGYZ97D` and surviving read `j_01M8R8GDRPSD4CSAR557Y2C9D7`. The receipt is `routed-2026-d879d9baf0c9.json`.
 
 ---
 
@@ -794,6 +906,8 @@ End to end through the installed shim, on Windows and in Ubuntu WSL, with real c
 | `call_is_a_write` | `tools/list` shows `extension_call` with `destructiveHint: true` and no `readOnlyHint`; Claude Code in its default permission mode asks before running it. With `extension_call` denied in the agent's settings, opened tools still work. |
 | `sessions_file` | No session id appears in `extensions\sessions.json`. |
 
+The Windows `ExtensionsWorkflowTests` case also passed `disable_while_open` through two real shim processes. Both sessions opened and called Echo, received the tray mutation's `list_changed`, lost the routed tool, and received `extension_disabled` on the next direct call. A declined update kept both sessions' opened tools callable and emitted no list change. Re-enable, accepted update and rollback each required a fresh `extension_open` in both sessions.
+
 ---
 
 ## X7. Approvals, reports and the monitor name the extension
@@ -810,6 +924,14 @@ End to end through the installed shim, on Windows and in Ubuntu WSL, with real c
 - **The monitor and `status.json`** show the extension where they show a service today.
 - **Acceptance:** screenshots of the dialog at 100% and 150% for a first save from `echo`, for a development copy, and
   for a very long `summary`; a record read back after a bridge restart; the monitor during a routed call and its job.
+
+### Windows approval and monitor evidence
+
+Windows tests rendered first-save approval for a release fixture, a development copy, and a twelve-line summary at 96 and 144 DPI. Each used the real WPF approval view with constructed review data. The checks opened **View job data**, compared its text with the submitted JSON, and verified the window stayed unapproved. The six renders and test log are in `C:\SwAgentBuild\extensions-verified\x7-review-images` and `x7-dialog-renders.log`.
+
+The monitor integration test held an actual fixture front end and a fake worker job simultaneously. It observed the same extension in the monitor state, the worker slot and `status.json`. It also verified that the timing log names `extension_call` and its extension. The Windows run, including routing regressions, passed 17 tests (`x7-monitor-test.log`).
+
+On SolidWorks 32.5.0, the installed release fixture reached the real first-save approval. The status file and monitor identified the same routed call and change. The two live WPF captures record that the window showed without activation at native 144 DPI, with output renders at 96 and 144 DPI. The input desktop did not report its foreground window during this run. The saved file stayed clean and kept its SHA-256 through a bridge restart. The owner then read change `c_01M8R6VRHSC2KWZ674WRM8V5NY` back with the same plan hash, entry, release digest and job hash. Both a modified library and the same library with an amended local file manifest had been refused before dispatch. The receipt is `routed-2024-109987bcc5cc.json` under `C:\SwAgentBuild\extensions-verified`. The five-tool release fixture also passed on both versions while its owner waited through the 19-second inline reply. Live approval renders and matching monitor, status, restart and tamper checks accompany `routed-2024-b2a77f3fba4c.json` and `routed-2026-d879d9baf0c9.json`.
 
 ---
 
@@ -891,8 +1013,6 @@ other 21 I'd settle as recommended" and not objected to: **accepted by default; 
     they never disable it automatically. *Accepted by default.*
 17. **Extension jobs on the study slot are out of scope.** *Accepted by default.*
 
-## Open questions
+## Client refresh results
 
-1. **Does Codex act on `list_changed`?** (DESIGN §20 item 5.) X6's `codex` case answers it. The design does not
-   depend on the answer: if the opened tools do not appear, `extension_call` is how Codex uses extensions and the
-   skill says so.
+Codex on Windows and Ubuntu WSL opened Echo and used `extension_call` to add two numbers in all three fresh sessions on each platform. With experimental MCP refresh enabled, both clients invoked the full 32-character tool directly in the opening turn. Ubuntu used an isolated official Linux Codex 0.172.0 binary with the existing sign-in. The normally installed 0.142.5 client received a model-catalogue refusal before any MCP call. Claude Code on Windows and Ubuntu WSL also passed all three discovery trials on each platform. [Client versions, transcripts and test configuration](../docs/spikes/09-extension-client-production.md)

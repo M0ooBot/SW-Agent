@@ -43,8 +43,31 @@ internal static class JobResults
         ArgumentNullException.ThrowIfNull(job);
         ArgumentNullException.ThrowIfNull(message);
         var result = FromWorkerValue(job, message, drives, notRunningReason);
+        result = WithExtension(job, result);
         result = WithFindings(result, message.Findings ?? job.Findings, job.Request.Caller, drives);
         return message.OriginalResultCharacters is { } original ? result.WithOriginalCharacters(original) : result;
+    }
+
+    internal static JsonElement? Extension(Job job) =>
+        job.Request.Payload.ValueKind == JsonValueKind.Object &&
+        job.Request.Payload.TryGetProperty("extension", out var metadata) && metadata.ValueKind == JsonValueKind.Object
+            ? metadata : null;
+
+    internal static JsonObject DescribeExtension(JsonElement extension) => new()
+    {
+        ["id"] = extension.GetProperty("id").GetString(),
+        ["version"] = extension.GetProperty("version").GetString(),
+        ["digest"] = extension.TryGetProperty("digest", out var digest) ? digest.GetString() : null,
+        ["entry"] = extension.GetProperty("entry").GetString(),
+        ["development"] = extension.GetProperty("development").GetBoolean(),
+    };
+
+    internal static ToolResult WithExtension(Job job, ToolResult result)
+    {
+        if (Extension(job) is not { } extension)
+            return result;
+        return result.WithField("extension", DescribeExtension(extension))
+            .WithField("jobHash", JsonValue.Create(extension.GetProperty("jobHash").GetString())!);
     }
 
     internal static ToolResult WithFindings(ToolResult result, IReadOnlyList<JobFinding> findings, CallerInfo caller, IPathSystem? drives)
@@ -82,7 +105,10 @@ internal static class JobResults
                 return ToolResult.Failure(ErrorCode.SwNotRunning,
                     Worker.ElevationNotes.NotRunning, [("reason", ElevationClassifier.ElevationMismatch)]);
             }
-            return ToolResult.Failure(error.Code, error.Message);
+            var failed = ToolResult.Failure(error.Code, error.Message);
+            return error.ExtensionResult is { } structured
+                ? failed.Edit(body => body["extensionResult"] = JsonNode.Parse(structured.GetRawText()))
+                : failed;
         }
 
         var value = message.Value!.Value;
@@ -115,13 +141,13 @@ internal static class JobResults
         }
         else
         {
-            summary = job.Request.Tool == VerifiedScriptRequest.PackageTool
-                ? "The packaged script finished and the read passed verification."
+            summary = Extension(job) is not null ? "The extension job finished and the read passed verification." :
+                job.Request.Tool == VerifiedScriptRequest.PackageTool ? "The packaged script finished and the read passed verification."
                 : job.Request.Kind == JobKind.Snippet
                     ? "The snippet finished and the read passed verification."
                     : Describe(value, cut: message.FullResultPath is not null);
             fields.Add(("value", JsonNode.Parse(value.GetRawText())));
-            if (job.Request.Kind == JobKind.Snippet && job.Request.Tool != VerifiedScriptRequest.PackageTool)
+            if (job.Request.Kind == JobKind.Snippet && job.Request.Tool != VerifiedScriptRequest.PackageTool && Extension(job) is null)
                 fields.Add(("contributable", true));
         }
 
@@ -169,6 +195,8 @@ internal static class JobResults
     {
         ArgumentNullException.ThrowIfNull(job);
         ArgumentNullException.ThrowIfNull(end);
+        if (end.SolidWorksExited && Extension(job) is not null)
+            return ToolResult.Failure(ErrorCode.SwLost, "SolidWorks exited during the extension job. Check sw_status before retrying.");
         var expiredPriorPhase = job.ExpiredPriorSnippetPhase;
         if (job.IsVerifying && (end.Kind != WorkerEndKind.DeadlineKill || expiredPriorPhase is null))
         {
@@ -188,6 +216,9 @@ internal static class JobResults
             return ToolResult.Failure(ErrorCode.Cancelled,
                 "The call was stopped from the tray (Stop now): SW-Agent stopped the worker and is starting a new one, which restores SolidWorks first. Check sw_status before retrying.");
         }
+        if (end.IsStackOverflow && Extension(job) is not null)
+            return ToolResult.Failure(ErrorCode.ExtensionFailed,
+                "The extension overflowed the worker's stack. SW-Agent is starting a new worker.");
         if (end.IsStackOverflow && job.Request.Kind == JobKind.Query)
         {
             return ToolResult.Failure(ErrorCode.QueryFailed,

@@ -64,6 +64,8 @@ internal static class Program
                 return RecipeEvidenceSmoke.RunAsync(args[1..]).GetAwaiter().GetResult();
             if (args.Length > 0 && args[0] == "write-recipe-evidence")
                 return WriteRecipeSmoke.RunAsync(args[1..]).GetAwaiter().GetResult();
+            if (args.Length > 0 && args[0] == "extension-modal-fixture")
+                return ExtensionModalFixture.RunAsync(args[1..]).GetAwaiter().GetResult();
             if (args.Length > 0 && args[0] == "assembly-timing")
                 return AssemblyTimingSmoke.RunAsync(args[1..]).GetAwaiter().GetResult();
             if (Parse(args) is not { } options)

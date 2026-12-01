@@ -116,6 +116,9 @@ public sealed class OutputDirectory : IDisposable
     /// <summary>Opens and sizes a stable file before hashing, refusing evidence larger than the supplied bound.</summary>
     public OutputFile OpenForBackup(string leaf, long maximumLength) => Open(leaf, rename: false, maximumLength);
 
+    /// <summary>Reads a file held open by SolidWorks while the caller maintains a separate write observation.</summary>
+    public OutputFile OpenForObservedBackup(string leaf) => Open(leaf, rename: false, long.MaxValue, allowObservedBackup: true);
+
     /// <summary>Pins a verified private file against replacement while an external API writes its existing object.</summary>
     public SafeFileHandle PinForInPlaceEdit(string leaf, FileObjectIdentity expected)
     {
@@ -136,12 +139,12 @@ public sealed class OutputDirectory : IDisposable
         }
     }
 
-    private OutputFile Open(string leaf, bool rename, long maximumLength)
+    private OutputFile Open(string leaf, bool rename, long maximumLength, bool allowObservedBackup = false)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(maximumLength);
         RequireLeaf(leaf);
         RequireCurrent();
-        var handle = OpenOutputRelative(_handle, leaf, pinFile: true, rename);
+        var handle = OpenOutputRelative(_handle, leaf, pinFile: true, rename, allowObservedBackup: allowObservedBackup);
         try
         {
             if (OutputSize(handle) > maximumLength)

@@ -10,6 +10,7 @@ using SwAgent.Bridge.Timing;
 using SwAgent.Bridge.Tools;
 using SwAgent.Core;
 using SwAgent.Core.Errors;
+using SwAgent.Core.Extensions;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Jobs;
 using SwAgent.Core.Paths;
@@ -20,7 +21,9 @@ namespace SwAgent.Bridge.Mcp;
 /// <remarks>A job's reply always fits one service frame (issue #18).</remarks>
 internal sealed class ServicePipeSession(ClientJobLedger ledger, JobScheduler scheduler, ChangeHistory changes,
     WriteAdmission writes, StudyVariantAdmission studyVariants, ResultCut cut, IBridgeLog log, Action called, BridgeObservations? observations = null,
-    TimeProvider? time = null, UpdateAdmission? updateAdmission = null, ToolDispatcher? dispatcher = null, ServiceGrants? grants = null)
+    TimeProvider? time = null, UpdateAdmission? updateAdmission = null, ToolDispatcher? dispatcher = null, ServiceGrants? grants = null,
+    string? dataRoot = null, ExtensionServiceAuthority? extensionAuthority = null,
+    int currentExtensionApi = ExtensionJobs.CurrentExtensionApi)
 {
     private static readonly JsonElement OpenDocumentsQuery = JsonElement.Parse("""{"code":"OpenDocuments()"}""");
 
@@ -33,6 +36,7 @@ internal sealed class ServicePipeSession(ClientJobLedger ledger, JobScheduler sc
         [ServiceProtocol.RunSnippet] = SnippetRequest.Tool,
         [ServiceProtocol.DescribeDocument] = AgentWriteArguments.DescribeTool,
         [ServiceProtocol.CleanupChange] = AgentWriteArguments.CleanupTool,
+        [ServiceProtocol.RunExtensionJob] = SnippetRequest.Tool,
     };
     private static readonly ToolCatalog SharedTools = ToolCatalog.Shared();
 
@@ -54,25 +58,42 @@ internal sealed class ServicePipeSession(ClientJobLedger ledger, JobScheduler sc
     public async Task ServeAsync(AgentHello hello, ServiceClientAgreement agreement, Stream pipe, CancellationToken cancellationToken)
     {
         var registration = hello.Service!;
+        var connection = Guid.NewGuid();
+        ExtensionServiceLaunch? launch = null;
+        if (registration.LaunchToken is { } token)
+        {
+            if (agreement.Version != ServiceProtocol.DelegatedVersion ||
+                extensionAuthority?.Connect(connection, registration.Name, token) is not { } authenticated)
+            {
+                await WriteHelloAsync(pipe, new HelloReply(false, "The extension launch credentials were refused."), cancellationToken)
+                    .ConfigureAwait(false);
+                return;
+            }
+            launch = authenticated;
+        }
         // Both components are unambiguous, and the stable owner key stays out of user-facing data.
         var key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
-            registration.Name + ":" + registration.OwnerToken.ToUpperInvariant())));
-        var client = new ServiceClient(registration.Name, key, agreement, Guid.NewGuid());
+            registration.Name + ":" + registration.OwnerToken.ToUpperInvariant() +
+            (launch is null ? "" : ":extension"))));
+        var client = new ServiceClient(registration.Name, key, agreement, connection, launch?.Extension);
         if (agreement.Version == ServiceProtocol.DelegatedVersion)
             grants?.Connect(client.Connection, client.Name);
         log.Event("service.open", $"{client.Name} protocol={agreement.Version}");
         try
         {
-            using var stop = cancellationToken.Register(static state => ((Stream)state!).Dispose(), pipe);
+            using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, launch?.Stopping ?? CancellationToken.None);
+            if (!await WriteHelloAsync(pipe, new HelloReply(true, Service: agreement), lifetime.Token).ConfigureAwait(false))
+                return;
+            using var stop = lifetime.Token.Register(static state => ((Stream)state!).Dispose(), pipe);
             await using var channel = new FramedChannel(pipe, leaveOpen: true, ServiceProtocol.MaxFrameBytes);
-            while (await channel.ReceiveAsync(cancellationToken).ConfigureAwait(false) is { } message)
+            while (await channel.ReceiveAsync(lifetime.Token).ConfigureAwait(false) is { } message)
             {
                 var start = observations?.BeginCall(null);
                 var reply = Dispatch(client, message);
                 var text = reply.ToJsonString();
                 if (start is not null)
                     ObserveReply(client, message, start, reply, text.Length);
-                using var replyLimit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                using var replyLimit = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
                 replyLimit.CancelAfter(AgentPipeServer.HelloTimeout);
                 using var closeOnTimeout = replyLimit.Token.Register(static state => ((Stream)state!).Dispose(), pipe);
                 var response = new ServiceReplyMessage(JsonElement.Parse(text));
@@ -90,7 +111,24 @@ internal sealed class ServicePipeSession(ClientJobLedger ledger, JobScheduler sc
         {
             if (agreement.Version == ServiceProtocol.DelegatedVersion)
                 grants?.Disconnect(client.Connection);
+            launch?.Disconnect(connection);
             log.Event("service.closed", client.Name);
+        }
+    }
+
+    private async Task<bool> WriteHelloAsync(Stream pipe, HelloReply reply, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            limit.CancelAfter(AgentPipeServer.HelloTimeout);
+            await HelloLine.WriteAsync(pipe, reply, limit.Token).ConfigureAwait(false);
+            return true;
+        }
+        catch (Exception error) when (error is OperationCanceledException or IOException or ObjectDisposedException)
+        {
+            log.Event("service.lostAtHello", error.GetType().Name);
+            return false;
         }
     }
 
@@ -110,7 +148,7 @@ internal sealed class ServicePipeSession(ClientJobLedger ledger, JobScheduler sc
         var request = JobId.TryParse(jobId, out var id) ? ledger.FindRequest(client.OwnerKey, id) : null;
         var session = request?.OwnerSessionId ?? fields["initiatingSessionId"]?.GetValue<string>();
         var service = new MonitorService(client.Name, fields["studyId"]?.GetValue<string>(),
-            request?.OwnerSessionId is { } owner ? AgentSession.SessionRef(owner) : session, jobId);
+            request?.OwnerSessionId is { } owner ? AgentSession.SessionRef(owner) : session, jobId, client.ExtensionId ?? request?.ExtensionRead?.Id);
         var outcome = reply.Error?.ToWire() ?? (fields["state"]?.GetValue<string>() switch
         {
             "done" => fields["outcome"]?["error"]?["code"]?.GetValue<string>() ?? "ok",
@@ -160,6 +198,8 @@ internal sealed class ServicePipeSession(ClientJobLedger ledger, JobScheduler sc
 
         if (DelegatedTools.TryGetValue(message.Operation, out var tool))
             return SubmitDelegated(client, message, tool);
+        if (client.ExtensionId is not null)
+            return ToolResult.Failure(ErrorCode.InvalidArgument, "Launched extensions must use operations that accept a routed grant.");
         if (message.Grant is not null)
             return ToolResult.Failure(ErrorCode.InvalidArgument, "This operation does not accept a service grant.");
 
@@ -193,11 +233,35 @@ internal sealed class ServicePipeSession(ClientJobLedger ledger, JobScheduler sc
                 SlotId.User, null, null, client.Name, Delegated: true);
             if (ledger.Replay(request) is { } replay)
                 return Receipt(replay);
+            if (client.ExtensionId is not null && message.Grant is null)
+                return ToolResult.Failure(ErrorCode.InvalidArgument, "This operation requires the grant injected for the routed call.");
             if (message.StudyId is not null)
                 return ToolResult.Failure(ErrorCode.InvalidArgument, "Generic service jobs run on the user slot and do not accept studyId.");
 
+            var isExtension = message.Operation == ServiceProtocol.RunExtensionJob;
+            var input = message.Input;
+            ExtensionInvocation? invocation = null;
+            AgentSession? owner = null;
+            if (isExtension)
+            {
+                if (message.Grant is not { } extensionGrant)
+                    return ToolResult.Failure(ErrorCode.InvalidArgument, "This operation requires a service grant.");
+                var requested = input.TryGetProperty("effects", out var effect) && effect.ValueKind == JsonValueKind.String
+                    ? effect.GetString()! : "read-only";
+                var authorized = grants.Authorize(extensionGrant, client.Name, client.OwnerKey, client.Connection, requested,
+                    requireRouted: client.ExtensionId is not null);
+                if (authorized.Error is { } extensionRefusal)
+                    return extensionRefusal;
+                owner = authorized.Session;
+                if (dataRoot is null)
+                    return ToolResult.Failure(ErrorCode.BridgeUnavailable, "Extension job resolution is unavailable.");
+                try { (input, invocation) = ExtensionJobs.Prepare(input, dataRoot, client.Name, client.ExtensionId, grants.DeveloperEnabled, currentExtensionApi); }
+                catch (ExtensionUnavailableException error) { return ToolResult.Failure(error.Code, error.Message); }
+                catch (ArgumentException error) { return ToolResult.Failure(ErrorCode.InvalidArgument, error.Message); }
+            }
+
             Dictionary<string, JsonElement> arguments = new(StringComparer.Ordinal);
-            foreach (var property in message.Input.EnumerateObject())
+            foreach (var property in input.EnumerateObject())
                 if (!arguments.TryAdd(property.Name, property.Value))
                     return ToolResult.Failure(ErrorCode.InvalidArgument, "The service input contains a duplicate argument.");
             if (arguments.ContainsKey("requestKey"))
@@ -208,37 +272,50 @@ internal sealed class ServicePipeSession(ClientJobLedger ledger, JobScheduler sc
 
             var effects = message.Operation switch
             {
-                ServiceProtocol.RunSnippet => bound.String("effects")!,
+                ServiceProtocol.RunSnippet or ServiceProtocol.RunExtensionJob => bound.String("effects")!,
                 ServiceProtocol.CleanupChange => "edits-open-document",
                 _ => "read-only",
             };
-            AgentSession? owner = null;
-            if (message.Grant is { } token)
+            if (!isExtension && message.Grant is { } token)
             {
-                var authorized = grants.Authorize(token, client.Name, client.OwnerKey, client.Connection, effects);
+                var authorized = grants.Authorize(token, client.Name, client.OwnerKey, client.Connection, effects,
+                    requireRouted: client.ExtensionId is not null);
                 if (authorized.Error is { } refusal)
                     return refusal;
                 owner = authorized.Session;
             }
-            else if (message.Operation is ServiceProtocol.DescribeDocument or ServiceProtocol.CleanupChange ||
-                effects != "read-only" || bound.Has("newDocument"))
+            else if (owner is null && (message.Operation is ServiceProtocol.DescribeDocument or ServiceProtocol.CleanupChange ||
+                effects != "read-only" || bound.Has("newDocument")))
                 return ToolResult.Failure(ErrorCode.InvalidArgument, "This operation requires a service grant.");
 
             using var admission = updateAdmission?.Enter();
             if (updateAdmission is not null && admission is null)
                 return ToolResult.Failure(ErrorCode.BridgeUnavailable, "SW-Agent is restarting to install an update. Retry this request after it reconnects.");
 
-            request = request with { OwnerSessionId = owner?.SessionId, OwnerDisplayClient = owner?.DisplayClient };
+            request = request with
+            {
+                OwnerSessionId = owner?.SessionId,
+                OwnerDisplayClient = owner?.DisplayClient,
+                ExtensionRead = invocation is not null && effects == "read-only" && owner is not null
+                    ? new(invocation.Id, invocation.Version, invocation.Digest, invocation.Entry, invocation.Development,
+                        AgentSession.SafeLabel(bound.String("purpose")), (time ?? TimeProvider.System).GetUtcNow())
+                    : null,
+            };
             var call = new CallToolRequestParams { Name = tool, Arguments = arguments };
-            return Receipt(ledger.SubmitDelegated(request, effects != "read-only", (id, changeId, track) =>
+            var receipt = ledger.SubmitDelegated(request, effects != "read-only", (id, changeId, track, cancellation) =>
             {
                 var session = owner is null ? new AgentSession("service:" + id.Value, CallerInfo.Windows, "", client.Name) :
                     owner with { Caller = CallerInfo.Windows };
                 return dispatcher.DispatchServiceAsync(session with
                 {
-                    ServiceDispatch = new(id, changeId, client.Name, request.OwnerSessionId, owner?.Caller ?? CallerInfo.Windows, track),
-                }, call, bound);
-            }));
+                    ServiceDispatch = new(id, changeId, client.Name, request.OwnerSessionId, owner?.Caller ?? CallerInfo.Windows, track, cancellation)
+                        { Extension = invocation?.Id ?? client.ExtensionId },
+                }, call, bound, invocation);
+            });
+            if (message.Grant is { } used)
+                grants.Track(used, new(() => ledger.Find(client.OwnerKey, receipt.Id),
+                    () => ledger.Cancel(client.OwnerKey, receipt.Id, scheduler, writes)));
+            return Receipt(receipt);
         }
     }
 
@@ -373,5 +450,5 @@ internal sealed class ServicePipeSession(ClientJobLedger ledger, JobScheduler sc
     private static int FrameBytes(ToolResult reply) =>
         IpcSerializer.Serialize(new ServiceReplyMessage(JsonElement.Parse(reply.ToJsonString()))).Length;
 
-    private sealed record ServiceClient(string Name, string OwnerKey, ServiceClientAgreement Agreement, Guid Connection);
+    private sealed record ServiceClient(string Name, string OwnerKey, ServiceClientAgreement Agreement, Guid Connection, string? ExtensionId);
 }

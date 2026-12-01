@@ -8,10 +8,12 @@ namespace SwAgent.Host.Jobs;
 internal static class StepOutputInventory
 {
     internal static WriteOutputEntry[] Read(OutputDirectory output, IReadOnlySet<FileObjectIdentity> protectedFiles,
-        CancellationToken cancel, string? excludeLeaf = null, bool recursive = true, Predicate<string>? includeFile = null)
+        CancellationToken cancel, string? excludeLeaf = null, bool recursive = true, Predicate<string>? includeFile = null, bool allowObservedBackup = false,
+        Action<IReadOnlyList<WritePreflight.OutputEntry>>? validateBeforeRead = null)
     {
         output.RequireCurrent();
         var inventory = WritePreflight.Inventory(output.Path, protectedFiles, cancel, recursive, includeFile);
+        validateBeforeRead?.Invoke(inventory);
         var result = new List<WriteOutputEntry>(inventory.Count);
         foreach (var entry in inventory)
         {
@@ -26,7 +28,9 @@ internal static class StepOutputInventory
                 continue;
             }
             using var parent = PinParent(output, entry.Path);
-            using var file = (parent ?? output).OpenForBackup(Path.GetFileName(entry.Path));
+            var owner = parent ?? output;
+            using var file = allowObservedBackup ? owner.OpenForObservedBackup(Path.GetFileName(entry.Path))
+                : owner.OpenForBackup(Path.GetFileName(entry.Path));
             if (file.State.Identity != entry.Identity || file.State.Length != entry.Length || file.LastWriteUtc != entry.LastWriteUtc)
                 throw new IOException($"Output file '{entry.Path}' changed while its content was read.");
             result.Add(new(relative, Wire(file.State.Identity), false, file.State.Length, file.LastWriteUtc, file.State.Sha256));

@@ -7,6 +7,7 @@ Start the disposable bridge with --instance, --test-commands, --test-approve-wri
 client, then pass its pending change ID and expected action and destination here.
 Use sw_change to check the final result. -AllowUnavailableInputDesktop retains the exact review
 guards and records unavailable pointer or foreground diagnostics as null.
+-InspectWrite returns a read-only capture of the matching review in an explicitly enabled bridge.
 #>
 [CmdletBinding()]
 param(
@@ -21,16 +22,24 @@ param(
     [string]$PriorProof,
     [ValidateRange(1, 60)][int]$TimeoutSeconds = 15,
     [switch]$AsJson,
-    [switch]$AllowUnavailableInputDesktop
+    [switch]$AllowUnavailableInputDesktop,
+    [switch]$InspectWrite,
+    [int]$ExpectedBridgeProcessId,
+    [string]$ExpectedBridgeExecutable
 )
 
 $ErrorActionPreference = 'Stop'
 $createdDocument = $PSBoundParameters.ContainsKey('DocumentKind')
-if ($DocumentKind -ceq 'part') {
+if ($InspectWrite -and (!$AsJson -or $createdDocument -or $ExpectedBridgeProcessId -le 0 -or !$ExpectedBridgeExecutable)) {
+    throw 'Inspection requires JSON, a file destination and the expected bridge process and executable.'
+}
+$ownedArtifact = $DocumentKind -ceq 'part' -or
+    ($DocumentKind -ceq 'assembly' -and $PriorProof -clike 'artifact:*')
+if ($ownedArtifact) {
     if ($Destination -match '[\x00-\x1f/\\:]' -or $Destination.Length -gt 512 -or
         $PriorChangeId -cnotmatch '^c_[A-Z0-9]{26}$' -or
         $PriorProof -cnotmatch '^artifact:[0-9a-f]{32}$' -or $Action -cne 'Close') {
-        throw 'Supply the exact disposable part title, prior change and owned artifact reference.'
+        throw 'Supply the exact disposable document title, prior change and owned artifact reference.'
     }
 } elseif ($createdDocument) {
     if ($Destination -match '[\x00-\x1f/\\:]' -or $Destination.Length -gt 512 -or
@@ -171,6 +180,10 @@ while ($clock.Elapsed.TotalSeconds -lt $TimeoutSeconds) {
             ($null -ne $expectedBridge -and $expectedBridge -cne "$bridgePid@$bridgeStart")) {
             throw 'The isolated pipe did not retain the same SW-Agent Bridge process.'
         }
+        if ($InspectWrite -and ($bridgePid -ne $ExpectedBridgeProcessId -or
+                ![string]::Equals($bridge.Path, [IO.Path]::GetFullPath($ExpectedBridgeExecutable), [StringComparison]::OrdinalIgnoreCase))) {
+            throw 'The isolated pipe did not belong to the requested bridge executable and process.'
+        }
         $expectedBridge = "$bridgePid@$bridgeStart"
 
         $hello = @{ role = 'test'; protocol = 2; client = 'DevWriteApproval'; sessionId = [Guid]::NewGuid().ToString() }
@@ -198,16 +211,18 @@ while ($clock.Elapsed.TotalSeconds -lt $TimeoutSeconds) {
         }
 
         $documentProof = ''
-        if ($DocumentKind -ceq 'part') {
+        if ($ownedArtifact) {
+            $expectedType = if ($DocumentKind -ceq 'assembly') { 2 } else { 1 }
             $plan = $record.approval.plan
             $prior = Read-BridgeJson (Join-Path $data "changes\$PriorChangeId.json")
             $owned = @($prior.report.artifacts | Where-Object { $_.artifactRef -ceq $PriorProof }) +
                 @($prior.report.findings | Where-Object { $_.kind -ceq 'artifactRetained' -and $_.path -ceq $PriorProof })
             if ($record.tool -cne 'sw_cleanup_change' -or $plan.artifact.document.title -cne $Destination -or
+                $plan.artifact.document.type -ne $expectedType -or $plan.additionalArtifacts -or
                 $plan.artifact.document.path -or $plan.request.priorChangeId -cne $PriorChangeId -or
                 $plan.artifact.changeId -cne $PriorChangeId -or $plan.artifact.artifactRef -cne $PriorProof -or
                 $prior.id -cne $PriorChangeId -or $prior.stages[-1].stage -cne 'done' -or !$owned.Count) {
-                throw 'The owned disposable part does not match the pending cleanup review.'
+                throw 'The owned disposable document does not match the pending cleanup review.'
             }
             $documentProof = " $DocumentKind $PriorChangeId $PriorProof"
         } elseif ($createdDocument) {
@@ -224,11 +239,28 @@ while ($clock.Elapsed.TotalSeconds -lt $TimeoutSeconds) {
             $documentProof = " $DocumentKind $PriorChangeId $PriorProof"
         }
 
-        $foreground = Read-Foreground
-        $cursor = Read-CursorEvidence
-        Send-Line $pipe "approve-write $ChangeId $nonce $planHash $action64 $destination64$documentProof"
+        if ($InspectWrite) {
+            Send-Line $pipe "inspect-write $ChangeId $nonce $planHash $action64 $destination64"
+        } else {
+            $foreground = Read-Foreground
+            $cursor = Read-CursorEvidence
+            Send-Line $pipe "approve-write $ChangeId $nonce $planHash $action64 $destination64$documentProof"
+        }
         $result = Receive-Reply $reader
-        $after = Read-Foreground
+        if ($result.ok -and $InspectWrite) {
+            $capture = ConvertFrom-Json -InputObject $result.message
+            if ($capture.changeId -cne $ChangeId -or $capture.planHash -cne $planHash -or
+                $capture.action -cne $Action -or $capture.destination -ne $Destination) {
+                throw 'The capture did not identify the exact pending review.'
+            }
+            @{
+                bridgePid = $bridgePid; bridgeStartTicks = $bridgeStart; bridgeExecutable = $bridge.Path
+                solidWorksPid = $SolidWorksProcessId; solidWorksStartTicks = $SolidWorksStartTicks
+                capture = $capture
+            } | ConvertTo-Json -Compress -Depth 4
+            return
+        }
+        if (!$InspectWrite) { $after = Read-Foreground }
         if ($result.ok) {
             $cursorAfter = Read-CursorEvidence
             $answer = [pscustomobject]@{

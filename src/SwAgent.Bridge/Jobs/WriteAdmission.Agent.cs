@@ -8,6 +8,7 @@ using SwAgent.Bridge.Worker;
 using SwAgent.Core;
 using SwAgent.Core.Paths;
 using SwAgent.Core.Errors;
+using SwAgent.Core.Extensions;
 using SwAgent.Core.Ipc;
 
 namespace SwAgent.Bridge.Jobs;
@@ -15,8 +16,9 @@ namespace SwAgent.Bridge.Jobs;
 internal sealed partial class WriteAdmission
 {
     public Task<ToolResult> RunAgentAsync(AgentSession session, AgentWriteArguments arguments,
-        ChangeRequestBinding? binding, JsonElement original, TimeSpan inlineWindow, CancellationToken clientCancel) =>
-        RunSubmissionAsync(session, new AgentSubmission(original, arguments, binding), inlineWindow, clientCancel);
+        ChangeRequestBinding? binding, JsonElement original, TimeSpan inlineWindow, CancellationToken clientCancel,
+        ExtensionInvocation? extension = null) =>
+        RunSubmissionAsync(session, new AgentSubmission(original, arguments, binding, extension), inlineWindow, clientCancel);
 
     public Task<ToolResult> CheckpointAsync(AgentSession session, string documentRef,
         TimeSpan inlineWindow, CancellationToken clientCancel) =>
@@ -28,7 +30,7 @@ internal sealed partial class WriteAdmission
         RunSubmissionAsync(session, new CleanupSubmission(original, priorChangeId, artifacts), inlineWindow, clientCancel);
 
     private sealed record AgentSubmission(JsonElement Original, AgentWriteArguments Arguments,
-        ChangeRequestBinding? Binding) : Submission(Original);
+        ChangeRequestBinding? Binding, ExtensionInvocation? Extension) : Submission(Original);
     private sealed record CheckpointSubmission(JsonElement Original, string DocumentRef) : Submission(Original);
     private sealed record CleanupSubmission(JsonElement Original, string PriorChangeId, string[] Artifacts) : Submission(Original);
 
@@ -51,7 +53,7 @@ internal sealed partial class WriteAdmission
         if ((observed[AgentWriteActRequest.ApprovalField] ?? observed["value"]?[AgentWriteActRequest.ApprovalField]) is not JsonObject planNode)
             throw new ArgumentException("Preflight did not provide the complete write plan.");
         var plan = AgentWritePlan.Parse(planNode);
-        if (!JsonElement.DeepEquals(request.ToPayload(), plan.Request.ToPayload()) || plan.Revision != running.Revision)
+        if (!JsonElement.DeepEquals(request.ForPlan().ToPayload(), plan.Request.ToPayload()) || plan.Revision != running.Revision)
             throw new ArgumentException("The observed write plan does not match the submitted request and SolidWorks revision.");
         if (request.ExpectedState is { } token &&
             (plan.Evidence["observation"] is not JsonObject observation || ReceiptText(observation, "stateToken") != token))
@@ -70,12 +72,22 @@ internal sealed partial class WriteAdmission
             AgentWritePlan.ClosedEdit => request.Effect == "modifies-models" && plan.RequiresApproval && recovery is not null,
             AgentWritePlan.LiveEdit => request.Effect == "edits-open-document" && plan.Document is not null &&
                 plan.RecoveryGuarantee == "manual-checked-copy" && plan.RequiresApproval == discardRisk,
+            AgentWritePlan.LiveAssemblyEdit => request.NewDocument is null && request.Effect == "edits-open-document" &&
+                ParseEvidence<AgentDocumentState>(plan.Document) is { Type: 2, Visible: true } &&
+                plan.Destination is null && plan.RecoveryGuarantee == "manual-assembly-copy" &&
+                plan.RequiresApproval == Flag(request.Params, "discardUnsaved"),
             AgentWritePlan.CreatePart => request.NewDocument == "part" && plan.RecoveryGuarantee == "retain-artifacts",
+            AgentWritePlan.CreateAssembly => request.NewDocument == "assembly" && request.Effect == "edits-open-document" &&
+                !plan.RequiresApproval && plan.Document is null && plan.Source is null && plan.Destination is null &&
+                plan.RecoveryGuarantee == "retain-artifacts",
             AgentWritePlan.LiveSave => request.Effect == "modifies-models" && plan.RequiresApproval &&
                 plan.Document is not null && plan.Source is not null && plan.Destination == plan.Source &&
                 plan.RecoveryGuarantee == "manual-checked-copy",
             AgentWritePlan.FirstSave => request.Effect == "writes-new-files" && plan.RequiresApproval &&
                 plan.Document is not null && plan.Destination is not null && plan.RecoveryGuarantee == "manual-checked-copy",
+            AgentWritePlan.FirstSaveSet => AgentFirstSaveSetScope.IsRequested(request.Effect, request.Params) &&
+                plan.RequiresApproval && plan.Destination is null && plan.Source is null &&
+                plan.RecoveryGuarantee == "manual-checked-copy",
             AgentWritePlan.Export => request.Effect == "writes-new-files" && plan.RequiresApproval && recovery is not null,
             _ => false,
         };
@@ -94,11 +106,14 @@ internal sealed partial class WriteAdmission
 
         var hash = plan.ComputeHash();
         var nonce = Guid.NewGuid();
-        var act = new AgentWriteActRequest(running.Id, running.Session.SessionId, nonce.ToString("N"), hash, plan);
+        var act = new AgentWriteActRequest(running.Id, running.Session.SessionId, nonce.ToString("N"), hash, plan, request.Extension);
         var payload = act.ToPayload();
         running.AgentPlan = plan;
         if (!plan.RequiresApproval)
             return new(AgentWriteActRequest.Tool, payload, nonce, hash, Display: null);
+
+        if (plan.Route == AgentWritePlan.FirstSaveSet)
+            return PrepareFirstSaveSet(running, plan, payload, nonce, hash);
 
         var files = plan.Evidence["files"] is { } fileEvidence ? ClosedStepInputs.Read(fileEvidence) : null;
         var outputTree = files?.OutputTree ?? plan.Evidence["outputTree"]?.Deserialize<WriteOutputEntry[]>(JsonSerializerOptions.Web);
@@ -131,7 +146,11 @@ internal sealed partial class WriteAdmission
             AddSiblingApprovalPaths(paths, outputFolder, Path.GetFileName(destination), outputTree);
         }
         var recoverySummary = recovery is not null ? "Verified backup restore is available." :
+            plan.Route == AgentWritePlan.LiveAssemblyEdit ? "The checked assembly-only copy keeps original reference paths." :
             "The checked live copy is available for manual recovery.";
+        if (plan.Route == AgentWritePlan.LiveAssemblyEdit && plan.Evidence["unprotected"] is JsonArray { Count: > 0 } children)
+            recoverySummary += " Unsaved component state is outside that copy: " +
+                string.Join(", ", children.Select(child => child!.GetValue<string>())) + ".";
         var action = plan.Route switch
         {
             AgentWritePlan.FirstSave or AgentWritePlan.LiveSave => "Save",
@@ -139,12 +158,15 @@ internal sealed partial class WriteAdmission
             AgentWritePlan.CreatePart => "Create",
             _ => "Edit",
         };
-        var riskSummary = discardRisk ? "This edit may discard prior unsaved work after capturing its live baseline. " : "";
+        var riskSummary = plan.Route == AgentWritePlan.LiveAssemblyEdit || discardRisk
+            ? "This edit may discard prior unsaved work after capturing its live baseline. " : "";
         var configuration = request.ActiveConfiguration is { } name ? $" Active configuration must be {name}." : "";
         var precondition = request.ExpectedState is null ? "" : " The observed document state must still match at execution.";
         var display = Approval(running, request.Effect, $"{request.Purpose}{configuration}{precondition} {riskSummary}{recoverySummary}", action,
             plan.Destination ?? plan.Source ?? ReceiptText(plan.Document ?? new JsonObject(), "title") ?? "part",
-            request.Code, paths, outputFolder, hash);
+            request.Extension is null ? request.Code : null, paths, outputFolder, hash);
+        if (request.Extension is { } extension)
+            display = display.ForExtension(extension, running.Session);
         return new(AgentWriteActRequest.Tool, payload, nonce, hash, display);
     }
 
@@ -153,20 +175,31 @@ internal sealed partial class WriteAdmission
         var plan = (observed["cleanupPlan"] ?? observed["value"] ?? observed).Deserialize<AgentCleanupPlan>(JsonSerializerOptions.Web);
         if (plan?.Artifact?.Document is not { } document || plan.Request is null ||
             !JsonElement.DeepEquals(request.ToPayload(), plan.Request.ToPayload()) ||
-            plan.Artifact.ChangeId != request.PriorChangeId ||
-            !request.ArtifactRefs.SequenceEqual([plan.Artifact.ArtifactRef]) ||
-            !string.IsNullOrEmpty(document.Path) || string.IsNullOrWhiteSpace(document.Title) || observed["truncated"] is not null)
+            !plan.CoversRequest() || observed["truncated"] is not null)
             throw new ArgumentException("The cleanup preflight did not prove the requested artifact's current identity.");
 
         var nonce = Guid.NewGuid();
         var unsigned = new AgentCleanupActRequest(running.Id, running.Session.SessionId, nonce.ToString("N"), "", plan);
         var act = unsigned with { PlanHash = unsigned.ComputePlanHash() };
-        var target = "doc:" + document.Title;
-        var review = Approval(running, "cleanup owned artifact",
-            $"Close the owned untitled part from change {request.PriorChangeId}. Back up the exact current document before closing it. The checked copy remains available for manual recovery.",
-            "Close", document.Title, null, [new("Close after backup", target, null)], "", act.PlanHash);
+        if (plan.AssemblyEditEvidence is not null)
+        {
+            var assemblyPaths = new[] { new WriteApprovalPath("Remove unchanged created occurrences and mates",
+                string.IsNullOrEmpty(document.Path) ? "doc:" + document.Title : document.Path, null) };
+            var cleanup = Approval(running, "cleanup owned assembly objects",
+                $"Back up the open assembly and remove only unchanged objects created by change {request.PriorChangeId}.",
+                "Remove", string.IsNullOrEmpty(document.Path) ? document.Title : document.Path, null, assemblyPaths, "", act.PlanHash);
+            running.CleanupPlan = plan;
+            return new(AgentDocumentTools.CleanupAct, act.ToPayload(), nonce, act.PlanHash, cleanup);
+        }
+        var paths = plan.OrderedArtifacts().Select(artifact => new WriteApprovalPath("Close after backup", "doc:" + artifact.Document.Title, null))
+            .Concat((plan.RetainedArtifacts ?? []).Select(artifact => new WriteApprovalPath("Keep", artifact.Title ?? artifact.ArtifactRef, null)))
+            .ToArray();
+        var review = Approval(running, "cleanup owned artifacts",
+            $"Back up the approved untitled documents from change {request.PriorChangeId} and close them in the displayed order. Keep the checked copies for manual recovery.",
+            "Close", document.Title, null, paths, "", act.PlanHash);
 #if DEBUG
-        review = review with { TestCreatedDocument = new("part", request.PriorChangeId, plan.Artifact.ArtifactRef) };
+        if (plan.AdditionalArtifacts is null && plan.RetainedArtifacts is null)
+            review = review with { TestCreatedDocument = new(document.Type == 2 ? "assembly" : "part", request.PriorChangeId, plan.Artifact.ArtifactRef) };
 #endif
         running.CleanupPlan = plan;
         return new(AgentDocumentTools.CleanupAct, act.ToPayload(), nonce, act.PlanHash, review);
@@ -186,6 +219,9 @@ internal sealed partial class WriteAdmission
             result = ToolResult.Failure(ErrorCode.VerifyIncomplete,
                 "The worker did not prove the live checkpoint, document identity, or native save expected by the approved route.")
                 .WithField("observation", receipt);
+
+        if (running.AgentPlan is { Route: AgentWritePlan.FirstSaveSet } saveSet)
+            return FinishFirstSaveSet(running, durable.Stage, result, saveSet, receipt);
 
         var filePlan = running.AgentPlan is { } planned && planned.Recovery(running.Id) is not null ? planned : null;
         if (durable.Stage == ChangeStage.Acting && filePlan is not null)
@@ -215,6 +251,12 @@ internal sealed partial class WriteAdmission
         var next = ClosedRouteNextStep(snapshot, route) ?? WriteCapabilityStatus.CapabilityNextStep;
         if (StepRevisionQualification.Refusal(revision, route) is { } refusal)
             return new(route, route, refusal, next);
+        if (route == AgentWritePlan.LiveAssemblyEdit && !WriteCapabilityStatus.Supports(snapshot, route))
+            return new(route, route, StepRevisionQualification.DescribeRefusal(revision, route,
+                "The attached worker lacks the guarded live assembly edit route."), next);
+        if (route == AgentWritePlan.FirstSaveSet && !WriteCapabilityStatus.Supports(snapshot, route))
+            return new(route, route, StepRevisionQualification.DescribeRefusal(revision, route,
+                "The attached worker lacks the guarded owned document set first-save route."), next);
         if (route is AgentWritePlan.ClosedEdit or AgentWritePlan.Export)
         {
             var missing = new[] { WriteCapabilities.ClosedStepRestore, WriteCapabilities.ClosedStepRecovery }
@@ -226,6 +268,9 @@ internal sealed partial class WriteAdmission
         else if (!WriteCapabilityStatus.Supports(snapshot, AgentDocumentTools.Capability))
             return new(route, AgentDocumentTools.Capability, StepRevisionQualification.DescribeRefusal(revision, route,
                 "The attached worker lacks the scoped document protection."), next);
+        if (route == AgentWritePlan.CreateAssembly && !WriteCapabilityStatus.Supports(snapshot, AgentWritePlan.CreateAssemblyCapability))
+            return new(route, AgentWritePlan.CreateAssemblyCapability, StepRevisionQualification.DescribeRefusal(revision, route,
+                "The attached worker lacks isolated assembly creation."), next);
         return null;
     }
 
@@ -310,6 +355,12 @@ internal sealed partial class WriteAdmission
         if (approval?.Plan.Destination is { } destination)
             body["destination"] = destination;
 
+        if (approval?.Plan is { Route: AgentWritePlan.FirstSaveSet } saveSet)
+        {
+            body["files"] = FirstSaveSetProgress(record.Id, saveSet, approval.PlanHash, dispatched);
+            if (dispatched)
+                body["outputObservation"] = AgentFirstSaveSetScope.OutputObservation;
+        }
         var originalError = (body["interruption"] as JsonObject)?["error"] as JsonObject;
         if (originalError is null && recoveryStage is null)
             originalError = body["error"] as JsonObject;
@@ -404,6 +455,18 @@ internal sealed partial class WriteAdmission
 
     private bool MatchesLiveWriteReceipt(string id, AgentWritePlan plan, JsonObject receipt)
     {
+        if (plan.Route == AgentWritePlan.LiveAssemblyEdit)
+            return receipt["truncated"] is null &&
+                ParseEvidence<AgentDocumentState>(plan.Document) is { } assemblyBefore &&
+                ParseEvidence<AgentDocumentState>(receipt["document"]) is { Type: 2, Visible: true } currentAssembly &&
+                assemblyBefore.DocumentRef == currentAssembly.DocumentRef && assemblyBefore.Configuration == currentAssembly.Configuration &&
+                PathIdentity.Comparer.Equals(assemblyBefore.Path, currentAssembly.Path) &&
+                receipt["checkpoint"] is JsonObject assemblyCheckpoint &&
+                ParseEvidence<AgentDocumentState>(assemblyCheckpoint["document"]) == assemblyBefore &&
+                ReceiptText(receipt, "checkpointId") == ReceiptText(assemblyCheckpoint, "checkpointId") &&
+                MatchesCheckpoint(assemblyCheckpoint, assemblyBefore.DocumentRef, Path.Combine(backupsDirectory, id), type: 2) &&
+                receipt["created"] is JsonObject && receipt["removed"] is JsonObject && receipt["changed"] is JsonObject &&
+                receipt["moved"] is JsonArray && receipt["returned"] is JsonArray;
         if (plan.Route is not (AgentWritePlan.LiveEdit or AgentWritePlan.LiveSave or AgentWritePlan.FirstSave))
             return true;
         var root = Path.Combine(backupsDirectory, id);
@@ -453,28 +516,55 @@ internal sealed partial class WriteAdmission
             PathIdentity.Comparer.Equals(Path.GetDirectoryName(diskBackup), root);
     }
 
-    private bool MatchesCleanupReceipt(AgentCleanupPlan plan, string changeId, JsonObject receipt) =>
-        receipt["truncated"] is null && ReceiptText(receipt, "route") == plan.Route &&
-        ReceiptText(receipt, "recoveryGuarantee") == plan.RecoveryGuarantee &&
-        receipt["artifacts"] is JsonArray { Count: 1 } artifacts && artifacts[0] is JsonObject removed &&
-        ReceiptText(removed, "artifactRef") == plan.Artifact.ArtifactRef && ReceiptText(removed, "disposition") == "closed" &&
-        ParseEvidence<AgentDocumentState>(removed["document"]) == plan.Artifact.Document &&
-        receipt["checkpoint"] is JsonObject checkpoint &&
-        ReceiptText(receipt, "checkpointId") == ReceiptText(checkpoint, "checkpointId") &&
-        ParseEvidence<AgentDocumentState>(checkpoint["document"]) == plan.Artifact.Document &&
-        MatchesCheckpoint(checkpoint, plan.Artifact.Document.DocumentRef, Path.Combine(backupsDirectory, changeId));
+    private bool MatchesCleanupReceipt(AgentCleanupPlan plan, string changeId, JsonObject receipt)
+    {
+        if (plan.AssemblyEditEvidence is not null)
+            return receipt["truncated"] is null && ReceiptText(receipt, "route") == plan.Route &&
+                ReceiptText(receipt, "recoveryGuarantee") == plan.RecoveryGuarantee &&
+                receipt["checkpoint"] is JsonObject assemblyCheckpoint &&
+                ReceiptText(receipt, "checkpointId") == ReceiptText(assemblyCheckpoint, "checkpointId") &&
+                ParseEvidence<AgentDocumentState>(assemblyCheckpoint["document"]) == plan.Artifact.Document &&
+                MatchesCheckpoint(assemblyCheckpoint, plan.Artifact.Document.DocumentRef, Path.Combine(backupsDirectory, changeId), type: 2) &&
+                receipt["artifacts"] is JsonArray { Count: 1 } objects && objects[0] is JsonObject artifact &&
+                ReceiptText(artifact, "artifactRef") == plan.Artifact.ArtifactRef &&
+                ReceiptText(artifact, "disposition") is "removed" or "partial" &&
+                receipt["removed"] is JsonArray && receipt["retained"] is JsonArray;
+        var scope = plan.OrderedArtifacts().ToArray();
+        if (receipt["truncated"] is not null || ReceiptText(receipt, "route") != plan.Route ||
+            ReceiptText(receipt, "recoveryGuarantee") != plan.RecoveryGuarantee ||
+            receipt["artifacts"] is not JsonArray artifacts || artifacts.Count != scope.Length ||
+            receipt["checkpoint"] is not JsonObject first ||
+            ReceiptText(receipt, "checkpointId") != ReceiptText(first, "checkpointId") ||
+            !(ParseEvidence<AgentCleanupRetention[]>(receipt["retainedArtifacts"]) ?? []).SequenceEqual(plan.RetainedArtifacts ?? []))
+            return false;
+        var copies = receipt["checkpoints"] as JsonArray ?? new JsonArray(first.DeepClone());
+        if (copies.Count != scope.Length || !JsonNode.DeepEquals(first, copies[0]))
+            return false;
+        for (var index = 0; index < scope.Length; index++)
+        {
+            var approved = scope[index];
+            if (artifacts[index] is not JsonObject removed || ReceiptText(removed, "artifactRef") != approved.ArtifactRef ||
+                ReceiptText(removed, "disposition") != "closed" ||
+                ParseEvidence<AgentDocumentState>(removed["document"]) != approved.Document ||
+                copies[index] is not JsonObject checkpoint || ParseEvidence<AgentDocumentState>(checkpoint["document"]) != approved.Document ||
+                !MatchesCheckpoint(checkpoint, approved.Document.DocumentRef, Path.Combine(backupsDirectory, changeId), approved.Document.Type))
+                return false;
+        }
+        return true;
+    }
 
-    private static bool MatchesCheckpoint(JsonObject receipt, string reference, string root)
+    private static bool MatchesCheckpoint(JsonObject receipt, string reference, string root, int type = 1)
     {
         var checkpoint = ParseEvidence<AgentDocumentCheckpoint>(receipt);
-        if (checkpoint?.Document is not { Visible: true, Type: 1 } document || document.DocumentRef != reference ||
+        if (checkpoint?.Document is not { Visible: true } document || document.Type != type || document.DocumentRef != reference ||
             string.IsNullOrWhiteSpace(document.Title) || string.IsNullOrWhiteSpace(document.Configuration) ||
             receipt["document"] is not JsonObject observed || observed["dirty"] is not JsonValue || observed["stamp"] is not JsonValue ||
             checkpoint.CheckpointId is not { Length: 43 } id || !id.StartsWith("checkpoint-", StringComparison.Ordinal) ||
             !Guid.TryParseExact(id.AsSpan(11), "N", out _) || !IsSha256(checkpoint.Sha256) || !IsSha256(checkpoint.LiveContentSha256) ||
-            checkpoint.RecoveryGuarantee != "manual-recovery-from-checked-copy" || checkpoint.VerifiedChecks is not { Count: > 0 } ||
+            checkpoint.RecoveryGuarantee != "manual-recovery-from-checked-copy" &&
+                (type != 2 || checkpoint.RecoveryGuarantee != "manual-assembly-copy") || checkpoint.VerifiedChecks is not { Count: > 0 } ||
             checkpoint.ObservationGaps is null || string.IsNullOrWhiteSpace(checkpoint.CopyPath) ||
-            !ClosedStepPlan.IsPartLeaf(Path.GetFileName(checkpoint.CopyPath)) ||
+            !string.Equals(Path.GetExtension(checkpoint.CopyPath), type == 2 ? ".sldasm" : ".sldprt", StringComparison.OrdinalIgnoreCase) ||
             !PathIdentity.Comparer.Equals(Path.GetFileNameWithoutExtension(checkpoint.CopyPath), id) ||
             !PathIdentity.Comparer.Equals(Path.GetDirectoryName(checkpoint.CopyPath), Path.Combine(root, id)))
             return false;
@@ -535,7 +625,7 @@ internal sealed partial class WriteAdmission
             var message = body["error"]?["message"]?.GetValue<string>() ?? "The worker did not verify this request.";
             var route = running.AgentPlan?.Route ?? (running.Agent is { } agent
                 ? ReportedRoute(message) ?? IntendedRoute(agent.Effect, agent.NewDocument, agent.Params["fileName"]) :
-                running.Cleanup is not null ? "owned-untitled-part-close" : "live-document-checkpoint");
+                running.Cleanup is not null ? running.CleanupPlan?.Route ?? "owned-untitled-part-close" : "live-document-checkpoint");
             var targets = running.Agent?.Targets ?? (running.Cleanup is { } cleanup
                 ? [cleanup.PriorChangeId, .. cleanup.ArtifactRefs]
                 : running.CheckpointRef is { } reference ? [reference] : []);
@@ -570,9 +660,12 @@ internal sealed partial class WriteAdmission
         report = ToolResult.FromPersisted(body, report.Error);
         if (canUndo)
             report = WithUndoRoute(report, running.Id);
-        return changes.Finish(running.Id, stage,
+        var final = changes.Finish(running.Id, stage,
             outcome ?? (report.Ok ? "success" : crossedAct ? "partial" :
                 report.Error == ErrorCode.Cancelled ? "cancelled" : "failed"), canUndo, report).ToResult();
+        lock (_gate)
+            ReleaseFinishedAssemblyLifetime(running, final.Ok, body);
+        return final;
     }
 
     // The attempt passed preflight and stopped at its confirmation: say why, and what the agent may do next.
@@ -616,21 +709,25 @@ internal sealed partial class WriteAdmission
         var colon = message.IndexOf(':');
         if (colon <= 0)
             return null;
-        return message[..colon] is AgentWritePlan.ClosedEdit or AgentWritePlan.LiveEdit or AgentWritePlan.LiveSave or
-            AgentWritePlan.CreatePart or AgentWritePlan.FirstSave or AgentWritePlan.Export ? message[..colon] : null;
+        return message[..colon] is AgentWritePlan.ClosedEdit or AgentWritePlan.LiveEdit or AgentWritePlan.LiveSave or AgentWritePlan.LiveAssemblyEdit or
+            AgentWritePlan.CreatePart or AgentWritePlan.CreateAssembly or AgentWritePlan.FirstSave or AgentWritePlan.FirstSaveSet or AgentWritePlan.Export ? message[..colon] : null;
     }
 
     private static bool Flag(JsonObject? parent, string name) =>
         parent?[name] is JsonValue value && value.TryGetValue<bool>(out var flag) && flag;
 
     private static string IntendedRoute(AgentWriteArguments arguments) =>
-        IntendedRoute(arguments.Effect, arguments.NewDocument, arguments.Parameters["fileName"]);
+        AgentFirstSaveSetScope.IsRequested(arguments.Effect, arguments.Parameters)
+            ? AgentWritePlan.FirstSaveSet
+            : IntendedRoute(arguments.Effect, arguments.NewDocument, arguments.Parameters["fileName"]);
 
     private static string IntendedRoute(string effect, string? newDocument, JsonNode? fileName) => effect switch
     {
+        "edits-open-document" when newDocument == "assembly" => AgentWritePlan.CreateAssembly,
         "edits-open-document" when newDocument is not null => AgentWritePlan.CreatePart,
         "edits-open-document" => AgentWritePlan.LiveEdit,
         "modifies-models" => AgentWritePlan.ClosedEdit,
+        _ when fileName is JsonValue assembly && assembly.TryGetValue<string>(out var name) && ClosedStepPlan.IsAssemblyLeaf(name) => AgentWritePlan.FirstSaveSet,
         _ when fileName is JsonValue value && value.TryGetValue<string>(out var leaf) && ClosedStepPlan.IsPartLeaf(leaf) => AgentWritePlan.FirstSave,
         _ => AgentWritePlan.Export,
     };

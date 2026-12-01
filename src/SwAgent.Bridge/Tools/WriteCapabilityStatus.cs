@@ -118,10 +118,15 @@ internal static class WriteCapabilityStatus
         var legacyLive = Qualified(LivePartWriteScope.Capability);
         var legacyCreate = Qualified(CreatedPartWriteScope.QualifiedPartCapability) || Qualified(CreatedPartWriteScope.Capability);
         var creationBlocker = AgentPartCreationBlocker(snapshot);
+        var assemblyCreation = AgentDocumentRoute(AgentWritePlan.CreateAssembly) &&
+            Supports(snapshot, AgentWritePlan.CreateAssemblyCapability);
+        var assemblyEdit = AgentDocumentRoute(AgentWritePlan.LiveAssemblyEdit) &&
+            Supports(snapshot, AgentWritePlan.LiveAssemblyEdit);
         var legacyFirstSave = Qualified(FirstSaveWriteScope.Capability);
         var live = AgentDocumentRoute(AgentWritePlan.LiveEdit);
         var liveSave = AgentDocumentRoute(AgentWritePlan.LiveSave);
         var firstSave = AgentDocumentRoute(AgentWritePlan.FirstSave);
+        var firstSaveSet = AgentDocumentRoute(AgentWritePlan.FirstSaveSet) && Supports(snapshot, AgentWritePlan.FirstSaveSet);
         var closedEdit = restore && StepRevisionQualification.AllowsCapability(revision, AgentWritePlan.ClosedEdit);
         var export = restore && StepRevisionQualification.AllowsCapability(revision, AgentWritePlan.Export);
         var legacySave = Qualified(LivePartWriteScope.SaveCapability);
@@ -153,14 +158,26 @@ internal static class WriteCapabilityStatus
             ["liveEdit"] = Boundary(live, legacyLive,
                 "Explicit standalone open part with a checked live baseline. The worker checks user-owned changes and bystanders.",
                 "risk-based", ["agent-managed"], "An attached live edit executor with a checked-copy boundary is required."),
+            ["liveAssemblyEdit"] = Boundary(assemblyEdit, false,
+                "Open writable assembly with a checked native copy, persistent object identities and unsaved child disclosure.",
+                "risk-based", ["agent-managed"], "The attached worker lacks a qualified live assembly edit candidate.",
+                recoveryGuarantee: "manual-assembly-copy"),
             ["isolatedPartCreation"] = Boundary(creationBlocker is null, legacyCreate,
                 "New isolated untitled part with a supported template and preserved bystanders.",
                 "none", ["agent-managed"], creationBlocker,
                 recoveryGuarantee: "retain-artifacts", legacyApprovalPolicy: "tray-confirmation",
                 nextStep: creationBlocker is null ? AgentPartCreationNextStep : null),
+            ["isolatedAssemblyCreation"] = Boundary(assemblyCreation, false,
+                "New isolated untitled assembly with declared saved part inputs and preserved bystanders.",
+                "none", ["agent-managed"], "The attached worker lacks isolated assembly creation.",
+                recoveryGuarantee: "retain-artifacts",
+                nextStep: assemblyCreation ? "Submit newDocument assembly with effects edits-open-document and writeContract agent-v1." : null),
+            ["firstSaveSet"] = Boundary(firstSaveSet, false,
+                "First save of same-session owned untitled parts and up to one assembly. One approval lists every native destination.",
+                "tray-confirmation", ["agent-managed"], "The attached worker lacks the guarded owned document set first-save route."),
             ["nativeSave"] = new JsonObject
             {
-                ["state"] = liveSave || legacyFirstSave || legacySave || native || restore ? "conditional" : "unavailable",
+                ["state"] = liveSave || firstSave || firstSaveSet || legacyFirstSave || legacySave || native || restore ? "conditional" : "unavailable",
                 ["saveClosedToCurrentPath"] = Boundary(closedEdit, native,
                     "Checked publication of a closed standalone part to its current native path.", "tray-confirmation",
                     ["agent-managed", "verified-only"], closedEditLimit?.Reason ?? "A guarded native publication boundary and backup restore are required.",
@@ -195,9 +212,12 @@ internal static class WriteCapabilityStatus
         AddQualification((JsonObject)answer["isolatedPartCreation"]!, AgentWritePlan.CreatePart, CreatedPartWriteScope.Capability,
             CreatedPartWriteScope.QualifiedPartCapability, CreatedPartWriteScope.QualifiedAssemblyCapability,
             CreatedPartWriteScope.QualifiedDrawingCapability, CreatedPartWriteScope.OtherTypesCapability);
+        AddQualification((JsonObject)answer["isolatedAssemblyCreation"]!, AgentWritePlan.CreateAssembly);
+        AddQualification((JsonObject)answer["liveAssemblyEdit"]!, AgentWritePlan.LiveAssemblyEdit);
         AddQualification((JsonObject)answer["nativeSave"]!["saveClosedToCurrentPath"]!, AgentWritePlan.ClosedEdit, WriteCapabilities.NativeClosedPart);
         AddQualification((JsonObject)answer["nativeSave"]!["firstSave"]!, AgentWritePlan.FirstSave, FirstSaveWriteScope.Capability,
             FirstSaveWriteScope.OverwriteCapability, FirstSaveWriteScope.ResumeCapability);
+        AddQualification((JsonObject)answer["firstSaveSet"]!, AgentWritePlan.FirstSaveSet);
         AddQualification((JsonObject)answer["nativeSave"]!["saveOpenToCurrentPath"]!, AgentWritePlan.LiveSave, LivePartWriteScope.SaveCapability,
             OpenPartVersionUpgrade.Capability);
         AddQualification((JsonObject)answer["export"]!, agent ? AgentWritePlan.Export : WriteCapabilities.ClosedStep, WriteCapabilities.ClosedStep,

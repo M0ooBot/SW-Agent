@@ -82,11 +82,23 @@ internal sealed record ChangeRecord(
     [JsonIgnore]
     public ChangeStage Stage => Stages[^1].Stage;
 
+    [JsonIgnore]
+    internal JsonElement? Extension =>
+        Request.TryGetProperty("extension", out var extension) && extension.ValueKind == JsonValueKind.Object ? extension : null;
+
     public ToolResult ToResult()
     {
         var result = ToResultBody();
         if (Report is null && Qualification is { } qualification)
             result = result.WithField("qualification", JsonSerializer.SerializeToNode(qualification, JsonSerializerOptions.Web)!);
+        if (Extension is { } extension)
+        {
+            result = result.Edit(body =>
+            {
+                body["extension"] = JobResults.DescribeExtension(extension);
+                body["jobHash"] = extension.GetProperty("jobHash").GetString();
+            });
+        }
         return WithQueueReceipt(result);
     }
 

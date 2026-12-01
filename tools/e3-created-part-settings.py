@@ -4,6 +4,7 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+from hashlib import sha256
 import json
 from pathlib import Path
 import re
@@ -135,7 +136,7 @@ def kill_worker(args, checkpoint, bridge, instance):
     return dict(pid=int(worker_pid), startTicks=worker_ticks, bridgePid=bridge_pid, bridgeStarted=bridge["start"])
 
 
-def replay(args, root, report, bridge, ready, read_settings, inventory, create, original):
+def replay(args, root, report, bridge, ready, read_settings, inventory, edit, original, saved=None, *, route=None, verify_inventory=None):
     report["phase"] = "worker interruption checkpoint"
     checkpoint = root / "created-part-settings.checkpoint"
     temporary_preference = not original["preference"]
@@ -158,14 +159,14 @@ using (Kit.Batch(ctx.Document))
 """
     request_key = uuid4().hex
     with ThreadPoolExecutor(max_workers=1) as pool:
-        pending = pool.submit(create, code, "Hold both journaled scopes for exact worker interruption",
+        pending = pool.submit(edit, code, "Hold both journaled scopes for exact worker interruption",
                               preferences=[PREFERENCE], request_key=request_key, deadline=monotonic() + 110)
         stop = monotonic() + 35
         while not checkpoint.exists() and not pending.done() and monotonic() < stop:
             sleep(.1)
         if pending.done():
             report["interruptionCall"] = pending.result()
-            raise RuntimeError("The creation finished before its in-scope checkpoint.")
+            raise RuntimeError("The edit finished before its in-scope checkpoint.")
         require(checkpoint.is_file() and bridge.poll() is None, "The in-scope checkpoint did not appear.")
         observed = checkpoint.read_text(encoding="utf-8").splitlines()
         require(len(observed) == 5 and observed[2] and observed[3:] == ["True", str(temporary_preference)],
@@ -182,7 +183,9 @@ using (Kit.Batch(ctx.Document))
         record = acting[0]
         plan = record["approval"]["plan"]
         require(record["tool"] == "sw_run_snippet" and record["instance"]["pid"] == args.pid
-                and plan["route"] == "isolated-part-creation" and plan["requiresApproval"] is False
+                and plan["route"] == (route or ("live-edit" if saved else "isolated-part-creation"))
+                and (saved is None or plan["document"]["path"].casefold() == windows(saved).casefold())
+                and plan["requiresApproval"] is False
                 and plan["request"]["params"]["preferences"] == [PREFERENCE],
                 f"The active plan did not bind the claimed setting: {plan}")
         report["interruptedChangeId"] = record["id"]
@@ -217,9 +220,16 @@ using (Kit.Batch(ctx.Document))
             f"Expected explicit recovery replay events: {report['replayEvents']}")
     report["replayedByWorkerPid"] = replacement.pop()
     remaining = report["inventoryAfterInterruption"] = inventory()
-    require(len(remaining) <= 1 and all(doc["Title"] == observed[2] and not doc["Path"] and doc["Visible"]
-                                        for doc in remaining),
-            f"Recovery left an unexpected open document: {remaining}")
+    if verify_inventory is not None:
+        verify_inventory(remaining, observed[2])
+    elif saved:
+        require(len(remaining) == 1 and remaining[0]["Title"] == observed[2] and remaining[0]["Visible"]
+                and remaining[0]["Path"].casefold() == windows(saved).casefold() and not remaining[0]["Dirty"],
+                f"Recovery did not preserve the sole saved fixture: {remaining}")
+    else:
+        require(len(remaining) <= 1 and all(doc["Title"] == observed[2] and not doc["Path"] and doc["Visible"]
+                                            for doc in remaining),
+                f"Recovery left an unexpected open document: {remaining}")
     report["retainedDisposablePart"] = observed[2] if remaining else None
 
 
@@ -235,7 +245,10 @@ def main():
     parser.add_argument("--allow-unavailable-input-desktop", action="store_true")
     parser.add_argument("--disposable", action="store_true", required=True,
                         help="Confirm that the exact pinned, empty SolidWorks process is disposable")
-    parser.add_argument("--baseline", action="store_true",
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--live-part", action="store_true",
+                       help="Measure the scopes on an already open part and interrupt a subsequent live edit")
+    modes.add_argument("--baseline", action="store_true",
                         help="Reproduce the original grant refusal without sketching or killing a worker")
     args = parser.parse_args()
     args.app = args.app.resolve()
@@ -247,7 +260,8 @@ def main():
     instance = "e3partsettings" + uuid4().hex[:12]
     root = Path(command(["wslpath", "-u", local])) / f"SwAgentData-{instance}"
     report = dict(instance=instance, dataRoot=str(root), revision=args.revision, pid=args.pid,
-                  startTicks=str(args.utc_start_ticks), mode="baseline" if args.baseline else "acceptance",
+                  startTicks=str(args.utc_start_ticks),
+                  mode="baseline" if args.baseline else "live-part" if args.live_part else "acceptance",
                   phase="attach and inspect pinned fixture", passed=False)
     with args.evidence.open("x", encoding="utf-8") as output:
         try:
@@ -366,6 +380,70 @@ def qualify(args, root, helper, report):
             return
         require(original["command"] is False, "Start with CommandInProgress false.")
 
+        if args.live_part:
+            report["phase"] = "live part dimension and settings"
+            output = Path("/mnt/c/SwAgentSpikes") / (instance + "-output")
+            output.mkdir(exist_ok=False)
+            saved = output / "live-part-settings.sldprt"
+            blank = report["blank"] = create("ctx.SetResult(true);", "Create the sole disposable live target")
+
+            def reconcile_fixture():
+                if "savedSha256" in report:
+                    return
+                try:
+                    observed = report["lastKnownInventory"] = inventory()
+                    if len(observed) == 1 and observed[0].get("Path") and saved.is_file() and (
+                            observed[0]["Path"].casefold() == windows(saved).casefold()):
+                        report["savedFixture"] = windows(saved)
+                    elif len(observed) == 1 and not observed[0].get("Path"):
+                        clean("liveFixtureCleanup", blank)
+                except Exception as error:
+                    report["fixtureReconciliationError"] = str(error)
+
+            stack.callback(reconcile_fixture)
+            docs = inventory()
+            require(blank.get("ok") and len(docs) == 1 and docs[0]["Visible"] and not docs[0]["Path"], docs)
+            title = docs[0]["Title"]
+
+            def edit(code, purpose, *, preferences, request_key=None, deadline=None):
+                return tool("sw_run_snippet", code=code, purpose=purpose, effects="edits-open-document",
+                            targets=[target], writeContract="agent-v1", recoveryPolicy="agent-managed",
+                            params=dict(preferences=preferences), requestKey=request_key or uuid4().hex,
+                            deadline=deadline)
+
+            target = "doc:" + title
+            dimensioned = report["dimensioned"] = edit(DIMENSION_SKETCH, "Dimension a line on the open target",
+                                                        preferences=[PREFERENCE])
+            require(dimensioned.get("ok") and dimensioned.get("outcome") == "success", dimensioned)
+            check_dimension(dimensioned["result"], original)
+            plan = read_json(root / "changes" / (dimensioned["changeId"] + ".json"))["approval"]["plan"]
+            require(plan["route"] == "live-edit" and plan["document"]["title"] == title, plan)
+            require(read_settings() == original and journal_entries(root, args.pid) == [], "Live settings changed.")
+
+            report["phase"] = "first save of the measured fixture"
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                operation = pool.submit(tool, "sw_run_snippet", code=run_path(str(TOOLS / "e2-agent-flows.py"))["FIRST_SAVE"],
+                    purpose="Save the dimensioned disposable part", effects="writes-new-files", targets=[target],
+                    outputFolder=windows(output), params=dict(fileName=saved.name), writeContract="agent-v1",
+                    recoveryPolicy="agent-managed", requestKey=uuid4().hex, deadline=monotonic() + 75)
+                change = pending_change(root / "changes", operation, "sw_run_snippet", args.pid)
+                approval = [*POWERSHELL, "-File", helper, "-Instance", instance, "-SolidWorksProcessId", str(args.pid),
+                            "-SolidWorksStartTicks", str(args.utc_start_ticks), "-ChangeId", change, "-Action", "Save",
+                            "-Destination", windows(saved), "-AsJson"]
+                if args.allow_unavailable_input_desktop:
+                    approval.append("-AllowUnavailableInputDesktop")
+                approved = json.loads(command(approval, timeout=35))
+                result = report["firstSave"] = operation.result(timeout=65)
+                require(result.get("ok") and result.get("changeId") == change
+                        and result.get("planHash") == approved["planHash"] and saved.is_file(), result)
+            target = windows(saved)
+            report["savedFixture"] = target
+            before = sha256(saved.read_bytes()).hexdigest()
+            replay(args, root, report, bridge, ready, read_settings, inventory, edit, original, saved)
+            require(before == sha256(saved.read_bytes()).hexdigest(), "The interrupted edit changed the saved bytes.")
+            report["savedSha256"] = before
+            return
+
         report["phase"] = "negative preference cases"
         unlisted = report["unlisted"] = create("ctx.SetResult(true);", "Refuse a preference outside the list",
                                                preferences=[PREFERENCE, "swInputDimValOnCreate_unsupported"])
@@ -389,13 +467,7 @@ def qualify(args, root, helper, report):
                                                   preferences=[PREFERENCE])
         try:
             require(positive.get("ok") and positive.get("outcome") == "success", positive)
-            measure = positive["result"]
-            require(measure["commandInside"] is True and measure["preferenceInside"] is False
-                    and measure["commandBefore"] is measure["commandAfter"] is original["command"]
-                    and measure["preferenceInverse"] is not original["preference"]
-                    and measure["preferenceBefore"] is measure["preferenceBetween"] is
-                    measure["preferenceAfter"] is original["preference"]
-                    and abs(measure["dimensionMetres"] - .03) < 1e-7, measure)
+            check_dimension(positive["result"], original)
             stages = read_json(root / "changes" / (positive["changeId"] + ".json"))["stages"]
             report["dimensionStages"] = [step["stage"] for step in stages]
             require("acting" in report["dimensionStages"] and "confirming" not in report["dimensionStages"],
@@ -409,6 +481,15 @@ def qualify(args, root, helper, report):
         # Worker recycle invalidates live ownership witnesses. Run interruption last and leave
         # its exact untitled fixture named in the report if it survives, without guessing ownership.
         replay(args, root, report, bridge, ready, read_settings, inventory, create, original)
+
+
+def check_dimension(measure, original):
+    require(measure["commandInside"] is True and measure["preferenceInside"] is False
+            and measure["commandBefore"] is measure["commandAfter"] is original["command"]
+            and measure["preferenceInverse"] is not original["preference"]
+            and measure["preferenceBefore"] is measure["preferenceBetween"] is
+            measure["preferenceAfter"] is original["preference"]
+            and abs(measure["dimensionMetres"] - .03) < 1e-7, measure)
 
 
 if __name__ == "__main__":

@@ -13,7 +13,7 @@ public sealed partial class StepRevisionQualificationTests
         [
             WriteCapabilities.ClosedStep, WriteCapabilities.ClosedStepRestore, WriteCapabilities.ClosedStepRecovery,
             WriteCapabilities.ClosedStepPreferences, AgentWritePlan.ClosedEdit, AgentWritePlan.LiveEdit,
-            AgentWritePlan.CreatePart, AgentWritePlan.FirstSave, AgentWritePlan.Export, AgentWritePlan.LiveSave,
+            AgentWritePlan.CreatePart, AgentWritePlan.CreateAssembly, AgentWritePlan.FirstSave, AgentWritePlan.FirstSaveSet, AgentWritePlan.Export, AgentWritePlan.LiveSave,
             StepRevisionQualification.AgentFileRestore, StepRevisionQualification.AgentFileRecovery,
             StudyCaptureRecoveryRequest.Capability,
         ];
@@ -35,7 +35,8 @@ public sealed partial class StepRevisionQualificationTests
         foreach (var (capability, policy) in StepRevisionQualification.Rows)
         {
             Assert.Equal(open.Contains(capability), policy.Open);
-            string[] expectedRevisions = service.Contains(capability) ? ["34.1.1"] :
+            string[] expectedRevisions = capability == AgentWritePlan.LiveAssemblyEdit ? [] :
+                capability is AgentWritePlan.CreateAssembly or AgentWritePlan.FirstSaveSet ? ["32.5.0", "34.1.1"] : service.Contains(capability) ? ["34.1.1"] :
                 availableOnSp5.Contains(capability) ? ["34.0.0", "32.5.0"] : ["34.0.0"];
             Assert.Equal(expectedRevisions, policy.Verified.Select(evidence => evidence.Revision));
             Assert.All(policy.Verified, evidence => Assert.StartsWith("https://", evidence.Evidence, StringComparison.Ordinal));
@@ -57,6 +58,21 @@ public sealed partial class StepRevisionQualificationTests
             Assert.Contains("Approval cannot", refusal, StringComparison.Ordinal);
             Assert.Contains("sw_status", refusal, StringComparison.Ordinal);
         }
+    }
+
+    [Fact]
+    public void Unqualified_live_assembly_edit_is_debug_only_on_the_measured_revisions()
+    {
+        const string route = AgentWritePlan.LiveAssemblyEdit;
+#if DEBUG
+        const bool candidateEnabled = true;
+#else
+        const bool candidateEnabled = false;
+#endif
+        foreach (string revision in new[] { "32.5.0", "34.1.1" })
+            Assert.Equal(candidateEnabled, StepRevisionQualification.AllowsCapability(revision, route));
+        Assert.False(StepRevisionQualification.AllowsCapability(null, route));
+        Assert.False(StepRevisionQualification.AllowsCapability("future revision", route));
     }
 
     [Theory]

@@ -15,12 +15,12 @@ using SwAgent.Internal;
 namespace SwAgent.Host.Jobs;
 
 /// <summary>Disposable input preparation and independent reopen observations for Phase E acceptance.</summary>
-internal static class AgentAcceptanceFixture
+internal static partial class AgentAcceptanceFixture
 {
     internal const string Job = "phaseEFixture";
 
     internal static JsonObject Run(AttachedInstance instance, InstanceState state, HiddenDoc<ModelDoc2> hidden,
-        JsonElement payload, Func<string, Func<FrameInputHold, JsonObject>, JsonObject> withHold, CancellationToken cancel)
+        string fixtureInstance, JsonElement payload, Func<string, Func<FrameInputHold, JsonObject>, JsonObject> withHold, CancellationToken cancel)
     {
         var args = new Payload(payload, Job);
         var action = args.RequiredString("action");
@@ -46,6 +46,10 @@ internal static class AgentAcceptanceFixture
             "inspectLoft" when !string.IsNullOrWhiteSpace(feature) && sha256 is null => InspectLoft(app, hidden, path, feature, cancel),
             "inspectCoordinate" when !string.IsNullOrWhiteSpace(feature) && sha256 is null =>
                 InspectCoordinate(app, hidden, path, feature, cancel),
+            "reopenSavedAssembly" when feature is { Length: > 0 } && sha256 is { Length: 64 } && sha256.All(char.IsAsciiHexDigit) =>
+                withHold(path, hold => ReopenSavedAssembly(app, hidden, fixtureInstance, path, sha256, feature, hold, cancel)),
+            "closeSaveSetPart" when feature is null && sha256 is { Length: 64 } && sha256.All(char.IsAsciiHexDigit) =>
+                withHold(path, hold => CloseSaveSetPart(app, fixtureInstance, path, sha256, hold)),
             "closeSavedStudy" when feature is null && sha256 is { Length: 64 } && sha256.All(char.IsAsciiHexDigit) =>
                 withHold(path, hold => CloseSavedStudy(app, path, sha256, hold)),
             _ => throw new ArgumentException("Unknown Phase E acceptance fixture action or unexpected feature argument."),

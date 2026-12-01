@@ -110,10 +110,13 @@ internal sealed class FakeKnowledgeFeed : IAsyncDisposable
 
     /// <summary>Starts a feed on a free port.</summary>
     /// <returns>The feed.</returns>
-    public static FakeKnowledgeFeed Start() => new();
+    public static FakeKnowledgeFeed Start(string? githubRepository = null) => new() { GitHubRepository = githubRepository };
 
     /// <summary>The feed's URL, <c>http://localhost:&lt;port&gt;/</c>.</summary>
     public Uri Url { get; }
+
+    /// <summary>Optional GitHub repository identity for extension release fixtures.</summary>
+    public string? GitHubRepository { get; init; }
 
     /// <summary>The URL as <c>--test-knowledge-feed</c> takes it.</summary>
     public string Argument => Url.GetLeftPart(UriPartial.Authority);
@@ -266,7 +269,8 @@ internal sealed class FakeKnowledgeFeed : IAsyncDisposable
             if (_redirects.TryGetValue(path, out var location))
                 return (302, [], [("Location", location)], null);
         }
-        if (path == "/releases/latest")
+        if (path == "/releases/latest" || (GitHubRepository is not null && Latest is { } current &&
+            path == $"/releases/tags/{current.Tag}"))
         {
             if (Latest is not { } latest)
                 return (404, "{\"message\":\"Not Found\"}"u8.ToArray(), [], null);
@@ -288,6 +292,7 @@ internal sealed class FakeKnowledgeFeed : IAsyncDisposable
     private byte[] LatestJson(FeedRelease release) => Encoding.UTF8.GetBytes(new JsonObject
     {
         ["tag_name"] = release.Tag,
+        ["html_url"] = GitHubRepository is null ? null : $"https://github.com/{GitHubRepository}/releases/tag/{release.Tag}",
         ["name"] = release.Tag,
         ["body"] = release.Notes,
         ["published_at"] = release.PublishedAt,
@@ -297,7 +302,8 @@ internal sealed class FakeKnowledgeFeed : IAsyncDisposable
             ["state"] = a.State,
             ["size"] = a.Bytes.Length,
             ["digest"] = a.StatedDigest,
-            ["browser_download_url"] = new Uri(Url, DownloadPath(release.Tag, a.Name).TrimStart('/')).ToString(),
+            ["browser_download_url"] = GitHubRepository is null ? new Uri(Url, DownloadPath(release.Tag, a.Name).TrimStart('/')).ToString() :
+                $"https://github.com/{GitHubRepository}{DownloadPath(release.Tag, a.Name)}",
         })]),
     }.ToJsonString());
 

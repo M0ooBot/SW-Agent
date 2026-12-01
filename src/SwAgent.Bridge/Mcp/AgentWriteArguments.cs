@@ -34,15 +34,15 @@ internal sealed record AgentWriteArguments(string Code, string Purpose, string E
         if (create is not null && configuration != "restore")
             throw new ArgumentException("New documents inherit their active configuration from the approved template.");
         var folder = args.String("outputFolder") is { } output ? PathTranslator.ToWindows(output, caller) : null;
-        if (create is not null && (effect != "edits-open-document" || folder is not null || targets.Length != 0))
-            throw new ArgumentException("New document creation requires edits-open-document, with no existing targets or output folder.");
+        if (create is not null && (effect != "edits-open-document" || folder is not null || create != "assembly" && targets.Length != 0))
+            throw new ArgumentException("New document creation requires edits-open-document and no output folder. Only assembly creation accepts saved part targets.");
         if (create is null && targets.Length == 0)
             throw new ArgumentException("This write requires explicit targets.");
         if (effect == "writes-new-files" ? folder is null : folder is not null)
             throw new ArgumentException("Declare outputFolder for writes-new-files and omit it for in-place or in-memory edits.");
         var expectedState = args.String("expectedState");
         if (expectedState is not null &&
-            (targets.Length != 1 || string.IsNullOrWhiteSpace(expectedState) || expectedState.Any(char.IsControl)))
+            (create is not null || targets.Length != 1 || string.IsNullOrWhiteSpace(expectedState) || expectedState.Any(char.IsControl)))
             throw new ArgumentException("expectedState requires one explicit live target and a nonblank observation token.");
 
         var parameters = new JsonObject();
@@ -65,7 +65,7 @@ internal sealed record AgentWriteArguments(string Code, string Purpose, string E
                 _ => throw new ArgumentException($"Parameter '{field.Name}' must be a string, boolean, finite number, string array, or null."),
             });
         }
-        if (create == "part")
+        if (effect == "edits-open-document")
             _ = AgentWriteRequest.DeclaresInputDimensionToggle(parameters);
         return new(code, purpose, effect, targets, folder, parameters, create, configuration,
             args.String("recoveryPolicy")!, args.Int("timeoutMinutes", 10), expectedState);

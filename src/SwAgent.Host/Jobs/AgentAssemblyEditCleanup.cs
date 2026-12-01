@@ -1,0 +1,350 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using SolidWorks.Interop.sldworks;
+using SwAgent.Core;
+using SwAgent.Core.Ipc;
+using SwAgent.Core.Paths;
+using SwAgent.Host.Documents;
+using SwAgent.Win32.Files;
+
+namespace SwAgent.Host.Jobs;
+
+internal static class AgentAssemblyEditCleanup
+{
+    private static JsonSerializerOptions Wire => AgentWritePreflight.Wire;
+
+    internal sealed record Receipt(InstanceRef Instance, string Owner, string WorkerGeneration, AgentDocumentArtifact Artifact,
+        WriteFileState? Disk, AssemblyObjectSet Created, double Tolerance);
+
+    internal static AgentDocumentArtifact? Retain(string root, string changeId, string owner, InstanceRef instance,
+        string workerGeneration, AgentDocumentState document, WriteFileState? disk, AssemblyObjectSet created, double tolerance)
+    {
+        if (created.Components.Length + created.Mates.Length == 0)
+            return null;
+        var artifact = new AgentDocumentArtifact("artifact:" + Guid.NewGuid().ToString("N"), changeId, document);
+        var receipt = new Receipt(instance, owner, workerGeneration, artifact, disk, created, tolerance);
+        AtomicFile.Write(Path.Combine(root, AgentDocumentTools.AssemblyEditReceiptName), JsonSerializer.SerializeToUtf8Bytes(receipt, Wire), flushToDisk: true);
+        return artifact;
+    }
+
+    internal static bool HasReceipt(DataRoot data, AgentCleanupRequest request) =>
+        File.Exists(Path.Combine(data.BackupsDir, request.PriorChangeId, AgentDocumentTools.AssemblyEditReceiptName));
+
+    internal static AgentCleanupPlan Inspect(ISldWorks app, DataRoot data, AgentCleanupRequest request,
+        string? workerGeneration, CancellationToken cancel)
+    {
+        var (receipt, hash) = Read(data, request);
+        using var document = Resolve(app, receipt, workerGeneration, request.AssemblyLifetime);
+        var baseline = AgentAssemblySnapshot.Read(document.Model, cancel);
+        var selection = PlanRemovals(document.Model, baseline, receipt);
+        if (selection.Mates.Length == 0 && selection.Components.Length == 0)
+            throw new IOException("No created assembly object could be safely removed. Retained: " + string.Join("; ", selection.Retained));
+        return new(request, receipt.Artifact with { Document = document.State }, AssemblyEditEvidence:
+            JsonSerializer.SerializeToNode(new { hash, selection }, Wire)!.AsObject());
+    }
+
+    internal static JsonObject Cleanup(ISldWorks app, DataRoot data, AgentCleanupActRequest act, string root,
+        HiddenDoc<ModelDoc2> hidden, Func<bool> isHolding, Action<ChangeBoundary> boundary, Action<JobFinding> report,
+        string? workerGeneration,
+        CancellationToken cancel)
+    {
+        var request = act.Plan.Request;
+        var (receipt, _) = Read(data, request);
+        if (receipt.Owner != act.OwnerSessionId)
+            throw new IOException("The cleanup requester does not own the recorded live assembly change.");
+        RequirePlan();
+        using var document = Resolve(app, receipt, workerGeneration, request.AssemblyLifetime);
+        using var ui = new UiDocumentScope();
+        var target = ui.Identify(document.Model);
+        if (ui.Active(app) != target)
+            throw new IOException("Activate the exact original assembly before removing created objects.");
+        var baseline = AgentAssemblySnapshot.Read(document.Model, cancel);
+        var eligible = PlanRemovals(document.Model, baseline, receipt);
+        var inventory = ui.Inventory(app);
+        var session = ClosedStepAct.CaptureSession(app, ui, cancel);
+        if (session.Models[target.Identity].Selection.Picks.Count != 0)
+            throw new IOException("Clear the live target selection before cleanup. Its current objects were retained.");
+        var protectedPaths = baseline.Components.Where(item => !item.Virtual).Select(item => item.Path)
+            .Concat(inventory.Select(doc => doc.Path)).Where(path => path.Length != 0).Distinct(PathIdentity.Comparer).ToArray();
+        using var disk = protectedPaths.Length == 0 ? null : FileWriteObservation.Arm(protectedPaths, cancel);
+        disk?.CaptureBaseline(cancel);
+        var checkpoint = AgentAssemblyCheckpoint.Capture(app, document, baseline, root, hidden, RequireHold, receipt.Tolerance, cancel);
+        ClosedStepAct.RequireSession(app, ui, session, cancel);
+        report(new("checkpointRetained", checkpoint.CopyPath, checkpoint.CheckpointId));
+        RequirePlan();
+        boundary(ChangeBoundary.Acting);
+        var removed = new List<string>();
+        using var reads = new AssemblyReads();
+        var ext = reads.Keep(document.Model.Extension);
+        try
+        {
+            foreach (var item in eligible.Mates)
+            {
+                RequireHold();
+                var current = AgentAssemblySnapshot.Read(document.Model, cancel);
+                if (FindMate(ext, reads, item.Identity, current) is not { } mate ||
+                    !AgentAssemblySnapshot.SameMate(item, mate, extension: ext) ||
+                    AgentAssemblySnapshot.Resolve(ext, item.Identity, reads) is not Feature feature)
+                    throw new IOException($"The created mate '{item.Name}' changed during cleanup.");
+                if (NativeDependents(feature, reads).Length != 0)
+                    throw new IOException($"A native feature now depends on mate '{item.Name}'. It was retained.");
+                Delete(() => feature.Select2(false, 0), item.Name, item.Identity);
+            }
+            foreach (var item in eligible.Components)
+            {
+                RequireHold();
+                var current = AgentAssemblySnapshot.Read(document.Model, cancel);
+                if (FindComponent(ext, reads, item.Identity, current) is not { } occurrence ||
+                    !SameComponent(item, occurrence, receipt.Tolerance) || Referrers(current, occurrence.Name).Any() ||
+                    AgentAssemblySnapshot.Resolve(ext, item.Identity, reads) is not Component2 component)
+                    throw new IOException($"The created occurrence '{item.Name}' changed or is still referenced.");
+                var sources = NativeDependents(OccurrenceFeature(document.Model, component, reads), reads);
+                if (sources.Length != 0 || HasNativeMates(component, reads))
+                    throw new IOException($"Another native feature or mate now depends on occurrence '{item.Name}'. It was retained.");
+                Delete(() => component.Select4(false, null, false), item.Name, item.Identity);
+            }
+        }
+        finally
+        {
+            if (isHolding()) document.Model.ClearSelection2(true);
+            if (disk is not null)
+                LiveEditDiskVerification.RequireUnchanged([], disk.Verify(CancellationToken.None), report);
+        }
+
+        boundary(ChangeBoundary.Verifying);
+        if (!inventory.ToHashSet().SetEquals(ui.Inventory(app)))
+            throw new IOException("The open document inventory changed while removing assembly objects.");
+        var survivingSession = ClosedStepAct.CaptureSession(app, ui, cancel);
+        foreach (var (identity, original) in session.Models.Where(item => item.Key != target.Identity))
+        {
+            var current = survivingSession.Models[identity];
+            var bystander = original.Selection.Document;
+            using var live = AgentDocuments.Resolve(app, bystander.Path.Length == 0 ? "doc:" + bystander.Title : bystander.Path);
+            if (original.Visible != current.Visible || !original.State.SameAs(current.State) ||
+                !original.Selection.Matches(ui, current.Selection, live.Model))
+                throw new IOException($"Cleanup changed protected document '{bystander.Title}'.");
+        }
+        var after = AgentAssemblySnapshot.Read(document.Model, cancel);
+        var difference = baseline.Compare(document.Model, after, receipt.Tolerance);
+        if (difference.Created.Components.Length != 0 || difference.Created.Mates.Length != 0 ||
+            difference.ChangedComponents.Length != 0 || difference.ChangedMates.Length != 0 ||
+            difference.Moved.Length != 0 || difference.EquationsChanged || difference.FeaturesChanged is not null ||
+            difference.ConfigurationsChanged ||
+            !difference.Removed.Components.Select(item => item.Name).ToHashSet(StringComparer.Ordinal)
+                .SetEquals(eligible.Components.Select(item => item.Name)) ||
+            !difference.Removed.Mates.Select(item => item.Name).ToHashSet(StringComparer.Ordinal)
+                .SetEquals(eligible.Mates.Select(item => item.Name)))
+        {
+            report(new("assemblyCleanupDifference", document.State.Path, JsonSerializer.Serialize(difference, Wire)));
+            throw new IOException("Cleanup did not remove exactly the still-owned assembly objects without changing the survivors.");
+        }
+        return JsonSerializer.SerializeToNode(new
+        {
+            outcome = eligible.Retained.Length == 0 ? "success" : "partial",
+            stage = "verified",
+            actDispatched = true,
+            act.ChangeId,
+            act.PlanHash,
+            act.Plan.Route,
+            act.Plan.RecoveryGuarantee,
+            checkpointId = checkpoint.CheckpointId,
+            checkpoint,
+            artifacts = new[] { new { act.Plan.Artifact.ArtifactRef, disposition = eligible.Retained.Length == 0 ? "removed" : "partial" } },
+            removed,
+            retained = eligible.Retained,
+        }, Wire)!.AsObject();
+
+        void Delete(Func<bool> select, string name, string identity)
+        {
+            if (!SameEpoch(receipt.WorkerGeneration, workerGeneration))
+                RequireSavedLifetime(receipt, request.AssemblyLifetime);
+            RequireHold();
+            document.Model.ClearSelection2(true);
+            var selection = reads.Keep(document.Model.SelectionManager as SelectionMgr);
+            if (!select() || selection is null || selection.GetSelectedObjectCount2(-1) != 1 ||
+                reads.Keep(selection.GetSelectedObject6(1, -1)) is not { } item ||
+                !AgentAssemblySnapshot.SameIdentity(ext, identity, AgentAssemblySnapshot.Token(ext, item)))
+                throw new IOException($"SolidWorks did not select the approved assembly object '{name}'.");
+            RequireHold();
+            if (!SameEpoch(receipt.WorkerGeneration, workerGeneration))
+                RequireSavedLifetime(receipt, request.AssemblyLifetime);
+            RequireHold();
+            if (!ext.DeleteSelection2(0))
+                throw new IOException($"SolidWorks did not remove the approved assembly object '{name}'.");
+            removed.Add(name);
+            report(new("assemblyObjectRemoved", document.State.Path, name));
+        }
+
+        void RequireHold()
+        {
+            cancel.ThrowIfCancellationRequested();
+            if (!isHolding())
+                throw new IOException("SolidWorks input was released before assembly cleanup completed.");
+        }
+
+        void RequirePlan()
+        {
+            RequireHold();
+            if (!JsonNode.DeepEquals(JsonSerializer.SerializeToNode(Inspect(app, data, request, workerGeneration, cancel), Wire),
+                    JsonSerializer.SerializeToNode(act.Plan, Wire)))
+                throw new IOException("The approved assembly cleanup state changed.");
+        }
+    }
+
+    private static (Receipt Receipt, string Hash) Read(DataRoot data, AgentCleanupRequest request)
+    {
+        var path = Path.Combine(data.BackupsDir, request.PriorChangeId, AgentDocumentTools.AssemblyEditReceiptName);
+        byte[] bytes = File.ReadAllBytes(path);
+        var receipt = JsonSerializer.Deserialize<Receipt>(bytes, Wire)
+            ?? throw new IOException("The assembly edit cleanup receipt could not be read.");
+        if (receipt.Instance != request.Instance || receipt.Artifact.ChangeId != request.PriorChangeId ||
+            request.ArtifactRefs is not [var artifact] || artifact != receipt.Artifact.ArtifactRef)
+            throw new IOException("The cleanup scope does not match the recorded assembly edit.");
+        return (receipt, Convert.ToHexString(SHA256.HashData(bytes)));
+    }
+
+    private static AgentDocument Resolve(ISldWorks app, Receipt receipt, string? workerGeneration, AgentAssemblyLifetimeProof? lifetime)
+    {
+        var expected = receipt.Artifact.Document;
+        bool sameEpoch = SameEpoch(receipt.WorkerGeneration, workerGeneration);
+        if (!sameEpoch) RequireSavedLifetime(receipt, lifetime);
+        var live = AgentDocuments.Resolve(app, sameEpoch ? expected.DocumentRef : expected.Path);
+        if (live.Model is AssemblyDoc && live.State.Visible && !live.Model.IsOpenedReadOnly() &&
+            (!sameEpoch || live.State.DocumentRef == expected.DocumentRef) &&
+            PathIdentity.Comparer.Equals(live.State.Path, expected.Path) &&
+            live.State.Configuration == expected.Configuration && live.State.Stamp >= expected.Stamp &&
+            (expected.Path.Length == 0 || receipt.Disk == LivePartWritePreflight.ReadFile(live.State.Path)))
+            return live;
+        live.Dispose();
+        throw new IOException("The original assembly document and configuration could not be verified.");
+    }
+
+    internal static void RequireOriginalEpoch(string? recorded, string? current)
+    {
+        if (!SameEpoch(recorded, current))
+            throw new IOException("The original assembly lifetime cannot be verified across this worker change. All created objects were retained.");
+    }
+
+    private static bool SameEpoch(string? recorded, string? current) =>
+        !string.IsNullOrEmpty(recorded) && StringComparer.Ordinal.Equals(recorded, current);
+
+    private static void RequireSavedLifetime(Receipt receipt, AgentAssemblyLifetimeProof? lifetime)
+    {
+        var path = receipt.Artifact.Document.Path;
+        if (lifetime is null || receipt.Disk is null || string.IsNullOrWhiteSpace(path) ||
+            !SameEpoch(receipt.WorkerGeneration, lifetime.WorkerGeneration) ||
+            !PathIdentity.Comparer.Equals(path, lifetime.AssemblyPath))
+        {
+            RequireOriginalEpoch(receipt.WorkerGeneration, current: null);
+            return;
+        }
+        try
+        {
+            using var pin = AssemblyLockLifetime.Pin(path);
+            var id = pin.Identity;
+            if (new WriteFileIdentity(id.Volume, id.Low, id.High) == lifetime.LockIdentity && pin.IsCurrent()) return;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or ArgumentException)
+        {
+            throw new IOException("The original assembly lock lifetime is unavailable. All created objects were retained.", error);
+        }
+        throw new IOException("The original assembly lock lifetime ended. All created objects were retained.");
+    }
+
+    private sealed record Removals(AssemblyMate[] Mates, AssemblyOccurrence[] Components, string[] Retained);
+
+    private static Removals PlanRemovals(ModelDoc2 model, AgentAssemblySnapshot baseline, Receipt receipt)
+    {
+        using var reads = new AssemblyReads();
+        var ext = reads.Keep(model.Extension);
+        if (CleanupGraphBlocker(baseline) is { } reason)
+            return RetainAll(receipt, reason);
+        var mates = new List<AssemblyMate>();
+        var components = new List<AssemblyOccurrence>();
+        var retained = new List<string>();
+        foreach (var prior in receipt.Created.Mates)
+        {
+            var match = FindMate(ext, reads, prior.Identity, baseline);
+            if (match is not null && AgentAssemblySnapshot.SameMate(prior, match, extension: ext) &&
+                AgentAssemblySnapshot.Resolve(ext, prior.Identity, reads) is Feature feature &&
+                NativeDependents(feature, reads).Length == 0 && !ReferencesMate(baseline, match.Name))
+                mates.Add(match with { Identity = prior.Identity });
+            else
+                retained.Add(prior.Name + " (mate missing, changed or without verified endpoints)");
+        }
+        var removing = mates.Select(mate => mate.Name).ToHashSet(StringComparer.Ordinal);
+        foreach (var prior in receipt.Created.Components)
+        {
+            var match = FindComponent(ext, reads, prior.Identity, baseline);
+            if (match is not null && SameComponent(prior, match, receipt.Tolerance) &&
+                AgentAssemblySnapshot.Resolve(ext, prior.Identity, reads) is Component2 native &&
+                Referrers(baseline, match.Name).All(mate => removing.Contains(mate.Name)) &&
+                NativeDependents(OccurrenceFeature(model, native, reads), reads).All(feature => removing.Contains(feature.Name)) &&
+                !baseline.Components.Any(item => item.Name.StartsWith(match.Name + "/", StringComparison.Ordinal)))
+                components.Add(match with { Identity = prior.Identity });
+            else
+                retained.Add(prior.Name + " (occurrence missing, changed or still referenced)");
+        }
+        return new(mates.ToArray(), components.ToArray(), retained.ToArray());
+    }
+
+    internal static string? CleanupGraphBlocker(AgentAssemblySnapshot baseline)
+    {
+        if (baseline.Configurations is not [var configuration] || configuration != baseline.Configuration)
+            return "dependencies in the full assembly configuration set are unverified";
+        if (baseline.Features is not { } features || features.Any(feature =>
+            !AgentAssemblySnapshot.IsSupportedOrdinaryFeature(feature) || feature.Type is "ProfileFeature" or "3DProfileFeature"))
+            return "ordinary assembly features may use a created occurrence or mate";
+        if (baseline.EquationSettings is null || baseline.EquationSettings.LinkToFile)
+            return "equation dependencies could not be verified";
+        if (baseline.Components.Any(item => item.Virtual || item.Name.Contains('/') ||
+            !Path.IsPathFullyQualified(item.Path) || !ClosedStepPlan.IsPartLeaf(Path.GetFileName(item.Path)) ||
+            item.Suppression is not (2 or 3) || item.Transform is null))
+            return "the assembly contains an unresolved, nested, or virtual occurrence";
+        if (baseline.Mates.Any(mate => !AgentAssemblySnapshot.IsSupportedMate(mate)))
+            return "a native mate definition or endpoint is unsupported";
+        return null;
+    }
+
+    private static Removals RetainAll(Receipt receipt, string reason) => new([], [],
+        receipt.Created.Mates.Select(mate => mate.Name).Concat(receipt.Created.Components.Select(item => item.Name))
+            .Select(name => name + " (" + reason + ")").ToArray());
+
+    private static bool ReferencesMate(AgentAssemblySnapshot baseline, string name) =>
+        baseline.Equations.Any(equation => equation.Text.Contains("@" + name, StringComparison.OrdinalIgnoreCase));
+
+    private static Feature OccurrenceFeature(ModelDoc2 model, Component2 component, AssemblyReads reads) =>
+        reads.Keep(((AssemblyDoc)model).FeatureByName(component.Name2) as Feature) ??
+        throw new IOException($"The occurrence feature for '{component.Name2}' is unreadable.");
+
+    private static Feature[] NativeDependents(Feature feature, AssemblyReads reads)
+    {
+        var raw = AgentAssemblySnapshot.ReadNativeArray(feature.GetChildren(), $"dependents of '{feature.Name}'");
+        reads.KeepAll(raw);
+        if (raw.Length != feature.IGetChildCount() || raw.Any(item => item is not Feature))
+            throw new IOException($"The native dependency graph for '{feature.Name}' is incomplete.");
+        return raw.Cast<Feature>().ToArray();
+    }
+
+    private static bool HasNativeMates(Component2 component, AssemblyReads reads)
+    {
+        var raw = AgentAssemblySnapshot.ReadNativeArray(component.GetMates(), $"native mates of '{component.Name2}'");
+        reads.KeepAll(raw);
+        return raw.Length != 0;
+    }
+
+    private static IEnumerable<AssemblyMate> Referrers(AgentAssemblySnapshot baseline, string name) =>
+        baseline.Mates.Where(mate => mate.Endpoints.Any(endpoint => endpoint.Component == name));
+
+    private static AssemblyMate? FindMate(ModelDocExtension extension, AssemblyReads reads, string identity, AgentAssemblySnapshot state) =>
+        AgentAssemblySnapshot.Resolve(extension, identity, reads) is Feature feature
+            ? state.Mates.SingleOrDefault(item => item.Name == feature.Name) : null;
+
+    private static AssemblyOccurrence? FindComponent(ModelDocExtension extension, AssemblyReads reads, string identity, AgentAssemblySnapshot state) =>
+        AgentAssemblySnapshot.Resolve(extension, identity, reads) is Component2 component
+            ? state.Components.SingleOrDefault(item => item.Name == component.Name2) : null;
+
+    private static bool SameComponent(AssemblyOccurrence left, AssemblyOccurrence right, double tolerance) =>
+        AgentAssemblySnapshot.SameOccurrence(left, right) && AgentAssemblySnapshot.SameTransform(left.Transform, right.Transform, tolerance);
+}

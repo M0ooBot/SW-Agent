@@ -1,0 +1,86 @@
+using System.Text.Json;
+using SolidWorks.Interop.sldworks;
+using SolidWorks.Interop.swconst;
+using SwAgent.Core;
+using SwAgent.Core.Ipc;
+using SwAgent.Core.Paths;
+using SwAgent.Host.Documents;
+using SwAgent.Internal;
+using SwAgent.Win32.Files;
+
+namespace SwAgent.Host.Jobs;
+
+internal static class AgentAssemblyCheckpoint
+{
+    internal static AgentDocumentCheckpoint Capture(ISldWorks app, AgentDocument live, AgentAssemblySnapshot baseline,
+        string root, HiddenDoc<ModelDoc2> hidden, Action requireHold, double tolerance, CancellationToken cancel)
+    {
+        string id = "checkpoint-" + Guid.NewGuid().ToString("N");
+        string directory = Path.Combine(root, id);
+        Directory.CreateDirectory(directory);
+        string path = Path.Combine(directory, id + ".sldasm");
+        if (Path.Exists(path))
+            throw new IOException("The private assembly checkpoint destination is occupied.");
+        var source = live.State;
+        var original = source.Path.Length == 0 ? null : LivePartWritePreflight.ReadFile(source.Path);
+        var assemblyFeatures = Features(live.Model, cancel);
+        requireHold();
+        var extension = live.Model.Extension;
+        try
+        {
+            const swSaveAsOptions_e options = swSaveAsOptions_e.swSaveAsOptions_Copy | swSaveAsOptions_e.swSaveAsOptions_Silent;
+            int errors = 0, warnings = 0;
+            if (!extension.SaveAs3(path, 0, (int)options, null, null, ref errors, ref warnings) || errors != 0 || warnings != 0)
+                throw new IOException($"SolidWorks did not produce a clean native assembly copy ({errors}/{warnings}).");
+        }
+        finally { ComObjects.Release(extension); }
+        using (var file = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.Read))
+            file.Flush(flushToDisk: true);
+
+        using var storage = OutputDirectory.Pin(directory, FileObjectIdentity.ReadDirectory(directory));
+        using var pin = storage.OpenForBackup(Path.GetFileName(path));
+        var copy = new WriteFileState(StepOutputInventory.Wire(pin.State.Identity), pin.State.Length, pin.State.Sha256);
+        if (copy.Length == 0)
+            throw new IOException("SolidWorks produced an empty native assembly copy.");
+        var references = baseline.Components.Where(item => !item.Virtual).Select(item => item.Path).ToHashSet(PathIdentity.Comparer);
+        var retained = AgentDocuments.Inventory(app).Select(item => item.Path).Where(references.Contains).ToHashSet(PathIdentity.Comparer);
+        requireHold();
+        _ = hidden.With(path, model =>
+        {
+            var state = AgentAssemblySnapshot.Read(model, cancel);
+            if (!baseline.EquivalentCopy(state, tolerance) || !assemblyFeatures.SequenceEqual(Features(model, cancel)))
+                throw new IOException("The reopened assembly copy's native features, occurrences, mates, transforms or equations differ.");
+            return true;
+        }, cancel, allowedOpenWarnings: 0, retainedDependencies: retained, allowVisibleRetainedDependencies: true);
+
+        storage.RequireCurrent();
+        if (pin.ReadCurrentState() != pin.State || AgentDocuments.Observe(app, live.Model) != source ||
+            !baseline.Compare(live.Model, AgentAssemblySnapshot.Read(live.Model, cancel), tolerance).IsEmpty ||
+            (original is not null && LivePartWritePreflight.ReadFile(source.Path) != original) ||
+            LivePartWritePreflight.ReadFile(path) != copy)
+            throw new IOException("The source state or verified copy changed during assembly capture.");
+
+        var witness = new AgentDocumentCheckpoint(id, source, "manual-assembly-copy", path, copy.Sha256,
+            baseline.Fingerprint(), original,
+            ["native assembly features, occurrence paths and poses, mate features and equations matched the reopened copy",
+                "source identity, stamp, save flag and saved bytes matched"],
+            ["reopened in the source process with original dependency paths",
+                "loaded child geometry and unsaved component state are outside the checkpoint"]);
+        AtomicFile.Write(Path.Combine(directory, "checkpoint.json"),
+            JsonSerializer.SerializeToUtf8Bytes(witness, AgentWritePreflight.Wire), flushToDisk: true);
+        return witness;
+    }
+
+    internal static string[] Features(ModelDoc2 model, CancellationToken cancel)
+    {
+        using var reads = new AssemblyReads();
+        var names = new List<string>();
+        for (var feature = reads.Keep(model.FirstFeature() as Feature); feature is not null;
+             feature = reads.Keep(feature.GetNextFeature() as Feature))
+        {
+            cancel.ThrowIfCancellationRequested();
+            names.Add($"{feature.GetTypeName2()}:{feature.Name}:{feature.IsSuppressed()}");
+        }
+        return names.ToArray();
+    }
+}

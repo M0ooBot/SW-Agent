@@ -15,7 +15,9 @@ namespace SwAgent.Bridge.Mcp;
 /// <param name="dispatcher">Answers tool calls.</param>
 /// <param name="version">The bridge's version, for <c>serverInfo</c>.</param>
 /// <param name="grants">Controls availability of the service grant tool.</param>
-internal sealed class McpSessionHost(ToolCatalog catalog, ToolDispatcher dispatcher, string version, ServiceGrants? grants = null)
+/// <param name="extensions">Session-local extension discovery and notifications.</param>
+internal sealed class McpSessionHost(ToolCatalog catalog, ToolDispatcher dispatcher, string version, ServiceGrants? grants = null,
+    ExtensionCatalog? extensions = null)
 {
     /// <summary>The server name in <c>serverInfo</c>.</summary>
     public const string ServerName = "sw-agent";
@@ -51,7 +53,11 @@ internal sealed class McpSessionHost(ToolCatalog catalog, ToolDispatcher dispatc
             },
             Handlers = new McpServerHandlers
             {
-                ListToolsHandler = (_, _) => ValueTask.FromResult(catalog.ListFor(grants?.DeveloperEnabled == true)),
+                ListToolsHandler = (_, _) =>
+                {
+                    var shared = catalog.ListFor(grants?.DeveloperEnabled == true);
+                    return ValueTask.FromResult(extensions?.ListFor(shared, session.SessionId) ?? shared);
+                },
                 // SPEC/02 §10.6: progress only for a call that carries _meta.progressToken.
                 CallToolHandler = async (request, ct) =>
                 {
@@ -73,6 +79,7 @@ internal sealed class McpSessionHost(ToolCatalog catalog, ToolDispatcher dispatc
                 void ToolsChanged() => notifications.Writer.TryWrite(true);
                 if (grants is not null)
                     grants.ToolListChanged += ToolsChanged;
+                using var extensionConnection = extensions?.Connect(session.SessionId, ToolsChanged);
                 var notify = NotifyToolChangesAsync(server, notifications.Reader, end.Token);
                 try
                 {

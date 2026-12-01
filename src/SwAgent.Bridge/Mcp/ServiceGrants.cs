@@ -64,10 +64,18 @@ internal sealed class ServiceGrants(TimeProvider time)
         }
     }
 
-    internal string Inject(AgentSession session, string service, string effects, DateTimeOffset expiry, Guid connection)
+    internal string Inject(AgentSession session, string service, string effects, DateTimeOffset expiry, Guid connection,
+        Action<RoutedServiceJob>? track = null)
     {
         lock (_gate)
-            return Mint(session, service, effects, expiry, connection);
+            return Mint(session, service, effects, expiry, connection, track);
+    }
+
+    internal void Track(string token, RoutedServiceJob job)
+    {
+        lock (_gate)
+            if (_grants.TryGetValue(token, out var grant))
+                grant.Track?.Invoke(job);
     }
 
 #if DEBUG
@@ -85,7 +93,10 @@ internal sealed class ServiceGrants(TimeProvider time)
     {
         lock (_gate)
             if (_grants.TryGetValue(token, out var grant))
+            {
                 grant.Revoked = true;
+                grant.Track = null;
+            }
     }
 
     internal void RevokeSession(string sessionId)
@@ -95,7 +106,8 @@ internal sealed class ServiceGrants(TimeProvider time)
                 grant.Revoked = true;
     }
 
-    internal (AgentSession? Session, ToolResult? Error) Authorize(string token, string service, string owner, Guid connection, string effects)
+    internal (AgentSession? Session, ToolResult? Error) Authorize(string token, string service, string owner, Guid connection,
+        string effects, bool requireRouted = false)
     {
         lock (_gate)
         {
@@ -103,6 +115,8 @@ internal sealed class ServiceGrants(TimeProvider time)
                 return Refused("The grant is unknown. Grants do not outlive the bridge. Request a new grant.");
             if (grant.Service != service)
                 return Refused("The grant belongs to another service.");
+            if (requireRouted && grant.Track is null && !grant.Revoked)
+                return Refused("A launched extension needs the grant injected for its routed tool call.");
             if (grant.Connection is { } bound && bound != connection)
                 return Refused("The grant is bound to another service connection.");
             if (grant.Owner is { } first && first != owner)
@@ -119,13 +133,14 @@ internal sealed class ServiceGrants(TimeProvider time)
         }
     }
 
-    private string Mint(AgentSession session, string service, string effects, DateTimeOffset expiry, Guid? connection)
+    private string Mint(AgentSession session, string service, string effects, DateTimeOffset expiry, Guid? connection,
+        Action<RoutedServiceJob>? track = null)
     {
         var now = time.GetUtcNow();
         foreach (var expired in _grants.Where(pair => pair.Value.Expiry < now.AddHours(-1)).Select(pair => pair.Key).ToArray())
             _grants.Remove(expired);
         var token = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
-        _grants.Add(token, new(session with { Initialized = null }, service, effects, expiry, connection));
+        _grants.Add(token, new(session with { Initialized = null }, service, effects, expiry, connection) { Track = track });
         return token;
     }
 
@@ -138,13 +153,20 @@ internal sealed class ServiceGrants(TimeProvider time)
     {
         internal string? Owner { get; set; }
         internal bool Revoked { get; set; }
+        internal Action<RoutedServiceJob>? Track { get; set; }
     }
 }
 
-internal sealed record ServiceDispatch(JobId JobId, string? ChangeId, string Name, string? SessionId, CallerInfo SessionCaller, Action<Job> Track)
+internal sealed record RoutedServiceJob(Func<ClientJobReceipt?> Poll, Func<ToolResult> Cancel);
+
+internal sealed record ServiceDispatch(JobId JobId, string? ChangeId, string Name, string? SessionId, CallerInfo SessionCaller,
+    Action<Job> Track, CancellationToken Cancellation = default)
 {
+    internal string? Extension { get; init; }
+
     internal ServiceJobAttribution Attribution => new(Name, SessionId, null, JobId.Value)
     {
         SessionOwned = SessionId is not null,
+        Extension = Extension,
     };
 }

@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
+using SwAgent.Core.Extensions;
 
 namespace SwAgent.Core.Ipc;
 
@@ -11,7 +12,10 @@ public sealed record AgentWriteRequest(InstanceRef Instance, string Code, string
     [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? NewDocument,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? ActiveConfiguration, string RecoveryPolicy,
     string Purpose, string WorkerGeneration,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ExpectedState = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ExpectedState = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ExtensionInvocation? Extension = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ExtensionBinding = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? OwnerSessionId = null)
 {
     /// <summary>Worker handshake capability.</summary>
     public const string Capability = "agent-directed-writes-v1";
@@ -22,17 +26,17 @@ public sealed record AgentWriteRequest(InstanceRef Instance, string Code, string
     /// <summary>Private preflight worker tool.</summary>
     public const string Tool = "agent_write_preflight";
 
-    /// <summary>The application toggle available to isolated part creation.</summary>
+    /// <summary>The application toggle available to an in-memory edit.</summary>
     public const string InputDimensionToggle = "swInputDimValOnCreate";
 
-    /// <summary>Validates the isolated creation declaration and reports whether the input dimension toggle is granted.</summary>
+    /// <summary>Validates the in-memory edit declaration and reports whether the input dimension toggle is granted.</summary>
     public static bool DeclaresInputDimensionToggle(JsonObject parameters)
     {
         if (!parameters.TryGetPropertyValue("preferences", out var declaration))
             return false;
         if (declaration is not JsonArray names || names.Any(name =>
                 name is not JsonValue value || !value.TryGetValue<string>(out var text) || text != InputDimensionToggle))
-            throw new ArgumentException($"params.preferences must be a string array of supported toggle names. Isolated part creation supports {InputDimensionToggle}.");
+            throw new ArgumentException($"params.preferences must be a string array of supported toggle names. In-memory edits support {InputDimensionToggle}.");
         return names.Count != 0;
     }
 
@@ -45,8 +49,17 @@ public sealed record AgentWriteRequest(InstanceRef Instance, string Code, string
         var request = payload.Deserialize(IpcJsonContext.Default.AgentWriteRequest)
             ?? throw new ArgumentException("An agent write request is required.", nameof(payload));
         request.Validate();
+        if (request.ExtensionBinding is not null)
+            throw new ArgumentException("A preflight cannot supply an approved extension binding.");
+        request.Extension?.Validate();
+        if (request.Extension is not null && request.Code != ExtensionInvocation.SourceStub)
+            throw new ArgumentException("The extension preflight contains script source.");
         return request;
     }
+
+    /// <summary>Limits the returned plan to the immutable extension binding, omitting the potentially large job JSON.</summary>
+    public AgentWriteRequest ForPlan() => Extension is null ? this :
+        this with { Extension = null, ExtensionBinding = Extension.ApprovalBinding() };
 
     internal void Validate()
     {
@@ -61,7 +74,7 @@ public sealed record AgentWriteRequest(InstanceRef Instance, string Code, string
             ActiveConfiguration is { } configuration && (NewDocument is not null || configuration.Length > 512 ||
                 string.IsNullOrWhiteSpace(configuration) || configuration.Any(char.IsControl)))
             throw new ArgumentException("Invalid negotiated write scope, code, or recovery policy.");
-        if (NewDocument == "part")
+        if (Effect == "edits-open-document")
             _ = DeclaresInputDimensionToggle(Params);
     }
 }
@@ -77,10 +90,18 @@ public sealed record AgentWritePlan(AgentWriteRequest Request, string Route, str
     public const string ClosedEdit = "closed-native-edit";
     /// <summary>Live in-memory part edit.</summary>
     public const string LiveEdit = "live-edit";
+    /// <summary>Live in-memory assembly edit.</summary>
+    public const string LiveAssemblyEdit = "live-assembly-edit";
     /// <summary>Isolated untitled native part creation.</summary>
     public const string CreatePart = "isolated-part-creation";
+    /// <summary>Isolated untitled native assembly creation with saved part inputs.</summary>
+    public const string CreateAssembly = "isolated-assembly-creation";
+    /// <summary>Worker support for isolated assembly creation and reference-aware owned-document cleanup.</summary>
+    public const string CreateAssemblyCapability = "isolated-assembly-creation-v1";
     /// <summary>First save of a named untitled part.</summary>
     public const string FirstSave = "first-native-save";
+    /// <summary>First native save of an owned document set.</summary>
+    public const string FirstSaveSet = "first-native-save-set";
     /// <summary>Guarded STEP publication.</summary>
     public const string Export = "export";
     /// <summary>Save to the current native path of a live part.</summary>
@@ -107,7 +128,8 @@ public sealed record AgentWritePlan(AgentWriteRequest Request, string Route, str
 
 /// <summary>Dispatch for an exact approved agent write plan.</summary>
 public sealed record AgentWriteActRequest(string ChangeId, string OwnerSessionId, string Nonce,
-    string PlanHash, AgentWritePlan Plan)
+    string PlanHash, AgentWritePlan Plan,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ExtensionInvocation? Extension = null)
 {
     /// <summary>Private worker dispatch tool.</summary>
     public const string Tool = "agent_write_act";
@@ -123,6 +145,12 @@ public sealed record AgentWriteActRequest(string ChangeId, string OwnerSessionId
         var request = payload.Deserialize(IpcJsonContext.Default.AgentWriteActRequest)
             ?? throw new ArgumentException("An agent write dispatch is required.", nameof(payload));
         request.Plan.Request.Validate();
+        request.Extension?.Validate();
+        if (request.Plan.Request.Extension is not null ||
+            !string.Equals(request.Extension?.ApprovalBinding(), request.Plan.Request.ExtensionBinding, StringComparison.Ordinal))
+            throw new ArgumentException("The extension payload does not match the approved plan.", nameof(payload));
+        if (request.Plan.Request.OwnerSessionId is { } owner && owner != request.OwnerSessionId)
+            throw new ArgumentException("The owner does not match the approved plan.");
         if (!WriteActRequest.IsChangeId(request.ChangeId) || string.IsNullOrWhiteSpace(request.OwnerSessionId) ||
             !Guid.TryParseExact(request.Nonce, "N", out var nonce) || nonce == Guid.Empty ||
             !string.Equals(request.PlanHash, request.Plan.ComputeHash(), StringComparison.Ordinal))

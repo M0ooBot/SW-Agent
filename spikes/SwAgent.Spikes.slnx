@@ -16,4 +16,5 @@
   <Project Path="Spike07.Bridge/Spike07.Bridge.csproj" />
   <Project Path="Spike07.Shim/Spike07.Shim.csproj" />
   <Project Path="Spike08.WslPaths/Spike08.WslPaths.csproj" />
+  <Project Path="Spike09.Assembly/Spike09.Assembly.csproj" />
 </Solution>

@@ -17,4 +17,7 @@
   <PropertyGroup Condition="'$(Configuration)' == 'Debug' And '$(EnableHoldOffProbe)' == 'true' And '$(EnableOpenStepSp11Probe)' == 'true'">
     <DefineConstants>$(DefineConstants);OPEN_STEP_SP11_PROBE</DefineConstants>
   </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="SwAgent.Bridge" />
+  </ItemGroup>
 </Project>

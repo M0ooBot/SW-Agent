@@ -146,6 +146,9 @@ internal static class Program
 
     private static int Main(string[] args)
     {
+        if (args is ["--fake-extension", var mode])
+            return FakeExtension.Run(mode);
+
         string? pipe = null;
         string? starts = null;
         int? exit = null;

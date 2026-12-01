@@ -1,0 +1,104 @@
+{
+  "schema": 1,
+  "id": "echo",
+  "name": "Echo",
+  "version": "1.0.0",
+  "publisher": {
+    "name": "SW-Agent fixtures",
+    "github": ""
+  },
+  "description": "Verify the installed worker-library job path.",
+  "requires": {
+    "extensionApi": 1,
+    "swAgent": ">=0.1.0",
+    "kit": ">=0.9.0"
+  },
+  "verifiedOn": [
+    "32.5.0",
+    "34.1.1"
+  ],
+  "toolPrefix": "echo_",
+  "worker": {
+    "assembly": "worker/Echo.Worker.dll",
+    "entries": [
+      {
+        "name": "revision",
+        "type": "Echo.Revision",
+        "effects": [
+          "read-only"
+        ]
+      },
+      {
+        "name": "coords",
+        "type": "Echo.Coordinates",
+        "effects": [
+          "edits-open-document"
+        ],
+        "newDocument": [
+          "part"
+        ]
+      },
+      {
+        "name": "fail",
+        "type": "Echo.Fail",
+        "effects": [
+          "edits-open-document"
+        ],
+        "newDocument": [
+          "part"
+        ]
+      },
+      {
+        "name": "firstSave",
+        "type": "Echo.FirstSave",
+        "effects": [
+          "writes-new-files"
+        ]
+      },
+      {
+        "name": "throw",
+        "type": "Echo.ThrowingJob",
+        "effects": [
+          "read-only",
+          "writes-new-files"
+        ]
+      },
+      {
+        "name": "overflow",
+        "type": "Echo.Overflow",
+        "effects": [
+          "read-only"
+        ]
+      },
+      {
+        "name": "spin",
+        "type": "Echo.Spin",
+        "effects": [
+          "read-only"
+        ]
+      },
+      {
+        "name": "native",
+        "type": "Echo.Native",
+        "effects": [
+          "read-only"
+        ]
+      },
+      {
+        "name": "leak",
+        "type": "Echo.Leak",
+        "effects": [
+          "read-only"
+        ]
+      }
+    ]
+  },
+  "frontend": {
+    "command": [
+      "frontend/Echo.Frontend.exe"
+    ],
+    "service": "echo",
+    "startupSeconds": 10
+  },
+  "tools": "tools.json"
+}

@@ -54,6 +54,7 @@ internal sealed class TrayIcon : IDisposable
     private readonly ToolStripMenuItem? _appCancel;
     private readonly string? _appActivationResult;
     private AppUpdateWindow? _updateWindow;
+    private ExtensionsWindow? _extensionsWindow;
 
     /// <summary>Shows the icon; call on the UI thread.</summary>
     /// <param name="host">The bridge.</param>
@@ -112,6 +113,7 @@ internal sealed class TrayIcon : IDisposable
             _appCancel = new ToolStripMenuItem("Cancel SW-Agent update", null, (_, _) => updater.Cancel());
             menu.Items.AddRange([_appStatus, _appCheck, _appOffer, _appCancel, new ToolStripSeparator()]);
         }
+        menu.Items.Add(new ToolStripMenuItem("Extensions…", null, (_, _) => OpenExtensions()));
         var developerExtensions = new ToolStripMenuItem("Developer extensions", null,
             (_, _) => _host.SetDeveloperExtensions(!_host.Grants.DeveloperEnabled));
         menu.Opening += (_, _) => developerExtensions.Checked = _host.Grants.DeveloperEnabled;
@@ -227,12 +229,26 @@ internal sealed class TrayIcon : IDisposable
         _host.QuitRequested -= OnQuitRequested;
         _host.Knowledge.Changed -= OnKnowledgeChanged;
         _host.Knowledge.Notice -= OnKnowledgeNotice;
+        _extensionsWindow?.Close();
         _waitingNotice.Stop();
         _recheck?.Stop();
         _releaseNotification?.Dismiss();
         _icon.Visible = false;
         _icon.Dispose();
         _image.Dispose();
+    }
+
+    private void OpenExtensions()
+    {
+        if (_extensionsWindow is { } existing)
+        {
+            existing.Activate();
+            return;
+        }
+        var window = new ExtensionsWindow(_host.ExtensionManagement);
+        _extensionsWindow = window;
+        window.Closed += (_, _) => _extensionsWindow = null;
+        window.Show();
     }
 
     private void OnChanged() => _dispatcher.BeginInvoke(Refresh);
@@ -287,7 +303,11 @@ internal sealed class TrayIcon : IDisposable
 
     private void OnQuitRequested(string _) => OnChanged();
 
-    private void OnNotice(string line) => _dispatcher.BeginInvoke(() => Notify(Fit(line, 250), ToolTipIcon.Info));
+    private void OnNotice(string line) => _dispatcher.BeginInvoke(() =>
+    {
+        Notify(Fit(line, 250), ToolTipIcon.Info);
+        _extensionsWindow?.Refresh();
+    });
 
     private void OnReadOnlyHandoff(JobFinding finding) => _dispatcher.BeginInvoke(() =>
         _notifications.Show("SolidWorks left the document read-only",

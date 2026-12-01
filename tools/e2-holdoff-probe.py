@@ -193,7 +193,7 @@ def open_shim(args, stack, instance, deadline, *, submission_only=False, caller=
                     raise RuntimeError(f"Shim {method} failed: {json.dumps(reply['error'])}")
                 return reply["result"]
 
-    def tool(name, *, deadline=None, **arguments):
+    def tool(name, /, *, deadline=None, **arguments):
         if deadline is None:
             deadline = monotonic() + 95
         while monotonic() < deadline:

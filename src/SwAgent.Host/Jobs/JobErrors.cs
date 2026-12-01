@@ -71,6 +71,7 @@ internal static class JobErrors
             return new(ErrorCode.SwRejected, $"SolidWorks kept refusing the call ({ComErrors.Hex(com.HResult)}); it may be busy, showing a dialog, or the user is in a command. Retry shortly.");
         return ex switch
         {
+            ExtensionExecutionException extension => new(ErrorCode.ExtensionFailed, extension.Message, extension.Result),
             UserBusyException or WritePreflight.BusyException => new(ErrorCode.UserBusy, ex.Message),
             HiddenOpenBusyException => new(ErrorCode.SwBusy, ex.Message),
             SolidWorksNotAttachedException => new(ErrorCode.SwNotRunning, ex.Message),

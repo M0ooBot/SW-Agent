@@ -43,7 +43,9 @@ internal enum WorkerEndKind
 /// <param name="Kind">How.</param>
 /// <param name="ExitCode">Its exit code, when known.</param>
 /// <param name="Reason">What happened, for the log.</param>
-internal sealed record WorkerEnd(WorkerEndKind Kind, int? ExitCode, string Reason)
+/// <param name="Pid">The worker process ID, when known.</param>
+/// <param name="SolidWorksExited">The exact SolidWorks generation also ended during the active job.</param>
+internal sealed record WorkerEnd(WorkerEndKind Kind, int? ExitCode, string Reason, int? Pid = null, bool SolidWorksExited = false)
 {
     /// <summary><c>STATUS_STACK_OVERFLOW</c>: a process that overflowed its stack ends with this code.</summary>
     public const int StackOverflowExitCode = unchecked((int)0xC00000FD);

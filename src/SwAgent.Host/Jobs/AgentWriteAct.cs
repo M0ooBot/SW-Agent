@@ -29,6 +29,10 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
         RequireHolding();
         Recheck();
         using var work = ClosedStepAct.NewBackupDirectory(data, request.ChangeId);
+        if (_plan.Route == AgentWritePlan.LiveAssemblyEdit)
+            return Complete(work, EditAssembly(work));
+        if (_plan.Route == AgentWritePlan.FirstSaveSet)
+            return Complete(work, FirstSaveSet(work));
         using var live = _plan.Document is null ? null :
             AgentDocuments.Resolve(_app, _plan.Document["documentRef"]!.GetValue<string>());
         using var ui = new UiDocumentScope();
@@ -36,6 +40,12 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
         var inventory = ui.Inventory(_app);
         var initialActive = ui.Active(_app);
         var session = ClosedStepAct.CaptureSession(_app, ui, cancel);
+        var createAssembly = _plan.Route == AgentWritePlan.CreateAssembly;
+        using var assemblyGuard = createAssembly ? AgentAssemblyCreate.Bystanders.Capture(_app, ui, cancel) : null;
+        var assemblyInputs = createAssembly ? AgentAssemblyCreate.Inputs(_plan) : [];
+        var openedInputs = new List<UiDocument>();
+        ClosedStepAct.SessionState? inputSession = null;
+        var presentedInputs = false;
         var protectedPaths = inventory.Where(document => document.Path.Length != 0 &&
             (_plan.Route != AgentWritePlan.LiveSave || document.Identity != targetIdentity))
             .Select(document => document.Path).Distinct(PathIdentity.Comparer).ToArray();
@@ -67,7 +77,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
         var parameters = Parameters(_plan);
         var reportBody = _plan.Route switch
         {
-            AgentWritePlan.CreatePart => Create(),
+            AgentWritePlan.CreatePart or AgentWritePlan.CreateAssembly => Create(),
             AgentWritePlan.LiveEdit => Edit(),
             AgentWritePlan.LiveSave => LiveSave(work, live!, checkpoint!, runtime, parameters, RequireBystanders),
             AgentWritePlan.FirstSave => FirstSave(work, live!, checkpoint!, runtime, parameters, RequireBystanders),
@@ -76,83 +86,217 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
             _ => throw new IOException("The negotiated write route is unavailable."),
         };
         RequireDiskUnchanged();
-        foreach (var property in reportBody)
-            _result[property.Key] = property.Value?.DeepClone();
-        _result["changeId"] = request.ChangeId;
-        _result["planHash"] = request.PlanHash;
-        _result["stage"] = "verified";
-        _result["route"] = _plan.Route;
-        _result["revision"] = _plan.Revision;
-        _result["recoveryPolicy"] = _plan.Request.RecoveryPolicy;
-        _result["recoveryGuarantee"] = _plan.RecoveryGuarantee;
-        _result["backupDir"] = work.Path;
-        return _result;
+        return Complete(work, reportBody);
 
         JsonObject Create()
         {
-            var template = _plan.Evidence["template"]!.GetValue<string>();
-            using var pinned = OutputDirectory.Pin(Path.GetDirectoryName(template)!,
-                FileObjectIdentity.ReadDirectory(Path.GetDirectoryName(template)!));
-            using var source = pinned.OpenForBackup(Path.GetFileName(template));
-            var expected = _plan.Evidence["templateState"]!.Deserialize<WriteFileState>(Wire);
-            var current = new WriteFileState(StepOutputInventory.Wire(source.State.Identity), source.State.Length, source.State.Sha256);
-            if (expected != current)
-                throw new IOException("The default part template changed before creation.");
-            Start();
-            var candidate = _app.NewDocument(template, 0, 0, 0);
+            var openedStates = new Dictionary<Guid, AgentDocumentState>();
+            UiDocument? retainedAssembly = null;
+            string? retainedArtifact = null;
             try
             {
-                if (candidate is not ModelDoc2 model || model is not PartDoc || !model.Visible ||
-                    ui.Identify(model) is not { Path.Length: 0 } created || inventory.Any(item => item.Identity == created.Identity))
-                    throw new IOException("SolidWorks did not establish a new visible, untitled part. Inspect the open documents.");
-                targetIdentity = created.Identity;
-                RequireBystanders();
-                if (ui.Active(_app) != created)
-                    throw new IOException("The new part is not the active window.");
-                var initial = AgentDocuments.Observe(_app, model);
-                var artifact = AgentDocuments.Own(_app, request.ChangeId, initial, () => hold.IsHolding, cancel);
-                ReportRetained(artifact, initial);
+                return CreateCore();
+            }
+            catch
+            {
+                if (createAssembly)
+                {
+                    ClosedStepAct.InspectFailedWrite("(component inputs)", () =>
+                        AgentAssemblyCreate.ReconcileFailedInputs(_app, ui, retainedAssembly, initialActive, openedInputs,
+                            openedStates, assemblyInputs, () => hold.IsHolding, report), report);
+                    if (retainedArtifact is not null && hold.IsHolding)
+                        ClosedStepAct.InspectFailedWrite("(component inputs)", () =>
+                        {
+                            var hiddenPaths = AgentDocuments.Inventory(_app).Where(item => !item.Visible && !item.Dirty)
+                                .Select(item => item.Path).ToHashSet(PathIdentity.Comparer);
+                            AgentDocuments.BindAssemblyInputs(_app, retainedArtifact,
+                                openedInputs.Where(input => hiddenPaths.Contains(input.Path)).Select(input => input.Path));
+                        }, report);
+                    if (openedInputs.Count == 0 && retainedAssembly is null)
+                        ClosedStepAct.InspectFailedWrite("(session)", VerifyUnchangedSession, report);
+                    ClosedStepAct.InspectFailedWrite("(saved files)", RequireDiskUnchanged, report);
+                }
+                throw;
+            }
+
+            JsonObject CreateCore()
+            {
+                var kind = createAssembly ? "assembly" : "part";
+                var type = (int)(createAssembly ? swDocumentTypes_e.swDocASSEMBLY : swDocumentTypes_e.swDocPART);
+                var template = _plan.Evidence["template"]!.GetValue<string>();
+                using var pinned = OutputDirectory.Pin(Path.GetDirectoryName(template)!,
+                    FileObjectIdentity.ReadDirectory(Path.GetDirectoryName(template)!));
+                using var source = pinned.OpenForBackup(Path.GetFileName(template));
+                var expected = _plan.Evidence["templateState"]!.Deserialize<WriteFileState>(Wire);
+                var current = new WriteFileState(StepOutputInventory.Wire(source.State.Identity), source.State.Length, source.State.Sha256);
+                if (expected != current)
+                    throw new IOException($"The default {kind} template changed before creation.");
+                Start();
+                foreach (var input in assemblyInputs.Where(input => input.Live is null))
+                {
+                    RequireHolding();
+                    try
+                    {
+                        AgentAssemblyCreate.OpenInput(_app, input, ui, openedInputs, report,
+                            (document, state) => openedStates.Add(document.Identity, state));
+                    }
+                    catch
+                    {
+                        if (!openedInputs.Any(document => PathIdentity.Comparer.Equals(document.Path, input.Path)))
+                            report(new("componentInputUnverified", input.Path, "SolidWorks did not return an exact opened input identity."));
+                        throw;
+                    }
+                    AgentAssemblyCreate.RequireInputDisk(input);
+                }
+                if (openedInputs.Count != 0)
+                {
+                    inputSession = ClosedStepAct.CaptureSession(_app, ui, cancel);
+                    RequireBystanders();
+                    RequireDiskUnchanged();
+                }
+                var approvedInputs = createAssembly
+                    ? ui.Inventory(_app).Where(item => assemblyInputs.Any(input => PathIdentity.Comparer.Equals(input.Path, item.Path)))
+                        .ToDictionary(item => item.Path, item => item.Identity, PathIdentity.Comparer)
+                    : null;
+                if (createAssembly && approvedInputs!.Count != assemblyInputs.Length)
+                    throw new IOException("The exact approved component inputs are unavailable.");
+                RequireHolding();
+                var candidate = _app.NewDocument(template, 0, 0, 0);
                 try
                 {
-                    _result["result"] = ExecuteCreation(runtime, model, parameters, ui, created);
-                    Verify();
-                    if (runtime.Denied)
-                        throw new IOException("The snippet attempted a Kit operation outside the isolated creation scope.");
-                    RequireBystanders();
-                    var currentState = AgentDocuments.Observe(_app, model);
-                    using var observed = AgentDocuments.Resolve(_app, currentState.DocumentRef);
-                    if (observed.State != currentState || currentState.DocumentRef != initial.DocumentRef ||
-                        currentState.Path.Length != 0 || !currentState.Visible || ui.Active(_app)?.Identity != created.Identity)
-                        throw new IOException("The created study was remapped, hidden, or replaced after execution.");
-                    artifact = AgentDocuments.Own(_app, request.ChangeId, currentState, () => hold.IsHolding, cancel);
-                    ReportRetained(artifact, currentState);
-                    return new JsonObject
+                    if (candidate is not ModelDoc2 model || model.GetType() != type || !model.Visible ||
+                        ui.Identify(model) is not { Path.Length: 0 } created || inventory.Any(item => item.Identity == created.Identity))
+                        throw new IOException($"SolidWorks did not establish a new visible, untitled {kind}. Inspect the open documents.");
+                    targetIdentity = created.Identity;
+                    if (createAssembly)
+                        retainedAssembly = created;
+                    var initial = AgentDocuments.Observe(_app, model);
+                    if (createAssembly && !AgentAssemblyCreate.HasSingleConfiguration(model, initial.Configuration))
                     {
-                        ["summary"] = "Created and verified an isolated untitled part.",
-                        ["document"] = JsonSerializer.SerializeToNode(currentState, Wire),
-                        ["artifacts"] = new JsonArray(JsonSerializer.SerializeToNode(new AgentDocumentArtifact(artifact,
-                            request.ChangeId, currentState), Wire)),
-                        ["verification"] = new JsonObject { ["bystandersPreserved"] = true, ["noNativeSave"] = true },
-                    };
-                }
-                catch
-                {
-                    // Refresh ownership to the exact surviving study state only while input was reserved.
-                    if (hold.IsHolding)
-                        ClosedStepAct.InspectFailedWrite(initial.Title, () =>
+                        try
                         {
-                            using var retained = AgentDocuments.Resolve(_app, initial.DocumentRef);
-                            if (retained.State.Path.Length == 0)
+                            AgentAssemblyCreate.CloseUntouchedUnsupportedTemplate(_app, ui, model, created, initial,
+                                RequireHolding, () =>
+                                {
+                                    RequireBystanders();
+                                    RequireDiskUnchanged();
+                                }, cancel);
+                        }
+                        catch
+                        {
+                            if (hold.IsHolding)
+                                ClosedStepAct.InspectFailedWrite(initial.Title, () =>
+                                {
+                                    using var exact = AgentDocuments.Resolve(_app, initial.DocumentRef);
+                                    if (exact.State.Path.Length == 0)
+                                    {
+                                        retainedArtifact = AgentDocuments.Own(_app, request.ChangeId, exact.State,
+                                            isHolding: () => hold.IsHolding, ownerSessionId: request.OwnerSessionId);
+                                        report(new("unsupportedTemplateRetained", initial.Title,
+                                            "The snippet did not run. Normal checkpoint cleanup requires a single assembly configuration."));
+                                    }
+                                }, report);
+                            report(new("unsupportedTemplateCloseUnverified", initial.Title,
+                                "The snippet did not run. Closure of the unsupported template's allocation could not be verified."));
+                            throw;
+                        }
+                        retainedAssembly = null;
+                        targetIdentity = null;
+                        report(new("unsupportedTemplateClosed", initial.Title, "Closed the untouched allocation before executing a snippet."));
+                        throw new IOException("The default assembly template has an unsupported configuration inventory. The untouched assembly was closed before the snippet ran.");
+                    }
+                    var artifact = AgentDocuments.Own(_app, request.ChangeId, initial, () => hold.IsHolding, request.OwnerSessionId, cancel);
+                    retainedArtifact = artifact;
+                    ReportRetained(artifact, initial);
+                    try
+                    {
+                        RequireBystanders();
+                        if (ui.Active(_app) != created)
+                            throw new IOException($"The new {kind} is not the active window.");
+                        if (createAssembly)
+                            AgentAssemblyCreate.RequireSingleConfiguration(model, initial.Configuration);
+                        using (var monitoredInputs = openedInputs.Count == 0 ? null :
+                            FileWriteObservation.Arm(openedInputs.Select(input => input.Path), cancel))
+                        {
+                            monitoredInputs?.CaptureBaseline(cancel);
+                            try { _result["result"] = ExecuteInMemoryEdit(runtime, model, parameters, ui, created); }
+                            finally
                             {
-                                var retainedRef = AgentDocuments.Own(_app, request.ChangeId, retained.State,
-                                    isHolding: () => hold.IsHolding);
-                                ReportRetained(retainedRef, retained.State);
+                                if (monitoredInputs is not null)
+                                    LiveEditDiskVerification.RequireUnchanged([], monitoredInputs.Verify(CancellationToken.None), report);
                             }
-                        }, report);
-                    throw;
+                        }
+                        Verify();
+                        if (runtime.Denied)
+                            throw new IOException("The snippet attempted a Kit operation outside the isolated creation scope.");
+                        RequireBystanders();
+                        if (createAssembly)
+                            AgentAssemblyCreate.RequireSingleConfiguration(model, initial.Configuration);
+                        if (createAssembly && AgentAssemblyCreate.ReadDeclaredOccurrences(model, assemblyInputs, ui, cancel, approvedInputs) is { } used &&
+                            openedInputs.Count != 0)
+                        {
+                            AgentAssemblyCreate.PresentInputs(_app, ui, created, openedInputs, used, RequireHolding, report);
+                            presentedInputs = true;
+                            RequireBystanders();
+                            if (!used.SetEquals(AgentAssemblyCreate.ReadDeclaredOccurrences(model, assemblyInputs, ui, cancel, approvedInputs)))
+                                throw new IOException("The assembly references changed while presenting its loaded part inputs.");
+                        }
+                        var currentState = AgentDocuments.Observe(_app, model);
+                        using var observed = AgentDocuments.Resolve(_app, currentState.DocumentRef);
+                        if (observed.State != currentState || currentState.DocumentRef != initial.DocumentRef ||
+                            currentState.Path.Length != 0 || !currentState.Visible || ui.Active(_app)?.Identity != created.Identity)
+                            throw new IOException("The created study was remapped, hidden, or replaced after execution.");
+                        artifact = AgentDocuments.Own(_app, request.ChangeId, currentState, () => hold.IsHolding, request.OwnerSessionId, cancel);
+                        ReportRetained(artifact, currentState);
+                        if (createAssembly && openedInputs.Count != 0)
+                            AgentDocuments.BindAssemblyInputs(_app, artifact, openedInputs.Select(item => item.Path));
+                        var result = new JsonObject
+                        {
+                            ["summary"] = $"Created and verified an isolated untitled {kind}.",
+                            ["document"] = JsonSerializer.SerializeToNode(currentState, Wire),
+                            ["artifacts"] = new JsonArray(JsonSerializer.SerializeToNode(new AgentDocumentArtifact(artifact,
+                                request.ChangeId, currentState), Wire)),
+                            ["verification"] = new JsonObject { ["bystandersPreserved"] = true, ["noNativeSave"] = true },
+                        };
+                        if (createAssembly)
+                        {
+                            result["openedComponentInputs"] = JsonSerializer.SerializeToNode(openedInputs.Select(input => input.Path), Wire);
+                            result["componentInputVerification"] = new JsonObject
+                            {
+                                ["comparedIdentityAndBytesAcrossNativeOpen"] = true,
+                                ["continuousDuringSnippet"] = true,
+                            };
+                        }
+                        return result;
+                    }
+                    catch
+                    {
+                        if (createAssembly)
+                        {
+                            ClosedStepAct.InspectFailedWrite("(session)", RequireBystanders, report);
+                            ClosedStepAct.InspectFailedWrite("(saved files)", RequireDiskUnchanged, report);
+                        }
+                        // Refresh ownership to the exact surviving study state only while input was reserved.
+                        if (hold.IsHolding)
+                            ClosedStepAct.InspectFailedWrite(initial.Title, () =>
+                            {
+                                using var retained = AgentDocuments.Resolve(_app, initial.DocumentRef);
+                                if (retained.State.Path.Length == 0)
+                                {
+                                    var retainedRef = AgentDocuments.Own(_app, request.ChangeId, retained.State,
+                                        isHolding: () => hold.IsHolding, ownerSessionId: request.OwnerSessionId);
+                                    retainedArtifact = retainedRef;
+                                    if (createAssembly)
+                                        retainedAssembly = ui.Identify(retained.Model);
+                                    ReportRetained(retainedRef, retained.State);
+                                }
+                            }, report);
+                        throw;
+                    }
                 }
+                finally { ComObjects.Release(candidate); }
+
             }
-            finally { ComObjects.Release(candidate); }
 
             void ReportRetained(string reference, AgentDocumentState state) =>
                 report(new("artifactRetained", reference, $"{state.DocumentRef} {state.Title} (stamp {state.Stamp}, dirty {state.Dirty})"));
@@ -161,7 +305,11 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
         JsonObject Edit()
         {
             Start();
-            try { _result["result"] = execute(runtime, live!.Model, parameters); }
+            try
+            {
+                var model = live!.Model;
+                _result["result"] = ExecuteInMemoryEdit(runtime, model, parameters, ui, ui.Identify(model));
+            }
             catch
             {
                 ClosedStepAct.InspectFailedWrite("(session)", RequireBystanders, report);
@@ -190,6 +338,8 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
         {
             if (disk is not null)
                 LiveEditDiskVerification.RequireUnchanged([], disk.Verify(CancellationToken.None), report);
+            foreach (var input in assemblyInputs)
+                AgentAssemblyCreate.RequireInputDisk(input);
             liveDiskBackup?.VerifyCopies();
         }
 
@@ -201,26 +351,46 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
 
         void RequireBystanders()
         {
+            assemblyGuard?.RequireUnchanged(_app, ui, CancellationToken.None);
             var after = ClosedStepAct.CaptureSession(_app, ui, CancellationToken.None);
             var current = ui.Inventory(_app).Where(document => document.Identity != targetIdentity).ToArray();
-            if (!inventory.Where(document => document.Identity != targetIdentity).ToHashSet().SetEquals(current) ||
+            if (!inventory.Where(document => document.Identity != targetIdentity).Concat(openedInputs).ToHashSet().SetEquals(current) ||
                 current.Any(document =>
-                    !session.Models[document.Identity].State.SameAs(after.Models[document.Identity].State) ||
-                    session.Models[document.Identity].Visible != after.Models[document.Identity].Visible ||
-                    session.Models[document.Identity].Selection != after.Models[document.Identity].Selection &&
+                    !Before(document).State.SameAs(after.Models[document.Identity].State) ||
+                    (Before(document).Visible && !(presentedInputs && openedInputs.Contains(document))) !=
+                        after.Models[document.Identity].Visible ||
+                    Before(document).Selection != after.Models[document.Identity].Selection &&
                     !SelectionMatches(document)))
                 throw new IOException("A pre-existing SolidWorks document changed during the negotiated write.");
+
+            ClosedStepAct.SessionModel Before(UiDocument document) =>
+                session.Models.GetValueOrDefault(document.Identity) ?? inputSession!.Models[document.Identity];
 
             bool SelectionMatches(UiDocument document)
             {
                 using var resolved = AgentDocuments.Resolve(_app, document.Path.Length == 0 ? "doc:" + document.Title : document.Path);
-                return session.Models[document.Identity].Selection.Matches(ui, after.Models[document.Identity].Selection, resolved.Model);
+                return Before(document).Selection.Matches(ui, after.Models[document.Identity].Selection, resolved.Model);
             }
         }
     }
 
-    private JsonNode? ExecuteCreation(Runtime runtime, ModelDoc2 model, ScriptParams parameters,
-        UiDocumentScope ui, UiDocument created)
+    private JsonObject Complete(OutputDirectory work, JsonObject reportBody)
+    {
+        foreach (var property in reportBody)
+            _result[property.Key] = property.Value?.DeepClone();
+        _result["changeId"] = request.ChangeId;
+        _result["planHash"] = request.PlanHash;
+        _result["stage"] = "verified";
+        _result["route"] = _plan.Route;
+        _result["revision"] = _plan.Revision;
+        _result["recoveryPolicy"] = _plan.Request.RecoveryPolicy;
+        _result["recoveryGuarantee"] = _plan.RecoveryGuarantee;
+        _result["backupDir"] = work.Path;
+        return _result;
+    }
+
+    private JsonNode? ExecuteInMemoryEdit(Runtime runtime, ModelDoc2 model, ScriptParams parameters,
+        UiDocumentScope ui, UiDocument target)
     {
         const int inputDimensionToggle = (int)swUserPreferenceToggle_e.swInputDimValOnCreate;
         var prefs = new JournaledPreferences(new SldWorksSettings(_app), journal);
@@ -229,7 +399,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
         {
             RequireHolding();
             if (type != PreferenceType.Toggle || id != inputDimensionToggle)
-                throw runtime.Reject($"Isolated part creation only supports the {AgentWriteRequest.InputDimensionToggle} toggle.");
+                throw runtime.Reject($"This edit only supports the {AgentWriteRequest.InputDimensionToggle} toggle.");
             if (!toggleGranted)
                 throw runtime.Reject($"{AgentWriteRequest.InputDimensionToggle} was not declared in params.preferences.");
             if (HasPendingToggle())
@@ -243,15 +413,15 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
         runtime.Batch = document =>
         {
             RequireHolding();
-            if (ui.Identify(document) != created)
+            if (ui.Identify(document) != target)
                 throw runtime.Reject("The batch requires the exact part supplied through ctx.Document.");
             if (batchStarted)
-                throw runtime.Reject("The created part supports one batch.");
+                throw runtime.Reject("The approved model supports one batch.");
             batchStarted = true;
-            batch = JournaledPartBatch.BeginCreatedPart(_app, model, created.Title, journal, RequireOwned, RequireHolding, issues =>
+            batch = JournaledPartBatch.BeginInMemoryEdit(_app, model, target.Title, journal, RequireOwned, RequireHolding, issues =>
             {
                 foreach (var issue in issues)
-                    report(new("rebuildWarning", created.Title, $"{issue.Feature} ({issue.Type}): {issue.Code}"));
+                    report(new("rebuildWarning", target.Title, $"{issue.Feature} ({issue.Type}): {issue.Code}"));
                 batchCompleted = true;
             }, cancel);
             return batch;
@@ -279,12 +449,12 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
 
         void RequireOwned()
         {
-            // Check the created window and its exact COM identity, including
+            // Check the approved window and its exact COM identity, including
             // while restoring after cancellation, when checking the cancellation token would skip cleanup.
             var matches = ui.Inventory(_app).Where(document =>
-                string.Equals(document.Title, created.Title, StringComparison.OrdinalIgnoreCase)).ToArray();
-            if (matches is not [var match] || match != created || !model.Visible)
-                throw runtime.Reject("The created part is no longer the exact visible untitled document owned by the batch.");
+                document.Identity == target.Identity).ToArray();
+            if (matches is not [var match] || match != target || !model.Visible)
+                throw runtime.Reject("The approved part is no longer the exact visible document held by this batch.");
         }
     }
 
@@ -335,7 +505,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
         using var json = JsonDocument.Parse(plan.Request.Params.ToJsonString());
         var parameters = new Dictionary<string, object?>(SnippetRequest.ParseParameters(json.RootElement), StringComparer.Ordinal)
         {
-            ["targets"] = Array.AsReadOnly(plan.Source is null ? plan.Request.Targets : [plan.Source]),
+            ["targets"] = Array.AsReadOnly(plan.Route == AgentWritePlan.LiveAssemblyEdit || plan.Source is null ? plan.Request.Targets : [plan.Source]),
         };
         if (plan.Destination is not null && plan.Request.OutputFolder is not null)
             parameters["output"] = Path.GetDirectoryName(plan.Destination)!;
@@ -343,15 +513,18 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
     }
 
     private sealed class Runtime(ISldWorks app, CallerContext caller, CancellationToken cancel)
-        : IAgentNativeSaveRuntime, IDocumentExportRuntime, IFirstSavePartRuntime, ILivePartSaveRuntime, IPreferenceRuntime,
-            IModelBatchRuntime
+        : IAgentNativeSaveRuntime, IDocumentExportRuntime, IFirstSavePartRuntime, IFirstSaveOwnedRuntime, ILivePartSaveRuntime, IPreferenceRuntime,
+            IModelBatchRuntime, IAssemblyScopeRuntime
     {
         internal Action<ModelDoc2>? SaveNative { get; set; }
         internal Action<SwPath, SwPath>? ExportPart { get; set; }
         internal Action<SwPath>? SaveLive { get; set; }
         internal Action<string, SwPath>? FirstSavePart { get; set; }
+        internal Action<string, SwPath>? SaveOwned { get; set; }
         internal Action<PreferenceType, int, JsonElement, Action>? Preference { get; set; }
         internal Func<ModelDoc2, IDisposable>? Batch { get; set; }
+        internal Func<ModelDoc2, IDisposable>? AssemblyRestoring { get; set; }
+        internal Action<ModelDoc2>? AssemblyMotion { get; set; }
         internal bool Denied { get; private set; }
         public ISldWorks App => app;
         public CallerContext Caller => caller;
@@ -362,6 +535,8 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
             (SaveNative ?? throw Reject("The route does not grant a staged native save."))(document);
         public void Export(SwPath source, SwPath destination) =>
             (ExportPart ?? throw Reject("The route does not grant STEP export."))(source, destination);
+        public void FirstSaveOwned(string documentRef, SwPath destination) =>
+            (SaveOwned ?? throw Reject("The route does not grant first save of an owned document set."))(documentRef, destination);
         public void FirstSaveOpenPart(string title, SwPath destination) =>
             (FirstSavePart ?? throw Reject("The route does not grant first native save."))(title, destination);
         public void SaveOpenPart(SwPath source) =>
@@ -370,6 +545,10 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
             (Preference ?? throw Reject("The route does not grant changes to application preferences."))(type, id, value, action);
         public IDisposable BeginBatch(ModelDoc2 document) =>
             (Batch ?? throw Reject("The route does not grant a model batch."))(document);
+        public IDisposable BeginRestoring(ModelDoc2 document) =>
+            (AssemblyRestoring ?? throw Reject("The route does not grant an assembly restoring scope."))(document);
+        public void ObserveMotion(ModelDoc2 document) =>
+            (AssemblyMotion ?? throw Reject("The route does not grant assembly motion observations."))(document);
         internal IOException Reject(string reason)
         {
             Denied = true;

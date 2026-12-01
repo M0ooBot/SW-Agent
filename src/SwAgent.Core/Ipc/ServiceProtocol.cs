@@ -9,8 +9,10 @@ namespace SwAgent.Core.Ipc;
 /// <param name="OwnerToken">A persistent, random 32-byte secret encoded as 64 hexadecimal characters.</param>
 /// <param name="Versions">The service protocol versions the client supports, independent of the agent pipe hello.</param>
 /// <param name="Operations">The exact, case-sensitive CAD operations the client wants to use.</param>
+/// <param name="LaunchToken">The ephemeral token supplied only to a bridge-launched extension.</param>
 public sealed record ServiceClientRegistration(
-    string Name, string OwnerToken, IReadOnlyList<int> Versions, IReadOnlyList<string> Operations)
+    string Name, string OwnerToken, IReadOnlyList<int> Versions, IReadOnlyList<string> Operations,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? LaunchToken = null)
 {
     internal void Validate()
     {
@@ -20,6 +22,8 @@ public sealed record ServiceClientRegistration(
         Wire.Require(Versions is { Count: > 0 and <= 16 } && Versions.All(version => version >= 1) &&
             Versions.Distinct().Count() == Versions.Count, "service registration: invalid versions.");
         Wire.Require(ServiceProtocol.ValidOperations(Operations), "service registration: invalid operations.");
+        Wire.Require(LaunchToken is null || LaunchToken is { Length: 64 } && LaunchToken.All(Uri.IsHexDigit),
+            "service registration: launchToken must encode 32 bytes as hexadecimal.");
     }
 
     /// <inheritdoc/>
@@ -50,6 +54,9 @@ public static class ServiceProtocol
 
     /// <summary>Submits a snippet through the same admission path as sw_run_snippet.</summary>
     public const string RunSnippet = "runSnippet";
+
+    /// <summary>Runs one installed extension entry using the service's delegated authority.</summary>
+    public const string RunExtensionJob = "runExtensionJob";
 
     /// <summary>Inspects a live document through sw_describe_document admission.</summary>
     public const string DescribeDocument = "describeDocument";

@@ -1,4 +1,6 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
+using SwAgent.Core.Extensions;
 using SwAgent.Core.Ipc;
 using Xunit;
 
@@ -32,6 +34,39 @@ public sealed class AgentWriteRequestTests
             (approved with { Plan = plan with { Request = parsed with { RecoveryPolicy = "verified-only" } } }).ToPayload()));
         Assert.Throws<ArgumentException>(() => AgentWriteActRequest.Parse(
             (approved with { Plan = plan with { Request = parsed with { Params = new JsonObject() } } }).ToPayload()));
+    }
+
+    [Fact]
+    public void Extension_plan_hash_binds_the_job_version_and_digest_and_refuses_a_changed_descriptor()
+    {
+        using var json = JsonDocument.Parse("""{"data": "Größe", "number":5}""");
+        var job = json.RootElement;
+        var invocation = new ExtensionInvocation("echo", "Echo", "1.0.0", null, "unknown", "coords", "Echo.Coordinates",
+            Path.GetFullPath("worker"), "Echo.dll", new() { ["Echo.dll"] = new string('a', 64) },
+            job, ExtensionInvocation.HashJob(job), [], true, []);
+        var request = new AgentWriteRequest(new InstanceRef(123, DateTimeOffset.UnixEpoch), ExtensionInvocation.SourceStub,
+            "edits-open-document", [], null, new JsonObject(), "part", null, "agent-managed",
+            "Create", "generation", Extension: invocation);
+        var parsed = AgentWriteRequest.Parse(request.ToPayload());
+        Assert.Equal(invocation.ApprovalBinding(), parsed.Extension!.ApprovalBinding());
+        var plan = new AgentWritePlan(parsed.ForPlan(), AgentWritePlan.CreatePart, "34.1.1", false,
+            "retain-artifacts", null, null, null, new JsonObject());
+        Assert.Null(plan.Request.Extension);
+        var act = new AgentWriteActRequest("c_00000000000000000000000001", "session", Guid.NewGuid().ToString("N"),
+            plan.ComputeHash(), plan, invocation);
+        Assert.Equal(act.PlanHash, AgentWriteActRequest.Parse(act.ToPayload()).Plan.ComputeHash());
+        var otherJob = JsonSerializer.SerializeToElement(new { data = 42 });
+        foreach (var changed in new[]
+        {
+            invocation with { Job = otherJob, JobHash = ExtensionInvocation.HashJob(otherJob) },
+            invocation with { Version = "2.0.0" },
+            invocation with { Digest = new string('b', 64), Development = false },
+        })
+        {
+            Assert.Throws<ArgumentException>(() => AgentWriteActRequest.Parse((act with { Extension = changed }).ToPayload()));
+            var changedPlan = plan with { Request = (request with { Extension = changed }).ForPlan() };
+            Assert.NotEqual(plan.ComputeHash(), changedPlan.ComputeHash());
+        }
     }
 
     [Theory]

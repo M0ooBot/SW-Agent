@@ -65,6 +65,8 @@ internal sealed class TimingLog(DataRoot dataRoot, IBridgeLog log)
                 ["client"] = service.Client, ["studyId"] = service.StudyId,
                 ["initiatingSessionId"] = service.InitiatingSessionId, ["jobId"] = service.JobId,
             };
+        if (record.Service?.Extension is { } extension)
+            line["service"]!["extension"] = extension;
         Append(record.Time, line);
     }
 

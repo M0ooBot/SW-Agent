@@ -1,4 +1,6 @@
 using System.Collections.Immutable;
+using SwAgent.Bridge.Mcp;
+using SwAgent.Core.Extensions;
 
 namespace SwAgent.Bridge.Jobs;
 
@@ -8,8 +10,25 @@ internal sealed record WriteApproval(string ChangeId, string Owner, string Calle
     string OutputFolder, string BackupDirectory, string PlanSha256, int PartCount = 0, string? LiveSourceToken = null)
 {
     internal string? QualificationNotice { get; init; }
+    internal string? ExtensionJobData { get; init; }
     internal bool LoadedParts { get; init; }
     internal string? UntitledDocumentKind { get; init; }
+    internal int FirstSaveDocumentCount { get; init; }
+
+    internal WriteApproval ForExtension(ExtensionInvocation extension, AgentSession session)
+    {
+        var attribution = extension.Development ? "development copy" : $"extension, published by {AgentSession.SafeLabel(extension.Publisher)}";
+        var client = string.IsNullOrWhiteSpace(session.McpClientName) ? session.DisplayClient :
+            $"{session.DisplayClient} · {AgentSession.SessionRef(session.SessionId)}";
+        return this with
+        {
+            Owner = $"{AgentSession.SafeLabel(extension.Name)} {extension.Version} ({attribution}) for {client}",
+            Code = string.Join('\n', [$"Entry · {extension.Entry}",
+                extension.Development ? "Runs a development copy" : $"Runs the installed library {extension.Digest![..12]}",
+                .. extension.Summary]),
+            ExtensionJobData = extension.Job.GetRawText(),
+        };
+    }
 
 #if DEBUG
     internal (Guid Nonce, SwAgent.Core.Ipc.InstanceRef Instance)? TestBinding { get; init; }

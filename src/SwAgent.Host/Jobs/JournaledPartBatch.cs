@@ -44,7 +44,7 @@ internal sealed class JournaledPartBatch : IDisposable
         Begin(new SldWorksSettings(app), journal, path, () => ReadIssues(part),
             part.EditRebuild3, requireOwned, completed, cancel, hasTreeWindow: part.Visible);
 
-    internal static JournaledPartBatch BeginCreatedPart(ISldWorks app, ModelDoc2 part, string title, WorkerJournal journal,
+    internal static JournaledPartBatch BeginInMemoryEdit(ISldWorks app, ModelDoc2 part, string title, WorkerJournal journal,
         Action requireOwned, Action requireHolding, Action<RebuildIssue[]> completed, CancellationToken cancel) =>
         Begin(new SldWorksSettings(app), journal, title, () => ReadIssues(part), () =>
         {
@@ -95,8 +95,8 @@ internal sealed class JournaledPartBatch : IDisposable
             SetCommand(true);
         }
 
-        // The title of an untitled created part cannot identify the same part after worker replacement.
-        // Only use durable application-wide settings for that scope.
+        // In-memory edits can target an untitled model. A title cannot identify it after worker
+        // replacement, so those scopes only journal the application-wide command setting.
         if (!suppressGraphics)
             return;
 

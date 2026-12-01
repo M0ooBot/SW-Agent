@@ -215,6 +215,18 @@ public static partial class Kit
             firstSave.FirstSaveOpenPart(untitledTitle, destination);
         }
 
+        /// <summary>Gives the next approved owned document in a first-save set its native file path.</summary>
+        public static void FirstSaveOwned(string documentRef, SwPath destination)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(documentRef);
+            ArgumentNullException.ThrowIfNull(destination);
+            var runtime = KitRuntime.Required;
+            runtime.Cancel.ThrowIfCancellationRequested();
+            if (runtime is not IFirstSaveOwnedRuntime save)
+                throw new InvalidOperationException("This job has no owned first-save grant.");
+            save.FirstSaveOwned(documentRef, destination);
+        }
+
         /// <summary>Stages a copy of the approved closed part in this SolidWorks writer's native version.</summary>
         public static void UpgradeClosedPart(SwPath source)
         {
@@ -414,7 +426,7 @@ public static partial class Kit
         return LiveEditRuntime().BeginBatch(document);
     }
 
-    /// <summary>Sets CommandInProgress temporarily and rebuilds the part supplied by isolated creation when the scope is disposed.</summary>
+    /// <summary>Sets CommandInProgress temporarily and rebuilds the part supplied by an in-memory edit when the scope is disposed.</summary>
     public static IDisposable Batch(ModelDoc2 document)
     {
         ArgumentNullException.ThrowIfNull(document);

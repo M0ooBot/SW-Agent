@@ -56,6 +56,7 @@ internal sealed class JobScheduler : IDisposable
     private bool _disposed;
 
     internal UpdateAdmission? UpdateAdmission { get; set; }
+    internal Func<Job, ToolResult?>? BeforeDispatch { get; set; }
 
     /// <summary>A scheduler over a worker port.</summary>
     /// <param name="port">The worker.</param>
@@ -87,6 +88,9 @@ internal sealed class JobScheduler : IDisposable
 
     public event Action<Job>? WorkerCompleted;
 
+    internal event Action<WorkerEnd, Job?, bool>? WorkerLost;
+
+
     /// <summary>A finished hidden-document handoff that left the document read-only.</summary>
     public event Action<JobFinding>? ReadOnlyHandoff;
 
@@ -98,6 +102,15 @@ internal sealed class JobScheduler : IDisposable
             lock (_gate)
                 return _running is null && _waiting.Count == 0;
         }
+    }
+
+    internal bool HasExtensionWork(string extension)
+    {
+        lock (_gate)
+            return Matches(_running) || _waiting.Any(Matches);
+
+        bool Matches(Job? job) => job is not null && JobResults.Extension(job) is { } metadata &&
+            metadata.GetProperty("id").GetString() == extension;
     }
 
     internal bool IsQuiescentForUpdate
@@ -357,6 +370,20 @@ internal sealed class JobScheduler : IDisposable
 
     private async Task SendAsync(Job job)
     {
+        if (BeforeDispatch?.Invoke(job) is { } refusal)
+        {
+            lock (_gate)
+            {
+                if (!ReferenceEquals(_running, job) || job.IsDone)
+                    return;
+                _running = null;
+                job.Complete(JobResults.WithExtension(job, refusal), null, _time.GetUtcNow());
+            }
+            RaiseChanged();
+            await Task.Yield(); // A run of queued refusals must not recurse through Pump synchronously.
+            Pump();
+            return;
+        }
         if (await _port.TrySendAsync(job.ToRunMessage(), job.MarkSendAttempted).ConfigureAwait(false))
             return;
         var requeued = false;
@@ -522,15 +549,19 @@ internal sealed class JobScheduler : IDisposable
     private void OnWorkerEnded(WorkerEnd end)
     {
         Job? job;
+        bool executing;
         lock (_gate)
         {
             job = _running;
+            executing = end.Kind == WorkerEndKind.DeadlineKill
+                ? job?.ExtensionDeadlineCharge == true
+                : job is { Stage: JobStage.Acting, IsHeld: false };
             _running = null;
             if (job is not null && !job.IsDone)
             {
                 if (job.IsVerifying)
                     job.AddFinding(new("comparisonInterrupted", "(session)", "The worker ended before confirming verification."));
-                job.Complete(JobResults.WithFindings(JobResults.FromWorkerEnd(job, end), job.Findings,
+                job.Complete(JobResults.WithFindings(JobResults.WithExtension(job, JobResults.FromWorkerEnd(job, end)), job.Findings,
                     job.Request.Caller, _drives), null, _time.GetUtcNow());
             }
             else
@@ -538,6 +569,7 @@ internal sealed class JobScheduler : IDisposable
                 job = null;
             }
         }
+        WorkerLost?.Invoke(end, job, executing);
         if (job is null)
             return;
         RaiseChanged();
@@ -609,6 +641,8 @@ internal sealed class JobScheduler : IDisposable
                     {
                         kill = true;
                         job.DeadlinePassed = true;
+                        job.ExtensionDeadlineCharge = job.Stage == JobStage.Acting && !hold.DialogSeen &&
+                            _port.Availability.What is not ("user_busy" or "user busy");
                         job.DeadlineWhat = what;
                         if (job.CancelReason == CancelReason.None)
                             job.CancelReason = CancelReason.Deadline;

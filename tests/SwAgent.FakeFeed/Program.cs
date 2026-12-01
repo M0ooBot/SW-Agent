@@ -1,6 +1,18 @@
 #if DEBUG
 using SwAgent.Tests.Shared;
 
+if (args is ["--extension", var repository, var tag, var packagePath])
+{
+    await using var extensionFeed = FakeKnowledgeFeed.Start(repository);
+    extensionFeed.Latest = new FeedRelease(tag, "Extension fixture",
+        [new FeedAsset(Path.GetFileName(packagePath), File.ReadAllBytes(packagePath))]);
+    Console.WriteLine(extensionFeed.Argument);
+    Console.WriteLine($"Release identity: https://github.com/{repository}/releases/tag/{tag}");
+    Console.WriteLine("Press Enter to stop.");
+    _ = await Console.In.ReadLineAsync();
+    return 0;
+}
+
 if (args.Length != 1)
 {
     Console.Error.WriteLine("Usage: SwAgent.FakeFeed <new folder for the pinned test zip>");

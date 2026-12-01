@@ -1,0 +1,106 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using SolidWorks.Interop.sldworks;
+using SwAgent.Core;
+using SwAgent.Core.Ipc;
+using SwAgent.Core.Paths;
+using SwAgent.Host.Connection;
+
+namespace SwAgent.Host.Jobs;
+
+internal sealed record AssemblyEditOptions(bool PreserveExisting, bool ExpectNoNetChange, bool DiscardUnsaved,
+    string[] MayChange, double TransformTolerance)
+{
+    internal static AssemblyEditOptions Read(JsonObject parameters)
+    {
+        var tolerance = AgentAssemblySnapshot.DefaultTolerance;
+        if (parameters.ContainsKey("transformTolerance") &&
+            (parameters["transformTolerance"] is not JsonValue number || !number.TryGetValue<double>(out tolerance) ||
+                !double.IsFinite(tolerance) || tolerance < 0))
+            throw new ArgumentException("params.transformTolerance must be a finite non-negative number.");
+        var mayChange = Array.Empty<string>();
+        if (parameters.ContainsKey("mayChange"))
+        {
+            if (parameters["mayChange"] is not JsonArray items || items.Any(item =>
+                    item is not JsonValue value || !value.TryGetValue<string>(out var token) || string.IsNullOrEmpty(token)))
+                throw new ArgumentException("params.mayChange must be an array of component identities.");
+            mayChange = items.Select(item => item!.GetValue<string>()).Distinct(StringComparer.Ordinal).ToArray();
+        }
+        return new(Boolean("preserveExisting"), Boolean("expectNoNetChange"), Boolean("discardUnsaved"), mayChange, tolerance);
+
+        bool Boolean(string name) => !parameters.ContainsKey(name) ? false :
+            parameters[name] is JsonValue value && value.TryGetValue<bool>(out var flag) ? flag :
+            throw new ArgumentException($"params.{name} must be a boolean.");
+    }
+}
+
+internal sealed record AssemblyEditFile(string Path, WriteFileState State);
+
+internal static class AgentAssemblyEditPreflight
+{
+    internal static AgentWritePlan Inspect(AgentWriteRequest request, AttachedInstance instance, DataRoot data,
+        AgentDocument resolved, CancellationToken cancel)
+    {
+        const string route = AgentWritePlan.LiveAssemblyEdit;
+        var app = (ISldWorks)instance.App;
+        string revision = app.RevisionNumber();
+        if (StepRevisionQualification.Refusal(revision, route) is { } refusal)
+            throw AgentWritePreflight.Block(route, refusal);
+        if (request.RecoveryPolicy != "agent-managed" || request.OutputFolder is not null)
+            throw AgentWritePreflight.Block(route, "Live assembly edits require agent-managed recovery and no output folder.");
+        if (resolved.Model is not AssemblyDoc || !resolved.State.Visible || resolved.Model.IsOpenedReadOnly() ||
+            string.IsNullOrEmpty(resolved.State.Configuration))
+            throw AgentWritePreflight.Block(route, "Supply an open, visible and writable native assembly.");
+        if (request.ActiveConfiguration is { } expected && expected != resolved.State.Configuration)
+            throw AgentWritePreflight.Block(route, "Activate the declared assembly configuration before submitting the edit.");
+        var privateRoot = WritePreflight.Resolve(data.Root);
+        if (resolved.State.Path.Length != 0 && WritePreflight.Contains(privateRoot, resolved.State.Path))
+            throw AgentWritePreflight.Block(route, "The target is inside private worker data.");
+        var options = AssemblyEditOptions.Read(request.Params);
+        var snapshot = AgentAssemblySnapshot.Read(resolved.Model, cancel);
+        if (snapshot.VerifiedStructureBlocker() is { } structuralReason)
+            throw AgentWritePreflight.Block(route, structuralReason);
+        var allowedMoves = new List<string>(options.MayChange.Length);
+        using (var reads = new AssemblyReads())
+        {
+            var extension = reads.Keep(resolved.Model.Extension);
+            foreach (var identity in options.MayChange)
+            {
+                var nativeToken = AssemblyObjectReference.Decode(identity, resolved.State.DocumentRef, "component");
+                if (AgentAssemblySnapshot.Resolve(extension, nativeToken, reads) is not Component2 native ||
+                    snapshot.Components.SingleOrDefault(component =>
+                        AgentAssemblySnapshot.SameIdentity(extension, component.Identity, nativeToken)) is not { } allowed ||
+                    allowed.Name != native.Name2)
+                    throw AgentWritePreflight.Block(route, "params.mayChange contains a component identity absent from the assembly.");
+                allowedMoves.Add(allowed.Identity);
+            }
+        }
+        var componentInputs = AgentAssemblyCreate.InspectInputs(request.Targets.Skip(1), instance, data, route, cancel);
+        var paths = snapshot.Components.Where(component => !component.Virtual).Select(component => component.Path)
+            .Append(resolved.State.Path).Concat(componentInputs.Select(input => input.Path))
+            .Where(path => path.Length != 0).Distinct(PathIdentity.Comparer).Order(PathIdentity.Comparer).ToArray();
+        var files = paths.Select(path =>
+        {
+            cancel.ThrowIfCancellationRequested();
+            return new AssemblyEditFile(path, LivePartWritePreflight.ReadFile(path));
+        }).ToArray();
+        var unprotected = snapshot.Components.Where(component => component.DocumentDirty == true)
+            .Select(component => component.Name).ToArray();
+
+        var wire = AgentWritePreflight.Wire;
+        var evidence = new JsonObject
+        {
+            ["assemblySnapshotSha256"] = snapshot.Fingerprint(),
+            ["assemblyAllowedMoves"] = JsonSerializer.SerializeToNode(allowedMoves, wire),
+            ["assemblyFiles"] = JsonSerializer.SerializeToNode(files, wire),
+            ["componentInputs"] = JsonSerializer.SerializeToNode(componentInputs, wire),
+            ["unprotected"] = JsonSerializer.SerializeToNode(unprotected, wire),
+        };
+        if (request.ExpectedState is not null)
+            evidence["observation"] = AgentDocuments.RequireMeasurement(app, resolved, request).ToJson();
+        if (options.DiscardUnsaved)
+            evidence["discardUnsaved"] = true;
+        return new(request, route, revision, options.DiscardUnsaved, "manual-assembly-copy",
+            resolved.State.Path, null, (JsonObject)JsonSerializer.SerializeToNode(resolved.State, wire)!, evidence);
+    }
+}

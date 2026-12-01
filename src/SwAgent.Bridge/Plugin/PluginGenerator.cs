@@ -92,7 +92,7 @@ internal sealed record PluginStamp(string Bridge, string? Package, string? Packa
 internal sealed partial class PluginGenerator
 {
     /// <summary>The generator's format number, in each side's stamp: bumped when the output changes for the same bridge and package.</summary>
-    public const int Format = 3;
+    public const int Format = 4;
 
     /// <summary>The stamp's file name in each side's folder.</summary>
     public const string StampFileName = ".sw-agent-generated.json";

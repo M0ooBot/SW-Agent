@@ -28,9 +28,13 @@ internal sealed partial class JobRunner
                     services.Send(new PhaseMessage(run.JobId, JobPhase.BackingUp));
                     return LiveStepInputHold.Run((ISldWorks)process.App, process.Pid, request.Plan.Artifact.Document.Title, run,
                         TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs) - total.Elapsed, services.Send, findings.Add,
-                        hold => AgentDocuments.Cleanup((ISldWorks)process.App, request,
+                        hold => request.Plan.AssemblyEditEvidence is not null
+                            ? AgentAssemblyEditCleanup.Cleanup((ISldWorks)process.App, services.DataRoot, request,
+                                Path.Combine(services.DataRoot.BackupsDir, request.ChangeId), CreateAgentCheckpointReader(process),
+                                () => hold.IsHolding, boundary, findings.Add, services.AgentWriteGeneration, cancel)
+                            : AgentDocuments.Cleanup((ISldWorks)process.App, request,
                             Path.Combine(services.DataRoot.BackupsDir, request.ChangeId), () => hold.IsHolding, boundary,
-                            CreateAgentCheckpointReader(process), cancel), services.ReleaseInput, cancel);
+                            CreateAgentCheckpointReader(process), cancel, findings.Add), services.ReleaseInput, cancel);
                 }, findings, cancel);
             }
 
@@ -44,7 +48,10 @@ internal sealed partial class JobRunner
                 if (request.Instance != attached)
                     return Outcome.Failed(new JobError(ErrorCode.SwLost, "The requested SolidWorks generation is stale. The artifact was retained."),
                         total.ElapsedMilliseconds);
-                return new Outcome(JsonSerializer.SerializeToNode(AgentDocuments.InspectCleanup(app, request, cancel), JsonSerializerOptions.Web),
+                var cleanup = AgentAssemblyEditCleanup.HasReceipt(services.DataRoot, request)
+                    ? AgentAssemblyEditCleanup.Inspect(app, services.DataRoot, request, services.AgentWriteGeneration, cancel)
+                    : AgentDocuments.InspectCleanup(app, request, cancel);
+                return new Outcome(JsonSerializer.SerializeToNode(cleanup, JsonSerializerOptions.Web),
                     null, total.ElapsedMilliseconds, 0, null);
             }
 

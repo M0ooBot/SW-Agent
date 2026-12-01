@@ -11,8 +11,8 @@ namespace SwAgent.Bridge.Mcp;
 /// <c>&lt;data root&gt;\tools.json</c> (SPEC/02 §11.4, DESIGN.md §5, §6.3): what the shim answers <c>initialize</c>
 /// and a bridge-less <c>tools/list</c> with. <c>{"schema": 1, "bridge": "&lt;version&gt;", "writtenAt": "…",
 /// "serverInfo": {…}, "instructions": "…", "tools": &lt;the whole tools/list result object&gt;}</c>: the shared catalog as the
-/// bridge serves it (never the Debug-only test tools), and no capabilities (the shim's are a constant).
-/// The bridge writes it at every start; <c>--write-tools-json &lt;file&gt;</c> writes it and exits, so the dev
+/// bridge serves it, plus the extension catalogue when enabled, and no capabilities (the shim's are a constant).
+/// The bridge writes it at start and whenever the extension catalogue changes; <c>--write-tools-json &lt;file&gt;</c> writes it and exits, so the dev
 /// install leaves one before the bridge ever ran. Written as a temp file and a move.
 /// </summary>
 internal static class ToolsJson
@@ -23,12 +23,16 @@ internal static class ToolsJson
     /// <summary>The file's content.</summary>
     /// <param name="bridgeVersion">The bridge's version (also <c>serverInfo.version</c>).</param>
     /// <param name="writtenAt">When.</param>
+    /// <param name="extensionTools">The four catalogue tools, when enabled.</param>
     /// <returns>Indented UTF-8 JSON.</returns>
-    public static byte[] Build(string bridgeVersion, DateTimeOffset writtenAt)
+    public static byte[] Build(string bridgeVersion, DateTimeOffset writtenAt, IReadOnlyList<Tool>? extensionTools = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(bridgeVersion);
         var options = McpJsonUtilities.DefaultOptions;
-        var tools = JsonSerializer.SerializeToElement(ToolCatalog.Shared().List, options.GetTypeInfo(typeof(ListToolsResult)));
+        var list = ToolCatalog.Shared().List;
+        if (extensionTools is { Count: > 0 })
+            list = new ListToolsResult { Tools = [.. list.Tools, .. extensionTools] };
+        var tools = JsonSerializer.SerializeToElement(list, options.GetTypeInfo(typeof(ListToolsResult)));
         var buffer = new ArrayBufferWriter<byte>();
         using (var w = new Utf8JsonWriter(buffer, new JsonWriterOptions { Indented = true, Encoder = options.Encoder }))
         {
@@ -52,8 +56,9 @@ internal static class ToolsJson
     /// <param name="path">The file.</param>
     /// <param name="bridgeVersion">The bridge's version.</param>
     /// <param name="writtenAt">When.</param>
+    /// <param name="extensionTools">The four catalogue tools, when enabled.</param>
     /// <exception cref="System.IO.IOException">It could not be written.</exception>
     /// <exception cref="UnauthorizedAccessException">It could not be written.</exception>
-    public static void Write(string path, string bridgeVersion, DateTimeOffset writtenAt) =>
-        AtomicFile.Write(path, Build(bridgeVersion, writtenAt));
+    public static void Write(string path, string bridgeVersion, DateTimeOffset writtenAt, IReadOnlyList<Tool>? extensionTools = null) =>
+        AtomicFile.Write(path, Build(bridgeVersion, writtenAt, extensionTools));
 }
