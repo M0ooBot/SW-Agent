@@ -105,9 +105,9 @@ public sealed class ExtensionRoutingTests
         using var temp = new TempFolder();
         Install(temp.Path);
         await using var router = CreateRouter(temp.Path, inline: TimeSpan.FromSeconds(10));
-        var failed = await router.CallAsync(Owner, "echo", failingTool, Empty, Ct);
+        var failed = await CallToCompletionAsync(router, failingTool, Empty);
         Assert.Equal(ErrorCode.ExtensionUnavailable, failed.Error);
-        var recovered = await router.CallAsync(Owner, "echo", "echo_path", JsonElement.Parse("""{"path":"/mnt/c/work"}"""), Ct);
+        var recovered = await CallToCompletionAsync(router, "echo_path", JsonElement.Parse("""{"path":"/mnt/c/work"}"""));
         Assert.True(recovered.Ok, recovered.ToJsonString());
         Assert.Equal(2, File.ReadAllLines(Marker(temp.Path, "starts")).Length);
     }
@@ -127,17 +127,18 @@ public sealed class ExtensionRoutingTests
     {
         using var temp = new TempFolder();
         Install(temp.Path);
-        await using var router = CreateRouter(temp.Path, inline: TimeSpan.FromSeconds(5));
+        // Force the pending path so the assertions run only after the route has completed.
+        await using var router = CreateRouter(temp.Path, inline: TimeSpan.Zero);
         var good = JsonElement.Parse("""{"path":"/mnt/c/work"}""");
         var bad = JsonElement.Parse("""{"path":"relative/work"}""");
         Assert.Null(await router.OpenAsync("echo", Ct));
-        Assert.Equal(ErrorCode.InvalidArgument, (await router.CallAsync(Owner, "echo", "echo_path", bad, Ct)).Error);
+        Assert.Equal(ErrorCode.InvalidArgument, (await CallToCompletionAsync(router, "echo_path", bad)).Error);
         Assert.Empty(router.ActiveCalls());
-        Assert.True((await router.CallAsync(Owner, "echo", "echo_path", good, Ct)).Ok);
+        Assert.True((await CallToCompletionAsync(router, "echo_path", good)).Ok);
         Assert.Single(File.ReadAllLines(Marker(temp.Path, "starts")));
-        Assert.Equal(ErrorCode.ExtensionUnavailable, (await router.CallAsync(Owner, "echo", "echo_bad_path", Empty, Ct)).Error);
+        Assert.Equal(ErrorCode.ExtensionUnavailable, (await CallToCompletionAsync(router, "echo_bad_path", Empty)).Error);
         Assert.Empty(router.ActiveCalls());
-        Assert.True((await router.CallAsync(Owner, "echo", "echo_path", good, Ct)).Ok);
+        Assert.True((await CallToCompletionAsync(router, "echo_path", good)).Ok);
         Assert.Equal(2, File.ReadAllLines(Marker(temp.Path, "starts")).Length);
         using var idle = await router.WaitForIdleAsync("echo", Ct).WaitAsync(TimeSpan.FromSeconds(5), Ct);
     }
@@ -395,7 +396,7 @@ public sealed class ExtensionRoutingTests
         var history = Path.Combine(temp.Path, "extensions", "faults.json");
         for (var failure = 1; failure <= 5; failure++)
         {
-            var stopped = await router.CallAsync(Owner, "echo", "echo_crash", Empty, Ct).WaitAsync(TimeSpan.FromSeconds(5), Ct);
+            var stopped = await CallToCompletionAsync(router, "echo_crash", Empty);
             Assert.Equal(ErrorCode.ExtensionUnavailable, stopped.Error);
             await FakeWorkers.Until(() => FrontendLosses() >= failure, TimeSpan.FromSeconds(5), "recorded front-end failure");
             clock.Advance(TimeSpan.FromSeconds(31));
@@ -406,11 +407,28 @@ public sealed class ExtensionRoutingTests
 
         int FrontendLosses()
         {
-            if (!File.Exists(history))
+            try
+            {
+                using var stream = new FileStream(history, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var document = JsonDocument.Parse(stream);
+                return document.RootElement.GetProperty("echo").GetProperty("frontendLosses").GetArrayLength();
+            }
+            catch (IOException)
+            {
+                // The producer atomically replaces this file. Retry while it is absent or briefly unavailable.
                 return 0;
-            using var document = JsonDocument.Parse(File.ReadAllBytes(history));
-            return document.RootElement.GetProperty("echo").GetProperty("frontendLosses").GetArrayLength();
+            }
         }
+    }
+
+    private static async Task<ToolResult> CallToCompletionAsync(ExtensionRouter router, string tool, JsonElement arguments)
+    {
+        var limit = TimeSpan.FromSeconds(30);
+        var result = await router.CallAsync(Owner, "echo", tool, arguments, Ct).WaitAsync(limit, Ct);
+        if (result.Has("pending"))
+            result = await router.PollAsync(Owner, AssertPending(result), limit, null, Ct).WaitAsync(limit, Ct);
+        Assert.False(result.Has("pending"), result.ToJsonString());
+        return result;
     }
 
     private static string AssertPending(ToolResult result)
