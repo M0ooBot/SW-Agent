@@ -3,9 +3,10 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import re
 from runpy import run_path
@@ -136,6 +137,39 @@ def kill_worker(args, checkpoint, bridge, instance):
     return dict(pid=int(worker_pid), startTicks=worker_ticks, bridgePid=bridge_pid, bridgeStarted=bridge["start"])
 
 
+@contextmanager
+def dimension_prompt_fixture(tool, read_settings, report, root, args):
+    original = report["fixtureOriginalSettings"] = read_settings()
+    require(original["command"] is False, "Start with CommandInProgress false.")
+
+    def set_prompt(enabled):
+        reply = tool("test_job", what="setDimensionFixturePreference", args={"value": enabled}, timeoutSeconds=15)
+        require(reply.get("ok") and reply["value"]["now"] is enabled, reply)
+
+    marker = root / "dimension-prompt-fixture.json"
+    if not original["preference"]:
+        report["fixturePreferenceRestoreMarker"] = str(marker)
+        with marker.open("x", encoding="utf-8") as output:
+            json.dump({"version": 1, "pid": args.pid, "startTicks": str(args.utc_start_ticks),
+                       "revision": args.revision, "preferenceId": original["preferenceId"],
+                       "original": original["preference"]}, output)
+            output.flush()
+            os.fsync(output.fileno())
+
+    try:
+        if not original["preference"]:
+            set_prompt(True)
+        seeded = report["initialSettings"] = read_settings()
+        require(seeded == {**original, "preference": True}, seeded)
+        yield seeded
+    finally:
+        set_prompt(original["preference"])
+        report["fixtureRestoredSettings"] = read_settings()
+        require(report["fixtureRestoredSettings"] == original, report["fixtureRestoredSettings"])
+        if not original["preference"]:
+            marker.unlink()
+
+
 def replay(args, root, report, bridge, ready, read_settings, inventory, edit, original, saved=None, *, route=None, verify_inventory=None):
     report["phase"] = "worker interruption checkpoint"
     checkpoint = root / "created-part-settings.checkpoint"
@@ -161,7 +195,8 @@ using (Kit.Batch(ctx.Document))
     with ThreadPoolExecutor(max_workers=1) as pool:
         pending = pool.submit(edit, code, "Hold both journaled scopes for exact worker interruption",
                               preferences=[PREFERENCE], request_key=request_key, deadline=monotonic() + 110)
-        stop = monotonic() + 35
+        # A cold assembly checkpoint can take longer than a part-only write.
+        stop = monotonic() + 75
         while not checkpoint.exists() and not pending.done() and monotonic() < stop:
             sleep(.1)
         if pending.done():
@@ -382,7 +417,7 @@ def qualify(args, root, helper, report):
                 clean("baselineCleanup", refusal)
             require(read_settings() == original, "The baseline changed a setting.")
             return
-        require(original["command"] is False, "Start with CommandInProgress false.")
+        original = stack.enter_context(dimension_prompt_fixture(tool, read_settings, report, root, args))
 
         if args.live_part:
             report["phase"] = "live part dimension and settings"
@@ -488,7 +523,7 @@ def qualify(args, root, helper, report):
 
 
 def check_dimension(measure, original):
-    require(measure["commandInside"] is True and measure["preferenceInside"] is False
+    require(original["preference"] is True and measure["commandInside"] is True and measure["preferenceInside"] is False
             and measure["commandBefore"] is measure["commandAfter"] is original["command"]
             and measure["preferenceInverse"] is not original["preference"]
             and measure["preferenceBefore"] is measure["preferenceBetween"] is

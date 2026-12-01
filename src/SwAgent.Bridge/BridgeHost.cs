@@ -133,7 +133,7 @@ internal sealed class BridgeHost : IAsyncDisposable
         Sessions.Expired += Writes.SessionExpired;
         Supervisor.CommitWriteBoundary = Writes.CommitBoundary;
         Supervisor.Changed += Writes.WorkerChanged;
-        ExtensionManagement = new ExtensionManagement(_dataRoot.Root, RecycleForExtensionRemovalAsync, config.ExtensionFeed, config.CurrentExtensionApi)
+        ExtensionManagement = new ExtensionManagement(_dataRoot.Root, RecycleForExtensionChangeAsync, config.ExtensionFeed, config.CurrentExtensionApi)
         {
             WaitForJobsIdle = WaitForExtensionJobsIdleAsync,
             WaitForFrontendIdle = Router.WaitForIdleAsync,
@@ -145,11 +145,17 @@ internal sealed class BridgeHost : IAsyncDisposable
         {
             _log.Event("extension.compatibilityCheckFailed", error.Message);
         }
+        try { ExtensionManagement.CleanAbandonedPackages(); }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or JsonException)
+        {
+            _log.Event("extension.packageCleanupFailed", error.Message);
+        }
         _extensionCatalog = new ExtensionCatalog(_dataRoot.Root, Router, _log, config.Time, config.Drives, config.CurrentExtensionApi);
         ExtensionManagement.Changed += _extensionCatalog.Refresh;
         _extensionCatalog.CatalogChanged += WriteToolsJson;
         _extensions = new ExtensionLifecycle(_dataRoot.Root, Grants, Supervisor, _log, config.CurrentExtensionApi);
         UserSlot.Scheduler.BeforeDispatch = _extensions.BeforeDispatch;
+        Supervisor.RunDispatching = _extensions.RecordDispatch;
         UserSlot.Scheduler.WorkerLost += RecordExtensionWorkerLoss;
         UserSlot.Scheduler.WorkerCompleted += RecordExtensionResult;
         var dispatcher = new ToolDispatcher(new DispatcherServices(
@@ -271,13 +277,13 @@ internal sealed class BridgeHost : IAsyncDisposable
             await Task.Delay(TimeSpan.FromMilliseconds(100), cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task RecycleForExtensionRemovalAsync(string id, CancellationToken cancellationToken)
+    private async Task RecycleForExtensionChangeAsync(string id, CancellationToken cancellationToken)
     {
         if (!_extensions.HasPreparedLibrary(id))
             return;
-        var reason = await Supervisor.RecycleAsync($"removing extension {id}").WaitAsync(cancellationToken).ConfigureAwait(false);
+        var reason = await Supervisor.RecycleAsync($"extension configuration changed for {id}").WaitAsync(cancellationToken).ConfigureAwait(false);
         if (reason is not null && Supervisor.Snapshot().WorkerGeneration is not null)
-            throw new IOException($"The worker must recycle before extension '{id}' can be removed. {reason}");
+            throw new IOException($"The worker could not recycle for extension '{id}'. {reason}");
     }
 
     internal bool SetDeveloperExtensions(bool enabled)
@@ -592,6 +598,7 @@ internal sealed class BridgeHost : IAsyncDisposable
         ExtensionManagement.Changed -= _extensionCatalog.Refresh;
         _extensionCatalog.CatalogChanged -= WriteToolsJson;
         _extensionCatalog.Dispose();
+        Supervisor.RunDispatching = null;
         _extensions.Dispose();
         await Knowledge.DisposeAsync().ConfigureAwait(false);
         await Slots.DisposeAsync().ConfigureAwait(false);

@@ -41,6 +41,7 @@ internal sealed record JobRunnerServices(
 {
     /// <summary>The Debug acceptance hold before model work, outside the visibility mutex.</summary>
     public TimeSpan TestDelayWork { get; init; }
+    internal Action? ExtensionJobStarted { get; init; }
 
     /// <summary>Signals input release for the current job without requesting cancellation.</summary>
     public CancellationToken ReleaseInput { get; init; }
@@ -1787,7 +1788,8 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         services.Log.Event("extension.resolved", $"{run.JobId} {extension.Id}:{extension.Entry} {resolveMs} ms");
         var outcome = await OnStaAsync(run, () => ExecuteVerifiedScript(run, request,
             (runtime, context) => ExtensionJobRunner.Execute(extension, files, runtime, context,
-                milliseconds => services.Log.Event("extension.entryReady", $"{run.JobId} {extension.Id}:{extension.Entry} {milliseconds} ms")),
+                milliseconds => services.Log.Event("extension.entryReady", $"{run.JobId} {extension.Id}:{extension.Entry} {milliseconds} ms"),
+                services.ExtensionJobStarted),
             findings, cancel)).ConfigureAwait(false);
         return CompleteVerifiedRead(run, outcome, $"extension {extension.Id}:{extension.Entry}", resolveMs, total);
     }

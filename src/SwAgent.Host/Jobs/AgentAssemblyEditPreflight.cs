@@ -48,7 +48,7 @@ internal static class AgentAssemblyEditPreflight
             throw AgentWritePreflight.Block(route, refusal);
         if (request.RecoveryPolicy != "agent-managed" || request.OutputFolder is not null)
             throw AgentWritePreflight.Block(route, "Live assembly edits require agent-managed recovery and no output folder.");
-        if (resolved.Model is not AssemblyDoc || !resolved.State.Visible || resolved.Model.IsOpenedReadOnly() ||
+        if (resolved.Model is not AssemblyDoc assembly || !resolved.State.Visible || resolved.Model.IsOpenedReadOnly() ||
             string.IsNullOrEmpty(resolved.State.Configuration))
             throw AgentWritePreflight.Block(route, "Supply an open, visible and writable native assembly.");
         if (request.ActiveConfiguration is { } expected && expected != resolved.State.Configuration)
@@ -57,11 +57,13 @@ internal static class AgentAssemblyEditPreflight
         if (resolved.State.Path.Length != 0 && WritePreflight.Contains(privateRoot, resolved.State.Path))
             throw AgentWritePreflight.Block(route, "The target is inside private worker data.");
         var options = AssemblyEditOptions.Read(request.Params);
+        if (assembly.GetLightWeightComponentCount() > 0)
+            throw AgentWritePreflight.Block(route, ResolveLightweight);
         var snapshot = AgentAssemblySnapshot.Read(resolved.Model, cancel);
         if (snapshot.VerifiedStructureBlocker() is { } structuralReason)
             throw AgentWritePreflight.Block(route, structuralReason);
-        if (AgentAssemblyCheckpoint.LightweightCamBlocker(snapshot, request.Instance) is { } camBlocker)
-            throw AgentWritePreflight.Block(route, camBlocker);
+        if (LightweightBlocker(snapshot) is { } lightweight)
+            throw AgentWritePreflight.Block(route, lightweight);
         var allowedMoves = new List<string>(options.MayChange.Length);
         using (var reads = new AssemblyReads())
         {
@@ -127,4 +129,8 @@ internal static class AgentAssemblyEditPreflight
         return new(request, route, revision, options.DiscardUnsaved, "manual-assembly-copy",
             resolved.State.Path, null, (JsonObject)JsonSerializer.SerializeToNode(resolved.State, wire)!, evidence);
     }
+    internal const string ResolveLightweight = "Resolve lightweight occurrences before submitting a live assembly edit.";
+
+    internal static string? LightweightBlocker(AgentAssemblySnapshot snapshot) =>
+        snapshot.HasLightweightOccurrences() ? ResolveLightweight : null;
 }

@@ -10,7 +10,7 @@ from pathlib import Path
 CASES = (
     "clean", "dirty", "moved", "preserve-refused", "preserve-allowed",
     "scope", "scope-preserve", "scope-left-mate", "scope-left-motion", "scope-throws",
-    "whole-left-mate", "cleanup-altered", "busy", "unprotected",
+    "whole-left-mate", "cleanup-altered", "receipt-after-validation", "busy", "unprotected",
 )
 
 VIRTUAL_CASES = ("virtual", "virtual-saved")
@@ -330,12 +330,11 @@ def run_occurrence_case(args, report, write, tool, require, no_tray, checkpoint)
     final_native = staged
     observed = write("describeOccurrenceWithoutLoading", OCCURRENCE_SNIPPET + "ctx.SetResult(ReadOccurrence());",
                      expectNoNetChange=True, **params)
-    if args.cam_mode == "active":
+    if case == "lightweight":
         error = observed.get("error", {})
         require(not observed.get("ok") and observed.get("actDispatched") is False
                 and error.get("code") == "preflight_failed"
-                and "SOLIDWORKS CAM module loaded" in error.get("message", "")
-                and "prompt to discard CAM data" in error.get("message", "")
+                and "Resolve lightweight occurrences" in error.get("message", "")
                 and not any(finding.get("kind") == "checkpointRetained" for finding in observed.get("findings", [])), observed)
         no_tray(observed)
         backup = Path(report["dataRoot"]) / "backups" / observed["changeId"]
@@ -344,7 +343,9 @@ def run_occurrence_case(args, report, write, tool, require, no_tray, checkpoint)
         bridge_logs = tuple((Path(report["dataRoot"]) / "logs").glob("bridge-*.log"))
         require(bridge_logs and all("SOLIDWORKS CAM Warning" not in log.read_text(encoding="utf-8", errors="replace")
                                     for log in bridge_logs), bridge_logs)
-        report["camGuardWitness"] = {"actDispatched": False, "checkpointCreated": False, "camWarningObserved": False}
+        report["lightweightRefusal"] = {"actDispatched": False, "checkpointCreated": False, "camWarningObserved": False}
+        if args.cam_mode == "active":
+            report["camGuardWitness"] = report["lightweightRefusal"]
     elif args.expect_occurrence_refusal:
         error = observed.get("error", {})
         require(not observed.get("ok") and not observed.get("actDispatched", False)
@@ -628,6 +629,22 @@ ctx.SetResult(new { sketch = marker.Name, radius = circle.GetRadius() });
         return
 
     require(initial["document"]["dirty"] is False, initial)
+    if case == "receipt-after-validation":
+        path = windows(args.assembly.resolve().parent / "Follower.SLDPRT")
+        insert = INSERT.replace('ctx.Params.GetFiles("targets").Skip(1).Single()', json.dumps(path))
+        insert = insert.replace("MATRIX_SECOND_MATE",
+                                f'Mate("{INSERT_SECOND}", Plane({TOP}), OccurrencePlane(inserted.Name2, {TOP}))')
+        reply = failed(write("insertUndeclaredLoadedPart", FIXTURE + insert))
+        require("unauthorized saved, virtual or nested occurrence" in reply["error"]["message"], reply)
+        created = evidence(reply, "assemblyDifference")["created"]
+        require(len(created["components"]) == 1 and names(created["mates"]) == {INSERT_FRONT, INSERT_SECOND}, reply)
+        inserted = created["components"][0]["name"]
+        cleanup("cleanupAfterDeltaRejection", reply, [INSERT_FRONT, INSERT_SECOND, inserted])
+        final = observe("afterCleanupFollowingDeltaRejection")
+        same_rest(initial, final, names(initial["result"]["mates"]))
+        same_survivors(initial, final)
+        return
+
     if case in ("clean", "dirty", "cleanup-altered"):
         base = initial
         if case == "dirty":
@@ -758,23 +775,16 @@ ctx.SetResult(((object[])asm.GetComponents(false)).Cast<Component2>()
     if not leave_mate:
         code += "RemoveMate(angle);\nRebuild();\n"
     if case == "scope-throws":
-        code += """
-try { throw new InvalidOperationException("X3MatrixScopeBodyFailure"); }
-catch (InvalidOperationException failure) when (failure.Message == "X3MatrixScopeBodyFailure")
-{
-    ctx.Skipped("rest of restoring-scope body", failure.Message);
-    throw;
-}
-"""
+        code += 'throw new InvalidOperationException("X3MatrixScopeBodyFailure");\n'
     code += "}\n"
     if leave_mate or leave_motion:
         code += "} catch (System.IO.IOException) { }\n"
     reply = write("scopedDrive", code, **params)
     if leave_mate or leave_motion:
         failed(reply)
-        threw = any(item["kind"] == "scriptSkipped" and item["detail"] == "X3MatrixScopeBodyFailure"
-                    for item in reply["findings"])
-        require(threw is (case == "scope-throws"), reply)
+        error = reply["error"]["message"]
+        require(("X3MatrixScopeBodyFailure" in error) is (case == "scope-throws")
+                and "left changes in its native structural witness" in error, reply)
         scope = evidence(reply, "assemblyScopeDifference")
         require(scope["equationsChanged"] is False and not scope["changedComponents"]
                 and not scope["changedMates"] and scope.get("featuresChanged") is None

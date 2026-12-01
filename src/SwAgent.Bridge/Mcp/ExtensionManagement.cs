@@ -52,6 +52,23 @@ internal sealed class ExtensionManagement
 
     internal DateTimeOffset? LastSolidWorksFault(string id) => ExtensionFaults.LastSolidWorksFault(_root, id);
 
+    // The bridge owns the profile before it accepts tray operations, so no review owns these staging folders.
+    internal void CleanAbandonedPackages()
+    {
+        var extensions = Path.Combine(_root, "extensions");
+        if (!IsOrdinaryDirectory(extensions))
+            return;
+        var staging = Path.Combine(extensions, ".staging");
+        if (IsOrdinaryDirectory(staging))
+            foreach (var path in Directory.EnumerateDirectories(staging))
+                if (Guid.TryParseExact(Path.GetFileName(path), "N", out _) && IsOrdinaryDirectory(path))
+                    TryDelete(path);
+
+        var registry = Read();
+        foreach (var current in registry.Extensions)
+            PruneVersions(current, registry.Previous?.SingleOrDefault(item => item.Id == current.Id));
+    }
+
     internal void RecheckCompatibility()
     {
         var registry = Read();
@@ -122,6 +139,9 @@ internal sealed class ExtensionManagement
         using var quiet = current is null ? null : await WaitIdle(current.Id, cancel).ConfigureAwait(false);
         cancel.ThrowIfCancellationRequested();
         ExtensionPackageVerifier.ValidateInstalled(offer.Tree, next);
+        if (current is not null)
+            await _recycle(current.Id, cancel).ConfigureAwait(false);
+        cancel.ThrowIfCancellationRequested();
 
         var target = Folder(next);
         if (Directory.Exists(target))
@@ -141,26 +161,50 @@ internal sealed class ExtensionManagement
             }
         }
         if (current is not null)
+        {
             await Stop(current.Id, CancellationToken.None).ConfigureAwait(false);
+            TryPruneVersions(next, current);
+        }
     }, cancel);
 
-    internal Task SetEnabledAsync(string id, bool enabled, CancellationToken cancel) => WithMutationAsync(async () =>
+    internal async Task<string?> SetEnabledAsync(string id, bool enabled, CancellationToken cancel)
     {
-        var registry = Read();
-        var package = Find(registry, id);
-        using var admission = await AcquireMutation(id, cancel).ConfigureAwait(false);
-        cancel.ThrowIfCancellationRequested();
-        if (enabled)
+        string? recycleWarning = null;
+        await WithMutationAsync(async () =>
         {
-            if (ExtensionJobs.Compatibility(package.Manifest, _currentApi) is { } reason)
-                throw new InvalidOperationException(reason);
-            ExtensionPackageVerifier.ValidateInstalled(Folder(package), package);
-            ExtensionFaults.ClearQuarantine(_root, id);
-        }
-        Write(registry with { Extensions = Replace(registry.Extensions, package with { Enabled = enabled, DisabledReason = null }) });
-        if (!enabled)
-            await Stop(id, CancellationToken.None).ConfigureAwait(false);
-    }, cancel);
+            var registry = Read();
+            var package = Find(registry, id);
+            using (await AcquireMutation(id, cancel).ConfigureAwait(false))
+            {
+                cancel.ThrowIfCancellationRequested();
+                if (enabled)
+                {
+                    if (ExtensionJobs.Compatibility(package.Manifest, _currentApi) is { } reason)
+                        throw new InvalidOperationException(reason);
+                    ExtensionPackageVerifier.ValidateInstalled(Folder(package), package);
+                    if (!package.Enabled)
+                        await _recycle(id, cancel).ConfigureAwait(false);
+                    cancel.ThrowIfCancellationRequested();
+                    ExtensionFaults.ClearQuarantine(_root, id);
+                }
+                Write(registry with { Extensions = Replace(registry.Extensions, package with { Enabled = enabled, DisabledReason = null }) });
+                if (!enabled)
+                    await Stop(id, CancellationToken.None).ConfigureAwait(false);
+            }
+
+            if (!enabled)
+            {
+                // Access has already been revoked. The supervisor retires the worker after its current job.
+                // Keep the management operation serialized with enable, update and rollback.
+                try { await _recycle(id, CancellationToken.None).ConfigureAwait(false); }
+                catch (Exception error) when (error is IOException or InvalidOperationException)
+                {
+                    recycleWarning = $"Worker recycle is still required before enabling this extension. {error.Message}";
+                }
+            }
+        }, cancel).ConfigureAwait(false);
+        return recycleWarning;
+    }
 
     internal Task RollbackAsync(string id, CancellationToken cancel) => WithMutationAsync(async () =>
     {
@@ -174,6 +218,8 @@ internal sealed class ExtensionManagement
         using var quiet = await WaitIdle(id, cancel).ConfigureAwait(false);
         cancel.ThrowIfCancellationRequested();
         ExtensionPackageVerifier.ValidateInstalled(Folder(previous), previous);
+        await _recycle(id, cancel).ConfigureAwait(false);
+        cancel.ThrowIfCancellationRequested();
         Exchange(registry, previous with { Enabled = current.Enabled, DisabledReason = null }, current);
         await Stop(id, CancellationToken.None).ConfigureAwait(false);
     }, cancel);
@@ -194,6 +240,8 @@ internal sealed class ExtensionManagement
         try
         {
             await Stop(id, CancellationToken.None).ConfigureAwait(false);
+            if (WaitForJobsIdle is { } jobs)
+                await jobs(id, cancel).ConfigureAwait(false);
             await _recycle(id, cancel).ConfigureAwait(false);
             cancel.ThrowIfCancellationRequested();
             if (Directory.Exists(assets))
@@ -211,6 +259,7 @@ internal sealed class ExtensionManagement
                 Extensions = disabled.Extensions.Where(item => item.Id != id).ToArray(),
                 Previous = (registry.Previous ?? []).Where(item => item.Id != id).ToArray(),
             });
+            ExtensionFaults.ClearQuarantine(_root, id);
         }
         catch
         {
@@ -239,7 +288,9 @@ internal sealed class ExtensionManagement
 
     private async Task<IDisposable?> WaitIdle(string id, CancellationToken cancel)
     {
-        var lease = WaitForFrontendIdle is { } wait ? await wait(id, cancel).ConfigureAwait(false) : null;
+        var lease = WaitForFrontendIdle is { } wait
+            ? await wait(id, cancel).ConfigureAwait(false)
+            : await AcquireMutation(id, cancel).ConfigureAwait(false);
         try
         {
             if (WaitForJobsIdle is { } jobs)
@@ -274,6 +325,44 @@ internal sealed class ExtensionManagement
 
     private static InstalledExtension[] Replace(InstalledExtension[] packages, InstalledExtension next) =>
         [.. packages.Where(item => item.Id != next.Id), next];
+
+    private void TryPruneVersions(InstalledExtension current, InstalledExtension? previous)
+    {
+        try { PruneVersions(current, previous); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            // File locks or profile availability must not turn a committed update into a reported failure.
+        }
+    }
+
+    private void PruneVersions(InstalledExtension current, InstalledExtension? previous)
+    {
+        var extensions = Path.Combine(_root, "extensions");
+        var parent = Path.Combine(extensions, current.Id);
+        if (!IsOrdinaryDirectory(extensions) || !IsOrdinaryDirectory(parent))
+            return;
+        foreach (var path in Directory.EnumerateDirectories(parent))
+        {
+            var version = Path.GetFileName(path);
+            if (!ExtensionInvocation.IsVersion(version) || string.Equals(version, current.Version, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(version, previous?.Version, StringComparison.OrdinalIgnoreCase) ||
+                !IsOrdinaryDirectory(path) || !File.Exists(Path.Combine(path, "package.json")))
+                continue;
+            try
+            {
+                var manifest = ExtensionJobs.ReadManifest(path);
+                if (manifest.Id == current.Id && manifest.Version == version)
+                    TryDelete(path);
+            }
+            catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or JsonException)
+            {
+                // Only prune a tree we can identify as an old package.
+            }
+        }
+    }
+
+    private static bool IsOrdinaryDirectory(string path) =>
+        Directory.Exists(path) && !File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint);
 
     internal static void TryDelete(string directory)
     {

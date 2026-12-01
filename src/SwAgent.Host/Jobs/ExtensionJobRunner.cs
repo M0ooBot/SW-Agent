@@ -61,7 +61,7 @@ internal sealed class ExtensionExecutionException(ExtensionInvocation invocation
 internal static class ExtensionJobRunner
 {
     // Accessed only by the SolidWorks STA. Lifetime is the worker process, not the job.
-    private static readonly Dictionary<string, ExtensionLoadContext> Contexts = new(StringComparer.Ordinal);
+    private static readonly Dictionary<(string Id, string Version, string? Digest), List<ExtensionLoadContext>> Contexts = [];
 
     internal static void RecordUnhandled(string inflightDirectory, object exception)
     {
@@ -87,17 +87,21 @@ internal static class ExtensionJobRunner
     }
 
     internal static void Execute(ExtensionInvocation invocation, Dictionary<string, string> files,
-        IKitRuntime runtime, ScriptContext context, Action<long> reportLoad)
+        IKitRuntime runtime, ScriptContext context, Action<long> reportLoad, Action? startedJob = null)
     {
         runtime.Cancel.ThrowIfCancellationRequested();
+        startedJob?.Invoke();
         try
         {
-            if (!Contexts.TryGetValue(invocation.Id, out var loader))
+            var key = (invocation.Id, invocation.Version, invocation.Digest);
+            if (!Contexts.TryGetValue(key, out var candidates))
+                Contexts.Add(key, candidates = []);
+            // Development copies have no release digest. Match the pinned files and path as well.
+            if (candidates.Find(context => context.MatchesLibrary(invocation)) is not { } loader)
             {
                 loader = new ExtensionLoadContext(invocation, files);
-                Contexts.Add(invocation.Id, loader);
+                candidates.Add(loader);
             }
-            loader.RequireSameLibrary(invocation);
             using (KitRuntime.Install(runtime))
             {
                 var started = Stopwatch.GetTimestamp();
@@ -109,7 +113,8 @@ internal static class ExtensionJobRunner
                 runtime.Cancel.ThrowIfCancellationRequested();
             }
         }
-        catch (Exception error) when (error is not OperationCanceledException || !runtime.Cancel.IsCancellationRequested)
+        catch (Exception error) when ((error is not OperationCanceledException || !runtime.Cancel.IsCancellationRequested) &&
+            AgentWriteAct.CaptureAssemblyUnwinding(runtime))
         {
             var cause = error is TargetInvocationException { InnerException: { } inner } ? inner : error;
             if (ComErrors.IsDisconnect(cause) || ComErrors.IsServerFault(cause))
@@ -134,13 +139,16 @@ internal static class ExtensionJobRunner
 
         internal void RequireSameLibrary(ExtensionInvocation invocation)
         {
-            if (invocation.Version != _version || invocation.Digest != _digest ||
-                !string.Equals(invocation.Assembly, _files.Assembly, StringComparison.OrdinalIgnoreCase) ||
-                !string.Equals(invocation.WorkerDirectory, _workerDirectory, StringComparison.OrdinalIgnoreCase) ||
-                invocation.WorkerHashes.Count != _hashes.Count ||
-                _hashes.Any(file => !invocation.WorkerHashes.TryGetValue(file.Key, out var hash) || hash != file.Value))
+            if (!MatchesLibrary(invocation))
                 throw new FileLoadException($"Worker recycle required before loading changed files for extension '{invocation.Id}'.");
         }
+
+        internal bool MatchesLibrary(ExtensionInvocation invocation) =>
+            invocation.Id == Id && invocation.Version == _version && invocation.Digest == _digest &&
+            string.Equals(invocation.Assembly, _files.Assembly, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(invocation.WorkerDirectory, _workerDirectory, StringComparison.OrdinalIgnoreCase) &&
+            invocation.WorkerHashes.Count == _hashes.Count &&
+            _hashes.All(file => invocation.WorkerHashes.TryGetValue(file.Key, out var hash) && hash == file.Value);
 
         internal Assembly EntryAssembly() => LoadFromAssemblyName(new AssemblyName(_entryAssembly));
 

@@ -332,6 +332,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
 
     /// <summary>Commits a requested boundary for the reserved job, returning a refusal or null after persistence.</summary>
     public Func<WriteBoundaryRequest, string?>? CommitWriteBoundary { get; set; }
+    internal Action<RunMessage, string>? RunDispatching { get; set; }
 
     /// <inheritdoc/>
     public string? NotRunningReason
@@ -748,7 +749,10 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                 }
             }
             if (attempted)
+            {
+                RunDispatching?.Invoke(run, worker.PipeName);
                 written = await worker.SendAsync(run).ConfigureAwait(false);
+            }
 #if DEBUG
             if (written && _options.ForceRunWriteFailure?.Invoke(run.JobId) == true)
                 written = false;

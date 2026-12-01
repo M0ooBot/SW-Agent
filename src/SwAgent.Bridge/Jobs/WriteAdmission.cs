@@ -73,6 +73,8 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
     private async Task<ToolResult> RunSubmissionAsync(AgentSession session, Submission request,
         TimeSpan inlineWindow, CancellationToken clientCancel)
     {
+        if (session.IsExpired)
+            return ExpiredSession();
         if (request is not AgentSubmission { Binding: not null } && changes.SlotStatus is { } held)
             return Busy(held);
         var started = session.ServiceDispatch is { ChangeId: { } id } delegated
@@ -124,6 +126,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
         lock (_gate)
         {
             if (_running is { } running && running.Service?.Attribution.SessionOwned != false && running.Session.SessionId == sessionId &&
+                (running.Session.Lifetime is null || running.Session.IsExpired) &&
                 changes.SlotStatus is { Stage: "preflight" or "confirming" })
                 RequestCancellation(running);
         }
@@ -624,6 +627,8 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                 if (binding is not null && changes.FindByRequestKey(binding) is { } original)
                     return (null, original.RequestBinding?.Sha256 == binding.Sha256 ? original.ToResult() :
                         ToolResult.Failure(ErrorCode.InvalidArgument, "requestKey already identifies a different request."));
+                if (session.IsExpired)
+                    return (null, ExpiredSession());
                 if (_stopping)
                     return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "SW-Agent is shutting down."));
                 if (changes.SlotStatus is { } held)
@@ -2963,6 +2968,8 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
     }
 
     private static ToolResult Cancelled() => ToolResult.Failure(ErrorCode.Cancelled, "The owner cancelled before the export ran.");
+
+    private static ToolResult ExpiredSession() => ToolResult.Failure(ErrorCode.Cancelled, "The owning session expired before write admission.");
 
     // A change's preflight, act and recovery results are its evidence: the bridge reads them whole (issue #18). The client sees
     // only the report built from them, bounded in the change record and capped where it is answered.

@@ -57,7 +57,21 @@ internal static class ExtensionToolPayload
         if (response.StructuredContent is { } structured)
             body = structured;
         else if (response.Content is [TextContentBlock { Text: { } text }])
-            body = JsonElement.Parse(text);
+        {
+            try
+            {
+                body = JsonElement.Parse(text);
+            }
+            catch (JsonException) when (response.IsError == true)
+            {
+                var failure = ToolResult.Failure(ErrorCode.ExtensionFailed, "The front end reported a tool error.");
+                // Keep raw diagnostics bounded and check the entire message before exposing any prefix.
+                if (ContainsSecret(text, launchToken, grant))
+                    return failure;
+                const int limit = 2048;
+                return failure.WithField("detail", text.Length > limit ? text[..limit] + "…" : text);
+            }
+        }
         else
             throw new InvalidDataException("The front end did not return one JSON tool result.");
         RequireUniqueMembers(body);

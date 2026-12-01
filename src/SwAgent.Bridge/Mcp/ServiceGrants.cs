@@ -1,7 +1,9 @@
 using System.Security.Cryptography;
+using System.Text.Json;
 using SwAgent.Bridge.Tools;
 using SwAgent.Bridge.Jobs;
 using SwAgent.Core.Errors;
+using SwAgent.Core.Ipc;
 using SwAgent.Core.Jobs;
 using SwAgent.Core.Paths;
 
@@ -14,7 +16,7 @@ internal sealed class ServiceGrants(TimeProvider time)
     private readonly Lock _gate = new();
     private readonly Dictionary<string, Grant> _grants = new(StringComparer.Ordinal);
     private readonly Dictionary<Guid, string> _connected = [];
-    private bool _enabled;
+    private volatile bool _enabled;
 
     internal Lock AdmissionGate => _gate;
 
@@ -22,7 +24,7 @@ internal sealed class ServiceGrants(TimeProvider time)
 
     internal bool DeveloperEnabled
     {
-        get { lock (_gate) return _enabled; }
+        get => _enabled;
         set
         {
             lock (_gate)
@@ -30,6 +32,9 @@ internal sealed class ServiceGrants(TimeProvider time)
                 if (_enabled == value)
                     return;
                 _enabled = value;
+                if (!value)
+                    foreach (var grant in _grants.Values.Where(grant => grant.Connection is null && grant.Track is null))
+                        grant.Revoked = true;
             }
             ToolListChanged?.Invoke();
         }
@@ -57,6 +62,8 @@ internal sealed class ServiceGrants(TimeProvider time)
         {
             if (!_enabled)
                 return ToolResult.Failure(ErrorCode.NotFound, $"SW-Agent has no tool '{ToolName}'.");
+            if (session.IsExpired)
+                return ToolResult.Failure(ErrorCode.Cancelled, "The owning session expired before the grant was created.");
             if (!_connected.ContainsValue(service))
                 return ToolResult.Failure(ErrorCode.InvalidArgument, "The named service must be connected using service version 2.");
             var token = Mint(session, service, effects, time.GetUtcNow().AddMinutes(minutes), null);
@@ -68,7 +75,11 @@ internal sealed class ServiceGrants(TimeProvider time)
         Action<RoutedServiceJob>? track = null)
     {
         lock (_gate)
+        {
+            if (session.IsExpired)
+                throw new ExtensionUnavailableException(ErrorCode.Cancelled, "The owning session expired before the routed grant was created.");
             return Mint(session, service, effects, expiry, connection, track);
+        }
     }
 
     internal void Track(string token, RoutedServiceJob job)
@@ -76,6 +87,26 @@ internal sealed class ServiceGrants(TimeProvider time)
         lock (_gate)
             if (_grants.TryGetValue(token, out var grant))
                 grant.Track?.Invoke(job);
+    }
+
+    internal bool ContainsGrant(ServiceSubmitMessage submission)
+    {
+        string[] tokens;
+        lock (_gate)
+            tokens = [.. _grants.Keys];
+        return tokens.Length > 0 && (ContainsText(submission.RequestKey) ||
+            ContainsText(submission.InitiatingSessionId) || ContainsText(submission.StudyId) || ContainsElement(submission.Input));
+
+        bool ContainsText(string? value) => value is { Length: >= 64 } &&
+            tokens.Any(token => value.Contains(token, StringComparison.OrdinalIgnoreCase));
+
+        bool ContainsElement(JsonElement value) => value.ValueKind switch
+        {
+            JsonValueKind.String => ContainsText(value.GetString()),
+            JsonValueKind.Object => value.EnumerateObject().Any(property => ContainsText(property.Name) || ContainsElement(property.Value)),
+            JsonValueKind.Array => value.EnumerateArray().Any(ContainsElement),
+            _ => false,
+        };
     }
 
 #if DEBUG
@@ -102,7 +133,8 @@ internal sealed class ServiceGrants(TimeProvider time)
     internal void RevokeSession(string sessionId)
     {
         lock (_gate)
-            foreach (var grant in _grants.Values.Where(grant => grant.Session.SessionId == sessionId))
+            foreach (var grant in _grants.Values.Where(grant => grant.Session.SessionId == sessionId &&
+                (grant.Session.Lifetime is null || grant.Session.IsExpired)))
                 grant.Revoked = true;
     }
 
@@ -121,7 +153,7 @@ internal sealed class ServiceGrants(TimeProvider time)
                 return Refused("The grant is bound to another service connection.");
             if (grant.Owner is { } first && first != owner)
                 return Refused("The grant belongs to another service owner.");
-            if (grant.Revoked)
+            if (grant.Revoked || grant.Session.IsExpired)
                 return Refused("The grant was revoked.");
             if (time.GetUtcNow() >= grant.Expiry)
                 return Refused("The grant expired.");

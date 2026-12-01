@@ -29,6 +29,8 @@ internal sealed partial class ExtensionFrontendProcess : IAsyncDisposable
     private readonly AnonymousPipeServerStream _error;
     private readonly Task _stderr;
     private readonly TimeProvider _time;
+    private readonly SemaphoreSlim _pingGate = new(1);
+    private int _activeRequests;
     private McpClient? _client;
 
     internal ExtensionFrontendProcess(string[] command, string folder, string pipe, string token, string data,
@@ -51,7 +53,7 @@ internal sealed partial class ExtensionFrontendProcess : IAsyncDisposable
             _error = error = new(PipeDirection.In, HandleInheritability.Inheritable);
             _job = job = new KillOnCloseJob(dieOnUnhandledException: true);
             using var suspended = _job.UseLaunchHandle(handle => SuspendedDesktopProcess.CreateRedirected(start.FileName,
-                BridgeOptions.RestartCommandLine([start.FileName, .. command.Skip(1)]), folder, handle,
+                BridgeOptions.ProcessCommandLine([start.FileName, .. command.Skip(1)]), folder, handle,
                 start.Environment, _input, _output, _error));
             _input.DisposeLocalCopyOfClientHandle();
             _output.DisposeLocalCopyOfClientHandle();
@@ -73,6 +75,7 @@ internal sealed partial class ExtensionFrontendProcess : IAsyncDisposable
     }
 
     internal Task Exited { get; }
+    internal bool TransportStopped => Exited.IsCompleted || Client.Completion.IsCompleted;
     internal McpClient Client => _client ?? throw new InvalidOperationException("The front end has not initialized.");
 
     internal async Task InitializeAsync(ExtensionToolDefinition[] tools, TimeSpan startup, IBridgeLog log,
@@ -108,7 +111,10 @@ internal sealed partial class ExtensionFrontendProcess : IAsyncDisposable
                 if (!JsonElement.DeepEquals(JsonSerializer.SerializeToElement(entry), expected))
                     throw Invalid($"The description, schema, annotations or metadata for '{value}' differ from tools.json.");
             }
-            cursor = response.Result["nextCursor"]?.GetValue<string>();
+            var nextCursor = response.Result["nextCursor"];
+            cursor = null;
+            if (nextCursor is not null && (nextCursor is not JsonValue valueNode || !valueNode.TryGetValue(out cursor)))
+                throw Invalid("The front end returned an invalid tools/list cursor.");
             if (cursor is not null && (cursors.Count >= 32 || !cursors.Add(cursor)))
                 throw Invalid("The front end returned an invalid tools/list cursor.");
         }
@@ -124,20 +130,54 @@ internal sealed partial class ExtensionFrontendProcess : IAsyncDisposable
         }
     }
 
+    internal async Task<CallToolResult> CallToolAsync(string name, Dictionary<string, object?> arguments,
+        IProgress<ProgressNotificationValue> progress, RequestOptions options, CancellationToken cancellationToken)
+    {
+        await _pingGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        Interlocked.Increment(ref _activeRequests);
+        _pingGate.Release();
+        try
+        {
+            var rpc = Client.CallToolAsync(name, arguments, progress, options, cancellationToken);
+            return await rpc.AsTask().WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _activeRequests);
+        }
+    }
+
     internal async Task CheckHealthAsync(CancellationToken cancellationToken)
     {
-        var interval = TimeSpan.FromSeconds(15);
-        using var timer = new PeriodicTimer(interval, _time);
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(15), _time);
         while (await timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false))
         {
-            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5), _time);
-            using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
-            await Client.PingAsync((RequestOptions?)null, stop.Token).AsTask().WaitAsync(stop.Token).ConfigureAwait(false);
+            // A serial front end cannot answer a ping until its current tool call replies.
+            // Hold admission through the ping so a new tool call cannot race ahead of it.
+            await _pingGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                if (Volatile.Read(ref _activeRequests) != 0)
+                    continue;
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5), _time);
+                using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
+                await Client.PingAsync((RequestOptions?)null, stop.Token).AsTask().WaitAsync(stop.Token).ConfigureAwait(false);
+            }
+            catch (McpProtocolException) when (!cancellationToken.IsCancellationRequested && !TransportStopped)
+            {
+                // A JSON-RPC response establishes that the peer is alive, even when it refuses a ping.
+            }
+            finally
+            {
+                _pingGate.Release();
+            }
         }
     }
 
     private async Task WriteStderrAsync(string logFolder, string id, IBridgeLog log)
     {
+        var logDate = DateOnly.FromDateTime(_time.GetLocalNow().DateTime);
+        PruneStderr(logFolder, id, log, logDate);
         try
         {
             // Never buffer an unbounded line. Drop lines larger than this fixed buffer, including their prefix.
@@ -173,11 +213,36 @@ internal sealed partial class ExtensionFrontendProcess : IAsyncDisposable
 
         void Append(StringBuilder line)
         {
-            var path = Path.Combine(logFolder, $"{id}-{_time.GetLocalNow().ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}.log");
+            var date = DateOnly.FromDateTime(_time.GetLocalNow().DateTime);
+            if (date != logDate)
+            {
+                logDate = date;
+                PruneStderr(logFolder, id, log, logDate);
+            }
+            var path = Path.Combine(logFolder, $"{id}-{logDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}.log");
             using var file = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
             var bytes = Encoding.UTF8.GetBytes(SecretPattern().Replace(line.ToString(), "[redacted]") + "\n");
             if (file.Length + bytes.Length <= StderrLimit)
                 file.Write(bytes);
+        }
+    }
+
+    private static void PruneStderr(string folder, string id, IBridgeLog log, DateOnly logDate)
+    {
+        var cutoff = logDate.AddDays(-14);
+        try
+        {
+            foreach (var path in Directory.EnumerateFiles(folder, id + "-*.log"))
+            {
+                var name = Path.GetFileNameWithoutExtension(path).AsSpan(id.Length + 1);
+                if (DateOnly.TryParseExact(name, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date) &&
+                    date < cutoff)
+                    File.Delete(path);
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            log.Event("extension.stderrPruneFailed", $"{id}: {error.GetType().Name}");
         }
     }
 
@@ -188,10 +253,9 @@ internal sealed partial class ExtensionFrontendProcess : IAsyncDisposable
         Stop();
         try
         {
-            await Exited.ConfigureAwait(false);
-            if (_client is not null)
-                await _client.DisposeAsync().ConfigureAwait(false);
-            await _stderr.ConfigureAwait(false);
+            // A concurrently launched process can retain a copy of a pipe handle even after
+            // the front end exits. Bound teardown and close our streams on timeout.
+            await Task.Run(DrainAsync).WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
         }
         finally
         {
@@ -200,6 +264,14 @@ internal sealed partial class ExtensionFrontendProcess : IAsyncDisposable
             _error.Dispose();
             _process.Dispose();
         }
+    }
+
+    private async Task DrainAsync()
+    {
+        await Exited.ConfigureAwait(false);
+        if (_client is not null)
+            await _client.DisposeAsync().ConfigureAwait(false);
+        await _stderr.ConfigureAwait(false);
     }
 
     [GeneratedRegex("[0-9A-Fa-f]{64}", RegexOptions.CultureInvariant)]

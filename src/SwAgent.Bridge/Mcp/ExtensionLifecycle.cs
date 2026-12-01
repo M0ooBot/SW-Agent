@@ -5,10 +5,11 @@ using SwAgent.Bridge.Tools;
 using SwAgent.Bridge.Worker;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Extensions;
+using SwAgent.Core.Ipc;
 
 namespace SwAgent.Bridge.Mcp;
 
-/// <summary>Keeps one library identity per extension in a worker generation and refuses stale or quarantined queued work.</summary>
+/// <summary>Tracks libraries prepared or dispatched in a worker generation and refuses stale or quarantined queued work.</summary>
 internal sealed class ExtensionLifecycle : IDisposable
 {
     private readonly string _root;
@@ -95,6 +96,21 @@ internal sealed class ExtensionLifecycle : IDisposable
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or JsonException or ArgumentException)
         {
             return ToolResult.Failure(ErrorCode.ExtensionDisabled, $"Cannot confirm the extension's current installation. {error.Message}");
+        }
+    }
+
+    internal void RecordDispatch(RunMessage run, string generation)
+    {
+        if (JobResults.Extension(run.Payload) is not { } metadata)
+            return;
+        // BeforeDispatch has already validated the immutable descriptor.
+        var invocation = ExtensionInvocation.Parse(metadata);
+        lock (_gate)
+        {
+            if (_disposed || _worker.Snapshot().WorkerGeneration != generation)
+                return;
+            UpdateGeneration(generation);
+            _prepared[invocation.Id] = invocation with { Job = default, Summary = [] };
         }
     }
 

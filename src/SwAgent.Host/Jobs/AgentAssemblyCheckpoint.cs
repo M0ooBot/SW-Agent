@@ -146,8 +146,7 @@ internal static class AgentAssemblyCheckpoint
 
     internal static string? LightweightCamBlocker(AgentAssemblySnapshot baseline, Func<bool> loadedCam)
     {
-        if (!baseline.Components.Any(component => (swComponentSuppressionState_e)component.Suppression is
-            swComponentSuppressionState_e.swComponentLightweight or swComponentSuppressionState_e.swComponentFullyLightweight))
+        if (!baseline.HasLightweightOccurrences())
             return null;
 
         return loadedCam()

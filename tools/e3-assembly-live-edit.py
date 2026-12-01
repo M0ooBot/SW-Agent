@@ -266,14 +266,11 @@ def qualify(args, report):
                 return dict(preference=toggled["value"]["old"], preferenceId=preference_id,
                             command=command_state["value"]["old"])
 
-            original = report["initialSettings"] = read_settings()
-            require(original["command"] is False, original)
+            original = stack.enter_context(helpers["dimension_prompt_fixture"](tool, read_settings, report, root, args))
             code = helpers["DIMENSION_SKETCH"].replace("(PartDoc)doc", "(AssemblyDoc)doc")
             settings = write("normalAssemblySettings", code, preferences=[preference])
-            require(settings.get("ok") and settings["result"]["commandInside"] is True and
-                    settings["result"]["preferenceInside"] is False and
-                    abs(settings["result"]["dimensionMetres"] - .03) < 1e-9 and
-                    read_settings() == original, settings)
+            require(settings.get("ok") and read_settings() == original, settings)
+            helpers["check_dimension"](settings["result"], original)
 
             def edit(code, purpose, *, preferences=None, request_key=None, deadline=None):
                 return tool("sw_run_snippet", code=code, purpose=purpose, effects="edits-open-document",

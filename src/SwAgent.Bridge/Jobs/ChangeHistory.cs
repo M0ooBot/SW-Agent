@@ -265,7 +265,9 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
             return Write(current with
             {
                 Approval = approval?.Clone() ?? current.Approval,
-                Qualification = qualification ?? current.Qualification,
+                // Binding the exact plan replaces the provisional route disclosure. A qualified
+                // plan has no warning, even when the initially inferred route was unqualified.
+                Qualification = approval is not null ? qualification : qualification ?? current.Qualification,
                 Interruption = interruption is null ? current.Interruption : Bounded(interruption, id + "-interruption").ToJson(),
                 Stages = [.. current.Stages, new(next, time.GetUtcNow())],
             });

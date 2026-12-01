@@ -53,6 +53,8 @@ internal static class ExtensionPackageVerifier
         var tools = ReadTools(tree, manifest);
         var hashes = inventory.Where(file => file.Key.StartsWith("worker/", StringComparison.OrdinalIgnoreCase))
             .ToDictionary(file => file.Key["worker/".Length..], file => file.Value, StringComparer.OrdinalIgnoreCase);
+        if (hashes.Keys.FirstOrDefault(file => !ExtensionInvocation.ValidWorkerPath(file)) is { } invalidWorkerFile)
+            throw new InvalidDataException($"Worker file 'worker/{invalidWorkerFile}' must be a managed DLL in an ordinary path.");
         var worker = manifest.Worker;
         var first = worker.Entries[0];
         var job = JsonSerializer.SerializeToElement<object?>(null);

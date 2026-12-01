@@ -24,7 +24,11 @@ internal sealed partial class AgentWriteAct
         var model = live.Model;
         var target = ui.Identify(model);
         var beforeSession = ClosedStepAct.CaptureSession(_app, ui, cancel);
+        if (((AssemblyDoc)model).GetLightWeightComponentCount() > 0)
+            throw new IOException(AgentAssemblyEditPreflight.ResolveLightweight);
         var baseline = AgentAssemblySnapshot.Read(model, cancel);
+        if (AgentAssemblyEditPreflight.LightweightBlocker(baseline) is { } lightweight)
+            throw new IOException(lightweight);
         var virtualBefore = baseline.Components.Where(item => item.Virtual && item.DocumentDirty is not null)
             .ToDictionary(item => item.Name, item => BindPart(item, captureEmbeddedContent: true), StringComparer.Ordinal);
         var embeddedIds = virtualBefore.Values.Select(binding => binding.Document.Identity).ToHashSet();
@@ -54,10 +58,11 @@ internal sealed partial class AgentWriteAct
         var opened = new List<UiDocument>();
         ClosedStepAct.SessionState? openedState = null;
         var parameters = Parameters(_plan);
-        using var scopes = new AssemblyRestoringScopes(model, target.Title, live.State.DocumentRef, options.TransformTolerance, report, cancel);
+        var scopes = new AssemblyRestoringScopes(model, target.Title, live.State.DocumentRef, options.TransformTolerance, report, cancel);
         var runtime = new Runtime(_app, caller, cancel);
         runtime.AssemblyRestoring = document => { RequireAssembly(document); return scopes.Begin(); };
         runtime.AssemblyMotion = document => { RequireAssembly(document); scopes.Observe(); };
+        runtime.AssemblyUnwind = scopes.CaptureUnwinding;
         Start();
         Exception? failure = null;
         try
@@ -68,11 +73,29 @@ internal sealed partial class AgentWriteAct
                 AgentAssemblyCreate.OpenInput(_app, input, ui, opened, report);
             }
             Activate(target);
+            foreach (var input in opened)
+            {
+                RequireHolding();
+                var inventory = ui.Inventory(_app);
+                using var part = AgentDocuments.Resolve(_app, input.Path);
+                if (ui.Identify(part.Model) != input || part.State.Dirty || !part.Model.IsOpenedReadOnly())
+                    throw new IOException($"The worker-opened input '{input.Path}' could not be hidden safely.");
+                part.Model.Visible = false;
+                if (part.Model.Visible || ui.Active(_app) != target || !inventory.ToHashSet().SetEquals(ui.Inventory(_app)))
+                    throw new IOException($"SolidWorks did not keep the exact worker-opened input '{input.Path}' loaded.");
+            }
             openedState = ClosedStepAct.CaptureSession(_app, ui, cancel);
             CaptureProtectedPartContent();
-            using (options.ExpectNoNetChange ? scopes.Begin() : null)
-                _result["result"] = ExecuteInMemoryEdit(runtime, model, parameters, ui, target);
-            scopes.VerifyCompleted();
+            Exception? bodyFailure = null;
+#pragma warning disable CA1031 // Capture the snippet failure before reporting deferred scope exit failures.
+            try
+            {
+                using (options.ExpectNoNetChange ? scopes.Begin() : null)
+                    _result["result"] = ExecuteInMemoryEdit(runtime, model, parameters, ui, target);
+            }
+            catch (Exception error) when (CaptureAssemblyUnwinding(runtime)) { bodyFailure = error; }
+#pragma warning restore CA1031
+            scopes.VerifyCompleted(bodyFailure);
             if (runtime.Denied)
                 throw new IOException("The snippet attempted a Kit operation outside the live assembly edit.");
             Verify();
@@ -83,18 +106,26 @@ internal sealed partial class AgentWriteAct
 
         try
         {
-            var current = AgentDocuments.Observe(_app, model);
-            var after = AgentAssemblySnapshot.Read(model, CancellationToken.None);
-            var difference = baseline.Compare(model, after, options.TransformTolerance);
+            var observations = new AssemblyObjectObservations();
+            AgentAssemblySnapshot after;
+            AssemblyDifference difference;
+            try
+            {
+                after = AgentAssemblySnapshot.Read(model, CancellationToken.None, observations);
+                difference = baseline.Compare(model, after, options.TransformTolerance);
+            }
+            catch
+            {
+                RetainCreated(observations.CreatedSince(model, baseline, options.TransformTolerance,
+                    error => report(new("assemblyCleanupEvidenceUnavailable", target.Path, error.Message))));
+                throw;
+            }
+            var artifact = RetainCreated(difference.Created);
             var published = AssemblyObjectReference.Publish(live.State.DocumentRef, difference);
             report(new("assemblyDifference", target.Path, JsonSerializer.Serialize(published, Wire)));
             ValidateAssemblyDelta(difference, declared);
             VerifyExactCreatedBindings(difference.Created.Components);
-            var artifact = AgentAssemblyEditCleanup.Retain(work.Path, request.ChangeId, request.OwnerSessionId, _plan.Request.Instance,
-                _plan.Request.WorkerGeneration, current, files.SingleOrDefault(file => PathIdentity.Comparer.Equals(file.Path, current.Path))?.State,
-                difference.Created, options.TransformTolerance);
-            if (artifact is not null)
-                report(new("artifactRetained", artifact.ArtifactRef, "Created assembly occurrences and mates can be inspected for cleanup."));
+            var current = AgentDocuments.Observe(_app, model);
             if (current.Path != live.State.Path || current.Configuration != live.State.Configuration || !current.Visible ||
                 current.DocumentRef != live.State.DocumentRef)
                 throw new IOException("The approved assembly identity, path, configuration or visibility changed.");
@@ -142,8 +173,18 @@ internal sealed partial class AgentWriteAct
         catch (Exception verification) when (failure is not null && !ReferenceEquals(failure, verification))
         {
             report(new("assemblyVerificationFailure", target.Path, verification.Message));
-            ExceptionDispatchInfo.Capture(failure).Throw();
-            throw;
+            throw new AssemblyVerificationException($"The live assembly edit and its verification failed. {verification.Message}",
+                verification, failure);
+        }
+
+        AgentDocumentArtifact? RetainCreated(AssemblyObjectSet created)
+        {
+            var artifact = AgentAssemblyEditCleanup.Retain(work.Path, request.ChangeId, request.OwnerSessionId, _plan.Request.Instance,
+                _plan.Request.WorkerGeneration, live.State, files.SingleOrDefault(file => PathIdentity.Comparer.Equals(file.Path, live.State.Path))?.State,
+                created, options.TransformTolerance);
+            if (artifact is not null)
+                report(new("artifactRetained", artifact.ArtifactRef, "Created assembly occurrences and mates can be inspected for cleanup."));
+            return artifact;
         }
 
         void RequireAssembly(ModelDoc2 document)
@@ -340,6 +381,8 @@ internal sealed partial class AgentWriteAct
                     (suppressed ??= AgentAssemblySnapshot.SuppressedOccurrences(assembly, extension, reads)).Find(identity);
             }
 
+            var dirtyLoadedParts = after.Components.Where(item => item.DocumentDirty == true)
+                .Select(item => BindPart(item, captureEmbeddedContent: false).Document.Identity).ToHashSet();
             foreach (var identity in expected.Where(identity => identity != target.Identity && !admitted.Contains(identity)))
             {
                 var previous = beforeSession.Models.GetValueOrDefault(identity) ??
@@ -348,7 +391,10 @@ internal sealed partial class AgentWriteAct
                 var observed = current.Models[identity];
                 var doc = previous.Selection.Document;
                 using var bystander = AgentDocuments.Resolve(_app, doc.Path.Length == 0 ? "doc:" + doc.Title : doc.Path);
-                if (observed.Visible != previous.Visible || !previous.State.SameAs(observed.State) ||
+                var state = observed.State;
+                if (dirtyLoadedParts.Contains(identity) && !previous.State.Dirty && state.Dirty)
+                    state = state with { Dirty = false, Stamp = previous.State.Stamp };
+                if (observed.Visible != previous.Visible || !previous.State.SameAs(state) ||
                     protectedContent.TryGetValue(identity, out var contents) && ReadProtectedPart(bystander) != contents ||
                     !previous.Selection.Matches(ui, observed.Selection, bystander.Model))
                     throw new IOException($"The live assembly edit changed the protected document '{doc.Title}'.");

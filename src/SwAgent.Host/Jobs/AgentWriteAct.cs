@@ -437,7 +437,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
             return result;
         }
 #pragma warning disable CA1031 // Restore an escaped batch for every script failure without rebuilding.
-        catch (Exception failure)
+        catch (Exception failure) when (CaptureAssemblyUnwinding(runtime))
 #pragma warning restore CA1031
         {
             batch?.Abort(failure);
@@ -512,7 +512,14 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
         return new ScriptParams(parameters);
     }
 
-    private sealed class Runtime(ISldWorks app, CallerContext caller, CancellationToken cancel)
+    internal static bool CaptureAssemblyUnwinding(IKitRuntime runtime)
+    {
+        if (runtime is Runtime write)
+            write.AssemblyUnwind?.Invoke();
+        return true;
+    }
+
+    internal sealed class Runtime(ISldWorks app, CallerContext caller, CancellationToken cancel)
         : IAgentNativeSaveRuntime, IDocumentExportRuntime, IFirstSavePartRuntime, IFirstSaveOwnedRuntime, ILivePartSaveRuntime, IPreferenceRuntime,
             IModelBatchRuntime, IAssemblyScopeRuntime
     {
@@ -525,6 +532,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
         internal Func<ModelDoc2, IDisposable>? Batch { get; set; }
         internal Func<ModelDoc2, IDisposable>? AssemblyRestoring { get; set; }
         internal Action<ModelDoc2>? AssemblyMotion { get; set; }
+        internal Action? AssemblyUnwind { get; set; }
         internal bool Denied { get; private set; }
         public ISldWorks App => app;
         public CallerContext Caller => caller;

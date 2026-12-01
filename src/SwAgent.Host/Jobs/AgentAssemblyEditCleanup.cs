@@ -106,7 +106,7 @@ internal static class AgentAssemblyEditCleanup
                     !AgentAssemblySnapshot.SameMate(item, mate, extension: ext) ||
                     AgentAssemblySnapshot.Resolve(ext, item.Identity, reads) is not Feature feature)
                     throw new IOException($"The created mate '{item.Name}' changed during cleanup.");
-                if (NativeDependents(feature, reads).Length != 0)
+                if (EquationReferences(current, mate.Name) || NativeDependents(feature, reads).Length != 0)
                     throw new IOException($"A native feature now depends on mate '{item.Name}'. It was retained.");
                 Delete(() => feature.Select2(false, 0), item.Name, item.Identity);
             }
@@ -115,7 +115,8 @@ internal static class AgentAssemblyEditCleanup
                 RequireHold();
                 var current = SnapshotForRemoval();
                 if (FindComponent((AssemblyDoc)document.Model, ext, reads, item.Identity, current) is not { } occurrence ||
-                    !SameComponent(item, occurrence, receipt.Tolerance) || Referrers(current, occurrence.Name).Any() ||
+                    !SameComponent(item, occurrence, receipt.Tolerance) || EquationReferences(current, occurrence.Name) ||
+                    Referrers(current, occurrence.Name).Any() ||
                     AgentAssemblySnapshot.ResolveOccurrence((AssemblyDoc)document.Model, ext, item.Identity, reads) is not Component2 component)
                     throw new IOException($"The created occurrence '{item.Name}' changed or is still referenced.");
                 var sources = NativeDependents(OccurrenceFeature(document.Model, component, reads), reads);
@@ -297,7 +298,7 @@ internal static class AgentAssemblyEditCleanup
             var match = FindMate(ext, reads, prior.Identity, baseline);
             if (match is not null && AgentAssemblySnapshot.SameMate(prior, match, extension: ext) &&
                 AgentAssemblySnapshot.Resolve(ext, prior.Identity, reads) is Feature feature &&
-                NativeDependents(feature, reads).Length == 0 && !ReferencesMate(baseline, match.Name))
+                NativeDependents(feature, reads).Length == 0 && !EquationReferences(baseline, match.Name))
                 mates.Add(match with { Identity = prior.Identity });
             else
                 retained.Add(prior.Name + " (mate missing, changed or without verified endpoints)");
@@ -308,6 +309,7 @@ internal static class AgentAssemblyEditCleanup
             var match = FindComponent((AssemblyDoc)model, ext, reads, prior.Identity, baseline);
             if (match is not null && SameComponent(prior, match, receipt.Tolerance) &&
                 AgentAssemblySnapshot.ResolveOccurrence((AssemblyDoc)model, ext, prior.Identity, reads) is Component2 native &&
+                !EquationReferences(baseline, match.Name) &&
                 Referrers(baseline, match.Name).All(mate => removing.Contains(mate.Name)) &&
                 NativeDependents(OccurrenceFeature(model, native, reads), reads).All(feature => removing.Contains(feature.Name)) &&
                 !baseline.Components.Any(item => item.Name.StartsWith(match.Name + "/", StringComparison.Ordinal)))
@@ -327,6 +329,8 @@ internal static class AgentAssemblyEditCleanup
             return "ordinary assembly features may use a created occurrence or mate";
         if (baseline.EquationSettings is null || baseline.EquationSettings.LinkToFile)
             return "equation dependencies could not be verified";
+        if (baseline.HasLightweightOccurrences())
+            return AgentAssemblyEditPreflight.ResolveLightweight;
         if (baseline.Components.Any(item => item.Virtual || item.Name.Contains('/') ||
             !Path.IsPathFullyQualified(item.Path) || !ClosedStepPlan.IsPartLeaf(Path.GetFileName(item.Path)) ||
             item.Suppression is not (2 or 3) || item.Transform is null))
@@ -340,8 +344,30 @@ internal static class AgentAssemblyEditCleanup
         receipt.Created.Mates.Select(mate => mate.Name).Concat(receipt.Created.Components.Select(item => item.Name))
             .Select(name => name + " (" + reason + ")").ToArray());
 
-    private static bool ReferencesMate(AgentAssemblySnapshot baseline, string name) =>
-        baseline.Equations.Any(equation => equation.Text.Contains("@" + name, StringComparison.OrdinalIgnoreCase));
+    internal static bool EquationReferences(AgentAssemblySnapshot baseline, string name)
+    {
+        string nativeName = "@" + name;
+        // Qualified dimension names can use Part<1> for an occurrence named Part-1.
+        int separator = name.LastIndexOf('-');
+        string? instanceName = separator >= 0 && int.TryParse(name.AsSpan(separator + 1), out _)
+            ? $"@{name[..separator]}<{name[(separator + 1)..]}>"
+            : null;
+        return baseline.Equations.Any(equation =>
+            ContainsReference(equation.Text, nativeName) ||
+            instanceName is not null && ContainsReference(equation.Text, instanceName));
+
+        static bool ContainsReference(ReadOnlySpan<char> equation, string reference)
+        {
+            int start;
+            while ((start = equation.IndexOf(reference, StringComparison.OrdinalIgnoreCase)) >= 0)
+            {
+                equation = equation[(start + reference.Length)..];
+                if (equation.IsEmpty || equation[0] is '@' or '"' or '.' or '/')
+                    return true;
+            }
+            return false;
+        }
+    }
 
     private static Feature OccurrenceFeature(ModelDoc2 model, Component2 component, AssemblyReads reads) =>
         reads.Keep(((AssemblyDoc)model).FeatureByName(component.Name2) as Feature) ??

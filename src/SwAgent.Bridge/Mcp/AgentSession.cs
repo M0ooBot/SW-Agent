@@ -14,6 +14,10 @@ internal sealed record AgentSession(string SessionId, CallerInfo Caller, string 
 {
     internal ServiceDispatch? ServiceDispatch { get; init; }
 
+    internal SessionLifetime? Lifetime { get; init; }
+
+    internal bool IsExpired => Lifetime?.IsExpired == true;
+
     public Action<string?>? Initialized { get; init; }
 
     public string MonitorLabel => Label(SessionId, Caller.Distro, Caller.Kind.ToString().ToLowerInvariant(), Client, SafeLabel(McpClientName));
@@ -48,4 +52,14 @@ internal sealed record AgentSession(string SessionId, CallerInfo Caller, string 
         new string(value.Where(character => !char.IsControl(character) &&
             char.GetUnicodeCategory(character) is not (UnicodeCategory.Format or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator))
             .Take(120).ToArray()).Trim();
+}
+
+// A reconnect within grace shares the lifetime. A reconnect after grace starts a new lifetime.
+internal sealed class SessionLifetime
+{
+    private volatile bool _expired;
+
+    internal bool IsExpired => _expired;
+
+    internal void Expire() => _expired = true;
 }

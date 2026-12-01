@@ -397,10 +397,13 @@ Study capture, the hidden slot and the STEP-and-manifest handoff remain open und
   Opened extension tools follow the session across reconnects and bridge restarts for 24 hours
   after disconnect. The bridge persists the full SHA-256 of the session id and accepted package
   identities.
-- With default settings, Codex on Windows and Ubuntu WSL opened Echo and used `extension_call` in all three
-  fresh sessions on each platform. With experimental MCP refresh enabled, both called the full
-  32-character tool name directly in the opening turn. Claude Code opened and called tools by name
-  on both platforms. [Production client versions and transcripts](spikes/09-extension-client-production.md)
+- In three fresh sessions per platform, Windows Codex 0.171 alpha and a separately extracted WSL Codex 0.172.0
+  used the default refresh behavior and an explicit permission for `extension_call`. Each opened Echo and
+  completed the addition through that fallback. In the earlier Windows spike, `approval_policy=never` without
+  the tool permission blocked the fallback. The installed WSL 0.142.5 client received a model-catalogue
+  refusal before invoking a tool. With experimental refresh enabled, both tested clients called the 32-character
+  tool by name. Claude Code opened and called tools by name on both platforms.
+  [Production trials](spikes/09-extension-client-production.md) · [Earlier approval-policy trial](spikes/09-extension-client-refresh.md)
 - **No duplicate writes.** A bridge crash kills the worker, so a change in flight is interrupted
   and recovered (§12.10), not finished twice. A request that was in flight gets `bridge_restarted`,
   and the skill tells the agent to check `sw_changes_list` before retrying a write.
@@ -1227,7 +1230,7 @@ added only when a snippet pattern keeps recurring (§17).
 
 The agent-v1 assembly creation route accepts declared, saved native parts. First save can name multiple owned untitled parts in one request. The tray lists every destination, and the worker remaps each document to its verified saved path. The supported assembly workflow saves the parts first, inserts them by path, then saves the assembly in a second approval. The `isolatedAssemblyCreation` and `firstSaveSet` entries in `sw_status.writeCapabilities` report the attached worker's boundaries. [Assembly experiments and installed acceptance](spikes/09-assembly-edits.md)
 
-The agent-v1 live assembly edit route targets one open, visible and writable assembly with one observed configuration and direct part occurrences. It describes suppressed occurrences without loading them and reports an explicit load or resolve as a topology change. Declare the saved part paths the snippet will insert. Preflight verifies a reopened native assembly copy with the original external reference paths. It checks supported content and geometry for loaded embedded virtual parts and reports unavailable child evidence. A lightweight occurrence with SOLIDWORKS CAM loaded is refused before checkpointing because the native save can prompt to discard CAM data. Successful lightweight editing with CAM inactive still needs native qualification. [Installed occurrence evidence](spikes/09-assembly-edits.md#installed-occurrence-state-checks) [CAM compatibility evidence](spikes/09-assembly-edits.md#lightweight-checkpoint-compatibility-with-solidworks-cam)
+The agent-v1 live assembly edit route targets one open, visible and writable assembly with one observed configuration and direct part occurrences. It describes suppressed occurrences without loading them and reports an explicit load or resolve as a topology change. Declare the saved part paths the snippet will insert. Preflight verifies a reopened native assembly copy with the original external reference paths. It checks supported content and geometry for loaded embedded virtual parts and reports unavailable child evidence. Resolve every lightweight occurrence before editing. The worker refuses lightweight inputs before checkpointing. CAM can prompt during the native copy, and successful checkpointing with CAM inactive still needs qualification on both revisions. [Installed occurrence evidence](spikes/09-assembly-edits.md#installed-occurrence-state-checks) [CAM compatibility evidence](spikes/09-assembly-edits.md#lightweight-checkpoint-compatibility-with-solidworks-cam)
 
 The worker reports created, removed, changed, moved and returned objects. Use `preserveExisting` with `mayChange` to allow movement of components identified by their exact identities. Use `expectNoNetChange` for the whole edit or `Kit.Assembly.Restoring` for a temporary scope. A caught scope verification failure still fails the change. Suppressing a loaded dirty virtual part can unload it, fail verification, and leave a retained checkpoint for recovery. The tray confirms cleanup of created objects whose dependencies can be verified. It may retain objects when unresolved or virtual occurrences prevent that check. For a saved assembly, cleanup can survive worker replacement while the bridge retains the original native lock identity and verifies the same open document lifetime. [Installed live assembly evidence](spikes/09-assembly-edits.md#installed-x32-qualification)
 

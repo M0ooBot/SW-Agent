@@ -48,9 +48,11 @@ internal static class JobResults
         return message.OriginalResultCharacters is { } original ? result.WithOriginalCharacters(original) : result;
     }
 
-    internal static JsonElement? Extension(Job job) =>
-        job.Request.Payload.ValueKind == JsonValueKind.Object &&
-        job.Request.Payload.TryGetProperty("extension", out var metadata) && metadata.ValueKind == JsonValueKind.Object
+    internal static JsonElement? Extension(Job job) => Extension(job.Request.Payload);
+
+    internal static JsonElement? Extension(JsonElement payload) =>
+        payload.ValueKind == JsonValueKind.Object &&
+        payload.TryGetProperty("extension", out var metadata) && metadata.ValueKind == JsonValueKind.Object
             ? metadata : null;
 
     internal static JsonObject DescribeExtension(JsonElement extension) => new()

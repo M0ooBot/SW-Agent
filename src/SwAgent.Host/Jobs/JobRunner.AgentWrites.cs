@@ -57,7 +57,8 @@ internal sealed partial class JobRunner
                 ? InspectAgentWrite(run, request.ForPlan(), findings, cancel)
                 : ExecuteAgentWrite(run, act,
                     (runtime, context) => ExtensionJobRunner.Execute(extension, files, runtime, context,
-                        milliseconds => services.Log.Event("extension.entryReady", $"{run.JobId} {extension.Id}:{extension.Entry} {milliseconds} ms")),
+                        milliseconds => services.Log.Event("extension.entryReady", $"{run.JobId} {extension.Id}:{extension.Entry} {milliseconds} ms"),
+                        services.ExtensionJobStarted),
                     total, findings, cancel)).ConfigureAwait(false);
         }
         try

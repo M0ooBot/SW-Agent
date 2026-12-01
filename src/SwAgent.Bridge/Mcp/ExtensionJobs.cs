@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Text.Json;
@@ -39,7 +40,8 @@ internal static class ExtensionJobs
             throw new ArgumentException("summary must be an array of up to 12 short lines.");
         var summary = summaryField.EnumerateArray().Select(line =>
             SnippetRequest.Text(line, "summary line", 240, "runExtensionJob")).ToArray();
-        if (summary.Any(line => line.Any(char.IsControl)))
+        if (summary.Any(line => line.Any(character => char.IsControl(character) ||
+            char.GetUnicodeCategory(character) is UnicodeCategory.Format or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator)))
             throw new ArgumentException("summary lines must be single lines of text.");
 
         var scope = JsonNode.Parse(arguments.GetRawText())!.AsObject();

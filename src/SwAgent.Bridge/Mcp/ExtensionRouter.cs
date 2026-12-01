@@ -102,7 +102,7 @@ internal sealed class ExtensionRouter : IAsyncDisposable
         _calls[call.Id] = call;
         started?.Invoke(call.Status());
         arguments = arguments.ValueKind == JsonValueKind.Undefined ? arguments : arguments.Clone();
-        var waiting = call.WaitAsync(_inlineWindow, progress, cancellationToken);
+        var waiting = call.WaitAsync(_inlineWindow, progress, cancellationToken, cancelOnDisconnect: true);
         _ = Task.Run(() => RunAsync(GetSlot(id), id, tool, arguments, call, openedPackage));
         ActiveCallsChanged?.Invoke();
         return waiting;
@@ -277,10 +277,16 @@ internal sealed class ExtensionRouter : IAsyncDisposable
                 call.Running();
                 ActiveCallsChanged?.Invoke();
                 var progress = new ProgressForwarder(call, frontend.Launch.Token, grant);
-                var rpc = frontend.Process.Client.CallToolAsync(name, translated, progress,
-                    new RequestOptions { Meta = new JsonObject { ["sw-agent/call"] = metadata } }, limit.Token);
-                var reply = await rpc.AsTask().WaitAsync(limit.Token).ConfigureAwait(false);
-                result = ExtensionToolPayload.Result(reply, call.Session.Caller, _drives, frontend.Launch.Token, grant);
+                var reply = await frontend.Process.CallToolAsync(name, translated, progress,
+                    new RequestOptions { Meta = new JsonObject { ["sw-agent/call"] = metadata } }, limit.Token).ConfigureAwait(false);
+                try
+                {
+                    result = ExtensionToolPayload.Result(reply, call.Session.Caller, _drives, frontend.Launch.Token, grant);
+                }
+                catch (Exception error) when (error is InvalidDataException or JsonException or ArgumentException or InvalidOperationException)
+                {
+                    result = ToolResult.Failure(ErrorCode.ExtensionInvalid, "The front end returned an invalid tool result.");
+                }
                 result = _cut.Apply(result, call.Id, call.Session.Caller);
             }
             catch (OperationCanceledException) when (deadline.IsCancellationRequested && !admission.IsCancellationRequested &&
@@ -288,11 +294,17 @@ internal sealed class ExtensionRouter : IAsyncDisposable
             {
                 result = ToolResult.Failure(ErrorCode.ExtensionTimeout, $"Extension tool '{name}' reached its deadline.");
             }
+            catch (McpProtocolException) when (!limit.IsCancellationRequested && !frontend.Process.TransportStopped)
+            {
+                result = ToolResult.Failure(ErrorCode.ExtensionFailed, "The front end returned an MCP error for this tool call.");
+            }
+            catch (JsonException) when (!limit.IsCancellationRequested && !frontend.Process.TransportStopped)
+            {
+                result = ToolResult.Failure(ErrorCode.ExtensionInvalid, "The front end returned an invalid tool response.");
+            }
             catch (Exception error) when (!admission.IsCancellationRequested && IsFrontendFailure(error))
             {
-                // Do not touch already admitted CAD jobs when the process fails.
-                frontend.Failure.TrySetResult(error.GetType().Name);
-                result = ToolResult.Failure(ErrorCode.ExtensionUnavailable, $"Extension '{id}' stopped answering or returned an invalid response.");
+                result = ToolResult.Failure(ErrorCode.ExtensionUnavailable, $"Extension '{id}' could not complete the call.");
             }
         }
         catch (OperationCanceledException) when (call.Cancellation.IsCancellationRequested)
@@ -375,8 +387,8 @@ internal sealed class ExtensionRouter : IAsyncDisposable
             throw new ExtensionUnavailableException(ErrorCode.ExtensionUnavailable, "Restart SW-Agent without administrator elevation to run extensions.");
         if (slot.Frontend is { } previous)
         {
-            if (SamePackage(previous.Package, package) && !previous.Process.Exited.IsCompleted &&
-                !previous.Failure.Task.IsCompleted && !previous.Lifetime.IsCancellationRequested)
+            if (SamePackage(previous.Package, package) && !previous.Process.TransportStopped &&
+                !previous.Lifetime.IsCancellationRequested)
                 return previous;
             if (!SamePackage(previous.Package, package))
                 StopFrontend(previous);
@@ -385,6 +397,9 @@ internal sealed class ExtensionRouter : IAsyncDisposable
         }
         _stop.Token.ThrowIfCancellationRequested();
         var now = _time.GetUtcNow();
+        if (slot.ToolsMismatch is { } mismatch && now < mismatch.RetryAt && SamePackage(mismatch.Package, package))
+            throw new ExtensionUnavailableException(ErrorCode.ExtensionInvalid, mismatch.Message);
+        slot.ToolsMismatch = null;
         TimeSpan remaining = TimeSpan.Zero;
         lock (slot.Failures)
         {
@@ -414,7 +429,15 @@ internal sealed class ExtensionRouter : IAsyncDisposable
             launch = _authority.Begin(package.Id, package.Manifest.Frontend.Service);
             process = new(package.Manifest.Frontend.Command, Folder(package), _pipe, launch.Token,
                 Path.Combine(_root, "extension-data", package.Id), Path.Combine(_root, "logs", "extensions"), package.Id, _time, _log);
-            await process.InitializeAsync(tools, timeout, _log, package.Id, limit.Token).ConfigureAwait(false);
+            try
+            {
+                await process.InitializeAsync(tools, timeout, _log, package.Id, limit.Token).ConfigureAwait(false);
+            }
+            catch (ExtensionUnavailableException error) when (error.Code == ErrorCode.ExtensionInvalid)
+            {
+                slot.ToolsMismatch = (package, error.Message, _time.GetUtcNow().AddSeconds(30));
+                throw;
+            }
             var frontend = new Frontend(package, tools, process, launch);
             Volatile.Write(ref slot.Frontend, frontend);
             _ = ObserveProcessAsync(slot, frontend);
@@ -444,11 +467,9 @@ internal sealed class ExtensionRouter : IAsyncDisposable
         var health = frontend.Process.CheckHealthAsync(frontend.Lifetime.Token);
         try
         {
-            var incomplete = await Task.WhenAny(frontend.Process.Exited, frontend.Process.Client.Completion, health,
-                frontend.Failure.Task).ConfigureAwait(false);
+            var completed = await Task.WhenAny(frontend.Process.Exited, frontend.Process.Client.Completion, health).ConfigureAwait(false);
             if (!frontend.Intentional && !_stop.IsCancellationRequested)
-                RecordFailure(slot, frontend.Package.Id, incomplete == frontend.Failure.Task
-                    ? frontend.Failure.Task.Result : "process or transport stopped");
+                RecordFailure(slot, frontend.Package.Id, completed == health ? "health check failed" : "process or transport stopped");
         }
         finally
         {
@@ -664,6 +685,7 @@ internal sealed class ExtensionRouter : IAsyncDisposable
         internal List<DateTimeOffset> Failures { get; } = [];
         internal DateTimeOffset LastUse = now;
         internal Frontend? Frontend;
+        internal (InstalledExtension Package, string Message, DateTimeOffset RetryAt)? ToolsMismatch;
     }
 
     private sealed class Frontend(InstalledExtension package, ExtensionToolDefinition[] tools, ExtensionFrontendProcess process,
@@ -674,7 +696,6 @@ internal sealed class ExtensionRouter : IAsyncDisposable
         internal ExtensionFrontendProcess Process { get; } = process;
         internal ExtensionServiceLaunch Launch { get; } = launch;
         internal CancellationTokenSource Lifetime { get; } = new();
-        internal TaskCompletionSource<string> Failure { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource Stopped { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal volatile bool Intentional;
     }

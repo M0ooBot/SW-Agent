@@ -128,21 +128,29 @@ internal sealed class ClientJobLedger
         lock (_gate)
         {
             EnsureLoaded();
-            if (!_requests.TryGetValue((request.ClientId, request.RequestKey), out var existing))
-                return null;
-            CheckReplay(existing.Request, request);
-            return existing.Receipt();
+            return ReplayLocked(request);
         }
     }
 
-    internal ClientJobReceipt SubmitDelegated(ClientJobRequest request, bool isWrite,
+    internal (ClientJobReceipt? Receipt, ToolResult? Error) SubmitDelegated(ClientJobRequest request, bool isWrite,
+        Func<JobId, (ClientJobRequest Request, ToolResult? Error)> authorize,
         Func<JobId, string?, Action<Job>, CancellationToken, Task<ToolResult>> dispatch)
     {
         lock (_gate)
         {
             if (_stoppingDelegated)
                 throw new ObjectDisposedException(nameof(ClientJobLedger), "The bridge is stopping service admissions.");
-            return Submit(request, isWrite, entry => entry.RunDelegated(dispatch));
+            EnsureLoaded();
+            if (ReplayLocked(request) is { } replay)
+                return (replay, null);
+
+            var id = JobId.New();
+            var (admitted, error) = authorize(id);
+            if (error is not null)
+                return (null, error);
+            var entry = SaveLocked(admitted, id, isWrite);
+            entry.RunDelegated(dispatch);
+            return (entry.Receipt(), null);
         }
     }
 
@@ -169,24 +177,32 @@ internal sealed class ClientJobLedger
         lock (_gate)
         {
             EnsureLoaded();
-            var key = (request.ClientId, request.RequestKey);
-            if (_requests.TryGetValue(key, out var existing))
-            {
-                CheckReplay(existing.Request, request);
-                return existing.Receipt();
-            }
-
-            var id = JobId.New();
-            // Reserve the change identity before admission so a restart can follow E2 recovery at every boundary.
-            var changeId = isWrite ? "c_" + id.Value[2..] : null;
-            var entry = new Entry(FilePath(_directory, id), new StoredJob(id, request with { Input = request.Input.Clone() },
-                ChangeId: changeId), _log, History(request.Slot), _time);
-            entry.Save();
-            _requests.Add(key, entry);
-            _jobs.Add(id, entry);
+            if (ReplayLocked(request) is { } replay)
+                return replay;
+            var entry = SaveLocked(request, JobId.New(), isWrite);
             dispatch(entry);
             return entry.Receipt();
         }
+    }
+
+    private Entry SaveLocked(ClientJobRequest request, JobId id, bool isWrite)
+    {
+        // Reserve the change identity before dispatch so a restart can follow E2 recovery at every boundary.
+        var changeId = isWrite ? "c_" + id.Value[2..] : null;
+        var entry = new Entry(FilePath(_directory, id), new StoredJob(id, request with { Input = request.Input.Clone() },
+            ChangeId: changeId), _log, History(request.Slot), _time);
+        entry.Save();
+        _requests.Add((request.ClientId, request.RequestKey), entry);
+        _jobs.Add(id, entry);
+        return entry;
+    }
+
+    private ClientJobReceipt? ReplayLocked(ClientJobRequest request)
+    {
+        if (!_requests.TryGetValue((request.ClientId, request.RequestKey), out var existing))
+            return null;
+        CheckReplay(existing.Request, request);
+        return existing.Receipt();
     }
 
     internal ClientJobRequest? FindRequest(string clientId, JobId id)
@@ -334,7 +350,8 @@ internal sealed class ClientJobLedger
             var source = new CancellationTokenSource();
             lock (_gate)
                 _delegated = source;
-            _delegatedTask = CompleteDelegatedAsync(dispatch, source); // the outer ledger gate owns admission and shutdown
+            // The ledger gate owns admission and shutdown. Authorize has already released the grant gate.
+            _delegatedTask = CompleteDelegatedAsync(dispatch, source);
         }
 
         internal Task StopDelegated()
@@ -369,7 +386,9 @@ internal sealed class ClientJobLedger
             {
                 RecordOutcome(ToolResult.Failure(ErrorCode.Cancelled, "The delegated service job was cancelled."));
             }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or JsonException)
+#pragma warning disable CA1031 // Every admitted job needs a terminal outcome, regardless of the dispatch failure.
+            catch (Exception error)
+#pragma warning restore CA1031
             {
                 log?.Event("service.job.failed", $"{Id}: {error.GetType().Name}");
                 RecordOutcome(ToolResult.Failure(ErrorCode.BridgeUnavailable, "The bridge could not process the service job."));

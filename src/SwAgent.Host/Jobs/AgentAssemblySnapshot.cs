@@ -31,13 +31,46 @@ internal sealed record AssemblyDifference(AssemblyObjectSet Created, AssemblyObj
         ChangedMates.Length == 0 && Moved.Length == 0 && !EquationsChanged && FeaturesChanged is null && !ConfigurationsChanged;
 }
 
+// A strict snapshot can fail after reading usable object witnesses. Save those witnesses for cleanup.
+internal sealed class AssemblyObjectObservations
+{
+    internal List<AssemblyOccurrence> Components { get; } = [];
+    internal List<AssemblyMate> Mates { get; } = [];
+
+    internal AssemblyObjectSet CreatedSince(ModelDoc2 model, AgentAssemblySnapshot baseline, double tolerance,
+        Action<Exception> report)
+    {
+        AssemblyOccurrence[] components = [];
+        AssemblyMate[] mates = [];
+#pragma warning disable CA1031 // A failure rebinding one kind of object does not disqualify the other kind's evidence.
+        if (Components.Count != 0)
+        {
+            var prior = baseline with { Mates = [] };
+            try { components = prior.Compare(model, prior with { Components = [.. Components] }, tolerance).Created.Components; }
+            catch (Exception failure) { report(failure); }
+        }
+        if (Mates.Count != 0)
+        {
+            var prior = baseline with { Components = [] };
+            try { mates = prior.Compare(model, prior with { Mates = [.. Mates] }, tolerance).Created.Mates; }
+            catch (Exception failure) { report(failure); }
+        }
+#pragma warning restore CA1031
+        return new(components, mates);
+    }
+}
+
 internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccurrence[] Components, AssemblyMate[] Mates,
     AssemblyEquation[] Equations, AssemblyFeature[]? Features = null, AssemblyEquationSettings? EquationSettings = null,
     string[]? Configurations = null, ReadModelContent.ReadProperty[]? Properties = null)
 {
     internal const double DefaultTolerance = 1e-9;
 
-    internal static AgentAssemblySnapshot Read(ModelDoc2 model, CancellationToken cancel)
+    internal bool HasLightweightOccurrences() => Components.Any(component =>
+        (swComponentSuppressionState_e)component.Suppression is
+            swComponentSuppressionState_e.swComponentLightweight or swComponentSuppressionState_e.swComponentFullyLightweight);
+
+    internal static AgentAssemblySnapshot Read(ModelDoc2 model, CancellationToken cancel, AssemblyObjectObservations? observations = null)
     {
         if (model is not AssemblyDoc assembly)
             throw new IOException("The approved model is not an assembly.");
@@ -49,7 +82,7 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
         reads.KeepAll(raw);
         if (raw.Length > 65_536 || assembly.GetComponentCount(false) != raw.Length)
             throw new IOException("SolidWorks returned an incomplete occurrence inventory.");
-        var components = new List<AssemblyOccurrence>(raw.Length);
+        var components = observations?.Components ?? new List<AssemblyOccurrence>(raw.Length);
         foreach (var item in raw)
         {
             cancel.ThrowIfCancellationRequested();
@@ -75,7 +108,7 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
                 frame, child?.GetSaveFlag()));
         }
 
-        var mates = new List<AssemblyMate>();
+        var mates = observations?.Mates ?? new List<AssemblyMate>();
         var features = new List<AssemblyFeature>();
         var budget = 65_536;
         var mateGroups = 0;

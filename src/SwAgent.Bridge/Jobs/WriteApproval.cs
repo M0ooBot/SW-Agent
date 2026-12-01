@@ -18,11 +18,13 @@ internal sealed record WriteApproval(string ChangeId, string Owner, string Calle
     internal WriteApproval ForExtension(ExtensionInvocation extension, AgentSession session)
     {
         var attribution = extension.Development ? "development copy" : $"extension, published by {AgentSession.SafeLabel(extension.Publisher)}";
-        var client = string.IsNullOrWhiteSpace(session.McpClientName) ? session.DisplayClient :
-            $"{session.DisplayClient} · {AgentSession.SessionRef(session.SessionId)}";
+        var client = AgentSession.SafeLabel(session.McpClientName);
+        if (client.Length == 0)
+            client = $"SW-Agent shim {AgentSession.SafeLabel(session.Client)}";
+        var owner = $"{client} · {AgentSession.SessionRef(session.SessionId)}";
         return this with
         {
-            Owner = $"{AgentSession.SafeLabel(extension.Name)} {extension.Version} ({attribution}) for {client}",
+            Owner = $"{AgentSession.SafeLabel(extension.Name)} {extension.Version} ({attribution}) for {owner}",
             Code = string.Join('\n', [$"Entry · {extension.Entry}",
                 extension.Development ? "Runs a development copy" : $"Runs the installed library {extension.Digest![..12]}",
                 .. extension.Summary]),

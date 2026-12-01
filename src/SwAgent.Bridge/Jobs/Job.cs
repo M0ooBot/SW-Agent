@@ -71,7 +71,7 @@ internal sealed record ServiceJobAttribution(string ClientName, string? Initiati
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? Extension { get; init; }
 
-    internal string? MonitorInitiator => Extension is not null && InitiatingSessionId is { } owner
+    internal string? MonitorInitiator => SessionOwned && InitiatingSessionId is { } owner
         ? AgentSession.SessionRef(owner) : InitiatingSessionId;
 
     public JsonObject ToJson()

@@ -3,9 +3,12 @@ using System.Runtime.Loader;
 using System.Text.Json;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using SolidWorks.Interop.sldworks;
 using SwAgent.Core.Extensions;
 using SwAgent.Extensions;
 using SwAgent.Host.Jobs;
+using SwAgent.Host.Tests.Query;
+using SwAgent.Host.Tests.Support;
 using Xunit;
 
 namespace SwAgent.Host.Tests.Jobs;
@@ -13,6 +16,76 @@ namespace SwAgent.Host.Tests.Jobs;
 public sealed class ExtensionLibraryTests : IDisposable
 {
     private readonly string _root = Directory.CreateTempSubdirectory("sw-agent-extensions-").FullName;
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void The_worker_can_dispatch_updated_pinned_libraries_in_the_same_process(bool development)
+    {
+        var first = Directory.CreateDirectory(Path.Combine(_root, "version1")).FullName;
+        var second = Directory.CreateDirectory(Path.Combine(_root, "version2")).FullName;
+        var id = development ? "test-update-dev" : "test-update-installed";
+        var version1 = BuildLibrary(first, 1) with
+        {
+            Id = id, Development = development, Digest = development ? null : new string('a', 64),
+        };
+        var version2 = BuildLibrary(second, 2) with
+        {
+            Id = id, Development = development, Digest = development ? null : new string('b', 64),
+            Version = development ? "1.0.0" : "2.0.0",
+        };
+        var runtime = new FakeKitRuntime(cancel: TestContext.Current.CancellationToken);
+        foreach (var invocation in new[] { version1, version2 })
+        {
+            var context = ScriptContractTests.Context(runtime.Cancel);
+            ExtensionJobRunner.Execute(invocation, WorkerLibraryFiles.Resolve(invocation), runtime, context, _ => { });
+        }
+    }
+
+    [Fact]
+    public void An_extension_body_error_survives_an_assembly_scope_exit_failure()
+    {
+        var invocation = BuildLibrary(_root, 1);
+        Compile(Path.Combine(_root, "Entry.dll"), """
+            using System;
+            using SwAgent;
+            using SwAgent.Extensions;
+            namespace Tests;
+            public sealed class Entry : IExtensionJob
+            {
+                public void Run(ExtensionJobContext ctx)
+                {
+                    using var scope = Kit.Assembly.Restoring(ctx.Document!);
+                    throw new InvalidOperationException("extension body failed");
+                }
+            }
+            """, MetadataReference.CreateFromFile(typeof(IExtensionJob).Assembly.Location),
+            MetadataReference.CreateFromFile(typeof(Kit).Assembly.Location),
+            MetadataReference.CreateFromFile(typeof(ModelDoc2).Assembly.Location));
+        invocation = invocation with { Id = "test-assembly-scope", WorkerHashes = WorkerLibraryFiles.Capture(_root) };
+
+        var failures = new AssemblyScopeFailure();
+        var exit = new IOException("native scope exit failed");
+        var unwinding = false;
+        var app = StandIn.Create<ISldWorks>();
+        var runtime = new AgentWriteAct.Runtime(app, CallerContext.Windows, TestContext.Current.CancellationToken)
+        {
+            AssemblyUnwind = () => unwinding = true,
+            AssemblyRestoring = _ => new FailedScope(() => failures.Check(() => throw exit, propagate: !unwinding)),
+        };
+        var context = ScriptContractTests.Context(runtime.Cancel, StandIn.Create<ModelDoc2>());
+        var body = Assert.Throws<ExtensionExecutionException>(() => ExtensionJobRunner.Execute(invocation,
+            WorkerLibraryFiles.Resolve(invocation), runtime, context, _ => { }));
+
+        Assert.Contains("extension body failed", body.Message, StringComparison.Ordinal);
+        var combined = Assert.Throws<AssemblyVerificationException>(() => failures.RequireClean(body));
+        Assert.Equal(new Exception[] { body, exit }, Assert.IsType<AggregateException>(combined.InnerException).InnerExceptions);
+    }
+
+    private sealed class FailedScope(Action dispose) : IDisposable
+    {
+        public void Dispose() => dispose();
+    }
 
     [Fact]
     public void Metadata_preflight_pins_bytes_without_initializing_the_module()

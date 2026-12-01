@@ -116,8 +116,8 @@ internal partial class ExtensionsWindow : Window
         var enabled = EnabledSwitch.IsChecked == true;
         await RunAsync(enabled ? "Enabling extension…" : "Disabling extension…", async cancel =>
         {
-            await _management.SetEnabledAsync(item.Id, enabled, cancel);
-            return enabled ? "Extension enabled." : "Extension disabled.";
+            var warning = await _management.SetEnabledAsync(item.Id, enabled, cancel);
+            return enabled ? "Extension enabled." : warning is null ? "Extension disabled." : $"Extension disabled. {warning}";
         });
     }
 

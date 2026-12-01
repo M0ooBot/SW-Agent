@@ -29,6 +29,7 @@ public sealed class ExtensionInstallTests
     [InlineData("read-only mismatch", "readOnlyHint")]
     [InlineData("missing type", "IExtensionJob")]
     [InlineData("native", "native.dll")]
+    [InlineData("extra worker file", "worker/notes.txt")]
     [InlineData("shared", "shadows")]
     [InlineData("wrong publisher", "release owner")]
     [InlineData("API", "Unsupported extension API 99")]
@@ -61,8 +62,11 @@ public sealed class ExtensionInstallTests
         var cancel = TestContext.Current.CancellationToken;
         var recycled = new List<string>();
         var stopped = new List<string>();
+        var recycleBlocked = false;
         var manager = new ExtensionManagement(root.Path, (id, _) =>
         {
+            if (recycleBlocked)
+                throw new IOException("Fixture worker could not recycle.");
             recycled.Add(id);
             return Task.CompletedTask;
         }, http)
@@ -87,8 +91,14 @@ public sealed class ExtensionInstallTests
             ExtensionPackageVerifier.ValidateInstalled(manager.Folder(installed), installed);
             Assert.Equal(["Echo.Worker.dll"], installed.WorkerHashes.Keys);
         }
-        await manager.SetEnabledAsync("echo", false, cancel);
+        recycleBlocked = true;
+        var recycleWarning = await manager.SetEnabledAsync("echo", false, cancel);
+        Assert.Contains("before enabling", recycleWarning, StringComparison.Ordinal);
         Assert.False(Assert.Single(manager.Read().Extensions).Enabled);
+        Assert.Equal(["echo"], stopped);
+        await Assert.ThrowsAsync<IOException>(() => manager.SetEnabledAsync("echo", true, cancel));
+        Assert.False(Assert.Single(manager.Read().Extensions).Enabled);
+        recycleBlocked = false;
         await manager.SetEnabledAsync("echo", true, cancel);
         Assert.True(Assert.Single(manager.Read().Extensions).Enabled);
 
@@ -100,23 +110,61 @@ public sealed class ExtensionInstallTests
         }
         Assert.Equal("1.0.0", Assert.Single(manager.Read().Extensions).Version);
         using (var update = Assert.IsType<PendingExtension>(await manager.PrepareAsync(Source, false, "echo", cancel)))
+        {
+            recycleBlocked = true;
+            await Assert.ThrowsAsync<IOException>(() => manager.ApplyAsync(update, cancel));
+            Assert.Equal("1.0.0", Assert.Single(manager.Read().Extensions).Version);
+            Assert.True(Directory.Exists(update.Tree));
+            recycleBlocked = false;
             await manager.ApplyAsync(update, cancel);
+        }
         Assert.Equal("1.1.0", Assert.Single(manager.Read().Extensions).Version);
         Assert.Equal("1.0.0", Assert.Single(manager.Read().Previous!).Version);
 
+        recycleBlocked = true;
+        await Assert.ThrowsAsync<IOException>(() => manager.RollbackAsync("echo", cancel));
+        Assert.Equal("1.1.0", Assert.Single(manager.Read().Extensions).Version);
+        recycleBlocked = false;
         await manager.RollbackAsync("echo", cancel);
         Assert.Equal("1.0.0", Assert.Single(manager.Read().Extensions).Version);
+
+        feed.Latest = Release("1.2.0", BuildZip("1.2.0"));
+        using (var update = Assert.IsType<PendingExtension>(await manager.PrepareAsync(Source, false, "echo", cancel)))
+            await manager.ApplyAsync(update, cancel);
+        var installedRoot = Path.Combine(root.Path, "extensions", "echo");
+        Assert.False(Directory.Exists(Path.Combine(installedRoot, "1.1.0")));
+        Assert.True(Directory.Exists(Path.Combine(installedRoot, "1.0.0")));
+        Assert.True(Directory.Exists(Path.Combine(installedRoot, "1.2.0")));
+
+        var staging = Path.Combine(root.Path, "extensions", ".staging");
+        var abandoned = Directory.CreateDirectory(Path.Combine(staging, Guid.NewGuid().ToString("N"))).FullName;
+        var unrelated = Directory.CreateDirectory(Path.Combine(staging, "unrelated")).FullName;
+        var orphanedZip = Path.Combine(root.Path, "echo-1.1.0.swext.zip");
+        File.WriteAllBytes(orphanedZip, BuildZip("1.1.0"));
+        var orphaned = Path.Combine(installedRoot, "1.1.0");
+        _ = ExtensionPackageVerifier.Verify(orphanedZip, orphaned, null, []);
+        manager.CleanAbandonedPackages();
+        Assert.False(Directory.Exists(abandoned));
+        Assert.False(Directory.Exists(orphaned));
+        Assert.True(Directory.Exists(unrelated));
+        Assert.True(Directory.Exists(Path.Combine(installedRoot, "1.0.0")));
+        Assert.True(Directory.Exists(Path.Combine(installedRoot, "1.2.0")));
+
         var data = Path.Combine(root.Path, "extension-data", "echo");
         Directory.CreateDirectory(data);
         File.WriteAllText(Path.Combine(data, "keep.txt"), "fixture data");
+        for (var fault = 0; fault < 3; fault++)
+            ExtensionFaults.Record(root.Path, "echo", DateTimeOffset.UnixEpoch.AddSeconds(fault), solidWorks: false);
+        Assert.NotNull(ExtensionFaults.Disabled(root.Path, "echo"));
         await manager.RemoveAsync("echo", false, cancel);
         Assert.Empty(manager.Read().Extensions);
         Assert.Empty(manager.Read().Previous!);
         Assert.False(Directory.Exists(Path.Combine(root.Path, "extensions", "echo")));
+        Assert.Null(ExtensionFaults.Disabled(root.Path, "echo"));
         Assert.Equal("fixture data", File.ReadAllText(Path.Combine(data, "keep.txt")));
-        Assert.Equal(["echo"], recycled);
-        Assert.Equal(["echo", "echo", "echo", "echo"], stopped);
-        Assert.Equal(7, changes);
+        Assert.Equal(["echo", "echo", "echo", "echo", "echo"], recycled);
+        Assert.Equal(["echo", "echo", "echo", "echo", "echo"], stopped);
+        Assert.Equal(8, changes);
         Assert.All(feed.Requests, request => Assert.Equal(200, request.Status));
     }
 
@@ -425,6 +473,8 @@ public sealed class ExtensionInstallTests
         };
         if (fault == "native")
             zipFiles["worker/native.dll"] = File.ReadAllBytes(Path.Combine(Environment.SystemDirectory, "kernel32.dll"));
+        if (fault == "extra worker file")
+            zipFiles["worker/notes.txt"] = [0];
         if (fault == "shared")
             zipFiles["worker/SwAgent.Kit.dll"] = managed;
         return WriteZip(zipFiles, fault);

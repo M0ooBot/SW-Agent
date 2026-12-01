@@ -1262,6 +1262,13 @@ public sealed class ServiceClientPipeTests
         Assert.StartsWith("s-", admitted.GetProperty("sessionLabel").GetString());
         Assert.Null(admitted.GetProperty("initiatingSessionId").GetString());
         Assert.DoesNotContain(token, admitted.GetRawText(), StringComparison.Ordinal);
+        var embedded = await RequestAsync(service, query with
+        {
+            RequestKey = "embedded-grant",
+            Input = JsonSerializer.SerializeToElement(new { code = $"// copied credential {token}" }),
+        }, Ct);
+        Assert.Contains("only in the submit frame", embedded.GetRawText(), StringComparison.Ordinal);
+        Assert.DoesNotContain(token, embedded.GetRawText(), StringComparison.Ordinal);
         var id = admitted.GetProperty("id").GetString()!;
         foreach (var (viewer, yours) in new[] { (agent, true), (stranger, false) })
         {
@@ -1311,6 +1318,11 @@ public sealed class ServiceClientPipeTests
 
         bridge.Host.SetDeveloperExtensions(false);
         Assert.DoesNotContain(await agent.Mcp.ListToolsAsync(cancellationToken: Ct), tool => tool.Name == ServiceGrants.ToolName);
+        var revoked = await RequestAsync(service, query with { RequestKey = "after-disable" }, Ct);
+        Assert.Contains("grant was revoked", revoked.GetRawText(), StringComparison.Ordinal);
+        bridge.Host.SetDeveloperExtensions(true);
+        revoked = await RequestAsync(service, query with { RequestKey = "after-reenable" }, Ct);
+        Assert.Contains("grant was revoked", revoked.GetRawText(), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -1352,6 +1364,45 @@ public sealed class ServiceClientPipeTests
             Assert.DoesNotContain(query.Grant!, contents, StringComparison.Ordinal);
             Assert.DoesNotContain(fresh, contents, StringComparison.Ordinal);
         }
+    }
+
+    [Fact]
+    public async Task A_service_write_arriving_after_its_owner_expires_never_enters_preflight()
+    {
+        var presenter = new ServiceExportApproval();
+        await using var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup
+        {
+            InstallPackage = false,
+            WorkerArgs = ["--fake-attached", "4321", "--fake-agent-write", "live-ok"],
+            WriteApprovalPresenter = presenter,
+            SessionGrace = TimeSpan.FromMilliseconds(100),
+        });
+        await FakeWorkers.Until(() => bridge.Host.Supervisor.Snapshot() is { Attached.Pid: 4321, State: BridgeState.Ready },
+            TimeSpan.FromSeconds(10), "the delegated creation fixture");
+        var hello = FakeShim.Hello();
+        var registry = bridge.Host.Sessions;
+        using var lease = registry.Open(hello, () => { });
+        var job = JobId.New();
+        var change = "c_" + job.Value[2..];
+        var owner = new AgentSession(hello.SessionId, CallerInfo.Windows, hello.Client)
+        {
+            Lifetime = lease.Lifetime,
+            ServiceDispatch = new(job, change, "Fixture", hello.SessionId, CallerInfo.Windows, _ => { }),
+        };
+
+        lease.Dispose();
+        await FakeWorkers.Until(() => !registry.Snapshot().Any(session => session.SessionId == hello.SessionId),
+            TimeSpan.FromSeconds(5), "the delegated write owner's grace period");
+        var arguments = new AgentWriteArguments("/* create part */", "Test late admission", "edits-open-document", [],
+            null, new(), "part", "restore", "agent-managed", 1);
+        var admission = new WriteAdmission(bridge.Host.Changes, bridge.Host.UserSlot, bridge.Log, TimeProvider.System,
+            bridge.DataRoot.BackupsDir, presenter, (_, _) => true);
+        var result = await admission.RunAgentAsync(owner, arguments, null,
+            JsonSerializer.SerializeToElement(new { }), TimeSpan.FromSeconds(5), Ct);
+
+        Assert.Equal(ErrorCode.Cancelled, result.Error);
+        Assert.Null(bridge.Host.Changes.Find(change));
+        Assert.False(presenter.Shown.Task.IsCompleted);
     }
 
     [Fact]
@@ -1399,7 +1450,8 @@ public sealed class ServiceClientPipeTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task V2_legacy_snippet_STEP_uses_the_normal_closed_source_route(bool approve)
+    [InlineData(null)]
+    public async Task V2_legacy_snippet_STEP_uses_the_normal_closed_source_route(bool? approve)
     {
         var presenter = new ServiceExportApproval();
         await using var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup
@@ -1407,6 +1459,7 @@ public sealed class ServiceClientPipeTests
             InstallPackage = false,
             WorkerArgs = ["--fake-attached", "4242", "--fake-closed-step", "--fake-step-restore", "--fake-revision", "32.5.0"],
             WriteApprovalPresenter = presenter,
+            SessionGrace = TimeSpan.FromMilliseconds(100),
         });
         await WaitForWriteWorker(bridge);
         bridge.Host.SetDeveloperExtensions(true);
@@ -1430,12 +1483,21 @@ public sealed class ServiceClientPipeTests
         using var completion = Deadline(Ct);
         var review = await presenter.Shown.Task.WaitAsync(completion.Token);
         Assert.Equal(@"C:\Work\export\sample.step", review.Destination);
-        presenter.Response.TrySetResult(approve);
+        if (approve is null)
+            await agent.DisposeAsync();
+        else
+            presenter.Response.TrySetResult(approve.Value);
         var outcome = await ServiceOutcome(service, id, completion.Token);
         var change = bridge.Host.Changes.Find(receipt.GetProperty("changeId").GetString()!)!;
         Assert.False(change.Approval!.Value.GetProperty("plan").TryGetProperty("serviceOpenStep", out var provenance) &&
             provenance.ValueKind != JsonValueKind.Null);
-        if (!approve)
+        if (approve is null)
+        {
+            Assert.Equal("cancelled", outcome.GetProperty("error").GetProperty("code").GetString());
+            Assert.False(presenter.Response.Task.IsCompleted);
+            return;
+        }
+        if (!approve.Value)
         {
             Assert.Equal("not_confirmed", outcome.GetProperty("error").GetProperty("code").GetString());
             return;

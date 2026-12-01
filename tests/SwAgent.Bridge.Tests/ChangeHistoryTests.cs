@@ -62,6 +62,23 @@ public sealed class ChangeHistoryTests
         Assert.Equal(undo, replayed.Report["manifestSha256"] is not null);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Binding_a_qualified_plan_clears_the_provisional_route_warning(bool confirm)
+    {
+        using var folder = new TempFolder();
+        var history = new ChangeHistory(folder.Path, TimeProvider.System);
+        var plan = JsonSerializer.SerializeToElement(new { route = AgentWritePlan.LiveAssemblyEdit });
+        Assert.True(history.TryAdmit(new ChangeOwner("owner", "fixture"), new ChangeInstance(42, DateTimeOffset.UnixEpoch),
+            "sw_run_snippet", "Edit assembly", plan, out var change));
+        var preliminary = StepRevisionQualification.Describe("32.5.0", AgentWritePlan.LiveEdit);
+        Assert.Equal("unverified-revision", preliminary.State);
+        history.Advance(change.Id, ChangeStage.Queued, ChangeStage.Preflight, qualification: preliminary);
+        history.Advance(change.Id, ChangeStage.Preflight, confirm ? ChangeStage.Confirming : ChangeStage.Backup, approval: plan);
+        Assert.Null(new ChangeHistory(folder.Path, TimeProvider.System).Find(change.Id)!.Qualification);
+    }
+
     [Fact]
     public async Task External_reader_without_delete_sharing_does_not_wedge_an_approval()
     {

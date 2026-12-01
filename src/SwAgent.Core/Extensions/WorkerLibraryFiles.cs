@@ -117,8 +117,9 @@ public static class WorkerLibraryFiles
     {
         if (!ExtensionInvocation.ValidWorkerPath(file) || !invocation.WorkerHashes.TryGetValue(file, out var expected))
             throw new IOException($"Worker file '{file}' is not in the accepted inventory.");
-        var path = Path.Combine(invocation.WorkerDirectory, file);
-        CheckOrdinaryPath(path);
+        var directory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(invocation.WorkerDirectory));
+        var path = Path.GetFullPath(Path.Combine(directory, file));
+        CheckOrdinaryPath(path, directory);
         var image = File.ReadAllBytes(path);
         if (!string.Equals(Hash(image), expected, StringComparison.Ordinal))
             throw new IOException($"Worker file '{file}' does not match the recorded SHA-256.");
@@ -127,7 +128,7 @@ public static class WorkerLibraryFiles
 
     private static HashSet<string> Enumerate(string directory)
     {
-        CheckOrdinaryPath(directory);
+        CheckOrdinaryPath(directory, directory);
         var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         Visit(directory);
         return paths;
@@ -151,12 +152,16 @@ public static class WorkerLibraryFiles
         }
     }
 
-    private static void CheckOrdinaryPath(string path)
+    private static void CheckOrdinaryPath(string path, string workerRoot)
     {
+        // The profile or reviewed development folder may live behind a junction.
+        // The worker tree itself may not contain a reparse point.
         for (string? part = path; !string.IsNullOrEmpty(part); part = Path.GetDirectoryName(part))
         {
             if (File.GetAttributes(part).HasFlag(FileAttributes.ReparsePoint))
                 throw new IOException($"Worker path '{part}' is a reparse point.");
+            if (part.Equals(workerRoot, StringComparison.OrdinalIgnoreCase))
+                return;
         }
     }
 

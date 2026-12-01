@@ -194,7 +194,7 @@ internal sealed class AgentPipeServer(
         log.Event("session.open", $"{session.SessionId} caller={session.Caller.Kind} distro={session.Caller.Distro ?? "-"} client={session.Client} protocol={hello.Protocol} resumed={hello.Resumed == true}");
         try
         {
-            await serve(session with { Initialized = lease.Initialized }, pipe, connection.Token).ConfigureAwait(false);
+            await serve(session with { Initialized = lease.Initialized, Lifetime = lease.Lifetime }, pipe, connection.Token).ConfigureAwait(false);
         }
 #pragma warning disable CA1031 // One session failing must not stop the others or the server.
         catch (Exception ex)

@@ -51,7 +51,8 @@ public sealed class ExtensionJobContext
 public sealed class ExtensionJobFailedException : Exception
 {
     /// <summary>Constructs a failure with an optional JSON result.</summary>
-    public ExtensionJobFailedException(string message, JsonElement result) : base(message) => Result = result.Clone();
+    public ExtensionJobFailedException(string message, JsonElement result) : base(message) =>
+        Result = result.ValueKind == JsonValueKind.Undefined ? default : result.Clone();
 
     /// <summary>The entry's structured failure report.</summary>
     public JsonElement Result { get; }

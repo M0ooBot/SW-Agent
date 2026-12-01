@@ -305,13 +305,80 @@ public sealed class AgentAssemblyEditTests
     }
 
     [Fact]
-    public void Caught_final_snapshot_failure_is_sticky()
+    public void Final_snapshot_failure_is_deferred_and_preserves_the_snippet_failure()
     {
         var failures = new AssemblyScopeFailure();
         var native = new IOException("unreadable final snapshot");
         Assert.Same(native, Assert.Throws<IOException>(() => failures.Check(() => throw native)));
         failures.Check(() => { });
-        Assert.Same(native, Assert.Throws<AssemblyVerificationException>(failures.RequireClean).InnerException);
+        Assert.Same(native, Assert.Throws<AssemblyVerificationException>(() => failures.RequireClean()).InnerException);
+
+        var body = new InvalidOperationException("snippet failure");
+        var unwinding = new AssemblyScopeFailure();
+        Exception? original = null;
+        Action readExit = () => throw native;
+        try
+        {
+            try { throw body; }
+            finally { unwinding.Check(readExit, propagate: original is null); }
+        }
+        catch (InvalidOperationException error) when (ReferenceEquals(original = error, body)) { }
+        var combined = Assert.Throws<AssemblyVerificationException>(() => unwinding.RequireClean(original));
+        Assert.Equal(new Exception[] { body, native }, Assert.IsType<AggregateException>(combined.InnerException).InnerExceptions);
+        Assert.Contains(body.Message, combined.Message, StringComparison.Ordinal);
+        Assert.Contains(native.Message, combined.Message, StringComparison.Ordinal);
+        Assert.Same(body, Assert.Throws<InvalidOperationException>(() => new AssemblyScopeFailure().RequireClean(body)));
+    }
+
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(1, true)]
+    [InlineData(2, false)]
+    [InlineData(3, false)]
+    [InlineData(4, true)]
+    public void Live_assembly_edit_refuses_lightweight_regardless_of_cam(int suppression, bool blocked)
+    {
+        var occurrence = new AssemblyOccurrence("token", "Part-1", @"C:\fixture\Part.sldprt", "Default", suppression,
+            false, false, null, null);
+        var reason = AgentAssemblyEditPreflight.LightweightBlocker(new("Default", [occurrence], [], []));
+        if (blocked)
+            Assert.Contains("Resolve lightweight occurrences", reason, StringComparison.Ordinal);
+        else
+            Assert.Null(reason);
+    }
+
+    [Theory]
+    [InlineData("\"D1@Sketch1@Inserted-2@Assembly.Assembly\" = 0.03", true)]
+    [InlineData("\"D1@Sketch1@inserted<2>@Assembly.Assembly\" = 0.03", true)]
+    [InlineData("\"D1@Sketch1@Inserted-20@Assembly.Assembly\" = 0.03", false)]
+    [InlineData("\"D1@AngleMate\" = 0.03", false)]
+    [InlineData("\"Inserted-2\" = \"LocalVariable\"", false)]
+    public void Assembly_cleanup_protects_occurrences_used_in_equations(string equation, bool referenced)
+    {
+        var state = new AgentAssemblySnapshot("Default", [], [], [new(equation, false, null)]);
+        Assert.Equal(referenced, AgentAssemblyEditCleanup.EquationReferences(state, "Inserted-2"));
+    }
+
+    [Fact]
+    public void Partial_snapshot_retains_verified_created_occurrences_when_mate_identity_is_unreadable()
+    {
+        var failure = new IOException("unreadable mate witness");
+        var extension = StandIn.Create<ModelDocExtension>(
+            (nameof(ModelDocExtension.GetObjectByPersistReference3), _ => throw failure));
+        var model = StandIn.Create<ModelDoc2>(("get_Extension", _ => extension));
+        var mate = new AssemblyMate("AQ==", "Mate", "MateCoincident", false, 0, false, [], []);
+        var occurrence = new AssemblyOccurrence("Ag==", "Part-1", @"C:\fixture\Part.sldprt", "Default", 2,
+            false, false, null, false);
+        var observations = new AssemblyObjectObservations();
+        observations.Components.Add(occurrence);
+        observations.Mates.Add(mate);
+        var errors = new List<Exception>();
+
+        var created = observations.CreatedSince(model, new("Default", [], [mate], []), 0, errors.Add);
+
+        Assert.Same(occurrence, Assert.Single(created.Components));
+        Assert.Empty(created.Mates);
+        Assert.Same(failure, Assert.Single(errors));
     }
 
     [Fact]
@@ -534,6 +601,10 @@ public sealed class AgentAssemblyEditTests
         var baseline = new AgentAssemblySnapshot("Default", [], [], [], Features: [],
             EquationSettings: new(true, true, 0, "", false), Configurations: ["Default"]);
         Assert.Null(AgentAssemblyEditCleanup.CleanupGraphBlocker(baseline));
+        var lightweight = new AssemblyOccurrence("token", "Part-1", @"C:\fixture\Part.sldprt", "Default", 1,
+            false, false, new double[16], null);
+        Assert.Contains("lightweight", AgentAssemblyEditCleanup.CleanupGraphBlocker(
+            baseline with { Components = [lightweight] }), StringComparison.OrdinalIgnoreCase);
         Assert.Contains("configuration", AgentAssemblyEditCleanup.CleanupGraphBlocker(
             baseline with { Configurations = ["Default", "Another"] }), StringComparison.Ordinal);
         Assert.Contains("features", AgentAssemblyEditCleanup.CleanupGraphBlocker(

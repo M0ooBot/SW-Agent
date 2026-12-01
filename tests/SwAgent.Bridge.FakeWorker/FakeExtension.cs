@@ -1,4 +1,5 @@
 using System.IO.Pipes;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using SwAgent.Core.Ipc;
@@ -18,8 +19,15 @@ internal static class FakeExtension
     {
         var data = Environment.GetEnvironmentVariable("SW_AGENT_EXTENSION_DATA")!;
         File.AppendAllLines(Path.Combine(data, "starts"), [Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture)]);
-        if (mode == "startup-gated" && !SpinWait.SpinUntil(() => File.Exists(Path.Combine(data, "allow-startup")), TimeSpan.FromSeconds(15)))
-            return 3;
+        if (mode == "startup-gated")
+        {
+            File.WriteAllText(Path.Combine(data, "waiting-for-startup"), "");
+            if (!SpinWait.SpinUntil(() => File.Exists(Path.Combine(data, "allow-startup")), TimeSpan.FromSeconds(15)))
+                return 3;
+        }
+        if (mode == "stderr-handle")
+            File.WriteAllText(Path.Combine(data, "stderr-handle"),
+                GetStdHandle(-12).ToInt64().ToString(System.Globalization.CultureInfo.InvariantCulture));
         var tools = JsonNode.Parse(File.ReadAllText("tools.json"))!;
         using var service = mode is "service" or "qualification" ? Connect() : null;
         using var calls = new RoutedWork(service);
@@ -39,19 +47,36 @@ internal static class FakeExtension
                     Reply(id, mode == "mismatch" ? new JsonObject { ["tools"] = new JsonArray() } : tools.DeepClone());
                     break;
                 case "ping":
-                    Reply(id, new JsonObject());
+                    if (mode == "ignore-ping")
+                        File.WriteAllText(Path.Combine(data, "ping"), "Ping received");
+                    else
+                        Reply(id, new JsonObject());
                     break;
                 case "notifications/cancelled":
                     if (input?["requestId"] is { } cancelledId && calls.Cancel(cancelledId) || mode != "qualification")
                         File.WriteAllText(Path.Combine(data, "cancelled"), "MCP cancellation received");
                     break;
                 case "tools/call":
+                    if (mode == "serial" && input?["name"]?.GetValue<string>() == "echo_wait")
+                    {
+                        File.WriteAllText(Path.Combine(data, "waiting"), "MCP call received");
+                        if (!SpinWait.SpinUntil(() => File.Exists(Path.Combine(data, "release")), TimeSpan.FromSeconds(15)))
+                            return 3;
+                        ReplyTool(id, new JsonObject());
+                        break;
+                    }
                     Call(id, input!, data, service, calls, mode == "qualification");
                     break;
             }
         }
         return 0;
     }
+
+#pragma warning disable SYSLIB1054 // The fake worker does not enable unsafe code.
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern IntPtr GetStdHandle(int standardHandle);
+#pragma warning restore SYSLIB1054
 
     private static void Call(JsonNode? id, JsonNode input, string data, NamedPipeClientStream? service,
         RoutedWork calls, bool qualification)
@@ -85,6 +110,30 @@ internal static class FakeExtension
                 return;
             case "echo_invalid":
                 Reply(id, new JsonObject { ["structuredContent"] = new JsonObject { ["notAnEnvelope"] = true } });
+                return;
+            case "echo_text_error":
+                Reply(id, new JsonObject
+                {
+                    ["isError"] = true,
+                    ["content"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = "Tool exception. " + new string('x', 4096) }),
+                });
+                return;
+            case "echo_rpc_error":
+                Console.WriteLine(new JsonObject
+                {
+                    ["jsonrpc"] = "2.0",
+                    ["id"] = id?.DeepClone(),
+                    ["error"] = new JsonObject { ["code"] = -32603, ["message"] = "Tool RPC error." },
+                }.ToJsonString());
+                return;
+            case "echo_duplicate":
+                Reply(id, new JsonObject
+                {
+                    ["content"] = new JsonArray(new JsonObject
+                    {
+                        ["type"] = "text", ["text"] = """{"ok":true,"summary":"First","summary":"Second"}""",
+                    }),
+                });
                 return;
             case "echo_bad_path":
                 ReplyTool(id, new JsonObject { ["value"] = new JsonObject { ["swPath"] = "relative/files.sldprt" } });

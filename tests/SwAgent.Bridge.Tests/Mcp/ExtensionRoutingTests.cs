@@ -1,7 +1,10 @@
 using System.Diagnostics;
+using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.Extensions.Time.Testing;
+using Microsoft.Win32.SafeHandles;
 using SwAgent.Bridge.Mcp;
 using SwAgent.Bridge.Tests.Support;
 using SwAgent.Bridge.Tools;
@@ -97,15 +100,13 @@ public sealed class ExtensionRoutingTests
         Assert.Single(File.ReadAllLines(Marker(temp.Path, "starts")));
     }
 
-    [Theory]
-    [InlineData("echo_crash")]
-    [InlineData("echo_invalid")]
-    public async Task A_crashed_or_malformed_frontend_fails_the_call_and_restarts_on_the_next_call(string failingTool)
+    [Fact]
+    public async Task A_crashed_frontend_fails_the_call_and_restarts_on_the_next_call()
     {
         using var temp = new TempFolder();
         Install(temp.Path);
         await using var router = CreateRouter(temp.Path, inline: TimeSpan.FromSeconds(10));
-        var failed = await CallToCompletionAsync(router, failingTool, Empty);
+        var failed = await CallToCompletionAsync(router, "echo_crash", Empty);
         Assert.Equal(ErrorCode.ExtensionUnavailable, failed.Error);
         var recovered = await CallToCompletionAsync(router, "echo_path", JsonElement.Parse("""{"path":"/mnt/c/work"}"""));
         Assert.True(recovered.Ok, recovered.ToJsonString());
@@ -117,10 +118,172 @@ public sealed class ExtensionRoutingTests
     {
         using var temp = new TempFolder();
         Install(temp.Path, "mismatch");
-        await using var router = CreateRouter(temp.Path);
+        var clock = new FakeTimeProvider();
+        await using var router = CreateRouter(temp.Path, clock);
         var error = await router.OpenAsync("echo", Ct);
         Assert.Equal(ErrorCode.ExtensionInvalid, error?.Error);
+        Assert.Equal(ErrorCode.ExtensionInvalid, (await CallToCompletionAsync(router, "echo_path", Empty)).Error);
+        Assert.Single(File.ReadAllLines(Marker(temp.Path, "starts")));
+        clock.Advance(TimeSpan.FromSeconds(30));
+        Assert.Equal(ErrorCode.ExtensionInvalid, (await router.OpenAsync("echo", Ct))?.Error);
+        Assert.Equal(2, File.ReadAllLines(Marker(temp.Path, "starts")).Length);
+        Assert.False(File.Exists(Path.Combine(temp.Path, "extensions", "faults.json")));
     }
+
+    [Fact]
+    public async Task Tool_errors_leave_the_same_frontend_and_another_sessions_call_running()
+    {
+        using var temp = new TempFolder();
+        Install(temp.Path);
+        await using var router = CreateRouter(temp.Path, inline: TimeSpan.FromSeconds(2));
+        Assert.Null(await router.OpenAsync("echo", Ct));
+        var progress = new RecordingProgress();
+        var other = AssertPending(await router.CallAsync(Other, "echo", "echo_wait", Empty, Ct, progress));
+        await progress.First.Task.WaitAsync(TimeSpan.FromSeconds(5), Ct);
+
+        foreach (var (tool, error) in new (string, ErrorCode)[]
+        {
+            ("echo_invalid", ErrorCode.ExtensionInvalid), ("echo_duplicate", ErrorCode.ExtensionInvalid),
+            ("echo_bad_path", ErrorCode.ExtensionInvalid), ("echo_rpc_error", ErrorCode.ExtensionFailed),
+            ("echo_text_error", ErrorCode.ExtensionFailed),
+        })
+        {
+            var failure = await CallToCompletionAsync(router, tool, Empty);
+            Assert.Equal(error, failure.Error);
+            if (tool == "echo_text_error")
+            {
+                var detail = failure.ToJson()["detail"]!.GetValue<string>();
+                Assert.StartsWith("Tool exception.", detail, StringComparison.Ordinal);
+                Assert.True(detail.Length <= 2049);
+            }
+            Assert.Equal("running", router.CallStatus(other, Other.SessionId)?.Stage);
+        }
+        Assert.True((await CallToCompletionAsync(router, "echo_path", JsonElement.Parse("""{"path":"/mnt/c/work"}"""))).Ok);
+        Assert.Single(File.ReadAllLines(Marker(temp.Path, "starts")));
+        Assert.False(File.Exists(Path.Combine(temp.Path, "extensions", "faults.json")));
+        Assert.True((await router.CancelAsync(Other, other)).Ok);
+    }
+
+    [Fact]
+    public async Task Cancelling_the_initial_inline_wait_cancels_an_unpublished_call()
+    {
+        using var temp = new TempFolder();
+        Install(temp.Path);
+        await using var router = CreateRouter(temp.Path, inline: TimeSpan.FromSeconds(19));
+        Assert.Null(await router.OpenAsync("echo", Ct));
+        using var disconnect = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var progress = new RecordingProgress();
+        var waiting = router.CallAsync(Owner, "echo", "echo_wait", Empty, disconnect.Token, progress);
+        await progress.First.Task.WaitAsync(TimeSpan.FromSeconds(5), Ct);
+        var id = Assert.Single(router.ActiveCalls()).Id;
+        await disconnect.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting);
+        var result = await router.PollAsync(Owner, id, TimeSpan.FromSeconds(5), null, Ct);
+        Assert.Equal(ErrorCode.Cancelled, result.Error);
+        await FakeWorkers.Until(() => File.Exists(Marker(temp.Path, "cancelled")), TimeSpan.FromSeconds(5), "frontend received cancellation");
+    }
+
+    [Fact]
+    public async Task Serial_frontend_can_finish_a_call_past_the_ping_timeout()
+    {
+        using var temp = new TempFolder();
+        Install(temp.Path, "serial");
+        var clock = new FakeTimeProvider();
+        await using var router = CreateRouter(temp.Path, clock);
+        Assert.Null(await router.OpenAsync("echo", Ct));
+        var call = router.CallAsync(Owner, "echo", "echo_wait", Empty, Ct);
+        await FakeWorkers.Until(() => File.Exists(Marker(temp.Path, "waiting")), TimeSpan.FromSeconds(5), "serial front end is busy");
+        clock.Advance(TimeSpan.FromSeconds(15));
+        var id = AssertPending(await call.WaitAsync(TimeSpan.FromSeconds(5), Ct));
+        clock.Advance(TimeSpan.FromSeconds(6));
+        File.WriteAllText(Marker(temp.Path, "release"), "release");
+        var result = await router.PollAsync(Owner, id, TimeSpan.FromSeconds(5), null, Ct).WaitAsync(TimeSpan.FromSeconds(5), Ct);
+        Assert.True(result.Ok, result.ToJsonString());
+        Assert.Single(File.ReadAllLines(Marker(temp.Path, "starts")));
+    }
+
+    [Fact]
+    public async Task Unanswered_idle_ping_stops_the_frontend_and_records_a_strike()
+    {
+        using var temp = new TempFolder();
+        Install(temp.Path, "ignore-ping");
+        var clock = new FakeTimeProvider();
+        await using var router = CreateRouter(temp.Path, clock);
+        Assert.Null(await router.OpenAsync("echo", Ct));
+        using var process = StartedProcess(temp.Path);
+        clock.Advance(TimeSpan.FromSeconds(15));
+        await FakeWorkers.Until(() => File.Exists(Marker(temp.Path, "ping")), TimeSpan.FromSeconds(5), "frontend received ping");
+        clock.Advance(TimeSpan.FromSeconds(6));
+        await process.WaitForExitAsync(Ct).WaitAsync(TimeSpan.FromSeconds(5), Ct);
+        Assert.True(File.Exists(Path.Combine(temp.Path, "extensions", "faults.json")));
+    }
+
+    [Fact]
+    public async Task Frontend_with_no_open_sessions_stops_after_ten_minutes_idle()
+    {
+        using var temp = new TempFolder();
+        Install(temp.Path);
+        var clock = new IdleSweepTime();
+        await using var router = CreateRouter(temp.Path, clock);
+        Assert.Null(await router.OpenAsync("echo", Ct));
+        using var process = StartedProcess(temp.Path);
+        clock.Advance(TimeSpan.FromMinutes(9));
+        Assert.False(process.HasExited);
+        clock.Advance(TimeSpan.FromMinutes(1));
+        await process.WaitForExitAsync(Ct).WaitAsync(TimeSpan.FromSeconds(5), Ct);
+        Assert.False(File.Exists(Path.Combine(temp.Path, "extensions", "faults.json")));
+    }
+
+    [Fact]
+    public async Task Frontend_launch_preserves_its_arguments_and_prunes_only_its_older_stderr_logs()
+    {
+        using var temp = new TempFolder();
+        Install(temp.Path, "--first-run-agent-setup");
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 1, 12, 0, 0, TimeSpan.Zero));
+        var logFolder = Directory.CreateDirectory(Path.Combine(temp.Path, "logs", "extensions")).FullName;
+        var old = Path.Combine(logFolder, "echo-2026-11-01.log");
+        var recent = Path.Combine(logFolder, "echo-2026-11-30.log");
+        var foreign = Path.Combine(logFolder, "echo-other-2026-11-01.log");
+        foreach (var file in new[] { old, recent, foreign })
+            File.WriteAllText(file, "Test stderr.");
+        await using var router = CreateRouter(temp.Path, clock);
+        Assert.Null(await router.OpenAsync("echo", Ct));
+        await FakeWorkers.Until(() => !File.Exists(old), TimeSpan.FromSeconds(5), "old stderr was pruned");
+        Assert.True(File.Exists(recent));
+        Assert.True(File.Exists(foreign));
+    }
+
+    [Fact]
+    public async Task Quit_finishes_even_when_another_process_still_holds_the_stderr_write_end()
+    {
+        using var temp = new TempFolder();
+        Install(temp.Path, "stderr-handle");
+        await using var router = CreateRouter(temp.Path);
+        Assert.Null(await router.OpenAsync("echo", Ct));
+        using var frontend = StartedProcess(temp.Path);
+        using var test = Process.GetCurrentProcess();
+        var rawHandle = long.Parse(File.ReadAllText(Marker(temp.Path, "stderr-handle")), CultureInfo.InvariantCulture);
+        // Keep the pipe open after the front-end job closes, as an overlapping worker start can do.
+        Assert.True(DuplicateHandle(frontend.SafeHandle, new IntPtr(rawHandle), test.SafeHandle, out var inherited,
+            0, false, 2), $"Could not duplicate the stderr handle ({Marshal.GetLastPInvokeError()}).");
+        using (inherited)
+        {
+            await router.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(8), Ct);
+            Assert.True(frontend.HasExited);
+        }
+    }
+
+#pragma warning disable SYSLIB1054 // The bridge tests do not enable unsafe code.
+    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DuplicateHandle(SafeProcessHandle sourceProcess, IntPtr sourceHandle,
+        SafeProcessHandle targetProcess, out SafeFileHandle targetHandle, uint access,
+        [MarshalAs(UnmanagedType.Bool)] bool inheritable, uint options);
+#pragma warning restore SYSLIB1054
+
+    private static Process StartedProcess(string root) => Process.GetProcessById(int.Parse(
+        Assert.Single(File.ReadAllLines(Marker(root, "starts"))), CultureInfo.InvariantCulture));
 
     [Fact]
     public async Task Malformed_input_and_returned_paths_do_not_strand_a_call_or_the_frontend()
@@ -136,10 +299,10 @@ public sealed class ExtensionRoutingTests
         Assert.Empty(router.ActiveCalls());
         Assert.True((await CallToCompletionAsync(router, "echo_path", good)).Ok);
         Assert.Single(File.ReadAllLines(Marker(temp.Path, "starts")));
-        Assert.Equal(ErrorCode.ExtensionUnavailable, (await CallToCompletionAsync(router, "echo_bad_path", Empty)).Error);
+        Assert.Equal(ErrorCode.ExtensionInvalid, (await CallToCompletionAsync(router, "echo_bad_path", Empty)).Error);
         Assert.Empty(router.ActiveCalls());
         Assert.True((await CallToCompletionAsync(router, "echo_path", good)).Ok);
-        Assert.Equal(2, File.ReadAllLines(Marker(temp.Path, "starts")).Length);
+        Assert.Single(File.ReadAllLines(Marker(temp.Path, "starts")));
         using var idle = await router.WaitForIdleAsync("echo", Ct).WaitAsync(TimeSpan.FromSeconds(5), Ct);
     }
 
@@ -150,7 +313,7 @@ public sealed class ExtensionRoutingTests
         Install(temp.Path, "startup-gated");
         await using var router = CreateRouter(temp.Path);
         var opening = router.OpenAsync("echo", Ct);
-        await FakeWorkers.Until(() => File.Exists(Marker(temp.Path, "starts")), TimeSpan.FromSeconds(5), "frontend startup began");
+        await FakeWorkers.Until(() => File.Exists(Marker(temp.Path, "waiting-for-startup")), TimeSpan.FromSeconds(5), "frontend reached its startup gate");
         var management = new ExtensionManagement(temp.Path, (_, _) => Task.CompletedTask)
         {
             AcquireFrontendMutation = router.AcquireMutationAsync,
@@ -158,14 +321,56 @@ public sealed class ExtensionRoutingTests
         };
         var disabling = management.SetEnabledAsync("echo", false, Ct);
         Assert.False(disabling.IsCompleted);
-        var pid = int.Parse(File.ReadAllLines(Marker(temp.Path, "starts"))[0], System.Globalization.CultureInfo.InvariantCulture);
-        using var process = Process.GetProcessById(pid);
+        using var process = StartedProcess(temp.Path);
         File.WriteAllText(Marker(temp.Path, "allow-startup"), "allow");
         Assert.Null(await opening);
         await disabling.WaitAsync(TimeSpan.FromSeconds(5), Ct);
         Assert.True(process.HasExited);
         Assert.Equal(ErrorCode.ExtensionDisabled, (await router.OpenAsync("echo", Ct))?.Error);
         Assert.Single(File.ReadAllLines(Marker(temp.Path, "starts")));
+    }
+
+    [Fact]
+    public async Task Disabling_stops_an_inflight_frontend_and_revokes_access_before_waiting_for_worker_recycle()
+    {
+        using var temp = new TempFolder();
+        Install(temp.Path);
+        await using var router = CreateRouter(temp.Path, inline: TimeSpan.FromSeconds(2));
+        Assert.Null(await router.OpenAsync("echo", Ct));
+        var progress = new RecordingProgress();
+        var routed = AssertPending(await router.CallAsync(Owner, "echo", "echo_wait", Empty, Ct, progress));
+        await progress.First.Task.WaitAsync(TimeSpan.FromSeconds(5), Ct);
+        var recycling = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseRecycle = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var management = new ExtensionManagement(temp.Path, (_, _) =>
+        {
+            recycling.TrySetResult();
+            return releaseRecycle.Task;
+        })
+        {
+            AcquireFrontendMutation = router.AcquireMutationAsync,
+            WaitForFrontendIdle = router.WaitForIdleAsync,
+            StopFrontend = router.StopObsoleteAsync,
+        };
+        var disabling = management.SetEnabledAsync("echo", false, Ct);
+        Task<string?>? enabling = null;
+        try
+        {
+            await recycling.Task.WaitAsync(TimeSpan.FromSeconds(5), Ct);
+            Assert.False(disabling.IsCompleted);
+            Assert.False(Assert.Single(management.Read().Extensions).Enabled);
+            Assert.Equal(ErrorCode.ExtensionDisabled, (await router.OpenAsync("echo", Ct))?.Error);
+            var interrupted = await router.PollAsync(Owner, routed, TimeSpan.FromSeconds(5), null, Ct);
+            Assert.Equal(ErrorCode.ExtensionUnavailable, interrupted.Error);
+            enabling = management.SetEnabledAsync("echo", true, Ct);
+            Assert.False(enabling.IsCompleted);
+        }
+        finally { releaseRecycle.TrySetResult(); }
+
+        Assert.Null(await disabling.WaitAsync(TimeSpan.FromSeconds(5), Ct));
+        Assert.NotNull(enabling);
+        Assert.Null(await enabling.WaitAsync(TimeSpan.FromSeconds(5), Ct));
+        Assert.True(Assert.Single(management.Read().Extensions).Enabled);
     }
 
     [Fact]
@@ -480,6 +685,9 @@ public sealed class ExtensionRoutingTests
               {"name":"echo_path","description":"Echo a path.","inputSchema":{"type":"object","properties":{"path":{"type":"string","format":"sw-path"},"ordinary":{"type":"string"}},"required":["path"]},"annotations":{"readOnlyHint":true},"_meta":{"sw-agent/needsSolidWorks":false}},
               {"name":"echo_wait","description":"Wait for cancellation.","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":true},"_meta":{"sw-agent/needsSolidWorks":false,"sw-agent/timeoutMinutes":1}},
               {"name":"echo_invalid","description":"Return an invalid envelope.","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":true},"_meta":{"sw-agent/needsSolidWorks":false}},
+              {"name":"echo_text_error","description":"Return a tool exception.","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":true},"_meta":{"sw-agent/needsSolidWorks":false}},
+              {"name":"echo_rpc_error","description":"Return a JSON-RPC error.","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":true},"_meta":{"sw-agent/needsSolidWorks":false}},
+              {"name":"echo_duplicate","description":"Return a duplicate result member.","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":true},"_meta":{"sw-agent/needsSolidWorks":false}},
               {"name":"echo_bad_path","description":"Return a malformed path.","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":true},"_meta":{"sw-agent/needsSolidWorks":false}},
               {"name":"echo_crash","description":"Exit.","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":true},"_meta":{"sw-agent/needsSolidWorks":false}},
               {"name":"echo_service","description":"Submit a service job.","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":true}},
@@ -498,6 +706,14 @@ public sealed class ExtensionRoutingTests
         File.WriteAllText(ExtensionJobs.RegistryPath(root), JsonSerializer.Serialize(new ExtensionRegistry(1, [installed]), JsonSerializerOptions.Web));
 
         static string Hash(string path) => Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path)));
+    }
+
+    private sealed class IdleSweepTime : FakeTimeProvider
+    {
+        // Advancing minutes of housekeeping time must allow the real process time to answer a ping.
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
+            dueTime == TimeSpan.FromSeconds(5) ? System.CreateTimer(callback, state, dueTime, period)
+                : base.CreateTimer(callback, state, dueTime, period);
     }
 
     private sealed class RecordingProgress : IProgressSink

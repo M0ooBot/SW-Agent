@@ -78,7 +78,7 @@ public sealed partial class StepRevisionQualificationTests
         Assert.All(StepRevisionQualification.Rows[route].Verified, evidence =>
         {
             Assert.EndsWith("docs/spikes/09-assembly-edits.md#installed-x32-qualification", evidence.Evidence, StringComparison.Ordinal);
-            Assert.Equal(3, evidence.ChangeIds.Count);
+            Assert.Equal(5, evidence.ChangeIds.Distinct(StringComparer.Ordinal).Count());
         });
     }
 

@@ -2,6 +2,8 @@ using Microsoft.Extensions.Time.Testing;
 using SwAgent.Bridge.Mcp;
 using SwAgent.Bridge.Tests.Support;
 using SwAgent.Core.Ipc;
+using SwAgent.Core.Errors;
+using SwAgent.Core.Paths;
 using Xunit;
 
 namespace SwAgent.Bridge.Tests.Mcp;
@@ -13,6 +15,46 @@ public sealed class SessionRegistryTests
     private readonly MemoryLog _log = new();
 
     private SessionRegistry Registry() => new(_log, _time);
+
+    [Fact]
+    public void A_launched_extension_cannot_present_a_grant_issued_to_a_developer_service()
+    {
+        var grants = new ServiceGrants(_time) { DeveloperEnabled = true };
+        var connection = Guid.NewGuid();
+        grants.Connect(connection, "echo");
+        var owner = new AgentSession("owner", CallerInfo.Windows, "test");
+        var asked = grants.Ask(owner, "echo", "read-only", 10).ToJson()["grant"]!.GetValue<string>();
+
+        var denied = grants.Authorize(asked, "echo", "same-owner", connection, "read-only", requireRouted: true);
+        Assert.Equal(ErrorCode.InvalidArgument, denied.Error?.Error);
+        Assert.Contains("injected", denied.Error?.ToJsonString(), StringComparison.Ordinal);
+        Assert.Null(grants.Authorize(asked, "echo", "same-owner", connection, "read-only").Error);
+    }
+
+    [Fact]
+    public void Expired_lifetime_refuses_grant_injection_even_after_the_same_session_id_reconnects()
+    {
+        using var registry = Registry();
+        var hello = FakeShim.Hello();
+        using var first = registry.Open(hello, () => { });
+        var owner = new AgentSession(hello.SessionId, CallerInfo.Windows, hello.Client) { Lifetime = first.Lifetime };
+        var connection = Guid.NewGuid();
+        var grants = new ServiceGrants(_time);
+        grants.Connect(connection, "echo");
+        registry.Expired += grants.RevokeSession;
+        var expires = _time.GetUtcNow().AddMinutes(10);
+        var oldGrant = grants.Inject(owner, "echo", "read-only", expires, connection);
+
+        first.Dispose();
+        _time.Advance(SessionRegistry.Grace);
+        using var next = registry.Open(hello with { Resumed = true }, () => { });
+        Assert.Equal(ErrorCode.InvalidArgument, grants.Authorize(oldGrant, "echo", "owner", connection, "read-only").Error?.Error);
+        Assert.Equal(ErrorCode.Cancelled, Assert.Throws<ExtensionUnavailableException>(
+            () => grants.Inject(owner, "echo", "read-only", expires, connection)).Code);
+
+        var fresh = grants.Inject(owner with { Lifetime = next.Lifetime }, "echo", "read-only", expires, connection);
+        Assert.Null(grants.Authorize(fresh, "echo", "owner", connection, "read-only").Error);
+    }
 
     [Fact]
     public void A_dropped_session_is_kept_for_60_s_then_expires()

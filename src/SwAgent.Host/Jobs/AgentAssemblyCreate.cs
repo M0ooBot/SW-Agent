@@ -314,10 +314,11 @@ internal static class AgentAssemblyCreate
                 {
                     cancel.ThrowIfCancellationRequested();
                     var identity = ui.Identify(item);
-                    if (content.TryGetValue(identity.Identity, out var assemblyContent) &&
-                        (notices.ModelEpoch(identity.Identity) != 0 ||
-                         assemblyContent is not null && AgentAssemblyReferences.Content(item, cancel) != assemblyContent ||
-                         notices.ModelEpoch(identity.Identity) != 0))
+                    if (!content.TryGetValue(identity.Identity, out var assemblyContent))
+                        continue;
+                    // Check the event epoch after the native content walk, which can itself deliver model events.
+                    if (assemblyContent is not null && AgentAssemblyReferences.Content(item, cancel) != assemblyContent ||
+                        notices.ModelEpoch(identity.Identity) != 0)
                         throw new IOException($"The pre-existing model '{identity.Title}' changed during assembly creation.");
                 }
             }

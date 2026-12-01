@@ -196,6 +196,9 @@ internal sealed class ServicePipeSession(ClientJobLedger ledger, JobScheduler sc
         if (!client.Agreement.Operations.Contains(message.Operation, StringComparer.Ordinal))
             return ToolResult.Failure(ErrorCode.InvalidArgument, "The operation was not negotiated for this connection.");
 
+        if (grants?.ContainsGrant(message) == true)
+            return ToolResult.Failure(ErrorCode.InvalidArgument, "Supply service grants only in the submit frame's grant field.");
+
         if (DelegatedTools.TryGetValue(message.Operation, out var tool))
             return SubmitDelegated(client, message, tool);
         if (client.ExtensionId is not null)
@@ -226,73 +229,84 @@ internal sealed class ServicePipeSession(ClientJobLedger ledger, JobScheduler sc
         if (grants is null || dispatcher is null)
             return ToolResult.Failure(ErrorCode.BridgeUnavailable, "Generic service jobs are unavailable.");
 
-        // Serialize authority resolution and write admission with session revocation. No grant text enters the ledger.
-        lock (grants.AdmissionGate)
+        var request = new ClientJobRequest(client.OwnerKey, message.RequestKey, message.Operation, message.Input,
+            SlotId.User, null, null, client.Name, Delegated: true);
+        if (ledger.Replay(request) is { } replay)
+            return Receipt(replay);
+        if (client.ExtensionId is not null && message.Grant is null)
+            return ToolResult.Failure(ErrorCode.InvalidArgument, "This operation requires the grant injected for the routed call.");
+        if (message.StudyId is not null)
+            return ToolResult.Failure(ErrorCode.InvalidArgument, "Generic service jobs run on the user slot and do not accept studyId.");
+
+        var isExtension = message.Operation == ServiceProtocol.RunExtensionJob;
+        var input = message.Input;
+        ExtensionInvocation? invocation = null;
+        if (isExtension)
         {
-            var request = new ClientJobRequest(client.OwnerKey, message.RequestKey, message.Operation, message.Input,
-                SlotId.User, null, null, client.Name, Delegated: true);
-            if (ledger.Replay(request) is { } replay)
-                return Receipt(replay);
-            if (client.ExtensionId is not null && message.Grant is null)
-                return ToolResult.Failure(ErrorCode.InvalidArgument, "This operation requires the grant injected for the routed call.");
-            if (message.StudyId is not null)
-                return ToolResult.Failure(ErrorCode.InvalidArgument, "Generic service jobs run on the user slot and do not accept studyId.");
-
-            var isExtension = message.Operation == ServiceProtocol.RunExtensionJob;
-            var input = message.Input;
-            ExtensionInvocation? invocation = null;
-            AgentSession? owner = null;
-            if (isExtension)
-            {
-                if (message.Grant is not { } extensionGrant)
-                    return ToolResult.Failure(ErrorCode.InvalidArgument, "This operation requires a service grant.");
-                var requested = input.TryGetProperty("effects", out var effect) && effect.ValueKind == JsonValueKind.String
-                    ? effect.GetString()! : "read-only";
-                var authorized = grants.Authorize(extensionGrant, client.Name, client.OwnerKey, client.Connection, requested,
-                    requireRouted: client.ExtensionId is not null);
-                if (authorized.Error is { } extensionRefusal)
-                    return extensionRefusal;
-                owner = authorized.Session;
-                if (dataRoot is null)
-                    return ToolResult.Failure(ErrorCode.BridgeUnavailable, "Extension job resolution is unavailable.");
-                try { (input, invocation) = ExtensionJobs.Prepare(input, dataRoot, client.Name, client.ExtensionId, grants.DeveloperEnabled, currentExtensionApi); }
-                catch (ExtensionUnavailableException error) { return ToolResult.Failure(error.Code, error.Message); }
-                catch (ArgumentException error) { return ToolResult.Failure(ErrorCode.InvalidArgument, error.Message); }
-            }
-
-            Dictionary<string, JsonElement> arguments = new(StringComparer.Ordinal);
-            foreach (var property in input.EnumerateObject())
-                if (!arguments.TryAdd(property.Name, property.Value))
-                    return ToolResult.Failure(ErrorCode.InvalidArgument, "The service input contains a duplicate argument.");
-            if (arguments.ContainsKey("requestKey"))
-                return ToolResult.Failure(ErrorCode.InvalidArgument, "Supply requestKey on the service submit frame.");
-            ToolArguments bound;
-            try { bound = ToolArguments.Bind(SharedTools.Find(tool)!, arguments); }
-            catch (ToolArgumentException error) { return ToolResult.Failure(ErrorCode.InvalidArgument, error.Message); }
-
-            var effects = message.Operation switch
-            {
-                ServiceProtocol.RunSnippet or ServiceProtocol.RunExtensionJob => bound.String("effects")!,
-                ServiceProtocol.CleanupChange => "edits-open-document",
-                _ => "read-only",
-            };
-            if (!isExtension && message.Grant is { } token)
-            {
-                var authorized = grants.Authorize(token, client.Name, client.OwnerKey, client.Connection, effects,
-                    requireRouted: client.ExtensionId is not null);
-                if (authorized.Error is { } refusal)
-                    return refusal;
-                owner = authorized.Session;
-            }
-            else if (owner is null && (message.Operation is ServiceProtocol.DescribeDocument or ServiceProtocol.CleanupChange ||
-                effects != "read-only" || bound.Has("newDocument")))
+            if (message.Grant is not { } extensionGrant)
                 return ToolResult.Failure(ErrorCode.InvalidArgument, "This operation requires a service grant.");
+            var requested = input.TryGetProperty("effects", out var effect) && effect.ValueKind == JsonValueKind.String
+                ? effect.GetString()! : "read-only";
+            var authorized = grants.Authorize(extensionGrant, client.Name, client.OwnerKey, client.Connection, requested,
+                requireRouted: client.ExtensionId is not null);
+            if (authorized.Error is { } extensionRefusal)
+                return extensionRefusal;
+            if (dataRoot is null)
+                return ToolResult.Failure(ErrorCode.BridgeUnavailable, "Extension job resolution is unavailable.");
+            try { (input, invocation) = ExtensionJobs.Prepare(input, dataRoot, client.Name, client.ExtensionId, grants.DeveloperEnabled, currentExtensionApi); }
+            catch (ExtensionUnavailableException error) { return ToolResult.Failure(error.Code, error.Message); }
+            catch (ArgumentException error) { return ToolResult.Failure(ErrorCode.InvalidArgument, error.Message); }
+        }
 
-            using var admission = updateAdmission?.Enter();
-            if (updateAdmission is not null && admission is null)
-                return ToolResult.Failure(ErrorCode.BridgeUnavailable, "SW-Agent is restarting to install an update. Retry this request after it reconnects.");
+        Dictionary<string, JsonElement> arguments = new(StringComparer.Ordinal);
+        foreach (var property in input.EnumerateObject())
+            if (!arguments.TryAdd(property.Name, property.Value))
+                return ToolResult.Failure(ErrorCode.InvalidArgument, "The service input contains a duplicate argument.");
+        if (arguments.ContainsKey("requestKey"))
+            return ToolResult.Failure(ErrorCode.InvalidArgument, "Supply requestKey on the service submit frame.");
+        ToolArguments bound;
+        try { bound = ToolArguments.Bind(SharedTools.Find(tool)!, arguments); }
+        catch (ToolArgumentException error) { return ToolResult.Failure(ErrorCode.InvalidArgument, error.Message); }
 
-            request = request with
+        var effects = message.Operation switch
+        {
+            ServiceProtocol.RunSnippet or ServiceProtocol.RunExtensionJob => bound.String("effects")!,
+            ServiceProtocol.CleanupChange => "edits-open-document",
+            _ => "read-only",
+        };
+        using var admission = updateAdmission?.Enter();
+        if (updateAdmission is not null && admission is null)
+            return ToolResult.Failure(ErrorCode.BridgeUnavailable, "SW-Agent is restarting to install an update. Retry this request after it reconnects.");
+
+        AgentSession? owner = null;
+        var call = new CallToolRequestParams { Name = tool, Arguments = arguments };
+        var (receipt, admissionError) = ledger.SubmitDelegated(request, effects != "read-only", Authorize, Dispatch);
+        return admissionError ?? Receipt(receipt!);
+
+        (ClientJobRequest Request, ToolResult? Error) Authorize(JobId id)
+        {
+            // Reserve the authority and register cancellation with the routed call together.
+            // The ledger serializes idempotent replay; it persists and dispatches after this lock is released.
+            lock (grants.AdmissionGate)
+            {
+                if (invocation is { Development: true } && !grants.DeveloperEnabled)
+                    return (request, ToolResult.Failure(ErrorCode.ExtensionDisabled, "Enable Developer extensions in the tray to use development copies."));
+                if (message.Grant is { } token)
+                {
+                    var authorized = grants.Authorize(token, client.Name, client.OwnerKey, client.Connection, effects,
+                        requireRouted: client.ExtensionId is not null);
+                    if (authorized.Error is { } refusal)
+                        return (request, refusal);
+                    owner = authorized.Session;
+                    grants.Track(token, new(() => ledger.Find(client.OwnerKey, id),
+                        () => ledger.Cancel(client.OwnerKey, id, scheduler, writes)));
+                }
+                else if (message.Operation is ServiceProtocol.DescribeDocument or ServiceProtocol.CleanupChange ||
+                    effects != "read-only" || bound.Has("newDocument"))
+                    return (request, ToolResult.Failure(ErrorCode.InvalidArgument, "This operation requires a service grant."));
+            }
+
+            return (request with
             {
                 OwnerSessionId = owner?.SessionId,
                 OwnerDisplayClient = owner?.DisplayClient,
@@ -300,22 +314,18 @@ internal sealed class ServicePipeSession(ClientJobLedger ledger, JobScheduler sc
                     ? new(invocation.Id, invocation.Version, invocation.Digest, invocation.Entry, invocation.Development,
                         AgentSession.SafeLabel(bound.String("purpose")), (time ?? TimeProvider.System).GetUtcNow())
                     : null,
-            };
-            var call = new CallToolRequestParams { Name = tool, Arguments = arguments };
-            var receipt = ledger.SubmitDelegated(request, effects != "read-only", (id, changeId, track, cancellation) =>
+            }, null);
+        }
+
+        Task<ToolResult> Dispatch(JobId id, string? changeId, Action<Job> track, CancellationToken cancellation)
+        {
+            var session = owner is null ? new AgentSession("service:" + id.Value, CallerInfo.Windows, "", client.Name) :
+                owner with { Caller = CallerInfo.Windows };
+            return dispatcher.DispatchServiceAsync(session with
             {
-                var session = owner is null ? new AgentSession("service:" + id.Value, CallerInfo.Windows, "", client.Name) :
-                    owner with { Caller = CallerInfo.Windows };
-                return dispatcher.DispatchServiceAsync(session with
-                {
-                    ServiceDispatch = new(id, changeId, client.Name, request.OwnerSessionId, owner?.Caller ?? CallerInfo.Windows, track, cancellation)
-                        { Extension = invocation?.Id ?? client.ExtensionId },
-                }, call, bound, invocation);
-            });
-            if (message.Grant is { } used)
-                grants.Track(used, new(() => ledger.Find(client.OwnerKey, receipt.Id),
-                    () => ledger.Cancel(client.OwnerKey, receipt.Id, scheduler, writes)));
-            return Receipt(receipt);
+                ServiceDispatch = new(id, changeId, client.Name, owner?.SessionId, owner?.Caller ?? CallerInfo.Windows, track, cancellation)
+                    { Extension = invocation?.Id ?? client.ExtensionId },
+            }, call, bound, invocation);
         }
     }
 

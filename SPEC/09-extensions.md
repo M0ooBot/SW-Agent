@@ -7,7 +7,7 @@ records the user's decisions of that day, including the answers listed near the 
 
 **Qualification update (2026-11-30).** The user approved SolidWorks 2026 SP1.1 (`34.1.1`) for this implementation's 2026 acceptance runs. Where the acceptance cases below call for `34.0.0`, run them on `34.1.1` and record the actual revision alongside the 2024 SP5 (`32.5.0`) result.
 
-**Implementation status (2026-12-01).** The service grant, worker library, package lifecycle, routed front end, per-session catalogue and attribution are implemented. The production user worker advertises assembly creation, multi-file first save and live assembly edit. All 14 live-assembly matrix cases passed on both accepted revisions. Existing suppressed and virtual parts have separate installed checks. An active SOLIDWORKS CAM add-in can prompt about data loss while checkpointing a lightweight assembly. The worker refuses that combination before editing. See the [assembly evidence and qualification limits](../docs/spikes/09-assembly-edits.md#installed-x32-qualification) and [Claude Code and Codex client trials](../docs/spikes/09-extension-client-production.md).
+**Implementation status (2026-12-01).** The service grant, worker library, package lifecycle, routed front end, per-session catalogue and attribution are implemented. The production user worker advertises assembly creation, multi-file first save and live assembly edit. All 14 live-assembly matrix cases passed on both accepted revisions. Existing suppressed and virtual parts have separate installed checks. An active SOLIDWORKS CAM add-in can prompt about data loss while checkpointing a lightweight assembly. The worker requires all lightweight occurrences to be resolved before live editing, including when CAM is inactive. See the [assembly evidence and qualification limits](../docs/spikes/09-assembly-edits.md#installed-x32-qualification) and [Claude Code and Codex client trials](../docs/spikes/09-extension-client-production.md).
 
 The first extension is Gear Generator. Its plan is `docs/PLAN-MCP.md` in the Gear Generator repository (branch `mcp`),
 written beside this spec; its phases M0 to M6 are named below where they depend on a part of this one. The second is
@@ -355,6 +355,8 @@ third-party dependency and loads it lazily. `echo`'s library has a module initia
 
 The pinned Windows bridge and shim exercised the development copies on SolidWorks 2024 SP5 and 2026 SP1.1. On both revisions, declining the first save through the real tray kept the initializer from running. The coordinate fixture created a named coordinate system and read its transform back. Each extension resolved its own private dependency. Replacement of a private dependency, an undeclared write effect, and a native library request were refused. A second job succeeded after an ordinary library exception.
 
+Separate installed Echo release-fixture runs on 32.5.0 and 34.1.1 checked both a modified DLL and the same DLL with its updated SHA-256 in a well-formed `package.json`. Each first-save request returned `preflight_failed` with `actDispatched: false`; neither the initializer marker nor the destination appeared. The X7 receipts are `routed-2024-b2a77f3fba4c.json` and `routed-2026-d879d9baf0c9.json` under `C:\SwAgentBuild\extensions-verified`. [Installed fixture and assertions](../tools/e3-routed-first-save.py)
+
 | Revision | Declined change | Coordinate creation |
 |---|---|---|
 | 32.5.0 | `c_01M8R2SZSCGW6WMFX5VBP5RZAT` | `c_01M8R2T849BKCSGJV0N511C3H6` |
@@ -457,7 +459,7 @@ mesh's change and with no approval of its own.
      verified child content only if the reopen uses an independently qualified mechanism. A component
      document already dirty has unsaved state outside this capture. Preflight and the report list it under
      `unprotected`, and the recovery guarantee says so.
-   - Suppressed, lightweight and virtual components are described, not refused (SPEC/08 H3's occurrence states).
+   - Suppressed and virtual components are described (SPEC/08 H3). Live editing requires the user to resolve lightweight occurrences before the native checkpoint until both supported revisions pass with CAM inactive.
      Code that resolves or loads one changes the topology and is reported under `changed`.
    - The user-busy precheck applies, including a component being edited in context (clause 4, DESIGN §20 P4-9).
    - **Approval.** No tray prompt by default. The policy is decided at preflight from the declared scope, as for a
@@ -606,7 +608,14 @@ The installed-layout Debug bridge and public MCP shim ran against a disposable p
 | 32.5.0 | `c_01M8QV228GM3817EYH8Y6FB39S` | `c_01M8QV2V62R3C68CQEETYFHR0D` |
 | 34.1.1 | `c_01M8QV66DQZFTZXKSW1EY7SKB7` | `c_01M8QV6RSMXVQW5FXEDCY942R6` |
 
-Both interrupted changes reported a partial outcome. The replacement worker replayed the two journal entries. An independent read found the original values for the dimension toggle and `CommandInProgress`, and the journal was empty. Each interrupted change left its clean, untitled test part visible. The reproducible driver is [tools/e3-created-part-settings.py](../tools/e3-created-part-settings.py). These runs cover the isolated part-creation route.
+The original driver accepted either starting value for the prompt preference. These historical receipts establish restoration, but the acceptance case also requires a run beginning with the prompt enabled. Both interrupted changes reported a partial outcome. The replacement worker replayed the two journal entries. An independent read found the original values for the dimension toggle and `CommandInProgress`, and the journal was empty. Each interrupted change left its clean, untitled test part visible. The reproducible driver is [tools/e3-created-part-settings.py](../tools/e3-created-part-settings.py). These runs cover the isolated part-creation route.
+
+The December 1 isolated-part reruns explicitly enabled the input prompt and read it back before submission. Each run created the 30 mm dimension with the prompt disabled inside the scope. The setting returned to true after creation and again after an intentional worker interruption. The fixture then restored the initial application setting of false.
+
+| Revision | 30 mm dimension | Interrupted creation | Receipt under `C:\SwAgentBuild\extensions-review-assembly-live` |
+|---|---|---|---|
+| 32.5.0 | `c_01M8RV650B37DKN4SDT6NDB6TP` | `c_01M8RV6HMAMADAF1BTGA28AB7W` | `part-2024-2610436bd563.json` |
+| 34.1.1 | `c_01M8RV2RH0WD595EX7EP2E1ES5` | `c_01M8RV330V4J7J7E6PYANJBQEF` | `part-2026-e888c9d1761b.json` |
 
 ### Windows evidence for X3.4 live part edits
 
@@ -619,7 +628,7 @@ On each revision the driver also targeted an already open part through `live-edi
 
 ### Windows evidence for X3.4 live assembly edits
 
-Each installed run measured a 30 mm sketch dimension. Both original settings were false. The snippet read back the temporary preference value of true, restored it before dimensioning, and observed `CommandInProgress` true inside the batch and false afterward. A separate act was interrupted while both settings were true. The owner received a partial change receipt, and the replacement worker logged restoration of both settings. An independent read matched the original values and the journal was empty.
+Each installed run in the table below measured a 30 mm sketch dimension. Both original settings were false, so these receipts do not establish suppression of a dimension prompt that was initially enabled. The snippet read back the temporary preference value of true, restored it before dimensioning, and observed `CommandInProgress` true inside the batch and false afterward. A separate act was interrupted while both settings were true. The owner received a partial change receipt, and the replacement worker logged restoration of both settings. An independent read matched the original values and the journal was empty.
 
 | Revision | Normal dimension edit | Interrupted edit | Receipt under `C:\SwAgentBuild\x3-assembly-prod` |
 |---|---|---|---|
@@ -627,6 +636,13 @@ Each installed run measured a 30 mm sketch dimension. Both original settings wer
 | `34.1.1` | `c_01M8RA3FC527CR6ZAPKFPHPASM` | `c_01M8RA46GE9XYT9SVZMQGH622J` | `native-2026-bac227e93c98\pilot.json` |
 
 The fixture owner verified the original assembly and three part hashes at teardown, then discarded the dirty assembly and closed the fixture. [Settings and teardown receipts](../docs/spikes/09-assembly-edits.md#installed-3411-live-edit-pilot-and-assembly-settings)
+
+The December 1 review reruns on both revisions began with the dimension prompt enabled. On each assembly, the job read the toggle as false while creating a 30 mm dimension and as true after the scope. An independent query after worker replacement read true again. The disposable fixture then restored the user's starting value of false. The fixture records its original setting separately so worker replay can be tested against the enabled baseline.
+
+| Revision | 30 mm dimension | Interrupted edit | Receipt under `C:\SwAgentBuild\extensions-review-assembly-live` |
+|---|---|---|---|
+| 32.5.0 | `c_01M8RTXQN6W9778G3CWCEWAJWZ` | `c_01M8RTYTRV0Z8X7G8WD2XJB9ZH` | `assembly-2024-replay/settings.json` |
+| 34.1.1 | `c_01M8RTJQY6AGMZS8TC2AE1YGZ3` | `c_01M8RTKXB6XW8XK3WMFQ59GV6R` | `assembly-2026/settings.json` |
 
 ---
 
@@ -780,7 +796,9 @@ On 2026-12-01, the opt-in Windows `ExtensionsWorkflowTests` case opened the main
    `frontend.startupSeconds` must be from 1 to 60.
 2. **The bridge is its MCP client**, over stdio: `initialize`, `tools/list`, `tools/call`, `ping`, cancellation and
    progress. The list it answers must equal the package's `tools.json`; if it differs the extension is refused with
-   `extension_invalid` and the difference logged. A front end's own `list_changed` is ignored in extension API 1: an
+   `extension_invalid` and the difference logged. The bridge caches that installation's refusal for 30 seconds.
+   It sends health pings only between tool calls so serial front ends can finish long requests.
+   A front end's own `list_changed` is ignored in extension API 1: an
    extension's tools are fixed for its version, so they can be reviewed at install.
 3. **A routed call.** The bridge checks the arguments against the tool's schema, then forwards `tools/call` with
    `_meta["sw-agent/call"]`: the grant (X1), the session's label (`s-` and twelve hex digits, DESIGN §6.3), the
@@ -795,8 +813,10 @@ On 2026-12-01, the opt-in Windows `ExtensionsWorkflowTests` case opened the main
    - The deadline is the tool's `_meta["sw-agent/timeoutMinutes"]` in `tools.json` (2 when absent, at most 150). Past
      it the front end is sent a cancellation and the agent gets `extension_timeout`.
    - `sw_cancel(id)` from the owning session cancels the routed call and every job admitted under its grant.
-   - The call outlives a dropped session, and its result is kept for an hour, as a read job's is. It does not
-     outlive the bridge: after a restart the id is `not_found`, and the gate's own records say what was done.
+   - A pending call with a returned ID outlives a dropped connection, and its result is kept for an hour,
+     as a read job's is. Cancelling the initial wait cancels the call if no pending ID has been returned.
+     The gate refuses later submissions under the call's grant once its session expires. After a bridge
+     restart the routed ID is `not_found`, and the gate's own records say what was done.
      Routed call IDs start with `e_`. The owner can still see an admitted extension read's `j_` ID in
      `sw_changes_list` and read its job outcome with `sw_change` after a bridge restart.
 4. **Its SolidWorks work** goes back through the pipe: the front end connects with the hello role `app`, the service
@@ -814,8 +834,10 @@ On 2026-12-01, the opt-in Windows `ExtensionsWorkflowTests` case opened the main
    Other strings are passed through untouched.
 7. **Crashes.** A front end that exits or stops answering fails the calls in flight with `extension_unavailable` and
    is restarted on the next call, after 1 s, 5 s, then 30 s. Five failures in ten minutes disable the extension with
-   a tray notice. Jobs already admitted run on: they are the gate's.
-8. **Logs.** Its stderr goes to `logs\extensions\<id>-<date>.log`, bounded. Routed calls are in the timing log and the
+   a tray notice. Jobs already admitted run on: they are the gate's. An MCP tool or JSON-RPC error fails
+   only its own routed call. A reply that violates the result envelope gives `extension_invalid`.
+8. **Logs.** Its stderr goes to `logs\extensions\<id>-<date>.log`, bounded. The bridge prunes that
+   extension's stderr logs older than 14 days. Routed calls are in the timing log and the
    monitor with the extension's name, like any tool call; arguments and results are not logged ([Phase F](06-phaseF-front-end.md), F1).
 9. **Not a gate.** What a front end does outside the pipe (its own files, the network) is its publisher's business
    and is what the install dialog's sentence is about.
@@ -927,7 +949,7 @@ End to end through the installed shim, on Windows and in Ubuntu WSL, with real c
 | `disable_while_open` | Disabling `echo` from the tray removes `echo_*` from an open session's list and the next call explains. |
 | `limits` | Twelve fixture extensions enabled: `extension_open`'s description is under 2,048 characters and ends with the "more" pointer; every routed description is under 2,048; every routed tool name is at most 32 characters and is callable by its full client-side name in Claude Code and in Codex. |
 | `agent_finds` | In three fresh sessions per client, the task "use the echo extension to add 2 and 3" succeeds from the catalogue line alone. Pass is 3 of 3 for each client. |
-| `call_is_a_write` | `tools/list` shows `extension_call` with `destructiveHint: true` and no `readOnlyHint`; Claude Code in its default permission mode asks before running it. With `extension_call` denied in the agent's settings, opened tools still work. |
+| `call_is_a_write` | `tools/list` shows `extension_call` with `destructiveHint: true` and `readOnlyHint: false`; Claude Code in its default permission mode asks before running it. With `extension_call` denied in the agent's settings, opened tools still work. |
 | `sessions_file` | No session id appears in `extensions\sessions.json`. |
 
 The Windows `ExtensionsWorkflowTests` case also passed `disable_while_open` through two real shim processes. Both sessions opened and called Echo, received the tray mutation's `list_changed`, lost the routed tool, and received `extension_disabled` on the next direct call. A declined update kept both sessions' opened tools callable and emitted no list change. Re-enable, accepted update and rollback each required a fresh `extension_open` in both sessions.
@@ -1039,4 +1061,6 @@ other 21 I'd settle as recommended" and not objected to: **accepted by default; 
 
 ## Client refresh results
 
-Codex on Windows and Ubuntu WSL opened Echo and used `extension_call` to add two numbers in all three fresh sessions on each platform. With experimental MCP refresh enabled, both clients invoked the full 32-character tool directly in the opening turn. Ubuntu used an isolated official Linux Codex 0.172.0 binary with the existing sign-in. The normally installed 0.142.5 client received a model-catalogue refusal before any MCP call. Claude Code on Windows and Ubuntu WSL also passed all three discovery trials on each platform. [Client versions, transcripts and test configuration](../docs/spikes/09-extension-client-production.md)
+With the default refresh behavior and an explicit per-tool approval, Codex opened Echo and used `extension_call` in three fresh sessions on Windows and three on Ubuntu WSL. The earlier Windows spike with `approval_policy=never` and no fallback approval stopped at the destructive call. With experimental refresh enabled, Windows 0.171.0-alpha.13.2 and a separately extracted WSL 0.172.0 called the 32-character tool directly. Installed WSL 0.142.5 received a model-catalogue refusal before invoking a tool. Claude Code passed all three discovery trials on each platform.
+
+These trials used the Debug bridge, a seeded registry and a fake worker. Windows scripted shim tests cover `reconnect`, `no_bridge`, `none_enabled` and `disable_while_open`. Those four cases remain unqualified on WSL and in real clients. [Client trials and replay instructions](../docs/spikes/09-extension-client-production.md)

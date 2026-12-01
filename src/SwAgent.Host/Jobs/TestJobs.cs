@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Runtime.ExceptionServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using SolidWorks.Interop.swconst;
 using SwAgent.Core.Journal;
 using SwAgent.Host.Journal;
 using SwAgent.Internal;
@@ -54,12 +55,31 @@ internal static class TestJobs
         return what switch
         {
             "setPreference" => SetPreference(args, settings, journal, cancel),
+            "setDimensionFixturePreference" => SetDimensionFixturePreference(args, settings),
             "setGraphics" => SetGraphics(args, settings, journal, cancel),
             "setCommandInProgress" => SetCommandInProgress(args, settings, journal, cancel),
             "messageBox" => MessageBox(args, settings),
             "busyCall" => BusyCall(args, settings),
-            _ => throw Bad($"{Name}: unknown test job '{what}' (setPreference, setGraphics, setCommandInProgress, messageBox, busyCall).", "what"),
+            _ => throw Bad($"{Name}: unknown test job '{what}' (setPreference, setDimensionFixturePreference, setGraphics, setCommandInProgress, messageBox, busyCall).", "what"),
         };
+    }
+
+    // The disposable fixture driver owns this setting across worker replacement and restores it on exit.
+    // Keep it independent of the production journal whose replay the fixture exercises.
+    private static JsonObject SetDimensionFixturePreference(Payload args, ISolidWorksSettings settings)
+    {
+        var value = args.RequiredValue("value");
+        args.RejectUnknown();
+        const PreferenceType type = PreferenceType.Toggle;
+        const int id = (int)swUserPreferenceToggle_e.swInputDimValOnCreate;
+        if (!PreferenceEntry.IsValueOf(type, value))
+            throw Bad("setDimensionFixturePreference requires a boolean value.", "value");
+        settings.SetPreference(type, id, value);
+        var observed = settings.GetPreference(type, id);
+        if (!PreferenceEntry.SameValue(type, observed, value))
+            throw new InvalidOperationException("SolidWorks did not apply the disposable dimension-prompt fixture setting.");
+        return new JsonObject { ["summary"] = "Set the disposable dimension-prompt fixture preference.",
+            ["now"] = JsonNode.Parse(observed.GetRawText()) };
     }
 
     private static JsonObject SetPreference(Payload args, ISolidWorksSettings settings, WorkerJournal journal, CancellationToken cancel)

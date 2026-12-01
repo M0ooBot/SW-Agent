@@ -72,7 +72,10 @@ public sealed class ExtensionJobTests
 
             File.WriteAllText(module, "replacement");
             var dishonest = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(module)));
-            File.WriteAllText(Path.Combine(package, "package.json"), JsonSerializer.Serialize(new { sha256 = dishonest }));
+            File.WriteAllText(Path.Combine(package, "package.json"), JsonSerializer.Serialize(new
+            {
+                files = new[] { new { path = "worker/Echo.dll", sha256 = dishonest } },
+            }));
             var tampered = ExtensionJobs.Prepare(arguments, root, "echo", "echo", false).Invocation;
             Assert.Equal(invocation.WorkerHashes["Echo.dll"], tampered.WorkerHashes["Echo.dll"]);
             Assert.Contains("recorded SHA-256", Assert.Throws<IOException>(() => WorkerLibraryFiles.Resolve(tampered)).Message,

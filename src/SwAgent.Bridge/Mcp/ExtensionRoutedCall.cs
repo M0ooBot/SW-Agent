@@ -74,7 +74,7 @@ internal sealed class ExtensionRoutedCall(AgentSession session, string extension
             return _completing ? null : _cancel.CancelAsync();
     }
 
-    internal async Task<ToolResult> WaitAsync(TimeSpan window, IProgressSink? progress, CancellationToken cancellationToken)
+    internal async Task<ToolResult> WaitAsync(TimeSpan window, IProgressSink? progress, CancellationToken cancellationToken, bool cancelOnDisconnect = false)
     {
         var queue = progress is null ? null : Channel.CreateBounded<(int Progress, string Message)>(
             new BoundedChannelOptions(32) { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true });
@@ -86,6 +86,12 @@ internal sealed class ExtensionRoutedCall(AgentSession session, string extension
         try
         {
             return await Finished.Task.WaitAsync(window, time, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancelOnDisconnect && cancellationToken.IsCancellationRequested)
+        {
+            if (RequestCancel() is { } cancelled)
+                await cancelled.ConfigureAwait(false);
+            throw;
         }
         catch (TimeoutException)
         {

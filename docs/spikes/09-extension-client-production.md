@@ -19,4 +19,14 @@ The Claude Code version was 2.1.223 for part of the Windows print matrix and 2.1
 
 The native Windows regression tests also checked the complete live wire tool list after disabling the only extension, including schemas and annotations. They verified isolation, restart and disconnect, the offline cache and refusal, the 24-hour session cleanup, skill truncation, and the destructive fallback annotation.
 
-The local replay driver is C:/SwAgentSpikes/x6-production.py. It uses the C:/SwAgentSpikes/x6-production-src snapshot built with dotnet build tests/SwAgent.Bridge.Tests. Windows runs used the bundled Python 3.12 and an isolated pywinpty install for interactive sessions. Ubuntu WSL runs used native Python 3 and the same Windows bridge and shim binaries. The driver imports the raw wire client from the dedicated client-spike worktree at ee1f00c.
+Windows scripted shim tests provide the evidence for `reconnect`, `no_bridge`, `none_enabled` and `disable_while_open`. These four cases still need WSL shim and real-client runs.
+
+Build `tests/SwAgent.Bridge.Tests/SwAgent.Bridge.Tests.csproj` in Debug on Windows. Run the checked-in driver from Windows or WSL, passing the resulting directory containing `SwAgent.Shim.exe`, `SwAgent.Bridge.exe` and `worker/`. Use a new evidence directory for each invocation.
+
+```text
+python tools/x6-production.py wire EVIDENCE --binaries BINARIES
+python tools/x6-production.py codex EVIDENCE --binaries BINARIES --exe CODEX
+python tools/x6-production.py claude EVIDENCE --binaries BINARIES --exe CLAUDE --case interactive --interactive-cwd TRUSTED_TEST_DIRECTORY
+```
+
+Use a Windows Python installation that shares the bridge’s view of `LOCALAPPDATA`. Microsoft Store Python can redirect writes into its own app data, which hides the seeded registry from the bridge. Windows interactive runs require pywinpty. WSL uses Python's PTY support and the same Windows binaries. Real-client transcripts and frontend receipts record which tool ran. The driver uses the wire client from the original spike and its own fresh fixture registry. [Replay driver](../../tools/x6-production.py) · [Wire client](../../tools/lib/x6_wire.py)

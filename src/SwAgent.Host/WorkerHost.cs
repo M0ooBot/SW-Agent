@@ -161,6 +161,7 @@ internal sealed class WorkerHost
     private readonly object _gate = new();
     private bool _ready;
     private ActiveJob? _active;
+    private int _extensionJobsStarted;
     private Task _laterRecovery = Task.CompletedTask;
     private CancellationToken _stopping;
     private JobHeartbeat? _heartbeat;
@@ -616,6 +617,7 @@ internal sealed class WorkerHost
             FirstSaveOverwrites = _services.WriteCapabilities?.Contains(FirstSaveWriteScope.OverwriteCapability) == true,
             FirstSaveResumes = _services.WriteCapabilities?.Contains(FirstSaveWriteScope.ResumeCapability) == true,
             TestDelayWork = _services.TestDelayWork,
+            ExtensionJobStarted = () => Interlocked.Increment(ref _extensionJobsStarted),
             ReplayRunning = ReplayRunning, // again on the STA: an attach queued ahead of the job may have started one
             TestJobsAllowed = _services.TestFeaturesAllowed,
             ReleaseInput = job.ReleaseInput.Token,
@@ -701,7 +703,7 @@ internal sealed class WorkerHost
             var status = await _services.Sta.RunAsync(() => _services.ReadStatus is { } read ? read(instance) : StatusReader.Read((ISldWorks)instance.App, _services.Time)).ConfigureAwait(false) with
             {
                 PrivateBytes = _services.PrivateBytes(),
-                ScriptsLoaded = 0, // no packaged scripts before Phase C
+                ScriptsLoaded = Volatile.Read(ref _extensionJobsStarted),
             };
             // The check and the post under _gate, as the state of a change of instance is posted (after the instance is
             // set): a status read from the instance before is either posted ahead of that state, which the bridge then
@@ -781,7 +783,7 @@ internal sealed class WorkerHost
         lock (_gate)
         {
             if (_ready && _services.Connection.Instance is null)
-                Post(new StatusMessage(0, _services.Time.GetUtcNow(), PrivateBytes: bytes, ScriptsLoaded: 0));
+                Post(new StatusMessage(0, _services.Time.GetUtcNow(), PrivateBytes: bytes, ScriptsLoaded: Volatile.Read(ref _extensionJobsStarted)));
         }
     }
 

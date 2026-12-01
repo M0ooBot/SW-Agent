@@ -6,13 +6,14 @@ namespace SwAgent.Host.Jobs;
 
 /// <summary>Observes temporary pose changes at native rebuilds and verifies each restoring scope on exit.</summary>
 internal sealed class AssemblyRestoringScopes(ModelDoc2 model, string target, string documentRef, double tolerance,
-    Action<JobFinding> report, CancellationToken cancel) : IDisposable
+    Action<JobFinding> report, CancellationToken cancel)
 {
     private readonly List<RestoringScope> _scopes = [];
     private readonly Dictionary<string, AssemblyStateChange<AssemblyOccurrence>> _returned = new(StringComparer.Ordinal);
     private readonly AssemblyScopeFailure _failure = new();
     private AssemblyRebuildSubscription? _rebuild;
     private bool _sampling;
+    private bool _unwinding;
     private readonly int _staThread = System.Environment.CurrentManagedThreadId;
     internal int NativeRebuildSamples { get; private set; }
 
@@ -90,25 +91,24 @@ internal sealed class AssemblyRestoringScopes(ModelDoc2 model, string target, st
         return 0;
     }
 
-    internal void VerifyCompleted()
+    internal void VerifyCompleted(Exception? bodyFailure)
     {
         if (_scopes.Count != 0)
-            throw new IOException("An assembly restoring scope escaped the snippet.");
-        try { _failure.RequireClean(); }
-        catch (AssemblyVerificationException failure) when (failure.InnerException is { } cause)
+            _failure.Record(new IOException("An assembly restoring scope escaped the snippet."));
+        _failure.Check(() => _rebuild?.Dispose(), propagate: false);
+        _rebuild = null;
+        try { _failure.RequireClean(bodyFailure); }
+        catch (AssemblyVerificationException failure)
         {
-            report(new("assemblyScopeObservation", target, $"{NativeRebuildSamples} native rebuild sample(s): {cause.Message}"));
+            report(new("assemblyScopeObservation", target, $"{NativeRebuildSamples} native rebuild sample(s): {failure.Message}"));
             throw;
         }
     }
 
-    public void Dispose()
-    {
-        _rebuild?.Dispose();
-        _rebuild = null;
-    }
+    // Exception filters at the script boundary execute before the CLR unwinds its using scopes.
+    internal void CaptureUnwinding() => _unwinding = true;
 
-    private void End(RestoringScope scope) => _failure.Check(() => FinalObservation(scope));
+    private void End(RestoringScope scope) => _failure.Check(() => FinalObservation(scope), propagate: !_unwinding);
 
     private void RequireSta()
     {
@@ -162,7 +162,7 @@ internal sealed class AssemblyScopeFailure
 
     internal void Record(Exception failure) => _ = Interlocked.CompareExchange(ref _first, failure, null);
 
-    internal void Check(Action observation)
+    internal void Check(Action observation, bool propagate = true)
     {
 #pragma warning disable CA1031 // Preserve any failure even if the caller catches it.
         try { observation(); }
@@ -170,15 +170,21 @@ internal sealed class AssemblyScopeFailure
 #pragma warning restore CA1031
         {
             Record(failure);
-            throw;
+            if (propagate)
+                throw;
         }
     }
 
-    internal void RequireClean()
+    internal void RequireClean(Exception? bodyFailure = null)
     {
         if (_first is { } failure)
-            throw new AssemblyVerificationException("The temporary assembly edit was not verified.", failure);
+            throw new AssemblyVerificationException($"The temporary assembly edit was not verified. {failure.Message}", failure,
+                ReferenceEquals(failure, bodyFailure) ? null : bodyFailure);
+        if (bodyFailure is not null)
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(bodyFailure).Throw();
     }
 }
 
-internal sealed class AssemblyVerificationException(string message, Exception? cause = null) : IOException(message, cause);
+internal sealed class AssemblyVerificationException(string message, Exception? cause = null, Exception? bodyFailure = null)
+    : IOException(bodyFailure is null ? message : $"{message} Snippet failure: {bodyFailure.Message}",
+        bodyFailure is null ? cause : new AggregateException(bodyFailure, cause!));
