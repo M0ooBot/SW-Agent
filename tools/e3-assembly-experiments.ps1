@@ -9,7 +9,7 @@ param(
     [ValidatePattern('^[1-9][0-9]*@[1-9][0-9]*$')][string]$RunBeside,
     [switch]$GenerateFixture,
     [switch]$DiagnoseMates,
-    [ValidateSet('clean','busy','unprotected')][string]$FixtureState = 'clean',
+    [ValidateSet('clean','busy','unprotected','suppressed','lightweight','virtual')][string]$FixtureState = 'clean',
     [string]$SpikeExe = 'C:\SwAgentBuild\x3-assembly-spike-next\Spike09.Assembly\bin\Release\net10.0-windows\Spike09.Assembly.exe'
 )
 $ErrorActionPreference = 'Stop'
@@ -177,6 +177,21 @@ try {
     $driver.WaitForExit()
     $driverExit = $driver.ExitCode
     if ($null -eq $driverExit) { throw "The exact assembly spike exit code is unavailable. Receipts: $receiptRoot." }
+    if ($driverExit -eq 0) {
+        $events = @(Get-Content -LiteralPath (Join-Path $receiptRoot 'stdout.jsonl') | ForEach-Object { $_ | ConvertFrom-Json })
+        $started = @($events | Where-Object ev -eq 'start.launched')
+        $stopped = @($events | Where-Object ev -eq 'stop.done')
+        $emptyExit = @($events | Where-Object {
+            $_.ev -eq 'stop.exitApp' -and $_.pid -eq $started[0].pid -and $_.outcome -eq 'ExitApp sent after closing 0 own documents'
+        })
+        if ($started.Count -ne 1 -or $stopped.Count -ne 1 -or $emptyExit.Count -ne 1 -or
+            $started[0].gracefulOnly -ne $true -or $started[0].startTimeUtcTicks -lt $driverStart -or
+            $stopped[0].pid -ne $started[0].pid -or $stopped[0].gracefulOnly -ne $true -or
+            $stopped[0].exited -ne $true -or $stopped[0].exitCode -ne 0 -or
+            @($events | Where-Object { $_.ev -in 'start.abandoned','stop.forcedKill' }).Count -ne 0) {
+            throw "The exact assembly spike lacks a clean graceful-only exit. Receipts: $receiptRoot."
+        }
+    }
     Write-Host "Assembly spike exited $driverExit. Receipts: $receiptRoot."
     exit $driverExit
 } finally { $driver.Dispose() }

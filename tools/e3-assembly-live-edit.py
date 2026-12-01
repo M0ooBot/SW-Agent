@@ -13,7 +13,7 @@ from subprocess import PIPE, Popen
 from time import monotonic, sleep
 from uuid import uuid4
 
-from e3_assembly_live_matrix import CASES, FIXTURE, run_case
+from e3_assembly_live_matrix import CASES, FIXTURE, OCCURRENCE_CASES, STAGED_CASES, run_case, validate_occurrence_stage
 
 TOOLS = Path(__file__).resolve().parent
 helpers = run_path(str(TOOLS / "e3-created-part-settings.py"))
@@ -119,14 +119,26 @@ def qualify(args, report):
         record.get("ev") in ("qualificationFixture.finished", "qualificationFixture.discarded") for record in records),
         "The fixture log must identify one ready fixture awaiting release.")
     ready = report["fixtureReady"] = ready_records[0]
-    launches = [record["pid"] for record in records if record.get("ev") == "start.launched"]
+    launches = [record for record in records if record.get("ev") == "start.launched"]
     preflight = [record["running"] for record in records if record.get("ev") == "preflight"]
     authorized = ready.get("preExisting")
-    require(launches == [args.pid] and len(preflight) == 1 and
+    require(len(launches) == 1 and launches[0].get("pid") == args.pid
+            and launches[0].get("startTimeUtcTicks") == args.utc_start_ticks
+            and launches[0].get("gracefulOnly") is True and len(preflight) == 1 and
             [{"pid": item["pid"], "startTimeUtcTicks": item["startTimeUtcTicks"]} for item in preflight[0]] ==
             ([authorized] if authorized else []) and (not authorized or authorized["pid"] != args.pid),
             "The native harness did not start the requested disposable generation.")
-    mode = args.matrix if args.matrix in ("busy", "unprotected") else "clean"
+    mode = args.matrix if args.matrix in STAGED_CASES else "clean"
+    occurrence = ready.get("occurrence")
+    runs = args.fixture_log.parent.resolve() / "data" / "runs"
+    release = Path(command(["wslpath", "-u", ready["release"]])).resolve()
+    require(release.parent.parent == runs and release.name == "release-fixture",
+            "The release marker did not bind to one exact owned fixture run.")
+    extra = release.parent / "X3Occurrence.SLDPRT"
+    require(validate_occurrence_stage(ready, mode, windows(extra)), "The ready receipt lacks the requested exact occurrence stage.")
+    if mode in OCCURRENCE_CASES:
+        require(extra.resolve() == extra, "The external occurrence source is redirected.")
+        hashes[str(extra)] = sha256(extra.read_bytes()).hexdigest()
     require(ready["pid"] == args.pid and ready["utcStartTicks"] == args.utc_start_ticks
             and ready["revision"] == args.revision and ready["target"].casefold() == assembly.casefold()
             and ready.get("fixtureState", "clean") == mode
@@ -161,15 +173,22 @@ def qualify(args, report):
             require(result.get("ok"), result)
             return result["value"]
 
-        def verify_inventory(documents, title):
-            require({item["Path"].casefold() for item in documents} == expected_paths
-                    and any(item["Title"] == title and item["Visible"] for item in documents),
-                    "The disposable fixture did not open only the four copied documents.")
+        def verify_inventory(documents, title, *, initial=False):
+            virtual = occurrence.get("virtualDocument") if occurrence else None
+            external = occurrence.get("externalPath") if occurrence else None
+            virtual_entry = lambda item: virtual and item["Path"] == virtual["path"] and item["Title"] == virtual["title"]
+            external_entry = lambda item: external and item["Path"].casefold() == external.casefold()
+            owned = [item for item in documents if not virtual_entry(item) and not external_entry(item)]
+            require({item["Path"].casefold() for item in owned} == expected_paths and len(owned) == len(expected_paths)
+                    and len(documents) <= len(owned) + int(bool(virtual or external))
+                    and (not initial or len(documents) == len(owned) + int(bool(virtual)))
+                    and any(item["Title"] == title and item["Visible"] for item in owned),
+                    "The open documents do not match the exact disposable family and tracked occurrence.")
 
         opened = report["openInventory"] = inventory()
         require(sum(item["Visible"] and item["Path"].casefold() == assembly.casefold() for item in opened) == 1, opened)
         title = next(item["Title"] for item in opened if item["Path"].casefold() == assembly.casefold())
-        verify_inventory(opened, title)
+        verify_inventory(opened, title, initial=True)
 
         def full_reply(label, reply):
             if not reply.get("truncated"):
@@ -428,11 +447,14 @@ def main():
     parser.add_argument("--disposable", action="store_true", required=True)
     parser.add_argument("--settings", action="store_true", help="Also check assembly preference/batch normal exit and crash replay")
     parser.add_argument("--recycle-cleanup", action="store_true", help="Also verify created-mate cleanup after worker replacement and an existing neighbour rename")
-    parser.add_argument("--matrix", choices=CASES, help="Run one additional case from a freshly opened disposable fixture")
+    parser.add_argument("--expect-occurrence-refusal", action="store_true")
+    parser.add_argument("--matrix", choices=(*CASES, *OCCURRENCE_CASES), help="Run one additional case from a freshly opened disposable fixture")
     parser.add_argument("--settings-only", action="store_true", help="Run only the preference/Batch scope and replay tests")
     parser.add_argument("--whole-restore-only", action="store_true", help="Check the native rebuild and whole-change restoring")
     parser.add_argument("--fixture-log", type=Path, required=True, help="Spike09 JSONL ready receipt for the owned fixture")
     args = parser.parse_args()
+    if args.expect_occurrence_refusal and args.matrix not in OCCURRENCE_CASES:
+        parser.error("--expect-occurrence-refusal requires an occurrence matrix case.")
     if args.settings_only and (args.matrix or args.settings or args.whole_restore_only or args.recycle_cleanup):
         parser.error("Use a separate fresh fixture startup for --settings-only.")
     if args.matrix and (args.settings or args.recycle_cleanup):

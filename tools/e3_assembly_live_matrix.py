@@ -13,6 +13,9 @@ CASES = (
     "whole-left-mate", "cleanup-altered", "busy", "unprotected",
 )
 
+OCCURRENCE_CASES = ("suppressed", "lightweight", "virtual")
+STAGED_CASES = ("busy", "unprotected", *OCCURRENCE_CASES)
+
 FRONT = '"Front Plane"'
 TOP = '"Top Plane"'
 KEEP = "X3MatrixKeep"
@@ -208,6 +211,177 @@ def delta(left, right):
     return max(abs(a - b) for a, b in zip(left, right, strict=True))
 
 
+OCCURRENCE_SNIPPET = """
+var assembly = (AssemblyDoc)ctx.Document!;
+var name = ctx.Params.GetString("fixtureOccurrence");
+var extension = ctx.Document!.Extension;
+var original = Convert.FromBase64String(ctx.Params.GetString("fixtureNativeToken"));
+Component2 Rebind(string token)
+{
+    var bytes = Convert.FromBase64String(token);
+    var native = extension.GetObjectByPersistReference3(bytes, out int status);
+    bool Matches(Component2 item) => item.Name2 == name && extension.GetPersistReference3(item) is byte[] current &&
+        extension.IsSamePersistentID(original, current) == (int)swObjectEquality.swObjectSame &&
+        extension.IsSamePersistentID(bytes, current) == (int)swObjectEquality.swObjectSame;
+    if (status == 0)
+    {
+        var item = native as Component2 ?? (native is Feature feature ? feature.GetSpecificFeature2() as Component2 : null);
+        if (item != null && Matches(item)) return item;
+    }
+    else if (status == (int)swPersistReferencedObjectStates_e.swPersistReferencedObject_Suppressed)
+    {
+        if (assembly.GetComponents(false) is not object[] candidates || candidates.Length > 65_536 ||
+            candidates.Length != assembly.GetComponentCount(false) || candidates.Any(item => item is not Component2))
+            throw new InvalidOperationException("The suppressed occurrence inventory is malformed or exceeds the verified bound.");
+        var matches = candidates.Cast<Component2>().Where(item =>
+            item.GetSuppression2() == (int)swComponentSuppressionState_e.swComponentSuppressed && Matches(item)).ToArray();
+        if (matches.Length == 1) return matches[0];
+    }
+    throw new InvalidOperationException($"The occurrence token did not rebind to {name} ({status}).");
+}
+var occurrence = Rebind(Convert.ToBase64String(original));
+object ReadOccurrence()
+{
+    var model = occurrence.GetModelDoc2() as ModelDoc2;
+    return new {
+        name = occurrence.Name2, path = occurrence.GetPathName(), configuration = occurrence.ReferencedConfiguration,
+        suppression = occurrence.GetSuppression2(), @virtual = occurrence.IsVirtual, @fixed = occurrence.IsFixed(),
+        loaded = model != null, transform = occurrence.Transform2?.ArrayData as double[],
+        childPath = model?.GetPathName(), childTitle = model?.GetTitle(),
+    };
+}
+"""
+
+
+def validate_occurrence_stage(ready, mode, exact_source):
+    staged = ready.get("occurrence")
+    if mode not in OCCURRENCE_CASES:
+        return staged is None
+    if not isinstance(staged, dict):
+        return False
+    virtual = mode == "virtual"
+    states = {"suppressed": {0}, "lightweight": {1, 4}, "virtual": {2, 3}}
+    if (staged.get("virtual") is not virtual or staged.get("loaded") is not virtual or
+            staged.get("suppression") not in states[mode] or
+            not all(isinstance(staged.get(key), str) and staged[key] for key in
+                    ("name", "configuration", "persistentReference"))):
+        return False
+    if not isinstance(staged.get("fixtureSourcePath"), str) or staged["fixtureSourcePath"].casefold() != exact_source.casefold():
+        return False
+    if not virtual:
+        return (isinstance(staged.get("externalPath"), str) and isinstance(staged.get("path"), str) and
+                staged["externalPath"].casefold() == staged["path"].casefold() == exact_source.casefold() and
+                all(staged.get(key) is None for key in ("virtualDocument", "childPath", "childTitle")))
+    child = staged.get("virtualDocument")
+    return (staged.get("externalPath") is None and isinstance(staged.get("childPath"), str) and
+            isinstance(staged.get("childTitle"), str) and bool(staged["childTitle"]) and
+            (child is None or isinstance(child, dict) and child.get("type") == 1 and
+             child.get("path") == staged["childPath"] and child.get("title") == staged["childTitle"]))
+
+
+def run_occurrence_case(args, report, write, tool, require, no_tray, checkpoint):
+    ready = report["fixtureReady"]
+    staged = ready["occurrence"]
+    case = args.matrix
+    is_virtual = case == "virtual"
+    expected_initial = {"suppressed": {0}, "lightweight": {1, 4}, "virtual": {2, 3}}[case]
+    require(staged["virtual"] is is_virtual and staged["loaded"] is is_virtual
+            and staged["suppression"] in expected_initial and staged["configuration"]
+            and staged["persistentReference"], staged)
+
+    def bystanders():
+        fields = ("documentRef", "path", "title", "configuration", "dirty", "stamp", "type", "visible")
+        results = [tool("sw_describe_document", target=part) for part in ready["parts"]]
+        require(all(item.get("ok") and item["path"].casefold() == part.casefold()
+                    for item, part in zip(results, ready["parts"], strict=True)), results)
+        return [{key: item[key] for key in fields} for item in results]
+
+    before_bystanders = report["bystandersBeforeOccurrence"] = bystanders()
+    assembly_before = tool("sw_describe_document", target=ready["target"])
+    require(assembly_before.get("ok") and assembly_before["type"] == 2, assembly_before)
+    params = {"fixtureOccurrence": staged["name"], "fixtureNativeToken": staged["persistentReference"]}
+    final_native = staged
+    observed = write("describeOccurrenceWithoutLoading", OCCURRENCE_SNIPPET + "ctx.SetResult(ReadOccurrence());",
+                     expectNoNetChange=True, **params)
+    if args.expect_occurrence_refusal:
+        error = observed.get("error", {})
+        require(not observed.get("ok") and not observed.get("actDispatched", False)
+                and error.get("code") == "preflight_failed"
+                and any(word in error.get("message", "").casefold()
+                        for word in ("virtual", "unresolved", "suppression", "lightweight")), observed)
+        require(tool("sw_describe_document", target=ready["target"])["stamp"] == assembly_before["stamp"], observed)
+    else:
+        require(observed.get("ok") and observed.get("actDispatched"), observed)
+        no_tray(observed)
+        checkpoint(observed, {"document": {key: assembly_before[key] for key in
+                   ("documentRef", "path", "title", "configuration", "dirty", "stamp", "type", "visible")}})
+        native = observed["result"]
+        keys = ("name", "path", "configuration", "suppression", "virtual", "loaded", "fixed", "childPath", "childTitle")
+
+        def same_frame(left, right):
+            return left is right if left is None or right is None else len(left) == len(right) == 16 and delta(left, right) <= 1e-9
+
+        def describes(component, state):
+            return (component["identity"] and all(component[key] == state[key] for key in
+                    ("name", "configuration", "suppression", "virtual", "fixed"))
+                    and same_frame(component.get("transform"), state.get("transform"))
+                    and (component.get("documentDirty") is not None) is state["loaded"]
+                    and component["path"].casefold() ==
+                    (state["path"] if is_virtual else staged["externalPath"]).casefold())
+
+        require(all(native[key] == staged[key] for key in keys)
+                and same_frame(native.get("transform"), staged.get("transform"))
+                and observed["changed"]["components"] == [] and not observed.get("moved"), observed)
+        descriptor, = [item for item in observed["occurrences"] if item["name"] == staged["name"]]
+        require(describes(descriptor, native), descriptor)
+        identities = [descriptor["identity"]]
+
+        def transition(label, state, before, allowed_suppression, loaded):
+            code = OCCURRENCE_SNIPPET + """
+var before = ReadOccurrence();
+int status = occurrence.SetSuppression2((int)swComponentSuppressionState_e.STATE);
+occurrence = Rebind(Convert.ToBase64String(original));
+ctx.SetResult(new { before, after = ReadOccurrence(), status });
+""".replace("STATE", state)
+            reply = write(label, code, **params)
+            require(reply.get("ok") and reply.get("actDispatched"), reply)
+            no_tray(reply)
+            native_state = reply["result"]
+            require(all(native_state["before"][key] == before[key] for key in keys)
+                    and same_frame(native_state["before"].get("transform"), before.get("transform"))
+                    and native_state["after"]["suppression"] in allowed_suppression
+                    and native_state["after"]["loaded"] is loaded
+                    and native_state["after"]["virtual"] is is_virtual, reply)
+            if not is_virtual and loaded:
+                require(native_state["after"]["childPath"].casefold() == staged["externalPath"].casefold(), reply)
+            changed, = reply["changed"]["components"]
+            require(changed["before"]["name"] == changed["after"]["name"] == staged["name"]
+                    and describes(changed["before"], native_state["before"])
+                    and describes(changed["after"], native_state["after"])
+                    and not reply["changed"]["mates"] and not reply["moved"]
+                    and reply["created"] == reply["removed"] == {"components": [], "mates": []}, reply)
+            identities.extend(item["identity"] for item in (changed["before"], changed["after"]))
+            return native_state["after"]
+
+        if is_virtual:
+            suppressed = transition("suppressTrackedVirtualOccurrence", "swComponentSuppressed", native, {0}, False)
+            final_native = transition("reloadTrackedVirtualOccurrence", "swComponentFullyResolved", suppressed, {2, 3}, True)
+        else:
+            final_native = transition("resolveTrackedOccurrence", "swComponentFullyResolved", native, {2, 3}, True)
+        prefix = f'assembly-object:{assembly_before["documentRef"]}:component:'
+        require(all(token.startswith(prefix) and len(token) > len(prefix) for token in identities), identities)
+        tokens = ";".join(dict.fromkeys(token[len(prefix):] for token in identities))
+        binding = write("rebindReportedOccurrenceTokens", OCCURRENCE_SNIPPET + """
+var tokens = ctx.Params.GetString("fixtureReportedTokens").Split(';');
+foreach (var token in tokens) _ = Rebind(token);
+ctx.SetResult(tokens.Length);
+""", expectNoNetChange=True, fixtureReportedTokens=tokens, **params)
+        require(binding.get("ok") and binding.get("actDispatched") and binding["result"] == len(tokens.split(";")), binding)
+    report["finalNativeOccurrence"] = final_native
+    after_bystanders = report["bystandersAfterOccurrence"] = bystanders()
+    require(after_bystanders == before_bystanders, [before_bystanders, after_bystanders])
+
+
 def run_case(args, report, write, cleanup, tool, windows, require):
     """Run after exact process and inventory checks by the launcher."""
     case = report["matrixCase"] = args.matrix
@@ -332,6 +506,10 @@ if (ctx.Sw.GetOpenDocumentByName(target) is not ModelDoc2 doc || doc is not Asse
                 require(delta(keyed(prior["occurrences"])[old["name"]]["transform"], old["transform"]) <= 1e-9, motion)
             if after is not None:
                 require(delta(keyed(after["occurrences"])[new["name"]]["transform"], new["transform"]) <= 1e-9, motion)
+
+    if case in OCCURRENCE_CASES:
+        run_occurrence_case(args, report, write, tool, require, no_tray, checkpoint)
+        return
 
     if case == "busy":
         # The spike enters and verifies the exact assembly edit target on its STA before ready.

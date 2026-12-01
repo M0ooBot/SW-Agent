@@ -36,8 +36,8 @@ if (args is [var fixtureMode, var fixture, .. var following] &&
     args = following;
     if (args is ["--fixture-state", var state, .. var remaining])
     {
-        fixtureState = state is "clean" or "busy" or "unprotected" ? state :
-            throw new ArgumentException("Choose clean, busy or unprotected for the qualification fixture state.");
+        fixtureState = state is "clean" or "busy" or "unprotected" or "suppressed" or "lightweight" or "virtual" ? state :
+            throw new ArgumentException("Choose clean, busy, unprotected, suppressed, lightweight or virtual for the qualification fixture state.");
         args = remaining;
     }
     if (args is ["--diagnose-mates", .. var afterDiagnostics])
@@ -102,7 +102,7 @@ try
         return 0;
     }
     session = await SwSession.Start(sta, log, policy, runId, version, registeredExecutable: RegisteredExecutable(version),
-        allowedExisting: allowedExisting, ct: cancelled.Token);
+        allowedExisting: allowedExisting, ct: cancelled.Token, gracefulOnly: true);
     if (session.Revision != expected)
         throw new InvalidOperationException($"Expected revision {expected}. Owned PID {session.Pid} reported {session.Revision}.");
 

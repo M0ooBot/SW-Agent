@@ -66,8 +66,9 @@ public sealed class SwSession
     private readonly JsonLog _log;
     private readonly Process? _process; // only for an instance this session started: pins the identity for Stop
     private ISldWorks? _app;
+    private readonly bool _gracefulOnly;
 
-    private SwSession(Sta sta, JsonLog log, int pid, SwVersion version, ISldWorks? app, string revision, Process? process, long frameHwnd)
+    private SwSession(Sta sta, JsonLog log, int pid, SwVersion version, ISldWorks? app, string revision, Process? process, long frameHwnd, bool gracefulOnly = false)
     {
         Sta = sta;
         _log = log;
@@ -77,6 +78,7 @@ public sealed class SwSession
         Revision = revision;
         _process = process;
         FrameHwnd = frameHwnd;
+        _gracefulOnly = gracefulOnly;
     }
 
     public Sta Sta { get; }
@@ -148,6 +150,7 @@ public sealed class SwSession
         TimeSpan? timeout = null,
         string? registeredExecutable = null,
         (int Pid, long StartTicks)? allowedExisting = null,
+        bool gracefulOnly = false,
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(sta);
@@ -164,7 +167,8 @@ public sealed class SwSession
         int pid = process.Id;
         OwnedInstances.Record(new OwnedInstance(pid, startTicks, ProcessInfo.ImagePath(pid) ?? exe, (int)version,
             System.Environment.ProcessId, runId, DateTime.UtcNow, 0));
-        log.Event("start.launched", new { pid, exe, version = (int)version, showWindow = "SW_SHOWMINNOACTIVE", foregroundBefore });
+        log.Event("start.launched", new { pid, exe, version = (int)version, startTimeUtcTicks = startTicks, gracefulOnly,
+            showWindow = "SW_SHOWMINNOACTIVE", foregroundBefore });
 
         // A failure from here on (cancellation included) abandons the process just launched. A timeout while it shows
         // a window is left for the user: that may be a licence or recovery dialog they must see (the message says so).
@@ -175,12 +179,12 @@ public sealed class SwSession
         var seen = new LaunchState();
         try
         {
-            return await WaitUntilUsable(sta, log, process, pid, version, before, timeout ?? DefaultStartTimeout, seen, () => leaveRunning = true, ct)
+            return await WaitUntilUsable(sta, log, process, pid, version, before, timeout ?? DefaultStartTimeout, seen, () => leaveRunning = true, gracefulOnly, ct)
                 .ConfigureAwait(false);
         }
         catch (Exception ex) when (!leaveRunning)
         {
-            await Abandon(sta, log, process, pid, version, seen, ex).ConfigureAwait(false);
+            await Abandon(sta, log, process, pid, version, seen, ex, gracefulOnly).ConfigureAwait(false);
             throw;
         }
     }
@@ -208,7 +212,7 @@ public sealed class SwSession
         }
     }
 
-    private static async Task Abandon(Sta sta, JsonLog log, Process process, int pid, SwVersion version, LaunchState seen, Exception why)
+    private static async Task Abandon(Sta sta, JsonLog log, Process process, int pid, SwVersion version, LaunchState seen, Exception why, bool gracefulOnly)
     {
         if (process.HasExited)
         {
@@ -236,6 +240,12 @@ public sealed class SwSession
         }
         if (!seen.Registered && !seen.ShowedWindow)
         {
+            if (gracefulOnly)
+            {
+                log.Event("start.abandoned", new { pid, path = "left running: no readable instance", gracefulOnly, reason = why.Message });
+                process.Dispose();
+                return;
+            }
             process.Kill(entireProcessTree: false);
             bool killed = process.WaitForExit(TimeSpan.FromSeconds(30));
             OwnedInstances.Remove(pid);
@@ -272,12 +282,12 @@ public sealed class SwSession
             }
         }
         // Without a pointer the documents cannot be read, so Stop asks the user rather than ending the process.
-        await new SwSession(sta, log, pid, version, app, "", process, 0).Stop().ConfigureAwait(false);
+        await new SwSession(sta, log, pid, version, app, "", process, 0, gracefulOnly).Stop().ConfigureAwait(false);
     }
 
     private static async Task<SwSession> WaitUntilUsable(
         Sta sta, JsonLog log, Process process, int pid, SwVersion version, HashSet<int> before, TimeSpan limit,
-        LaunchState seen, Action leaveRunning, CancellationToken ct)
+        LaunchState seen, Action leaveRunning, bool gracefulOnly, CancellationToken ct)
     {
         var clock = Stopwatch.StartNew();
         string? lastProblem = null;
@@ -324,7 +334,7 @@ public sealed class SwSession
                         tookForeground = Win32Windows.Foreground().Pid == pid,
                         startupPendingSeen = seen.StartupPendingSeen,
                     });
-                    return new SwSession(sta, log, pid, version, ok.App, ok.Revision, process, ok.FrameHwnd);
+                    return new SwSession(sta, log, pid, version, ok.App, ok.Revision, process, ok.FrameHwnd, gracefulOnly);
                 }
                 lastProblem = problem;
             }
@@ -561,7 +571,7 @@ public sealed class SwSession
     /// documents without saving (<c>QuitDoc</c>) and calls <c>ExitApp</c>. If the process has not exited after
     /// <paramref name="exitWait"/> (a dialog, a hang), that one process, held by handle since launch, is killed, but
     /// only once SolidWorks has been seen to have no foreign document open. A process that has already exited (a
-    /// crash) is only recorded.
+    /// crash) is only recorded. A graceful-only session exits only from a readable empty inventory and never kills.
     /// </summary>
     public async Task Stop(TimeSpan? exitWait = null)
     {
@@ -574,25 +584,29 @@ public sealed class SwSession
             return;
         }
         OwnedInstances.Require(Pid);
-        _log.Event("stop.begin", new { pid = Pid });
+        _log.Event("stop.begin", new { pid = Pid, gracefulOnly = _gracefulOnly });
 
         while (!_process.HasExited)
         {
-            if (!await WaitUntilNoForeignDocuments("the spike is closing it").ConfigureAwait(false)) break;
+            if (!_gracefulOnly && !await WaitUntilNoForeignDocuments("the spike is closing it").ConfigureAwait(false)) break;
 
             string outcome;
             try { outcome = await Sta.Run(CloseOwnDocumentsAndExit).WaitAsync(TimeSpan.FromSeconds(60)).ConfigureAwait(false); }
             catch (TimeoutException) { outcome = "COM call timed out"; }
             catch (Exception ex) { outcome = $"COM call failed: {ex.Message}"; }
             _log.Event("stop.exitApp", new { pid = Pid, outcome });
-            if (outcome is "foreign" or "unreadable") continue; // ask again; nothing was closed
+            if (outcome is "foreign" or "unreadable" or "documents still open")
+            {
+                if (_gracefulOnly) break;
+                continue; // ask again; nothing was closed
+            }
 
             using (var cts = new CancellationTokenSource(exitWait ?? TimeSpan.FromSeconds(60)))
             {
                 try { await _process.WaitForExitAsync(cts.Token).ConfigureAwait(false); }
                 catch (OperationCanceledException) { }
             }
-            if (_process.HasExited) break;
+            if (_process.HasExited || _gracefulOnly) break;
 
             var windows = Win32Windows.TopLevelOf(Pid, visibleOnly: true);
             var foreign = await ReadForeignDocuments(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
@@ -620,6 +634,7 @@ public sealed class SwSession
     /// as foreign).</summary>
     private string CloseOwnDocumentsAndExit()
     {
+        if (_gracefulOnly && _app is null) return "unreadable";
         var app = App;
         var snapshot = Snap.Of(app);
         var foreign = snapshot.Pid == Pid ? OwnDocuments.ForeignOrUnknown(snapshot) : null;
@@ -629,6 +644,7 @@ public sealed class SwSession
             return "unreadable";
         }
         if (foreign.Count > 0) return "foreign";
+        if (_gracefulOnly && snapshot.Documents.Count > 0) return "documents still open";
         foreach (var doc in snapshot.Documents)
         {
             try { app.QuitDoc(doc.Title); }
@@ -641,10 +657,16 @@ public sealed class SwSession
     private async Task Finish()
     {
         await ReleaseApp().ConfigureAwait(false);
-        OwnedInstances.Remove(Pid);
-        OwnDocuments.ForgetInstance(Pid);
-        _log.Event("stop.done", new { pid = Pid, exited = _process!.HasExited, exitCode = _process.HasExited ? _process.ExitCode : (int?)null });
-        _process.Dispose();
+        var process = _process!;
+        bool exited = process.HasExited;
+        if (exited || !_gracefulOnly)
+        {
+            OwnedInstances.Remove(Pid);
+            OwnDocuments.ForgetInstance(Pid);
+        }
+        _log.Event("stop.done", new { pid = Pid, exited, gracefulOnly = _gracefulOnly,
+            exitCode = exited ? process.ExitCode : (int?)null });
+        process.Dispose();
     }
 
     /// <summary>Releases this session's pointer; SolidWorks keeps running. For sessions that attached.</summary>

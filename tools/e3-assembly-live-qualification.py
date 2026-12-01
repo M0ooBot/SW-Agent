@@ -10,7 +10,7 @@ from subprocess import Popen, check_output, run
 import sys
 from time import monotonic, sleep
 
-from e3_assembly_live_matrix import CASES
+from e3_assembly_live_matrix import CASES, OCCURRENCE_CASES, STAGED_CASES, validate_occurrence_stage
 
 
 TOOLS = Path(__file__).resolve().parent
@@ -40,7 +40,7 @@ def read_events(log):
 def qualify_case(args, case, family, hashes):
     result = args.output / f"{case}.json"
     launcher_log = args.output / f"{case}.launcher.txt"
-    fixture_state = case if case in ("busy", "unprotected") else "clean"
+    fixture_state = case if case in STAGED_CASES else "clean"
     launch = ["powershell.exe", "-NoProfile", "-File", windows(args.fixture_launcher),
               "-Year", args.year, "-FixturePath", windows(args.assembly), "-FixtureState", fixture_state,
               "-SpikeExe", windows(args.spike)]
@@ -73,16 +73,31 @@ def qualify_case(args, case, family, hashes):
     (ready,) = ready
     release = native_path(ready["release"])
     pid = ready["pid"]
+    launches = [event for event in read_events(fixture_log) if event.get("ev") == "start.launched"]
+    if (len(launches) != 1 or launches[0].get("pid") != pid or launches[0].get("gracefulOnly") is not True or
+            launches[0].get("startTimeUtcTicks") != ready["utcStartTicks"]):
+        raise RuntimeError(f"The fixture did not launch under the exact graceful-only policy. See {fixture_log}.")
     if (pid <= 0 or pid == args.excluded_pid or ready["utcStartTicks"] <= 0 or ready["revision"] != REVISIONS[args.year] or
             ready.get("preExisting") != args.pre_existing or
             ready["fixtureState"] != fixture_state or ready["target"].casefold() != windows(args.assembly).casefold() or
-            not release.is_relative_to(fixture_root / "data" / "runs") or release.name != "release-fixture"):
+            release.parent.parent != fixture_root / "data" / "runs" or release.name != "release-fixture"):
         raise RuntimeError(f"The ready receipt cannot bind an owned fixture. See {fixture_log}.")
 
+    source = release.parent / "X3Occurrence.SLDPRT"
+    checked_files = family
+    expected_hashes = None
     try:
+        if not validate_occurrence_stage(ready, fixture_state, windows(source)):
+            raise RuntimeError("The ready receipt lacks the requested exact occurrence stage.")
         if hashes is None:
             hashes = {windows(path).casefold(): sha256(path.read_bytes()).hexdigest() for path in family}
-        if {path.casefold(): digest.lower() for path, digest in ready["hashes"].items()} != hashes:
+        expected_hashes = dict(hashes)
+        if case in OCCURRENCE_CASES:
+            if source.resolve() != source:
+                raise RuntimeError("The fixture occurrence source is redirected.")
+            checked_files = (*family, source)
+            expected_hashes[windows(source).casefold()] = sha256(source.read_bytes()).hexdigest()
+        if {path.casefold(): digest.lower() for path, digest in ready["hashes"].items()} != expected_hashes:
             raise RuntimeError("The parked native fixture does not match the qualified saved family.")
         command = [sys.executable, str(TOOLS / "e3-assembly-live-edit.py"), str(args.app), str(pid),
                    str(ready["utcStartTicks"]), str(result), "--revision", REVISIONS[args.year],
@@ -93,6 +108,8 @@ def qualify_case(args, case, family, hashes):
         command += focused_options.get(case, ["--matrix", case])
         if args.allow_unavailable_input_desktop:
             command.append("--allow-unavailable-input-desktop")
+        if args.expect_occurrence_refusal:
+            command.append("--expect-occurrence-refusal")
         with (args.output / f"{case}.client.txt").open("x", encoding="utf-8") as client_log:
             completed = run(command, stdout=client_log, stderr=client_log, check=False)
     finally:
@@ -103,20 +120,42 @@ def qualify_case(args, case, family, hashes):
         evidence = read_events(fixture_log)
         complete = [event for event in evidence if event.get("ev") == "qualificationFixture.finished"]
         final_stage = [event for event in evidence if event.get("ev") == "qualificationFixture.stageWitness"]
-        discarded = any(event.get("ev") == "qualificationFixture.discarded" and event.get("pid") == pid and
-                        event.get("documentCount") == 0 for event in evidence)
-        exited = any(event.get("ev") == "stop.done" and event.get("pid") == pid and event.get("exited") is True and
-                     event.get("exitCode") == 0 for event in evidence)
-        if (not discarded or not exited or len(complete) != 1 or complete[0].get("changedSavedFiles") != [] or
+        discarded = [event for event in evidence if event.get("ev") == "qualificationFixture.discarded"]
+        fingerprint_exit = {windows(path).casefold(): sha256(path.read_bytes()).hexdigest() for path in checked_files}
+        discarded_unchanged = (len(discarded) == 1 and discarded[0].get("pid") == pid and
+                               discarded[0].get("documentCount") == 0 and
+                               discarded[0].get("changedSavedFiles") == [] and
+                               {path.casefold(): digest.lower() for path, digest in discarded[0]["hashes"].items()} ==
+                               expected_hashes == fingerprint_exit)
+        retired = [event for event in evidence if event.get("ev") == "stop.done"]
+        exited = (len(retired) == 1 and retired[0].get("pid") == pid and retired[0].get("gracefulOnly") is True and
+                  retired[0].get("exited") is True and retired[0].get("exitCode") == 0 and
+                  any(event.get("ev") == "stop.exitApp" and event.get("pid") == pid and
+                      event.get("outcome") == "ExitApp sent after closing 0 own documents" for event in evidence))
+        if (not discarded_unchanged or not exited or len(complete) != 1 or complete[0].get("changedSavedFiles") != [] or
                 len(final_stage) != 1 or final_stage[0].get("fixtureState") != fixture_state or
-                any(event.get("ev") in ("run.failed", "run.cancelled") for event in evidence)):
+                any(event.get("ev") in ("run.failed", "run.cancelled", "start.abandoned", "stop.forcedKill") for event in evidence)):
             raise RuntimeError(f"Owned cleanup requires closed documents and a verified exit. See {fixture_log}.")
         print(f"{args.year} {case}: exact fixture PID {pid} disposed ({fixture_log})", flush=True)
 
     if completed.returncode != 0:
         raise RuntimeError(f"Installed client failed. See {result} and {case}.client.txt under {args.output}.")
-    if not json.loads(result.read_text(encoding="utf-8")).get("passed"):
+    client_evidence = json.loads(result.read_text(encoding="utf-8"))
+    if not client_evidence.get("passed"):
         raise RuntimeError(f"Installed client did not prove success. See {result}.")
+    if case in OCCURRENCE_CASES:
+        before = final_stage[0].get("occurrenceBefore")
+        after = final_stage[0].get("occurrenceAfter")
+        observed = client_evidence["finalNativeOccurrence"]
+        fields = ("name", "path", "configuration", "suppression", "virtual", "loaded", "fixed", "childPath", "childTitle")
+        if (before != ready["occurrence"] or not isinstance(after, dict) or
+                any(after[key] != observed[key] for key in fields) or
+                after["persistentReference"] != before["persistentReference"]):
+            raise RuntimeError(f"The final native teardown witness disagrees with the installed client. See {fixture_log}.")
+        left, right = after.get("transform"), observed.get("transform")
+        if (left is None) != (right is None) or left is not None and (
+                len(left) != 16 or len(right) != 16 or any(abs(a - b) > 1e-9 for a, b in zip(left, right, strict=True))):
+            raise RuntimeError(f"The native occurrence frame changed before teardown. See {fixture_log}.")
     return hashes
 
 
@@ -132,8 +171,10 @@ def main():
     parser.add_argument("--generate", action="store_true", help="Generate the native family directly at a new assembly path")
     parser.add_argument("--run-beside", help="Exact authorized pre-existing SolidWorks generation (PID@UTC-start-ticks)")
     parser.add_argument("--disposable", action="store_true", required=True)
-    parser.add_argument("--case", action="append", choices=("pilot", "settings", "whole-restore", *CASES),
+    parser.add_argument("--case", action="append", choices=("pilot", "settings", "whole-restore", *CASES, *OCCURRENCE_CASES),
                         help="One or more cases in order. Default is pilot then the full matrix.")
+    parser.add_argument("--expect-occurrence-refusal", action="store_true",
+                        help="Reproduce the current preflight refusal instead of expecting occurrence support.")
     args = parser.parse_args()
     args.excluded_pid = None
     args.pre_existing = None
@@ -146,6 +187,8 @@ def main():
     if not args.fixture_launcher.is_file() or args.fixture_launcher.read_bytes() != (TOOLS / args.fixture_launcher.name).read_bytes():
         parser.error("The installed app must include a local copy of the reviewed fixture launcher.")
     cases = args.case or ("pilot", *CASES)
+    if args.expect_occurrence_refusal and any(case not in OCCURRENCE_CASES for case in cases):
+        parser.error("--expect-occurrence-refusal requires explicit occurrence --case values.")
     if len(set(cases)) != len(cases):
         parser.error("Run each case once per receipt directory.")
     if not re.fullmatch(rf"C:\\SwAgentSpikes\\x3-live-assembly-{args.year}-[a-f0-9]{{12}}\\Drive\.SLDASM",
