@@ -580,6 +580,17 @@ standalone child parts on either revision. The approval contract binds assembly-
 retained documents when an open reference blocks a close. The live cases that require an untitled standalone
 part to be a component remain unqualified.
 
+### Windows evidence for X3.2
+
+On `32.5.0`, the installed MCP path observed three native rebuilds through a worker STA connection-point sink during `c_01M8R93ETX44CEHPYNNMVNCKFX`. The angle reached 60°, three occurrences moved and returned, and the final supported structural comparison and saved file hashes matched. The assembly became dirty during the edit. The `34.1.1` pilot also recorded three native rebuilds in its whole-change restoring edit.
+
+| Revision | Clean no-op | Whole-change restoration | Caught scope failure | Tray-approved scope cleanup | Mate created before recycle | Neighbor renamed after recycle | Tray-approved recycled cleanup |
+|---|---|---|---|---|---|---|---|
+| `32.5.0` | `c_01M8R97JMQ7GHH1XK64P3SK3S6` | `c_01M8R98HQ0V0NZ5JMZV80DV6FV` | `c_01M8R99J82FXHC03MVV8NDZM41` | `c_01M8R9AKTK33DAXPR6MR4BDHTE` | `c_01M8R9EKC1RACQEVENK21K81GX` | `c_01M8R9FKX4GSQB9E14DZ9RY5JN` | `c_01M8R9HB5SKKR18M87X032NP20` |
+| `34.1.1` | `c_01M8R9QEJ0TZH1SZJ2EATJGEEC` | `c_01M8R9REXZCYYXDB039A9JGQJ7` | `c_01M8R9SESV48GRAA3QP9CWAFBR` | `c_01M8R9TK8BGXHHYVHKYVE108YF` | `c_01M8R9YDQHA752VBPWA71K14VK` | `c_01M8R9ZDSGBB7MHCF2A70AC9D5` | `c_01M8RA09148QKZ6CXW8DSGDEDH` |
+
+On each revision the replacement worker removed only the temporary mate under the same bridge and SolidWorks generation. Follow-up reads verified the renamed neighbor, then the driver restored its name. The 32.5.0 pilot stopped at the subsequent settings query, which passed in a separate focused run. These clean-fixture pilots cover the listed cases. All 14 installed assembly matrix cases subsequently passed on both revisions. Four fresh SolidWorks sessions also reopened the clean and dirty recovery copies against the exact saved parts. The table records the edit or refusal and the corresponding approved cleanup for each case. [Per-revision matrix and checkpoint replays](../docs/spikes/09-assembly-edits.md#installed-x32-qualification) [Native pilot receipts and scope](../docs/spikes/09-assembly-edits.md#installed-3250-live-edit-pilot)
+
 ### Windows evidence for X3.3
 
 Both revisions passed the two-part save, separate assembly save, independent reopen from empty inventory, decline, foreign-owner refusal, partial publication and explicit overwrite checks through the installed bridge. [Per-revision saved-file and reopen receipts](../docs/spikes/09-assembly-edits.md#installed-multi-file-first-save)
@@ -603,6 +614,17 @@ On each revision the driver also targeted an already open part through `live-edi
 |---|---|---|---|
 | 32.5.0 | `c_01M8R65GNT1FMFJCMQ0906A1YR` | `c_01M8R65ZC05Z5R9P8JKNJJXBDS` | `part-2024-8154953eb2ad.json` |
 | 34.1.1 | `c_01M8R68CPDZ5BT6SYREX2HW5ER` | `c_01M8R68RCDKKJNJ3YW9BSNW2NB` | `part-2026-2ccda6eba9c4.json` |
+
+### Windows evidence for X3.4 live assembly edits
+
+Each installed run measured a 30 mm sketch dimension. Both original settings were false. The snippet read back the temporary preference value of true, restored it before dimensioning, and observed `CommandInProgress` true inside the batch and false afterward. A separate act was interrupted while both settings were true. The owner received a partial change receipt, and the replacement worker logged restoration of both settings. An independent read matched the original values and the journal was empty.
+
+| Revision | Normal dimension edit | Interrupted edit | Receipt under `C:\SwAgentBuild\x3-assembly-prod` |
+|---|---|---|---|
+| `32.5.0` | `c_01M8RA7Y0X1N390STBZ6NK07TB` | `c_01M8RA93NH2W9D91VDNFBSNJG9` | `matrix-2024-5e05d5f1345b\settings.json` |
+| `34.1.1` | `c_01M8RA3FC527CR6ZAPKFPHPASM` | `c_01M8RA46GE9XYT9SVZMQGH622J` | `native-2026-bac227e93c98\pilot.json` |
+
+The fixture owner verified the original assembly and three part hashes at teardown, then discarded the dirty assembly and closed the fixture. [Settings and teardown receipts](../docs/spikes/09-assembly-edits.md#installed-3411-live-edit-pilot-and-assembly-settings)
 
 ---
 
