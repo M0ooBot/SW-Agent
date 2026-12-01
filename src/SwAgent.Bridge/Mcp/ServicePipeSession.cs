@@ -15,7 +15,7 @@ using SwAgent.Core.Paths;
 namespace SwAgent.Bridge.Mcp;
 
 /// <summary>Serves only the CAD operations negotiated for the app connection.</summary>
-/// <remarks>A job's outcome is sent whole while its reply fits one service frame (issue #18).</remarks>
+/// <remarks>A job's reply always fits one service frame (issue #18).</remarks>
 internal sealed class ServicePipeSession(ClientJobLedger ledger, JobScheduler scheduler, ChangeHistory changes,
     WriteAdmission writes, StudyVariantAdmission studyVariants, ResultCut cut, IBridgeLog log, Action called, BridgeObservations? observations = null,
     TimeProvider? time = null, UpdateAdmission? updateAdmission = null)
@@ -243,8 +243,9 @@ internal sealed class ServicePipeSession(ClientJobLedger ledger, JobScheduler sc
         throw new ArgumentException($"{request.Operation} requires a nonempty {name} string of at most {limit} characters.");
     }
 
-    // A job's reply. The outcome is protocol for the app, not an agent's view: it is sent whole while the reply fits one service
-    // frame; past that only its bulk is left out, never a receipt or handoff field (issue #18).
+    // A job's reply. The outcome is what the job recorded: a write's or study's report as its change record keeps it (within the
+    // result cap, bulk in the job's results file), a read's result as the scheduler capped it. The reply must also fit one service
+    // frame: past that the outcome loses its bulk, then the tail of its receipt lists, then all but its identity (issue #18).
     internal ToolResult Receipt(ClientJobReceipt job)
     {
         var outcome = job.Outcome is { } whole

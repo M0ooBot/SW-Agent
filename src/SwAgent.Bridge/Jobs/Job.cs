@@ -493,6 +493,15 @@ internal sealed class Job
     // Once the bridge has taken a whole result, the job keeps only the result within the cap: what sw_change shows for its id.
     internal void Keep(ToolResult bounded) => Result = bounded;
 
+    // Whether the bridge has taken this job's whole result (JobScheduler.TakeResult): it can be taken once.
+    internal bool ResultTaken { get; set; }
+
+    /// <summary>
+    /// The file name (without extension) for this job's whole result. A bridge-read job's file holds the worker's own answer, apart
+    /// from any change report or service outcome named by the same id: a study variant's act runs under its service job's id.
+    /// </summary>
+    internal string WholeResultName => Request.ResultReader == JobResultReader.Bridge ? Id.Value + "-worker" : Id.Value;
+
     internal void Complete(ToolResult result, JobTiming? timing, DateTimeOffset now)
     {
         Result = result;

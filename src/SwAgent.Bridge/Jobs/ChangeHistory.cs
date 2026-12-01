@@ -266,16 +266,20 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
         lock (_gate)
         {
             var current = RequireStage(id, expected);
-            var updated = Write(current with
+            var whole = ToolResult.FromPersisted(FinalReport(id, outcome, current.Qualification is { } qualification
+                ? report.WithField("qualification", JsonSerializer.SerializeToNode(qualification, JsonSerializerOptions.Web)!)
+                : report), report.Error);
+            var finished = WithLiveReceipts(current with
             {
                 Stages = [.. current.Stages, new(ChangeStage.Done, time.GetUtcNow())],
                 Outcome = outcome,
                 UndoAvailable = undoAvailable,
-                Report = Bounded(ToolResult.FromPersisted(FinalReport(id, outcome, current.Qualification is { } qualification
-                    ? report.WithField("qualification", JsonSerializer.SerializeToNode(qualification, JsonSerializerOptions.Web)!)
-                    : report), report.Error), WholeReportName(current)).ToJson(),
+                Report = whole.ToJson(),
                 ReportError = report.Error,
             });
+            // A client reads the report with its queue receipt attached: bound the two together.
+            var receipt = finished.ToResult().ToJsonString().Length - whole.ToJsonString().Length;
+            var updated = Write(finished with { Report = Bounded(whole, WholeReportName(current), Math.Max(receipt, 0)).ToJson() });
             _liveQueueJobs.Remove(id);
             return updated;
         }
@@ -293,8 +297,9 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
     // A service change's whole report is named by its service job, whose results file is kept as long as the job's record.
     private static string WholeReportName(ChangeRecord change) => change.Owner.ServiceJobId?.Value ?? change.Id;
 
-    // What a record keeps of a report: within the cap, or whole without a cut.
-    private ToolResult Bounded(ToolResult report, string fileName) => cut?.Bound(report, fileName) ?? report;
+    // What a record keeps of a report: within the cap (less room for what is attached when it is read), or whole without a cut.
+    private ToolResult Bounded(ToolResult report, string fileName, int reserveCharacters = 0) =>
+        cut?.Bound(report, fileName, reserveCharacters) ?? report;
 
     private static JsonObject FinalReport(string id, string outcome, ToolResult report)
     {

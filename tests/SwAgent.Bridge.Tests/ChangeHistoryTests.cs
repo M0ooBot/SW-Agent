@@ -8,6 +8,8 @@ using SwAgent.Bridge.Tools;
 using SwAgent.Core;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Ipc;
+using SwAgent.Core.Jobs;
+using SwAgent.Core.Paths;
 using Xunit;
 
 namespace SwAgent.Bridge.Tests;
@@ -335,5 +337,43 @@ public sealed class ChangeHistoryTests
         Assert.Single(admissions, admission => admission.admitted);
         Assert.Single(admissions.Select(admission => admission.Id).Distinct());
         Assert.Single(history.Recent(10));
+    }
+
+    // Review item A(2): a client reads a change's report with its queue receipt attached, so the kept report is bounded together
+    // with that receipt. Bounded alone, a report a little under the cap went over it once the receipt was attached.
+    [Fact]
+    public void A_kept_report_leaves_room_for_the_queue_receipt_read_with_it()
+    {
+        using var folder = new TempFolder();
+        var results = Path.Combine(folder.Path, "results");
+        var history = new ChangeHistory(Path.Combine(folder.Path, "changes"), TimeProvider.System, new ResultCut(results, null));
+        Assert.True(history.TryAdmit(new ChangeOwner("owner", "fixture"), new ChangeInstance(42, DateTimeOffset.UnixEpoch),
+            "sw_run_snippet", "Create a part", JsonSerializer.SerializeToElement(new { }), out var admitted));
+        history.Advance(admitted.Id, ChangeStage.Queued, ChangeStage.Preflight);
+        foreach (var stage in new[] { "preflight", "act", "verify" })
+            history.TrackQueueJob(admitted.Id, SlotId.User, stage, new Job(JobId.New(), new JobRequest("owner", AgentWriteActRequest.Tool,
+                JobKind.Tool, JsonSerializer.SerializeToElement(new { }), CallerInfo.Windows, new JobDeadlines(1_000, 1_000),
+                JobResultReader.Bridge), DateTimeOffset.UtcNow));
+        // Small receipt fields of about 17,700 characters, a 1,500-character log and a 40,000-character returned value: without
+        // room for the receipt, leaving out the value alone gave a report just under the cap.
+        string[] names = [.. Enumerable.Range(0, 22).Select(i => $"field{i:D2}")];
+        (string, JsonNode?)[] Fields() => [.. names.Select(name => (name, (JsonNode?)new string('f', 800)))];
+        var report = ToolResult.Success("Created the part.", [.. Fields(), ("log", new string('l', 1_500)), ("result", new string('r', 40_000))]);
+        var withoutValue = ToolResult.Success("Created the part.", [.. Fields(), ("log", new string('l', 1_500))]);
+        Assert.InRange(withoutValue.ToJsonString().Length, 19_000, ResultText.MaxResultChars - 400);
+
+        var finished = history.Finish(admitted.Id, ChangeStage.Preflight, "success", undoAvailable: false, report);
+        var answer = finished.ToResult();
+        Assert.True(answer.Has(QueueJobReceipt.Field));
+        // Bounded alone, the report would have kept the log, and with the receipt attached it was over the cap.
+        var receipt = answer.ToJsonString().Length - ToolResult.FromPersisted(finished.Report!, null).ToJsonString().Length;
+        Assert.True(withoutValue.ToJsonString().Length + receipt > ResultText.MaxResultChars, $"{receipt}-character receipt");
+        Assert.True(answer.ToJsonString().Length <= ResultText.MaxResultChars, $"{answer.ToJsonString().Length} characters");
+        Assert.False(finished.Report!.ContainsKey("result"));
+        Assert.False(finished.Report.ContainsKey("log"));
+        Assert.All(names, name => Assert.True(finished.Report.ContainsKey(name)));
+        var whole = JsonNode.Parse(File.ReadAllText(Path.Combine(results, admitted.Id + ".json")))!;
+        Assert.Equal(40_000, whole["result"]!.GetValue<string>().Length);
+        Assert.Equal(answer.ToJsonString(), new ChangeHistory(Path.Combine(folder.Path, "changes"), TimeProvider.System).Find(admitted.Id)!.ToResult().ToJsonString());
     }
 }

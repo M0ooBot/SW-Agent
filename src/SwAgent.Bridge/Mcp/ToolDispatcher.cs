@@ -112,7 +112,7 @@ internal sealed class ToolDispatcher(DispatcherServices services)
             answer = answer with { Result = QueueHolder.ForViewer(answer.Result, session.SessionId) };
             // Each tool caps its answer, naming the file for the whole result by its job or change. Every answer passes this cap as
             // well, so a path that forgets its own can never send a client more (issue #18).
-            answer = answer with { Result = services.Cut.Apply(answer.Result, answer.Job?.Id.Value ?? answer.ChangeId ?? JobId.New().Value, session.Caller) };
+            answer = answer with { Result = services.Cut.Apply(answer.Result, answer.Job?.WholeResultName ?? answer.ChangeId ?? JobId.New().Value, session.Caller) };
             var text = answer.Result.ToJsonString();
             List<ContentBlock> content = [new TextContentBlock { Text = text }];
             Log(session, request.Name, started, answer, text.Length, clock, hints =>
@@ -141,7 +141,7 @@ internal sealed class ToolDispatcher(DispatcherServices services)
         var hintLength = hints.Sum(hint => hint.Length);
         if (answer.Result.Ok && text.Length > ResultText.MaxResultChars - hintLength)
         {
-            var file = answer.Job?.Id.Value ?? answer.ChangeId ?? JobId.New().Value;
+            var file = answer.Job?.WholeResultName ?? answer.ChangeId ?? JobId.New().Value;
             text = services.Cut.Apply(answer.Result, file, session.Caller, ResultText.MaxResultChars - hintLength).ToJsonString();
         }
         List<ContentBlock> content = [new TextContentBlock { Text = text }];
@@ -586,7 +586,7 @@ internal sealed class ToolDispatcher(DispatcherServices services)
             result = result.WithField("writeOverlap", overlap.ToJson());
         result = result.WithField(QueueJobReceipt.Field,
             job.Receipt(slot, null, services.Time.GetUtcNow(), pending: stage != JobStage.Done).ToJson());
-        return new(services.Cut.Apply(result, job.Id.Value, job.Request.Caller), job, Final: stage == JobStage.Done, JobTool: jobTool, Slot: slot);
+        return new(services.Cut.Apply(result, job.WholeResultName, job.Request.Caller), job, Final: stage == JobStage.Done, JobTool: jobTool, Slot: slot);
     }
 
     private Answer Cancel(AgentSession session, string id)

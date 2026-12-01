@@ -136,13 +136,21 @@ internal sealed class JobScheduler : IDisposable
     /// </summary>
     /// <param name="job">The finished job.</param>
     /// <returns>The whole result; for a job a client reads, its result (already within the cap).</returns>
+    /// <exception cref="InvalidOperationException">The job has not finished, or its whole result was already taken.</exception>
     public ToolResult TakeResult(Job job)
     {
         ArgumentNullException.ThrowIfNull(job);
-        var whole = job.Result ?? throw new InvalidOperationException($"Job {job.Id} has not finished.");
-        if (job.Request.ResultReader != JobResultReader.Bridge)
-            return whole;
-        var bounded = _cut.Apply(whole, job.Id.Value, job.Request.Caller); // may write the whole result: outside the lock
+        ToolResult whole;
+        lock (_gate)
+        {
+            whole = job.Result ?? throw new InvalidOperationException($"Job {job.Id} has not finished.");
+            if (job.Request.ResultReader != JobResultReader.Bridge)
+                return whole;
+            if (job.ResultTaken)
+                throw new InvalidOperationException($"The whole result of job {job.Id} was already taken.");
+            job.ResultTaken = true;
+        }
+        var bounded = _cut.Apply(whole, job.WholeResultName, job.Request.Caller); // may write the whole result: outside the lock
         lock (_gate)
             job.Keep(bounded);
         return whole;
@@ -494,7 +502,7 @@ internal sealed class JobScheduler : IDisposable
             // The cap may write the whole result to a file: outside the lock. A result the bridge reads itself stays whole.
             var result = JobResults.FromWorker(job, message, _drives, _port.NotRunningReason);
             if (job.Request.ResultReader == JobResultReader.Client)
-                result = _cut.Apply(result, job.Id.Value, job.Request.Caller);
+                result = _cut.Apply(result, job.WholeResultName, job.Request.Caller);
             lock (_gate)
                 job.Complete(result, message.Timing, _time.GetUtcNow());
             _log.Event("job.done", $"{job.Id} {job.Request.Tool} ok={message.Ok}{(message.Ok ? "" : " " + message.Error!.Code.ToWire())} total={message.Timing.TotalMs}ms");

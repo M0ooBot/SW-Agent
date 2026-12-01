@@ -2,6 +2,7 @@ using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Text.Json.Nodes;
+using SwAgent.Core;
 using SwAgent.Core.Paths;
 
 namespace SwAgent.Bridge.Tools;
@@ -54,7 +55,7 @@ internal sealed class ResultCut(string resultsDir, IPathSystem? drives, int capC
         if (whole.Length <= cap)
             return result;
         if (!result.Ok)
-            return LeaveOutBulk(result, whole, fileName, caller, WithinCap(cap), CapText(cap));
+            return LeaveOutBulk(result, whole, fileName, caller, WithinCap(cap), CapText(cap), cutLists: true);
 
         if (result.FitText is { } fitText)
         {
@@ -67,7 +68,7 @@ internal sealed class ResultCut(string resultsDir, IPathSystem? drives, int capC
         var listKey = body["rows"] is JsonArray ? "rows" : body["value"] is JsonArray ? "value" : null;
         // A change report keeps every receipt field: only its bulk is left out (a list it carries is cut first, below).
         if (listKey is null && body["changeId"] is JsonValue)
-            return LeaveOutBulk(result, whole, fileName, caller, WithinCap(cap), CapText(cap));
+            return LeaveOutBulk(result, whole, fileName, caller, WithinCap(cap), CapText(cap), cutLists: true);
         var summary = body["summary"]!.GetValue<string>();
         var fullPath = body["fullResultPath"]?.GetValue<string>() ?? WriteWhole(whole, fileName, caller);
         var fields = body.Where(p => p.Key is not ("ok" or "summary" or "truncated" or "fullResultPath"))
@@ -99,7 +100,7 @@ internal sealed class ResultCut(string resultsDir, IPathSystem? drives, int capC
         }
 
         if (body["changeId"] is JsonValue)
-            return LeaveOutBulk(result, whole, fileName, caller, WithinCap(cap), CapText(cap));
+            return LeaveOutBulk(result, whole, fileName, caller, WithinCap(cap), CapText(cap), cutLists: true);
         var note = maxCharacters is null
             ? string.Create(CultureInfo.InvariantCulture, $" The result is {whole.Length} characters, over the {cap}-character cap; the whole result is at fullResultPath.")
             : " The inline result was shortened for the hint, and the whole result is at fullResultPath.";
@@ -121,19 +122,24 @@ internal sealed class ResultCut(string resultsDir, IPathSystem? drives, int capC
     /// </summary>
     /// <param name="report">The whole report.</param>
     /// <param name="fileName">The file name (without extension) for the whole report.</param>
+    /// <param name="reserveCharacters">Room to leave in the cap for what is attached when the report is read (a queue receipt).</param>
     /// <returns>The report to keep: <paramref name="report"/> itself when it fits.</returns>
-    public ToolResult Bound(ToolResult report, string fileName)
+    public ToolResult Bound(ToolResult report, string fileName, int reserveCharacters = 0)
     {
         ArgumentNullException.ThrowIfNull(report);
         ArgumentException.ThrowIfNullOrWhiteSpace(fileName);
+        ArgumentOutOfRangeException.ThrowIfNegative(reserveCharacters);
+        var cap = Math.Max(capCharacters - reserveCharacters, 0);
         var whole = report.ToJsonString();
-        return whole.Length <= capCharacters ? report
-            : LeaveOutBulk(report, whole, fileName, CallerInfo.Windows, WithinCap(capCharacters), CapText(capCharacters));
+        // The kept copy is read back as protocol (an undo reads its items, recovery its findings): only bulk may go, no list element.
+        return whole.Length <= cap ? report
+            : LeaveOutBulk(report, whole, fileName, CallerInfo.Windows, WithinCap(cap), CapText(cap), cutLists: false);
     }
 
     /// <summary>
-    /// A result within a limit its reader sets and measures, such as an app's service frame in bytes: only bulk is left out,
-    /// never a receipt field.
+    /// A result within a limit its reader sets and measures, such as an app's service frame in bytes: only bulk is left out, then
+    /// elements of long receipt lists; if even that is over the limit, only the fields that identify the outcome stay, with its
+    /// error message shortened, so the result can always be sent. The whole result is at <c>fullResultPath</c>.
     /// </summary>
     /// <param name="result">The whole result.</param>
     /// <param name="fileName">The file name (without extension) for the whole result, when one must be written.</param>
@@ -146,49 +152,128 @@ internal sealed class ResultCut(string resultsDir, IPathSystem? drives, int capC
         ArgumentNullException.ThrowIfNull(result);
         ArgumentNullException.ThrowIfNull(fits);
         result = ForCaller(result, caller);
-        return fits(result) ? result
-            : LeaveOutBulk(result, result.ToJsonString(), fileName, caller, body => fits(ToolResult.FromPersisted(body, result.Error)), limit);
+        if (fits(result))
+            return result;
+        var whole = result.ToJsonString();
+        var fitted = LeaveOutBulk(result, whole, fileName, caller, body => fits(ToolResult.FromPersisted(body, result.Error)), limit,
+            cutLists: true);
+        if (fits(fitted))
+            return fitted;
+        var body = fitted.ToJson();
+        var path = body["fullResultPath"]?.GetValue<string>() ?? WriteWhole(whole, fileName, caller);
+        var minimal = new JsonObject { ["ok"] = result.Ok };
+        foreach (var key in IdentityFields.Where(body.ContainsKey))
+            minimal[key] = body[key]?.DeepClone();
+        minimal["summary"] = Shortened(body["summary"]!.GetValue<string>(), 1_000) + string.Create(CultureInfo.InvariantCulture,
+            $" Only the fields that identify the outcome fit the {limit}; the whole result is at fullResultPath.");
+        if (body["error"] is JsonObject error)
+            minimal["error"] = new JsonObject
+            {
+                ["code"] = error["code"]?.DeepClone(),
+                ["message"] = Shortened(error["message"]?.GetValue<string>() ?? "", 4_000),
+            };
+        minimal["truncated"] = true;
+        minimal["fullResultPath"] = path;
+        return ToolResult.FromPersisted(minimal, result.Error).WithOriginalCharacters(result.OriginalCharacters ?? whole.Length);
     }
+
+    // What identifies an outcome when nothing else fits a reader's limit.
+    private static readonly string[] IdentityFields =
+        ["changeId", "outcome", "stage", "actDispatched", "requestedWriteCompleted", "planHash", "route", "serviceJobId", "studyId"];
+
+    private static string Shortened(string text, int characters) =>
+        text.Length <= characters ? text : text[..(char.IsHighSurrogate(text[characters - 1]) ? characters - 1 : characters)] + "…";
 
     private static Func<JsonObject, bool> WithinCap(int cap) => body => body.ToJsonString(ToolResult.WireOptions).Length <= cap;
 
     private static string CapText(int cap) => string.Create(CultureInfo.InvariantCulture, $"{cap}-character cap");
 
     // The result with its bulk left out, largest first, until it fits. Receipt fields and every field of at most BulkCharacters
-    // stay, so a result whose kept fields alone are over the limit is sent with all its bulk left out; with no bulk, as it is.
-    // Bulk inside an embedded object (a worker receipt's returned value or log) is left out rather than the whole object, so
-    // the receipt's own fields stay.
+    // stay. Bulk inside an embedded object (a worker receipt's returned value or log) is left out rather than the whole object, so
+    // the receipt's own fields stay. When the kept fields alone are still over the limit and the result is being sent (cutLists),
+    // the receipt lists (findings, items, outputs) keep their first elements that fit, and omittedElements counts the rest; a kept
+    // copy never loses list elements. A result that still does not fit is sent so; with nothing to leave out, as it is.
     private ToolResult LeaveOutBulk(ToolResult result, string whole, string fileName, CallerInfo caller, Func<JsonObject, bool> fits,
-        string limit)
+        string limit, bool cutLists)
     {
         var body = result.ToJson();
         var bulk = Bulk(body, []).OrderByDescending(field => field.Length).Select(field => field.Path).ToArray();
-        if (bulk.Length == 0)
+        var lists = cutLists
+            ? CutLists.Where(key => body[key] is JsonArray { Count: > 0 })
+                .OrderByDescending(key => body[key]!.ToJsonString(ToolResult.WireOptions).Length).ToArray()
+            : [];
+        if (bulk.Length == 0 && lists.Length == 0)
             return result;
 
         var summary = body["summary"]!.GetValue<string>();
         var fullPath = body["fullResultPath"]?.GetValue<string>() ?? WriteWhole(whole, fileName, caller);
-        var cut = body;
-        for (var leftOut = 1; leftOut <= bulk.Length; leftOut++)
+        JsonObject Candidate(int leftOut, IReadOnlyDictionary<string, int> kept)
         {
-            cut = (JsonObject)body.DeepClone();
+            var cut = (JsonObject)body.DeepClone();
             foreach (var path in bulk[..leftOut])
                 Remove(cut, path);
+            List<string> parts = [];
+            if (leftOut > 0)
+                parts.Add($"{string.Join(", ", bulk[..leftOut].Select(path => string.Join('.', path)))} {(leftOut == 1 ? "is" : "are")} left out");
+            JsonObject? omitted = null;
+            foreach (var (key, count) in kept)
+            {
+                var items = (JsonArray)cut[key]!;
+                var total = items.Count;
+                cut[key] = new JsonArray([.. items.Take(count).Select(item => item?.DeepClone())]);
+                parts.Add(string.Create(CultureInfo.InvariantCulture, $"{key} is cut to {count} of {total}"));
+                (omitted ??= [])[key] = total - count;
+            }
             cut.Remove("truncated");
             cut.Remove("fullResultPath");
+            cut.Remove("omittedElements");
             var note = string.Create(CultureInfo.InvariantCulture,
-                $" The result is {whole.Length} characters, over the {limit}: {string.Join(", ", bulk[..leftOut].Select(path => string.Join('.', path)))} {(leftOut == 1 ? "is" : "are")} left out; the whole result is at fullResultPath.");
+                $" The result is {whole.Length} characters, over the {limit}: {string.Join("; ", parts)}; the whole result is at fullResultPath.");
             cut["summary"] = summary + (fullPath is null
                 ? note.Replace("the whole result is at fullResultPath", "the whole result could not be saved", StringComparison.Ordinal)
                 : note);
+            if (omitted is not null)
+                cut["omittedElements"] = omitted;
             cut["truncated"] = true;
             if (fullPath is not null)
                 cut["fullResultPath"] = fullPath;
-            if (fits(cut))
-                break;
+            return cut;
         }
-        return ToolResult.FromPersisted(cut, result.Error).WithOriginalCharacters(result.OriginalCharacters ?? whole.Length);
+        ToolResult Done(JsonObject cut) =>
+            ToolResult.FromPersisted(cut, result.Error).WithOriginalCharacters(result.OriginalCharacters ?? whole.Length);
+
+        for (var leftOut = 1; leftOut <= bulk.Length; leftOut++)
+        {
+            var candidate = Candidate(leftOut, new Dictionary<string, int>());
+            if (fits(candidate) || lists.Length == 0 && leftOut == bulk.Length)
+                return Done(candidate);
+        }
+        // Each list, longest first, keeps as many of its first elements as fit (the most that fit is found by bisection).
+        var kept = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var key in lists)
+        {
+            int low = 0, high = ((JsonArray)body[key]!).Count - 1;
+            kept[key] = 0;
+            if (!fits(Candidate(bulk.Length, kept)))
+                continue;
+            while (low < high)
+            {
+                var middle = low + (high - low + 1) / 2;
+                kept[key] = middle;
+                if (fits(Candidate(bulk.Length, kept)))
+                    low = middle;
+                else
+                    high = middle - 1;
+            }
+            kept[key] = low;
+            return Done(Candidate(bulk.Length, kept));
+        }
+        // Even empty lists would not fit (an error alone over the limit): keep every element.
+        return Done(Candidate(bulk.Length, new Dictionary<string, int>()));
     }
+
+    // The receipt lists a sent result may shorten, keeping their first elements, when its kept fields alone are over the limit.
+    private static readonly string[] CutLists = ["findings", "items", "outputs"];
 
     // The bulk fields of an object, by path: a large embedded object with bulk of its own gives that bulk instead.
     private static IEnumerable<(string[] Path, int Length)> Bulk(JsonObject body, string[] prefix)
@@ -217,14 +302,45 @@ internal sealed class ResultCut(string resultsDir, IPathSystem? drives, int capC
         owner.Remove(path[^1]);
     }
 
-    // A kept report names its whole result by Windows path, since any caller reads it: render that path for this caller.
+    // A kept report names its whole result, and the evidence it embeds names theirs, by Windows path, since any caller reads it:
+    // render every such path for this caller.
     private ToolResult ForCaller(ToolResult result, CallerInfo caller)
     {
-        if (caller.Kind == CallerPlatform.Windows || !result.Has("fullResultPath") ||
-            result.ToJson()["fullResultPath"] is not JsonValue value || !value.TryGetValue<string>(out var path) || path.StartsWith('/'))
+        if (caller.Kind == CallerPlatform.Windows || !NamesWindowsPath(result.ToJson()))
             return result;
-        try { return result.Edit(body => body["fullResultPath"] = PathTranslator.ToCaller(path, caller, drives)); }
-        catch (PathFormatException) { return result; }
+        return result.Edit(body => RenderPaths(body, caller));
+    }
+
+    private static bool NamesWindowsPath(JsonNode? node) => node switch
+    {
+        JsonObject body => body.Any(field => field.Key == "fullResultPath" && IsWindowsPath(field.Value) || NamesWindowsPath(field.Value)),
+        JsonArray items => items.Any(NamesWindowsPath),
+        _ => false,
+    };
+
+    private static bool IsWindowsPath(JsonNode? value) =>
+        value is JsonValue text && text.TryGetValue<string>(out var path) && path.Length > 0 && !path.StartsWith('/');
+
+    private void RenderPaths(JsonNode? node, CallerInfo caller)
+    {
+        if (node is JsonArray items)
+        {
+            foreach (var item in items)
+                RenderPaths(item, caller);
+            return;
+        }
+        if (node is not JsonObject body)
+            return;
+        foreach (var key in body.Select(field => field.Key).ToArray())
+        {
+            if (key == "fullResultPath" && IsWindowsPath(body[key]))
+            {
+                try { body[key] = PathTranslator.ToCaller(body[key]!.GetValue<string>(), caller, drives); }
+                catch (PathFormatException) { }
+            }
+            else
+                RenderPaths(body[key], caller);
+        }
     }
 
     // The summary and note with these fields, the summary shortened when it alone breaks the cap. Null when even the
@@ -265,21 +381,40 @@ internal sealed class ResultCut(string resultsDir, IPathSystem? drives, int capC
             fullPath is null ? summary.Replace("the whole result is at fullResultPath", "the whole result could not be saved", StringComparison.Ordinal) : summary,
             [.. fields.Select(f => (f.Key, f.Value?.DeepClone())), ("truncated", true), .. fullPath is null ? [] : new[] { ("fullResultPath", (JsonNode?)fullPath) }]);
 
+    // One writer per results file at a time: an sw_change poll and the bridge taking the same job's result may write it together.
+    private static readonly Lock[] FileGates = [.. Enumerable.Range(0, 64).Select(_ => new Lock())];
+
     private string? WriteWhole(string json, string fileName, CallerInfo caller)
     {
         var path = Path.Combine(resultsDir, fileName + ".json");
+        var bytes = Encoding.UTF8.GetBytes(json);
+        lock (FileGates[(StringComparer.OrdinalIgnoreCase.GetHashCode(path) & int.MaxValue) % FileGates.Length])
+        {
+            try
+            {
+                // A result read again (a polled change, a reconnected app) is not written again; a new one replaces the file
+                // atomically, so a reader never sees part of it.
+                if (!Unchanged(path, bytes))
+                    AtomicFile.Write(path, bytes);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                System.Diagnostics.Trace.TraceWarning($"SwAgent.Bridge could not write {path}: {ex.Message}");
+                return null;
+            }
+        }
+        return PathTranslator.ToCaller(path, caller, drives);
+    }
+
+    private static bool Unchanged(string path, byte[] bytes)
+    {
         try
         {
-            Directory.CreateDirectory(resultsDir);
-            // A result read again (a polled change, a reconnected app) is not written again.
-            if (!File.Exists(path) || new FileInfo(path).Length != Encoding.UTF8.GetByteCount(json) || File.ReadAllText(path) != json)
-                File.WriteAllText(path, json);
+            return File.Exists(path) && new FileInfo(path).Length == bytes.Length && File.ReadAllBytes(path).AsSpan().SequenceEqual(bytes);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            System.Diagnostics.Trace.TraceWarning($"SwAgent.Bridge could not write {path}: {ex.Message}");
-            return null;
+            return false; // a reader outside the bridge holds it: replace it
         }
-        return PathTranslator.ToCaller(path, caller, drives);
     }
 }

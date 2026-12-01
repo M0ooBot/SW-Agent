@@ -77,6 +77,9 @@ public sealed class JobSchedulerTests : IDisposable
         Assert.True(kept.ToJsonString().Length <= ResultText.MaxResultChars);
         Assert.Equal(taken.ToJsonString(), File.ReadAllText(kept.ToJson()["fullResultPath"]!.GetValue<string>()));
         Assert.Same(cut, scheduler.TakeResult(clientJob));
+        // Review item C: the whole result can be taken once.
+        Assert.Throws<InvalidOperationException>(() => scheduler.TakeResult(bridgeJob));
+        Assert.EndsWith(bridgeJob.Id.Value + "-worker.json", kept.ToJson()["fullResultPath"]!.GetValue<string>(), StringComparison.Ordinal);
     }
 
     [Fact]

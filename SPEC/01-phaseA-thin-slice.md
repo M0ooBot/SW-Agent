@@ -363,9 +363,14 @@ The cap applies where an agent receives a result. A job result the bridge reads 
 write's preflight plan or act receipt, is kept whole until the bridge has read it; the job then
 keeps only its capped form. A change record keeps its report, interruption and recovery evidence
 within the cap, with the whole report in `results\<id>.json` (pruned with the other results; a
-service change's file is named by its service job and kept with it). A service reply is the app's
-protocol, not an agent's view: its outcome is sent whole while the reply fits one 256 KiB service
-frame (measured in UTF-8 bytes as sent), and past that only bulk is left out.
+service change's file is named by its service job and kept with it), and the record's report is
+bounded together with the queue receipt read with it. An agent's answer still over the cap after its
+bulk is left out keeps the first elements of its `findings`, `items` and `outputs` that fit, with
+`omittedElements` counting the rest; a kept record never loses list elements, which undo and
+recovery read. A service reply carries the job's outcome as recorded: a write's or study's bounded
+change report, a read's capped result. The reply must also fit one 256 KiB service frame (UTF-8
+bytes as sent): past that the outcome loses its bulk, then list elements, then all but the fields
+that identify it, so every reply can be sent.
 
 Paths are `SwPath` values rendered in the caller's style (D§9). A SolidWorks document path on
 the WSL filesystem (`\\wsl.localhost\…` or `\\wsl$\…`, including a WSL caller's `/home/…`) is

@@ -206,4 +206,57 @@ public sealed class ResultCutTests : IDisposable
             Cut().Apply(kept, "c_2", CallerInfo.Wsl("Ubuntu")).ToJson()["fullResultPath"]!.GetValue<string>());
         Assert.Equal(written, File.GetLastWriteTimeUtc(path));
     }
+
+    // Review item A(1): receipt lists are kept fields, so 20 findings with 512-character paths and details are over the cap with
+    // no bulk to leave out. An agent's answer keeps the first findings that fit and counts the rest; the kept copy keeps them all.
+    [Fact]
+    public void An_answer_whose_receipt_lists_alone_are_over_the_cap_keeps_their_first_elements_and_counts_the_rest()
+    {
+        var findings = new JsonArray([.. Enumerable.Range(0, 20).Select(i => (JsonNode)new JsonObject
+        {
+            ["kind"] = "artifactRetained", ["path"] = i + new string('p', 509), ["detail"] = new string('d', 512),
+        })]);
+        var report = ToolResult.Failure(ErrorCode.VerifyIncomplete, "The worker did not verify the act.")
+            .WithField("changeId", "c_3").WithField("outcome", "partial").WithField("findings", findings);
+        Assert.True(report.ToJsonString().Length > ResultText.MaxResultChars, $"{report.ToJsonString().Length} characters");
+
+        var kept = Cut().Bound(report, "c_3");
+        Assert.Equal(20, kept.ToJson()["findings"]!.AsArray().Count);
+
+        var json = Cut().Apply(report, "c_3", CallerInfo.Windows).ToJson();
+        Assert.True(json.ToJsonString(ToolResult.WireOptions).Length <= ResultText.MaxResultChars);
+        var shown = json["findings"]!.AsArray();
+        Assert.InRange(shown.Count, 15, 19);
+        Assert.Equal(20 - shown.Count, json["omittedElements"]!["findings"]!.GetValue<int>());
+        Assert.True(JsonNode.DeepEquals(findings[0], shown[0]));
+        Assert.Equal("c_3", json["changeId"]!.GetValue<string>());
+        Assert.Contains($"findings is cut to {shown.Count} of 20", json["summary"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.Equal(report.ToJsonString(), File.ReadAllText(json["fullResultPath"]!.GetValue<string>()));
+    }
+
+    // Review item E: evidence a kept report embeds names its own whole file by Windows path; a WSL caller gets every one in its form.
+    [Fact]
+    public void Every_full_result_path_in_an_answer_is_rendered_for_the_caller()
+    {
+        var interruption = Path.Combine(ResultsDir, "c_4-interruption.json");
+        var report = ToolResult.Success("Done.", ("changeId", "c_4"),
+            ("interruption", new JsonObject { ["truncated"] = true, ["fullResultPath"] = interruption }));
+        var json = Cut().Apply(report, "c_4", CallerInfo.Wsl("Ubuntu")).ToJson();
+        Assert.Equal(PathTranslator.ToCaller(interruption, CallerInfo.Wsl("Ubuntu")), json["interruption"]!["fullResultPath"]!.GetValue<string>());
+        Assert.Same(report, Cut().Apply(report, "c_4", CallerInfo.Windows));
+    }
+
+    // Review item C: an sw_change poll and the bridge taking a job's result may write the same results file at once.
+    [Fact]
+    public async Task Concurrent_writers_of_one_results_file_all_name_the_whole_result()
+    {
+        var report = ToolResult.Success("Done.", ("changeId", "c_5"), ("result", new string('r', 200_000)));
+        var cut = Cut();
+        var paths = await Task.WhenAll(Enumerable.Range(0, 16).Select(_ =>
+            Task.Run(() => cut.Apply(report, "j_same", CallerInfo.Windows).ToJson()["fullResultPath"]?.GetValue<string>(),
+                TestContext.Current.CancellationToken)));
+        Assert.All(paths, path => Assert.Equal(Path.Combine(ResultsDir, "j_same.json"), path));
+        Assert.Equal(report.ToJsonString(), File.ReadAllText(paths[0]!));
+        Assert.Empty(Directory.GetFiles(ResultsDir, "*.tmp"));
+    }
 }

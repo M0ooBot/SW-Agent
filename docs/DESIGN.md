@@ -1124,8 +1124,9 @@ Until SW File Manager becomes a client (§16) both apps drive SolidWorks, and bo
   bridge reads itself, such as a write's preflight plan (which carries the exact code) or its act
   receipt, is kept whole until the bridge has read it. A failure or change report over the cap
   keeps its error and every receipt field and leaves out only bulk (a snippet's returned value,
-  a log), largest first. A change record keeps its reports within the cap, with the whole report
-  in the results folder. A service reply's outcome is held only to the 256 KiB service frame.
+  a log), largest first, then the tail of its receipt lists. A change record keeps its reports,
+  with the queue receipt read with them, within the cap (whole report in the results folder). A
+  service reply carries that recorded outcome and always fits the 256 KiB service frame.
 - **Timing in results.** Scheduled calls report queue and execution times in `queueReceipt`. A
   refusal for contention names what it waited behind in `queueReceipt.blockedBy`, and
   `sw_status.queue` lists each slot's running and queued jobs.
