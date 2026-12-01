@@ -321,15 +321,21 @@ public sealed class ServiceClientPipeTests
             SlotId.User, "agent-session", "study-001", "Sim");
         var findings = new JsonArray([.. Enumerable.Range(0, 400).Select(i => (JsonNode)new JsonObject
             { ["kind"] = "artifactRetained", ["path"] = i + new string('p', 900) })]);
+        string[] handoff = ["changeId", "outcome", "serviceJobId", "studyId", "client", "initiatingSession", "manifest", "manifestSha256",
+            "captureSha256", "runFolder", "stepPath", "stepSha256"];
         var outcome = ToolResult.Failure(ErrorCode.VerifyIncomplete, hugeError ? new string('e', 300_000) : "Not verified.")
             .WithField("changeId", "c_" + new string('2', 26)).WithField("outcome", "partial").WithField("serviceJobId", job.Value)
+            .WithField("studyId", "study-001").WithField("client", "Sim").WithField("initiatingSession", "s-0123456789ab")
+            .WithField("manifest", @"C:\Work\run\capture.json").WithField("manifestSha256", new string('E', 64))
+            .WithField("captureSha256", new string('F', 64)).WithField("runFolder", @"C:\Work\run")
+            .WithField("stepPath", @"C:\Work\run\variant.step").WithField("stepSha256", new string('D', 64))
             .WithField("findings", findings);
         var reply = replies.Receipt(new ClientJobReceipt(request, job, JobStage.Done, outcome, null)).ToJson();
 
         Assert.True(IpcSerializer.Serialize(new ServiceReplyMessage(JsonElement.Parse(reply.ToJsonString()))).Length <= ServiceProtocol.MaxFrameBytes);
         var sent = reply["outcome"]!.AsObject();
         Assert.Equal("verify_incomplete", sent["error"]!["code"]!.GetValue<string>());
-        foreach (var field in new[] { "changeId", "outcome", "serviceJobId" })
+        foreach (var field in handoff)
             Assert.True(JsonNode.DeepEquals(outcome.ToJson()[field], sent[field]), field);
         Assert.True(sent["truncated"]!.GetValue<bool>());
         Assert.Equal(outcome.ToJsonString(), File.ReadAllText(sent["fullResultPath"]!.GetValue<string>()));

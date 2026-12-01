@@ -28,6 +28,9 @@ internal sealed class ResultCut(string resultsDir, IPathSystem? drives, int capC
 {
     /// <summary>A field over this many characters of JSON is bulk, which a report may leave out. Smaller fields are receipt
     /// details (an ID, a hash, a path, a flag) a client may need, and are always kept.</summary>
+    // The results folder, canonical: the files the bridge writes there, and only those, are its own whole results.
+    private readonly string _folder = Path.TrimEndingDirectorySeparator(Path.GetFullPath(resultsDir));
+
     internal const int BulkCharacters = 1_000;
 
     // Fields a report keeps however long they are: what an agent acts on and the protocol a client or the bridge reads back.
@@ -177,9 +180,13 @@ internal sealed class ResultCut(string resultsDir, IPathSystem? drives, int capC
         return ToolResult.FromPersisted(minimal, result.Error).WithOriginalCharacters(result.OriginalCharacters ?? whole.Length);
     }
 
-    // What identifies an outcome when nothing else fits a reader's limit.
+    // What identifies an outcome when nothing else fits a reader's limit, with the short handoff fields an app reads from it
+    // (tools/e3-public-study-capture.py, the variant handoff).
     private static readonly string[] IdentityFields =
-        ["changeId", "outcome", "stage", "actDispatched", "requestedWriteCompleted", "planHash", "route", "serviceJobId", "studyId"];
+    [
+        "changeId", "outcome", "stage", "actDispatched", "requestedWriteCompleted", "planHash", "route", "serviceJobId", "studyId",
+        "client", "initiatingSession", "manifest", "manifestSha256", "captureSha256", "runFolder", "stepPath", "stepSha256",
+    ];
 
     private static string Shortened(string text, int characters) =>
         text.Length <= characters ? text : text[..(char.IsHighSurrogate(text[characters - 1]) ? characters - 1 : characters)] + "…";
@@ -303,23 +310,39 @@ internal sealed class ResultCut(string resultsDir, IPathSystem? drives, int capC
     }
 
     // A kept report names its whole result, and the evidence it embeds names theirs, by Windows path, since any caller reads it:
-    // render every such path for this caller.
+    // render each such path for this caller. Only a path to a file in this bridge's results folder is the bridge's own; any other
+    // fullResultPath value (one a snippet returned, say) is the caller's data and is left exactly as it is.
     private ToolResult ForCaller(ToolResult result, CallerInfo caller)
     {
-        if (caller.Kind == CallerPlatform.Windows || !NamesWindowsPath(result.ToJson()))
+        if (caller.Kind == CallerPlatform.Windows || !NamesResultFile(result.ToJson()))
             return result;
         return result.Edit(body => RenderPaths(body, caller));
     }
 
-    private static bool NamesWindowsPath(JsonNode? node) => node switch
+    private bool NamesResultFile(JsonNode? node) => node switch
     {
-        JsonObject body => body.Any(field => field.Key == "fullResultPath" && IsWindowsPath(field.Value) || NamesWindowsPath(field.Value)),
-        JsonArray items => items.Any(NamesWindowsPath),
+        JsonObject body => body.Any(field => field.Key == "fullResultPath" && IsResultFile(field.Value) || NamesResultFile(field.Value)),
+        JsonArray items => items.Any(NamesResultFile),
         _ => false,
     };
 
-    private static bool IsWindowsPath(JsonNode? value) =>
-        value is JsonValue text && text.TryGetValue<string>(out var path) && path.Length > 0 && !path.StartsWith('/');
+    // A file directly in the results folder, named exactly as the bridge writes it: no relative segments, separators or
+    // prefixes a canonical path would change.
+    private bool IsResultFile(JsonNode? value)
+    {
+        if (value is not JsonValue text || !text.TryGetValue<string>(out var path) || !Path.IsPathFullyQualified(path))
+            return false;
+        try
+        {
+            return string.Equals(Path.GetFullPath(path), path, StringComparison.Ordinal) &&
+                string.Equals(Path.GetDirectoryName(path), _folder, StringComparison.OrdinalIgnoreCase) &&
+                path.EndsWith(".json", StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
+    }
 
     private void RenderPaths(JsonNode? node, CallerInfo caller)
     {
@@ -333,7 +356,7 @@ internal sealed class ResultCut(string resultsDir, IPathSystem? drives, int capC
             return;
         foreach (var key in body.Select(field => field.Key).ToArray())
         {
-            if (key == "fullResultPath" && IsWindowsPath(body[key]))
+            if (key == "fullResultPath" && IsResultFile(body[key]))
             {
                 try { body[key] = PathTranslator.ToCaller(body[key]!.GetValue<string>(), caller, drives); }
                 catch (PathFormatException) { }
@@ -386,7 +409,7 @@ internal sealed class ResultCut(string resultsDir, IPathSystem? drives, int capC
 
     private string? WriteWhole(string json, string fileName, CallerInfo caller)
     {
-        var path = Path.Combine(resultsDir, fileName + ".json");
+        var path = Path.Combine(_folder, fileName + ".json");
         var bytes = Encoding.UTF8.GetBytes(json);
         lock (FileGates[(StringComparer.OrdinalIgnoreCase.GetHashCode(path) & int.MaxValue) % FileGates.Length])
         {

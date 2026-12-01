@@ -259,4 +259,24 @@ public sealed class ResultCutTests : IDisposable
         Assert.Equal(report.ToJsonString(), File.ReadAllText(paths[0]!));
         Assert.Empty(Directory.GetFiles(ResultsDir, "*.tmp"));
     }
+
+    // A fullResultPath a snippet returns is the caller's data: only a path to the bridge's own results file is rendered.
+    [Fact]
+    public void Only_the_bridges_own_full_result_paths_are_rendered_and_user_values_come_back_unchanged()
+    {
+        var evidence = Path.Combine(Path.GetFullPath(ResultsDir), "c_6-interruption.json");
+        string[] user = [@"C:\a\..\..\b", @"\\wsl.localhost\Ubuntu\home\x", @"C:\Elsewhere\c_6.json",
+            Path.Combine(ResultsDir, "sub", "c_6.json"), Path.Combine(ResultsDir, "..", "results", "c_6.json")];
+        var report = ToolResult.Success("Done.", ("changeId", "c_6"),
+            ("result", new JsonArray([.. user.Select(path => (JsonNode)new JsonObject { ["fullResultPath"] = path })])),
+            ("interruption", new JsonObject { ["truncated"] = true, ["fullResultPath"] = evidence }));
+        var json = Cut().Apply(report, "c_6", CallerInfo.Wsl("Ubuntu")).ToJson();
+        Assert.Equal(PathTranslator.ToCaller(evidence, CallerInfo.Wsl("Ubuntu")), json["interruption"]!["fullResultPath"]!.GetValue<string>());
+        Assert.StartsWith("/mnt/", json["interruption"]!["fullResultPath"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.Equal(user, json["result"]!.AsArray().Select(item => item!["fullResultPath"]!.GetValue<string>()));
+        Assert.True(JsonNode.DeepEquals(report.ToJson()["result"], json["result"]));
+
+        var userOnly = ToolResult.Success("Done.", ("value", new JsonObject { ["fullResultPath"] = user[0] }));
+        Assert.Same(userOnly, Cut().Apply(userOnly, "j_7", CallerInfo.Wsl("Ubuntu")));
+    }
 }
