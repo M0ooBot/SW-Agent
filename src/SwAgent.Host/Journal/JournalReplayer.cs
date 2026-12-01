@@ -283,6 +283,8 @@ internal sealed class JournalReplayer<TDoc>(
         if (commands.Count > 0 && Step(left, "CommandInProgress", () =>
             {
                 settings.CommandInProgress = commands[0].Old;
+                if (settings.CommandInProgress != commands[0].Old)
+                    throw new IOException($"CommandInProgress did not read back as {commands[0].Old}.");
                 journal.Remove([.. commands.Select(e => e.Id)]);
                 log.Event("replay.commandInProgress", $"set back to {commands[0].Old}");
             }))

@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
+using SolidWorks.Interop.swconst;
 using SwAgent.Core;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Journal;
@@ -113,7 +114,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
                 ReportRetained(artifact, initial);
                 try
                 {
-                    _result["result"] = execute(runtime, model, parameters);
+                    _result["result"] = ExecuteCreation(runtime, model, parameters, ui, created);
                     Verify();
                     if (runtime.Denied)
                         throw new IOException("The snippet attempted a Kit operation outside the isolated creation scope.");
@@ -218,6 +219,75 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
         }
     }
 
+    private JsonNode? ExecuteCreation(Runtime runtime, ModelDoc2 model, ScriptParams parameters,
+        UiDocumentScope ui, UiDocument created)
+    {
+        const int inputDimensionToggle = (int)swUserPreferenceToggle_e.swInputDimValOnCreate;
+        var prefs = new JournaledPreferences(new SldWorksSettings(_app), journal);
+        var toggleGranted = AgentWriteRequest.DeclaresInputDimensionToggle(_plan.Request.Params);
+        runtime.Preference = (type, id, value, action) =>
+        {
+            RequireHolding();
+            if (type != PreferenceType.Toggle || id != inputDimensionToggle)
+                throw runtime.Reject($"Isolated part creation only supports the {AgentWriteRequest.InputDimensionToggle} toggle.");
+            if (!toggleGranted)
+                throw runtime.Reject($"{AgentWriteRequest.InputDimensionToggle} was not declared in params.preferences.");
+            if (HasPendingToggle())
+                throw runtime.Reject($"{AgentWriteRequest.InputDimensionToggle} already has an active or unrestored journal entry.");
+            prefs.With(type, id, value, action, cancel);
+        };
+
+        JournaledPartBatch? batch = null;
+        var batchStarted = false;
+        var batchCompleted = false;
+        runtime.Batch = document =>
+        {
+            RequireHolding();
+            if (ui.Identify(document) != created)
+                throw runtime.Reject("The batch requires the exact part supplied through ctx.Document.");
+            if (batchStarted)
+                throw runtime.Reject("The created part supports one batch.");
+            batchStarted = true;
+            batch = JournaledPartBatch.BeginCreatedPart(_app, model, created.Title, journal, RequireOwned, RequireHolding, issues =>
+            {
+                foreach (var issue in issues)
+                    report(new("rebuildWarning", created.Title, $"{issue.Feature} ({issue.Type}): {issue.Code}"));
+                batchCompleted = true;
+            }, cancel);
+            return batch;
+        };
+
+        try
+        {
+            var result = execute(runtime, model, parameters);
+            if (batchStarted && !batchCompleted)
+                throw new IOException("The Kit.Batch scope must finish inside the snippet.");
+            if (toggleGranted && HasPendingToggle())
+                throw new IOException($"{AgentWriteRequest.InputDimensionToggle} was not restored. Its journal entry was retained for replay.");
+            return result;
+        }
+#pragma warning disable CA1031 // Restore an escaped batch for every script failure without rebuilding.
+        catch (Exception failure)
+#pragma warning restore CA1031
+        {
+            batch?.Abort(failure);
+            throw;
+        }
+
+        bool HasPendingToggle() => journal.Entries.OfType<PreferenceEntry>()
+            .Any(entry => entry.ValueType == PreferenceType.Toggle && entry.Preference == inputDimensionToggle);
+
+        void RequireOwned()
+        {
+            // Check the created window and its exact COM identity, including
+            // while restoring after cancellation, when checking the cancellation token would skip cleanup.
+            var matches = ui.Inventory(_app).Where(document =>
+                string.Equals(document.Title, created.Title, StringComparison.OrdinalIgnoreCase)).ToArray();
+            if (matches is not [var match] || match != created || !model.Visible)
+                throw runtime.Reject("The created part is no longer the exact visible untitled document owned by the batch.");
+        }
+    }
+
     private void Start()
     {
         RequireHolding();
@@ -273,13 +343,15 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
     }
 
     private sealed class Runtime(ISldWorks app, CallerContext caller, CancellationToken cancel)
-        : IAgentNativeSaveRuntime, IDocumentExportRuntime, IFirstSavePartRuntime, ILivePartSaveRuntime, IPreferenceRuntime
+        : IAgentNativeSaveRuntime, IDocumentExportRuntime, IFirstSavePartRuntime, ILivePartSaveRuntime, IPreferenceRuntime,
+            IModelBatchRuntime
     {
         internal Action<ModelDoc2>? SaveNative { get; set; }
         internal Action<SwPath, SwPath>? ExportPart { get; set; }
         internal Action<SwPath>? SaveLive { get; set; }
         internal Action<string, SwPath>? FirstSavePart { get; set; }
         internal Action<PreferenceType, int, JsonElement, Action>? Preference { get; set; }
+        internal Func<ModelDoc2, IDisposable>? Batch { get; set; }
         internal bool Denied { get; private set; }
         public ISldWorks App => app;
         public CallerContext Caller => caller;
@@ -296,6 +368,8 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
             (SaveLive ?? throw Reject("The route does not grant a native save of a live model."))(source);
         public void WithPreference(PreferenceType type, int id, JsonElement value, Action action) =>
             (Preference ?? throw Reject("The route does not grant changes to application preferences."))(type, id, value, action);
+        public IDisposable BeginBatch(ModelDoc2 document) =>
+            (Batch ?? throw Reject("The route does not grant a model batch."))(document);
         internal IOException Reject(string reason)
         {
             Denied = true;

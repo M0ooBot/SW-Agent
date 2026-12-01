@@ -112,6 +112,55 @@ public sealed class JournaledPartBatchTests : IDisposable
         Assert.Equal(GraphicsTarget.FeatureTreeWindow, Assert.IsType<GraphicsEntry>(Assert.Single(journal.Entries)).Target);
     }
 
+    [Fact]
+    public void A_command_only_batch_leaves_graphics_alone_and_restores_command_when_rebuild_is_refused()
+    {
+        var journal = Open(new JournalStore(Path.Combine(_directory, "journal.json")));
+        var settings = new FakeSettings([]);
+        settings.OpenDocument(Doc);
+        var batch = JournaledPartBatch.Begin(settings, journal, Doc, () => [],
+            () => throw new IOException("Input hold released."), () => { },
+            _ => throw new Xunit.Sdk.XunitException("A refused rebuild must not complete."),
+            TestContext.Current.CancellationToken, suppressGraphics: false);
+
+        Assert.True(settings.CommandInProgress);
+        Assert.IsType<CommandInProgressEntry>(Assert.Single(journal.Entries));
+        Assert.Equal([true, true], settings.GetGraphics(Doc, GraphicsTarget.View));
+        Assert.Equal("Input hold released.", Assert.Throws<IOException>(batch.Dispose).Message);
+        Assert.False(settings.CommandInProgress);
+        Assert.Empty(journal.Entries);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Aborting_an_escaped_batch_skips_rebuild_and_preserves_script_and_restore_failures(bool restoreFails)
+    {
+        var journal = Open(new JournalStore(Path.Combine(_directory, "journal.json")));
+        var settings = new FakeSettings([]);
+        var batch = JournaledPartBatch.Begin(settings, journal, Doc, () => [],
+            () => throw new Xunit.Sdk.XunitException("An escaped scope must not rebuild."), () => { },
+            _ => throw new Xunit.Sdk.XunitException("An escaped scope must not complete."),
+            TestContext.Current.CancellationToken, suppressGraphics: false);
+        var primary = new IOException("Script failed.");
+
+        if (restoreFails)
+        {
+            var cleanup = new IOException("CommandInProgress restoration failed.");
+            settings.ThrowNext = cleanup;
+            Assert.Equal([primary, cleanup], Assert.Throws<AggregateException>(() => batch.Abort(primary)).InnerExceptions);
+            Assert.IsType<CommandInProgressEntry>(Assert.Single(journal.Entries));
+        }
+        else
+        {
+            Assert.Same(primary, Assert.Throws<IOException>(() => batch.Abort(primary)));
+            Assert.False(settings.CommandInProgress);
+            Assert.Empty(journal.Entries);
+        }
+
+        batch.Dispose();
+    }
+
     private static WorkerJournal Open(JournalStore store) => WorkerJournal.Open(store, 42, DateTimeOffset.UnixEpoch,
         (_, _) => true, new TestLog(), TimeProvider.System, swMajor: 34);
 

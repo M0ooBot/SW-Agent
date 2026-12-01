@@ -65,6 +65,8 @@ internal sealed record AgentWriteArguments(string Code, string Purpose, string E
                 _ => throw new ArgumentException($"Parameter '{field.Name}' must be a string, boolean, finite number, string array, or null."),
             });
         }
+        if (create == "part")
+            _ = AgentWriteRequest.DeclaresInputDimensionToggle(parameters);
         return new(code, purpose, effect, targets, folder, parameters, create, configuration,
             args.String("recoveryPolicy")!, args.Int("timeoutMinutes", 10), expectedState);
     }

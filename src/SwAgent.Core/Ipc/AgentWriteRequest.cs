@@ -22,6 +22,20 @@ public sealed record AgentWriteRequest(InstanceRef Instance, string Code, string
     /// <summary>Private preflight worker tool.</summary>
     public const string Tool = "agent_write_preflight";
 
+    /// <summary>The application toggle available to isolated part creation.</summary>
+    public const string InputDimensionToggle = "swInputDimValOnCreate";
+
+    /// <summary>Validates the isolated creation declaration and reports whether the input dimension toggle is granted.</summary>
+    public static bool DeclaresInputDimensionToggle(JsonObject parameters)
+    {
+        if (!parameters.TryGetPropertyValue("preferences", out var declaration))
+            return false;
+        if (declaration is not JsonArray names || names.Any(name =>
+                name is not JsonValue value || !value.TryGetValue<string>(out var text) || text != InputDimensionToggle))
+            throw new ArgumentException($"params.preferences must be a string array of supported toggle names. Isolated part creation supports {InputDimensionToggle}.");
+        return names.Count != 0;
+    }
+
     /// <summary>Serialize the request for the worker.</summary>
     public JsonElement ToPayload() => JsonSerializer.SerializeToElement(this, IpcJsonContext.Default.AgentWriteRequest);
 
@@ -47,6 +61,8 @@ public sealed record AgentWriteRequest(InstanceRef Instance, string Code, string
             ActiveConfiguration is { } configuration && (NewDocument is not null || configuration.Length > 512 ||
                 string.IsNullOrWhiteSpace(configuration) || configuration.Any(char.IsControl)))
             throw new ArgumentException("Invalid negotiated write scope, code, or recovery policy.");
+        if (NewDocument == "part")
+            _ = DeclaresInputDimensionToggle(Params);
     }
 }
 

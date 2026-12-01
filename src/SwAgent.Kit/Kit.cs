@@ -414,6 +414,17 @@ public static partial class Kit
         return LiveEditRuntime().BeginBatch(document);
     }
 
+    /// <summary>Sets CommandInProgress temporarily and rebuilds the part supplied by isolated creation when the scope is disposed.</summary>
+    public static IDisposable Batch(ModelDoc2 document)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        var runtime = KitRuntime.Required;
+        runtime.Cancel.ThrowIfCancellationRequested();
+        if (runtime is not IModelBatchRuntime batch)
+            throw new InvalidOperationException("This job has no model batch grant.");
+        return batch.BeginBatch(document);
+    }
+
     private static ILivePartEditRuntime LiveEditRuntime()
     {
         var runtime = KitRuntime.Required;

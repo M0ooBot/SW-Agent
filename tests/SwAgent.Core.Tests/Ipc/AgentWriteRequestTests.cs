@@ -11,8 +11,10 @@ public sealed class AgentWriteRequestTests
     {
         var request = new AgentWriteRequest(new InstanceRef(123, DateTimeOffset.UnixEpoch),
             "ctx.SetResult(Kit.Read.OpenDocuments());", "edits-open-document", [],
-            null, new JsonObject(), "part", null, "agent-managed", "Create a study part", "test-worker");
+            null, new JsonObject { ["preferences"] = new JsonArray(AgentWriteRequest.InputDimensionToggle) },
+            "part", null, "agent-managed", "Create a study part", "test-worker");
         var parsed = AgentWriteRequest.Parse(request.ToPayload());
+        Assert.True(AgentWriteRequest.DeclaresInputDimensionToggle(parsed.Params));
         Assert.Null(parsed.OutputFolder);
         Assert.Null(parsed.ActiveConfiguration);
         Assert.False(request.ToPayload().TryGetProperty("expectedState", out _));
@@ -28,6 +30,33 @@ public sealed class AgentWriteRequestTests
             (approved with { Plan = plan with { Request = parsed with { WorkerGeneration = "other-worker" } } }).ToPayload()));
         Assert.Throws<ArgumentException>(() => AgentWriteActRequest.Parse(
             (approved with { Plan = plan with { Request = parsed with { RecoveryPolicy = "verified-only" } } }).ToPayload()));
+        Assert.Throws<ArgumentException>(() => AgentWriteActRequest.Parse(
+            (approved with { Plan = plan with { Request = parsed with { Params = new JsonObject() } } }).ToPayload()));
+    }
+
+    [Theory]
+    [InlineData("null")]
+    [InlineData("true")]
+    [InlineData("\"swInputDimValOnCreate\"")]
+    [InlineData("[null]")]
+    [InlineData("[1]")]
+    [InlineData("[\"swinputdimvaloncreate\"]")]
+    [InlineData("[\"swStepAP\"]")]
+    public void Creation_rejects_malformed_or_unlisted_preference_declarations(string declaration)
+    {
+        var request = new AgentWriteRequest(new InstanceRef(123, DateTimeOffset.UnixEpoch),
+            "ctx.SetResult(1);", "edits-open-document", [],
+            null, new JsonObject { ["preferences"] = JsonNode.Parse(declaration) },
+            "part", null, "agent-managed", "Create a study part", "test-worker");
+        var error = Assert.Throws<ArgumentException>(() => AgentWriteRequest.Parse(request.ToPayload()));
+        Assert.Contains("params.preferences", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Absent_or_empty_declarations_grant_no_toggle()
+    {
+        Assert.False(AgentWriteRequest.DeclaresInputDimensionToggle(new JsonObject()));
+        Assert.False(AgentWriteRequest.DeclaresInputDimensionToggle(new JsonObject { ["preferences"] = new JsonArray() }));
     }
 
     [Fact]

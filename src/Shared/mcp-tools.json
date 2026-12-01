@@ -94,7 +94,7 @@
             "type": "string"
           },
           "params": {
-            "description": "Named primitive values or string arrays. The names targets and output are reserved.",
+            "description": "Named primitive values or string arrays. Reserved names are targets, output, fileName, fileNames, overwrite, discardUnsaved, stepProtocol, preferences, preserveExisting, mayChange, expectNoNetChange, and transformTolerance. For agent-v1 isolated part creation, declare planned Kit.Prefs.With toggles in preferences as an array of exact enum names. The supported toggle is swInputDimValOnCreate. Use Kit.Batch(ctx.Document!) to set CommandInProgress temporarily and rebuild the created part once at scope exit.",
             "type": "object"
           },
           "newDocument": {

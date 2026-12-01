@@ -32,7 +32,7 @@
     <Version Condition="'$(SwAgentReleaseVersion)' != ''">$(SwAgentReleaseVersion)</Version>
     <!-- The Kit version the worker reports in its ready message and that keys the query cache
          (SPEC/01 §5.1, §8.2). Bumped with every public Kit change. -->
-    <SwAgentKitVersion>0.8.0</SwAgentKitVersion>
+    <SwAgentKitVersion>0.9.0</SwAgentKitVersion>
 
     <RepoRoot>$(MSBuildThisFileDirectory)</RepoRoot>
   </PropertyGroup>

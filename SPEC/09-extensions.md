@@ -1,9 +1,11 @@
 # 09 — Extensions: service jobs for a session, worker libraries and routed tools
 
-Design specification, written 2026-11-30 on `spec/extensions` from `main`. **Reviewed and revised that day; nothing built.** It
+Design specification, written 2026-11-30 on `spec/extensions` from `main`. **Reviewed and revised that day. Implementation evidence is recorded below.** It
 records the user's decisions of that day, including the answers listed near the end, and designs within them. It builds on the service clients of
 [SPEC/05 §§8–9](05-phaseE-writes-and-clients.md) and [DESIGN §6.2](../docs/DESIGN.md#service-clients), on
 [agent-directed writes](06-agent-directed-writes.md), and on the [two-client interface](../docs/concurrent-clients.md).
+
+**Qualification update (2026-11-30).** The user approved SolidWorks 2026 SP1.1 (`34.1.1`) for this implementation's 2026 acceptance runs. Where the acceptance cases below call for `34.0.0`, run them on `34.1.1` and record the actual revision alongside the 2024 SP5 (`32.5.0`) result.
 
 The first extension is Gear Generator. Its plan is `docs/PLAN-MCP.md` in the Gear Generator repository (branch `mcp`),
 written beside this spec; its phases M0 to M6 are named below where they depend on a part of this one. The second is
@@ -489,6 +491,19 @@ Disposable fixtures, the installed MCP path, `32.5.0` and `34.0.0`, the real tra
 | `assembly_edit_busy` | With a component open for editing in context: `user_busy`, nothing changed. |
 | `save_set` | Two parts and their assembly saved under one approval; the dialog lists three files; reopened from disk the assembly resolves both parts at the saved paths. Decline: nothing written. A failure injected after the first file: `partial`, the first file kept and named. |
 | `preference` | On the existing part-creation route and on a live assembly edit: code that dimensions a sketch with `params.preferences: ["swInputDimValOnCreate"]` runs with no modal box; the user's setting is the same afterwards; a worker killed mid-job restores it on replay. A preference not on the list, and a toggle the request did not name, are refused. `Kit.Batch` on the created document turns `CommandInProgress` on and off again, also after a kill. |
+
+---
+
+### Windows evidence for X3.4 isolated part creation
+
+The installed-layout Debug bridge and public MCP shim ran against a disposable process on each revision. On the original build, the declared toggle was refused on 32.5.0. On the candidate, each run created a sketch with a measured 30 mm dimension while the input toggle was off. The runner also toggled the preference to its inverse and verified restoration on normal exit. Request validation rejected an unknown name, and the worker refused both an undeclared toggle and a real enum outside the allowlist. The change history showed no confirmation stage. The owner's approved cleanup closed the dimensioned part.
+
+| Revision | Verified creation | Worker killed with both settings changed |
+|---|---|---|
+| 32.5.0 | `c_01M8QV228GM3817EYH8Y6FB39S` | `c_01M8QV2V62R3C68CQEETYFHR0D` |
+| 34.1.1 | `c_01M8QV66DQZFTZXKSW1EY7SKB7` | `c_01M8QV6RSMXVQW5FXEDCY942R6` |
+
+Both interrupted changes reported a partial outcome. The replacement worker replayed the two journal entries. An independent read found the original values for the dimension toggle and `CommandInProgress`, and the journal was empty. Each interrupted change left its clean, untitled test part visible. The reproducible driver is [tools/e3-created-part-settings.py](../tools/e3-created-part-settings.py). These runs cover the isolated part-creation route.
 
 ---
 

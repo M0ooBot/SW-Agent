@@ -104,6 +104,12 @@ internal interface ILivePartEditRuntime : IKitRuntime
     void SetDrivingDimension(LivePartEditor document, string name, double metres);
 }
 
+/// <summary>Installed for a negotiated edit that supplies its exact model through the script context.</summary>
+internal interface IModelBatchRuntime : IKitRuntime
+{
+    IDisposable BeginBatch(ModelDoc2 document);
+}
+
 internal interface ILivePartSaveRuntime : IKitRuntime
 {
     void SaveOpenPart(SwPath source);

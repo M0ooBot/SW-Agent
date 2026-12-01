@@ -90,6 +90,26 @@ public sealed class JournalReplayerSettingsTests : IDisposable
     }
 
     [Fact]
+    public void A_command_setting_that_does_not_take_is_retained_until_readback_succeeds()
+    {
+        _settings.CommandInProgress = true;
+        _settings.StickyCommand = true;
+        Seed(new CommandInProgressEntry("c", Start, false));
+        var replayer = Replayer();
+
+        var pass = replayer.Replay(Instance);
+
+        Assert.Equal(ReplayOutcome.Incomplete, pass.Outcome);
+        Assert.Contains("CommandInProgress did not read back", pass.Summary, StringComparison.Ordinal);
+        Assert.IsType<CommandInProgressEntry>(Assert.Single(Store.Load()!.EntriesFor(42, Start)));
+
+        _settings.StickyCommand = false;
+        Assert.Equal(ReplayOutcome.Done, replayer.Replay(Instance).Outcome);
+        Assert.False(_settings.CommandInProgress);
+        Assert.Empty(Store.Load()!.EntriesFor(42, Start));
+    }
+
+    [Fact]
     public void A_closed_document_needs_nothing_and_its_entry_goes()
     {
         Seed(new GraphicsEntry("g", Start, @"C:\Work\closed.SLDPRT", GraphicsTarget.FeatureTree, [true]));
