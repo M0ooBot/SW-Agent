@@ -67,7 +67,7 @@ internal static class AgentAssemblyEditPreflight
             foreach (var identity in options.MayChange)
             {
                 var nativeToken = AssemblyObjectReference.Decode(identity, resolved.State.DocumentRef, "component");
-                if (AgentAssemblySnapshot.Resolve(extension, nativeToken, reads) is not Component2 native ||
+                if (AgentAssemblySnapshot.ResolveOccurrence(extension, nativeToken, reads) is not Component2 native ||
                     snapshot.Components.SingleOrDefault(component =>
                         AgentAssemblySnapshot.SameIdentity(extension, component.Identity, nativeToken)) is not { } allowed ||
                     allowed.Name != native.Name2)
@@ -76,6 +76,23 @@ internal static class AgentAssemblyEditPreflight
             }
         }
         var componentInputs = AgentAssemblyCreate.InspectInputs(request.Targets.Skip(1), instance, data, route, cancel);
+        var openPaths = AgentDocuments.Inventory(app).Select(item => item.Path).ToHashSet(PathIdentity.Comparer);
+        var unloaded = snapshot.Components.Where(component => !component.Virtual && component.DocumentDirty is null &&
+                !openPaths.Contains(component.Path)).Select(component => component.Path).Distinct(PathIdentity.Comparer).ToArray();
+        if (unloaded.Length != 0)
+        {
+            var workingDirectory = app.GetCurrentWorkingDirectory();
+            try
+            {
+                foreach (var path in unloaded)
+                {
+                    cancel.ThrowIfCancellationRequested();
+                    _ = WritePreflight.ResolveDeclaredPath(path, "Unloaded occurrence");
+                    WritePreflight.RequireClosedIndependentPart(app, path);
+                }
+            }
+            finally { AgentAssemblyCreate.RestoreWorkingDirectory(app, workingDirectory); }
+        }
         var paths = snapshot.Components.Where(component => !component.Virtual).Select(component => component.Path)
             .Append(resolved.State.Path).Concat(componentInputs.Select(input => input.Path))
             .Where(path => path.Length != 0).Distinct(PathIdentity.Comparer).Order(PathIdentity.Comparer).ToArray();

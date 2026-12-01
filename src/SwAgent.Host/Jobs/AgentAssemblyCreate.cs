@@ -116,7 +116,7 @@ internal static class AgentAssemblyCreate
         }
     }
 
-    private static void RestoreWorkingDirectory(ISldWorks app, string original)
+    internal static void RestoreWorkingDirectory(ISldWorks app, string original)
     {
         if (!PathIdentity.Comparer.Equals(original, app.GetCurrentWorkingDirectory()) &&
             (string.IsNullOrEmpty(original) || !app.SetCurrentWorkingDirectory(original) ||

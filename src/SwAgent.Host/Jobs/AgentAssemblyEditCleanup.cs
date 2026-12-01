@@ -116,7 +116,7 @@ internal static class AgentAssemblyEditCleanup
                 var current = SnapshotForRemoval();
                 if (FindComponent(ext, reads, item.Identity, current) is not { } occurrence ||
                     !SameComponent(item, occurrence, receipt.Tolerance) || Referrers(current, occurrence.Name).Any() ||
-                    AgentAssemblySnapshot.Resolve(ext, item.Identity, reads) is not Component2 component)
+                    AgentAssemblySnapshot.ResolveOccurrence(ext, item.Identity, reads) is not Component2 component)
                     throw new IOException($"The created occurrence '{item.Name}' changed or is still referenced.");
                 var sources = NativeDependents(OccurrenceFeature(document.Model, component, reads), reads);
                 if (sources.Length != 0 || HasNativeMates(component, reads))
@@ -307,7 +307,7 @@ internal static class AgentAssemblyEditCleanup
         {
             var match = FindComponent(ext, reads, prior.Identity, baseline);
             if (match is not null && SameComponent(prior, match, receipt.Tolerance) &&
-                AgentAssemblySnapshot.Resolve(ext, prior.Identity, reads) is Component2 native &&
+                AgentAssemblySnapshot.ResolveOccurrence(ext, prior.Identity, reads) is Component2 native &&
                 Referrers(baseline, match.Name).All(mate => removing.Contains(mate.Name)) &&
                 NativeDependents(OccurrenceFeature(model, native, reads), reads).All(feature => removing.Contains(feature.Name)) &&
                 !baseline.Components.Any(item => item.Name.StartsWith(match.Name + "/", StringComparison.Ordinal)))
@@ -371,7 +371,7 @@ internal static class AgentAssemblyEditCleanup
             ? state.Mates.SingleOrDefault(item => item.Name == feature.Name) : null;
 
     private static AssemblyOccurrence? FindComponent(ModelDocExtension extension, AssemblyReads reads, string identity, AgentAssemblySnapshot state) =>
-        AgentAssemblySnapshot.Resolve(extension, identity, reads) is Component2 component
+        AgentAssemblySnapshot.ResolveOccurrence(extension, identity, reads) is Component2 component
             ? state.Components.SingleOrDefault(item => item.Name == component.Name2) : null;
 
     private static bool SameComponent(AssemblyOccurrence left, AssemblyOccurrence right, double tolerance) =>

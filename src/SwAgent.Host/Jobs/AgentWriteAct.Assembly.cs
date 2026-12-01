@@ -24,13 +24,19 @@ internal sealed partial class AgentWriteAct
         var model = live.Model;
         var target = ui.Identify(model);
         var beforeSession = ClosedStepAct.CaptureSession(_app, ui, cancel);
-        var watched = files.Select(file => file.Path).Concat(ui.Inventory(_app).Select(doc => doc.Path))
+        var baseline = AgentAssemblySnapshot.Read(model, cancel);
+        var virtualBefore = baseline.Components.Where(item => item.Virtual && item.DocumentDirty is not null)
+            .ToDictionary(item => item.Name, item => BindPart(item, captureEmbeddedContent: true), StringComparer.Ordinal);
+        var embeddedIds = virtualBefore.Values.Select(binding => binding.Document.Identity).ToHashSet();
+        if (!embeddedIds.IsSubsetOf(beforeSession.Models.Keys))
+            throw new IOException("A loaded virtual component is absent from the protected live document inventory.");
+        var watched = files.Select(file => file.Path).Concat(ui.Inventory(_app)
+                .Where(doc => !embeddedIds.Contains(doc.Identity)).Select(doc => doc.Path))
             .Where(path => path.Length != 0).Distinct(PathIdentity.Comparer).ToArray();
         using var observer = watched.Length == 0 ? null : FileWriteObservation.Arm(watched, cancel);
         observer?.CaptureBaseline(cancel);
-        var baseline = AgentAssemblySnapshot.Read(model, cancel);
         var declared = inputs.Select(input => input.Path).ToHashSet(PathIdentity.Comparer);
-        var protectedPartPaths = baseline.Components.Select(item => item.Path).Concat(declared)
+        var protectedPartPaths = baseline.Components.Where(item => !item.Virtual).Select(item => item.Path).Concat(declared)
             .Where(path => path.Length != 0).ToHashSet(PathIdentity.Comparer);
         var protectedContent = new Dictionary<Guid, string>();
         CaptureProtectedPartContent();
@@ -98,7 +104,7 @@ internal sealed partial class AgentWriteAct
             foreach (string name in dirtyParts)
                 report(new("assemblyComponentDirty", target.Path, name));
             RequireHolding();
-            RestoreSession(after);
+            RestoreSession(after, difference);
             RequireHolding();
             VerifyDisk();
             if (after.VerifiedStructureBlocker() is { } blocker)
@@ -200,7 +206,7 @@ internal sealed partial class AgentWriteAct
             foreach (var occurrence in created)
             {
                 var input = inputs.Single(value => PathIdentity.Comparer.Equals(value.Path, occurrence.Path));
-                if (AgentAssemblySnapshot.Resolve(extension, occurrence.Identity, reads) is not Component2 native ||
+                if (AgentAssemblySnapshot.ResolveOccurrence(extension, occurrence.Identity, reads) is not Component2 native ||
                     reads.Keep(native.GetModelDoc2() as ModelDoc2) is not (ModelDoc2 child and PartDoc) ||
                     !PathIdentity.Comparer.Equals(child.GetPathName(), input.Path) ||
                     LivePartWritePreflight.ReadFile(input.Path) != input.Disk)
@@ -211,7 +217,43 @@ internal sealed partial class AgentWriteAct
             }
         }
 
-        void RestoreSession(AgentAssemblySnapshot after)
+        (UiDocument Document, string? EmbeddedContent) BindPart(AssemblyOccurrence occurrence, bool captureEmbeddedContent,
+            bool verifyIndependent = false)
+        {
+            using var reads = new AssemblyReads();
+            var extension = reads.Keep(model.Extension);
+            var native = AgentAssemblySnapshot.ResolveOccurrence(extension, occurrence.Identity, reads) ??
+                reads.Keep(((AssemblyDoc)model).GetComponentByName(occurrence.Name));
+            if (native is null || !AgentAssemblySnapshot.SameIdentity(extension, occurrence.Identity,
+                    AgentAssemblySnapshot.Token(extension, native)) ||
+                native.Name2 != occurrence.Name || native.IsVirtual != occurrence.Virtual || native.GetSuppression2() != occurrence.Suppression ||
+                native.ReferencedConfiguration != occurrence.Configuration ||
+                !PathIdentity.Comparer.Equals(native.GetPathName() ?? "", occurrence.Path) ||
+                reads.Keep(native.GetModelDoc2()) is not (ModelDoc2 child and PartDoc) ||
+                child.GetSaveFlag() != occurrence.DocumentDirty ||
+                !occurrence.Virtual && !PathIdentity.Comparer.Equals(child.GetPathName(), occurrence.Path))
+                throw new IOException($"The exact loaded part of occurrence '{occurrence.Name}' could not be verified.");
+            if (verifyIndependent)
+            {
+                var childExtension = reads.Keep(child.Extension);
+                if (childExtension.ListExternalFileReferencesCount() != 0 ||
+                    AgentAssemblySnapshot.ReadNativeArray(childExtension.GetDependencies(false, false, false, true, false),
+                        $"dependencies of '{occurrence.Name}'").Length != 0)
+                    throw new IOException($"The newly resolved occurrence '{occurrence.Name}' has external dependencies.");
+            }
+            if (captureEmbeddedContent)
+            {
+                var activeConfiguration = reads.Keep(child.GetActiveConfiguration() as Configuration);
+                if (activeConfiguration?.Name != occurrence.Configuration)
+                    throw new IOException($"The active configuration of virtual component '{occurrence.Name}' does not match its referenced configuration.");
+            }
+            var document = ui.Identify(child);
+            return (document, captureEmbeddedContent
+                ? AgentDocuments.ReadCheckpointContent(child, occurrence.Configuration, CancellationToken.None)
+                : null);
+        }
+
+        void RestoreSession(AgentAssemblySnapshot after, AssemblyDifference difference)
         {
             var heldPaths = after.Components.Select(component => component.Path).ToHashSet(PathIdentity.Comparer);
             foreach (var input in opened.Where(doc => !heldPaths.Contains(doc.Path)))
@@ -237,9 +279,65 @@ internal sealed partial class AgentWriteAct
                 Activate(active);
             var current = ClosedStepAct.CaptureSession(_app, ui, CancellationToken.None);
             var expected = beforeSession.Models.Keys.Concat(opened.Where(doc => heldPaths.Contains(doc.Path)).Select(doc => doc.Identity)).ToHashSet();
+            var admitted = new HashSet<Guid>();
+            foreach (var change in difference.ChangedComponents)
+            {
+                if (change.Before.DocumentDirty is null && change.After.DocumentDirty is not null)
+                {
+                    var loaded = BindPart(change.After, captureEmbeddedContent: change.After.Virtual, verifyIndependent: true).Document;
+                    if (change.After.Virtual && !current.Models.ContainsKey(loaded.Identity))
+                        throw new IOException($"The loaded virtual occurrence '{change.After.Name}' has no exact live document inventory entry.");
+                    if (expected.Contains(loaded.Identity))
+                        continue;
+                    if (change.After.DocumentDirty == true ||
+                        (!change.After.Virtual && !files.Any(file => PathIdentity.Comparer.Equals(file.Path, loaded.Path))))
+                        throw new IOException($"The newly loaded occurrence '{change.After.Name}' is dirty or lacks an approved file identity.");
+                    if (!current.Models.TryGetValue(loaded.Identity, out var state))
+                        continue; // Some assembly-held parts do not appear in the application document inventory.
+                    if (state.Visible || state.State.Dirty || state.Selection.Picks.Count != 0)
+                        throw new IOException($"The newly loaded occurrence '{change.After.Name}' did not establish an exact clean component document.");
+                    expected.Add(loaded.Identity);
+                    admitted.Add(loaded.Identity);
+                }
+                else if (change.Before.Virtual && change.Before.DocumentDirty is not null && change.After.DocumentDirty is null &&
+                    virtualBefore.TryGetValue(change.Before.Name, out var embedded))
+                {
+                    if (current.Models.ContainsKey(embedded.Document.Identity))
+                        continue;
+                    var previous = beforeSession.Models[embedded.Document.Identity];
+                    if (previous.Visible || previous.State.Dirty || previous.Selection.Picks.Count != 0 || change.Before.DocumentDirty == true ||
+                        after.Components.Any(item => item.Virtual && item.DocumentDirty is not null &&
+                            BindPart(item, captureEmbeddedContent: false).Document.Identity == embedded.Document.Identity))
+                        throw new IOException($"The unloaded virtual occurrence '{change.Before.Name}' did not preserve its existing document.");
+                    expected.Remove(embedded.Document.Identity);
+                }
+            }
             if (!expected.SetEquals(current.Models.Keys))
                 throw new IOException("The live assembly edit changed the open document inventory outside its declared component inputs.");
-            foreach (var identity in expected.Where(identity => identity != target.Identity))
+            using (var reads = new AssemblyReads())
+            {
+                var extension = reads.Keep(model.Extension);
+                foreach (var before in baseline.Components.Where(item => item.Virtual && item.DocumentDirty is not null))
+                {
+                    var previous = virtualBefore[before.Name];
+                    var native = AgentAssemblySnapshot.ResolveOccurrence(extension, before.Identity, reads);
+                    var item = after.Components.SingleOrDefault(candidate =>
+                        candidate.Name == (native?.Name2 ?? before.Name) &&
+                        AgentAssemblySnapshot.SameIdentity(extension, before.Identity, candidate.Identity));
+                    if (item is null || item.DocumentDirty is null)
+                    {
+                        if (before.DocumentDirty == true && !current.Models.ContainsKey(previous.Document.Identity))
+                            throw new IOException($"The edited assembly did not preserve dirty virtual component '{before.Name}'.");
+                        continue;
+                    }
+                    var binding = BindPart(item, captureEmbeddedContent: true);
+                    if (!current.Models.ContainsKey(binding.Document.Identity) ||
+                        binding.Document.Identity != previous.Document.Identity || previous.EmbeddedContent != binding.EmbeddedContent)
+                        throw new IOException($"The live assembly edit changed the protected virtual component '{item.Name}'.");
+                }
+            }
+
+            foreach (var identity in expected.Where(identity => identity != target.Identity && !admitted.Contains(identity)))
             {
                 var previous = beforeSession.Models.GetValueOrDefault(identity) ??
                     openedState?.Models.GetValueOrDefault(identity) ??

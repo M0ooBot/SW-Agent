@@ -65,11 +65,13 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
                 throw new IOException($"The occurrence transform for '{component.Name2}' is incomplete.");
             var childObject = reads.Keep(component.GetModelDoc2());
             var child = childObject as ModelDoc2;
+            var path = component.GetPathName() ?? "";
+            var isVirtual = component.IsVirtual;
             if (childObject is not null and not ModelDoc2 || child is not null &&
-                !component.IsVirtual && !PathIdentity.Comparer.Equals(child.GetPathName(), component.GetPathName()))
-                throw new IOException($"Occurrence '{component.Name2}' does not bind its recorded native path.");
-            components.Add(new(Token(extension, component), component.Name2, component.GetPathName(),
-                component.ReferencedConfiguration, suppression, component.IsFixed(), component.IsVirtual,
+                (child is not PartDoc || !isVirtual && !PathIdentity.Comparer.Equals(child.GetPathName(), path)))
+                throw new IOException($"Occurrence '{component.Name2}' does not bind its recorded native part.");
+            components.Add(new(Token(extension, component), component.Name2, path,
+                component.ReferencedConfiguration, suppression, component.IsFixed(), isVirtual,
                 frame, child?.GetSaveFlag()));
         }
 
@@ -387,10 +389,13 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
             .Select(item => $"{item.Type} '{item.Name[..Math.Min(item.Name.Length, 60)]}'").Distinct(StringComparer.Ordinal).Take(16).ToArray();
         if (unsupported.Length != 0)
             return "Ordinary features outside the verified native graph: " + string.Join(", ", unsupported) + ".";
-        if (Components.Any(item => item.Virtual || item.Name.Contains('/') || item.DocumentDirty is null ||
-            item.Suppression is not (2 or 3) || !Path.IsPathFullyQualified(item.Path) ||
-            !ClosedStepPlan.IsPartLeaf(Path.GetFileName(item.Path)) || string.IsNullOrWhiteSpace(item.Configuration)))
-            return "The current graph includes nested, virtual, unresolved or non-part references outside the verified scope.";
+        if (Components.Any(item => string.IsNullOrWhiteSpace(item.Name) || item.Name.Contains('/') ||
+            string.IsNullOrWhiteSpace(item.Configuration) || item.Suppression is < 0 or > 4 ||
+            item.Suppression is 2 or 3 && (item.DocumentDirty is null || item.Transform is null) ||
+            (!item.Virtual && !Path.IsPathFullyQualified(item.Path)) ||
+            (!ClosedStepPlan.IsPartLeaf(Path.GetFileName(item.Path)) &&
+                !(item.Virtual && item.Path.Length == 0 && item.DocumentDirty is not null))))
+            return "The current graph includes nested, non-part, or incompletely identified component occurrences.";
         if (Mates.Any(mate => !IsSupportedMate(mate)))
             return "A native mate definition or endpoint is outside the verified graph.";
         if (EquationSettings is null || EquationSettings.LinkToFile || EquationSettings.DisabledCount != 0)
@@ -429,16 +434,19 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
         var moved = new List<AssemblyStateChange<AssemblyOccurrence>>();
         foreach (var before in Components)
         {
-            if (Resolve(extension, before.Identity, reads) is not Component2 component ||
-                !currentComponents.Remove(component.Name2, out var current))
+            var component = ResolveOccurrence(extension, before.Identity, reads);
+            var name = component?.Name2 ?? before.Name;
+            if (!currentComponents.TryGetValue(name, out var current) ||
+                !SameIdentity(extension, before.Identity, current.Identity))
             {
                 removedComponents.Add(before);
                 continue;
             }
+            currentComponents.Remove(name);
             current = current with { Identity = before.Identity };
             if (!SameOccurrence(before, current))
                 changedComponents.Add(new(before, current));
-            if (!SameTransform(before.Transform, current.Transform, tolerance))
+            if (HasMoved(before, current, tolerance))
                 moved.Add(new(before, current));
         }
         foreach (var before in Mates)
@@ -465,10 +473,22 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
         return status == 0 ? item : null;
     }
 
+    internal static Component2? ResolveOccurrence(ModelDocExtension extension, string identity, AssemblyReads reads)
+    {
+        var found = Resolve(extension, identity, reads);
+        var component = found as Component2 ?? (found is Feature feature ? reads.Keep(feature.GetSpecificFeature2()) as Component2 : null);
+        return component is not null && SameIdentity(extension, identity, Token(extension, component)) ? component : null;
+    }
+
     internal static bool SameOccurrence(AssemblyOccurrence left, AssemblyOccurrence right) =>
         left.Name == right.Name && PathIdentity.Comparer.Equals(left.Path, right.Path) &&
         left.Configuration == right.Configuration && left.Suppression == right.Suppression &&
-        left.Fixed == right.Fixed && left.Virtual == right.Virtual;
+        left.Fixed == right.Fixed && left.Virtual == right.Virtual &&
+        (left.DocumentDirty is null) == (right.DocumentDirty is null) &&
+        (left.Transform is null) == (right.Transform is null);
+
+    internal static bool HasMoved(AssemblyOccurrence before, AssemblyOccurrence after, double tolerance) =>
+        before.Transform is not null && after.Transform is not null && !SameTransform(before.Transform, after.Transform, tolerance);
 
     internal static bool SameMate(AssemblyMate left, AssemblyMate right, bool compareEntityTokens = true,
         ModelDocExtension? extension = null) =>

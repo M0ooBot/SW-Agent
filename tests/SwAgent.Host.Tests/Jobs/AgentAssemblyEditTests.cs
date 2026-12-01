@@ -1,5 +1,8 @@
 using System.Text.Json.Nodes;
+using SolidWorks.Interop.sldworks;
+using SolidWorks.Interop.swconst;
 using SwAgent.Host.Jobs;
+using SwAgent.Host.Tests.Support;
 using Xunit;
 
 namespace SwAgent.Host.Tests.Jobs;
@@ -51,6 +54,51 @@ public sealed class AgentAssemblyEditTests
         Assert.False(source.EquivalentCopy(copy with { Equations = [new("\"Drive\" = 31deg", true, 31)] }, 1e-9, remap));
     }
 
+    [Theory]
+    [InlineData(0, false, false)]
+    [InlineData(1, false, false)]
+    [InlineData(4, false, false)]
+    [InlineData(2, true, true)]
+    public void Complete_direct_part_occurrences_allow_nonresolved_and_virtual_states(int suppression, bool virtualPart, bool loaded)
+    {
+        string path = virtualPart ? @"C:\fixture\Part^Drive.sldprt" : @"C:\fixture\Part.sldprt";
+        var component = new AssemblyOccurrence("token", "Part-1", path, "Default", suppression, false, virtualPart,
+            loaded ? new double[16] : null, loaded ? false : null);
+        var assembly = new AgentAssemblySnapshot("Default", [component], [], [], Features: [],
+            EquationSettings: new(true, true, 0, "", false), Configurations: ["Default"]);
+
+        Assert.Null(assembly.VerifiedStructureBlocker());
+        Assert.NotNull((assembly with { Components = [component with { Name = "Sub-1/Part-1" }] }).VerifiedStructureBlocker());
+        Assert.NotNull((assembly with { Components = [component with { Path = Path.ChangeExtension(path, ".sldasm") }] }).VerifiedStructureBlocker());
+        Assert.NotNull((assembly with { Components = [component with { Suppression = 2, DocumentDirty = null }] }).VerifiedStructureBlocker());
+    }
+
+    [Fact]
+    public void Model_availability_is_topology_and_a_save_flag_change_alone_is_not()
+    {
+        var lightweight = new AssemblyOccurrence("token", "Part-1", @"C:\fixture\Part.sldprt", "Default", 1,
+            false, false, null, null);
+        var loaded = lightweight with { DocumentDirty = false };
+        Assert.False(AgentAssemblySnapshot.SameOccurrence(lightweight, loaded));
+        Assert.True(AgentAssemblySnapshot.SameOccurrence(loaded, loaded with { DocumentDirty = true }));
+    }
+
+    [Fact]
+    public void An_unavailable_frame_is_topology_evidence_and_only_known_frame_deltas_are_motion()
+    {
+        var before = new AssemblyOccurrence("token", "Part-1", @"C:\fixture\Part.sldprt", "Default", 1,
+            false, false, null, null);
+        var frame = new double[16];
+        var observed = before with { Transform = frame };
+        Assert.False(AgentAssemblySnapshot.SameOccurrence(before, observed));
+        Assert.False(AgentAssemblySnapshot.HasMoved(before, observed, AgentAssemblySnapshot.DefaultTolerance));
+        Assert.False(AgentAssemblySnapshot.HasMoved(observed, before, AgentAssemblySnapshot.DefaultTolerance));
+        Assert.False(AgentAssemblySnapshot.HasMoved(observed, observed, AgentAssemblySnapshot.DefaultTolerance));
+        var shifted = frame.ToArray();
+        shifted[9] = 0.02;
+        Assert.True(AgentAssemblySnapshot.HasMoved(observed, observed with { Transform = shifted }, AgentAssemblySnapshot.DefaultTolerance));
+    }
+
     [Fact]
     public void A_changed_mate_definition_is_ineligible_for_removal()
     {
@@ -81,6 +129,66 @@ public sealed class AgentAssemblyEditTests
         {
             declared.Add(path);
             AgentWriteAct.ValidateAssemblyDelta(changed, declared);
+        }
+    }
+
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(1, false)]
+    [InlineData(4, false)]
+    [InlineData(0, true)]
+    public void Resolving_an_existing_native_occurrence_never_authorizes_rebinding(int beforeSuppression, bool virtualPart)
+    {
+        var before = new AssemblyOccurrence("token", "Part-1", @"C:\fixture\Part.sldprt", "Default", beforeSuppression,
+            false, virtualPart, null, null);
+        var after = before with { Suppression = 2, Transform = new double[16], DocumentDirty = false };
+        var delta = new AssemblyDifference(new([], []), new([], []), [new(before, after)], [], [], false);
+        var declared = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { @"C:\fixture\Other.sldprt" };
+        AgentWriteAct.ValidateAssemblyDelta(delta, declared);
+
+        Assert.Throws<IOException>(() => AgentWriteAct.ValidateAssemblyDelta(
+            delta with { ChangedComponents = [new(before, after with { Path = @"C:\fixture\Other.sldprt" })] }, declared));
+        Assert.Throws<IOException>(() => AgentWriteAct.ValidateAssemblyDelta(
+            delta with { ChangedComponents = [new(before, after with { Virtual = !virtualPart })] }, declared));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_renamed_occurrence_requires_native_identity_even_through_a_feature_wrapper(bool sameIdentity)
+    {
+        const string oldIdentity = "AQ==";
+        const string currentIdentity = "Ag==";
+        var native = StandIn.Create<Component2>(("get_Name2", _ => "Renamed-1"));
+        var feature = StandIn.Create<Feature>((nameof(Feature.GetSpecificFeature2), _ => native));
+        var extension = StandIn.Create<ModelDocExtension>(
+            (nameof(ModelDocExtension.GetObjectByPersistReference3), args =>
+            {
+                args[1] = 0;
+                return feature;
+            }),
+            (nameof(ModelDocExtension.GetPersistReference3), _ => Convert.FromBase64String(currentIdentity)),
+            (nameof(ModelDocExtension.IsSamePersistentID), _ =>
+                sameIdentity ? (int)swObjectEquality.swObjectSame : (int)swObjectEquality.swObjectNotSame));
+        var model = StandIn.Create<ModelDoc2>(("get_Extension", _ => extension));
+        var before = new AssemblyOccurrence(oldIdentity, "Original-1", @"C:\fixture\Part.sldprt", "Default", 0,
+            false, false, null, null);
+        var baseline = new AgentAssemblySnapshot("Default", [before], [], []);
+        var changed = before with { Identity = currentIdentity, Name = "Renamed-1" };
+        var difference = baseline.Compare(model, baseline with { Components = [changed] }, AgentAssemblySnapshot.DefaultTolerance);
+        if (sameIdentity)
+        {
+            var entry = Assert.Single(difference.ChangedComponents);
+            Assert.Equal("Renamed-1", entry.After.Name);
+            Assert.Equal(oldIdentity, entry.After.Identity);
+            Assert.Empty(difference.Created.Components);
+            Assert.Empty(difference.Removed.Components);
+        }
+        else
+        {
+            Assert.Empty(difference.ChangedComponents);
+            Assert.Equal(changed, Assert.Single(difference.Created.Components));
+            Assert.Equal(before, Assert.Single(difference.Removed.Components));
         }
     }
 

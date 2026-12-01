@@ -45,14 +45,14 @@ internal sealed class AssemblyRestoringScopes(ModelDoc2 model, string target, st
                 foreach (var before in scope.Baseline.Components)
                 {
                     cancel.ThrowIfCancellationRequested();
-                    if (AgentAssemblySnapshot.Resolve(extension, before.Identity, reads) is not Component2 component)
+                    if (AgentAssemblySnapshot.ResolveOccurrence(extension, before.Identity, reads) is not Component2 component)
                         continue; // disappearance is checked by the complete exit witness
                     var pose = reads.Keep(component.Transform2)?.ArrayData;
                     if (pose is not null && (pose is not double[] frame || frame.Length != 16 || frame.Any(value => !double.IsFinite(value))))
                         throw new IOException($"The intermediate pose for '{before.Name}' was unreadable.");
-                    double[]? transform = pose as double[];
-                    if (!AgentAssemblySnapshot.SameTransform(before.Transform, transform, tolerance))
-                        scope.Moved.TryAdd(before.Identity, new(before, before with { Name = component.Name2, Transform = transform }));
+                    var observed = before with { Name = component.Name2, Transform = pose as double[] };
+                    if (AgentAssemblySnapshot.HasMoved(before, observed, tolerance))
+                        scope.Moved.TryAdd(before.Identity, new(before, observed));
                 }
             }
         }
