@@ -1040,7 +1040,7 @@ public sealed class WriteAdmissionTests
     }
 
     [Theory]
-    [InlineData("cleanup-wrong", "owned-untitled-part-close", 30_000)]
+    [InlineData("cleanup-wrong", "owned-untitled-part-close", 120_000)]
     [InlineData("assembly-cleanup-wrong", "live-assembly-edit-cleanup", 60_000)]
     public async Task Cleanup_dispatches_with_its_route_budget_and_rejects_incomplete_evidence(
         string mode, string route, int computeMs)

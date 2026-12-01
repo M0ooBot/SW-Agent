@@ -1275,7 +1275,9 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                             ? timeoutMinutes.GetInt32()
                             : 10
                         : running.Split?.TimeoutMinutes ?? running.Package?.TimeoutMinutes ?? running.PackagedExport?.TimeoutMinutes);
-                    var deadlines = running.Capture is not null
+                    // An owned document requires capturing, reopening and verifying its native copy before close.
+                    // The worker also uses this bounded compute deadline for the input hold.
+                    var deadlines = running.Capture is not null || running.CleanupPlan is { AssemblyEditEvidence: null }
                         ? new JobDeadlines(120_000, ToolDispatcher.ReadToolDeadlines.OpenMs)
                         // Measured native assembly cleanup needed 24 s before its first deletion was permitted.
                         // Its worker uses the same bounded deadline for the input hold.
