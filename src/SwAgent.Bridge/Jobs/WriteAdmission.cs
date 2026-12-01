@@ -1122,6 +1122,8 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
             if (!check.Ok)
                 return Finish(running, ChangeStage.Preflight,
                     AgentRefusedCapability(running, check) ?? LegacyPreflightDiagnostic(running, check));
+            if (check.Has("truncated"))
+                return Finish(running, ChangeStage.Preflight, ToolResult.Failure(ErrorCode.PreflightFailed, CutPreflight(check)));
             if (running.Job.Request.Tool == DocumentWriteInspection.Tool)
                 return Finish(running, ChangeStage.Preflight, ToolResult.Failure(ErrorCode.PreflightFailed,
                     "The document inspection returned without a supported write route."));
@@ -2934,8 +2936,10 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
 
     private static ToolResult Cancelled() => ToolResult.Failure(ErrorCode.Cancelled, "The owner cancelled before the export ran.");
 
+    // A change's preflight, act and recovery results are its evidence: the bridge reads them whole (issue #18). The client sees
+    // only the report built from them, capped where it is answered.
     private Job SubmitChangeJob(string id, string stage, JobRequest request) =>
-        slot.Scheduler.Submit(request, job => changes.TrackQueueJob(id, slot.Id, stage, job));
+        slot.Scheduler.Submit(request with { ResultReader = JobResultReader.Bridge }, job => changes.TrackQueueJob(id, slot.Id, stage, job));
 
     private static async Task<ToolResult> JobResultAsync(Job job)
     {

@@ -14,7 +14,8 @@ namespace SwAgent.Bridge.Tools;
 /// <c>results\&lt;jobId&gt;.json</c>, <c>db_entry</c>'s entry file), else
 /// <c>&lt;data root&gt;\results\&lt;id&gt;.json</c> written here. A result with nothing to cut is reduced to
 /// its summary and the path. Text results are cut at markdown boundaries by their tools
-/// (<see cref="ResultText"/>) and arrive here within the cap. Failures are never cut.
+/// (<see cref="ResultText"/>) and arrive here within the cap. A failure's error is never cut: a failure over the cap leaves out
+/// its other fields, largest first (the evidence a write report carries, such as a worker receipt), until it fits.
 /// </summary>
 /// <param name="resultsDir">The data root's <c>results</c> folder.</param>
 /// <param name="drives">Mapped-drive answers for rendering the path for WSL callers; null treats every drive as fixed.</param>
@@ -34,8 +35,10 @@ internal sealed class ResultCut(string resultsDir, IPathSystem? drives, int capC
         ArgumentNullException.ThrowIfNull(caller);
         var cap = Math.Min(maxCharacters ?? capCharacters, capCharacters);
         var whole = result.ToJsonString();
-        if (!result.Ok || whole.Length <= cap)
+        if (whole.Length <= cap)
             return result;
+        if (!result.Ok)
+            return CutFailure(result, whole, fileName, caller, cap);
 
         if (result.FitText is { } fitText)
         {
@@ -92,6 +95,41 @@ internal sealed class ResultCut(string resultsDir, IPathSystem? drives, int capC
             ?? Fit(summary, note, withObservation, fullPath, cap)
             ?? Fit(summary, note, [.. fields.Where(field => field.Key == "contributable")], fullPath, cap, lastResort: true)!;
         return clipped.WithOriginalCharacters(originalCharacters);
+    }
+
+    // The failure with its largest fields left out until it fits. The error and summary stay whole, so a failure whose error alone
+    // is over the cap is sent over it, as is one with nothing else to leave out.
+    private ToolResult CutFailure(ToolResult result, string whole, string fileName, CallerInfo caller, int cap)
+    {
+        var body = result.ToJson();
+        var optional = body.Where(field => field.Key is not ("ok" or "summary" or "error" or "truncated" or "fullResultPath"))
+            .Select(field => (field.Key, Length: field.Value?.ToJsonString(ToolResult.WireOptions).Length ?? 4))
+            .OrderByDescending(field => field.Length).Select(field => field.Key).ToArray();
+        if (optional.Length == 0)
+            return result;
+
+        var summary = body["summary"]!.GetValue<string>();
+        var fullPath = body["fullResultPath"]?.GetValue<string>() ?? WriteWhole(whole, fileName, caller);
+        var cut = body;
+        for (var leftOut = 1; leftOut <= optional.Length; leftOut++)
+        {
+            cut = (JsonObject)body.DeepClone();
+            foreach (var key in optional[..leftOut])
+                cut.Remove(key);
+            cut.Remove("truncated");
+            cut.Remove("fullResultPath");
+            var note = string.Create(CultureInfo.InvariantCulture,
+                $" The result is {whole.Length} characters, over the {cap}-character cap: {string.Join(", ", optional[..leftOut])} {(leftOut == 1 ? "is" : "are")} left out; the whole result is at fullResultPath.");
+            cut["summary"] = summary + (fullPath is null
+                ? note.Replace("the whole result is at fullResultPath", "the whole result could not be saved", StringComparison.Ordinal)
+                : note);
+            cut["truncated"] = true;
+            if (fullPath is not null)
+                cut["fullResultPath"] = fullPath;
+            if (cut.ToJsonString(ToolResult.WireOptions).Length <= cap)
+                break;
+        }
+        return ToolResult.FromPersisted(cut, result.Error).WithOriginalCharacters(result.OriginalCharacters ?? whole.Length);
     }
 
     // The summary and note with these fields, the summary shortened when it alone breaks the cap. Null when even the

@@ -1,7 +1,10 @@
 using System.Buffers.Binary;
 using System.IO.Pipes;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Jobs;
+using SwAgent.Core.Paths;
 using Xunit;
 
 namespace SwAgent.Core.Tests.Ipc;
@@ -41,6 +44,39 @@ public sealed class FramedChannelTests
         var json = """{"type":"shutdown"}"""u8.ToArray();
         Assert.Equal(json.Length, BinaryPrimitives.ReadInt32LittleEndian(bytes));
         Assert.Equal(json, bytes[4..]);
+    }
+
+    // Issue #18: a negotiated write echoes its code in the preflight plan and carries it again in the approved act. The longest
+    // code, in a character that escapes to six bytes, still travels in one worker frame, both ways.
+    [Fact]
+    public async Task A_write_plan_with_the_longest_worst_escaping_code_fits_a_frame()
+    {
+        var code = new string((char)1, VerifiedScriptRequest.MaxCodeLength);
+        var request = new AgentWriteRequest(new InstanceRef(42, DateTimeOffset.UnixEpoch.AddDays(1)), code, "edits-open-document", [], null,
+            new JsonObject(), "part", null, "agent-managed", new string('<', 4096), "generation");
+        var plan = new AgentWritePlan(request, AgentWritePlan.CreatePart, "34.1.1", false, "retain-artifacts", null, null, null,
+            new JsonObject { ["evidence"] = new string('"', 65_536) });
+        var preflight = ResultMessage.Success(JobId.New(), JsonSerializer.SerializeToElement(
+            new JsonObject { [AgentWriteActRequest.ApprovalField] = plan.ToJson() }), new JobTiming(0, 1, 1, 2));
+        var act = new AgentWriteActRequest("c_" + new string('0', 26), "session", Guid.NewGuid().ToString("N"), plan.ComputeHash(), plan);
+        var run = new RunMessage(JobId.New(), JobKind.Tool, act.ToPayload(), CallerInfo.Windows, new JobDeadlines(60_000, 600_000),
+            AgentWriteActRequest.Tool);
+
+        using var buffer = new MemoryStream();
+        await using (var writer = new FramedChannel(buffer, leaveOpen: true))
+        {
+            await writer.SendAsync(preflight, Ct);
+            await writer.SendAsync(run, Ct);
+        }
+        Assert.InRange(buffer.Length, 2L * 6 * VerifiedScriptRequest.MaxCodeLength, FramedChannel.MaxFrameBytes / 16);
+
+        buffer.Position = 0;
+        await using var reader = new FramedChannel(buffer, leaveOpen: true);
+        var received = Assert.IsType<ResultMessage>(await reader.ReceiveAsync(Ct));
+        var echoed = JsonNode.Parse(received.Value!.Value.GetRawText())![AgentWriteActRequest.ApprovalField]!;
+        Assert.Equal(code, AgentWritePlan.Parse(echoed).Request.Code);
+        var dispatched = Assert.IsType<RunMessage>(await reader.ReceiveAsync(Ct));
+        Assert.Equal(code, AgentWriteActRequest.Parse(dispatched.Payload).Plan.Request.Code);
     }
 
     [Fact]

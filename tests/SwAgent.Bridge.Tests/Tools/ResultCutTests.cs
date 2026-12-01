@@ -116,9 +116,43 @@ public sealed class ResultCutTests : IDisposable
     }
 
     [Fact]
-    public void Failures_are_never_cut()
+    public void A_failure_error_is_never_cut()
     {
         var failure = ToolResult.Failure(ErrorCode.QueryFailed, new string('z', 30_000));
         Assert.Same(failure, Cut().Apply(failure, "j_f", CallerInfo.Windows));
+        Assert.False(File.Exists(Path.Combine(ResultsDir, "j_f.json")));
+    }
+
+    [Fact]
+    public void A_failure_within_the_cap_is_sent_whole()
+    {
+        var failure = ToolResult.Failure(ErrorCode.VerifyIncomplete, "Not verified.").WithField("observation", new JsonObject { ["a"] = 1 });
+        Assert.Same(failure, Cut().Apply(failure, "j_small", CallerInfo.Windows));
+    }
+
+    // Issue #18: write reports carry whole worker evidence; a failure that embeds it is capped where the client receives it.
+    [Fact]
+    public void A_failure_over_the_cap_keeps_its_error_and_actionable_fields_and_leaves_out_the_largest_evidence()
+    {
+        var diagnostic = new JsonObject { ["kind"] = "verification", ["nextStep"] = "Poll sw_change." };
+        var failure = ToolResult.Failure(ErrorCode.VerifyIncomplete, "The worker did not return verified evidence.")
+            .WithField("observation", new JsonObject { ["result"] = new string('o', 30_000) })
+            .WithField("interruption", new JsonObject { ["log"] = new string('i', 15_000) })
+            .WithField("diagnostic", diagnostic)
+            .WithField("changeId", "c_1");
+        var cut = Cut().Apply(failure, "j_failure", CallerInfo.Windows);
+        var json = cut.ToJson();
+        var text = cut.ToJsonString();
+        Assert.False(cut.Ok);
+        Assert.True(text.Length <= ResultText.MaxResultChars, $"{text.Length} characters");
+        Assert.True(JsonNode.DeepEquals(failure.ToJson()["error"], json["error"]));
+        Assert.True(JsonNode.DeepEquals(diagnostic, json["diagnostic"]));
+        Assert.Equal("c_1", json["changeId"]!.GetValue<string>());
+        Assert.False(json.ContainsKey("observation"));
+        Assert.True(json.ContainsKey("interruption"), "only what must go is left out");
+        Assert.True(json["truncated"]!.GetValue<bool>());
+        Assert.Contains("observation is left out", json["summary"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.Equal(failure.ToJsonString().Length, cut.OriginalCharacters);
+        Assert.Equal(failure.ToJsonString(), File.ReadAllText(json["fullResultPath"]!.GetValue<string>()));
     }
 }

@@ -354,7 +354,10 @@ inside fenced code do not count; a boundary counts only if it keeps at least hal
 else the text is cut at the allowance without splitting a surrogate pair), with `truncated: true`
 and `fullResultPath` naming a file that holds the whole text: for `db_entry`, the entry's own file
 in the package, rendered for the caller (no copy is written). A failure carries a one-line `summary`
-too. Paths are `SwPath` values rendered in the caller's style (D§9). A SolidWorks document path on
+too; its `error` is never cut, and a failure over the cap leaves out its largest other fields (the
+worker evidence a write report carries) until it fits, with `truncated: true` and `fullResultPath`.
+The cap applies where a client receives a result (an MCP answer, a service reply); a job result the
+bridge reads itself, such as a write's preflight plan or act receipt, is kept whole (issue #18). Paths are `SwPath` values rendered in the caller's style (D§9). A SolidWorks document path on
 the WSL filesystem (`\\wsl.localhost\…` or `\\wsl$\…`, including a WSL caller's `/home/…`) is
 refused with `invalid_argument` naming the path and advising a Windows drive, before anything is
 opened, by `Kit`'s path resolution (§8.1), so `sw_query` gets the same refusal (D§9, spike 8; part

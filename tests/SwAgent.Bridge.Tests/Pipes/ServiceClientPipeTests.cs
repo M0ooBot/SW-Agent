@@ -174,6 +174,44 @@ public sealed class ServiceClientPipeTests
         }
     }
 
+    // Issue #18: the bridge verifies a capture receipt whole, so one over the result cap verifies; the app reads the outcome
+    // capped like any other result, with the whole report in the service job's results file.
+    [Fact]
+    public async Task A_verified_capture_receipt_over_the_result_cap_reaches_the_app_capped_with_its_whole_report()
+    {
+        var presenter = new ServiceExportApproval();
+        await using var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup
+        {
+            InstallPackage = false,
+            WorkerArgs = ["--fake-attached", "4242", "--fake-revision", "34.1.1", "--fake-study-capture", "large"],
+            WriteApprovalPresenter = presenter,
+        });
+        await WaitForWriteWorker(bridge);
+        var registration = Registration() with { Operations = [ServiceProtocol.CaptureStudy] };
+        await using var service = await ConnectAsync(bridge, registration);
+        var submitted = await RequestAsync(service, new ServiceSubmitMessage("capture-large", ServiceProtocol.CaptureStudy,
+            JsonSerializer.SerializeToElement(new { source = @"C:\Work\master.sldasm", runFolder = @"C:\Work\run" }),
+            "agent-session", "study-001"), Ct);
+        var jobId = JobId.Parse(submitted.GetProperty("id").GetString()!);
+        var changeId = submitted.GetProperty("changeId").GetString()!;
+        using var limit = Deadline(Ct);
+        _ = await presenter.Shown.Task.WaitAsync(limit.Token);
+        presenter.Response.SetResult(true);
+
+        var outcome = await ServiceOutcome(service, jobId, limit.Token);
+        Assert.True(outcome.GetProperty("ok").GetBoolean(), outcome.GetRawText());
+        Assert.Equal("ok", outcome.GetProperty("outcome").GetString());
+        Assert.Equal(changeId, outcome.GetProperty("changeId").GetString());
+        Assert.True(outcome.GetRawText().Length <= ResultText.MaxResultChars, $"{outcome.GetRawText().Length} characters");
+        Assert.True(outcome.GetProperty("truncated").GetBoolean());
+        var path = outcome.GetProperty("fullResultPath").GetString()!;
+        Assert.Equal(bridge.DataRoot.ResultPath(jobId), path, ignoreCase: true);
+        using var whole = JsonDocument.Parse(await File.ReadAllTextAsync(path, Ct));
+        Assert.Equal(30_000, whole.RootElement.GetProperty("workerLog").GetString()!.Length);
+        Assert.Equal(@"C:\Work\run\capture.json", whole.RootElement.GetProperty("manifest").GetString());
+        Assert.Equal(30_000, bridge.Host.Changes.Find(changeId)!.Report!["workerLog"]!.GetValue<string>().Length);
+    }
+
     [Theory]
     [InlineData("ok", "ok")]
     [InlineData("published", "ok")]

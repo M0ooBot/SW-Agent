@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -39,10 +40,14 @@ internal sealed partial class WriteAdmission
         public AgentCapabilityRefusal Refusal { get; } = refusal;
     }
 
+    // Why a preflight result is incomplete when it was cut (checked before any route prepares its plan). The bridge reads
+    // preflight results whole (issue #18), so only the worker's own cut of a long list can do this.
+    private static string CutPreflight(ToolResult check) => string.Create(CultureInfo.InvariantCulture,
+        $"The preflight result was cut at the {ResultText.MaxResultChars:N0}-character result cap{(check.OriginalCharacters is { } characters ? $" from {characters:N0} characters" : "")}, so the write plan it carries is incomplete. No write was started.");
+
     private PreparedWrite PrepareAgentWrite(RunningWrite running, AgentWriteRequest request, JsonObject observed)
     {
-        if ((observed[AgentWriteActRequest.ApprovalField] ?? observed["value"]?[AgentWriteActRequest.ApprovalField]) is not JsonObject planNode ||
-            observed["truncated"] is not null)
+        if ((observed[AgentWriteActRequest.ApprovalField] ?? observed["value"]?[AgentWriteActRequest.ApprovalField]) is not JsonObject planNode)
             throw new ArgumentException("Preflight did not provide the complete write plan.");
         var plan = AgentWritePlan.Parse(planNode);
         if (!JsonElement.DeepEquals(request.ToPayload(), plan.Request.ToPayload()) || plan.Revision != running.Revision)

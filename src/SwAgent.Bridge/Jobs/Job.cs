@@ -94,9 +94,27 @@ internal sealed record DurableJobAttribution(string? ChangeId, string PublicTool
 /// <param name="Service">The registered service initiating the job, when present.</param>
 /// <param name="Durable">The public change that owns this worker job.</param>
 /// <param name="Origin">The owning session's display client and caller kind, when known: named to other clients this job holds up.</param>
+/// <param name="ResultReader">Who reads the result: the scheduler applies the client result cap only to a result a client reads.</param>
 internal sealed record JobRequest(string SessionId, string Tool, JobKind Kind, JsonElement Payload, CallerInfo Caller, JobDeadlines Deadlines,
     ReadWriteOverlap? WriteOverlap = null, ServiceJobAttribution? Service = null, DurableJobAttribution? Durable = null,
-    JobOrigin? Origin = null);
+    JobOrigin? Origin = null, JobResultReader ResultReader = JobResultReader.Client);
+
+/// <summary>
+/// Who reads a job's result. The 20,000-character result cap (DESIGN.md §10.1) is a presentation limit for what a client sees;
+/// it must never cut protocol data the bridge reads itself (issue #18).
+/// </summary>
+internal enum JobResultReader
+{
+    /// <summary>A client: the scheduler cuts the result to the cap as the job finishes.</summary>
+    Client,
+
+    /// <summary>
+    /// The bridge: a job whose result is the bridge's own evidence, such as a write's private preflight, act and recovery jobs,
+    /// a study variant's act and the study slot's inventory check. The result is kept whole; whatever the bridge passes on to a
+    /// client is capped where the client receives it.
+    /// </summary>
+    Bridge,
+}
 
 /// <summary>Who a job works for, as other clients may see it.</summary>
 /// <param name="Agent">The owning session's display client.</param>

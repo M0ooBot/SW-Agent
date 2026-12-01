@@ -144,7 +144,7 @@ internal sealed class BridgeHost : IAsyncDisposable
             KnowledgeState = () => Knowledge.Status,
         });
         var mcp = new McpSessionHost(config.Catalog, dispatcher, versions.Bridge);
-        var serviceClients = new ServicePipeSession(serviceLedger, UserSlot.Scheduler, Changes, Writes, StudyVariants, _log,
+        var serviceClients = new ServicePipeSession(serviceLedger, UserSlot.Scheduler, Changes, Writes, StudyVariants, cut, _log,
             static () => { }, Observations, config.Time, _updateAdmission);
 
         // status.json follows the user slot, its running job and the sessions (SPEC/02 §12.2).

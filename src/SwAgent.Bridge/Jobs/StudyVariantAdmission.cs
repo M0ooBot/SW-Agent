@@ -239,7 +239,8 @@ internal sealed class StudyVariantAdmission(ChangeHistory changes, ChangeHistory
         cancel.ThrowIfCancellationRequested();
         var timings = new JobDeadlines((int)deadline.TotalMilliseconds, ToolDispatcher.ReadToolDeadlines.OpenMs);
         var job = slot.Scheduler.Submit(new JobRequest(owner.SessionId, tool, JobKind.Tool, payload, CallerInfo.Windows,
-            timings, Service: owner.Service, Durable: new(changeId, ServiceProtocol.RebuildStudyVariant)), id, onCompleted: null,
+            timings, Service: owner.Service, Durable: new(changeId, ServiceProtocol.RebuildStudyVariant), ResultReader: JobResultReader.Bridge),
+            id, onCompleted: null,
             beforeEnqueue: queued => changes.TrackQueueJob(changeId, slot.Id, "act", queued));
         using var stop = cancel.Register(() => slot.Scheduler.CancelService(id));
         var verificationRecorded = false;

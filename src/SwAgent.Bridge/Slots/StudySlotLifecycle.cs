@@ -250,7 +250,7 @@ internal sealed class StudySlotLifecycle : IAsyncDisposable
     private static async Task RequireEmptyAsync(InstanceSlot slot, CancellationToken cancellationToken)
     {
         var job = slot.Scheduler.Submit(new JobRequest(InventorySession, "sw_query", JobKind.Query, InventoryQuery,
-            CallerInfo.Windows, new JobDeadlines(10_000, 10_000)));
+            CallerInfo.Windows, new JobDeadlines(10_000, 10_000), ResultReader: JobResultReader.Bridge));
         while (!job.IsDone)
         {
             var changed = job.ChangedAsync();

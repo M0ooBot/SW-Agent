@@ -14,8 +14,9 @@ using SwAgent.Core.Paths;
 namespace SwAgent.Bridge.Mcp;
 
 /// <summary>Serves only the CAD operations negotiated for the app connection.</summary>
+/// <remarks>A job's outcome is a result the app reads: it gets the result cap at the reply, as an MCP answer does (issue #18).</remarks>
 internal sealed class ServicePipeSession(ClientJobLedger ledger, JobScheduler scheduler, ChangeHistory changes,
-    WriteAdmission writes, StudyVariantAdmission studyVariants, IBridgeLog log, Action called, BridgeObservations? observations = null,
+    WriteAdmission writes, StudyVariantAdmission studyVariants, ResultCut cut, IBridgeLog log, Action called, BridgeObservations? observations = null,
     TimeProvider? time = null, UpdateAdmission? updateAdmission = null)
 {
     private static readonly JsonElement OpenDocumentsQuery = JsonElement.Parse("""{"code":"OpenDocuments()"}""");
@@ -241,7 +242,7 @@ internal sealed class ServicePipeSession(ClientJobLedger ledger, JobScheduler sc
         throw new ArgumentException($"{request.Operation} requires a nonempty {name} string of at most {limit} characters.");
     }
 
-    private static ToolResult Receipt(ClientJobReceipt job)
+    private ToolResult Receipt(ClientJobReceipt job)
     {
         var request = job.Request;
         var result = ToolResult.Success("Service job recorded.",
@@ -255,7 +256,7 @@ internal sealed class ServicePipeSession(ClientJobLedger ledger, JobScheduler sc
             ("initiatingSessionId", request.InitiatingSessionId),
             ("studyId", request.StudyId),
             ("progress", job.Progress),
-            ("outcome", job.Outcome?.ToJson()));
+            ("outcome", job.Outcome is { } outcome ? cut.Apply(outcome, job.Id.Value, CallerInfo.Windows).ToJson() : null));
         var queueReceipt = job.QueueReceipt ?? job.Outcome?.ToJson()[QueueJobReceipt.Field]?.DeepClone().AsObject();
         return queueReceipt is null ? result : result.WithField(QueueJobReceipt.Field, queueReceipt);
     }

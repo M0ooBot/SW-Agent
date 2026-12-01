@@ -48,6 +48,28 @@ public sealed class JobSchedulerTests : IDisposable
         Assert.False(result.ContainsKey("fullResultPath"));
     }
 
+    // Issue #18: the client result cap must not cut protocol data the bridge reads itself, such as a write plan.
+    [Fact]
+    public async Task Only_a_result_a_client_reads_is_cut_to_the_result_cap()
+    {
+        using var scheduler = Scheduler();
+        var value = JsonSerializer.SerializeToElement(new { agentWritePlan = new { code = new string('"', 20_000) } });
+        var bridgeJob = scheduler.Submit(Request(tool: AgentWriteRequest.Tool) with { ResultReader = JobResultReader.Bridge });
+        await FakeWorkers.Until(() => _port.Sent.Count == 1, TimeSpan.FromSeconds(5), "the private job's dispatch");
+        _port.Result(ResultMessage.Success(bridgeJob.Id, value, new JobTiming(0, 10, 1, 12)));
+        var clientJob = scheduler.Submit(Request(tool: AgentWriteRequest.Tool));
+        await FakeWorkers.Until(() => _port.Sent.Count == 2, TimeSpan.FromSeconds(5), "the client job's dispatch");
+        _port.Result(ResultMessage.Success(clientJob.Id, value, new JobTiming(0, 10, 1, 12)));
+
+        var whole = bridgeJob.Result!.ToJson();
+        Assert.False(whole.ContainsKey("truncated"));
+        Assert.Equal(20_000, whole["agentWritePlan"]!["code"]!.GetValue<string>().Length);
+        var cut = clientJob.Result!;
+        Assert.True(cut.ToJsonString().Length <= ResultText.MaxResultChars);
+        Assert.True(cut.ToJson()["truncated"]!.GetValue<bool>());
+        Assert.False(File.Exists(Path.Combine(_temp.Path, "results", bridgeJob.Id.Value + ".json")));
+    }
+
     [Fact]
     public async Task Read_only_handoff_is_announced_once_per_affected_document()
     {
