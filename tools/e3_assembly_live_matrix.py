@@ -13,7 +13,8 @@ CASES = (
     "whole-left-mate", "cleanup-altered", "busy", "unprotected",
 )
 
-OCCURRENCE_CASES = ("suppressed", "lightweight", "virtual")
+VIRTUAL_CASES = ("virtual", "virtual-saved")
+OCCURRENCE_CASES = ("suppressed", "lightweight", *VIRTUAL_CASES)
 STAGED_CASES = ("busy", "unprotected", *OCCURRENCE_CASES)
 
 FRONT = '"Front Plane"'
@@ -243,7 +244,18 @@ var occurrence = Rebind(Convert.ToBase64String(original));
 object ReadOccurrence()
 {
     var model = occurrence.GetModelDoc2() as ModelDoc2;
+    object? geometry = null;
+    if (ctx.Params.GetString("fixtureGeometry") == "yes" && model != null)
+    {
+        if (model is not PartDoc part ||
+            part.GetBodies2((int)swBodyType_e.swSolidBody, false) is not object[] { Length: 1 } bodies ||
+            bodies[0] is not Body2 body || body.GetBodyBox() is not double[] { Length: 6 } box ||
+            box.Any(value => !double.IsFinite(value)))
+            throw new InvalidOperationException("The saved embedded body cannot be measured.");
+        geometry = new[] { new { faces = body.GetFaceCount(), edges = body.GetEdgeCount(), box } };
+    }
     return new {
+        geometry, childDirty = model?.GetSaveFlag(),
         name = occurrence.Name2, path = occurrence.GetPathName(), configuration = occurrence.ReferencedConfiguration,
         suppression = occurrence.GetSuppression2(), @virtual = occurrence.IsVirtual, @fixed = occurrence.IsFixed(),
         loaded = model != null, transform = occurrence.Transform2?.ArrayData as double[],
@@ -253,14 +265,23 @@ object ReadOccurrence()
 """
 
 
+def same_fixture_geometry(left, right):
+    if left is None or right is None:
+        return left is right
+    return (len(left) == len(right) == 1 and left[0]["faces"] == right[0]["faces"] > 0
+            and left[0]["edges"] == right[0]["edges"] > 0
+            and len(left[0]["box"]) == len(right[0]["box"]) == 6
+            and delta(left[0]["box"], right[0]["box"]) <= 1e-8)
+
+
 def validate_occurrence_stage(ready, mode, exact_source):
     staged = ready.get("occurrence")
     if mode not in OCCURRENCE_CASES:
         return staged is None
     if not isinstance(staged, dict):
         return False
-    virtual = mode == "virtual"
-    states = {"suppressed": {0}, "lightweight": {1, 4}, "virtual": {2, 3}}
+    virtual = mode in VIRTUAL_CASES
+    states = {"suppressed": {0}, "lightweight": {1, 4}, "virtual": {2, 3}, "virtual-saved": {2, 3}}
     if (staged.get("virtual") is not virtual or staged.get("loaded") is not virtual or
             staged.get("suppression") not in states[mode] or
             not all(isinstance(staged.get(key), str) and staged[key] for key in
@@ -273,6 +294,9 @@ def validate_occurrence_stage(ready, mode, exact_source):
                 staged["externalPath"].casefold() == staged["path"].casefold() == exact_source.casefold() and
                 all(staged.get(key) is None for key in ("virtualDocument", "childPath", "childTitle")))
     child = staged.get("virtualDocument")
+    if mode == "virtual-saved" and (not isinstance(child, dict) or child.get("dirty") is not False or
+                                     child.get("visible") is not False or not staged.get("geometry")):
+        return False
     return (staged.get("externalPath") is None and isinstance(staged.get("childPath"), str) and
             isinstance(staged.get("childTitle"), str) and bool(staged["childTitle"]) and
             (child is None or isinstance(child, dict) and child.get("type") == 1 and
@@ -283,8 +307,9 @@ def run_occurrence_case(args, report, write, tool, require, no_tray, checkpoint)
     ready = report["fixtureReady"]
     staged = ready["occurrence"]
     case = args.matrix
-    is_virtual = case == "virtual"
-    expected_initial = {"suppressed": {0}, "lightweight": {1, 4}, "virtual": {2, 3}}[case]
+    is_virtual = case in VIRTUAL_CASES
+    clean_virtual = case == "virtual-saved"
+    expected_initial = {"suppressed": {0}, "lightweight": {1, 4}, "virtual": {2, 3}, "virtual-saved": {2, 3}}[case]
     require(staged["virtual"] is is_virtual and staged["loaded"] is is_virtual
             and staged["suppression"] in expected_initial and staged["configuration"]
             and staged["persistentReference"], staged)
@@ -299,11 +324,28 @@ def run_occurrence_case(args, report, write, tool, require, no_tray, checkpoint)
     before_bystanders = report["bystandersBeforeOccurrence"] = bystanders()
     assembly_before = tool("sw_describe_document", target=ready["target"])
     require(assembly_before.get("ok") and assembly_before["type"] == 2, assembly_before)
-    params = {"fixtureOccurrence": staged["name"], "fixtureNativeToken": staged["persistentReference"]}
+    params = {"fixtureOccurrence": staged["name"], "fixtureNativeToken": staged["persistentReference"],
+              "fixtureGeometry": "yes" if clean_virtual else "no"}
+    document_fields = ("documentRef", "path", "title", "configuration", "dirty", "stamp", "type", "visible")
     final_native = staged
     observed = write("describeOccurrenceWithoutLoading", OCCURRENCE_SNIPPET + "ctx.SetResult(ReadOccurrence());",
                      expectNoNetChange=True, **params)
-    if args.expect_occurrence_refusal:
+    if args.cam_mode == "active":
+        error = observed.get("error", {})
+        require(not observed.get("ok") and observed.get("actDispatched") is False
+                and error.get("code") == "preflight_failed"
+                and "SOLIDWORKS CAM module loaded" in error.get("message", "")
+                and "prompt to discard CAM data" in error.get("message", "")
+                and not any(finding.get("kind") == "checkpointRetained" for finding in observed.get("findings", [])), observed)
+        no_tray(observed)
+        backup = Path(report["dataRoot"]) / "backups" / observed["changeId"]
+        require(not backup.exists(), observed)
+        require(tool("sw_describe_document", target=ready["target"])["stamp"] == assembly_before["stamp"], observed)
+        bridge_logs = tuple((Path(report["dataRoot"]) / "logs").glob("bridge-*.log"))
+        require(bridge_logs and all("SOLIDWORKS CAM Warning" not in log.read_text(encoding="utf-8", errors="replace")
+                                    for log in bridge_logs), bridge_logs)
+        report["camGuardWitness"] = {"actDispatched": False, "checkpointCreated": False, "camWarningObserved": False}
+    elif args.expect_occurrence_refusal:
         error = observed.get("error", {})
         require(not observed.get("ok") and not observed.get("actDispatched", False)
                 and error.get("code") == "preflight_failed"
@@ -313,8 +355,7 @@ def run_occurrence_case(args, report, write, tool, require, no_tray, checkpoint)
     else:
         require(observed.get("ok") and observed.get("actDispatched"), observed)
         no_tray(observed)
-        checkpoint(observed, {"document": {key: assembly_before[key] for key in
-                   ("documentRef", "path", "title", "configuration", "dirty", "stamp", "type", "visible")}})
+        checkpoint(observed, {"document": {key: assembly_before[key] for key in document_fields}})
         native = observed["result"]
         keys = ("name", "path", "configuration", "suppression", "virtual", "loaded", "fixed", "childPath", "childTitle")
 
@@ -332,6 +373,8 @@ def run_occurrence_case(args, report, write, tool, require, no_tray, checkpoint)
         require(all(native[key] == staged[key] for key in keys)
                 and same_frame(native.get("transform"), staged.get("transform"))
                 and observed["changed"]["components"] == [] and not observed.get("moved"), observed)
+        if clean_virtual:
+            require(native["childDirty"] is False and same_fixture_geometry(staged["geometry"], native["geometry"]), observed)
         descriptor, = [item for item in observed["occurrences"] if item["name"] == staged["name"]]
         require(describes(descriptor, native), descriptor)
         identities = [descriptor["identity"]]
@@ -340,18 +383,29 @@ def run_occurrence_case(args, report, write, tool, require, no_tray, checkpoint)
             code = OCCURRENCE_SNIPPET + """
 var before = ReadOccurrence();
 int status = occurrence.SetSuppression2((int)swComponentSuppressionState_e.STATE);
+if (status != (int)swSuppressionError_e.swSuppressionChangeOk)
+    throw new InvalidOperationException($"The native suppression transition did not succeed ({status}).");
 occurrence = Rebind(Convert.ToBase64String(original));
 ctx.SetResult(new { before, after = ReadOccurrence(), status });
 """.replace("STATE", state)
+            document_before = tool("sw_describe_document", target=ready["target"])
+            require(document_before.get("ok"), document_before)
             reply = write(label, code, **params)
             require(reply.get("ok") and reply.get("actDispatched"), reply)
             no_tray(reply)
+            checkpoint(reply, {"document": {key: document_before[key] for key in document_fields}})
             native_state = reply["result"]
-            require(all(native_state["before"][key] == before[key] for key in keys)
+            require(native_state["status"] == 2 and all(native_state["before"][key] == before[key] for key in keys)
                     and same_frame(native_state["before"].get("transform"), before.get("transform"))
                     and native_state["after"]["suppression"] in allowed_suppression
                     and native_state["after"]["loaded"] is loaded
                     and native_state["after"]["virtual"] is is_virtual, reply)
+            if clean_virtual:
+                require(all(
+                    sample["childDirty"] is (False if sample["loaded"] else None)
+                    and same_fixture_geometry(sample["geometry"], staged["geometry"] if sample["loaded"] else None)
+                    for sample in (native_state["before"], native_state["after"])
+                ), reply)
             if not is_virtual and loaded:
                 require(native_state["after"]["childPath"].casefold() == staged["externalPath"].casefold(), reply)
             changed, = reply["changed"]["components"]
@@ -363,11 +417,13 @@ ctx.SetResult(new { before, after = ReadOccurrence(), status });
             identities.extend(item["identity"] for item in (changed["before"], changed["after"]))
             return native_state["after"]
 
-        if is_virtual:
+        if clean_virtual:
             suppressed = transition("suppressTrackedVirtualOccurrence", "swComponentSuppressed", native, {0}, False)
             final_native = transition("reloadTrackedVirtualOccurrence", "swComponentFullyResolved", suppressed, {2, 3}, True)
-        else:
+        elif not is_virtual:
             final_native = transition("resolveTrackedOccurrence", "swComponentFullyResolved", native, {2, 3}, True)
+        else:
+            final_native = native
         prefix = f'assembly-object:{assembly_before["documentRef"]}:component:'
         require(all(token.startswith(prefix) and len(token) > len(prefix) for token in identities), identities)
         tokens = ";".join(dict.fromkeys(token[len(prefix):] for token in identities))

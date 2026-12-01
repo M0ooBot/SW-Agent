@@ -10,7 +10,7 @@ from subprocess import Popen, check_output, run
 import sys
 from time import monotonic, sleep
 
-from e3_assembly_live_matrix import CASES, OCCURRENCE_CASES, STAGED_CASES, validate_occurrence_stage
+from e3_assembly_live_matrix import CASES, OCCURRENCE_CASES, STAGED_CASES, same_fixture_geometry, validate_occurrence_stage
 
 
 TOOLS = Path(__file__).resolve().parent
@@ -44,6 +44,8 @@ def qualify_case(args, case, family, hashes):
     launch = ["powershell.exe", "-NoProfile", "-File", windows(args.fixture_launcher),
               "-Year", args.year, "-FixturePath", windows(args.assembly), "-FixtureState", fixture_state,
               "-SpikeExe", windows(args.spike)]
+    if args.cam_mode != "default":
+        launch += ["-CamMode", args.cam_mode]
     if hashes is None:
         launch.append("-GenerateFixture")
     if case == "pilot":
@@ -63,7 +65,8 @@ def qualify_case(args, case, family, hashes):
         if match:
             fixture_root = RUNS / match[1]
             fixture_log = fixture_root / "stdout.jsonl"
-            ready = [item for item in read_events(fixture_log) if item.get("ev") == "qualificationFixture.ready"]
+            fixture_events = read_events(fixture_log)
+            ready = [item for item in fixture_events if item.get("ev") == "qualificationFixture.ready"]
             if len(ready) == 1:
                 break
         sleep(.35)
@@ -99,6 +102,17 @@ def qualify_case(args, case, family, hashes):
             expected_hashes[windows(source).casefold()] = sha256(source.read_bytes()).hexdigest()
         if {path.casefold(): digest.lower() for path, digest in ready["hashes"].items()} != expected_hashes:
             raise RuntimeError("The parked native fixture does not match the qualified saved family.")
+        if case == "virtual-saved":
+            saved = [item for item in fixture_events if item.get("ev") == "qualificationFixture.embeddedSaved"]
+            reopened = [item for item in fixture_events if item.get("ev") == "qualificationFixture.embeddedReopened"]
+            if (len(saved) != 1 or len(reopened) != 1 or
+                    not fixture_events.index(saved[0]) < fixture_events.index(reopened[0]) < fixture_events.index(ready) or
+                    any(item.get("pid") != pid or item.get("target") != ready["target"] for item in (*saved, *reopened)) or
+                    saved[0].get("hash", "").lower() != expected_hashes[ready["target"].casefold()] or
+                    saved[0]["beforeSave"]["virtualDocument"]["dirty"] is not True or
+                    not same_fixture_geometry(saved[0]["beforeSave"]["geometry"], ready["occurrence"]["geometry"]) or
+                    reopened[0].get("witness") != ready["occurrence"]):
+                raise RuntimeError(f"The generated embedded part lacks an exact save and clean reopen witness. See {fixture_log}.")
         command = [sys.executable, str(TOOLS / "e3-assembly-live-edit.py"), str(args.app), str(pid),
                    str(ready["utcStartTicks"]), str(result), "--revision", REVISIONS[args.year],
                    "--assembly", str(args.assembly), "--approval-helper", str(args.approval_helper),
@@ -110,6 +124,8 @@ def qualify_case(args, case, family, hashes):
             command.append("--allow-unavailable-input-desktop")
         if args.expect_occurrence_refusal:
             command.append("--expect-occurrence-refusal")
+        if args.cam_mode != "default":
+            command += ["--cam-mode", args.cam_mode]
         with (args.output / f"{case}.client.txt").open("x", encoding="utf-8") as client_log:
             completed = run(command, stdout=client_log, stderr=client_log, check=False)
     finally:
@@ -136,6 +152,13 @@ def qualify_case(args, case, family, hashes):
                 len(final_stage) != 1 or final_stage[0].get("fixtureState") != fixture_state or
                 any(event.get("ev") in ("run.failed", "run.cancelled", "start.abandoned", "stop.forcedKill") for event in evidence)):
             raise RuntimeError(f"Owned cleanup requires closed documents and a verified exit. See {fixture_log}.")
+        if args.cam_mode != "default":
+            cam = ready["cam"]
+            startup_receipt = json.loads((fixture_root / "cam-startup.json").read_text(encoding="utf-8-sig"))
+            startup = cam["startup"]
+            after_cam = [event.get("witness") for event in evidence if event.get("ev") == "qualificationFixture.camBeforeExit"]
+            if after_cam != [cam] or startup_receipt["before"] != startup or startup_receipt["after"] != startup:
+                raise RuntimeError(f"CAM session or startup evidence differs after fixture retirement. See {fixture_log}.")
         print(f"{args.year} {case}: exact fixture PID {pid} disposed ({fixture_log})", flush=True)
 
     if completed.returncode != 0:
@@ -152,6 +175,10 @@ def qualify_case(args, case, family, hashes):
                 any(after[key] != observed[key] for key in fields) or
                 after["persistentReference"] != before["persistentReference"]):
             raise RuntimeError(f"The final native teardown witness disagrees with the installed client. See {fixture_log}.")
+        if case == "virtual-saved" and (after["virtualDocument"]["dirty"] is not False or
+                after["virtualDocument"]["visible"] is not False or observed["childDirty"] is not False or
+                not same_fixture_geometry(after["geometry"], observed["geometry"])):
+            raise RuntimeError(f"The clean embedded geometry changed before teardown. See {fixture_log}.")
         left, right = after.get("transform"), observed.get("transform")
         if (left is None) != (right is None) or left is not None and (
                 len(left) != 16 or len(right) != 16 or any(abs(a - b) > 1e-9 for a, b in zip(left, right, strict=True))):
@@ -173,6 +200,8 @@ def main():
     parser.add_argument("--disposable", action="store_true", required=True)
     parser.add_argument("--case", action="append", choices=("pilot", "settings", "whole-restore", *CASES, *OCCURRENCE_CASES),
                         help="One or more cases in order. Default is pilot then the full matrix.")
+    parser.add_argument("--cam-mode", choices=("default", "active"), default="default",
+                        help="Qualify lightweight behavior with the exact native CAM module observed.")
     parser.add_argument("--expect-occurrence-refusal", action="store_true",
                         help="Reproduce the current preflight refusal instead of expecting occurrence support.")
     args = parser.parse_args()
@@ -187,6 +216,10 @@ def main():
     if not args.fixture_launcher.is_file() or args.fixture_launcher.read_bytes() != (TOOLS / args.fixture_launcher.name).read_bytes():
         parser.error("The installed app must include a local copy of the reviewed fixture launcher.")
     cases = args.case or ("pilot", *CASES)
+    if "virtual-saved" in cases and (not args.generate or cases != ["virtual-saved"] or args.expect_occurrence_refusal):
+        parser.error("The saved virtual acceptance case requires --generate and an exclusive fresh native family.")
+    if args.cam_mode != "default" and (cases != ["lightweight"] or args.expect_occurrence_refusal):
+        parser.error("CAM qualification requires the explicit lightweight case and its own expectation.")
     if args.expect_occurrence_refusal and any(case not in OCCURRENCE_CASES for case in cases):
         parser.error("--expect-occurrence-refusal requires explicit occurrence --case values.")
     if len(set(cases)) != len(cases):

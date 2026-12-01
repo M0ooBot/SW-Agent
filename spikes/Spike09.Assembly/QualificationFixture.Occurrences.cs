@@ -8,13 +8,14 @@ internal static partial class QualificationFixture
 {
     private sealed record OccurrenceWitness(string Name, string Path, string Configuration, int Suppression,
         bool Virtual, bool Loaded, bool Fixed, double[]? Transform, string? ChildPath, string? ChildTitle,
-        string? ExternalPath, string FixtureSourcePath, byte[] PersistentReference, DocState? VirtualDocument);
+        string? ExternalPath, string FixtureSourcePath, byte[] PersistentReference, DocState? VirtualDocument, SolidBodyWitness[]? Geometry = null);
 
     private static OccurrenceWitness? StageOccurrence(ISldWorks app, ModelDoc2 model, AssemblyDoc assembly,
         SwSession session, string state, string runFolder, HashSet<string> family, StagingOwnership staging, ComScope com)
     {
-        if (state is not ("suppressed" or "lightweight" or "virtual"))
+        if (state is not ("suppressed" or "lightweight" or "virtual" or "virtual-saved"))
             return null;
+        var virtualPart = state is "virtual" or "virtual-saved";
         var fixtureSource = Path.Combine(runFolder, "X3Occurrence.SLDPRT");
         var before = Occurrences().ToDictionary(item => item.Name2, item => item.GetPathName(), StringComparer.Ordinal);
         if (File.Exists(fixtureSource) || Directory.Exists(fixtureSource))
@@ -56,7 +57,7 @@ internal static partial class QualificationFixture
         app.QuitDoc(title);
         Activate(app, model, com);
 
-        if (state == "virtual")
+        if (virtualPart)
         {
             if (!occurrence.MakeVirtual2(false))
                 throw new InvalidOperationException("Could not virtualize the single independent disposable occurrence.");
@@ -93,10 +94,10 @@ internal static partial class QualificationFixture
         var extension = com.Add(model.Extension);
         if (extension.GetPersistReference3(occurrence) is not byte[] { Length: > 0 } token)
             throw new InvalidOperationException("The staged occurrence has no persistent native identity.");
-        staging.Occurrence = ReadOccurrence(app, occurrence, state == "virtual" ? null : fixtureSource, fixtureSource, token, com);
+        staging.Occurrence = ReadOccurrence(app, occurrence, virtualPart ? null : fixtureSource, fixtureSource, token, com);
         var rebound = RebindOccurrence(assembly, extension, token, occurrence.Name2, com);
-        var witness = ReadOccurrence(app, rebound, state == "virtual" ? null : fixtureSource, fixtureSource, token, com);
-        if (witness.Loaded != (state == "virtual") || witness.Virtual != (state == "virtual") ||
+        var witness = ReadOccurrence(app, rebound, virtualPart ? null : fixtureSource, fixtureSource, token, com);
+        if (witness.Loaded != virtualPart || witness.Virtual != virtualPart ||
             witness.Configuration.Length == 0)
             throw new InvalidOperationException("The staged virtual or unloaded occurrence did not retain its native state.");
         return witness;
@@ -106,7 +107,7 @@ internal static partial class QualificationFixture
             .Select(item => com.Add((Component2)item)).ToArray();
     }
 
-    private static OccurrenceWitness ReadOccurrence(ISldWorks app, Component2 occurrence, string? externalPath, string fixtureSource, byte[] token, ComScope com)
+    private static OccurrenceWitness ReadOccurrence(ISldWorks app, Component2 occurrence, string? externalPath, string fixtureSource, byte[] token, ComScope com, bool includeGeometry = false)
     {
         var child = com.Add(occurrence.GetModelDoc2() as ModelDoc2); // This does not resolve a lightweight or suppressed component.
         DocState? virtualDocument = null;
@@ -125,7 +126,8 @@ internal static partial class QualificationFixture
             throw new InvalidOperationException("The staged occurrence transform is incomplete.");
         return new(occurrence.Name2, occurrence.GetPathName(), occurrence.ReferencedConfiguration,
             occurrence.GetSuppression2(), occurrence.IsVirtual, child is not null, occurrence.IsFixed(), frame,
-            child?.GetPathName(), child?.GetTitle(), externalPath, fixtureSource, token, virtualDocument);
+            child?.GetPathName(), child?.GetTitle(), externalPath, fixtureSource, token, virtualDocument,
+            includeGeometry && child is not null ? ReadSolidGeometry(child, com) : null);
     }
 
     private static bool HasExactStagedFamily(IReadOnlyList<DocState> documents, HashSet<string> family, OccurrenceWitness? occurrence) =>
@@ -148,7 +150,8 @@ internal static partial class QualificationFixture
         var occurrence = RebindOccurrence((AssemblyDoc)model, extension, staged.PersistentReference, staged.Name, com);
         if (occurrence.IsVirtual != staged.Virtual)
             throw new InvalidOperationException("The staged occurrence changed its external or virtual identity.");
-        var final = ReadOccurrence(app, occurrence, staged.ExternalPath, staged.FixtureSourcePath, staged.PersistentReference, com);
+        var final = ReadOccurrence(app, occurrence, staged.ExternalPath, staged.FixtureSourcePath, staged.PersistentReference, com,
+            includeGeometry: staged.Geometry is not null);
         var expandedFamily = family.ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (staged.ExternalPath is { } source)
         {

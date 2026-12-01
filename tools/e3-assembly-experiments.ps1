@@ -9,7 +9,8 @@ param(
     [ValidatePattern('^[1-9][0-9]*@[1-9][0-9]*$')][string]$RunBeside,
     [switch]$GenerateFixture,
     [switch]$DiagnoseMates,
-    [ValidateSet('clean','busy','unprotected','suppressed','lightweight','virtual')][string]$FixtureState = 'clean',
+    [ValidateSet('clean','busy','unprotected','suppressed','lightweight','virtual','virtual-saved')][string]$FixtureState = 'clean',
+    [ValidateSet('default','active')][string]$CamMode = 'default',
     [string]$SpikeExe = 'C:\SwAgentBuild\x3-assembly-spike-next\Spike09.Assembly\bin\Release\net10.0-windows\Spike09.Assembly.exe'
 )
 $ErrorActionPreference = 'Stop'
@@ -21,7 +22,13 @@ if ($CheckpointReceipt) {
 } elseif ($CheckpointReceiptSha256 -or $PreloadCheckpointParts) {
     throw '-CheckpointReceiptSha256 and -PreloadCheckpointParts require -CheckpointReceipt.'
 }
+if ($CamMode -ne 'default' -and ($FixtureState -ne 'lightweight' -or -not $FixturePath)) {
+    throw '-CamMode requires the lightweight disposable fixture.'
+}
 if ($FixtureState -ne 'clean' -and -not $FixturePath) { throw '-FixtureState requires -FixturePath.' }
+if ($FixtureState -eq 'virtual-saved' -and -not $GenerateFixture) {
+    throw 'The saved embedded mode requires a previously absent generated native family.'
+}
 if ($GenerateFixture -and -not $FixturePath) { throw '-GenerateFixture requires a new -FixturePath.' }
 if ($DiagnoseMates -and -not $FixturePath) { throw '-DiagnoseMates requires -FixturePath.' }
 if (-not $Cases) { $Cases = if ($Year -eq '2024') { '6' } else { '1,2,3,4,5,6,7' } }
@@ -107,6 +114,43 @@ public static class X3Dialogs {
 $receiptRoot = Join-Path 'C:\SwAgentBuild\x3-assembly-runs' "$Year-$([Guid]::NewGuid().ToString('N'))"
 $data = Join-Path $receiptRoot 'data'
 New-Item -ItemType Directory -Path $receiptRoot | Out-Null
+function Read-CamStartup {
+    $cam = [ordered]@{
+        sw2024 = '{CCAC6208-0E19-6455-2019-2024CEB541FA}'
+        sw2026 = '{CCAC6208-0E19-6455-2022-2026CEB541FA}'
+    }
+    $values = [ordered]@{}
+    $root = Get-Item -LiteralPath 'HKCU:\Software\SolidWorks\AddInsStartup'
+    try {
+        [string[]]$names = $root.GetSubKeyNames()
+        [Array]::Sort($names, [StringComparer]::OrdinalIgnoreCase)
+        $rows = foreach ($name in $names) {
+            $key = $root.OpenSubKey($name)
+            if (-not $key) { throw 'A startup entry vanished.' }
+            try {
+                $kind = $key.GetValueKind('')
+                $raw = $key.GetValue('', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+                if (($kind -eq 'DWord' -and $raw -is [int])) { $text = $raw.ToString([Globalization.CultureInfo]::InvariantCulture) }
+                elseif ($kind -eq 'String' -and $raw -is [string]) { $text = $raw }
+                else { throw 'An add-in startup value has an unexpected type.' }
+                foreach ($pair in $cam.GetEnumerator()) {
+                    if ($name -eq $pair.Value) {
+                        if ($kind -ne 'DWord' -or $raw -notin 0,1) { throw 'A CAM startup value is invalid.' }
+                        $values[$pair.Key] = $raw
+                    }
+                }
+                $name.ToUpperInvariant() + ':' + $kind + ':' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($text))
+            } finally { $key.Close() }
+        }
+    } finally { $root.Close() }
+    if ($values.Count -ne 2) { throw 'A CAM startup value is missing.' }
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        $values['fingerprint'] = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($rows -join "`n"))).Replace('-','').ToLowerInvariant()
+    } finally { $sha.Dispose() }
+    return $values
+}
+$camStartup = if ($CamMode -ne 'default') { Read-CamStartup }
 $oldRoot = $env:SWAGENT_SPIKES_ROOT
 $env:SWAGENT_SPIKES_ROOT = $data
 try {
@@ -121,6 +165,7 @@ try {
             throw "A dedicated disposable qualification fixture is required: $FixturePath"
         }
         if ($DiagnoseMates) { $options = @('--diagnose-mates') + $options }
+        if ($CamMode -ne 'default') { $options = @('--cam-mode',$CamMode) + $options }
         if ($FixtureState -ne 'clean') { $options = @('--fixture-state',$FixtureState) + $options }
         $fixtureMode = if ($GenerateFixture) { '--generate-qualification-fixture' } else { '--open-qualification-fixture' }
         $options = @($fixtureMode,$FixturePath) + $options
@@ -177,6 +222,15 @@ try {
     $driver.WaitForExit()
     $driverExit = $driver.ExitCode
     if ($null -eq $driverExit) { throw "The exact assembly spike exit code is unavailable. Receipts: $receiptRoot." }
+    if ($CamMode -ne 'default') {
+        $camStartupAfter = Read-CamStartup
+        if ($camStartup.sw2024 -ne $camStartupAfter.sw2024 -or $camStartup.sw2026 -ne $camStartupAfter.sw2026 -or
+            $camStartup.fingerprint -ne $camStartupAfter.fingerprint) {
+            throw "Persistent CAM startup values changed. Receipts: $receiptRoot."
+        }
+        @{ before = $camStartup; after = $camStartupAfter } | ConvertTo-Json -Compress |
+            Set-Content -LiteralPath (Join-Path $receiptRoot 'cam-startup.json')
+    }
     if ($driverExit -eq 0) {
         $events = @(Get-Content -LiteralPath (Join-Path $receiptRoot 'stdout.jsonl') | ForEach-Object { $_ | ConvertFrom-Json })
         $started = @($events | Where-Object ev -eq 'start.launched')

@@ -130,6 +130,14 @@ def qualify(args, report):
             "The native harness did not start the requested disposable generation.")
     mode = args.matrix if args.matrix in STAGED_CASES else "clean"
     occurrence = ready.get("occurrence")
+    cam = ready.get("cam")
+    if args.cam_mode != "default":
+        require(isinstance(cam, dict) and cam.get("mode") == args.cam_mode and
+                cam.get("pid") == args.pid and cam.get("startTicks") == args.utc_start_ticks and
+                cam.get("initiallyLoaded") is True and cam.get("loaded") is True,
+                "The exact fixture CAM module state was not qualified before attachment.")
+    else:
+        require(cam is None, "The launcher and client disagree on CAM qualification mode.")
     runs = args.fixture_log.parent.resolve() / "data" / "runs"
     release = Path(command(["wslpath", "-u", ready["release"]])).resolve()
     require(release.parent.parent == runs and release.name == "release-fixture",
@@ -447,12 +455,15 @@ def main():
     parser.add_argument("--disposable", action="store_true", required=True)
     parser.add_argument("--settings", action="store_true", help="Also check assembly preference/batch normal exit and crash replay")
     parser.add_argument("--recycle-cleanup", action="store_true", help="Also verify created-mate cleanup after worker replacement and an existing neighbour rename")
+    parser.add_argument("--cam-mode", choices=("default", "active"), default="default")
     parser.add_argument("--expect-occurrence-refusal", action="store_true")
     parser.add_argument("--matrix", choices=(*CASES, *OCCURRENCE_CASES), help="Run one additional case from a freshly opened disposable fixture")
     parser.add_argument("--settings-only", action="store_true", help="Run only the preference/Batch scope and replay tests")
     parser.add_argument("--whole-restore-only", action="store_true", help="Check the native rebuild and whole-change restoring")
     parser.add_argument("--fixture-log", type=Path, required=True, help="Spike09 JSONL ready receipt for the owned fixture")
     args = parser.parse_args()
+    if args.cam_mode != "default" and (args.matrix != "lightweight" or args.expect_occurrence_refusal):
+        parser.error("CAM qualification requires the lightweight case and its own expectation.")
     if args.expect_occurrence_refusal and args.matrix not in OCCURRENCE_CASES:
         parser.error("--expect-occurrence-refusal requires an occurrence matrix case.")
     if args.settings_only and (args.matrix or args.settings or args.whole_restore_only or args.recycle_cleanup):

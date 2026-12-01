@@ -26,6 +26,7 @@ if (args is [var replayMode, var receipt, var digest, .. var replayArguments] &&
 
 string? fixturePath = null;
 string fixtureState = "clean";
+string camMode = "default";
 bool generateFixture = false;
 bool diagnoseMates = false;
 if (args is [var fixtureMode, var fixture, .. var following] &&
@@ -36,9 +37,16 @@ if (args is [var fixtureMode, var fixture, .. var following] &&
     args = following;
     if (args is ["--fixture-state", var state, .. var remaining])
     {
-        fixtureState = state is "clean" or "busy" or "unprotected" or "suppressed" or "lightweight" or "virtual" ? state :
-            throw new ArgumentException("Choose clean, busy, unprotected, suppressed, lightweight or virtual for the qualification fixture state.");
+        fixtureState = state is "clean" or "busy" or "unprotected" or "suppressed" or "lightweight" or "virtual" or "virtual-saved" ? state :
+            throw new ArgumentException("Choose clean, busy, unprotected, suppressed, lightweight virtual or virtual-saved for the qualification fixture state.");
         args = remaining;
+    }
+    if (args is ["--cam-mode", var requestedCamMode, .. var afterCam])
+    {
+        if (fixtureState != "lightweight" || requestedCamMode != "active")
+            throw new ArgumentException("CAM mode requires an active-CAM lightweight qualification fixture.");
+        camMode = requestedCamMode;
+        args = afterCam;
     }
     if (args is ["--diagnose-mates", .. var afterDiagnostics])
     {
@@ -115,7 +123,7 @@ try
     if (fixturePath is not null)
     {
         await QualificationFixture.Run(session, log, fixturePath, fixtureState, runFolder, generateFixture, diagnoseMates,
-            allowedExisting, cancelled.Token);
+            allowedExisting, camMode, cancelled.Token);
         return 0;
     }
 

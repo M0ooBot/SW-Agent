@@ -24,7 +24,7 @@ internal static partial class QualificationFixture
     }
 
     internal static async Task Run(SwSession session, JsonLog log, string request, string fixtureState, string runFolder,
-        bool generate, bool diagnoseMates, (int Pid, long StartTicks)? allowedExisting, CancellationToken cancel)
+        bool generate, bool diagnoseMates, (int Pid, long StartTicks)? allowedExisting, string camMode, CancellationToken cancel)
     {
         string target = Path.GetFullPath(request);
         var match = FixturePath().Match(target);
@@ -35,6 +35,9 @@ internal static partial class QualificationFixture
         var parts = PartNames
             .Select(name => Path.Combine(folder, name)).ToArray();
         var family = parts.Append(target).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (fixtureState == "virtual-saved" && !generate)
+            throw new InvalidOperationException("A saved embedded fixture must generate its own previously absent native family.");
+        var cam = await CamQualification.Prepare(session, log, camMode, cancel);
         if (generate)
         {
             var parent = Path.GetDirectoryName(folder)!;
@@ -94,7 +97,7 @@ internal static partial class QualificationFixture
             {
                 "busy" => EnterBusy(app, model, assembly, com),
                 "unprotected" => DirtyChild(app, model, assembly, com),
-                "clean" or "suppressed" or "lightweight" or "virtual" => null,
+                "clean" or "suppressed" or "lightweight" or "virtual" or "virtual-saved" => null,
                 _ => throw new InvalidOperationException("Unknown qualification fixture stage."),
             };
             var staged = Snap.Of(app);
@@ -106,6 +109,14 @@ internal static partial class QualificationFixture
         try
         {
             ready = await stage.WaitAsync(TimeSpan.FromMinutes(2), cancel);
+            if (fixtureState == "virtual-saved")
+            {
+                var initial = ready.Occurrence ?? throw new InvalidOperationException("The embedded draft has no staged identity.");
+                var saved = await session.Run(app => SaveEmbeddedFixture(app, session, target, parts, family, hashes, staging, initial, log))
+                    .WaitAsync(TimeSpan.FromSeconds(60), cancel);
+                ready = await session.Run(app => ReopenSavedEmbeddedFixture(app, session, target, parts, family, hashes, staging, saved, log))
+                    .WaitAsync(TimeSpan.FromSeconds(60), cancel);
+            }
         }
         catch (Exception stagingError) when (staging.BeganFromEmpty && stage.IsCompleted &&
             stagingError is IOException or InvalidOperationException or COMException)
@@ -144,7 +155,7 @@ internal static partial class QualificationFixture
 
         string release = Path.Combine(runFolder, "release-fixture");
         log.Event("qualificationFixture.ready", new { session.Pid, session.Revision, target, parts, inventory = ready.Inventory, release, hashes,
-            fixtureState, witness = ready.Witness, occurrence = ready.Occurrence,
+            fixtureState, witness = ready.Witness, occurrence = ready.Occurrence, cam,
             preExisting = allowedExisting is { } priorInstance ? new { priorInstance.Pid, startTimeUtcTicks = priorInstance.StartTicks } : null,
             utcStartTicks = OwnedInstances.Require(session.Pid).StartTimeUtcTicks });
         var deadline = DateTime.UtcNow.AddMinutes(35);
@@ -174,6 +185,14 @@ internal static partial class QualificationFixture
                 CloseFamily(app, target, parts, family);
             return (Stage: witness, Occurrence: finalOccurrence);
         }).WaitAsync(TimeSpan.FromSeconds(45), cancel);
+        CamQualification.Verify(cam);
+        if (cam is not null)
+        {
+            if (Win32Windows.TopLevelOf(session.Pid, visibleOnly: true).Any(window =>
+                    window.Title == "SOLIDWORKS CAM Warning"))
+                throw new InvalidOperationException("A CAM data-loss warning appeared; the harness never answers it.");
+            log.Event("qualificationFixture.camBeforeExit", new { witness = cam });
+        }
         var afterDiscard = hashes.ToDictionary(pair => pair.Key, pair => Hash(pair.Key), StringComparer.OrdinalIgnoreCase);
         var changedAfterDiscard = hashes.Where(pair => afterDiscard[pair.Key] != pair.Value).Select(pair => pair.Key).ToArray();
         log.Event("qualificationFixture.discarded", new { session.Pid, documentCount = 0,
