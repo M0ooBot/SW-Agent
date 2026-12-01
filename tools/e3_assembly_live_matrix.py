@@ -19,7 +19,6 @@ KEEP = "X3MatrixKeep"
 ANGLE = "X3MatrixAngle"
 UNSAVED = "X3MatrixUnsaved"
 NEW = "X3MatrixNew"
-ALTERED = "X3MatrixAltered"
 NEIGHBOUR = "X3MatrixNeighbour"
 RENAMED_PLANE = "X3MatrixRenamedPlane"
 EDIT_COMPONENT_COMMANDS = {119: "swCommands_EditComponent", 868: "swCommands_Edit_Incontext",
@@ -27,8 +26,7 @@ EDIT_COMPONENT_COMMANDS = {119: "swCommands_EditComponent", 868: "swCommands_Edi
 INSERT_FRONT = "X3MatrixInsertedFront"
 INSERT_SECOND = "X3MatrixSecondMate"
 
-FIXTURE = r"""
-var doc = ctx.Document!;
+READ_FIXTURE = r"""
 var asm = (AssemblyDoc)doc;
 var group = (Feature)doc.FirstFeature();
 while (group != null && group.GetTypeName2() != "MateGroup") group = (Feature)group.GetNextFeature();
@@ -51,6 +49,9 @@ double[] Dimensions(Feature feature)
         values.Add(display.GetDimension2(0).SystemValue);
     return values.ToArray();
 }
+"""
+
+FIXTURE = "var doc = ctx.Document!;\n" + READ_FIXTURE + r"""
 void Healthy(Feature feature)
 {
     if (feature.GetErrorCode2(out bool warning) != 0 || warning || feature.IsSuppressed())
@@ -109,6 +110,38 @@ ctx.SetResult(new {
         text = equations.Equation[index], value = equations.Value[index], global = equations.GlobalVariable[index],
     }).ToArray(),
 });
+"""
+
+READ_OCCURRENCES = r"""
+var rawComponents = (object[])asm.GetComponents(false);
+if (rawComponents.Length != asm.GetComponentCount(false))
+    throw new InvalidOperationException("The read did not return the full assembly occurrence inventory.");
+var occurrences = rawComponents.Cast<Component2>().Select(component =>
+{
+    var path = component.GetPathName();
+    if (component.GetModelDoc2() is not ModelDoc2 child ||
+        !String.Equals(child.GetPathName(), path, StringComparison.OrdinalIgnoreCase))
+        throw new InvalidOperationException($"Unresolved occurrence {component.Name2}.");
+    var transform = (double[])component.Transform2.ArrayData;
+    if (transform.Length != 16 || transform.Any(value => !double.IsFinite(value)))
+        throw new InvalidOperationException($"Incomplete transform for {component.Name2}.");
+    return new {
+        name = component.Name2, path, configuration = component.ReferencedConfiguration, transform,
+        suppression = component.GetSuppression2(), @fixed = component.IsFixed(), @virtual = component.IsVirtual,
+        documentDirty = child.GetSaveFlag(),
+    };
+}).ToArray();
+var modelPath = doc.GetPathName();
+var configuration = ((Configuration)doc.GetActiveConfiguration()).Name;
+"""
+
+ANGLE_DEPENDENTS = r"""
+var angle = Mates().Single(mate => mate.Name == "X3MatrixAngle");
+var raw = angle.GetChildren();
+var dependents = raw is null ? Array.Empty<Feature>() : ((object[])raw).Cast<Feature>().ToArray();
+if (dependents.Length != angle.IGetChildCount())
+    throw new InvalidOperationException("The angle mate's native dependents could not be checked.");
+var angleDependents = dependents.Select(feature => feature.Name).OrderBy(name => name).ToArray();
 """
 
 DRIVE = r"""
@@ -208,6 +241,37 @@ def run_case(args, report, write, cleanup, tool, windows, require):
         unchanged(state)
         require(state["created"] == empty and not state["moved"] and not state["returned"], state)
         return state
+
+    def read_assembly(label, prior, *, check_angle_dependents=False):
+        target = windows(args.assembly)
+        code = r"""
+var target = ctx.Params.GetFiles("targets").Single();
+if (ctx.Sw.GetOpenDocumentByName(target) is not ModelDoc2 doc || doc is not AssemblyDoc ||
+    !doc.Visible || !String.Equals(doc.GetPathName(), target, StringComparison.OrdinalIgnoreCase))
+    throw new InvalidOperationException("The verified read did not find the exact live disposable assembly.");
+""" + READ_FIXTURE + READ_OCCURRENCES
+        fields = "    modelPath, configuration, occurrences,\n"
+        if check_angle_dependents:
+            code += ANGLE_DEPENDENTS
+            fields += "    angleDependents,\n"
+        code += SNAPSHOT.replace("    planes =", fields + "    planes =", 1)
+        reply = report[label] = tool("sw_run_snippet", code=code, purpose=label, effects="read-only", targets=[target])
+        require(reply.get("ok") and not reply.get("truncated"), reply)
+        value = reply["value"]
+        require(value["modelPath"].casefold() == target.casefold()
+                and value["configuration"] == prior["document"]["configuration"], reply)
+        occurrences = value["occurrences"]
+        expected = keyed(prior["occurrences"])
+        require(len(occurrences) == len(expected) and names(occurrences) == expected.keys(), reply)
+        for occurrence in occurrences:
+            old = expected[occurrence["name"]]
+            require(occurrence["path"].casefold() == old["path"].casefold()
+                    and occurrence["configuration"] == old["configuration"], occurrence)
+        document = report[label + "Document"] = tool("sw_describe_document", target=target)
+        require(document.get("ok") and document["documentRef"] == prior["document"]["documentRef"]
+                and document["path"].casefold() == target.casefold()
+                and document["configuration"] == value["configuration"], document)
+        return {"result": value, "occurrences": occurrences}
 
     def evidence(reply, kind):
         records = [json.loads(item["detail"]) for item in reply["findings"] if item["kind"] == kind]
@@ -427,10 +491,13 @@ ctx.SetResult(new { sketch = marker.Name, radius = circle.GetRadius() });
                              'Rebuild();', expectNoNetChange=True))
         require(names(evidence(reply, "assemblyScopeDifference")["created"]["mates"]) == {ANGLE}, reply)
         checkpoint(reply, initial)
+        left = read_assembly("beforeWholeScopeCleanup", initial)
+        same_rest(initial, left, initial_mates | {ANGLE})
+        same_survivors(initial, left)
         cleanup("removeWholeScopeAngle", reply, [ANGLE])
-        final = observe("afterWholeScopeCleanup")
+        final = read_assembly("afterWholeScopeCleanup", initial)
         same_rest(initial, final, initial_mates)
-        same_survivors(initial, final)
+        same_survivors(left, final)
         return
 
     ok(write("stageDirtyScopeAssembly", FIXTURE + '\nPlane("Right Plane").Name = "X3MatrixRenamedPlane";'))
@@ -476,11 +543,15 @@ catch (InvalidOperationException failure) when (failure.Message == "X3MatrixScop
         require(threw is (case == "scope-throws"), reply)
         scope = evidence(reply, "assemblyScopeDifference")
         require(scope["equationsChanged"] is False and not scope["changedComponents"]
-                and not scope["changedMates"] and scope.get("featuresChanged") is None, scope)
+                and not scope["changedMates"] and scope.get("featuresChanged") is None
+                and not scope["configurationsChanged"] and scope["removed"] == empty, scope)
+        outer = evidence(reply, "assemblyDifference")
+        expected_created = {KEEP, ANGLE} if leave_mate else {KEEP}
+        require(not outer["created"]["components"] and names(outer["created"]["mates"]) == expected_created
+                and outer["removed"] == empty, outer)
         if leave_mate:
-            require(names(scope["created"]["mates"]) == {ANGLE} and not scope["moved"], scope)
-            ok(write("stageUserRenameOfRetainedAngle", FIXTURE +
-                     f'\nMates().Single(mate => mate.Name == "{ANGLE}").Name = "{ALTERED}";\n'))
+            require(not scope["created"]["components"] and names(scope["created"]["mates"]) == {ANGLE}
+                    and not scope["moved"], scope)
         else:
             require(scope["created"] == empty, scope)
             assert_motions(scope["moved"], prior=before)
@@ -503,14 +574,31 @@ catch (InvalidOperationException failure) when (failure.Message == "X3MatrixScop
             else:
                 require(delta(a, b) <= 1e-9, [name, a, b])
     checkpoint(reply, before)
-    kept = observe("beforeScopeCleanup")
-    expected = initial_mates | {KEEP} | ({ALTERED} if leave_mate else set())
+    if leave_mate or leave_motion:
+        kept = read_assembly("beforeScopeCleanup", before, check_angle_dependents=leave_mate)
+    else:
+        kept = observe("beforeScopeCleanup")
+    expected = initial_mates | {KEEP} | ({ANGLE} if leave_mate else set())
     same_rest(before, kept, expected)
     if not leave_motion:
         same_survivors(before, kept)
     else:
         assert_motions(scope["moved"], after=kept)
-    cleanup("removeKeptScopeMate", reply, [KEEP], retained=[ANGLE] if leave_mate else [])
-    final = observe("afterScopeCleanup")
-    same_rest(before, final, expected - {KEEP})
+    removed, retained = [KEEP], []
+    if leave_mate:
+        dependents = kept["result"]["angleDependents"]
+        if dependents:
+            retained.append(ANGLE)
+        else:
+            removed.append(ANGLE)
+    cleaned = cleanup("removeCreatedScopeMates", reply, removed, retained=retained)
+    require([item["disposition"] for item in cleaned["artifacts"]] == ["partial" if retained else "removed"], cleaned)
+    if leave_mate or leave_motion:
+        final = read_assembly("afterScopeCleanup", before, check_angle_dependents=bool(retained))
+    else:
+        final = observe("afterScopeCleanup")
+    same_rest(before, final, expected - set(removed))
     same_survivors(kept, final)
+    if retained:
+        require(final["result"]["angleDependents"] == kept["result"]["angleDependents"]
+                and keyed(final["result"]["mates"])[ANGLE] == keyed(kept["result"]["mates"])[ANGLE], final)

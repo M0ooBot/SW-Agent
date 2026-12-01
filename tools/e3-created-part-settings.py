@@ -276,11 +276,8 @@ def main():
             output.write("\n")
 
 
-def qualify(args, root, helper, report):
-    launcher = run_path(str(TOOLS / "e2-holdoff-probe.py"))
-    pending_change = run_path(str(TOOLS / "e2-dev-write-approval.py"))["read_pending"]
-    instance = report["instance"]
-    preference_id = int(command([*POWERSHELL, "-Command", f"""
+def read_preference_id(args):
+    return int(command([*POWERSHELL, "-Command", f"""
         $ErrorActionPreference = 'Stop'
         $cad = Get-Process -Id {args.pid}
         if ($cad.StartTime.ToUniversalTime().Ticks -ne {args.utc_start_ticks} -or $cad.ProcessName -ne 'SLDWORKS') {{
@@ -290,6 +287,13 @@ def qualify(args, root, helper, report):
         $enum = [Reflection.Assembly]::LoadFrom($dll).GetType('SolidWorks.Interop.swconst.swUserPreferenceToggle_e', $true)
         $enum.GetField('{PREFERENCE}').GetRawConstantValue()
         """]))
+
+
+def qualify(args, root, helper, report):
+    launcher = run_path(str(TOOLS / "e2-holdoff-probe.py"))
+    pending_change = run_path(str(TOOLS / "e2-dev-write-approval.py"))["read_pending"]
+    instance = report["instance"]
+    preference_id = read_preference_id(args)
 
     with ExitStack() as stack:
         bridge = Popen([args.app / "SwAgent.Bridge.exe", "--instance", instance, "--test-jobs",

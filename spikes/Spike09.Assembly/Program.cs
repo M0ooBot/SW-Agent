@@ -6,6 +6,24 @@ using SwAgent.Spikes.Spike09;
 if (args is ["--read-identities", var pid, var input, var output])
     return await IdentityChild.Run(int.Parse(pid, System.Globalization.CultureInfo.InvariantCulture), input, output);
 
+string? checkpointReceipt = null;
+string? checkpointReceiptHash = null;
+bool validateCheckpointOnly = false;
+bool preloadCheckpointParts = false;
+if (args is [var replayMode, var receipt, var digest, .. var replayArguments] &&
+    replayMode is "--reopen-qualified-checkpoint" or "--validate-qualified-checkpoint")
+{
+    checkpointReceipt = receipt;
+    checkpointReceiptHash = digest;
+    validateCheckpointOnly = replayMode == "--validate-qualified-checkpoint";
+    args = replayArguments;
+    if (args is ["--preload-checkpoint-parts", .. var afterPreload])
+    {
+        preloadCheckpointParts = true;
+        args = afterPreload;
+    }
+}
+
 string? fixturePath = null;
 string fixtureState = "clean";
 bool generateFixture = false;
@@ -76,10 +94,23 @@ SwSession? session = null;
 int failures = 0;
 try
 {
+    var checkpoint = checkpointReceipt is null ? null :
+        QualificationFixture.ReadCheckpointReplay(checkpointReceipt, checkpointReceiptHash!, version, expected);
+    if (validateCheckpointOnly)
+    {
+        log.Event("checkpointReplay.bindingVerified", new { checkpoint!.Case, checkpoint.ChangeId, checkpoint.Copy, expected });
+        return 0;
+    }
     session = await SwSession.Start(sta, log, policy, runId, version, registeredExecutable: RegisteredExecutable(version),
         allowedExisting: allowedExisting, ct: cancelled.Token);
     if (session.Revision != expected)
         throw new InvalidOperationException($"Expected revision {expected}. Owned PID {session.Pid} reported {session.Revision}.");
+
+    if (checkpoint is not null)
+    {
+        await QualificationFixture.ReopenCheckpoint(session, log, checkpoint, preloadCheckpointParts, cancelled.Token);
+        return 0;
+    }
 
     if (fixturePath is not null)
     {

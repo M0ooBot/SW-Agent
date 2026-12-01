@@ -3,6 +3,9 @@ param(
     [Parameter(Mandatory)][ValidateSet('2024','2026')][string]$Year,
     [string]$Cases,
     [string]$FixturePath,
+    [string]$CheckpointReceipt,
+    [switch]$PreloadCheckpointParts,
+    [ValidatePattern('^[a-fA-F0-9]{64}$')][string]$CheckpointReceiptSha256,
     [ValidatePattern('^[1-9][0-9]*@[1-9][0-9]*$')][string]$RunBeside,
     [switch]$GenerateFixture,
     [switch]$DiagnoseMates,
@@ -10,6 +13,14 @@ param(
     [string]$SpikeExe = 'C:\SwAgentBuild\x3-assembly-spike-next\Spike09.Assembly\bin\Release\net10.0-windows\Spike09.Assembly.exe'
 )
 $ErrorActionPreference = 'Stop'
+if ($CheckpointReceipt) {
+    if ($FixturePath -or $Cases -or !$CheckpointReceiptSha256 -or
+        $CheckpointReceipt -notmatch '^C:\\SwAgentBuild\\x3-assembly-prod\\matrix-(2024|2026)-[a-f0-9]{12}\\(clean|dirty)[.]json$') {
+        throw 'Use one exact installed clean or dirty matrix receipt and its pinned SHA-256.'
+    }
+} elseif ($CheckpointReceiptSha256 -or $PreloadCheckpointParts) {
+    throw '-CheckpointReceiptSha256 and -PreloadCheckpointParts require -CheckpointReceipt.'
+}
 if ($FixtureState -ne 'clean' -and -not $FixturePath) { throw '-FixtureState requires -FixturePath.' }
 if ($GenerateFixture -and -not $FixturePath) { throw '-GenerateFixture requires a new -FixturePath.' }
 if ($DiagnoseMates -and -not $FixturePath) { throw '-DiagnoseMates requires -FixturePath.' }
@@ -101,6 +112,10 @@ $env:SWAGENT_SPIKES_ROOT = $data
 try {
     $options = @($Year,$Cases)
     if ($RunBeside) { $options = @('--run-beside',$RunBeside) + $options }
+    if ($CheckpointReceipt) {
+        if ($PreloadCheckpointParts) { $options = @('--preload-checkpoint-parts') + $options }
+        $options = @('--reopen-qualified-checkpoint',$CheckpointReceipt,$CheckpointReceiptSha256) + $options
+    }
     if ($FixturePath) {
         if ($FixturePath -notmatch '^C:\\SwAgentSpikes\\x3-live-assembly-(2024|2026)-[a-f0-9]{12}\\Drive\.SLDASM$') {
             throw "A dedicated disposable qualification fixture is required: $FixturePath"
@@ -111,6 +126,7 @@ try {
         $options = @($fixtureMode,$FixturePath) + $options
     }
     $driver = Start-Process -FilePath $SpikeExe -ArgumentList $options -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $receiptRoot 'stdout.jsonl') -RedirectStandardError (Join-Path $receiptRoot 'stderr.txt')
+    [void]$driver.Handle
 } finally { $env:SWAGENT_SPIKES_ROOT = $oldRoot }
 Write-Host "Driver PID $($driver.Id). Receipts: $receiptRoot"
 $driverStart = $driver.StartTime.ToUniversalTime().Ticks
@@ -159,6 +175,8 @@ try {
         } finally { $process.Dispose() }
     }
     $driver.WaitForExit()
-    Write-Host "Assembly spike exited $($driver.ExitCode). Receipts: $receiptRoot."
-    exit $driver.ExitCode
+    $driverExit = $driver.ExitCode
+    if ($null -eq $driverExit) { throw "The exact assembly spike exit code is unavailable. Receipts: $receiptRoot." }
+    Write-Host "Assembly spike exited $driverExit. Receipts: $receiptRoot."
+    exit $driverExit
 } finally { $driver.Dispose() }

@@ -171,10 +171,31 @@ def qualify(args, report):
         title = next(item["Title"] for item in opened if item["Path"].casefold() == assembly.casefold())
         verify_inventory(opened, title)
 
+        def full_reply(label, reply):
+            if not reply.get("truncated"):
+                return reply
+            report.setdefault("spilledWireReplies", {})[label] = reply
+            change_id = reply.get("changeId", "")
+            plan_hash = reply.get("planHash")
+            require(isinstance(change_id, str) and re.fullmatch(r"c_[0-9A-HJKMNP-TV-Z]{26}", change_id) and
+                    isinstance(plan_hash, str) and re.fullmatch(r"[a-fA-F0-9]{64}", plan_hash) and
+                    isinstance(reply.get("fullResultPath"), str),
+                    "The truncated reply did not supply a durable change result.")
+            results = root.resolve() / "results"
+            result_path = Path(command(["wslpath", "-u", reply["fullResultPath"]])).resolve()
+            require(results.resolve() == results and result_path.parent == results and result_path.name == f"{change_id}.json",
+                    "The complete result is outside this isolated instance or does not match the exact change.")
+            full = json.loads(result_path.read_text(encoding="utf-8-sig"))
+            require(full.get("changeId") == change_id and full.get("ok") == reply.get("ok") and
+                    full.get("planHash") == plan_hash and not full.get("truncated"),
+                    "The complete result is inconsistent with its public reply.")
+            return full
+
         def write(label, code, *, extra_targets=(), **params):
             reply = tool("sw_run_snippet", code=code, purpose=label, effects="edits-open-document",
                          targets=[assembly, *extra_targets], writeContract="agent-v1", recoveryPolicy="agent-managed",
                          params=params, requestKey=uuid4().hex, deadline=monotonic() + 110)
+            reply = full_reply(label, reply)
             report[label] = reply
             return reply
 
@@ -199,11 +220,62 @@ def qualify(args, report):
                 if args.allow_unavailable_input_desktop:
                     approval.append("-AllowUnavailableInputDesktop")
                 approved = json.loads(command(approval, timeout=40))
-                result = report[label] = operation.result(timeout=75)
+                result = report[label] = full_reply(label, operation.result(timeout=75))
             require(result.get("ok") and result["planHash"] == approved["planHash"] and
                     sorted(result["removed"]) == sorted(removed) and len(result["retained"]) == len(retained) and
                     all(any(item.startswith(name + " (") for item in result["retained"]) for name in retained), result)
             return result
+
+        def check_settings():
+            preference = helpers["PREFERENCE"]
+            preference_id = helpers["read_preference_id"](args)
+
+            def read_settings():
+                toggled = tool("test_job", what="setPreference",
+                               args=dict(kind="toggle", id=preference_id, value=True, holdMs=0), timeoutSeconds=15)
+                command_state = tool("test_job", what="setCommandInProgress", args={"holdMs": 0}, timeoutSeconds=15)
+                require(toggled.get("ok") and command_state.get("ok") and
+                        toggled["value"]["old"] is toggled["value"]["now"], [toggled, command_state])
+                return dict(preference=toggled["value"]["old"], preferenceId=preference_id,
+                            command=command_state["value"]["old"])
+
+            original = report["initialSettings"] = read_settings()
+            require(original["command"] is False, original)
+            code = helpers["DIMENSION_SKETCH"].replace("(PartDoc)doc", "(AssemblyDoc)doc")
+            settings = write("normalAssemblySettings", code, preferences=[preference])
+            require(settings.get("ok") and settings["result"]["commandInside"] is True and
+                    settings["result"]["preferenceInside"] is False and
+                    abs(settings["result"]["dimensionMetres"] - .03) < 1e-9 and
+                    read_settings() == original, settings)
+
+            def edit(code, purpose, *, preferences=None, request_key=None, deadline=None):
+                return tool("sw_run_snippet", code=code, purpose=purpose, effects="edits-open-document",
+                            targets=[assembly], writeContract="agent-v1", recoveryPolicy="agent-managed",
+                            params={"preferences": preferences or []}, requestKey=request_key or uuid4().hex,
+                            deadline=deadline)
+
+            def ready():
+                limit = monotonic() + 45
+                while monotonic() < limit:
+                    latest = tool("sw_status", deadline=limit)
+                    if latest.get("state") == "ready" and latest.get("connection") == "attached":
+                        require(latest["solidWorks"]["pid"] == args.pid and latest["solidWorks"]["revision"] == args.revision,
+                                "The replacement worker attached to the wrong assembly session.")
+                        return latest["solidWorks"]
+                    sleep(.5)
+                raise TimeoutError("The replacement worker did not replay the live assembly journal.")
+
+            helpers["replay"](args, root, report, bridge, ready, read_settings, inventory, edit,
+                              original, args.assembly, route="live-assembly-edit", verify_inventory=verify_inventory)
+
+        if args.settings_only:
+            try:
+                check_settings()
+                verify_inventory(inventory(), title)
+            finally:
+                require(all(sha256(Path(path).read_bytes()).hexdigest() == digest for path, digest in hashes.items()),
+                        "The settings scopes changed saved fixture bytes.")
+            return
 
         if args.matrix:
             try:
@@ -214,13 +286,25 @@ def qualify(args, report):
                         "The acceptance case changed saved fixture bytes.")
             return
 
+        def whole_restore():
+            restored = write("wholeChangeRestoring", TEMPORARY, expectNoNetChange=True)
+            require(restored.get("ok") and restored["saveFlagSet"] and not restored["moved"]
+                    and restored["nativeRebuildSamples"] >= 2, restored)
+            require(abs(restored["result"]["turned"] - 1.0471975511965976) < 1e-9
+                    and {item["before"]["name"] for item in restored["returned"]} ==
+                    {"Drive-1", "Drive-2", "Follower-1"}, restored)
+
+        if args.whole_restore_only:
+            try:
+                whole_restore()
+                verify_inventory(inventory(), title)
+            finally:
+                require(all(sha256(Path(path).read_bytes()).hexdigest() == digest for path, digest in hashes.items()),
+                        "The restoring scope changed saved fixture bytes.")
+            return
+
         baseline = no_op("initialNoOp")
-        restored = write("wholeChangeRestoring", TEMPORARY, expectNoNetChange=True)
-        require(restored.get("ok") and restored["saveFlagSet"] and not restored["moved"]
-                and restored["nativeRebuildSamples"] >= 2, restored)
-        require(abs(restored["result"]["turned"] - 1.0471975511965976) < 1e-9
-                and {item["before"]["name"] for item in restored["returned"]} ==
-                {"Drive-1", "Drive-2", "Follower-1"}, restored)
+        whole_restore()
 
         failed = write("explicitScopeFailure", "try { using (Kit.Assembly.Restoring(ctx.Document!)) {\n"
                        + SETUP + "\n} } catch (System.IO.IOException) { ctx.SetResult(true); }")
@@ -326,48 +410,7 @@ if (neighbour.Name != {json.dumps(old_name)})
                     "The restored existing mate did not return the assembly to its baseline inventory.")
 
         if args.settings:
-            preference = helpers["PREFERENCE"]
-            value = tool("sw_query", code=f"(int)swUserPreferenceToggle_e.{preference}")
-            require(value.get("ok"), value)
-            preference_id = int(value["value"])
-
-            def read_settings():
-                toggled = tool("test_job", what="setPreference",
-                               args=dict(kind="toggle", id=preference_id, value=True, holdMs=0), timeoutSeconds=15)
-                command_state = tool("test_job", what="setCommandInProgress", args={"holdMs": 0}, timeoutSeconds=15)
-                require(toggled.get("ok") and command_state.get("ok") and
-                        toggled["value"]["old"] is toggled["value"]["now"], [toggled, command_state])
-                return dict(preference=toggled["value"]["old"], preferenceId=preference_id,
-                            command=command_state["value"]["old"])
-
-            original = report["initialSettings"] = read_settings()
-            require(original["command"] is False, original)
-            code = helpers["DIMENSION_SKETCH"].replace("(PartDoc)doc", "(AssemblyDoc)doc")
-            settings = write("normalAssemblySettings", code, preferences=[preference])
-            require(settings.get("ok") and settings["result"]["commandInside"] is True and
-                    settings["result"]["preferenceInside"] is False and
-                    abs(settings["result"]["dimensionMetres"] - .03) < 1e-9 and
-                    read_settings() == original, settings)
-
-            def edit(code, purpose, *, preferences=None, request_key=None, deadline=None):
-                return tool("sw_run_snippet", code=code, purpose=purpose, effects="edits-open-document",
-                            targets=[assembly], writeContract="agent-v1", recoveryPolicy="agent-managed",
-                            params={"preferences": preferences or []}, requestKey=request_key or uuid4().hex,
-                            deadline=deadline)
-
-            def ready():
-                limit = monotonic() + 45
-                while monotonic() < limit:
-                    latest = tool("sw_status", deadline=limit)
-                    if latest.get("state") == "ready" and latest.get("connection") == "attached":
-                        require(latest["solidWorks"]["pid"] == args.pid and latest["solidWorks"]["revision"] == args.revision,
-                                "The replacement worker attached to the wrong assembly session.")
-                        return latest["solidWorks"]
-                    sleep(.5)
-                raise TimeoutError("The replacement worker did not replay the live assembly journal.")
-
-            helpers["replay"](args, root, report, bridge, ready, read_settings, inventory, edit,
-                              original, args.assembly, route="live-assembly-edit", verify_inventory=verify_inventory)
+            check_settings()
         require(all(sha256(Path(path).read_bytes()).hexdigest() == digest for path, digest in hashes.items()),
                 "The in-memory edit or cleanup changed saved fixture bytes.")
 
@@ -386,10 +429,16 @@ def main():
     parser.add_argument("--settings", action="store_true", help="Also check assembly preference/batch normal exit and crash replay")
     parser.add_argument("--recycle-cleanup", action="store_true", help="Also verify created-mate cleanup after worker replacement and an existing neighbour rename")
     parser.add_argument("--matrix", choices=CASES, help="Run one additional case from a freshly opened disposable fixture")
+    parser.add_argument("--settings-only", action="store_true", help="Run only the preference/Batch scope and replay tests")
+    parser.add_argument("--whole-restore-only", action="store_true", help="Check the native rebuild and whole-change restoring")
     parser.add_argument("--fixture-log", type=Path, required=True, help="Spike09 JSONL ready receipt for the owned fixture")
     args = parser.parse_args()
+    if args.settings_only and (args.matrix or args.settings or args.whole_restore_only or args.recycle_cleanup):
+        parser.error("Use a separate fresh fixture startup for --settings-only.")
     if args.matrix and (args.settings or args.recycle_cleanup):
         parser.error("Use a separate fresh fixture startup for --matrix and pilot checks")
+    if args.whole_restore_only and (args.matrix or args.settings or args.recycle_cleanup):
+        parser.error("Use a separate fresh fixture startup for --whole-restore-only.")
     require(args.pid > 0 and args.utc_start_ticks > 0,
             "An exact disposable SolidWorks process generation is required.")
     require(re.fullmatch(r"C:\\SwAgentSpikes\\x3-live-assembly-(2024|2026)-[a-f0-9]{12}\\Drive.SLDASM",

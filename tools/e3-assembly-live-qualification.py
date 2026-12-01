@@ -88,7 +88,9 @@ def qualify_case(args, case, family, hashes):
                    str(ready["utcStartTicks"]), str(result), "--revision", REVISIONS[args.year],
                    "--assembly", str(args.assembly), "--approval-helper", str(args.approval_helper),
                    "--fixture-log", str(fixture_log), "--disposable"]
-        command += ["--settings", "--recycle-cleanup"] if case == "pilot" else ["--matrix", case]
+        focused_options = {"pilot": ["--settings", "--recycle-cleanup"],
+                           "settings": ["--settings-only"], "whole-restore": ["--whole-restore-only"]}
+        command += focused_options.get(case, ["--matrix", case])
         if args.allow_unavailable_input_desktop:
             command.append("--allow-unavailable-input-desktop")
         with (args.output / f"{case}.client.txt").open("x", encoding="utf-8") as client_log:
@@ -99,11 +101,15 @@ def qualify_case(args, case, family, hashes):
         if launcher.wait(timeout=95) != 0:
             raise RuntimeError(f"Fixture teardown failed. Inspect {fixture_log} before another CAD launch.")
         evidence = read_events(fixture_log)
+        complete = [event for event in evidence if event.get("ev") == "qualificationFixture.finished"]
+        final_stage = [event for event in evidence if event.get("ev") == "qualificationFixture.stageWitness"]
         discarded = any(event.get("ev") == "qualificationFixture.discarded" and event.get("pid") == pid and
                         event.get("documentCount") == 0 for event in evidence)
         exited = any(event.get("ev") == "stop.done" and event.get("pid") == pid and event.get("exited") is True and
                      event.get("exitCode") == 0 for event in evidence)
-        if not discarded or not exited:
+        if (not discarded or not exited or len(complete) != 1 or complete[0].get("changedSavedFiles") != [] or
+                len(final_stage) != 1 or final_stage[0].get("fixtureState") != fixture_state or
+                any(event.get("ev") in ("run.failed", "run.cancelled") for event in evidence)):
             raise RuntimeError(f"Owned cleanup requires closed documents and a verified exit. See {fixture_log}.")
         print(f"{args.year} {case}: exact fixture PID {pid} disposed ({fixture_log})", flush=True)
 
@@ -126,7 +132,7 @@ def main():
     parser.add_argument("--generate", action="store_true", help="Generate the native family directly at a new assembly path")
     parser.add_argument("--run-beside", help="Exact authorized pre-existing SolidWorks generation (PID@UTC-start-ticks)")
     parser.add_argument("--disposable", action="store_true", required=True)
-    parser.add_argument("--case", action="append", choices=("pilot", *CASES),
+    parser.add_argument("--case", action="append", choices=("pilot", "settings", "whole-restore", *CASES),
                         help="One or more cases in order. Default is pilot then the full matrix.")
     args = parser.parse_args()
     args.excluded_pid = None
