@@ -1,7 +1,7 @@
 # 10 — Unblock Gear Generator: one integrated line, spline-safe owned saves and assembly edits, gear cleanup, a release
 
-**Status:** draft, revised after review r1 (`docs/reviews/2026-12-01-spec10-review-opus.md`), 2026-12-01. Spec only, no
-code. Rulings marked **[pending user]** carry a conservative default; build may start on everything else.
+**Status:** draft, revised after review r1 (`docs/reviews/2026-12-01-spec10-review-opus.md`) and the user's rulings of
+2026-12-01 (*Decided with the user* at the end). Spec only, no code. One ruling is still marked **[pending user]**.
 
 **Why this exists.** Gear Generator's MCP plan (`docs/PLAN-MCP.md` in M0ooBot/SW-Gear-Generater, branch
 `codex/mcp-implementation`, head `8a2558d`) has passed M0 and M1 and stops at M2 on SW-Agent. Five gaps are SW-Agent's:
@@ -61,7 +61,9 @@ verify → report. Host and Kit code is built and tested on Windows.
   `d2ecffb`), and the worker uses it as the input hold (`WriteAdmission.cs:1279-1281`). A save set's act deadline
   and hold is `timeoutMinutes`, 10 min by default (`:1270-1290`). A job past its hard deadline is killed
   (`JobScheduler.cs:634`), losing the ownership witness. #21 measured cleanup at about 44 s (2024 spur) and 63–71 s
-  (2026 helical). Bevel timed out during backup on 32.5.0; the rest timed out in the action.
+  (2026 helical). Bevel timed out during backup on 32.5.0; the rest timed out in the action. The user has three ways out of a hold
+while it runs (DESIGN §8.4, SPEC/05): click SolidWorks and press Esc twice, or the tray notification's **Release
+input**, which both hand input back while the job carries on; or **Stop now**, which cancels the job.
 - **One cleanup act repeats work.** `InspectCleanup` → `witness.RequireUnchanged` (content and geometry,
   `Cleanup.cs:113` → `:31`); `CaptureCheckpoint` (live content, copy content, a second live and copy read in
   `FullSupportIdentity`, `Checkpoint.cs:296-329`, a live re-read and geometry match, `:37`, `:60-72`);
@@ -71,7 +73,7 @@ verify → report. Host and Kit code is built and tested on Windows.
 - **Revision coverage.** `StepRevisionQualification.Rows` is keyed by capability. `CreateAssembly`,
   `LiveAssemblyEdit` and `FirstSaveSet` have evidence on 32.5.0 and 34.1.1, not 34.0.0. `CreatePart` lists 34.0.0;
   32.5.0 evidence exists in SPEC/09's X3.4 section (`c_01M8QV228GM3817EYH8Y6FB39S`, `c_01M8RV650B37DKN4SDT6NDB6TP`)
-  but is not in the row. Gear Generator's 2026 runs were on 34.0.0.
+  but is not in the row. Gear Generator's 2026 runs were on 34.0.0; they move to 34.1.1 (user, 2026-12-01).
 - **The SDK's verifier is internal.** `ExtensionPackageVerifier` and `ExtensionToolPayload` are `internal static` in
   `SwAgent.Bridge`. Gear Generator reaches them by reflection (`tools/extension-validation/Program.cs:23-26`).
 
@@ -109,7 +111,7 @@ verify → report. Host and Kit code is built and tested on Windows.
    |---|---|---|
    | 1 | Request validation: `8ad67d8` accepts any number of entries on every `edits-open-document` route; `52d8981` allows one, on isolated creation only | Keep the integration's route scope (SPEC/09 X3.4 needs live part and assembly edits). Adopt "at most one entry per preference name" within it. |
    | 2 | Capability gating: worker capabilities `created-part-preferences-v1` and `created-part-batch-v1`, refusal at admission and before act, `writeCapabilities.isolatedPartCreation.preferences` and `.batch` (`52d8981` only) | Adopt, generalised to the live-edit routes. Gear Generator's transport requires `isolatedPartCreation.batch == true` (`src/gear_generator/jobs/transport.py:536-555`). |
-   | 3 | Batch ownership: COM identity plus title and visibility (`8ad67d8`) vs `ReferenceEquals` plus "the created part stays the active window" (`52d8981`) | **[pending user]** Default: adopt both checks (the stricter set). |
+   | 3 | Batch ownership: COM identity plus title and visibility (`8ad67d8`) vs `ReferenceEquals` plus "the created part stays the active window" (`52d8981`) | Adopt both checks (user, 2026-12-01). |
    | 4 | Batch begin refused while a `CommandInProgressEntry` is pending (`52d8981` only) | Adopt. |
    | 5 | Abort: `Abort(primary)` on failure only, both exceptions surfaced (`8ad67d8`) vs `Abort()` in `finally`, where a restore failure replaces the script's exception (`52d8981`) | Keep `8ad67d8`. |
    | 6 | Unrestored preference: throw after the snippet (`8ad67d8`) vs deny the runtime and report `preferenceUnrestored` (`52d8981`) | Adopt `52d8981`'s named report, and still fail the change. |
@@ -123,8 +125,7 @@ verify → report. Host and Kit code is built and tested on Windows.
 4. **Evidence links.** A test walks `StepRevisionQualification.Rows` and checks each path, and each heading anchor
    (computed as GitHub slugs it), against the tree.
 5. **One PR** to `main` with the reconciliation table above in its description. It merges after: CI green; Windows
-   `check.cmd` green, Host suite included; SPEC/09's installed-path acceptance rerun on 32.5.0 and the U5 2026
-   revision (X3 assembly matrix, X3.3 save set, X3.4 creation with and without the toggle, on creation and on a live
+   `check.cmd` green, Host suite included; SPEC/09's installed-path acceptance rerun on 32.5.0 and 34.1.1 (X3 assembly matrix, X3.3 save set, X3.4 creation with and without the toggle, on creation and on a live
    edit, X4 to X7 lifecycle); an independent review.
 6. While touching SPEC/09: its manifest example requires `"kit": ">=1.0.0"` (SPEC/09:680). Make it `>=0.9.0`.
 7. U2, U3 and U4 branch from `main` after this merge.
@@ -136,7 +137,7 @@ verify → report. Host and Kit code is built and tested on Windows.
 | `single_x34` | One journaled-toggle implementation and one batch scope. Both lines' X3.4 tests pass against it, plus the `52d8981`-only test `A_created_part_toggle_is_replayed_after_the_scope_cannot_restore_it`. |
 | `x34_live_edit` | The toggle declared on a live assembly edit is admitted. A request with two entries for one name is refused. |
 | `x34_capabilities` | `sw_status.writeCapabilities.isolatedPartCreation.preferences` and `.batch` read true on a capable worker. On a worker without the capabilities, a request declaring them is refused at admission. |
-| `m0_replay` | Gear Generator's M0 dimension trial reruns on the integrated build on both revisions with the same outcome (one 25 mm dimension read back, the prompt restored, settings recovered after a killed worker), and Gear Generator's transport admission check passes. |
+| `m0_replay` | Gear Generator's M0 dimension trial reruns on the integrated build on 32.5.0 and 34.1.1 with the same outcome (one 25 mm dimension read back, the prompt restored, settings recovered after a killed worker), and Gear Generator's transport admission check passes. |
 | `m1_replay` | One M1 fixture per revision (`spur_involute`) through `parts_qualification.py`: 27/27 and strict call parity as before. |
 | `evidence_links` | Every `RevisionEvidence` path and anchor resolves on `main`. |
 
@@ -188,7 +189,7 @@ One rule for every comparison of a part that may hold equation-driven splines:
 6. **The receipt** keeps today's per-member dispositions (`not-saved`, `saved` + `unverified`, `saved` + `verified`).
    It adds `stoppedAt` (member, stage), `difference` (`CopyMismatchMessage` form), `rebasedCurves` per member, and
    per-stage milliseconds per member (content read, capture, validation, `SaveAs`, reopened-copy verification).
-7. **Time.** The act's deadline and hold are set under U3's hold policy, not left at 10 min by default.
+7. **Time.** The act's deadline follows U3's deadline rule.
 
 ### Contract: the live assembly edit
 
@@ -196,12 +197,12 @@ One rule for every comparison of a part that may hold equation-driven splines:
    (`:292`) and `AssemblyVirtualCheckpoint.cs:79` read content with `SplineRecord.Exact`. These are live-to-live
    comparisons in one session, so Exact only adds rows to an exact equality check. It refuses nothing `Refused`
    accepts, except a part whose spline APIs fail, which then refuses by name.
-9. **Whose parts. [pending user]** Default: Exact applies to every protected component part, the user's included. The
+9. **Whose parts.** Exact applies to every protected component part, the user's included (user, 2026-12-01). The
    calls are read-only spline queries. Style and 3D splines keep refusing the edit, as today.
 
 ### Acceptance
 
-Installed MCP path, on 32.5.0 and the U5 2026 revision.
+Installed MCP path, on 32.5.0 and 34.1.1.
 
 | Case | Check |
 |---|---|
@@ -240,16 +241,19 @@ Close #22 when this merges and `gear_session_a` has passed on both revisions.
 
 1. **Cut repeated work.** Each removed read or match names the check that already decides it: the same update stamp,
    no change notices since the last read, the same job. No check is weakened.
-2. **The hold policy, one for every owned-document route** (cleanup and the save set). **[pending user]** Default: the
-   120 s hold of `d2ecffb` stays the bound, and no route raises it without the user's ruling.
-   - (a) If every fixture closes within the bound after the cut, the deadline is the measured worst case plus a stated
-     margin, at most the bound.
-   - (b) Candidate: shorten the hold rather than the work. Reopening and verifying a hidden copy does not touch the
-     live part. Run it without holding input, relying on the witness's change notices, and hold input only for a final
-     `RequireUnchanged` + `RequireNoMutationBeforeClose` just before `CloseDoc`. Adopt it only if U3a shows it closes
-     the gap and its review finds no window in which a user's edit goes unseen.
-   - Otherwise stop and ask.
-3. **Stop before the deadline. [pending user]** Default: option (a) of the review. Before each expensive stage
+2. **The deadline is a hang guard, not a cap on the user's input** (user, 2026-12-01). The user can end a hold at any
+   time (Esc Esc, **Release input**) or cancel the job (**Stop now**), so the hold lasts as long as the act and is not
+   capped for the user's sake. One rule for every owned-document route (cleanup and the save set):
+   - The deadline exists only to end a job that has stopped making progress (a hung native call). It is set from
+     U3a's measurements: the slowest fixture's measured time times a stated factor, with the same rule for the save
+     set's members. The fixed 120 s of `d2ecffb` goes.
+   - The tray notification shows the hold's three ways out and the time left, as DESIGN §8.4 already specifies. Check
+     that it does so for cleanup and save-set acts, which are newer than §8.4.
+   - The cut of Contract 1 still lands. Shorter holds are better even when they are not capped.
+   - Ending the hold mid-act must fail safe. Owned cleanup continues without the hold; if the user touches the part
+     meanwhile, the witness sees the change and the part stays open with "changed during the job". A save set
+     continues; a member the user changed is refused by its own checks.
+3. **Stop before the deadline** (user, 2026-12-01). Before each expensive stage
    (save-copy, reopen, content read, each Boolean), cleanup compares the remaining budget with that stage's measured
    estimate. If the budget is short, it stops cooperatively: the part stays open and unchanged, the backup is complete
    and named or absent, and the summary says "not closed" with the stage. The worker survives, and so does the
@@ -264,18 +268,20 @@ Close #22 when this merges and `gear_session_a` has passed on both revisions.
 | `cleanup_nine_kinds` | All nine fixtures, original and edited, close through ordinary approved cleanup on both revisions (36 closures), inside the stated hold. Other open documents keep their state. |
 | `cleanup_changed_stays` | A fixture changed after creation (tooth count) is refused, naming the differing evidence. |
 | `cleanup_budget_retry` | A test hook makes one stage's estimate exceed the remaining budget. The receipt says not closed and names the stage; the worker did not recycle; a second request without the hook closes the part. |
+| `cleanup_release_input` | During a bevel cleanup the test driver ends the hold with **Release input** and edits the part. The part stays open, and the receipt says it changed during the job and how the hold ended. The same without an edit closes the part. |
+| `cleanup_stop_now` | **Stop now** during a cleanup: the job is cancelled, the part stays open and owned, and a retry closes it. |
 | `cleanup_kill_reported` | A hook stalls a native call past the hard deadline. The receipt reconciled after the kill says the ownership proof is lost and the part was left open. |
 
 Close #21 when this merges and `cleanup_nine_kinds` has passed.
 
 ## U4. Revision evidence
 
-1. **Which 2026 revision. [pending user]** SPEC/09 ran its acceptance on 34.1.1. Gear Generator ran on 34.0.0.
-   Qualify 34.0.0 for the assembly and set routes, or move Gear Generator's 2026 runs to 34.1.1? Until answered, run
-   U1 to U3 acceptance on both.
+1. **The 2026 revision is 34.1.1** (user, 2026-12-01). SPEC/09 already ran its acceptance there. Gear Generator moves
+   its 2026 runs from 34.0.0 to 34.1.1. No new 34.0.0 qualification is made. Before U1's acceptance, confirm 34.1.1 is
+   the 2026 installed on the test machine.
 2. **Rows.** Through the installed path on the integrated build, record evidence in `StepRevisionQualification.Rows`:
-   - `CreatePart` on 32.5.0: rerun SPEC/09's X3.4 cases and add their IDs;
-   - `CreateAssembly`, `LiveAssemblyEdit`, `FirstSaveSet` on 34.0.0, if point 1 keeps it.
+   - `CreatePart` on 32.5.0 and 34.1.1: rerun SPEC/09's X3.4 cases and add their IDs. Gear Generator's isolated part
+     builds must run on 34.1.1 without the unverified-revision override.
 3. **A sub-capability for equation curves.** Rows are keyed by capability. Add `firstSaveSet.equationCurves` and
    `liveAssemblyEdit.equationCurves`, each with its own evidence rows from U2's cases. Advertise them in
    `sw_status.writeCapabilities` so a client can check before it submits. Gear Generator's transport requires them for
@@ -296,7 +302,8 @@ Close #21 when this merges and `cleanup_nine_kinds` has passed.
      The alternative is a public verification API in `SwAgent.Extensions`.
    - each with a SHA-256.
    Gear Generator's validation harness then moves off reflection and pins the release.
-3. **Release evidence: SPEC/07 row 11 in full** unless the user names a subset. **[pending user]** Plus a row-7 case:
+3. **Release evidence: SPEC/07 row 11 in full** (user, 2026-12-01). Its hands-on items (the clean teammate-equivalent
+   machine, a real next logon, the floating-panel check) need the user, and the coordinator schedules them. Plus a row-7 case:
    an update from 0.1.4 with pending recovery data and a development-extension setting present. Data, recovery
    records and settings survive; the extension catalogue starts empty or as configured. Plus X4's install, enable,
    disable and uninstall of a fixture extension on the packaged build.
@@ -305,7 +312,8 @@ Close #21 when this merges and `cleanup_nine_kinds` has passed.
 
 ## U6. Hand back to Gear Generator
 
-After U5 is published, Gear Generator pins the release (bridge and SDK assets) and resumes M2: Session A in full,
+After U5 is published, Gear Generator pins the release (bridge and SDK assets), reruns its M1 matrix on 34.1.1 in
+place of 34.0.0, and resumes M2: Session A in full,
 the ring pair, the 90° bevel pair. SW-Agent's part ends with `gear_session_a` and `cleanup_nine_kinds` passed on the
 release candidate. Gear Generator's own session then records the release version and digests in its `PLAN-MCP.md`
 status and relinks the M0 spike doc to `main`.
@@ -317,16 +325,15 @@ status and relinks the M0 spike doc to `main`.
 | **U1** | Port `52d8981`/`09733e0`, tag, integration PR, SPEC/09 acceptance rerun | — |
 | **U3a** | Shared timing primitive, cleanup instrumentation, measurement table | U1 merged |
 | **U2** | Comparison rule, save set, live assembly edit, cases | U3a's timing primitive merged |
-| **U3b** | Cleanup cut, hold policy, budgeted stop | U3a reported; the user's hold ruling |
-| **U4** | Evidence rows and sub-capabilities | U2, U3b; the user's revision ruling |
+| **U3b** | Cleanup cut, deadline rule, budgeted stop | U3a reported |
+| **U4** | Evidence rows and sub-capabilities | U2, U3b |
 | **U5** | Release candidate, evidence, publish on the user's OK | U4 |
 
 U2 and U3a both touch `CaptureCheckpoint`, `CompareCheckpointCopy` and `LiveStepGeometry`. U3a's timing primitive
 lands first. Never more than one SolidWorks per revision at a time: four at once caused low-memory warnings in the X3
 runs.
 
-Stop and ask the user when: a ruling marked **[pending user]** turns out to matter for what is being built; U3a shows
-the hold must rise; a check would have to be weakened to pass a gear; a release is ready to publish.
+Stop and ask the user when: the U5.2 tool ruling is needed and still open; a check would have to be weakened to pass a gear; a release is ready to publish.
 
 ## After this spec
 
@@ -339,13 +346,17 @@ Before Gear Generator's M3 meets a real user assembly, a later spec takes up:
 - what an agent does with owned untitled parts stranded by a worker loss. Today only the single first-save route
   admits them, one approval per file (`CanFirstSaveSingle`, `AgentDocuments.cs:236-239`).
 
-## Decisions pending the user
+## Decided with the user (2026-12-01)
 
-1. 2026 revision: qualify 34.0.0 or move Gear Generator to 34.1.1 (U4.1).
-2. Equation-curve reads in the user's own component parts during a live assembly edit (U2.9). Default: yes, read-only.
-3. The input hold for owned-document routes (U3b.2). Default: 120 s bound; shortening the hold is a measured candidate.
-4. Cleanup near its deadline (U3b.3). Default: a cooperative stop that keeps ownership; a hard kill leaves the part
-   for the user.
-5. X3.4 batch ownership (U1 row 3). Default: both checks, including that the created part stays the active window.
-6. Validation tool form (U5.2). Default: command-line tool.
-7. Release evidence (U5.3). Default: SPEC/07 row 11 in full.
+1. Gear Generator's 2026 runs move to 34.1.1. No 34.0.0 qualification for the new routes (U4.1).
+2. Live assembly edits read equation curves in every protected component part, the user's included (U2.9).
+3. No cap on the input hold for the user's sake: the user has Esc Esc, **Release input** and **Stop now**. The deadline
+   only guards against hangs and is set from measurements (U3b.2).
+4. Cleanup stops cooperatively before its deadline; a hard kill leaves the part for the user (U3b.3).
+5. X3.4 batch ownership adopts both checks (U1 row 3).
+6. Release evidence is SPEC/07 row 11 in full (U5.3).
+
+## Still pending the user
+
+1. The validation tool's form (U5.2): a command-line tool (default) or a public verification API in the extension
+   library.
