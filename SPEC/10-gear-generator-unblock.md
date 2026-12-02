@@ -2,7 +2,7 @@
 
 **Status:** draft, revised after review r1 (`docs/reviews/2026-12-01-spec10-review-opus.md`), review r2
 (`docs/reviews/2026-12-02-spec10-review-r2-opus.md`) and the user's rulings of 2026-12-01 (*Decided with the user* at
-the end). Spec only, no code. One ruling is pending (*Still pending the user*).
+the end). Spec only, no code. All rulings are made.
 
 **Why this exists.** Gear Generator's MCP plan (`docs/PLAN-MCP.md` in M0ooBot/SW-Gear-Generater, branch
 `codex/mcp-implementation`, head `8a2558d`) has passed M0 and M1 and stops at M2 on SW-Agent. Five gaps are SW-Agent's:
@@ -357,13 +357,20 @@ Close #22 when this merges and `gear_session_a` has passed on both revisions.
      unchanged, the witness intact, and a later `sw_cleanup_change` can close it. Continuing without the hold is not
      allowed: `CloseDoc` discards unsaved changes without prompting, so a user edit in the last window would be lost.
      Record this deviation from DESIGN §8.4 P6-3 in §8.4.
-   - **Stop now. [pending user]** Default: for cleanup and save-set acts, Stop now first sends a cooperative cancel
-     (every `RequireHold`/`RequireHolding` already calls `cancel.ThrowIfCancellationRequested()`) and kills the worker
-     only if the job has not ended within a short wait, as `EndJobBeforeShutdownAsync` already does with
-     `StopJobWait` (`WorkerSupervisor.cs:1349-1383`). The worker and its ownership records survive. Record the change
-     to Stop now's meaning in SPEC/05 and DESIGN §12.9. If the user rules for today's immediate kill instead,
-     `cleanup_stop_now` becomes: the worker is killed, the receipt lists every owned artifact whose proof was lost, and
-     the parts stay open for the user.
+   - **Stop now: a cooperative stop by default, with a force stop kept** (user, 2026-12-02).
+     - **Stop now** (default) for cleanup and save-set acts sends a cooperative cancel first (every
+       `RequireHold`/`RequireHolding` already calls `cancel.ThrowIfCancellationRequested()`). It kills the worker only
+       if the job has not ended within a short wait, as `EndJobBeforeShutdownAsync` already does with `StopJobWait`
+       (`WorkerSupervisor.cs:1349-1383`). The worker and its ownership records survive, so the agent can still clean up
+       or save the parts.
+     - **Force stop** stays available: today's immediate kill. While a Stop now is waiting, the tray notification shows
+       "Stopping…" with a **Force stop** button, and the tray menu offers Force stop during any act. Its confirmation
+       says what it costs: agent-created parts in SolidWorks stay open and become the user's to close. The reconciled
+       receipt lists every owned artifact whose proof was lost.
+     - Other routes keep Stop now's present meaning (an immediate kill) unless the job observes cancellation; say so per
+       route.
+     - Record the change to Stop now's meaning, and the new Force stop, in SPEC/05 and DESIGN §8.4 and §12.9. The tray
+       states are captured as screenshots at 96 and 144 DPI and reviewed, as SPEC/09 X7 did for its window.
 
 ### Acceptance
 
@@ -374,7 +381,10 @@ Close #22 when this merges and `gear_session_a` has passed on both revisions.
 | `cleanup_budget_retry` | A test hook makes one stage's estimate exceed the remaining budget. The receipt says not closed and names the stage; the worker did not recycle; a second request without the hook closes the part. |
 | `cleanup_preflight_bevel` | The cleanup preflight of the 35-tooth bevel and the 55-tooth crown passes on both revisions within its deadline. |
 | `cleanup_release_input` | During a bevel cleanup the test driver ends the hold with **Release input**. The receipt says not closed (input released) and names the stage; the witness is intact; a retry closes the part. The same with an edit after the release: the retry refuses, naming the change. |
-| `cleanup_stop_now` | **Stop now** during a cleanup: the job is cancelled cooperatively, the worker survives, the part stays open and owned, and a retry closes it (under U3b.4's default). |
+| `cleanup_stop_now` | **Stop now** during a cleanup: the job is cancelled cooperatively, the worker survives, the part stays open and owned, and a retry closes it. |
+| `cleanup_stop_timeout` | **Stop now** while a hook keeps a native call from returning: after the short wait the worker is killed, and the receipt lists every owned artifact whose proof was lost. |
+| `cleanup_force_stop` | **Force stop** during a cleanup, from the notification while stopping and from the tray menu: the confirmation names the cost, the worker is killed at once, and the receipt lists every owned artifact whose proof was lost. |
+| `set_stop_now` | **Stop now** between members of a save set: earlier members `saved` + `verified`, the rest `not-saved`, still owned, and cleanup then closes them. |
 | `cleanup_kill_reported` | With two owned parts open, a hook stalls a native call in one part's cleanup past the hard deadline. The receipt reconciled after the kill lists both parts as having lost their ownership proof and left open. |
 
 Close #21 when this merges and `cleanup_nine_kinds` has passed.
@@ -490,7 +500,7 @@ lands first. Never more than one SolidWorks per revision at a time: four at once
 runs.
 
 Stop and ask the user when: a check would have to be weakened to pass a gear; a release is ready to publish; U2.1's or
-U2.10's measurement shows an equation curve's range moving; the Stop now ruling (U3b.4) is still open when U3b starts.
+U2.10's measurement shows an equation curve's range moving; the short Stop now wait proves too short for a stage that cannot observe cancellation.
 
 ## After this spec
 
@@ -517,8 +527,5 @@ Before Gear Generator's M3 meets a real user assembly, a later spec takes up:
 6. Release evidence is SPEC/07 row 11 in full (U5.3).
 7. Extension authors verify packages through a public library, `SwAgent.Extensions.Packaging`, not a command-line
    tool (U5.2).
-
-## Still pending the user
-
-1. Stop now during cleanup or a save set (U3b.4): a cooperative cancel first and a kill only after a short wait
-   (default), or today's immediate kill, which strands every agent-created part in the worker.
+8. Stop now during cleanup or a save set is a cooperative stop that kills only after a short wait; an immediate
+   **Force stop** stays available, with its cost stated (U3b.4; 2026-12-02).
