@@ -1,6 +1,6 @@
 # 10 — Unblock Gear Generator: one integrated line, spline-safe owned saves and assembly edits, gear cleanup, a release
 
-**Status:** draft, revised after review r1 (`docs/reviews/2026-12-01-spec10-review-opus.md`) , review r2
+**Status:** draft, revised after review r1 (`docs/reviews/2026-12-01-spec10-review-opus.md`), review r2
 (`docs/reviews/2026-12-02-spec10-review-r2-opus.md`) and the user's rulings of 2026-12-01 (*Decided with the user* at
 the end). Spec only, no code. One ruling is pending (*Still pending the user*).
 
