@@ -170,6 +170,38 @@ internal sealed partial class WriteAdmission
         return new(AgentWriteActRequest.Tool, payload, nonce, hash, display);
     }
 
+    private static bool MeasureOwnedDocuments
+    {
+        get
+        {
+#if DEBUG
+            return Environment.GetEnvironmentVariable("SWAGENT_MEASURE_GEAR_CLEANUP") == "1";
+#else
+            return false;
+#endif
+        }
+    }
+
+    internal static JobDeadlines WritePreflightDeadlines(bool pairedOrCapture, bool ownedCleanup, bool saveSet, bool measure)
+    {
+        var computeMs = measure && (ownedCleanup || saveSet) ? 600_000
+            : pairedOrCapture ? 60_000 : ToolDispatcher.ReadToolDeadlines.ComputeMs;
+        return ToolDispatcher.ReadToolDeadlines with { ComputeMs = computeMs };
+    }
+
+    internal static JobDeadlines WriteActDeadlines(AgentCleanupPlan? cleanup, bool capture, bool serviceOpenStepSp11,
+        int? timeoutMinutes, bool measure)
+    {
+        // Capture and cleanup hold input through native backup and verification. Assembly-edit cleanup
+        // uses its existing 60 s deadline (measured 24 s before deletion was permitted).
+        var computeMs = cleanup is { AssemblyEditEvidence: null } ? measure ? 600_000 : 120_000
+            : capture ? 120_000
+            : cleanup is not null || serviceOpenStepSp11 ? 60_000
+            : timeoutMinutes is { } timeout ? checked(timeout * 60_000)
+            : ToolDispatcher.ReadToolDeadlines.ComputeMs;
+        return ToolDispatcher.ReadToolDeadlines with { ComputeMs = computeMs };
+    }
+
     private PreparedWrite PrepareCleanup(RunningWrite running, AgentCleanupRequest request, JsonObject observed)
     {
         var plan = (observed["cleanupPlan"] ?? observed["value"] ?? observed).Deserialize<AgentCleanupPlan>(JsonSerializerOptions.Web);

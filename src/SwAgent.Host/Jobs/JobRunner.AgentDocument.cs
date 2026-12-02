@@ -3,6 +3,7 @@ using System.Text.Json;
 using SolidWorks.Interop.sldworks;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Ipc;
+using SwAgent.Core.Jobs;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
 
@@ -13,6 +14,12 @@ internal sealed partial class JobRunner
     private Outcome ExecuteAgentDocumentTool(RunMessage run, Stopwatch total, List<JobFinding> findings, CancellationToken cancel)
     {
         var instance = services.Connection.Instance;
+        using var journal = run.Tool is AgentDocumentTools.CleanupPreflight or AgentDocumentTools.CleanupAct
+            ? new CleanupTimingJournal(services.DataRoot.ResultsDir, run.JobId, run.Deadlines.ComputeMs)
+            : null;
+        var timing = journal is null ? null : new StageTiming(
+            entry => journal.Record(entry.CallSite, entry.Milliseconds, entry.Sequence), journal.RecordStart);
+        using var elapsed = timing?.Measure("worker");
         try
         {
             if (instance?.App is not ISldWorks app)
@@ -36,7 +43,8 @@ internal sealed partial class JobRunner
                                 services.AgentWriteGeneration, cancel)
                             : AgentDocuments.Cleanup((ISldWorks)process.App, request,
                             Path.Combine(services.DataRoot.BackupsDir, request.ChangeId), () => hold.IsHolding, boundary,
-                            CreateAgentCheckpointReader(process), cancel, findings.Add), services.ReleaseInput, cancel);
+                            CreateAgentCheckpointReader(process), cancel, finding => RecordCleanupFinding(findings, finding, journal),
+                            timing), services.ReleaseInput, cancel);
                 }, findings, cancel);
             }
 
@@ -51,8 +59,9 @@ internal sealed partial class JobRunner
                     return Outcome.Failed(new JobError(ErrorCode.SwLost, "The requested SolidWorks generation is stale. The artifact was retained."),
                         total.ElapsedMilliseconds);
                 var cleanup = AgentAssemblyEditCleanup.HasReceipt(services.DataRoot, request)
-                    ? AgentAssemblyEditCleanup.Inspect(app, services.DataRoot, request, services.AgentWriteGeneration, cancel)
-                    : AgentDocuments.InspectCleanup(app, request, cancel);
+                    ? timing.Time("inspectLiveAssemblyEditCleanup", () =>
+                        AgentAssemblyEditCleanup.Inspect(app, services.DataRoot, request, services.AgentWriteGeneration, cancel))
+                    : AgentDocuments.InspectCleanup(app, request, cancel, timing);
                 return new Outcome(JsonSerializer.SerializeToNode(cleanup, JsonSerializerOptions.Web),
                     null, total.ElapsedMilliseconds, 0, null);
             }
@@ -80,6 +89,13 @@ internal sealed partial class JobRunner
                 new JobError(error is ArgumentException or JsonException ? ErrorCode.InvalidArgument : ErrorCode.PreflightFailed, error.Message);
             return Outcome.Failed(failure, total.ElapsedMilliseconds, lost ? instance : null);
         }
+    }
+
+    private static void RecordCleanupFinding(List<JobFinding> findings, JobFinding finding, CleanupTimingJournal? journal)
+    {
+        if (finding.Kind == "artifactClosed")
+            journal?.RecordVerifiedClose(finding.Path);
+        findings.Add(finding);
     }
 
     private HiddenDoc<ModelDoc2> CreateAgentCheckpointReader(AttachedInstance attached)

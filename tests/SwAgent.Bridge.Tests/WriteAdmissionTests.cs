@@ -1150,6 +1150,39 @@ public sealed class WriteAdmissionTests
     }
 
     [Theory]
+    [InlineData(false, 30_000, 120_000)]
+    [InlineData(true, 600_000, 600_000)]
+    public void Measurement_deadlines_apply_only_to_owned_cleanup_and_save_set_preflight(
+        bool measure, int ownedPreflightMs, int ownedActMs)
+    {
+        var instance = new InstanceRef(42, DateTimeOffset.UnixEpoch);
+        var prior = "c_" + JobId.New().Value[2..];
+        var refs = new[] { "artifact:" + Guid.NewGuid().ToString("N") };
+        var owned = new AgentCleanupPlan(new(instance, prior, refs),
+            new(refs[0], prior, new("document", "", "Fixture", null, true, 1, 1, true)));
+        var assemblyEdit = owned with { AssemblyEditEvidence = new JsonObject() };
+
+        Assert.Equal(new JobDeadlines(ownedPreflightMs, 600_000),
+            WriteAdmission.WritePreflightDeadlines(false, true, false, measure));
+        Assert.Equal(new JobDeadlines(ownedPreflightMs, 600_000),
+            WriteAdmission.WritePreflightDeadlines(false, false, true, measure));
+        Assert.Equal(new JobDeadlines(ownedActMs, 600_000),
+            WriteAdmission.WriteActDeadlines(owned, false, false, null, measure));
+        Assert.Equal(new JobDeadlines(30_000, 600_000),
+            WriteAdmission.WritePreflightDeadlines(false, false, false, measure));
+        Assert.Equal(new JobDeadlines(60_000, 600_000),
+            WriteAdmission.WritePreflightDeadlines(true, false, false, measure));
+        Assert.Equal(new JobDeadlines(120_000, 600_000),
+            WriteAdmission.WriteActDeadlines(null, true, false, null, measure));
+        Assert.Equal(new JobDeadlines(60_000, 600_000),
+            WriteAdmission.WriteActDeadlines(assemblyEdit, false, false, null, measure));
+        Assert.Equal(new JobDeadlines(60_000, 600_000),
+            WriteAdmission.WriteActDeadlines(null, false, true, null, measure));
+        Assert.Equal(new JobDeadlines(180_000, 600_000),
+            WriteAdmission.WriteActDeadlines(null, false, false, 3, measure));
+    }
+
+    [Theory]
     [InlineData("cleanup-wrong", "owned-untitled-part-close", 120_000)]
     [InlineData("assembly-cleanup-wrong", "live-assembly-edit-cleanup", 60_000)]
     public async Task Cleanup_dispatches_with_its_route_budget_and_rejects_incomplete_evidence(

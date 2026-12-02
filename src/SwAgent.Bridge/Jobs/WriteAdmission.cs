@@ -659,6 +659,8 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                 var agentFileRestore = false;
                 AgentWriteRequest? agent = null;
                 AgentCleanupRequest? cleanup = null;
+                var ownedCleanupPreflight = false;
+                var measureOwnedDocuments = MeasureOwnedDocuments;
                 var attachedRevision = supervisor.Connection?.Revision;
                 RevisionDisclosure? preflightQualification = null;
                 string preflightTool, publicTool, summary;
@@ -723,6 +725,11 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                             code: ErrorCode.StaleChange));
                     cleanup = new AgentCleanupRequest(instance, origin.Id, requestedCleanup.Artifacts,
                         CurrentAssemblyLifetime(origin.Id, instance, session.SessionId));
+                    ownedCleanupPreflight = measureOwnedDocuments && cleanup.AssemblyLifetime is null &&
+                        !(origin.Approval is { ValueKind: JsonValueKind.Object } approved &&
+                          approved.TryGetProperty("plan", out var originPlan) &&
+                          ElementText(originPlan, "route") == AgentWritePlan.LiveAssemblyEdit) &&
+                        !File.Exists(Path.Combine(backupsDirectory, origin.Id, AgentDocumentTools.AssemblyEditReceiptName));
                     preflight = cleanup.ToPayload();
                     _ = AgentCleanupRequest.Parse(preflight);
                     (preflightTool, publicTool, summary) = (AgentDocumentTools.CleanupPreflight, AgentWriteArguments.CleanupTool, "Inspect owned write artifacts");
@@ -1083,8 +1090,8 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                     return (null, Busy(HeldWrite.From(admitted)));
                 admittedId = admitted.Id;
                 changes.Advance(admitted.Id, ChangeStage.Queued, ChangeStage.Preflight, qualification: preflightQualification);
-                var preflightDeadlines = paired is null && capture is null ? ToolDispatcher.ReadToolDeadlines :
-                    new JobDeadlines(60_000, ToolDispatcher.ReadToolDeadlines.OpenMs);
+                var preflightDeadlines = WritePreflightDeadlines(paired is not null || capture is not null, ownedCleanupPreflight,
+                    agent is not null && AgentFirstSaveSetScope.IsRequested(agent.Effect, agent.Params), measureOwnedDocuments);
                 var job = SubmitChangeJob(admitted.Id, "preflight", new JobRequest(session.SessionId, preflightTool, JobKind.Tool,
                     preflight, session.Caller, preflightDeadlines, JobResultReader.Bridge, Service: service?.Attribution, Durable: new(admitted.Id, admitted.Tool),
                     Origin: new(session.DisplayClient, session.Caller.Kind)));
@@ -1278,20 +1285,8 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                             ? timeoutMinutes.GetInt32()
                             : 10
                         : running.Split?.TimeoutMinutes ?? running.Package?.TimeoutMinutes ?? running.PackagedExport?.TimeoutMinutes);
-                    // An owned document requires capturing, reopening and verifying its native copy before close.
-                    // The worker also uses this bounded compute deadline for the input hold.
-                    var deadlines = running.Capture is not null || running.CleanupPlan is { AssemblyEditEvidence: null }
-                        ? new JobDeadlines(120_000, ToolDispatcher.ReadToolDeadlines.OpenMs)
-                        // Measured native assembly cleanup needed 24 s before its first deletion was permitted.
-                        // Its worker uses the same bounded deadline for the input hold.
-                        : running.CleanupPlan is { AssemblyEditEvidence: not null }
-                        ? new JobDeadlines(60_000, ToolDispatcher.ReadToolDeadlines.OpenMs)
-                        // The recorded SP1.1 service profile includes a private native copy and SolidWorks SaveAs.
-                        : running.Export?.ServiceOpenStep?.Revision == "34.1.1"
-                        ? new JobDeadlines(60_000, ToolDispatcher.ReadToolDeadlines.OpenMs)
-                        : minutes is { } timeout
-                        ? new JobDeadlines(checked(timeout * 60_000), ToolDispatcher.ReadToolDeadlines.OpenMs)
-                        : ToolDispatcher.ReadToolDeadlines;
+                    var deadlines = WriteActDeadlines(running.CleanupPlan, running.Capture is not null,
+                        running.Export?.ServiceOpenStep?.Revision == "34.1.1", minutes, MeasureOwnedDocuments);
                     actJob = SubmitChangeJob(running.Id, "act", new JobRequest(running.Session.SessionId, prepared.Tool, JobKind.Tool,
                         prepared.Payload, running.Session.Caller, deadlines, JobResultReader.Bridge, Service: running.Service?.Attribution,
                         Durable: running.Job.Request.Durable, Origin: new(running.Session.DisplayClient, running.Session.Caller.Kind)));

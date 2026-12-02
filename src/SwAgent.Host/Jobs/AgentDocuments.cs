@@ -141,6 +141,9 @@ internal static partial class AgentDocuments
     internal static string? CleanupProofRefusal(string artifactRef) =>
         _registry?.Artifacts.GetValueOrDefault(artifactRef)?.CleanupProofRefusal;
 
+    internal static StageTiming.Entry[] ArtifactCaptureTiming(string artifactRef) =>
+        _registry?.Artifacts.GetValueOrDefault(artifactRef)?.CaptureTiming ?? [];
+
     /// <summary>The cleanup proof status reported with one ownership record. The last status for a reference is current.</summary>
     internal static JobFinding CleanupProofFinding(string artifactRef, string? refusal, int stamp) => refusal is null
         ? new("artifactCleanupProofRecorded", artifactRef,
@@ -361,8 +364,10 @@ internal static partial class AgentDocuments
         private string? _refusal;
         private int _bodyCount;
         private string? _copyPath;
+        private readonly StageTiming _captureTiming = new();
 
         internal AgentDocumentArtifact Artifact => artifact;
+        internal StageTiming.Entry[] CaptureTiming => _captureTiming.Snapshot();
         internal string? OwnerSessionId => ownerSessionId;
         internal AgentDocumentState[] WorkerAssemblyInputs { get; set; } = [];
 
@@ -382,6 +387,7 @@ internal static partial class AgentDocuments
 
         internal void Track(ISldWorks app, ModelDoc2 model, CancellationToken cancel)
         {
+            using var elapsed = _captureTiming.Measure("track");
             if (model is not (PartDoc or AssemblyDoc))
             {
                 _refusal = "Cleanup proof covers only parts and assemblies.";
@@ -411,14 +417,16 @@ internal static partial class AgentDocuments
                     stage = "The part does not meet the cleanup checkpoint requirements";
                     RequireCheckpointPart(model, artifact.Document);
                     stage = "The body inventory could not be read";
-                    _bodyCount = BodyCount(part);
+                    _bodyCount = _captureTiming.Time("bodyCount", () => BodyCount(part));
                     stage = "The solid could not be captured for native comparison";
-                    _geometry = _bodyCount == 0 ? null : LiveStepGeometry.Capture(part);
+                    _geometry = _bodyCount == 0 ? null :
+                        _captureTiming.Time("captureGeometry", () => LiveStepGeometry.Capture(part));
                 }
                 stage = model is AssemblyDoc ? "The assembly references could not be verified" :
                     "The feature, dimension, property and sketch content could not be verified";
-                var content = model is AssemblyDoc ? AgentAssemblyReferences.Content(model, cancel) :
-                    ReadCheckpointContent(model, config, cancel, ownedArtifact: true);
+                var content = _captureTiming.Time("readContent", () => model is AssemblyDoc
+                    ? AgentAssemblyReferences.Content(model, cancel)
+                    : ReadCheckpointContent(model, config, cancel, ownedArtifact: true));
                 stage = "The document could not be observed again after capture";
                 var after = Observe(app, model);
                 _refusal = after != artifact.Document ? StateDrift(artifact.Document, after) :
@@ -434,8 +442,9 @@ internal static partial class AgentDocuments
             }
         }
 
-        internal void RequireUnchanged(ModelDoc2 model, CancellationToken cancel)
+        internal void RequireUnchanged(ModelDoc2 model, CancellationToken cancel, StageTiming? timing = null)
         {
+            using var elapsed = timing?.Measure("requireUnchanged");
             if (CleanupProofRefusal is { } refusal)
                 throw Retained($"no originating proof was recorded. {refusal}");
             if (MutationRefusal() is { } before)
@@ -451,14 +460,16 @@ internal static partial class AgentDocuments
                 switch (model)
                 {
                     case AssemblyDoc:
-                        return AgentAssemblyReferences.Content(model, cancel) == _content ? null
+                        return timing.Time("readAssemblyContent",
+                            () => AgentAssemblyReferences.Content(model, cancel)) == _content ? null
                             : "its assembly references differ from the originating proof.";
                     case PartDoc part:
-                        if (BodyCount(part) is var bodies && bodies != _bodyCount)
+                        if (timing.Time("bodyCount", () => BodyCount(part)) is var bodies && bodies != _bodyCount)
                             return $"body count mismatch: {bodies} bodies where the originating proof recorded {_bodyCount}.";
                         if (NativeGeometry(part) is { } geometry)
                             return geometry;
-                        var content = ReadCheckpointContent(model, artifact.Document.Configuration!, cancel, ownedArtifact: true);
+                        var content = timing.Time("readPartContent",
+                            () => ReadCheckpointContent(model, artifact.Document.Configuration!, cancel, ownedArtifact: true));
                         return content == _content ? null : "document structural content mismatch in " +
                             string.Join(", ", ContentDifferences(_content!, content)) + ".";
                     default:
@@ -471,7 +482,7 @@ internal static partial class AgentDocuments
             {
                 try
                 {
-                    return _geometry?.Matches(part, allowBooleanProof: true) == false
+                    return _geometry?.Matches(part, allowBooleanProof: true, timing: timing?.At("originatingGeometry")) == false
                         ? "native geometry mismatch: the solid no longer occupies the originating native region."
                         : null;
                 }
