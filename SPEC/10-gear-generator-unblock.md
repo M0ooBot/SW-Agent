@@ -28,6 +28,35 @@ Follow [AGENTS.md](../AGENTS.md): every bug is first reproduced end to end throu
 is reviewed by a subagent other than its author, every change to a model goes through preflight → backup → act →
 verify → report. Host and Kit code is built and tested on Windows.
 
+## For the executing session
+
+A fresh session builds this spec. The session that wrote it does not. Start here:
+
+1. **Read, in order:** [AGENTS.md](../AGENTS.md); this spec, including *Decided with the user* at the end; the review it
+   folds (`docs/reviews/2026-12-01-spec10-review-opus.md`); SPEC/09; `docs/HANDOFF.md` *working conventions* (build
+   mirrors, `check.cmd`, dev install). On the Gear Generator side, read `docs/PLAN-MCP.md` §1.4, §5 and the status at
+   its top, `probe/results/csharp/m2/SESSION-A.md` and `probe/results/csharp/m1/LIVE-QUALIFICATION.md`
+   (M0ooBot/SW-Gear-Generater, branch `codex/mcp-implementation`, cloned at `~/repos/gear-generator`).
+2. **Where to work.** This spec lives on `spec/gear-unblock`, which is `068ed72` plus the spec commits. Start
+   `integration/extensions` (U1) from `spec/gear-unblock`'s head, so SPEC/10 and its review reach `main` with the
+   integration PR. Do all branch work in git worktrees beside `~/repos/SW-Agent`. Do not check out or clean the main
+   clone `~/repos/SW-Agent`: it sits on a deleted branch with another session's uncommitted edits.
+3. **Building.** Edit in WSL. Build and test on Windows from rsync mirrors under `C:\SwAgentBuild\<branch>\`
+   (exclude `bin`, `obj`, `.git`), with `C:\SwAgentBuild\check.cmd <dir>` as the merge check. Keep `C:` lean:
+   delete a mirror once its branch is merged.
+4. **How to run it.** As AGENTS.md says: the session coordinates and delegates the code to subagents, at most four at
+   once. Each batch is reviewed by a subagent other than its author, and the review's fixes are verified before merge.
+   Commit and push each step. No agent co-author lines in commits.
+5. **SolidWorks.** The test machine runs 2024 SP5 (32.5.0) and 2026, which must be SP1.1 (34.1.1): confirm the
+   installed revision first (U4.1). One SolidWorks per revision at a time. Driving SolidWorks puts windows and dialogs
+   on the user's screen and can take their typing. Ask the user before the first live run of a session, and check
+   that they are not using that SolidWorks.
+6. **Gear Generator is not this session's to edit.** Run its drivers (`probe/csharp/m2_session_a.py`,
+   `probe/csharp/parts_qualification.py`) from a pinned commit as acceptance. Changes on its side, such as relinking
+   the M0 spike doc, moving the SDK pin and rerunning M1 on 34.1.1, go to its own session (U6).
+7. **Ask the user before:** a check would be weakened to pass a gear; publishing the release; closing issues before
+   their stated acceptance has passed.
+
 ## Where the code stands (at `068ed72`)
 
 - **The save set reads parts in the strict mode.** `AgentWriteAct.FirstSaveSet` → `SaveNext`
@@ -99,7 +128,7 @@ input**, which both hand input back while the job carries on; or **Stop now**, w
 
 ### Contract
 
-1. Integration branch `integration/extensions` from `origin/codex/gear-artifact-proof` (`068ed72`).
+1. Integration branch `integration/extensions` from `spec/gear-unblock` (`068ed72` plus this spec).
    `git rev-list origin/main ^068ed72` is empty today. Check again before the PR.
 2. **Port, do not diff.** `8ad67d8` and `52d8981` sit on different bases, and 25 integration commits after `8ad67d8`
    rewrote the same files. Cherry-pick `52d8981` and `09733e0` onto the integration branch and resolve each conflict
