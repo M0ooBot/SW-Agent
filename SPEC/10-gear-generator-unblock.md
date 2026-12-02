@@ -1,7 +1,7 @@
 # 10 — Unblock Gear Generator: one integrated line, spline-safe owned saves and assembly edits, gear cleanup, a release
 
 **Status:** draft, revised after review r1 (`docs/reviews/2026-12-01-spec10-review-opus.md`) and the user's rulings of
-2026-12-01 (*Decided with the user* at the end). Spec only, no code. One ruling is still marked **[pending user]**.
+2026-12-01 (*Decided with the user* at the end). Spec only, no code.
 
 **Why this exists.** Gear Generator's MCP plan (`docs/PLAN-MCP.md` in M0ooBot/SW-Gear-Generater, branch
 `codex/mcp-implementation`, head `8a2558d`) has passed M0 and M1 and stops at M2 on SW-Agent. Five gaps are SW-Agent's:
@@ -293,15 +293,40 @@ Close #21 when this merges and `cleanup_nine_kinds` has passed.
    0.9.0 unless U1 changes its surface. Extension API 1 (SPEC/09 *Versioning*).
 2. **What an extension builds and validates against ships with the release** (SPEC/07 row 3, SPEC/09 X2.1):
    - the `SwAgent.Extensions` reference assembly;
-   - **[pending user]** a validation tool. Default: a command-line tool `swagent-extension`, net10.0-windows win-x64,
-     running the tray's code paths, with subcommands:
-     - `verify <zip>`: `ExtensionPackageVerifier.Verify`;
-     - `arguments <zip> <tool> <json> --caller wsl|windows`: `ExtensionToolPayload.Arguments`;
-     - JSON output, exit code 0 for pass, 1 for a refusal, 2 for a usage error;
-     - its version names the extension API it checks.
-     The alternative is a public verification API in `SwAgent.Extensions`.
+   - **a public verification library**, `SwAgent.Extensions.Packaging` (user, 2026-12-01: an API, not a command-line
+     tool). It is a separate assembly from `SwAgent.Extensions`, which the worker loads into extension jobs and which
+     should not carry zip handling. Its public surface, to be settled in review:
+     ```csharp
+     public static class ExtensionPackage
+     {
+         // The checks the tray runs before install: layout and paths, file hashes, manifest and extension API,
+         // worker DLL metadata and declared job types, tool definitions.
+         public static PackageReport Verify(string zipPath, VerifyOptions? options = null);
+
+         // What the front end receives for one tool call, after the schema check and caller path translation.
+         public static JsonElement PrepareArguments(PackageReport package, string tool, JsonElement arguments,
+                                                    CallerKind caller);
+     }
+
+     public sealed record PackageReport(bool Accepted, string Id, string Version, int ExtensionApi, string Sha256,
+         IReadOnlyList<ToolInfo> Tools, IReadOnlyList<PackageProblem> Problems);
+     ```
+     - **One code path.** The tray's install, `ExtensionPackageVerifier` and `ExtensionToolPayload` call this
+       library, so an author's check and the tray's are the same code. The internals move out of `SwAgent.Bridge`
+       with it.
+     - **A refusal is data.** `Verify` returns `Accepted: false` with each problem (file, rule, message). It throws
+       only for I/O faults and bad arguments.
+     - **Versioning.** The surface belongs to extension API 1 (SPEC/09 *Versioning*). Any change an existing caller
+       could notice raises that number, and the previous number stays supported. A shipped-API file and analyzer
+       (`Microsoft.CodeAnalysis.PublicApiAnalyzers`) fail the build on an unrecorded change to the surface.
+     - **Runtime.** `net10.0` if its dependencies allow, so an author can verify from Linux or WSL as well as
+       Windows; otherwise `net10.0-windows`. Record which in the build.
+     - Shipped as a release asset (and a NuGet package in the release, if the build already produces one), with
+       its XML docs.
    - each with a SHA-256.
-   Gear Generator's validation harness then moves off reflection and pins the release.
+   Gear Generator's validation harness (`tools/extension-validation`, already C#) then references the released
+   library instead of reaching `SwAgent.Bridge` internals by reflection, and its Python packager keeps calling that
+   harness.
 3. **Release evidence: SPEC/07 row 11 in full** (user, 2026-12-01). Its hands-on items (the clean teammate-equivalent
    machine, a real next logon, the floating-panel check) need the user, and the coordinator schedules them. Plus a row-7 case:
    an update from 0.1.4 with pending recovery data and a development-extension setting present. Data, recovery
@@ -333,7 +358,7 @@ U2 and U3a both touch `CaptureCheckpoint`, `CompareCheckpointCopy` and `LiveStep
 lands first. Never more than one SolidWorks per revision at a time: four at once caused low-memory warnings in the X3
 runs.
 
-Stop and ask the user when: the U5.2 tool ruling is needed and still open; a check would have to be weakened to pass a gear; a release is ready to publish.
+Stop and ask the user when: a check would have to be weakened to pass a gear; a release is ready to publish.
 
 ## After this spec
 
@@ -355,8 +380,5 @@ Before Gear Generator's M3 meets a real user assembly, a later spec takes up:
 4. Cleanup stops cooperatively before its deadline; a hard kill leaves the part for the user (U3b.3).
 5. X3.4 batch ownership adopts both checks (U1 row 3).
 6. Release evidence is SPEC/07 row 11 in full (U5.3).
-
-## Still pending the user
-
-1. The validation tool's form (U5.2): a command-line tool (default) or a public verification API in the extension
-   library.
+7. Extension authors verify packages through a public library, `SwAgent.Extensions.Packaging`, not a command-line
+   tool (U5.2).
