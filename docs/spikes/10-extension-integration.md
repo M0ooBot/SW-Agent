@@ -1,0 +1,43 @@
+# SPEC/10 U1 integration qualification
+
+These runs used the Debug bridge, Host and shim built on Windows from `02bc333`. Each CAD run pinned its isolated test bridge to the process ID and start time of a disposable SolidWorks 2026 SP0 instance. The worker reported revision `34.0.0`. SolidWorks and the bridge ran on the same private Windows desktop. The input desktop stayed available to the separate 2024 assembly session.
+
+## Part creation and live part edits
+
+| Case | Observed result | Change IDs |
+| --- | --- | --- |
+| Gear Generator M0 | Both variants created and independently read one 25 mm dimension. The prompt was enabled before and after each trial. Only the batch variant set `CommandInProgress`. | `c_01M8V0XB9QNFZYV68XMPF6M0JP`, `c_01M8V0XX4RHZWCKRGFZQF4PQAB` |
+| X3.4 creation | The 25 mm check passed. Creation with and without a declared preference, negative cases and cleanup approvals passed. Killing the worker with both settings journaled restored the prompt, cleared the command flag and emptied the journal. | `c_01M8V1MTKA96Z819JR1AXX4B8E`, `c_01M8V1NHXK3WZ7KQG86PHSW4HS` |
+| X3.4 live part | The 30 mm live edit passed. After an approved first save, the worker was killed inside the live edit. The replacement restored both settings. The saved file retained its SHA-256. | `c_01M8V1QWJPQGKNTA0CKJDXQRJS`, `c_01M8V1R6QPVP34DS1A315TZWD3` |
+| X3.4 deadline | The product deadline killed the worker. The receipt recorded a partial outcome, the replacement replayed both journal entries and the clean untitled part remained open. | `c_01M8V1SNRH72EWJ25M94G7Q0XS` |
+
+The initial launch with SolidWorks' background switch refused the visible-part check. A fresh generation with ordinary startup on the same kind of private desktop passed. The WPF approval driver operated on SW-Agent's own disposable-fixture confirmations.
+
+The M0 driver was `probe/csharp/dimension_trial.py` at Gear Generator commit `8a2558d`, with both variants and live execution enabled. The integrated X3.4 runner was `tools/e3-created-part-settings.py` in creation, live-part and deadline modes. Local evidence under `C:\SwAgentBuild\spec10-u1-evidence` includes the raw receipt files. Their SHA-256 values identify the exact records.
+
+| Receipt | SHA-256 |
+| --- | --- |
+| `spec10-private-99bd0ed56ba6/dimension-trial.json` | `5e1a0d7c40852b2d063fc25d6a39c97343b8b3d426c84dfe9edf50023da4b51e` |
+| `spec10-private-eb524f2c2392/x34-acceptance-relayed.json` | `cd45651bfa55f3334bdd84316029f1fc14209347370b7ba3d84a95a5a7ff9ee4` |
+| `spec10-private-917b5d9e46ce/x34-live-part.json` | `7c8d4cfe92c81345d3a01fa44839e1fbcf4672d12d55fe58e97f2213e7a70c7b` |
+| `spec10-private-48b2201965ce/x34-deadline.json` | `7245c1ebd69a164b342107cba45f07f79a5634de926a05e19f295086f8ada935` |
+
+## M1 involute spur
+
+Gear Generator's `8a2558d` production worker built the 25-tooth spur, and the isolated edit rebuilt a separate copy with 40 teeth. Independent reads passed all 27 checks against the committed 2026 SP0 reference. The pinned strict comparator counted 2,111 Python calls, 2,109 C# calls and 2,104 aligned calls for each build. Its ledger explained all seven differences. Both approved cleanups closed their parts. Final inventory and health were empty, and the prompt and command flags matched their initial values.
+
+| Operation | Change ID |
+| --- | --- |
+| Production build | `c_01M8V23V2SBM3BVA6D81Y5TTBF` |
+| Isolated edited build | `c_01M8V2588GDBY2E978FFFWPTEZ` |
+| Production cleanup | `c_01M8V26JMTTBAJNEP88BEW7CBK` |
+| Isolated cleanup | `c_01M8V28DW6Q67G89BQTQCX08RP` |
+
+The first fixture placed the native checkpoint at a 258-character path. SolidWorks returned `swFileSaveAsNameExceedsMaxPathLength` (2048). A fresh run used a 226-character checkpoint path. The strict comparator's production-receipt mode also rejected an isolated-edit receipt. The passing invocation used the pinned driver's raw-wire comparison for that receipt. All four judges exited zero on the final run. The commands, input digests and results are under `m1-sp0-prep/m1s5efa62/m1` in the local evidence directory.
+
+## Extensions and Windows suites
+
+- **X4 and X7.** On an unswitched private desktop, 52 targeted Windows tests passed using real WPF windows and a fake worker. The tests exercised install, enable, disable, declined and accepted updates, rollback, removal with data preserved, and attribution in approval, monitor and history views. The reviewer checked 12 renders at 96 and 144 DPI. The run directory is `x4-x7-private-wpf-final`.
+- **X5.** Two installed shims called the verified Echo package concurrently. The front end completed a 40.02 s wait, acknowledged cancellation, timed out at 60.14 s on the timeout request and served another call from the same process. The receipt is `x5-installed-echo.json` (SHA-256 `41a396a3f5e72ca4620ec013afa06cd5253a976469f5c5bb8e602cedc634b84c`).
+- **X6.** Scripted native Windows and WSL shims passed session isolation, fallback routing and a direct call to a 32-character tool name against 12 fixtures. The transcripts are in `x6-wire-windows-native` and `x6-wire-wsl`.
+- **Build and tests.** Windows `check.cmd` built the Debug solution with zero warnings and zero errors. Across Core, Win32, Host, Bridge, Shim and EndToEnd, 3,877 tests passed, 32 skipped and none failed. The portable fixture-driver suite passed all 24 tests.
