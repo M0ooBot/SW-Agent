@@ -78,3 +78,12 @@ All 18 parts closed and passed verification. The 55-tooth crown had the longest 
 An independent audit matched 1,580 call records to 54 raw journals and checked the receipt and reported tooth count for every closure. The records comprise 126 creation, 271 preflight and 1,183 act calls. Thirteen fixtures needed both extra content reads to compare a reopened copy after rebasing its support. The other five passed the initial comparison. The runs exercised the identity, directed difference and intersection paths. Journal writes totaled at most 10.892 ms across all three phases of a fixture.
 
 The SP5 measurements remain open. SPEC/10 places the cleanup design decision after both revisions have been measured.
+
+## Refusal and interrupted cleanup on 34.0.0
+
+| Case | Cleanup change | Durable result |
+| --- | --- | --- |
+| Changed owned part | `c_01M8W9PS9P4XSA088KEXET7DBM` | The document's update stamp moved from 102 to 104. Preflight timed its inspection, refused the change and ended before dispatching an act. |
+| Worker interrupted during an approved cleanup | `c_01M8W9NE6Y3ERQTBBJ3DMAYRFX` | The receipt retained 39 completed act timings, identified `beforeClose.readValidationContent` as in progress and recorded zero verified closures. The interrupted call has no elapsed duration. |
+
+Both immediate responses agreed with the subsequent `sw_change` readbacks. The interruption targeted only the private worker. Teardown confirmed the prior CAD process generation and input desktop. Raw evidence hashes and phase job IDs are in the [failure timing data](10-gear-cleanup-failure-timing-sp0.json). Its raw paths are relative to the archived `failure-timing-u371452831` run.
