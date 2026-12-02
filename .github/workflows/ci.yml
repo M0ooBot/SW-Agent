@@ -77,4 +77,4 @@ jobs:
         run: sh tools/test-wsl-launcher.sh
 
       - name: Portable fixture-driver tests
-        run: python3 -B -m unittest discover -s tools -p 'test_e2*.py'
+        run: python3 -B -m unittest discover -s tools -p 'test_e*.py'
