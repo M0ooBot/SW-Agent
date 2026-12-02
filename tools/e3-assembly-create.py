@@ -7,6 +7,7 @@ from contextlib import ExitStack
 from hashlib import sha256
 import json
 from pathlib import Path
+import re
 from runpy import run_path
 from subprocess import PIPE, Popen
 from time import monotonic, sleep
@@ -70,6 +71,32 @@ ctx.SetResult(new { components = asm.GetComponentCount(false), mateStatus = stat
 """
 
 
+def cleanup_subject(receipt):
+    """Bind approval to one retained artifact and its exact live document token."""
+    records = [item for key in ("artifacts", "retainedArtifacts")
+               for item in receipt.get(key) or []]
+    findings = [row for row in receipt.get("findings", []) if row.get("kind") == "artifactRetained"]
+    refs = {item.get("artifactRef") for item in records} | {row.get("path") for row in findings}
+    require(len(refs) == 1, receipt)
+    reference = next(iter(refs))
+    require(isinstance(reference, str) and re.fullmatch(r"artifact:[a-f0-9]{32}", reference), receipt)
+
+    def is_document_ref(token):
+        return isinstance(token, str) and re.fullmatch(r"document:[a-f0-9]{32}", token) is not None
+
+    docs = [receipt.get("document"), *(item.get("document") for item in records)]
+    structured = [doc["documentRef"] for doc in docs if isinstance(doc, dict) and "documentRef" in doc]
+    structured.extend(item["documentRef"] for item in records if "documentRef" in item)
+    require(all(is_document_ref(token) for token in structured), receipt)
+    tokens = set(structured)
+    for row in [*records, *findings]:
+        words = (row.get("detail") or "").split()
+        if words and is_document_ref(words[0]):
+            tokens.add(words[0])
+    require(len(tokens) == 1, receipt)
+    return reference, next(iter(tokens))
+
+
 def qualify(args, report):
     launcher = run_path(str(TOOLS / "e2-holdoff-probe.py"))
     pending_change = run_path(str(TOOLS / "e2-dev-write-approval.py"))["read_pending"]
@@ -125,19 +152,12 @@ def qualify(args, report):
             return receipt
 
         def clean(label, kind, receipt):
-            artifacts = receipt.get("artifacts") or receipt.get("retainedArtifacts") or []
-            refs = {item["artifactRef"] for item in artifacts if item.get("artifactRef", "").startswith("artifact:")}
-            refs.update(finding["path"] for finding in receipt.get("findings", [])
-                        if finding.get("kind") == "artifactRetained" and finding.get("path", "").startswith("artifact:"))
-            require(len(refs) == 1, receipt)
-            reference = next(iter(refs))
+            reference, document_ref = cleanup_subject(receipt)
             origin = receipt["changeId"]
             document = receipt.get("document")
-            if document is None:
-                witnesses = [row for row in receipt.get("findings", []) if row.get("path") == reference]
-                require(witnesses, receipt)
-                observed = tool("sw_describe_document", target=witnesses[-1]["detail"].split()[0])
-                document = observed.get("value", observed)
+            if not document or document.get("documentRef") != document_ref:
+                document = tool("sw_describe_document", target=document_ref)
+                require(document.get("ok") and document.get("documentRef") == document_ref, document)
             with ThreadPoolExecutor(max_workers=1) as pool:
                 operation = pool.submit(tool, "sw_cleanup_change", changeId=origin, artifactRefs=[reference],
                                         deadline=monotonic() + 100)
