@@ -60,8 +60,8 @@ A fresh session builds this spec. The session that wrote it does not. Start here
    subagent other than its author, and the review's fixes are verified before merge. Commit and push each step. No
    agent co-author lines in commits.
 6. **SolidWorks.** 2024 SP5 (32.5.0) is `C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS (2)\` (also the interop source in
-   `Directory.Build.props`). 2026 is `C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS (3)\` (a Student edition) and must
-   report 34.1.1. If it reports 34.0.0, stop and ask the user to update it; do not qualify 34.0.0. One SolidWorks per
+   `Directory.Build.props`). 2026 is `C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS (3)\` (a Student edition).
+   Pin its installed revision, 34.0.0, and confirm it from the live attachment on each run. One SolidWorks per
    revision at a time. Driving SolidWorks puts windows and dialogs on the user's screen and can take their typing: ask
    the user before the first live run of a session, and check they are not using that SolidWorks.
 7. **Gear Generator's drivers.** They run with Windows Python and need inputs this repo does not document:
@@ -130,7 +130,7 @@ save set at its next `RequireHolding` (`AgentWriteAct.cs:501-506`), and `Capture
 - **Revision coverage.** `StepRevisionQualification.Rows` is keyed by capability. `CreateAssembly`,
   `LiveAssemblyEdit` and `FirstSaveSet` have evidence on 32.5.0 and 34.1.1, not 34.0.0. `CreatePart` lists 34.0.0;
   32.5.0 evidence exists in SPEC/09's X3.4 section (`c_01M8QV228GM3817EYH8Y6FB39S`, `c_01M8RV650B37DKN4SDT6NDB6TP`)
-  but is not in the row. Gear Generator's 2026 runs were on 34.0.0; they move to 34.1.1 (user, 2026-12-01).
+   but is not in the row. Gear Generator's 2026 runs were on 34.0.0, also the target for this execution (U4.1).
 - **The SDK's verifier is internal.** `ExtensionPackageVerifier` and `ExtensionToolPayload` are `internal static` in
   `SwAgent.Bridge`. Gear Generator reaches them by reflection (`tools/extension-validation/Program.cs:23-26`).
 
@@ -183,7 +183,7 @@ save set at its next `RequireHolding` (`AgentWriteAct.cs:501-506`), and `Capture
 4. **Evidence links.** A test walks `StepRevisionQualification.Rows` and checks each path, and each heading anchor
    (computed as GitHub slugs it), against the tree.
 5. **One PR** to `main` with the reconciliation table above in its description. It merges after: CI green; Windows
-   `check.cmd` green, Host suite included; SPEC/09's installed-path acceptance rerun on 32.5.0 and 34.1.1 (X3 assembly matrix, X3.3 save set, X3.4 creation with and without the toggle, on creation and on a live
+   `check.cmd` green, Host suite included; SPEC/09's installed-path acceptance rerun on 32.5.0 and 34.0.0 (X3 assembly matrix, X3.3 save set, X3.4 creation with and without the toggle, on creation and on a live
    edit, X4 to X7 lifecycle); an independent review.
 6. While touching SPEC/09: its manifest example requires `"kit": ">=1.0.0"` (SPEC/09:680) and says
    `"verifiedOn": ["32.5.0", "34.0.0"]`. Make them `>=0.9.0` and `["32.5.0", "34.1.1"]`.
@@ -196,7 +196,7 @@ save set at its next `RequireHolding` (`AgentWriteAct.cs:501-506`), and `Capture
 | `single_x34` | One journaled-toggle implementation and one batch scope. Both lines' X3.4 tests pass against it, plus the `52d8981`-only test `A_created_part_toggle_is_replayed_after_the_scope_cannot_restore_it`. |
 | `x34_live_edit` | The toggle declared on a live assembly edit is admitted. A request with two entries for one name is refused. |
 | `x34_capabilities` | On a capable worker `sw_status.writeCapabilities.isolatedPartCreation.preferences` lists `swInputDimValOnCreate` (an array of names, as `52d8981` sets it and Gear Generator's `transport.py:546-551` reads it) and `.batch` is true; the live-edit routes gain the same `preferences` field (`liveAssemblyEdit.preferences` and the live part edit's). On a worker without the capabilities, `preferences` is empty, `batch` is false, and a request declaring them is refused at admission. |
-| `m0_replay` | Gear Generator's M0 dimension trial reruns on the integrated build on 32.5.0 and 34.1.1 with the same outcome (one 25 mm dimension read back, the prompt restored, settings recovered after a killed worker), and Gear Generator's transport admission check passes. |
+| `m0_replay` | Gear Generator's M0 dimension trial reruns on the integrated build on 32.5.0 and 34.0.0 with the same outcome (one 25 mm dimension read back, the prompt restored, settings recovered after a killed worker), and Gear Generator's transport admission check passes. |
 | `m1_replay` | One M1 fixture per revision (`spur_involute`) through `parts_qualification.py`: 27/27 and strict call parity as before. |
 | `evidence_links` | Every `RevisionEvidence` path and anchor resolves on `main`. |
 
@@ -283,7 +283,7 @@ One rule for every comparison of a part that may hold equation-driven splines:
 
 ### Acceptance
 
-Installed MCP path, on 32.5.0 and 34.1.1.
+Installed MCP path, on 32.5.0 and 34.0.0.
 
 | Case | Check |
 |---|---|
@@ -391,12 +391,11 @@ Close #21 when this merges and `cleanup_nine_kinds` has passed.
 
 ## U4. Revision evidence
 
-1. **The 2026 revision is 34.1.1** (user, 2026-12-01). SPEC/09 already ran its acceptance there. Gear Generator moves
-   its 2026 runs from 34.0.0 to 34.1.1. No new 34.0.0 qualification is made. Before U1's acceptance, confirm 34.1.1 is
-   the 2026 installed on the test machine.
+1. **Use the installed 2026 revision, 34.0.0** (user, 2026-12-02). Keep SPEC/09's historical 34.1.1 evidence and
+   record new evidence under the revision reported by the attached worker.
 2. **Rows.** Through the installed path on the integrated build, record evidence in `StepRevisionQualification.Rows`:
-   - `CreatePart` on 32.5.0 and 34.1.1: rerun SPEC/09's X3.4 cases and add their IDs. Gear Generator's isolated part
-     builds must run on 34.1.1 without the unverified-revision override.
+   - `CreatePart` on 32.5.0 and 34.0.0: rerun SPEC/09's X3.4 cases and add their IDs. Gear Generator's isolated part
+     builds must run on 34.0.0 without the unverified-revision override.
 3. **A sub-capability for equation curves.** Rows are keyed by capability. Add `firstSaveSet.equationCurves` and
    `liveAssemblyEdit.equationCurves`, each with its own evidence rows from U2's cases. They are advertised in
    `sw_status.writeCapabilities` from U2 on, so a client can check before it submits. Gear Generator's session will
@@ -475,8 +474,8 @@ Close #21 when this merges and `cleanup_nine_kinds` has passed.
 
 ## U6. Hand back to Gear Generator
 
-After U5 is published, Gear Generator pins the release (bridge and SDK assets), reruns its M1 matrix on 34.1.1 in
-place of 34.0.0, and resumes M2: Session A in full,
+After U5 is published, Gear Generator pins the release (bridge and SDK assets), reruns its M1 matrix on 34.0.0,
+and resumes M2: Session A in full,
 the ring pair, the 90° bevel pair. SW-Agent's part ends with `gear_session_a` and `cleanup_nine_kinds` passed on the
 release candidate. Gear Generator's own session then: records the release version and digests in its `PLAN-MCP.md`
 status; relinks the M0 spike doc to `main`; moves its validation harness onto `SwAgent.Extensions.Packaging`; makes its
@@ -517,7 +516,7 @@ Before Gear Generator's M3 meets a real user assembly, a later spec takes up:
 
 ## Decided with the user (2026-12-01)
 
-1. Gear Generator's 2026 runs move to 34.1.1. No 34.0.0 qualification for the new routes (U4.1).
+1. The 2026 target was originally 34.1.1. On 2026-12-02 the user requested the installed 34.0.0 for qualification (U4.1).
 2. Live assembly edits read equation curves in every protected component part, the user's included (U2.9).
 3. No cap on the input hold for the user's sake: the user has Esc Esc, **Release input** and **Stop now**. The deadline
    only guards against hangs and is set from measurements (U3b.2). Release input stops an owned-document act at its
