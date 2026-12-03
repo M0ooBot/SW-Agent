@@ -86,6 +86,12 @@ try {
     if ($extensionsRefResult.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $extensionsRef -PathType Leaf)) {
         throw "Could not identify the controlled extension API reference build: $extensionsRef"
     }
+    $extensionsTargetResult = Invoke-Process -FilePath $dotnet -WorkingDirectory $repo -Arguments (
+        @('msbuild', $extensionsProject, '-getProperty:TargetPath', '-nologo') + $kitArguments)
+    $extensionsDocs = [IO.Path]::ChangeExtension($extensionsTargetResult.StdOut.Trim(), '.xml')
+    if ($extensionsTargetResult.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $extensionsDocs -PathType Leaf)) {
+        throw "Could not identify the controlled extension API XML documentation: $extensionsDocs"
+    }
     $packagingProject = Join-Path $repo 'src\SwAgent.Extensions.Packaging\SwAgent.Extensions.Packaging.csproj'
     $packaging = Join-Path $work 'extension-packaging'
     Invoke-PackCommand $dotnet (@('publish', $packagingProject, '--no-self-contained', '-o', $packaging, '--nologo') + $kitArguments)
@@ -171,6 +177,8 @@ try {
     [IO.File]::WriteAllLines((Join-Path $output 'package-files.txt'), [string[]] $entries, $utf8)
     Copy-Item -LiteralPath $refAssembly -Destination (Join-Path $output "SwAgent.Kit.dll")
     Copy-Item -LiteralPath $extensionsRef -Destination (Join-Path $output "SwAgent.Extensions.dll")
+    Copy-Item -LiteralPath $extensionsDocs -Destination $output
+    Copy-Item -LiteralPath (Join-Path $worker 'SwAgent.Kit.xml') -Destination $output
     Copy-Item -LiteralPath $wrapper -Destination $output
     Copy-Item -LiteralPath $notes -Destination (Join-Path $output 'release-notes.md')
     $packageSdk = [IO.Compression.ZipFile]::Open(

@@ -1006,6 +1006,7 @@ On SolidWorks 32.5.0, the installed release fixture reached the real first-save 
   The extension API changes when the extension's run-time contract changes. The release's
   `SwAgent.Extensions.Packaging.zip` contains the library, its dependencies and XML documentation, and is covered by
   `SHA256SUMS.txt`.
+  The release also supplies the worker's `SwAgent.Extensions.dll` reference assembly with its XML documentation.
 - The API is called stable, and third parties are invited, only after Gear Generator and the Airfoil Converter have
   both shipped on one number without a change to it.
 
