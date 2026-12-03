@@ -54,13 +54,26 @@
            Text="Both Windows worker runtime packs must be restored." />
     <Error Condition="'%(_ResolvedWorkerRuntimePack.PackageDirectory)' == ''"
            Text="Could not locate worker runtime pack '%(_ResolvedWorkerRuntimePack.Identity)' version '%(_ResolvedWorkerRuntimePack.NuGetPackageVersion)' in restored package folders." />
-    <XmlPeek XmlInputPath="%(_ResolvedWorkerRuntimePack.PackageDirectory)/data/RuntimeList.xml"
+    <ItemGroup>
+      <_ResolvedWorkerCorePack Include="@(_ResolvedWorkerRuntimePack)"
+          Condition="'%(_ResolvedWorkerRuntimePack.Identity)' == 'Microsoft.NETCore.App.Runtime.win-x64'" />
+      <_ResolvedWorkerDesktopPack Include="@(_ResolvedWorkerRuntimePack)"
+          Condition="'%(_ResolvedWorkerRuntimePack.Identity)' == 'Microsoft.WindowsDesktop.App.Runtime.win-x64'" />
+    </ItemGroup>
+    <XmlPeek XmlInputPath="@(_ResolvedWorkerCorePack->'%(PackageDirectory)/data/RuntimeList.xml')"
              Query="/FileList/File[@Type='Managed']/@AssemblyName">
-      <Output TaskParameter="Result" ItemName="_WorkerFrameworkName" />
+      <Output TaskParameter="Result" ItemName="_WorkerCoreFrameworkName" />
     </XmlPeek>
-    <Error Condition="'@(_WorkerFrameworkName)' == ''" Text="The worker runtime packs did not provide managed assembly names." />
+    <Error Condition="'@(_WorkerCoreFrameworkName)' == ''"
+           Text="The Windows worker .NET runtime pack did not provide managed assembly names." />
+    <XmlPeek XmlInputPath="@(_ResolvedWorkerDesktopPack->'%(PackageDirectory)/data/RuntimeList.xml')"
+             Query="/FileList/File[@Type='Managed']/@AssemblyName">
+      <Output TaskParameter="Result" ItemName="_WorkerDesktopFrameworkName" />
+    </XmlPeek>
+    <Error Condition="'@(_WorkerDesktopFrameworkName)' == ''"
+           Text="The Windows worker Desktop runtime pack did not provide managed assembly names." />
     <MakeDir Directories="$(IntermediateOutputPath)" />
-    <WriteLinesToFile File="$(_WorkerFrameworkNamesFile)" Lines="@(_WorkerFrameworkName)"
+    <WriteLinesToFile File="$(_WorkerFrameworkNamesFile)" Lines="@(_WorkerCoreFrameworkName);@(_WorkerDesktopFrameworkName)"
                       Overwrite="true" WriteOnlyWhenDifferent="true" />
     <ItemGroup>
       <EmbeddedResource Include="$(_WorkerFrameworkNamesFile)" LogicalName="SwAgent.Core.WorkerFrameworkNames.txt" WithCulture="false" />
