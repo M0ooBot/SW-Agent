@@ -26,6 +26,7 @@
     <ProjectReference Include="..\..\src\SwAgent.Core\SwAgent.Core.csproj" />
     <!-- Built first, not referenced: SwAgentCopyFakeWorker below puts it in worker\, as the product's worker. -->
     <ProjectReference Include="..\SwAgent.Bridge.FakeWorker\SwAgent.Bridge.FakeWorker.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Include="..\SwAgent.Extensions.Packaging.Harness\SwAgent.Extensions.Packaging.Harness.csproj" ReferenceOutputAssembly="false" Private="false" />
   </ItemGroup>
 
   <ItemGroup>
@@ -59,6 +60,19 @@
       <_SwAgentFakeWorkerFiles Include="$(_SwAgentFakeWorkerDir)**\*" />
     </ItemGroup>
     <Copy SourceFiles="@(_SwAgentFakeWorkerFiles)" DestinationFiles="@(_SwAgentFakeWorkerFiles->'$(OutDir)worker\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+  </Target>
+
+  <Target Name="SwAgentCopyPackagingHarness" AfterTargets="Build">
+    <MSBuild Projects="..\SwAgent.Extensions.Packaging.Harness\SwAgent.Extensions.Packaging.Harness.csproj" Targets="GetTargetPath" Properties="Configuration=$(Configuration);Platform=$(Platform)">
+      <Output TaskParameter="TargetOutputs" ItemName="_SwAgentPackagingHarnessTarget" />
+    </MSBuild>
+    <PropertyGroup>
+      <_SwAgentPackagingHarnessDir>@(_SwAgentPackagingHarnessTarget->'%(RootDir)%(Directory)')</_SwAgentPackagingHarnessDir>
+    </PropertyGroup>
+    <ItemGroup>
+      <_SwAgentPackagingHarnessFiles Include="$(_SwAgentPackagingHarnessDir)**\*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_SwAgentPackagingHarnessFiles)" DestinationFiles="@(_SwAgentPackagingHarnessFiles->'$(OutDir)packaging-harness\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
   </Target>
 
   <ItemGroup>

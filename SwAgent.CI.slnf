@@ -4,6 +4,7 @@
     "projects": [
       "src\\SwAgent.Core\\SwAgent.Core.csproj",
       "src\\SwAgent.Bridge\\SwAgent.Bridge.csproj",
+      "src\\SwAgent.Extensions.Packaging\\SwAgent.Extensions.Packaging.csproj",
       "src\\SwAgent.Shim\\SwAgent.Shim.csproj",
       "src\\SwAgent.Win32\\SwAgent.Win32.csproj",
       "src\\SwAgent.Monitor\\SwAgent.Monitor.csproj",
@@ -11,7 +12,8 @@
       "tests\\SwAgent.Bridge.Tests\\SwAgent.Bridge.Tests.csproj",
       "tests\\SwAgent.Shim.Tests\\SwAgent.Shim.Tests.csproj",
       "tests\\SwAgent.Bridge.FakeWorker\\SwAgent.Bridge.FakeWorker.csproj",
-      "tests\\SwAgent.Win32.Tests\\SwAgent.Win32.Tests.csproj"
+      "tests\\SwAgent.Win32.Tests\\SwAgent.Win32.Tests.csproj",
+      "tests\\SwAgent.Extensions.Packaging.Harness\\SwAgent.Extensions.Packaging.Harness.csproj"
     ]
   }
 }

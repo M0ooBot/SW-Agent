@@ -8,6 +8,7 @@ using SwAgent.Core;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Paths;
 using Xunit;
+using SwAgent.Extensions.Packaging;
 
 namespace SwAgent.Bridge.Tests.Knowledge;
 

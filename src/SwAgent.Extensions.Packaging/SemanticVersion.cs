@@ -1,6 +1,6 @@
 using System.Text.RegularExpressions;
 
-namespace SwAgent.Bridge.Knowledge;
+namespace SwAgent.Extensions.Packaging;
 
 /// <summary>
 /// A SemVer 2.0 version (https://semver.org), without a leading <c>v</c>: package versions, release tags after their

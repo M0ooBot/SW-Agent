@@ -4,6 +4,7 @@ using System.IO;
 #endif
 using SwAgent.Core;
 using SwAgent.Core.Ipc;
+using SwAgent.Extensions.Packaging;
 
 namespace SwAgent.Bridge;
 
@@ -301,7 +302,7 @@ internal sealed record BridgeOptions(
                     break;
                 case "--test-kit-version":
                     var kitText = Value(args, ref i, name);
-                    if (!Knowledge.SemanticVersion.TryParse(kitText, out _))
+                    if (!SemanticVersion.TryParse(kitText, out _))
                         throw new ArgumentException($"--test-kit-version takes a SemVer version (got '{kitText}').");
                     options = options with { TestKitVersion = kitText };
                     break;

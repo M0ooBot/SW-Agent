@@ -12,6 +12,7 @@ using ModelContextProtocol.Protocol;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Processes;
 using SwAgent.Win32.Processes;
+using SwAgent.Extensions.Packaging;
 
 namespace SwAgent.Bridge.Mcp;
 
@@ -78,7 +79,7 @@ internal sealed partial class ExtensionFrontendProcess : IAsyncDisposable
     internal bool TransportStopped => Exited.IsCompleted || Client.Completion.IsCompleted;
     internal McpClient Client => _client ?? throw new InvalidOperationException("The front end has not initialized.");
 
-    internal async Task InitializeAsync(ExtensionToolDefinition[] tools, TimeSpan startup, IBridgeLog log,
+    internal async Task InitializeAsync(ToolInfo[] tools, TimeSpan startup, IBridgeLog log,
         string id, CancellationToken cancellationToken)
     {
         _client = await McpClient.CreateAsync(new StreamClientTransport(_input, _output), new McpClientOptions

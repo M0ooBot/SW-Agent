@@ -1,4 +1,5 @@
 using System.Reflection;
+using SwAgent.Extensions.Packaging;
 
 namespace SwAgent.Bridge.Knowledge;
 

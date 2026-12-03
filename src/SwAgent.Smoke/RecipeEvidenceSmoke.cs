@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using SwAgent.Bridge.Knowledge;
 using SwAgent.Core;
+using SwAgent.Extensions.Packaging;
 
 namespace SwAgent.Smoke;
 

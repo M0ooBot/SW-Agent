@@ -5,6 +5,7 @@ using SwAgent.Bridge.Mcp;
 using SwAgent.Core.Extensions;
 using SwAgent.Core.Errors;
 using Xunit;
+using SwAgent.Extensions.Packaging;
 
 namespace SwAgent.Bridge.Tests.Mcp;
 
@@ -17,10 +18,10 @@ public sealed class ExtensionJobTests
     public void Entry_declarations_require_known_effects_and_bound_parameters()
     {
         var entry = new ExtensionEntry("part.build", "Fixture.Build", ["edits-open-document"], ["part"], ["swInputDimValOnCreate"]);
-        Assert.True(ExtensionJobs.ValidEntry(entry));
-        Assert.False(ExtensionJobs.ValidEntry(entry with { Effects = ["unknown"] }));
-        Assert.False(ExtensionJobs.ValidEntry(entry with { Effects = ["read-only", "read-only"] }));
-        Assert.False(ExtensionJobs.ValidEntry(entry with { Name = "../build" }));
+        Assert.True(ExtensionCompatibility.ValidEntry(entry));
+        Assert.False(ExtensionCompatibility.ValidEntry(entry with { Effects = ["unknown"] }));
+        Assert.False(ExtensionCompatibility.ValidEntry(entry with { Effects = ["read-only", "read-only"] }));
+        Assert.False(ExtensionCompatibility.ValidEntry(entry with { Name = "../build" }));
         Assert.Throws<ArgumentException>(() => ExtensionJobs.RequireScope(entry, ["edits-open-document"], "modifies-models", new()));
         Assert.Throws<ArgumentException>(() => ExtensionJobs.RequireScope(entry, ["read-only"], "edits-open-document", new()));
         Assert.Throws<ArgumentException>(() => ExtensionJobs.RequireScope(entry, null, "edits-open-document", Scope("assembly", "swInputDimValOnCreate")));

@@ -4,6 +4,7 @@ using System.Net.Http;
 using SwAgent.Bridge.Plugin;
 using SwAgent.Bridge.Tools;
 using SwAgent.Core;
+using SwAgent.Extensions.Packaging;
 
 namespace SwAgent.Bridge.Knowledge;
 
