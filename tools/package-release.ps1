@@ -78,6 +78,14 @@ try {
     if ($refResult.ExitCode -ne 0 -or $versionResult.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $refAssembly -PathType Leaf)) {
         throw "Could not identify the controlled Kit reference build: $refAssembly"
     }
+    $extensionsProject = Join-Path $repo 'src\SwAgent.Extensions\SwAgent.Extensions.csproj'
+    Invoke-PackCommand $dotnet (@('build', $extensionsProject, '--nologo') + $kitArguments)
+    $extensionsRefResult = Invoke-Process -FilePath $dotnet -WorkingDirectory $repo -Arguments (
+        @('msbuild', $extensionsProject, '-getProperty:TargetRefPath', '-nologo') + $kitArguments)
+    $extensionsRef = $extensionsRefResult.StdOut.Trim()
+    if ($extensionsRefResult.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $extensionsRef -PathType Leaf)) {
+        throw "Could not identify the controlled extension API reference build: $extensionsRef"
+    }
     $wrapper = Join-Path $worker 'ScriptWrapper.cs.template'
     $windowsPowerShell = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
     Invoke-PackCommand $windowsPowerShell @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
@@ -148,6 +156,7 @@ try {
     $utf8 = New-Object System.Text.UTF8Encoding($false)
     [IO.File]::WriteAllLines((Join-Path $output 'package-files.txt'), [string[]] $entries, $utf8)
     Copy-Item -LiteralPath $refAssembly -Destination (Join-Path $output "SwAgent.Kit.dll")
+    Copy-Item -LiteralPath $extensionsRef -Destination (Join-Path $output "SwAgent.Extensions.dll")
     Copy-Item -LiteralPath $wrapper -Destination $output
     Copy-Item -LiteralPath $notes -Destination (Join-Path $output 'release-notes.md')
     $checksums = @(Get-ChildItem -LiteralPath $output -File | Sort-Object Name | ForEach-Object {

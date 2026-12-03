@@ -1,0 +1,245 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Text.Json;
+using SolidWorks.Interop.sldworks;
+using SolidWorks.Interop.swconst;
+using SwAgent.Core;
+using SwAgent.Core.Ipc;
+using SwAgent.Core.Paths;
+using SwAgent.Host.Documents;
+using SwAgent.Internal;
+using SwAgent.Win32.Files;
+using SwAgent.Win32.Processes;
+
+namespace SwAgent.Host.Jobs;
+
+internal static class AgentAssemblyCheckpoint
+{
+    internal static AgentDocumentCheckpoint Capture(ISldWorks app, AgentDocument live, AgentAssemblySnapshot baseline,
+        InstanceRef instance, string root, HiddenDoc<ModelDoc2> hidden, Action requireHold, double tolerance, CancellationToken cancel,
+        bool allowUnprotectedChildRegen = false, Action<string>? phase = null)
+    {
+        if (LightweightCamBlocker(baseline, instance) is { } blocker)
+            throw new IOException(blocker);
+        string id = "checkpoint-" + Guid.NewGuid().ToString("N");
+        string directory = Path.Combine(root, id);
+        Directory.CreateDirectory(directory);
+        string path = Path.Combine(directory, id + ".sldasm");
+        if (Path.Exists(path))
+            throw new IOException("The private assembly checkpoint destination is occupied.");
+        var source = live.State;
+        var original = source.Path.Length == 0 ? null : LivePartWritePreflight.ReadFile(source.Path);
+        var assemblyFeatures = Features(live.Model, cancel);
+        var sourceOwner = Path.GetFileNameWithoutExtension(source.Path.Length == 0 ? source.Title : source.Path);
+        var virtualRoot = Path.Combine(Path.GetTempPath(), "swx" + instance.Pid.ToString(System.Globalization.CultureInfo.InvariantCulture), "VC~~");
+        using var embeddedIdentities = new UiDocumentScope();
+        using var embeddedSource = AssemblyVirtualCheckpoint.ReadParts(live.Model, baseline, embeddedIdentities, retainGeometry: true, cancel);
+        requireHold();
+        phase?.Invoke("saveAs.begin");
+        var extension = live.Model.Extension;
+        try
+        {
+            const swSaveAsOptions_e options = swSaveAsOptions_e.swSaveAsOptions_Copy | swSaveAsOptions_e.swSaveAsOptions_Silent;
+            int errors = 0, warnings = 0;
+            if (!extension.SaveAs3(path, 0, (int)options, null, null, ref errors, ref warnings) || errors != 0 || warnings != 0)
+                throw new IOException($"SolidWorks did not produce a clean native assembly copy ({errors}/{warnings}).");
+        }
+        finally { ComObjects.Release(extension); }
+        phase?.Invoke("saveAs.end");
+        using (var file = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.Read))
+            file.Flush(flushToDisk: true);
+
+        using var storage = OutputDirectory.Pin(directory, FileObjectIdentity.ReadDirectory(directory));
+        using var pin = storage.OpenForBackup(Path.GetFileName(path));
+        var copy = new WriteFileState(StepOutputInventory.Wire(pin.State.Identity), pin.State.Length, pin.State.Sha256);
+        if (copy.Length == 0)
+            throw new IOException("SolidWorks produced an empty native assembly copy.");
+        var references = baseline.Components.Where(item => !item.Virtual).Select(item => item.Path).ToHashSet(PathIdentity.Comparer);
+        var retained = AgentDocuments.Inventory(app).Select(item => item.Path).Where(references.Contains).ToHashSet(PathIdentity.Comparer);
+        int permittedOpenWarnings = PermittedOpenWarnings(baseline, allowUnprotectedChildRegen);
+        int nativeOpenWarnings = 0;
+        requireHold();
+        phase?.Invoke("reopen.begin");
+        _ = hidden.With(path, model =>
+        {
+            var state = AgentAssemblySnapshot.Read(model, cancel);
+            var nativeFeatures = Features(model, cancel);
+            var copyOwner = Path.GetFileNameWithoutExtension(model.GetPathName());
+            using var embeddedCopy = AssemblyVirtualCheckpoint.ReadParts(model, state, embeddedIdentities, retainGeometry: false, cancel);
+            var normalized = AssemblyVirtualCheckpoint.NormalizeCopy(baseline, state, sourceOwner, copyOwner, virtualRoot,
+                embeddedSource.Parts, embeddedCopy.Parts);
+            AssemblyVirtualCheckpoint.VerifyChildren(embeddedSource, embeddedCopy, normalized.ReferenceNames, independentCopy: true);
+            var normalizedFeatures = AssemblyVirtualCheckpoint.NormalizeReferenceFeatures(nativeFeatures, normalized.ReferenceNames);
+            if (!baseline.EquivalentCopy(normalized.Snapshot, tolerance) || !assemblyFeatures.SequenceEqual(normalizedFeatures))
+            {
+                var differences = baseline.DescribeCopyDifference(normalized.Snapshot, tolerance);
+                if (!assemblyFeatures.SequenceEqual(normalizedFeatures))
+                {
+                    var rows = assemblyFeatures.Zip(normalizedFeatures).Where(pair => pair.First != pair.Second).Take(4)
+                        .Select(pair => $"'{Limit(pair.First)}' -> '{Limit(pair.Second)}'");
+                    differences += $"; native top-level feature inventory {assemblyFeatures.Length} -> {nativeFeatures.Length}: {string.Join(", ", rows)}";
+                }
+                throw new IOException("The reopened assembly copy differs from the live source: " + differences);
+            }
+
+            static string Limit(string value) => value.Length <= 96 ? value : value[..96] + "…";
+            return true;
+        }, cancel, allowedOpenWarnings: permittedOpenWarnings, retainedDependencies: retained, allowVisibleRetainedDependencies: true,
+            observeOpenWarnings: warnings => nativeOpenWarnings = warnings);
+        phase?.Invoke("reopen.end");
+
+        storage.RequireCurrent();
+        if (pin.ReadCurrentState() != pin.State)
+            throw new IOException("The retained assembly copy changed while its native checkpoint was verified.");
+        var observedSource = AgentDocuments.Observe(app, live.Model);
+        if (observedSource.Stamp != source.Stamp)
+            throw new IOException($"The live assembly update stamp changed during checkpoint capture ({source.Stamp} to {observedSource.Stamp}).");
+        if (observedSource != source)
+            throw new IOException("The live assembly identity, configuration, visibility or save state changed during checkpoint capture.");
+        phase?.Invoke("source.verify.begin");
+        var sourceAfter = AgentAssemblySnapshot.Read(live.Model, cancel);
+        var sourceDifference = baseline.Compare(live.Model, sourceAfter, tolerance);
+        if (!sourceDifference.IsEmpty)
+            throw new IOException("The live assembly structure changed during checkpoint capture: " + DescribeSourceDifference(sourceDifference));
+        using var embeddedAfter = AssemblyVirtualCheckpoint.ReadParts(live.Model, sourceAfter, embeddedIdentities, retainGeometry: false, cancel);
+        if (embeddedAfter.Parts.Count != embeddedSource.Parts.Count ||
+            embeddedSource.Parts.Any(item => !embeddedAfter.Parts.TryGetValue(item.Key, out var verified) || item.Value != verified))
+            throw new IOException("The live embedded part content changed during checkpoint capture.");
+        var embeddedNames = embeddedSource.Parts.Keys.ToDictionary(name => name, StringComparer.Ordinal);
+        AssemblyVirtualCheckpoint.VerifyChildren(embeddedSource, embeddedAfter, embeddedNames, independentCopy: false);
+        if (original is not null && LivePartWritePreflight.ReadFile(source.Path) != original)
+            throw new IOException("The original saved assembly changed during checkpoint capture.");
+        if (LivePartWritePreflight.ReadFile(path) != copy)
+            throw new IOException("The checkpoint path no longer names the verified assembly copy.");
+
+        phase?.Invoke("source.verify.end");
+        string[] verifiedChecks =
+        [
+            "native assembly features, occurrence paths and poses, mate features and equations matched the reopened copy",
+            "source identity, stamp, save flag and saved bytes matched"
+        ];
+        string[] observationGaps = ["reopened in the source process with original dependency paths"];
+        if (baseline.Components.Any(item => !item.Virtual))
+            observationGaps = [.. observationGaps, embeddedSource.Parts.Count == 0
+                ? "loaded child geometry and unsaved component state are outside the checkpoint"
+                : "external child geometry and unsaved external component state are outside the checkpoint"];
+        if (embeddedSource.Parts.Count != 0)
+            verifiedChecks = [.. verifiedChecks, "loaded virtual parts matched active configuration, supported native part content and solid geometry (or had no bodies)"];
+        if (baseline.Components.Any(item => item.Virtual && item.DocumentDirty is null))
+            observationGaps = [.. observationGaps, "Unloaded virtual parts were checked by occurrence metadata and native owner binding. Their content was unavailable."];
+        if (nativeOpenWarnings == (int)swFileLoadWarning_e.swFileLoadWarning_NeedsRegen)
+        {
+            var dirtyOccurrences = baseline.Components.Where(component => component.DocumentDirty == true).Select(component => component.Name);
+            observationGaps = [.. observationGaps,
+                $"SolidWorks reported NeedsRegen (32) on the copy with dirty loaded occurrences ({string.Join(", ", dirtyOccurrences)}). Capture verified the observed assembly state without rebuilding it."];
+        }
+        var witness = new AgentDocumentCheckpoint(id, source, "manual-assembly-copy", path, copy.Sha256,
+            baseline.Fingerprint(), original,
+            verifiedChecks, observationGaps);
+        AtomicFile.Write(Path.Combine(directory, "checkpoint.json"),
+            JsonSerializer.SerializeToUtf8Bytes(witness, AgentWritePreflight.Wire), flushToDisk: true);
+        return witness;
+    }
+
+    internal static string? LightweightCamBlocker(AgentAssemblySnapshot baseline, InstanceRef instance) =>
+        LightweightCamBlocker(baseline, () => LoadedCamModule(instance));
+
+    internal static string? LightweightCamBlocker(AgentAssemblySnapshot baseline, Func<bool> loadedCam)
+    {
+        if (!baseline.HasLightweightOccurrences())
+            return null;
+
+        return loadedCam()
+            ? "The attached SolidWorks process has the SOLIDWORKS CAM module loaded and this assembly contains lightweight occurrences. " +
+              "A checked native copy can prompt to discard CAM data. Resolve the lightweight occurrences in SolidWorks before requesting a checked assembly copy."
+            : null;
+    }
+
+    internal static bool IsCamModule(string fileName, Func<string?> readProduct)
+    {
+        if (!string.Equals(fileName, "cwaddinu.dll", StringComparison.OrdinalIgnoreCase))
+            return false;
+        var product = readProduct();
+        if (string.IsNullOrWhiteSpace(product))
+            throw new IOException("A loaded cwaddinu.dll candidate has no readable product metadata.");
+        return string.Equals(product, "CAMWorks", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool LoadedCamModule(InstanceRef instance)
+    {
+        try
+        {
+            return ProcessScan.LoadedModulePaths(instance.Pid, instance.Start).Any(path =>
+                IsCamModule(Path.GetFileName(path), () => FileVersionInfo.GetVersionInfo(path).ProductName));
+        }
+        catch (Exception error) when (error is ArgumentException or InvalidOperationException or Win32Exception or IOException or UnauthorizedAccessException)
+        {
+            throw new IOException("Could not verify whether SOLIDWORKS CAM is loaded in the attached process before the lightweight assembly copy.", error);
+        }
+    }
+
+    internal static string DescribeSourceDifference(AssemblyDifference difference)
+    {
+        const int itemLimit = 4;
+        List<string> details = [];
+        Add("created occurrences", difference.Created.Components, DescribeOccurrence);
+        Add("removed occurrences", difference.Removed.Components, DescribeOccurrence);
+        Add("changed occurrences", difference.ChangedComponents, change =>
+        {
+            var before = change.Before;
+            var after = change.After;
+            List<string> fields = [];
+            if (before.Name != after.Name) fields.Add("name");
+            if (!PathIdentity.Comparer.Equals(before.Path, after.Path)) fields.Add("path");
+            if (before.Configuration != after.Configuration) fields.Add("configuration");
+            if (before.Suppression != after.Suppression) fields.Add($"suppression {before.Suppression} to {after.Suppression}");
+            if (before.Fixed != after.Fixed) fields.Add("fixed");
+            if (before.Virtual != after.Virtual) fields.Add("virtual");
+            if ((before.DocumentDirty is null) != (after.DocumentDirty is null))
+                fields.Add($"loaded {before.DocumentDirty is not null} to {after.DocumentDirty is not null}");
+            if ((before.Transform is null) != (after.Transform is null)) fields.Add("transform availability");
+            return $"{DescribeOccurrence(before)} [{string.Join(", ", fields)}]";
+        });
+        Add("moved occurrences", difference.Moved, move => DescribeOccurrence(move.Before));
+        Add("created mates", difference.Created.Mates, item => Label(item.Name, item.Identity));
+        Add("removed mates", difference.Removed.Mates, item => Label(item.Name, item.Identity));
+        Add("changed mates", difference.ChangedMates, item => Label(item.Before.Name, item.Before.Identity));
+        if (difference.EquationsChanged) details.Add("equations");
+        if (difference.FeaturesChanged is not null) details.Add("ordinary features or properties");
+        if (difference.ConfigurationsChanged) details.Add("configurations");
+        return string.Join("; ", details) + ".";
+
+        void Add<T>(string category, T[] values, Func<T, string> describe)
+        {
+            if (values.Length != 0)
+                details.Add($"{category} ({values.Length}) [{string.Join(", ", values.Take(itemLimit).Select(describe))}]");
+        }
+
+        static string DescribeOccurrence(AssemblyOccurrence item) => Label(item.Name, item.Identity) +
+            $" (suppression {item.Suppression}, loaded {item.DocumentDirty is not null})";
+
+        static string Label(string name, string identity)
+        {
+            var token = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(identity)))[..12];
+            return $"'{name[..Math.Min(name.Length, 48)]}' token {token}";
+        }
+    }
+
+    internal static int PermittedOpenWarnings(AgentAssemblySnapshot baseline, bool allowUnprotectedChildRegen) =>
+        allowUnprotectedChildRegen && baseline.Components.Any(component => component.DocumentDirty == true)
+            ? (int)swFileLoadWarning_e.swFileLoadWarning_NeedsRegen
+            : 0;
+
+    internal static string[] Features(ModelDoc2 model, CancellationToken cancel)
+    {
+        using var reads = new AssemblyReads();
+        var names = new List<string>();
+        for (var feature = reads.Keep(model.FirstFeature() as Feature); feature is not null;
+             feature = reads.Keep(feature.GetNextFeature() as Feature))
+        {
+            cancel.ThrowIfCancellationRequested();
+            names.Add($"{feature.GetTypeName2()}:{feature.Name}:{feature.IsSuppressed()}");
+        }
+        return names.ToArray();
+    }
+}

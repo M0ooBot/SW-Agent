@@ -49,12 +49,13 @@ internal static partial class SmokeDialogs
     /// <param name="dialog">The candidate fixture box.</param>
     /// <param name="text">The exact fixture message.</param>
     /// <param name="timeout">How long to wait for it to close.</param>
+    /// <param name="requireOpen">Require the exact fixture to be open when posting OK.</param>
     /// <returns>Whether it closed.</returns>
-    public static async Task<bool> PressOkAsync(int swPid, SolidWorksDialog dialog, string text, TimeSpan timeout)
+    public static async Task<bool> PressOkAsync(int swPid, SolidWorksDialog dialog, string text, TimeSpan timeout, bool requireOpen = false)
     {
         var hwnd = dialog.Hwnd;
         if (await ReadFixtureAsync(swPid, hwnd, text).ConfigureAwait(false) != dialog)
-            return !IsWindow(hwnd);
+            return !requireOpen && !IsWindow(hwnd);
         var buttons = VisibleNativeButtons(hwnd);
         var posted = buttons switch
         {
@@ -66,10 +67,10 @@ internal static partial class SmokeDialogs
         return posted && await WaitUntilClosedAsync(hwnd, timeout).ConfigureAwait(false);
     }
 
-    public static async Task<SolidWorksDialog?> WaitForFixtureAsync(int swPid, string text, Task? call = null)
+    public static async Task<SolidWorksDialog?> WaitForFixtureAsync(int swPid, string text, Task? call = null, TimeSpan? timeout = null)
     {
         var clock = Stopwatch.StartNew();
-        while (clock.Elapsed < TimeSpan.FromSeconds(30))
+        while (clock.Elapsed < (timeout ?? TimeSpan.FromSeconds(30)))
         {
             // The production detector may report other windows that block recovery. Only a
             // dialog owned by this process with the complete fixture message can be answered.

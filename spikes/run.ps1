@@ -29,7 +29,7 @@ param(
     # spike05 (spike 5, hidden documents and the user: needs the user), spike06 (spike 6, input hold-off: needs the
     # user), spike08 (spike 8, WSL filesystem paths: needs --wsl-root), fixtures (FixtureTool create), fixtures-2024
     # (FixtureTool older-part: starts SolidWorks 2024). Spike 7 has its own script, Spike07\spike07.ps1.
-    [ValidateSet('spike01', 'spike02', 'spike03', 'spike04', 'spike05', 'spike06', 'spike08', 'fixtures', 'fixtures-2024')]
+    [ValidateSet('spike01', 'spike02', 'spike03', 'spike04', 'spike05', 'spike06', 'spike08', 'spike09', 'fixtures', 'fixtures-2024')]
     [string] $Spike = 'spike01',
 
     # Copy and build only; start nothing.
@@ -93,6 +93,7 @@ switch ($Spike) {
     'spike05'       { $exe = Join-Path $destination "Spike05.HiddenDocs\$bin\Spike05.HiddenDocs.exe"; $fixed = @() }
     'spike06'       { $exe = Join-Path $destination "Spike06.HoldOff\$bin\Spike06.HoldOff.exe"; $fixed = @() }
     'spike08'       { $exe = Join-Path $destination "Spike08.WslPaths\$bin\Spike08.WslPaths.exe"; $fixed = @() }
+    'spike09'       { $exe = Join-Path $destination "Spike09.Assembly\$bin\Spike09.Assembly.exe"; $fixed = @() }
     'fixtures'      { $exe = Join-Path $destination "FixtureTool\$bin\FixtureTool.exe"; $fixed = @('create') }
     'fixtures-2024' { $exe = Join-Path $destination "FixtureTool\$bin\FixtureTool.exe"; $fixed = @('older-part') }
 }

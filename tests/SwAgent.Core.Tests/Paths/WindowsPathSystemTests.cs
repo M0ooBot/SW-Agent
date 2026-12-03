@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using SwAgent.Core.Extensions;
 using SwAgent.Core.Paths;
 using Xunit;
 
@@ -15,6 +16,31 @@ public sealed class WindowsPathSystemTests : IDisposable
     private readonly string _root = Path.Combine(Path.GetTempPath(), "SwAgent.Tests", Guid.NewGuid().ToString("N"));
 
     public WindowsPathSystemTests() => Directory.CreateDirectory(_root);
+
+    [Fact]
+    public void Worker_inventory_allows_a_junctioned_profile_but_refuses_a_junction_inside_worker()
+    {
+        var profile = Directory.CreateDirectory(Path.Combine(_root, "Profile")).FullName;
+        var worker = Directory.CreateDirectory(Path.Combine(profile, "worker")).FullName;
+        File.WriteAllText(Path.Combine(worker, "Extension.dll"), "bytes for inventory");
+        var outer = Path.Combine(_root, "Link");
+        CreateJunction(outer, profile);
+        var linkedWorker = Path.Combine(outer, "worker");
+        Assert.Equal("Extension.dll", Assert.Single(WorkerLibraryFiles.Capture(linkedWorker)).Key);
+
+        var dependencies = Directory.CreateDirectory(Path.Combine(_root, "Dependencies")).FullName;
+        var inner = Path.Combine(worker, "linked");
+        CreateJunction(inner, dependencies);
+        try
+        {
+            Assert.Contains("linked", Assert.Throws<IOException>(() => WorkerLibraryFiles.Capture(linkedWorker)).Message,
+                StringComparison.Ordinal);
+        }
+        finally
+        {
+            Directory.Delete(inner);
+        }
+    }
 
     [Fact]
     public void Existing_file_gets_its_on_disk_case()

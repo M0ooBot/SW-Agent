@@ -24,6 +24,10 @@ internal sealed record BridgeSetup
 
     public TimeSpan? SessionGrace { get; init; }
 
+    public int CurrentExtensionApi { get; init; } = ExtensionJobs.CurrentExtensionApi;
+
+    public HttpClient? ExtensionFeed { get; init; }
+
     public IWriteApprovalPresenter? WriteApprovalPresenter { get; init; }
 
     public TimeSpan? WriteApprovalTimeout { get; init; }
@@ -65,6 +69,8 @@ internal sealed record BridgeSetup
 
     /// <summary>Whether <c>test_job</c> is listed.</summary>
     public bool TestJobs { get; init; }
+
+    public bool IncludeTestSleep { get; init; } = true;
 
     /// <summary>Why the user slot takes no pin (as <c>--sw-pid</c> gives it), or null.</summary>
     public string? PinRefused { get; init; }
@@ -125,7 +131,7 @@ internal sealed class BridgeUnderTest : IAsyncDisposable
         Host = new BridgeHost(new BridgeConfig(
             DataRoot,
             PipeName,
-            ToolCatalog.ForBridge(includeTestSleep: true, includeTestJob: setup.TestJobs, includeSlotArgument: setup.TestSlots.Count > 0),
+            ToolCatalog.ForBridge(includeTestSleep: setup.IncludeTestSleep, includeTestJob: setup.TestJobs, includeSlotArgument: setup.TestSlots.Count > 0),
             Options(SlotId.User, setup.WorkerArgs),
             Knowledge,
             new KitHelp(kitXmlPath, null),
@@ -141,6 +147,8 @@ internal sealed class BridgeUnderTest : IAsyncDisposable
                 ReservedInstance: setup.Reservations.GetValueOrDefault(SlotId.Test(i + 1))))],
             AllowedOnly = setup.AllowedOnly,
             SessionGrace = setup.SessionGrace,
+            CurrentExtensionApi = setup.CurrentExtensionApi,
+            ExtensionFeed = setup.ExtensionFeed,
             WriteApprovalPresenter = setup.WriteApprovalPresenter,
             WriteApprovalTimeout = setup.WriteApprovalTimeout,
             OpenStepProbeTarget = setup.OpenStepProbeTarget,

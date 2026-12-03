@@ -5,6 +5,7 @@ using SolidWorks.Interop.swconst;
 using SwAgent.Core;
 using SwAgent.Core.Ipc;
 using SwAgent.Host.Documents;
+using SwAgent.Internal;
 using SwAgent.Win32.Files;
 
 namespace SwAgent.Host.Jobs;
@@ -14,35 +15,51 @@ internal static partial class AgentDocuments
     internal static AgentCleanupPlan InspectCleanup(ISldWorks app, AgentCleanupRequest request, CancellationToken cancel)
     {
         var inventory = Inventory(app);
-        var artifactRef = request.ArtifactRefs.Single();
-        var witness = _registry?.Artifacts.GetValueOrDefault(artifactRef);
-        var artifact = RequireOwnedArtifact(request, witness?.Artifact, inventory);
-        using var live = Resolve(app, artifact.Document.DocumentRef);
-        witness!.RequireUnchanged(live.Model, cancel);
-        if (live.State != artifact.Document || Observe(app, live.Model) != artifact.Document)
-            throw new IOException($"Artifact '{artifactRef}' changed during cleanup inspection and was retained.");
-        return new(request, artifact);
+        var candidates = request.ArtifactRefs.Select(reference =>
+            (Reference: reference, Witness: _registry?.Artifacts.GetValueOrDefault(reference)))
+            .OrderByDescending(item => item.Witness?.Artifact.Document.Type).ToArray();
+        var approved = new List<AgentDocumentArtifact>();
+        var retained = new List<AgentCleanupRetention>();
+        using var identities = new UiDocumentScope();
+        foreach (var (reference, witness) in candidates)
+        {
+            cancel.ThrowIfCancellationRequested();
+            try
+            {
+                var artifact = RequireOwnedArtifact(request, witness?.Artifact, inventory, reference);
+                using var live = Resolve(app, artifact.Document.DocumentRef);
+                witness!.RequireUnchanged(live.Model, cancel);
+                RequireNoIncomingReferences(app, live.Model, identities, approved.Select(item => item.Document.DocumentRef), cancel);
+                if (live.State != artifact.Document || Observe(app, live.Model) != artifact.Document)
+                    throw new IOException($"Artifact '{reference}' changed during cleanup inspection and was retained.");
+                approved.Add(artifact);
+            }
+            catch (IOException error) when (candidates.Length > 1)
+            {
+                retained.Add(new(reference, witness?.Artifact.Document.Title, error.Message));
+            }
+        }
+        if (approved.Count == 0)
+            throw new IOException(string.Join(" ", retained.Select(item => $"'{item.Title ?? item.ArtifactRef}': {item.Reason}")));
+        if (!inventory.ToHashSet().SetEquals(Inventory(app)))
+            throw new IOException("The open document inventory changed during cleanup inspection. The artifacts were retained.");
+        return new(request, approved[0], approved.Count > 1 ? approved.Skip(1).ToArray() : null,
+            retained.Count == 0 ? null : [.. retained]);
     }
 
     internal static AgentDocumentArtifact RequireOwnedArtifact(AgentCleanupRequest request, AgentDocumentArtifact? artifact,
-        AgentDocumentState[] inventory)
+        AgentDocumentState[] inventory, string? reference = null)
     {
-        var artifactRef = request.ArtifactRefs.Single();
+        var artifactRef = reference ?? request.ArtifactRefs.Single();
         if (artifact is null || artifact.ArtifactRef != artifactRef || artifact.ChangeId != request.PriorChangeId)
             throw new IOException($"Artifact '{artifactRef}' has stale or ambiguous ownership evidence and was retained.");
         if (!inventory.Contains(artifact.Document))
             throw new IOException($"Artifact '{artifactRef}' was retained because its live state changed after the originating change.");
-        CheckCloseScope(inventory, artifact.Document);
+        if (artifact.Document is not { Visible: true, Path.Length: 0,
+            Type: (int)swDocumentTypes_e.swDocPART or (int)swDocumentTypes_e.swDocASSEMBLY })
+            throw new IOException("Cleanup can close only an unchanged, visible owned untitled part or assembly. The artifact was retained.");
+        RequireUniqueCloseAlias(inventory, artifact.Document);
         return artifact;
-    }
-
-    private static void CheckCloseScope(AgentDocumentState[] inventory, AgentDocumentState document)
-    {
-        if (document is not { Visible: true, Path.Length: 0, Type: (int)swDocumentTypes_e.swDocPART })
-            throw new IOException("Cleanup can close only an unchanged, visible owned untitled part. The artifact was retained.");
-        if (inventory.Any(item => item.Type != (int)swDocumentTypes_e.swDocPART))
-            throw new IOException("Open assembly or drawing dependencies cannot be excluded. The artifact was retained.");
-        RequireUniqueCloseAlias(inventory, document);
     }
 
     internal static void RequireUniqueCloseAlias(AgentDocumentState[] inventory, AgentDocumentState document)
@@ -52,40 +69,141 @@ internal static partial class AgentDocuments
             item.DocumentRef != document.DocumentRef &&
             (StringComparer.OrdinalIgnoreCase.Equals(Path.GetFileNameWithoutExtension(item.Title), alias) ||
              StringComparer.OrdinalIgnoreCase.Equals(Path.GetFileNameWithoutExtension(item.Path), alias))))
-            throw new IOException("The owned part has an ambiguous close title. The artifact was retained.");
+            throw new IOException("The owned document has an ambiguous close title. The artifact was retained.");
+    }
+
+    internal static void CloseUnchangedArtifact(Action inspectReferences, Action requireUnchanged,
+        Action requireNoMutationNotices, Action close)
+    {
+        inspectReferences();
+        requireUnchanged();
+        requireNoMutationNotices();
+        close();
+    }
+
+    internal static void RequireNoIncomingReferences(ISldWorks app, ModelDoc2 model, UiDocumentScope identities,
+        IEnumerable<string> exclude, CancellationToken cancel)
+    {
+        var target = identities.Identify(model);
+        var ignored = exclude.ToHashSet(StringComparer.Ordinal);
+        var docs = FindOpen(app);
+        try
+        {
+            foreach (var doc in docs)
+            {
+                cancel.ThrowIfCancellationRequested();
+                if (identities.Identify(doc.Model).Identity == target.Identity || ignored.Contains(doc.State.DocumentRef))
+                    continue;
+                if (AgentAssemblyReferences.CloseBlocker(doc.Model, target, identities, cancel) is { } why)
+                    throw new IOException($"'{target.Title}' was retained because '{doc.State.Title}' could depend on it: {why}.");
+            }
+        }
+        finally
+        {
+            foreach (var doc in docs)
+                ComObjects.Release(doc.Model);
+        }
     }
 
     internal static JsonObject Cleanup(ISldWorks app, AgentCleanupActRequest request, string backupRoot,
-        Func<bool> isHolding, Action<ChangeBoundary> boundary, HiddenDoc<ModelDoc2> hidden, CancellationToken cancel)
+        Func<bool> isHolding, Action<ChangeBoundary> boundary, HiddenDoc<ModelDoc2> hidden, CancellationToken cancel,
+        Action<JobFinding>? report = null)
     {
         RequireHold();
         var current = InspectCleanup(app, request.Plan.Request, cancel);
-        if (current.Artifact != request.Plan.Artifact)
-            throw new IOException("Cleanup ownership changed after approval. The artifact was retained.");
-        var expected = current.Artifact.Document;
-        var witness = _registry!.Artifacts[current.Artifact.ArtifactRef];
-        var checkpoint = CaptureCheckpoint(app, expected, backupRoot, hidden, isHolding, witness.WithCheckpointCopy, cancel);
-        var retained = Inventory(app).Where(document => document.DocumentRef != expected.DocumentRef).ToHashSet();
+        if (!current.OrderedArtifacts().SequenceEqual(request.Plan.OrderedArtifacts()) ||
+            !(current.RetainedArtifacts ?? []).SequenceEqual(request.Plan.RetainedArtifacts ?? []))
+            throw new IOException("Cleanup ownership changed after approval. The artifacts were retained.");
+
+        var scope = current.OrderedArtifacts().ToArray();
+        var checkpoints = new List<AgentDocumentCheckpoint>();
+        foreach (var artifact in scope)
+        {
+            RequireHold();
+            var witness = _registry!.Artifacts[artifact.ArtifactRef];
+            var checkpoint = artifact.Document.Type == (int)swDocumentTypes_e.swDocASSEMBLY
+                ? CaptureAssemblyCleanupCheckpoint(app, artifact.Document, backupRoot, hidden, isHolding, witness, cancel)
+                : CaptureCheckpoint(app, artifact.Document, backupRoot, hidden, isHolding, witness.WithCheckpointCopy, cancel,
+                    ownedArtifact: true);
+            checkpoints.Add(checkpoint);
+        }
+
         AtomicFile.Write(Path.Combine(backupRoot, "cleanup.json"), JsonSerializer.SerializeToUtf8Bytes(new
         {
             request.ChangeId,
             request.Plan,
-            checkpoint,
+            checkpoint = checkpoints[0],
+            checkpoints,
         }, JsonSerializerOptions.Web), flushToDisk: true);
-        var copyFolder = Path.GetDirectoryName(checkpoint.CopyPath)!;
-        using var checkpointDirectory = OutputDirectory.Pin(copyFolder, FileObjectIdentity.ReadDirectory(copyFolder));
-        using var checkpointCopy = checkpointDirectory.OpenForBackup(Path.GetFileName(checkpoint.CopyPath));
-        RequirePinnedCheckpoint();
-        ValidateCheckpoint(app, checkpoint, cancel);
+
+        var expectedInventory = Inventory(app).ToHashSet();
+        var retainedInputs = new List<string>();
+        using var ui = new UiDocumentScope();
         RequireHold();
         boundary(ChangeBoundary.Acting);
-        _ = InspectCleanup(app, request.Plan.Request, cancel);
-        RequirePinnedCheckpoint();
-        RequireHold();
-        app.CloseDoc(expected.Title);
+        for (var index = 0; index < scope.Length; index++)
+        {
+            RequireHold();
+            var artifact = scope[index];
+            var document = artifact.Document;
+            var checkpoint = checkpoints[index];
+            var copyFolder = Path.GetDirectoryName(checkpoint.CopyPath)!;
+            using var checkpointDirectory = OutputDirectory.Pin(copyFolder, FileObjectIdentity.ReadDirectory(copyFolder));
+            using var checkpointCopy = checkpointDirectory.OpenForBackup(Path.GetFileName(checkpoint.CopyPath));
+            if (document.Type == (int)swDocumentTypes_e.swDocASSEMBLY)
+                ValidateAssemblyCleanupCheckpoint(app, checkpoint, cancel);
+            else
+                ValidateCheckpoint(app, checkpoint, ownedArtifact: true, cancel);
+
+            if (!expectedInventory.SetEquals(Inventory(app)))
+                throw new IOException("The open inventory changed during cleanup. Remaining artifacts were kept.");
+            RequireUniqueCloseAlias([.. expectedInventory], document);
+            var witness = _registry!.Artifacts[artifact.ArtifactRef];
+            var workerInputs = witness.WorkerAssemblyInputs;
+            using (var live = Resolve(app, document.DocumentRef))
+            {
+                witness.RequireUnchanged(live.Model, cancel);
+                CloseUnchangedArtifact(
+                    inspectReferences: () =>
+                    {
+                        RequireNoIncomingReferences(app, live.Model, ui, [], cancel);
+                        checkpointDirectory.RequireCurrent();
+                        if (checkpointCopy.State.Sha256 != checkpoint.Sha256 ||
+                            checkpointCopy.ReadCurrentState() != checkpointCopy.State)
+                            throw new IOException("The required native checkpoint no longer matches its verified bytes. The artifact was retained.");
+                    },
+                    requireUnchanged: () =>
+                    {
+                        witness.RequireUnchanged(live.Model, cancel);
+                        if (Observe(app, live.Model) != document)
+                            throw new IOException($"'{document.Title}' changed during reference inspection and was retained.");
+                        RequireHold();
+                    },
+                    requireNoMutationNotices: witness.RequireNoMutationBeforeClose,
+                    close: () => app.CloseDoc(document.Title));
+            }
+            var observed = Inventory(app);
+            expectedInventory.Remove(document);
+            // SolidWorks may unload a read-only dependency when its last assembly closes.
+            expectedInventory.ExceptWith(workerInputs.Where(input =>
+                observed.All(item => item.DocumentRef != input.DocumentRef)));
+            if (!expectedInventory.SetEquals(observed))
+                throw new IOException($"SolidWorks could not prove it closed exactly '{document.Title}'. Remaining artifacts were kept.");
+            report?.Invoke(new("artifactClosed", artifact.ArtifactRef, document.Title));
+            foreach (var input in workerInputs)
+            {
+                if (expectedInventory.Contains(input))
+                    CloseReleasedInput(input);
+                else if (expectedInventory.Any(item => item.DocumentRef == input.DocumentRef))
+                {
+                    retainedInputs.Add(input.Path);
+                    report?.Invoke(new("componentInputRetained", input.Path, "The worker-opened input is visible or its state changed."));
+                }
+            }
+        }
         boundary(ChangeBoundary.Verifying);
-        if (!retained.SetEquals(Inventory(app)))
-            throw new IOException("SolidWorks could not prove it closed exactly the approved part.");
+
+        var closed = scope.Select(artifact => new { artifact.ArtifactRef, document = artifact.Document, disposition = "closed" });
         return JsonSerializer.SerializeToNode(new
         {
             outcome = "success",
@@ -95,23 +213,48 @@ internal static partial class AgentDocuments
             request.PlanHash,
             current.Route,
             current.RecoveryGuarantee,
-            checkpointId = checkpoint.CheckpointId,
-            checkpoint,
-            artifacts = new[] { new { current.Artifact.ArtifactRef, document = expected, disposition = "closed" } },
+            checkpointId = checkpoints[0].CheckpointId,
+            checkpoint = checkpoints[0],
+            checkpoints,
+            artifacts = closed,
+            current.RetainedArtifacts,
+            retainedComponentInputs = retainedInputs,
         }, JsonSerializerOptions.Web)!.AsObject();
 
-        void RequirePinnedCheckpoint()
+        void CloseReleasedInput(AgentDocumentState expected)
         {
-            checkpointDirectory.RequireCurrent();
-            if (checkpointCopy.State.Sha256 != checkpoint.Sha256 || checkpointCopy.ReadCurrentState() != checkpointCopy.State)
-                throw new IOException("The required native checkpoint no longer matches its verified bytes. The artifact was retained.");
+            try
+            {
+                RequireHold();
+                using var input = Resolve(app, expected.DocumentRef);
+                if (input.State != expected || !input.Model.IsOpenedReadOnly())
+                    throw new IOException("The original hidden read-only input state changed.");
+                RequireNoIncomingReferences(app, input.Model, ui, [], cancel);
+                RequireUniqueCloseAlias([.. expectedInventory], expected);
+                RequireHold();
+                app.CloseDoc(expected.Title);
+                var after = Inventory(app);
+                if (expectedInventory.SetEquals(after))
+                    throw new IOException("SolidWorks still holds this worker-opened input.");
+                expectedInventory.Remove(expected);
+                if (!expectedInventory.SetEquals(after))
+                    throw new IOException("The open inventory changed beyond the worker-opened input.");
+                report?.Invoke(new("componentInputClosed", expected.Path, "Released the unchanged, unreferenced read-only input."));
+            }
+            catch (Exception error) when (error is IOException or InvalidOperationException or System.Runtime.InteropServices.COMException)
+            {
+                if (!expectedInventory.SetEquals(Inventory(app)))
+                    throw;
+                retainedInputs.Add(expected.Path);
+                report?.Invoke(new("componentInputRetained", expected.Path, error.Message));
+            }
         }
 
         void RequireHold()
         {
             cancel.ThrowIfCancellationRequested();
             if (!isHolding())
-                throw new IOException("SolidWorks input was released before cleanup. The artifact was retained.");
+                throw new IOException("SolidWorks input was released. Remaining artifacts were kept.");
         }
     }
 }

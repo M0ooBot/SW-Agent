@@ -1,0 +1,48 @@
+<Window x:Class="SwAgent.Bridge.Tray.ExtensionsWindow" x:ClassModifier="internal"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="SW-Agent · Extensions" Width="758" Height="450" MinWidth="510" MinHeight="380"
+        WindowStartupLocation="CenterScreen"
+        Background="{DynamicResource {x:Static SystemColors.WindowBrushKey}}"
+        Foreground="{DynamicResource {x:Static SystemColors.WindowTextBrushKey}}"
+        FontFamily="{DynamicResource {x:Static SystemFonts.MessageFontFamilyKey}}"
+        FontSize="{DynamicResource {x:Static SystemFonts.MessageFontSizeKey}}">
+    <Grid Margin="20,16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+        <StackPanel x:Name="InstallControls" Margin="0,0,0,16">
+            <TextBlock Text="Install an extension" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,8" />
+            <Label Content="GitHub release URL" Target="{Binding ElementName=ReleaseUrl}" Padding="0,0,0,3" />
+            <DockPanel>
+                <Button DockPanel.Dock="Right" Content="Choose package…" Padding="10,4" Margin="8,0,0,0" Click="OnFile" />
+                <Button DockPanel.Dock="Right" Content="Verify release" Padding="10,4" Margin="8,0,0,0" Click="OnUrl" />
+                <TextBox x:Name="ReleaseUrl" VerticalContentAlignment="Center" Padding="6,3" />
+            </DockPanel>
+        </StackPanel>
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <ListBox x:Name="Installed" DisplayMemberPath="Label" SelectionChanged="OnSelection"
+                     AutomationProperties.Name="Installed extensions" Margin="0,0,14,0" />
+            <StackPanel Grid.Column="1" x:Name="PackageControls" IsEnabled="False">
+                <TextBlock x:Name="Description" TextWrapping="Wrap" Margin="0,0,0,6" />
+                <TextBlock x:Name="PackageState" TextWrapping="Wrap" Margin="0,0,0,8" />
+                <CheckBox x:Name="EnabledSwitch" Content="Enabled" Click="OnEnable" Margin="0,0,0,8" />
+                <WrapPanel>
+                    <Button x:Name="Update" Content="Check for update" Padding="8,4" Margin="0,0,6,6" Click="OnUpdate" />
+                    <Button x:Name="Rollback" Content="Roll back" Padding="8,4" Margin="0,0,6,6" Click="OnRollback" />
+                    <Button Content="Remove…" Padding="8,4" Margin="0,0,6,6" Click="OnRemove" />
+                </WrapPanel>
+                <CheckBox x:Name="RemoveData" Margin="0,3,0,0">
+                    <TextBlock Text="Delete this extension's data when removing" TextWrapping="Wrap" />
+                </CheckBox>
+            </StackPanel>
+        </Grid>
+        <TextBlock x:Name="Status" Grid.Row="2" TextWrapping="Wrap" Margin="0,12,0,0" AutomationProperties.LiveSetting="Polite" />
+    </Grid>
+</Window>

@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using SwAgent.Bridge.Jobs;
+using SwAgent.Bridge.Slots;
 using SwAgent.Bridge.Tests.Support;
 using SwAgent.Bridge.Tools;
 using SwAgent.Bridge.Worker;
@@ -14,6 +15,8 @@ namespace SwAgent.Bridge.Tests;
 
 public sealed class WriteAdmissionTests
 {
+    private static readonly string[] VerifiedAssemblyRevisions = ["32.5.0", "34.1.1"];
+
     private static BridgeSetup Setup() => new()
     {
         WorkerArgs = ["--fake-attached", "4242"],
@@ -755,6 +758,125 @@ public sealed class WriteAdmissionTests
         Assert.Empty(bridge.Host.Changes.Recent(10));
     }
 
+    [Theory]
+    [InlineData("32.5.0", true, "conditional", "verified")]
+    [InlineData("34.1.1", true, "conditional", "verified")]
+    [InlineData("34.0.0", true, "conditional", "unverified-revision")]
+    [InlineData("future revision", true, "conditional", "unverified-revision")]
+    [InlineData("34.1.1", false, "unavailable", "verified")]
+    [InlineData(null, true, "unavailable", "unavailable")]
+    public void Live_assembly_edit_status_requires_an_attached_worker_and_discloses_revision(
+        string? revision, bool advertisesRoute, string boundaryState, string qualificationState)
+    {
+        var now = DateTimeOffset.UnixEpoch;
+        var connection = revision is null ? new StateMessage(ConnectionState.NoSolidWorks)
+            : new StateMessage(ConnectionState.Attached, 4242, now, revision);
+        List<string> capabilities = [AgentWriteRequest.Capability, AgentDocumentTools.Capability];
+        if (advertisesRoute)
+            capabilities.Add(AgentWritePlan.LiveAssemblyEdit);
+        var snapshot = new SupervisorSnapshot(BridgeState.Ready, now, null, null, 4243, null,
+            connection.State, connection, null, new("8", null, CallAnswer.Run, "ready"),
+            WriteCapabilities: capabilities, WorkerGeneration: "worker");
+        var boundary = WriteCapabilityStatus.Answer(snapshot)["liveAssemblyEdit"]!;
+        Assert.Equal(boundaryState, boundary["state"]!.GetValue<string>());
+        Assert.Equal(qualificationState, boundary["qualification"]!["state"]!.GetValue<string>());
+        Assert.Equal(VerifiedAssemblyRevisions, boundary["qualification"]!["verifiedOn"]!.AsArray()
+            .Select(value => value!.GetValue<string>()));
+        Assert.Equal("manual-assembly-copy", boundary["recoveryGuarantee"]!.GetValue<string>());
+        Assert.Equal(boundaryState == "conditional" ? ["agent-v1"] : Array.Empty<string>(),
+            boundary["acceptedContracts"]!.AsArray().Select(value => value!.GetValue<string>()));
+        Assert.Equal(boundaryState == "unavailable", boundary["unmetPrerequisite"] is not null);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task An_in_memory_preference_requires_an_attachment_that_can_restore_it(bool create)
+    {
+        await using var bridge = await Ready(AgentSetup("live-ok"));
+        await using var client = await bridge.ConnectAsync();
+        var (status, _) = await client.CallAsync("sw_status");
+        var boundary = status["writeCapabilities"]![create ? "isolatedPartCreation" : "liveEdit"]!;
+        Assert.Equal("conditional", boundary["state"]!.GetValue<string>());
+        Assert.Empty(boundary["preferences"]!.AsArray());
+
+        var (answer, isError) = await client.CallAsync("sw_run_snippet", new
+        {
+            code = "ctx.SetResult(1);",
+            purpose = "Edit an in-memory part with an application preference.",
+            effects = "edits-open-document",
+            newDocument = create ? "part" : null,
+            targets = create ? null : LiveTargets,
+            writeContract = "agent-v1",
+            recoveryPolicy = "agent-managed",
+            @params = new { preferences = InputDimensionPreferences },
+        });
+
+        Assert.True(isError);
+        Assert.Equal("preflight_failed", Code(answer));
+        Assert.False(answer["actDispatched"]!.GetValue<bool>());
+        Assert.Contains("lacks journaled preferences",
+            answer["diagnostic"]!["failingPrerequisite"]!.GetValue<string>(), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("live-ok", "lacks journaled batch support")]
+    [InlineData("lost-batch-intent", "does not match the submitted request")]
+    public async Task A_declared_batch_is_refused_before_act_when_unsupported_or_missing_from_the_plan(string mode, string reason)
+    {
+        await using var bridge = await Ready(AgentSetup(mode));
+        await using var client = await bridge.ConnectAsync();
+        var (result, _) = await client.CallAsync("sw_run_snippet", new
+        {
+            code = "using (Kit.Batch(ctx.Document!)) { }",
+            purpose = "Create a part with a journaled batch.",
+            effects = "edits-open-document",
+            newDocument = "part",
+            writeContract = "agent-v1",
+            recoveryPolicy = "agent-managed",
+            batch = true,
+        });
+        if (result["pending"] is not null)
+            result = await PollFinal(client, result["id"]!.GetValue<string>());
+        Assert.Equal("preflight_failed", Code(result));
+        Assert.False(result["actDispatched"]!.GetValue<bool>());
+        Assert.Contains(reason, result.ToJsonString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_live_assembly_edit_binds_its_preference_and_batch_to_the_approved_plan()
+    {
+        var setup = AgentSetup("live-assembly-features");
+        await using var bridge = await Ready(setup with
+        {
+            WorkerArgs = [.. setup.WorkerArgs, "--fake-revision", "32.5.0"],
+        });
+        await using var client = await bridge.ConnectAsync();
+        var (status, _) = await client.CallAsync("sw_status");
+        var boundary = status["writeCapabilities"]!["liveAssemblyEdit"]!;
+        Assert.True(boundary["batch"]!.GetValue<bool>());
+        Assert.Equal(AgentWriteRequest.InputDimensionToggle, Assert.Single(boundary["preferences"]!.AsArray())!.GetValue<string>());
+
+        var (result, _) = await client.CallAsync("sw_run_snippet", new
+        {
+            code = "using (Kit.Batch(ctx.Document!)) { }",
+            purpose = "Edit the open assembly with journaled settings.",
+            effects = "edits-open-document",
+            targets = LiveAssemblyTargets,
+            writeContract = "agent-v1",
+            recoveryPolicy = "agent-managed",
+            @params = new { preferences = InputDimensionPreferences },
+            batch = true,
+        });
+        if (result["pending"] is not null)
+            result = await PollFinal(client, result["id"]!.GetValue<string>());
+        Assert.Equal("success", result["outcome"]!.GetValue<string>());
+        var approved = AgentWriteActRequest.Parse(Assert.Single(bridge.Host.Changes.Recent(10)).Approval!.Value);
+        Assert.Equal(AgentWritePlan.LiveAssemblyEdit, approved.Plan.Route);
+        Assert.True(approved.Plan.Request.RequiresInMemoryPreferences);
+        Assert.True(approved.Plan.Request.Batch == true);
+    }
+
     [Fact]
     public async Task Status_discovers_qualified_release_part_creation_without_legacy_debug_capability()
     {
@@ -767,6 +889,27 @@ public sealed class WriteAdmissionTests
         Assert.Equal("none", supported["approvalPolicy"]!.GetValue<string>());
         Assert.Equal("tray-confirmation", supported["legacyApprovalPolicy"]!.GetValue<string>());
         Assert.Equal("retain-artifacts", supported["recoveryGuarantee"]!.GetValue<string>());
+    }
+
+    [Theory]
+    [InlineData("live-ok", false)]
+    [InlineData("in-memory-edit-features", true)]
+    public async Task Status_reports_supported_in_memory_edit_features(string mode, bool supported)
+    {
+        await using var bridge = await Ready(AgentSetup(mode));
+        await using var client = await bridge.ConnectAsync();
+        var (status, _) = await client.CallAsync("sw_status");
+        foreach (var route in InMemoryPartRoutes)
+        {
+            var boundary = status["writeCapabilities"]![route]!;
+            Assert.Equal("conditional", boundary["state"]!.GetValue<string>());
+            Assert.Equal(supported, boundary["batch"]!.GetValue<bool>());
+            var preferences = boundary["preferences"]!.AsArray();
+            if (supported)
+                Assert.Equal(AgentWriteRequest.InputDimensionToggle, Assert.Single(preferences)!.GetValue<string>());
+            else
+                Assert.Empty(preferences);
+        }
     }
 
     [Theory]
@@ -994,20 +1137,25 @@ public sealed class WriteAdmissionTests
     }
 
     [Fact]
-    public async Task Incomplete_checkpoint_and_cleanup_receipts_cannot_report_success()
+    public async Task Incomplete_checkpoint_receipt_cannot_report_success()
     {
-        await using (var bridge = await Ready(AgentSetup("checkpoint-wrong")))
-        {
-            await using var client = await bridge.ConnectAsync();
-            var (checkpoint, _) = await client.CallAsync("sw_checkpoint_document",
-                new { documentRef = "document:" + Guid.NewGuid().ToString("N") });
-            if (checkpoint["pending"] is not null)
-                checkpoint = await PollFinal(client, checkpoint["id"]!.GetValue<string>());
-            Assert.Equal("verify_incomplete", Code(checkpoint));
-            Assert.False(checkpoint["actDispatched"]!.GetValue<bool>());
-        }
+        await using var bridge = await Ready(AgentSetup("checkpoint-wrong"));
+        await using var client = await bridge.ConnectAsync();
+        var (checkpoint, _) = await client.CallAsync("sw_checkpoint_document",
+            new { documentRef = "document:" + Guid.NewGuid().ToString("N") });
+        if (checkpoint["pending"] is not null)
+            checkpoint = await PollFinal(client, checkpoint["id"]!.GetValue<string>());
+        Assert.Equal("verify_incomplete", Code(checkpoint));
+        Assert.False(checkpoint["actDispatched"]!.GetValue<bool>());
+    }
 
-        await using var cleanupBridge = await Ready(AgentSetup("cleanup-wrong") with { WriteApprovalPresenter = new FixedApproval(true) });
+    [Theory]
+    [InlineData("cleanup-wrong", "owned-untitled-part-close", 120_000)]
+    [InlineData("assembly-cleanup-wrong", "live-assembly-edit-cleanup", 60_000)]
+    public async Task Cleanup_dispatches_with_its_route_budget_and_rejects_incomplete_evidence(
+        string mode, string route, int computeMs)
+    {
+        await using var cleanupBridge = await Ready(AgentSetup(mode) with { WriteApprovalPresenter = new FixedApproval(true) });
         var attached = cleanupBridge.Host.Supervisor.Snapshot().Attached!;
         var history = cleanupBridge.Host.Changes;
         var artifactRef = "artifact:" + Guid.NewGuid().ToString("N");
@@ -1025,6 +1173,9 @@ public sealed class WriteAdmissionTests
         Assert.Equal("verify_incomplete", Code(cleanup));
         Assert.Equal("partial", cleanup["outcome"]!.GetValue<string>());
         Assert.True(cleanup["actDispatched"]!.GetValue<bool>());
+        var observed = cleanup["observation"]!;
+        Assert.Equal(route, observed["route"]!.GetValue<string>());
+        Assert.Equal(computeMs, observed["computeMs"]!.GetValue<int>());
         Assert.Null(history.SlotStatus);
     }
 
@@ -1157,6 +1308,9 @@ public sealed class WriteAdmissionTests
     };
 
     private static readonly string[] LiveTargets = ["doc:Part1"];
+    private static readonly string[] LiveAssemblyTargets = ["doc:Fixture"];
+    private static readonly string[] InputDimensionPreferences = [AgentWriteRequest.InputDimensionToggle];
+    private static readonly string[] InMemoryPartRoutes = ["isolatedPartCreation", "liveEdit"];
     private static readonly string[] SavedTargets = [@"C:\Work\fixture.SLDPRT"];
 
     private static object LiveEdit() => new

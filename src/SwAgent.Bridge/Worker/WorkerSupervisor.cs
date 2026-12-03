@@ -332,6 +332,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
 
     /// <summary>Commits a requested boundary for the reserved job, returning a refusal or null after persistence.</summary>
     public Func<WriteBoundaryRequest, string?>? CommitWriteBoundary { get; set; }
+    internal Action<RunMessage, string>? RunDispatching { get; set; }
 
     /// <inheritdoc/>
     public string? NotRunningReason
@@ -748,7 +749,10 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                 }
             }
             if (attempted)
+            {
+                RunDispatching?.Invoke(run, worker.PipeName);
                 written = await worker.SendAsync(run).ConfigureAwait(false);
+            }
 #if DEBUG
             if (written && _options.ForceRunWriteFailure?.Invoke(run.JobId) == true)
                 written = false;
@@ -1569,12 +1573,15 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         int? exitCode = worker.Exited.IsCompleted ? await worker.Exited.ConfigureAwait(false) : null;
         DateTimeOffset? readyAt;
         bool hadJob;
+        InstanceRef? ranOn;
         lock (_gate)
         {
             readyAt = _readyAt;
             hadJob = _jobInFlight is not null;
+            ranOn = _jobInFlight is { } job ? FaultedInstance(_jobRanOn, job, _connection, _lastAttached) : null;
         }
-        var end = new WorkerEnd(kind, exitCode, why);
+        var solidWorksExited = ranOn is { } sw && Core.Processes.ProcessIdentity.IsRunning(sw.Pid, sw.Start) == false;
+        var end = new WorkerEnd(kind, exitCode, why, worker.Pid, solidWorksExited);
         var text = $"the worker (pid {worker.Pid}) ended: {why}, exit code {(exitCode is { } c ? ExitText(c) : "unknown")}"
             + (end.IsStackOverflow ? " (STATUS_STACK_OVERFLOW: a query probably recursed without end)" : "");
         _log.Event("worker.ended", text);

@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="..\SolidWorksInterop.props" />
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>SwAgent.Spikes.Spike09</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Common\SwAgent.Spikes.Common.csproj" />
+    <Compile Include="..\Spike06.Worker\BlockingWindow.cs" Link="HoldOff\BlockingWindow.cs" />
+    <Compile Include="..\Spike06.Worker\HoldOff.cs" Link="HoldOff\HoldOff.cs" />
+    <Compile Include="..\Spike06.Worker\InputHook.cs" Link="HoldOff\InputHook.cs" />
+    <Compile Include="..\Spike06.Worker\NativeMethods.cs" Link="HoldOff\NativeMethods.cs" />
+    <Compile Include="..\Spike06.Worker\ProductHoldOff.cs" Link="HoldOff\ProductHoldOff.cs" />
+  </ItemGroup>
+</Project>

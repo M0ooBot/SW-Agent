@@ -1,4 +1,6 @@
 using System.Runtime.InteropServices;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Paths;
@@ -85,7 +87,11 @@ internal static partial class AgentDocuments
     }
 
     internal static string Own(ISldWorks app, string changeId, AgentDocumentState state,
-        Func<bool>? isHolding = null, CancellationToken cancel = default)
+        Func<bool>? isHolding = null, CancellationToken cancel = default) =>
+        Own(app, changeId, state, isHolding, null, cancel);
+
+    internal static string Own(ISldWorks app, string changeId, AgentDocumentState state,
+        Func<bool>? isHolding, string? ownerSessionId, CancellationToken cancel = default)
     {
         using var live = Resolve(app, state.DocumentRef);
         if (live.State != state)
@@ -93,7 +99,9 @@ internal static partial class AgentDocuments
         var artifacts = _registry!.Artifacts;
         var prior = artifacts.Values.SingleOrDefault(item => item.Artifact.Document.DocumentRef == state.DocumentRef);
         var artifact = NewOrRefreshedArtifact(prior?.Artifact, changeId, state);
-        var witness = new OwnedArtifact(artifact);
+        if (prior is not null && ownerSessionId != prior.OwnerSessionId)
+            throw new IOException("The artifact belongs to a different owner session.");
+        var witness = new OwnedArtifact(artifact, ownerSessionId);
         try
         {
             witness.Track(app, live.Model, cancel);
@@ -129,8 +137,115 @@ internal static partial class AgentDocuments
         return document.Path.Length != 0 && PathIdentity.Comparer.Equals(document.Path, target);
     }
 
+    /// <summary>The specific reason an owned artifact has no originating cleanup proof, or null when it has one.</summary>
+    internal static string? CleanupProofRefusal(string artifactRef) =>
+        _registry?.Artifacts.GetValueOrDefault(artifactRef)?.CleanupProofRefusal;
+
+    /// <summary>The cleanup proof status reported with one ownership record. The last status for a reference is current.</summary>
+    internal static JobFinding CleanupProofFinding(string artifactRef, string? refusal, int stamp) => refusal is null
+        ? new("artifactCleanupProofRecorded", artifactRef,
+            $"The originating proof was recorded at stamp {stamp}. Cleanup still recaptures and compares the checkpoint.")
+        : new("artifactCleanupUnproven", artifactRef, refusal);
+
+    /// <summary>Which recorded state moved, with no title, path or configuration name.</summary>
+    internal static string StateDrift(AgentDocumentState expected, AgentDocumentState actual)
+    {
+        var changes = new List<string>();
+        if (expected.Stamp != actual.Stamp)
+            changes.Add($"update stamp {expected.Stamp} to {actual.Stamp}");
+        if (expected.Dirty != actual.Dirty)
+            changes.Add($"dirty {expected.Dirty} to {actual.Dirty}");
+        if (expected.Configuration != actual.Configuration)
+            changes.Add("active configuration");
+        if (expected.Title != actual.Title)
+            changes.Add("title");
+        if (expected.Path != actual.Path)
+            changes.Add("path");
+        if (expected.Visible != actual.Visible)
+            changes.Add($"visible {expected.Visible} to {actual.Visible}");
+        if (expected.Type != actual.Type || expected.DocumentRef != actual.DocumentRef)
+            changes.Add("document identity or type");
+        return changes.Count == 0
+            ? "The document state differed after its originating proof was captured."
+            : $"The document changed while its originating proof was captured ({string.Join(", ", changes)}).";
+    }
+
+    /// <summary>Names a change notice by kind only. Its identity and origin can carry paths or property names.</summary>
+    internal static string NoticeName(ReadNotice notice) => notice.Kind switch
+    {
+        ReadNoticeKind.Modified => "a modification",
+        ReadNoticeKind.Content => "a feature, dimension, property, undo or redo change",
+        ReadNoticeKind.Configuration => "a configuration change",
+        ReadNoticeKind.Save => FormattableString.Invariant($"a save (SolidWorks save type {notice.SaveKind})"),
+        ReadNoticeKind.Closed => "a close",
+        ReadNoticeKind.Opened => "an open",
+        _ => "an unclassified notice",
+    };
+
+    /// <summary>The parts of checkpoint content that differ, by name only and never by value.</summary>
+    internal static string[] ContentDifferences(string expected, string actual)
+    {
+        JsonObject? before, after;
+        try
+        {
+            before = JsonNode.Parse(expected) as JsonObject;
+            after = JsonNode.Parse(actual) as JsonObject;
+        }
+        catch (JsonException)
+        {
+            return ["unreadable content"];
+        }
+        if (before is null || after is null)
+            return ["unreadable content"];
+        var differences = new List<string>();
+        Compare(before["Features"], after["Features"], "feature inventory");
+        Compare(before["Properties"], after["Properties"], "custom properties");
+        Compare(before["Dimensions"], after["Dimensions"], "dimensions");
+        var recorded = before["Structure"] as JsonObject;
+        var current = after["Structure"] as JsonObject;
+        Compare(recorded?["Features"], current?["Features"], "feature tree");
+        Compare(recorded?["Sketches"], current?["Sketches"], "sketch geometry and relations");
+        if (differences.Count == 0 && expected != actual)
+            differences.Add("content layout");
+        return [.. differences];
+
+        void Compare(JsonNode? left, JsonNode? right, string name)
+        {
+            if (!JsonNode.DeepEquals(left, right))
+                differences.Add(name);
+        }
+    }
+
     internal static bool IsOriginatingDocument(string reference) => _registry?.Artifacts.Values.Any(witness =>
         witness.Artifact.Document.DocumentRef == reference) == true;
+
+    internal static void BindAssemblyInputs(ISldWorks app, string artifactRef, IEnumerable<string> paths)
+    {
+        var witness = _registry!.Artifacts[artifactRef];
+        var inventory = Inventory(app);
+        witness.WorkerAssemblyInputs = paths.Select(path => inventory.Single(document =>
+            PathIdentity.Comparer.Equals(path, document.Path) && !document.Visible && !document.Dirty)).ToArray();
+    }
+
+    internal static void RequireNoForeignFirstSaveOwner(AgentDocumentState document, string? requestingSession)
+    {
+        var owner = _registry?.Artifacts.Values.SingleOrDefault(item =>
+            item.Artifact.Document.DocumentRef == document.DocumentRef)?.OwnerSessionId;
+        if (!CanFirstSaveSingle(owner, requestingSession))
+            throw new IOException($"Document '{document.Title}' belongs to another first-save owner session.");
+    }
+
+    internal static bool CanFirstSaveSingle(string? existingOwner, string? requestingSession) =>
+        existingOwner is null || string.Equals(existingOwner, requestingSession, StringComparison.Ordinal);
+
+    internal static AgentDocumentArtifact RequireFirstSaveOwner(ISldWorks app, string documentRef, string ownerSessionId)
+    {
+        using var live = Resolve(app, documentRef);
+        var owner = _registry?.Artifacts.Values.SingleOrDefault(item => item.Artifact.Document.DocumentRef == documentRef);
+        if (owner is null || owner.OwnerSessionId != ownerSessionId || live.State.Path.Length != 0 || !live.State.Visible)
+            throw new IOException($"Document '{live.State.Title}' is not an open untitled artifact of this owner session.");
+        return owner.Artifact;
+    }
 
     private static OpenDocument[] FindOpen(ISldWorks app, Func<nint, string, ModelDoc2, bool>? include = null)
     {
@@ -221,51 +336,161 @@ internal static partial class AgentDocuments
         internal Dictionary<string, OwnedArtifact> Artifacts { get; } = new(StringComparer.Ordinal);
     }
 
-    private sealed class OwnedArtifact(AgentDocumentArtifact artifact) : IDisposable
+    private sealed class OwnedArtifact(AgentDocumentArtifact artifact, string? ownerSessionId) : IDisposable
     {
+        // SaveAs3(Copy | Silent) emits temporary document-unit property notifications.
+        // The copy and the unchanged source are compared separately after this authorized call.
+        private static readonly HashSet<string> CopyUnitProperties = new(StringComparer.Ordinal)
+        {
+            "SW_UnitSystem", "SW_UnitsLinear", "SW_UnitsLinearDecimalDisplay", "SW_UnitsLinearDecimalPlaces",
+            "SW_UnitsLinearFractionDenominator", "SW_UnitsDualLinear", "SW_UnitsTimeUnits", "SW_UnitsPowerUnits",
+            "SW_UnitsEnergyUnits", "SW_UnitsDualLinearDecimalDisplay", "SW_UnitsDualLinearDecimalPlaces",
+            "SW_UnitsDualLinearFractionDenominator", "SW_UnitsAngular", "SW_UnitsAngularDecimalPlaces",
+            "SW_UnitsMassPropLength", "SW_UnitsMassPropDecimalPlaces", "SW_UnitsMassPropMass", "SW_UnitsMassPropVolume",
+            "SW_UnitsTimeDecimalPlaces", "SW_UnitsForce", "SW_UnitsForceDecimalPlaces", "SW_UnitsPowerDecimalPlaces",
+            "SW_UnitsEnergyDecimalPlaces", "SW_UnitsDecimalRounding", "SW_UnitsLinearFeetAndInchesFormat",
+            "SW_UnitsLinearRoundToNearestFraction", "SW_UnitsDualLinearRoundToNearestFraction",
+            "SW_UnitsDualLinearFeetAndInchesFormat",
+        };
+
         private readonly Guid _identity = Guid.NewGuid();
         private ReadSessionNotices? _notices;
+        private AgentDocument? _observed;
         private LiveStepGeometry? _geometry;
         private string? _content;
+        private string? _refusal;
         private int _bodyCount;
         private string? _copyPath;
 
         internal AgentDocumentArtifact Artifact => artifact;
+        internal string? OwnerSessionId => ownerSessionId;
+        internal AgentDocumentState[] WorkerAssemblyInputs { get; set; } = [];
+
+        /// <summary>Why no originating cleanup proof was recorded, or null when it was.</summary>
+        internal string? CleanupProofRefusal => _content is null ? _refusal ?? "The originating proof was not captured." : null;
+
+        private string? MutationRefusal()
+        {
+            if (_notices is not { } notices)
+                return "SolidWorks change notices were not attached";
+            if (notices.ModelEpoch(_identity) != 0)
+                return notices.FirstModelNotice(_identity) is { } first
+                    ? $"SolidWorks reported a change to the document (first notice: {NoticeName(first)})"
+                    : "SolidWorks reported a change to the document";
+            return notices.Observation.Overflowed ? "SolidWorks change notices exceeded their retention limit" : null;
+        }
 
         internal void Track(ISldWorks app, ModelDoc2 model, CancellationToken cancel)
         {
-            if (model is not PartDoc part || artifact.Document.Configuration is not { } config)
+            if (model is not (PartDoc or AssemblyDoc))
+            {
+                _refusal = "Cleanup proof covers only parts and assemblies.";
                 return;
+            }
+            if (artifact.Document.Configuration is not { } config)
+            {
+                _refusal = "SolidWorks did not report the document's active configuration.";
+                return;
+            }
+            // Each stage names what it was proving, so a refusal says which evidence was unavailable.
+            var stage = "The exact live document could not be resolved";
             try
             {
+                _observed = Resolve(app, artifact.Document.DocumentRef);
+                stage = "SolidWorks change notices could not be attached";
                 _notices = new(app);
-                _notices.Track(app, model, new(artifact.Document.Path, artifact.Document.Title, _identity),
+                _notices.Track(app, _observed.Model, new(artifact.Document.Path, artifact.Document.Title, _identity),
                     allModelItems: true, preparedSave: (kind, path) =>
                         kind == (int)SolidWorks.Interop.swconst.swFileSaveTypes_e.swFileSaveAsCopy &&
-                        PathIdentity.Comparer.Equals(path, Volatile.Read(ref _copyPath)));
-                _bodyCount = BodyCount(part);
-                _geometry = _bodyCount == 0 ? null : LiveStepGeometry.Capture(part);
-                _content = ReadCheckpointContent(model, config, cancel);
-                if (Observe(app, model) != artifact.Document)
-                    _content = null;
+                        PathIdentity.Comparer.Equals(path, Volatile.Read(ref _copyPath)),
+                    preparedNativeProperty: (name, configuration) => Volatile.Read(ref _copyPath) is not null &&
+                        string.IsNullOrEmpty(configuration) && CopyUnitProperties.Contains(name));
+                if (model is PartDoc part)
+                {
+                    // The cleanup checkpoint's own prerequisites, so an unmet one is reported when ownership is recorded.
+                    stage = "The part does not meet the cleanup checkpoint requirements";
+                    RequireCheckpointPart(model, artifact.Document);
+                    stage = "The body inventory could not be read";
+                    _bodyCount = BodyCount(part);
+                    stage = "The solid could not be captured for native comparison";
+                    _geometry = _bodyCount == 0 ? null : LiveStepGeometry.Capture(part);
+                }
+                stage = model is AssemblyDoc ? "The assembly references could not be verified" :
+                    "The feature, dimension, property and sketch content could not be verified";
+                var content = model is AssemblyDoc ? AgentAssemblyReferences.Content(model, cancel) :
+                    ReadCheckpointContent(model, config, cancel, ownedArtifact: true);
+                stage = "The document could not be observed again after capture";
+                var after = Observe(app, model);
+                _refusal = after != artifact.Document ? StateDrift(artifact.Document, after) :
+                    MutationRefusal() is { } mutation ? mutation + " while its originating proof was captured." : null;
+                if (_refusal is null)
+                    _content = content;
             }
             catch (Exception error) when (error is IOException or InvalidOperationException or COMException)
             {
                 // Retain the originating identity for inspection even if cleanup evidence is unavailable.
                 _content = null;
+                _refusal = $"{stage}: {error.Message}";
             }
         }
 
         internal void RequireUnchanged(ModelDoc2 model, CancellationToken cancel)
         {
-            if (model is not PartDoc part || _content is null || !HasNoMutation ||
-                BodyCount(part) != _bodyCount || _geometry?.Matches(part) == false ||
-                ReadCheckpointContent(model, artifact.Document.Configuration!, cancel) != _content || !HasNoMutation)
-                throw new IOException($"Artifact '{artifact.ArtifactRef}' lacks uninterrupted proof of unchanged originating content and was retained.");
+            if (CleanupProofRefusal is { } refusal)
+                throw Retained($"no originating proof was recorded. {refusal}");
+            if (MutationRefusal() is { } before)
+                throw Retained(before + " after its originating proof.");
+            if (Mismatch() is { } mismatch)
+                throw Retained(mismatch);
+            if (MutationRefusal() is { } during)
+                throw Retained(during + " during the comparison.");
+
+            // Body count, then native solid, then document content: the refusal names the first comparison that failed.
+            string? Mismatch()
+            {
+                switch (model)
+                {
+                    case AssemblyDoc:
+                        return AgentAssemblyReferences.Content(model, cancel) == _content ? null
+                            : "its assembly references differ from the originating proof.";
+                    case PartDoc part:
+                        if (BodyCount(part) is var bodies && bodies != _bodyCount)
+                            return $"body count mismatch: {bodies} bodies where the originating proof recorded {_bodyCount}.";
+                        if (NativeGeometry(part) is { } geometry)
+                            return geometry;
+                        var content = ReadCheckpointContent(model, artifact.Document.Configuration!, cancel, ownedArtifact: true);
+                        return content == _content ? null : "document structural content mismatch in " +
+                            string.Join(", ", ContentDifferences(_content!, content)) + ".";
+                    default:
+                        return "the document type has no supported comparison.";
+                }
+            }
+
+            // Only this proof and its cleanup checkpoint accept a symmetric solid through the native Boolean fallback.
+            string? NativeGeometry(PartDoc part)
+            {
+                try
+                {
+                    return _geometry?.Matches(part, allowBooleanProof: true) == false
+                        ? "native geometry mismatch: the solid no longer occupies the originating native region."
+                        : null;
+                }
+                catch (IOException error)
+                {
+                    return $"native geometry comparison unavailable: {error.Message}";
+                }
+            }
         }
 
-        private bool HasNoMutation => _notices is { } observer && !observer.Observation.Overflowed &&
-            observer.ModelEpoch(_identity) == 0;
+        // This reads the in-memory record, so the final guard itself cannot dispatch a CAD query.
+        internal void RequireNoMutationBeforeClose()
+        {
+            if (MutationRefusal() is { } mutation)
+                throw Retained(mutation + " before close.");
+        }
+
+        private IOException Retained(string reason) => new(
+            $"Artifact '{artifact.ArtifactRef}' lacks uninterrupted proof of unchanged originating content and was retained: {reason}");
 
         internal void WithCheckpointCopy(string path, Action save)
         {
@@ -281,7 +506,11 @@ internal static partial class AgentDocuments
             {
                 // The registry has already dropped this closed or detached model.
             }
-            finally { _geometry?.Dispose(); }
+            finally
+            {
+                _observed?.Dispose();
+                _geometry?.Dispose();
+            }
         }
     }
 }

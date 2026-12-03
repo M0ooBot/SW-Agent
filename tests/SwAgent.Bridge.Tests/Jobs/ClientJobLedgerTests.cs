@@ -35,6 +35,24 @@ public sealed class ClientJobLedgerTests : IDisposable
     }
 
     [Fact]
+    public async Task Unexpected_delegated_failure_is_persisted_as_a_terminal_outcome()
+    {
+        var ledger = new ClientJobLedger(LedgerDirectory, log: _log);
+        var request = Request() with { Delegated = true };
+        var (receipt, error) = ledger.SubmitDelegated(request, isWrite: false, _ => (request, null),
+            (_, _, _, _) => throw new NotSupportedException("Unexpected dispatch failure."));
+        Assert.Null(error);
+        Assert.NotNull(receipt);
+        await ledger.StopDelegatedAsync();
+
+        var outcome = ledger.Find(request.ClientId, receipt.Id);
+        Assert.Equal(JobStage.Done, outcome?.Stage);
+        Assert.Equal(ErrorCode.BridgeUnavailable, outcome?.Outcome?.Error);
+        var restarted = new ClientJobLedger(LedgerDirectory);
+        Assert.Equal(ErrorCode.BridgeUnavailable, restarted.Find(request.ClientId, receipt.Id)?.Outcome?.Error);
+    }
+
+    [Fact]
     public async Task Concurrent_retries_return_one_id_and_the_request_is_on_disk_before_dispatch()
     {
         var ledger = new ClientJobLedger(LedgerDirectory);

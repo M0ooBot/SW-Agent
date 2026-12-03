@@ -164,7 +164,8 @@ public sealed class InstanceScannerTests
         var sources = new InstanceScanSources
         {
             Processes = () => [Process(1)],
-            RotPids = () => throw System.Runtime.InteropServices.Marshal.GetExceptionForHR(unchecked((int)0x80004005))!,
+            // Ignore any thread-local COM error left by another test. Both scans simulate the same E_FAIL.
+            RotPids = () => throw System.Runtime.InteropServices.Marshal.GetExceptionForHR(unchecked((int)0x80004005), -1)!,
             Titles = () => new Dictionary<int, string>(),
             SelfElevated = false,
         };

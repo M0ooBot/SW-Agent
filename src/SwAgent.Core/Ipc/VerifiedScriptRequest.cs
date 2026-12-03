@@ -1,13 +1,15 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using SwAgent.Core.Paths;
+using SwAgent.Core.Extensions;
 
 namespace SwAgent.Core.Ipc;
 
 /// <summary>The worker contract common to snippets and resolved, read-only packaged scripts.</summary>
 public sealed partial record VerifiedScriptRequest(
     string Code, string Purpose, IReadOnlyList<string> Targets, IReadOnlyDictionary<string, object?> Parameters,
-    string TargetParameter, bool SingleTarget, bool OpenTargets, bool DryRun, int TimeoutMinutes, string? PackageVersion = null)
+    string TargetParameter, bool SingleTarget, bool OpenTargets, bool DryRun, int TimeoutMinutes, string? PackageVersion = null,
+    ExtensionInvocation? Extension = null)
 {
     /// <summary>The public packaged script tool. Its worker payload is built only by the bridge.</summary>
     public const string PackageTool = "sw_run_script";
@@ -18,6 +20,16 @@ public sealed partial record VerifiedScriptRequest(
     /// <summary>Bind a verified read from its tool-specific worker payload.</summary>
     public static VerifiedScriptRequest Parse(JsonElement payload, CallerInfo caller)
     {
+        if (payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("verifiedSnippet", out var input))
+        {
+            var extension = ExtensionInvocation.Parse(payload.GetProperty("extension"));
+            var scope = SnippetRequest.Parse(input, caller);
+            if (scope.Code != ExtensionInvocation.SourceStub)
+                throw new ArgumentException("The verified extension request contains script source.");
+            return new(scope.Code, scope.Purpose, scope.Targets, scope.Parameters, "targets", false, true, false, 10,
+                Extension: extension);
+        }
+
         // Only the bridge adds metadata. The public snippet contract rejects this field.
         if (payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("metadata", out _))
             return ParsePackage(payload, caller);

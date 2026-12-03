@@ -19,6 +19,7 @@ internal sealed class JournaledPartBatch : IDisposable
     private readonly CancellationToken _cancel;
     private readonly RebuildIssue[] _baseline;
     private readonly List<Action> _restore = [];
+    private readonly int _ownerThread = System.Environment.CurrentManagedThreadId;
     private bool _disposed;
 
     private JournaledPartBatch(ISolidWorksSettings settings, WorkerJournal journal, string document,
@@ -43,14 +44,24 @@ internal sealed class JournaledPartBatch : IDisposable
         Begin(new SldWorksSettings(app), journal, path, () => ReadIssues(part),
             part.EditRebuild3, requireOwned, completed, cancel, hasTreeWindow: part.Visible);
 
+    internal static JournaledPartBatch BeginInMemoryEdit(ISldWorks app, ModelDoc2 part, string title, WorkerJournal journal,
+        Action requireOwned, Action requireHolding, Action<RebuildIssue[]> completed, CancellationToken cancel) =>
+        Begin(new SldWorksSettings(app), journal, title, () => ReadIssues(part), () =>
+        {
+            requireHolding();
+            return part.EditRebuild3();
+        }, requireOwned, completed, cancel, suppressGraphics: false);
+
     internal static JournaledPartBatch Begin(ISolidWorksSettings settings, WorkerJournal journal, string document,
         Func<RebuildIssue[]> issues, Func<bool> rebuild, Action requireOwned, Action<RebuildIssue[]> completed,
-        CancellationToken cancel, bool hasTreeWindow = true)
+        CancellationToken cancel, bool hasTreeWindow = true, bool suppressGraphics = true)
     {
+        if (journal.Entries.OfType<CommandInProgressEntry>().Any())
+            throw new IOException("A previous CommandInProgress change still needs to be restored before starting a part batch.");
         var batch = new JournaledPartBatch(settings, journal, document, issues, rebuild, requireOwned, completed, cancel);
         try
         {
-            batch.SuppressUpdates(hasTreeWindow);
+            batch.SuppressUpdates(hasTreeWindow, suppressGraphics);
             return batch;
         }
 #pragma warning disable CA1031 // Try all readback-verified cleanup before propagating a failed begin.
@@ -62,9 +73,9 @@ internal sealed class JournaledPartBatch : IDisposable
         }
     }
 
-    private void SuppressUpdates(bool hasTreeWindow)
+    private void SuppressUpdates(bool hasTreeWindow, bool suppressGraphics)
     {
-        if (!hasTreeWindow)
+        if (suppressGraphics && !hasTreeWindow)
         {
             // Hidden documents have no interactive feature-tree window. SolidWorks ignores its setter.
             var original = ReadGraphics(GraphicsTarget.FeatureTreeWindow);
@@ -86,6 +97,11 @@ internal sealed class JournaledPartBatch : IDisposable
             SetCommand(true);
         }
 
+        // In-memory edits can target an untitled model. A title cannot identify it after worker
+        // replacement, so those scopes only journal the application-wide command setting.
+        if (!suppressGraphics)
+            return;
+
         foreach (var target in new[] { GraphicsTarget.View, GraphicsTarget.FeatureTree, GraphicsTarget.FeatureTreeWindow })
         {
             if (target == GraphicsTarget.FeatureTreeWindow && !hasTreeWindow)
@@ -105,9 +121,8 @@ internal sealed class JournaledPartBatch : IDisposable
 
     public void Dispose()
     {
-        if (_disposed)
+        if (!TryFinish())
             return;
-        _disposed = true;
         Exception? failed = null;
         RebuildIssue[] findings = [];
         try
@@ -129,6 +144,22 @@ internal sealed class JournaledPartBatch : IDisposable
 #pragma warning restore CA1031
         CompleteOrThrow(failed, Restore());
         _completed(findings);
+    }
+
+    internal void Abort(Exception primary)
+    {
+        if (TryFinish())
+            CompleteOrThrow(primary, Restore());
+    }
+
+    private bool TryFinish()
+    {
+        if (_ownerThread != System.Environment.CurrentManagedThreadId)
+            throw new InvalidOperationException("The part batch belongs on its worker STA.");
+        if (_disposed)
+            return false;
+        _disposed = true;
+        return true;
     }
 
     private List<Exception> Restore()

@@ -9,6 +9,16 @@ namespace SwAgent.Win32.Tests.Processes;
 public sealed class ProcessScanTests
 {
     [Fact]
+    public void Module_inventory_is_bound_to_the_exact_running_generation()
+    {
+        int pid = Environment.ProcessId;
+        var started = Assert.IsType<DateTimeOffset>(ProcessScan.StartTimeOf(pid));
+        var modules = ProcessScan.LoadedModulePaths(pid, started);
+        Assert.Contains(modules, path => string.Equals(Path.GetFileName(path), "kernel32.dll", StringComparison.OrdinalIgnoreCase));
+        Assert.Throws<IOException>(() => ProcessScan.LoadedModulePaths(pid, started.AddSeconds(-1)));
+    }
+
+    [Fact]
     public void This_process_reads_with_its_image_version_start_and_elevation()
     {
         using var self = Process.GetCurrentProcess();

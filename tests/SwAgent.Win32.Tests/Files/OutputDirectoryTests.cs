@@ -129,6 +129,51 @@ public sealed class OutputDirectoryTests : IDisposable
     }
 
     [Fact]
+    public void Final_tree_read_releases_its_handle_before_the_approved_overwrite_pin()
+    {
+        var (work, output) = MakeDirectories();
+        const string leaf = "destination.sldprt";
+        File.WriteAllText(Path.Combine(output, leaf), "approved original");
+        using var workPin = Pin(work);
+        using var outputPin = Pin(output);
+
+        using (var heldForMove = outputPin.Open(leaf))
+        {
+            var blocked = Assert.Throws<Win32Exception>(() => outputPin.OpenForBackup(leaf));
+            Assert.Equal(32, blocked.NativeErrorCode);
+        }
+
+        OutputFileState approved;
+        using (var beforePublication = outputPin.OpenForBackup(leaf))
+            approved = beforePublication.State;
+        using (var move = outputPin.Open(leaf))
+        {
+            Assert.Equal(approved, move.State);
+            Assert.Equal(approved, move.ReadCurrentState());
+            move.MoveNoReplace(workPin, "escrow.sldprt");
+        }
+        Assert.Null(outputPin.Find(leaf));
+        Assert.Equal(approved.Identity, workPin.Find("escrow.sldprt"));
+    }
+
+    [Fact]
+    public void Observed_backup_reads_a_live_native_file_whose_writer_handle_remains_open()
+    {
+        var (_, output) = MakeDirectories();
+        const string leaf = "live.sldprt";
+        var path = Path.Combine(output, leaf);
+        File.WriteAllText(path, "live bytes");
+        using var outputPin = Pin(output);
+        using var writer = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
+        var blocked = Assert.Throws<Win32Exception>(() => outputPin.OpenForBackup(leaf));
+        Assert.Equal(32, blocked.NativeErrorCode);
+
+        using var observed = outputPin.OpenForObservedBackup(leaf);
+        Assert.Equal(outputPin.Find(leaf), observed.State.Identity);
+        Assert.Equal(observed.State, observed.ReadCurrentState());
+    }
+
+    [Fact]
     public void A_claim_after_displacement_preserves_both_the_claimant_and_original()
     {
         var (work, output) = MakeDirectories();

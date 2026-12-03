@@ -41,6 +41,7 @@ internal sealed class ToolCatalog
     public static string Instructions { get; } = LoadInstructions();
 
     private readonly Dictionary<string, Tool> _byName;
+    private static readonly Tool Grant = GrantDefinition();
 
     private ToolCatalog(ListToolsResult list)
     {
@@ -90,8 +91,37 @@ internal sealed class ToolCatalog
 
     /// <summary>The definition of a tool, or null when the bridge has no such tool.</summary>
     /// <param name="name">The tool name.</param>
+    /// <param name="developerExtensions">Whether to offer development tools.</param>
     /// <returns>The definition.</returns>
-    public Tool? Find(string name) => _byName.GetValueOrDefault(name);
+    public Tool? Find(string name, bool developerExtensions = false) =>
+        developerExtensions && name == ServiceGrants.ToolName ? Grant : _byName.GetValueOrDefault(name);
+
+    internal ListToolsResult ListFor(bool developerExtensions) =>
+        developerExtensions ? new ListToolsResult { Tools = [.. List.Tools, Grant] } : List;
+
+    private static Tool GrantDefinition()
+    {
+        using var schema = JsonDocument.Parse("""
+            {
+              "type": "object",
+              "properties": {
+                "service": { "type": "string", "maxLength": 128, "description": "Exact name of the connected service." },
+                "effects": { "type": "string", "enum": ["read-only", "edits-open-document", "writes-new-files", "modifies-models"], "default": "read-only", "description": "Maximum effect the service can request." },
+                "minutes": { "type": "integer", "minimum": 1, "maximum": 60, "default": 10, "description": "Grant lifetime in minutes." }
+              },
+              "required": ["service"]
+            }
+            """);
+        var tool = new Tool
+        {
+            Name = ServiceGrants.ToolName,
+            Title = "Grant a service access for this session",
+            Description = "Mint a temporary grant for a connected service. Pass the returned grant as a tool argument to that service. SolidWorks jobs requested using the grant belong to this session and use the usual approval and verification gates. Available while Developer extensions is enabled.",
+            InputSchema = schema.RootElement.Clone(),
+        };
+        ToolArguments.CheckSchema(tool);
+        return tool;
+    }
 
     /// <summary>The <c>tools/list</c> result as JSON, as the bridge sends it (<c>--dump-tools</c>).</summary>
     /// <returns>Indented JSON.</returns>
@@ -158,8 +188,8 @@ internal sealed class ToolCatalog
             {
               "type": "object",
               "properties": {
-                "what": { "type": "string", "enum": ["setPreference", "setGraphics", "setCommandInProgress", "messageBox", "busyCall", "measurementFixture", "assemblyTiming", "phaseEFixture", "assemblyReadBaseline"{{probe}}], "description": "The test job (SPEC/02 §7.3, SPEC/04 §8)." },
-                "args": { "type": "object", "description": "Its arguments: setPreference {kind, id, value, holdMs}, setGraphics {path, kind, holdMs}, setCommandInProgress {holdMs}, messageBox {text}, busyCall {path}, measurementFixture {action, pid, started, library}, assemblyTiming {action, pid, started, path}, phaseEFixture {action, pid, started, path, feature?, sha256?}, assemblyReadBaseline {pid, started, path}." },
+                "what": { "type": "string", "enum": ["readCreatedPartFlags", "setPreference", "setDimensionFixturePreference", "setGraphics", "setCommandInProgress", "messageBox", "busyCall", "measurementFixture", "assemblyTiming", "phaseEFixture", "assemblyReadBaseline"{{probe}}], "description": "The test job (SPEC/02 §7.3, SPEC/04 §8)." },
+                "args": { "type": "object", "description": "Its arguments: readCreatedPartFlags {}, setPreference {kind, id, value, holdMs}, setDimensionFixturePreference {value}, setGraphics {path, kind, holdMs}, setCommandInProgress {holdMs}, messageBox {text}, busyCall {path}, measurementFixture {action, pid, started, library}, assemblyTiming {action, pid, started, path}, phaseEFixture {action, pid, started, path, feature?, sha256?}, assemblyReadBaseline {pid, started, path}." },
                 "timeoutSeconds": { "type": "integer", "default": 30, "minimum": 1, "maximum": 3600, "description": "Compute deadline in seconds; default 30." }
               },
               "required": ["what"]

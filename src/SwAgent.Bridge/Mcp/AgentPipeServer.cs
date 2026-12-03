@@ -146,11 +146,17 @@ internal sealed class AgentPipeServer(
         }
 
         var agreement = hello.Service is { } registration ? ServicePipeSession.Negotiate(registration) : null;
+        if (agreement is not null)
+        {
+            await ServiceClients!.ServeAsync(hello, agreement, pipe, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
         try
         {
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             limit.CancelAfter(HelloTimeout);
-            await HelloLine.WriteAsync(pipe, new HelloReply(true, Service: agreement), limit.Token).ConfigureAwait(false);
+            await HelloLine.WriteAsync(pipe, new HelloReply(true), limit.Token).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is OperationCanceledException or IOException or ObjectDisposedException)
         {
@@ -165,12 +171,6 @@ internal sealed class AgentPipeServer(
             return;
         }
 #endif
-
-        if (agreement is not null)
-        {
-            await ServiceClients!.ServeAsync(hello, agreement, pipe, cancellationToken).ConfigureAwait(false);
-            return;
-        }
 
         if (hello.Role == ClientRole.Monitor)
         {
@@ -194,7 +194,7 @@ internal sealed class AgentPipeServer(
         log.Event("session.open", $"{session.SessionId} caller={session.Caller.Kind} distro={session.Caller.Distro ?? "-"} client={session.Client} protocol={hello.Protocol} resumed={hello.Resumed == true}");
         try
         {
-            await serve(session with { Initialized = lease.Initialized }, pipe, connection.Token).ConfigureAwait(false);
+            await serve(session with { Initialized = lease.Initialized, Lifetime = lease.Lifetime }, pipe, connection.Token).ConfigureAwait(false);
         }
 #pragma warning disable CA1031 // One session failing must not stop the others or the server.
         catch (Exception ex)

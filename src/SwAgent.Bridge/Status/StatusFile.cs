@@ -173,6 +173,8 @@ internal sealed class StatusFile : IDisposable
         };
         if (runningFields is not null && running?.Request.Service is { } service)
             runningFields["service"] = service.ToJson();
+        if (runningFields is not null && running is not null && JobResults.Extension(running) is { } extension)
+            runningFields["extension"] = JobResults.DescribeExtension(extension);
         return new JsonObject
         {
             ["schema"] = 1,
@@ -205,6 +207,12 @@ internal sealed class StatusFile : IDisposable
             ["writeChange"] = view.WriteChange?.ToJson(),
             ["studyWriteChange"] = view.StudyWriteChange?.ToJson(),
             ["running"] = runningFields,
+            ["extensionCalls"] = new JsonArray([.. (view.Stopped ? [] : view.Observation?.ExtensionCalls ?? [])
+                .Select(call => new JsonObject
+                {
+                    ["id"] = call.Id, ["extension"] = call.ExtensionId, ["tool"] = call.Tool, ["stage"] = call.Stage,
+                    ["session"] = call.SessionLabel, ["client"] = call.Client, ["changeId"] = call.ChangeId,
+                })]),
             ["pendingConfirmation"] = !view.Stopped && view.Observation?.PendingConfirmations is { Count: > 0 } pending ? WriteJson(pending[0]) : null,
             ["currentWrite"] = view.Stopped ? null : WriteJson(view.Observation?.Slots.Select(s => s.CurrentWrite).OfType<MonitorWrite>().FirstOrDefault()),
             ["lastCallAt"] = view.LastCallAt is { } last ? Time(last) : null,
@@ -312,8 +320,9 @@ internal sealed class StatusFile : IDisposable
         if (write.Service is { } service)
             result["service"] = new JsonObject
             {
-                ["client"] = service.Client, ["studyId"] = service.StudyId,
-                ["initiatingSession"] = service.InitiatingSessionId is { } initiator ? AgentSession.SessionRef(initiator) : null,
+                ["client"] = service.Client, ["studyId"] = service.StudyId, ["extension"] = service.Extension,
+                ["initiatingSession"] = service.Extension is not null ? service.InitiatingSessionId :
+                    service.InitiatingSessionId is { } initiator ? AgentSession.SessionRef(initiator) : null,
                 ["jobId"] = service.JobId,
             };
         return result;

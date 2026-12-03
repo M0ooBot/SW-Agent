@@ -45,12 +45,13 @@ internal static class WritePreflight
             recursive: true, allowNativeClosure: false, cancel, source);
 
     internal static void RequireSplitOutputClosed(string path, AttachedInstance instance, CancellationToken cancel,
-        bool observeUntitledParts = false)
+        bool observeUntitledParts = false, OpenDocument? inspectedUntitledAssembly = null)
     {
         var paths = new HashSet<string>(PathIdentity.Comparer) { path };
         var identities = File.Exists(path) ? new HashSet<FileObjectIdentity> { FileObjectIdentity.Read(path) } : [];
         var ownership = WriteOwnership.Capture(instance, cancel, observeUntitledParts: observeUntitledParts);
-        RequireUnambiguousOwnership(InspectOwnership(ownership, paths, identities, output: null, cancel));
+        RequireUnambiguousOwnership(InspectOwnership(ownership, paths, identities, output: null, cancel, attachedPid: instance.Pid,
+            inspectedUntitledAssembly: inspectedUntitledAssembly));
         RequireUnchangedOwnership(ownership, instance, cancel);
     }
 
@@ -261,7 +262,7 @@ internal static class WritePreflight
 
     private static List<string> InspectOwnership(WriteOwnership ownership, HashSet<string> targets,
         HashSet<FileObjectIdentity> affectedFiles, string? output, CancellationToken cancel,
-        string? liveSource = null, int attachedPid = 0)
+        string? liveSource = null, int attachedPid = 0, OpenDocument? inspectedUntitledAssembly = null)
     {
         var unresolved = new List<string>(ownership.Problems);
         var matchedLiveSource = false;
@@ -275,7 +276,8 @@ internal static class WritePreflight
                 if (!matchedLiveSource && liveSource is not null && inventory.Pid == attachedPid && row.Path.Length != 0 &&
                     PathIdentity.Comparer.Equals(Resolve(row.Path), liveSource))
                     matchedLiveSource = true;
-                else if (inventory.StandaloneUntitledParts?.Contains(row) != true)
+                else if ((inventory.Pid != attachedPid || row != inspectedUntitledAssembly) &&
+                    inventory.StandaloneUntitledParts?.Contains(row) != true)
                     CheckLoaded(row.Path, row.Title, loadedBy: null, inventory.Pid);
             }
             foreach (var (held, holder) in inventory.References)
@@ -577,12 +579,15 @@ internal static class WritePreflight
     }
 
     internal static void RequireOtherSessionsClear(AttachedInstance attached, IReadOnlyList<string> paths,
-        string output, CancellationToken cancel, bool inspectOutputFiles = true, bool recursive = true)
+        string? output, CancellationToken cancel, bool inspectOutputFiles = true, bool recursive = true)
     {
         var targets = paths.ToHashSet(PathIdentity.Comparer);
         var identities = targets.Where(File.Exists).Select(FileObjectIdentity.Read).ToHashSet();
         if (inspectOutputFiles)
+        {
+            ArgumentNullException.ThrowIfNull(output);
             identities.UnionWith(Inventory(output, identities, cancel, recursive).Where(entry => !entry.Directory).Select(entry => entry.Identity));
+        }
         var ownership = WriteOwnership.Capture(attached, cancel, includeAttached: false);
         RequireUnambiguousOwnership(InspectOwnership(ownership, targets, identities, output, cancel));
     }

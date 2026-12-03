@@ -26,7 +26,11 @@
                      AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" Padding="8,5" />
         </DockPanel>
         <DockPanel x:Name="CodePanel" Grid.Row="3" Margin="0,0,0,14" LastChildFill="True">
-            <TextBlock Text="C# to run" DockPanel.Dock="Top" FontWeight="SemiBold" Margin="0,0,0,4" />
+            <DockPanel DockPanel.Dock="Top" Margin="0,0,0,4">
+                <ToggleButton x:Name="ViewJobData" DockPanel.Dock="Right" Content="View job data" Visibility="Collapsed"
+                              Padding="8,2" Click="ToggleJobData" AutomationProperties.Name="View job data" />
+                <TextBlock x:Name="CodeLabel" Text="C# to run" FontWeight="SemiBold" VerticalAlignment="Center" />
+            </DockPanel>
             <TextBox x:Name="Code" AutomationProperties.Name="Exact C# to run" IsReadOnly="True" AcceptsReturn="True"
                      FontFamily="Cascadia Mono, Consolas" Padding="8,5" TextWrapping="Wrap" Height="82"
                      VerticalScrollBarVisibility="Auto" />

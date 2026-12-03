@@ -34,6 +34,7 @@
     <PackageReference Include="Microsoft.Data.Sqlite" />
     <!-- MCP sessions over the agent pipe (SPEC/01 §3, §11): the official C# SDK's stream transport. -->
     <PackageReference Include="ModelContextProtocol.Core" />
+    <PackageReference Include="JsonSchema.Net" />
     <PackageReference Include="Velopack" />
   </ItemGroup>
 

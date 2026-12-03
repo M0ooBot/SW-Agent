@@ -54,23 +54,28 @@ public sealed class HiddenDocTests
     }
 
     [Theory]
-    [InlineData(32, true)]
-    [InlineData(0, false)]
-    public void Strict_open_warning_policy_preserves_cleanup_for_newly_opened_documents(int allowed, bool expectedWork)
+    [InlineData(32, 32, true)]
+    [InlineData(0, 32, false)]
+    [InlineData(32, 64, false)]
+    [InlineData(32, 96, false)]
+    [InlineData(32, 0, true)]
+    public void Strict_open_warning_policy_preserves_cleanup_for_newly_opened_documents(int allowed, int warning, bool expectedWork)
     {
-        _host.OpenWarnings[Assembly] = 32; // NeedsRegen
+        _host.OpenWarnings[Assembly] = warning;
         var hidden = HiddenDoc();
         var called = false;
+        int? recorded = null;
         int Open() => hidden.With(Assembly, _ =>
         {
             called = true;
             return 1;
-        }, CancellationToken.None, allowed);
+        }, CancellationToken.None, allowed, observeOpenWarnings: observed => recorded = observed);
         if (expectedWork)
             Assert.Equal(1, Open());
         else
             Assert.Throws<IOException>(() => Open());
         Assert.Equal(expectedWork, called);
+        Assert.Equal(expectedWork ? warning : (int?)null, recorded);
         Assert.DoesNotContain(_host.Documents, doc => doc.Path == Assembly);
         Assert.Contains(_host.Documents, doc => doc.Path == User && doc.Dirty);
     }

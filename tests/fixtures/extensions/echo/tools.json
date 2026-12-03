@@ -1,0 +1,132 @@
+{
+  "tools": [
+    {
+      "name": "echo_revision",
+      "title": "Read SolidWorks revision",
+      "description": "Read the revision through the extension's authenticated worker job.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "format": "sw-path"
+          }
+        },
+        "required": [
+          "model"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "_meta": {
+        "sw-agent/needsSolidWorks": true,
+        "sw-agent/timeoutMinutes": 2,
+        "sw-agent/effects": "read-only"
+      }
+    },
+    {
+      "name": "echo_add",
+      "title": "Add integers",
+      "description": "Add two signed 32-bit integers and return the session label.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "a": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+          },
+          "b": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+          }
+        },
+        "required": [
+          "a",
+          "b"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "_meta": {
+        "sw-agent/needsSolidWorks": false,
+        "sw-agent/timeoutMinutes": 2,
+        "sw-agent/effects": "read-only"
+      }
+    },
+    {
+      "name": "echo_wait",
+      "title": "Wait 40 seconds",
+      "description": "Return after 40 seconds unless cancelled.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "_meta": {
+        "sw-agent/needsSolidWorks": false,
+        "sw-agent/timeoutMinutes": 2,
+        "sw-agent/effects": "read-only"
+      }
+    },
+    {
+      "name": "echo_slow",
+      "title": "Reach the deadline",
+      "description": "Wait for the bridge's one-minute deadline.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "_meta": {
+        "sw-agent/needsSolidWorks": false,
+        "sw-agent/timeoutMinutes": 1,
+        "sw-agent/effects": "read-only"
+      }
+    },
+    {
+      "name": "echo_first_save",
+      "title": "Save a new fixture part",
+      "description": "Save the specified open fixture part.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "output": {
+            "type": "string",
+            "format": "sw-path"
+          }
+        },
+        "required": [
+          "title",
+          "output"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true
+      },
+      "_meta": {
+        "sw-agent/needsSolidWorks": true,
+        "sw-agent/timeoutMinutes": 4,
+        "sw-agent/effects": "writes-new-files"
+      }
+    }
+  ]
+}

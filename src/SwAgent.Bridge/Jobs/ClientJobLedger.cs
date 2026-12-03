@@ -1,6 +1,7 @@
 using System.IO;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 using SwAgent.Bridge.Tools;
 using SwAgent.Core;
 using SwAgent.Core.Errors;
@@ -9,7 +10,22 @@ using SwAgent.Core.Jobs;
 namespace SwAgent.Bridge.Jobs;
 
 internal sealed record ClientJobRequest(string ClientId, string RequestKey, string Operation, JsonElement Input,
-    SlotId Slot, string? InitiatingSessionId, string? StudyId, string ServiceName);
+    SlotId Slot, string? InitiatingSessionId, string? StudyId, string ServiceName, bool Delegated = false,
+    string? OwnerSessionId = null, string? OwnerDisplayClient = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ClientExtensionRead? ExtensionRead = null);
+
+internal sealed record ClientExtensionRead(string Id, string Version, string? Digest, string Entry, bool Development,
+    string Summary, DateTimeOffset Started)
+{
+    internal JsonObject Describe() => new()
+    {
+        ["id"] = Id,
+        ["version"] = Version,
+        ["digest"] = Digest,
+        ["entry"] = Entry,
+        ["development"] = Development,
+    };
+}
 
 internal sealed record ClientJobReceipt(ClientJobRequest Request, JobId Id, JobStage Stage, ToolResult? Outcome, string? Progress,
     string? ChangeId = null, string? ChangeStage = null, JsonObject? QueueReceipt = null);
@@ -30,6 +46,7 @@ internal sealed class ClientJobLedger
     private readonly ChangeHistory? _studyChanges;
     private readonly TimeProvider _time;
     private bool _loaded;
+    private bool _stoppingDelegated;
 
     internal UpdateAdmission? UpdateAdmission { get; init; }
 
@@ -106,33 +123,92 @@ internal sealed class ClientJobLedger
 
     private ChangeHistory? History(SlotId slot) => slot == SlotId.Study ? _studyChanges : _changes;
 
+    internal ClientJobReceipt? Replay(ClientJobRequest request)
+    {
+        lock (_gate)
+        {
+            EnsureLoaded();
+            return ReplayLocked(request);
+        }
+    }
+
+    internal (ClientJobReceipt? Receipt, ToolResult? Error) SubmitDelegated(ClientJobRequest request, bool isWrite,
+        Func<JobId, (ClientJobRequest Request, ToolResult? Error)> authorize,
+        Func<JobId, string?, Action<Job>, CancellationToken, Task<ToolResult>> dispatch)
+    {
+        lock (_gate)
+        {
+            if (_stoppingDelegated)
+                throw new ObjectDisposedException(nameof(ClientJobLedger), "The bridge is stopping service admissions.");
+            EnsureLoaded();
+            if (ReplayLocked(request) is { } replay)
+                return (replay, null);
+
+            var id = JobId.New();
+            var (admitted, error) = authorize(id);
+            if (error is not null)
+                return (null, error);
+            var entry = SaveLocked(admitted, id, isWrite);
+            entry.RunDelegated(dispatch);
+            return (entry.Receipt(), null);
+        }
+    }
+
+    internal Task StopDelegatedAsync()
+    {
+        lock (_gate)
+        {
+            _stoppingDelegated = true;
+            return Task.WhenAll(_jobs.Values.Where(entry => entry.Request.Delegated).Select(entry => entry.StopDelegated()));
+        }
+    }
+
+    private static void CheckReplay(ClientJobRequest previous, ClientJobRequest request)
+    {
+        if (previous.Operation != request.Operation || previous.Slot != request.Slot ||
+            (!previous.Delegated && previous.InitiatingSessionId != request.InitiatingSessionId) ||
+            previous.StudyId != request.StudyId || previous.ServiceName != request.ServiceName ||
+            !JsonElement.DeepEquals(previous.Input, request.Input))
+            throw new ClientRequestConflictException();
+    }
+
     private ClientJobReceipt Submit(ClientJobRequest request, bool isWrite, Action<Entry> dispatch)
     {
         lock (_gate)
         {
             EnsureLoaded();
-            var key = (request.ClientId, request.RequestKey);
-            if (_requests.TryGetValue(key, out var existing))
-            {
-                var previous = existing.Request;
-                if (previous.Operation != request.Operation || previous.Slot != request.Slot ||
-                    previous.InitiatingSessionId != request.InitiatingSessionId || previous.StudyId != request.StudyId ||
-                    previous.ServiceName != request.ServiceName || !JsonElement.DeepEquals(previous.Input, request.Input))
-                    throw new ClientRequestConflictException();
-                return existing.Receipt();
-            }
-
-            var id = JobId.New();
-            // Reserve the change identity before admission so a restart can follow E2 recovery at every boundary.
-            var changeId = isWrite ? "c_" + id.Value[2..] : null;
-            var entry = new Entry(FilePath(_directory, id), new StoredJob(id, request with { Input = request.Input.Clone() },
-                ChangeId: changeId), _log, History(request.Slot), _time);
-            entry.Save();
-            _requests.Add(key, entry);
-            _jobs.Add(id, entry);
+            if (ReplayLocked(request) is { } replay)
+                return replay;
+            var entry = SaveLocked(request, JobId.New(), isWrite);
             dispatch(entry);
             return entry.Receipt();
         }
+    }
+
+    private Entry SaveLocked(ClientJobRequest request, JobId id, bool isWrite)
+    {
+        // Reserve the change identity before dispatch so a restart can follow E2 recovery at every boundary.
+        var changeId = isWrite ? "c_" + id.Value[2..] : null;
+        var entry = new Entry(FilePath(_directory, id), new StoredJob(id, request with { Input = request.Input.Clone() },
+            ChangeId: changeId), _log, History(request.Slot), _time);
+        entry.Save();
+        _requests.Add((request.ClientId, request.RequestKey), entry);
+        _jobs.Add(id, entry);
+        return entry;
+    }
+
+    private ClientJobReceipt? ReplayLocked(ClientJobRequest request)
+    {
+        if (!_requests.TryGetValue((request.ClientId, request.RequestKey), out var existing))
+            return null;
+        CheckReplay(existing.Request, request);
+        return existing.Receipt();
+    }
+
+    internal ClientJobRequest? FindRequest(string clientId, JobId id)
+    {
+        lock (_gate)
+            return _jobs.TryGetValue(id, out var entry) && entry.Request.ClientId == clientId ? entry.Request : null;
     }
 
     public ClientJobReceipt? Find(string clientId, JobId id)
@@ -146,6 +222,36 @@ internal sealed class ClientJobLedger
         return entry is not null && entry.Request.ClientId == clientId ? entry.Receipt() : null;
     }
 
+    internal ClientJobReceipt[] RecentExtensionReads(string sessionId, int limit)
+    {
+        Entry[] candidates;
+        lock (_gate)
+        {
+            if (!_loaded && !Directory.Exists(_directory))
+                return [];
+            EnsureLoaded();
+            candidates = _jobs.Values.Where(entry => IsOwnedExtensionRead(entry, sessionId))
+                .OrderByDescending(entry => entry.Request.ExtensionRead!.Started).Take(limit).ToArray();
+        }
+        return [.. candidates.Select(entry => entry.Receipt())];
+    }
+
+    internal ClientJobReceipt? FindExtensionRead(string sessionId, JobId id)
+    {
+        Entry? entry;
+        lock (_gate)
+        {
+            if (!_loaded && !Directory.Exists(_directory))
+                return null;
+            EnsureLoaded();
+            _jobs.TryGetValue(id, out entry);
+        }
+        return entry is not null && IsOwnedExtensionRead(entry, sessionId) ? entry.Receipt() : null;
+    }
+
+    private static bool IsOwnedExtensionRead(Entry entry, string sessionId) =>
+        entry.ChangeId is null && entry.Request.ExtensionRead is not null && entry.Request.OwnerSessionId == sessionId;
+
     public ToolResult Cancel(string clientId, JobId id, JobScheduler scheduler, WriteAdmission? writes = null)
     {
         var receipt = Find(clientId, id);
@@ -153,6 +259,11 @@ internal sealed class ClientJobLedger
             return ToolResult.Failure(ErrorCode.NotFound, $"No service job has the id {id} for this client.");
         if (receipt.Stage == JobStage.Done)
             return ToolResult.Success($"Call {id} had already finished; nothing to cancel.", ("id", id.Value), ("stage", "done"));
+        if (receipt.Request.Delegated)
+        {
+            lock (_gate)
+                return _jobs[id].CancelDelegated();
+        }
         if (receipt.Request.Slot == SlotId.Study)
         {
             lock (_gate)
@@ -220,6 +331,8 @@ internal sealed class ClientJobLedger
         private ToolResult? _unsavedOutcome;
 
         private Job? _job;
+        private CancellationTokenSource? _delegated;
+        private Task _delegatedTask = Task.CompletedTask;
         private CancellationTokenSource? _study;
         private Task _studyTask = Task.CompletedTask;
 
@@ -229,6 +342,62 @@ internal sealed class ClientJobLedger
             {
                 if (!_completed && _unsavedOutcome is null)
                     _job = job;
+            }
+        }
+
+        internal void RunDelegated(Func<JobId, string?, Action<Job>, CancellationToken, Task<ToolResult>> dispatch)
+        {
+            var source = new CancellationTokenSource();
+            lock (_gate)
+                _delegated = source;
+            // The ledger gate owns admission and shutdown. Authorize has already released the grant gate.
+            _delegatedTask = CompleteDelegatedAsync(dispatch, source);
+        }
+
+        internal Task StopDelegated()
+        {
+            lock (_gate)
+            {
+                if (_delegated is not null)
+                    _ = _delegated.CancelAsync();
+                return _delegatedTask;
+            }
+        }
+
+        internal ToolResult CancelDelegated()
+        {
+            lock (_gate)
+            {
+                if (_delegated is null)
+                    return ToolResult.Success($"Call {Id} is no longer running.", ("id", Id.Value));
+                _ = _delegated.CancelAsync();
+                return ToolResult.Success($"Cancellation requested for call {Id}.", ("id", Id.Value));
+            }
+        }
+
+        private async Task CompleteDelegatedAsync(Func<JobId, string?, Action<Job>, CancellationToken, Task<ToolResult>> dispatch,
+            CancellationTokenSource source)
+        {
+            try
+            {
+                RecordOutcome(await dispatch(Id, ChangeId, Attach, source.Token).ConfigureAwait(false));
+            }
+            catch (OperationCanceledException) when (source.IsCancellationRequested)
+            {
+                RecordOutcome(ToolResult.Failure(ErrorCode.Cancelled, "The delegated service job was cancelled."));
+            }
+#pragma warning disable CA1031 // Every admitted job needs a terminal outcome, regardless of the dispatch failure.
+            catch (Exception error)
+#pragma warning restore CA1031
+            {
+                log?.Event("service.job.failed", $"{Id}: {error.GetType().Name}");
+                RecordOutcome(ToolResult.Failure(ErrorCode.BridgeUnavailable, "The bridge could not process the service job."));
+            }
+            finally
+            {
+                lock (_gate)
+                    _delegated = null;
+                source.Dispose();
             }
         }
 
@@ -343,7 +512,12 @@ internal sealed class ClientJobLedger
                         throw new InvalidDataException($"Missing outcome in service job record {path}.");
                     return new(Request, Id, JobStage.Done, ToolResult.FromPersisted(report, completed.OutcomeError), null);
                 }
-                return new(Request, Id, _job?.Stage ?? JobStage.Queued, null, _job?.ProgressText(),
+                return new(Request, Id, _job?.Stage switch
+                {
+                    JobStage.Done when Request.Delegated => JobStage.Running,
+                    { } stage => stage,
+                    _ => JobStage.Queued,
+                }, null, _job?.ProgressText(),
                     Request.Slot == SlotId.Study ? ChangeId : null,
                     QueueReceipt: _job?.Receipt(Request.Slot, null, time.GetUtcNow()).ToJson());
             }

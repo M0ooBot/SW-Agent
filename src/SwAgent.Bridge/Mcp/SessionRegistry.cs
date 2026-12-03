@@ -103,7 +103,7 @@ internal sealed class SessionRegistry : IDisposable
                 Distro = hello.Distro,
                 ClientName = entry.Info?.ClientName,
             };
-            lease = new SessionLease(this, hello.SessionId, close);
+            lease = new SessionLease(this, hello.SessionId, close, entry.Lifetime);
             entry.Current = lease;
         }
         closeOld?.Invoke();
@@ -175,6 +175,7 @@ internal sealed class SessionRegistry : IDisposable
                 !ReferenceEquals(entry.ExpiryLease, lease) || entry.Current is not null)
                 return;
             entry.ExpiryTimer?.Dispose();
+            entry.Lifetime.Expire();
             _entries.Remove(sessionId);
         }
         _log.Event("session.expired", $"{sessionId}: not back within {_grace.TotalSeconds:0} s");
@@ -187,6 +188,8 @@ internal sealed class SessionRegistry : IDisposable
 
     private sealed class Entry
     {
+        public SessionLifetime Lifetime { get; } = new();
+
         public SessionInfo Info { get; set; } = null!;
 
         public SessionLease? Current { get; set; }
@@ -202,12 +205,15 @@ internal sealed class SessionRegistry : IDisposable
         private readonly SessionRegistry _registry;
         private int _disposed;
 
-        internal SessionLease(SessionRegistry registry, string sessionId, Action close)
+        internal SessionLease(SessionRegistry registry, string sessionId, Action close, SessionLifetime lifetime)
         {
             _registry = registry;
             SessionId = sessionId;
             Close = close;
+            Lifetime = lifetime;
         }
+
+        internal SessionLifetime Lifetime { get; }
 
         /// <summary>The session id.</summary>
         public string SessionId { get; }

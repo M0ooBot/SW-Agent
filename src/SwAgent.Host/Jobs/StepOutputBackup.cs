@@ -16,16 +16,18 @@ internal sealed class StepOutputBackup : IDisposable
     private readonly Predicate<string>? _includeFile;
     private readonly IReadOnlySet<FileObjectIdentity> _protectedFiles;
     private readonly WriteOutputEntry[] _siblings;
+    private readonly bool _allowObservedBackup;
     private readonly FileWriteObservation? _observation;
     private readonly OutputDirectory _archive;
 
     private StepOutputBackup(OutputDirectory output, string? selected, IReadOnlySet<FileObjectIdentity> protectedFiles,
-        WriteOutputEntry[] siblings, FileWriteObservation? observation, OutputDirectory archive, StepOutputBackupEntry[] entries, DateTime? selectedWriteUtc, bool recursive, Predicate<string>? includeFile)
+        WriteOutputEntry[] siblings, FileWriteObservation? observation, OutputDirectory archive, StepOutputBackupEntry[] entries, DateTime? selectedWriteUtc, bool recursive, Predicate<string>? includeFile, bool allowObservedBackup)
     {
         (_output, _selected, _protectedFiles, _siblings, _recursive, _includeFile) =
             (output, selected, protectedFiles, siblings, recursive, includeFile);
         (_observation, _archive, Entries) = (observation, archive, entries);
         SelectedWriteUtc = selectedWriteUtc;
+        _allowObservedBackup = allowObservedBackup;
     }
 
     internal const string ArchiveFolder = "output-tree";
@@ -34,8 +36,10 @@ internal sealed class StepOutputBackup : IDisposable
 
     internal static StepOutputBackup Capture(OutputDirectory output, OutputDirectory work, string? selected,
         IReadOnlySet<FileObjectIdentity> protectedFiles, IReadOnlyList<WriteOutputEntry> approved, CancellationToken cancel,
-        string archiveFolder = ArchiveFolder, bool recursive = true, Predicate<string>? includeFile = null, bool observeFiles = true)
+        string archiveFolder = ArchiveFolder, bool recursive = true, Predicate<string>? includeFile = null, bool observeFiles = true, bool allowObservedBackup = false)
     {
+        if (allowObservedBackup && !observeFiles)
+            throw new ArgumentException("Shared backup reads require an active sibling file observer.", nameof(observeFiles));
         WriteOutputTree.Validate(approved, StepOutputInventory.Wire(output.Identity));
         var selectedWriteUtc = approved.SingleOrDefault(entry => PathIdentity.Comparer.Equals(entry.RelativePath, selected))?.LastWriteUtc;
         var siblings = approved.Where(entry => !PathIdentity.Comparer.Equals(entry.RelativePath, selected)).ToArray();
@@ -46,7 +50,7 @@ internal sealed class StepOutputBackup : IDisposable
         {
             observation = !observeFiles || paths.Length == 0 ? null : FileWriteObservation.Arm(paths, cancel);
             observation?.CaptureBaseline(cancel);
-            if (!StepOutputInventory.Read(output, protectedFiles, cancel, recursive: recursive, includeFile: includeFile).SequenceEqual(approved))
+            if (!StepOutputInventory.Read(output, protectedFiles, cancel, recursive: recursive, includeFile: includeFile, allowObservedBackup: allowObservedBackup).SequenceEqual(approved))
                 throw new IOException("The output tree no longer matches the approved inventory.");
             var entries = new StepOutputBackupEntry[siblings.Length];
             for (var index = 0; index < siblings.Length; index++)
@@ -60,7 +64,9 @@ internal sealed class StepOutputBackup : IDisposable
                 }
                 var original = Path.Combine(output.Path, entry.RelativePath);
                 using var parent = StepOutputInventory.PinParent(output, original);
-                using var file = (parent ?? output).OpenForBackup(Path.GetFileName(original));
+                var directory = parent ?? output;
+                using var file = allowObservedBackup ? directory.OpenForObservedBackup(Path.GetFileName(original))
+                    : directory.OpenForBackup(Path.GetFileName(original));
                 if (StepOutputInventory.Wire(file.State.Identity) != entry.Identity || file.State.Length != entry.Length ||
                     file.State.Sha256 != entry.Sha256 || file.LastWriteUtc != entry.LastWriteUtc)
                     throw new IOException($"Output file '{original}' changed before its backup.");
@@ -71,7 +77,7 @@ internal sealed class StepOutputBackup : IDisposable
                     throw new IOException($"The independent backup of '{original}' failed verification.");
                 entries[index] = new(entry, leaf, copy.State);
             }
-            var captured = new StepOutputBackup(output, selected, protectedFiles, siblings, observation, archive, entries, selectedWriteUtc, recursive, includeFile);
+            var captured = new StepOutputBackup(output, selected, protectedFiles, siblings, observation, archive, entries, selectedWriteUtc, recursive, includeFile, allowObservedBackup);
             if (captured.FindChanges(cancel).Count != 0)
                 throw new IOException("The output tree changed while its backups were made.");
             return captured;
@@ -88,7 +94,7 @@ internal sealed class StepOutputBackup : IDisposable
     {
         var include = verifiedNativeLock is null ? _includeFile :
             path => !PathIdentity.Comparer.Equals(Path.GetRelativePath(_output.Path, path), verifiedNativeLock) && _includeFile?.Invoke(path) != false;
-        var actual = StepOutputInventory.Read(_output, _protectedFiles, cancel, _selected, _recursive, include)
+        var actual = StepOutputInventory.Read(_output, _protectedFiles, cancel, _selected, _recursive, include, _allowObservedBackup)
             .ToDictionary(entry => entry.RelativePath, PathIdentity.Comparer);
         var findings = new List<JobFinding>();
         foreach (var expected in _siblings)

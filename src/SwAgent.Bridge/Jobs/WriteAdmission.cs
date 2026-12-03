@@ -46,7 +46,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
         var attribution = new ServiceJobAttribution(request.ServiceName, request.InitiatingSessionId, request.StudyId,
             serviceJobId.Value);
         var session = new AgentSession("service:" + serviceJobId.Value, CallerInfo.Windows, "", request.ServiceName);
-        return Start(session, new ExportSubmission(serverSnippet, scope), new ServiceWrite(serviceJobId, changeId, attribution)).Refusal;
+        return Start(session, new ExportSubmission(serverSnippet, scope), new ServiceWrite(serviceJobId, changeId, attribution, FixedOpenStep: true)).Refusal;
     }
 
     public Task<ToolResult> InspectDocumentWriteAsync(AgentSession session, DocumentWriteInspection request, JsonElement original,
@@ -73,12 +73,18 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
     private async Task<ToolResult> RunSubmissionAsync(AgentSession session, Submission request,
         TimeSpan inlineWindow, CancellationToken clientCancel)
     {
+        if (session.IsExpired)
+            return ExpiredSession();
         if (request is not AgentSubmission { Binding: not null } && changes.SlotStatus is { } held)
             return Busy(held);
-        var started = await Task.Run(() => Start(session, request), clientCancel).ConfigureAwait(false);
+        var started = session.ServiceDispatch is { ChangeId: { } id } delegated
+            ? Start(session, request, new ServiceWrite(delegated.JobId, id, delegated.Attribution))
+            : await Task.Run(() => Start(session, request), clientCancel).ConfigureAwait(false);
         if (started.Refusal is { } refusal)
             return refusal;
         var active = started.Active!;
+        using var serviceCancel = session.ServiceDispatch is { } service
+            ? service.Cancellation.Register(() => CancelService(active.Id, service.JobId)) : default;
         try { return await active.Completion.WaitAsync(inlineWindow, time, clientCancel).ConfigureAwait(false); }
         catch (TimeoutException)
         {
@@ -99,8 +105,8 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
             {
                 if (changes.Find(id) is not { } record)
                     return ToolResult.Failure(ErrorCode.NotFound, $"No durable change has the id {id}.");
-                if (record.Owner.ServiceJobId != serviceJobId ||
-                    (serviceJobId is null && record.Owner.SessionId != sessionId))
+                if (serviceJobId is not null ? record.Owner.ServiceJobId != serviceJobId :
+                    record.Owner.Service is { SessionOwned: false } || record.Owner.SessionId != sessionId)
                     return ToolResult.Failure(ErrorCode.NotOwner, $"Only the owning session can cancel change {id}.");
                 if (record.Stage == ChangeStage.Done)
                     return record.WithQueueReceipt(ToolResult.Failure(ErrorCode.InvalidArgument, $"Change {id} has already completed."));
@@ -119,7 +125,8 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
     {
         lock (_gate)
         {
-            if (_running is { } running && running.Service is null && running.Session.SessionId == sessionId &&
+            if (_running is { } running && running.Service?.Attribution.SessionOwned != false && running.Session.SessionId == sessionId &&
+                (running.Session.Lifetime is null || running.Session.IsExpired) &&
                 changes.SlotStatus is { Stage: "preflight" or "confirming" })
                 RequestCancellation(running);
         }
@@ -620,6 +627,8 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                 if (binding is not null && changes.FindByRequestKey(binding) is { } original)
                     return (null, original.RequestBinding?.Sha256 == binding.Sha256 ? original.ToResult() :
                         ToolResult.Failure(ErrorCode.InvalidArgument, "requestKey already identifies a different request."));
+                if (session.IsExpired)
+                    return (null, ExpiredSession());
                 if (_stopping)
                     return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "SW-Agent is shutting down."));
                 if (changes.SlotStatus is { } held)
@@ -666,13 +675,22 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                             negotiated.Arguments.Targets, "capability", "The attached worker cannot enforce expectedState.",
                             "Check sw_status.writeCapabilities and obtain a fresh sw_query observation on a supported attachment.",
                             negotiated.Arguments.OutputFolder));
-                    agent = negotiated.Arguments.ForWorker(instance, supervisor.WorkerGeneration!);
+                    agent = negotiated.Arguments.ForWorker(instance, supervisor.WorkerGeneration!) with
+                    {
+                        Extension = negotiated.Extension,
+                        OwnerSessionId = session.SessionId,
+                    };
                     var intended = IntendedRoute(negotiated.Arguments);
+                    if (MissingInMemoryEditCapability(supervisor, agent) is { } missingFeature)
+                        return (null, CapabilityBlock(intended, agent.Targets, missingFeature.Reason, agent.OutputFolder,
+                            missingFeature.Capability));
                     // A saved path can resolve to a live save or a closed edit. The worker must classify it.
                     if (agent.Effect != "modifies-models" &&
                         StepRevisionQualification.Refusal(attachedRevision, intended) is { } agentRefusal)
                         return (null, CapabilityBlock(intended, agent.Targets, agentRefusal, agent.OutputFolder, intended,
                             ClosedRouteNextStep(supervisor, intended)));
+                    if (intended == AgentWritePlan.FirstSaveSet && AgentProtectionFailure(supervisor, intended) is { } blockedSet)
+                        return (null, CapabilityBlock(intended, agent.Targets, blockedSet.Reason, agent.OutputFolder, blockedSet.Capability));
                     if (intended == AgentWritePlan.Export)
                     {
                         var missing = MissingAgentProtection(WriteCapabilities.ClosedStepRestore, WriteCapabilities.ClosedStepRecovery);
@@ -680,7 +698,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                             return (null, CapabilityBlock(intended, agent.Targets,
                                 $"The attached worker lacks the required {missing} protection.", agent.OutputFolder, intended));
                     }
-                    if (intended is AgentWritePlan.CreatePart or AgentWritePlan.LiveEdit or AgentWritePlan.FirstSave &&
+                    if (intended is AgentWritePlan.CreatePart or AgentWritePlan.CreateAssembly or AgentWritePlan.LiveEdit or AgentWritePlan.FirstSave &&
                         !WriteCapabilityStatus.Supports(supervisor, AgentDocumentTools.Capability))
                         return (null, CapabilityBlock(intended, agent.Targets,
                             "The attached worker lacks scoped document tools for this route.", agent.OutputFolder, intended));
@@ -703,7 +721,8 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                             "The originating change has no completed act on the attached SolidWorks process generation.",
                             "Inspect the originating change with sw_change and identify the current live document with sw_describe_document. Cleanup requires current artifact ownership evidence.",
                             code: ErrorCode.StaleChange));
-                    cleanup = new AgentCleanupRequest(instance, origin.Id, requestedCleanup.Artifacts);
+                    cleanup = new AgentCleanupRequest(instance, origin.Id, requestedCleanup.Artifacts,
+                        CurrentAssemblyLifetime(origin.Id, instance, session.SessionId));
                     preflight = cleanup.ToPayload();
                     _ = AgentCleanupRequest.Parse(preflight);
                     (preflightTool, publicTool, summary) = (AgentDocumentTools.CleanupPreflight, AgentWriteArguments.CleanupTool, "Inspect owned write artifacts");
@@ -745,7 +764,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                             StepRevisionQualification.PackagedCapability(packagedExport.Provenance)))
                         return (null, CapabilityBlock(StepRevisionQualification.PackagedCapability(packagedExport.Provenance), snippet.Scope.Targets,
                             "The attached worker lacks the execution and evidence boundary for this reviewed package.", snippet.Scope.OutputFolder));
-                    serviceOpenStep = service is not null && packagedExport is null;
+                    serviceOpenStep = service?.FixedOpenStep == true;
                     if (snippet.Scope.StepFileName is not null)
                     {
                         var required = new List<string> { WriteCapabilities.ClosedStepRestore, WriteCapabilities.ClosedStepRecovery };
@@ -773,7 +792,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                     export = snippet.Scope with
                     {
                         Instance = instance,
-                        ServiceOpenStep = service is not null && supervisor.Connection?.Revision is { } revision
+                        ServiceOpenStep = service is { FixedOpenStep: true } && supervisor.Connection?.Revision is { } revision
                             ? new ServiceOpenStepProvenance(service.JobId, revision) : null,
                         ClosedTargetsOnly = packagedExport is not null &&
                             HasCapability(supervisor, instance, supervisor.WorkerGeneration, WriteCapabilities.DocumentWriteInspection),
@@ -781,7 +800,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                             request.Original.GetProperty("code").GetString()?.Trim() == ClosedStepPlan.SupportedCode &&
                             HasCapability(supervisor, instance, supervisor.WorkerGeneration, WriteCapabilities.OpenStepSource, serviceOpenStep),
                     };
-                    if (service is not null && !export.AllowLiveSource)
+                    if (serviceOpenStep && !export.AllowLiveSource)
                         return (null, CapabilityBlock("service-open-step", export.Targets,
                             "The attached worker cannot export a STEP file from an open part.", export.OutputFolder,
                             StepRevisionQualification.ServiceOpenStep));
@@ -1048,7 +1067,12 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                 var frozen = JsonSerializer.SerializeToElement(new
                 {
                     original = request.Original,
-                    scope = preflight,
+                    scope = agent?.Extension is null ? preflight : agent.ForPlan().ToPayload(),
+                    extension = agent?.Extension is { } invocation ? new
+                    {
+                        id = invocation.Id, version = invocation.Version, digest = invocation.Digest, entry = invocation.Entry,
+                        development = invocation.Development, jobHash = invocation.JobHash,
+                    } : null,
                     package = provenance,
                     code = packagedExport?.Code,
                     agentFileRestore,
@@ -1254,8 +1278,14 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                             ? timeoutMinutes.GetInt32()
                             : 10
                         : running.Split?.TimeoutMinutes ?? running.Package?.TimeoutMinutes ?? running.PackagedExport?.TimeoutMinutes);
-                    var deadlines = running.Capture is not null
+                    // An owned document requires capturing, reopening and verifying its native copy before close.
+                    // The worker also uses this bounded compute deadline for the input hold.
+                    var deadlines = running.Capture is not null || running.CleanupPlan is { AssemblyEditEvidence: null }
                         ? new JobDeadlines(120_000, ToolDispatcher.ReadToolDeadlines.OpenMs)
+                        // Measured native assembly cleanup needed 24 s before its first deletion was permitted.
+                        // Its worker uses the same bounded deadline for the input hold.
+                        : running.CleanupPlan is { AssemblyEditEvidence: not null }
+                        ? new JobDeadlines(60_000, ToolDispatcher.ReadToolDeadlines.OpenMs)
                         // The recorded SP1.1 service profile includes a private native copy and SolidWorks SaveAs.
                         : running.Export?.ServiceOpenStep?.Revision == "34.1.1"
                         ? new JobDeadlines(60_000, ToolDispatcher.ReadToolDeadlines.OpenMs)
@@ -1304,7 +1334,8 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                         state.Connection?.Revision == running.Revision &&
                         WriteCapabilityStatus.Supports(state, capability) &&
                         (running.AgentPlan is not { } plan || AgentProtectionFailure(state, plan.Route) is null) &&
-                        (running.Agent?.ExpectedState is null || WriteCapabilityStatus.Supports(state, AgentWriteRequest.StatePreconditionCapability));
+                        (running.Agent?.ExpectedState is null || WriteCapabilityStatus.Supports(state, AgentWriteRequest.StatePreconditionCapability)) &&
+                        MissingInMemoryEditCapability(state, running.Agent) is null;
                 if (running.Capture is not null)
                     return HasCaptureCapability(state, running.Instance, running.WorkerGeneration);
                 return state.Connection?.Revision == running.Revision &&
@@ -1371,7 +1402,8 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                 var capability = running.Agent is not null ? AgentWriteRequest.Capability : AgentDocumentTools.Capability;
                 if (state.Attached != running.Instance || state.WorkerGeneration != running.WorkerGeneration ||
                     !WriteCapabilityStatus.Supports(state, capability) ||
-                    running.Agent?.ExpectedState is not null && !WriteCapabilityStatus.Supports(state, AgentWriteRequest.StatePreconditionCapability))
+                    running.Agent?.ExpectedState is not null && !WriteCapabilityStatus.Supports(state, AgentWriteRequest.StatePreconditionCapability) ||
+                    MissingInMemoryEditCapability(state, running.Agent) is not null)
                     return "The negotiated write attachment changed before act.";
             }
             if (transition.Next == WriteBoundaryStage.Acting && running.Capture is not null &&
@@ -1391,7 +1423,12 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
             var to = transition.Next == WriteBoundaryStage.Acting ? ChangeStage.Acting : ChangeStage.Verifying;
             if (changes.Find(bound.ChangeId)?.Stage != from)
                 return "The durable change stage has already advanced or no longer matches.";
+            if (to == ChangeStage.Acting && running.Cleanup is { AssemblyLifetime: { } cleanupProof } cleanup &&
+                cleanupProof != CurrentAssemblyLifetime(cleanup.PriorChangeId, running.Instance, running.Session.SessionId))
+                return "The original assembly lock lifetime ended before cleanup. All created objects were retained.";
             changes.Advance(bound.ChangeId, from, to);
+            if (to == ChangeStage.Acting)
+                RememberAssemblyLifetime(running);
             return null;
         }
     }
@@ -1404,7 +1441,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
         if ((reportsSourceMode && (sourceKind is not JsonValue value || !value.TryGetValue(out sourceOpen))) ||
             (!reportsSourceMode && allowsLiveSource) || (sourceOpen && !allowsLiveSource))
             throw new ArgumentException("The observed STEP source mode and its evidence do not match the requested scope.");
-        if (running.Service is not null && !sourceOpen)
+        if (running.ServiceOpenStep && !sourceOpen)
             throw new ArgumentException("The requested STEP source must still be open in the user's SolidWorks session.");
         if (running.Export?.NativeBatch == true)
             return PrepareNativeBatch(running, observed);
@@ -1968,11 +2005,14 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
     private WriteApproval Approval(RunningWrite running, string effect, string purpose, string action, string destination,
         string? code, IEnumerable<WriteApprovalPath> paths, string outputFolder, string planHash, int partCount = 0)
     {
-        var caller = running.Session.Caller.Kind == CallerPlatform.Wsl ? $"WSL · {running.Session.Caller.Distro}" : "Windows";
+        var originatingCaller = running.Session.ServiceDispatch?.SessionCaller ?? running.Session.Caller;
+        var caller = originatingCaller.Kind == CallerPlatform.Wsl ? $"WSL · {originatingCaller.Distro}" : "Windows";
         var owner = running.Session.DisplayClient;
         if (running.Service?.Attribution is { } service)
         {
-            if (service.InitiatingSessionId is { } session)
+            if (service is { SessionOwned: true, InitiatingSessionId: { } initiating })
+                owner = $"{service.ClientName} for {owner} · {AgentSession.SessionRef(initiating)}";
+            else if (service.InitiatingSessionId is { } session)
                 owner += $" · initiating session {session}";
             if (service.StudyId is { } study)
                 owner += $" · study {study}";
@@ -2936,6 +2976,8 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
 
     private static ToolResult Cancelled() => ToolResult.Failure(ErrorCode.Cancelled, "The owner cancelled before the export ran.");
 
+    private static ToolResult ExpiredSession() => ToolResult.Failure(ErrorCode.Cancelled, "The owning session expired before write admission.");
+
     // A change's preflight, act and recovery results are its evidence: the bridge reads them whole (issue #18). The client sees
     // only the report built from them, bounded in the change record and capped where it is answered.
     private Job SubmitChangeJob(string id, string stage, JobRequest request) => request.ResultReader == JobResultReader.Bridge
@@ -2969,7 +3011,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
         return id is null ? result : result.WithField("changeId", JsonValue.Create(id)!);
     }
 
-    private sealed record ServiceWrite(JobId JobId, string ChangeId, ServiceJobAttribution Attribution);
+    private sealed record ServiceWrite(JobId JobId, string ChangeId, ServiceJobAttribution Attribution, bool FixedOpenStep = false);
 
     private sealed record PreparedWrite(string Tool, JsonElement Payload, Guid Nonce, string PlanHash, WriteApproval? Display);
     private sealed record ApprovedStepOutput(WriteRecoveryRequest Request, PackagedFileProvenance? Package, bool OpenSource = false);

@@ -1,0 +1,36 @@
+<Window x:Class="SwAgent.Bridge.Tray.ExtensionReviewWindow" x:ClassModifier="internal"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="SW-Agent · Confirm extension" Width="790" Height="640" MinWidth="535" MinHeight="430"
+        WindowStartupLocation="CenterScreen" ShowActivated="False" Topmost="True" ShowInTaskbar="True"
+        Background="{DynamicResource {x:Static SystemColors.WindowBrushKey}}"
+        Foreground="{DynamicResource {x:Static SystemColors.WindowTextBrushKey}}"
+        FontFamily="{DynamicResource {x:Static SystemFonts.MessageFontFamilyKey}}"
+        FontSize="{DynamicResource {x:Static SystemFonts.MessageFontSizeKey}}">
+    <Border Padding="20,16" Background="{DynamicResource {x:Static SystemColors.WindowBrushKey}}">
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" MinHeight="85" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+        <TextBlock x:Name="Heading" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,10" />
+        <TextBlock Grid.Row="1" TextWrapping="Wrap" Margin="0,0,0,12"
+                   Text="Installing lets this publisher's code run inside SW-Agent with full access to SolidWorks and to your files. SW-Agent still records, checks and asks about every change the extension makes through it. It cannot contain code that misbehaves. Install only what you would install as a SolidWorks add-in." />
+        <TextBox x:Name="Details" Grid.Row="2" IsReadOnly="True" TextWrapping="Wrap"
+                 VerticalScrollBarVisibility="Auto" Padding="8,6"
+                 AutomationProperties.Name="Extension publisher, source, permissions and tools" />
+        <CheckBox x:Name="PublisherWarning" Grid.Row="3" Margin="0,12,0,0" Visibility="Collapsed"
+                  Checked="OnWarningChanged" Unchecked="OnWarningChanged">
+            <TextBlock Text="I accept the change of publisher or release owner." TextWrapping="Wrap" />
+        </CheckBox>
+        <StackPanel Grid.Row="4" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
+            <Button MinWidth="96" Padding="12,5" Margin="0,0,8,0" Click="OnCancel">Cancel</Button>
+            <Button x:Name="Confirm" MinWidth="125" Padding="12,5" Click="OnConfirm" IsEnabled="False"
+                    IsDefault="False" Focusable="False" AutomationProperties.AutomationId="ExtensionConfirm" />
+        </StackPanel>
+    </Grid>
+    </Border>
+</Window>

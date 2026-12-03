@@ -69,7 +69,7 @@ internal sealed class BridgeSlots : IAsyncDisposable
     {
         foreach (var slot in All)
         {
-            if (slot.Scheduler.Find(id) is { Request.Service: null } job)
+            if (slot.Scheduler.Find(id) is { } job && job.Request.Service?.SessionOwned != false)
                 return (job, slot);
         }
         return null;

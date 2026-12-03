@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Runtime.ExceptionServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using SolidWorks.Interop.swconst;
 using SwAgent.Core.Journal;
 using SwAgent.Host.Journal;
 using SwAgent.Internal;
@@ -16,6 +17,7 @@ namespace SwAgent.Host.Jobs;
 /// that checks the job's token every 50 ms), set the state back, remove the entry; a cancelled hold still
 /// sets the state back. <c>what</c>:
 /// <list type="bullet">
+/// <item><c>readCreatedPartFlags {}</c>: read the dimension prompt preference and CommandInProgress for X3.4 proofs.</item>
 /// <item><c>setPreference {kind: toggle|integer|double|string, id, value, holdMs}</c>: a user preference.</item>
 /// <item><c>setGraphics {path, kind: view|featureTree|featureTreeWindow, holdMs}</c>: a graphics or FeatureManager update setting of an open document, turned off.</item>
 /// <item><c>setCommandInProgress {holdMs}</c>: <c>CommandInProgress</c>, set true.</item>
@@ -53,13 +55,44 @@ internal static class TestJobs
         var args = new Payload(argsElement, $"{Name} {what}");
         return what switch
         {
+            "readCreatedPartFlags" => ReadCreatedPartFlags(args, settings),
             "setPreference" => SetPreference(args, settings, journal, cancel),
+            "setDimensionFixturePreference" => SetDimensionFixturePreference(args, settings),
             "setGraphics" => SetGraphics(args, settings, journal, cancel),
             "setCommandInProgress" => SetCommandInProgress(args, settings, journal, cancel),
             "messageBox" => MessageBox(args, settings),
             "busyCall" => BusyCall(args, settings),
-            _ => throw Bad($"{Name}: unknown test job '{what}' (setPreference, setGraphics, setCommandInProgress, messageBox, busyCall).", "what"),
+            _ => throw Bad($"{Name}: unknown test job '{what}' (readCreatedPartFlags, setPreference, setDimensionFixturePreference, setGraphics, setCommandInProgress, messageBox, busyCall).", "what"),
         };
+    }
+
+    private static JsonObject ReadCreatedPartFlags(Payload args, ISolidWorksSettings settings)
+    {
+        args.RejectUnknown();
+        return new JsonObject
+        {
+            ["summary"] = "Read the dimension prompt preference and CommandInProgress.",
+            ["prompt"] = settings.GetPreference(PreferenceType.Toggle, (int)swUserPreferenceToggle_e.swInputDimValOnCreate).GetBoolean(),
+            ["batch"] = settings.CommandInProgress,
+        };
+    }
+
+    // The disposable fixture driver owns this setting across worker replacement and restores it on exit.
+    // Keep it independent of the production journal whose replay the fixture exercises.
+    private static JsonObject SetDimensionFixturePreference(Payload args, ISolidWorksSettings settings)
+    {
+        var value = args.RequiredValue("value");
+        args.RejectUnknown();
+        const PreferenceType type = PreferenceType.Toggle;
+        const int id = (int)swUserPreferenceToggle_e.swInputDimValOnCreate;
+        if (!PreferenceEntry.IsValueOf(type, value))
+            throw Bad("setDimensionFixturePreference requires a boolean value.", "value");
+        settings.SetPreference(type, id, value);
+        var observed = settings.GetPreference(type, id);
+        if (!PreferenceEntry.SameValue(type, observed, value))
+            throw new InvalidOperationException("SolidWorks did not apply the disposable dimension-prompt fixture setting.");
+        return new JsonObject { ["summary"] = "Set the disposable dimension-prompt fixture preference.",
+            ["now"] = JsonNode.Parse(observed.GetRawText()) };
     }
 
     private static JsonObject SetPreference(Payload args, ISolidWorksSettings settings, WorkerJournal journal, CancellationToken cancel)

@@ -45,6 +45,58 @@ public sealed class JournaledPartBatchTests : IDisposable
     }
 
     [Fact]
+    public void An_untitled_batch_changes_only_the_journaled_command_flag()
+    {
+        var store = new JournalStore(Path.Combine(_directory, "journal.json"));
+        var journal = Open(store);
+        var commands = new List<string>();
+        // Unlike a saved part, the untitled study needs no path or title lookup for graphics.
+        var settings = new FakeSettings(commands) { Snapshot = () => Assert.IsType<CommandInProgressEntry>(
+            Assert.Single(store.Load()!.EntriesFor(42, DateTimeOffset.UnixEpoch))).Old.ToString() };
+        var rebuilt = false;
+        var completed = false;
+        using (JournaledPartBatch.Begin(settings, journal, "Part1", () => [], () => rebuilt = true, () => { },
+            _ => completed = true, TestContext.Current.CancellationToken, suppressGraphics: false))
+        {
+            Assert.True(settings.CommandInProgress);
+            Assert.False(rebuilt);
+        }
+
+        Assert.True(rebuilt);
+        Assert.True(completed);
+        Assert.False(settings.CommandInProgress);
+        Assert.Equal(["commandInProgress True | False", "commandInProgress False | False"], commands);
+        Assert.Empty(journal.Entries);
+    }
+
+    [Fact]
+    public void A_created_part_batch_refuses_to_inherit_an_unrestored_command_flag()
+    {
+        var store = new JournalStore(Path.Combine(_directory, "journal.json"));
+        var journal = Open(store);
+        var settings = new FakeSettings([]);
+        var batch = JournaledPartBatch.Begin(settings, journal, "Part1", () => [], () => true, () => { },
+            _ => { }, TestContext.Current.CancellationToken, suppressGraphics: false);
+        settings.StickyCommand = true;
+        var primary = new IOException("The script failed.");
+        var failure = Assert.Throws<AggregateException>(() => batch.Abort(primary));
+        Assert.Same(primary, failure.InnerExceptions[0]);
+        Assert.True(settings.CommandInProgress);
+        var obligation = Assert.IsType<CommandInProgressEntry>(Assert.Single(journal.Entries));
+        Assert.False(obligation.Old);
+
+        var refusal = Assert.Throws<IOException>(() =>
+            JournaledPartBatch.Begin(settings, journal, "Part2",
+                () => throw new Xunit.Sdk.XunitException("The new batch must not read a baseline."),
+                () => throw new Xunit.Sdk.XunitException("The new batch must not rebuild."),
+                () => { }, _ => { }, TestContext.Current.CancellationToken, suppressGraphics: false));
+
+        Assert.Contains("still needs to be restored", refusal.Message, StringComparison.Ordinal);
+        Assert.Equal(obligation, Assert.Single(journal.Entries));
+        Assert.Equal(obligation, Assert.Single(store.Load()!.EntriesFor(42, DateTimeOffset.UnixEpoch)));
+    }
+
+    [Fact]
     public void A_hidden_part_leaves_the_inapplicable_tree_window_alone()
     {
         var journal = Open(new JournalStore(Path.Combine(_directory, "journal.json")));
@@ -110,6 +162,55 @@ public sealed class JournaledPartBatchTests : IDisposable
         Assert.False(settings.CommandInProgress);
         Assert.Equal([true], settings.GetGraphics(Doc, GraphicsTarget.FeatureTree));
         Assert.Equal(GraphicsTarget.FeatureTreeWindow, Assert.IsType<GraphicsEntry>(Assert.Single(journal.Entries)).Target);
+    }
+
+    [Fact]
+    public void A_command_only_batch_leaves_graphics_alone_and_restores_command_when_rebuild_is_refused()
+    {
+        var journal = Open(new JournalStore(Path.Combine(_directory, "journal.json")));
+        var settings = new FakeSettings([]);
+        settings.OpenDocument(Doc);
+        var batch = JournaledPartBatch.Begin(settings, journal, Doc, () => [],
+            () => throw new IOException("Input hold released."), () => { },
+            _ => throw new Xunit.Sdk.XunitException("A refused rebuild must not complete."),
+            TestContext.Current.CancellationToken, suppressGraphics: false);
+
+        Assert.True(settings.CommandInProgress);
+        Assert.IsType<CommandInProgressEntry>(Assert.Single(journal.Entries));
+        Assert.Equal([true, true], settings.GetGraphics(Doc, GraphicsTarget.View));
+        Assert.Equal("Input hold released.", Assert.Throws<IOException>(batch.Dispose).Message);
+        Assert.False(settings.CommandInProgress);
+        Assert.Empty(journal.Entries);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Aborting_an_escaped_batch_skips_rebuild_and_preserves_script_and_restore_failures(bool restoreFails)
+    {
+        var journal = Open(new JournalStore(Path.Combine(_directory, "journal.json")));
+        var settings = new FakeSettings([]);
+        var batch = JournaledPartBatch.Begin(settings, journal, Doc, () => [],
+            () => throw new Xunit.Sdk.XunitException("An escaped scope must not rebuild."), () => { },
+            _ => throw new Xunit.Sdk.XunitException("An escaped scope must not complete."),
+            TestContext.Current.CancellationToken, suppressGraphics: false);
+        var primary = new IOException("Script failed.");
+
+        if (restoreFails)
+        {
+            var cleanup = new IOException("CommandInProgress restoration failed.");
+            settings.ThrowNext = cleanup;
+            Assert.Equal([primary, cleanup], Assert.Throws<AggregateException>(() => batch.Abort(primary)).InnerExceptions);
+            Assert.IsType<CommandInProgressEntry>(Assert.Single(journal.Entries));
+        }
+        else
+        {
+            Assert.Same(primary, Assert.Throws<IOException>(() => batch.Abort(primary)));
+            Assert.False(settings.CommandInProgress);
+            Assert.Empty(journal.Entries);
+        }
+
+        batch.Dispose();
     }
 
     private static WorkerJournal Open(JournalStore store) => WorkerJournal.Open(store, 42, DateTimeOffset.UnixEpoch,

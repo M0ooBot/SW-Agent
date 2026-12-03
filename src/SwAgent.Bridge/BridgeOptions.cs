@@ -123,8 +123,10 @@ internal sealed record BridgeOptions(
     public static string RestartCommandLine(IReadOnlyList<string> args)
     {
         ArgumentNullException.ThrowIfNull(args);
-        return string.Join(' ', args.Where(arg => arg != "--first-run-agent-setup").Select(Quote));
+        return ProcessCommandLine(args.Where(arg => arg != "--first-run-agent-setup"));
     }
+
+    internal static string ProcessCommandLine(IEnumerable<string> args) => string.Join(' ', args.Select(Quote));
 
     /// <summary>Whether the bridge registers for a restart after a crash: always in the product; a test instance only with <c>--test-crash-after</c>, so Windows never restarts a test bridge after its test cleaned up.</summary>
     public bool RegistersRestart => Instance is null || TestCrashAfter is not null;

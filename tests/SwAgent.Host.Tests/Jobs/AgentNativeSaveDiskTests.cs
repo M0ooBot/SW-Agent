@@ -62,9 +62,48 @@ public sealed class AgentNativeSaveDiskTests
 
             ClosedPartSnapshot.Copy(file, verification);
             Assert.Equal(FileFingerprint.Read(file).Sha256, FileFingerprint.Read(verification).Sha256);
+            var tree = StepOutputInventory.Read(output, new HashSet<FileObjectIdentity>(), cancel, allowObservedBackup: true);
+            var native = Assert.Single(tree, entry => entry.RelativePath == "native.bin");
+            Assert.Equal(FileFingerprint.Read(file).Sha256, native.Sha256);
             Assert.Empty(watch.Verify(cancel));
         }
         finally { directory.Delete(recursive: true); }
+    }
+
+    [Theory]
+    [InlineData("new-path")]
+    [InlineData("new-kind")]
+    [InlineData("new-identity")]
+    public void Observed_tree_rejects_members_outside_initial_coverage_before_hashing(string change)
+    {
+        var scratch = Directory.CreateTempSubdirectory("SwAgentObservedTree");
+        try
+        {
+            var folder = scratch.CreateSubdirectory("output").FullName;
+            var destination = Path.Combine(folder, "member.bin");
+            var cancel = TestContext.Current.CancellationToken;
+            File.WriteAllText(destination, "original");
+            using var output = OutputDirectory.Pin(folder, FileObjectIdentity.ReadDirectory(folder));
+            var initial = WritePreflight.Inventory(folder, new HashSet<FileObjectIdentity>(), cancel);
+            using var watcher = FileWriteObservation.ArmTree([destination], [folder], cancel);
+            watcher.CaptureBaseline(cancel);
+            var stable = StepOutputInventory.Read(output, new HashSet<FileObjectIdentity>(), cancel, allowObservedBackup: true,
+                validateBeforeRead: current => AgentFirstSaveSet.RequireSameCoverage(initial, current));
+            Assert.Single(stable);
+            Assert.Empty(watcher.Verify(cancel));
+
+            if (change != "new-path")
+                File.Move(destination, Path.Combine(scratch.FullName, "old.bin"));
+            if (change == "new-kind")
+                Directory.CreateDirectory(destination);
+            else
+                File.WriteAllText(change == "new-path" ? Path.Combine(folder, "unwatched.bin") : destination, "later member");
+
+            var refused = Assert.Throws<IOException>(() => StepOutputInventory.Read(output, new HashSet<FileObjectIdentity>(), cancel,
+                allowObservedBackup: true, validateBeforeRead: current => AgentFirstSaveSet.RequireSameCoverage(initial, current)));
+            Assert.Contains("coverage changed before the output tree could be hashed", refused.Message, StringComparison.Ordinal);
+        }
+        finally { scratch.Delete(recursive: true); }
     }
 
     [Fact]

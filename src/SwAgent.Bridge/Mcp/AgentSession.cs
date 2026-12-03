@@ -12,6 +12,12 @@ namespace SwAgent.Bridge.Mcp;
 /// <param name="McpClientName">Optional name from the initialized MCP client. It is a display label.</param>
 internal sealed record AgentSession(string SessionId, CallerInfo Caller, string Client, string? McpClientName = null)
 {
+    internal ServiceDispatch? ServiceDispatch { get; init; }
+
+    internal SessionLifetime? Lifetime { get; init; }
+
+    internal bool IsExpired => Lifetime?.IsExpired == true;
+
     public Action<string?>? Initialized { get; init; }
 
     public string MonitorLabel => Label(SessionId, Caller.Distro, Caller.Kind.ToString().ToLowerInvariant(), Client, SafeLabel(McpClientName));
@@ -36,11 +42,24 @@ internal sealed record AgentSession(string SessionId, CallerInfo Caller, string 
     internal static string SessionRef(string sessionId)
     {
         ArgumentNullException.ThrowIfNull(sessionId);
-        return "s-" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(sessionId)).AsSpan(0, 6));
+        return "s-" + SessionDigest(sessionId)[..12];
     }
+
+    internal static string SessionDigest(string sessionId) =>
+        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(sessionId)));
 
     internal static string SafeLabel(string? value) => value is null ? string.Empty :
         new string(value.Where(character => !char.IsControl(character) &&
             char.GetUnicodeCategory(character) is not (UnicodeCategory.Format or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator))
             .Take(120).ToArray()).Trim();
+}
+
+// A reconnect within grace shares the lifetime. A reconnect after grace starts a new lifetime.
+internal sealed class SessionLifetime
+{
+    private volatile bool _expired;
+
+    internal bool IsExpired => _expired;
+
+    internal void Expire() => _expired = true;
 }

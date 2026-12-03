@@ -67,6 +67,13 @@ internal enum CancelReason
 
 internal sealed record ServiceJobAttribution(string ClientName, string? InitiatingSessionId, string? StudyId, string? BridgeJobId = null)
 {
+    public bool SessionOwned { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Extension { get; init; }
+
+    internal string? MonitorInitiator => SessionOwned && InitiatingSessionId is { } owner
+        ? AgentSession.SessionRef(owner) : InitiatingSessionId;
+
     public JsonObject ToJson()
     {
         var result = new JsonObject
@@ -75,6 +82,8 @@ internal sealed record ServiceJobAttribution(string ClientName, string? Initiati
             ["initiatingSession"] = InitiatingSessionId is { } session ? AgentSession.SessionRef(session) : null,
             ["studyId"] = StudyId,
         };
+        if (Extension is not null)
+            result["extension"] = Extension;
         if (BridgeJobId is not null)
             result["jobId"] = BridgeJobId;
         return result;
@@ -144,6 +153,8 @@ internal sealed class Job
     private DateTimeOffset? _snippetPhaseSince;
     private JobPhase _snippetPhase;
     private string? _expiredSnippetPhase;
+
+    internal bool ExtensionDeadlineCharge { get; set; }
 
     internal string? ExpiredPriorSnippetPhase => _expiredSnippetPhase;
 

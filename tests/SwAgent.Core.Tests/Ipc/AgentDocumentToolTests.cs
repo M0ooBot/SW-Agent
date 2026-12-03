@@ -31,6 +31,30 @@ public sealed class AgentDocumentToolTests
     }
 
     [Fact]
+    public void CleanupSetBindsAssemblyFirstAndNamesAReferencedPartKeptOpen()
+    {
+        const string partRef = "artifact:1123456789abcdef0123456789abcdef";
+        const string keptRef = "artifact:2123456789abcdef0123456789abcdef";
+        var assembly = new AgentDocumentArtifact(ArtifactRef, PriorChangeId,
+            new AgentDocumentState(DocumentRef, "", "Assembly1", "Default", true, 72, 2, true));
+        var part = new AgentDocumentArtifact(partRef, PriorChangeId,
+            new AgentDocumentState("document:1123456789abcdef0123456789abcdef", "", "Part1", "Default", true, 73, 1, true));
+        var scope = new AgentCleanupRequest(new InstanceRef(1234, DateTimeOffset.UnixEpoch), PriorChangeId,
+            [partRef, keptRef, ArtifactRef]);
+        var retention = new AgentCleanupRetention(keptRef, "Part2", "User assembly references the part.");
+        var plan = new AgentCleanupPlan(scope, assembly, [part], [retention]);
+        var draft = new AgentCleanupActRequest(CleanupChangeId, "session", Guid.NewGuid().ToString("N"), "", plan);
+        var approved = draft with { PlanHash = draft.ComputePlanHash() };
+
+        var parsed = AgentCleanupActRequest.Parse(approved.ToPayload());
+        Assert.Equal([assembly, part], parsed.Plan.OrderedArtifacts());
+        Assert.Equal(retention, Assert.Single(parsed.Plan.RetainedArtifacts!));
+        Assert.False((plan with { Artifact = part, AdditionalArtifacts = [assembly] }).CoversRequest());
+        Assert.False((plan with { RetainedArtifacts = null }).CoversRequest());
+        Assert.False(AgentCleanupRequest.ValidArtifactRefs([ArtifactRef, ArtifactRef]));
+    }
+
+    [Fact]
     public void ADocumentReferenceCannotAuthorizeArtifactCleanup()
     {
         var scope = new AgentCleanupRequest(new InstanceRef(1234, DateTimeOffset.UnixEpoch), PriorChangeId, [DocumentRef]);

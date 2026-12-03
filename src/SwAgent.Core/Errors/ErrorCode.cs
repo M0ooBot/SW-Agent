@@ -108,6 +108,26 @@ public enum ErrorCode
     /// </summary>
     [JsonStringEnumMemberName("sw_faulted")]
     SwFaulted,
+
+    /// <summary>An extension library or its entry failed.</summary>
+    [JsonStringEnumMemberName("extension_failed")]
+    ExtensionFailed,
+
+    /// <summary>The installed or development extension is currently disabled.</summary>
+    [JsonStringEnumMemberName("extension_disabled")]
+    ExtensionDisabled,
+
+    /// <summary>The front end could not start, exited, or stopped responding.</summary>
+    [JsonStringEnumMemberName("extension_unavailable")]
+    ExtensionUnavailable,
+
+    /// <summary>The installed front end's contract did not match the reviewed package.</summary>
+    [JsonStringEnumMemberName("extension_invalid")]
+    ExtensionInvalid,
+
+    /// <summary>The routed extension tool exceeded its deadline.</summary>
+    [JsonStringEnumMemberName("extension_timeout")]
+    ExtensionTimeout,
 }
 
 /// <summary>Wire names of <see cref="ErrorCode"/>.</summary>
@@ -141,6 +161,11 @@ public static class ErrorCodes
         ErrorCode.NotOwner => "not_owner",
         ErrorCode.NotFound => "not_found",
         ErrorCode.SwFaulted => "sw_faulted",
+        ErrorCode.ExtensionFailed => "extension_failed",
+        ErrorCode.ExtensionDisabled => "extension_disabled",
+        ErrorCode.ExtensionUnavailable => "extension_unavailable",
+        ErrorCode.ExtensionInvalid => "extension_invalid",
+        ErrorCode.ExtensionTimeout => "extension_timeout",
         _ => throw new ArgumentOutOfRangeException(nameof(code), code, "Unknown error code."),
     };
 

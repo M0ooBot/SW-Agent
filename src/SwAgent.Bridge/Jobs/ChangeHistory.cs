@@ -82,11 +82,23 @@ internal sealed record ChangeRecord(
     [JsonIgnore]
     public ChangeStage Stage => Stages[^1].Stage;
 
+    [JsonIgnore]
+    internal JsonElement? Extension =>
+        Request.TryGetProperty("extension", out var extension) && extension.ValueKind == JsonValueKind.Object ? extension : null;
+
     public ToolResult ToResult()
     {
         var result = ToResultBody();
         if (Report is null && Qualification is { } qualification)
             result = result.WithField("qualification", JsonSerializer.SerializeToNode(qualification, JsonSerializerOptions.Web)!);
+        if (Extension is { } extension)
+        {
+            result = result.Edit(body =>
+            {
+                body["extension"] = JobResults.DescribeExtension(extension);
+                body["jobHash"] = extension.GetProperty("jobHash").GetString();
+            });
+        }
         return WithQueueReceipt(result);
     }
 
@@ -253,7 +265,9 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
             return Write(current with
             {
                 Approval = approval?.Clone() ?? current.Approval,
-                Qualification = qualification ?? current.Qualification,
+                // Binding the exact plan replaces the provisional route disclosure. A qualified
+                // plan has no warning, even when the initially inferred route was unqualified.
+                Qualification = approval is not null ? qualification : qualification ?? current.Qualification,
                 Interruption = interruption is null ? current.Interruption : Bounded(interruption, id + "-interruption").ToJson(),
                 Stages = [.. current.Stages, new(next, time.GetUtcNow())],
             });

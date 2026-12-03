@@ -42,6 +42,8 @@ internal static class QueueStatus
     {
         var entry = QueueHolder.ForJob(job, now).ToJson();
         entry.Remove("kind");
+        if (JobResults.Extension(job) is { } extension)
+            entry["extension"] = JobResults.DescribeExtension(extension);
         return entry;
     }
 }

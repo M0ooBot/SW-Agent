@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 
@@ -11,8 +12,11 @@ public sealed class SuspendedDesktopProcess : IDisposable
     private const uint CreateSuspended = 0x00000004;
     private const uint CreateNoWindow = 0x08000000;
     private const uint UseShowWindow = 0x00000001;
+    private const uint UseStdHandles = 0x00000100;
+    private const uint UnicodeEnvironment = 0x00000400;
     private const uint ExtendedStartupInfo = 0x00080000;
     private const nuint JobListAttribute = 0x0002000D;
+    private const nuint HandleListAttribute = 0x00020002;
     private readonly SafeProcessHandle _handle;
     private readonly SafeWaitHandle _thread;
     private bool _resumed;
@@ -29,8 +33,22 @@ public sealed class SuspendedDesktopProcess : IDisposable
 
     /// <summary>Creates an owned suspended process. No handles are inherited.</summary>
     public static SuspendedDesktopProcess Create(string path, string commandLine, string directory, string desktop, SafeHandle? job = null)
+        => Create(Launch(path, commandLine, directory, desktop, job, null, null));
+
+    /// <summary>Starts suspended with only the three supplied child pipe ends inherited and with job ownership installed at creation.</summary>
+    public static SuspendedDesktopProcess CreateRedirected(string path, string commandLine, string directory, SafeHandle job,
+        IDictionary<string, string?> environment, AnonymousPipeServerStream input, AnonymousPipeServerStream output,
+        AnonymousPipeServerStream error)
     {
-        var created = Launch(path, commandLine, directory, desktop, job);
+        var handles = new[] { input.ClientSafePipeHandle.DangerousGetHandle(), output.ClientSafePipeHandle.DangerousGetHandle(),
+            error.ClientSafePipeHandle.DangerousGetHandle() };
+        var block = string.Concat(environment.OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase)
+            .Select(pair => pair.Key + "=" + pair.Value + '\0')) + '\0';
+        return Create(Launch(path, commandLine, directory, null, job, handles, block));
+    }
+
+    private static SuspendedDesktopProcess Create(ProcessInformation created)
+    {
         var handle = new SafeProcessHandle(created.Process, ownsHandle: true);
         var thread = new SafeWaitHandle(created.Thread, ownsHandle: true);
         try
@@ -56,7 +74,8 @@ public sealed class SuspendedDesktopProcess : IDisposable
         }
     }
 
-    private static unsafe ProcessInformation Launch(string path, string commandLine, string directory, string desktop, SafeHandle? job)
+    private static unsafe ProcessInformation Launch(string path, string commandLine, string directory, string? desktop,
+        SafeHandle? job, nint[]? stdio, string? environment)
     {
         var startup = new StartupInfoEx
         {
@@ -64,7 +83,10 @@ public sealed class SuspendedDesktopProcess : IDisposable
             {
                 Size = job is null ? Marshal.SizeOf<StartupInfo>() : Marshal.SizeOf<StartupInfoEx>(),
                 Desktop = desktop,
-                Flags = UseShowWindow, // SW_HIDE
+                Flags = UseShowWindow | (stdio is null ? 0 : UseStdHandles), // SW_HIDE
+                StandardInput = stdio?[0] ?? 0,
+                StandardOutput = stdio?[1] ?? 0,
+                StandardError = stdio?[2] ?? 0,
             },
         };
         var flags = CreateSuspended | CreateNoWindow;
@@ -76,17 +98,24 @@ public sealed class SuspendedDesktopProcess : IDisposable
             {
                 job.DangerousAddRef(ref referenced);
                 nuint bytes = 0;
-                _ = InitializeProcThreadAttributeList(0, 1, 0, ref bytes);
+                var count = stdio is null ? 1 : 2;
+                _ = InitializeProcThreadAttributeList(0, count, 0, ref bytes);
                 attributes = (nint)NativeMemory.Alloc(bytes);
-                if (!InitializeProcThreadAttributeList(attributes, 1, 0, ref bytes))
-                    throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not initialize the study process job list.");
+                if (!InitializeProcThreadAttributeList(attributes, count, 0, ref bytes))
+                    throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not initialize the child process attribute list.");
                 startup.Attributes = attributes;
                 var jobHandle = job.DangerousGetHandle();
                 if (!UpdateProcThreadAttribute(attributes, 0, JobListAttribute, &jobHandle, (nuint)sizeof(nint), 0, 0))
-                    throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not set the study process job list.");
+                    throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not set the child process job list.");
                 // The attribute stores a pointer to jobHandle, which must stay live until CreateProcessW returns.
                 flags |= ExtendedStartupInfo;
-                return Create(startup, flags);
+                fixed (nint* handles = stdio)
+                {
+                    if (stdio is not null && !UpdateProcThreadAttribute(attributes, 0, HandleListAttribute, handles,
+                        3 * (nuint)sizeof(nint), 0, 0))
+                        throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not set the child process pipe handle list.");
+                    return Create(startup, flags);
+                }
             }
             return Create(startup, flags);
         }
@@ -102,9 +131,13 @@ public sealed class SuspendedDesktopProcess : IDisposable
         ProcessInformation Create(StartupInfoEx settings, uint creationFlags)
         {
             var command = (commandLine + '\0').ToCharArray();
-            if (!CreateProcessW(path, command, 0, 0, false, creationFlags, 0, directory, ref settings, out var result))
-                throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not start a process on the private study desktop.");
-            return result;
+            fixed (char* block = environment)
+            {
+                if (!CreateProcessW(path, command, 0, 0, stdio is not null,
+                    creationFlags | (environment is null ? 0 : UnicodeEnvironment), (nint)block, directory, ref settings, out var result))
+                    throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not start the child process.");
+                return result;
+            }
         }
     }
 

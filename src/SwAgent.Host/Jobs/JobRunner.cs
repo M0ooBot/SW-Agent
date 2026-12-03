@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
 using SwAgent.Core;
 using SwAgent.Core.Errors;
+using SwAgent.Core.Extensions;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Paths;
 using SwAgent.Host.Connection;
@@ -40,6 +41,7 @@ internal sealed record JobRunnerServices(
 {
     /// <summary>The Debug acceptance hold before model work, outside the visibility mutex.</summary>
     public TimeSpan TestDelayWork { get; init; }
+    internal Action? ExtensionJobStarted { get; init; }
 
     /// <summary>Signals input release for the current job without requesting cancellation.</summary>
     public CancellationToken ReleaseInput { get; init; }
@@ -989,9 +991,11 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                 findings.Add(stale.Finding("(write target)"));
             var diagnosis = error switch
             {
+                ExtensionExecutionException extension when !lost && !cancel.IsCancellationRequested =>
+                    new JobError(ErrorCode.ExtensionFailed, extension.Message, extension.Result),
                 WritePreflight.BusyException when !lost && !cancel.IsCancellationRequested =>
                     new JobError(ErrorCode.UserBusy, error.Message),
-                LiveEditDiskVerification.ChangedException when !lost && entered is not null =>
+                LiveEditDiskVerification.ChangedException or AssemblyVerificationException when !lost && entered is not null =>
                     new JobError(ErrorCode.VerifyFailed, error.Message),
                 _ when !lost && entered == ChangeBoundary.Verifying && run.Tool == PackageDryRunActRequest.Tool &&
                     error is not OperationCanceledException => new JobError(ErrorCode.VerifyFailed, error.Message),
@@ -1141,13 +1145,13 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         }
     }
 
-    private async Task<ResultMessage> RunOnStaAsync(RunMessage run, Stopwatch total, Func<Outcome> execute)
+    private async Task<ResultMessage> RunOnStaAsync(RunMessage run, Stopwatch total, Func<Outcome> execute, long compileMs = 0)
     {
         services.Send(new PhaseMessage(run.JobId, JobPhase.Running));
         var outcome = await OnStaAsync(run, execute).ConfigureAwait(false);
         ReportLost(outcome);
         if (outcome.Error is { } error)
-            return FailedOnSta(run, outcome, error, 0, total.ElapsedMilliseconds);
+            return FailedOnSta(run, outcome, error, compileMs, total.ElapsedMilliseconds);
 
         services.Send(new PhaseMessage(run.JobId, JobPhase.Serialising));
         var serialise = Stopwatch.StartNew();
@@ -1162,7 +1166,7 @@ internal sealed partial class JobRunner(JobRunnerServices services)
             fullPath = await WriteFullResultAsync(run, fullText).ConfigureAwait(false);
         }
         var value = ToElement(shaped.Value);
-        var timing = outcome.Timing(0, serialise.ElapsedMilliseconds, total.ElapsedMilliseconds);
+        var timing = outcome.Timing(compileMs, serialise.ElapsedMilliseconds, total.ElapsedMilliseconds);
         services.Log.Event("job.done", $"{run.JobId} {run.Tool ?? run.Kind.ToString()} run={outcome.RunMs}ms total={timing.TotalMs}ms truncated={shaped.Truncated}");
         return ResultMessage.Success(run.JobId, value, timing, fullPath) with { OriginalResultCharacters = rawCharacters };
     }
@@ -1271,10 +1275,10 @@ internal sealed partial class JobRunner(JobRunnerServices services)
             if (run.Payload.ValueKind == JsonValueKind.Object && run.Payload.TryGetProperty("what", out var phaseEFixture) &&
                 phaseEFixture.ValueKind == JsonValueKind.String && phaseEFixture.GetString() == AgentAcceptanceFixture.Job)
             {
-                if (services.DataRoot.Instance is null)
+                if (services.DataRoot.Instance is not { } fixtureInstance)
                     return Outcome.Failed(new JobError(ErrorCode.InvalidArgument,
                         "Phase E fixture work requires a named test instance."), clock.ElapsedMilliseconds);
-                var sample = AgentAcceptanceFixture.Run(instance, services.StateFor(instance), CreateAgentCheckpointReader(instance),
+                var sample = AgentAcceptanceFixture.Run(instance, services.StateFor(instance), CreateAgentCheckpointReader(instance), fixtureInstance,
                     run.Payload.GetProperty("args"), (source, act) => LiveStepInputHold.Run((ISldWorks)instance.App, instance.Pid,
                         source, run, TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs) - clock.Elapsed, services.Send, _ => { },
                         act, services.ReleaseInput, cancel), cancel);
@@ -1700,6 +1704,9 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         {
             return Failed(run, new JobError(ErrorCode.InvalidArgument, ex.Message), new JobTiming(0, 0, 0, total.ElapsedMilliseconds));
         }
+        if (request is { Extension: { } extension })
+            return await RunVerifiedExtensionAsync(run, request, extension, total, findings, cancel).ConfigureAwait(false);
+
         var subject = request?.PackageVersion is not null ? "packaged script" : isScript ? "snippet" : "query";
         if (services.Queries is not { } queries)
             return Failed(run, new JobError(ErrorCode.QueryFailed, "This worker has no query compiler."), new JobTiming(0, 0, 0, total.ElapsedMilliseconds));
@@ -1736,21 +1743,15 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                 services.Send(new PhaseMessage(run.JobId, JobPhase.Running));
             var query = compiled.Query;
             outcome = await OnStaAsync(run, () => request is null ? ExecuteQuery(run, query, observeDocument, findings, cancel) :
-                ExecuteVerifiedScript(run, request, query, findings, cancel)).ConfigureAwait(false);
+                ExecuteVerifiedScript(run, request, query.ExecuteScript, findings, cancel)).ConfigureAwait(false);
         }
+        if (isScript)
+            return CompleteVerifiedRead(run, outcome, subject, compileMs, total);
         ReportLost(outcome);
         if (outcome.Error is { } error)
             return FailedOnSta(run, outcome, error, compileMs, total.ElapsedMilliseconds);
 
         var timing = outcome.Timing(compileMs, outcome.SerialiseMs, total.ElapsedMilliseconds);
-        if (isScript)
-        {
-            // The bounded, verified JSON travels to the bridge, where the final envelope and
-            // findings can be cut together. Only the bridge writes a script full-result file.
-            services.Log.Event("job.done", $"{run.JobId} {subject} compile={compileMs}ms run={outcome.RunMs}ms total={timing.TotalMs}ms");
-            return ResultMessage.Success(run.JobId, ToElement(outcome.Value), timing);
-        }
-
         var shaped = ResultShaper.ShapeQuery(outcome.Value);
         string? fullPath = null;
         int? rawCharacters = null;
@@ -1767,8 +1768,45 @@ internal sealed partial class JobRunner(JobRunnerServices services)
             new JsonObject { ["result"] = value, ["observation"] = outcome.Measurement.ToJson() };
     }
 
+    private async Task<ResultMessage> RunVerifiedExtensionAsync(RunMessage run, VerifiedScriptRequest request,
+        ExtensionInvocation extension, Stopwatch total, List<JobFinding> findings, CancellationToken cancel)
+    {
+        if (services.Slot != SlotId.User)
+            return Failed(run, new JobError(ErrorCode.InvalidArgument, "Extension jobs run only on the user slot."), JobTiming.Zero);
+        services.Send(new PhaseMessage(run.JobId, JobPhase.Preflighting));
+        Dictionary<string, string> files;
+        try
+        {
+            files = await Task.Run(() => WorkerLibraryFiles.Resolve(extension), cancel).ConfigureAwait(false);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or OperationCanceledException)
+        {
+            return Failed(run, new JobError(cancel.IsCancellationRequested ? ErrorCode.Cancelled : ErrorCode.PreflightFailed,
+                $"Extension '{extension.Id}', entry '{extension.Entry}': {error.Message}"), JobTiming.Zero);
+        }
+        var resolveMs = total.ElapsedMilliseconds;
+        services.Log.Event("extension.resolved", $"{run.JobId} {extension.Id}:{extension.Entry} {resolveMs} ms");
+        var outcome = await OnStaAsync(run, () => ExecuteVerifiedScript(run, request,
+            (runtime, context) => ExtensionJobRunner.Execute(extension, files, runtime, context,
+                milliseconds => services.Log.Event("extension.entryReady", $"{run.JobId} {extension.Id}:{extension.Entry} {milliseconds} ms"),
+                services.ExtensionJobStarted),
+            findings, cancel)).ConfigureAwait(false);
+        return CompleteVerifiedRead(run, outcome, $"extension {extension.Id}:{extension.Entry}", resolveMs, total);
+    }
+
+    private ResultMessage CompleteVerifiedRead(RunMessage run, Outcome outcome, string subject, long preparationMs, Stopwatch total)
+    {
+        ReportLost(outcome);
+        if (outcome.Error is { } error)
+            return FailedOnSta(run, outcome, error, preparationMs, total.ElapsedMilliseconds);
+        // The bounded JSON travels to the bridge so it can cap the final envelope and findings together.
+        var timing = outcome.Timing(preparationMs, outcome.SerialiseMs, total.ElapsedMilliseconds);
+        services.Log.Event("job.done", $"{run.JobId} {subject} prepare={preparationMs}ms run={outcome.RunMs}ms total={timing.TotalMs}ms");
+        return ResultMessage.Success(run.JobId, ToElement(outcome.Value), timing);
+    }
+
     // The script and its verification run synchronously on the worker STA.
-    private Outcome ExecuteVerifiedScript(RunMessage run, VerifiedScriptRequest request, CompiledQuery script,
+    private Outcome ExecuteVerifiedScript(RunMessage run, VerifiedScriptRequest request, Action<IKitRuntime, ScriptContext> execute,
         List<JobFinding> findings, CancellationToken cancel)
     {
         var clock = Stopwatch.StartNew();
@@ -1794,7 +1832,7 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                     new ScriptJobReporter(run.JobId, services.Log, services.Send, scope.ReportFinding),
                     value => QueryResultWalker.CaptureScriptResult(value, caller, cancel), cancel);
                 using var runtime = new VerifiedScriptRuntime(app, instance.Pid, caller, scope, scope.ReportFinding, cancel);
-                script.ExecuteScript(runtime, context);
+                execute(runtime, context);
                 context.TryGetResult(out var value);
                 return value;
             }, () => services.Send(new PhaseMessage(run.JobId, JobPhase.Acting)), error =>

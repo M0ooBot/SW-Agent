@@ -245,14 +245,27 @@ public sealed class WorkerHostTests : IAsyncDisposable
     [Fact]
     public async Task A_warm_up_slower_than_its_wait_does_not_hold_ready_back()
     {
-        using var compiler = new QueryCompiler(); // its own compile server: started from cold
+        using var compiler = new QueryCompiler();
         using var queries = new QueryCache(compiler);
-        await StartAsync(queries: queries, warmWait: TimeSpan.FromMilliseconds(1));
+        var finishWarm = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var log = new TestLog(name =>
+        {
+            // Keep the warm-up task incomplete even if compilation wins the race with recovery.
+            if (name is "query.warm" or "query.warmFailed")
+                finishWarm.Task.GetAwaiter().GetResult();
+        });
+        try
+        {
+            await StartAsync(queries: queries, warmWait: TimeSpan.Zero, configure: services => services with { Log = log });
+            Assert.IsType<ReadyMessage>(await ReceiveAsync());
+            Assert.True(log.Has("query.warmSlow"), string.Join("\n", log.Lines));
+        }
+        finally
+        {
+            finishWarm.TrySetResult();
+        }
 
-        Assert.IsType<ReadyMessage>(await ReceiveAsync());
-        Assert.True(_log.Has("query.warmSlow"), string.Join("\n", _log.Lines));
-
-        // The warm-up goes on; the first query waits for it and runs.
+        // The compiler still serves the first query.
         var run = new RunMessage(JobId.New(), JobKind.Query, JsonSerializer.SerializeToElement(new { code = "6 * 7" }), CallerInfo.Windows, new JobDeadlines(30_000, 600_000));
         await SendAsync(run);
         var (_, result) = await ResultOfAsync(run.JobId);

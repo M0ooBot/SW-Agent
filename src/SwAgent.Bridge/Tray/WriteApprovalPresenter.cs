@@ -13,19 +13,53 @@ internal sealed class WriteApprovalPresenter(Dispatcher dispatcher) : IWriteAppr
     private PendingReview? _pending;
     internal InstanceRef? TestApprovalTarget { get; set; }
 
+    internal Task<(string? Refusal, string? Evidence)> InspectForTestAsync(string changeId, Guid nonce, string planHash,
+        string action, string destination, CancellationToken cancellationToken) =>
+        dispatcher.InvokeAsync<(string?, string?)>(() =>
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var refusal = CheckPending(changeId, nonce, planHash, action, destination, null, out var pending);
+            if (refusal is not null)
+                return (refusal, null);
+            if (!pending!.Window.IsRenderedForTest)
+                return ("The exact write confirmation is not armed.", null);
+            return DevWriteApprovalEvidence.Capture(pending.Window, pending.Approval) is { } evidence
+                ? (null, evidence) : ("No bounded capture is available for this write confirmation.", null);
+        }, DispatcherPriority.Normal, cancellationToken).Task;
+
     internal Task<string?> ApproveForTestAsync(string changeId, Guid nonce, string planHash, string action, string destination,
         TestCreatedDocumentApproval? expectedCreated, CancellationToken cancellationToken) => dispatcher.InvokeAsync<string?>(() =>
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (_pending is not { } pending || pending.Closed.IsCompleted || pending.Cancellation.IsCancellationRequested)
-                return "No write confirmation is pending.";
-            var approval = pending.Approval;
-            if (approval.TestBinding is not { } binding || binding.Instance != TestApprovalTarget || binding.Nonce != nonce ||
-                approval.ChangeId != changeId || approval.PlanSha256 != planHash || approval.Action != action ||
-                !MatchesDestination(approval, destination, expectedCreated))
-                return "The pending review does not match the requested change, plan, action and destination.";
-            return pending.Window.TryApprove() ? null : "The exact write confirmation is not armed.";
+            var refusal = CheckPending(changeId, nonce, planHash, action, destination, expectedCreated, out var pending);
+            return refusal ?? (pending!.Window.TryApprove() ? null : "The exact write confirmation is not armed.");
         }, DispatcherPriority.Normal, cancellationToken).Task;
+
+    internal Task<(string? Refusal, string? Owner)> DeclineForTestAsync(string changeId, Guid nonce, string planHash,
+        string action, string destination, CancellationToken cancellationToken) =>
+        dispatcher.InvokeAsync<(string?, string?)>(() =>
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var refusal = CheckPending(changeId, nonce, planHash, action, destination, null, out var pending);
+            if (refusal is not null)
+                return (refusal, null);
+            var owner = pending!.Window.OwnerLineForTest();
+            pending.Window.Close();
+            return (null, owner);
+        }, DispatcherPriority.Normal, cancellationToken).Task;
+
+    private string? CheckPending(string changeId, Guid nonce, string planHash, string action, string destination,
+        TestCreatedDocumentApproval? expectedCreated, out PendingReview? pending)
+    {
+        pending = _pending;
+        if (pending is null || pending.Closed.IsCompleted || pending.Cancellation.IsCancellationRequested)
+            return "No write confirmation is pending.";
+        var approval = pending.Approval;
+        return approval.TestBinding is { } binding && binding.Instance == TestApprovalTarget && binding.Nonce == nonce &&
+            approval.ChangeId == changeId && approval.PlanSha256 == planHash && approval.Action == action &&
+            MatchesDestination(approval, destination, expectedCreated)
+            ? null : "The pending review does not match the requested change, plan, action and destination.";
+    }
 
     private static bool MatchesDestination(WriteApproval approval, string destination, TestCreatedDocumentApproval? expectedCreated)
     {
@@ -59,7 +93,12 @@ internal sealed class WriteApprovalPresenter(Dispatcher dispatcher) : IWriteAppr
         try
         {
 #endif
-            window.Show();
+#if DEBUG
+            if (_pending?.Window == window && DevWriteApprovalEvidence.Requested)
+                DevWriteApprovalEvidence.ObserveShow(window);
+            else
+#endif
+                window.Show();
             var approved = await closed.Task.ConfigureAwait(true);
             cancellationToken.ThrowIfCancellationRequested();
             return approved;

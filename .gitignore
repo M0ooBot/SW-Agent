@@ -33,3 +33,6 @@ Desktop.ini
 # --- published single-file build ---
 publish/
 artifacts/
+
+# Python qualification tools
+__pycache__/

@@ -31,15 +31,18 @@ internal sealed class BridgeObservations(TimeProvider time, TimingLog log)
         get { lock (_gate) return _state; }
     }
 
-    public void UpdateState(IReadOnlyList<MonitorSession> sessions, IReadOnlyList<MonitorSlot> slots)
+    public void UpdateState(IReadOnlyList<MonitorSession> sessions, IReadOnlyList<MonitorSlot> slots,
+        IReadOnlyList<ExtensionRouteStatus>? extensionCalls = null)
     {
         lock (_gate)
         {
-            if (_state.Sessions.SequenceEqual(sessions) && _state.Slots.SequenceEqual(slots))
+            if (_state.Sessions.SequenceEqual(sessions) && _state.Slots.SequenceEqual(slots) &&
+                (_state.ExtensionCalls ?? []).SequenceEqual(extensionCalls ?? []))
                 return;
             var confirmations = slots.Select(slot => slot.CurrentWrite)
                 .OfType<MonitorWrite>().Where(write => write.Stage == "confirming").ToArray();
-            _state = _state with { Sessions = sessions, Slots = slots, PendingConfirmations = confirmations };
+            _state = _state with { Sessions = sessions, Slots = slots, PendingConfirmations = confirmations,
+                ExtensionCalls = extensionCalls is { Count: > 0 } ? extensionCalls : null };
             PublishLocked(NewEnvelope("state") with { State = _state });
         }
         Changed?.Invoke();
@@ -178,9 +181,9 @@ internal sealed class BridgeObservations(TimeProvider time, TimingLog log)
         var start = job.DispatchedAt ?? job.CreatedAt;
         var request = job.Request;
         var service = request.Service is { } attribution
-            ? new MonitorService(attribution.ClientName, attribution.StudyId, attribution.InitiatingSessionId, attribution.BridgeJobId ?? job.Id.Value)
+            ? new MonitorService(attribution.ClientName, attribution.StudyId, attribution.MonitorInitiator, attribution.BridgeJobId ?? job.Id.Value, attribution.Extension)
             : null;
-        var origin = service is null ? request.SessionId : service.InitiatingSessionId;
+        var origin = request.Service is { } submitted ? submitted.InitiatingSessionId : request.SessionId;
         var label = State.Sessions.FirstOrDefault(session => session.SessionId == origin)?.Label;
         var call = new MonitorCall(start, end, origin, label, request.Durable?.PublicTool ?? request.Tool,
             result.Error?.ToWire() ?? "ok", (long)(end - start).TotalMilliseconds, 0,

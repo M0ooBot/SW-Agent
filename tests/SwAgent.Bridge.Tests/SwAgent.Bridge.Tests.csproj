@@ -38,6 +38,12 @@
     <Compile Include="..\Shared\FakeKnowledgeFeed.cs" Link="Shared\FakeKnowledgeFeed.cs" />
   </ItemGroup>
 
+  <ItemGroup Condition="'$(Configuration)' == 'Debug'">
+    <ProjectReference Include="..\..\src\SwAgent.Shim\SwAgent.Shim.csproj" />
+    <Compile Include="..\SwAgent.EndToEnd.Tests\Support\ShimClient.cs" Link="Shim\ShimClient.cs" />
+    <Compile Include="..\SwAgent.EndToEnd.Tests\Support\TestJob.cs" Link="Shim\TestJob.cs" />
+  </ItemGroup>
+
   <!--
     The fake worker (assembly SwAgent.Host) with everything it runs with, copied to worker\ under the
     tests' output: the layout the bridge starts the real worker from (BridgeConfig.WorkerExePath).

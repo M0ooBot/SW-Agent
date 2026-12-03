@@ -257,7 +257,7 @@ internal static class PackageVerifier
     }
 
     // Step 3: one entry at a time, counting the bytes actually written.
-    private static void Extract(ZipArchive zip, string folder, VerifierLimits limits)
+    internal static void Extract(ZipArchive zip, string folder, VerifierLimits limits)
     {
         var entries = zip.Entries;
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -399,7 +399,7 @@ internal static class PackageVerifier
         CheckScripts(folder, packageJson, listed);
     }
 
-    private static HashSet<string> ExtractedFiles(string folder, int maxEntries)
+    internal static HashSet<string> ExtractedFiles(string folder, int maxEntries)
     {
         var files = new HashSet<string>(StringComparer.Ordinal);
         var directories = new Stack<(string Path, int Depth)>();

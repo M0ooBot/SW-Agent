@@ -30,7 +30,7 @@ internal static class Program
         {
             // Qualify offline updates without resolving any SolidWorks types or opening a CAD session.
             QueryEnvironment.Configure();
-            foreach (var dependency in new[] { "SwAgent.Core", "SwAgent.Kit", "SwAgent.Win32", "Microsoft.CodeAnalysis", "Microsoft.CodeAnalysis.CSharp" })
+            foreach (var dependency in new[] { "SwAgent.Core", "SwAgent.Kit", "SwAgent.Extensions", "SwAgent.Win32", "Microsoft.CodeAnalysis", "Microsoft.CodeAnalysis.CSharp" })
                 _ = System.Reflection.Assembly.Load(dependency);
             return WorkerSwitches.RuntimeProbePassed;
         }
@@ -56,6 +56,8 @@ internal static class Program
         }
 
         var dataRoot = DataRoot.ForCurrentUser(options.Instance);
+        AppDomain.CurrentDomain.UnhandledException += (_, error) =>
+            ExtensionJobRunner.RecordUnhandled(dataRoot.InflightDir, error.ExceptionObject);
         var log = new FileWorkerLog(dataRoot.LogsDir);
         log.Event("worker.start", $"pipe={options.PipeName} slot={options.Slot} instance={options.Instance ?? "-"} swPid={options.SwPid?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "-"} recovering={options.Recovering} debug={WorkerOptions.TestSwitchesAllowed}");
         if (options.TestCrashAtStart)
@@ -120,6 +122,8 @@ internal static class Program
             WriteCapabilities = options.Slot == SlotId.User
                 ? [WriteCapabilities.ClosedStep, WriteCapabilities.ClosedStepRestore, WriteCapabilities.ClosedStepRecovery,
                     AgentWriteRequest.Capability, AgentDocumentTools.Capability, AgentWriteRequest.StatePreconditionCapability,
+                    AgentWriteRequest.CreatedPartPreferencesCapability, AgentWriteRequest.CreatedPartBatchCapability,
+                    AgentWritePlan.LiveAssemblyEdit, AgentWritePlan.CreateAssemblyCapability, AgentWritePlan.FirstSaveSet,
                     WriteCapabilities.PackageStepDryRun, WriteCapabilities.PackagedStepExport, WriteCapabilities.PackagedStepImport, WriteCapabilities.PackagedNativeClosedPart,
                     WriteCapabilities.PackagedNativeFeature,
                     WriteCapabilities.ClosedStepPreferences, WriteCapabilities.NativeClosedPart,

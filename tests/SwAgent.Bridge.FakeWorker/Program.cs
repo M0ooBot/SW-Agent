@@ -146,6 +146,9 @@ internal static class Program
 
     private static int Main(string[] args)
     {
+        if (args is ["--fake-extension", var mode])
+            return FakeExtension.Run(mode);
+
         string? pipe = null;
         string? starts = null;
         int? exit = null;
@@ -342,6 +345,13 @@ internal static class Program
                         capabilities.Add(AgentDocumentTools.Capability);
                     if (_agentWriteMode is "observed-write" or "observed-drift")
                         capabilities.Add(AgentWriteRequest.StatePreconditionCapability);
+                    if (_agentWriteMode is "in-memory-edit-features" or "live-assembly-features" or "lost-batch-intent")
+                    {
+                        capabilities.Add(AgentWriteRequest.CreatedPartBatchCapability);
+                        capabilities.Add(AgentWriteRequest.CreatedPartPreferencesCapability);
+                    }
+                    if (_agentWriteMode == "live-assembly-features")
+                        capabilities.Add(AgentWritePlan.LiveAssemblyEdit);
                 }
                 capabilities.Add(WriteCapabilities.DocumentWriteInspection);
                 if (_livePartEdit)
@@ -805,15 +815,18 @@ internal static class Program
                 if (agent.NewDocument == "part")
                     return Value(run, new
                     {
-                        agentWritePlan = new AgentWritePlan(agent, AgentWritePlan.CreatePart, _revision, RequiresApproval: false,
+                        agentWritePlan = new AgentWritePlan(_agentWriteMode == "lost-batch-intent" ? agent with { Batch = null } : agent,
+                            AgentWritePlan.CreatePart, _revision, RequiresApproval: false,
                             "retain-artifacts", Source: null, Destination: null, Document: null,
                             new JsonObject { ["template"] = @"C:\ProgramData\SOLIDWORKS\templates\Part.prtdot" }).ToJson(),
                     });
+                var isAssembly = _agentWriteMode == "live-assembly-features";
                 var documentRef = agent.ExpectedState is null ? "document:" + Guid.NewGuid().ToString("N") : FakeObservedDocumentRef;
                 var agentDocument = JsonSerializer.SerializeToNode(new AgentDocumentState(documentRef,
-                    "", "Fixture", "Default", true, 4, 1, true), JsonSerializerOptions.Web)!.AsObject();
-                var agentPlan = new AgentWritePlan(agent, AgentWritePlan.LiveEdit, _revision,
-                    RequiresApproval: _agentWriteMode is "scope-drift" or "config-drift" or "observed-drift", "manual-checked-copy",
+                    "", "Fixture", "Default", true, 4, isAssembly ? 2 : 1, true), JsonSerializerOptions.Web)!.AsObject();
+                var agentPlan = new AgentWritePlan(agent, isAssembly ? AgentWritePlan.LiveAssemblyEdit : AgentWritePlan.LiveEdit, _revision,
+                    RequiresApproval: _agentWriteMode is "scope-drift" or "config-drift" or "observed-drift",
+                    isAssembly ? "manual-assembly-copy" : "manual-checked-copy",
                     Source: null, Destination: null, agentDocument,
                     new JsonObject { ["discardUnsaved"] = _agentWriteMode is "scope-drift" or "config-drift" });
                 if (agent.ExpectedState is not null)
@@ -898,14 +911,16 @@ internal static class Program
                     "The document reference is stale or unavailable on this worker."), JobTiming.Zero);
             case AgentDocumentTools.Checkpoint when _agentWriteMode == "checkpoint-wrong":
                 return Value(run, new { documentRef = "document:" + Guid.NewGuid().ToString("N"), checkpointId = "unknown" });
-            case AgentDocumentTools.CleanupPreflight when _agentWriteMode == "cleanup-wrong":
+            case AgentDocumentTools.CleanupPreflight when _agentWriteMode is "cleanup-wrong" or "assembly-cleanup-wrong":
                 var cleanupScope = AgentCleanupRequest.Parse(run.Payload);
+                var assemblyCleanup = _agentWriteMode == "assembly-cleanup-wrong";
                 var cleanupDocument = new AgentDocumentState("document:" + Guid.NewGuid().ToString("N"),
-                    "", "Fixture", "Default", true, 1, 1, true);
+                    "", "Fixture", "Default", true, 1, assemblyCleanup ? 2 : 1, true);
                 return Value(run, new { cleanupPlan = JsonSerializer.SerializeToNode(
-                    new AgentCleanupPlan(cleanupScope, new(cleanupScope.ArtifactRefs.Single(), cleanupScope.PriorChangeId, cleanupDocument)),
+                    new AgentCleanupPlan(cleanupScope, new(cleanupScope.ArtifactRefs.Single(), cleanupScope.PriorChangeId, cleanupDocument),
+                        AssemblyEditEvidence: assemblyCleanup ? new JsonObject() : null),
                     JsonSerializerOptions.Web) });
-            case AgentDocumentTools.CleanupAct when _agentWriteMode == "cleanup-wrong":
+            case AgentDocumentTools.CleanupAct when _agentWriteMode is "cleanup-wrong" or "assembly-cleanup-wrong":
                 var cleanupAct = AgentCleanupActRequest.Parse(run.Payload);
                 var cleanupBoundary = new WriteBoundaryIdentity(run.JobId, cleanupAct.ChangeId, cleanupAct.OwnerSessionId,
                     cleanupAct.Plan.Instance, Guid.ParseExact(cleanupAct.Nonce, "N"), cleanupAct.PlanHash);
@@ -916,7 +931,8 @@ internal static class Program
                         Next = WriteBoundaryStage.Verifying }, cancel).Committed)
                     return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.VerifyFailed, "Cleanup boundary refused."), JobTiming.Zero);
                 return Value(run, new { stage = "verified", changeId = cleanupAct.ChangeId, planHash = cleanupAct.PlanHash,
-                    route = cleanupAct.Plan.Route, recoveryGuarantee = cleanupAct.Plan.RecoveryGuarantee, artifacts = Array.Empty<object>() });
+                    route = cleanupAct.Plan.Route, recoveryGuarantee = cleanupAct.Plan.RecoveryGuarantee,
+                    computeMs = run.Deadlines.ComputeMs, artifacts = Array.Empty<object>() });
             case WritePreflightRequest.Tool:
                 var scope = WritePreflightRequest.Parse(run.Payload);
                 if (scope.OutputFolder.EndsWith("output-slow", StringComparison.Ordinal))
@@ -1064,12 +1080,13 @@ internal static class Program
         var root = Path.Combine(_agentBackups!, act.ChangeId);
         var prior = act.Plan.Document!.Deserialize<AgentDocumentState>(JsonSerializerOptions.Web)!;
         var firstSave = act.Plan.Route == AgentWritePlan.FirstSave;
-        var liveEdit = act.Plan.Route == AgentWritePlan.LiveEdit;
+        var assembly = act.Plan.Route == AgentWritePlan.LiveAssemblyEdit;
+        var liveEdit = assembly || act.Plan.Route == AgentWritePlan.LiveEdit;
         var current = prior with { Path = act.Plan.Destination ?? prior.Path, Dirty = liveEdit };
         var id = "checkpoint-" + Guid.NewGuid().ToString("N");
         var checkpointFolder = Directory.CreateDirectory(Path.Combine(root, id)).FullName;
-        var checkpoint = new AgentDocumentCheckpoint(id, prior, "manual-recovery-from-checked-copy",
-            Path.Combine(checkpointFolder, Path.ChangeExtension(id, NativeExtension)),
+        var checkpoint = new AgentDocumentCheckpoint(id, prior, assembly ? "manual-assembly-copy" : "manual-recovery-from-checked-copy",
+            Path.Combine(checkpointFolder, Path.ChangeExtension(id, assembly ? ".sldasm" : NativeExtension)),
             new string('a', 64), new string('b', 64), null, ["fixture verified"], []);
         File.WriteAllText(Path.Combine(checkpointFolder, "checkpoint.json"), JsonSerializer.Serialize(checkpoint, JsonSerializerOptions.Web));
         fields["checkpoint"] = JsonSerializer.SerializeToNode(checkpoint, JsonSerializerOptions.Web);
@@ -1077,6 +1094,14 @@ internal static class Program
         fields["document"] = JsonSerializer.SerializeToNode(current, JsonSerializerOptions.Web);
         fields["verification"] = new JsonObject { ["bystandersPreserved"] = true };
         var verification = fields["verification"]!.AsObject();
+        if (assembly)
+        {
+            fields["created"] = new JsonObject();
+            fields["removed"] = new JsonObject();
+            fields["changed"] = new JsonObject();
+            fields["moved"] = new JsonArray();
+            fields["returned"] = new JsonArray();
+        }
         if (liveEdit)
         {
             verification["savedFilesPreserved"] = true;

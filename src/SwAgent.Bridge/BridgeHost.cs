@@ -1,5 +1,7 @@
 using System.Globalization;
 using System.IO;
+using System.Net.Http;
+using System.Text.Json;
 using SwAgent.Bridge.Jobs;
 using SwAgent.Bridge.Knowledge;
 using SwAgent.Bridge.Mcp;
@@ -10,6 +12,7 @@ using SwAgent.Bridge.Tools;
 using SwAgent.Bridge.Watchdog;
 using SwAgent.Bridge.Worker;
 using SwAgent.Core;
+using SwAgent.Core.Errors;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Jobs;
 using SwAgent.Core.Journal;
@@ -47,6 +50,10 @@ internal sealed class BridgeHost : IAsyncDisposable
     private readonly AgentPipeServer _pipeServer;
     private readonly CancellationTokenSource _stop = new();
     private readonly DataRoot _dataRoot;
+    private readonly ExtensionLifecycle _extensions;
+    private readonly ClientJobLedger _serviceLedger;
+    private readonly ExtensionCatalog _extensionCatalog;
+    private readonly Lock _toolsJsonGate = new();
     private readonly TimeProvider _time;
     private readonly InstanceSlot? _externalStudySlot;
     private Task? _pipeTask;
@@ -110,16 +117,47 @@ internal sealed class BridgeHost : IAsyncDisposable
         _monitorFlags = new MonitorFlags(monitorSettings);
         Changes = new ChangeHistory(_dataRoot.ChangesDir, config.Time, cut);
         StudyChanges = new ChangeHistory(_dataRoot.StudyChangesDir, config.Time, cut);
-        var serviceLedger = new ClientJobLedger(_dataRoot.ClientJobsDir, _log, Changes, StudyChanges, config.Time)
+        _serviceLedger = new ClientJobLedger(_dataRoot.ClientJobsDir, _log, Changes, StudyChanges, config.Time)
         { UpdateAdmission = _updateAdmission };
-        StudyVariants = new StudyVariantAdmission(StudyChanges, Changes, serviceLedger, config.StudyExecutor ?? (Study is { } lifecycle ? lifecycle.RunAsync : null),
+        StudyVariants = new StudyVariantAdmission(StudyChanges, Changes, _serviceLedger, config.StudyExecutor ?? (Study is { } lifecycle ? lifecycle.RunAsync : null),
             _dataRoot, _log, config.Time, config.IsRunning) { UpdateAdmission = _updateAdmission };
         Writes = new WriteAdmission(Changes, Slots.User, _log, config.Time, _dataRoot.BackupsDir,
             config.WriteApprovalPresenter, config.IsRunning, config.WriteApprovalTimeout, config.OpenStepProbeTarget)
         { UpdateAdmission = _updateAdmission };
+        Grants = new ServiceGrants(config.Time) { DeveloperEnabled = Settings.DeveloperExtensions };
+        var extensionAuthority = new ExtensionServiceAuthority(Grants);
+        Router = new ExtensionRouter(_dataRoot.Root, config.PipeName, Grants, extensionAuthority, cut, config.Drives, _log,
+            config.Time, config.Dispatcher.InlineWindow, config.BridgeElevated, config.CurrentExtensionApi);
+        Router.Notice += notice => Notice?.Invoke(notice);
+        Sessions.Expired += Grants.RevokeSession;
         Sessions.Expired += Writes.SessionExpired;
         Supervisor.CommitWriteBoundary = Writes.CommitBoundary;
         Supervisor.Changed += Writes.WorkerChanged;
+        ExtensionManagement = new ExtensionManagement(_dataRoot.Root, RecycleForExtensionChangeAsync, config.ExtensionFeed, config.CurrentExtensionApi)
+        {
+            WaitForJobsIdle = WaitForExtensionJobsIdleAsync,
+            WaitForFrontendIdle = Router.WaitForIdleAsync,
+            AcquireFrontendMutation = Router.AcquireMutationAsync,
+            StopFrontend = Router.StopObsoleteAsync,
+        };
+        try { ExtensionManagement.RecheckCompatibility(); }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or JsonException)
+        {
+            _log.Event("extension.compatibilityCheckFailed", error.Message);
+        }
+        try { ExtensionManagement.CleanAbandonedPackages(); }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or JsonException)
+        {
+            _log.Event("extension.packageCleanupFailed", error.Message);
+        }
+        _extensionCatalog = new ExtensionCatalog(_dataRoot.Root, Router, _log, config.Time, config.Drives, config.CurrentExtensionApi);
+        ExtensionManagement.Changed += _extensionCatalog.Refresh;
+        _extensionCatalog.CatalogChanged += WriteToolsJson;
+        _extensions = new ExtensionLifecycle(_dataRoot.Root, Grants, Supervisor, _log, config.CurrentExtensionApi);
+        UserSlot.Scheduler.BeforeDispatch = _extensions.BeforeDispatch;
+        Supervisor.RunDispatching = _extensions.RecordDispatch;
+        UserSlot.Scheduler.WorkerLost += RecordExtensionWorkerLoss;
+        UserSlot.Scheduler.WorkerCompleted += RecordExtensionResult;
         var dispatcher = new ToolDispatcher(new DispatcherServices(
             config.Catalog,
             Slots,
@@ -133,9 +171,16 @@ internal sealed class BridgeHost : IAsyncDisposable
             config.Dispatcher)
         {
             Changes = Changes,
+            ServiceJobs = _serviceLedger,
             StudyChanges = StudyChanges,
             StudyStatus = () => StudyVariants.Status,
             Writes = Writes,
+            Grants = Grants,
+            ExtensionDataRoot = _dataRoot.Root,
+            CurrentExtensionApi = config.CurrentExtensionApi,
+            ExtensionLifecycle = _extensions,
+            ExtensionRouter = Router,
+            ExtensionCatalog = _extensionCatalog,
             Sessions = () => Sessions.ConnectedAgents,
             BridgeElevated = config.BridgeElevated,
             Observations = Observations,
@@ -143,14 +188,15 @@ internal sealed class BridgeHost : IAsyncDisposable
             Time = config.Time,
             KnowledgeState = () => Knowledge.Status,
         });
-        var mcp = new McpSessionHost(config.Catalog, dispatcher, versions.Bridge);
-        var serviceClients = new ServicePipeSession(serviceLedger, UserSlot.Scheduler, Changes, Writes, StudyVariants, cut, _log,
-            static () => { }, Observations, config.Time, _updateAdmission);
+        var mcp = new McpSessionHost(config.Catalog, dispatcher, versions.Bridge, Grants, _extensionCatalog);
+        var serviceClients = new ServicePipeSession(_serviceLedger, UserSlot.Scheduler, Changes, Writes, StudyVariants, cut, _log,
+            static () => { }, Observations, config.Time, _updateAdmission, dispatcher, Grants, _dataRoot.Root, extensionAuthority, config.CurrentExtensionApi);
 
         // status.json follows the user slot, its running job and the sessions (SPEC/02 §12.2).
         _status = new StatusFile(_dataRoot.StatusJsonPath, StatusView, _log, config.Time);
         _flagWatch = new MonitorFlagWatch(Observations, monitorSettings, _dataRoot, config.Time);
         Observations.Changed += _status.Changed;
+        Router.ActiveCallsChanged += ObserveChanged;
         Changes.StatusChanged += ObserveChanged;
         StudyChanges.StatusChanged += ObserveChanged;
         StudyVariants.StatusChanged += ObserveChanged;
@@ -218,6 +264,78 @@ internal sealed class BridgeHost : IAsyncDisposable
 
     /// <summary>The agent sessions, connected and in their grace.</summary>
     public SessionRegistry Sessions { get; }
+
+    internal ServiceGrants Grants { get; }
+    internal ExtensionRouter Router { get; }
+
+    internal ExtensionManagement ExtensionManagement { get; }
+
+    private async Task WaitForExtensionJobsIdleAsync(string id, CancellationToken cancellationToken)
+    {
+        while (UserSlot.Scheduler.HasExtensionWork(id) ||
+               Changes.Active()?.Extension is { } extension && extension.GetProperty("id").GetString() == id)
+            await Task.Delay(TimeSpan.FromMilliseconds(100), cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task RecycleForExtensionChangeAsync(string id, CancellationToken cancellationToken)
+    {
+        if (!_extensions.HasPreparedLibrary(id))
+            return;
+        var reason = await Supervisor.RecycleAsync($"extension configuration changed for {id}").WaitAsync(cancellationToken).ConfigureAwait(false);
+        if (reason is not null && Supervisor.Snapshot().WorkerGeneration is not null)
+            throw new IOException($"The worker could not recycle for extension '{id}'. {reason}");
+    }
+
+    internal bool SetDeveloperExtensions(bool enabled)
+    {
+        if (!Settings.SetDeveloperExtensions(enabled))
+            return false;
+        Grants.DeveloperEnabled = enabled;
+        _extensions.DeveloperChanged(enabled);
+        return true;
+    }
+
+    private void RecordExtensionWorkerLoss(WorkerEnd end, Job? job, bool executing)
+    {
+        try
+        {
+            var attribution = end.Pid is { } pid && end.Kind == WorkerEndKind.Exited
+                ? ExtensionFaults.ReadWorkerFault(_dataRoot.Root, pid) : null;
+            if (end.SolidWorksExited && job is not null && JobResults.Extension(job) is { } active)
+            {
+                if (ExtensionFaults.Record(_dataRoot.Root, active.GetProperty("id").GetString()!,
+                    DateTimeOffset.UtcNow, solidWorks: true) is { } swNotice)
+                    Notice?.Invoke(swNotice);
+                return;
+            }
+            if (attribution is null && executing && (end.IsStackOverflow || end.Kind == WorkerEndKind.DeadlineKill) &&
+                job is not null && JobResults.Extension(job) is { } extension)
+                attribution = extension.GetProperty("id").GetString();
+            if (attribution is not null &&
+                ExtensionFaults.Record(_dataRoot.Root, attribution, DateTimeOffset.UtcNow, solidWorks: false) is { } notice)
+                Notice?.Invoke(notice);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        {
+            _log.Event("extension.fault.notRecorded", error.Message);
+        }
+    }
+
+    private void RecordExtensionResult(Job job)
+    {
+        if (job.Result?.Error is not (ErrorCode.SwLost or ErrorCode.SwFaulted) || JobResults.Extension(job) is not { } extension)
+            return;
+        try
+        {
+            if (ExtensionFaults.Record(_dataRoot.Root, extension.GetProperty("id").GetString()!,
+                DateTimeOffset.UtcNow, solidWorks: true) is { } notice)
+                Notice?.Invoke(notice);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        {
+            _log.Event("extension.fault.notRecorded", error.Message);
+        }
+    }
 
     internal BridgeObservations Observations { get; }
 
@@ -422,6 +540,7 @@ internal sealed class BridgeHost : IAsyncDisposable
         Writes.StopWaiting();
         _log.Event("bridge.stop");
         await _stop.CancelAsync().ConfigureAwait(false);
+        await Router.DisposeAsync().ConfigureAwait(false);
         if (_pipeTask is { } pipe)
         {
             try
@@ -437,6 +556,11 @@ internal sealed class BridgeHost : IAsyncDisposable
             await study.DisposeAsync().ConfigureAwait(false);
         await StudyVariants.DisposeAsync().ConfigureAwait(false);
         await Task.WhenAll(Slots.All.Select(slot => slot.Supervisor.StopAsync())).ConfigureAwait(false);
+        // The ledger persists outcomes after the scheduler and any write transaction finish reporting.
+        // Release deferred admissions and queued work while the scheduler can still process cancellation.
+        var serviceOutcomes = _serviceLedger.StopDelegatedAsync();
+        await Writes.DrainAsync().ConfigureAwait(false);
+        await serviceOutcomes.ConfigureAwait(false);
         if (Slots.All.Any(slot => slot.Supervisor.KilledAtStop))
             QuitReport.WriteIfNeeded(_dataRoot, _log, _time);
         await Knowledge.StopAsync().ConfigureAwait(false); // its operation under way is cancelled and waited for (10 s)
@@ -446,12 +570,14 @@ internal sealed class BridgeHost : IAsyncDisposable
     /// <inheritdoc/>
     public async ValueTask DisposeAsync()
     {
-        await StopAsync().ConfigureAwait(false);
+        try { await StopAsync().ConfigureAwait(false); }
+        finally { Writes.Dispose(); }
         Supervisor.Changed -= _status.Changed;
         UserSlot.Scheduler.Changed -= _status.Changed;
         Sessions.Changed -= _status.Changed;
         Knowledge.Changed -= _status.Changed;
         Observations.Changed -= _status.Changed;
+        Router.ActiveCallsChanged -= ObserveChanged;
         Changes.StatusChanged -= ObserveChanged;
         StudyChanges.StatusChanged -= ObserveChanged;
         StudyVariants.StatusChanged -= ObserveChanged;
@@ -469,6 +595,11 @@ internal sealed class BridgeHost : IAsyncDisposable
         Sessions.Changed -= ObserveChanged;
         Sessions.Expired -= Observations.RetireSession;
         _status.Dispose();
+        ExtensionManagement.Changed -= _extensionCatalog.Refresh;
+        _extensionCatalog.CatalogChanged -= WriteToolsJson;
+        _extensionCatalog.Dispose();
+        Supervisor.RunDispatching = null;
+        _extensions.Dispose();
         await Knowledge.DisposeAsync().ConfigureAwait(false);
         await Slots.DisposeAsync().ConfigureAwait(false);
         await Writes.DrainAsync().ConfigureAwait(false);
@@ -487,8 +618,28 @@ internal sealed class BridgeHost : IAsyncDisposable
     private TestCommands NewTestCommands(IWriteApprovalPresenter? presenter)
     {
         var commands = new TestCommands();
+        commands.Add("developer-extensions", (args, _) => Task.FromResult(args is [var value] &&
+            bool.TryParse(value, out var enabled)
+                ? (SetDeveloperExtensions(enabled) ? TestCommandOutcome.Ok() : TestCommandOutcome.Fail("could not write developer extension settings"))
+                : TestCommandOutcome.Fail("developer-extensions takes true or false")));
         if (presenter is Tray.WriteApprovalPresenter { TestApprovalTarget: not null } approvals)
+        {
             commands.Add("approve-write", (args, cancel) => DevWriteApprovalCommand.RunAsync(approvals, args, cancel));
+            commands.Add("decline-write", (args, cancel) => DevWriteApprovalCommand.RunAsync(approvals, args, cancel, decline: true));
+            if (Tray.DevWriteApprovalEvidence.Requested)
+                commands.Add("inspect-write", (args, cancel) => DevWriteApprovalCommand.RunAsync(approvals, args, cancel, inspect: true));
+            commands.Add("inject-service-grant", (args, _) =>
+            {
+                if (args is not [var sessionLabel, var service])
+                    return Task.FromResult(TestCommandOutcome.Fail("inject-service-grant takes the session label and service name"));
+                var session = Sessions.Snapshot().SingleOrDefault(item => AgentSession.SessionRef(item.SessionId) == sessionLabel &&
+                    item.Role == ClientRole.Agent && item.DisconnectedAt is null);
+                var token = session is null ? null : Grants.InjectForTest(new AgentSession(session.SessionId, CallerInfo.Windows,
+                    session.Client, session.ClientName), service);
+                return Task.FromResult(token is null ? TestCommandOutcome.Fail("No unique fixture connection and active session matched.") :
+                    TestCommandOutcome.Answer(token));
+            });
+        }
         commands.Add("quit-by-user", (args, _) => Task.FromResult(args.Count == 0
             ? TestCommandOutcome.Ok(after: QuitByUser)
             : TestCommandOutcome.Fail("quit-by-user takes no arguments")));
@@ -692,7 +843,7 @@ internal sealed class BridgeHost : IAsyncDisposable
             .OrderBy(info => info.SessionId, StringComparer.Ordinal).Select(info => new MonitorSession(info.SessionId,
                 info.Label, info.ClientName, info.Caller, info.Distro, info.ConnectedAt, info.DisconnectedAt)).ToArray();
         Observations.UpdateState(sessions, [Slot(UserSlot, SlotId.User, Changes.SlotStatus),
-            Slot(Study?.ActiveSlot ?? _externalStudySlot, SlotId.Study, StudyVariants.Status)]);
+            Slot(Study?.ActiveSlot ?? _externalStudySlot, SlotId.Study, StudyVariants.Status)], Router.ActiveCalls());
 
         MonitorSlot Slot(InstanceSlot? slot, SlotId id, HeldWrite? held)
         {
@@ -700,7 +851,7 @@ internal sealed class BridgeHost : IAsyncDisposable
             if (slot?.Scheduler.Running is { } job)
             {
                 var service = ObserveService(job.Request.Service, job.Id.Value);
-                var session = service is null ? job.Request.SessionId : service.InitiatingSessionId;
+                var session = job.Request.Service is { } origin ? origin.InitiatingSessionId : job.Request.SessionId;
                 activity = new MonitorActivity(service?.JobId ?? job.Request.Durable?.ChangeId ?? job.Id.Value,
                     job.Request.Durable?.PublicTool ?? job.Request.Tool, job.Stage.ToWire(),
                     job.DispatchedAt ?? job.CreatedAt, session, sessions.FirstOrDefault(s => s.SessionId == session)?.Label, service,
@@ -708,7 +859,7 @@ internal sealed class BridgeHost : IAsyncDisposable
             }
             var writeService = ObserveService(held?.Service);
             var write = held is null ? null : new MonitorWrite(held.ChangeId,
-                writeService is null ? held.Session : writeService.InitiatingSessionId,
+                held.Service is { } owner ? owner.InitiatingSessionId : held.Session,
                 held.Agent, held.Stage, held.Stage == "confirming" ? held.StageSince ?? held.Since : held.Since, id.Value, writeService);
             var state = slot?.Supervisor.Snapshot().State.ToWire() ?? (held is null ? "offline" : "starting");
             return new MonitorSlot(id.Value, state, activity, write);
@@ -716,7 +867,7 @@ internal sealed class BridgeHost : IAsyncDisposable
     }
 
     private static MonitorService? ObserveService(ServiceJobAttribution? attribution, string? jobId = null) => attribution is null ? null :
-        new MonitorService(attribution.ClientName, attribution.StudyId, attribution.InitiatingSessionId, attribution.BridgeJobId ?? jobId);
+        new MonitorService(attribution.ClientName, attribution.StudyId, attribution.MonitorInitiator, attribution.BridgeJobId ?? jobId, attribution.Extension);
 
     private StatusView StatusView()
     {
@@ -743,7 +894,8 @@ internal sealed class BridgeHost : IAsyncDisposable
     {
         try
         {
-            ToolsJson.Write(_dataRoot.ToolsJsonPath, Versions.Bridge, _time.GetUtcNow());
+            lock (_toolsJsonGate)
+                ToolsJson.Write(_dataRoot.ToolsJsonPath, Versions.Bridge, _time.GetUtcNow(), _extensionCatalog.OfflineTools);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -812,6 +964,10 @@ internal sealed record BridgeConfig(
 {
     /// <summary>The worker's file name.</summary>
     public const string WorkerFileName = "SwAgent.Host.exe";
+
+    public int CurrentExtensionApi { get; init; } = ExtensionJobs.CurrentExtensionApi;
+
+    internal HttpClient? ExtensionFeed { get; init; }
 
     public TimeSpan? SessionGrace { get; init; }
 

@@ -36,6 +36,11 @@ public static class StepRevisionQualification
     private const string LiveEvidence = "docs/spikes/phaseE-live-part-write.md";
     private const string FirstSaveEvidence = "docs/spikes/phaseE-untitled-first-save.md";
     private const string CreatedEvidence = "docs/spikes/phaseE-created-part.md";
+    private const string X34CreationEvidence = "SPEC/09-extensions.md#windows-evidence-for-x34-isolated-part-creation";
+    private const string X34DeadlineEvidence = "docs/spikes/phaseE-created-part-preferences.md";
+    private const string SaveSetEvidence = "docs/spikes/09-assembly-edits.md#installed-multi-file-first-save";
+    private const string AssemblyCreationEvidence = "docs/spikes/09-assembly-edits.md#installed-x31-assembly-creation-and-cleanup";
+    private const string AssemblyEditEvidence = "docs/spikes/09-assembly-edits.md#installed-x32-qualification";
     private const string CaptureEvidence = "docs/spikes/phaseE-study-capture.md";
     private const string PackageEvidence = "docs/spikes/phaseE-packaged-writes.md";
     private const string PackagePortsEvidence = "docs/spikes/phaseE-package-ports.md";
@@ -92,9 +97,33 @@ public static class StepRevisionQualification
             [AgentWritePlan.ClosedEdit] = OpenFile(Evidence(Sp0, AgentEvidence)),
             [AgentWritePlan.Export] = OpenFile(Evidence(Sp0, AgentEvidence, "c_01M85SHAAECVA3ZR1YAEA4NY4Q")),
             [AgentWritePlan.LiveEdit] = AgentOpen(),
+            [AgentWritePlan.LiveAssemblyEdit] = new(true,
+                [Evidence(Sp5, AssemblyEditEvidence, "c_01M8R98HQ0V0NZ5JMZV80DV6FV",
+                    "c_01M8R9AKTK33DAXPR6MR4BDHTE", "c_01M8R9HB5SKKR18M87X032NP20",
+                    "c_01M8RBVE1K6AREGBXH95E46X8D", "c_01M8RAHDT7B149HK5A2M29KQ90"),
+                 Evidence(Sp11, AssemblyEditEvidence, "c_01M8R9REXZCYYXDB039A9JGQJ7",
+                    "c_01M8R9TK8BGXHHYVHKYVE108YF", "c_01M8RA09148QKZ6CXW8DSGDEDH",
+                    "c_01M8RF0B6E5SW5SSJKQ9N22ERT", "c_01M8RD3VW7S08ZDMKWYDB37J6Y")], []),
             [AgentWritePlan.LiveSave] = AgentOpen(),
             [AgentWritePlan.FirstSave] = AgentOpen("c_01M85SGDJDK27VVWA3MBKJHA7Z"),
-            [AgentWritePlan.CreatePart] = AgentOpen(),
+            [AgentWritePlan.FirstSaveSet] = new(true,
+                [Evidence(Sp5, SaveSetEvidence, "c_01M8R5YM3B5S4HKDJDXV8F8KTW", "c_01M8R5ZJMDWMN2PQ8JQK218MFR",
+                    "c_01M8R609B6YQ3NPCVZYAKMTVRH", "c_01M8R60MG564Q06860PW8ZN0GV"),
+                 Evidence(Sp11, SaveSetEvidence, "c_01M8R6CNHHTV1EEZP82CT9F26Y", "c_01M8R6DJB27KE2R1GW537M9F7S",
+                    "c_01M8R6E49WW1CKAWBPKFZFDBS7", "c_01M8R6EECDDSK8XFQYTMFEQD9D")], []),
+            [AgentWritePlan.CreatePart] = new(true,
+                [Evidence(Sp0, AgentEvidence),
+                 Evidence(Sp0, X34DeadlineEvidence),
+                 Evidence(Sp5, X34DeadlineEvidence),
+                 Evidence(Sp5, X34CreationEvidence, "c_01M8QV228GM3817EYH8Y6FB39S", "c_01M8QV2V62R3C68CQEETYFHR0D",
+                    "c_01M8RV650B37DKN4SDT6NDB6TP", "c_01M8RV6HMAMADAF1BTGA28AB7W"),
+                 Evidence(Sp11, X34CreationEvidence, "c_01M8QV66DQZFTZXKSW1EY7SKB7", "c_01M8QV6RSMXVQW5FXEDCY942R6",
+                    "c_01M8RV2RH0WD595EX7EP2E1ES5", "c_01M8RV330V4J7J7E6PYANJBQEF")], []),
+            [AgentWritePlan.CreateAssembly] = new(true,
+                [Evidence(Sp5, AssemblyCreationEvidence, "c_01M8R4HMVQ2Y9GD6RS0RKE50KM",
+                    "c_01M8R4J7F852GRA4ET0BQ9KHWJ", "c_01M8R4JPXZHVAG86FF6ST5M9NP"),
+                 Evidence(Sp11, AssemblyCreationEvidence, "c_01M8R4SRQ4ZFS9Q70H4K1Q743T",
+                    "c_01M8R4T6ZWV8T2F66ZNFT3JXKN", "c_01M8R4VS90V6KKWYBSJ8SHST9P")], []),
             [AgentFileRestore] = OpenFile(Evidence(Sp0, StepEvidence, "c_01M7X2W1ZAYDTQW5YCZC6XNM4B")),
             [AgentFileRecovery] = OpenFile(Evidence(Sp0, StepEvidence, "c_01M7X7WBM8NDHFVZ2TRK6SGFN9")),
         });
@@ -154,7 +183,7 @@ public static class StepRevisionQualification
     public static RevisionDisclosure Describe(string? revision, string capability, bool serviceOpenStep = false)
     {
         var policy = Rows[EffectiveCapability(capability, serviceOpenStep)];
-        var verified = policy.Verified.Select(item => item.Revision).ToArray();
+        var verified = policy.Verified.Select(item => item.Revision).Distinct(StringComparer.Ordinal).ToArray();
         var state = !AllowsCapability(revision, capability, serviceOpenStep) ? "unavailable" :
             !policy.RequiresAttachment ? "revision-independent" :
             verified.Contains(revision, StringComparer.Ordinal) ? "verified" : "unverified-revision";
