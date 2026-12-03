@@ -13,9 +13,9 @@ The pinned Gear Generator Session A driver reproduced [issue #22](https://github
 
 The private test started with zero open documents. The original driver built and independently described three distinct visible owned untitled parts. One WPF review approved their ordered native destinations with overwrite disabled. Its plan SHA-256 was `803f7553a93b199c71eafc3c98c94c4fc20f3abe590a38671f97ec73d9812aa5` and matched the terminal owner readback.
 
-| Planned file | Originating change | Independent native readback |
+| Planned file | Originating change | Independent live-document readback |
 | --- | --- | --- |
-| `Layout.sldprt` | `c_01M8YSYQS4TPX4RR6WXF526R0A` | Saved and independently verified under its native path. Clean and visible. |
+| `Layout.sldprt` | `c_01M8YSYQS4TPX4RR6WXF526R0A` | The worker verified the reopened file. The later live read found Layout clean and visible at its saved path. |
 | `P.sldprt` | `c_01M8YSZ16DTSAY90J3MWZD3S11` | Unsaved, visible and still untitled under the same document reference. |
 | `W.sldprt` | `c_01M8YSZY4F6781AMSF7XPWZF9P` | Unsaved, visible and still untitled under the same document reference. |
 
