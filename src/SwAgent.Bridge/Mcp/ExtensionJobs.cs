@@ -106,7 +106,7 @@ internal static class ExtensionJobs
             if (manifest.Frontend.Service != service || !development && authenticatedExtensionId != id)
                 throw new ArgumentException($"Only the authorized service for extension '{id}' can submit its jobs.");
             var entries = manifest.Worker.Entries;
-            if (entries.Any(entry => !ValidEntry(entry)) ||
+            if (entries.Any(entry => !ExtensionCompatibility.ValidEntry(entry)) ||
                 entries.Select(entry => entry.Name).Distinct(StringComparer.Ordinal).Count() != entries.Length ||
                 manifest.Worker.Assembly is not { } assembly || !assembly.StartsWith("worker/", StringComparison.Ordinal) ||
                 !ExtensionInvocation.ValidWorkerPath(assembly["worker/".Length..]))
