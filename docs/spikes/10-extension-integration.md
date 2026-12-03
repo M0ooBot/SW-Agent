@@ -89,10 +89,45 @@ The X3.3 fixture used ordinary component parts. This build still disclosed `unve
 | Partial outcome | `c_01M8V4GRRXAPRWVQ605WTM3ZTG` |
 | Explicit overwrite | `c_01M8V4H2Q384G6RHS3YB1MG82X` |
 
+### 2024 SP5 replay
+
+X3.1 created a two-component assembly with one healthy mate from the exact saved X3.3 inputs. It preserved dirty bystanders, reconciled failures before and after insertion, and verified an empty final inventory. X3.2 passed the pilot, all 15 standard matrix cases, the whole-restore case, and four staged occurrence cases. The staged cases covered suppressed and lightweight occurrences, a dirty virtual child, and a saved virtual child in a separate native family. Each passing case verified its saved files and gracefully closed its exact disposable generation.
+
+The live assembly pilot verified edits with and without the dimension preference, refused duplicate declarations, and proved cleanup after worker replacement. The settings interruption restored the seeded prompt and cleared the command flag. The fixture driver then restored the original prompt setting. The initial assembly launcher watched the prior SP0 evidence root and was stopped through its fixture's normal release marker. During a later run, the external 50-minute guard stopped the in-progress scope-throws fixture. A fresh family and a longer outer guard let that case and all remaining cases finish. The installed product deadlines were unchanged.
+
+X3.3 used the verified 32.5.0 first-save-set route. The independent reopen began with an empty inventory and resolved both saved children. The runner also verified declined and cross-session refusals, the partial receipt after a deliberate script failure, occupied-path refusal, and explicit overwrite with original backup.
+
+| Operation | Change ID |
+| --- | --- |
+| X3.1 assembly creation and cleanup | `c_01M8YHJ8BBN63W4JYMP5P1462Z`, `c_01M8YHJW00WG48Q7G9GQ4SZTHG` |
+| X3.1 failure before and after insertion | `c_01M8YHK4E7172T7PW4JP1F700Y`, `c_01M8YHKVQBJ1V39YD385TKZ8MP` |
+| X3.2 recycled-worker cleanup | `c_01M8YJ59M5NXE3D0RA91NC3AA6` |
+| X3.2 live assembly settings edit and interruption | `c_01M8YJAM5KE1SM5H7T3RAQASS5`, `c_01M8YJBRG3JYP2C40YTCBRWP05` |
+| X3.3 two-part and assembly saves | `c_01M8YHD9CZKEYZQ510X3YE3QE2`, `c_01M8YHEE72DG9XE8N1Q3YAAPVR` |
+| X3.3 partial outcome and overwrite | `c_01M8YHFATDNJG35WKH96NPVYNT`, `c_01M8YHFQPQRZGP6M0HJWC63HT3` |
+
+The paths are relative to `C:\SwAgentBuild\spec10-2024`. The summary links each passing case to its raw receipt and native exit journal with SHA-256 digests. The raw receipts carry the change and job IDs.
+
+| Receipt | SHA-256 |
+| --- | --- |
+| `x3/create-8d6546a1df07/assembly-create/assembly-create.json` | `7619fca68fa0ee32729d214404f466b9baff35109db4a4c9a2ec2d0f2ca1fb15` |
+| `x3/matrix-4f9d5e0049f7/matrix/pilot.json` | `f89d7e723cad94a4cc7633582f11221caeedbd8a4f430499dbab601518ea4974` |
+| `x3/saveset-5b88b07e3d55/save-set/save-set.json` | `82e782710e6c96e3cfe86ae95df49f258ffa88dff01eb8c6759a5d6b0e1dea25` |
+| `assembly-summary.json` | `fc19d07135976f601ac9bd5a14ac7eaf5c420552d403b77a448276745e813702` |
+
 ## Extensions and Windows suites
 
 - **X4 and X7.** On an unswitched private desktop, 52 targeted Windows tests passed using real WPF windows and a fake worker. The tests exercised install, enable, disable, declined and accepted updates, rollback, removal with data preserved, and attribution in approval, monitor and history views. The reviewer checked 12 extension-specific renders at 96 and 144 DPI. The run directory is `x4-x7-private-wpf-final`.
 - **X5.** Two installed shims called the verified Echo package concurrently. The front end completed a 40.02 s wait, acknowledged cancellation, timed out at 60.14 s on the timeout request and served another call from the same process. The receipt is `x5-installed-echo.json` (SHA-256 `41a396a3f5e72ca4620ec013afa06cd5253a976469f5c5bb8e602cedc634b84c`).
+- **X5 front-end loss during a native job.** The installed Echo fixture's front end was terminated after the pinned worker entered the routed native read. On both revisions the routed call returned `extension_unavailable` while the native job was still `acting`. The read then completed with the expected native revision and dependency. A fresh front end handled the next call and returned 37. The owner recovered the same value and job hash after bridge restart, and an independent session could neither list nor read the job. Both private cohorts exited with the input desktop still on Default. The focused routing and observation suites passed 25 tests, including five actual exits disabling the package before a sixth launch. The log is `x5-routing-observation-tests-verified.log` (SHA-256 `c46a7e7ef20bf73f8a9a8b87a251fbdc1aed5ac1af7bc30b3d79891d101f03d2`).
+
+| Revision | Approved first save | Surviving native job | Receipt under `C:\SwAgentSpikes` | SHA-256 |
+| --- | --- | --- | --- | --- |
+| 32.5.0 | `c_01M8YPGMHKHSS7F1PG8JS78PQX` | `j_01M8YPHJ8R8M5JQ098MT6B0DFR` | `spec10x7-ac845fa34a/x7.json` | `93586021b078b1887e315d2ecb849cf102b029affde1248c96f63736aee2d8b5` |
+| 34.0.0 | `c_01M8YPKP28K83XDCRK7CP3KHMF` | `j_01M8YPMF8CAMWX65G0AG157NFR` | `spec10x7-186c6a1e16/x7.json` | `0d6604f18ba59b125d04e172ab4dbb502334af344bf5731a86f51c7f0b5227df` |
+
+The corresponding `isolation-Live.json` teardown hashes are `daabcaf3c0abe47a4e8041fc97c2f3f9cdcdd78de93a9543c90b5aeec3598d51` for 32.5.0 and `75700422bfeef9693ca04c4aea5f4ec37d26713b91623a0761abc39086159d7f` for 34.0.0.
+
 - **X6.** Scripted native Windows and WSL shims passed session isolation, fallback routing and a direct call to a 32-character tool name against 12 fixtures. The transcripts are in `x6-wire-windows-native` and `x6-wire-wsl`. A separate WSL installed-shim run passed `reconnect`, `no_bridge`, `none_enabled` and `disable_while_open`. Disabling Echo preserved all 19 shared tools. The wire evidence is in `x6-lifecycle-wsl-verified`. These four cases ran at the shim level.
 - **X6 real clients.** The discovery prompt passed in three fresh sessions each on native Windows Codex 0.171.0-alpha.13.2, native WSL Codex 0.161.0, and WSL Claude Code (2.1.334 and 2.1.335). Codex used `extension_call`. Claude used `echo_add` directly. Native Windows Codex and WSL Claude 2.1.335 also called the 32-character name directly with twelve fixtures enabled. The installed WSL Codex 0.161.0 rejected the experimental refresh flag. A temporary copy of the official 0.172.0 Linux package, verified against the registry SHA-512, called the 32-character tool directly and got 5 with front-end receipt `8dcb273c9a0545c78b787e679ca17242`. The first attempt extracted only the main executable and lacked its tool host. The complete package passed. The transcript and package digest are in `x6-now-codex-wsl-0172-full-long`. Native Windows Claude remained signed out, and no trusted empty directory or invocation-local trust option was available for the WSL Claude interactive and permission cases. The corresponding past observations are in [X6 production client qualification](09-extension-client-production.md). Current client routes, receipts and teardown are in `x6-real-current-expanded.json` (SHA-256 `81cbe23a081e7ff7bf8ddee62a836f23ca12c9c3486c7a22344245f2aee24471`).
 - **X7 installed first save.** Both altered-library cases failed preflight before act dispatch. With the verified release-shaped Echo package restored, a real WPF approval saved a native part under change `c_01M8V6NB1GS89VN01YA2RFMGGF`. Status and the monitor attributed it to Echo, unrelated history stayed filtered, and its receipt, attribution and job hash survived a bridge restart. The 96 and 144 DPI approval captures and raw receipt are in `C:\SwAgentSpikes\spec10x7-a9f8be45e7`. The SHA-256 of `x7.json` is `357d3102345564be541555198bcdb6f3e4f576a5b89f51d6b734d3f4de9e24aa`.
