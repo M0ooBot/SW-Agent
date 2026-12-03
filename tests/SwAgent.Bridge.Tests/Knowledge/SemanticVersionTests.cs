@@ -1,4 +1,3 @@
-using SwAgent.Bridge.Knowledge;
 using Xunit;
 
 namespace SwAgent.Bridge.Tests.Knowledge;

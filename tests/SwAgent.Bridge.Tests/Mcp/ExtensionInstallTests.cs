@@ -18,6 +18,46 @@ public sealed class ExtensionInstallTests
     internal const string Repository = "test-owner/extension-releases";
     internal const string Source = "https://github.com/" + Repository + "/releases/tag/v1.0.0";
 
+    [Fact]
+    public void OfflineVerifierAndInstallerAcceptTheSameZip()
+    {
+        using var root = new FixtureFolder();
+        var zip = Path.Combine(root.Path, "echo.swext.zip");
+        File.WriteAllBytes(zip, BuildZip("1.0.0"));
+        var report = ExtensionPackage.Verify(zip, new(Path.Combine(root.Path, "offline")));
+        Assert.True(report.Accepted, string.Join(Environment.NewLine, report.Problems));
+        Assert.Empty(report.Problems);
+        var installed = ExtensionPackageVerifier.Verify(zip, Path.Combine(root.Path, "tray"), null, []);
+        Assert.Equal(installed.Package.Id, report.Id);
+        Assert.Equal(installed.Package.Version, report.Version);
+        Assert.Equal(installed.Package.Digest, report.Sha256);
+        Assert.Equal(installed.Package.Manifest.Requires.ExtensionApi, report.ExtensionApi);
+        Assert.Equal(installed.Tools.Select(tool => tool.Name), report.Tools.Select(tool => tool.Name));
+        Assert.Equal(Path.Combine(report.ExtractedRoot, "frontend", "echo.exe"), report.FrontEndCommand[0]);
+    }
+
+    [Fact]
+    public void IndependentPackageProblemsAreReportedTogether()
+    {
+        using var root = new FixtureFolder();
+        var zip = Path.Combine(root.Path, "echo.swext.zip");
+        File.WriteAllBytes(zip, BuildZip("1.0.0", "missing type"));
+        var report = ExtensionPackage.Verify(zip, new(Path.Combine(root.Path, "offline"),
+            Installed: [new("other", "echo_")]));
+        Assert.False(report.Accepted);
+        Assert.Equal("echo", report.Id);
+        Assert.Contains(report.Problems, issue => issue.Code == "prefix" && issue.Path == "extension.json");
+        Assert.Contains(report.Problems, issue => issue.Code == "worker" && issue.Path == "worker/Echo.Worker.dll");
+    }
+
+    [Fact]
+    public void MissingArchiveIsAnIoFault()
+    {
+        using var root = new FixtureFolder();
+        Assert.Throws<FileNotFoundException>(() => ExtensionPackage.Verify(
+            Path.Combine(root.Path, "absent.zip"), new(Path.Combine(root.Path, "offline"))));
+    }
+
     [Theory]
     [InlineData("wrong digest", "SHA-256")]
     [InlineData("unlisted", "unlisted")]
@@ -31,6 +71,7 @@ public sealed class ExtensionInstallTests
     [InlineData("native", "native.dll")]
     [InlineData("extra worker file", "worker/notes.txt")]
     [InlineData("shared", "shadows")]
+    [InlineData("desktop framework", "shadows")]
     [InlineData("wrong publisher", "release owner")]
     [InlineData("API", "Unsupported extension API 99")]
     public async Task BadReleaseNeverBecomesAnInstallOffer(string fault, string reason)
@@ -477,6 +518,8 @@ public sealed class ExtensionInstallTests
             zipFiles["worker/notes.txt"] = [0];
         if (fault == "shared")
             zipFiles["worker/SwAgent.Kit.dll"] = managed;
+        if (fault == "desktop framework")
+            zipFiles["worker/PresentationFramework.dll"] = managed;
         return WriteZip(zipFiles, fault);
     }
 

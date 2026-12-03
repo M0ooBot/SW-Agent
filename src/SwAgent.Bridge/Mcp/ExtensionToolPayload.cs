@@ -1,7 +1,6 @@
 using System.IO;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using Json.Schema;
 using ModelContextProtocol.Protocol;
 using SwAgent.Bridge.Tools;
 using SwAgent.Core.Errors;
@@ -11,43 +10,16 @@ namespace SwAgent.Bridge.Mcp;
 
 internal static class ExtensionToolPayload
 {
-    internal static Dictionary<string, object?> Arguments(ExtensionToolDefinition tool, JsonElement arguments, CallerInfo caller)
+    internal static Dictionary<string, object?> Arguments(ToolInfo tool, JsonElement arguments, CallerInfo caller)
     {
-        if (arguments.ValueKind != JsonValueKind.Object)
-            throw new ArgumentException("Extension tool arguments must be an object.");
-        RequireUniqueMembers(arguments);
-        EvaluationResults evaluated;
-        try
-        {
-            var schema = JsonSchema.FromText(tool.Definition.GetProperty("inputSchema").GetRawText(), new BuildOptions());
-            evaluated = schema.Evaluate(arguments, new EvaluationOptions { OutputFormat = OutputFormat.Hierarchical });
-        }
-        catch (Exception error) when (error is JsonException or JsonSchemaException or ArgumentException or InvalidOperationException)
-        {
-            throw new ExtensionUnavailableException(ErrorCode.ExtensionInvalid, $"The schema for '{tool.Name}' cannot be evaluated.");
-        }
-        if (!evaluated.IsValid)
-            throw new ArgumentException($"Arguments for '{tool.Name}' do not match its input schema. See extension_tools for the schema.");
-
-        var result = JsonNode.Parse(arguments.GetRawText())!.AsObject();
-        Translate(evaluated);
-        return result.ToDictionary(pair => pair.Key, pair => (object?)pair.Value, StringComparer.Ordinal);
-
-        void Translate(EvaluationResults node)
-        {
-            if (!node.IsValid)
-                return;
-            if (node.Annotations?.TryGetValue("format", out var format) == true && format.ValueKind == JsonValueKind.String &&
-                format.GetString() == "sw-path" && node.InstanceLocation.TryEvaluate(result, out var found) &&
-                found is JsonValue value && value.TryGetValue<string>(out var path))
-            {
-                if (!PathTranslator.TryToWindows(path, caller, out var windows, out var error))
-                    throw new ArgumentException($"Path argument {node.InstanceLocation} is invalid. {error}");
-                value.ReplaceWith(JsonValue.Create(windows));
-            }
-            foreach (var child in node.Details ?? [])
-                Translate(child);
-        }
+        var prepared = ExtensionPackage.PrepareArguments(tool, arguments, caller);
+        if (prepared.Arguments is { } payload)
+            return payload.EnumerateObject().ToDictionary(property => property.Name,
+                property => (object?)property.Value, StringComparer.Ordinal);
+        var problem = prepared.Problems[0];
+        if (problem.Code == "invalid_schema")
+            throw new ExtensionUnavailableException(ErrorCode.ExtensionInvalid, problem.Message);
+        throw new ArgumentException(problem.Message);
     }
 
     internal static ToolResult Result(CallToolResult response, CallerInfo caller, IPathSystem? drives,

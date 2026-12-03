@@ -2,7 +2,6 @@ using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
 using System.Security.Cryptography;
-using System.Text.Json;
 
 namespace SwAgent.Core.Extensions;
 
@@ -14,28 +13,11 @@ public static class WorkerLibraryFiles
     private static HashSet<string> ReadFrameworkNames()
     {
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "mscorlib", "netstandard", "System.Private.CoreLib" };
-        var depsFiles = (string?)AppContext.GetData("APP_CONTEXT_DEPS_FILES") ?? "";
-        foreach (var file in depsFiles.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
-        {
-            if (!File.Exists(file))
-                continue;
-            using var deps = JsonDocument.Parse(File.ReadAllBytes(file));
-            var root = deps.RootElement;
-            var target = root.GetProperty("runtimeTarget").GetProperty("name").GetString()!;
-            if (!root.GetProperty("targets").TryGetProperty(target, out var packages))
-                continue;
-            foreach (var package in packages.EnumerateObject())
-            {
-                var name = package.Name.StartsWith("runtimepack.", StringComparison.Ordinal) ? package.Name["runtimepack.".Length..] : package.Name;
-                if ((name.StartsWith("Microsoft.NETCore.App.Runtime.", StringComparison.Ordinal) ||
-                     name.StartsWith("Microsoft.WindowsDesktop.App.Runtime.", StringComparison.Ordinal)) &&
-                    package.Value.TryGetProperty("runtime", out var assemblies))
-                {
-                    foreach (var assembly in assemblies.EnumerateObject())
-                        names.Add(Path.GetFileNameWithoutExtension(assembly.Name));
-                }
-            }
-        }
+        using var stream = typeof(WorkerLibraryFiles).Assembly.GetManifestResourceStream("SwAgent.Core.WorkerFrameworkNames.txt")
+            ?? throw new InvalidOperationException("Worker framework assembly names are missing.");
+        using var reader = new StreamReader(stream);
+        while (reader.ReadLine() is { } name)
+            names.Add(name);
         return names;
     }
 
@@ -46,20 +28,24 @@ public static class WorkerLibraryFiles
         name.StartsWith("SolidWorks.Interop.", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Captures byte hashes for a development worker folder.</summary>
-    public static Dictionary<string, string> Capture(string directory) => Enumerate(directory)
-        .ToDictionary(path => path, path => Hash(File.ReadAllBytes(Path.Combine(directory, path))), StringComparer.OrdinalIgnoreCase);
+    public static Dictionary<string, string> Capture(string directory) =>
+        AsIOException(() => Enumerate(directory)
+            .ToDictionary(path => path, path => Hash(File.ReadAllBytes(Path.Combine(directory, path))), StringComparer.OrdinalIgnoreCase));
 
     /// <summary>Checks the complete inventory and reads the declared entry type from metadata.</summary>
     public static Dictionary<string, string> Resolve(ExtensionInvocation invocation) => Resolve(invocation, [invocation.Type]);
 
     /// <summary>Checks the inventory and every entry type in the package's entry assembly.</summary>
-    public static Dictionary<string, string> Resolve(ExtensionInvocation invocation, IEnumerable<string> entryTypes)
+    public static Dictionary<string, string> Resolve(ExtensionInvocation invocation, IEnumerable<string> entryTypes) =>
+        AsIOException(() => ResolvePackage(invocation, entryTypes));
+
+    internal static Dictionary<string, string> ResolvePackage(ExtensionInvocation invocation, IEnumerable<string> entryTypes)
     {
         invocation.Validate();
         var inventory = Enumerate(invocation.WorkerDirectory);
         var expected = invocation.WorkerHashes.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (inventory.FirstOrDefault(file => !expected.Contains(file)) is { } unexpected)
-            throw new IOException($"Unexpected worker file '{unexpected}'.");
+            throw new WorkerPackageException($"Unexpected worker file '{unexpected}'.");
         var resolver = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var metadata = new Dictionary<string, PEReader>(StringComparer.OrdinalIgnoreCase);
         try
@@ -67,7 +53,7 @@ public static class WorkerLibraryFiles
             MetadataReader? entry = null;
             foreach (var file in expected)
             {
-                var image = ReadChecked(invocation, file);
+                var image = ReadPackageFile(invocation, file);
                 using var stream = new MemoryStream(image, writable: false);
                 PEReader? owner = null;
                 try
@@ -76,13 +62,13 @@ public static class WorkerLibraryFiles
                     if (!owner.HasMetadata || owner.PEHeaders.CorHeader is not { } header ||
                         (header.Flags & CorFlags.ILOnly) == 0 ||
                         (header.Flags & (CorFlags.NativeEntryPoint | CorFlags.Requires32Bit)) != 0)
-                        throw new IOException($"Worker file '{file}' must be a managed IL assembly.");
+                        throw new WorkerPackageException($"Worker file '{file}' must be a managed IL assembly.");
                     var reader = owner.GetMetadataReader();
                     if (!reader.IsAssembly)
-                        throw new IOException($"Worker file '{file}' is missing an assembly manifest.");
+                        throw new WorkerPackageException($"Worker file '{file}' is missing an assembly manifest.");
                     var name = reader.GetString(reader.GetAssemblyDefinition().Name);
                     if (IsShared(name) || IsShared(Path.GetFileNameWithoutExtension(file)) || !resolver.TryAdd(name, file))
-                        throw new IOException($"Worker file '{file}' shadows a shared or duplicate assembly identity '{name}'.");
+                        throw new WorkerPackageException($"Worker file '{file}' shadows a shared or duplicate assembly identity '{name}'.");
                     metadata.Add(name, owner);
                     owner = null; // Reader remains available for cross-assembly inheritance checks.
                     if (file.Equals(invocation.Assembly, StringComparison.OrdinalIgnoreCase))
@@ -90,7 +76,7 @@ public static class WorkerLibraryFiles
                 }
                 catch (BadImageFormatException error)
                 {
-                    throw new IOException($"Invalid managed assembly '{file}'.", error);
+                    throw new WorkerPackageException($"Invalid managed assembly '{file}'.", error);
                 }
                 finally { owner?.Dispose(); }
             }
@@ -101,7 +87,7 @@ public static class WorkerLibraryFiles
             }
             catch (BadImageFormatException error)
             {
-                throw new IOException($"Invalid entry metadata in worker assembly '{invocation.Assembly}'.", error);
+                throw new WorkerPackageException($"Invalid entry metadata in worker assembly '{invocation.Assembly}'.", error);
             }
             return resolver;
         }
@@ -113,16 +99,25 @@ public static class WorkerLibraryFiles
     }
 
     /// <summary>Reads once and returns the same bytes that passed the hash check.</summary>
-    public static byte[] ReadChecked(ExtensionInvocation invocation, string file)
+    public static byte[] ReadChecked(ExtensionInvocation invocation, string file) =>
+        AsIOException(() => ReadPackageFile(invocation, file));
+
+    private static T AsIOException<T>(Func<T> read)
+    {
+        try { return read(); }
+        catch (WorkerPackageException error) { throw new IOException(error.Message, error); }
+    }
+
+    private static byte[] ReadPackageFile(ExtensionInvocation invocation, string file)
     {
         if (!ExtensionInvocation.ValidWorkerPath(file) || !invocation.WorkerHashes.TryGetValue(file, out var expected))
-            throw new IOException($"Worker file '{file}' is not in the accepted inventory.");
+            throw new WorkerPackageException($"Worker file '{file}' is not in the accepted inventory.");
         var directory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(invocation.WorkerDirectory));
         var path = Path.GetFullPath(Path.Combine(directory, file));
         CheckOrdinaryPath(path, directory);
         var image = File.ReadAllBytes(path);
         if (!string.Equals(Hash(image), expected, StringComparison.Ordinal))
-            throw new IOException($"Worker file '{file}' does not match the recorded SHA-256.");
+            throw new WorkerPackageException($"Worker file '{file}' does not match the recorded SHA-256.");
         return image;
     }
 
@@ -139,14 +134,14 @@ public static class WorkerLibraryFiles
             {
                 var attributes = File.GetAttributes(path);
                 if (attributes.HasFlag(FileAttributes.ReparsePoint))
-                    throw new IOException($"Worker path '{path}' is a reparse point.");
+                    throw new WorkerPackageException($"Worker path '{path}' is a reparse point.");
                 if (attributes.HasFlag(FileAttributes.Directory))
                     Visit(path);
                 else
                 {
                     var relative = Path.GetRelativePath(directory, path).Replace('\\', '/');
                     if (!ExtensionInvocation.ValidWorkerPath(relative) || !paths.Add(relative))
-                        throw new IOException($"Invalid or duplicate worker file '{relative}'.");
+                        throw new WorkerPackageException($"Invalid or duplicate worker file '{relative}'.");
                 }
             }
         }
@@ -159,7 +154,7 @@ public static class WorkerLibraryFiles
         for (string? part = path; !string.IsNullOrEmpty(part); part = Path.GetDirectoryName(part))
         {
             if (File.GetAttributes(part).HasFlag(FileAttributes.ReparsePoint))
-                throw new IOException($"Worker path '{part}' is a reparse point.");
+                throw new WorkerPackageException($"Worker path '{part}' is a reparse point.");
             if (part.Equals(workerRoot, StringComparison.OrdinalIgnoreCase))
                 return;
         }
@@ -181,7 +176,7 @@ public static class WorkerLibraryFiles
                 return;
             break;
         }
-        throw new IOException($"Worker assembly '{file}' does not declare a constructible IExtensionJob named '{typeName}'.");
+        throw new WorkerPackageException($"Worker assembly '{file}' does not declare a constructible IExtensionJob named '{typeName}'.");
     }
 
     private static bool ImplementsJob(MetadataReader reader, TypeDefinitionHandle entry,
@@ -296,3 +291,5 @@ public static class WorkerLibraryFiles
                 signature.ReadSignatureHeader().IsInstance && signature.ReadCompressedInteger() == 0;
         });
 }
+
+internal sealed class WorkerPackageException(string message, Exception? inner = null) : Exception(message, inner);

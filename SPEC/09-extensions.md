@@ -1000,6 +1000,12 @@ On SolidWorks 32.5.0, the installed release fixture reached the real first-save 
 - **Service version** 2 is negotiated in the hello's `service.versions` as 1 is. A version 1 client is untouched. The
   hello's `protocol` field is a different number and does not change here.
 - **A package's own version** is the publisher's. Two versions of one extension are never loaded in one worker.
+- **Packaging SDK** is a portable `net10.0` library with its own SemVer, starting at 1.0.0. It reports the extension
+  API versions it verifies through `SupportedExtensionApis`. Its public C# API includes `PackagingCaller` for path mapping.
+  A change to the library's C# API follows its own SemVer.
+  The extension API changes when the extension's run-time contract changes. The release's
+  `SwAgent.Extensions.Packaging.zip` contains the library, its dependencies and XML documentation, and is covered by
+  `SHA256SUMS.txt`.
 - The API is called stable, and third parties are invited, only after Gear Generator and the Airfoil Converter have
   both shipped on one number without a change to it.
 

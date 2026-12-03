@@ -19,5 +19,36 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="SwAgent.Bridge" />
+    <InternalsVisibleTo Include="SwAgent.Extensions.Packaging" />
   </ItemGroup>
+  <!-- These are the SDK's win-x64 runtime packs, even when building Core on Linux.
+       Keep the default-context names independent of the executable loading Core. -->
+  <PropertyGroup>
+    <_WorkerRuntimePackVersion>$(BundledNETCoreAppPackageVersion)</_WorkerRuntimePackVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageDownload Include="Microsoft.NETCore.App.Runtime.win-x64" Version="[$(_WorkerRuntimePackVersion)]" />
+    <PackageDownload Include="Microsoft.WindowsDesktop.App.Runtime.win-x64" Version="[$(_WorkerRuntimePackVersion)]" />
+  </ItemGroup>
+  <Target Name="CreateWorkerFrameworkNames" BeforeTargets="PrepareForBuild">
+    <PropertyGroup>
+      <_WorkerCoreRuntimeList>$(NuGetPackageRoot)microsoft.netcore.app.runtime.win-x64/$(_WorkerRuntimePackVersion)/data/RuntimeList.xml</_WorkerCoreRuntimeList>
+      <_WorkerDesktopRuntimeList>$(NuGetPackageRoot)microsoft.windowsdesktop.app.runtime.win-x64/$(_WorkerRuntimePackVersion)/data/RuntimeList.xml</_WorkerDesktopRuntimeList>
+      <_WorkerFrameworkNamesFile>$(IntermediateOutputPath)WorkerFrameworkNames.txt</_WorkerFrameworkNamesFile>
+    </PropertyGroup>
+    <XmlPeek XmlInputPath="$(_WorkerCoreRuntimeList)" Query="/FileList/File[@Type='Managed']/@AssemblyName">
+      <Output TaskParameter="Result" ItemName="_WorkerCoreNames" />
+    </XmlPeek>
+    <XmlPeek XmlInputPath="$(_WorkerDesktopRuntimeList)" Query="/FileList/File[@Type='Managed']/@AssemblyName">
+      <Output TaskParameter="Result" ItemName="_WorkerDesktopNames" />
+    </XmlPeek>
+    <Error Condition="'@(_WorkerCoreNames)' == '' or '@(_WorkerDesktopNames)' == ''"
+           Text="Both worker runtime packs must provide managed assembly names." />
+    <MakeDir Directories="$(IntermediateOutputPath)" />
+    <WriteLinesToFile File="$(_WorkerFrameworkNamesFile)" Lines="@(_WorkerCoreNames);@(_WorkerDesktopNames)"
+                      Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <ItemGroup>
+      <EmbeddedResource Include="$(_WorkerFrameworkNamesFile)" LogicalName="SwAgent.Core.WorkerFrameworkNames.txt" WithCulture="false" />
+    </ItemGroup>
+  </Target>
 </Project>
