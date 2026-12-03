@@ -1,0 +1,172 @@
+{
+  "schemaVersion": 1,
+  "sourceRevision": "a26c39e",
+  "solidWorksRevision": "34.0.0",
+  "revisionScope": "installed SP0, private pinned generation",
+  "partial": {
+    "response": {
+      "changeId": "c_01M8W9NE6Y3ERQTBBJ3DMAYRFX",
+      "ok": false,
+      "outcome": "partial",
+      "stage": "acting",
+      "code": "query_failed",
+      "actDispatched": true
+    },
+    "durableReadBack": {
+      "changeId": "c_01M8W9NE6Y3ERQTBBJ3DMAYRFX",
+      "ok": false,
+      "outcome": "partial",
+      "stage": "acting",
+      "code": "query_failed",
+      "actDispatched": true
+    },
+    "jobs": [
+      {
+        "jobId": "j_01M8W9NE767T7TZKGSK1G7HJMX",
+        "stage": "preflight",
+        "outcome": "succeeded"
+      },
+      {
+        "jobId": "j_01M8W9NMHCPC3DFX5CHJD4JF0M",
+        "stage": "act",
+        "outcome": "query_failed"
+      }
+    ],
+    "targetActJobId": "j_01M8W9NMHCPC3DFX5CHJD4JF0M",
+    "unfinishedCallSite": "artifact:84a24cc1be984f57b8e68bf5f9ab75cf.beforeClose.readValidationContent",
+    "unfinishedCallSiteReportedDuration": null,
+    "activeCallSites": [
+      "worker",
+      "cleanup",
+      "artifact:84a24cc1be984f57b8e68bf5f9ab75cf.beforeClose.closeArtifact",
+      "artifact:84a24cc1be984f57b8e68bf5f9ab75cf.beforeClose.validateCheckpoint",
+      "artifact:84a24cc1be984f57b8e68bf5f9ab75cf.beforeClose.readValidationContent"
+    ],
+    "completedActTimingRowsPreserved": 39,
+    "actTimingComplete": false,
+    "preflightTimingComplete": true,
+    "verifiedClosedArtifacts": []
+  },
+  "preflightRefusal": {
+    "response": {
+      "changeId": "c_01M8W9PS9P4XSA088KEXET7DBM",
+      "ok": false,
+      "outcome": "failed",
+      "stage": "preflight",
+      "code": "preflight_failed",
+      "actDispatched": false
+    },
+    "durableReadBack": {
+      "changeId": "c_01M8W9PS9P4XSA088KEXET7DBM",
+      "ok": false,
+      "outcome": "failed",
+      "stage": "preflight",
+      "code": "preflight_failed",
+      "actDispatched": false
+    },
+    "jobs": [
+      {
+        "jobId": "j_01M8W9PS9YC3N80SQQM46FYYJ9",
+        "stage": "preflight",
+        "outcome": "preflight_failed"
+      }
+    ],
+    "timedCallSites": [
+      {
+        "callSite": "initialInventory",
+        "milliseconds": 33.9217
+      },
+      {
+        "callSite": "artifact:4b3a0bdb993d48cc9b681e00fdfd135f.inspectArtifact",
+        "milliseconds": 0.2739
+      },
+      {
+        "callSite": "inspectCleanup",
+        "milliseconds": 35.8863
+      },
+      {
+        "callSite": "worker",
+        "milliseconds": 49.4454
+      }
+    ],
+    "preflightTimingComplete": true,
+    "actTimingPresent": false,
+    "observedStampBefore": 102,
+    "observedStampAfter": 104
+  },
+  "teardown": {
+    "privateProcessesGone": true,
+    "inputDesktopPreserved": true,
+    "protectedCadGenerationPreserved": true
+  },
+  "rawReceipts": [
+    {
+      "path": "negative/report.json",
+      "sha256": "ef7e6c7c252558c0ff76daf1289d11beabbb018d6d41333274075e9bf78978ce"
+    },
+    {
+      "path": "negative/partial-ledger.json",
+      "sha256": "cb18571fc35c1baf0077a1056e36c8ae85bd750572717cf52fe894b5b805911c"
+    },
+    {
+      "path": "negative/partial-preflight-timings.jsonl",
+      "sha256": "24b1f53189c4adcc067a5ba187e103923aad5976e30268eb560e6a5ed21e4378"
+    },
+    {
+      "path": "negative/partial-act-timings.jsonl",
+      "sha256": "969dfae9c64c1e081bbb78282efe54b28c065a28595c12282e7fe0c02fb637a6"
+    },
+    {
+      "path": "negative/act-at-interruption.jsonl",
+      "sha256": "969dfae9c64c1e081bbb78282efe54b28c065a28595c12282e7fe0c02fb637a6"
+    },
+    {
+      "path": "negative/partial-approval.json",
+      "sha256": "596471e418a09563008becd0926e4e0f5ad9385aef221af83331b4972e2bdc46"
+    },
+    {
+      "path": "negative/kill-verified.json",
+      "sha256": "95a0cada33f593fd51d2213374eebe9f7bb7234b2266f7259a2c0141637b79ec"
+    },
+    {
+      "path": "negative/preflight-refusal-ledger.json",
+      "sha256": "5448c9ceba783a20531c481030f34740107f6f9364acde06d7b1170069fcbf24"
+    },
+    {
+      "path": "negative/preflight-refusal-preflight-timings.jsonl",
+      "sha256": "66a4f7bc77e743b153d55dcf34ea095a6277f066c4555b1ae91ba48293670ce1"
+    },
+    {
+      "path": "negative/desktop-processes.json",
+      "sha256": "f7a261c9ed122f0dabd63aea6f000931c092b2b54d7afca897c76aba3e460e84"
+    },
+    {
+      "path": "verified-teardown.json",
+      "sha256": "d97f452d2028c8e1556676e12bd54bdcb54417f4768936235e83fa826d5b5cb7"
+    },
+    {
+      "path": "negative/partial-response.json",
+      "sha256": "a6b369e99daf9d9f5e81a13e5e68fa9baae889cc11b1964a0d14bc36b92402f5"
+    },
+    {
+      "path": "negative/partial-replay-response.json",
+      "sha256": "a6b369e99daf9d9f5e81a13e5e68fa9baae889cc11b1964a0d14bc36b92402f5"
+    },
+    {
+      "path": "negative/preflight-refusal-response.json",
+      "sha256": "bb36634156c26c014833a6ec255f98163693ab60ee4dff7650dec5d7ba450f9d"
+    },
+    {
+      "path": "negative/preflight-refusal-replay-response.json",
+      "sha256": "bb36634156c26c014833a6ec255f98163693ab60ee4dff7650dec5d7ba450f9d"
+    },
+    {
+      "path": "negative/refusal-changed-response.json",
+      "sha256": "447b61ebf263629a73ca01ec927f12ba6d87ea4e696144de1a38653ac4ab561f"
+    },
+    {
+      "path": "negative/refusal-created-response.json",
+      "sha256": "8c4f1f14943832432a14f36e927a9bc0a8cf21942d72600b3745cf9c16c00d07"
+    }
+  ]
+}

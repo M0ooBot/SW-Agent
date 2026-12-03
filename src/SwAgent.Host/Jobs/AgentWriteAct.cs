@@ -17,7 +17,8 @@ namespace SwAgent.Host.Jobs;
 internal sealed partial class AgentWriteAct(AgentWriteActRequest request, AttachedInstance instance, DataRoot data,
     CallerContext caller, HiddenDoc<ModelDoc2> hidden, WorkerJournal journal, FrameInputHold hold,
     Action<ChangeBoundary> boundary, Func<IKitRuntime, ModelDoc2?, ScriptParams, JsonNode?> execute,
-    Action<JobFinding> report, CancellationToken cancel, Action<string>? checkpointPhase = null)
+    Action<JobFinding> report, CancellationToken cancel, Action<string>? checkpointPhase = null,
+    Action<string, double>? recordCapture = null)
 {
     private readonly ISldWorks _app = (ISldWorks)instance.App;
     private readonly AgentWritePlan _plan = request.Plan;
@@ -93,6 +94,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
             var openedStates = new Dictionary<Guid, AgentDocumentState>();
             UiDocument? retainedAssembly = null;
             string? retainedArtifact = null;
+            var ownershipCaptures = 0;
             try
             {
                 return CreateCore();
@@ -192,6 +194,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
                                     {
                                         retainedArtifact = AgentDocuments.Own(_app, request.ChangeId, exact.State,
                                             isHolding: () => hold.IsHolding, ownerSessionId: request.OwnerSessionId);
+                                        RecordCapture(retainedArtifact);
                                         report(new("unsupportedTemplateRetained", initial.Title,
                                             "The snippet did not run. Normal checkpoint cleanup requires a single assembly configuration."));
                                     }
@@ -304,6 +307,19 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
                 // Every ownership record states its own proof, so a later record supersedes an earlier refusal.
                 // Ownership stays recorded either way; cleanup refuses an unproven artifact for the stated reason.
                 report(AgentDocuments.CleanupProofFinding(reference, AgentDocuments.CleanupProofRefusal(reference), state.Stamp));
+                RecordCapture(reference);
+            }
+
+            void RecordCapture(string reference)
+            {
+                if (recordCapture is null)
+                    return;
+                ++ownershipCaptures;
+                foreach (var entry in AgentDocuments.ArtifactCaptureTiming(reference))
+                {
+                    var callSite = FormattableString.Invariant($"{reference}.capture[{ownershipCaptures}].{entry.CallSite}");
+                    recordCapture(callSite, entry.Milliseconds);
+                }
             }
         }
 

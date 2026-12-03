@@ -115,7 +115,7 @@ internal sealed class BridgeHost : IAsyncDisposable
         Observations = new BridgeObservations(config.Time, new TimingLog(_dataRoot, _log));
         var monitorSettings = MonitorSettings.Read(_dataRoot.MonitorJsonPath, _log);
         _monitorFlags = new MonitorFlags(monitorSettings);
-        Changes = new ChangeHistory(_dataRoot.ChangesDir, config.Time, cut);
+        Changes = new ChangeHistory(_dataRoot.ChangesDir, config.Time, cut, _dataRoot.ResultsDir);
         StudyChanges = new ChangeHistory(_dataRoot.StudyChangesDir, config.Time, cut);
         _serviceLedger = new ClientJobLedger(_dataRoot.ClientJobsDir, _log, Changes, StudyChanges, config.Time)
         { UpdateAdmission = _updateAdmission };

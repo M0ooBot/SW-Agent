@@ -142,7 +142,8 @@ internal sealed record ChangeRecord(
 /// <param name="time">The clock.</param>
 /// <param name="cut">Bounds the reports a record keeps (its final report, interruption and recovery evidence) to the result cap:
 /// bulk goes to the pruned results folder, named by <c>fullResultPath</c> (issue #18). Null keeps them whole.</param>
-internal sealed class ChangeHistory(string directory, TimeProvider time, ResultCut? cut = null)
+/// <param name="resultsDirectory">The private worker diagnostic journals to attach to completed reports.</param>
+internal sealed class ChangeHistory(string directory, TimeProvider time, ResultCut? cut = null, string? resultsDirectory = null)
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
@@ -280,17 +281,18 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
         lock (_gate)
         {
             var current = RequireStage(id, expected);
-            var whole = ToolResult.FromPersisted(FinalReport(id, outcome, current.Qualification is { } qualification
-                ? report.WithField("qualification", JsonSerializer.SerializeToNode(qualification, JsonSerializerOptions.Web)!)
-                : report), report.Error);
             var finished = WithLiveReceipts(current with
             {
                 Stages = [.. current.Stages, new(ChangeStage.Done, time.GetUtcNow())],
                 Outcome = outcome,
                 UndoAvailable = undoAvailable,
-                Report = whole.ToJson(),
                 ReportError = report.Error,
             });
+            report = WithOwnedDocumentEvidence(finished, report);
+            var whole = ToolResult.FromPersisted(FinalReport(id, outcome, current.Qualification is { } qualification
+                ? report.WithField("qualification", JsonSerializer.SerializeToNode(qualification, JsonSerializerOptions.Web)!)
+                : report), report.Error);
+            finished = finished with { Report = whole.ToJson() };
             // A client reads the report with its queue receipt attached: bound the two together.
             var receipt = finished.ToResult().ToJsonString().Length - whole.ToJsonString().Length;
             var updated = Write(finished with { Report = Bounded(whole, WholeReportName(current), Math.Max(receipt, 0)).ToJson() });
@@ -450,6 +452,65 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
             }
         }
         return record with { QueueJobs = [.. jobs.Values] };
+    }
+
+    private ToolResult WithOwnedDocumentEvidence(ChangeRecord record, ToolResult report)
+    {
+        if (resultsDirectory is null || record.QueueJobs is null ||
+            record.Tool is not (AgentWriteArguments.CleanupTool or SnippetRequest.Tool))
+            return report;
+
+        var timings = new JsonObject();
+        var verifiedClosed = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var job in record.QueueJobs)
+        {
+            if (job.ChangeStage is not ("preflight" or "act") ||
+                !JobId.TryParse(job.JobId, out var id) ||
+                CleanupTimingJournal.Read(resultsDirectory, id, out var observedClosed) is not { } timing)
+                continue;
+            timings[job.ChangeStage] = timing;
+            if (job.ChangeStage == "act")
+                verifiedClosed.UnionWith(observedClosed);
+        }
+        if (timings.Count == 0)
+            return report;
+
+        // A worker spill covers the original worker result. Keep that link separately so the
+        // change report's own spill can contain this merged evidence.
+        report = report.Edit(body =>
+        {
+            if (body["fullResultPath"] is not JsonValue path || !path.TryGetValue<string>(out var workerPath))
+                return;
+            var worker = new JsonObject { ["fullResultPath"] = workerPath };
+            if (body["truncated"] is { } truncated)
+                worker["truncated"] = truncated.DeepClone();
+            body["workerResult"] = worker;
+            body.Remove("fullResultPath");
+            body.Remove("truncated");
+        });
+
+        if (record.Tool != AgentWriteArguments.CleanupTool)
+            return report.WithField("artifactCaptureTimings", timings);
+
+        report = report.WithField("cleanupTimings", timings);
+        if (report.Ok || verifiedClosed.Count == 0 || !record.Stages.Any(step => step.Stage == ChangeStage.Acting) ||
+            record.Approval is not { } approval)
+            return report;
+
+        try
+        {
+            var act = AgentCleanupActRequest.Parse(approval);
+            if (act.ChangeId != record.Id || act.Plan.AssemblyEditEvidence is not null)
+                return report;
+            var artifacts = act.Plan.OrderedArtifacts().Where(artifact => verifiedClosed.Contains(artifact.ArtifactRef))
+                .Select(artifact => new { artifact.ArtifactRef, document = artifact.Document, disposition = "closed" }).ToArray();
+            return artifacts.Length == 0 ? report
+                : report.WithField("verifiedClosedArtifacts", JsonSerializer.SerializeToNode(artifacts, JsonSerializerOptions.Web)!);
+        }
+        catch (Exception error) when (error is ArgumentException or JsonException)
+        {
+            return report;
+        }
     }
 
     private ChangeRecord Write(ChangeRecord record)

@@ -17,6 +17,145 @@ namespace SwAgent.Bridge.Tests;
 public sealed class ChangeHistoryTests
 {
     [Theory]
+    [InlineData("Confirming", "failed", ErrorCode.NotConfirmed)]
+    [InlineData("Acting", "partial", ErrorCode.BridgeRestarted)]
+    [InlineData("Verifying", "success", null)]
+    public void Cleanup_timings_follow_the_durable_receipt_outside_the_approval(
+        string terminalStageName, string outcome, ErrorCode? error)
+    {
+        var terminalStage = Enum.Parse<ChangeStage>(terminalStageName);
+        using var folder = new TempFolder();
+        var results = Path.Combine(folder.Path, "results");
+        var directory = Path.Combine(folder.Path, "changes");
+        var history = new ChangeHistory(directory, TimeProvider.System, resultsDirectory: results);
+        var prior = "c_" + JobId.New().Value[2..];
+        var first = new AgentDocumentArtifact("artifact:" + Guid.NewGuid().ToString("N"), prior,
+            new("doc:first", "", "Fixture 1", "Default", true, 1, 1, true));
+        var second = new AgentDocumentArtifact("artifact:" + Guid.NewGuid().ToString("N"), prior,
+            new("doc:second", "", "Fixture 2", "Default", true, 1, 1, true));
+        var instance = new InstanceRef(42, DateTimeOffset.UnixEpoch);
+        var plan = new AgentCleanupPlan(new(instance, prior, [first.ArtifactRef, second.ArtifactRef]), first, [second]);
+        Assert.True(history.TryAdmit(new ChangeOwner("owner", "fixture"), new ChangeInstance(instance.Pid, instance.Start),
+            AgentWriteArguments.CleanupTool, "Cleanup fixture", plan.Request.ToPayload(), out var admitted, queueSlot: SlotId.User));
+        var unsigned = new AgentCleanupActRequest(admitted.Id, "owner", Guid.NewGuid().ToString("N"), "", plan);
+        var actRequest = unsigned with { PlanHash = unsigned.ComputePlanHash() };
+        var approval = actRequest.ToPayload();
+        var activeCallSite = second.ArtifactRef + ".beforeClose.closeAfterFinalChecks";
+        history.Advance(admitted.Id, ChangeStage.Queued, ChangeStage.Preflight);
+        var preflight = Track("preflight", AgentDocumentTools.CleanupPreflight, 30_000);
+        using (var journal = new CleanupTimingJournal(results, preflight, 30_000))
+            journal.Record("inspectCleanup", 31.5);
+        history.Advance(admitted.Id, ChangeStage.Preflight, ChangeStage.Confirming, approval: approval);
+        if (terminalStage != ChangeStage.Confirming)
+        {
+            history.Advance(admitted.Id, ChangeStage.Confirming, ChangeStage.Backup);
+            var act = Track("act", AgentDocumentTools.CleanupAct, 120_000);
+            history.Advance(admitted.Id, ChangeStage.Backup, ChangeStage.Acting);
+            if (terminalStage == ChangeStage.Verifying)
+                history.Advance(admitted.Id, ChangeStage.Acting, ChangeStage.Verifying);
+
+            if (terminalStage == ChangeStage.Acting)
+            {
+                // A worker can die after publishing a complete row but while writing the next row.
+                File.WriteAllLines(Path.Combine(results, act.Value + "-cleanup-timings.json"),
+                [
+                    "{\"computeDeadlineMs\":120000}",
+                    "{\"sequence\":1,\"startedCallSite\":\"recheck.inspectCleanup\"}",
+                    "{\"sequence\":1,\"callSite\":\"recheck.inspectCleanup\",\"milliseconds\":32.5}",
+                    JsonSerializer.Serialize(new { verifiedClosedArtifactRef = first.ArtifactRef }),
+                    JsonSerializer.Serialize(new { sequence = 2, startedCallSite = activeCallSite }),
+                    "{",
+                ]);
+            }
+            else
+            {
+                using var journal = new CleanupTimingJournal(results, act, 120_000);
+                journal.Record("recheck.inspectCleanup", 32.5);
+            }
+        }
+
+        // Finalization also runs after a bridge restart using only durable queue identities.
+        var restarted = new ChangeHistory(directory, TimeProvider.System, resultsDirectory: results);
+        restarted.Finish(admitted.Id, terminalStage, outcome, undoAvailable: false, error is { } code
+            ? ToolResult.Failure(code, "Fixture stopped.")
+            : ToolResult.Success("Fixture closed."));
+        var receipt = history.Find(admitted.Id)!;
+        Assert.Equal(actRequest.PlanHash, receipt.Approval!.Value.GetProperty("planHash").GetString());
+        Assert.Equal(error, receipt.ReportError);
+        var timings = receipt.Report!["cleanupTimings"]!;
+        Assert.Equal(31.5, timings["preflight"]!["entries"]![0]!["milliseconds"]!.GetValue<double>());
+        Assert.True(timings["preflight"]!["complete"]!.GetValue<bool>());
+        if (terminalStage == ChangeStage.Confirming)
+            Assert.Null(timings["act"]);
+        else
+        {
+            Assert.Equal(32.5, timings["act"]!["entries"]![0]!["milliseconds"]!.GetValue<double>());
+            Assert.Equal(terminalStage == ChangeStage.Verifying, timings["act"]!["complete"]!.GetValue<bool>());
+        }
+
+        if (terminalStage == ChangeStage.Acting)
+        {
+            var closed = Assert.Single(receipt.Report["verifiedClosedArtifacts"]!.AsArray());
+            Assert.Equal(first.ArtifactRef, closed!["artifactRef"]!.GetValue<string>());
+            Assert.Equal(activeCallSite, Assert.Single(timings["act"]!["inProgress"]!.AsArray())!.GetValue<string>());
+        }
+        else
+            Assert.Null(receipt.Report["verifiedClosedArtifacts"]);
+
+        JobId Track(string stage, string tool, int deadline)
+        {
+            var id = JobId.New();
+            history.TrackQueueJob(admitted.Id, SlotId.User, stage, new Job(id, new JobRequest("owner", tool,
+                JobKind.Tool, approval, CallerInfo.Windows, new JobDeadlines(deadline, 600_000), JobResultReader.Bridge),
+                DateTimeOffset.UnixEpoch));
+            return id;
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Oversized_cleanup_timings_get_their_own_spill_and_keep_any_original_worker_spill(bool workerAlreadySpilled)
+    {
+        using var folder = new TempFolder();
+        var results = Path.Combine(folder.Path, "results");
+        var history = new ChangeHistory(Path.Combine(folder.Path, "changes"), TimeProvider.System,
+            new ResultCut(results, null, capCharacters: 3_000), results);
+        var request = JsonSerializer.SerializeToElement(new { });
+        Assert.True(history.TryAdmit(new ChangeOwner("owner", "fixture"), new ChangeInstance(42, DateTimeOffset.UnixEpoch),
+            AgentWriteArguments.CleanupTool, "Cleanup fixture", request, out var admitted, queueSlot: SlotId.User));
+        history.Advance(admitted.Id, ChangeStage.Queued, ChangeStage.Preflight);
+        var job = JobId.New();
+        history.TrackQueueJob(admitted.Id, SlotId.User, "preflight", new Job(job, new JobRequest("owner",
+            AgentDocumentTools.CleanupPreflight, JobKind.Tool, request, CallerInfo.Windows, new JobDeadlines(30_000, 600_000),
+            JobResultReader.Bridge), DateTimeOffset.UnixEpoch));
+        using (var journal = new CleanupTimingJournal(results, job, 30_000))
+            for (var index = 0; index < 100; ++index)
+                journal.Record(new string('x', 250), index);
+
+        var report = ToolResult.Success("Fixture result.");
+        var workerPath = Path.Combine(results, job.Value + ".json");
+        if (workerAlreadySpilled)
+        {
+            File.WriteAllText(workerPath, "{\"workerOnly\":true}");
+            report = report.WithField("fullResultPath", JsonValue.Create(workerPath)!).WithField("truncated", JsonValue.Create(true)!);
+        }
+
+        var finished = history.Finish(admitted.Id, ChangeStage.Preflight, "success", undoAvailable: false, report);
+        var finalPath = finished.Report!["fullResultPath"]!.GetValue<string>();
+        Assert.NotEqual(workerPath, finalPath);
+        var spilled = JsonNode.Parse(File.ReadAllText(finalPath))!;
+        Assert.Equal(100, spilled["cleanupTimings"]!["preflight"]!["entries"]!.AsArray().Count);
+        if (workerAlreadySpilled)
+        {
+            Assert.Equal(workerPath, spilled["workerResult"]!["fullResultPath"]!.GetValue<string>());
+            Assert.Equal("{\"workerOnly\":true}", File.ReadAllText(workerPath));
+        }
+        else
+            Assert.Null(spilled["workerResult"]);
+    }
+
+    [Theory]
     [InlineData(false, true, true, "partial", ErrorCode.BridgeRestarted, true)]
     [InlineData(false, true, false, "partial", ErrorCode.BridgeRestarted, false)]
     [InlineData(true, true, true, "verify_incomplete", ErrorCode.VerifyIncomplete, false)]
