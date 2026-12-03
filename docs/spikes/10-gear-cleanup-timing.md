@@ -1,10 +1,10 @@
 # Gear cleanup timing
 
-SPEC/10 U3a measured 18 of 18 planned approved cleanup acts on SOLIDWORKS 2026 SP0. The 18 SOLIDWORKS 2024 SP5 measurements are pending because that installation was in active use.
+SPEC/10 U3a verified 18 of 18 approved cleanup acts on SOLIDWORKS 2026 SP0 and 18 of 18 on 2024 SP5. Each revision covers nine original and nine edited gear fixtures.
 
-The runs used SW-Agent Debug commit `a26c39e8004a60a622f96fe2e3573493d0cd454f` and the Gear Generator fixtures at `8a2558daf2c869eec87fa159926f3ada30a1d8c8`. The bridge, worker and SOLIDWORKS shared an unswitched private desktop. The worker could attach only to the exact test process generation. The default input desktop and the pre-existing SOLIDWORKS 2024 process generation were preserved. The evidence checker stopped after the original involute spur because the close call site had been renamed. The first result was rechecked, and subsequent cases used a fresh private generation with identical binaries.
+The SP0 runs used SW-Agent Debug commit `a26c39e8004a60a622f96fe2e3573493d0cd454f` and the Gear Generator fixtures at `8a2558daf2c869eec87fa159926f3ada30a1d8c8`. The bridge, worker and SOLIDWORKS shared an unswitched private desktop. The worker could attach only to the exact test process generation. The default input desktop and the pre-existing SOLIDWORKS 2024 process generation were preserved. The evidence checker stopped after the original involute spur because the close call site had been renamed. The first result was rechecked, and subsequent cases used a fresh private generation with identical binaries.
 
-The portable evidence includes software digests, phase job IDs, completed call sites and SHA-256 for the raw journals and receipts. It records queue worker duration, journal worker duration and request wall time separately. Raw locators are relative to the Windows evidence root. The original run plans split the adjacent commit and tree hashes one character late. Both runs used the same pinned binary hashes, and the portable data records the commit and tree verified directly in Git. [SP0 timing data](10-gear-cleanup-timing-sp0.json)
+The portable evidence includes software digests, phase job IDs, completed call sites and SHA-256 for the raw journals and receipts. It records queue worker duration, journal worker duration and request wall time separately. Raw locators are relative to the Windows evidence root. The original SP0 run plans split the adjacent commit and tree hashes one character late. Both runs used the same pinned binary hashes, and the portable data records the commit and tree verified directly in Git. [SP0 timing data](10-gear-cleanup-timing-sp0.json)
 
 ## Current U1 baseline and historical comparison
 
@@ -77,7 +77,6 @@ All 18 parts closed and passed verification. The 55-tooth crown had the longest 
 
 An independent audit matched 1,580 call records to 54 raw journals and checked the receipt and reported tooth count for every closure. The records comprise 126 creation, 271 preflight and 1,183 act calls. Thirteen fixtures needed both extra content reads to compare a reopened copy after rebasing its support. The other five passed the initial comparison. The runs exercised the identity, directed difference and intersection paths. Journal writes totaled at most 10.892 ms across all three phases of a fixture.
 
-The SP5 measurements remain open. SPEC/10 places the cleanup design decision after both revisions have been measured.
 
 ## Refusal and interrupted cleanup on 34.0.0
 
@@ -87,3 +86,68 @@ The SP5 measurements remain open. SPEC/10 places the cleanup design decision aft
 | Worker interrupted during an approved cleanup | `c_01M8W9NE6Y3ERQTBBJ3DMAYRFX` | The receipt retained 39 completed act timings, identified `beforeClose.readValidationContent` as in progress and recorded zero verified closures. The interrupted call has no elapsed duration. |
 
 Both immediate responses agreed with the subsequent `sw_change` readbacks. The interruption targeted only the private worker. Teardown confirmed the prior CAD process generation and input desktop. Raw evidence hashes and phase job IDs are in the [failure timing data](10-gear-cleanup-failure-timing-sp0.json). Its raw paths are relative to the archived `failure-timing-u371452831` run.
+
+## SOLIDWORKS 2024 SP5 (32.5.0)
+
+The installed U1 SP5 control used the edited crown at 55 teeth with its normal 120-second act deadline. Cleanup returned partial at acting (timeout). The preflight worker took 18.364 s, the act queue recorded 120.077 s, and the request wall time was 140.268 s. The private inventory still showed 1 open document before teardown. The raw receipt is indexed in the SP5 data.
+
+The SP5 run used the same reviewed Debug binaries and Gear Generator fixtures as the SP0 run. An isolated worker attached to the pinned SP5 process on the unswitched private desktop. Each verified act used the actual tray approval, verified its recovery copy and closed the exact owned document. The worker and SolidWorks verification found an empty document inventory after each verified case. Preflight and act each had the 600-second Debug measurement deadline. Raw receipt and journal SHA-256, elapsed times and job identities are in the portable data. [SP5 timing data](10-gear-cleanup-timing-sp5.json)
+
+| Fixture | Variant | Teeth | Capture content (s) | Capture geometry (s) | SP5 preflight (s) | SP0 act (s) | SP5 act (s) | Request wall (s) | Journal I/O (capture / preflight / act, ms) | Cleanup change | Outcome |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| bevel | original | 20 | 15.265 | 0.020 | 15.515 | 79.885 | 144.736 | 162.281 | 0.594 / 3.889 / 3.670 | `c_01M8YQ7G8P8BTRFP0YZR6CKKSS` | Verified closed |
+| bevel | edited | 35 | 14.929 | 0.029 | 16.279 | 87.554 | 150.115 | 168.523 | 3.254 / 0.968 / 3.550 | `c_01M8YQFTD0C4R0CHXSQGGSK76A` | Verified closed |
+| crown | original | 40 | 15.297 | 0.023 | 16.422 | 66.004 | 114.863 | 133.310 | 3.365 / 3.853 / 3.712 | `c_01M8YQPQKACEB65BEHGM6947J9` | Verified closed |
+| crown | edited | 55 | 15.072 | 0.021 | 18.272 | 74.403 | 123.433 | 143.734 | 3.327 / 3.867 / 6.348 | `c_01M8YQWQXVM3C4FKN7S7TSDMT9` | Verified closed |
+| helical | original | 25 | 7.627 | 0.022 | 7.647 | 36.176 | 68.990 | 78.660 | 0.728 / 0.682 / 3.301 | `c_01M8YR2F5RMCJV7ZW66C2SRAMK` | Verified closed |
+| helical | edited | 40 | 7.275 | 0.027 | 7.423 | 43.333 | 66.100 | 75.541 | 0.234 / 0.659 / 2.783 | `c_01M8YR6CBFFQVARV19GJA3XD5N` | Verified closed |
+| herringbone_grooved | original | 25 | 7.747 | 0.027 | 8.139 | 44.965 | 73.690 | 83.838 | 3.236 / 3.562 / 5.494 | `c_01M8YRA9HTG99P8P8JHMGFQR7M` | Verified closed |
+| herringbone_grooved | edited | 40 | 7.449 | 0.035 | 7.527 | 52.582 | 70.314 | 79.879 | 3.346 / 3.530 / 5.416 | `c_01M8YREM98ZX92Z59N7022TC4J` | Verified closed |
+| printed_dflat | original | 25 | 6.754 | 0.019 | 6.097 | 30.302 | 59.094 | 67.206 | 3.200 / 3.617 / 2.725 | `c_01M8YRJ7FNTNKADRXR2WQV36AZ` | Verified closed |
+| printed_dflat | edited | 40 | 6.696 | 0.021 | 6.532 | 38.042 | 60.264 | 68.827 | 0.771 / 3.746 / 5.534 | `c_01M8YRNGBAG5B651GWT4NX6QRS` | Verified closed |
+| ring_internal | original | 60 | 6.931 | 0.031 | 8.260 | 42.259 | 69.991 | 80.295 | 3.301 / 1.123 / 6.394 | `c_01M8YRRPG9KSWHV4T48Q2TNN0V` | Verified closed |
+| ring_internal | edited | 75 | 6.693 | 0.029 | 9.074 | 45.638 | 75.606 | 86.701 | 0.673 / 1.396 / 6.768 | `c_01M8YRW9PS61GVK8MFTGS4EKE3` | Verified closed |
+| spur_arcs | original | 25 | 7.787 | 0.021 | 7.159 | 28.069 | 51.613 | 60.786 | 3.218 / 1.087 / 5.369 | `c_01M8YS03ZDFS80P5KAFVQN0MZ9` | Verified closed |
+| spur_arcs | edited | 40 | 7.066 | 0.024 | 7.297 | 32.989 | 51.838 | 61.046 | 3.337 / 3.557 / 5.166 | `c_01M8YS361JXEMNKGYZ00S70YHX` | Verified closed |
+| spur_involute | original | 25 | 6.607 | 0.021 | 6.794 | 34.887 | 58.807 | 67.595 | 3.346 / 4.147 / 4.072 | `c_01M8YPZ7JSPG5BB4H64SGRV68N` | Verified closed |
+| spur_involute | edited | 40 | 6.019 | 0.035 | 6.401 | 36.679 | 57.624 | 65.929 | 3.354 / 1.622 / 3.458 | `c_01M8YQ2C6CH26EM0JJM8R071WS` | Verified closed |
+| spur_shifted | original | 14 | 6.467 | 0.026 | 5.887 | 26.712 | 43.831 | 51.631 | 3.333 / 3.679 / 5.665 | `c_01M8YS62Z369HWYVAN90P8DEQT` | Verified closed |
+| spur_shifted | edited | 29 | 6.018 | 0.022 | 6.207 | 32.722 | 58.406 | 66.651 | 3.434 / 3.777 / 2.989 | `c_01M8YS8T8631MNYJMY66Y5JYX5` | Verified closed |
+
+The longest SP5 preflight took 18.272 s (crown, edited). The longest SP5 act took 150.115 s (bevel, edited).
+
+The selected act call sites below overlap their parent scopes. A dash indicates the call site did not run.
+
+| Fixture | Variant | Checkpoint (s) | Save copy (s) | Reopen (s) | Content reads (s) | Checkpoint validation (s) | Coincidence (s) | Directed differences (s) | Intersection (s) | Close / verify (s) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| bevel | original | 82.185 | 0.206 | 1.250 | 139.463 | 15.278 | 0.638 | 1.211 | 0.623 | 0.156 / 0.064 |
+| bevel | edited | 85.161 | 0.247 | 1.327 | 142.817 | 15.596 | 1.045 | 2.229 | 1.119 | 0.148 / 0.060 |
+| crown | original | 49.599 | 0.220 | 0.101 | 107.232 | 15.271 | 0.946 | 3.320 | 1.712 | 0.152 / 0.063 |
+| crown | edited | 52.633 | 0.245 | 0.109 | 108.007 | 15.211 | 1.666 | 5.975 | 6.094 | 0.144 / 0.061 |
+| helical | original | 38.800 | 0.196 | 0.157 | 63.699 | 6.965 | 0.687 | 1.923 | 0.984 | 0.147 / 0.061 |
+| helical | edited | 37.935 | 0.203 | 0.180 | 63.515 | 6.802 | 0.842 | — | — | 0.145 / 0.064 |
+| herringbone_grooved | original | 41.730 | 0.299 | 0.184 | 70.478 | 7.617 | 1.320 | — | — | 0.183 / 0.063 |
+| herringbone_grooved | edited | 40.304 | 0.320 | 0.223 | 66.677 | 7.109 | 1.672 | — | — | 0.156 / 0.068 |
+| printed_dflat | original | 34.192 | 0.178 | 0.112 | 57.110 | 6.084 | 0.345 | — | — | 0.192 / 0.061 |
+| printed_dflat | edited | 33.759 | 0.187 | 0.115 | 57.918 | 6.458 | 0.673 | — | — | 0.145 / 0.065 |
+| ring_internal | original | 38.161 | 0.195 | 0.109 | 59.158 | 6.236 | 1.092 | 3.999 | 4.015 | 0.196 / 0.062 |
+| ring_internal | edited | 40.399 | 0.204 | 0.129 | 60.198 | 6.702 | 1.404 | 6.177 | 6.043 | 0.166 / 0.064 |
+| spur_arcs | original | 22.236 | 0.199 | 0.104 | 49.762 | 7.263 | 0.266 | — | — | 0.146 / 0.061 |
+| spur_arcs | edited | 22.384 | 0.210 | 0.111 | 49.693 | 7.103 | 0.525 | — | — | 0.150 / 0.057 |
+| spur_involute | original | 33.390 | 0.187 | 0.127 | 55.121 | 5.943 | 0.340 | 1.110 | 0.539 | 0.159 / 0.064 |
+| spur_involute | edited | 32.703 | 0.180 | 0.114 | 52.094 | 5.626 | 0.621 | 2.171 | 1.065 | 0.149 / 0.064 |
+| spur_shifted | original | 18.730 | 0.166 | 0.108 | 41.175 | 6.043 | 0.175 | 0.585 | 0.304 | 0.132 / 0.072 |
+| spur_shifted | edited | 33.161 | 0.159 | 0.112 | 54.322 | 5.908 | 0.434 | 1.354 | 0.662 | 0.144 / 0.059 |
+
+## Comparison across revisions
+
+The maxima are taken independently for each column. Wall time includes approval and client response. Journal I/O sums capture, preflight and act for one fixture.
+
+| Release | Verified acts | Longest preflight (s) | Longest act (s) | Longest request wall (s) | Peak journal I/O (ms) |
+| --- | --- | --- | --- | --- | --- |
+| 2026 SP0 | 18 | 10.593 | 87.554 | 98.226 | 10.892 |
+| 2024 SP5 | 18 | 18.272 | 150.115 | 168.523 | 13.542 |
+
+## Measurement scope
+
+U3a stops at measurement. U3b owns the cleanup design decision, and issue #21 remains open pending U3b. [Issue #21](https://github.com/M0ooBot/SW-Agent/issues/21)
