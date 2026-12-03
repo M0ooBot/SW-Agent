@@ -25,34 +25,42 @@
        Add only missing downloads after framework resolution, including on a Linux build. -->
   <Target Name="EnsureWorkerRuntimePacks" BeforeTargets="CollectPackageDownloads"
           DependsOnTargets="ProcessFrameworkReferences">
+    <PropertyGroup>
+      <_WorkerRuntimePackVersion>$(BundledNETCoreAppPackageVersion)</_WorkerRuntimePackVersion>
+      <_WorkerRuntimePackVersion Condition="'$(RuntimeFrameworkVersion)' != ''">$(RuntimeFrameworkVersion)</_WorkerRuntimePackVersion>
+    </PropertyGroup>
     <ItemGroup>
       <_RequiredWorkerRuntimePack Include="Microsoft.NETCore.App.Runtime.win-x64;Microsoft.WindowsDesktop.App.Runtime.win-x64" />
       <PackageDownload Include="@(_RequiredWorkerRuntimePack)" Exclude="@(PackageDownload)"
-                       Version="[$(BundledNETCoreAppPackageVersion)]" />
-      <_WorkerCoreRuntimePack Include="@(PackageDownload)" Condition="'%(PackageDownload.Identity)' == 'Microsoft.NETCore.App.Runtime.win-x64'" />
-      <_WorkerDesktopRuntimePack Include="@(PackageDownload)" Condition="'%(PackageDownload.Identity)' == 'Microsoft.WindowsDesktop.App.Runtime.win-x64'" />
+                       Version="[$(_WorkerRuntimePackVersion)]" />
+      <_WorkerRuntimePack Include="@(PackageDownload)"
+          Condition="'%(PackageDownload.Identity)' == 'Microsoft.NETCore.App.Runtime.win-x64' Or
+                     '%(PackageDownload.Identity)' == 'Microsoft.WindowsDesktop.App.Runtime.win-x64'">
+        <NuGetPackageId>%(PackageDownload.Identity)</NuGetPackageId>
+        <NuGetPackageVersion>$([System.String]::Copy('%(PackageDownload.Version)').Replace('[', '').Replace(']', ''))</NuGetPackageVersion>
+      </_WorkerRuntimePack>
     </ItemGroup>
   </Target>
 
-  <Target Name="CreateWorkerFrameworkNames" BeforeTargets="PrepareForBuild"
-          DependsOnTargets="EnsureWorkerRuntimePacks">
+  <Target Name="CreateWorkerFrameworkNames" BeforeTargets="AssignTargetPaths"
+          DependsOnTargets="EnsureWorkerRuntimePacks;ResolvePackageAssets" Condition="'$(DesignTimeBuild)' != 'true'">
     <PropertyGroup>
-      <_WorkerCoreRuntimeVersion>@(_WorkerCoreRuntimePack->'%(Version)')</_WorkerCoreRuntimeVersion>
-      <_WorkerDesktopRuntimeVersion>@(_WorkerDesktopRuntimePack->'%(Version)')</_WorkerDesktopRuntimeVersion>
-      <_WorkerCoreRuntimeList>$(NuGetPackageRoot)microsoft.netcore.app.runtime.win-x64/$(_WorkerCoreRuntimeVersion.Replace('[', '').Replace(']', ''))/data/RuntimeList.xml</_WorkerCoreRuntimeList>
-      <_WorkerDesktopRuntimeList>$(NuGetPackageRoot)microsoft.windowsdesktop.app.runtime.win-x64/$(_WorkerDesktopRuntimeVersion.Replace('[', '').Replace(']', ''))/data/RuntimeList.xml</_WorkerDesktopRuntimeList>
       <_WorkerFrameworkNamesFile>$(IntermediateOutputPath)WorkerFrameworkNames.txt</_WorkerFrameworkNamesFile>
     </PropertyGroup>
-    <XmlPeek XmlInputPath="$(_WorkerCoreRuntimeList)" Query="/FileList/File[@Type='Managed']/@AssemblyName">
-      <Output TaskParameter="Result" ItemName="_WorkerCoreNames" />
+    <GetPackageDirectory Items="@(_WorkerRuntimePack)" PackageFolders="@(AssetsFilePackageFolder)">
+      <Output TaskParameter="Output" ItemName="_ResolvedWorkerRuntimePack" />
+    </GetPackageDirectory>
+    <Error Condition="'@(_ResolvedWorkerRuntimePack->Count())' != '2'"
+           Text="Both Windows worker runtime packs must be restored." />
+    <Error Condition="'%(_ResolvedWorkerRuntimePack.PackageDirectory)' == ''"
+           Text="Could not locate worker runtime pack '%(_ResolvedWorkerRuntimePack.Identity)' version '%(_ResolvedWorkerRuntimePack.NuGetPackageVersion)' in restored package folders." />
+    <XmlPeek XmlInputPath="%(_ResolvedWorkerRuntimePack.PackageDirectory)/data/RuntimeList.xml"
+             Query="/FileList/File[@Type='Managed']/@AssemblyName">
+      <Output TaskParameter="Result" ItemName="_WorkerFrameworkName" />
     </XmlPeek>
-    <XmlPeek XmlInputPath="$(_WorkerDesktopRuntimeList)" Query="/FileList/File[@Type='Managed']/@AssemblyName">
-      <Output TaskParameter="Result" ItemName="_WorkerDesktopNames" />
-    </XmlPeek>
-    <Error Condition="'@(_WorkerCoreNames)' == '' or '@(_WorkerDesktopNames)' == ''"
-           Text="Both worker runtime packs must provide managed assembly names." />
+    <Error Condition="'@(_WorkerFrameworkName)' == ''" Text="The worker runtime packs did not provide managed assembly names." />
     <MakeDir Directories="$(IntermediateOutputPath)" />
-    <WriteLinesToFile File="$(_WorkerFrameworkNamesFile)" Lines="@(_WorkerCoreNames);@(_WorkerDesktopNames)"
+    <WriteLinesToFile File="$(_WorkerFrameworkNamesFile)" Lines="@(_WorkerFrameworkName)"
                       Overwrite="true" WriteOnlyWhenDifferent="true" />
     <ItemGroup>
       <EmbeddedResource Include="$(_WorkerFrameworkNamesFile)" LogicalName="SwAgent.Core.WorkerFrameworkNames.txt" WithCulture="false" />
