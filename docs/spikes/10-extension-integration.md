@@ -1,6 +1,6 @@
 # SPEC/10 U1 integration qualification
 
-These runs used the Debug bridge, Host and shim built on Windows from `02bc333`. Each CAD run pinned its isolated test bridge to the process ID and start time of a disposable SolidWorks 2026 SP0 instance. The worker reported revision `34.0.0`. SolidWorks and the bridge ran on the same private Windows desktop. The input desktop stayed available to the separate 2024 assembly session.
+These runs used the Debug bridge, Host and shim built on Windows from `02bc333`. The product sources were unchanged through `ede5d5e` on PR #24. Each CAD run restricted the worker to the exact process ID and start time of a disposable SolidWorks instance on an unswitched private Windows desktop. The workers reported `34.0.0` for 2026 SP0 and `32.5.0` for 2024 SP5.
 
 ## Part creation and live part edits
 
@@ -22,6 +22,25 @@ The M0 driver was `probe/csharp/dimension_trial.py` at Gear Generator commit `8a
 | `spec10-private-917b5d9e46ce/x34-live-part.json` | `7c8d4cfe92c81345d3a01fa44839e1fbcf4672d12d55fe58e97f2213e7a70c7b` |
 | `spec10-private-48b2201965ce/x34-deadline.json` | `7245c1ebd69a164b342107cba45f07f79a5634de926a05e19f295086f8ada935` |
 
+### 2024 SP5 replay
+
+| Case | Observed result | Change IDs |
+| --- | --- | --- |
+| Gear Generator M0 | Both variants independently read 25 mm. The transport admitted the isolated part with the declared preference and batch capability. The dimension prompt and command flag returned to their initial values. | `c_01M8YGR8R21PERFAWDZAGK118D`, `c_01M8YGRJEDC1RSYKBFT8A7NP00` |
+| X3.4 creation | Creation with and without the preference, the 25 mm dimension, negative cases and approved cleanup passed. The replacement worker restored both settings after an interrupted creation and emptied the journal. | 25 mm `c_01M8YGVJ0KS3C7PSCCC6DDFR0H`, interrupted creation `c_01M8YGWCVJ6BCQQYZPBR4TJN38` |
+| X3.4 live part | The live edit without the toggle passed, and the scoped edit read 30 mm. After first save, a forced worker replacement restored both settings. The saved file retained its SHA-256. | scoped edit `c_01M8YGY00T59FVK2S2160JYFD6`, first save `c_01M8YGY6G3FN9A0A4NTCF9XDSH`, interrupted edit `c_01M8YGYKAVDMNGXMNN7F97X2MV` |
+| X3.4 deadline | The product deadline killed the worker during the change. The replacement restored both settings and cleared the journal. The launcher verified process teardown. | change `c_01M8YGZVJ84JD9V69NJ0Z9DTYM`, deadline job `j_01M8YGZVSZQ13E8C8PCAJ2STFJ` |
+
+The X3.4 runner temporarily enabled the dimension prompt on the disposable fixture to exercise suppression and recovery, then restored the original off setting. These paths are relative to `C:\SwAgentBuild\spec10-2024`.
+
+| Receipt | SHA-256 |
+| --- | --- |
+| `spec10-private-d9bcb67c9522/dimension-trial.json` | `6a6c47e8e465d91289e325954a01efe62f404ce449bcce309e0afe01f52d1841` |
+| `spec10-private-26a9d904f1ac/x34-acceptance.json` | `99a2269c26e2860ebf4cbc821284c7a048a55461a5de30ceb06f154c238ea317` |
+| `spec10-private-b1d6d4f2ab5a/x34-live-part.json` | `13fd84b6b790615c4dd9d85aec03995f03cbce13d1b3cc62f178cb4907000978` |
+| `spec10-private-96484a6f89a6/x34-deadline.json` | `2d7c552a13159c8b0563fe6e13a0d82c81c55d2be8738112bdfa2dcefe612b83` |
+| `spec10-private-96484a6f89a6/teardown.json` | `963f8a0c8b8f290b0b46b2ee673057ed5b8da370fc1cb1cf105c2584aff6a01e` |
+
 ## M1 involute spur
 
 Gear Generator's `8a2558d` production worker built the 25-tooth spur, and the isolated edit rebuilt a separate copy with 40 teeth. Independent reads passed all 27 checks against the committed 2026 SP0 reference. The pinned strict comparator counted 2,111 Python calls, 2,109 C# calls and 2,104 aligned calls for each build. Its ledger explained all seven differences. Both approved cleanups closed their parts. Final inventory and health were empty, and the prompt and command flags matched their initial values.
@@ -34,6 +53,24 @@ Gear Generator's `8a2558d` production worker built the 25-tooth spur, and the is
 | Isolated cleanup | `c_01M8V28DW6Q67G89BQTQCX08RP` |
 
 The first fixture placed the native checkpoint at a 258-character path. SolidWorks returned `swFileSaveAsNameExceedsMaxPathLength` (2048). A fresh run used a 226-character checkpoint path. The strict comparator's production-receipt mode also rejected an isolated-edit receipt. The passing invocation used the pinned driver's raw-wire comparison for that receipt. All four judges exited zero on the final run. The commands and results are under `m1-sp0-prep/m1s5efa62/m1`. The pinned source-input digests are in `m1-sp0-prep/input-sha256.txt`.
+
+On 2024 SP5, the same pinned production and in-gate edited builds matched the committed 32.5.0 reference on all 27 checks. On each build the strict judge aligned 2,104 of 2,111 Python and 2,109 C# calls, explained seven differences, and found zero additional differences or signed-zero mismatches. Both guarded cleanups closed their parts. Final inventory and health were empty, and both application flags matched their starting values.
+
+| 2024 SP5 operation | Change ID |
+| --- | --- |
+| Production build | `c_01M8YH2J69YHFMDTK8XGVT46SR` |
+| Isolated edited build | `c_01M8YH3N9D2AFYJQRCM13JQZAQ` |
+| Production cleanup | `c_01M8YH4YA5101X9024X3SHZX6C` |
+| Isolated cleanup | `c_01M8YH72V6MWMZ2D592YDRBXC4` |
+
+The paths below are relative to `C:\SwAgentBuild\spec10-u1-evidence`.
+
+| Receipt | SHA-256 |
+| --- | --- |
+| `m1-sp5-prep/m1q328d9e/m1/comparison.json` | `68e8d4711e2a018738e1f431414fabb7bb98b2139c475416763ad16f5f84e6ba` |
+| `m1-sp5-prep/m1q328d9e/m1/strict-call-parity.json` | `c393c722523bf49f5a71172a902fe2d6f6dabeca35fc093c503d4a90e8e4c77f` |
+| `m1-sp5-prep/m1q328d9e/m1/strict-wire-command.json` | `d97b6c8f26039409f20eac72dacb140c1b42fb7f7232d672f5035012a6cb2f54` |
+| `m1-sp5-prep/m1q328d9e/teardown-processes.json` | `3d63aabd3c4a5a24511bb5f1f5f72a1e1ef6117cea25bbb4ef8b6e7b3a25a0b5` |
 
 ## Assembly editing and first saves
 
@@ -56,6 +93,8 @@ The X3.3 fixture used ordinary component parts. This build still disclosed `unve
 
 - **X4 and X7.** On an unswitched private desktop, 52 targeted Windows tests passed using real WPF windows and a fake worker. The tests exercised install, enable, disable, declined and accepted updates, rollback, removal with data preserved, and attribution in approval, monitor and history views. The reviewer checked 12 extension-specific renders at 96 and 144 DPI. The run directory is `x4-x7-private-wpf-final`.
 - **X5.** Two installed shims called the verified Echo package concurrently. The front end completed a 40.02 s wait, acknowledged cancellation, timed out at 60.14 s on the timeout request and served another call from the same process. The receipt is `x5-installed-echo.json` (SHA-256 `41a396a3f5e72ca4620ec013afa06cd5253a976469f5c5bb8e602cedc634b84c`).
-- **X6.** Scripted native Windows and WSL shims passed session isolation, fallback routing and a direct call to a 32-character tool name against 12 fixtures. The transcripts are in `x6-wire-windows-native` and `x6-wire-wsl`. Native Windows and WSL Codex completed the call using `extension_call`. WSL Claude Code called `echo_add` directly. Each returned 5 with a matching front-end receipt. Native Windows Claude Code was installed and signed out, so its real-client check remains open. See `x6-real-summary.json`. A separate WSL installed-shim run passed `reconnect`, `no_bridge`, `none_enabled` and `disable_while_open`. Disabling Echo preserved all 19 shared tools. The wire evidence is in `x6-lifecycle-wsl-verified`. These four cases ran at the shim level.
+- **X6.** Scripted native Windows and WSL shims passed session isolation, fallback routing and a direct call to a 32-character tool name against 12 fixtures. The transcripts are in `x6-wire-windows-native` and `x6-wire-wsl`. A separate WSL installed-shim run passed `reconnect`, `no_bridge`, `none_enabled` and `disable_while_open`. Disabling Echo preserved all 19 shared tools. The wire evidence is in `x6-lifecycle-wsl-verified`. These four cases ran at the shim level.
+- **X6 real clients.** The discovery prompt passed in three fresh sessions each on native Windows Codex 0.171.0-alpha.13.2, native WSL Codex 0.161.0, and WSL Claude Code (2.1.334 and 2.1.335). Codex used `extension_call`. Claude used `echo_add` directly. Native Windows Codex and WSL Claude 2.1.335 also called the 32-character name directly with twelve fixtures enabled. The installed WSL Codex 0.161.0 rejected the experimental refresh flag. A temporary copy of the official 0.172.0 Linux package, verified against the registry SHA-512, called the 32-character tool directly and got 5 with front-end receipt `8dcb273c9a0545c78b787e679ca17242`. The first attempt extracted only the main executable and lacked its tool host. The complete package passed. The transcript and package digest are in `x6-now-codex-wsl-0172-full-long`. Native Windows Claude remained signed out, and no trusted empty directory or invocation-local trust option was available for the WSL Claude interactive and permission cases. The corresponding past observations are in [X6 production client qualification](09-extension-client-production.md). Current client routes, receipts and teardown are in `x6-real-current-expanded.json` (SHA-256 `81cbe23a081e7ff7bf8ddee62a836f23ca12c9c3486c7a22344245f2aee24471`).
 - **X7 installed first save.** Both altered-library cases failed preflight before act dispatch. With the verified release-shaped Echo package restored, a real WPF approval saved a native part under change `c_01M8V6NB1GS89VN01YA2RFMGGF`. Status and the monitor attributed it to Echo, unrelated history stayed filtered, and its receipt, attribution and job hash survived a bridge restart. The 96 and 144 DPI approval captures and raw receipt are in `C:\SwAgentSpikes\spec10x7-a9f8be45e7`. The SHA-256 of `x7.json` is `357d3102345564be541555198bcdb6f3e4f576a5b89f51d6b734d3f4de9e24aa`.
+- **X7 installed first save on 2024 SP5.** The verified Echo package reached WPF approval and saved a native part under `c_01M8YHA98ACY16TYQ61JQ81C6M`. The monitor and status agreed on attribution. The receipt, entry, digest and job hash survived a bridge restart and the saved file retained its SHA-256. Both tamper cases refused before act dispatch (`c_01M8YHA8YTEYMWY4MHPJPE2PSX`, `c_01M8YHA93VAQRC6JABE5Q1NQW9`). The driver exited zero. The wrapper reported a teardown failure because its PowerShell comparison of two empty process arrays returned a false result. The independent check confirmed the exact CAD and runner processes exited, no owned bridge, shim or Host remained, and the input desktop stayed unchanged. The receipts are relative to `C:\SwAgentSpikes\spec10x7-10349ffae9`. The SHA-256 of `x7.json` is `30c3060204bfc3b20e4a4e110d953d67b57667b6c7482528f15871c027f4ed87`. The SHA-256 of `isolation-Live-verified.json` is `16cc291c7bd4502a48c19f33fb0fd6743d00faaec15774c214aca2d0da3c6911`.
 - **Build and tests.** Windows `check.cmd` built the Debug solution with zero warnings and zero errors. Across Core, Win32, Host, Bridge, Shim and EndToEnd, 3,877 tests passed, 32 skipped and none failed. The portable fixture-driver suite passed all 32 tests after the assembly-runner fix.
