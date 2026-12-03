@@ -12,6 +12,7 @@ using ModelContextProtocol.Protocol;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Processes;
 using SwAgent.Win32.Processes;
+using SwAgent.Extensions.Packaging;
 
 namespace SwAgent.Bridge.Mcp;
 

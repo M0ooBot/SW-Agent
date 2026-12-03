@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Data.Sqlite;
 using SwAgent.Core;
+using SwAgent.Extensions.Packaging;
 
 namespace SwAgent.Bridge.Knowledge;
 

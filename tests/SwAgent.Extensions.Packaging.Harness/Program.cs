@@ -2,6 +2,16 @@ using System.Diagnostics;
 using System.Text.Json;
 using SwAgent.Extensions.Packaging;
 
+if (args is ["--report", var zipPath, var extractTo])
+{
+    var report = ExtensionPackage.Verify(zipPath, new VerifyOptions(extractTo));
+    var frameworks = ((string?)AppContext.GetData("APP_CONTEXT_DEPS_FILES") ?? "")
+        .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
+        .Select(Path.GetFileName).ToArray();
+    Console.WriteLine(JsonSerializer.Serialize(new { Report = report, Frameworks = frameworks }));
+    return 0;
+}
+
 if (args.Length != 2)
     throw new ArgumentException("Supply the Gear Generator preview ZIP and its committed workbook fixture.");
 

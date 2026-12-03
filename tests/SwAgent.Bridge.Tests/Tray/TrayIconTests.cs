@@ -12,6 +12,7 @@ using SwAgent.Bridge.Worker;
 using SwAgent.Core;
 using SwAgent.Core.Ipc;
 using Xunit;
+using SwAgent.Extensions.Packaging;
 
 namespace SwAgent.Bridge.Tests.Tray;
 

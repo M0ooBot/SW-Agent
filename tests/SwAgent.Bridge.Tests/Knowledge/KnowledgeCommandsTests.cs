@@ -4,6 +4,7 @@ using SwAgent.Bridge.Knowledge;
 using SwAgent.Bridge.Tests.Support;
 using SwAgent.Tests.Shared;
 using Xunit;
+using SwAgent.Extensions.Packaging;
 
 namespace SwAgent.Bridge.Tests.Knowledge;
 

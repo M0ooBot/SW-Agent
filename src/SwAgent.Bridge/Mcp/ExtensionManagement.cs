@@ -3,6 +3,7 @@ using System.Net.Http;
 using System.Text.Json;
 using SwAgent.Core;
 using SwAgent.Core.Extensions;
+using SwAgent.Extensions.Packaging;
 
 namespace SwAgent.Bridge.Mcp;
 

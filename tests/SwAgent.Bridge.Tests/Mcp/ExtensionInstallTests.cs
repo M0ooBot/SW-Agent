@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO.Compression;
 using System.Reflection;
 using System.Reflection.Metadata;
@@ -10,6 +11,7 @@ using SwAgent.Bridge.Mcp;
 using SwAgent.Bridge.Tests.Support;
 using SwAgent.Tests.Shared;
 using Xunit;
+using SwAgent.Extensions.Packaging;
 
 namespace SwAgent.Bridge.Tests.Mcp;
 
@@ -18,22 +20,74 @@ public sealed class ExtensionInstallTests
     internal const string Repository = "test-owner/extension-releases";
     internal const string Source = "https://github.com/" + Repository + "/releases/tag/v1.0.0";
 
-    [Fact]
-    public void OfflineVerifierAndInstallerAcceptTheSameZip()
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("desktop framework", false)]
+    public async Task ConsoleAndTrayVerifierAgreeOnTheSameZip(string? fault, bool accepted)
     {
         using var root = new FixtureFolder();
         var zip = Path.Combine(root.Path, "echo.swext.zip");
-        File.WriteAllBytes(zip, BuildZip("1.0.0"));
-        var report = ExtensionPackage.Verify(zip, new(Path.Combine(root.Path, "offline")));
-        Assert.True(report.Accepted, string.Join(Environment.NewLine, report.Problems));
-        Assert.Empty(report.Problems);
-        var installed = ExtensionPackageVerifier.Verify(zip, Path.Combine(root.Path, "tray"), null, []);
-        Assert.Equal(installed.Package.Id, report.Id);
-        Assert.Equal(installed.Package.Version, report.Version);
-        Assert.Equal(installed.Package.Digest, report.Sha256);
-        Assert.Equal(installed.Package.Manifest.Requires.ExtensionApi, report.ExtensionApi);
-        Assert.Equal(installed.Tools.Select(tool => tool.Name), report.Tools.Select(tool => tool.Name));
-        Assert.Equal(Path.Combine(report.ExtractedRoot, "frontend", "echo.exe"), report.FrontEndCommand[0]);
+        File.WriteAllBytes(zip, BuildZip("1.0.0", fault));
+        var consoleTree = Path.Combine(root.Path, "offline");
+        var info = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "packaging-harness", "SwAgent.Extensions.Packaging.Harness.exe"))
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+        };
+        foreach (var argument in new[] { "--report", zip, consoleTree })
+            info.ArgumentList.Add(argument);
+
+        using var console = Process.Start(info) ?? throw new InvalidOperationException("Could not start the packaging console.");
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(20));
+        var output = console.StandardOutput.ReadToEndAsync(deadline.Token);
+        var errors = console.StandardError.ReadToEndAsync(deadline.Token);
+        try
+        {
+            await console.WaitForExitAsync(deadline.Token);
+            Assert.True(console.ExitCode == 0, await errors);
+        }
+        finally
+        {
+            if (!console.HasExited)
+            {
+                console.Kill(entireProcessTree: true);
+                await console.WaitForExitAsync(CancellationToken.None);
+            }
+        }
+
+        var response = JsonElement.Parse(await output);
+        var consoleFrameworks = response.GetProperty("Frameworks").EnumerateArray().Select(item => item.GetString()).ToArray();
+        Assert.Contains("Microsoft.NETCore.App.deps.json", consoleFrameworks);
+        Assert.DoesNotContain("Microsoft.WindowsDesktop.App.deps.json", consoleFrameworks);
+        var trayFrameworks = Assert.IsType<string>(AppContext.GetData("APP_CONTEXT_DEPS_FILES"))
+            .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries).Select(Path.GetFileName);
+        Assert.Contains("Microsoft.WindowsDesktop.App.deps.json", trayFrameworks);
+
+        var offline = response.GetProperty("Report").Deserialize<PackageReport>();
+        Assert.NotNull(offline);
+        var tray = ExtensionPackageVerifier.Inspect(zip, Path.Combine(root.Path, "tray"), null, []);
+        Assert.Equal(accepted, tray.Accepted);
+        Assert.True(JsonElement.DeepEquals(StableReport(tray), StableReport(offline)));
+        if (accepted)
+            Assert.Equal(Path.Combine(tray.ExtractedRoot, "frontend", "echo.exe"), tray.FrontEndCommand[0]);
+        else
+            Assert.Contains(tray.Problems, problem => problem.Code == "worker" &&
+                problem.Message.Contains("PresentationFramework", StringComparison.Ordinal));
+
+        static JsonElement StableReport(PackageReport report) => JsonSerializer.SerializeToElement(new
+        {
+            report.Accepted,
+            report.Id,
+            report.Version,
+            report.ExtensionApi,
+            report.Sha256,
+            FrontEndCommand = report.FrontEndCommand.Select((argument, index) =>
+                index == 0 ? Path.GetRelativePath(report.ExtractedRoot, argument) : argument),
+            report.Tools,
+            report.Problems,
+        });
     }
 
     [Fact]
@@ -48,6 +102,62 @@ public sealed class ExtensionInstallTests
         Assert.Equal("echo", report.Id);
         Assert.Contains(report.Problems, issue => issue.Code == "prefix" && issue.Path == "extension.json");
         Assert.Contains(report.Problems, issue => issue.Code == "worker" && issue.Path == "worker/Echo.Worker.dll");
+    }
+
+    [Fact]
+    public void SemanticManifestRefusalsKeepIdentityAndReportIndependentFailures()
+    {
+        using var root = new FixtureFolder();
+        var zip = Path.Combine(root.Path, "echo.swext.zip");
+        File.WriteAllBytes(zip, BuildZip("1.0.0", "manifest faults"));
+        var report = ExtensionPackage.Verify(zip, new(Path.Combine(root.Path, "offline"),
+            Installed: [new("other", "echo_")]));
+        Assert.False(report.Accepted);
+        Assert.Equal("echo", report.Id);
+        Assert.Equal("1.0.0", report.Version);
+        Assert.Equal(99, report.ExtensionApi);
+        Assert.Contains(report.Problems, issue => issue.Code == "manifest" && issue.Message.Contains("Unsupported extension API 99", StringComparison.Ordinal));
+        Assert.Contains(report.Problems, issue => issue.Code == "manifest" && issue.Message.Contains("startupSeconds", StringComparison.Ordinal));
+        Assert.Contains(report.Problems, issue => issue.Code == "prefix");
+        Assert.Contains(report.Problems, issue => issue.Code == "tools");
+        Assert.Single(report.Problems, issue => issue.Code == "worker");
+        Assert.Empty(report.FrontEndCommand);
+    }
+
+    [Theory]
+    [InlineData("package.json", "inventory")]
+    [InlineData("extension.json", "manifest")]
+    public void RequiredJsonSlotMustBeAnOrdinaryFile(string member, string code)
+    {
+        using var root = new FixtureFolder();
+        var zip = Path.Combine(root.Path, "echo.swext.zip");
+        File.WriteAllBytes(zip, BuildZip("1.0.0", member + " directory"));
+        var report = ExtensionPackage.Verify(zip, new(Path.Combine(root.Path, "offline")));
+        Assert.False(report.Accepted);
+        Assert.Null(report.Id);
+        Assert.Null(report.Version);
+        Assert.NotNull(report.Sha256);
+        Assert.True(Directory.Exists(Path.Combine(report.ExtractedRoot, member)));
+        var problem = Assert.Single(report.Problems);
+        Assert.Equal(code, problem.Code);
+        Assert.Equal(member, problem.Path);
+        Assert.Contains("ordinary JSON file", problem.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("string value")]
+    [InlineData("property name")]
+    public void InvalidSurrogateEscapeIsAContentRefusal(string location)
+    {
+        using var root = new FixtureFolder();
+        var zip = Path.Combine(root.Path, "echo.swext.zip");
+        File.WriteAllBytes(zip, BuildZip("1.0.0", "invalid " + location));
+        var report = ExtensionPackage.Verify(zip, new(Path.Combine(root.Path, "offline")));
+        Assert.False(report.Accepted);
+        var problem = Assert.Single(report.Problems);
+        Assert.Equal("tools", problem.Code);
+        Assert.Equal("tools.json", problem.Path);
+        Assert.Contains("invalid JSON string", problem.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -470,7 +580,7 @@ public sealed class ExtensionInstallTests
             ["schema"] = 1, ["id"] = id, ["name"] = "Echo", ["version"] = version,
             ["publisher"] = new JsonObject { ["name"] = "Test Publisher", ["github"] = fault == "wrong publisher" ? "other-owner" : "test-owner" },
             ["description"] = "Runs verification fixtures.",
-            ["requires"] = new JsonObject { ["extensionApi"] = fault == "API" ? 99 : 1, ["swAgent"] = "*", ["kit"] = "*" },
+            ["requires"] = new JsonObject { ["extensionApi"] = fault is "API" or "manifest faults" ? 99 : 1, ["swAgent"] = "*", ["kit"] = "*" },
             ["verifiedOn"] = new JsonArray("32.5.0", "34.1.1"),
             ["toolPrefix"] = prefix,
             ["worker"] = new JsonObject
@@ -478,18 +588,18 @@ public sealed class ExtensionInstallTests
                 ["assembly"] = assembly,
                 ["entries"] = new JsonArray(new JsonObject
                 {
-                    ["name"] = "read", ["type"] = fault == "missing type" ? "Echo.Missing" : "Echo.Job",
+                    ["name"] = "read", ["type"] = fault is "missing type" or "manifest faults" ? "Echo.Missing" : "Echo.Job",
                     ["effects"] = version == "1.0.0" ? new JsonArray("read-only") : new JsonArray("read-only", "edits-open-document"),
                 }),
             },
-            ["frontend"] = new JsonObject { ["service"] = id, ["startupSeconds"] = 5, ["command"] = new JsonArray("frontend/echo.exe") },
+            ["frontend"] = new JsonObject { ["service"] = id, ["startupSeconds"] = fault == "manifest faults" ? 0 : 5, ["command"] = new JsonArray("frontend/echo.exe") },
             ["tools"] = "tools.json",
         };
 
         var tools = new JsonArray(new JsonObject
         {
             ["name"] = prefix + (fault == "name" ? new string('x', 33 - prefix.Length) : "read"),
-            ["description"] = fault == "description" ? new string('z', 2049) : "Returns the revision.",
+            ["description"] = fault is "description" or "manifest faults" ? new string('z', 2049) : "Returns the revision.",
             ["inputSchema"] = new JsonObject { ["type"] = "object" },
             ["annotations"] = new JsonObject { ["readOnlyHint"] = true },
             ["_meta"] = new JsonObject { ["sw-agent/effects"] = fault == "read-only mismatch" ? "edits-open-document" : "read-only" },
@@ -512,6 +622,12 @@ public sealed class ExtensionInstallTests
             ["extension.json"] = System.Text.Encoding.UTF8.GetBytes(manifest.ToJsonString()),
             ["tools.json"] = System.Text.Encoding.UTF8.GetBytes(new JsonObject { ["tools"] = tools }.ToJsonString()),
         };
+        if (fault is "invalid string value" or "invalid property name")
+        {
+            var property = fault == "invalid string value" ? "Returns the revision." : "description";
+            var json = System.Text.Encoding.UTF8.GetString(zipFiles["tools.json"]);
+            zipFiles["tools.json"] = System.Text.Encoding.UTF8.GetBytes(json.Replace(property, @"\uD800", StringComparison.Ordinal));
+        }
         if (fault == "native")
             zipFiles["worker/native.dll"] = File.ReadAllBytes(Path.Combine(Environment.SystemDirectory, "kernel32.dll"));
         if (fault == "extra worker file")
@@ -520,6 +636,11 @@ public sealed class ExtensionInstallTests
             zipFiles["worker/SwAgent.Kit.dll"] = managed;
         if (fault == "desktop framework")
             zipFiles["worker/PresentationFramework.dll"] = managed;
+        if (fault == "extension.json directory")
+        {
+            zipFiles.Remove("extension.json");
+            zipFiles["extension.json/child"] = [0];
+        }
         return WriteZip(zipFiles, fault);
     }
 
@@ -529,7 +650,10 @@ public sealed class ExtensionInstallTests
         {
             ["path"] = item.Key, ["sha256"] = PackageVerifier.Sha256(item.Value),
         })]);
-        zipFiles.Add("package.json", System.Text.Encoding.UTF8.GetBytes(new JsonObject { ["files"] = listed }.ToJsonString()));
+        if (fault == "package.json directory")
+            zipFiles["package.json/child"] = [0];
+        else
+            zipFiles.Add("package.json", System.Text.Encoding.UTF8.GetBytes(new JsonObject { ["files"] = listed }.ToJsonString()));
         if (fault == "unlisted")
             zipFiles["extra.txt"] = [0];
         if (fault == "traversal")

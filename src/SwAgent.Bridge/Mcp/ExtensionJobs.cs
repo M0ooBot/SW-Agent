@@ -8,6 +8,7 @@ using SwAgent.Bridge.Tools;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Extensions;
 using SwAgent.Core.Ipc;
+using SwAgent.Extensions.Packaging;
 
 namespace SwAgent.Bridge.Mcp;
 

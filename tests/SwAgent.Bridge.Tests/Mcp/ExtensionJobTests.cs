@@ -5,6 +5,7 @@ using SwAgent.Bridge.Mcp;
 using SwAgent.Core.Extensions;
 using SwAgent.Core.Errors;
 using Xunit;
+using SwAgent.Extensions.Packaging;
 
 namespace SwAgent.Bridge.Tests.Mcp;
 

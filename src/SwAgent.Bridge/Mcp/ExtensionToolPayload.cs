@@ -5,6 +5,7 @@ using ModelContextProtocol.Protocol;
 using SwAgent.Bridge.Tools;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Paths;
+using SwAgent.Extensions.Packaging;
 
 namespace SwAgent.Bridge.Mcp;
 

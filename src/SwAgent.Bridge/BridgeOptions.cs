@@ -4,6 +4,7 @@ using System.IO;
 #endif
 using SwAgent.Core;
 using SwAgent.Core.Ipc;
+using SwAgent.Extensions.Packaging;
 
 namespace SwAgent.Bridge;
 

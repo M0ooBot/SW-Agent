@@ -97,20 +97,22 @@ public static partial class ExtensionPackage
             manifest = ReadJson<ExtensionManifest>(tree, "extension.json");
             if (!inventory.ContainsKey("README.md") || !inventory.ContainsKey("LICENSE"))
                 problems.Add(new("layout", "The package must contain README.md and LICENSE."));
-            Check("manifest", "extension.json", () => ValidateManifest(manifest, inventory, release, currentApi, bridge, kit));
-            if (inventory.Keys.FirstOrDefault(path => path is not ("README.md" or "LICENSE" or "extension.json" or "tools.json") &&
+            var checks = ValidateManifest(manifest, inventory, release, currentApi, bridge, kit, problems);
+            if (checks.Layout &&
+                inventory.Keys.FirstOrDefault(path => path is not ("README.md" or "LICENSE" or "extension.json" or "tools.json") &&
                     path != manifest.Skill && !path.StartsWith("worker/", StringComparison.Ordinal) &&
                     !path.StartsWith("frontend/", StringComparison.Ordinal)) is { } unexpected)
                 problems.Add(new("layout", $"'{unexpected}' is outside the extension package layout.", unexpected));
 
-            // These checks need a valid manifest and inventory, but are independent of each other.
-            if (problems.All(problem => problem.Code != "manifest"))
-            {
+            if (checks.Prefix)
                 Check("prefix", "extension.json", () => CheckPrefix(manifest, options.Installed ?? []));
+            if (checks.Tools)
                 Check("tools", "tools.json", () => tools = ReadTools(tree, manifest));
+            if (checks.Worker)
                 Check("worker", manifest.Worker.Assembly, CheckWorker);
-                command = [Path.Combine(tree, manifest.Frontend.Command[0]), .. manifest.Frontend.Command[1..]];
-            }
+            if (checks.FrontEnd && problems.Count == 0)
+                command = [Path.Combine(tree, manifest.Frontend.Command[0].Replace('/', Path.DirectorySeparatorChar)),
+                    .. manifest.Frontend.Command[1..]];
 
             void CheckWorker()
             {
@@ -208,45 +210,64 @@ public static partial class ExtensionPackage
     private static bool Overlap(string left, string right) =>
         left.StartsWith(right, StringComparison.Ordinal) || right.StartsWith(left, StringComparison.Ordinal);
 
-    private static void ValidateManifest(ExtensionManifest manifest, Dictionary<string, string> inventory, ReleaseBinding? release, int currentApi,
-        string bridge, SemanticVersion kit)
+    private static ManifestChecks ValidateManifest(ExtensionManifest manifest, Dictionary<string, string> inventory,
+        ReleaseBinding? release, int currentApi, string bridge, SemanticVersion kit, List<PackageProblem> problems)
     {
         if (manifest.Schema != 1)
-            throw new InvalidDataException($"Unsupported extension.json schema {manifest.Schema}.");
-        if (!ExtensionInvocation.IsId(manifest.Id) || !ExtensionInvocation.IsVersion(manifest.Version) ||
-            !SemanticVersion.TryParse(manifest.Version, out _))
-            throw new InvalidDataException("The extension id or version is invalid.");
+        {
+            Report($"Unsupported extension.json schema {manifest.Schema}.");
+            return default;
+        }
+
+        var identity = ExtensionInvocation.IsId(manifest.Id) && ExtensionInvocation.IsVersion(manifest.Version) &&
+            SemanticVersion.TryParse(manifest.Version, out _);
+        if (!identity)
+            Report("The extension id or version is invalid.");
+        var publisher = manifest.Publisher?.Github;
+        var publisherValid = publisher is { Length: <= 100 } && !publisher.Any(char.IsControl);
         if (!SingleLine(manifest.Name, 160) || !SingleLine(manifest.Description, 160) ||
-            manifest.Publisher is null || !SingleLine(manifest.Publisher.Name, 160) ||
-            manifest.Publisher.Github is null || manifest.Publisher.Github.Length > 100 || manifest.Publisher.Github.Any(char.IsControl))
-            throw new InvalidDataException("The manifest must declare a name, a one-line description of at most 160 characters, and a publisher.");
+            !SingleLine(manifest.Publisher?.Name, 160) || !publisherValid)
+            Report("The manifest must declare a name, a one-line description of at most 160 characters, and a publisher.");
         if (release is not null)
         {
-            if (!manifest.Publisher.Github.Equals(release.Owner, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException($"publisher.github does not match the release owner ({release.Owner}).");
-            if (release.FileName != $"{manifest.Id}-{manifest.Version}.swext.zip")
-                throw new InvalidDataException("The release asset name does not match the manifest id and version.");
+            if (publisherValid && !string.Equals(publisher, release.Owner, StringComparison.OrdinalIgnoreCase))
+                Report($"publisher.github does not match the release owner ({release.Owner}).", "release");
+            if (identity && release.FileName != $"{manifest.Id}-{manifest.Version}.swext.zip")
+                Report("The release asset name does not match the manifest id and version.", "release");
         }
+
         if (ExtensionCompatibility.Compatibility(manifest, currentApi, bridge, kit) is { } incompatible)
-            throw new InvalidDataException(incompatible);
+            Report(incompatible);
         if (manifest.VerifiedOn is null || manifest.VerifiedOn.Any(revision => !SemanticVersion.TryParse(revision, out _)))
-            throw new InvalidDataException("verifiedOn must list SolidWorks revision numbers.");
-        if (manifest.ToolPrefix is not { Length: > 0 and < 32 } || !ToolName(manifest.ToolPrefix))
-            throw new InvalidDataException("The tool prefix is invalid.");
-        if (manifest.Worker is not { Entries.Length: > 0 } worker ||
-            worker.Entries.Any(entry => !ExtensionCompatibility.ValidEntry(entry)) ||
-            worker.Entries.Select(entry => entry.Name).Distinct(StringComparer.Ordinal).Count() != worker.Entries.Length ||
-            worker.Assembly is null || !worker.Assembly.StartsWith("worker/", StringComparison.Ordinal) ||
-            !ExtensionInvocation.ValidWorkerPath(worker.Assembly["worker/".Length..]) || !inventory.ContainsKey(worker.Assembly))
-            throw new InvalidDataException("The worker assembly and entry declarations are invalid.");
-        if (manifest.Frontend is not { Command.Length: > 0 } frontend || !ValidFrontendStartup(frontend.StartupSeconds) ||
-            frontend.Service != manifest.Id || frontend.Command.Any(argument => argument is null || argument.Contains('\0')) ||
-            !frontend.Command[0].StartsWith("frontend/", StringComparison.Ordinal) || !inventory.ContainsKey(frontend.Command[0]))
-            throw new InvalidDataException("The frontend must name a packaged command, the extension's service and startupSeconds from 1 to 60.");
-        if (manifest.Tools != "tools.json" || !inventory.ContainsKey(manifest.Tools) ||
-            (manifest.Skill is not null && (manifest.Skill != "skill/SKILL.md" || !inventory.ContainsKey(manifest.Skill))))
-            throw new InvalidDataException("The tools or skill path does not match the package layout.");
+            Report("verifiedOn must list SolidWorks revision numbers.");
+        var prefix = manifest.ToolPrefix is { Length: > 0 and < 32 } && ToolName(manifest.ToolPrefix);
+        if (!prefix)
+            Report("The tool prefix is invalid.");
+
+        var workerValid = manifest.Worker is { Entries.Length: > 0 } worker &&
+            worker.Entries.All(ExtensionCompatibility.ValidEntry) &&
+            worker.Entries.Select(entry => entry.Name).Distinct(StringComparer.Ordinal).Count() == worker.Entries.Length &&
+            worker.Assembly is { } assembly && assembly.StartsWith("worker/", StringComparison.Ordinal) &&
+            ExtensionInvocation.ValidWorkerPath(assembly["worker/".Length..]) && inventory.ContainsKey(assembly);
+        if (!workerValid)
+            Report("The worker assembly and entry declarations are invalid.");
+
+        var frontendValid = manifest.Frontend is { Command.Length: > 0 } frontend && ValidFrontendStartup(frontend.StartupSeconds) &&
+            frontend.Service == manifest.Id && frontend.Command.All(argument => argument is not null && !argument.Contains('\0')) &&
+            frontend.Command[0].StartsWith("frontend/", StringComparison.Ordinal) && inventory.ContainsKey(frontend.Command[0]);
+        if (!frontendValid)
+            Report("The frontend must name a packaged command, the extension's service and startupSeconds from 1 to 60.");
+
+        var toolsValid = manifest.Tools == "tools.json" && inventory.ContainsKey(manifest.Tools);
+        if (!toolsValid || manifest.Skill is not null && (manifest.Skill != "skill/SKILL.md" || !inventory.ContainsKey(manifest.Skill)))
+            Report("The tools or skill path does not match the package layout.");
+
+        return new(true, prefix, prefix && toolsValid, identity && workerValid, frontendValid);
+
+        void Report(string message, string code = "manifest") => problems.Add(new(code, message, "extension.json"));
     }
+
+    private readonly record struct ManifestChecks(bool Layout, bool Prefix, bool Tools, bool Worker, bool FrontEnd);
 
     internal static bool ValidFrontendStartup(int seconds) => seconds is >= 1 and <= 60;
 
@@ -323,35 +344,56 @@ public static partial class ExtensionPackage
         if (!System.Text.Unicode.Utf8.IsValid(bytes))
             throw new InvalidDataException($"'{path}' must use UTF-8.");
         using var json = JsonDocument.Parse(bytes);
-        CheckDuplicateProperties(json.RootElement, path);
+        ValidateJson(json.RootElement, path);
         return json.RootElement.Deserialize<T>(ExactJson)
             ?? throw new InvalidDataException($"'{path}' is required.");
     }
 
     private static FileStream OpenPackageJson(string folder, string path)
     {
-        try { return File.OpenRead(Path.Combine(folder, path)); }
-        catch (FileNotFoundException error) { throw new InvalidDataException($"Package is missing '{path}'.", error); }
+        var source = Path.Combine(folder, path);
+        try
+        {
+            var attributes = File.GetAttributes(source);
+            if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+                throw new InvalidDataException($"Package slot '{path}' must be an ordinary JSON file.");
+            return File.OpenRead(source);
+        }
+        catch (FileNotFoundException error)
+        {
+            throw new InvalidDataException($"Package is missing '{path}'.", error);
+        }
     }
 
-    private static void CheckDuplicateProperties(JsonElement node, string path)
+    private static void ValidateJson(JsonElement node, string path)
     {
         if (node.ValueKind == JsonValueKind.Object)
         {
             var seen = new HashSet<string>(StringComparer.Ordinal);
             foreach (var property in node.EnumerateObject())
             {
-                if (!seen.Add(property.Name))
-                    throw new InvalidDataException($"'{path}' repeats JSON property '{property.Name}'.");
-                CheckDuplicateProperties(property.Value, path);
+                string name;
+                try { name = property.Name; }
+                catch (InvalidOperationException error) { throw InvalidJsonString(path, error); }
+                if (!seen.Add(name))
+                    throw new InvalidDataException($"'{path}' repeats JSON property '{name}'.");
+                ValidateJson(property.Value, path);
             }
         }
         else if (node.ValueKind == JsonValueKind.Array)
         {
             foreach (var item in node.EnumerateArray())
-                CheckDuplicateProperties(item, path);
+                ValidateJson(item, path);
+        }
+        else if (node.ValueKind == JsonValueKind.String)
+        {
+            try { _ = node.GetString(); }
+            catch (InvalidOperationException error) { throw InvalidJsonString(path, error); }
         }
     }
+
+    private static InvalidDataException InvalidJsonString(string path, InvalidOperationException error) =>
+        new($"'{path}' contains an invalid JSON string.", error);
 
     private sealed record Inventory(InventoryFile[] Files);
     private sealed record InventoryFile(string Path, string Sha256);
