@@ -38,7 +38,8 @@ internal sealed class ResultCut(string resultsDir, IPathSystem? drives, int capC
     {
         "ok", "summary", "error", "truncated", "fullResultPath", "changeId", "outcome", "stage", "actDispatched",
         "requestedWriteCompleted", "writeContract", "recoveryPolicy", "recoveryGuarantee", "checkpointId", "checkpoint", "planHash",
-        "route", "undo", "queueReceipt", "diagnostic", "retainedArtifacts", "artifacts", "document", "findings", "items", "outputs",
+        "route", "undo", "queueReceipt", "diagnostic", "retainedArtifacts", "verifiedClosedArtifacts", "artifacts", "document",
+        "findings", "items", "outputs",
     };
 
     /// <summary>The result within the cap.</summary>

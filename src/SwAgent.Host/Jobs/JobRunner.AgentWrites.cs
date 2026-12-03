@@ -6,6 +6,7 @@ using SwAgent.Core;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Extensions;
 using SwAgent.Core.Ipc;
+using SwAgent.Core.Jobs;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Query;
 
@@ -119,6 +120,9 @@ internal sealed partial class JobRunner
     private Outcome ExecuteAgentWrite(RunMessage run, AgentWriteActRequest request,
         Action<IKitRuntime, ScriptContext> execute, Stopwatch total, List<JobFinding> findings, CancellationToken cancel)
     {
+        using var captureJournal = request.Plan.Route is AgentWritePlan.CreatePart or AgentWritePlan.CreateAssembly
+            ? new CleanupTimingJournal(services.DataRoot.ResultsDir, run.JobId, run.Deadlines.ComputeMs)
+            : null;
         var identity = new WriteBoundaryIdentity(run.JobId, request.ChangeId, request.OwnerSessionId,
             request.Plan.Request.Instance, Guid.ParseExact(request.Nonce, "N"), request.PlanHash);
         return ExecuteControlledWrite(run, identity, (instance, boundary) =>
@@ -134,7 +138,8 @@ internal sealed partial class JobRunner
                 services.Send, findings.Add, hold =>
                     new AgentWriteAct(request, instance, services.DataRoot, caller, hidden, state.Journal,
                         hold, boundary, Execute, findings.Add, cancel,
-                        phase => services.Log.Event("assembly.checkpoint", $"{request.ChangeId}: {phase}")).Run(),
+                        phase => services.Log.Event("assembly.checkpoint", $"{request.ChangeId}: {phase}"),
+                        captureJournal is null ? null : (site, ms) => captureJournal.Record(site, ms)).Run(),
                 services.ReleaseInput, cancel);
 
             JsonNode? Execute(IKitRuntime runtime, ModelDoc2? model, ScriptParams parameters)

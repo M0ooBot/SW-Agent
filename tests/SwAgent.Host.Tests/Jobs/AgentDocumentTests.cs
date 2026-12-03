@@ -12,6 +12,29 @@ public sealed class AgentDocumentTests
     private const string ArtifactRef = "artifact:0123456789abcdef0123456789abcdef";
 
     [Fact]
+    public void CleanupRechecksTheFinalGateAfterPublishingTheCloseStage()
+    {
+        var holding = true;
+        var closed = false;
+        var timing = new StageTiming(started: (_, _) => holding = false);
+
+        var error = Assert.Throws<IOException>(() => AgentDocuments.CloseUnchangedArtifact(
+            inspectReferences: () => { },
+            requireUnchanged: () => Assert.True(holding),
+            requireNoMutationNotices: () =>
+            {
+                if (!holding)
+                    throw new IOException("Input released.");
+            },
+            close: () => closed = true,
+            timing: timing));
+
+        Assert.Equal("Input released.", error.Message);
+        Assert.False(closed);
+        Assert.Equal("closeAfterFinalChecks", Assert.Single(timing.Snapshot()).CallSite);
+    }
+
+    [Fact]
     public void RenameAndFirstSaveKeepTheReferenceButTitleReuseDoesNot()
     {
         var original = new AgentDocumentState(DocumentRef, "", "Part1", "Default", true, 61, 1, true);

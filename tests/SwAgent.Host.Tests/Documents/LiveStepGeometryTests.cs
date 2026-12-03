@@ -75,8 +75,13 @@ public sealed class LiveStepGeometryTests
 
         Assert.False(stored.Matches(live.Part));
         Assert.Empty(modeler.Operations);
-        Assert.True(stored.Matches(live.Part, allowBooleanProof: true));
+        var timing = new StageTiming();
+        Assert.True(stored.Matches(live.Part, allowBooleanProof: true, timing));
         Assert.Equal(["SWBODYCUT", "SWBODYCUT", "SWBODYINTERSECT", "SWBODYINTERSECT"], modeler.Operations);
+        Assert.Equal(
+            ["matchGeometry", "captureCurrentGeometry", "coincidence", "storedMinusCurrent", "currentMinusStored",
+                "storedIntersectCurrentWithTopology", "currentIntersectStoredWithTopology"],
+            timing.Snapshot().Select(entry => entry.CallSite));
     }
 
     [Fact]
@@ -377,7 +382,10 @@ public sealed class LiveStepGeometryTests
         };
         modeler.FailCopyAfter = fault == "copy failed" ? 1 : null;
 
-        Assert.Throws<IOException>(() => stored.Matches(live.Part, allowBooleanProof: true));
+        var timing = new StageTiming();
+        Assert.Throws<IOException>(() => stored.Matches(live.Part, allowBooleanProof: true, timing));
+        var expectedLastStage = fault is "intersection failed" or "contradiction" ? "storedIntersectCurrent" : "storedMinusCurrent";
+        Assert.Equal(expectedLastStage, timing.Snapshot()[^1].CallSite);
     }
 
     [Fact]

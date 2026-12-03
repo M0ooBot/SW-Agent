@@ -77,12 +77,14 @@ internal sealed class LiveStepGeometry : IDisposable
     /// <summary>Whether the part's solid is the captured material region in the same coordinates. Only the owned
     /// artifact cleanup proof and its checkpoint set <paramref name="allowBooleanProof"/>.</summary>
     /// <exception cref="IOException">The solid could not be captured or the native comparison was unavailable.</exception>
-    internal bool Matches(PartDoc part, bool allowBooleanProof)
+    internal bool Matches(PartDoc part, bool allowBooleanProof, StageTiming? timing = null)
     {
-        using var current = Capture(part, compareName: OriginalName is not null);
+        using var elapsed = timing?.Measure("matchGeometry");
+        using var current = timing.Time("captureCurrentGeometry", () => Capture(part, compareName: OriginalName is not null));
         if (OriginalName != current.OriginalName || !SameTopology(_body, current._body))
             return false;
-        var coincidence = ReadCoincidence(_body, current._body, requireFiniteArray: allowBooleanProof);
+        var coincidence = timing.Time("coincidence",
+            () => ReadCoincidence(_body, current._body, requireFiniteArray: allowBooleanProof));
         if (coincidence == Coincidence.Identity)
             return true;
         if (!allowBooleanProof || coincidence == Coincidence.Malformed)
@@ -90,15 +92,20 @@ internal sealed class LiveStepGeometry : IDisposable
 
         // Each direction alone proves only containment; both together prove the same region.
         var requireFullIntersection = coincidence == Coincidence.NotCoincident;
-        if (Operate(_body, current._body, swBodyOperationType_e.SWBODYCUT, requireFullIntersection) != Region.Empty ||
-            Operate(current._body, _body, swBodyOperationType_e.SWBODYCUT, requireFullIntersection) != Region.Empty)
+        if (timing.Time("storedMinusCurrent",
+                () => Operate(_body, current._body, swBodyOperationType_e.SWBODYCUT, requireFullIntersection)) != Region.Empty ||
+            timing.Time("currentMinusStored",
+                () => Operate(current._body, _body, swBodyOperationType_e.SWBODYCUT, requireFullIntersection)) != Region.Empty)
             return false;
         if (requireFullIntersection)
         {
-            Operate(_body, current._body, swBodyOperationType_e.SWBODYINTERSECT, requireFullIntersection);
-            Operate(current._body, _body, swBodyOperationType_e.SWBODYINTERSECT, requireFullIntersection);
+            using (timing?.Measure("storedIntersectCurrentWithTopology"))
+                Operate(_body, current._body, swBodyOperationType_e.SWBODYINTERSECT, requireFullIntersection);
+            using (timing?.Measure("currentIntersectStoredWithTopology"))
+                Operate(current._body, _body, swBodyOperationType_e.SWBODYINTERSECT, requireFullIntersection);
         }
-        else if (Operate(_body, current._body, swBodyOperationType_e.SWBODYINTERSECT) != Region.Material)
+        else if (timing.Time("storedIntersectCurrent",
+            () => Operate(_body, current._body, swBodyOperationType_e.SWBODYINTERSECT)) != Region.Material)
         {
             throw new IOException("The native Boolean comparison contradicted itself: both differences were empty but " +
                 "the intersection was not a solid.");

@@ -351,6 +351,40 @@ public sealed class HiddenDocTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Reopen_timing_precedes_the_final_hold_and_busy_checks(bool releaseHold)
+    {
+        var timingStarted = false;
+        var openJournaled = false;
+        var released = new IOException("SolidWorks input was released.");
+        var timing = new StageTiming(started: (_, callSite) =>
+        {
+            if (callSite != "reopen")
+                return;
+            openJournaled = _journal.Entries.OfType<ScopedHiddenOpenEntry>().Any();
+            timingStarted = true;
+        });
+        _host.HiddenOpenBusy = () => timingStarted && !releaseHold ? "Open" : null;
+
+        var failure = Record.Exception(() => HiddenDoc().With(Assembly, _ => 0, CancellationToken.None,
+            timing: timing, beforeOpen: () =>
+            {
+                if (timingStarted && releaseHold)
+                    throw released;
+            }));
+
+        if (releaseHold)
+            Assert.Same(released, failure);
+        else
+            Assert.IsType<UserBusyException>(failure);
+        Assert.True(openJournaled);
+        Assert.DoesNotContain(_events, entry => entry.StartsWith("open ", StringComparison.Ordinal));
+        Assert.Empty(_journal.Entries);
+        AssertSessionAsFound();
+    }
+
+    [Theory]
     [InlineData(0, true)]
     [InlineData(0, false)]
     [InlineData(2, true)]

@@ -1,0 +1,212 @@
+using System.Diagnostics;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace SwAgent.Core.Jobs;
+
+/// <summary>Records completed diagnostic timing rows during owned document capture and cleanup.</summary>
+public sealed class CleanupTimingJournal : IDisposable
+{
+    private const int MaximumRows = 32_768;
+    private const int MaximumFileBytes = 8 * 1024 * 1024;
+    private readonly FileStream? _stream;
+    private TimeSpan _rowWriteTime;
+    private int _rows;
+    private bool _failed;
+
+    /// <summary>Opens a timing journal whose completed rows survive termination of the worker.</summary>
+    public CleanupTimingJournal(string resultsDirectory, JobId job, int computeDeadlineMs)
+    {
+        try
+        {
+            Directory.CreateDirectory(resultsDirectory);
+            _stream = new FileStream(JournalPath(resultsDirectory, job), FileMode.CreateNew,
+                FileAccess.Write, FileShare.Read | FileShare.Delete);
+            Write(new JsonObject { ["computeDeadlineMs"] = computeDeadlineMs });
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            _failed = true;
+        }
+    }
+
+    /// <summary>Appends one completed timing row without making diagnostics a condition of execution.</summary>
+    public void Record(string callSite, double milliseconds, int sequence = 0)
+    {
+        var row = new JsonObject { ["callSite"] = callSite, ["milliseconds"] = milliseconds };
+        if (sequence > 0)
+            row["sequence"] = sequence;
+        Append(row);
+    }
+
+    /// <summary>Appends a uniquely paired start without inventing a duration for an interrupted native call.</summary>
+    public void RecordStart(int sequence, string callSite) =>
+        Append(new JsonObject { ["sequence"] = sequence, ["startedCallSite"] = callSite });
+
+    /// <summary>Appends an exact artifact reference after the worker has verified its native close.</summary>
+    public void RecordVerifiedClose(string artifactRef) => Append(new JsonObject { ["verifiedClosedArtifactRef"] = artifactRef });
+
+    private void Append(JsonObject row)
+    {
+        if (_failed || _stream is null)
+            return;
+        if (_rows == MaximumRows)
+        {
+            _failed = true;
+            return;
+        }
+        var started = Stopwatch.GetTimestamp();
+        try
+        {
+            ++_rows;
+            Write(row);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            _failed = true;
+        }
+        finally { _rowWriteTime += Stopwatch.GetElapsedTime(started); }
+    }
+
+    private void Write(JsonObject row)
+    {
+        var json = Encoding.UTF8.GetBytes(row.ToJsonString());
+        if (_stream!.Position + json.Length + 1 > MaximumFileBytes)
+        {
+            _failed = true;
+            return;
+        }
+
+        _stream.Write(json);
+        _stream.WriteByte((byte)'\n');
+        // The bridge reads the timing after the worker exits, including after a process kill.
+        _stream.Flush();
+    }
+
+    /// <inheritdoc/>
+    public void Dispose()
+    {
+        if (_stream is null)
+            return;
+        try
+        {
+            if (!_failed)
+                Write(new JsonObject { ["complete"] = true, ["journalWriteMs"] = _rowWriteTime.TotalMilliseconds });
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        finally
+        {
+            try { _stream.Dispose(); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
+    /// <summary>Reads all complete rows, preserving timings recorded before an interrupted final write.</summary>
+    public static JsonObject? Read(string resultsDirectory, JobId job, out string[] verifiedClosedArtifacts)
+    {
+        verifiedClosedArtifacts = [];
+        try
+        {
+            using var stream = new FileStream(JournalPath(resultsDirectory, job), FileMode.Open,
+                FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            if (stream.Length > MaximumFileBytes)
+                return null;
+            using var reader = new StreamReader(stream);
+            using var first = ReadRow(reader);
+            if (first?.RootElement is not { } header || PropertyCount(header) != 1 ||
+                !header.TryGetProperty("computeDeadlineMs", out var deadline) || deadline.ValueKind != JsonValueKind.Number ||
+                !deadline.TryGetInt32(out var computeDeadlineMs) || computeDeadlineMs <= 0)
+                return null;
+
+            var entries = new JsonArray();
+            var active = new SortedDictionary<int, string>();
+            var latestStart = 0;
+            var verified = new HashSet<string>(StringComparer.Ordinal);
+            var result = new JsonObject { ["computeDeadlineMs"] = computeDeadlineMs, ["entries"] = entries, ["complete"] = false };
+            for (var index = 0; index <= MaximumRows; ++index)
+            {
+                using var document = ReadRow(reader);
+                if (document?.RootElement is not { } row)
+                    break;
+                var count = PropertyCount(row);
+                if (count == 2 && row.TryGetProperty("complete", out var marker) && marker.ValueKind == JsonValueKind.True &&
+                    ReadDuration(row, "journalWriteMs", out var writeMs))
+                {
+                    result["complete"] = true;
+                    result["journalWriteMs"] = writeMs;
+                    break;
+                }
+                if (index == MaximumRows)
+                    break;
+                if (count is 2 or 3 && ReadText(row, "callSite") is { } callSite &&
+                    ReadDuration(row, "milliseconds", out var milliseconds))
+                {
+                    if (count == 3)
+                    {
+                        if (!ReadSequence(row, out var finishedSequence) ||
+                            !active.TryGetValue(finishedSequence, out var startedCallSite) || startedCallSite != callSite)
+                            break;
+                        active.Remove(finishedSequence);
+                    }
+                    entries.Add((JsonNode)new JsonObject { ["callSite"] = callSite, ["milliseconds"] = milliseconds });
+                }
+                else if (count == 2 && ReadText(row, "startedCallSite") is { } started &&
+                    ReadSequence(row, out var sequence) && sequence > latestStart)
+                {
+                    latestStart = sequence;
+                    active.Add(sequence, started);
+                }
+                else if (count == 1 && ReadText(row, "verifiedClosedArtifactRef") is { } reference &&
+                    Ipc.AgentCleanupRequest.ValidArtifactRefs([reference]))
+                    verified.Add(reference);
+                else
+                    break;
+            }
+            if (active.Count > 0)
+                result["inProgress"] = new JsonArray([.. active.Values.Select(callSite => (JsonNode?)JsonValue.Create(callSite))]);
+            verifiedClosedArtifacts = [.. verified];
+            return result;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    private static int PropertyCount(JsonElement row) =>
+        row.ValueKind == JsonValueKind.Object ? row.EnumerateObject().Count() : 0;
+
+    private static string? ReadText(JsonElement row, string name)
+    {
+        if (!row.TryGetProperty(name, out var value) || value.ValueKind != JsonValueKind.String)
+            return null;
+        try { return value.GetString() is { Length: > 0 and <= 512 } text ? text : null; }
+        catch (InvalidOperationException) { return null; }
+    }
+
+    private static bool ReadSequence(JsonElement row, out int sequence)
+    {
+        sequence = 0;
+        return row.TryGetProperty("sequence", out var value) && value.ValueKind == JsonValueKind.Number &&
+            value.TryGetInt32(out sequence) && sequence > 0;
+    }
+
+    private static bool ReadDuration(JsonElement row, string name, out double milliseconds)
+    {
+        milliseconds = 0;
+        return row.TryGetProperty(name, out var duration) && duration.ValueKind == JsonValueKind.Number &&
+            duration.TryGetDouble(out milliseconds) && double.IsFinite(milliseconds) && milliseconds >= 0;
+    }
+
+    private static JsonDocument? ReadRow(StreamReader reader)
+    {
+        if (reader.ReadLine() is not { Length: > 0 and <= 4096 } line)
+            return null;
+        try { return JsonDocument.Parse(line); }
+        catch (JsonException) { return null; }
+    }
+
+    // Use the existing result retention policy, with a suffix that cannot collide with a job result.
+    private static string JournalPath(string directory, JobId job) => Path.Combine(directory, job.Value + "-cleanup-timings.json");
+}

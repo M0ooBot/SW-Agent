@@ -21,8 +21,10 @@ internal static partial class AgentDocuments
 
     internal static AgentDocumentCheckpoint CaptureCheckpoint(ISldWorks app, AgentDocumentState expected,
         string checkpointRoot, HiddenDoc<ModelDoc2> hidden, Func<bool>? isHolding, Action<string, Action>? saveCopy,
-        CancellationToken cancel, bool ownedArtifact = false)
+        CancellationToken cancel, bool ownedArtifact = false, StageTiming? timing = null)
     {
+        using var elapsed = timing?.Measure("captureCheckpoint");
+
         // Only cleanup of an owned artifact, whose originating proof already recorded its splines, compares Equation
         // Driven Curves, can prove the solid through native Booleans and recognizes a reopened copy
         // that reports an unchanged curve's full clamped knot support from a zero origin. Every other capture keeps
@@ -34,9 +36,11 @@ internal static partial class AgentDocuments
         var initialDisk = expected.Path.Length == 0 ? null : LivePartWritePreflight.ReadFile(expected.Path);
         var initialInventory = Inventory(app);
         var initialActive = ActiveReference(app);
-        var baseline = ReadCheckpointContent(document.Model, expected.Configuration!, cancel, ownedArtifact);
+        var baseline = timing.Time("readBaselineContent",
+            () => ReadCheckpointContent(document.Model, expected.Configuration!, cancel, ownedArtifact));
         var kind = BodyCount((PartDoc)document.Model);
-        using var geometry = kind == 0 ? null : LiveStepGeometry.Capture((PartDoc)document.Model);
+        using var geometry = kind == 0 ? null :
+            timing.Time("captureBaselineGeometry", () => LiveStepGeometry.Capture((PartDoc)document.Model));
 
         var id = "checkpoint-" + Guid.NewGuid().ToString("N");
         var directory = Path.Combine(checkpointRoot, id);
@@ -57,19 +61,25 @@ internal static partial class AgentDocuments
             throw new IOException("SolidWorks produced an empty native checkpoint.");
         RequireHold();
         var rebased = 0;
-        _ = hidden.With(path, copy =>
+        using (timing?.Measure("withHiddenCopy"))
         {
-            var comparison = CompareCheckpointCopy(document.Model, copy, expected, kind, geometry, baseline, ownedArtifact,
-                cancel);
-            if (comparison.Mismatches.Length != 0)
-                throw new IOException(CopyMismatchMessage(comparison.Mismatches));
-            rebased = comparison.Rebased;
-            return true;
-        }, cancel, allowedOpenWarnings: 0);
+            _ = hidden.With(path, copy =>
+            {
+                var comparison = CompareCheckpointCopy(document.Model, copy, expected, kind, geometry, baseline, ownedArtifact,
+                    cancel, timing?.At("compareCopy"));
+                if (comparison.Mismatches.Length != 0)
+                    throw new IOException(CopyMismatchMessage(comparison.Mismatches));
+                rebased = comparison.Rebased;
+                return true;
+            }, cancel, allowedOpenWarnings: 0, timing: timing?.At("hiddenCopy"),
+                beforeOpen: timing is null ? null : RequireHold);
+        }
 
         if (Observe(app, document.Model) != expected ||
-            ReadCheckpointContent(document.Model, expected.Configuration!, cancel, ownedArtifact) != baseline ||
-            geometry?.Matches((PartDoc)document.Model, allowBooleanProof: ownedArtifact) == false ||
+            timing.Time("readFinalLiveContent",
+                () => ReadCheckpointContent(document.Model, expected.Configuration!, cancel, ownedArtifact)) != baseline ||
+            geometry?.Matches((PartDoc)document.Model, allowBooleanProof: ownedArtifact,
+                timing: timing?.At("finalLiveGeometry")) == false ||
             (initialDisk is not null && LivePartWritePreflight.ReadFile(expected.Path) != initialDisk) ||
             ActiveReference(app) != initialActive ||
             !initialInventory.ToHashSet().SetEquals(Inventory(app)) ||
@@ -103,11 +113,15 @@ internal static partial class AgentDocuments
 
         void SaveCopy()
         {
+            using var saveElapsed = timing?.Measure("saveCopy");
             var extension = document.Model.Extension;
             try
             {
                 int errors = 0, warnings = 0;
                 const swSaveAsOptions_e options = swSaveAsOptions_e.swSaveAsOptions_Copy | swSaveAsOptions_e.swSaveAsOptions_Silent;
+                // The timing start can write to disk. Recheck the hold before dispatching the save.
+                if (timing is not null)
+                    RequireHold();
                 if (!extension.SaveAs3(path, 0, (int)options, null, null, ref errors, ref warnings) || errors != 0 || warnings != 0)
                     throw new IOException($"SolidWorks could not capture the private native checkpoint ({errors}/{warnings}).");
             }
@@ -120,13 +134,15 @@ internal static partial class AgentDocuments
 
     /// <summary>Revalidates a checkpoint. Only an owned artifact's cleanup checkpoint compares Equation Driven Curves.</summary>
     internal static void ValidateCheckpoint(ISldWorks app, AgentDocumentCheckpoint checkpoint, bool ownedArtifact,
-        CancellationToken cancel)
+        CancellationToken cancel, StageTiming? timing = null)
     {
+        using var elapsed = timing?.Measure("validateCheckpoint");
         using var live = Resolve(app, checkpoint.Document.DocumentRef);
         if (live.State != checkpoint.Document ||
             LivePartWritePreflight.ReadFile(checkpoint.CopyPath).Sha256 != checkpoint.Sha256 ||
             (checkpoint.SourceDisk is not null && LivePartWritePreflight.ReadFile(live.State.Path) != checkpoint.SourceDisk) ||
-            ContentHash(ReadCheckpointContent(live.Model, live.State.Configuration!, cancel, ownedArtifact)) != checkpoint.LiveContentSha256 ||
+            ContentHash(timing.Time("readValidationContent",
+                () => ReadCheckpointContent(live.Model, live.State.Configuration!, cancel, ownedArtifact))) != checkpoint.LiveContentSha256 ||
             Observe(app, live.Model) != checkpoint.Document)
             throw new IOException("The checkpoint no longer matches the approved live identity, state or verified copy.");
     }
@@ -231,7 +247,7 @@ internal static partial class AgentDocuments
     }
 
     internal static CopyComparison CompareCheckpointCopy(ModelDoc2 live, ModelDoc2 copy, AgentDocumentState expected, int kind,
-        LiveStepGeometry? geometry, string baseline, bool ownedArtifact, CancellationToken cancel)
+        LiveStepGeometry? geometry, string baseline, bool ownedArtifact, CancellationToken cancel, StageTiming? timing = null)
     {
         if (copy is not PartDoc copiedPart)
             return new(["the copy did not reopen as a part"], 0);
@@ -246,7 +262,7 @@ internal static partial class AgentDocuments
         {
             try
             {
-                if (!geometry.Matches(copiedPart, allowBooleanProof: ownedArtifact))
+                if (!geometry.Matches(copiedPart, allowBooleanProof: ownedArtifact, timing: timing?.At("geometry")))
                     mismatches.Add("native geometry mismatch: the solids did not match in place");
             }
             catch (IOException)
@@ -260,7 +276,7 @@ internal static partial class AgentDocuments
         var rebased = 0;
         try
         {
-            var actual = ReadCheckpointContent(copy, configuration, cancel, ownedArtifact);
+            var actual = timing.Time("readReopenedContent", () => ReadCheckpointContent(copy, configuration, cancel, ownedArtifact));
             if (actual != baseline)
             {
                 string? detail = "content mismatch: " + FirstContentDifference(baseline, actual);
@@ -269,7 +285,11 @@ internal static partial class AgentDocuments
                 if (ownedArtifact)
                 {
                     (string? Mismatch, int Rebased) identity;
-                    try { identity = FullSupportIdentity(live, copy, expected.Configuration!, configuration, baseline, actual, cancel); }
+                    try
+                    {
+                        identity = FullSupportIdentity(live, copy, expected.Configuration!, configuration, baseline, actual,
+                            timing?.At("fullSupportIdentity"), cancel);
+                    }
                     catch (IOException)
                     {
                         identity = ("the native curve evidence could not be read", 0);
@@ -297,12 +317,17 @@ internal static partial class AgentDocuments
     /// again with each Equation Driven Curve's native trace; only the copy's zero-origin full-support readings are recorded
     /// at the absolute knot support (<see cref="LivePartStructure.FullSupportOrigin"/>).</summary>
     private static (string? Mismatch, int Rebased) FullSupportIdentity(ModelDoc2 live, ModelDoc2 copy,
-        string liveConfiguration, string copyConfiguration, string baseline, string firstCopy, CancellationToken cancel)
+        string liveConfiguration, string copyConfiguration, string baseline, string firstCopy, StageTiming? timing,
+        CancellationToken cancel)
     {
         var liveEvidence = new LivePartStructure.NativeCurveEvidence(copy: false);
         var copyEvidence = new LivePartStructure.NativeCurveEvidence(copy: true);
-        var liveContent = ReadCheckpointContent(live, liveConfiguration, SplineRecord.Exact, liveEvidence, out _, cancel);
-        var copyContent = ReadCheckpointContent(copy, copyConfiguration, SplineRecord.Exact, copyEvidence, out var rawCopy, cancel);
+        var liveContent = timing.Time("readLiveContent",
+            () => ReadCheckpointContent(live, liveConfiguration, SplineRecord.Exact, liveEvidence, out _, cancel));
+        string copyContent;
+        string? rawCopy;
+        using (timing?.Measure("readReopenedContent"))
+            copyContent = ReadCheckpointContent(copy, copyConfiguration, SplineRecord.Exact, copyEvidence, out rawCopy, cancel);
         return FullSupportVerdict(baseline, liveContent, liveEvidence, firstCopy, rawCopy, copyContent, copyEvidence);
     }
 

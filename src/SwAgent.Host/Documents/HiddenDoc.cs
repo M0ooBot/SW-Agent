@@ -136,9 +136,11 @@ internal sealed class HiddenDoc<TDoc>
     /// <param name="retainedDependencies">Exact dependencies already held by a guarded live parent. They remain user-owned.</param>
     /// <param name="allowVisibleRetainedDependencies">Whether the same exact retained dependencies may have visible windows.</param>
     /// <param name="observeOpenWarnings">Records the native warning bits after the checked open is accepted.</param>
+    /// <param name="timing">Optionally records the native reopen and hidden cleanup durations.</param>
+    /// <param name="beforeOpen">Optional caller guard checked after the timing start and just before checking the native open.</param>
     public T With<T>(string path, Func<TDoc, T> work, CancellationToken cancel, int? allowedOpenWarnings = null,
         IReadOnlySet<string>? retainedDependencies = null, bool allowVisibleRetainedDependencies = false,
-        Action<int>? observeOpenWarnings = null)
+        Action<int>? observeOpenWarnings = null, StageTiming? timing = null, Action? beforeOpen = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
         ArgumentNullException.ThrowIfNull(work);
@@ -221,7 +223,10 @@ internal sealed class HiddenDoc<TDoc>
                 cancel.ThrowIfCancellationRequested();
                 _journal.Append([pending]);
                 openEntry = pending;
-                document = Open(path, type, () => attempted = true, out var alreadyOpen, out var errors, out var warnings);
+                bool alreadyOpen;
+                int errors, warnings;
+                using (timing?.Measure("reopen"))
+                    document = Open(path, type, beforeOpen, () => attempted = true, out alreadyOpen, out errors, out warnings);
                 if (alreadyOpen || !string.Equals(_host.PathOf(document), path, StringComparison.OrdinalIgnoreCase))
                 {
                     attempted = false;
@@ -325,6 +330,7 @@ internal sealed class HiddenDoc<TDoc>
 #pragma warning disable CA1031 // The original error survives cleanup and remains the job's diagnosis.
         try
         {
+            using var elapsed = timing?.Measure("closeHiddenCopy");
             left = Cleanup(document, path, userNames, earlier, owned, openEntry, failure, Handoff, BeforeClose, RetireClosed);
         }
         catch (Exception ex)
@@ -562,12 +568,13 @@ internal sealed class HiddenDoc<TDoc>
             throw new UserBusyException(busy);
     }
 
-    private TDoc Open(string path, int type, Action dispatching, out bool alreadyOpen,
+    private TDoc Open(string path, int type, Action? beforeOpen, Action dispatching, out bool alreadyOpen,
         out int errors, out int warnings)
     {
         _options.OnOpening?.Invoke(true);
         try
         {
+            beforeOpen?.Invoke();
             ThrowIfUserBusy();
             dispatching();
             var document = _host.Open(path, type, out errors, out warnings);
