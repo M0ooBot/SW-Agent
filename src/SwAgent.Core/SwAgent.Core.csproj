@@ -21,19 +21,26 @@
     <InternalsVisibleTo Include="SwAgent.Bridge" />
     <InternalsVisibleTo Include="SwAgent.Extensions.Packaging" />
   </ItemGroup>
-  <!-- These are the SDK's win-x64 runtime packs, even when building Core on Linux.
-       Keep the default-context names independent of the executable loading Core. -->
-  <PropertyGroup>
-    <_WorkerRuntimePackVersion>$(BundledNETCoreAppPackageVersion)</_WorkerRuntimePackVersion>
-  </PropertyGroup>
-  <ItemGroup>
-    <PackageDownload Include="Microsoft.NETCore.App.Runtime.win-x64" Version="[$(_WorkerRuntimePackVersion)]" />
-    <PackageDownload Include="Microsoft.WindowsDesktop.App.Runtime.win-x64" Version="[$(_WorkerRuntimePackVersion)]" />
-  </ItemGroup>
-  <Target Name="CreateWorkerFrameworkNames" BeforeTargets="PrepareForBuild">
+  <!-- A self-contained publish can already request these packs through the SDK.
+       Add only missing downloads after framework resolution, including on a Linux build. -->
+  <Target Name="EnsureWorkerRuntimePacks" BeforeTargets="CollectPackageDownloads"
+          DependsOnTargets="ProcessFrameworkReferences">
+    <ItemGroup>
+      <_RequiredWorkerRuntimePack Include="Microsoft.NETCore.App.Runtime.win-x64;Microsoft.WindowsDesktop.App.Runtime.win-x64" />
+      <PackageDownload Include="@(_RequiredWorkerRuntimePack)" Exclude="@(PackageDownload)"
+                       Version="[$(BundledNETCoreAppPackageVersion)]" />
+      <_WorkerCoreRuntimePack Include="@(PackageDownload)" Condition="'%(PackageDownload.Identity)' == 'Microsoft.NETCore.App.Runtime.win-x64'" />
+      <_WorkerDesktopRuntimePack Include="@(PackageDownload)" Condition="'%(PackageDownload.Identity)' == 'Microsoft.WindowsDesktop.App.Runtime.win-x64'" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="CreateWorkerFrameworkNames" BeforeTargets="PrepareForBuild"
+          DependsOnTargets="EnsureWorkerRuntimePacks">
     <PropertyGroup>
-      <_WorkerCoreRuntimeList>$(NuGetPackageRoot)microsoft.netcore.app.runtime.win-x64/$(_WorkerRuntimePackVersion)/data/RuntimeList.xml</_WorkerCoreRuntimeList>
-      <_WorkerDesktopRuntimeList>$(NuGetPackageRoot)microsoft.windowsdesktop.app.runtime.win-x64/$(_WorkerRuntimePackVersion)/data/RuntimeList.xml</_WorkerDesktopRuntimeList>
+      <_WorkerCoreRuntimeVersion>@(_WorkerCoreRuntimePack->'%(Version)')</_WorkerCoreRuntimeVersion>
+      <_WorkerDesktopRuntimeVersion>@(_WorkerDesktopRuntimePack->'%(Version)')</_WorkerDesktopRuntimeVersion>
+      <_WorkerCoreRuntimeList>$(NuGetPackageRoot)microsoft.netcore.app.runtime.win-x64/$(_WorkerCoreRuntimeVersion.Replace('[', '').Replace(']', ''))/data/RuntimeList.xml</_WorkerCoreRuntimeList>
+      <_WorkerDesktopRuntimeList>$(NuGetPackageRoot)microsoft.windowsdesktop.app.runtime.win-x64/$(_WorkerDesktopRuntimeVersion.Replace('[', '').Replace(']', ''))/data/RuntimeList.xml</_WorkerDesktopRuntimeList>
       <_WorkerFrameworkNamesFile>$(IntermediateOutputPath)WorkerFrameworkNames.txt</_WorkerFrameworkNamesFile>
     </PropertyGroup>
     <XmlPeek XmlInputPath="$(_WorkerCoreRuntimeList)" Query="/FileList/File[@Type='Managed']/@AssemblyName">
