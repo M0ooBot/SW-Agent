@@ -14,8 +14,10 @@ from subprocess import run
 
 BASELINE = Path("/mnt/c/SwAgentBuild/spec10-u2-baseline")
 RUNNER = "e3-gear-spline-save-set.py"
+STYLE_RUNNER = "e3-u2-assembly.py"
+STYLE_CASE = "edit_with_style_spline_component"
 SOURCE_FILES = (
-    RUNNER, "approve-dev-write.ps1", "e2-dev-write-approval.py", "e2-holdoff-probe.py",
+    RUNNER, STYLE_RUNNER, "approve-dev-write.ps1", "e2-dev-write-approval.py", "e2-holdoff-probe.py",
     "e3-live-service-proof.py", "e3-service-grants.py", "invoke-dev-owned-stop.ps1",
     "save-set-process-proof.ps1",
 )
@@ -49,8 +51,11 @@ def stage(candidate, archive, commit):
             "Use a fresh direct C:\\SwAgentBuild evidence staging directory.")
     repo = Path(__file__).resolve().parent.parent
     hashes = {}
-    for leaf in SOURCE_FILES:
-        relative = "tools/" + leaf
+    sources = ["tools/" + leaf for leaf in SOURCE_FILES] + [
+        "src/SwAgent.Host/Jobs/AgentAcceptanceFixture.cs",
+        "src/SwAgent.Host/Jobs/AgentAcceptanceFixture.U2StyleAssembly.cs",
+    ]
+    for relative in sources:
         expected = run(["git", "-C", str(repo), "show", f"{commit}:{relative}"],
                        check=True, capture_output=True).stdout
         actual = (candidate / relative).read_bytes()
@@ -58,7 +63,7 @@ def stage(candidate, archive, commit):
                 f"The Windows mirror's {relative} differs from the reviewed commit.")
         hashes[relative] = sha256(actual).hexdigest()
     runner = run_path(str(candidate / "tools" / RUNNER))
-    modes = (*runner["PROOF_CASES"], *runner["PREFLIGHT_CASES"])
+    modes = (*runner["PROOF_CASES"], *runner["PREFLIGHT_CASES"], STYLE_CASE)
 
     launcher = read(BASELINE / "launch-u2-proofs.ps1")
     config = "[Parameter(Mandatory)][string]$CandidateRoot, [ValidateSet(" + ",".join(
@@ -84,7 +89,8 @@ $Seed=$null""")
     launcher = replace_once(launcher, r"""$sourceFile="C:\SwAgentBuild\spec10-u2\$relative" """.rstrip(),
                             "$sourceFile=Join-Path $CandidateRoot $relative")
     launcher = replace_once(launcher, r"""$fixtureSources=@('src\SwAgent.Host\Jobs\AgentAcceptanceFixture.U2Assembly.cs',""",
-        r"""$fixtureSources=@('src\SwAgent.Host\Jobs\AgentAcceptanceFixture.SaveSetMutation.cs',
+        r"""$fixtureSources=@('src\SwAgent.Host\Jobs\AgentAcceptanceFixture.U2StyleAssembly.cs',
+    'src\SwAgent.Host\Jobs\AgentAcceptanceFixture.SaveSetMutation.cs',
     'src\SwAgent.Host\Jobs\AgentSaveSetAcceptance.cs','src\SwAgent.Host\Jobs\AgentWriteAct.SaveSet.cs',
     'src\SwAgent.Host\Jobs\AgentFirstSaveSet.cs','src\SwAgent.Host\Jobs\FirstSavePartProof.cs',""")
     launcher = replace_once(launcher, "[ordered]@{base='901e7ad';fixtures=$sourceHashes}",
@@ -98,12 +104,45 @@ $controllerLimit=[int]( @($plan)[0].timeoutSeconds ) + 180""")
     launcher = replace_once(launcher, "    if(!$control.process.HasExited){throw 'Disposable reproduction controller exceeded 45 minutes'}",
         r"""    if(!$control.process.HasExited){
         $stageFile=Join-Path (Join-Path $archive 'save-proofs') 'active-stage.json'
+        if($Suite -eq 'edit_with_style_spline_component'){$stageFile="C:\SwAgentSpikes\$instance-output\style-progress.json"}
         $lastStage=Get-Content -Raw -LiteralPath $stageFile -ErrorAction SilentlyContinue
         [ordered]@{status='timed-out';scope='controller';suite=$Suite;timeoutSeconds=$controllerLimit;
             recordedUtc=[DateTimeOffset]::UtcNow.ToString('O');lastStage=$lastStage} |
             ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $archive 'controller-timeout.json')
         throw "Disposable reproduction controller exceeded $controllerLimit seconds"
     }""")
+    launcher = replace_once(launcher, """} finally {
+    $job.Dispose()
+""", r"""} finally {
+    if($Suite -eq 'edit_with_style_spline_component' -and $cad -and !$cad.process.HasExited){
+        $verifiedClean=$false
+        $styleReport=Join-Path $archive 'assembly-proofs.json'
+        $styleProgress="C:\SwAgentSpikes\$instance-output\style-progress.json"
+        try {
+            if($control -and $control.process.HasExited -and (Test-Path -LiteralPath $styleReport -PathType Leaf)){
+                $styleTerminal=Get-Content -Raw -LiteralPath $styleReport | ConvertFrom-Json
+                $verifiedClean=$styleTerminal.phase -ceq $Suite -and $styleTerminal.instance -ceq $instance -and
+                    $styleTerminal.pid -eq $cad.pid -and [string]$styleTerminal.ticks -ceq $cad.ticks -and
+                    $styleTerminal.revision -ceq $Revision -and
+                    $styleTerminal.cleanFixtureRetained -is [bool] -and $styleTerminal.cleanFixtureRetained
+            }
+        } catch { $proof.styleTerminalError=$_.Exception.Message }
+        $proof.styleCleanFixtureVerified=$verifiedClean
+        if(!$verifiedClean){
+            $proof.stylePreservedForOperator=$true
+            $proof.cadPid=$cad.pid
+            $proof.cadTicks=$cad.ticks
+            $proof.styleProgress=$styleProgress
+            $proof.activeController=$control -and !$control.process.HasExited
+            try {
+                $proof | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$archive\retained-style-isolation.json"
+            } catch { Write-Warning "Could not persist the private style retention receipt: $($_.Exception.Message)" }
+            Write-Warning "The exact private SolidWorks PID $($cad.pid) remains live. Keep this launcher open to preserve it. Inspect the dedicated desktop only after the automation processes have retired. Progress: $styleProgress. Evidence: $archive."
+            while(!$cad.process.WaitForExit(1000)){}
+        }
+    }
+    $job.Dispose()
+""")
     controller = read(BASELINE / "proofs-control.py")
     controller = replace_once(controller, r"""TOOLS = Path(r"C:\SwAgentBuild\spec10-u2\tools")
 HELPER = run_path(str(TOOLS / "e2-holdoff-probe.py"))""", "")
@@ -132,7 +171,9 @@ HELPER = run_path(str(TOOLS / "e2-holdoff-probe.py"))""", "")
                     try:
                         child.wait(timeout=timeout)
                     except TimeoutExpired:
-                        live_stage = archive / "save-proofs" / "active-stage.json"
+                        live_stage = (case.with_name(instance + "-output") / "style-progress.json"
+                                      if manifest["suite"] == "edit_with_style_spline_component"
+                                      else archive / "save-proofs" / "active-stage.json")
                         try:
                             last_stage = load(live_stage) if live_stage.is_file() else None
                         except (OSError, ValueError) as error:
@@ -157,9 +198,18 @@ HELPER = run_path(str(TOOLS / "e2-holdoff-probe.py"))""", "")
         (archive / name).write_bytes((BASELINE / name).read_bytes())
     plan = json.loads(read(BASELINE / "proofs-plan-baseline.json"))
     for mode in modes:
+        if mode == STYLE_CASE:
+            continue
         plan[0]["arguments"][-2] = mode
         plan[0]["timeoutSeconds"] = runner["staged_timeout_seconds"](mode)
         (archive / f"proofs-plan-{mode}.json").write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
+    style_plan = json.loads(read(BASELINE / "proofs-plan-prepared.json"))
+    require(len(style_plan) == 1 and style_plan[0]["file"] == STYLE_RUNNER and
+            style_plan[0]["arguments"][-2:] == ["--phase", "both"],
+            "Unrecognized prepared assembly plan.")
+    style_plan[0]["arguments"][-1] = STYLE_CASE
+    style_plan[0]["timeoutSeconds"] = 540
+    (archive / f"proofs-plan-{STYLE_CASE}.json").write_text(json.dumps(style_plan, indent=2) + "\n", encoding="utf-8")
     print(windows_path(archive / "launch-save-set.ps1"))
 
 
