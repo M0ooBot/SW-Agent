@@ -1,5 +1,7 @@
 using System.Text.Json.Nodes;
 using SwAgent.Core.Ipc;
+using SwAgent.Core.Jobs;
+using SwAgent.Bridge.Tools;
 
 namespace SwAgent.Bridge.Jobs;
 
@@ -77,6 +79,77 @@ internal sealed partial class WriteAdmission
         _ownedCaptures.Clear();
         _ownedCaptureOrder.Clear();
         _ownedCaptureGeneration = (generation, instance);
+    }
+
+    private void ReconcileLostOwnership(RunningWrite running, ChangeRecord change, ToolResult report)
+    {
+        var actEvidence = changes.ReadOwnedDocumentJournal(running.Job.Id, out var closed);
+        var preflight = change.QueueJobs?.FirstOrDefault(job => job.ChangeStage == "preflight");
+        var (inventory, current) = SelectOwnershipInventory(running.Job.EndedWorkerGeneration,
+            changes.ReadOwnershipInventory(running.Job.Id),
+            preflight is not null && JobId.TryParse(preflight.JobId, out var preflightId)
+                ? changes.ReadOwnershipInventory(preflightId) : null);
+
+        static IEnumerable<string> References(JsonNode? value) => value is JsonArray array
+            ? array.OfType<JsonValue>().Select(item => item.GetValue<string>()) : [];
+        var mutating = References(actEvidence?["mutatingOwnedDocuments"]).ToHashSet(StringComparer.Ordinal);
+        var saved = References(actEvidence?["savedOwnedDocuments"]).ToHashSet(StringComparer.Ordinal);
+        if (running.AgentPlan is { Route: AgentWritePlan.FirstSaveSet } plan)
+        {
+            foreach (var file in FirstSaveSetProgress(running.Id, plan, plan.ComputeHash(), dispatched: true).OfType<JsonObject>())
+                if (ReceiptText(file, "status") == "saved" && ReceiptText(file, "previousDocumentRef") is { } reference)
+                    saved.Add(reference);
+        }
+
+        var end = report.ToJson();
+        var reconciliation = DescribeLostOwnership(inventory, current, closed, saved, mutating, Flag(end, "solidWorksExited"),
+            openStateProtected: running.Job.Request.StopMode == TrayStopMode.OwnedDocumentAct && Flag(end, "inputHeldAtKill"));
+        changes.RecordOwnershipReconciliation(change.Id, change.Stage, reconciliation);
+    }
+
+    internal static (AgentDocumentArtifact[]? Artifacts, bool Current) SelectOwnershipInventory(
+        string? endedWorkerGeneration, OwnedDocumentInventory? act, OwnedDocumentInventory? preflight)
+    {
+        if (endedWorkerGeneration is null)
+            return (null, false);
+        if (act is not null && act.WorkerGeneration == endedWorkerGeneration)
+            return (act.Artifacts, true);
+        return (preflight is not null && preflight.WorkerGeneration == endedWorkerGeneration ? preflight.Artifacts : null, false);
+    }
+
+    internal static JsonObject DescribeLostOwnership(AgentDocumentArtifact[]? inventory, bool current,
+        IReadOnlyCollection<string> closed, IReadOnlySet<string> saved, IReadOnlySet<string> mutating, bool solidWorksExited,
+        bool openStateProtected = true)
+    {
+        var closedReferences = closed.ToHashSet(StringComparer.Ordinal);
+        var missing = new JsonArray();
+        foreach (var artifact in inventory ?? [])
+        {
+            var document = artifact.Document;
+            if (closedReferences.Contains(artifact.ArtifactRef) || saved.Contains(document.DocumentRef))
+                continue;
+            var disposition = solidWorksExited ? "solidworks-exited" :
+                !current || !openStateProtected || mutating.Contains(document.DocumentRef) ? "open-state-unconfirmed" : "left-open";
+            missing.Add(new JsonObject
+            {
+                ["artifactRef"] = artifact.ArtifactRef,
+                ["changeId"] = artifact.ChangeId,
+                ["title"] = document.Title,
+                ["documentType"] = document.Type,
+                ["disposition"] = disposition,
+                ["detail"] = disposition switch
+                {
+                    "left-open" => "The worker's ownership proof was lost. The untitled document stays open for you to close.",
+                    "open-state-unconfirmed" => "The worker's ownership proof was lost. Check whether the untitled document is still open before closing it.",
+                    _ => "The SolidWorks instance ended with the worker.",
+                },
+            });
+        }
+        return new JsonObject
+        {
+            ["inventorySource"] = current ? "act" : inventory is not null ? "preflight" : "unavailable",
+            ["ownershipProofLost"] = missing,
+        };
     }
 
     private int CleanupBudget(AgentCleanupRequest request, string? generation, bool measure)

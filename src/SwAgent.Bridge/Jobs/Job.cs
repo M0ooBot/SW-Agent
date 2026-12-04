@@ -105,9 +105,12 @@ internal sealed record DurableJobAttribution(string? ChangeId, string PublicTool
 /// <param name="Service">The registered service initiating the job, when present.</param>
 /// <param name="Durable">The public change that owns this worker job.</param>
 /// <param name="Origin">The owning session's display client and caller kind, when known: named to other clients this job holds up.</param>
+/// <param name="StopMode">The tray stop behavior for this job.</param>
+/// <param name="CaptureOwnershipInventory">Whether the worker records its ownership inventory before this stage.</param>
 internal sealed record JobRequest(string SessionId, string Tool, JobKind Kind, JsonElement Payload, CallerInfo Caller, JobDeadlines Deadlines,
     JobResultReader ResultReader, ReadWriteOverlap? WriteOverlap = null, ServiceJobAttribution? Service = null,
-    DurableJobAttribution? Durable = null, JobOrigin? Origin = null);
+    DurableJobAttribution? Durable = null, JobOrigin? Origin = null, TrayStopMode StopMode = TrayStopMode.Legacy,
+    bool CaptureOwnershipInventory = false);
 
 /// <summary>
 /// Who reads a job's result. The 20,000-character result cap (DESIGN.md §10.1) is a presentation limit for what a client sees;
@@ -250,6 +253,8 @@ internal sealed class Job
             pending ? "pending" : receipt.Outcome ?? "pending", BlockedBy);
     }
 
+    internal string? EndedWorkerGeneration { get; set; }
+
     internal bool SendAttempted => _sendAttempted;
 
     internal void MarkSendAttempted() => _sendAttempted = true;
@@ -293,7 +298,7 @@ internal sealed class Job
         Request.Caller,
         Request.Deadlines,
         Request.Kind == JobKind.Tool ? Request.Tool : null)
-        { ReportExecutionStart = true };
+        { ReportExecutionStart = true, CaptureOwnershipInventory = Request.CaptureOwnershipInventory };
 
     internal void MarkDispatched(DateTimeOffset now)
     {

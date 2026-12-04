@@ -21,6 +21,7 @@ namespace SwAgent.Core.Ipc;
 [JsonSerializable(typeof(WritePreflightRequest))]
 [JsonSerializable(typeof(SwAgent.Core.Extensions.ExtensionInvocation))]
 [JsonSerializable(typeof(AgentDocumentArtifact))]
+[JsonSerializable(typeof(Jobs.OwnedDocumentInventory))]
 [JsonSerializable(typeof(AgentWriteRequest))]
 [JsonSerializable(typeof(AgentWriteActRequest))]
 [JsonSerializable(typeof(AgentWritePlan))]

@@ -384,7 +384,7 @@ internal sealed class JobScheduler : IDisposable
             Pump();
             return;
         }
-        if (await _port.TrySendAsync(job.ToRunMessage(), job.MarkSendAttempted).ConfigureAwait(false))
+        if (await _port.TrySendAsync(job.ToRunMessage(), job.MarkSendAttempted, job.Request.StopMode).ConfigureAwait(false))
             return;
         var requeued = false;
         lock (_gate)
@@ -559,6 +559,7 @@ internal sealed class JobScheduler : IDisposable
             _running = null;
             if (job is not null && !job.IsDone)
             {
+                job.EndedWorkerGeneration = end.WorkerGeneration;
                 if (job.IsVerifying)
                     job.AddFinding(new("comparisonInterrupted", "(session)", "The worker ended before confirming verification."));
                 job.Complete(JobResults.WithFindings(JobResults.WithExtension(job, JobResults.FromWorkerEnd(job, end)), job.Findings,

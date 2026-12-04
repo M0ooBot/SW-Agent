@@ -26,9 +26,13 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
     private readonly JsonObject _result = new();
     private static JsonSerializerOptions Wire => AgentWritePreflight.Wire;
 
+    private void RecordOwnership(AgentDocumentArtifact artifact) => captureJournal?.RecordNewOwnership(artifact);
+
     internal JsonObject Run()
     {
         RequireHolding();
+        if (_plan.Route == AgentWritePlan.FirstSaveSet)
+            captureJournal?.RefreshOwnershipInventory(AgentDocuments.OwnershipInventory(_app));
         Recheck();
         using var work = ClosedStepAct.NewBackupDirectory(data, request.ChangeId);
         if (_plan.Route == AgentWritePlan.LiveAssemblyEdit)
@@ -194,7 +198,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
                                     if (exact.State.Path.Length == 0)
                                     {
                                         retainedArtifact = AgentDocuments.Own(_app, request.ChangeId, exact.State,
-                                            isHolding: () => hold.IsHolding, ownerSessionId: request.OwnerSessionId);
+                                            isHolding: () => hold.IsHolding, ownerSessionId: request.OwnerSessionId, recordOwnership: RecordOwnership);
                                         RecordCapture(retainedArtifact);
                                         report(new("unsupportedTemplateRetained", initial.Title,
                                             "The snippet did not run. Normal checkpoint cleanup requires a single assembly configuration."));
@@ -209,7 +213,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
                         report(new("unsupportedTemplateClosed", initial.Title, "Closed the untouched allocation before executing a snippet."));
                         throw new IOException("The default assembly template has an unsupported configuration inventory. The untouched assembly was closed before the snippet ran.");
                     }
-                    var artifact = AgentDocuments.Own(_app, request.ChangeId, initial, () => hold.IsHolding, request.OwnerSessionId, cancel);
+                    var artifact = AgentDocuments.Own(_app, request.ChangeId, initial, () => hold.IsHolding, request.OwnerSessionId, RecordOwnership, cancel);
                     retainedArtifact = artifact;
                     ReportRetained(artifact, initial);
                     try
@@ -250,7 +254,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
                         if (observed.State != currentState || currentState.DocumentRef != initial.DocumentRef ||
                             currentState.Path.Length != 0 || !currentState.Visible || ui.Active(_app)?.Identity != created.Identity)
                             throw new IOException("The created study was remapped, hidden, or replaced after execution.");
-                        artifact = AgentDocuments.Own(_app, request.ChangeId, currentState, () => hold.IsHolding, request.OwnerSessionId, cancel);
+                        artifact = AgentDocuments.Own(_app, request.ChangeId, currentState, () => hold.IsHolding, request.OwnerSessionId, RecordOwnership, cancel);
                         ReportRetained(artifact, currentState);
                         if (createAssembly && openedInputs.Count != 0)
                             AgentDocuments.BindAssemblyInputs(_app, artifact, openedInputs.Select(item => item.Path));
@@ -288,7 +292,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
                                 if (retained.State.Path.Length == 0)
                                 {
                                     var retainedRef = AgentDocuments.Own(_app, request.ChangeId, retained.State,
-                                        isHolding: () => hold.IsHolding, ownerSessionId: request.OwnerSessionId);
+                                        isHolding: () => hold.IsHolding, ownerSessionId: request.OwnerSessionId, recordOwnership: RecordOwnership);
                                     retainedArtifact = retainedRef;
                                     if (createAssembly)
                                         retainedAssembly = ui.Identify(retained.Model);

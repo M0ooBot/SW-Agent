@@ -86,12 +86,28 @@ internal static partial class AgentDocuments
         }
     }
 
+    internal static AgentDocumentArtifact[] OwnershipInventory(ISldWorks app)
+    {
+        if (_registry?.Artifacts.Count is null or 0)
+            return [];
+        var untitled = Inventory(app).Where(document => document.Path.Length == 0)
+            .ToDictionary(document => document.DocumentRef, StringComparer.Ordinal);
+        return [.. _registry!.Artifacts.Values.Select(witness => witness.Artifact)
+            .Where(artifact => untitled.ContainsKey(artifact.Document.DocumentRef))
+            .Select(artifact => artifact with { Document = untitled[artifact.Document.DocumentRef] })];
+    }
+
     internal static string Own(ISldWorks app, string changeId, AgentDocumentState state,
         Func<bool>? isHolding = null, CancellationToken cancel = default) =>
         Own(app, changeId, state, isHolding, null, cancel);
 
     internal static string Own(ISldWorks app, string changeId, AgentDocumentState state,
-        Func<bool>? isHolding, string? ownerSessionId, CancellationToken cancel = default)
+        Func<bool>? isHolding, string? ownerSessionId, CancellationToken cancel = default) =>
+        Own(app, changeId, state, isHolding, ownerSessionId, recordOwnership: null, cancel);
+
+    internal static string Own(ISldWorks app, string changeId, AgentDocumentState state,
+        Func<bool>? isHolding, string? ownerSessionId, Action<AgentDocumentArtifact>? recordOwnership,
+        CancellationToken cancel = default)
     {
         using var live = Resolve(app, state.DocumentRef);
         if (live.State != state)
@@ -105,6 +121,8 @@ internal static partial class AgentDocuments
         try
         {
             witness.Track(app, live.Model, cancel);
+            recordOwnership?.Invoke(artifact);
+            cancel.ThrowIfCancellationRequested();
             if (isHolding?.Invoke() == false)
                 throw new IOException("SolidWorks input was released before recording artifact ownership.");
             artifacts[artifact.ArtifactRef] = witness;

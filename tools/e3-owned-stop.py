@@ -1,0 +1,433 @@
+#!/usr/bin/env python3
+"""Exercise owned-document interruption using Windows Python and an empty disposable SolidWorks generation."""
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+from datetime import datetime
+from hashlib import sha256
+import json
+import os
+import re
+from pathlib import Path
+from runpy import run_path
+from subprocess import PIPE, Popen
+from types import SimpleNamespace
+from time import monotonic, sleep
+from uuid import uuid4
+
+
+TOOLS = Path(__file__).resolve().parent
+CASES = (
+    "cleanup_release_input", "cleanup_stop_now", "cleanup_stop_timeout",
+    "cleanup_force_stop", "cleanup_force_stop_tray", "cleanup_kill_reported",
+    "set_stop_now", "cleanup_stop_native_stage",
+)
+
+
+def qualify(args, evidence):
+    common = run_path(str(TOOLS / "e3-assembly-save-set.py"))
+    powershell, require, read_json = (common[name] for name in ("powershell", "require", "read_json"))
+    launch = run_path(str(TOOLS / "e2-holdoff-probe.py"))
+    test_command = run_path(str(TOOLS / "e3-service-grants.py"))["test_command"]
+    public = run_path(str(TOOLS / "e3-live-service-proof.py"))
+    sid = powershell("-Command", "[Security.Principal.WindowsIdentity]::GetCurrent().User.Value")
+    pipe = rf"\\.\pipe\SwAgent-{sid}-{evidence['instance']}"
+    pending = run_path(str(TOOLS / "e2-dev-write-approval.py"))["read_pending"]
+    instance = evidence["instance"]
+    manifest = read_json(args.private_manifest) if args.private_manifest else None
+    if manifest:
+        require(manifest["CadPid"] == args.pid and int(manifest["CadStartTicks"]) == args.utc_start_ticks and
+                manifest["CadRevision"] == args.revision and manifest["Instance"] == instance and
+                Path(manifest["Shim"]).parent.resolve() == args.app.resolve() and
+                manifest["Desktop"].rsplit(chr(92), 1)[-1] != manifest["InputDesktop"], "Wrong private run manifest.")
+        root = Path(manifest["DataRoot"])
+        require(root.name == f"SwAgentData-{instance}" and root.is_dir(), "Wrong private data root.")
+        os.environ.update(USERPROFILE=str(root.parent.parent.parent), LOCALAPPDATA=str(root.parent),
+                          APPDATA=str(root.parent.parent / "Roaming"), TEMP=str(Path(manifest["Run"]) / "temp"),
+                          TMP=str(Path(manifest["Run"]) / "temp"))
+    else:
+        root = Path(powershell("-Command", "[Environment]::GetFolderPath('LocalApplicationData')"))
+        root /= f"SwAgentData-{instance}"
+        require(not root.exists(), f"Acceptance data root already exists: {root}")
+    gate_folder = root / "owned-stop-acceptance"
+    pin = f"{args.pid}@{args.utc_start_ticks}"
+    evidence["dataRoot"] = str(root)
+    output = Path(manifest["Run"]) / "stop-acceptance" if manifest else Path(r"C:\SwAgentSpikes") / f"{instance}-output"
+    output.mkdir(exist_ok=False)
+    evidence["output"] = str(output)
+
+    bridge_environment = os.environ | {"SW_AGENT_TEST_OWNED_STOP": pin}
+    if args.case in ("cleanup_stop_timeout", "cleanup_force_stop", "cleanup_force_stop_tray"):
+        # Keep the independent hard deadline from racing the cooperative wait under test.
+        bridge_environment["SWAGENT_MEASURE_GEAR_CLEANUP"] = "1"
+    with ExitStack() as stack:
+        if manifest:
+            bridge = SimpleNamespace(pid=manifest["BridgePid"])
+        else:
+            bridge = Popen([args.app / "SwAgent.Bridge.exe", "--instance", instance, "--sw-pid", str(args.pid),
+                            "--test-allow", pin, "--test-commands", "--test-approve-writes"],
+                           stdin=PIPE, env=bridge_environment)
+            stack.callback(launch["stop"], bridge, instance)
+        owner_rpc, owner = launch["open_shim"](args, stack, instance, monotonic() + 30, client_name="Owned stop acceptance")
+        other_rpc, other = launch["open_shim"](args, stack, instance, monotonic() + 30, client_name="Other artifact owner")
+        gear = run_path(str(args.gear_harness)) if args.gear_harness else None
+
+        def ready(limit):
+            while monotonic() < limit:
+                status = owner("sw_status", deadline=limit)
+                if status.get("state") == "ready" and status.get("connection") == "attached":
+                    attached = status["solidWorks"]
+                    require(attached["pid"] == args.pid and attached["revision"] == args.revision, attached)
+                    require(read_json(root / "status.json")["bridge"]["pid"] == bridge.pid, status)
+                    return attached
+                sleep(.3)
+            raise TimeoutError("The bridge did not attach to the pinned SolidWorks generation.")
+
+        def inventory():
+            result = owner("sw_query", code="OpenDocuments()")
+            require(result.get("ok"), result)
+            return result["value"]
+
+        def worker():
+            command = (
+                f"Get-CimInstance Win32_Process -Filter 'ParentProcessId={bridge.pid}' | "
+                "Where-Object Name -eq 'SwAgent.Host.exe' | ForEach-Object { "
+                "[PSCustomObject]@{ pid=$_.ProcessId; started=$_.CreationDate.ToUniversalTime().Ticks } | "
+                "ConvertTo-Json -Compress }"
+            )
+            result = powershell("-Command", command)
+            require(result, "No worker belongs to the isolated bridge.")
+            return json.loads(result)
+
+        def create(tool, rpc):
+            if gear:
+                folder = output / ("gear-" + uuid4().hex[:12])
+                folder.mkdir()
+                key = "owned-stop-" + uuid4().hex
+                script, entry = gear["ISOLATED"], "isolated"
+                require(gear["stage"](rpc, folder, instance, "bevel", script, ["--request-key", key]) == 0,
+                        f"Pinned 35-tooth bevel creation failed. See {folder}.")
+                stem = folder / f"bevel-{key}"
+                created = read_json(Path(f"{stem}.{entry}.receipt.json"))["outcome"]
+                teeth = gear["verify_created"](stem, "bevel", "edited", created, args.revision)
+                evidence.setdefault("verifiedGearFixtures", []).append(
+                    {"folder": str(folder), "teeth": teeth, "changeId": created["changeId"]})
+            else:
+                created = tool("sw_run_snippet", purpose="Create an exact disposable owned-stop fixture",
+                               targets=[], writeContract="agent-v1", recoveryPolicy="agent-managed",
+                               effects="edits-open-document", newDocument="part",
+                               code=args.part_code.read_text(encoding="utf-8-sig"), params=read_json(args.part_params),
+                               deadline=monotonic() + 180, requestKey=uuid4().hex)
+            require(created.get("ok"), created)
+            [artifact] = created.get("artifacts") or created.get("retainedArtifacts")
+            require(artifact["changeId"] == created["changeId"] and not artifact["document"]["path"], created)
+            return artifact
+
+        def private_powershell(label, script, *words):
+            if not gear:
+                return json.loads(powershell("-File", str(script), *words))
+            output_file = output / f"{label}-output.json"
+            quote = gear["ps_literal"]
+            arguments = " ".join(word if word.startswith("-") and word[1:].isalpha() else quote(word)
+                                 for word in words)
+            statement = f"& {quote(script)} {arguments} | Set-Content -Encoding UTF8 -LiteralPath {quote(output_file)}"
+            require(gear["private_powershell"](args.private_manifest, output, label, statement) == 0,
+                    f"Private PowerShell failed; see {output / (label + '.err')}.")
+            return read_json(output_file)
+
+        def full_result(receipt):
+            if "fullResultPath" not in receipt:
+                return receipt
+            path = Path(receipt["fullResultPath"]).resolve()
+            require(path.parent == (root / "results").resolve() and path.suffix == ".json",
+                    "The complete receipt is outside the private results directory.")
+            return read_json(path)
+
+        def control(action, change):
+            return ["-File", str(TOOLS / "invoke-dev-owned-stop.ps1"), "-Action", action, "-Instance", instance,
+                    "-BridgePid", str(bridge.pid), "-CadPid", str(args.pid), "-CadStartTicks", str(args.utc_start_ticks),
+                    "-ChangeId", change]
+
+        def press(action, change, wait_seconds=260):
+            if args.external_uia and action != "ForceTray":
+                _, script, *words = control(action, change)
+                return private_powershell(f"{change}-{action}", script, *words, "-WaitForStageSeconds", str(wait_seconds))
+            entered = gate_folder / (change + ".entered")
+            deadline = monotonic() + wait_seconds
+            last = None
+            while monotonic() < deadline:
+                if entered.is_file():
+                    status = read_json(root / "status.json")
+                    job = (status.get("running") or {}).get("id")
+                    if (status["bridge"]["pid"] == bridge.pid and status["solidWorks"]["pid"] == args.pid and job and
+                            (status.get("writeChange") or {}).get("changeId") == change):
+                        last = test_command(pipe, f"owned-stop-control {action} {change} {job}", public)
+                        if last.get("ok"):
+                            result = json.loads(last["message"])
+                            if action == "Release":
+                                # The notification dismisses when the worker acknowledges input release.
+                                released = monotonic() + 5
+                                while monotonic() < released:
+                                    response = test_command(pipe, f"owned-stop-control ReleaseStatus {change} {job}", public)
+                                    if response.get("ok"):
+                                        return result
+                                    sleep(.025)
+                                raise RuntimeError("The live hold did not acknowledge Release input.")
+                            return result
+                        if args.case == "cleanup_stop_native_stage":
+                            break
+                sleep(.015)
+            raise RuntimeError(f"Could not invoke the actual {action} control for {change}: {last}")
+
+        def await_receipt(tool, first, change, limit):
+            receipt = first
+            while receipt.get("pending") and monotonic() < limit:
+                receipt = tool("sw_change", id=change, waitSeconds=5, deadline=limit)
+            require(receipt.get("changeId") == change and not receipt.get("pending"), receipt)
+            return receipt
+
+        def execute(label, tool, tool_name, fields, destination, artifact=None, gate=None, action=None):
+            limit = monotonic() + 740
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                call = pool.submit(tool, tool_name, deadline=limit, **fields)
+                change = pending(root / "changes", call, tool_name, args.pid)
+                evidence[label + "Change"] = change
+                release = gate_folder / (change + ".continue")
+                if gate:
+                    gate_folder.mkdir(exist_ok=True)
+                    (gate_folder / (change + ".arm")).write_text("\n".join(gate) + "\n", encoding="ascii")
+                input_task = pool.submit(press, action, change) if action else None
+                close_args = ["-DocumentKind", "part", "-PriorChangeId", artifact["changeId"],
+                              "-PriorProof", artifact["artifactRef"]] if artifact else []
+                try:
+                    approval = private_powershell(label + "-approval", TOOLS / "approve-dev-write.ps1",
+                        "-Instance", instance, "-SolidWorksProcessId", str(args.pid),
+                        "-SolidWorksStartTicks", str(args.utc_start_ticks), "-ChangeId", change,
+                        "-Action", "Close" if artifact else "Save", "-Destination", destination,
+                        "-AsJson", "-AllowUnavailableInputDesktop", *close_args)
+                    require(approval["bridgePid"] == bridge.pid and approval["changeId"] == change,
+                            "The real review was invoked on another bridge or change.")
+                    evidence[label + "Approval"] = approval
+                    if input_task:
+                        pressed = evidence[label + "Input"] = input_task.result(timeout=265)
+                        if action == "Release":
+                            release.touch()
+                        if args.case in ("cleanup_force_stop", "cleanup_force_stop_tray"):
+                            if args.case == "cleanup_force_stop":
+                                force = press("ForceNotification", change, wait_seconds=10)
+                                require(force["jobId"] == pressed["jobId"], force)
+                                evidence[label + "Force"] = force
+                            confirmed = press("ConfirmForce", change, wait_seconds=10)
+                            require(confirmed["jobId"] == pressed["jobId"], confirmed)
+                            evidence[label + "ForceConfirmation"] = confirmed
+                    first = call.result(timeout=max(1, limit - monotonic()))
+                    result = evidence[label] = full_result(await_receipt(tool, first, change, limit))
+                    direct = full_result(tool("sw_change", id=change))
+                    for field in ("changeId", "outcome", "stage", "planHash", "cleanupTimings", "ownedArtifactReconciliation"):
+                        require(direct.get(field) == result.get(field), f"Immediate and durable receipts differ at {field}.")
+                    if gate:
+                        require((gate_folder / (change + ".entered")).is_file(),
+                                "The controlled stage never opened.")
+                    evidence[label + "Reconciled"] = direct
+                    if gate and gate[1] == "observe":
+                        finished = gate_folder / (change + ".finished")
+                        invoked = datetime.fromisoformat(evidence[label + "Input"]["invokedAt"]).timestamp()
+                        if finished.is_file():
+                            evidence["nativeTimedStageFinishedAfterInvocation"] = finished.stat().st_mtime > invoked
+                    if args.case in ("cleanup_stop_timeout", "cleanup_force_stop", "cleanup_force_stop_tray"):
+                        pressed_at = evidence.get(label + "ForceConfirmation", evidence[label + "Input"])["invokedAt"]
+                        evidence["secondsToReceipt"] = (
+                            datetime.now().astimezone() - datetime.fromisoformat(pressed_at)
+                        ).total_seconds()
+                    require(not result.get("ok") or result["planHash"] == approval["planHash"], result)
+                    return result
+                finally:
+                    if gate:
+                        release.touch()
+
+        def cleanup(label, tool, artifact, gate=None, action=None):
+            return execute(label, tool, "sw_cleanup_change",
+                           {"changeId": artifact["changeId"], "artifactRefs": [artifact["artifactRef"]]},
+                           artifact["document"]["title"], artifact, gate, action)
+
+        evidence["attachment"] = ready(monotonic() + 45)
+        if gear:
+            desktop = Path(args.gear_harness).parent / "verify-desktop.ps1"
+            evidence["desktopProcesses"] = private_powershell(
+                "desktop-processes", desktop, "-Manifest", str(args.private_manifest))
+        require(inventory() == [], "Start with an empty disposable SolidWorks generation.")
+        first = create(owner, owner_rpc)
+        second = None
+        if args.case in ("cleanup_stop_timeout", "cleanup_force_stop", "cleanup_force_stop_tray",
+                         "cleanup_kill_reported", "set_stop_now"):
+            second = create(owner, owner_rpc) if args.case == "set_stop_now" else create(other, other_rpc)
+        owned = [artifact for artifact in (first, second) if artifact is not None]
+        evidence["artifacts"] = owned
+        before = evidence["inventoryBefore"] = inventory()
+        require({doc["Title"] for doc in before} == {item["document"]["title"] for item in owned} and
+                all(not doc["Path"] and doc["Visible"] for doc in before), before)
+        original_worker = evidence["workerBefore"] = worker()
+        require(isinstance(original_worker, dict), "There is no unique worker for the isolated bridge.")
+
+        ref = first["artifactRef"]
+        at_close = ref + ".beforeClose.closeArtifact"
+        if args.case == "set_stop_now":
+            refs = [item["document"]["documentRef"] for item in owned]
+            paths = [output / name for name in ("first.sldprt", "second.sldprt")]
+            code = "\n".join(
+                f"Kit.Docs.FirstSaveOwned({json.dumps(source)}, SwPath.FromString({json.dumps(str(path))}));"
+                for source, path in zip(refs, paths, strict=True)
+            )
+            result = execute("stoppedSet", owner, "sw_run_snippet", dict(
+                purpose="First save the exact disposable owned parts", code=code, effects="writes-new-files",
+                writeContract="agent-v1", recoveryPolicy="agent-managed", targets=refs, outputFolder=str(output),
+                params={"fileNames": [path.name for path in paths]}, requestKey=uuid4().hex),
+                str(paths[0]), gate=("betweenSaveSetMembers", "cooperative"), action="Stop")
+            rows = result["files"]
+            require(result["error"]["code"] == "cancelled" and worker() == original_worker and
+                    [row["previousDocumentRef"] for row in rows] == refs and
+                    [row["status"] for row in rows] == ["saved", "not-saved"] and rows[0]["verified"] and
+                    rows[0]["nativeSha256"].casefold() == sha256(paths[0].read_bytes()).hexdigest() and
+                    not paths[1].exists(), result)
+            closed = cleanup("cleanupRemainingSetMember", owner, second)
+            require(closed.get("ok") and [doc["Path"] for doc in inventory()] == [str(paths[0])], closed)
+            return
+
+        mode, action = {
+            "cleanup_release_input": ("cooperative", "Release"),
+            "cleanup_stop_now": ("cooperative", "Stop"),
+            "cleanup_stop_timeout": ("simulated-native", "Stop"),
+            "cleanup_force_stop": ("simulated-native", "Stop"),
+            "cleanup_force_stop_tray": ("simulated-native", "ForceTray"),
+            "cleanup_kill_reported": ("simulated-native", None),
+            "cleanup_stop_native_stage": ("observe", "Stop"),
+        }[args.case]
+        stage = ref + "." + args.real_stage if args.case == "cleanup_stop_native_stage" else at_close
+        outcome = cleanup("interrupted", owner, first, (stage, mode), action)
+        require(not outcome.get("ok"), outcome)
+        timings = outcome["cleanupTimings"]["act"]
+        report_sites = {item["callSite"] for item in timings["entries"]}
+        require(stage in report_sites or stage in timings.get("inProgress", []), (stage, timings))
+        reconciliation = evidence["interruptedReconciled"].get("ownedArtifactReconciliation")
+        if mode == "simulated-native":
+            expected = {(artifact["artifactRef"], artifact["changeId"], artifact["document"]["title"])
+                        for artifact in owned}
+            require(reconciliation and reconciliation["inventorySource"] == "act", outcome)
+            lost = reconciliation["ownershipProofLost"]
+            require({(row["artifactRef"], row["changeId"], row["title"]) for row in lost} == expected and
+                    len(lost) == len(expected) and all(row["disposition"] == "left-open" for row in lost), lost)
+            require(outcome["error"]["code"] == ("timeout" if action is None else "cancelled"), outcome)
+            require(timings["complete"] is False and stage in timings.get("inProgress", []) and
+                    not outcome.get("verifiedClosedArtifacts"), timings)
+            if args.case in ("cleanup_stop_timeout", "cleanup_force_stop", "cleanup_force_stop_tray"):
+                require(timings["computeDeadlineMs"] == 600000,
+                        "The prestarted bridge did not enable the independent hard deadline measurement override.")
+            if args.case == "cleanup_stop_timeout":
+                require(evidence["secondsToReceipt"] >= 29, "Stop did not wait for the cooperative cancellation window.")
+            if args.case in ("cleanup_force_stop", "cleanup_force_stop_tray"):
+                require(evidence["secondsToReceipt"] < 15, "Force stop waited for the cooperative cancellation window.")
+            ready(monotonic() + 90)
+            require(worker() != original_worker, "The worker generation survived a forced interruption.")
+            after = evidence["inventoryAfter"] = inventory()
+            require({(doc["Title"], doc["Path"]) for doc in after} ==
+                    {(doc["Title"], doc["Path"]) for doc in before}, after)
+            return
+
+        if args.case == "cleanup_stop_native_stage":
+            if reconciliation and (stage in timings.get("inProgress", []) or evidence.get("nativeTimedStageFinishedAfterInvocation")):
+                raise RuntimeError("STOP: the worker was lost after Stop overlapped a normal native-work timing stage. "
+                                   "Review the measured stage and cooperative wait before continuing qualification.")
+            require(evidence.get("nativeTimedStageFinishedAfterInvocation"), "Inconclusive: Stop did not demonstrably overlap the marked native-work timing stage.")
+        require(worker() == original_worker and not reconciliation, outcome)
+        current = evidence["inventoryAfter"] = inventory()
+        require(current == before, current)
+        if action == "Release":
+            require("input was released" in outcome["error"]["message"].casefold() and
+                    outcome["stage"] == "acting", outcome)
+        else:
+            require(outcome["error"]["code"] == "cancelled", outcome)
+        if args.post_release_edit or args.post_release_edit_code:
+            edit_code = args.post_release_edit_code.read_text(encoding="utf-8-sig") if args.post_release_edit_code else (
+                run_path(str(TOOLS / "e3-created-part-settings.py"))["DIMENSION_SKETCH"])
+            document = first["document"]
+            edit = evidence["postReleaseEdit"] = owner("sw_run_snippet", purpose="Edit the exact released disposable fixture",
+                effects="edits-open-document", writeContract="agent-v1", recoveryPolicy="agent-managed",
+                targets=["doc:" + document["title"]], params={"preferences": ["swInputDimValOnCreate"]}, batch=True,
+                code=edit_code, requestKey=uuid4().hex)
+            require(edit.get("ok"), edit)
+            described = owner("sw_describe_document", target="doc:" + document["title"])
+            changed = evidence["editedDocument"] = described.get("document", described)
+            require(described.get("ok") and changed["documentRef"] == document["documentRef"] and
+                    changed["stamp"] != document["stamp"] and changed["path"] == "", described)
+            edited_inventory = inventory()
+            require(len(edited_inventory) == 1 and edited_inventory[0]["Title"] == document["title"] and
+                    not edited_inventory[0]["Path"], edited_inventory)
+            refused = evidence["retryRefused"] = full_result(owner("sw_cleanup_change", changeId=first["changeId"],
+                                                     artifactRefs=[ref], deadline=monotonic() + 180))
+            diagnostic = refused["error"]["message"].casefold()
+            require(not refused.get("ok") and not refused.get("actDispatched", False) and
+                    refused["error"]["code"] == "preflight_failed" and ref in diagnostic and
+                    "changed" in diagnostic and "retain" in diagnostic and inventory() == edited_inventory, refused)
+            ledger = read_json(root / "changes" / (refused["changeId"] + ".json"))
+            require(all(row["stage"] not in ("confirming", "acting", "verifying") for row in ledger["stages"]), ledger)
+        else:
+            retry = cleanup("reapprovedRetry", owner, first)
+            require(retry.get("ok") and retry["stage"] == "verified" and
+                    [row["artifactRef"] for row in retry["artifacts"] if row["disposition"] == "closed"] == [ref] and
+                    inventory() == [], retry)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("case", choices=CASES)
+    parser.add_argument("app", type=Path, help="Windows path to an installed isolated Debug candidate")
+    parser.add_argument("pid", type=int)
+    parser.add_argument("utc_start_ticks", type=int)
+    parser.add_argument("revision")
+    parser.add_argument("evidence", type=Path)
+    parser.add_argument("--part-code", type=Path, help="Agent-v1 snippet creating the disposable part geometry")
+    parser.add_argument("--part-params", type=Path, help="JSON parameters for the fixture snippet")
+    parser.add_argument("--gear-harness", type=Path, help="Existing U3b2 pinned Gear Generator harness run.py")
+    parser.add_argument("--private-manifest", type=Path,
+                        help="Manifest of an unswitched private desktop with its prestarted Debug bridge")
+    parser.add_argument("--post-release-edit", action="store_true",
+                        help="Add a proven disposable sketch edit after Release input and require retry refusal")
+    parser.add_argument("--post-release-edit-code", type=Path, help="Agent-v1 snippet editing the exact released part")
+    parser.add_argument("--real-stage", default="beforeClose.beforeReferenceInspection.readPartContent",
+                        help="Exact artifact-relative cleanup timing stage to observe without pausing it")
+    parser.add_argument("--external-uia", action="store_true",
+                        help="Invoke WPF controls from the client on the same interactive desktop")
+    parser.add_argument("--disposable", action="store_true", required=True)
+    args = parser.parse_args()
+    if os.name != "nt" or args.pid < 1 or args.utc_start_ticks < 1:
+        parser.error("Run Windows Python against the exact disposable CAD PID and UTC start ticks.")
+    if (args.post_release_edit or args.post_release_edit_code) and args.case != "cleanup_release_input":
+        parser.error("The post-release edit applies only to cleanup_release_input.")
+    if args.private_manifest and not args.gear_harness:
+        parser.error("Supply the existing pinned harness for private launch and approval validation.")
+    if args.gear_harness:
+        if not args.private_manifest or args.part_code or args.part_params:
+            parser.error("Use the pinned gear harness with its private manifest and configured package.")
+    elif not args.part_code or not args.part_params:
+        parser.error("Provide fixture code and parameters for a smoke test, or use the genuine gear harness.")
+    instance = json.loads(args.private_manifest.read_text(encoding="utf-8-sig"))["Instance"] if args.private_manifest else (
+        "e3ownedstop" + uuid4().hex[:12])
+    if not re.fullmatch(r"e3ownedstop[0-9a-f]{12}", instance):
+        parser.error("Use a disposable e3ownedstop instance with 12 hexadecimal digits.")
+    evidence = dict(case=args.case, instance=instance, fixtureKind="bevel-edited" if args.gear_harness else "smoke",
+                    cadPid=args.pid,
+                    cadStartTicks=args.utc_start_ticks, revision=args.revision, passed=False)
+    with args.evidence.open("x", encoding="utf-8") as file:
+        try:
+            qualify(args, evidence)
+            evidence["passed"] = True
+        except BaseException as error:
+            evidence["error"] = str(error)
+            raise
+        finally:
+            json.dump(evidence, file, indent=2)
+
+
+if __name__ == "__main__":
+    main()

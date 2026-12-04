@@ -23,6 +23,9 @@ internal sealed record WorkerAvailability(bool Ready, bool Waitable, string What
     public bool DialogHoldsRecovery { get; init; }
 }
 
+/// <summary>Which tray stop controls a running bridge job supports.</summary>
+internal enum TrayStopMode { Legacy, WriteAct, OwnedDocumentAct }
+
 /// <summary>How a worker process ended.</summary>
 internal enum WorkerEndKind
 {
@@ -45,7 +48,10 @@ internal enum WorkerEndKind
 /// <param name="Reason">What happened, for the log.</param>
 /// <param name="Pid">The worker process ID, when known.</param>
 /// <param name="SolidWorksExited">The exact SolidWorks generation also ended during the active job.</param>
-internal sealed record WorkerEnd(WorkerEndKind Kind, int? ExitCode, string Reason, int? Pid = null, bool SolidWorksExited = false)
+/// <param name="InputHeldAtKill">The owned act still held SolidWorks input when the worker kill was claimed.</param>
+/// <param name="WorkerGeneration">The exact ended worker's generation.</param>
+internal sealed record WorkerEnd(WorkerEndKind Kind, int? ExitCode, string Reason, int? Pid = null, bool SolidWorksExited = false,
+    bool InputHeldAtKill = false, string? WorkerGeneration = null)
 {
     /// <summary><c>STATUS_STACK_OVERFLOW</c>: a process that overflowed its stack ends with this code.</summary>
     public const int StackOverflowExitCode = unchecked((int)0xC00000FD);
@@ -97,8 +103,9 @@ internal interface IWorkerPort
     /// <summary>Sends a job to the ready worker.</summary>
     /// <param name="run">The job.</param>
     /// <param name="sending">Called immediately before attempting the transport write.</param>
+    /// <param name="stopMode">The tray stop behavior for this job.</param>
     /// <returns>False when the run could not be written.</returns>
-    Task<bool> TrySendAsync(RunMessage run, Action sending);
+    Task<bool> TrySendAsync(RunMessage run, Action sending, TrayStopMode stopMode = TrayStopMode.Legacy);
 
     /// <summary>Asks the worker to cancel a job (cooperative: the worker sets the job's token).</summary>
     /// <param name="jobId">The job.</param>

@@ -17,8 +17,30 @@ internal sealed partial class JobRunner
         using var journal = run.Tool is AgentDocumentTools.CleanupPreflight or AgentDocumentTools.CleanupAct
             ? new CleanupTimingJournal(services.DataRoot.ResultsDir, run.JobId, run.Deadlines.ComputeMs)
             : null;
-        var timing = journal is null ? null : new StageTiming(
-            entry => journal.Record(entry.CallSite, entry.Milliseconds, entry.Sequence), journal.RecordStart);
+        Action<int, string>? recordStart = journal is null ? null : journal.RecordStart;
+        Action<StageTiming.Entry>? recordEnd = journal is null ? null :
+            entry => journal.Record(entry.CallSite, entry.Milliseconds, entry.Sequence);
+#if DEBUG
+        if (journal is not null && instance is not null && run.Tool == AgentDocumentTools.CleanupAct &&
+            run.Payload.TryGetProperty("changeId", out var changeField) &&
+            changeField.ValueKind == JsonValueKind.String && changeField.GetString() is { } changeId)
+        {
+            var observedSequence = 0;
+            recordStart = (sequence, stage) =>
+            {
+                journal.RecordStart(sequence, stage);
+                if (OwnedStopAcceptance.Reach(services.DataRoot, new(instance.Pid, instance.Started), changeId, stage, cancel))
+                    observedSequence = sequence;
+            };
+            recordEnd = entry =>
+            {
+                if (observedSequence == entry.Sequence)
+                    File.WriteAllText(Path.Combine(services.DataRoot.Root, "owned-stop-acceptance", changeId + ".finished"), "");
+                journal.Record(entry.CallSite, entry.Milliseconds, entry.Sequence);
+            };
+        }
+#endif
+        var timing = journal is null ? null : new StageTiming(recordEnd, recordStart);
         using var elapsed = timing?.Measure("worker");
         try
         {
@@ -44,7 +66,7 @@ internal sealed partial class JobRunner
                             : AgentDocuments.Cleanup((ISldWorks)process.App, request,
                             Path.Combine(services.DataRoot.BackupsDir, request.ChangeId), () => hold.IsHolding, boundary,
                             CreateAgentCheckpointReader(process), cancel, finding => RecordCleanupFinding(findings, finding, journal),
-                            timing), services.ReleaseInput, cancel, services.BridgeClock);
+                            timing, journal), services.ReleaseInput, cancel, services.BridgeClock);
                 }, findings, cancel);
             }
 

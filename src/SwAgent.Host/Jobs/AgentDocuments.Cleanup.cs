@@ -4,6 +4,7 @@ using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SwAgent.Core;
 using SwAgent.Core.Ipc;
+using SwAgent.Core.Jobs;
 using SwAgent.Host.Documents;
 using SwAgent.Internal;
 using SwAgent.Win32.Files;
@@ -130,10 +131,11 @@ internal static partial class AgentDocuments
 
     internal static JsonObject Cleanup(ISldWorks app, AgentCleanupActRequest request, string backupRoot,
         Func<bool> isHolding, Action<ChangeBoundary> boundary, HiddenDoc<ModelDoc2> hidden, CancellationToken cancel,
-        Action<JobFinding>? report = null, StageTiming? timing = null)
+        Action<JobFinding>? report = null, StageTiming? timing = null, CleanupTimingJournal? ownershipJournal = null)
     {
         using var elapsed = timing?.Measure("cleanup");
         RequireHold();
+        ownershipJournal?.RefreshOwnershipInventory(OwnershipInventory(app));
         var current = InspectCleanup(app, request.Plan.Request, timing?.At("recheck"), comparePartGeometry: true, cancel);
         if (!current.OrderedArtifacts().SequenceEqual(request.Plan.OrderedArtifacts()) ||
             !(current.RetainedArtifacts ?? []).SequenceEqual(request.Plan.RetainedArtifacts ?? []))
@@ -224,6 +226,7 @@ internal static partial class AgentDocuments
                     },
                     requireNoMutationNotices: () =>
                     {
+                        ownershipJournal?.RecordOwnershipMutation(document.DocumentRef);
                         RequireHold();
                         witness.RequireNoMutationBeforeClose();
                     },

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
@@ -6,6 +7,7 @@ using SwAgent.Core;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Extensions;
 using SwAgent.Core.Ipc;
+using SwAgent.Core.Jobs;
 using SwAgent.Core.Paths;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
@@ -53,6 +55,7 @@ internal sealed record JobRunnerServices(
 
     internal SlotId Slot { get; init; } = SlotId.User;
     internal string? AgentWriteGeneration { get; init; }
+    internal string? WorkerGeneration { get; init; }
 
     internal bool StudyCaptures { get; init; }
     internal bool StudyVariants { get; init; }
@@ -2076,6 +2079,22 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                     services.Send(new RunStartedMessage(run.JobId));
                 using var measurements = new KitMeasurements();
                 using var faults = ComErrors.CountServerFaults(NoteServerFault); // faults caught anywhere in the job's STA work
+                if (run.CaptureOwnershipInventory && services.WorkerGeneration is { } generation &&
+                    services.Connection.Instance is { App: ISldWorks app } instance)
+                {
+                    try
+                    {
+                        CleanupTimingJournal.RecordOwnershipInventory(services.DataRoot.ResultsDir, run.JobId,
+                            new(generation, AgentDocuments.OwnershipInventory(app)));
+                    }
+                    catch (Exception error) when (error is IOException or UnauthorizedAccessException or COMException)
+                    {
+                        var lost = Lost(instance, error);
+                        return Outcome.Failed(lost ? new JobError(ErrorCode.SwLost, NoSolidWorks) :
+                            new JobError(ErrorCode.PreflightFailed, "SW-Agent could not record the ownership inventory before running the guarded write stage."),
+                            0, lost ? instance : null);
+                    }
+                }
                 var outcome = execute();
                 return outcome with { SlowMember = measurements.SlowMember, SlowMemberMs = measurements.SlowMemberMs };
             }).ConfigureAwait(false);

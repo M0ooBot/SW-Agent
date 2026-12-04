@@ -601,6 +601,7 @@ internal sealed class WorkerHost
             _services.Sta, _services.Connection, _services.States.For, _services.Tools, _services.Log, _services.Time, _services.DataRoot, Post, _services.TestDelayOpen)
         {
             Queries = _services.Queries,
+            WorkerGeneration = _services.WorkerGeneration,
             AgentWriteGeneration = _services.WriteCapabilities?.Contains(AgentWriteRequest.Capability) == true
                 ? _services.WorkerGeneration : null,
             Slot = _services.Slot,

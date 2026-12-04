@@ -77,7 +77,8 @@ internal sealed record ChangeRecord(
     DateTimeOffset Started, JsonElement Request, ChangeStep[] Stages, string? Outcome = null,
     bool UndoAvailable = false, JsonObject? Report = null, ErrorCode? ReportError = null, JsonElement? Approval = null,
     JsonObject? Interruption = null, JsonObject? Recovery = null, ChangeRequestBinding? RequestBinding = null,
-    string? QueueSlot = null, QueueJobReceipt[]? QueueJobs = null, RevisionDisclosure? Qualification = null)
+    string? QueueSlot = null, QueueJobReceipt[]? QueueJobs = null, RevisionDisclosure? Qualification = null,
+    JsonObject? OwnedArtifactReconciliation = null)
 {
     [JsonIgnore]
     public ChangeStage Stage => Stages[^1].Stage;
@@ -89,6 +90,8 @@ internal sealed record ChangeRecord(
     public ToolResult ToResult()
     {
         var result = ToResultBody();
+        if (Report is null && OwnedArtifactReconciliation is { } reconciliation)
+            result = result.WithField("ownedArtifactReconciliation", reconciliation.DeepClone());
         if (Report is null && Qualification is { } qualification)
             result = result.WithField("qualification", JsonSerializer.SerializeToNode(qualification, JsonSerializerOptions.Web)!);
         if (Extension is { } extension)
@@ -287,7 +290,10 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
                 Outcome = outcome,
                 UndoAvailable = undoAvailable,
                 ReportError = report.Error,
+                OwnedArtifactReconciliation = null, // the finished report retains this evidence, including in its full spill
             });
+            if (current.OwnedArtifactReconciliation is { } reconciliation)
+                report = report.WithField("ownedArtifactReconciliation", reconciliation.DeepClone());
             report = WithOwnedDocumentEvidence(finished, report);
             var whole = ToolResult.FromPersisted(FinalReport(id, outcome, current.Qualification is { } qualification
                 ? report.WithField("qualification", JsonSerializer.SerializeToNode(qualification, JsonSerializerOptions.Web)!)
@@ -298,6 +304,15 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
             var updated = Write(finished with { Report = Bounded(whole, WholeReportName(current), Math.Max(receipt, 0)).ToJson() });
             _liveQueueJobs.Remove(id);
             return updated;
+        }
+    }
+
+    internal void RecordOwnershipReconciliation(string id, ChangeStage expected, JsonObject reconciliation)
+    {
+        lock (_gate)
+        {
+            var current = RequireStage(id, expected);
+            Write(current with { OwnedArtifactReconciliation = reconciliation });
         }
     }
 
@@ -457,6 +472,15 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
     internal JsonObject? ReadOwnedCaptures(JobId act) =>
         resultsDirectory is null ? null :
             CleanupTimingJournal.Read(resultsDirectory, act, out _)?["ownedCaptures"] as JsonObject;
+
+    internal OwnedDocumentInventory? ReadOwnershipInventory(JobId job) =>
+        resultsDirectory is null ? null : CleanupTimingJournal.ReadOwnershipInventory(resultsDirectory, job);
+
+    internal JsonObject? ReadOwnedDocumentJournal(JobId job, out string[] closed)
+    {
+        closed = [];
+        return resultsDirectory is null ? null : CleanupTimingJournal.Read(resultsDirectory, job, out closed);
+    }
 
     private ToolResult WithOwnedDocumentEvidence(ChangeRecord record, ToolResult report)
     {

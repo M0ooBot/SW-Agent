@@ -5,12 +5,16 @@ using System.Text.Json.Nodes;
 
 namespace SwAgent.Core.Jobs;
 
+/// <summary>The complete untitled ownership inventory from one exact worker generation.</summary>
+public sealed record OwnedDocumentInventory(string WorkerGeneration, Ipc.AgentDocumentArtifact[] Artifacts);
+
 /// <summary>Records completed diagnostic timing rows during owned document capture and cleanup.</summary>
 public sealed class CleanupTimingJournal : IDisposable
 {
     private const int MaximumRows = 32_768;
     private const int MaximumFileBytes = 8 * 1024 * 1024;
     private readonly FileStream? _stream;
+    private readonly string _ownershipPath;
     private TimeSpan _rowWriteTime;
     private int _rows;
     private bool _failed;
@@ -18,6 +22,7 @@ public sealed class CleanupTimingJournal : IDisposable
     /// <summary>Opens a timing journal whose completed rows survive termination of the worker.</summary>
     public CleanupTimingJournal(string resultsDirectory, JobId job, int computeDeadlineMs)
     {
+        _ownershipPath = OwnershipPath(resultsDirectory, job);
         try
         {
             Directory.CreateDirectory(resultsDirectory);
@@ -54,6 +59,55 @@ public sealed class CleanupTimingJournal : IDisposable
 
     /// <summary>Appends an exact artifact reference after the worker has verified its native close.</summary>
     public void RecordVerifiedClose(string artifactRef) => Append(new JsonObject { ["verifiedClosedArtifactRef"] = artifactRef });
+
+    /// <summary>Records every currently untitled owned artifact before any native mutation.</summary>
+    public void RefreshOwnershipInventory(Ipc.AgentDocumentArtifact[] artifacts)
+    {
+        if (ReadOwnershipInventory(_ownershipPath) is { } inventory)
+            WriteOwnershipInventory(_ownershipPath, inventory with { Artifacts = artifacts });
+    }
+
+    /// <summary>Publishes the ownership inventory independently of the optional timing journal.</summary>
+    public static void RecordOwnershipInventory(string resultsDirectory, JobId job, OwnedDocumentInventory inventory) =>
+        WriteOwnershipInventory(OwnershipPath(resultsDirectory, job), inventory);
+
+    private static void WriteOwnershipInventory(string path, OwnedDocumentInventory inventory) =>
+        AtomicFile.Write(path, JsonSerializer.SerializeToUtf8Bytes(inventory, Ipc.IpcJsonContext.Default.OwnedDocumentInventory), flushToDisk: true);
+
+    /// <summary>Adds a new exact artifact candidate to the guarded act's complete snapshot.</summary>
+    public void RecordNewOwnership(Ipc.AgentDocumentArtifact artifact)
+    {
+        if (ReadOwnershipInventory(_ownershipPath) is { } inventory)
+            WriteOwnershipInventory(_ownershipPath, inventory with
+            {
+                Artifacts = [.. inventory.Artifacts.Where(item => item.ArtifactRef != artifact.ArtifactRef), artifact],
+            });
+    }
+
+    /// <summary>Returns a complete, atomic snapshot or null if the worker never finished recording one.</summary>
+    public static OwnedDocumentInventory? ReadOwnershipInventory(string resultsDirectory, JobId job) =>
+        ReadOwnershipInventory(OwnershipPath(resultsDirectory, job));
+
+    private static OwnedDocumentInventory? ReadOwnershipInventory(string path)
+    {
+        try
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete);
+            var inventory = JsonSerializer.Deserialize(stream, Ipc.IpcJsonContext.Default.OwnedDocumentInventory);
+            return inventory is { WorkerGeneration.Length: > 0, Artifacts: not null } ? inventory : null;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Marks the window in which a native close or first save may have taken effect.</summary>
+    public void RecordOwnershipMutation(string documentRef) => Append(new JsonObject { ["mutatingOwnedDocument"] = documentRef });
+
+    /// <summary>Records an exact live path remap verified after native save.</summary>
+    public void RecordOwnedSave(string documentRef) => Append(new JsonObject { ["savedOwnedDocument"] = documentRef });
 
     private void Append(JsonObject row)
     {
@@ -129,6 +183,8 @@ public sealed class CleanupTimingJournal : IDisposable
 
             var entries = new JsonArray();
             var captures = new JsonObject();
+            var mutating = new JsonArray();
+            var saved = new JsonArray();
             var active = new SortedDictionary<int, string>();
             var latestStart = 0;
             var verified = new HashSet<string>(StringComparer.Ordinal);
@@ -177,9 +233,17 @@ public sealed class CleanupTimingJournal : IDisposable
                 else if (count == 1 && ReadText(row, "verifiedClosedArtifactRef") is { } reference &&
                     Ipc.AgentCleanupRequest.ValidArtifactRefs([reference]))
                     verified.Add(reference);
+                else if (count == 1 && ReadText(row, "mutatingOwnedDocument") is { } mutation)
+                    mutating.Add((JsonNode?)JsonValue.Create(mutation));
+                else if (count == 1 && ReadText(row, "savedOwnedDocument") is { } save)
+                    saved.Add((JsonNode?)JsonValue.Create(save));
                 else
                     break;
             }
+            if (mutating.Count > 0)
+                result["mutatingOwnedDocuments"] = mutating;
+            if (saved.Count > 0)
+                result["savedOwnedDocuments"] = saved;
             if (captures.Count > 0)
                 result["ownedCaptures"] = captures;
             if (active.Count > 0)
@@ -227,5 +291,7 @@ public sealed class CleanupTimingJournal : IDisposable
     }
 
     // Use the existing result retention policy, with a suffix that cannot collide with a job result.
+    private static string OwnershipPath(string directory, JobId job) => Path.Combine(directory, job.Value + "-owned-inventory.json");
+
     private static string JournalPath(string directory, JobId job) => Path.Combine(directory, job.Value + "-cleanup-timings.json");
 }

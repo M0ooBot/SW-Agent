@@ -3,6 +3,7 @@ using SwAgent.Bridge.Tray;
 using SwAgent.Bridge.Watchdog;
 using SwAgent.Bridge.Worker;
 using SwAgent.Core.Ipc;
+using SwAgent.Core.Jobs;
 using Xunit;
 
 namespace SwAgent.Bridge.Tests.Tray;
@@ -37,6 +38,44 @@ public sealed class TrayStatusLineTests
         Assert.False(TrayIcon.StopNowEnabled(Snapshot(Box) with { KillWaitsFor = Box }, quitting: false));
         Assert.False(TrayIcon.StopNowEnabled(Snapshot(), quitting: true)); // asked, the stop not begun yet
         Assert.False(TrayIcon.StopNowEnabled(Snapshot() with { State = BridgeState.Stopping }, quitting: false));
+        Assert.False(TrayIcon.StopNowEnabled(Snapshot() with { StopNowPending = true }, quitting: false));
+        Assert.Equal("Stopping…", TrayIcon.StatusLine(Snapshot() with { StopNowPending = true }));
+    }
+
+    [Fact]
+    public void Force_stop_remains_available_while_stopping_and_rejects_stale_actions()
+    {
+        var job = JobId.New();
+        const string generation = "shown-worker";
+        var shown = Snapshot() with { RunningJob = job, WorkerGeneration = generation, CanForceStop = true };
+        Assert.True(TrayIcon.CanForceStop(shown, false, job, generation));
+        Assert.True(TrayIcon.CanForceStop(shown with { StopNowPending = true }, false, job, generation));
+        Assert.False(TrayIcon.CanForceStop(shown with { RunningJob = JobId.New() }, false, job, generation));
+        Assert.False(TrayIcon.CanForceStop(shown with { WorkerGeneration = "replacement" }, false, job, generation));
+        Assert.False(TrayIcon.CanForceStop(shown with { CanForceStop = false }, false, job, generation));
+        Assert.True(TrayIcon.CanForceStop(shown with { KillWaitsFor = Box, StopNowPending = true }, false, job, generation));
+        Assert.False(TrayIcon.CanForceStop(shown, true, job, generation));
+    }
+
+    [Fact]
+    public void A_job_rollover_closes_the_menu_and_late_clicks_keep_the_original_job()
+    {
+        var tray = new TrayJobMenu();
+        var first = JobId.New();
+        var second = JobId.New();
+        Assert.False(tray.Refresh(first, "worker-a"));
+        tray.Open();
+        Assert.False(tray.Refresh(first, "worker-a"));
+        Assert.True(tray.Refresh(second, "worker-a"));
+        Assert.Equal((first, "worker-a"), tray.ActionTarget);
+        Assert.Equal((second, "worker-a"), tray.Displayed);
+
+        tray.Open();
+        Assert.Equal((second, "worker-a"), tray.ActionTarget);
+        Assert.True(tray.Refresh(second, "worker-b"));
+        Assert.Equal((second, "worker-a"), tray.ActionTarget);
+        tray.Open();
+        Assert.Equal((second, "worker-b"), tray.ActionTarget);
     }
 
     [Fact]
