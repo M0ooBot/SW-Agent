@@ -13,11 +13,15 @@ namespace SwAgent.Host.Jobs;
 
 internal static class AgentFirstSaveSet
 {
+    // Bound transient evidence before admitting it for later deserialization.
+    internal const int MaxPreflightContentBytes = 128 * 1024 * 1024;
+
     internal sealed record Component(string Name, string SourcePath, string Destination, string? SetDocumentRef,
         WriteFileState? Disk);
 
     internal static AgentWritePlan Inspect(AgentWriteRequest request, AttachedInstance instance, DataRoot data,
-        string revision, CancellationToken cancel)
+        string revision, string? changeId, AgentFirstSaveSetScope? recheck,
+        Action<AgentFirstSaveSetTarget?>? observingMember, CancellationToken cancel)
     {
         const string route = AgentWritePlan.FirstSaveSet;
         if (StepRevisionQualification.Refusal(revision, route) is { } refusal)
@@ -48,21 +52,54 @@ internal static class AgentFirstSaveSet
         var liveInventory = AgentDocuments.Inventory(app);
         var targets = new AgentFirstSaveSetTarget[names.Length];
         var evidence = new JsonObject();
+        var content = new Dictionary<string, string>(StringComparer.Ordinal);
 
         for (var index = 0; index < names.Length; index++)
         {
             var target = request.Targets[index];
             var name = names[index];
+            var approved = recheck?.Targets[index];
+            observingMember?.Invoke(approved);
             using var live = AgentDocuments.Resolve(app, target);
             var state = live.State;
+            if (approved is not null && state.DocumentRef != approved.Document.DocumentRef)
+                throw AgentWritePreflight.Block(route,
+                    $"Save-set member {approved.Document.DocumentRef} ('{approved.Document.Title}') no longer resolves to its exact live document.");
             if (state is not { Visible: true, Path.Length: 0, Configuration.Length: > 0 } ||
                 live.Model.IsOpenedReadOnly() || request.ActiveConfiguration is { } expected && state.Configuration != expected)
                 throw AgentWritePreflight.Block(route, $"'{target}' must be a visible, writable, untitled document in the approved configuration.");
             var owned = AgentDocuments.RequireFirstSaveOwner(app, state.DocumentRef, request.OwnerSessionId);
             AgentDocuments.RequireUniqueCloseAlias(liveInventory, state);
 
-            if (live.Model is PartDoc && ClosedStepPlan.IsPartLeaf(name))
-                AgentDocuments.RequireCheckpointPart(live.Model, state);
+            AgentFirstSaveSetPartEvidence? partEvidence = null;
+            if (live.Model is PartDoc part && ClosedStepPlan.IsPartLeaf(name))
+            {
+                if (recheck is null)
+                {
+                    try
+                    {
+                        AgentDocuments.RequireCheckpointPart(live.Model, state);
+                        var baseline = AgentDocuments.ReadCheckpointContent(live.Model, state.Configuration, cancel, ownedArtifact: true);
+                        var count = AgentDocuments.BodyCount(part);
+                        using var geometry = count == 0 ? null : LiveStepGeometry.Capture(part);
+                        partEvidence = new(AgentDocuments.ContentHash(baseline), count);
+                        content.Add(state.DocumentRef, baseline);
+                    }
+                    catch (IOException failure)
+                    {
+                        throw new IOException($"{route}: Save-set member {state.DocumentRef} ('{state.Title}'): {failure.Message}", failure);
+                    }
+                }
+                else if (approved is not null)
+                {
+                    // Compare the actual stamp and dirty flag in the pre-pass alongside the Exact content.
+                    partEvidence = approved.PartEvidence;
+                    state = state with { Dirty = approved.Document.Dirty, Stamp = approved.Document.Stamp };
+                    if (state != approved.Document)
+                        throw AgentWritePreflight.Block(route,
+                            $"Save-set member {state.DocumentRef} ('{approved.Document.Title}') changed identity or configuration.");
+                }
+            }
             else if (live.Model is not AssemblyDoc || !ClosedStepPlan.IsAssemblyLeaf(name) ||
                 ComObjects.AsStrings(live.Model.GetConfigurationNames()) is not [var config] || config != state.Configuration)
                 throw AgentWritePreflight.Block(route, $"'{target}' needs a matching native leaf and a supported document configuration.");
@@ -80,7 +117,7 @@ internal static class AgentFirstSaveSet
                 throw AgentWritePreflight.Block(route, $"'{destination}' must have no lock entry, and replacement requires explicit overwrite.");
             if (prior is not null)
                 WritePreflight.RequireFileAvailable(destination);
-            targets[index] = new(target, destination, state, owned.ArtifactRef, owned.ChangeId);
+            targets[index] = new(target, destination, state, owned.ArtifactRef, owned.ChangeId, partEvidence);
             if (request.ExpectedState is not null)
                 evidence["observation"] = AgentDocuments.RequireMeasurement(app, live, request).ToJson();
         }
@@ -89,6 +126,7 @@ internal static class AgentFirstSaveSet
             targets.Sum(target => AgentDocuments.ArtifactCaptureMilliseconds(target.ArtifactRef) ?? 0));
         evidence["saveSet"] = scope.ToJson();
         var assembly = targets.SingleOrDefault(target => target.Document.Type == 2);
+        observingMember?.Invoke(assembly);
         if (assembly is not null)
         {
             using var live = AgentDocuments.Resolve(app, assembly.Document.DocumentRef);
@@ -99,7 +137,11 @@ internal static class AgentFirstSaveSet
         }
 
         foreach (var target in targets)
+        {
+            observingMember?.Invoke(target);
             RequireDestinationClosed(target.Destination, instance, assembly?.Document, cancel);
+        }
+        observingMember?.Invoke(null);
 
         WritePreflight.RequireBackupCapability(data, output.Identity, checked(outputTree.Sum(item => item.Length ?? 0) +
             targets.Sum(target => scope.Existing(target)?.Length ?? 0)));
@@ -108,7 +150,18 @@ internal static class AgentFirstSaveSet
         RequireNoOutputWrites();
         var plan = new AgentWritePlan(request, route, revision, true, "manual-checked-copy", null, null,
             request.ExpectedState is null ? null : (JsonObject?)JsonSerializer.SerializeToNode(targets[0].Document, AgentWritePreflight.Wire), evidence);
-        _ = AgentFirstSaveSetScope.Read(plan);
+        _ = AgentFirstSaveSetScope.Read(plan, requirePartEvidence: true);
+        if (recheck is null && content.Count != 0)
+        {
+            var directory = AgentFirstSaveSetScope.PreflightDirectory(dataRoot, changeId ?? "");
+            using var root = OutputDirectory.Pin(dataRoot, FileObjectIdentity.ReadDirectory(dataRoot));
+            using var preflight = root.CreateChild(AgentFirstSaveSetScope.PreflightFolderName, allowExisting: true);
+            using var approved = preflight.CreateChild(Path.GetFileName(directory));
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(content, AgentWritePreflight.Wire);
+            if (bytes.Length > MaxPreflightContentBytes)
+                throw AgentWritePreflight.Block(route, "The set exceeds the private part-content limit.");
+            AtomicFile.Write(Path.Combine(approved.Path, AgentFirstSaveSetScope.PreflightContentName), bytes);
+        }
         return plan;
 
         void RequireNoOutputWrites()

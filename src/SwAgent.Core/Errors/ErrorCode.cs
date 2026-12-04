@@ -54,6 +54,10 @@ public enum ErrorCode
     [JsonStringEnumMemberName("preflight_failed")]
     PreflightFailed,
 
+    /// <summary>A first-save set failed its gate before executing the snippet.</summary>
+    [JsonStringEnumMemberName("set_refused")]
+    SetRefused,
+
     /// <summary>The user cancelled or did not answer.</summary>
     [JsonStringEnumMemberName("not_confirmed")]
     NotConfirmed,
@@ -148,6 +152,7 @@ public static class ErrorCodes
         ErrorCode.UserBusy => "user_busy",
         ErrorCode.WriteBusy => "write_busy",
         ErrorCode.PreflightFailed => "preflight_failed",
+        ErrorCode.SetRefused => "set_refused",
         ErrorCode.NotConfirmed => "not_confirmed",
         ErrorCode.Cancelled => "cancelled",
         ErrorCode.Timeout => "timeout",

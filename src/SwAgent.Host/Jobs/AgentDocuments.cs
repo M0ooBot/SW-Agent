@@ -274,6 +274,16 @@ internal static partial class AgentDocuments
         return owner.Artifact;
     }
 
+    internal static Action<string, Action> FirstSaveCheckpointWitness(AgentFirstSaveSetTarget target, string ownerSessionId)
+    {
+        var witness = _registry?.Artifacts.GetValueOrDefault(target.ArtifactRef);
+        if (witness is null || witness.OwnerSessionId != ownerSessionId ||
+            witness.Artifact.Document.DocumentRef != target.Document.DocumentRef ||
+            witness.Artifact.ChangeId != target.OriginatingChangeId)
+            throw new IOException($"The owned first-save witness for '{target.Document.DocumentRef}' is unavailable.");
+        return witness.WithCheckpointCopy;
+    }
+
     private static OpenDocument[] FindOpen(ISldWorks app, Func<nint, string, ModelDoc2, bool>? include = null)
     {
         if (Thread.CurrentThread.GetApartmentState() != ApartmentState.STA)

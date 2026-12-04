@@ -1,4 +1,5 @@
 using System.Text.Json;
+using SwAgent.Core.Ipc;
 using SwAgent.Host.Jobs;
 using SwAgent.Host.Verification;
 using Xunit;
@@ -79,6 +80,41 @@ public sealed class CheckpointCopyDiagnosticsTests
             Cubic, Knots))));
         Assert.EndsWith("(spline): equation text differs", equation, StringComparison.Ordinal);
         Assert.DoesNotContain("Base Radius", equation, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Save_set_can_name_the_sketch_and_field_even_if_other_content_also_changed()
+    {
+        var live = new Part();
+        var changed = new Part(Dimensions: [new ReadModelContent.ReadDimension("D1@Sketch1", 0.025)],
+            Sketches: SketchRows(Spline(Involute with { X = "t * 0" }, Cubic, Knots)));
+
+        var difference = AgentDocuments.FirstContentDifference(live.Content(), changed.Content(), includeSketchName: true);
+
+        Assert.Contains("dimensions:", difference, StringComparison.Ordinal);
+        Assert.Contains($"Sketch '{Sketch}'", difference, StringComparison.Ordinal);
+        Assert.Contains("equation text differs", difference, StringComparison.Ordinal);
+        Assert.DoesNotContain("t * 0", difference, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Save_set_prepass_names_state_and_content_differences_together()
+    {
+        var baseline = new Part().Content();
+        var changed = new Part(Sketches: SketchRows(Spline(Involute with { X = "t * 0" }, Cubic, Knots))).Content();
+        var state = new AgentDocumentState("document:part", "", "Part1", "Default", false, 1, 1, true);
+        var target = new AgentFirstSaveSetTarget(state.DocumentRef, "part.sldprt", state, "artifact:part",
+            "c_00000000000000000000000001", new(AgentDocuments.ContentHash(baseline), 1));
+        using var proof = new FirstSavePartProof(target, baseline);
+        proof.RequireApproved(state, 1, baseline, AgentDocuments.ContentHash(baseline));
+
+        var refusal = Assert.Throws<IOException>(() => proof.RequireApproved(state with { Stamp = 2, Dirty = true, Title = "Displaced Part1" },
+            1, changed, AgentDocuments.ContentHash(changed)));
+
+        Assert.Contains("stamp 1 to 2", refusal.Message, StringComparison.Ordinal);
+        Assert.Contains("title changed from 'Part1' to 'Displaced Part1'", refusal.Message, StringComparison.Ordinal);
+        Assert.Contains($"Sketch '{Sketch}'", refusal.Message, StringComparison.Ordinal);
+        Assert.Contains("equation text differs", refusal.Message, StringComparison.Ordinal);
     }
 
     [Fact]

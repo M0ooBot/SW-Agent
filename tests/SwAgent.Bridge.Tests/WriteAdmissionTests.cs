@@ -280,6 +280,25 @@ public sealed class WriteAdmissionTests
     }
 
     [Fact]
+    public async Task Bridge_start_clears_interrupted_save_set_content_without_removing_other_data()
+    {
+        using var folder = new TempFolder();
+        const string id = "c_00000000000000000000000001";
+        var data = new DataRoot(folder.Path);
+        var preflight = AgentFirstSaveSetScope.PreflightDirectory(data.Root, id);
+        var content = Path.Combine(preflight, AgentFirstSaveSetScope.PreflightContentName);
+        var retainedCheckpoint = Path.Combine(data.BackupsDir, id, "checkpoint.json");
+        AtomicFile.Write(content, "{}"u8);
+        AtomicFile.Write(content + ".dead-worker.tmp", "{}"u8);
+        AtomicFile.Write(retainedCheckpoint, "{}"u8);
+
+        await using var bridge = await Ready(Setup() with { ExistingDataRoot = data });
+
+        Assert.False(Directory.Exists(preflight));
+        Assert.True(File.Exists(retainedCheckpoint));
+    }
+
+    [Fact]
     public async Task Negotiated_request_key_recovers_the_original_change_after_acknowledgement_loss()
     {
         using var folder = new TempFolder();

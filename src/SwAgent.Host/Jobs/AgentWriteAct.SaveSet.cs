@@ -1,4 +1,6 @@
+using System.ComponentModel;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Win32.SafeHandles;
@@ -17,7 +19,7 @@ internal sealed partial class AgentWriteAct
 {
     private JsonObject FirstSaveSet(OutputDirectory work)
     {
-        var scope = AgentFirstSaveSetScope.Read(_plan);
+        var scope = AgentFirstSaveSetScope.Read(_plan, requirePartEvidence: true);
         var order = scope.SaveOrder().ToArray();
         var assemblyTarget = scope.Targets.SingleOrDefault(item => item.Document.Type == 2);
         var assembly = _plan.Evidence["assemblySnapshot"]?.Deserialize<AgentAssemblySnapshot>(Wire);
@@ -29,6 +31,11 @@ internal sealed partial class AgentWriteAct
         var written = new List<FileWriteObservation>();
         var pending = new Dictionary<string, FileWriteObservation>(PathIdentity.Comparer);
         var targetWork = new Dictionary<string, OutputDirectory>(PathIdentity.Comparer);
+        var partProofs = new Dictionary<string, FirstSavePartProof>(StringComparer.Ordinal);
+        var timings = order.ToDictionary(target => target.Document.DocumentRef, _ => new StageTiming(), StringComparer.Ordinal);
+        JsonObject? stoppedAt = null;
+        string? difference = null;
+        string? stopReason = null;
         string? publishingLeaf = null;
         FileObjectIdentity? publishingIdentity = null;
         var states = new Dictionary<string, AgentDocumentState>(StringComparer.Ordinal);
@@ -43,7 +50,23 @@ internal sealed partial class AgentWriteAct
                 ["destination"] = target.Destination,
                 ["previousDocumentRef"] = target.Document.DocumentRef,
                 ["status"] = "not-saved",
+                ["rebasedCurves"] = 0,
             };
+
+        try
+        {
+            Stage(null, "recheck");
+            RequireHolding();
+            captureJournal?.RefreshOwnershipInventory(AgentDocuments.OwnershipInventory(_app));
+            Recheck(scope, target => SetStage(target, "recheck"));
+            RequireHolding();
+        }
+        catch (Exception failure)
+        {
+            if (RecordGateFailure(failure))
+                throw new SaveSetRefusedException(GateMessage(failure), failure);
+            throw;
+        }
 
         using var ui = new UiDocumentScope();
         var session = ClosedStepAct.CaptureSession(_app, ui, cancel);
@@ -70,11 +93,13 @@ internal sealed partial class AgentWriteAct
         {
             ArmRootWatch();
             for (var index = 0; index < order.Length; index++)
+                targetWork.Add(order[index].Destination, work.CreateChild((index + 1).ToString(CultureInfo.InvariantCulture)));
+
+            Prepass();
+            foreach (var target in order)
             {
-                var target = order[index];
                 var path = target.Destination;
-                var memberWork = work.CreateChild((index + 1).ToString(CultureInfo.InvariantCulture));
-                targetWork.Add(path, memberWork);
+                var memberWork = targetWork[path];
                 if (scope.Existing(target) is not { } original)
                     continue;
                 var observed = FileWriteObservation.Arm([path], cancel);
@@ -90,7 +115,7 @@ internal sealed partial class AgentWriteAct
                 report(new("backupRetained", archive, "The approved original destination was archived and verified."));
             }
             RequireTree();
-            SaveProgress();
+            Stage(order[0], "beforeSaveAs");
             Start();
             runtime.SaveOwned = (reference, path) =>
             {
@@ -112,6 +137,8 @@ internal sealed partial class AgentWriteAct
             RequireIntegrity();
             RequireTree();
             RequireHolding();
+            stoppedAt = null;
+            SaveProgress();
             return new JsonObject
             {
                 ["summary"] = "Saved the owned document set and verified each native path and live identity.",
@@ -124,8 +151,10 @@ internal sealed partial class AgentWriteAct
                 },
             };
         }
-        catch
+        catch (Exception failure)
         {
+            stopReason ??= StopReason(failure is SaveSetRefusedException);
+            ClosedStepAct.InspectFailedWrite(work.Path, SaveProgress, report);
             ClosedStepAct.InspectFailedWrite(output.Path, AuditFailedTree, report);
             ClosedStepAct.InspectFailedWrite(output.Path, RequireIntegrity, report);
             if (hold.IsHolding)
@@ -137,6 +166,8 @@ internal sealed partial class AgentWriteAct
             namespaceWatch?.Dispose();
             foreach (var observation in pending.Values)
                 observation.Dispose();
+            foreach (var proof in partProofs.Values)
+                proof.Dispose();
             foreach (var directory in targetWork.Values)
                 directory.Dispose();
             foreach (var observation in written)
@@ -145,12 +176,67 @@ internal sealed partial class AgentWriteAct
                 pin.Dispose();
         }
 
+        void Prepass()
+        {
+            if (order.All(target => target.Document.Type != 1))
+                return;
+
+            try
+            {
+                Stage(order.First(target => target.Document.Type == 1), "prepass");
+                RequireHolding();
+                var directory = AgentFirstSaveSetScope.PreflightDirectory(privateRoot, request.ChangeId);
+                using var root = OutputDirectory.Pin(directory, FileObjectIdentity.ReadDirectory(directory));
+                using var record = root.OpenForBackup(AgentFirstSaveSetScope.PreflightContentName,
+                    AgentFirstSaveSet.MaxPreflightContentBytes);
+                var content = record.Read(stream => JsonSerializer.Deserialize<Dictionary<string, string>>(stream, Wire))
+                    ?? throw new IOException("The private preflight evidence is missing.");
+#if DEBUG
+                AgentSaveSetAcceptance.BeforePrepass(data, request, _app, order, () => hold.IsHolding, cancel);
+#endif
+                foreach (var target in order.Where(target => target.Document.Type == 1))
+                    VerifyPart(target, content);
+            }
+            catch (Exception failure)
+            {
+                if (RecordGateFailure(failure))
+                    throw new SaveSetRefusedException(GateMessage(failure), failure);
+                throw;
+            }
+        }
+
+        void VerifyPart(AgentFirstSaveSetTarget target, Dictionary<string, string> content)
+        {
+            var docRef = target.Document.DocumentRef;
+            Stage(target, "prepass");
+            RequireHolding();
+            var timing = timings[docRef];
+            if (!content.TryGetValue(docRef, out var approved) || approved is null ||
+                AgentDocuments.ContentHash(approved) != target.PartEvidence!.ContentSha256)
+                throw new IOException("The private preflight content does not match the approved hash.");
+            using var live = AgentDocuments.Resolve(_app, docRef);
+            var copy = AgentDocuments.FirstSaveCheckpointWitness(target, request.OwnerSessionId);
+            var proof = new FirstSavePartProof(target, approved);
+            partProofs.Add(docRef, proof);
+            var checkpoint = AgentDocuments.CaptureCheckpoint(_app, live.State, targetWork[target.Destination].Path,
+                hidden, () => hold.IsHolding, copy, cancel, ownedArtifact: true, timing: timing, saveSetProof: proof);
+            files[target.Destination]["checkpointCopy"] = checkpoint.CopyPath;
+            files[target.Destination]["checkpointRebasedCurves"] = proof.CheckpointRebasedCurves;
+            report(new("checkpointRetained", checkpoint.CopyPath, "The native copy was reopened and compared to the approved live source."));
+            AgentDocuments.ValidateCheckpoint(_app, checkpoint, ownedArtifact: true, cancel, timing, saveSetProof: proof);
+            SaveProgress();
+        }
+
         void SaveNext(string documentRef, SwPath destination)
         {
             RequireHolding();
             if (runtime.Denied || next >= order.Length || order[next] is not { } target || target.Document.DocumentRef != documentRef ||
                 !PathIdentity.Comparer.Equals(target.Destination, destination.WindowsPath))
                 throw runtime.Reject("FirstSaveOwned requires the next approved document reference and its exact native path. Save parts in target order before the assembly.");
+            Stage(target, "beforeSaveAs");
+#if DEBUG
+            AgentSaveSetAcceptance.BeforeMember(data, request, _app, order, next, () => hold.IsHolding, cancel);
+#endif
             RequireTree();
             RequireIntegrity();
             using var live = AgentDocuments.Resolve(_app, documentRef);
@@ -158,8 +244,8 @@ internal sealed partial class AgentWriteAct
             if (owned.ArtifactRef != target.ArtifactRef || owned.ChangeId != target.OriginatingChangeId ||
                 live.State.DocumentRef != target.Document.DocumentRef || live.State.Path.Length != 0 ||
                 !live.State.Visible || live.State.Configuration != target.Document.Configuration ||
-                (components.All(item => item.SetDocumentRef is null) || target.Document.Type == 1) && live.State != target.Document)
-                throw new IOException("The owned first-save source changed from the approved live state.");
+                target.Document.Type == 2 && components.All(item => item.SetDocumentRef is null) && live.State != target.Document)
+                throw new IOException($"Save-set member {documentRef} changed from the approved live state.");
             Activate(live.State);
             if (AgentDocuments.Observe(_app, live.Model) != live.State)
                 throw new IOException("The approved source changed during activation.");
@@ -174,21 +260,18 @@ internal sealed partial class AgentWriteAct
             var extension = Path.GetExtension(leaf);
             var priorBackup = Path.Combine(memberWork.Path, "prior" + extension);
             var configuration = live.State.Configuration!;
-            var part = live.Model as PartDoc;
-            var bodyCount = part is null ? 0 : AgentDocuments.BodyCount(part);
-            using var geometry = bodyCount == 0 ? null : LiveStepGeometry.Capture(part!);
-            var partContent = part is null ? null : AgentDocuments.ReadCheckpointContent(live.Model, configuration, cancel);
-            var projectedAssembly = part is null ? ExpectedAssembly(live.Model) : null;
-            var assemblyFeatures = part is null ? AgentAssemblyCheckpoint.Features(live.Model, cancel) : null;
-            var checkpoint = part is null
-                ? AgentAssemblyCheckpoint.Capture(_app, live, projectedAssembly!, _plan.Request.Instance, memberWork.Path, hidden,
-                    RequireHolding, AgentAssemblySnapshot.DefaultTolerance, cancel)
-                : AgentDocuments.CaptureCheckpoint(_app, live.State, memberWork.Path, hidden, () => hold.IsHolding,
-                    saveCopy: null, cancel);
-            if (part is not null)
-                AgentDocuments.ValidateCheckpoint(_app, checkpoint, cancel);
-            file["checkpointCopy"] = checkpoint.CopyPath;
-            report(new("checkpointRetained", checkpoint.CopyPath, "The native copy was reopened and compared to the current live source."));
+            var proof = partProofs.GetValueOrDefault(documentRef);
+            var timing = timings[documentRef];
+            var projectedAssembly = proof is null ? ExpectedAssembly(live.Model) : null;
+            var assemblyFeatures = proof is null ? AgentAssemblyCheckpoint.Features(live.Model, cancel) : null;
+            var checkpoint = proof?.Checkpoint ?? timing.Time("captureCheckpoint", () =>
+                AgentAssemblyCheckpoint.Capture(_app, live, projectedAssembly!, _plan.Request.Instance, memberWork.Path, hidden,
+                    RequireHolding, AgentAssemblySnapshot.DefaultTolerance, cancel));
+            if (proof is null)
+            {
+                file["checkpointCopy"] = checkpoint.CopyPath;
+                report(new("checkpointRetained", checkpoint.CopyPath, "The native copy was reopened and compared to the current live source."));
+            }
 
             var reservationLeaf = "reservation" + extension;
             ClosedPartSnapshot.Copy(checkpoint.CopyPath, Path.Combine(memberWork.Path, reservationLeaf));
@@ -204,8 +287,13 @@ internal sealed partial class AgentWriteAct
             }
             RequireTree();
             RequireIntegrity();
-            if (AgentDocuments.Observe(_app, live.Model) != live.State || !NativeMatches(live.Model))
-                throw new IOException("The checked native source changed before SaveAs.");
+            if (proof is not null)
+                RequirePartMatches(live.Model, "beforeSaveAs", live.State != target.Document);
+            else if (!AssemblyMatches(live.Model))
+                throw new IOException("The checked native assembly changed before SaveAs.");
+            if (AgentDocuments.Observe(_app, live.Model) != live.State)
+                throw new IOException($"Save-set member {documentRef} changed during the check before SaveAs.");
+            Stage(target, "saveAs");
             RequireHolding();
             file["status"] = "unverified";
             SaveProgress();
@@ -239,7 +327,7 @@ internal sealed partial class AgentWriteAct
             try
             {
                 RequireHolding();
-                SaveAs(live.Model, path, copy: false);
+                timing.Time("saveAs", () => SaveAs(live.Model, path, copy: false));
             }
             catch
             {
@@ -249,6 +337,7 @@ internal sealed partial class AgentWriteAct
             RecordSaved();
             ArmRootWatch();
 
+            Stage(target, "reopenedCopy");
             using var observed = AgentDocuments.Resolve(_app, documentRef);
             var verifyingCopy = Path.Combine(memberWork.Path, "reopened" + extension);
             ClosedPartSnapshot.Copy(path, verifyingCopy);
@@ -257,17 +346,23 @@ internal sealed partial class AgentWriteAct
             var references = projectedAssembly?.Components.Select(item => item.Path).ToHashSet(PathIdentity.Comparer);
             var retained = references is null ? null : AgentDocuments.Inventory(_app)
                 .Select(item => item.Path).Where(references.Contains).ToHashSet(PathIdentity.Comparer);
-            if (verified.Identity == saved.Identity || verified.Length != saved.Length || verified.Sha256 != saved.Sha256 ||
-                !hidden.With(verifyingCopy, NativeMatches, cancel, allowedOpenWarnings: 0,
-                    retainedDependencies: retained, allowVisibleRetainedDependencies: part is null) || !NativeMatches(live.Model) ||
+            if (verified.Identity == saved.Identity || verified.Length != saved.Length || verified.Sha256 != saved.Sha256)
+                throw new IOException("The private verification copy did not match the saved native bytes.");
+            var reopenedMatches = timing.Time("verifyReopenedCopy", () =>
+                hidden.With(verifyingCopy, VerifyReopened, cancel, allowedOpenWarnings: 0,
+                    retainedDependencies: retained, allowVisibleRetainedDependencies: proof is null,
+                    timing: timing.At("reopen"), beforeOpen: RequireHolding));
+            Stage(target, "afterSaveAs");
+            if (proof is not null)
+                RequirePartMatches(live.Model, "afterSaveAs");
+            if (!reopenedMatches || proof is null && !AssemblyMatches(live.Model) ||
                 LivePartWritePreflight.ReadFile(verifyingCopy) != verified || LivePartWritePreflight.ReadFile(path) != saved ||
                 observed.State != states[documentRef])
                 throw new IOException("The reopened native save did not match the approved model or live identity remap.");
             if (old is not null)
                 RequirePriorBackup(priorBackup, old);
             file["savedVerificationCopy"] = verifyingCopy;
-            file["verified"] = true;
-            file["verification"] = part is null ? "Assembly features, occurrences, mates, transforms, equations and saved part paths matched the reopened native file. The source-session check uses the already loaded parts."
+            file["verification"] = proof is null ? "Assembly features, occurrences, mates, transforms, equations and saved part paths matched the reopened native file. The source-session check uses the already loaded parts."
                 : "Part features, sketches and body evidence matched the reopened native file.";
 
             var newTree = ReadCheckedTree();
@@ -279,7 +374,11 @@ internal sealed partial class AgentWriteAct
             publishingIdentity = null;
             RequireTree();
             RequireIntegrity();
-            SaveProgress();
+            file["verified"] = true;
+            if (next + 1 < order.Length)
+                Stage(order[next + 1], "beforeSaveAs");
+            else
+                SaveProgress();
             next++;
 #if DEBUG
             if (next < order.Length)
@@ -325,13 +424,33 @@ internal sealed partial class AgentWriteAct
             IEnumerable<WriteOutputEntry> OutsideSelected(IEnumerable<WriteOutputEntry> tree) => tree.Where(item =>
                 !PathIdentity.Comparer.Equals(item.RelativePath, leaf));
 
-            bool NativeMatches(ModelDoc2 model) => part is null
-                ? model is AssemblyDoc &&
-                    projectedAssembly!.EquivalentCopy(AgentAssemblySnapshot.Read(model, cancel), AgentAssemblySnapshot.DefaultTolerance) &&
-                    assemblyFeatures!.SequenceEqual(AgentAssemblyCheckpoint.Features(model, cancel))
-                : model is PartDoc compared && KitReader.ActiveConfigurationOf(model, DocType.Part) == configuration &&
-                    AgentDocuments.BodyCount(compared) == bodyCount && geometry?.Matches(compared) != false &&
-                    AgentDocuments.ReadCheckpointContent(model, configuration, cancel) == partContent;
+            bool AssemblyMatches(ModelDoc2 model) => model is AssemblyDoc &&
+                projectedAssembly!.EquivalentCopy(AgentAssemblySnapshot.Read(model, cancel), AgentAssemblySnapshot.DefaultTolerance) &&
+                assemblyFeatures!.SequenceEqual(AgentAssemblyCheckpoint.Features(model, cancel));
+
+            bool VerifyReopened(ModelDoc2 copy)
+            {
+                if (proof is null)
+                    return AssemblyMatches(copy);
+                var comparison = proof.CompareReopened(live.Model, copy, timing.At("reopenedPart"), cancel);
+                RequireMatch(comparison.Mismatches);
+                file["rebasedCurves"] = comparison.Rebased;
+                return true;
+            }
+
+            void RequirePartMatches(ModelDoc2 model, string site, bool stateChanged = false)
+            {
+                var differences = timing.Time(site, () => proof!.LiveMismatches(model, timing.At(site), cancel));
+                RequireMatch(stateChanged ? ["the live document state changed after the pre-pass", .. differences] : differences);
+            }
+
+            void RequireMatch(string[] differences)
+            {
+                if (differences.Length == 0)
+                    return;
+                difference = AgentDocuments.CopyMismatchMessage(differences);
+                throw new IOException($"Save-set member {documentRef} ('{target.Document.Title}'): {difference}");
+            }
 
         }
 
@@ -497,7 +616,48 @@ internal sealed partial class AgentWriteAct
             Activate(live.State);
         }
 
-        JsonArray FileResults() => new([.. scope.Targets.Select(target => files[target.Destination].DeepClone())]);
+        JsonArray FileResults() => new([.. scope.Targets.Select(target =>
+        {
+            var row = (JsonObject)files[target.Destination].DeepClone();
+            row["timings"] = JsonSerializer.SerializeToNode(timings[target.Document.DocumentRef].Snapshot(), Wire);
+            return row;
+        })]);
+
+        void Stage(AgentFirstSaveSetTarget? target, string stage)
+        {
+            SetStage(target, stage);
+            SaveProgress();
+        }
+
+        void SetStage(AgentFirstSaveSetTarget? target, string stage)
+        {
+            stoppedAt = new JsonObject { ["stage"] = stage };
+            if (target is not null)
+                stoppedAt["documentRef"] = target.Document.DocumentRef;
+        }
+
+        bool RecordGateFailure(Exception failure)
+        {
+            var known = JobErrors.ClassifyKnown(failure, cancel.IsCancellationRequested, connectionLost: false);
+            var refused = known is null && failure is not StaleMeasurementException &&
+                (failure is IOException or JsonException or UnauthorizedAccessException or COMException or Win32Exception) &&
+                !cancel.IsCancellationRequested && hold.IsHolding;
+            difference = known?.Message ?? failure.Message;
+            stopReason = StopReason(refused);
+            ClosedStepAct.InspectFailedWrite(work.Path, SaveProgress, report);
+            return refused;
+        }
+
+        string GateMessage(Exception failure)
+        {
+            var reference = stoppedAt?["documentRef"]?.GetValue<string>();
+            var target = order.SingleOrDefault(member => member.Document.DocumentRef == reference);
+            return target is null ? failure.Message :
+                $"Save-set member {reference} ('{target.Document.Title}'): {failure.Message}";
+        }
+
+        string StopReason(bool refused) => cancel.IsCancellationRequested ? "cancelled" :
+            !hold.IsHolding ? "input-released" : refused ? "set-refused" : "failed";
 
         void SaveProgress() => AtomicFile.Write(Path.Combine(work.Path, "agent-first-save-set.json"),
             JsonSerializer.SerializeToUtf8Bytes(new JsonObject
@@ -506,6 +666,9 @@ internal sealed partial class AgentWriteAct
                 ["planHash"] = request.PlanHash,
                 ["outputObservation"] = AgentFirstSaveSetScope.OutputObservation,
                 ["files"] = FileResults(),
+                ["stoppedAt"] = stoppedAt?.DeepClone(),
+                ["difference"] = difference,
+                ["stopReason"] = stopReason,
             }, Wire), flushToDisk: true);
     }
 }

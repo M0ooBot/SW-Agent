@@ -542,6 +542,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
         {
             try
             {
+                ClearSaveSetPreflights();
                 var active = changes.Active();
                 if (active is not null && IsScopedChange(active))
                 {
@@ -1094,6 +1095,8 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                         summary, frozen, out var admitted, service?.ChangeId, binding, queueSlot: slot.Id))
                     return (null, Busy(HeldWrite.From(admitted)));
                 admittedId = admitted.Id;
+                if (agent is not null && AgentFirstSaveSetScope.IsRequested(agent.Effect, agent.Params))
+                    preflight = BindSaveSetPreflight(preflight, admitted.Id);
                 changes.Advance(admitted.Id, ChangeStage.Queued, ChangeStage.Preflight, qualification: preflightQualification);
                 var preflightDeadlines = WritePreflightDeadlines(paired is not null || capture is not null, ownedPreflightBudget);
                 var job = SubmitChangeJob(admitted.Id, "preflight", new JobRequest(session.SessionId, preflightTool, JobKind.Tool,
@@ -1370,6 +1373,8 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
         {
             lock (_gate)
             {
+                if (running.Agent is { } agent && AgentFirstSaveSetScope.IsRequested(agent.Effect, agent.Params))
+                    ClearSaveSetPreflight(running.Id);
                 if (ReferenceEquals(_running, running))
                     _running = null;
                 running.Cancellation.Dispose();
