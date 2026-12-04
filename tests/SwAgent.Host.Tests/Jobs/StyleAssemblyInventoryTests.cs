@@ -1,4 +1,5 @@
 #if DEBUG
+using SwAgent.Core.Ipc;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Jobs;
 using Xunit;
@@ -9,6 +10,65 @@ public sealed class StyleAssemblyInventoryTests
 {
     private static readonly UiDocument Assembly = new(@"C:\Private\Style.sldasm", "Style", Guid.NewGuid());
     private static readonly UiDocument Part = new(@"C:\Private\Support.sldprt", "Support.sldprt", Guid.NewGuid());
+
+    [Fact]
+    public void OpenFailureStillRestoresThePrivateOpenPreference()
+    {
+        var fault = new IOException("Native open failed.");
+        bool restored = false;
+        var actual = Assert.Throws<IOException>(() => AgentAcceptanceFixture.WithStylePresentationRestore<int>(
+            () => throw fault, () => restored = true, _ => throw new InvalidOperationException("Unexpected restore failure.")));
+        Assert.Same(fault, actual);
+        Assert.True(restored);
+    }
+
+    [Fact]
+    public void LostRestorationAuthorityPreservesPrimaryFailureAndRecordsRecoveryEvidence()
+    {
+        var open = new IOException("Native open failed.");
+        var restore = new IOException("The original private frame is no longer trusted.");
+        Exception? recorded = null;
+        bool changedPreference = false;
+        bool samePrivateFrame = false;
+        void Restore()
+        {
+            if (!samePrivateFrame)
+                throw restore;
+            changedPreference = true;
+        }
+
+        var actual = Assert.Throws<IOException>(() => AgentAcceptanceFixture.WithStylePresentationRestore<int>(
+            () => throw open, Restore, error => recorded = error));
+        Assert.Same(open, actual);
+        Assert.Same(restore, recorded);
+        Assert.False(changedPreference);
+        Assert.Equal(restore.Message, open.Data["StylePresentationRestoreError"]);
+    }
+
+    [Fact]
+    public void RestoreFailureCannotReportSuccessfulPresentation()
+    {
+        var restore = new IOException("Original option could not be restored.");
+        Exception? recorded = null;
+        var actual = Assert.Throws<IOException>(() => AgentAcceptanceFixture.WithStylePresentationRestore(
+            () => true, () => throw restore, error => recorded = error));
+        Assert.Same(restore, actual);
+        Assert.Same(restore, recorded);
+    }
+
+    [Fact]
+    public void ShowingOnlyTheSameCleanAssemblyPreservesTheReopenedFamily()
+    {
+        AgentDocumentState parent = new("document:parent", Assembly.Path, Assembly.Title, "Default", false, 104, 2, false);
+        AgentDocumentState child = new("document:child", Part.Path, Part.Title, "Default", false, 123, 1, false);
+        var shown = parent with { Visible = true };
+        Assert.True(AgentAcceptanceFixture.StylePresentationPreserved(parent, shown, child, child));
+        Assert.False(AgentAcceptanceFixture.StylePresentationPreserved(parent, parent, child, child));
+        Assert.False(AgentAcceptanceFixture.StylePresentationPreserved(parent, shown with { Dirty = true }, child, child));
+        Assert.False(AgentAcceptanceFixture.StylePresentationPreserved(parent, shown with { DocumentRef = "document:replacement" },
+            child, child));
+        Assert.False(AgentAcceptanceFixture.StylePresentationPreserved(parent, shown, child, child with { Visible = true }));
+    }
 
     [Fact]
     public void SameSlotsMatchRegardlessOfEnumerationOrder()

@@ -31,6 +31,10 @@ internal sealed partial class FrameInputHold(int pid, nint frame, TimeSpan durat
     internal bool IsHolding => _ready.Task.IsCompletedSuccessfully && Volatile.Read(ref _reason) is null &&
         bridgeClock?.LeaseExpired != true;
 
+#if DEBUG
+    internal bool MatchesHeldFrame(nint expected, int owner) => expected == frame && owner == pid && IsHolding && OwnsFrame();
+#endif
+
     // The bridge adjudicates deadline expiry, including a dialog on the deadline boundary.
     // A disconnected or stalled bridge cannot keep the input controls installed indefinitely.
     private string? ExpirationReason => bridgeClock is not null
