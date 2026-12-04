@@ -7,7 +7,11 @@ Use the private Gear source mirror and development extension bundle from
 [the baseline](10-session-a-baseline.md). The stage also records the hashes of
 the Windows Python executable, Gear imports, candidate executables, libraries,
 configuration files and the SW-Agent helper scripts. Use a Windows Debug mirror
-built from the exact reviewed integrated commit.
+built from the exact reviewed integrated commit. Obtain its independent build
+manifest and SHA-256 from the reviewed build provenance. The manifest has
+`commit` and `files` members, where `files` maps every slash-separated path
+relative to the app root to its lowercase SHA-256. Staging and launch verify
+this closed inventory, and launch checks the copied app again before starting it.
 
 From the SW-Agent replay worktree in WSL, stage a new private archive.
 
@@ -16,6 +20,8 @@ python3 -B -Werror tools/stage-e3-session-a.py \
   --candidate /mnt/c/SwAgentBuild/REVIEWED-CANDIDATE \
   --archive /mnt/c/SwAgentBuild/NEW-SESSION-A-ARCHIVE \
   --commit FULL-REVIEWED-COMMIT \
+  --build-manifest /mnt/c/SwAgentBuild/INDEPENDENT-BUILD-MANIFEST.json \
+  --build-manifest-sha256 INDEPENDENT-BUILD-MANIFEST-SHA256 \
   --gear /mnt/c/SwAgentBuild/spec10-u1-evidence/m1-sp0-prep/source \
   --python /mnt/c/Users/M0obo/anaconda3/python.exe
 ```
@@ -25,8 +31,8 @@ launcher from Windows for each revision, serially, with the sole SolidWorks
 slot available.
 
 ```powershell
-& 'C:\SwAgentBuild\NEW-SESSION-A-ARCHIVE\launch-session-a.ps1' -Revision 32.5.0 -GatesConfirmed
-& 'C:\SwAgentBuild\NEW-SESSION-A-ARCHIVE\launch-session-a.ps1' -Revision 34.0.0 -GatesConfirmed
+& 'C:\SwAgentBuild\NEW-SESSION-A-ARCHIVE\launch-session-a.ps1' -Revision 32.5.0 -ExpectedBuildManifestSha256 'INDEPENDENT-BUILD-MANIFEST-SHA256' -GatesConfirmed
+& 'C:\SwAgentBuild\NEW-SESSION-A-ARCHIVE\launch-session-a.ps1' -Revision 34.0.0 -ExpectedBuildManifestSha256 'INDEPENDENT-BUILD-MANIFEST-SHA256' -GatesConfirmed
 ```
 
 The launcher reuses the archived Session A desktop isolation, generation pin and
@@ -40,7 +46,9 @@ The controller uses the driver's supported 900-second polling window and a
 
 Each cohort archives `driver-command.json`, the transcript, both review and
 owner ledgers, the independent document readback and the launcher isolation
-receipt. Check `baseline-report.json` for `passed: true` and `isolation.json`
+receipt. Under `stage-receipts`, each original write stage has its driver's
+service transcript, public owner replay, and durable ledger. Read stages keep
+their terminal driver receipt and request key. Check `baseline-report.json` for `passed: true` and `isolation.json`
 for unchanged input desktop and owned processes gone. The report requires the
 original driver to confirm placement, one 20:60 mate, the +30/-10-degree
 restored turn, the whole-assembly `expectNoNetChange` interference check and
