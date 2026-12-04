@@ -179,3 +179,14 @@ Run `python tools/e3-verify-gear-cleanup-timings.py RECEIPT.json` with the full 
 `sw_cleanup_change` receipt for a successful single-gear U3b.1 run. The checker verifies the retained
 and removed stages for that exact artifact, including the native curve traces when the checkpoint records
 the full-support fallback. Historical U3a receipts use the original evidence checks.
+
+### Live U3b.1 smoke
+
+The 14-tooth `spur_shifted` original ran through ordinary approved cleanup at `b2693c0` with the measurement override disabled. The direct receipt verifier checked the exact artifact, the retained native comparisons, and verified closure. The production deadline policy in this build predates U3b.2.
+
+| SolidWorks | Cleanup change | Preflight / act worker time | Native geometry comparisons, preflight / act | Native cleanup receipt SHA-256 |
+| --- | --- | --- | --- | --- |
+| 2024 SP5 (32.5.0) | `c_01M8ZRN8C8KFDXR93WJTY1H06F` | 9.091 s / 44.569 s | 0 / 4 | `dd39928590236468f8c7a62b44bef9aefb12f002fa9d6bdc6ba98b4ab8081339` |
+| 2026 SP0 (34.0.0) | `c_01M8ZS3VX1AWYFH9ZX2FGZM1B8` | 3.275 s / 18.272 s | 0 / 4 | `77b9b23cb15bb1bb77fe0d3d567101fa0e702efca73aef5a7afc5a037a118f81` |
+
+The SP0 source receipt is `C:\SwAgentBuild\spec10-u3b-evidence-dev-prep\u3b-sp0-prod-spur-b\spur_shifted-original\build-cleanup.json`. The SP5 source receipt is `C:\SwAgentBuild\spec10-u3b-evidence-dev-prep\u3b-sp5-prod-spur-a\spur_shifted-original\build-cleanup.json`. U3b acceptance still requires all 36 runs under the final deadline rule.
