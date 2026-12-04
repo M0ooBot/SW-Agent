@@ -257,6 +257,19 @@ internal static partial class AgentDocuments
         });
     }
 
+    internal static string ReadAssemblyPartContent(ModelDoc2 model, string configuration, string partName, SplineRecord splines,
+        CancellationToken cancel)
+    {
+        try
+        {
+            return ReadCheckpointContent(model, configuration, splines, cancel);
+        }
+        catch (IOException error)
+        {
+            throw new IOException($"The assembly component part '{partName}' could not be verified. {error.Message}", error);
+        }
+    }
+
     private static string WithoutDocument(string name)
     {
         var separator = name.LastIndexOf('@');
@@ -357,10 +370,10 @@ internal static partial class AgentDocuments
         return new([.. mismatches], mismatches.Count == 0 ? rebased : 0);
     }
 
-    /// <summary>The exact identity of an owned checkpoint's reopened copy whose strict content differed. Both parts are read
+    /// <summary>The exact identity of a checkpoint's reopened copy whose raw Exact content differed. Both parts are read
     /// again with each Equation Driven Curve's native trace; only the copy's zero-origin full-support readings are recorded
     /// at the absolute knot support (<see cref="LivePartStructure.FullSupportOrigin"/>).</summary>
-    private static (string? Mismatch, int Rebased) FullSupportIdentity(ModelDoc2 live, ModelDoc2 copy,
+    internal static (string? Mismatch, int Rebased) FullSupportIdentity(ModelDoc2 live, ModelDoc2 copy,
         string liveConfiguration, string copyConfiguration, string baseline, string firstCopy, StageTiming? timing,
         CleanupStageGuard? requireBudget, CancellationToken cancel)
     {

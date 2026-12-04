@@ -28,7 +28,7 @@ internal static class AssemblyVirtualCheckpoint
     }
 
     internal static EmbeddedChildren ReadParts(ModelDoc2 model, AgentAssemblySnapshot snapshot, UiDocumentScope identities,
-        bool retainGeometry, CancellationToken cancel)
+        bool retainGeometry, SplineRecord splines, CancellationToken cancel)
     {
         var result = new EmbeddedChildren();
         try
@@ -76,7 +76,7 @@ internal static class AssemblyVirtualCheckpoint
                 var bodyCount = AgentDocuments.BodyCount(part);
                 if (bodyCount is not (0 or 1))
                     throw new IOException($"The embedded part '{item.Name}' must expose zero bodies or one supported native solid.");
-                var content = new PartContent(AgentDocuments.ReadCheckpointContent(child, item.Configuration, cancel), bodyCount);
+                var content = new PartContent(AgentDocuments.ReadAssemblyPartContent(child, item.Configuration, item.Name, splines, cancel), bodyCount);
                 if (retainGeometry && bodyCount == 1)
                     result.Children.Add(item.Name, new(identities.Identify(child).Identity, part, LiveStepGeometry.Capture(part)));
                 else
@@ -87,7 +87,7 @@ internal static class AssemblyVirtualCheckpoint
     }
 
     internal static void VerifyChildren(EmbeddedChildren source, EmbeddedChildren observed,
-        IReadOnlyDictionary<string, string> names, bool independentCopy)
+        IReadOnlyDictionary<string, string> names, bool independentCopy, bool allowBooleanProof = false)
     {
         foreach (var (currentName, originalName) in names)
         {
@@ -95,14 +95,14 @@ internal static class AssemblyVirtualCheckpoint
                 continue; // Unloaded embedded content is outside the checked geometry.
             if (!observed.Children.TryGetValue(currentName, out var current) ||
                 (current.Identity != original.Identity) != independentCopy ||
-                original.Geometry is { } shape && !shape.Matches(current.Part))
+                original.Geometry is { } shape && !shape.Matches(current.Part, allowBooleanProof: allowBooleanProof))
                 throw new IOException($"The embedded part of '{originalName}' has changed native geometry or an invalid model identity.");
         }
     }
 
     internal static CopyWitness NormalizeCopy(AgentAssemblySnapshot source, AgentAssemblySnapshot copy, string sourceOwner,
         string copyOwner, string virtualRoot, IReadOnlyDictionary<string, PartContent> sourceParts,
-        IReadOnlyDictionary<string, PartContent> copyParts)
+        IReadOnlyDictionary<string, PartContent> copyParts, Action<AssemblyOccurrence, AssemblyOccurrence>? verifyReopenedContent = null)
     {
         var names = new Dictionary<string, string>(StringComparer.Ordinal);
         var restored = new Dictionary<string, AssemblyOccurrence>(StringComparer.Ordinal);
@@ -139,11 +139,21 @@ internal static class AssemblyVirtualCheckpoint
         }).ToArray();
         return new(copy with { Components = components, Mates = mates }, names);
 
-        bool SameEmbeddedPart(AssemblyOccurrence original, AssemblyOccurrence counterpart) =>
-            original.DocumentDirty is null
-                ? !sourceParts.ContainsKey(original.Name) && !copyParts.ContainsKey(counterpart.Name)
-                : sourceParts.TryGetValue(original.Name, out var originalContent) &&
-                  copyParts.TryGetValue(counterpart.Name, out var copyContent) && originalContent == copyContent;
+        bool SameEmbeddedPart(AssemblyOccurrence original, AssemblyOccurrence counterpart)
+        {
+            if (original.DocumentDirty is null)
+                return !sourceParts.ContainsKey(original.Name) && !copyParts.ContainsKey(counterpart.Name);
+            if (!sourceParts.TryGetValue(original.Name, out var originalContent) ||
+                !copyParts.TryGetValue(counterpart.Name, out var copyContent) || originalContent.BodyCount != copyContent.BodyCount)
+                return false;
+            if (originalContent == copyContent)
+                return true;
+            if (verifyReopenedContent is null)
+                return false;
+
+            verifyReopenedContent(original, counterpart);
+            return true;
+        }
     }
 
     internal static string[] NormalizeReferenceFeatures(string[] features, IReadOnlyDictionary<string, string> names)

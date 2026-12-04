@@ -491,6 +491,38 @@ public sealed class AgentAssemblyEditTests
     }
 
     [Fact]
+    public void A_reopened_virtual_part_with_different_raw_content_requires_an_explicit_comparison()
+    {
+        const string root = @"C:\temp\swx123\VC~~";
+        var original = new AssemblyOccurrence("token", "Member^Drive-1", Path.Combine(root, "Drive", "Member^Drive.sldprt"),
+            "Default", 2, false, true, new double[16], false);
+        var reopened = original with { Name = "Member^Checkpoint-1", Path = Path.Combine(root, "789", "Member^Checkpoint.sldprt") };
+        var baseline = new AgentAssemblySnapshot("Default", [original], [], []);
+        var copy = baseline with { Components = [reopened] };
+        var sourceParts = new Dictionary<string, AssemblyVirtualCheckpoint.PartContent> { [original.Name] = new("original", 1) };
+        var copyParts = new Dictionary<string, AssemblyVirtualCheckpoint.PartContent> { [reopened.Name] = new("different", 1) };
+        var compared = 0;
+
+        Assert.Throws<IOException>(() => AssemblyVirtualCheckpoint.NormalizeCopy(
+            baseline, copy, "Drive", "Checkpoint", root, sourceParts, copyParts));
+        var result = AssemblyVirtualCheckpoint.NormalizeCopy(
+            baseline, copy, "Drive", "Checkpoint", root, sourceParts, copyParts, (source, observed) =>
+            {
+                Assert.Equal(original, source);
+                Assert.Equal(reopened, observed);
+                compared++;
+            });
+
+        Assert.Equal(1, compared);
+        Assert.True(baseline.EquivalentCopy(result.Snapshot, AgentAssemblySnapshot.DefaultTolerance));
+
+        copyParts[reopened.Name] = new("different", 0);
+        Assert.Throws<IOException>(() => AssemblyVirtualCheckpoint.NormalizeCopy(
+            baseline, copy, "Drive", "Checkpoint", root, sourceParts, copyParts,
+            (_, _) => throw new InvalidOperationException("Body count changes must fail before comparing content.")));
+    }
+
+    [Fact]
     public void A_virtual_owner_rewrite_does_not_mask_a_changed_native_mate_endpoint_token()
     {
         var part = new AssemblyOccurrence("token", "Member^Drive-1", @"C:\temp\swx123\VC~~\Drive\Member^Drive.sldprt", "Default", 2,
