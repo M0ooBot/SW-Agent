@@ -137,6 +137,26 @@ The spline cases and the first two-body attempt used runner `22446ac` and produc
 
 The style and 3D spline archives and the first SP5 two-body archive are under `C:\SwAgentBuild\spec10-save-set-run-22446acbd8d1`. The two corrected runs are under `C:\SwAgentBuild\spec10-save-set-run-ba3153d19980`. The sole product change in `ba3153d` revised the diagnostic text in `LiveStepGeometry.cs`. The reruns confirmed that the two-solid fixture still refuses in preflight on both revisions and that the diagnostic now names the native geometry proof. Both revisions also refused the 2D style and 3D spline fixtures before approval.
 
+## Approved prepass dimension and relation changes
+
+In each qualifying case, the tray approved the set before a Debug fixture changed Part2. The public receipt and its byte-identical owner replay reported `set_refused` at `backup`, with `stoppedAt.stage: prepass` and `actDispatched: false`. The approval, pending plan, durable progress, and terminal ledger matched the public plan hash. All three destinations were `not-saved` and the output directory was empty.
+
+| Revision and case | Affected Part2 | Save-set change | Observed difference | Run | Direct and owner receipt SHA-256 |
+| --- | --- | --- | --- | --- | --- |
+| 2024 SP5, `set_refuse_dimension` | `document:f18417d71033439ea300ae8717a18a2c` | `c_01M908ZV4CGP32TH5RNH9GWK93` | Dimension at position 0 differed by 0.002. Stamp 106 → 108. | `e3saveset75a404e5387d42` | `db31ef8810d098c3f65a64e436e46d3be8c8358a3efb2ffbac6b2b323f36af14` |
+| 2024 SP5, `set_refuse_relation` | `document:9c518ce079514e1dbdc5453c78d4e9a5` | `c_01M90A1QBQYFJ3XGXZT2EMT63A` | Horizontal relation suppression differed in `U2 Acceptance Relation`. Stamp 104 → 106. | `e3savesetdfef30aae2f94e` | `150de78cb97d21a8ec7c87ba6dafb757d14f8d9e4b7b784faebe2ece33427b5e` |
+| 2026 SP0, `set_refuse_relation` | `document:95eaccb14979425c916d840a0a570048` | `c_01M90A92KEQ0RYRNPPG2SG4302` | Horizontal relation suppression differed in `U2 Acceptance Relation`. Stamp 104 → 106. | `e3saveset1ddb9b0edd6443` | `8472dc5bf35f82f0a7cc64794b3814dfe3dd058e22a94d18cd2da2ccaa8634ec` |
+
+For each qualifying run, separately approved exact-origin cleanups verified closure of untouched Parts 1 and 3. Part2's cleanup stopped at preflight because the live state had changed since origination. Each cleanup receipt matched its replay. Only Part2 remained, dirty and untitled under its original reference and with the post-edit stamp. Health found no document problems, and teardown exited zero with the private processes gone and the input desktop still `Default`.
+
+| Case | Part1 closed | Part2 retained | Part3 closed |
+| --- | --- | --- | --- |
+| SP5 dimension | `c_01M90911ZAK6YQ4FRQ8NR5Y7TW` | `c_01M9091FE46ADM06RRAZ1R2SNN` | `c_01M9091FSC2CTJT59SYRTAFV2X` |
+| SP5 relation | `c_01M90A2XQ1N4R3DHGHEZ5WJQNF` | `c_01M90A3AQN33TY41CJJXC3SW15` | `c_01M90A3B37528CMT1MMQADDWNT` |
+| SP0 relation | `c_01M90A9KEB3RG2R6MGA5B6ZB8V` | `c_01M90A9T3FWQFTDBYXYM0Y1EJF` | `c_01M90A9TASK5DEFK18MN3M33M6` |
+
+The first SP5 relation attempt, `e3savesete5e8170c721b42`, stopped before publication. In change `c_01M9097MY2XPWMYT8SJ5G3BJ24` the public receipt identified Part2 (`document:ee73a7d623574fefaa61e6e632ac92dc`) and reported that the checkpoint needed a rebuild. The runner failed its expected structural-difference assertion before follow-up cleanup. The direct and owner receipts share SHA-256 `494804375d9189ba61f94135e9baec17af11f1f3d9c60eac6e8d123709a439cf`. This attempt and the qualifying SP5 dimension run are under `C:\SwAgentBuild\spec10-save-set-run-22446acbd8d1`. The qualifying relation runs are under `C:\SwAgentBuild\spec10-save-set-run-ccadaa8a97b0`. The revised Debug fixture completes the relation edit, rebuilds, and verifies the horizontal relation is suppressed before allowing the prepass comparison to continue.
+
 ## Initial 2024 SP5 run with ordinary compute budgets
 
 The first integrated `set_spline_parts` attempt ran SW-Agent `951dec1` on SolidWorks 2024 SP5 (`32.5.0`), attached to the pinned private process generation. The service independently verified all three originations. The `first-native-save-set` preflight recorded one exact content digest per member and body counts of 0, 1, and 1. A single real tray review armed and approved the three ordered destinations with overwrite disabled. The pending plan, approval, and terminal worker result agree on change `c_01M902GDJHDR1W9GKGMV6PWCD1` and plan hash `b3fa2b5f4ea8bfde1263db5239661ca2c9101edfc672db793e64c937c33048ff`.
