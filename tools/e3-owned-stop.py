@@ -25,6 +25,48 @@ CASES = (
 )
 
 
+SYNTHETIC_KILL_CASES = {
+    "cleanup_stop_timeout", "cleanup_force_stop", "cleanup_force_stop_tray", "cleanup_kill_reported",
+}
+
+# A single rectangular extrusion using the same native sketch/extrude sequence as MeasurementFixtureJob.Extrude.
+SAVE_SET_PART = """
+var doc = ctx.Document;
+var plane = (Feature)((PartDoc)doc).FeatureByName("Front Plane");
+if (plane == null || !plane.Select2(false, 0))
+    throw new InvalidOperationException("Could not select Front Plane.");
+var sketches = doc.SketchManager;
+using (Kit.Batch(doc))
+{
+    sketches.InsertSketch(true);
+    var prior = sketches.AddToDB;
+    try
+    {
+        sketches.AddToDB = true;
+        var width = ctx.Params.GetNumber("width");
+        if (sketches.CreateCornerRectangle(0, 0, 0, width, 0.02, 0) is not object[] { Length: 4 })
+            throw new InvalidOperationException("Could not create the fixture rectangle.");
+    }
+    finally
+    {
+        sketches.AddToDB = prior;
+        sketches.InsertSketch(true);
+    }
+    var sketch = (Feature)doc.FeatureByPositionReverse(0);
+    if (sketch == null || sketch.GetTypeName2() != "ProfileFeature" || !sketch.Select2(false, 0))
+        throw new InvalidOperationException("Could not select the fixture sketch.");
+    var extrusion = doc.FeatureManager.FeatureExtrusion3(true, false, false, 0, 0, 0.01, 0,
+        false, false, false, false, 0, 0, false, false, false, false, false, true, true, 0, 0, false);
+    if (extrusion == null)
+        throw new InvalidOperationException("Could not extrude the fixture solid.");
+    doc.ClearSelection2(true);
+}
+if (((PartDoc)doc).GetBodies2((int)swBodyType_e.swSolidBody, false) is not object[] { Length: 1 })
+    throw new InvalidOperationException("The rectangular fixture must contain one solid body.");
+ctx.SetResult(true);
+"""
+
+
 def await_confirmation(folder, call, tool_name, pid, previous, deadline):
     """Find the new change, allowing the pinned gear preflight's full discovery window."""
     while monotonic() < deadline:
@@ -175,25 +217,37 @@ def qualify(args, evidence):
             require(result, "No worker belongs to the isolated bridge.")
             return json.loads(result)
 
-        def create(tool, rpc):
-            if gear:
+        def create(tool, rpc, index):
+            if gear and args.case != "set_stop_now":
                 folder = output / ("gear-" + uuid4().hex[:12])
                 folder.mkdir()
                 key = "owned-stop-" + uuid4().hex
-                script, entry = gear["ISOLATED"], "isolated"
-                require(gear["stage"](rpc, folder, instance, "bevel", script, ["--request-key", key]) == 0,
-                        f"Pinned 35-tooth bevel creation failed. See {folder}.")
-                stem = folder / f"bevel-{key}"
+                if args.fixture == "spur-shifted-original":
+                    fixture, variant, expected_teeth = "spur_shifted", "original", 14
+                    script, entry, stage_args = gear["PARTS"], "build", ["--stage", "build"]
+                else:
+                    fixture, variant, expected_teeth = "bevel", "edited", 35
+                    script, entry, stage_args = gear["ISOLATED"], "isolated", []
+                require(gear["stage"](rpc, folder, instance, fixture, script, ["--request-key", key, *stage_args]) == 0,
+                        f"Pinned {expected_teeth}-tooth {fixture} creation failed. See {folder}.")
+                stem = folder / f"{fixture}-{key}"
                 created = read_json(Path(f"{stem}.{entry}.receipt.json"))["outcome"]
-                teeth = gear["verify_created"](stem, "bevel", "edited", created, args.revision)
+                teeth = gear["verify_created"](stem, fixture, variant, created, args.revision)
+                require(teeth == expected_teeth, f"Unexpected tooth count for {fixture}: {teeth}")
                 evidence.setdefault("verifiedGearFixtures", []).append(
-                    {"folder": str(folder), "teeth": teeth, "changeId": created["changeId"]})
+                    {"folder": str(folder), "fixture": fixture, "variant": variant,
+                     "teeth": teeth, "changeId": created["changeId"]})
             else:
+                if args.case == "set_stop_now":
+                    code, params = SAVE_SET_PART, {"width": .03 + index * .01}
+                else:
+                    code, params = args.part_code.read_text(encoding="utf-8-sig"), read_json(args.part_params)
                 created = tool("sw_run_snippet", purpose="Create an exact disposable owned-stop fixture",
                                targets=[], writeContract="agent-v1", recoveryPolicy="agent-managed",
-                               effects="edits-open-document", newDocument="part",
-                               code=args.part_code.read_text(encoding="utf-8-sig"), params=read_json(args.part_params),
-                               deadline=monotonic() + 180, requestKey=uuid4().hex)
+                               effects="edits-open-document", newDocument="part", code=code, params=params,
+                               batch=args.case == "set_stop_now", deadline=monotonic() + 180, requestKey=uuid4().hex)
+                if args.case == "set_stop_now":
+                    require(created.get("result") is True, f"The fixture did not return one solid: {created}")
             require(created.get("ok"), created)
             [artifact] = created.get("artifacts") or created.get("retainedArtifacts")
             require(artifact["changeId"] == created["changeId"] and not artifact["document"]["path"], created)
@@ -336,11 +390,11 @@ def qualify(args, evidence):
             evidence["desktopProcesses"] = private_powershell(
                 "desktop-processes", desktop, "-Manifest", str(args.private_manifest))
         require(inventory() == [], "Start with an empty disposable SolidWorks generation.")
-        first = create(owner, owner_rpc)
+        first = create(owner, owner_rpc, 0)
         second = None
         if args.case in ("cleanup_stop_timeout", "cleanup_force_stop", "cleanup_force_stop_tray",
                          "cleanup_kill_reported", "set_stop_now"):
-            second = create(owner, owner_rpc) if args.case == "set_stop_now" else create(other, other_rpc)
+            second = create(owner, owner_rpc, 1) if args.case == "set_stop_now" else create(other, other_rpc, 1)
         owned = [artifact for artifact in (first, second) if artifact is not None]
         evidence["artifacts"] = owned
         before = evidence["inventoryBefore"] = inventory()
@@ -471,6 +525,8 @@ def main():
     parser.add_argument("evidence", type=Path)
     parser.add_argument("--part-code", type=Path, help="Agent-v1 snippet creating the disposable part geometry")
     parser.add_argument("--part-params", type=Path, help="JSON parameters for the fixture snippet")
+    parser.add_argument("--fixture", choices=("bevel-edited", "spur-shifted-original"),
+                        help="Use the pinned 14-tooth spur for a synthetic worker-loss case")
     parser.add_argument("--gear-harness", type=Path, help="Existing U3b2 pinned Gear Generator harness run.py")
     parser.add_argument("--private-manifest", type=Path,
                         help="Manifest of an unswitched private desktop with its prestarted Debug bridge")
@@ -487,18 +543,28 @@ def main():
         parser.error("Run Windows Python against the exact disposable CAD PID and UTC start ticks.")
     if (args.post_release_edit or args.post_release_edit_code) and args.case != "cleanup_release_input":
         parser.error("The post-release edit applies only to cleanup_release_input.")
+    if args.case in ("cleanup_release_input", "cleanup_stop_native_stage") and not args.gear_harness:
+        parser.error("This case requires the pinned 35-tooth bevel on the private harness.")
+    if args.fixture and (not args.gear_harness or args.case == "set_stop_now"):
+        parser.error("Select a gear only for gear fixtures on the pinned private harness.")
+    if args.fixture == "spur-shifted-original" and args.case not in SYNTHETIC_KILL_CASES:
+        parser.error("The shifted spur is only available for synthetic worker-loss cases.")
+    if args.case == "set_stop_now" and (args.part_code or args.part_params):
+        parser.error("The save-set case provides its own two rectangular solid fixtures.")
     if args.private_manifest and not args.gear_harness:
         parser.error("Supply the existing pinned harness for private launch and approval validation.")
     if args.gear_harness:
         if not args.private_manifest or args.part_code or args.part_params:
             parser.error("Use the pinned gear harness with its private manifest and configured package.")
-    elif not args.part_code or not args.part_params:
+    elif args.case != "set_stop_now" and (not args.part_code or not args.part_params):
         parser.error("Provide fixture code and parameters for a smoke test, or use the genuine gear harness.")
     instance = json.loads(args.private_manifest.read_text(encoding="utf-8-sig"))["Instance"] if args.private_manifest else (
         "e3ownedstop" + uuid4().hex[:12])
     if not re.fullmatch(r"e3ownedstop[0-9a-f]{12}", instance):
         parser.error("Use a disposable e3ownedstop instance with 12 hexadecimal digits.")
-    evidence = dict(case=args.case, instance=instance, fixtureKind="bevel-edited" if args.gear_harness else "smoke",
+    fixture_kind = "rectangular-solids" if args.case == "set_stop_now" else (
+        (args.fixture or "bevel-edited") if args.gear_harness else "smoke")
+    evidence = dict(case=args.case, instance=instance, fixtureKind=fixture_kind,
                     cadPid=args.pid,
                     cadStartTicks=args.utc_start_ticks, revision=args.revision, passed=False)
     with args.evidence.open("x", encoding="utf-8") as file:
