@@ -1,9 +1,10 @@
 """Offline regression tests for Session A staging and archived owner receipts."""
 import json
+import os
 from pathlib import Path
 from runpy import run_path
-from shutil import copytree
-from subprocess import check_output
+from shutil import copyfile, copytree
+from subprocess import check_output, run
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -14,12 +15,13 @@ import replay_evidence
 TOOLS = Path(__file__).resolve().parent
 STAGE = run_path(str(TOOLS / "stage-e3-session-a.py"))["stage"]
 ENV = STAGE.__globals__
-BUILD = ENV["BUILD"]
+ARCHIVES = Path("C:/SwAgentBuild") if os.name == "nt" else ENV["BUILD"]
+BASELINE = ARCHIVES / "spec10-u2-baseline"
 
 
 class SessionAReplayTests(unittest.TestCase):
     def test_generated_launcher_keeps_literal_review_and_receipt_paths(self):
-        if not (ENV["BASELINE"] / "launch-session-a.ps1").is_file():
+        if not (BASELINE / "launch-session-a.ps1").is_file():
             self.skipTest("Archived private Session A launcher is unavailable.")
         with TemporaryDirectory() as temp:
             root = Path(temp)
@@ -31,11 +33,18 @@ class SessionAReplayTests(unittest.TestCase):
                 (source / leaf).write_text(leaf)
             app = candidate / "src/SwAgent.Smoke/bin/Debug/net10.0-windows/win-x64"
             copytree(source, app)
-            commit = check_output(["git", "-C", str(TOOLS.parent), "rev-parse", "HEAD"], text=True).strip()
-            (candidate / "tools").mkdir()
-            for leaf in ("approve-dev-write.ps1", "e2-holdoff-probe.py"):
-                (candidate / "tools" / leaf).write_bytes(check_output(
-                    ["git", "-C", str(TOOLS.parent), "show", f"{commit}:tools/{leaf}"]))
+            # Exercise the real Git input check even from a source-only Windows mirror.
+            fixture_tools = root / "fixture-repo" / "tools"
+            fixture_tools.mkdir(parents=True)
+            for leaf in ("approve-dev-write.ps1", "e2-holdoff-probe.py", "replay_evidence.py"):
+                copyfile(TOOLS / leaf, fixture_tools / leaf)
+            copytree(fixture_tools, candidate / "tools")
+            git = ["git", "-C", str(fixture_tools.parent)]
+            run([*git, "init", "-q"], check=True)
+            run([*git, "-c", "core.autocrlf=false", "add", "tools"], check=True)
+            run([*git, "-c", "user.name=Replay fixture", "-c", "user.email=fixture@example.invalid",
+                 "-c", "commit.gpgsign=false", "commit", "-qm", "Pin test helpers"], check=True)
+            commit = check_output([*git, "rev-parse", "HEAD"], text=True).strip()
             gear = root / "gear"
             driver = gear / "probe/csharp/m2_session_a.py"
             driver.parent.mkdir(parents=True)
@@ -47,7 +56,8 @@ class SessionAReplayTests(unittest.TestCase):
             manifest.write_text(json.dumps({"commit": commit, "files": {
                 path.relative_to(source).as_posix(): digest(path)
                 for path in source.rglob("*") if path.is_file()}}))
-            with patch.dict(ENV, {"BUILD": root, "DRIVER_SHA": digest(driver)}), patch.object(
+            with patch.dict(ENV, {"BUILD": root, "BASELINE": BASELINE, "TOOLS": fixture_tools,
+                                  "DRIVER_SHA": digest(driver)}), patch.object(
                     ENV["shared"], "windows_path", side_effect=str):
                 with self.assertRaisesRegex(RuntimeError, "independently supplied pin"):
                     STAGE(candidate, stage_root, commit, gear, python, manifest, "0" * 64)
@@ -63,7 +73,7 @@ class SessionAReplayTests(unittest.TestCase):
             self.assertIn(b"$ExpectedBuildManifestSha256", launcher)
 
     def test_authentic_sp0_save_owner_receipt_and_durable_plan(self):
-        archive = BUILD / "spec10-save-set-run-4369c35339d7/e3saveseta06ee643090c45"
+        archive = ARCHIVES / "spec10-save-set-run-4369c35339d7/e3saveseta06ee643090c45"
         if not (archive / "save-proofs/save-set-owner-receipt.json").is_file():
             self.skipTest("Archived private SP0 save-set receipt is unavailable.")
         load = replay_evidence.load
