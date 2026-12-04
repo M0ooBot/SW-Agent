@@ -12,7 +12,7 @@ The product calculated an ordinary 376.913 s allowance for each worker phase fro
 | Spur | `c_01M90360FX9SN0H5K9AF6NE3TJ` | 2 / 2 | 388,085 | `c76446260e53dfdfa65a450bb350fbdc4243541f71268674d5289c3728c529a7` |
 | Helical | `c_01M90373ARPTBEMJ6W88ST97S6` | 2 / 2 | 703,304 | `e49c0b0b62275d27a0cf063bc5b7c0d17283ef05a469d5643847419811568582` |
 
-All three files were saved and verified. The output listing matched their names and byte lengths. The checkpoint and reopened verification copies existed at the reported paths. Independent owner readbacks found the same three document references at their saved paths, clean in `Default`, with their original stamps. The health read found no sketch edit, rollback, rebuild requirement, or document problems. Teardown exited zero, recorded the private CAD slot empty before and after, and confirmed all owned processes were gone while the Windows input desktop stayed `Default`.
+All three files were saved and verified. The native part listing matched their names and byte lengths. The checkpoint and reopened verification copies existed at the reported paths. Independent owner readbacks found the same three document references at their saved paths, clean in `Default`, with their original stamps. The health read found no sketch edit, rollback, rebuild requirement, or document problems. Teardown exited zero, recorded the private CAD slot empty before and after, and confirmed all owned processes were gone while the Windows input desktop stayed `Default`.
 
 The rerun archive is `C:\SwAgentBuild\spec10-save-set-run-4369c35339d7\e3saveset44e686eac81d45`.
 
@@ -23,6 +23,119 @@ The rerun archive is `C:\SwAgentBuild\spec10-save-set-run-4369c35339d7\e3saveset
 | `save-proofs/save-set-owner-receipt.json` | `3ba2eb3f3a7134b158a7741b77dbaf61b5489bcaa78d321e8954d87850bfa1ab` |
 | `save-proofs/save-set-pending-plan.json` | `c5f1aea9b1139e6d127c4a50eeafdf89488398089442caa4b9409c5756bd5714` |
 | `results/j_01M9038QS6GS15G228HAMH4HCX.json` under the private data root | `4286e4985b57a8a2388b5a3999a12187aff8fc98aa730797c6455f43623dc7d6` |
+
+## Verified 2026 SP0 run
+
+The same sealed tools `4369c35` and product binaries `951dec1` ran `set_spline_parts` on a pinned private SolidWorks 2026 SP0 (`34.0.0`) generation. One armed tray review approved change `c_01M9045KAJ4HSD4EGTVCJBCG3F`. The pending plan, approval, durable ledger, and full owner receipt agree on plan SHA-256 `e342e60c1af64f80fb9159b37b84abe6fa4c78c3db6172f8890efc5ecba0a2f7`. The owner receipt exactly matches the full result linked by the abbreviated durable ledger. The three approved Exact content digests match the SP5 baseline and rerun and the corresponding SP0 checkpoint manifests.
+
+The product calculated an ordinary 165.189 s allowance for each worker phase from 8,449.2821 ms of originating capture. Preflight took 8.270 s (job `j_01M9045KB3ZKX34YTENWBDNDXT`) and act took 127.967 s (job `j_01M9045XAQFKV74GAA9VXYGGCJ`). Both finished within their allowance. The owner receipt reported `success` at `verified`, with three of three native saves verified.
+
+| Member | Verified originating change | Rebased curves, checkpoint / saved reopen | Native bytes | Recorded native SHA-256 |
+| --- | --- | --- | --- | --- |
+| Layout | `c_01M9043C27H05WTKKGRE2VDER4` | 0 / 0 | 58,350 | `51409ce2d299e3a4640bafe0124e638e186bbaf48c72941320e86cf33d506d24` |
+| Spur | `c_01M9043VC1DGD0G33S1RP06VB4` | 2 / 2 | 432,624 | `b92421ca4403c0e84bf7fb19c0e6ebd800a443160c32e5a49096e73f1f29f4fa` |
+| Helical | `c_01M9044JEVNDMMXTAV52NM9DME` | 2 / 2 | 697,782 | `1efc03dc178e3b40e7e64a63fa3eafb01a42e332aa77c5c6a1aa92b309004823` |
+
+The listing under `C:\SwAgentSpikes\e3saveseta06ee643090c45-output` matched the approved file names and recorded byte lengths. Each native digest agrees with the worker's native file evidence in the matched receipts. The checkpoint and reopened verification copies existed at their reported paths. Independent owner readbacks found the same three references and original stamps at the saved paths, clean in `Default`. Health reported no sketch edit, rollback, rebuild requirement, or document problems. Teardown exited zero, confirmed the private CAD slot was empty before and after, and recorded all owned processes gone with the input desktop still `Default`. The output directory also contained three hidden SolidWorks lock files. This run qualifies the three-part save set on SP0.
+
+The SP0 archive is `C:\SwAgentBuild\spec10-save-set-run-4369c35339d7\e3saveseta06ee643090c45`.
+
+| SP0 receipt | SHA-256 |
+| --- | --- |
+| `save-proofs/save-set-approval.json` | `7156989772c158ab475cc11d72007f1d5d3500a9e53995fda003abe0a70ce962` |
+| `save-proofs/save-set-durable.json` | `877b62fc5f8bfcccd4946996e42b4cb7e492f8c4150e280b3aef763286823086` |
+| `save-proofs/save-set-owner-receipt.json` | `fe726bc17f6f7506eb2c213a89943f8880ac0023e3a3ae83a89f9e7f123713d3` |
+| `save-proofs/save-set-pending-plan.json` | `cd80bf1becdc2bc42b0c1d1f26862a8bcf96ba542c2e9eef5b877b458ab2ba6a` |
+| `results/j_01M9045KAJ4HSD4EGTVCJBCG3F.json` under the private data root | `1fa1e0d4f5de109a6ad4c12f3205935519a9fa343e85171b276432c6d45957a3` |
+
+## Boolean proof on the reopened 25-tooth spur
+
+Both `set_spline_parts` runs built their Spur member from the same `pq.load_fixture("spur_involute")` and `job_for` path as standalone `set_symmetric_body`. The pinned Gear Generator input `tests/fixtures/jobs/m1/spur_involute.job.json` has SHA-256 `70c1c367ecbbb32b3e12618402923ac56315f0f4774d5a5819c6090534328d0d`. It specifies the involute spur recipe A with 25 teeth, 1.5 mm module, 10 mm bore and face width, and a 20° pressure angle. The fixture loader checks the job against its trace, and the job constructor changes only the request key. The archived Spur build receipts report recipe A and one body on each revision. The SP5 and SP0 submitted job hashes are `08825199a8a64fd7f7f0563c42aece1d4a0357d4a8e1149584e28e6f700d1018` and `84e31fdf8da1121d6eee88ac149f6ae84422f37efbe2481496e10cc62ee2e0ba`, respectively.
+
+The second file row in each verified owner receipt contains these completed `reopenedPart.geometry` calls. These timings refer to the saved native part's reopened verification copy.
+
+| Revision | Coincidence (ms) | Stored minus current (ms) | Current minus stored (ms) | Intersection (ms) |
+| --- | --- | --- | --- | --- |
+| 2024 SP5 | 69.4044 | 154.4490 | 123.7444 | 135.0548 |
+| 2026 SP0 | 108.3662 | 126.6492 | 128.9530 | 133.6705 |
+
+The committed `reopened_boolean_proof` predicate is true for both rows, and both files report `verified: true`. This covers the SPEC/10 `set_symmetric_body` scenario's saved-part Boolean proof inside a multi-file set on both revisions. The receipts do not record the coincidence transform, and the standalone single-member mode was not run.
+
+## Partial publication on 2024 SP5
+
+On SolidWorks `32.5.0`, the `set_partial_reported` fixture injected an equation edit in the third approved member at the start of its guarded save attempt. The real tray approval, pending plan, and owner result for `c_01M90566T0JN9Q5D9M64PNVQ0N` agreed on plan SHA-256 `46ca9a841e1bf2b9483a44be762d5c78ed464d20822a783ca66faef48a57e794`. The public result reported `partial` at `acting`, `requestedWriteCompleted: false`, and `stoppedAt.stage: beforeSaveAs` for `document:6b24cdf7c22f43f590b3001998874e6a`. The comparison named `U2 Acceptance Equation` and reported that the spline equation text differed. Layout and Spur were saved and verified. Equation was reported `not-saved` and the independent read found it open, dirty and untitled at the same document reference.
+
+Cleanup `c_01M905C7VF18W6J1THQZEK3GNC` targeted that member's originating change `c_01M9055QK7GQ4W8WQGWKWHYNCM` and artifact `artifact:472b3e38e01c47f5b973c7234d29fb69`. It returned `preflight_failed` for a structural mismatch in sketch geometry and relations. Its durable stages were `queued`, `preflight`, and `done`. Before/after readbacks agreed on the inventory and all observed document fields. The fixture exited zero and confirmed the private CAD slot empty before and after, owned processes gone, and the input desktop still `Default`.
+
+The original archive omitted the direct service response. Its public owner receipt exactly matches the durable ledger's linked full result. A stricter offline rejudge with runner `22446ac` passed on the archived inputs and explicitly records the missing direct service response. It rechecks the old run, with no additional live execution. The original archive is `C:\SwAgentBuild\spec10-save-set-run-4369c35339d7\e3saveset0606d542fe1949`.
+
+| Receipt | SHA-256 |
+| --- | --- |
+| Original `save-proofs/save-set-owner-receipt.json` | `63757299f580b549cf0bcb174b52bd29a01879c48744797df16cb7fe83b0ba33` |
+| Durable `changes/c_01M90566T0JN9Q5D9M64PNVQ0N.json` under the private data root | `6709d4494c1350e4524984210d975b4be2f14f43ebd139286c8377014f178aae` |
+| Linked `results/j_01M90566T0JN9Q5D9M64PNVQ0N.json` under the private data root | `e2e6c5d0c9f3e0b6ac755cc645660ee6ab509a59005d8b36f7d78262c6017320` |
+| `offline-replay-partial-e3saveset0606d542fe1949.json` under `C:\SwAgentBuild\spec10-save-set-run-22446acbd8d1` | `4741eb86894f0d9b64042d7a6e7d8ca8467eb65f534e834b0b0ecf933064c276` |
+
+### Initial approved prepass attempt
+
+The earlier SP5 `set_refuse_act` run `e3saveset4ff326c152ac4c` approved change `c_01M904PTJC5DSM5RTYGT8F52NN`. At `backup` the public receipt returned `set_refused` at the `prepass` boundary, named the second member and its changed spline equation text, flagged `actDispatched: false`, and reported all three files `not-saved`. The inherited runner expected `actDispatched: true` for every approved request and exited before checking cleanup. The initial run establishes the refusal. The stricter rerun below covers the follow-up cleanup.
+
+### Verified approved prepass refusal and cleanup on 2024 SP5
+
+The stricter runner `22446ac` completed `set_refuse_act` in `C:\SwAgentBuild\spec10-save-set-run-22446acbd8d1\e3saveset32df8ef55e194d`. Approval, pending plan, direct receipt, owner readback and terminal ledger agreed on change `c_01M905G1CASF6YCDYHZF90SQZA` and plan SHA-256 `ee27efdb632d8f931c8ae1236be9b155fcc0a2b3b54096f49190c6b104d746c2`. The direct receipt and owner readback were byte-identical. The result returned `set_refused` at `backup`, with `stoppedAt.stage: prepass` and `actDispatched: false`. It named document `document:476dd4ebea1949a4a60758732c947faf` and the changed equation text in `U2 Acceptance Equation`. All three file rows and the durable progress agreed on zero saves. The output folder was empty, and independent inventory found all three dirty and untitled before cleanup.
+
+| Member | Cleanup change | Exact-origin disposition | Direct and replay receipt SHA-256 |
+| --- | --- | --- | --- |
+| Part1 | `c_01M905H38A3FC1ZQ1X58VMBQRV` | Closed and verified after its own tray approval | `acfe17bbe2ae1eab2f4af3d4afd10626373917c0e81c7a6cd81f8a5786cc062f` |
+| Part2 | `c_01M905HFBVSVW634XB2514SM4E` | `preflight_failed` on changed sketch geometry and relations. No approval or act ran. | `007f16dc81b44ef16e51dccb94b5761d65ddfbda76934eff4f5e5386a5c88cf5` |
+| Part3 | `c_01M905HH305XJD9GB55BJJTY0D` | Closed and verified after its own tray approval | `02925a0185fc09131366f1c4051e7a3554f557fcc56c88c21d82d01f361300e8` |
+
+Both Close approvals matched their respective durable plans, and each direct cleanup response was byte-identical to its replay. The final inventory contained only Part2, with the same reference and stamp, dirty and untitled. Teardown exited zero, found the private CAD slot empty before and after, and confirmed its processes were gone with the input desktop still `Default`. The save-set direct and owner receipts each have SHA-256 `10cc7d0e96df178ceb3c2eaf1dd13c5bc927562d7f37186d620b3954a5e5f2b2`. The durable progress and terminal ledger digests are `5527997ba052e21746ba03c89dd9d7fccb95a810227a21a226c814567c04c56f` and `731e18c5243e6758d85ab8f00df346aeab37594fc2585cc5ec1caf178aa597f5`.
+
+### Verified approved prepass refusal and cleanup on 2026 SP0
+
+The `22446ac` runner completed `set_refuse_act` on SolidWorks `34.0.0` in `C:\SwAgentBuild\spec10-save-set-run-22446acbd8d1\e3savesetfd896c03f01048`. The approval, pending plan, byte-identical direct and owner receipts, durable progress and terminal ledger agreed on change `c_01M906R48W52D0PWS6PBFG8ZH9` and plan SHA-256 `7eff8dda272d2ec4f58bc82e78741a2d83f0aecb1a6080ca40bf6824a661cbf9`. The result returned `set_refused` at `backup`, with `stoppedAt.stage: prepass`, `actDispatched: false`, and `requestedWriteCompleted: false`. It identified Part2 (`document:34bcc74de978427ebb4ada4764d37349`) and the changed spline equation text in `U2 Acceptance Equation`. All three file rows reported `not-saved`, the output folder was empty, and all three documents were open, dirty, and untitled before cleanup.
+
+| Member | Cleanup change | Exact-origin result | Direct and replay receipt SHA-256 |
+| --- | --- | --- | --- |
+| Part1 | `c_01M906RP4WBEBY5HNZHYH143DZ` | Closed and verified after its own tray approval | `511319e8991b090eaebf826fab9d8f9807fe0ad763b7c0e317338db90711f0eb` |
+| Part2 | `c_01M906RX20D1GW1CY5QPC9F1XV` | `preflight_failed` on changed sketch geometry and relations. No approval or act ran. | `3e03aecb83fd83aedb36f13a706c67205c611be867d8646f90d80c5abf28dc49` |
+| Part3 | `c_01M906RXYR2PVVQ1HCXPV34YKT` | Closed and verified after its own tray approval | `d65baca1f63115c0480c65b8adf995cf86593a68a0ab87799a1ccd0e2ee8c99f` |
+
+Each cleanup response matched its replay, and the Close approvals matched the durable plans. The final inventory contained only Part2 with the same reference and stamp, dirty and untitled. Health showed no sketch edit, rollback, rebuild requirement, or document problems. Teardown exited zero with owned processes gone, the private CAD slot empty before and after, and the input desktop still `Default`. The save-set direct and owner receipts each have SHA-256 `2fe58149fb631b869bfcf4f4c19f629be7cff656a9cf2bc8b3b7d652ec928059`. The durable progress and terminal ledger digests are `ffe5bdf0e93e8ae5461b127695bd386428b078e09616462d45f463bfb6a72197` and `9703b458a1f92912eea0767cc3eb0d218eda72c579c106f35d169b32e5e0101b`.
+
+## Partial publication on 2026 SP0
+
+The `22446ac` runner completed `set_partial_reported` on SolidWorks `34.0.0` in `C:\SwAgentBuild\spec10-save-set-run-22446acbd8d1\e3saveset0404e7da82d442`. The approval, pending plan, public results, durable progress and terminal ledger agreed on change `c_01M90763AH4CVXN3X9BMRYDVB7` and plan SHA-256 `112c13c3acf9a8038c44616c06895f3da28c26359730dd08d00ac503f44e05cd`. The direct result and owner readback matched the full result linked by the durable ledger apart from queue receipt metadata. The result was `partial` at `acting`, stopping at `beforeSaveAs` for Part3 (`document:1f4ec273ba394af09d2005bc8e3708ca`) because the spline equation text in `U2 Acceptance Equation` differed.
+
+Layout and Spur were saved and verified. The two output files matched the receipt lengths (57,897 and 431,774 bytes). Their recorded native SHA-256 values are `a06207e213f5d786e2bca16b0e55167f48ab9b06204f7860d4fb375ab409ba36` and `23b1ed4328f5a0276cea4309612646bf1fe313463407f2a5fb5f7bb59155a8a5`, respectively. The output directory also contained their two lock entries. Equation was reported `not-saved`, and its destination was absent.
+
+Cleanup `c_01M9078G5EQV92R7Y736JM7EJM` targeted Part3's exact origin `c_01M9075VNT7JBTFPW696MGSX1S` and artifact `artifact:01be98baa91f4a259d484370e9107ca1`. It returned `preflight_failed` for a structural mismatch in sketch geometry and relations. Its ledger records `queued`, `preflight`, and `done`. Before/after readbacks agreed on the inventory and document fields. Layout and Spur remained clean at the saved paths, and Part3 remained open, dirty and untitled with the same reference and stamp. Health found no document problems. Teardown exited zero, left the private CAD slot empty with its owned processes gone, and preserved the `Default` input desktop.
+
+| SP0 receipt | SHA-256 |
+| --- | --- |
+| `save-proofs/save-set-direct-receipt.json` | `d9cd783029889dddbb33d6b43a4b4c43f012c1ec0988f6ce944b3cea500c14e6` |
+| `save-proofs/save-set-owner-receipt.json` | `7fc09b73a426bfdfac715ec038c47fd4186e7f8f113f6b56b5bb51102573e224` |
+| `save-proofs/save-set-durable-progress.json` | `cca3b4577331e888a046dbb38b5714f72ad8e8422a1e39b7ff490623f246786d` |
+| `save-proofs/save-set-terminal-ledger.json` | `5b92fe7c7057a31494638a47be9fe2a71a7f5ca7d198e89598263e7fb3a71220` |
+| Linked `results/j_01M90763AH4CVXN3X9BMRYDVB7.json` under the private data root | `377aaa5be6063cc7b47dfa708d9601f39795b16684b0bb37e32a705435bce9bd` |
+| `save-proofs/cleanup-3-changed-retained.json` and matching `cleanup-3-replay.json` | `a3f97201518eae13e111597fde4ebb295499a28bb6a6d738f4f8c2d3c287238b` |
+
+## Installed-path preflight refusals
+
+The spline cases and the first two-body attempt used runner `22446ac` and product binaries `951dec1`. The corrected two-body cases used `ba3153d` for both runner and product binaries. The seven runs exercised the ordinary `first-native-save-set` request across SolidWorks 2024 SP5 (`32.5.0`) and 2026 SP0 (`34.0.0`). Each direct `preflight_failed` receipt was byte-identical to its owner replay. Each durable ledger recorded `queued`, `preflight`, and `done`, with no approval. All receipts reported `actDispatched: false` and `requestedWriteCompleted: false`. All output directories were empty, and the private desktops tore down with exit zero, their owned processes gone, and the input desktop still `Default`.
+
+| Revision | Fixture and member | Change | Observed reason | Run | `save-proofs/save-set-preflight-refusal.json` SHA-256 |
+| --- | --- | --- | --- | --- | --- |
+| 2024 SP5 | `set_refuse_two_bodies`, Part2 `document:2ee004898e514c1fa94ed8483250950c` | `c_01M907P4BD2HHB1Q0T66CCT6TH` | Found 2 solids, both visible, and 0 sheets. The baseline refused the native save but incorrectly attributed the one-solid prerequisite to open STEP export. | `e3savesetab50942ec50545` | `60082cd7e4f4dd0e0418c7d3da27240fe063d00f6f718cb6352cd4c11a67aa10` |
+| 2024 SP5 | `set_refuse_style_spline`, Part2 `document:9d6ad500ba0445fcb70009e127c4faef` | `c_01M907ZGVFY4MXWEVY32S0NVN7` | `U2 Acceptance Style Spline` contains a 2D style spline whose definition cannot be verified as an Equation Driven Curve. | `e3saveset8fc32294760143` | `9cf0c64c70db47cef6cbc2b99163a3ed6cdb3af54ae43f80d3dbf5a12644d90e` |
+| 2026 SP0 | `set_refuse_style_spline`, Part2 `document:0f7ac6be69bd4a4ebc46c6cf2769fdc1` | `c_01M908ACKXACVG5MWFB3EMXZ92` | `U2 Acceptance Style Spline` contains a 2D style spline whose definition cannot be verified as an Equation Driven Curve. | `e3saveset4ca5e072d19541` | `f359ef8e2f059fb25ad772a480036106d6156b71d7ea0ccf0396ae725603f0b3` |
+| 2024 SP5 | `set_refuse_3d_spline`, Part2 `document:eef05e84f4e34cf4845e86b12208273b` | `c_01M908C55BR1YX091JZ9M06CRD` | `U2 Acceptance 3D Spline` contains a 3D spline segment whose live geometry cannot be verified. | `e3saveseta9864aa888fa4e` | `7c2e3143a08fc5137d6286155c29cc02ebc423bfee8446800590cfcacb7ad6d8` |
+| 2026 SP0 | `set_refuse_3d_spline`, Part2 `document:d529e3be430e4ab68768ab8e968fcff1` | `c_01M908DVQJT0KZSE61GYNHARWC` | `U2 Acceptance 3D Spline` contains a 3D spline segment whose live geometry cannot be verified. | `e3saveset070c873c55634a` | `3cafa8cf634a62e06c89fb9c60ffe2e9f3fdfad4247bf8d1543b466b663812cb` |
+| 2024 SP5 | `set_refuse_two_bodies`, Part2 `document:14688088398b4a3a944ea7092275632a` | `c_01M908H3WZ6GQ76631FNAAD0SG` | Native geometry proof requires one visible solid and no sheets. Found 2 solids, both visible, and 0 sheets. | `e3savesetcb2c639ae56344` | `f75ca9b277f9ad08aa24e174c6d907a7a2026b5f52be3211b4d28dd047f15150` |
+| 2026 SP0 | `set_refuse_two_bodies`, Part2 `document:22a9b2898015423c89a41dc0d0124f9a` | `c_01M908JW6NQCGKXWX0RX23P3Z0` | Native geometry proof requires one visible solid and no sheets. Found 2 solids, both visible, and 0 sheets. | `e3savesete715859176d448` | `d89b4fabc2b471b8fa2159773a581ab4384c87574a9162c8ed33cab1c19b7bbc` |
+
+The style and 3D spline archives and the first SP5 two-body archive are under `C:\SwAgentBuild\spec10-save-set-run-22446acbd8d1`. The two corrected runs are under `C:\SwAgentBuild\spec10-save-set-run-ba3153d19980`. The sole product change in `ba3153d` revised the diagnostic text in `LiveStepGeometry.cs`. The reruns confirmed that the two-solid fixture still refuses in preflight on both revisions and that the diagnostic now names the native geometry proof. Both revisions also refused the 2D style and 3D spline fixtures before approval.
 
 ## Initial 2024 SP5 run with ordinary compute budgets
 

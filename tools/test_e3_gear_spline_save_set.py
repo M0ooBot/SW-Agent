@@ -230,3 +230,117 @@ def test_review_rejects_late_or_substituted_approval(tmp_path, monkeypatch):
     substitute = SimpleNamespace(pending=True, change_id="c_" + "3" * 26, job_id=receipt.job_id)
     with TestCase().assertRaisesRegex(RuntimeError, "changed the submitted save-set change ID"):
         await_review(SimpleNamespace(poll=lambda _: substitute), receipt, tmp_path, status, lambda **_: status, 9)
+
+
+def test_live_sparse_save_set_gate_refusal_proves_worker_inspection_without_snippet(tmp_path):
+    # Projected from SP5 e3saveset4ff326c152ac4c / c_01M904PTJC5DSM5RTYGT8F52NN.
+    # The worker ran the act job's gate, but the ledger never entered Acting.
+    from unittest import TestCase
+
+    runner = run_path(str(Path(__file__).with_name("e3-gear-spline-save-set.py")))
+    change = "c_01M904PTJC5DSM5RTYGT8F52NN"
+    digest = "5f3ecfbb5672726c192662d1610bf1c250cb2ececb091f4a63cd2215a933e400"
+    refs = ["document:081067b0655c480bbad6b0136d5a4ef7", "document:b4f3d83a1e434850ab95c0daabadfd11",
+            "document:fb03af2fdb4948c4a93f400f90a31185"]
+    paths = [tmp_path / leaf for leaf in ("Layout.sldprt", "Changed.sldprt", "Helical.sldprt")]
+    files = [dict(destination=str(path), previousDocumentRef=ref, status="not-saved", rebasedCurves=0, timings=[])
+             for ref, path in zip(refs, paths, strict=True)]
+    files[0]["checkpointCopy"] = "private checked copy"
+    jobs = [dict(changeStage="preflight", jobId="j_01M904PTJWSFJG2Y69PBNP4672", workerDispatched=True,
+                 outcome="succeeded"),
+            dict(changeStage="act", jobId="j_01M904QAXPREM8N4PXBFPHE1ZG", workerDispatched=True, outcome="set_refused")]
+    approval = dict(changeId=change, planHash=digest)
+    ledger = dict(id=change, tool="sw_run_snippet", approval=approval, queueJobs=jobs,
+                  stages=[dict(stage=stage) for stage in ("queued", "preflight", "confirming", "backup", "done")])
+    detail = ("The reopened native checkpoint does not match the observed live feature, sketch and body evidence: "
+              "content mismatch: sketch geometry and relations: Sketch 'U2 Acceptance Equation', "
+              "sketch row 4 (position 4) (spline): equation text differs.")
+    progress = dict(changeId=change, planHash=digest, files=files, stoppedAt=dict(documentRef=refs[1], stage="prepass"),
+                    difference=detail, stopReason="set-refused")
+    receipt = dict(ok=False, changeId=change, planHash=digest, route="first-native-save-set", stage="backup",
+                   error=dict(code="set_refused", message=f"Save-set member {refs[1]} ('Part2'): {detail}"),
+                   outcome="failed", queueReceipt=dict(changeId=change, jobs=jobs),
+                   actDispatched=False, requestedWriteCompleted=False, recoveryGuarantee="no-act",
+                   files=files, stoppedAt=progress["stoppedAt"], difference=detail, stopReason="set-refused")
+    runner["assert_receipt_replay"](receipt, deepcopy(receipt))
+    runner["assert_approved_save_set_boundary"](receipt, ledger, approval, prepass_refusal=True)
+    runner["assert_mutation_refusal"](receipt, progress, dict(documentRef=refs[1], title="Part2"), "prepass", "equation")
+    runner["assert_save_set_files"](receipt, refs, paths, 0)
+
+    boundary = runner["assert_approved_save_set_boundary"]
+    checked = TestCase()
+    with checked.assertRaisesRegex(RuntimeError, "user snippet started"):
+        boundary(receipt, ledger, approval, prepass_refusal=False)
+    with checked.assertRaisesRegex(RuntimeError, "before dispatching"):
+        bad = {**receipt, "actDispatched": True}
+        boundary(bad, ledger, approval, prepass_refusal=True)
+    with checked.assertRaisesRegex(RuntimeError, "claimed native save evidence"):
+        bad = deepcopy(receipt)
+        bad["files"][1]["nativeSha256"] = "f" * 64
+        runner["assert_save_set_files"](bad, refs, paths, 0)
+
+    partial = {**receipt, "stage": "acting", "outcome": "partial", "actDispatched": True}
+    acting = {**ledger, "stages": [*ledger["stages"][:-1], {"stage": "acting"}, ledger["stages"][-1]]}
+    boundary(partial, acting, approval, prepass_refusal=False)
+    with checked.assertRaisesRegex(RuntimeError, "before dispatching"):
+        boundary(partial, acting, approval, prepass_refusal=True)
+
+
+def test_sparse_mutation_details_use_exact_durable_member_and_reject_conflicts():
+    from unittest import TestCase
+
+    check = run_path(str(Path(__file__).with_name("e3-gear-spline-save-set.py")))["assert_mutation_refusal"]
+    for mutation, detail in (
+        ("dimension", "dimensions: value differs"),
+        ("relation", "Sketch 'U2 Acceptance Relation': relation suppression differs"),
+        ("substitute", "live state changed (title)"),
+    ):
+        receipt = dict(changeId="c_fixture", planHash="fixture hash", files=[], stopReason="set-refused",
+                       error={"message": f"Save-set member {REF} ('Part2'): {detail}"})
+        progress = dict(changeId="c_fixture", planHash="fixture hash", files=[],
+                        stoppedAt={"stage": "prepass", "documentRef": REF}, difference=detail, stopReason="set-refused")
+        changed = dict(documentRef=REF, title="Part2")
+        check(receipt, progress, changed, "prepass", mutation)
+        with TestCase().assertRaisesRegex(RuntimeError, "public stoppedAt contradicted"):
+            bad = {**receipt, "stoppedAt": {"stage": "prepass", "documentRef": "document:wrong"}}
+            check(bad, progress, changed, "prepass", mutation)
+
+
+def test_normalize_save_set_spill_retains_public_queue_provenance(tmp_path):
+    import json
+
+    normalize = run_path(str(Path(__file__).with_name("e3-gear-spline-save-set.py")))["normalize_result"]
+    full_path = tmp_path / "full.json"
+    full_path.write_text(json.dumps(dict(ok=True, files=[])))
+    queue = dict(jobs=[dict(jobId="job-preflight"), dict(jobId="job-act")])
+    assert normalize(dict(truncated=True, fullResultPath=str(full_path), queueReceipt=queue)) == {
+        "ok": True, "files": [], "queueReceipt": queue,
+    }
+
+
+def test_partial_mutation_requires_complete_public_stopped_at_and_difference(tmp_path):
+    import json
+    from unittest import TestCase
+
+    runner = run_path(str(Path(__file__).with_name("e3-gear-spline-save-set.py")))
+    check = runner["assert_mutation_refusal"]
+    detail = "Sketch 'U2 Acceptance Equation': equation text differs."
+    progress = dict(changeId="c_fixture", planHash="fixture hash",
+                    files=[dict(status="saved", verified=True), dict(status="saved", verified=True), dict(status="not-saved")],
+                    stoppedAt={"stage": "beforeSaveAs", "documentRef": REF}, difference=detail, stopReason="failed")
+    receipt = {**progress, "ok": False, "error": {"message": f"Save-set member {REF} ('Part3'): {detail}"}}
+    changed = dict(documentRef=REF, title="Part3")
+    check(receipt, progress, changed, "beforeSaveAs", "equation")
+    spill = tmp_path / "partial-full-result.json"
+    spill.write_text(json.dumps(receipt), encoding="utf-8")
+    replay = runner["normalize_result"](dict(truncated=True, fullResultPath=str(spill)))
+    check(replay, progress, changed, "beforeSaveAs", "equation")
+    for bad in (
+        {**receipt, "stoppedAt": {"stage": "beforeSaveAs"}},
+        {**receipt, "stoppedAt": {"stage": "beforeSaveAs", "documentRef": "document:other"}},
+        {**receipt, "difference": "another difference"},
+        {key: value for key, value in receipt.items() if key != "stoppedAt"},
+        {key: value for key, value in receipt.items() if key != "difference"},
+    ):
+        with TestCase().assertRaisesRegex(RuntimeError, "partial public receipt"):
+            check(bad, progress, changed, "beforeSaveAs", "equation")

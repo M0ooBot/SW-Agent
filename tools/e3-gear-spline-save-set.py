@@ -156,6 +156,9 @@ def normalize_result(payload):
     if payload.get("truncated"):
         complete = read(Path(payload["fullResultPath"]))
         if isinstance(complete, dict) and "ok" in complete:
+            # The bridge attaches queue provenance after writing its full-report spill.
+            if "queueReceipt" not in complete and "queueReceipt" in payload:
+                return {**complete, "queueReceipt": payload["queueReceipt"]}
             return complete
         return {**payload, "value": complete}
     return payload
@@ -228,6 +231,9 @@ def assert_save_set_files(outcome, refs, paths, saved_count):
         saved = index < saved_count
         require(row["status"] == ("saved" if saved else "not-saved") and path.is_file() == saved,
                 f"The receipt and output disagree for {path}.")
+        if not saved:
+            require(row.get("verified") is not True and row.get("nativeSha256") is None and row.get("nativeFile") is None,
+                    f"An unpublished member claimed native save evidence for {path}.")
         if saved:
             with path.open("rb") as stream:
                 digest = sha256(stream.read()).hexdigest()
@@ -282,11 +288,14 @@ def check_mutation_cleanup(args, client, prepared, saved_count, changed_index=No
         if index == changed_index:
             result = normalize_result(client("sw_cleanup_change", **operation))
             write(args.evidence / f"cleanup-{index + 1}-changed-retained.json", result)
+            replay = normalize_result(client("sw_change", id=result["changeId"], waitSeconds=0))
+            assert_receipt_replay(result, replay)
+            write(args.evidence / f"cleanup-{index + 1}-replay.json", replay)
             terminal = read(args.data_root / "changes" / (result["changeId"] + ".json"))
+            write(args.evidence / f"cleanup-{index + 1}-terminal-ledger.json", terminal)
+            assert_preflight_refusal(replay, terminal, "sw_cleanup_change")
             detail = result.get("error", {}).get("message", "")
-            require(result.get("ok") is False and result.get("stage") == "preflight" and
-                    not result.get("actDispatched") and all(row["stage"] != "confirming" for row in terminal["stages"]) and
-                    (item["document"]["title"] in detail or ref in detail or artifact in detail) and
+            require((item["document"]["title"] in detail or ref in detail or artifact in detail) and
                     any(text in detail.lower() for text in ("change notice", "reported a change", "live state changed", "mismatch", "differs")),
                     "Ordinary cleanup did not refuse the changed fixture's proof at preflight.")
             still_open = client("sw_describe_document", target=ref)
@@ -306,6 +315,13 @@ def check_mutation_cleanup(args, client, prepared, saved_count, changed_index=No
             result = normalize_result(worker.result(timeout=OWNED_PHASE_WAIT_SECONDS))
         write(args.evidence / f"cleanup-{index + 1}-approval.json", approved)
         write(args.evidence / f"cleanup-{index + 1}-receipt.json", result)
+        replay = normalize_result(client("sw_change", id=change, waitSeconds=0))
+        assert_receipt_replay(result, replay)
+        require(replay["artifacts"] == result["artifacts"],
+                "The exact closed artifact did not survive public cleanup receipt replay.")
+        write(args.evidence / f"cleanup-{index + 1}-replay.json", replay)
+        write(args.evidence / f"cleanup-{index + 1}-terminal-ledger.json",
+              read(args.data_root / "changes" / (change + ".json")))
         require(result.get("ok") and result.get("outcome") == "success" and result["changeId"] == change and
                 result["planHash"] == approved["planHash"] and
                 [row["artifactRef"] for row in result["artifacts"]] == [artifact],
@@ -582,6 +598,93 @@ def await_save_set_review(transport, initial, root, status, status_reader, deadl
                 current = transport.poll(initial.job_id)
 
 
+def assert_receipt_replay(direct, replay):
+    keys = ("ok", "changeId", "route", "stage", "outcome", "planHash", "error", "actDispatched",
+            "requestedWriteCompleted", "recoveryGuarantee", "stoppedAt", "difference", "stopReason", "files")
+    require(direct.get("changeId") and all(direct.get(key) == replay.get(key) for key in keys),
+            "The direct terminal result and public sw_change replay disagree.")
+
+
+def assert_approved_save_set_boundary(receipt, terminal, approval, prepass_refusal):
+    change = receipt["changeId"]
+    require(change == terminal["id"] == approval["changeId"] and
+            receipt["planHash"] == approval["planHash"] and terminal["approval"] == approval and
+            terminal["tool"] == "sw_run_snippet" and receipt["route"] == FIRST_SAVE,
+            "The terminal ledger did not bind the exact approved save set.")
+
+    def job_evidence(rows):
+        return [(row["changeStage"], row["jobId"], row["workerDispatched"], row["outcome"]) for row in rows]
+
+    jobs = job_evidence(terminal["queueJobs"])
+    require(jobs == job_evidence(receipt["queueReceipt"]["jobs"]) and len(jobs) == 2 and
+            [row[0] for row in jobs] == ["preflight", "act"] and len({row[1] for row in jobs}) == 2 and
+            all(re.fullmatch(r"j_[A-Z0-9]{26}", row[1]) and row[2] is True for row in jobs) and
+            jobs[0][3] == "succeeded" and receipt["queueReceipt"]["changeId"] == change,
+            "The approved preflight and act-worker jobs did not match the public queue evidence.")
+    stages = [row["stage"] for row in terminal["stages"]]
+    if prepass_refusal:
+        require(stages == ["queued", "preflight", "confirming", "backup", "done"] and
+                jobs[1][3] == "set_refused" and receipt.get("ok") is False and
+                receipt.get("stage") == "backup" and receipt.get("outcome") == "failed" and
+                receipt.get("error", {}).get("code") == "set_refused" and receipt.get("stopReason") == "set-refused" and
+                receipt.get("actDispatched") is False and receipt.get("requestedWriteCompleted") is False and
+                receipt.get("recoveryGuarantee") == "no-act",
+                "The approved pre-pass did not refuse before dispatching the user snippet.")
+        require(all(row.get("status") == "not-saved" for row in receipt["files"]),
+                "The pre-pass refusal reported a publication.")
+    else:
+        require(stages[:5] == ["queued", "preflight", "confirming", "backup", "acting"] and
+                stages[-1] == "done" and receipt.get("actDispatched") is True,
+                "The terminal receipt did not prove that the approved user snippet started.")
+
+
+def assert_preflight_refusal(receipt, terminal, tool):
+    require(receipt.get("ok") is False and receipt.get("stage") == "preflight" and
+            receipt.get("actDispatched") is not True and receipt.get("changeId") == terminal["id"] and
+            terminal["tool"] == tool and terminal.get("approval") is None and
+            [row["stage"] for row in terminal["stages"]] == ["queued", "preflight", "done"],
+            "The refusal was not a preflight-only change.")
+    jobs = terminal["queueJobs"]
+    replay_jobs = receipt["queueReceipt"]["jobs"]
+    require(len(jobs) == len(replay_jobs) == 1 and jobs[0]["jobId"] == replay_jobs[0]["jobId"] and
+            jobs[0]["changeStage"] == replay_jobs[0]["changeStage"] == "preflight" and
+            jobs[0]["workerDispatched"] is replay_jobs[0]["workerDispatched"] is True and
+            jobs[0]["outcome"] == replay_jobs[0]["outcome"] and jobs[0]["outcome"] != "succeeded",
+            "The preflight refusal did not match the exact dispatched inspection job.")
+
+
+def assert_mutation_refusal(receipt, progress, expected_doc, stage, mutation):
+    ref = expected_doc["documentRef"]
+    require(progress["changeId"] == receipt["changeId"] and progress["planHash"] == receipt["planHash"] and
+            progress["files"] == receipt["files"] and progress["stopReason"] == receipt.get("stopReason"),
+            "Durable save-set progress does not agree with the public receipt.")
+    require(progress["stoppedAt"] == dict(documentRef=ref, stage=stage),
+            "Durable progress did not identify the exact changed member and stage.")
+    if stage == "beforeSaveAs":
+        require(receipt.get("stoppedAt") == progress["stoppedAt"] and
+                receipt.get("difference") == progress["difference"],
+                "The partial public receipt must give the exact stopped member, stage and difference.")
+    stopped = receipt.get("stoppedAt") or {}
+    require(stopped.get("stage", stage) == stage and stopped.get("documentRef", ref) == ref,
+            "The public stoppedAt contradicted the exact changed member or stage.")
+    detail = progress["difference"]
+    error_text = receipt.get("error", {}).get("message", "")
+    expected_member = f"Save-set member {ref} ('{expected_doc['title']}')"
+    public_detail = receipt.get("difference")
+    require((public_detail is None or public_detail == detail) and
+            (expected_member in error_text or expected_member in (public_detail or "")),
+            "The terminal refusal did not name the exact changed member and title.")
+    diagnostic = {
+        "substitute": ("title",),
+        "dimension": ("dimensions", "value differs"),
+        "relation": ("U2 Acceptance Relation", "relation suppression"),
+        "equation": ("U2 Acceptance Equation", "equation text"),
+    }[mutation]
+    require(all(value in detail for value in diagnostic) and
+            all(value in (public_detail or error_text) for value in diagnostic),
+            "The terminal and durable receipts did not prove the expected member difference.")
+
+
 def first_save(args, driver, client, app, status, folder, refs, names, expected_refusal, proof_case=None):
     paths = [str(folder / leaf) for leaf in names]
     request = save_set_request(folder, refs, names)
@@ -669,6 +772,11 @@ def first_save(args, driver, client, app, status, folder, refs, names, expected_
     outcome = normalize_result(client("sw_change", id=change, waitSeconds=0))
     terminal = read(root / "changes" / (change + ".json"))
     write(args.evidence / "save-set-owner-receipt.json", outcome)
+    if proof_case:
+        direct = answer.outcome_full if answer.truncated and isinstance(answer.outcome_full, dict) else answer.outcome
+        write(args.evidence / "save-set-direct-receipt.json", direct)
+        write(args.evidence / "save-set-terminal-ledger.json", terminal)
+        assert_receipt_replay(direct or {}, outcome)
     require(answer.change_id == change and sum(row["stage"] == "confirming" for row in terminal["stages"]) == 1,
             "The fixture did not report the approved change and one review.")
     if proof_case in REVIEW_CASES:
@@ -679,33 +787,17 @@ def first_save(args, driver, client, app, status, folder, refs, names, expected_
                 "The unapproved review did not end with its exact reason, no output and no private preflight content.")
         write(args.evidence / "save-set-inventory.json", read_member_inventory(client, refs, paths, 0))
         return outcome
-    require(outcome["planHash"] == approval["planHash"] and outcome.get("actDispatched") is True,
-            "The terminal receipt could not be tied to the approved act.")
     if proof_case:
+        assert_approved_save_set_boundary(outcome, terminal, approval, proof_case in ACT_REFUSALS)
         require(not transient.exists(), "Terminal change retained temporary preflight content.")
-        if proof_case in ACT_REFUSALS:
-            require(outcome.get("error", {}).get("code") == "set_refused" and
-                    outcome.get("requestedWriteCompleted") is False,
-                    "The pre-pass edit did not return an explicit gate refusal.")
-        elif proof_case == "set_partial_reported":
-            require(outcome.get("outcome") == "partial" and outcome.get("requestedWriteCompleted") is False,
-                    "The post-prepass edit did not report partial completion.")
+        if proof_case == "set_partial_reported":
+            require(outcome.get("ok") is False and outcome.get("stage") == "acting" and
+                    outcome.get("outcome") == "partial" and outcome.get("requestedWriteCompleted") is False,
+                    "The post-prepass edit did not report a dispatched, partial save.")
         if proof_case in (*ACT_REFUSALS, "set_partial_reported"):
-            require(outcome.get("stoppedAt") == dict(documentRef=refs[changed_index], stage=stage),
-                    "The stopping receipt did not identify the expected member and stage.")
-            details = outcome.get("difference", "")
-            error_text = outcome.get("error", {}).get("message", "")
-            expected_member = f"Save-set member {refs[changed_index]} ('{prepared[changed_index]['document']['title']}')"
-            require(expected_member in error_text or expected_member in details,
-                    "The refusal did not name the exact changed member and title.")
-            diagnostic = {
-                "substitute": ("title",),
-                "dimension": ("dimensions", "value differs"),
-                "relation": ("U2 Acceptance Relation", "relation suppression"),
-                "equation": ("U2 Acceptance Equation", "equation text"),
-            }[mutation]
-            require(all(value in details for value in diagnostic),
-                    "The terminal receipt omitted the changed member detail.")
+            progress = read(root / "backups" / change / "agent-first-save-set.json")
+            write(args.evidence / "save-set-durable-progress.json", progress)
+            assert_mutation_refusal(outcome, progress, prepared[changed_index]["document"], stage, mutation)
         count = 0 if proof_case in ACT_REFUSALS else 2 if proof_case in (*STOP_CASES, "set_partial_reported") else len(refs)
         assert_save_set_files(outcome, refs, list(map(Path, paths)), count)
         if proof_case == "set_bevel_pair":
@@ -923,7 +1015,8 @@ def qualify(args):
             elif args.mode in PREFLIGHT_CASES:
                 code, label, diagnostic = {
                     "set_refuse_two_bodies": (TWO_BODIES_FIXTURE, "two-bodies",
-                                             ("exactly one visible solid", "found 2 solid")),
+                                             ("native geometry proof requires one solid body, which must be visible, and no sheet bodies",
+                                              "(found 2 solid, 2 visible, 0 sheet).")),
                     "set_refuse_style_spline": (STYLE_SPLINE_FIXTURE, "style-spline",
                                                ("U2 Acceptance Style Spline", "not an Equation Driven Curve")),
                     "set_refuse_3d_spline": (SPLINE_3D_FIXTURE, "spline-3d",
@@ -935,11 +1028,16 @@ def qualify(args):
                                                  deadline=monotonic() + OWNED_PHASE_WAIT_SECONDS))
                 write(args.evidence / "save-set-preflight-refusal.json", result)
                 ledger = read(args.data_root / "changes" / (result["changeId"] + ".json"))
-                message = result.get("error", {}).get("message", "")
-                require(result.get("ok") is False and result.get("stage") == "preflight" and
-                        not result.get("actDispatched") and all(row["stage"] != "confirming" for row in ledger["stages"]) and
-                        all(value in message for value in (refs[1], *diagnostic)) and not any(fixture_folder.iterdir()),
+                replay = normalize_result(client("sw_change", id=result["changeId"], waitSeconds=0))
+                write(args.evidence / "save-set-preflight-refusal-replay.json", replay)
+                write(args.evidence / "save-set-terminal-ledger.json", ledger)
+                assert_receipt_replay(result, replay)
+                assert_preflight_refusal(replay, ledger, "sw_run_snippet")
+                message = replay.get("error", {}).get("message", "")
+                require(all(value in message for value in (refs[1], *diagnostic)) and not any(fixture_folder.iterdir()),
                         "Preflight did not name the refused fixture before any review or output.")
+                paths = [str(fixture_folder / leaf) for leaf in request["params"]["fileNames"]]
+                write(args.evidence / "save-set-inventory.json", read_member_inventory(client, refs, paths, 0))
             elif args.mode == "measure":
                 for label, fixture in (("Spur", "spur_involute"), ("Helical", "helical")):
                     diagnostic(label, gear(label, fixture))

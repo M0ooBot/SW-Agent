@@ -50,7 +50,7 @@ internal sealed class LiveStepGeometry : IDisposable
             visible = ComObjects.AsArray(part.GetBodies2((int)swBodyType_e.swSolidBody, true));
             sheets = ComObjects.AsArray(part.GetBodies2((int)swBodyType_e.swSheetBody, false));
             if (bodies is not [Body2 body] || visible.Length != 1 || sheets.Length != 0)
-                throw new IOException("Open STEP export requires exactly one visible solid and no sheet bodies " +
+                throw new IOException("The native geometry proof requires one solid body, which must be visible, and no sheet bodies " +
                     $"(found {bodies.Length} solid, {visible.Length} visible, {sheets.Length} sheet).");
             var name = compareName ? body.Name : null;
             if (compareName && string.IsNullOrWhiteSpace(name))
