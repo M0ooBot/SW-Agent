@@ -281,7 +281,7 @@ At `fullDepthRebuildOnly`, four unique native interval rows differed in configur
 
 SP0's no-drive study observed the same two wheel identities and identical endpoint changes. In SP0 the two pinion intervals started and ended at `0000000000000000`–`3FED1745D4B41D7F` throughout. In SP5 each pinion end increased by one ULP to that bit pattern. Its Exact content digest still matched, while the wheel's digest changed from `df8345eb98a160775239aee3cdee0b1840a8683f8735679b1ebf8f42f91eeb05` to `d30da23e800407289ab6eaaaf44b4d9284d7559c89c3aa45b9ed36ad9d126e57`. Layout's digest matched. Geometry equivalence remains unknown.
 
-The direct Python study verified the journal with disposition `observed-drift`. The runner exited 0 with `rebuildStudyCompleted: true` and `passed: false`. The authority was revoked and the launcher retained the private session for the operator with teardown unverified. The native stop left graph and poses, inventory and save flags, dependency resolution, file observers, and worker-frame state unverified after drift. The baseline records matching source and backup hashes before rebuild. An independent OS-only archive sampled the saved scratch assembly, three parts, originals, blank backup, and turn backups after the stop. The four saved scratch files matched their pre-rebuild hashes. The operator then retired only the identified private diagnostic session and dropped the unsaved fixture. The retirement receipt confirms the owned processes were gone, the CAD slot was empty, the input desktop was Default, and all 13 disk pins remained stable. The byte comparison covers files on disk at those sampling times. The operator did not query the post-drift live document state. No SP5 drive-arm result is claimed. U2.10 remains open.
+The direct Python study verified the journal with disposition `observed-drift`. The runner exited 0 with `rebuildStudyCompleted: true` and `passed: false`. The authority was revoked and the launcher retained the private session for the operator with teardown unverified. The native stop left graph and poses, inventory and save flags, dependency resolution, file observers, and worker-frame state unverified after drift. The baseline records matching source and backup hashes before rebuild. An independent OS-only archive sampled the saved scratch assembly, three parts, originals, blank backup, and turn backups after the stop. The four saved scratch files matched their pre-rebuild hashes. The operator then retired only the identified private diagnostic session and dropped the unsaved fixture. The retirement receipt confirms the owned processes were gone, the CAD slot was empty, the input desktop was Default, and all 13 disk pins remained stable. The byte comparison covers files on disk at those sampling times. The operator did not query the post-drift live document state. U2.10 remains open.
 
 The SP5 evidence is under `C:\SwAgentSpikes\e3seededturn70c71b05368542\evidence`. Its journal is in the sibling `e3seededturn70c71b05368542-output` directory. The frozen source and candidate manifests are in `C:\SwAgentBuild\spec10-rebuild-study-c307de9\candidate-seal`. The independent archive is in `C:\SwAgentBuild\spec10-turn-drift-archive\e3seededturn70c71b05368542`.
 
@@ -298,3 +298,26 @@ The SP5 evidence is under `C:\SwAgentSpikes\e3seededturn70c71b05368542\evidence`
 | `native-file-pins.json` | `f332bf5f84278088fe8242e9d0168a29fd496c66ee5f0090f0a124f633b18552` |
 | `authorized-retirement.json` | `28eb8bf4d0826f3087e11b0481fcdf2e4046a8f984673fb1dc50eec0ef279eff` |
 | `launcher-retired.json` | `282c74b31f0f1db4b82dfaf9d893345bd95bdf3631fdce754044dc576408e57b` |
+
+### SP5 drive arm and paired comparison
+
+Fresh run `e3seededturn4b7a9672385640` used the same sealed `c307de9` candidate and qualified-population receipt as the SP5 no-drive arm. Its CAD PID was 72776. The runner admitted 783 seconds for 24 protected boundaries, using a 20,080 ms maximum measured population boundary. Turn worker job `j_01M91P588W8K5S2GKNRRSNF3ZQ` ran for 426,739 ms.
+
+The diagnostic measured a signed pinion turn of +30° (`+0.5235987755982986` rad) and wheel turn of −10° (`−0.17453292519943303` rad). The temporary drive read `2.0943951023931953` rad after the turn solve and `1.5707963267948966` rad again before removal. The diagnostic verified the measured turn and restoration before the recursive rebuild. The preceding 22 completed boundary samples, including the baseline and immediate pre-rebuild sample, had identical Exact digests and raw interval records. The recursive `fullDepthRebuild` sample then showed exactly the four native interval changes in the SP5 no-drive table, with the same curve identities and before and after bits.
+
+The no-drive arms on both revisions observed the wheel shifts after the recursive rebuild, so a preceding drive was unnecessary to observe them in these fixtures. Both revisions showed the same wheel bit transitions. The two one-ULP pinion end changes were observed only on SP5. The same-candidate SP0 drive arm stopped at its input-hold guard before applying the turn angle. The earlier SP0 drive on distinct source `01d6fc8` verified turn and restoration before observing both wheel shifts at the recursive rebuild. This is evidence about raw interval readback. Shape equivalence and the final live state after the recursive rebuild remain unverified.
+
+The SP5 drive journal ended `retained-unverified` with 532 durable records and no partial tail. The runner exited 1 and the launcher revoked turn authority. The operator later retired only the identified private cohort without saving the fixture. The independent retirement receipt reports that the CAD slot was empty, the input desktop was `Default`, and all 13 disk pins were stable across the scoped retirement. These OS-level file samples provide no post-rebuild live-state or restoration verification. U2.10 remains open and the Exact guard remains in force.
+
+The independent SP5 drive archive is in `C:\SwAgentBuild\spec10-turn-drift-archive\e3seededturn4b7a9672385640`.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| `baseline.json` | `2952f17381e4bb5e5d8d285e2472a2948b7a12acda3d9696b44c2fe9d3dd1795` |
+| `seeded-turn.ndjson` | `7e6f5e63298cdb4008df366a3105d999449d04a30c38d357b1d9c5aaa672639c` |
+| `sealed-inputs.json` | `fa1034cd8d0227828af4b12dc20e47b9900e638c3e5d058e73ee15ea06f0749a` |
+| `qualified-population.json` | `a8a955a6f07ef532b1285836dea073cefc9c993777e2cc461af1aafe890f5004` |
+| `archive-map.json` | `506e2a432b402f8d9eafe07ae2fbaa006edaa6df12bbb9b973206ca59805a9ad` |
+| `native-file-pins.json` | `ce3e9c60cea81035e24a102cbcdc629d9537a19681f31c504ca6f030474b293d` |
+| `authorized-retirement.json` | `b59202de6b537305d90677759f609584f0e5656c778630fefce21b589c0c0e93` |
+| `launcher-retired.json` | `1f4c28c32883480a95c79047ee90f1160f627c36564eb380164d4a04dfd0b2a7` |
