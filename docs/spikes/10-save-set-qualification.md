@@ -92,6 +92,18 @@ The stricter runner `22446ac` completed `set_refuse_act` in `C:\SwAgentBuild\spe
 
 Both Close approvals matched their respective durable plans, and each direct cleanup response was byte-identical to its replay. The final inventory contained only Part2, with the same reference and stamp, dirty and untitled. Teardown exited zero, found the private CAD slot empty before and after, and confirmed its processes were gone with the input desktop still `Default`. The save-set direct and owner receipts each have SHA-256 `10cc7d0e96df178ceb3c2eaf1dd13c5bc927562d7f37186d620b3954a5e5f2b2`. The durable progress and terminal ledger digests are `5527997ba052e21746ba03c89dd9d7fccb95a810227a21a226c814567c04c56f` and `731e18c5243e6758d85ab8f00df346aeab37594fc2585cc5ec1caf178aa597f5`.
 
+### Verified approved prepass refusal and cleanup on 2026 SP0
+
+The `22446ac` runner completed `set_refuse_act` on SolidWorks `34.0.0` in `C:\SwAgentBuild\spec10-save-set-run-22446acbd8d1\e3savesetfd896c03f01048`. The approval, pending plan, byte-identical direct and owner receipts, durable progress and terminal ledger agreed on change `c_01M906R48W52D0PWS6PBFG8ZH9` and plan SHA-256 `7eff8dda272d2ec4f58bc82e78741a2d83f0aecb1a6080ca40bf6824a661cbf9`. The result returned `set_refused` at `backup`, with `stoppedAt.stage: prepass`, `actDispatched: false`, and `requestedWriteCompleted: false`. It identified Part2 (`document:34bcc74de978427ebb4ada4764d37349`) and the changed spline equation text in `U2 Acceptance Equation`. All three file rows reported `not-saved`, the output folder was empty, and all three documents were open, dirty, and untitled before cleanup.
+
+| Member | Cleanup change | Exact-origin result | Direct and replay receipt SHA-256 |
+| --- | --- | --- | --- |
+| Part1 | `c_01M906RP4WBEBY5HNZHYH143DZ` | Closed and verified after its own tray approval | `511319e8991b090eaebf826fab9d8f9807fe0ad763b7c0e317338db90711f0eb` |
+| Part2 | `c_01M906RX20D1GW1CY5QPC9F1XV` | `preflight_failed` on changed sketch geometry and relations. No approval or act ran. | `3e03aecb83fd83aedb36f13a706c67205c611be867d8646f90d80c5abf28dc49` |
+| Part3 | `c_01M906RXYR2PVVQ1HCXPV34YKT` | Closed and verified after its own tray approval | `d65baca1f63115c0480c65b8adf995cf86593a68a0ab87799a1ccd0e2ee8c99f` |
+
+Each cleanup response matched its replay, and the Close approvals matched the durable plans. The final inventory contained only Part2 with the same reference and stamp, dirty and untitled. Health showed no sketch edit, rollback, rebuild requirement, or document problems. Teardown exited zero with owned processes gone, the private CAD slot empty before and after, and the input desktop still `Default`. The save-set direct and owner receipts each have SHA-256 `2fe58149fb631b869bfcf4f4c19f629be7cff656a9cf2bc8b3b7d652ec928059`. The durable progress and terminal ledger digests are `ffe5bdf0e93e8ae5461b127695bd386428b078e09616462d45f463bfb6a72197` and `9703b458a1f92912eea0767cc3eb0d218eda72c579c106f35d169b32e5e0101b`.
+
 ## Initial 2024 SP5 run with ordinary compute budgets
 
 The first integrated `set_spline_parts` attempt ran SW-Agent `951dec1` on SolidWorks 2024 SP5 (`32.5.0`), attached to the pinned private process generation. The service independently verified all three originations. The `first-native-save-set` preflight recorded one exact content digest per member and body counts of 0, 1, and 1. A single real tray review armed and approved the three ordered destinations with overwrite disabled. The pending plan, approval, and terminal worker result agree on change `c_01M902GDJHDR1W9GKGMV6PWCD1` and plan hash `b3fa2b5f4ea8bfde1263db5239661ca2c9101edfc672db793e64c937c33048ff`.
