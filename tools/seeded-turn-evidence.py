@@ -32,7 +32,7 @@ POPULATION_BOUNDARIES = (
 POPULATION_PREPARE = "preparePopulatedSeededAssembly"
 
 
-def plan_turn_budget(*population_progress):
+def plan_turn_budget(*population_progress, rebuild_only=False):
     require(population_progress, "The qualified population has no protected-read timing receipt.")
     samples = []
     for progress in population_progress:
@@ -48,12 +48,13 @@ def plan_turn_budget(*population_progress):
                 sum(timings.values()) <= elapsed,
                 "The qualified population has incomplete or malformed protected-read timings; rerun the populated cohort.")
         samples.extend(timings.values())
-    boundaries = 2 * len(MUTATIONS) + 2
+    boundaries = 3 if rebuild_only else 2 * len(MUTATIONS) + 2
     # Allow extra Exact evidence and native graph/mutation time over the slowest complete boundary.
     seconds = max(120, math.ceil(max(samples) * boundaries * 1.5 / 1000) + 60)
     require(seconds <= min(TURN_MAX_SECONDS, DEBUG_TEST_JOB_CEILING_SECONDS),
             "The measured protected reads do not fit the bounded diagnostic turn window.")
-    return {"turnSeconds": seconds, "wholeCohortSeconds": TURN_COHORT_SECONDS,
+    cohort = TURN_COHORT_SECONDS - (TURN_MAX_SECONDS - seconds) if rebuild_only else TURN_COHORT_SECONDS
+    return {"turnSeconds": seconds, "wholeCohortSeconds": cohort,
             "protectedBoundaries": boundaries, "maxMeasuredBoundaryMs": max(samples)}
 
 
@@ -125,6 +126,160 @@ def raw_bits(row, with_numbers=False):
                 require(saved == ("NaN" if math.isnan(number) else "Infinity" if number > 0 else "-Infinity"),
                         "Non-finite endpoint differs from native bits.")
     return value
+
+
+def validate_rebuild_study(journal, *, instance, revision, pid, ticks, qualification, prepared, measurement):
+    data = Path(journal).read_bytes()
+    require(len(data) <= 128 * 1024 * 1024 and data.endswith(b"\n"), "Incomplete or oversized study journal.")
+    records = [json.loads(line, parse_int=lambda token: -0.0 if token == "-0" else int(token)) for line in data.splitlines()]
+    require(records and records[0] == {"kind": "opened", "data": {
+        "revision": revision, "instance": instance, "parent": prepared["assembly"],
+        "qualifiedPopulationSha256": qualification, "cadPid": pid, "cadStartTicks": str(ticks),
+    }}, "The study belongs to another generation or qualification.")
+    disposition = measurement.get("rebuildStudyDisposition")
+    require(disposition in {"no-change", "observed-drift"} and measurement.get("verified") is False and
+            records[-1]["kind"] == "terminal" and
+            records[-1]["data"]["disposition"] == "rebuild-study-" + disposition,
+            "The study has no matching terminal disposition.")
+    boundary = "fullDepthRebuildOnly"
+    phases = ("baseline", boundary + "Before", boundary)
+    expected = prepared["population"]["partMeasurements"]["beforePublicEdit"]
+    inventory = {row["path"]: row["live"] for row in prepared["scratch"]}
+    require({leaf(path) for path in expected} == GEARS and set(expected) == set(inventory) - {prepared["assembly"]},
+            "Wrong study input inventory.")
+    events = [(row["kind"], row["data"]) for row in records[1:-1]]
+    cursor = 0
+    durable_parts = {}
+    durable_ranges = {}
+    drift = []
+    before_graph = after_graph = None
+    final_inventory = None
+    native_steps = []
+    study = False
+    status = None
+    for kind, item in events:
+        if kind == "study":
+            require(not study and cursor == 0 and item == {"arm": "direct-full-depth-rebuild", "schema": 1},
+                    "Unexpected rebuild study arm or schema.")
+            study = True
+        elif kind == "status":
+            status = item
+        elif kind in {"range", "part", "partBoundary", "partBoundaryFailed"}:
+            require(study and cursor < 3 and item["boundary"] == phases[cursor], "Out-of-order study Exact/raw evidence.")
+            require((cursor < 2 and not native_steps) or (cursor == 2 and native_steps == ["pending", "call", "returned"]),
+                    "Protected evidence was sampled on the wrong side of the native rebuild.")
+            if kind == "range":
+                part_path = item["path"]
+                require(part_path in expected and part_path not in durable_parts and
+                        item["document"] == expected[part_path]["document"] and
+                        item["configuration"] == expected[part_path]["configuration"],
+                        "A native endpoint lost its part identity.")
+                durable_ranges.setdefault(part_path, []).append((raw_key(item["range"]), raw_bits(item["range"])))
+            elif kind == "part":
+                part_path = item["path"]
+                require(part_path in expected and part_path not in durable_parts, "Duplicate or foreign part sample.")
+                durable_parts[part_path] = item["part"]
+            elif kind == "partBoundaryFailed":
+                require(cursor == 2 and disposition == "observed-drift" and item["error"] ==
+                        "Native raw range drift was observed at 'fullDepthRebuildOnly'.",
+                        "Exact sampling failed without a completed raw drift observation.")
+            else:
+                require(item["rows"] == durable_parts and set(durable_parts) == set(expected),
+                        "The sampled phase does not contain all exact protected inputs.")
+                for path, row in durable_parts.items():
+                    prior = expected[path]
+                    digest = sha256(row["exactContent"].encode()).hexdigest()
+                    before = {raw_key(raw): raw_bits(raw) for raw in prior["rawRanges"]}
+                    observed = [(raw_key(raw), raw_bits(raw, with_numbers=True)) for raw in row["rawRanges"]]
+                    after = dict(observed)
+                    require(not row.get("exactReadError") and row["document"] == prior["document"] and
+                            row["configuration"] == prior["configuration"] and digest == row["exactContentSha256"].lower() and
+                            len(after) == len(observed) and observed == durable_ranges.get(path, []) and
+                            tuple(after) == tuple(before) and row["rawRangeInventoryMatches"] is True and
+                            (leaf(path) == "Layout.sldprt" or before),
+                            "The paired raw range inventory or Exact record is incomplete.")
+                    changes = {key for key in before if before[key] != after[key]}
+                    require(row["exactContentMatches"] is (digest == prior["exactContentSha256"].lower()),
+                            "Recorded Exact flag disagrees with the protected content.")
+                    detailed = row.get("rawRangeDifferences", [])
+                    require(len(detailed) == len(changes) and {raw_key(pair["before"]) for pair in detailed} == changes,
+                            "The native drift witness is missing or inconsistent.")
+                    for pair in detailed:
+                        key = raw_key(pair["before"])
+                        require(raw_key(pair["after"]) == key and raw_bits(pair["before"]) == before[key] and
+                                raw_bits(pair["after"]) == after[key], "Drift witness differs from the paired raw samples.")
+                        drift.append({"path": path, **pair})
+                    if cursor < 2 or disposition == "no-change":
+                        require(not changes and row["exactContentMatches"], "Unexpected pre-call or no-change Exact/raw result.")
+                cursor += 1
+                durable_parts.clear()
+                durable_ranges.clear()
+        elif kind == "assembly":
+            if item["boundary"] == "baseline":
+                require(before_graph is None and cursor == 1, "Unexpected baseline assembly graph.")
+                before_graph = item["graph"]
+            else:
+                require(disposition == "no-change" and item["boundary"] == boundary and after_graph is None and cursor == 3,
+                        "Unexpected post-rebuild assembly graph.")
+                after_graph = item["graph"]
+        elif kind == "timingReserve":
+            require(item["boundary"] == boundary and cursor == 2 and not native_steps and item["observationsLeft"] == 1 and
+                    all(type(item[key]) in (int, float) and math.isfinite(item[key]) for key in
+                        ("remainingMs", "minimumMs", "slowestObservationMs")) and
+                    item["slowestObservationMs"] >= 0 and
+                    math.isclose(item["minimumMs"], max(1000, 1.5 * item["slowestObservationMs"]) + 15000, abs_tol=0.001) and
+                    item["minimumMs"] <= item["remainingMs"] <= 1000 * TURN_MAX_SECONDS,
+                    "The rebuild was not covered by the bounded observation time.")
+            native_steps.append("reserved")
+        elif kind in {"mutationPending", "rebuildCall", "mutationReturned"}:
+            require(cursor == 2 and item["boundary"] == boundary and before_graph is not None,
+                    "Unexpected native mutation in rebuild-only study.")
+            if kind == "mutationPending":
+                require(native_steps == ["reserved"], "The sole native rebuild did not have one reservation.")
+                native_steps[:] = ["pending"]
+            elif kind == "rebuildCall":
+                require(native_steps == ["pending"] and item["topOnly"] is False and item["returned"] is True and
+                        type(item["elapsedMs"]) in (float, int) and math.isfinite(item["elapsedMs"]) and item["elapsedMs"] >= 0,
+                        "The native call did not verify as exactly one successful full-depth rebuild.")
+                native_steps.append("call")
+            else:
+                require(native_steps == ["pending", "call"], "Unverified native call return.")
+                native_steps.append("returned")
+        elif kind == "finalNativeInventory":
+            require(cursor == 3 and after_graph is not None and final_inventory is None, "Invalid final native inventory.")
+            final_inventory = item
+        else:
+            raise ValueError(f"Unexpected record in the rebuild-only study: {kind}.")
+
+    require(cursor == 3 and native_steps == ["pending", "call", "returned"] and before_graph is not None and
+            portable_graph(graph_view(before_graph)) == portable_graph(prepared["population"]) and
+            status is not None and all(status.get(key) == measurement.get(key) for key in
+                                      ("rebuildStudyDisposition", "preserveLiveForOperator", "observedRawRangeDrift", "diskVerified")) and
+            status.get("verified") is False and status["qualifiedPopulationSha256"] == qualification,
+            "Study records do not bind a complete measured call and baseline.")
+    terminal = records[-1]["data"]
+    retain = measurement.get("preserveLiveForOperator")
+    if disposition == "observed-drift":
+        require(drift and retain is True and status["observedRawRangeDrift"] is True and not status.get("diskVerified") and
+                terminal["failedStage"] == boundary and after_graph is None and final_inventory is None,
+                "Raw drift was not immediately retained or is unsupported by paired evidence.")
+    else:
+        require(not drift and status["diskVerified"] is True and after_graph is not None and final_inventory is not None and
+                terminal["qualifiedPopulationSha256"] == qualification and terminal["preserveLiveForOperator"] is retain,
+                "Missing no-change graph, disk or disposition evidence.")
+        def without_save_flags(snapshot):
+            return {**snapshot, "components": [dict(row, documentDirty=None) for row in snapshot["components"]]}
+        require(without_save_flags(before_graph) == without_save_flags(after_graph),
+                "The rebuild changed native assembly structure, dependencies or poses.")
+        actual = {row["path"]: row for row in final_inventory}
+        require(len(actual) == len(final_inventory) == 4 and set(actual) == set(inventory) and
+                all(all(row[key] == inventory[path][key] for key in ("document", "configuration", "visible", "readOnly")) and
+                    row["active"] is (path == prepared["assembly"]) and type(row["dirty"]) is bool
+                    for path, row in actual.items()) and retain is any(row["dirty"] for row in actual.values()),
+                "Final dirty/scratch inventory differs from the study disposition.")
+    return {"verified": True, "disposition": disposition, "sha256": sha256(data).hexdigest().upper(),
+            "nativeRebuildElapsedMs": next(item["elapsedMs"] for kind, item in events if kind == "rebuildCall"),
+            "pairedBoundaries": list(phases), "rawDifferences": drift, "nativeFinalInventory": final_inventory}
 
 
 def validate_journal(journal, *, instance, revision, pid, ticks, qualification, prepared, parent_dirty):
@@ -313,9 +468,10 @@ def collect_partial(journal, *, instance, revision, pid, ticks, qualification, p
 
 if __name__ == "__main__":
     import sys
-    if len(sys.argv) == 3 and sys.argv[1] == "--plan-budget":
+    if len(sys.argv) == 3 and sys.argv[1] in {"--plan-budget", "--plan-rebuild-budget"}:
         with Path(sys.argv[2]).open(encoding="utf-8-sig") as proof:
-            print(json.dumps(plan_turn_budget(json.load(proof).get("populationProgress"))))
+            print(json.dumps(plan_turn_budget(json.load(proof).get("populationProgress"),
+                                              rebuild_only=sys.argv[1] == "--plan-rebuild-budget")))
         sys.exit(0)
     journal, instance, revision, pid, ticks, qualification, parent = sys.argv[1:]
     print(json.dumps(collect_partial(journal, instance=instance, revision=revision, pid=int(pid),

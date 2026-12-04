@@ -14,6 +14,7 @@ namespace SwAgent.Host.Jobs;
 internal sealed partial class SeededAssemblyFixture
 {
     internal const string TurnAction = "measurePopulatedSeededTurn";
+    internal const string RebuildStudyAction = "measurePopulatedSeededRebuild";
     internal const int MaxTurnComputeMs = 1_200_000;
     private const int TurnObservationCount = 24;
     private const double TurnTolerance = 1e-7;
@@ -108,18 +109,18 @@ internal sealed partial class SeededAssemblyFixture
     }
 
     private static JsonObject Turn(ISldWorks app, Authority authority, Func<bool> holding,
-        Func<TimeSpan> remaining, CancellationToken cancel)
+        Func<TimeSpan> remaining, bool rebuildOnly, CancellationToken cancel)
     {
         if (_prepared is not { } fixture || fixture._authority != authority ||
             fixture._populatedParts is null || fixture._population?["cleanReopenVerified"]?.GetValue<bool>() != true ||
             fixture._population?["publishedObservationReopenVerified"]?.GetValue<bool>() != true ||
             fixture._turnStarted)
             throw new IOException("The diagnostic requires the exact clean populated cohort and is single-use.");
-        var qualification = fixture.RequirePriorPopulation();
-        return fixture.MeasureTurn(app, qualification, holding, remaining, cancel);
+        var qualification = fixture.RequirePriorPopulation(rebuildOnly);
+        return fixture.MeasureTurn(app, qualification, holding, remaining, rebuildOnly, cancel);
     }
 
-    private string RequirePriorPopulation()
+    private string RequirePriorPopulation(bool rebuildOnly)
     {
         var path = Path.Combine(Path.GetDirectoryName(_scratch!.Path)!, _authority.Instance, "evidence");
         using var evidence = OutputDirectory.Pin(path, FileObjectIdentity.ReadDirectory(path));
@@ -128,6 +129,7 @@ internal sealed partial class SeededAssemblyFixture
         var launcherProof = ReadPinnedJson(launcher, Path.Combine(path, "launcher.json"));
         var priorProof = ReadPinnedJson(prior, Path.Combine(path, "qualified-population.json"));
         if (launcherProof["seededTurn"]?.GetValue<bool>() != true ||
+            (launcherProof["rebuildOnlyStudy"]?.GetValue<bool>() == true) != rebuildOnly ||
             launcherProof["runnerMayOpenNativeDocuments"]?.GetValue<bool>() != true ||
             launcherProof["instance"]?.GetValue<string>() != _authority.Instance ||
             launcherProof["cad"]?["pid"]?.GetValue<int>() != _authority.Generation.Pid ||
@@ -176,7 +178,7 @@ internal sealed partial class SeededAssemblyFixture
     }
 
     private JsonObject MeasureTurn(ISldWorks app, string qualification, Func<bool> holding,
-        Func<TimeSpan> remaining, CancellationToken cancel)
+        Func<TimeSpan> remaining, bool rebuildOnly, CancellationToken cancel)
     {
         var parent = _copies[0];
         var output = _scratch!;
@@ -195,6 +197,7 @@ internal sealed partial class SeededAssemblyFixture
         FileStream? journal = null;
         var slowestObservation = TimeSpan.Zero;
         var observedBoundaries = 0;
+        var observationCount = rebuildOnly ? 3 : TurnObservationCount;
         try
         {
             RequireActive();
@@ -220,6 +223,7 @@ internal sealed partial class SeededAssemblyFixture
                 _turnBackups[source.Fingerprint.Identity].State,
             }), JsonSerializerOptions.Web);
             Persist();
+            if (rebuildOnly) Log("study", new { arm = "direct-full-depth-rebuild", schema = 1 });
             stage = "baseline";
             var model = reads.Keep(app.GetOpenDocumentByName(parent.Path) as ModelDoc2)
                 ?? throw new IOException("The exact populated assembly is unavailable.");
@@ -231,6 +235,11 @@ internal sealed partial class SeededAssemblyFixture
                 _revision, cancel);
             if (baseline.Configurations is not [var configuration] || configuration != baseline.Configuration)
                 throw new IOException("The diagnostic requires exactly one parent configuration.");
+            if (rebuildOnly)
+            {
+                MeasureRebuildOnly(model, baseline);
+                return Summary();
+            }
             var pinion = Gear(baseline, "P.sldprt");
             var wheel = Gear(baseline, "W.sldprt");
             var layout = Gear(baseline, "Layout.sldprt");
@@ -361,38 +370,77 @@ internal sealed partial class SeededAssemblyFixture
             Observe("fullDepthFinal");
             VerifyDiskObservation();
             RequireActive();
-            var nativeInventory = _copies.Select(copy =>
-            {
-                var document = reads.Keep(app.GetOpenDocumentByName(copy.Path) as ModelDoc2);
-                if (document is null || _ui.Identify(document) != copy.Live!.Document)
-                    throw new IOException("The final native inventory did not bind the same scratch document.");
-                var config = reads.Keep(document.GetActiveConfiguration() as Configuration);
-                if (config is null || config.Name != copy.Live.Configuration || document.Visible != copy.Live.Visible ||
-                    document.IsOpenedReadOnly() != copy.Live.ReadOnly || (copy != parent && document.GetSaveFlag()))
-                    throw new IOException("The final native inventory differs from the exact restored scratch family.");
-                return new
-                {
-                    copy.Path, copy.Live.Document, configuration = config.Name,
-                    visible = document.Visible, readOnly = document.IsOpenedReadOnly(), dirty = document.GetSaveFlag(),
-                    active = _ui.Active(app) == copy.Live.Document,
-                };
-            }).ToArray();
-            RequireActive();
-            Log("finalNativeInventory", nativeInventory);
+            var nativeInventory = FinalInventory(requireCleanChildren: true);
             var parentDirty = model.GetSaveFlag();
-            if (!parentDirty)
-            {
-                parent.Live = Sample(model);
-                _session = ClosedStepAct.CaptureSession(app, _ui, cancel);
-            }
+            if (!parentDirty) RefreshCleanSession(model);
             receipt["verified"] = true;
             receipt["diskVerified"] = true;
             receipt["parentDirty"] = parentDirty;
             receipt["preserveLiveForOperator"] = parentDirty;
             Persist();
             Log("terminal", new { disposition = parentDirty ? "restored-dirty-parent" : "restored-clean-parent",
-                qualifiedPopulationSha256 = qualification, parentDirty, nativeInventoryCount = nativeInventory.Length });
+                qualifiedPopulationSha256 = qualification, parentDirty, nativeInventoryCount = nativeInventory.Count });
             _turnVerified = !parentDirty;
+
+            JsonArray FinalInventory(bool requireCleanChildren)
+            {
+                RequireActive();
+                var rows = _copies.Select(copy =>
+                {
+                    var document = reads.Keep(app.GetOpenDocumentByName(copy.Path) as ModelDoc2);
+                    if (document is null || _ui.Identify(document) != copy.Live!.Document)
+                        throw new IOException("The final native inventory did not bind the same scratch document.");
+                    var config = reads.Keep(document.GetActiveConfiguration() as Configuration);
+                    if (config is null || config.Name != copy.Live.Configuration || document.Visible != copy.Live.Visible ||
+                        document.IsOpenedReadOnly() != copy.Live.ReadOnly || (requireCleanChildren && copy != parent && document.GetSaveFlag()))
+                        throw new IOException("The final native inventory differs from the exact restored scratch family.");
+                    return new
+                    {
+                        copy.Path, copy.Live.Document, configuration = config.Name,
+                        visible = document.Visible, readOnly = document.IsOpenedReadOnly(), dirty = document.GetSaveFlag(),
+                        active = _ui.Active(app) == copy.Live.Document,
+                    };
+                }).ToArray();
+                RequireActive();
+                Log("finalNativeInventory", rows);
+                return (JsonArray)JsonSerializer.SerializeToNode(rows, JsonSerializerOptions.Web)!;
+            }
+
+            void RefreshCleanSession(ModelDoc2 document)
+            {
+                parent.Live = Sample(document);
+                _session = ClosedStepAct.CaptureSession(app, _ui, cancel);
+            }
+
+            void MeasureRebuildOnly(ModelDoc2 document, AgentAssemblySnapshot before)
+            {
+                const string boundary = "fullDepthRebuildOnly";
+                RecordGraph("baseline", before);
+                Native(boundary, () =>
+                {
+                    RequireNativeMutation();
+                    var started = Stopwatch.GetTimestamp();
+                    var returned = document.ForceRebuild3(false);
+                    Log("rebuildCall", new { boundary, topOnly = false, returned, elapsedMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds });
+                    if (!returned)
+                        throw new IOException("SolidWorks did not verify the standalone recursive rebuild.");
+                }, requireCleanParts: false);
+                var after = AgentAssemblySnapshot.Read(document, cancel);
+                RecordGraph(boundary, after);
+                if (!before.Compare(document, after, TurnTolerance).IsEmpty)
+                    throw new IOException("The standalone rebuild changed assembly graph or poses.");
+                VerifyDiskObservation();
+                var inventory = FinalInventory(requireCleanChildren: false);
+                var dirty = inventory.Any(row => row!["dirty"]!.GetValue<bool>());
+                if (!dirty) RefreshCleanSession(document);
+                receipt["diskVerified"] = true;
+                receipt["preserveLiveForOperator"] = dirty;
+                receipt["rebuildStudyDisposition"] = "no-change";
+                Persist();
+                Log("terminal", new { disposition = "rebuild-study-no-change",
+                    qualifiedPopulationSha256 = qualification, preserveLiveForOperator = dirty });
+                _turnVerified = !dirty;
+            }
 
             void SetAngle(string boundary, double priorAngle, double angle, double priorPinion, double priorWheel) => Native(boundary, () =>
             {
@@ -669,17 +717,28 @@ internal sealed partial class SeededAssemblyFixture
             receipt["error"] = error.Message;
             if (_turnStarted)
             {
+                var observed = rebuildOnly && stage == "fullDepthRebuildOnly" &&
+                    stages[stage]?["nativeState"]?.GetValue<string>() == "returned" &&
+                    receipt["observedRawRangeDrift"]?.GetValue<bool>() == true;
+                if (rebuildOnly)
+                    receipt["rebuildStudyDisposition"] = observed ? "observed-drift" : "incomplete";
                 Persist();
-                Log("terminal", new { disposition = "retained-unverified", failedStage = stage, error = error.Message });
+                Log("terminal", new { disposition = observed ? "rebuild-study-observed-drift" : "retained-unverified",
+                    failedStage = stage, error = error.Message });
             }
         }
         finally
         {
             journal?.Dispose();
         }
-        var summary = (JsonObject)receipt.DeepClone();
-        summary.Remove("stages");
-        return summary;
+        return Summary();
+
+        JsonObject Summary()
+        {
+            var summary = (JsonObject)receipt.DeepClone();
+            summary.Remove("stages");
+            return summary;
+        }
 
         void RequireActive()
         {
@@ -737,7 +796,7 @@ internal sealed partial class SeededAssemblyFixture
         {
             stage = boundary;
             Observe(boundary + "Before", requireCleanParts);
-            var observationsLeft = TurnObservationCount - observedBoundaries;
+            var observationsLeft = observationCount - observedBoundaries;
             var millisecondsPerObservation = Math.Max(1000, 1.5 * slowestObservation.TotalMilliseconds);
             var minimumRemaining = TimeSpan.FromMilliseconds(observationsLeft * millisecondsPerObservation + 15_000);
             var holdBudget = remaining();
@@ -772,7 +831,7 @@ internal sealed partial class SeededAssemblyFixture
         void RequireMutationTime()
         {
             RequireHold(holding, cancel);
-            var minimumMs = (TurnObservationCount - observedBoundaries) *
+            var minimumMs = (observationCount - observedBoundaries) *
                 Math.Max(1000, 1.5 * slowestObservation.TotalMilliseconds) + 15_000;
             if (remaining().TotalMilliseconds < minimumMs)
             {

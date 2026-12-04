@@ -48,13 +48,15 @@ def main():
     parser.add_argument("--revision", choices=("32.5.0", "34.0.0"), required=True)
     parser.add_argument("--evidence", type=Path, required=True)
     parser.add_argument("--qualified-population", type=Path)
+    parser.add_argument("--rebuild-only-study", action="store_true")
     parser.add_argument("--disposable", action="store_true", required=True)
     args = parser.parse_args()
     qualification = turn_qualification_path(args)
     if qualification is not None:
         require(qualification.is_file() and str(qualification.resolve(strict=True)) == str(qualification),
                 "The sealed prior populated receipt must be the canonical private file.")
-        scope = "Debug-only native seeded 20/60 turn diagnostic"
+        scope = ("Debug-only standalone full-depth rebuild study" if args.rebuild_only_study else
+                 "Debug-only native seeded 20/60 turn diagnostic")
     elif args.instance.startswith("e3populatedasm"):
         scope = "saved populated assembly with resolved 20/60 parts and five mates"
     elif args.instance.startswith("e3seededassembly"):
@@ -66,7 +68,8 @@ def main():
               "runner": {"executable": sys.executable, "localAppData": os.environ.get("LOCALAPPDATA")}}
     with args.evidence.open("x", encoding="utf-8") as output:
         try:
-            report["passed"] = qualify(args, report)
+            outcome = qualify(args, report)
+            report["passed"] = outcome and not args.rebuild_only_study
         except Exception as error:
             report["failure"] = str(error)
             report["scratchAuthorityEscaped"] = (
@@ -78,7 +81,7 @@ def main():
             output.write("\n")
             output.flush()
             os.fsync(output.fileno())
-    return 0 if report["passed"] else 1
+    return 0 if report["passed"] or report.get("rebuildStudyJournal", {}).get("verified") is True else 1
 
 
 def process_proof(bridge_pid, cad_pid, evidence=None, expected=None):
@@ -239,7 +242,7 @@ def utc_ticks(value):
 
 def turn_qualification_path(args):
     if re.fullmatch(r"e3seededturn[a-f0-9]{14}", args.instance) is None:
-        require(args.qualified_population is None, "Qualified population evidence is accepted only in the seeded turn cohort.")
+        require(args.qualified_population is None and not getattr(args, "rebuild_only_study", False), "Qualified population evidence is accepted only in the seeded turn cohort.")
         return None
     private_evidence = Path(r"C:\SwAgentSpikes") / args.instance / "evidence"
     qualification = private_evidence / "qualified-population.json"
@@ -263,6 +266,8 @@ def seeded_expectations(args, bridge_pid, shim_pid):
     qualification = turn_qualification_path(args)
     if qualification is not None:
         runner_argv.extend(("--qualified-population", str(qualification)))
+    if getattr(args, "rebuild_only_study", False):
+        runner_argv.append("--rebuild-only-study")
     return {
         "shimPid": shim_pid,
         "roles": {
@@ -417,7 +422,8 @@ def qualify(args, report):
                 args_for_job["lease"] = lease
             compute_seconds = fixture_compute_seconds(action, turn=turn_mode, turn_seconds=turn_seconds)
             reply_grace = 20
-            if turn_mode and action in ("measurePopulatedSeededTurn", "observeSeededAssemblyFrame"):
+            if turn_mode and action in ("measurePopulatedSeededTurn", "measurePopulatedSeededRebuild",
+                                        "observeSeededAssemblyFrame"):
                 reply_grace += TURN_EVIDENCE["TURN_OBSERVER_GRACE_SECONDS"]
             result = normalize(tool("test_job", what="phaseEFixture", timeoutSeconds=compute_seconds,
                                     deadline=monotonic() + compute_seconds + reply_grace, args=args_for_job), root)
@@ -473,7 +479,7 @@ def qualify(args, report):
         initial = report["inventoryBefore"] = tool("sw_query", code="OpenDocuments().ToArray()")
         require(initial.get("ok") and initial.get("value") == [], "The private generation must start empty.")
 
-        def verify_empty_final_generation(retained=None):
+        def verify_empty_final_generation(retained=None, dirty_paths=None):
             final = report["inventoryAfter"] = tool("sw_query", code="OpenDocuments().ToArray()")
             end_status = report["statusAfter"] = tool("sw_status", detail="full")
             sample_generation("processProofAfter")
@@ -489,8 +495,10 @@ def qualify(args, report):
             parent = retained["assembly"]
             expected = {entry["path"]: entry["live"] for entry in retained["scratch"]}
             observed = final["value"]
+            if dirty_paths is None:
+                dirty_paths = {parent}
             require(len(observed) == len(expected) and {row["Path"] for row in observed} == set(expected) and
-                    all(row["Dirty"] is (row["Path"] == parent) and
+                    all(row["Dirty"] is (row["Path"] in dirty_paths) and
                         row["IsActive"] is (row["Path"] == parent) and
                         row["Visible"] is expected[row["Path"]]["visible"] and
                         row["ActiveConfiguration"] == expected[row["Path"]]["configuration"]
@@ -568,7 +576,7 @@ def verify_qualified_population(args, current):
 
 def fixture_compute_seconds(action, *, turn=False, turn_seconds=None):
     if turn:
-        if action == "measurePopulatedSeededTurn":
+        if action in ("measurePopulatedSeededTurn", "measurePopulatedSeededRebuild"):
             require(type(turn_seconds) is int and 120 <= turn_seconds <= TURN_EVIDENCE["TURN_MAX_SECONDS"],
                     "The turn job requires a bounded qualified timing plan.")
             return turn_seconds
@@ -728,7 +736,7 @@ def qualify_seeded(args, report, tool, fixture, verify_staged_generation, verify
                 prior_progress = verify_qualified_population(args, prepared)
                 try:
                     budget = report["turnBudget"] = TURN_EVIDENCE["plan_turn_budget"](
-                        prior_progress, report.get("populationProgress"))
+                        prior_progress, report.get("populationProgress"), rebuild_only=args.rebuild_only_study)
                 except ValueError:
                     report["turnTimingAdmission"] = "refused-before-dispatch"
                     raise
@@ -736,7 +744,24 @@ def qualify_seeded(args, report, tool, fixture, verify_staged_generation, verify
                 qualification = sha256(args.qualified_population.read_bytes()).hexdigest().upper()
                 verify_staged_generation("turn")
                 turn_attempted = True
-                measurement = fixture("measurePopulatedSeededTurn", turn_seconds=budget["turnSeconds"])
+                action = ("measurePopulatedSeededRebuild" if args.rebuild_only_study else "measurePopulatedSeededTurn")
+                measurement = fixture(action, turn_seconds=budget["turnSeconds"])
+                if args.rebuild_only_study:
+                    require(measurement.get("verified") is False and
+                            measurement.get("receiptPath") == str(root / "seeded-turn.ndjson") and
+                            measurement.get("qualifiedPopulationSha256") == qualification,
+                            "The rebuild observation does not bind the exact scratch cohort.")
+                    report["rebuildStudyJournal"] = TURN_EVIDENCE["validate_rebuild_study"](
+                        root / "seeded-turn.ndjson", instance=args.instance, revision=args.revision,
+                        pid=args.pid, ticks=args.ticks, qualification=qualification, prepared=prepared,
+                        measurement=measurement)
+                    if (measurement.get("preserveLiveForOperator") is True and
+                            measurement.get("rebuildStudyDisposition") == "no-change"):
+                        verify_empty_final_generation(retained=prepared, dirty_paths={
+                            row["path"] for row in report["rebuildStudyJournal"]["nativeFinalInventory"] if row["dirty"]
+                        })
+                    turn_attempted = False
+                    return True
                 require(measurement.get("verified") is True and
                         measurement.get("turnAndRestorationVerified") is True and
                         measurement.get("diskVerified") is True, measurement)

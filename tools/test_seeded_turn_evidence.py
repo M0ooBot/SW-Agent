@@ -102,6 +102,86 @@ class TurnEvidenceTests(unittest.TestCase):
             path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
             return VERIFY["validate_journal"](path, **settings)
 
+    def study(self, *, drift=False, dirty=False):
+        rows, settings = fixture(dirty)
+        settings.pop("parent_dirty")
+        native_stage = "fullDepthRebuildOnly"
+        def event(kind, data):
+            return {"kind": kind, "data": data}
+        def sample(source, target):
+            return [dict(row, data=dict(row["data"], boundary=target)) for row in deepcopy(rows)
+                    if isinstance(row["data"], dict) and row["data"].get("boundary") == source and
+                    row["kind"] in {"range", "part", "partBoundary", "assembly"}]
+        observed = sample("fullDepthFinal", native_stage)
+        if drift:
+            with_p = next(row for row in observed if row["kind"] == "part" and row["data"]["path"].endswith("P.sldprt"))
+            path = with_p["data"]["path"]
+            raw = with_p["data"]["part"]["rawRanges"][0]
+            prior = {key: value for key, value in raw.items() if key not in {"start", "end"}}
+            after = dict(prior, endBits="4000000000000000")
+            raw.update(after, end=2)
+            part = with_p["data"]["part"]
+            part.update(rawRangeDifferences=[{"before": prior, "after": after}], exactContent="changed",
+                        exactContentSha256=sha256(b"changed").hexdigest(), exactContentMatches=False)
+            next(row for row in observed if row["kind"] == "range" and row["data"]["path"] == path)["data"]["range"] = after
+            observed[-1]["data"]["rows"][path] = part
+            observed.insert(-1, event("partBoundaryFailed", {"boundary": native_stage,
+                "error": "Native raw range drift was observed at 'fullDepthRebuildOnly'."}))
+        measurement = {"verified": False, "preserveLiveForOperator": drift or dirty,
+                       "rebuildStudyDisposition": "observed-drift" if drift else "no-change"}
+        if drift:
+            measurement["observedRawRangeDrift"] = True
+            terminal = event("terminal", {"disposition": "rebuild-study-observed-drift", "failedStage": native_stage})
+        else:
+            measurement["diskVerified"] = True
+            observed += sample("baseline", native_stage)[-1:]
+            observed += [next(row for row in rows if row["kind"] == "finalNativeInventory")]
+            terminal = event("terminal", {"disposition": "rebuild-study-no-change",
+                "qualifiedPopulationSha256": settings["qualification"], "preserveLiveForOperator": dirty})
+        settings["measurement"] = measurement
+        return [rows[0], event("study", {"arm": "direct-full-depth-rebuild", "schema": 1}),
+                *sample("baseline", "baseline"), *sample("ordinaryRebuildBefore", native_stage + "Before"),
+                event("timingReserve", {"boundary": native_stage, "observationsLeft": 1, "remainingMs": 60000,
+                                        "minimumMs": 16000, "slowestObservationMs": 400}),
+                event("mutationPending", {"boundary": native_stage}),
+                event("rebuildCall", {"boundary": native_stage, "topOnly": False, "returned": True, "elapsedMs": 10}),
+                event("mutationReturned", {"boundary": native_stage}), *observed,
+                event("status", measurement | {"qualifiedPopulationSha256": settings["qualification"]}), terminal], settings
+
+    def verify_study(self, rows, settings):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "seeded-turn.ndjson"
+            path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+            return VERIFY["validate_rebuild_study"](path, **settings)
+
+    def test_direct_rebuild_distinguishes_exact_no_change_and_native_drift(self):
+        for drift, dirty in ((False, False), (False, True), (True, False)):
+            rows, settings = self.study(drift=drift, dirty=dirty)
+            result = self.verify_study(rows, settings)
+            self.assertEqual(result["disposition"], "observed-drift" if drift else "no-change")
+            self.assertEqual(len(result["rawDifferences"]), int(drift))
+            self.assertFalse(settings["measurement"]["verified"])
+
+    def test_direct_rebuild_refuses_other_calls_missing_pairs_and_identity_drift(self):
+        for kind, tamper in (
+            ("rebuildCall", {"topOnly": True}), ("rebuildCall", {"returned": False}), ("opened", {"cadPid": 5}),
+            ("study", {"schema": 2}), ("timingReserve", {"observationsLeft": 2}), ("part", None),
+            ("mutationReturned", None),
+        ):
+            with self.subTest(kind=kind, tamper=tamper), self.assertRaises(ValueError):
+                rows, settings = self.study(drift=True)
+                target = next(row for row in reversed(rows) if row["kind"] == kind)
+                if tamper is None:
+                    rows.remove(target)
+                else:
+                    target["data"].update(tamper)
+                self.verify_study(rows, settings)
+
+    def test_direct_rebuild_budget_counts_only_three_protected_boundaries(self):
+        plan = VERIFY["plan_turn_budget"](self.timings([29_586] + [1000] * 7), rebuild_only=True)
+        self.assertEqual(plan["protectedBoundaries"], 3)
+        self.assertEqual(plan["turnSeconds"], 194)
+
     def test_clean_and_retained_dirty_parent_are_distinct(self):
         for dirty in (False, True):
             with self.subTest(dirty=dirty):

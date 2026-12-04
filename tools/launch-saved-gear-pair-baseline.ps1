@@ -9,6 +9,7 @@ param(
     [switch]$SeededAssembly,
     [switch]$PopulatedAssembly,
     [switch]$SeededTurn,
+    [switch]$RebuildOnlyStudy,
     [string]$QualifiedPopulationEvidence
 )
 Set-StrictMode -Version Latest
@@ -141,6 +142,7 @@ foreach ($leaf in 'SwAgent.Bridge.exe','SwAgent.Shim.exe','SwAgent.Win32.dll','S
 }
 
 Require (@($SeededAssembly, $PopulatedAssembly, $SeededTurn).Where({ $_.IsPresent }).Count -le 1) 'Select one seeded assembly cohort.'
+Require (!$RebuildOnlyStudy -or ($SeededTurn -and !$ProbeOnly)) 'The rebuild-only study requires a native seeded-turn cohort.'
 $seededCohort = $SeededAssembly -or $PopulatedAssembly -or $SeededTurn
 $prefix = if ($SeededTurn) { 'e3seededturn' }
     elseif ($PopulatedAssembly) { 'e3populatedasm' }
@@ -178,6 +180,7 @@ Require (!$SeededTurn -or $ProbeOnly -or ![string]::IsNullOrWhiteSpace($Qualifie
 . "$tools\saved-pair-readiness.ps1"
 $priorPopulationHash = $null
 $turnTimingPlan = $null
+$studyValidated = $false
 if ($SeededTurn -and !$ProbeOnly) {
     $prior = Canonical $QualifiedPopulationEvidence
     $priorLauncher = Get-Content -LiteralPath "$prior\launcher.json" -Raw | ConvertFrom-Json -AsHashtable
@@ -224,7 +227,8 @@ if ($SeededTurn -and !$ProbeOnly) {
         (Test-SeededRunnerGeneration $baselineProof['processProofAfter'] $priorLauncher $priorDesktopName $priorLauncher['inputBefore'] $priorLauncher['launcherPid']) -and
         (Test-SeededRunnerContinuity $baselineProof['processProofBefore'] $baselineProof['processProofAfter'])) '
         The prior populated runner proof does not bind the completed native launcher generation.'
-    $budgetOutput = & $python -B "$tools\seeded-turn-evidence.py" --plan-budget $priorPopulation.path
+    $budgetAction = if ($RebuildOnlyStudy) { '--plan-rebuild-budget' } else { '--plan-budget' }
+    $budgetOutput = & $python -B "$tools\seeded-turn-evidence.py" $budgetAction $priorPopulation.path
     Require ($LASTEXITCODE -eq 0) 'The prior native timing does not fit the bounded turn diagnostic.'
     $turnTimingPlan = $budgetOutput | ConvertFrom-Json -AsHashtable
     Require ((Test-SavedPairJsonInteger $turnTimingPlan['wholeCohortSeconds']) -and
@@ -252,7 +256,7 @@ $knownEmpty = $false
 $scratchOnlyAuthority = $false
 $runnerReport = Join-Path $evidence 'baseline.json'
 $proof = [ordered]@{
-    passed=$false; instance=$instance; revision=$Revision; qualifiedPopulationSha256=$priorPopulationHash; seededTurn=$SeededTurn.IsPresent; seededAssembly=$SeededAssembly.IsPresent; populatedAssembly=$PopulatedAssembly.IsPresent; launcherPid=$PID; fileVersion=$av.version; cadImageSha256=(Hash $target)
+    passed=$false; instance=$instance; revision=$Revision; qualifiedPopulationSha256=$priorPopulationHash; seededTurn=$SeededTurn.IsPresent; rebuildOnlyStudy=$RebuildOnlyStudy.IsPresent; rebuildStudyVerified=$false; seededAssembly=$SeededAssembly.IsPresent; populatedAssembly=$PopulatedAssembly.IsPresent; launcherPid=$PID; fileVersion=$av.version; cadImageSha256=(Hash $target)
     pythonSha256=(Hash $python); launcherSha256=(Hash $PSCommandPath); inputBefore=$inputBefore; runnerCliExit=$cliExit
     inputAfter=$null; desktop=$desktop.StartupName; cadSlotEmptyBefore=$true; cadSlotEmptyAfter=$false
     turnTimingPlan=$turnTimingPlan; baselineSha256=$null; turnAuthorityRevoked=$false; partialTurnJournal=$null; verifiedTurnRetained=$false; observedRawRangeDrift=$false; runnerRequestedRetention=$false; ownedProcessesGone=$false; cad=$null; bridge=$null; runner=$null; probe=$null; probeOnly=$ProbeOnly.IsPresent
@@ -391,6 +395,7 @@ try {
             '--instance',$instance,'--data-root',$data,'--pid',[string]$proof.cad.pid,'--ticks',$proof.cad.ticks,
             '--revision',$Revision,'--evidence',$runnerReport,'--disposable')
         if ($SeededTurn) { $proof.runnerArgv += @('--qualified-population', $priorPopulation.path) }
+        if ($RebuildOnlyStudy) { $proof.runnerArgv += '--rebuild-only-study' }
         $runnerStart = OwnedStart $python $proof.runnerArgv -BeforeResume {
             param($identity)
             # Keep the empty readiness authority until the suspended runner is
@@ -419,7 +424,8 @@ try {
             ($result['scratchAuthorityEscaped'] -isnot [bool] -or $result['scratchAuthorityEscaped'])
         if ($scratchEscaped) { $scratchOnlyAuthority = $false }
         $proof.observedRawRangeDrift = if ($SeededTurn) {
-            $turnJob = $result['measurePopulatedSeededTurn']
+            $action = if ($RebuildOnlyStudy) { 'measurePopulatedSeededRebuild' } else { 'measurePopulatedSeededTurn' }
+            $turnJob = $result[$action]
             $turnJob -is [System.Collections.IDictionary] -and
                 $turnJob['value'] -is [System.Collections.IDictionary] -and
                 $turnJob['value']['observedRawRangeDrift'] -eq $true
@@ -466,7 +472,10 @@ try {
             throw $proof.runnerFailure
         }
         Require (!$result.Contains('scratchAuthorityEscaped')) 'The runner did not verify scratch-only authority.'
-        Require $generationsVerified 'The runner evidence did not verify both generations and desktops.'
+        $studyDrift = $RebuildOnlyStudy -and $proof.observedRawRangeDrift -and
+            $result['rebuildStudyJournal']['disposition'] -ceq 'observed-drift' -and
+            $result['preserveLiveForOperator'] -eq $true -and !$proof.runnerClosureVerified
+        Require ($generationsVerified -or ($studyDrift -and $proof.processProofBeforeVerified -eq $true)) 'The runner evidence did not verify both generations and desktops.'
         if ($seededCohort) {
             $editPhases = if ($SeededTurn) { @('processProofBeforeEditTurn') }
                 elseif ($PopulatedAssembly) { @('processProofBeforeEditPopulated') }
@@ -480,18 +489,29 @@ try {
             $result['retainedTurnInventoryVerified'] -eq $true -and
             $result['turnDisposition'] -ceq 'verified-motion-and-restoration-retained-dirty-parent' -and
             $result['preserveLiveForOperator'] -eq $true -and $proof.runnerClosureVerified -eq $false
-        if ($SeededTurn) {
+        if ($RebuildOnlyStudy) {
+            $study = $result['rebuildStudyJournal']
+            Require ($study -is [System.Collections.IDictionary] -and $study['verified'] -eq $true -and
+                $study['sha256'] -ceq (Hash "$case-output\seeded-turn.ndjson") -and
+                $study['disposition'] -cin @('no-change','observed-drift') -and
+                $result['passed'] -is [bool] -and !$result['passed'] -and
+                ($knownEmpty -or $studyDrift -or ($result['retainedTurnInventoryVerified'] -eq $true -and
+                    $result['preserveLiveForOperator'] -eq $true -and !$proof.runnerClosureVerified)) -and
+                $proof.runnerExit -eq 0) 'The standalone rebuild study could not independently verify its evidence and disposition.'
+            $proof.rebuildStudyDisposition = $study['disposition']
+        } elseif ($SeededTurn) {
             Require ($result['turnJournal']['verified'] -eq $true -and
                 $result['turnJournal']['sha256'] -ceq (Hash "$case-output\seeded-turn.ndjson")) 'The sealed terminal turn journal did not verify.'
         }
-        Require (($knownEmpty -or $retainedTurn) -and $proof.runnerExit -eq 0 -and
-            $result['passed'] -is [bool] -and $result['passed']) 'Neither clean closure nor the exact retained turn disposition verified.'
+        Require ($RebuildOnlyStudy -or (($knownEmpty -or $retainedTurn) -and $proof.runnerExit -eq 0 -and
+            $result['passed'] -is [bool] -and $result['passed'])) 'Neither clean closure nor the exact retained turn disposition verified.'
         foreach ($file in $sealed) {
             Require ((Hash $file.path) -ceq $file.sha256) "A sealed executable or runner changed: $($file.path)"
         }
         Require ((Hash $target) -ceq $proof.cadImageSha256 -and (Hash $python) -ceq $proof.pythonSha256) 'A bound executable changed.'
         $proof.baselineSha256 = Hash $runnerReport
         $proof.verifiedTurnRetained = $retainedTurn
+        $studyValidated = $RebuildOnlyStudy.IsPresent
     } else {
         $knownEmpty = $true
     }
@@ -552,6 +572,7 @@ try {
             }
         }
         if ($proof.preserveForOperator) {
+            $proof.rebuildStudyVerified = $studyValidated -and !$proof.failure -and $proof.turnAuthorityRevoked
             try {
                 Write-Proof
             } catch {
@@ -599,14 +620,18 @@ try {
         } finally {
             $proof.cleanTeardownVerified = !$proof.teardownErrors.Count -and $knownEmpty -and
                 $proof.ownedProcessesGone -and $proof.cadSlotEmptyAfter -and $proof.inputAfter -ceq $proof.inputBefore
-            $proof.passed = !$proof.failure -and $proof.cleanTeardownVerified
-            if (!$proof.passed -and !$proof.verifiedTurnRetained -and !$proof.failure) { $proof.failure = 'Private teardown did not verify.' }
+            if ($RebuildOnlyStudy) {
+                $proof.rebuildStudyVerified = $studyValidated -and !$proof.failure -and
+                    ($proof.cleanTeardownVerified -or ($proof.preserveForOperator -and $proof.turnAuthorityRevoked))
+            }
+            $proof.passed = !$RebuildOnlyStudy -and !$proof.failure -and $proof.cleanTeardownVerified
+            if (!$proof.passed -and !$proof.verifiedTurnRetained -and !$proof.rebuildStudyVerified -and !$proof.failure) { $proof.failure = 'Private teardown did not verify.' }
             Write-Proof
             foreach ($process in $owned) { $process.Dispose() }
             $desktop.Dispose()
         }
     }
 }
-if ($proof.passed -or $proof.verifiedTurnRetained) { exit 0 }
+if ($proof.passed -or $proof.verifiedTurnRetained -or $proof.rebuildStudyVerified) { exit 0 }
 Write-Warning $proof.failure
 exit 1
