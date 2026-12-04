@@ -28,6 +28,44 @@ function CadProcesses {
 function Identity([Diagnostics.Process]$Process) {
     [ordered]@{pid=$Process.Id; ticks=[string]$Process.StartTime.ToUniversalTime().Ticks; image=$Process.Path}
 }
+function Test-RunnerGeneration($Generation, $Cad, $Bridge, [string]$DesktopName, [string]$InputName) {
+    if ($null -eq $Generation) { return $null }
+    if ($Generation -isnot [System.Collections.IDictionary] -or
+        $Generation['cad'] -isnot [System.Collections.IDictionary] -or
+        $Generation['bridge'] -isnot [System.Collections.IDictionary] -or
+        $Generation['desktop'] -isnot [System.Collections.IDictionary]) { return $false }
+    foreach ($role in 'cad','bridge') {
+        if (!(Test-SavedPairJsonInteger $Generation[$role]['pid']) -or $Generation[$role]['startTicks'] -isnot [string]) {
+            return $false
+        }
+    }
+    $reportedDesktop = $Generation['desktop']
+    foreach ($name in 'cadDesktop','runnerDesktop','inputDesktop') {
+        if ($reportedDesktop[$name] -isnot [string]) { return $false }
+    }
+    return $Generation['cad']['pid'] -eq $Cad.pid -and $Generation['cad']['startTicks'] -ceq $Cad.ticks -and
+        $Generation['bridge']['pid'] -eq $Bridge.pid -and $Generation['bridge']['startTicks'] -ceq $Bridge.ticks -and
+        $reportedDesktop['cadDesktop'] -ceq $DesktopName -and
+        $reportedDesktop['runnerDesktop'] -ceq $DesktopName -and $reportedDesktop['inputDesktop'] -ceq $InputName
+}
+function Test-RunnerContinuity($Before, $After) {
+    foreach ($role in 'cad','bridge','worker') {
+        if ($Before[$role] -isnot [System.Collections.IDictionary] -or $After[$role] -isnot [System.Collections.IDictionary] -or
+            $Before[$role]['image'] -isnot [string] -or $After[$role]['image'] -isnot [string] -or
+            $Before[$role]['image'] -cne $After[$role]['image']) { return $false }
+    }
+    foreach ($name in 'commandLine','cadWindow') {
+        if ($Before[$name] -isnot [string] -or $After[$name] -isnot [string] -or $Before[$name] -cne $After[$name]) {
+            return $false
+        }
+    }
+    return (Test-SavedPairJsonInteger $Before['worker']['pid']) -and (Test-SavedPairJsonInteger $After['worker']['pid']) -and
+        $Before['worker']['pid'] -gt 0 -and $Before['worker']['pid'] -eq $After['worker']['pid'] -and
+        $Before['worker']['startTicks'] -is [string] -and $After['worker']['startTicks'] -is [string] -and
+        $Before['worker']['startTicks'] -ceq $After['worker']['startTicks'] -and
+        (Test-SavedPairJsonInteger $Before['desktop']['cadThread']) -and (Test-SavedPairJsonInteger $After['desktop']['cadThread']) -and
+        $Before['desktop']['cadThread'] -eq $After['desktop']['cadThread']
+}
 
 $package = Canonical $DebugSmokeBin
 $python = Canonical $PythonExe
@@ -92,7 +130,9 @@ $proof = [ordered]@{
     pythonSha256=(Hash $python); launcherSha256=(Hash $PSCommandPath); inputBefore=$inputBefore; runnerCliExit=$cliExit
     inputAfter=$null; desktop=$desktop.StartupName; cadSlotEmptyBefore=$true; cadSlotEmptyAfter=$false
     ownedProcessesGone=$false; cad=$null; bridge=$null; runner=$null; probe=$null; probeOnly=$ProbeOnly.IsPresent
-    bridgeArgv=$null; runnerArgv=$null; runnerExit=$null; failure=$null; uncertainInventory=$false; initialEmptyVerified=$false; preserveForOperator=$false; teardownErrors=@()
+    bridgeArgv=$null; runnerArgv=$null; runnerExit=$null; runnerFailure=$null
+    processProofBeforeVerified=$null; processProofAfterVerified=$null
+    failure=$null; uncertainInventory=$false; initialEmptyVerified=$false; preserveForOperator=$false; teardownErrors=@()
 }
 Write-Output "Saved-pair evidence: $evidence"
 function Write-Proof {
@@ -219,15 +259,29 @@ try {
         MonitorPrivate
         Require (Test-Path -LiteralPath $runnerReport -PathType Leaf) 'The runner produced no evidence.'
         $result = Get-Content -LiteralPath $runnerReport -Raw | ConvertFrom-Json -AsHashtable
-        if ($result['scratchAuthorityEscaped'] -eq $true) { $scratchOnlyAuthority = $false }
-        $after = $result['processProofAfter']
-        Require ($after -and $result['pid'] -eq $proof.cad.pid -and $result['revision'] -ceq $Revision -and
-            $after['cad']['startTicks'] -ceq $proof.cad.ticks -and $after['bridge']['pid'] -eq $proof.bridge.pid -and
-            $after['bridge']['startTicks'] -ceq $proof.bridge.ticks -and
-            $after['desktop']['cadDesktop'] -ceq $desktop.Name -and $after['desktop']['inputDesktop'] -ceq $inputBefore) 'The runner evidence named the wrong generation or desktop.'
-        $knownEmpty = $result['inventoryAfter']['ok'] -eq $true -and $result['inventoryAfter']['value'] -is [array] -and
-            $result['inventoryAfter']['value'].Count -eq 0
-        Require ($knownEmpty -and $proof.runnerExit -eq 0 -and $result['passed'] -eq $true) 'The strict baseline and empty final inventory did not verify.'
+        $scratchEscaped = $result.Contains('scratchAuthorityEscaped') -and
+            ($result['scratchAuthorityEscaped'] -isnot [bool] -or $result['scratchAuthorityEscaped'])
+        if ($scratchEscaped) { $scratchOnlyAuthority = $false }
+        if ($result['failure'] -is [string]) { $proof.runnerFailure = $result['failure'] }
+        $proof.processProofBeforeVerified = Test-RunnerGeneration $result['processProofBefore'] $proof.cad $proof.bridge $desktop.Name $inputBefore
+        $proof.processProofAfterVerified = Test-RunnerGeneration $result['processProofAfter'] $proof.cad $proof.bridge $desktop.Name $inputBefore
+        $generationsVerified = (Test-SavedPairJsonInteger $result['pid']) -and $result['pid'] -eq $proof.cad.pid -and
+            $result['revision'] -is [string] -and $result['revision'] -ceq $Revision -and
+            $proof.processProofBeforeVerified -eq $true -and $proof.processProofAfterVerified -eq $true -and
+            (Test-RunnerContinuity $result['processProofBefore'] $result['processProofAfter'])
+        $inventoryAfter = $result['inventoryAfter']
+        $knownEmpty = !$scratchEscaped -and $generationsVerified -and
+            $inventoryAfter -is [System.Collections.IDictionary] -and
+            $inventoryAfter['ok'] -is [bool] -and $inventoryAfter['ok'] -and
+            $inventoryAfter['value'] -is [array] -and $inventoryAfter['value'].Count -eq 0
+        if ($result.Contains('failure')) {
+            Require (![string]::IsNullOrWhiteSpace($proof.runnerFailure)) 'The runner reported a failure without a diagnostic.'
+            throw $proof.runnerFailure
+        }
+        Require (!$result.Contains('scratchAuthorityEscaped')) 'The runner did not verify scratch-only authority.'
+        Require $generationsVerified 'The runner evidence did not verify both generations and desktops.'
+        Require ($knownEmpty -and $proof.runnerExit -eq 0 -and $result['passed'] -is [bool] -and
+            $result['passed']) 'The strict baseline and empty final inventory did not verify.'
         foreach ($file in $sealed) {
             Require ((Hash $file.path) -ceq $file.sha256) "A sealed executable or runner changed: $($file.path)"
         }
@@ -242,7 +296,10 @@ try {
         if (!$knownEmpty -and (Test-Path -LiteralPath $runnerReport -PathType Leaf)) {
             try {
                 $failureReport = Get-Content -LiteralPath $runnerReport -Raw | ConvertFrom-Json -AsHashtable
-                if ($failureReport['scratchAuthorityEscaped'] -eq $true) { $scratchOnlyAuthority = $false }
+                if ($failureReport.Contains('scratchAuthorityEscaped') -and
+                    ($failureReport['scratchAuthorityEscaped'] -isnot [bool] -or $failureReport['scratchAuthorityEscaped'])) {
+                    $scratchOnlyAuthority = $false
+                }
             } catch {
                 $proof.teardownErrors += "The runner evidence could not be read: $($_.Exception.Message)"
             }

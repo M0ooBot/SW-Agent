@@ -59,7 +59,7 @@ internal static class SavedGearPairFixture
         };
         const string originRoot = @"C:\Users\M0obo\Documents\GearGeneratorProbe";
         var originPath = WritePreflight.ResolveDeclaredPath(Path.Combine(originRoot, historical), "Historical fixture");
-        var origin = OutputDirectory.Pin(originPath, FileObjectIdentity.Read(originPath));
+        var origin = OutputDirectory.Pin(originPath, FileObjectIdentity.ReadDirectory(originPath));
         var originals = new List<OutputDirectory.OutputFile>();
         OutputDirectory? scratch = null;
         UiDocumentScope? scope = null;
@@ -74,7 +74,7 @@ internal static class SavedGearPairFixture
             RequireGraph(app, source, cancel);
             Require(app.GetDocumentCount() == 0, "Scratch authority escaped: The closed source graph read opened a model.");
             var scratchRoot = WritePreflight.ResolveDeclaredPath(@"C:\SwAgentSpikes", "Disposable fixture root");
-            using var parent = OutputDirectory.Pin(scratchRoot, FileObjectIdentity.Read(scratchRoot));
+            using var parent = OutputDirectory.Pin(scratchRoot, FileObjectIdentity.ReadDirectory(scratchRoot));
             scratch = parent.CreateChild(instance + "-output");
             var copies = Leaves.Select(leaf => Path.Combine(scratch.Path, leaf)).ToArray();
             Require(copies.All(path => !File.Exists(path)), "The private copy paths must start absent.");
