@@ -26,13 +26,18 @@ public static class StepRevisionQualification
     /// <summary>Interrupted-change reconciliation for the agent-v1 file routes.</summary>
     public const string AgentFileRecovery = "agent-v1-file-recovery";
 
-    /// <summary>The exact attached revision of SolidWorks 2024 SP5.</summary>
-    public const string Sp5 = "32.5.0";
-
-    /// <summary>The exact attached revision of SolidWorks 2026 SP0.</summary>
-    public const string Sp0 = "34.0.0";
-
+    private const string Sp0 = "34.0.0";
     private const string Sp11 = "34.1.1";
+    private const string Sp5 = "32.5.0";
+
+#if DEBUG
+    /// <summary>The exact attached revision of SolidWorks 2024 SP5 for development fixtures.</summary>
+    public const string SolidWorks2024Sp5 = Sp5;
+
+    /// <summary>The exact attached revision of SolidWorks 2026 SP0 for development fixtures.</summary>
+    public const string SolidWorks2026Sp0 = Sp0;
+#endif
+
     private const string EvidenceRoot = "https://github.com/M0ooBot/SW-Agent/blob/main/";
     private const string AgentEvidence = "SPEC/06-agent-directed-writes.md#windows-qualification-results";
     private const string StepEvidence = "docs/spikes/phaseE-closed-step.md";

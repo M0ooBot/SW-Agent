@@ -200,14 +200,14 @@ internal sealed partial class SeededAssemblyFixture : IDisposable
         return revision switch
         {
             // See docs/spikes/10-saved-assembly-qualification.md for the native receipts.
-            StepRevisionQualification.Sp5 =>
+            StepRevisionQualification.SolidWorks2024Sp5 =>
             [
                 new(sp5Blank, "U2Drive.sldasm", "63615E2030DFFAA6F800F41998E32F8D002529BFF804AF1235D7FC2D22B6584A"),
                 Part(sp5Run, "Layout.sldprt", "BCC5C4AB83F7C4AF5E85C6CF14AACA8AC9DCC4AFD2A87CCCA83F9875A0CA281D"),
                 Part(sp5Run, "P.sldprt", "0E20866A0E1D941C28BBD7506D71E2D08AA02B32708716F5C02B007E4E685B0F"),
                 Part(sp5Run, "W.sldprt", "B8F096B7B53AD999C64112943D457EFECE86D226517C04BA9AE00E646DB1EA2C"),
             ],
-            StepRevisionQualification.Sp0 =>
+            StepRevisionQualification.SolidWorks2026Sp0 =>
             [
                 new(sp0Blank, "U2Drive.sldasm", "36FE85F17792BA0895010D67966DAAADC366EF10FE09B9DCCEF308F0E6505F52"),
                 Part(sp0Run, "Layout.sldprt", "04F92507D8C1703B05C9DBA1625579B48F11EA14F1A001092E18AE3E1E43FE24"),

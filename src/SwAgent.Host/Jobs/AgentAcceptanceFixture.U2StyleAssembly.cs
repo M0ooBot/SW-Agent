@@ -35,12 +35,12 @@ internal static partial class AgentAcceptanceFixture
         // qualified by the seeded assembly harness. Only their private copies are opened.
         var (assemblySeed, partSeed) = app.RevisionNumber() switch
         {
-            StepRevisionQualification.Sp5 => (
+            StepRevisionQualification.SolidWorks2024Sp5 => (
                 new StyleSeed(@"C:\SwAgentBuild\spec10-2024\x3\create-8d6546a1df07\p\AppData\Local\SwAgentData-e3assemblycreate01716d2d82\backups\c_01M8YHKN8HBY6RHGX3TC4J5JVX\checkpoint-67b01e3d1eaa489c91b65211a26b0e8f\checkpoint-67b01e3d1eaa489c91b65211a26b0e8f.sldasm",
                     "63615E2030DFFAA6F800F41998E32F8D002529BFF804AF1235D7FC2D22B6584A"),
                 new StyleSeed(@"C:\SwAgentSpikes\e3saveset0984c795bcbb4e-output\Layout.sldprt",
                     "BCC5C4AB83F7C4AF5E85C6CF14AACA8AC9DCC4AFD2A87CCCA83F9875A0CA281D")),
-            StepRevisionQualification.Sp0 => (
+            StepRevisionQualification.SolidWorks2026Sp0 => (
                 new StyleSeed(@"C:\Users\M0obo\AppData\Local\SwAgentData-e3assemblycreatea8a95fac2e\backups\c_01M8V6FE9CCGCDA6GBFN7FZZN4\checkpoint-e19c97a809d74e9aa7e077277a1e5f64\checkpoint-e19c97a809d74e9aa7e077277a1e5f64.sldasm",
                     "36FE85F17792BA0895010D67966DAAADC366EF10FE09B9DCCEF308F0E6505F52"),
                 new StyleSeed(@"C:\SwAgentSpikes\e3saveset1c48444cab9442-output\Layout.sldprt",

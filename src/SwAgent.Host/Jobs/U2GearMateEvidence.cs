@@ -20,9 +20,9 @@ internal static class U2GearMateEvidence
     // two pinned seeds exposed the same token for their respective Gear Axis.
     internal static Observation? ForRevision(string revision) => revision switch
     {
-        StepRevisionQualification.Sp5 => new("e3populatedasmd64ff9de0eba4d",
+        StepRevisionQualification.SolidWorks2024Sp5 => new("e3populatedasmd64ff9de0eba4d",
             "17C44DA76FC80AA1B71385F5B2012F564BCBE9A9F5FAF41F255C65A32096D821", "Default", Sp5Axis, 60, 20, false),
-        StepRevisionQualification.Sp0 => new("e3populatedasmf1506647a8464b",
+        StepRevisionQualification.SolidWorks2026Sp0 => new("e3populatedasmf1506647a8464b",
             "0144F5CAC528EDFCEB88F03E5302D79B0B4B29015369DBC993CDB95B984A4713", "Default", Sp0Axis, 60, 20, false),
         _ => null,
     };

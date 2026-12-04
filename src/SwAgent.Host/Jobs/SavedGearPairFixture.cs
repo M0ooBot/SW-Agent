@@ -59,8 +59,8 @@ internal static class SavedGearPairFixture
         Require(_prepared is null && app.GetDocumentCount() == 0, "Scratch authority escaped: The private CAD generation must start empty.");
         var historical = app.RevisionNumber() switch
         {
-            StepRevisionQualification.Sp5 => "pairs-sw2024-20261113-184641",
-            StepRevisionQualification.Sp0 => "pairs-sw2026-20261113-173930",
+            StepRevisionQualification.SolidWorks2024Sp5 => "pairs-sw2024-20261113-184641",
+            StepRevisionQualification.SolidWorks2026Sp0 => "pairs-sw2026-20261113-173930",
             _ => throw new IOException("No documented saved-pair artifact for this SolidWorks revision."),
         };
         const string originRoot = @"C:\Users\M0obo\Documents\GearGeneratorProbe";
