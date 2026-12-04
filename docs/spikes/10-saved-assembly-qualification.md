@@ -146,3 +146,27 @@ On each revision at `bc8a510`, the protected gear geometry remained unchanged ac
 | 34.0.0 | `e3populatedasma87e612d693241` | `a839f0ba4c1541a1c4e9fb7cf1df34b28965d17af94fd66d47295e596c1e5c7b` | `91fcfebb49bdb8af75762ae0366083ee50cfe957878fc839c8a12132e9924253` |
 
 In both runs the fixture's final write observation reported an oplock break on the newly published scratch `Populated.sldasm`. The observation had been armed before the fixture closed and reopened that assembly writable. The records establish a break somewhere in that interval and do not identify the specific handle or operation responsible. Preparation stopped before the public edit. The eight matching gear observations and the clean reopen are independent evidence. Neither run supplies a driven-turn result. Each operator retirement receipt confirms a clean private inventory and an empty slot after retirement.
+
+
+## SP5 populated assembly refusal after verified reopen
+
+Run `e3populatedasm1bc1862bd79347` used the sealed `43bd68f38061b5776e10daa05dd9765d152df907` Windows candidate on revision `32.5.0`. The fixture saved the populated scratch assembly and reopened it writable with zero errors and warnings. The reopened graph verified three resolved occurrences and five mates. Both the stored and searched dependency inventories matched the exact private Layout, pinion and wheel paths. The parent file kept SHA-256 `fdb654f2699ce22a4b2ef4b8ae9de835783964e0776dc5b5e13e8138927db58e` through the final pre-edit observation.
+
+The durable observation journal recorded the read-handle observer before the native reopen, its sealed transfer under the original scratch observation, and the restored read-handle coverage after reopen. The last pre-edit entry confirmed both observation sources with empty finding lists. Native preparation returned verified. Its worker ran for 188,397 ms and the journal recorded 294 entries.
+
+The two gears retained their Exact content digests and all eight identity-keyed raw interval records at each of eight boundaries. The checks ran before and after placement, before and after the top-only rebuild, after save, after closing the parent, after reopen, and immediately before the public edit. Each gear preserved both endpoint bit patterns for every equation and native interval. Layout retained its Exact content digest and had no curve records.
+
+The public request targeted only the physically populated scratch `Populated.sldasm`, with no declared extra files. Change `c_01M91CXM05NYVMW6VG3TESK6E8` reported `preflight_failed` at `backup` for the unverified spline in `Tooth Space Sketch`. The preflight worker succeeded. The worker handling the act transaction refused before dispatching the edit callback. The public receipt records `actDispatched: false` and `requestedWriteCompleted: false`, with no callback result or retained checkpoint. The plan hash is `f41416d6f212359df6939d8edac215082116b7881076579b9eb259a957f8d935`.
+
+The populated runner expected an older `acting` and `query_failed` outcome with act dispatch. Its assertion stopped before the `sw_change` poll. The direct public reply remains in `baseline.json`. The separately archived original on-disk change ledger matches the public reply on plan, route, backup stage, error, no dispatch, no requested write, and both job IDs. The guarded closure verified, the final live inventory was empty, and the launcher verified private teardown with the input desktop preserved. The overall runner exited 1. This archive records the populated public refusal and does not qualify a driven turn or supply a passing run credential.
+
+Evidence is under `C:\SwAgentSpikes\e3populatedasm1bc1862bd79347\evidence`.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Native preparation and direct public receipt in `baseline.json` | `35c2e32eb23cdebac060f8105dad13e02566b3364256034a230294c8770a249c` |
+| `population-progress.jsonl` | `17f7769fb2a0458291f7104e6216be99bcffb14596b6028d0e36d5e9e3008c9b` |
+| Original durable change record in `operator-public-refusal-ledger.json` | `53a7b2ef89e1917e027ca84f3a3e2d69f9a658608b55dc88292606eca5722606` |
+| `launcher.json` | `fa4ce829142e88aefceffa73bdb5d30554b0f990a567a919c8ece6f6708fd56e` |
+| Frozen runner `e3-saved-gear-pair-baseline.py` | `89cebd72e5f2cd2738f73e896dda8bf9d79e1b2ca3f6862b7100fc131ae02cbb` |
+| Candidate seal `candidate-sha256.json` | `82584101b8991c963a44dee236db68764bf718ebdb71b1d34d2b21f66de12161` |
