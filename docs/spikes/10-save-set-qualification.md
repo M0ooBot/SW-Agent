@@ -260,3 +260,41 @@ The original `set_bevel_pair` fixture on `34.0.0` completed change `c_01M91AGAD4
 | `Bevel-35.sldprt` | Yes | 4 / 4 | 54 | `cacb36703afa0562987315bf44b56d74d6672f1fd004ab5e8b94adbe48d38b36` |
 
 The archived result is `C:\SwAgentBuild\spec10-save-set-run-22446acbd8d1\e3saveset55fae30edc114e\save-proofs`. The owner receipt SHA-256 is `507a4c95059b809c0d72d2be14922d84c719eab9a048921c024343c9c0bac44b`. The terminal ledger SHA-256 is `c8f6d0cd08d54c3c38a93e2e90f3d9ead53851c5e75ab3fdf838a12bec842d72`. The full fixture passed and the private session retired cleanly.
+
+## 2024 SP5 Release input between save-set members
+
+The sealed Debug candidate `89fcd5a47886db96c14292e30e3a7a995a168643` passed `set_release_input` on private SolidWorks `32.5.0`. The launcher verified seal `47fcbbb621d9bf10cc134a07c8e006697966de357e36b457c3d0b0d2d12133ca` against the copied cohort binaries before launching. The archive is `C:\SwAgentBuild\spec10-release-control-stage-20261204\e3saveset1dd9f31990b545`.
+
+One WPF **Save** approval bound change `c_01M91GFXS77VMGATFFDPSSKVQB` to all three ordered destinations and plan SHA-256 `a74c2fd0c157bb4fd2335827c64dd1d9fe5da3e944aef15af37f29a39b8fe9c7`. The authenticated Debug driver invoked the WPF **Release input** control at 21:52:06.044 UTC on the notification for act job `j_01M91GGG9GZ3GZVM7R52E2KF6G`. The bridge logged `off release-input` for that job at 21:52:06.050 UTC, and the public receipt's `inputHoldOff` finding reported release from the tray. The before and after attachment proofs were byte-identical. Both identify bridge PID 57400, SolidWorks PID 71836, and worker PID 59576 in generation `SwAgent-worker-61de13f0a2c846978532b890f848f9bb`.
+
+The direct service result, authenticated owner `sw_change` readback, and the full result linked by the terminal ledger agree on the result body. The owner readback adds the queue receipt. The save set reported `partial` at `acting`, with `actDispatched: true`, `requestedWriteCompleted: false`, `stopReason: input-released`, and error `query_failed`. The stop was at `beforeSaveAs` for the third source, `document:691697bbb8f34e83a6d56dd9d1a013d5`. The durable change ended after `queued → preflight → confirming → backup → acting → done`.
+
+| Approved destination | Disposition | Recorded native SHA-256 |
+| --- | --- | --- |
+| `Layout.sldprt` | Saved and verified by reopen | `20ce7cb8181f2338913b5b3d0e2b11c7afbbcf4ca417e0d05af62605f415245e` |
+| `Spur.sldprt` | Saved and verified by reopen | `c2dc26ff338fddc5ac0968867c2de7389e3c3813b119d491e3244bcec9b6b567` |
+| `Retained.sldprt` | `not-saved`, destination absent | |
+
+The owner found the third source still dirty and untitled as `Part3`. A separate WPF **Close** approval authorized cleanup `c_01M91GP5P2A8XFKC3NYP4RR62J` for artifact `artifact:1651b6aeeb5d4b4f94f7535cac9d6f43` from creation change `c_01M91GFCD3AMJHVAGR5Z66E86C`. Cleanup returned `closed` at `verified` and retained the checked native recovery copy `checkpoint-90e10b6a56c443e2b823a587ae5ee60e` with SHA-256 `5acaa4b74d6a2f8883c4c9631cc2bdd0eff472ea30dbcf4010e19a8a1557c856`. The cleanup receipt and its owner replay were byte-identical. The final inventory and health read found only Layout and Spur, both clean in Default and without rebuild issues. The launcher exited zero, recorded all cohort processes gone and the private CAD slot empty, and recorded the input desktop as `Default` before and after.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| `pre-launch-frozen-verification.json` | `a70f3928e0f2f813658bf9df24c0fef87d9e4a1aac5f5dff3c64feef0d5653d5` |
+| `save-proofs/save-set-pending-plan.json` | `786402d832d136a5d044b878c1004b1566a4b08c0a4ce2ffeb2da72e65808d31` |
+| `save-proofs/save-set-approval.json` | `1b0c9ab569a884464f9255f80c0c2e966702370b98de93d9782f572c8140fc38` |
+| `save-proofs/save-set-control-Release.json` | `4150b439087e3898a09d20710c65dbb0b53c27ea57e180f234fe063283beb2b8` |
+| `save-proofs/save-set-initial-attachment.json` and `save-set-release-attachment.json` | `933cb020c74a5b27e27f6b13c020f2b35a9db227275dccc230c492d4f195688c` |
+| `save-proofs/save-set-direct-receipt.json` | `1e1d4ca263bd87766c0148a4726593a1be319e1ffd4bc680669321a50f9f77f5` |
+| `save-proofs/save-set-owner-receipt.json` | `098ab0fe72b69362fb18875a9942b5f5981025b04f9a0499042c6ad4efe7a1d1` |
+| `save-proofs/save-set-terminal-ledger.json` | `99d5e9ff4fc289f39b10155fcac08d5591d2f961ef99347d14179fdaca53e742` |
+| `results/j_01M91GFXS77VMGATFFDPSSKVQB.json` under the private data root | `1921e4f25551d456f469ef2fc6d46311543aebf2727396f3a917744f4b08a51d` |
+| `logs/bridge-2026-12-04.log` under the private data root | `f7a1a99fc5ff9f5134df02f1f4f23ed07a892568bfc7fbe9085ad80dfa42917f` |
+| `save-proofs/save-set-inventory.json` | `5d4b8569d42dcff04ed3c3e1ff6b898ca6c0c6da4970cefcc91b13a16f341367` |
+| `save-proofs/cleanup-3-approval.json` | `b7630596a5510cecc812656947713042367b5afba6246b337bf4bb41e7a6aced` |
+| `save-proofs/cleanup-3-origin-receipt.json` | `6f9f746d24e24d1c78d1cf3fb786548af6eb85486b667069d085d139422792f2` |
+| `save-proofs/cleanup-3-receipt.json` and `cleanup-3-replay.json` | `3a70ec06440aba90e62f426817ebae95c1833afa11dc9ec8fbc42fe04f488838` |
+| `save-proofs/cleanup-3-terminal-ledger.json` | `1629e51242be464cc25d7a02f7ef8d38a68a608030eb0f262bd741317fb2b71f` |
+| `save-proofs/save-set-post-cleanup-inventory.json` | `3052a952bd9784f1db6d1e549a745c42ee4b609dcaf6f69440e4068fe7514214` |
+| `isolation.json` | `b1bf3c80faaef1d7b75569ef7108a05121f23463efcd3954be96fd563ee4040a` |
+
+The earlier `79fba7c` SP5 run in `C:\SwAgentBuild\spec10-set-control-stage-20261204\e3saveset9fb8c3d4e72f4a` failed the Release scenario. The worker's Debug fixture kept a delete-share-only handle open across the rename to `.entered`, so the tray's read of the armed marker failed during the pause. The actual WPF action could not be verified. The bridge cancelled act job `j_01M91CFG0CV1NRNQZYSEHQXD43` when it quit, and change `c_01M91CF0RBJPS89G41M2JYSM99` recorded a partial save with `stopReason: cancelled`. The archive preserves `operator-durable-progress.json` (SHA-256 `6e32825456cffa7280956429aaf849c831ef6b567c67578f1293a0837c44cc1b`) and `operator-durable-ledger.json` (SHA-256 `f7a674635467cc14370549179e2a452a1efd75509c8cc278eb201e0718097e0b`).
