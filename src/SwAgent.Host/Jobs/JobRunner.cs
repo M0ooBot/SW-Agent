@@ -1003,7 +1003,7 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                 findings.Add(stale.Finding("(write target)"));
             var diagnosis = error switch
             {
-                CleanupStageInterrupted interrupted when !lost && !cancel.IsCancellationRequested => interrupted.Error,
+                CleanupStageInterrupted interrupted when !lost => interrupted.Error,
                 ExtensionExecutionException extension when !lost && !cancel.IsCancellationRequested =>
                     new JobError(ErrorCode.ExtensionFailed, extension.Message, extension.Result),
                 WritePreflight.BusyException when !lost && !cancel.IsCancellationRequested =>

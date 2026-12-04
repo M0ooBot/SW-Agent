@@ -25,6 +25,55 @@ CASES = (
 )
 
 
+def verify_interrupted_cleanup(receipt, artifact, backup_root, reason, timed_stage, *, controlled):
+    """Check the exact artifact and the recovery copy the worker proved before interruption."""
+    rows = receipt.get("cleanupInterruptedArtifacts")
+    if not isinstance(rows, list) or len(rows) != 1:
+        raise ValueError("The receipt must contain one cleanupInterruptedArtifacts entry.")
+    row = rows[0]
+    document = artifact["document"]
+    if (row["artifactRef"] != artifact["artifactRef"] or row["documentRef"] != document["documentRef"] or
+            row["disposition"] != "not-closed" or row["reason"] != reason):
+        raise ValueError(f"The interruption receipt does not identify the retained document and reason: {row}")
+    checked_stage, last_observed = row.get("stage"), row.get("lastObservedStage")
+    if controlled:
+        if checked_stage != timed_stage or last_observed is not None:
+            raise ValueError(f"The receipt did not name the exact checked pre-close stage: {row}")
+    elif checked_stage is None:
+        observed_sites = {item["callSite"].removeprefix(artifact["artifactRef"] + ".")
+                          for item in receipt["cleanupTimings"]["act"]["entries"]}
+        if (not isinstance(last_observed, str) or not last_observed.startswith("beforeClose.") or
+                last_observed not in observed_sites):
+            raise ValueError(f"The receipt did not identify the last observed pre-close stage: {row}")
+    elif not checked_stage.startswith("beforeClose.") or last_observed is not None:
+        raise ValueError(f"The receipt did not distinguish a checked stage from observation: {row}")
+
+    live_open_verified = row.get("liveOpenVerified")
+    if type(live_open_verified) is not bool or (reason == "input-released" and live_open_verified):
+        raise ValueError("The receipt overstates live open proof after releasing input.")
+
+    checkpoint = row.get("checkpoint")
+    if not isinstance(checkpoint, dict) or checkpoint.get("artifactRef") != artifact["artifactRef"]:
+        raise ValueError("The receipt did not name the verified backup for the exact artifact.")
+    checkpoint_id = checkpoint["checkpointId"]
+    if not re.fullmatch(r"checkpoint-[a-f0-9]{32}", checkpoint_id):
+        raise ValueError("The recovery checkpoint ID is invalid.")
+    folder = backup_root.resolve() / checkpoint_id
+    expected_copy = folder / (checkpoint_id + ".sldprt")
+    expected_manifest = folder / "checkpoint.json"
+    copy = Path(checkpoint["copyPath"]).resolve()
+    manifest = Path(checkpoint["manifestPath"]).resolve()
+    if copy != expected_copy or manifest != expected_manifest or not copy.is_file() or not manifest.is_file():
+        raise ValueError("The retained checkpoint files do not match the pinned private backup paths.")
+    proof = json.loads(manifest.read_text(encoding="utf-8-sig"))
+    digest = checkpoint["sha256"]
+    if (not re.fullmatch(r"[A-Fa-f0-9]{64}", digest) or proof.get("sha256") != digest or
+            proof.get("artifactRef") != artifact["artifactRef"] or proof.get("document") != document or
+            proof.get("checkpointId") != checkpoint_id or Path(proof["copyPath"]).resolve() != copy):
+        raise ValueError("The recovery digest, document identity, or path differs from its verified manifest.")
+    return row
+
+
 def qualify(args, evidence):
     common = run_path(str(TOOLS / "e3-assembly-save-set.py"))
     powershell, require, read_json = (common[name] for name in ("powershell", "require", "read_json"))
@@ -224,7 +273,8 @@ def qualify(args, evidence):
                     first = call.result(timeout=max(1, limit - monotonic()))
                     result = evidence[label] = full_result(await_receipt(tool, first, change, limit))
                     direct = full_result(tool("sw_change", id=change))
-                    for field in ("changeId", "outcome", "stage", "planHash", "cleanupTimings", "ownedArtifactReconciliation"):
+                    for field in ("changeId", "outcome", "stage", "planHash", "cleanupTimings",
+                                  "ownedArtifactReconciliation", "cleanupInterruptedArtifacts"):
                         require(direct.get(field) == result.get(field), f"Immediate and durable receipts differ at {field}.")
                     if gate:
                         require((gate_folder / (change + ".entered")).is_file(),
@@ -342,6 +392,10 @@ def qualify(args, evidence):
         require(worker() == original_worker and not reconciliation, outcome)
         current = evidence["inventoryAfter"] = inventory()
         require(current == before, current)
+        reason = "input-released" if action == "Release" else "cooperative-stop"
+        evidence["validatedInterruption"] = verify_interrupted_cleanup(
+            outcome, first, root / "backups" / outcome["changeId"], reason,
+            stage.removeprefix(ref + "."), controlled=mode == "cooperative")
         if action == "Release":
             require("input was released" in outcome["error"]["message"].casefold() and
                     outcome["stage"] == "acting", outcome)

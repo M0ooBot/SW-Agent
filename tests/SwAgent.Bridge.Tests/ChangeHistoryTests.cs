@@ -100,6 +100,72 @@ public sealed class ChangeHistoryTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Released_cleanup_receipt_keeps_the_stop_stage_and_checkpoint_across_replay(bool replay)
+    {
+        using var folder = new TempFolder();
+        var results = Path.Combine(folder.Path, "results");
+        var directory = Path.Combine(folder.Path, "changes");
+        var history = new ChangeHistory(directory, TimeProvider.System, resultsDirectory: results);
+        var prior = "c_" + JobId.New().Value[2..];
+        var artifact = new AgentDocumentArtifact("artifact:" + Guid.NewGuid().ToString("N"), prior,
+            new("document:fixture", "", "Gear", "Default", true, 1, 1, true));
+        var instance = new InstanceRef(42, DateTimeOffset.UnixEpoch);
+        var plan = new AgentCleanupPlan(new(instance, prior, [artifact.ArtifactRef]), artifact);
+        Assert.True(history.TryAdmit(new ChangeOwner("owner", "fixture"), new ChangeInstance(instance.Pid, instance.Start),
+            AgentWriteArguments.CleanupTool, "Cleanup fixture", plan.Request.ToPayload(), out var admitted, queueSlot: SlotId.User));
+        var unsigned = new AgentCleanupActRequest(admitted.Id, "owner", Guid.NewGuid().ToString("N"), "", plan);
+        var approval = (unsigned with { PlanHash = unsigned.ComputePlanHash() }).ToPayload();
+        history.Advance(admitted.Id, ChangeStage.Queued, ChangeStage.Preflight);
+        history.Advance(admitted.Id, ChangeStage.Preflight, ChangeStage.Confirming, approval: approval);
+        history.Advance(admitted.Id, ChangeStage.Confirming, ChangeStage.Backup);
+        var act = new Job(JobId.New(), new("owner", AgentDocumentTools.CleanupAct, JobKind.Tool, approval,
+            CallerInfo.Windows, new(120_000, 120_000), JobResultReader.Bridge), DateTimeOffset.UtcNow);
+        history.TrackQueueJob(admitted.Id, SlotId.User, "act", act);
+        history.Advance(admitted.Id, ChangeStage.Backup, ChangeStage.Acting);
+        var evidence = new JsonObject
+        {
+            ["artifactRef"] = artifact.ArtifactRef,
+            ["documentRef"] = artifact.Document.DocumentRef,
+            ["stage"] = "beforeClose.closeArtifact",
+            ["reason"] = "input-released",
+            ["disposition"] = "not-closed",
+            ["liveOpenVerified"] = false,
+            ["checkpoint"] = new JsonObject
+            {
+                ["copyPath"] = "fixture.sldprt",
+                ["manifestPath"] = "checkpoint.json",
+                ["sha256"] = new string('A', 64),
+            },
+        };
+        var failure = ToolResult.Failure(ErrorCode.UserBusy, "SolidWorks input was released.");
+        if (replay)
+        {
+            using (var journal = new CleanupTimingJournal(results, act.Id, 120_000))
+                journal.RecordCleanupInterruption(evidence);
+            history = new ChangeHistory(directory, TimeProvider.System, resultsDirectory: results);
+        }
+        else
+        {
+            failure = failure.WithField("findings", new JsonArray(new JsonObject
+            {
+                ["kind"] = "cleanupInterrupted",
+                ["path"] = artifact.ArtifactRef,
+                ["detail"] = evidence.ToJsonString(),
+            }));
+        }
+
+        var completed = history.Finish(admitted.Id, ChangeStage.Acting, "partial", undoAvailable: false, failure);
+        var receipt = completed.ToResult().ToJson();
+        var interruption = Assert.Single(receipt["cleanupInterruptedArtifacts"]!.AsArray());
+        Assert.True(JsonNode.DeepEquals(evidence, interruption));
+        var reopened = new ChangeHistory(directory, TimeProvider.System, resultsDirectory: results)
+            .Find(admitted.Id)!.ToResult().ToJson();
+        Assert.True(JsonNode.DeepEquals(receipt["cleanupInterruptedArtifacts"], reopened["cleanupInterruptedArtifacts"]));
+    }
+
+    [Theory]
     [InlineData("Confirming", "failed", ErrorCode.NotConfirmed)]
     [InlineData("Acting", "partial", ErrorCode.BridgeRestarted)]
     [InlineData("Verifying", "success", null)]

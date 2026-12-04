@@ -13,6 +13,47 @@ namespace SwAgent.Host.Tests.Jobs;
 
 public sealed class CleanupStageBudgetTests
 {
+    [Theory]
+    [InlineData("input-released", false, false)]
+    [InlineData("cooperative-stop", true, true)]
+    public void Interrupted_cleanup_names_the_actual_stage_without_claiming_an_unverified_live_state(
+        string reason, bool held, bool expectedOpen)
+    {
+        var closed = Artifact with { ArtifactRef = "artifact:closed" };
+        var pendingClose = Artifact with { ArtifactRef = "artifact:attempted", Document = Artifact.Document with { DocumentRef = "document:attempted" } };
+        var evidence = new CleanupInterruptionEvidence([closed, Artifact, pendingClose]);
+        evidence.ObserveOpen([Artifact.Document, pendingClose.Document]);
+        evidence.VerifyClosed(closed.ArtifactRef);
+        evidence.BeginClose(pendingClose.ArtifactRef);
+        var digest = new string('A', 64);
+        evidence.VerifyCheckpoints([new(Artifact.ArtifactRef, "checkpoint", "proof.sldprt", "checkpoint.json", digest)]);
+
+        using var inferred = JsonDocument.Parse(evidence.Findings(Artifact.ArtifactRef + ".beforeClose.inspect", reason, held).First().Detail);
+        Assert.Equal(JsonValueKind.Null, inferred.RootElement.GetProperty("stage").ValueKind);
+        Assert.Equal("beforeClose.inspect", inferred.RootElement.GetProperty("lastObservedStage").GetString());
+
+        evidence.RecordCheckedStage("beforeClose.closeArtifact");
+        var findings = evidence.Findings(Artifact.ArtifactRef + ".beforeClose.inspect", reason, held).ToArray();
+
+        Assert.Collection(findings, retained =>
+        {
+            Assert.Equal("cleanupInterrupted", retained.Kind);
+            Assert.Equal(Artifact.ArtifactRef, retained.Path);
+            using var row = JsonDocument.Parse(retained.Detail);
+            var root = row.RootElement;
+            Assert.Equal("beforeClose.closeArtifact", root.GetProperty("stage").GetString());
+            Assert.Equal(reason, root.GetProperty("reason").GetString());
+            Assert.Equal("not-closed", root.GetProperty("disposition").GetString());
+            Assert.Equal(expectedOpen, root.GetProperty("liveOpenVerified").GetBoolean());
+            Assert.Equal(digest, root.GetProperty("checkpoint").GetProperty("sha256").GetString());
+        }, uncertain =>
+        {
+            using var row = JsonDocument.Parse(uncertain.Detail);
+            Assert.Equal("close-unconfirmed", row.RootElement.GetProperty("disposition").GetString());
+            Assert.False(row.RootElement.GetProperty("liveOpenVerified").GetBoolean());
+        });
+    }
+
     private static readonly AgentDocumentArtifact Artifact = new("artifact:fixture", "change",
         new("document:fixture", "", "Private", "Default", true, 1, 1, true));
 
@@ -59,6 +100,31 @@ public sealed class CleanupStageBudgetTests
         time.Advance(JobClockMessage.Lease);
         var interrupted = Assert.Throws<CleanupStageInterrupted>(() => guard("reopen", CleanupNativeOperation.Reopen));
         Assert.Equal(ErrorCode.BridgeUnavailable, interrupted.Error.Code);
+    }
+
+    [Fact]
+    public void An_explicit_release_is_distinct_from_an_expired_lease_or_an_unknown_hold_loss()
+    {
+        var time = new FakeTimeProvider();
+        var clock = new BridgeJobClock(JobId.New(), 60000, time);
+        using var release = new CancellationTokenSource();
+        var boundary = new CleanupStageBudget(clock, CancellationToken.None, release.Token);
+        var unknown = Assert.Throws<CleanupStageInterrupted>(() => boundary.RequireAvailable(() => false, null));
+        Assert.Equal(ErrorCode.UserBusy, unknown.Error.Code);
+        Assert.False(unknown.InputWasReleased);
+
+        var lostDuringHoldRead = Assert.Throws<CleanupStageInterrupted>(() => boundary.RequireAvailable(() =>
+        {
+            time.Advance(JobClockMessage.Lease);
+            return false;
+        }, null));
+        Assert.Equal(ErrorCode.BridgeUnavailable, lostDuringHoldRead.Error.Code);
+        Assert.False(lostDuringHoldRead.InputWasReleased);
+
+        release.Cancel();
+        var explicitRelease = Assert.Throws<CleanupStageInterrupted>(() => boundary.RequireAvailable(() => false, null));
+        Assert.Equal(ErrorCode.UserBusy, explicitRelease.Error.Code);
+        Assert.True(explicitRelease.InputWasReleased);
     }
 
     [Fact]

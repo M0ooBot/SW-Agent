@@ -16,10 +16,12 @@ internal static partial class AgentDocuments
 {
     internal static AgentCleanupPlan InspectCleanup(ISldWorks app, AgentCleanupRequest request, StageTiming? timing,
         CleanupStageBudget? budget, CancellationToken cancel) =>
-        InspectCleanup(app, request, timing, comparePartGeometry: false, budget, isHolding: null, cancel);
+        InspectCleanup(app, request, timing, comparePartGeometry: false, budget, isHolding: null,
+            wasInputReleased: null, interruption: null, cancel);
 
     private static AgentCleanupPlan InspectCleanup(ISldWorks app, AgentCleanupRequest request, StageTiming? timing,
-        bool comparePartGeometry, CleanupStageBudget? budget, Func<bool>? isHolding, CancellationToken cancel)
+        bool comparePartGeometry, CleanupStageBudget? budget, Func<bool>? isHolding, Func<bool>? wasInputReleased,
+        CleanupInterruptionEvidence? interruption, CancellationToken cancel)
     {
         using var elapsed = timing?.Measure("inspectCleanup");
         var inventory = timing.Time("initialInventory", () => Inventory(app));
@@ -39,8 +41,9 @@ internal static partial class AgentDocuments
                 var artifact = RequireOwnedArtifact(request, witness?.Artifact, inventory, reference);
                 using var live = Resolve(app, artifact.Document.DocumentRef);
                 var owned = witness!;
+                var guard = budget?.For(artifact, owned.CaptureContentMilliseconds, isHolding, wasInputReleased);
                 owned.RequireUnchanged(live.Model, cancel, artifactTiming, comparePartGeometry,
-                    requireBudget: budget?.For(artifact, owned.CaptureContentMilliseconds, isHolding));
+                    requireBudget: interruption?.TrackBudget(guard) ?? guard);
                 artifactTiming.Time("inspectIncomingReferences", () =>
                     RequireNoIncomingReferences(app, live.Model, identities, approved.Select(item => item.Document.DocumentRef), cancel));
                 if (live.State != artifact.Document || Observe(app, live.Model) != artifact.Document)
@@ -135,13 +138,38 @@ internal static partial class AgentDocuments
     internal static JsonObject Cleanup(ISldWorks app, AgentCleanupActRequest request, DataRoot data,
         Func<bool> isHolding, Action<ChangeBoundary> boundary, HiddenDoc<ModelDoc2> hidden, CancellationToken cancel,
         Action<JobFinding>? report = null, StageTiming? timing = null, CleanupStageBudget? budget = null,
-        CleanupTimingJournal? ownershipJournal = null)
+        CleanupTimingJournal? ownershipJournal = null, Func<bool>? wasInputReleased = null)
+    {
+        var interruption = new CleanupInterruptionEvidence(request.Plan.OrderedArtifacts());
+        try
+        {
+            return RunCleanup(app, request, data, isHolding, boundary, hidden, report, timing, budget,
+                ownershipJournal, interruption, wasInputReleased, cancel);
+        }
+        catch (Exception error) when (error is CleanupStageInterrupted { InputWasReleased: true } ||
+            error is OperationCanceledException && cancel.IsCancellationRequested)
+        {
+            var reason = error is OperationCanceledException ? "cooperative-stop" : "input-released";
+            foreach (var finding in interruption.Findings(timing?.LastStartedCallSite ?? "cleanup", reason, isHolding()))
+                report?.Invoke(finding);
+            throw;
+        }
+    }
+
+    private static JsonObject RunCleanup(ISldWorks app, AgentCleanupActRequest request, DataRoot data,
+        Func<bool> isHolding, Action<ChangeBoundary> boundary, HiddenDoc<ModelDoc2> hidden,
+        Action<JobFinding>? report, StageTiming? timing, CleanupStageBudget? budget,
+        CleanupTimingJournal? ownershipJournal, CleanupInterruptionEvidence interruption, Func<bool>? wasInputReleased,
+        CancellationToken cancel)
     {
         using var elapsed = timing?.Measure("cleanup");
-        RequireHold();
-        ownershipJournal?.RefreshOwnershipInventory(OwnershipInventory(app));
-        RequireHold();
-        var current = InspectCleanup(app, request.Plan.Request, timing?.At("recheck"), comparePartGeometry: true, budget, isHolding, cancel);
+        RequireHold("cleanup");
+        var ownershipInventory = OwnershipInventory(app);
+        interruption.ObserveOpen(ownershipInventory.Select(artifact => artifact.Document));
+        ownershipJournal?.RefreshOwnershipInventory(ownershipInventory);
+        RequireHold("recheck.inspectCleanup");
+        var current = InspectCleanup(app, request.Plan.Request, timing?.At("recheck"), comparePartGeometry: true, budget,
+            isHolding, wasInputReleased, interruption, cancel);
         if (!current.OrderedArtifacts().SequenceEqual(request.Plan.OrderedArtifacts()) ||
             !(current.RetainedArtifacts ?? []).SequenceEqual(request.Plan.RetainedArtifacts ?? []))
             throw new IOException("Cleanup ownership changed after approval. The artifacts were retained.");
@@ -182,7 +210,7 @@ internal static partial class AgentDocuments
                 try
                 {
                     pinned.RequirePublished(checkpoint);
-                    verified.Add(new(artifactRef, checkpoint.CheckpointId, checkpoint.CopyPath, pinned.ManifestPath));
+                    verified.Add(new(artifactRef, checkpoint.CheckpointId, checkpoint.CopyPath, pinned.ManifestPath, checkpoint.Sha256));
                 }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
                 {
@@ -196,7 +224,9 @@ internal static partial class AgentDocuments
 
         void ReportVerifiedCheckpoints()
         {
-            foreach (var checkpoint in VerifyCompletedCheckpoints())
+            var verified = VerifyCompletedCheckpoints();
+            interruption.VerifyCheckpoints(verified);
+            foreach (var checkpoint in verified)
                 report?.Invoke(new("cleanupCheckpointVerified", checkpoint.ManifestPath,
                     JsonSerializer.Serialize(checkpoint, JsonSerializerOptions.Web)));
         }
@@ -209,9 +239,9 @@ internal static partial class AgentDocuments
         {
             var artifactTiming = timing?.At(artifact.ArtifactRef).At("backup");
             using var backedUp = artifactTiming?.Measure("backupArtifact");
-            RequireHold();
+            RequireHold("backup.backupArtifact");
             var witness = _registry!.Artifacts[artifact.ArtifactRef];
-            var requireBudget = budget?.For(artifact, witness.CaptureContentMilliseconds, isHolding);
+            var requireBudget = interruption.TrackBudget(budget?.For(artifact, witness.CaptureContentMilliseconds, isHolding, wasInputReleased));
             var assembly = artifact.Document.Type == (int)swDocumentTypes_e.swDocASSEMBLY;
             var staging = new OwnedCleanupCheckpoint(backupDirectory, artifact.ArtifactRef, assembly);
             pinnedCheckpoints.Items.Add(staging);
@@ -256,9 +286,10 @@ internal static partial class AgentDocuments
             }, JsonSerializerOptions.Web), flushToDisk: true, overwrite: false);
 
             expectedInventory = Inventory(app).ToHashSet();
+            interruption.ObserveOpen(expectedInventory);
             using (timing?.Measure("actingBoundary"))
             {
-                RequireHold();
+                RequireHold("actingBoundary");
                 boundary(ChangeBoundary.Acting);
             }
             for (var index = 0; index < scope.Length; index++)
@@ -299,13 +330,13 @@ internal static partial class AgentDocuments
             var artifact = scope[index];
             var artifactTiming = timing?.At(artifact.ArtifactRef).At("beforeClose");
             using var checkedClose = artifactTiming?.Measure("closeArtifact");
-            RequireHold();
+            RequireHold("beforeClose.closeArtifact");
             var document = artifact.Document;
             var checkpoint = checkpoints[index];
             var pinned = pinnedCheckpoints.Items[index];
             var isAssembly = document.Type == (int)swDocumentTypes_e.swDocASSEMBLY;
             var witness = _registry!.Artifacts[artifact.ArtifactRef];
-            var requireBudget = budget?.For(artifact, witness.CaptureContentMilliseconds, isHolding);
+            var requireBudget = interruption.TrackBudget(budget?.For(artifact, witness.CaptureContentMilliseconds, isHolding, wasInputReleased));
             using (artifactTiming?.Measure("validateCheckpointBytes"))
             {
                 if (checkpoint.Document != document || checkpoint.SourceDisk is not null)
@@ -340,15 +371,19 @@ internal static partial class AgentDocuments
                             witness.RequireUnchanged(live.Model, cancel, artifactTiming?.At("afterReferenceInspection"),
                                 requireBudget: requireBudget);
                         RequireUnchangedSinceComparison(document, Observe(app, live.Model), witness.RequireNoMutationBeforeClose);
-                        RequireHold();
+                        RequireHold("beforeClose.requireUnchanged");
                     },
                     requireNoMutationNotices: () =>
                     {
                         ownershipJournal?.RecordOwnershipMutation(document.DocumentRef);
-                        RequireHold();
+                        RequireHold("beforeClose.closeAfterFinalChecks");
                         witness.RequireNoMutationBeforeClose();
                     },
-                    close: () => app.CloseDoc(document.Title), timing: artifactTiming);
+                    close: () =>
+                    {
+                        interruption.BeginClose(artifact.ArtifactRef);
+                        app.CloseDoc(document.Title);
+                    }, timing: artifactTiming);
             }
             using (artifactTiming?.Measure("verifyClosed"))
             {
@@ -360,6 +395,7 @@ internal static partial class AgentDocuments
                 if (!expectedInventory.SetEquals(observed))
                     throw new IOException($"SolidWorks could not prove it closed exactly '{document.Title}'. Remaining artifacts were kept.");
             }
+            interruption.VerifyClosed(artifact.ArtifactRef);
             report?.Invoke(new("artifactClosed", artifact.ArtifactRef, document.Title));
             foreach (var input in workerInputs)
             {
@@ -376,20 +412,20 @@ internal static partial class AgentDocuments
         {
             try
             {
-                RequireHold();
+                RequireHold("beforeClose.releaseComponentInput");
                 using var input = Resolve(app, expected.DocumentRef);
                 if (input.State != expected || !input.Model.IsOpenedReadOnly())
                     throw new IOException("The original hidden read-only input state changed.");
                 RequireNoIncomingReferences(app, input.Model, ui, [], cancel);
                 using (inputTiming?.Measure("closeAfterFinalChecks"))
                 {
-                    RequireHold();
+                    RequireHold("beforeClose.releaseComponentInput.closeAfterFinalChecks");
                     var inventory = Inventory(app);
                     RequireUniqueCloseAlias(inventory, expected);
                     if (!expectedInventory.SetEquals(inventory) || Observe(app, input.Model) != expected ||
                         !input.Model.IsOpenedReadOnly())
                         throw new IOException("The original hidden read-only input state changed.");
-                    RequireHold();
+                    RequireHold("beforeClose.releaseComponentInput.closeAfterFinalChecks");
                     app.CloseDoc(expected.Title);
                 }
                 using (inputTiming?.Measure("verifyClosed"))
@@ -412,11 +448,20 @@ internal static partial class AgentDocuments
             }
         }
 
-        void RequireHold()
+        void RequireHold(string stage)
         {
-            cancel.ThrowIfCancellationRequested();
-            if (!isHolding())
-                throw new IOException("SolidWorks input was released. Remaining artifacts were kept.");
+            try
+            {
+                if (budget is not null)
+                    budget.RequireAvailable(isHolding, wasInputReleased);
+                else
+                    CleanupStageBudget.RequireAvailable(null, isHolding, wasInputReleased, cancel);
+            }
+            catch (Exception error) when (error is CleanupStageInterrupted { InputWasReleased: true } or OperationCanceledException)
+            {
+                interruption.RecordCheckedStage(stage);
+                throw;
+            }
         }
     }
 }

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Ipc;
@@ -63,18 +64,36 @@ internal sealed partial class JobRunner
                 return ExecuteControlledWrite(run, identity, (process, boundary) =>
                 {
                     services.Send(new PhaseMessage(run.JobId, JobPhase.BackingUp));
-                    return LiveStepInputHold.Run((ISldWorks)process.App, process.Pid, request.Plan.Artifact.Document.Title, run,
-                        TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs) - total.Elapsed, services.Send, findings.Add,
-                        hold => request.Plan.AssemblyEditEvidence is not null
-                            ? AgentAssemblyEditCleanup.Cleanup((ISldWorks)process.App, services.DataRoot, request,
-                                Path.Combine(services.DataRoot.BackupsDir, request.ChangeId), CreateAgentCheckpointReader(process),
-                                () => hold.IsHolding, boundary, findings.Add,
-                                point => services.Log.Event("assemblyCleanup.checkpoint", $"{request.ChangeId}: {point}"),
-                                services.AgentWriteGeneration, cancel)
-                            : AgentDocuments.Cleanup((ISldWorks)process.App, request,
-                                services.DataRoot, () => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested, boundary,
-                                CreateAgentCheckpointReader(process, findings.Add), cancel, finding => RecordCleanupFinding(findings, finding, journal),
-                                timing, budget, journal), services.ReleaseInput, cancel, services.BridgeClock);
+                    var cleanupEntered = false;
+                    try
+                    {
+                        return LiveStepInputHold.Run((ISldWorks)process.App, process.Pid, request.Plan.Artifact.Document.Title, run,
+                            TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs) - total.Elapsed, services.Send, findings.Add,
+                            hold =>
+                            {
+                                cleanupEntered = true;
+                                return request.Plan.AssemblyEditEvidence is not null
+                                    ? AgentAssemblyEditCleanup.Cleanup((ISldWorks)process.App, services.DataRoot, request,
+                                        Path.Combine(services.DataRoot.BackupsDir, request.ChangeId), CreateAgentCheckpointReader(process),
+                                        () => hold.IsHolding, boundary, findings.Add,
+                                        point => services.Log.Event("assemblyCleanup.checkpoint", $"{request.ChangeId}: {point}"),
+                                        services.AgentWriteGeneration, cancel)
+                                    : AgentDocuments.Cleanup((ISldWorks)process.App, request,
+                                        services.DataRoot, () => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested, boundary,
+                                        CreateAgentCheckpointReader(process, findings.Add), cancel,
+                                        finding => RecordCleanupFinding(findings, finding, journal), timing, budget, journal,
+                                        () => services.ReleaseInput.IsCancellationRequested || hold.Reason is "release-input" or "esc-esc");
+                            }, services.ReleaseInput, cancel, services.BridgeClock);
+                    }
+                    catch (OperationCanceledException) when (!cleanupEntered && cancel.IsCancellationRequested &&
+                        request.Plan.AssemblyEditEvidence is null)
+                    {
+                        var interruption = new CleanupInterruptionEvidence(request.Plan.OrderedArtifacts());
+                        interruption.RecordCheckedStage("inputHold");
+                        foreach (var finding in interruption.Findings("inputHold", "cooperative-stop", stillHolding: false))
+                            RecordCleanupFinding(findings, finding, journal);
+                        throw;
+                    }
                 }, findings, cancel, reportBackupDirectory: request.Plan.AssemblyEditEvidence is not null);
             }
 
@@ -120,7 +139,7 @@ internal sealed partial class JobRunner
                 findings.Add(stop.Finding());
                 return Outcome.Failed(new JobError(ErrorCode.PreflightFailed, stop.Message), total.ElapsedMilliseconds);
             }
-            if (error is CleanupStageInterrupted interrupted && !lost && !cancel.IsCancellationRequested)
+            if (error is CleanupStageInterrupted interrupted && !lost)
                 return Outcome.Failed(interrupted.Error, total.ElapsedMilliseconds);
             var failure = JobErrors.ClassifyKnown(error, cancel.IsCancellationRequested, lost) ??
                 new JobError(error is ArgumentException or JsonException ? ErrorCode.InvalidArgument : ErrorCode.PreflightFailed, error.Message);
@@ -132,6 +151,8 @@ internal sealed partial class JobRunner
     {
         if (finding.Kind == "artifactClosed")
             journal?.RecordVerifiedClose(finding.Path);
+        if (finding.Kind == "cleanupInterrupted" && journal is not null && JsonNode.Parse(finding.Detail) is JsonObject evidence)
+            journal.RecordCleanupInterruption(evidence);
         findings.Add(finding);
     }
 

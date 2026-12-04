@@ -60,6 +60,10 @@ public sealed class CleanupTimingJournal : IDisposable
     /// <summary>Appends an exact artifact reference after the worker has verified its native close.</summary>
     public void RecordVerifiedClose(string artifactRef) => Append(new JsonObject { ["verifiedClosedArtifactRef"] = artifactRef });
 
+    /// <summary>Appends the artifact's complete structured interruption evidence.</summary>
+    public void RecordCleanupInterruption(JsonObject evidence) =>
+        Append(new JsonObject { ["cleanupInterrupted"] = evidence });
+
     /// <summary>Records every currently untitled owned artifact before any native mutation.</summary>
     public void RefreshOwnershipInventory(Ipc.AgentDocumentArtifact[] artifacts)
     {
@@ -183,6 +187,7 @@ public sealed class CleanupTimingJournal : IDisposable
 
             var entries = new JsonArray();
             var captures = new JsonObject();
+            var interruptions = new JsonArray();
             var mutating = new JsonArray();
             var saved = new JsonArray();
             var active = new SortedDictionary<int, string>();
@@ -233,6 +238,9 @@ public sealed class CleanupTimingJournal : IDisposable
                 else if (count == 1 && ReadText(row, "verifiedClosedArtifactRef") is { } reference &&
                     Ipc.AgentCleanupRequest.ValidArtifactRefs([reference]))
                     verified.Add(reference);
+                else if (count == 1 && row.TryGetProperty("cleanupInterrupted", out var interruption) &&
+                    interruption.ValueKind == JsonValueKind.Object)
+                    interruptions.Add(JsonNode.Parse(interruption.GetRawText()));
                 else if (count == 1 && ReadText(row, "mutatingOwnedDocument") is { } mutation)
                     mutating.Add((JsonNode?)JsonValue.Create(mutation));
                 else if (count == 1 && ReadText(row, "savedOwnedDocument") is { } save)
@@ -240,6 +248,8 @@ public sealed class CleanupTimingJournal : IDisposable
                 else
                     break;
             }
+            if (interruptions.Count > 0)
+                result["cleanupInterruptedArtifacts"] = interruptions;
             if (mutating.Count > 0)
                 result["mutatingOwnedDocuments"] = mutating;
             if (saved.Count > 0)
