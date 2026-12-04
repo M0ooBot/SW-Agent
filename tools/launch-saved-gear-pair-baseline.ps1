@@ -27,8 +27,14 @@ function Canonical([string]$Path) {
 function CadProcesses {
     Get-Process -Name SLDWORKS -ErrorAction SilentlyContinue
 }
-function Identity([Diagnostics.Process]$Process) {
-    [ordered]@{pid=$Process.Id; ticks=[string]$Process.StartTime.ToUniversalTime().Ticks; image=$Process.Path}
+function Identity([Diagnostics.Process]$Process, [string]$ExpectedImage) {
+    # The Process object from suspended creation may have a cached null image.
+    # Re-read through the actual process ID and require the same creation time.
+    $ticks = $Process.StartTime.ToUniversalTime().Ticks
+    $live = Get-Process -Id $Process.Id
+    $matches = $live.StartTime.ToUniversalTime().Ticks -eq $ticks -and $live.Path -ieq $ExpectedImage
+    Require $matches 'The owned process creation time or executable image did not verify.'
+    [ordered]@{pid=$live.Id; ticks=[string]$ticks; image=$live.Path}
 }
 function Test-RunnerGeneration($Generation, $Cad, $Bridge, [string]$DesktopName, [string]$InputName) {
     if ($null -eq $Generation) { return $null }
@@ -69,7 +75,7 @@ function Test-RunnerContinuity($Before, $After) {
         $Before['desktop']['cadThread'] -eq $After['desktop']['cadThread']
 }
 
-function Test-SeededRunnerGeneration($Generation, $Launch, [string]$DesktopName, [string]$InputName) {
+function Test-SeededRunnerGeneration($Generation, $Launch, [string]$DesktopName, [string]$InputName, [int]$LauncherPid) {
     if (!(Test-RunnerGeneration $Generation $Launch.cad $Launch.bridge $DesktopName $InputName)) { return $false }
     $frame = $Generation['nativeFrame']
     $owner = $Generation['windowOwner']
@@ -91,15 +97,15 @@ function Test-SeededRunnerGeneration($Generation, $Launch, [string]$DesktopName,
             !(Test-SavedPairJsonInteger $item['processMachine']) -or $item['processMachine'] -ne 0 -or
             !(Test-SavedPairJsonInteger $item['nativeMachine']) -or $item['nativeMachine'] -ne 0x8664) { return $false }
     }
-    return $Generation['cad']['image'] -ieq $Launch.cad.image -and $Generation['cad']['parent'] -eq $PID -and
-        $Generation['bridge']['image'] -ieq $Launch.bridge.image -and $Generation['bridge']['parent'] -eq $PID -and
+    return $Generation['cad']['image'] -ieq $Launch.cad.image -and $Generation['cad']['parent'] -eq $LauncherPid -and
+        $Generation['bridge']['image'] -ieq $Launch.bridge.image -and $Generation['bridge']['parent'] -eq $LauncherPid -and
         $Generation['bridge']['commandLineSha256'] -ceq $Generation['commandLineSha256'] -and
         $Generation['worker']['parent'] -eq $Launch.bridge.pid -and
         $frame['workerPid'] -eq $Generation['worker']['pid'] -and
         $frame['workerStartTicks'] -ceq $Generation['worker']['startTicks'] -and
         $Generation['runner']['pid'] -eq $Launch.runner.pid -and
         $Generation['runner']['startTicks'] -ceq $Launch.runner.ticks -and
-        $Generation['runner']['image'] -ieq $Launch.runner.image -and $Generation['runner']['parent'] -eq $PID -and
+        $Generation['runner']['image'] -ieq $Launch.runner.image -and $Generation['runner']['parent'] -eq $LauncherPid -and
         $Generation['shim']['parent'] -eq $Launch.runner.pid -and
         $Generation['shim']['image'] -ieq (Join-Path (Split-Path $Launch.bridge.image) 'SwAgent.Shim.exe')
 }
@@ -178,13 +184,13 @@ $knownEmpty = $false
 $scratchOnlyAuthority = $false
 $runnerReport = Join-Path $evidence 'baseline.json'
 $proof = [ordered]@{
-    passed=$false; instance=$instance; revision=$Revision; seededAssembly=$SeededAssembly.IsPresent; populatedAssembly=$PopulatedAssembly.IsPresent; fileVersion=$av.version; cadImageSha256=(Hash $target)
+    passed=$false; instance=$instance; revision=$Revision; seededAssembly=$SeededAssembly.IsPresent; populatedAssembly=$PopulatedAssembly.IsPresent; launcherPid=$PID; fileVersion=$av.version; cadImageSha256=(Hash $target)
     pythonSha256=(Hash $python); launcherSha256=(Hash $PSCommandPath); inputBefore=$inputBefore; runnerCliExit=$cliExit
     inputAfter=$null; desktop=$desktop.StartupName; cadSlotEmptyBefore=$true; cadSlotEmptyAfter=$false
     observedRawRangeDrift=$false; ownedProcessesGone=$false; cad=$null; bridge=$null; runner=$null; probe=$null; probeOnly=$ProbeOnly.IsPresent
     bridgeArgv=$null; runnerArgv=$null; runnerExit=$null; runnerFailure=$null
     processProofBeforeVerified=$null; processProofAfterVerified=$null; runnerMayOpenNativeDocuments=$false
-    failure=$null; uncertainInventory=$false; initialEmptyVerified=$false; preserveForOperator=$false; teardownErrors=@()
+    failure=$null; runnerClosureVerified=$null; emptyFinalInventoryVerified=$false; cleanTeardownVerified=$false; uncertainInventory=$false; initialEmptyVerified=$false; preserveForOperator=$false; teardownErrors=@()
 }
 Write-Output "Saved-pair evidence: $evidence"
 function Write-Proof {
@@ -220,7 +226,7 @@ function Run-DesktopProbe {
     $token = 'isolated probe ' + [guid]::NewGuid().ToString('N')
     $shell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $probe = OwnedStart $shell @('-NoProfile','-NonInteractive','-Sta','-File',$source,$token,$receipt) -ShowWindow
-    $identity = Identity $probe
+    $identity = Identity $probe $shell
     $deadline = [DateTime]::UtcNow.AddSeconds(20)
     $observed = $null
     while (!$probe.HasExited -and [DateTime]::UtcNow -lt $deadline) {
@@ -270,12 +276,13 @@ try {
     if (!$ProbeOnly) {
         Require (@(CadProcesses).Count -eq 0) 'Another CAD generation appeared before private launch.'
         $cad = OwnedStart $target @() -ShowWindow
-        $proof.cad = Identity $cad
+        $proof.cad = Identity $cad $target
         MonitorPrivate
         $proof.bridgeArgv = @('--instance',$instance,'--test-jobs','--sw-pid',[string]$proof.cad.pid,
             '--test-allow',"$($proof.cad.pid)@$($proof.cad.ticks)")
-        $bridge = OwnedStart "$bin\SwAgent.Bridge.exe" $proof.bridgeArgv
-        $proof.bridge = Identity $bridge
+        $bridgeImage = Join-Path $bin 'SwAgent.Bridge.exe'
+        $bridge = OwnedStart $bridgeImage $proof.bridgeArgv
+        $proof.bridge = Identity $bridge $bridgeImage
         Write-Proof
         $deadline = [DateTime]::UtcNow.AddSeconds(90)
         $ready = $false
@@ -303,7 +310,7 @@ try {
         $proof.runnerMayOpenNativeDocuments = $true
         Write-Proof
         $runner = OwnedStart $python $proof.runnerArgv
-        $proof.runner = Identity $runner
+        $proof.runner = Identity $runner $python
         Write-Proof
         $deadline = [DateTime]::UtcNow.AddMinutes(12)
         while (!$runner.WaitForExit(500)) {
@@ -324,8 +331,8 @@ try {
         $proof.processProofBeforeVerified = Test-RunnerGeneration $result['processProofBefore'] $proof.cad $proof.bridge $desktop.Name $inputBefore
         $endGeneration = Test-RunnerGeneration $result['processProofAfter'] $proof.cad $proof.bridge $desktop.Name $inputBefore
         if ($seededCohort) {
-            $proof.processProofBeforeVerified = Test-SeededRunnerGeneration $result['processProofBefore'] $proof $desktop.Name $inputBefore
-            $endGeneration = Test-SeededRunnerGeneration $result['processProofAfter'] $proof $desktop.Name $inputBefore
+            $proof.processProofBeforeVerified = Test-SeededRunnerGeneration $result['processProofBefore'] $proof $desktop.Name $inputBefore $proof.launcherPid
+            $endGeneration = Test-SeededRunnerGeneration $result['processProofAfter'] $proof $desktop.Name $inputBefore $proof.launcherPid
         }
         if ($null -ne $endGeneration) {
             $proof.processProofAfterVerified = $endGeneration -and
@@ -344,10 +351,14 @@ try {
             $generationsVerified = $generationsVerified -and $nativeWindow.Count -eq 1
         }
         $inventoryAfter = $result['inventoryAfter']
+        if ($seededCohort) {
+            $proof.runnerClosureVerified = $result['scratchClosureVerified'] -is [bool] -and $result['scratchClosureVerified']
+        }
         $knownEmpty = !$scratchEscaped -and !$proof.observedRawRangeDrift -and $generationsVerified -and
-            $inventoryAfter -is [System.Collections.IDictionary] -and
+            (!$seededCohort -or $proof.runnerClosureVerified -eq $true) -and $inventoryAfter -is [System.Collections.IDictionary] -and
             $inventoryAfter['ok'] -is [bool] -and $inventoryAfter['ok'] -and
             $inventoryAfter['value'] -is [array] -and $inventoryAfter['value'].Count -eq 0
+        $proof.emptyFinalInventoryVerified = $knownEmpty
         if ($result.Contains('failure')) {
             Require (![string]::IsNullOrWhiteSpace($proof.runnerFailure)) 'The runner reported a failure without a diagnostic.'
             throw $proof.runnerFailure
@@ -358,7 +369,7 @@ try {
             $editPhases = if ($PopulatedAssembly) { @('processProofBeforeEditPopulated') }
                 else { @('processProofBeforeEditCombined','processProofBeforeEditPinion','processProofBeforeEditWheel') }
             foreach ($phase in @('processProofBeforeStage') + $editPhases) {
-                Require ((Test-SeededRunnerGeneration $result[$phase] $proof $desktop.Name $inputBefore) -and
+                Require ((Test-SeededRunnerGeneration $result[$phase] $proof $desktop.Name $inputBefore $proof.launcherPid) -and
                     (Test-SeededRunnerContinuity $result['processProofBefore'] $result[$phase])) "The runner evidence did not verify $phase."
             }
         }
@@ -429,8 +440,9 @@ try {
         } catch {
             $proof.teardownErrors += $_.Exception.Message
         } finally {
-            $proof.passed = !$proof.failure -and !$proof.teardownErrors.Count -and $knownEmpty -and
+            $proof.cleanTeardownVerified = !$proof.teardownErrors.Count -and $knownEmpty -and
                 $proof.ownedProcessesGone -and $proof.cadSlotEmptyAfter -and $proof.inputAfter -ceq $proof.inputBefore
+            $proof.passed = !$proof.failure -and $proof.cleanTeardownVerified
             if (!$proof.passed -and !$proof.failure) { $proof.failure = 'Private teardown did not verify.' }
             Write-Proof
             foreach ($process in $owned) { $process.Dispose() }

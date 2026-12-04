@@ -555,6 +555,7 @@ def qualify_seeded(args, report, tool, fixture, verify_staged_generation, verify
                 else:
                     require(closed.get("disposition") == "not-staged" or
                             closed.get("closed") is True and closed.get("scratchWriteObservationVerified") is True, closed)
+                report["scratchClosureVerified"] = True
             except Exception as error:
                 cleanup_error = error
                 report["cleanupFailure"] = str(error)
