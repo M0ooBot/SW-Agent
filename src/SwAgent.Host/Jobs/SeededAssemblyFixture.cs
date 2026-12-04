@@ -56,7 +56,7 @@ internal sealed partial class SeededAssemblyFixture : IDisposable
 
     internal static Authority RequireAuthority(ISldWorks app, string instance, JsonElement args)
     {
-        var populated = Regex.IsMatch(instance, @"\Ae3populatedassembly[a-f0-9]{14}\z");
+        var populated = Regex.IsMatch(instance, @"\Ae3populatedasm[a-f0-9]{14}\z");
         var action = args.GetProperty("action").GetString();
         if (!(populated || Regex.IsMatch(instance, @"\Ae3seededassembly[a-f0-9]{14}\z")) ||
             (action is not (CloseAction or ObserveFrameAction) && action != (populated ? PreparePopulatedAction : PrepareAction)) ||

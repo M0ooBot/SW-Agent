@@ -140,7 +140,7 @@ foreach ($leaf in 'SwAgent.Bridge.exe','SwAgent.Shim.exe','SwAgent.Win32.dll','S
 
 Require (!($SeededAssembly -and $PopulatedAssembly)) 'Select one seeded assembly cohort.'
 $seededCohort = $SeededAssembly -or $PopulatedAssembly
-$prefix = if ($PopulatedAssembly) { 'e3populatedassembly' }
+$prefix = if ($PopulatedAssembly) { 'e3populatedasm' }
     elseif ($SeededAssembly) { 'e3seededassembly' }
     else { 'e3savedpair' }
 $instance = $prefix + [guid]::NewGuid().ToString('N').Substring(0,14)
@@ -176,6 +176,7 @@ $cli | Set-Content -LiteralPath "$evidence\runner-cli.txt" -Encoding UTF8
 Require ($cliExit -eq 0) 'The staged Python runner CLI did not load.'
 . "$tools\saved-pair-readiness.ps1"
 [Reflection.Assembly]::LoadFrom("$bin\SwAgent.Core.dll") | Out-Null
+Require ([SwAgent.Core.InstanceName]::IsValid($instance)) 'The generated fixture instance is not a valid bridge instance name.'
 [Reflection.Assembly]::LoadFrom("$bin\SwAgent.Win32.dll") | Out-Null
 
 $inputBefore = [SwAgent.Win32.Windows.PrivateDesktop]::InputName()

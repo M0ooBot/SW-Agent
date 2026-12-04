@@ -45,7 +45,7 @@ def main():
     parser.add_argument("--evidence", type=Path, required=True)
     parser.add_argument("--disposable", action="store_true", required=True)
     args = parser.parse_args()
-    if args.instance.startswith("e3populatedassembly"):
+    if args.instance.startswith("e3populatedasm"):
         scope = "saved populated assembly with resolved 20/60 parts and five mates"
     elif args.instance.startswith("e3seededassembly"):
         scope = "saved empty assembly and declared 20/60 inputs"
@@ -319,7 +319,7 @@ def seeded_continuity_changes(before, current):
 
 
 def qualify(args, report):
-    seeded = re.fullmatch(r"e3(?:seeded|populated)assembly[a-f0-9]{14}", args.instance) is not None
+    seeded = re.fullmatch(r"e3(?:seededassembly|populatedasm)[a-f0-9]{14}", args.instance) is not None
     require(seeded or re.fullmatch(r"e3savedpair[a-f0-9]{14}", args.instance), "Use a dedicated fixture instance.")
     private = Path(r"C:\SwAgentSpikes") / args.instance
     require(args.app == private / "bin" and args.app.resolve(strict=True) == args.app,
@@ -490,7 +490,7 @@ def qualify(args, report):
 
 
 def qualify_seeded(args, report, tool, fixture, verify_staged_generation, verify_empty_final_generation):
-    populated = args.instance.startswith("e3populatedassembly")
+    populated = args.instance.startswith("e3populatedasm")
     prepared = None
     primary_failed = False
     try:
