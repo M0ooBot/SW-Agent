@@ -40,6 +40,12 @@ The final `32.5.0` run repeated each measurement against the same live owned par
 
 U2.1's native save measurement passed on both installed revisions. The public first-save set still reproduces #22 on both. The rebuild and turn measurements in U2.10 remain open.
 
+## Assembly creation on 2024 SP5
+
+Both 20/60-tooth test gears and their layout were saved in the private fixture. The public isolated assembly creation then ended in a native SolidWorks access violation (`0xc0000005`). The first attempt was change `c_01M8ZRAY78QSBYNH9X4FKA0Z3Q` in `e3saveset0984c795bcbb4e`. A no-op creation reproduced it in `e3saveset36cd9839df7d44`, change `c_01M8ZRXD0AXW88CZQHBZE8G549`. Its worker trace recorded a successful return from `NewDocument`, identification of the visible new assembly, and entry to ownership capture. It recorded no return from that call and no user snippet execution. Neither run reached a rebuild or a gear turn.
+
+In the second archive, `allocation-stage-trace.log` has SHA-256 `7a84f19ef5d8d9fed4dbf1bdb880f80531df2fb8f9f985aaf61ffa3459b8ca94` and `native-crash-events.xml` has SHA-256 `fae6441c2471526c953028c489e4884ecb83f1562ec4f1d63241b5c73e6c3bc4`. The independent post-crash rechecks found that the private processes had exited.
+
 ## Reproduction and receipts
 
 Use the Windows Debug Smoke build with the production shim and the pinned Gear Generator source and development bundle. Launch the target revision on a private study desktop with an empty CAD session and ordinary compute settings. From Windows, run [the fixture driver](../../tools/e3-gear-spline-save-set.py) with `--mode baseline` or `--mode measure`, `--app <Smoke bin>`, `--instance <private instance>`, `--data-root <private data root>`, `--pid <CAD PID>`, `--ticks <CAD UTC start ticks>`, `--revision <API revision>`, `--gear <pinned source>`, `--evidence <new receipt directory>`, and `--disposable`. The modes require separate cohorts and fresh destinations. The baseline mode exit of zero means the expected refusal and surviving state matched its assertions.
