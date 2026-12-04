@@ -181,6 +181,7 @@ Require (!$SeededTurn -or $ProbeOnly -or ![string]::IsNullOrWhiteSpace($Qualifie
 $priorPopulationHash = $null
 $turnTimingPlan = $null
 $studyValidated = $false
+$studyDrift = $false
 if ($SeededTurn -and !$ProbeOnly) {
     $prior = Canonical $QualifiedPopulationEvidence
     $priorLauncher = Get-Content -LiteralPath "$prior\launcher.json" -Raw | ConvertFrom-Json -AsHashtable
@@ -256,7 +257,7 @@ $knownEmpty = $false
 $scratchOnlyAuthority = $false
 $runnerReport = Join-Path $evidence 'baseline.json'
 $proof = [ordered]@{
-    passed=$false; instance=$instance; revision=$Revision; qualifiedPopulationSha256=$priorPopulationHash; seededTurn=$SeededTurn.IsPresent; rebuildOnlyStudy=$RebuildOnlyStudy.IsPresent; rebuildStudyVerified=$false; seededAssembly=$SeededAssembly.IsPresent; populatedAssembly=$PopulatedAssembly.IsPresent; launcherPid=$PID; fileVersion=$av.version; cadImageSha256=(Hash $target)
+    passed=$false; instance=$instance; revision=$Revision; qualifiedPopulationSha256=$priorPopulationHash; seededTurn=$SeededTurn.IsPresent; rebuildOnlyStudy=$RebuildOnlyStudy.IsPresent; rebuildStudyVerified=$false; rebuildStudyPairedJournalVerified=$false; postDriftOsContinuityVerified=$null; rebuildStudyPostNativeChecks=$null; seededAssembly=$SeededAssembly.IsPresent; populatedAssembly=$PopulatedAssembly.IsPresent; launcherPid=$PID; fileVersion=$av.version; cadImageSha256=(Hash $target)
     pythonSha256=(Hash $python); launcherSha256=(Hash $PSCommandPath); inputBefore=$inputBefore; runnerCliExit=$cliExit
     inputAfter=$null; desktop=$desktop.StartupName; cadSlotEmptyBefore=$true; cadSlotEmptyAfter=$false
     turnTimingPlan=$turnTimingPlan; baselineSha256=$null; turnAuthorityRevoked=$false; partialTurnJournal=$null; verifiedTurnRetained=$false; observedRawRangeDrift=$false; runnerRequestedRetention=$false; ownedProcessesGone=$false; cad=$null; bridge=$null; runner=$null; probe=$null; probeOnly=$ProbeOnly.IsPresent
@@ -493,12 +494,26 @@ try {
             $study = $result['rebuildStudyJournal']
             Require ($study -is [System.Collections.IDictionary] -and $study['verified'] -eq $true -and
                 $study['sha256'] -ceq (Hash "$case-output\seeded-turn.ndjson") -and
-                $study['disposition'] -cin @('no-change','observed-drift') -and
-                $result['passed'] -is [bool] -and !$result['passed'] -and
+                $study['disposition'] -cin @('no-change','observed-drift')) 'The paired native study journal did not verify.'
+            $proof.rebuildStudyPairedJournalVerified = $true
+            $proof.rebuildStudyJournalSha256 = $study['sha256']
+            Require ($result['passed'] -is [bool] -and !$result['passed'] -and
+                $result['rebuildStudyCompleted'] -is [bool] -and $result['rebuildStudyCompleted'] -and
                 ($knownEmpty -or $studyDrift -or ($result['retainedTurnInventoryVerified'] -eq $true -and
                     $result['preserveLiveForOperator'] -eq $true -and !$proof.runnerClosureVerified)) -and
                 $proof.runnerExit -eq 0) 'The standalone rebuild study could not independently verify its evidence and disposition.'
             $proof.rebuildStudyDisposition = $study['disposition']
+            if ($studyDrift) {
+                $proof.rebuildStudyPostNativeChecks = $result['rebuildStudyPostNativeChecks']
+                $proof.postDriftOsContinuityVerified = $false
+                MonitorPrivate
+                $stagedFrame = $result['processProofBeforeEditTurn']['cadWindow']
+                $ownedFrame = @($desktop.Windows() | Where-Object {
+                    $_.Pid -eq $proof.cad.pid -and $_.Visible -and [string]$_.Hwnd.ToInt64() -ceq $stagedFrame
+                })
+                Require ($ownedFrame.Count -eq 1) 'The OS-only post-drift CAD window and private desktop could not be verified.'
+                $proof.postDriftOsContinuityVerified = $true
+            }
         } elseif ($SeededTurn) {
             Require ($result['turnJournal']['verified'] -eq $true -and
                 $result['turnJournal']['sha256'] -ceq (Hash "$case-output\seeded-turn.ndjson")) 'The sealed terminal turn journal did not verify.'

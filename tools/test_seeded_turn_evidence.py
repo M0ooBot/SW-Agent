@@ -4,6 +4,7 @@ import json
 import math
 from pathlib import Path
 import runpy
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -176,6 +177,29 @@ class TurnEvidenceTests(unittest.TestCase):
                 else:
                     target["data"].update(tamper)
                 self.verify_study(rows, settings)
+
+    def test_study_cli_does_not_accept_valid_journal_followed_by_failed_inventory(self):
+        runner = runpy.run_path(str(Path(__file__).with_name("e3-saved-gear-pair-baseline.py")))
+        main = runner["main"]
+        def fails_after_journal(_, report):
+            report["rebuildStudyJournal"] = {"verified": True}
+            raise RuntimeError("retained inventory did not verify")
+        with tempfile.TemporaryDirectory() as temp:
+            qualified = Path(temp) / "population.json"
+            qualified.touch()
+            report = Path(temp) / "report.json"
+            argv = ["runner", "--app", temp, "--data-root", temp, "--instance", "e3seededturn" + "1" * 14,
+                    "--pid", "4", "--ticks", "20", "--revision", "32.5.0", "--evidence", str(report),
+                    "--qualified-population", str(qualified), "--disposable", "--rebuild-only-study"]
+            with patch.object(sys, "argv", argv), patch.dict(main.__globals__, {
+                "turn_qualification_path": lambda _: qualified, "qualify": fails_after_journal,
+            }), self.assertRaisesRegex(RuntimeError, "retained inventory"):
+                main()
+            saved = json.loads(report.read_text(encoding="utf-8"))
+            self.assertTrue(saved["rebuildStudyJournal"]["verified"])
+            self.assertIn("failure", saved)
+            self.assertFalse(saved["passed"])
+            self.assertNotIn("rebuildStudyCompleted", saved)
 
     def test_direct_rebuild_budget_counts_only_three_protected_boundaries(self):
         plan = VERIFY["plan_turn_budget"](self.timings([29_586] + [1000] * 7), rebuild_only=True)

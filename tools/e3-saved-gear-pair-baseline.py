@@ -70,6 +70,8 @@ def main():
         try:
             outcome = qualify(args, report)
             report["passed"] = outcome and not args.rebuild_only_study
+            if args.rebuild_only_study:
+                report["rebuildStudyCompleted"] = outcome and report.get("rebuildStudyJournal", {}).get("verified") is True
         except Exception as error:
             report["failure"] = str(error)
             report["scratchAuthorityEscaped"] = (
@@ -81,7 +83,7 @@ def main():
             output.write("\n")
             output.flush()
             os.fsync(output.fileno())
-    return 0 if report["passed"] or report.get("rebuildStudyJournal", {}).get("verified") is True else 1
+    return 0 if report["passed"] or report.get("rebuildStudyCompleted") is True else 1
 
 
 def process_proof(bridge_pid, cad_pid, evidence=None, expected=None):
@@ -751,12 +753,20 @@ def qualify_seeded(args, report, tool, fixture, verify_staged_generation, verify
                             measurement.get("receiptPath") == str(root / "seeded-turn.ndjson") and
                             measurement.get("qualifiedPopulationSha256") == qualification,
                             "The rebuild observation does not bind the exact scratch cohort.")
+                    if measurement.get("observedRawRangeDrift") is True:
+                        report["rebuildStudyPostNativeChecks"] = {
+                            "graphAndPoses": "not-sampled-after-drift",
+                            "inventoryAndSaveFlags": "not-sampled-after-drift",
+                            "resolvedDependencies": "not-sampled-after-drift",
+                            "fileObserversAndDisk": "not-verified-after-drift",
+                            "workerFrameObservation": "not-sampled-after-drift",
+                        }
                     report["rebuildStudyJournal"] = TURN_EVIDENCE["validate_rebuild_study"](
                         root / "seeded-turn.ndjson", instance=args.instance, revision=args.revision,
                         pid=args.pid, ticks=args.ticks, qualification=qualification, prepared=prepared,
                         measurement=measurement)
-                    if (measurement.get("preserveLiveForOperator") is True and
-                            measurement.get("rebuildStudyDisposition") == "no-change"):
+                    if (measurement.get("rebuildStudyDisposition") == "no-change" and
+                            measurement.get("preserveLiveForOperator") is True):
                         verify_empty_final_generation(retained=prepared, dirty_paths={
                             row["path"] for row in report["rebuildStudyJournal"]["nativeFinalInventory"] if row["dirty"]
                         })
