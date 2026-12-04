@@ -14,8 +14,10 @@ from subprocess import run
 
 BASELINE = Path("/mnt/c/SwAgentBuild/spec10-u2-baseline")
 RUNNER = "e3-gear-spline-save-set.py"
+STYLE_RUNNER = "e3-u2-assembly.py"
+STYLE_CASE = "edit_with_style_spline_component"
 SOURCE_FILES = (
-    RUNNER, "approve-dev-write.ps1", "e2-dev-write-approval.py", "e2-holdoff-probe.py",
+    RUNNER, STYLE_RUNNER, "approve-dev-write.ps1", "e2-dev-write-approval.py", "e2-holdoff-probe.py",
     "e3-live-service-proof.py", "e3-service-grants.py", "invoke-dev-owned-stop.ps1",
     "save-set-process-proof.ps1",
 )
@@ -49,8 +51,11 @@ def stage(candidate, archive, commit):
             "Use a fresh direct C:\\SwAgentBuild evidence staging directory.")
     repo = Path(__file__).resolve().parent.parent
     hashes = {}
-    for leaf in SOURCE_FILES:
-        relative = "tools/" + leaf
+    sources = ["tools/" + leaf for leaf in SOURCE_FILES] + [
+        "src/SwAgent.Host/Jobs/AgentAcceptanceFixture.cs",
+        "src/SwAgent.Host/Jobs/AgentAcceptanceFixture.U2StyleAssembly.cs",
+    ]
+    for relative in sources:
         expected = run(["git", "-C", str(repo), "show", f"{commit}:{relative}"],
                        check=True, capture_output=True).stdout
         actual = (candidate / relative).read_bytes()
@@ -58,7 +63,7 @@ def stage(candidate, archive, commit):
                 f"The Windows mirror's {relative} differs from the reviewed commit.")
         hashes[relative] = sha256(actual).hexdigest()
     runner = run_path(str(candidate / "tools" / RUNNER))
-    modes = (*runner["PROOF_CASES"], *runner["PREFLIGHT_CASES"])
+    modes = (*runner["PROOF_CASES"], *runner["PREFLIGHT_CASES"], STYLE_CASE)
 
     launcher = read(BASELINE / "launch-u2-proofs.ps1")
     config = "[Parameter(Mandatory)][string]$CandidateRoot, [ValidateSet(" + ",".join(
@@ -84,7 +89,8 @@ $Seed=$null""")
     launcher = replace_once(launcher, r"""$sourceFile="C:\SwAgentBuild\spec10-u2\$relative" """.rstrip(),
                             "$sourceFile=Join-Path $CandidateRoot $relative")
     launcher = replace_once(launcher, r"""$fixtureSources=@('src\SwAgent.Host\Jobs\AgentAcceptanceFixture.U2Assembly.cs',""",
-        r"""$fixtureSources=@('src\SwAgent.Host\Jobs\AgentAcceptanceFixture.SaveSetMutation.cs',
+        r"""$fixtureSources=@('src\SwAgent.Host\Jobs\AgentAcceptanceFixture.U2StyleAssembly.cs',
+    'src\SwAgent.Host\Jobs\AgentAcceptanceFixture.SaveSetMutation.cs',
     'src\SwAgent.Host\Jobs\AgentSaveSetAcceptance.cs','src\SwAgent.Host\Jobs\AgentWriteAct.SaveSet.cs',
     'src\SwAgent.Host\Jobs\AgentFirstSaveSet.cs','src\SwAgent.Host\Jobs\FirstSavePartProof.cs',""")
     launcher = replace_once(launcher, "[ordered]@{base='901e7ad';fixtures=$sourceHashes}",
@@ -151,9 +157,18 @@ HELPER = run_path(str(TOOLS / "e2-holdoff-probe.py"))""", "")
         (archive / name).write_bytes((BASELINE / name).read_bytes())
     plan = json.loads(read(BASELINE / "proofs-plan-baseline.json"))
     for mode in modes:
+        if mode == STYLE_CASE:
+            continue
         plan[0]["arguments"][-2] = mode
         plan[0]["timeoutSeconds"] = runner["staged_timeout_seconds"](mode)
         (archive / f"proofs-plan-{mode}.json").write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
+    style_plan = json.loads(read(BASELINE / "proofs-plan-prepared.json"))
+    require(len(style_plan) == 1 and style_plan[0]["file"] == STYLE_RUNNER and
+            style_plan[0]["arguments"][-2:] == ["--phase", "both"],
+            "Unrecognized prepared assembly plan.")
+    style_plan[0]["arguments"][-1] = STYLE_CASE
+    style_plan[0]["timeoutSeconds"] = 540
+    (archive / f"proofs-plan-{STYLE_CASE}.json").write_text(json.dumps(style_plan, indent=2) + "\n", encoding="utf-8")
     print(windows_path(archive / "launch-save-set.ps1"))
 
 

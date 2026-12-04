@@ -58,6 +58,12 @@ The separate zero-input blank-creation path from `56f4a3f` was then exercised in
 
 The launcher's teardown record could not verify that every private process had exited. A later independent process check found the CAD slot empty. Under `C:\SwAgentBuild\spec10-u2-baseline\e3saveset05cf8ab734f842`, the cohort's `blank-creation-ledger.json`, `isolation.json` and `seed-file-identities.json` have SHA-256 values `d83001b9d4d44d08b0cd8256245883618b2938c8a0bd8db2cf43df2274d3dd25`, `0f5a2843ed29ea5aa13f6f4a3e3f7fa728636d46edbfe3fc25756018b88af77e` and `0d8df8aa6841d874b5ba34ff0da70eb496fb60e51c9568aa31679eb1aafedbaa` respectively.
 
+## Protected style-spline component refusal
+
+Run the separate `edit_with_style_spline_component` suite from the isolated [staged save-set launcher](../../tools/stage-e3-save-set.py) on each revision. The Debug setup uses the qualified same-revision empty assembly and layout seeds. It retains independent backups, creates the known planar style spline on the disposable copy of the layout, saves that part, and inserts it in the disposable assembly. It then closes and reopens the saved assembly and verifies that its only native occurrence binds the exact clean saved part with the named style spline.
+
+The public `sw_run_snippet` receipt must identify both the component part and sketch. Its gate job can run on the worker while the durable change remains at backup. The runner checks that the change never enters acting or verifying, the callback result is absent, and the same clean document inventory, occurrence, file identities, hashes and write times survive the refusal. The native setup uses a separate Debug action so the product first-save boundary still refuses unsupported splines.
+
 ## Reproduction and receipts
 
 Use the Windows Debug Smoke build with the production shim and the pinned Gear Generator source and development bundle. Launch the target revision on a private study desktop with an empty CAD session and ordinary compute settings. From Windows, run [the fixture driver](../../tools/e3-gear-spline-save-set.py) with `--mode baseline` or `--mode measure`, `--app <Smoke bin>`, `--instance <private instance>`, `--data-root <private data root>`, `--pid <CAD PID>`, `--ticks <CAD UTC start ticks>`, `--revision <API revision>`, `--gear <pinned source>`, `--evidence <new receipt directory>`, and `--disposable`. The modes require separate cohorts and fresh destinations. The baseline mode exit of zero means the expected refusal and surviving state matched its assertions.
