@@ -292,7 +292,10 @@ def test_sparse_mutation_details_use_exact_durable_member_and_reject_conflicts()
     check = run_path(str(Path(__file__).with_name("e3-gear-spline-save-set.py")))["assert_mutation_refusal"]
     for mutation, detail in (
         ("dimension", "dimensions: value differs"),
-        ("relation", "Sketch 'U2 Acceptance Relation': relation suppression differs"),
+        ("relation", "The reopened native checkpoint does not match the observed live feature, sketch and body evidence: "
+                     "live state changed (stamp 104 to 106, dirty True to True); "
+                     "content mismatch: sketch geometry and relations: Sketch 'U2 Acceptance Relation', "
+                     "sketch row 5 (position 5) (relation (horizontal)): relation suppression differs."),
         ("substitute", "live state changed (title)"),
     ):
         receipt = dict(changeId="c_fixture", planHash="fixture hash", files=[], stopReason="set-refused",
@@ -304,6 +307,29 @@ def test_sparse_mutation_details_use_exact_durable_member_and_reject_conflicts()
         with TestCase().assertRaisesRegex(RuntimeError, "public stoppedAt contradicted"):
             bad = {**receipt, "stoppedAt": {"stage": "prepass", "documentRef": "document:wrong"}}
             check(bad, progress, changed, "prepass", mutation)
+
+
+def test_relation_refusal_rejects_pending_rebuild_and_nonstructural_details():
+    from unittest import TestCase
+
+    check = run_path(str(Path(__file__).with_name("e3-gear-spline-save-set.py")))["assert_mutation_refusal"]
+    changed = dict(documentRef=REF, title="Part2")
+    mismatch = "The reopened native checkpoint does not match the observed live feature, sketch and body evidence: "
+    for detail in (
+        "The native checkpoint needs a fully rebuilt part without diagnostics or external references: it needs a rebuild.",
+        "live state changed (stamp 104 to 106, dirty True to True)",
+        "Sketch 'U2 Acceptance Relation': relation suppression differs",
+        "Sketch 'U2 Acceptance Relation', sketch row 5 (position 5) (relation (horizontal)): relation suppression differs.",
+        mismatch + "content mismatch: sketch geometry and relations: Sketch 'U2 Acceptance Relation', "
+        "sketch row 5 (position 5) (relation (horizontal)): relation type differs.",
+        mismatch + "content mismatch: sketch geometry and relations: Sketch 'U2 Acceptance Relation', "
+        "sketch row 5 (position 5) (relation (horizontal)): relation suppression differs but was never checked.",
+    ):
+        progress = dict(changeId="c_fixture", planHash="fixture hash", files=[], stopReason="set-refused",
+                        stoppedAt={"stage": "prepass", "documentRef": REF}, difference=detail)
+        receipt = {**progress, "error": {"message": f"Save-set member {REF} ('Part2'): {detail}"}}
+        with TestCase().assertRaisesRegex(RuntimeError, "did not prove the expected member difference"):
+            check(receipt, progress, changed, "prepass", "relation")
 
 
 def test_normalize_save_set_spill_retains_public_queue_provenance(tmp_path):

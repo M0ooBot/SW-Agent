@@ -677,9 +677,20 @@ def assert_mutation_refusal(receipt, progress, expected_doc, stage, mutation):
     diagnostic = {
         "substitute": ("title",),
         "dimension": ("dimensions", "value differs"),
-        "relation": ("U2 Acceptance Relation", "relation suppression"),
         "equation": ("U2 Acceptance Equation", "equation text"),
-    }[mutation]
+    }
+    if mutation == "relation":
+        relation_difference = (
+            r"The reopened native checkpoint does not match the observed live feature, sketch and body evidence: "
+            r"(?:live state changed \(stamp [0-9]+ to [0-9]+, dirty (?:True|False) to (?:True|False)\); )?"
+            r"content mismatch: sketch geometry and relations: Sketch 'U2 Acceptance Relation', "
+            r"sketch row [1-9][0-9]* \(position [0-9]+\) "
+            r"\(relation \(horizontal\)\): relation suppression differs\."
+        )
+        require(re.fullmatch(relation_difference, detail) and error_text == f"{expected_member}: {detail}",
+                "The terminal and durable receipts did not prove the expected member difference.")
+        return
+    diagnostic = diagnostic[mutation]
     require(all(value in detail for value in diagnostic) and
             all(value in (public_detail or error_text) for value in diagnostic),
             "The terminal and durable receipts did not prove the expected member difference.")

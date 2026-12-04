@@ -8,6 +8,7 @@ namespace SwAgent.Host.Jobs;
 
 internal static partial class AgentAcceptanceFixture
 {
+    private const string RelationSketchName = "U2 Acceptance Relation";
     private const string SketchName = "U2 Acceptance Equation";
     private const string InitialExpression = "0.01*t";
     private const string ChangedExpression = "t*0.01";
@@ -61,7 +62,7 @@ internal static partial class AgentAcceptanceFixture
                 LivePartDimension.Rebuild(model);
                 break;
             case "relation":
-                SuppressSaveSetRelation(part, holding, cancel);
+                SuppressSaveSetRelation(model, part, holding, cancel);
                 break;
             case "equation":
                 ChangeSaveSetEquation(part, holding, cancel);
@@ -71,34 +72,135 @@ internal static partial class AgentAcceptanceFixture
         }
     }
 
-    private static void SuppressSaveSetRelation(PartDoc part, Func<bool> holding, CancellationToken cancel)
+    private static void SuppressSaveSetRelation(ModelDoc2 model, PartDoc part, Func<bool> holding,
+        CancellationToken cancel)
     {
-        var feature = part.FeatureByName("U2 Acceptance Relation");
-        object? specific = null;
-        SketchRelationManager? manager = null;
-        object?[] rows = [];
+        RequireNoSketchEdit();
+        var feature = part.FeatureByName(RelationSketchName);
+        SketchManager? sketchManager = null;
         try
         {
-            if (feature is not Feature named || (specific = named.GetSpecificFeature2()) is not Sketch sketch || sketch.Is3D())
+            if (feature is not Feature named || named.GetTypeName2() != "ProfileFeature")
                 throw new IOException("The disposable 2D relation sketch was not found.");
-            manager = sketch.RelationManager;
-            rows = ComObjects.AsArray(manager?.GetRelations((int)swSketchRelationFilterType_e.swAll));
-            if (rows is not [SketchRelation relation] || relation.Suppressed)
-                throw new IOException("The disposable relation sketch does not carry one active relation.");
-            cancel.ThrowIfCancellationRequested();
-            if (!holding())
-                throw new IOException("The input hold ended before suppressing the disposable relation.");
-            relation.Suppressed = true;
-            if (!relation.Suppressed)
-                throw new IOException("The disposable sketch relation suppression could not be verified.");
+            sketchManager = model.SketchManager;
+            RequireHold();
+            if (!named.Select2(false, 0))
+                throw new IOException("The disposable relation sketch could not be selected.");
+
+            Exception? editError = null;
+            try
+            {
+                RequireHold();
+                model.EditSketch();
+                var active = model.GetActiveSketch2();
+                try
+                {
+                    if (active is not Sketch sketch || !IsFixtureSketch(sketch))
+                        throw new IOException("The exact disposable 2D relation sketch did not enter edit mode.");
+                    CheckRelation(sketch, expectSuppressed: false, suppress: true);
+                }
+                finally { ComObjects.Release(active); }
+            }
+            catch (Exception error)
+            {
+                editError = error;
+                throw;
+            }
+            finally
+            {
+                // If the edit fails, finish only the sketch this fixture opened and preserve the edit failure.
+                if (holding())
+                {
+                    try
+                    {
+                        var active = model.GetActiveSketch2();
+                        try
+                        {
+                            if (active is Sketch sketch && IsFixtureSketch(sketch) && holding())
+                                sketchManager.InsertSketch(true);
+                        }
+                        finally { ComObjects.Release(active); }
+                        if (holding())
+                            model.ClearSelection2(true);
+                    }
+                    catch (Exception cleanupError) when (editError is not null)
+                    {
+                        editError.Data["relationSketchCleanupError"] = cleanupError.Message;
+                    }
+                }
+            }
         }
         finally
         {
-            foreach (var row in rows)
-                ComObjects.Release(row);
-            ComObjects.Release(manager);
-            ComObjects.Release(specific);
+            ComObjects.Release(sketchManager);
             ComObjects.Release(feature);
+        }
+
+        RequireNoSketchEdit();
+        RequireHold();
+        LivePartDimension.Rebuild(model);
+
+        // Reacquire the relation after the sketch has closed and the model has solved the edit.
+        var rebuilt = part.FeatureByName(RelationSketchName);
+        object? specific = null;
+        try
+        {
+            if (rebuilt is not Feature named || (specific = named.GetSpecificFeature2()) is not Sketch sketch ||
+                !IsFixtureSketch(sketch))
+                throw new IOException("The disposable 2D relation sketch was not found after rebuilding.");
+            CheckRelation(sketch, expectSuppressed: true, suppress: false);
+        }
+        finally
+        {
+            ComObjects.Release(specific);
+            ComObjects.Release(rebuilt);
+        }
+
+        void RequireHold()
+        {
+            cancel.ThrowIfCancellationRequested();
+            if (!holding())
+                throw new IOException("The input hold ended before completing the disposable relation edit.");
+        }
+
+        void RequireNoSketchEdit()
+        {
+            var active = model.GetActiveSketch2();
+            try
+            {
+                if (active is not null)
+                    throw new IOException("The disposable relation edit requires the part to be outside sketch edit mode.");
+            }
+            finally { ComObjects.Release(active); }
+        }
+
+        static bool IsFixtureSketch(Sketch sketch) =>
+            !sketch.Is3D() && sketch is Feature named && named.Name == RelationSketchName;
+
+        void CheckRelation(Sketch sketch, bool expectSuppressed, bool suppress)
+        {
+            var manager = sketch.RelationManager;
+            object?[] rows = [];
+            try
+            {
+                const int all = (int)swSketchRelationFilterType_e.swAll;
+                rows = ComObjects.AsArray(manager?.GetRelations(all));
+                if (manager is null || manager.GetRelationsCount(all) != 1 || rows is not [SketchRelation relation] ||
+                    relation.GetRelationType() != (int)swConstraintType_e.swConstraintType_HORIZONTAL ||
+                    relation.Suppressed != expectSuppressed)
+                    throw new IOException("The disposable relation sketch does not carry the expected horizontal relation.");
+                if (suppress)
+                {
+                    RequireHold();
+                    relation.Suppressed = true;
+                }
+            }
+            finally
+            {
+                foreach (var row in rows)
+                    ComObjects.Release(row);
+                ComObjects.Release(manager);
+            }
         }
     }
 
