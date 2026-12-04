@@ -91,6 +91,19 @@ $Seed=$null""")
                             "[ordered]@{commit=$binding.commit;tools=$binding.files;fixtures=$sourceHashes}")
     launcher = replace_once(launcher, "normalCompute=$true;revision=$Revision;build=$source}",
                             "normalCompute=$true;revision=$Revision;build=$source;candidateRoot=$CandidateRoot}")
+    launcher = replace_once(launcher, '$root=$PSScriptRoot', """$root=$PSScriptRoot
+$plan=Get-Content -Raw -LiteralPath (Join-Path $root "proofs-plan-$Suite.json") | ConvertFrom-Json
+$controllerLimit=[int]( @($plan)[0].timeoutSeconds ) + 180""")
+    launcher = replace_once(launcher, "$clock.Elapsed.TotalMinutes -lt 45", "$clock.Elapsed.TotalSeconds -lt $controllerLimit")
+    launcher = replace_once(launcher, "    if(!$control.process.HasExited){throw 'Disposable reproduction controller exceeded 45 minutes'}",
+        r"""    if(!$control.process.HasExited){
+        $stageFile=Join-Path (Join-Path $archive 'save-proofs') 'active-stage.json'
+        $lastStage=Get-Content -Raw -LiteralPath $stageFile -ErrorAction SilentlyContinue
+        [ordered]@{status='timed-out';scope='controller';suite=$Suite;timeoutSeconds=$controllerLimit;
+            recordedUtc=[DateTimeOffset]::UtcNow.ToString('O');lastStage=$lastStage} |
+            ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $archive 'controller-timeout.json')
+        throw "Disposable reproduction controller exceeded $controllerLimit seconds"
+    }""")
     controller = read(BASELINE / "proofs-control.py")
     controller = replace_once(controller, r"""TOOLS = Path(r"C:\SwAgentBuild\spec10-u2\tools")
 HELPER = run_path(str(TOOLS / "e2-holdoff-probe.py"))""", "")
@@ -98,6 +111,36 @@ HELPER = run_path(str(TOOLS / "e2-holdoff-probe.py"))""", "")
     tools = Path(manifest["candidateRoot"]) / "tools"
     helper = run_path(str(tools / "e2-holdoff-probe.py"))""")
     controller = controller.replace("HELPER[", "helper[").replace("driver = TOOLS /", "driver = tools /")
+    controller = replace_once(controller, "from subprocess import PIPE, Popen, run",
+                              "from subprocess import PIPE, Popen, TimeoutExpired, run")
+    controller = replace_once(controller,
+        r"""    (directory / (key + ".json")).write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8")""",
+        """    with (directory / (key + ".json")).open("w", encoding="utf-8") as stream:
+        json.dump(value, stream, indent=2)
+        stream.flush()
+        os.fsync(stream.fileno())""")
+    controller = replace_once(controller, """                child = run([sys.executable, "-B", "-u", str(driver), *arguments], env=guard, cwd=case,
+                            timeout=stage.get("timeoutSeconds", 780), check=False)""",
+        """                timeout = stage["timeoutSeconds"]
+                with Popen([sys.executable, "-B", "-u", str(driver), *arguments], env=guard, cwd=case) as child:
+                    try:
+                        child.wait(timeout=timeout)
+                    except TimeoutExpired:
+                        live_stage = archive / "save-proofs" / "active-stage.json"
+                        try:
+                            last_stage = load(live_stage) if live_stage.is_file() else None
+                        except (OSError, ValueError) as error:
+                            last_stage = {"unreadable": str(error)}
+                        try:
+                            record(archive, "controller-timeout", dict(
+                                status="timed-out", scope="runner", suite=manifest["suite"], driver=stage["file"],
+                                timeoutSeconds=timeout, pid=child.pid,
+                                recordedUtc=datetime.now(timezone.utc).isoformat(), lastStage=last_stage))
+                        finally:
+                            if child.poll() is None:
+                                child.kill()
+                            child.wait(timeout=20)
+                        raise""")
 
     archive.mkdir()
     (archive / "candidate-source.json").write_text(json.dumps(
@@ -109,7 +152,7 @@ HELPER = run_path(str(TOOLS / "e2-holdoff-probe.py"))""", "")
     plan = json.loads(read(BASELINE / "proofs-plan-baseline.json"))
     for mode in modes:
         plan[0]["arguments"][-2] = mode
-        plan[0]["timeoutSeconds"] = 1_000 if mode == "set_preflight_expiry" else 780
+        plan[0]["timeoutSeconds"] = runner["staged_timeout_seconds"](mode)
         (archive / f"proofs-plan-{mode}.json").write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
     print(windows_path(archive / "launch-save-set.ps1"))
 

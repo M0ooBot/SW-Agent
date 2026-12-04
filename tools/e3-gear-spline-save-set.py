@@ -272,11 +272,13 @@ def check_mutation_cleanup(args, client, prepared, saved_count, changed_index=No
     for index, item in enumerate(prepared):
         if index < saved_count or index in excluded:
             continue
+        write_stage(args, "fixture-cleanup", targetIndex=index, intentionallyChanged=index == changed_index)
         ref = item["document"]["documentRef"]
         origin = item["originatingChangeId"]
         artifact = item["artifactRef"]
         read_origin_cleanup_proof(args, client, item, f"cleanup-{index + 1}")
-        operation = dict(changeId=origin, artifactRefs=[artifact], deadline=monotonic() + 110)
+        wait = OWNED_PHASE_WAIT_SECONDS if index == changed_index else 2 * OWNED_PHASE_WAIT_SECONDS + 40
+        operation = dict(changeId=origin, artifactRefs=[artifact], deadline=monotonic() + wait)
         if index == changed_index:
             result = normalize_result(client("sw_cleanup_change", **operation))
             write(args.evidence / f"cleanup-{index + 1}-changed-retained.json", result)
@@ -293,7 +295,7 @@ def check_mutation_cleanup(args, client, prepared, saved_count, changed_index=No
             continue
         with ThreadPoolExecutor(max_workers=1) as pool:
             worker = pool.submit(client, "sw_cleanup_change", **operation)
-            change = pending_probe(args.data_root / "changes", worker, "sw_cleanup_change", args.pid, timeout=90)
+            change = pending_probe(args.data_root / "changes", worker, "sw_cleanup_change", args.pid, timeout=OWNED_PHASE_WAIT_SECONDS)
             command = ["powershell.exe", "-NoProfile", "-NonInteractive", "-File", str(TOOLS / "approve-dev-write.ps1"),
                        "-Instance", args.instance, "-SolidWorksProcessId", str(args.pid),
                        "-SolidWorksStartTicks", str(args.ticks), "-ChangeId", change, "-Action", "Close",
@@ -301,7 +303,7 @@ def check_mutation_cleanup(args, client, prepared, saved_count, changed_index=No
                        "-PriorChangeId", origin, "-PriorProof", artifact, "-AsJson", "-AllowUnavailableInputDesktop"]
             answer = run(command, capture_output=True, encoding="utf-8", timeout=40, check=True)
             approved = json.loads(answer.stdout)
-            result = normalize_result(worker.result(timeout=120))
+            result = normalize_result(worker.result(timeout=OWNED_PHASE_WAIT_SECONDS))
         write(args.evidence / f"cleanup-{index + 1}-approval.json", approved)
         write(args.evidence / f"cleanup-{index + 1}-receipt.json", result)
         require(result.get("ok") and result.get("outcome") == "success" and result["changeId"] == change and
@@ -384,8 +386,7 @@ def decline_pending(args, change, approval, path):
                                    f"{action} {destination}")
 
 
-def control_save_set(args, change, entered, approved, proof_case):
-    until = monotonic() + 180
+def control_save_set(args, change, entered, approved, proof_case, until):
     ledger_path = args.data_root / "changes" / (change + ".json")
     while monotonic() < until:
         ledger = read(ledger_path)
@@ -483,9 +484,9 @@ def verify_lost_owner(args, client, app, folder, approved_status, target, absent
     read_origin_cleanup_proof(args, client, target, "worker-loss-cleanup")
     save = save_set_request(folder, [current["documentRef"]], [Path(absent_path).name])
     save_refusal = normalize_result(client("sw_run_snippet", **save, requestKey=app["new_request_key"](),
-                                           deadline=monotonic() + 90))
+                                           deadline=monotonic() + OWNED_PHASE_WAIT_SECONDS))
     cleanup_refusal = normalize_result(client("sw_cleanup_change", changeId=target["originatingChangeId"],
-                                              artifactRefs=[target["artifactRef"]], deadline=monotonic() + 90))
+                                              artifactRefs=[target["artifactRef"]], deadline=monotonic() + OWNED_PHASE_WAIT_SECONDS))
     write(args.evidence / "save-set-worker-loss-readback.json",
           {"retained": current, "firstSave": save_refusal, "cleanup": cleanup_refusal})
     for result, expected in ((save_refusal, "not an open untitled artifact of this owner session"),
@@ -495,6 +496,90 @@ def verify_lost_owner(args, client, app, folder, approved_status, target, absent
                 not result.get("actDispatched") and expected in result.get("error", {}).get("message", "") and
                 all(row["stage"] != "confirming" for row in record["stages"]),
                 "The replacement worker did not refuse the ordinary route on ownership grounds.")
+
+
+# U3b allows up to ten minutes of compute independently for each owned phase.
+# Native opens on this route count against that phase. The driver allows bounded time
+# for observing the terminal receipt after the bridge processes it.
+OWNED_COMPUTE_SECONDS = 600
+REVIEW_EXPIRY_SECONDS = 600
+OBSERVATION_MARGIN_SECONDS = 90
+OWNED_PHASE_WAIT_SECONDS = OWNED_COMPUTE_SECONDS + OBSERVATION_MARGIN_SECONDS
+
+
+def staged_timeout_seconds(mode):
+    setup_and_readback = 3 * OWNED_PHASE_WAIT_SECONDS + 180
+    if mode in REVIEW_CASES:
+        return setup_and_readback + OWNED_PHASE_WAIT_SECONDS + REVIEW_EXPIRY_SECONDS + OBSERVATION_MARGIN_SECONDS
+    if mode in PREFLIGHT_CASES:
+        return setup_and_readback + OWNED_PHASE_WAIT_SECONDS
+    members = 2 if mode == "set_bevel_pair" else 1 if mode == "set_symmetric_body" else 3
+    cleanup_count = (1 if mode in ("set_release_input", "set_refuse_substituted") else
+                     2 if mode in ACT_REFUSALS else 0)
+    cleanup_wait = cleanup_count * (2 * OWNED_PHASE_WAIT_SECONDS + 40)
+    refusal_wait = OWNED_PHASE_WAIT_SECONDS * (2 if mode == "set_worker_killed" else
+                                              1 if mode in (*ACT_REFUSALS, "set_partial_reported") else 0)
+    return setup_and_readback + OWNED_PHASE_WAIT_SECONDS + 40 + OWNED_PHASE_WAIT_SECONDS + cleanup_wait + refusal_wait
+
+
+def write_stage(args, stage, **details):
+    current = args.evidence / "active-stage.json"
+    temporary = current.with_suffix(".tmp")
+    with temporary.open("w", encoding="utf-8") as stream:
+        json.dump(dict(stage=stage, observedUtc=datetime.now(timezone.utc).isoformat(), **details), stream)
+        stream.flush()
+        os.fsync(stream.fileno())
+    temporary.replace(current)
+
+
+def utc_start_ticks(value):
+    stamp = re.fullmatch(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,7}))?(Z|[+-]\d\d:\d\d)", value or "")
+    require(stamp is not None, "No exact SolidWorks process start was reported.")
+    time = datetime.fromisoformat(stamp[1] + stamp[3].replace("Z", "+00:00")).astimezone(timezone.utc)
+    elapsed = time - datetime(1, 1, 1, tzinfo=timezone.utc)
+    return (elapsed.days * 86400 + elapsed.seconds) * 10_000_000 + int((stamp[2] or "").ljust(7, "0"))
+
+
+def status_identity(status):
+    instance = status.get("solidWorks") or {}
+    worker = (status.get("writeCapabilities") or {}).get("workerGeneration")
+    require(type(instance.get("pid")) is int and instance["pid"] > 0 and instance.get("started") and
+            instance.get("revision") and isinstance(worker, str) and worker,
+            "The service did not report an exact SolidWorks and worker generation.")
+    return instance["pid"], utc_start_ticks(instance["started"]), instance["revision"], worker
+
+
+def await_save_set_review(transport, initial, root, status, status_reader, deadline):
+    current = initial
+    change = None
+    expected = status_identity(status)
+    while True:
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            raise TimeoutError(f"Save-set preflight observation ended for {initial.job_id} (change {change}).")
+        require(current.job_id == initial.job_id, "The service changed the submitted save-set job ID.")
+        if change is None and current.change_id:
+            change = current.change_id
+            require(re.fullmatch(r"c_[A-Z0-9]{26}", change), "The service returned an invalid save-set change ID.")
+        require(change is None or current.change_id == change, "The service changed the submitted save-set change ID.")
+        if not current.pending:
+            raise RuntimeError(f"The submitted save set ended before review: {current.error_code}: {current.error_message}")
+        observed = status_reader(deadline=min(deadline, monotonic() + 8))
+        require(status_identity(observed) == expected, "The pinned SolidWorks or worker generation changed during preflight.")
+        if change:
+            path = root / "changes" / (change + ".json")
+            if path.is_file():
+                record = read(path)
+                require(record["id"] == change and record["tool"] == "sw_run_snippet" and
+                        (record["instance"]["pid"], utc_start_ticks(record["instance"]["started"])) == expected[:2],
+                        "The change ledger did not describe the submitted save set and exact SolidWorks generation.")
+                if record["stages"][-1]["stage"] == "confirming" and monotonic() < deadline:
+                    return change, record
+        remaining = deadline - monotonic()
+        if remaining > 0:
+            sleep(min(.25, remaining))
+            if monotonic() < deadline:
+                current = transport.poll(initial.job_id)
 
 
 def first_save(args, driver, client, app, status, folder, refs, names, expected_refusal, proof_case=None):
@@ -508,74 +593,79 @@ def first_save(args, driver, client, app, status, folder, refs, names, expected_
         origin_geometry = sample_owned_fixture(args, client, status, refs[2])
         write(args.evidence / "save-set-worker-geometry-before.json", origin_geometry)
 
-    def submit_and_settle():
-        initial = driver.transport.submit_operation("runSnippet", request, request_key=key)
-        driver.log("first-save", event="initial", receipt=app["receipt_of"](initial))
-        wait_seconds = 850 if proof_case == "set_preflight_expiry" else 260
-        return driver.transport.settle(initial.job_id, wait_seconds=wait_seconds) if initial.pending else initial
-
-    pending_probe = run_path(str(TOOLS / "e2-dev-write-approval.py"))["read_pending"]
+    exact = client("sw_status")
+    require(status_identity(exact)[:3] == status_identity(status)[:3],
+            "The SolidWorks identity changed before submitting the save set.")
+    status = exact
+    preflight_deadline = monotonic() + (OWNED_PHASE_WAIT_SECONDS if proof_case else 30)
+    write_stage(args, "save-set-preflight", computeCeilingSeconds=OWNED_COMPUTE_SECONDS,
+                transportSlackSeconds=OBSERVATION_MARGIN_SECONDS)
+    initial = driver.transport.submit_operation("runSnippet", request, request_key=key)
+    driver.log("first-save", event="initial", receipt=app["receipt_of"](initial))
     root = Path(args.data_root)
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        pending = pool.submit(submit_and_settle)
-        change = pending_probe(root / "changes", pending, "sw_run_snippet", status["solidWorks"]["pid"],
-                               timeout=90 if proof_case else 30)
-        ledger = read(root / "changes" / (change + ".json"))
-        approval = ledger["approval"]
-        plan = approval["plan"]
-        prepared = plan["evidence"]["saveSet"]["targets"]
-        require(plan["route"] == FIRST_SAVE and plan["requiresApproval"] and
-                [item["destination"].casefold() for item in prepared] == [path.casefold() for path in paths] and
-                [item["document"]["documentRef"] for item in prepared] == refs,
-                "The WPF plan did not bind all ordered fixture paths and document references.")
-        marker = entered = None
-        if proof_case:
-            require(all(item["partEvidence"]["bodyCount"] in (0, 1) and
-                        re.fullmatch(r"[0-9a-f]{64}", item["partEvidence"]["contentSha256"])
-                        for item in prepared), "Approval did not bind the ordered content hashes and body counts.")
-            write(args.evidence / "save-set-pending-plan.json", approval)
-            transient = root / "save-set-preflight" / change / "part-content.json"
-            require(transient.is_file(), "Pending review has no private preflight content.")
-            content = read(transient)
-            require(all(sha256(content[ref].encode("utf-8")).hexdigest() ==
-                        item["partEvidence"]["contentSha256"] for ref, item in zip(refs, prepared, strict=True)),
-                    "Stored preflight content did not match the plan's bound digests.")
-            if proof_case in (*ACT_REFUSALS, *STOP_CASES, "set_partial_reported"):
-                stage, changed_index = ("prepass", 1) if proof_case in ACT_REFUSALS else ("beforeSaveAs", 2)
-                mutation = {"set_refuse_dimension": "dimension", "set_refuse_relation": "relation",
-                            "set_refuse_substituted": "substitute", "set_release_input": "pause-release",
-                            "set_worker_killed": "pause-force"}.get(proof_case, "equation")
-                arm = root / "save-set-acceptance"
-                arm.mkdir(exist_ok=True)
-                marker = arm / (change + ".json")
-                entered = arm / (change + ".entered")
-                data = dict(mode=stage, mutation=mutation, planHash=approval["planHash"], nonce=approval["nonce"], pid=args.pid,
-                            started=status["solidWorks"]["started"], documentRef=refs[changed_index])
-                write(args.evidence / "save-set-mutation-arm.json", data)
-                write(marker, data)
-        command = ["powershell.exe", "-NoProfile", "-NonInteractive", "-File", str(TOOLS / "approve-dev-write.ps1"),
-                   "-Instance", args.instance, "-SolidWorksProcessId", str(status["solidWorks"]["pid"]),
-                   "-SolidWorksStartTicks", str(args.ticks), "-ChangeId", change, "-Action", "Save",
-                   "-Destination", paths[0], "-AsJson", "-AllowUnavailableInputDesktop"]
-        try:
-            if proof_case in REVIEW_CASES:
-                if proof_case == "set_preflight_decline":
-                    write(args.evidence / "save-set-decline.json", decline_pending(args, change, approval, paths[0]))
-                answer = pending.result(timeout=780 if proof_case == "set_preflight_expiry" else 75)
-            else:
-                approved = run(command, capture_output=True, encoding="utf-8", timeout=40, check=True)
-                decision = json.loads(approved.stdout)
-                write(args.evidence / "save-set-approval.json", decision)
-                require(decision["planHash"] == approval["planHash"], "The confirmation changed the save-set plan.")
-                if proof_case in STOP_CASES:
-                    original_worker = control_save_set(args, change, entered, decision, proof_case)
-                answer = pending.result(timeout=260)
-            if marker:
-                require(not marker.exists(), "The guarded mutation point did not consume the approval-bound marker.")
-        finally:
-            if marker:
-                marker.unlink(missing_ok=True)
-                entered.unlink(missing_ok=True)
+    change, ledger = await_save_set_review(driver.transport, initial, root, status,
+                                           lambda **options: client("sw_status", **options), preflight_deadline)
+    write_stage(args, "save-set-review", jobId=initial.job_id, changeId=change, reviewExpirySeconds=REVIEW_EXPIRY_SECONDS)
+    approval = ledger["approval"]
+    plan = approval["plan"]
+    prepared = plan["evidence"]["saveSet"]["targets"]
+    require(plan["route"] == FIRST_SAVE and plan["requiresApproval"] and
+            [item["destination"].casefold() for item in prepared] == [path.casefold() for path in paths] and
+            [item["document"]["documentRef"] for item in prepared] == refs,
+            "The WPF plan did not bind all ordered fixture paths and document references.")
+    marker = entered = None
+    if proof_case:
+        require(all(item["partEvidence"]["bodyCount"] in (0, 1) and
+                    re.fullmatch(r"[0-9a-f]{64}", item["partEvidence"]["contentSha256"])
+                    for item in prepared), "Approval did not bind the ordered content hashes and body counts.")
+        write(args.evidence / "save-set-pending-plan.json", approval)
+        transient = root / "save-set-preflight" / change / "part-content.json"
+        require(transient.is_file(), "Pending review has no private preflight content.")
+        content = read(transient)
+        require(all(sha256(content[ref].encode("utf-8")).hexdigest() ==
+                    item["partEvidence"]["contentSha256"] for ref, item in zip(refs, prepared, strict=True)),
+                "Stored preflight content did not match the plan's bound digests.")
+        if proof_case in (*ACT_REFUSALS, *STOP_CASES, "set_partial_reported"):
+            stage, changed_index = ("prepass", 1) if proof_case in ACT_REFUSALS else ("beforeSaveAs", 2)
+            mutation = {"set_refuse_dimension": "dimension", "set_refuse_relation": "relation",
+                        "set_refuse_substituted": "substitute", "set_release_input": "pause-release",
+                        "set_worker_killed": "pause-force"}.get(proof_case, "equation")
+            arm = root / "save-set-acceptance"
+            arm.mkdir(exist_ok=True)
+            marker = arm / (change + ".json")
+            entered = arm / (change + ".entered")
+            data = dict(mode=stage, mutation=mutation, planHash=approval["planHash"], nonce=approval["nonce"], pid=args.pid,
+                        started=status["solidWorks"]["started"], documentRef=refs[changed_index])
+            write(args.evidence / "save-set-mutation-arm.json", data)
+            write(marker, data)
+    command = ["powershell.exe", "-NoProfile", "-NonInteractive", "-File", str(TOOLS / "approve-dev-write.ps1"),
+               "-Instance", args.instance, "-SolidWorksProcessId", str(status["solidWorks"]["pid"]),
+               "-SolidWorksStartTicks", str(args.ticks), "-ChangeId", change, "-Action", "Save",
+               "-Destination", paths[0], "-AsJson", "-AllowUnavailableInputDesktop"]
+    try:
+        if proof_case in REVIEW_CASES:
+            if proof_case == "set_preflight_decline":
+                write(args.evidence / "save-set-decline.json", decline_pending(args, change, approval, paths[0]))
+            review_wait = REVIEW_EXPIRY_SECONDS + OBSERVATION_MARGIN_SECONDS if proof_case == "set_preflight_expiry" else 75
+            answer = driver.transport.settle(initial.job_id, wait_seconds=review_wait)
+        else:
+            approved = run(command, capture_output=True, encoding="utf-8", timeout=40, check=True)
+            decision = json.loads(approved.stdout)
+            write(args.evidence / "save-set-approval.json", decision)
+            require(decision["planHash"] == approval["planHash"], "The confirmation changed the save-set plan.")
+            act_deadline = monotonic() + (OWNED_PHASE_WAIT_SECONDS if proof_case else 260)
+            write_stage(args, "save-set-act", jobId=initial.job_id, changeId=change, computeCeilingSeconds=OWNED_COMPUTE_SECONDS,
+                        transportSlackSeconds=OBSERVATION_MARGIN_SECONDS)
+            if proof_case in STOP_CASES:
+                original_worker = control_save_set(args, change, entered, decision, proof_case, act_deadline)
+            answer = driver.transport.settle(initial.job_id, wait_seconds=max(0, act_deadline - monotonic()))
+        if marker:
+            require(not marker.exists(), "The guarded mutation point did not consume the approval-bound marker.")
+    finally:
+        if marker:
+            marker.unlink(missing_ok=True)
+            entered.unlink(missing_ok=True)
+    write_stage(args, "save-set-readback", jobId=initial.job_id, changeId=change)
     outcome = normalize_result(client("sw_change", id=change, waitSeconds=0))
     terminal = read(root / "changes" / (change + ".json"))
     write(args.evidence / "save-set-owner-receipt.json", outcome)
@@ -686,6 +776,7 @@ def qualify(args):
     fixture_folder = Path(r"C:\SwAgentSpikes") / (args.instance + "-output")
     args.evidence.mkdir(exist_ok=False)
     fixture_folder.mkdir(exist_ok=False)
+    write_stage(args, "fixture-setup", mode=args.mode)
     report = {"mode": args.mode, "instance": args.instance, "output": str(fixture_folder), "passed": False,
               "diagnosticSaves": []}
     try:
@@ -696,11 +787,7 @@ def qualify(args):
             status = client("sw_status")
             solidworks = status["solidWorks"]
             revision = solidworks["revision"]
-            started = re.fullmatch(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,7}))?\+00:00",
-                                   solidworks["started"])
-            require(started is not None, "The pinned bridge did not report its UTC start.")
-            elapsed = datetime.fromisoformat(started[1]).replace(tzinfo=timezone.utc) - datetime(1, 1, 1, tzinfo=timezone.utc)
-            ticks = (elapsed.days * 86400 + elapsed.seconds) * 10_000_000 + int((started[2] or "").ljust(7, "0"))
+            ticks = utc_start_ticks(solidworks["started"])
             require(status.get("state") == "ready" and status.get("connection") == "attached" and
                     solidworks["pid"] == args.pid and revision == args.revision and ticks == args.ticks,
                     "The shim did not attach to the exact disposable revision, PID and generation.")
@@ -725,15 +812,19 @@ def qualify(args):
             service = app["service"]
             transport = stack.enter_context(service.ServiceTransport(instance=args.instance, service_name="gear-generator",
                 owner_token=token_hex(32), operations=app["OPERATIONS"]))
+            # Keep the private setup grant valid across three full fixture builds. The save-set
+            # tray approval and its own expiry are independent of this service admission grant.
+            grant_minutes = 40 if args.mode in (*PROOF_CASES, *PREFLIGHT_CASES) else 20
             result = rpc("tools/call", {"name": "sw_grant_service",
-                         "arguments": {"service": "gear-generator", "effects": "modifies-models", "minutes": 20}},
+                         "arguments": {"service": "gear-generator", "effects": "modifies-models", "minutes": grant_minutes}},
                          deadline=monotonic() + 30)
             grant = json.loads(result["content"][0]["text"])
             require(grant.get("ok") and re.fullmatch("[0-9a-fA-F]{64}", grant.get("grant", "")),
                     "The owning shim could not grant the already connected fixture service.")
             transport.set_grant(grant["grant"])
             stream_job = stack.enter_context((args.evidence / "service.jsonl").open("x", encoding="utf-8"))
-            driver = app["Run"](transport, stream_job, 240, revision)
+            fixture_wait = OWNED_PHASE_WAIT_SECONDS if args.mode in (*PROOF_CASES, *PREFLIGHT_CASES) else 240
+            driver = app["Run"](transport, stream_job, fixture_wait, revision)
             live_state = app["live_state"].LiveState()
             box, gears = app["fixture"]()
             pq = run_path(str(args.gear / "probe" / "csharp" / "parts_qualification.py"))
@@ -755,7 +846,7 @@ def qualify(args):
                     purpose=f"Create the disposable {label} fixture",
                     effects="edits-open-document", newDocument="part",
                     writeContract="agent-v1", recoveryPolicy="agent-managed",
-                    requestKey=app["new_request_key"](), deadline=monotonic() + 120))
+                    requestKey=app["new_request_key"](), deadline=monotonic() + fixture_wait))
                 write(args.evidence / f"{label}-creation.json", receipt)
                 require(receipt.get("ok") and receipt["document"]["path"] == "" and receipt["document"]["dirty"],
                         f"The public creation route did not return the unsaved {label} fixture.")
@@ -841,7 +932,7 @@ def qualify(args):
                 refs = [layout(), create_fixture(code, label)]
                 request = save_set_request(fixture_folder, refs, ["Layout.sldprt", "Rejected.sldprt"])
                 result = normalize_result(client("sw_run_snippet", **request, requestKey=app["new_request_key"](),
-                                                 deadline=monotonic() + 100))
+                                                 deadline=monotonic() + OWNED_PHASE_WAIT_SECONDS))
                 write(args.evidence / "save-set-preflight-refusal.json", result)
                 ledger = read(args.data_root / "changes" / (result["changeId"] + ".json"))
                 message = result.get("error", {}).get("message", "")
@@ -863,6 +954,7 @@ def qualify(args):
             require(report["inventory"].get("ok") and report["health"].get("ok") and
                     all(not row["Problems"] for row in report["health"]["value"]), "Final fixture health failed.")
             report["passed"] = True
+            write_stage(args, "complete", mode=args.mode)
     except Exception as error:
         report["error"] = str(error)
         raise

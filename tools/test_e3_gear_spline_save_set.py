@@ -146,3 +146,87 @@ def test_cleanup_refusal_is_bound_to_latest_exact_origin_proof(tmp_path):
     with TestCase().assertRaisesRegex(RuntimeError, "originating change"):
         inspect(SimpleNamespace(evidence=tmp_path), fetch, scope, "unproven")
     assert (tmp_path / "unproven-origin-receipt.json").is_file()
+
+
+def test_review_wait_keeps_polling_same_slow_service_job(tmp_path, monkeypatch):
+    import json
+    from types import SimpleNamespace
+
+    module = run_path(str(Path(__file__).with_name("e3-gear-spline-save-set.py")))
+    await_review = module["await_save_set_review"]
+    clock = [0.0]
+    monkeypatch.setitem(await_review.__globals__, "monotonic", lambda: clock[0])
+    monkeypatch.setitem(await_review.__globals__, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    change = "c_" + "1" * 26
+    (tmp_path / "changes").mkdir()
+    receipt = SimpleNamespace(pending=True, change_id=change, job_id="j_" + "2" * 26)
+    status = dict(solidWorks=dict(pid=123, started="2026-12-04T05:11:24.0766711+00:00", revision="32.5.0"),
+                  writeCapabilities=dict(workerGeneration="worker-for-acceptance"))
+    polled = []
+
+    def poll(id):
+        polled.append(id)
+        # Simulate the ledger becoming confirmable after the former 90 s cutoff.
+        if clock[0] >= 605:
+            record = dict(id=change, tool="sw_run_snippet",
+                          instance={"pid": 123, "started": "2026-12-04T00:11:24.0766711-05:00"},
+                          stages=[{"stage": "confirming"}])
+            (tmp_path / "changes" / (change + ".json")).write_text(json.dumps(record))
+        return receipt
+
+    found, _ = await_review(SimpleNamespace(poll=poll), receipt, tmp_path, status, lambda **_: status,
+                            module["OWNED_PHASE_WAIT_SECONDS"])
+    assert found == change and set(polled) == {receipt.job_id} and clock[0] == 605
+
+
+def test_staged_bevel_horizon_covers_setup_and_both_routed_phases():
+    module = run_path(str(Path(__file__).with_name("e3-gear-spline-save-set.py")))
+    preflight = act = module["OWNED_PHASE_WAIT_SECONDS"]
+    assert act == 600 + module["OBSERVATION_MARGIN_SECONDS"]
+    staged_timeout = module["staged_timeout_seconds"]
+    assert staged_timeout("set_bevel_pair") >= 2 * preflight + preflight + 40 + act
+    assert staged_timeout("set_preflight_expiry") >= preflight + 600 + preflight
+
+
+def test_review_rejects_late_or_substituted_approval(tmp_path, monkeypatch):
+    import json
+    from types import SimpleNamespace
+    from unittest import TestCase
+
+    await_review = run_path(str(Path(__file__).with_name("e3-gear-spline-save-set.py")))["await_save_set_review"]
+    change = "c_" + "1" * 26
+    status = dict(solidWorks=dict(pid=123, started="2026-12-04T05:11:24.0766711Z", revision="32.5.0"),
+                  writeCapabilities=dict(workerGeneration="worker-initial"))
+    path = tmp_path / "changes" / (change + ".json")
+    path.parent.mkdir()
+    receipt = SimpleNamespace(pending=True, change_id=change, job_id="j_" + "2" * 26)
+    clock = [0.0]
+    monkeypatch.setitem(await_review.__globals__, "monotonic", lambda: clock[0])
+    monkeypatch.setitem(await_review.__globals__, "sleep", lambda duration: clock.__setitem__(0, clock[0] + duration))
+
+    # A durable confirmation belongs to one exact change and native process start.
+    record = dict(id=change, tool="sw_run_snippet", instance={"pid": 123, "started": status["solidWorks"]["started"]},
+                  stages=[{"stage": "confirming"}])
+    path.write_text(json.dumps(record))
+
+    def late_status(**_):
+        clock[0] = 9.0
+        return status
+
+    with TestCase().assertRaisesRegex(TimeoutError, "preflight observation ended"):
+        await_review(SimpleNamespace(), receipt, tmp_path, status, late_status, 9)
+    clock[0] = 0.0
+
+    different = dict(status, writeCapabilities=dict(workerGeneration="replacement-worker"))
+    with TestCase().assertRaisesRegex(RuntimeError, "worker generation changed"):
+        await_review(SimpleNamespace(), receipt, tmp_path, status, lambda **_: different, 9)
+
+    record["instance"]["started"] = "2026-12-04T05:11:24.0766712Z"
+    path.write_text(json.dumps(record))
+    with TestCase().assertRaisesRegex(RuntimeError, "exact SolidWorks generation"):
+        await_review(SimpleNamespace(), receipt, tmp_path, status, lambda **_: status, 9)
+
+    path.unlink()
+    substitute = SimpleNamespace(pending=True, change_id="c_" + "3" * 26, job_id=receipt.job_id)
+    with TestCase().assertRaisesRegex(RuntimeError, "changed the submitted save-set change ID"):
+        await_review(SimpleNamespace(poll=lambda _: substitute), receipt, tmp_path, status, lambda **_: status, 9)
