@@ -173,18 +173,18 @@ internal sealed partial class SeededAssemblyFixture
             _parentFingerprint = persisted.Fingerprint();
             receipt["occurrences"] = JsonSerializer.SerializeToNode(persisted.Components, JsonSerializerOptions.Web);
             receipt["mates"] = JsonSerializer.SerializeToNode(persisted.Mates, JsonSerializerOptions.Web);
-            if (_revision == U2GearMateEvidence.ObservedRevision)
+            if (U2GearMateEvidence.ForRevision(_revision) is { } observation)
                 receipt["gearMateReadbackProvenance"] = JsonSerializer.SerializeToNode(new
                 {
                     revision = _revision,
-                    instance = U2GearMateEvidence.ObservedInstance,
-                    populationProgressSha256 = U2GearMateEvidence.JournalSha256,
+                    instance = observation.Instance,
+                    populationProgressSha256 = observation.JournalSha256,
                     requestedNumerator = U2GearMateEvidence.RequestedNumerator,
                     requestedDenominator = U2GearMateEvidence.RequestedDenominator,
                     requestedFlip = U2GearMateEvidence.RequestedFlip,
-                    storedNumerator = U2GearMateEvidence.ObservedNumerator,
-                    storedDenominator = U2GearMateEvidence.ObservedDenominator,
-                    storedReverse = false,
+                    storedNumerator = observation.Numerator,
+                    storedDenominator = observation.Denominator,
+                    storedReverse = observation.Reverse,
                 }, JsonSerializerOptions.Web);
             receipt["context"] = JsonSerializer.SerializeToNode(new
             {

@@ -429,16 +429,17 @@ internal static partial class AgentAcceptanceFixture
         var numerator = gear.RootElement.GetProperty("GearRatioNumerator").GetDouble();
         var denominator = gear.RootElement.GetProperty("GearRatioDenominator").GetDouble();
         var reverse = gear.RootElement.GetProperty("Reverse").GetBoolean();
-        if (!U2GearMateEvidence.MatchesObservedRatio(revision, numerator, denominator, reverse))
+        var observation = U2GearMateEvidence.ForRevision(revision);
+        if (!U2GearMateEvidence.MatchesObservedRatio(observation, numerator, denominator, reverse))
             throw new IOException($"The native gear mate's stored ratio and Reverse differ from the fixture expectation for {revision}.");
-        if (revision == U2GearMateEvidence.ObservedRevision)
+        if (observation is not null)
         {
             using var reads = new AssemblyReads();
             var extension = reads.Keep(candidate.Extension);
             if (AgentAssemblySnapshot.Resolve(extension, mate.Identity, reads) is not Feature feature ||
                 !AgentAssemblySnapshot.SameIdentity(extension, mate.Identity, AgentAssemblySnapshot.Token(extension, feature)) ||
                 reads.Keep(feature.GetSpecificFeature2()) is not Mate2 native || native.GetMateEntityCount() != 2 ||
-                !U2GearMateEvidence.MatchesObservedEndpoints(state, mate, expectedPaths,
+                !U2GearMateEvidence.MatchesObservedEndpoints(observation, state, mate, expectedPaths,
                     SignAlongFixtureAxis(GearDirection(native, 0, reads)), SignAlongFixtureAxis(GearDirection(native, 1, reads))))
                 throw new IOException("The native gear mate did not bind the observed pinion-to-wheel axes, configurations and directions.");
         }
