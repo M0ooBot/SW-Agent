@@ -65,6 +65,7 @@ internal static partial class AgentAcceptanceFixture
             throw new IOException("The exact staged native destinations no longer match the checked seeds.");
         using var reads = new AssemblyReads();
         var workingDirectory = app.GetCurrentWorkingDirectory();
+        string? lastStage = null;
         Record("verified-seeds-and-backups");
         foreach (var input in new[] { path, partPath })
             foreach (var search in new[] { false, true })
@@ -155,7 +156,9 @@ internal static partial class AgentAcceptanceFixture
             feature = verifiedSketch, createdSegmentId = createdState.Id,
             segmentIdPreserved = verifiedSketch.SegmentId == createdState.Id,
         });
-        var savedPart = Save(part, partSlot, partBackup, blankPart, [partSlot]);
+        var partSave = Save(part, partSlot, partBackup, blankPart, [partSlot]);
+        var savedPart = partSave.File;
+        partSlot = partSave.Target;
 
         var model = Open(path, true, blankAssembly, retained: partSlot);
         var assembly = (AssemblyDoc)model;
@@ -169,15 +172,18 @@ internal static partial class AgentAcceptanceFixture
         using (output.PinForInPlaceEdit(StylePart, savedPart.Identity))
         {
             Record("inserting-style-part");
-            RequireSavedSupport();
+            RequireSavedSupport(assemblySlot);
             var component = reads.Keep(assembly.AddComponent5(partPath, 0, "", false, "", 0, 0, 0) as Component2);
-            RequireSavedSupport();
+            RequireSavedSupport(assemblySlot);
             if (component is null || !PathIdentity.Comparer.Equals(component.GetPathName(), partPath) ||
                 reads.Keep(component.GetModelDoc2() as ModelDoc2) is not { } mounted || ui.Identify(mounted) != partSlot)
                 throw new IOException("The native assembly did not bind the exact saved style part.");
             RequireOccurrence(model, partPath, cancel);
-            savedAssembly = Save(model, assemblySlot, assemblyBackup, blankAssembly, family, RequireSavedSupport);
-            RequireSavedSupport();
+            var assemblySave = Save(model, assemblySlot, assemblyBackup, blankAssembly, family, RequireSavedSupport);
+            savedAssembly = assemblySave.File;
+            assemblySlot = assemblySave.Target;
+            family = [partSlot, assemblySlot];
+            RequireSavedSupport(assemblySlot);
         }
 
         RequireInventory(assemblySlot, family);
@@ -258,8 +264,13 @@ internal static partial class AgentAcceptanceFixture
         void RequireInventory(UiDocument? active, params UiDocument[] expected)
         {
             RequireAuthority();
-            if (!StyleInventoryMatches(active, expected, ui.Active(app), ui.Inventory(app)))
+            var observedActive = ui.Active(app);
+            var observed = ui.Inventory(app);
+            if (!StyleInventoryMatches(active, expected, observedActive, observed))
+            {
+                Record("inventory-mismatch", new { operation = lastStage, active, expected, observedActive, observed });
                 throw new IOException("The active model or exact disposable style inventory changed.");
+            }
             RequireAuthority();
         }
 
@@ -271,13 +282,13 @@ internal static partial class AgentAcceptanceFixture
                 JsonSerializer.SerializeToUtf8Bytes(sketchEvidence, JsonSerializerOptions.Web), flushToDisk: true);
         }
 
-        void RequireSavedSupport()
+        void RequireSavedSupport(UiDocument target)
         {
-            RequireInventory(assemblySlot, family);
+            RequireInventory(target, partSlot, target);
             if (output.Find(StylePart) != savedPart.Identity || FileFingerprint.Read(partPath) != savedPart ||
                 part.GetSaveFlag())
                 throw new IOException("The exact saved style component changed during assembly preparation.");
-            RequireInventory(assemblySlot, family);
+            RequireInventory(target, partSlot, target);
         }
 
         void RequireSavedFamily(FileFingerprint assembly, FileFingerprint part)
@@ -288,14 +299,15 @@ internal static partial class AgentAcceptanceFixture
             RequireAuthority();
         }
 
-        void Record(string stage)
+        void Record(string stage, object? observation = null)
         {
             RequireAuthority();
             AtomicFile.Write(Path.Combine(output.Path, "style-progress.json"), JsonSerializer.SerializeToUtf8Bytes(new
             {
-                instance, stage, assembly = path, part = partPath,
+                instance, stage, assembly = path, part = partPath, observation,
                 backups = new { assembly = assemblyBackup.State, part = partBackup.State },
             }, JsonSerializerOptions.Web), flushToDisk: true);
+            lastStage = stage;
         }
 
         OutputDirectory.OutputFile Stage(StyleSeed seed, OutputDirectory.OutputFile source, string leaf)
@@ -365,8 +377,9 @@ internal static partial class AgentAcceptanceFixture
             return opened;
         }
 
-        FileFingerprint Save(ModelDoc2 model, UiDocument target, OutputDirectory.OutputFile retained, FileFingerprint staged,
-            UiDocument[] expected, Action? requireSupport = null)
+        (FileFingerprint File, UiDocument Target) Save(ModelDoc2 model, UiDocument target,
+            OutputDirectory.OutputFile retained, FileFingerprint staged, UiDocument[] expected,
+            Action<UiDocument>? requireSupport = null)
         {
             RequireInventory(target, expected);
             var file = target.Path;
@@ -376,13 +389,21 @@ internal static partial class AgentAcceptanceFixture
                 backup.Find(leaf) != retained.State.Identity || retained.ReadCurrentState() != retained.State ||
                 FileFingerprint.Read(file) != staged || !model.GetSaveFlag())
                 throw new IOException($"The native save for '{leaf}' lost its checked destination or backup.");
-            Record("saving-" + leaf);
-            requireSupport?.Invoke();
+            Record("saving-" + leaf, new { target, expected, staged });
+            requireSupport?.Invoke(target);
             RequireInventory(target, expected);
             int errors = 0, warnings = 0;
             var saved = model.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings);
-            RequireInventory(target, expected);
-            requireSupport?.Invoke();
+            RequireAuthority();
+            var active = ui.Active(app);
+            var observed = ui.Inventory(app);
+            var after = StyleSaveTarget(target, expected, active, observed);
+            Record("native-save-return-" + leaf, new { target, expected, active, observed, saved, errors, warnings, staged });
+            if (after is null)
+                throw new IOException("The active model or exact disposable style inventory changed during the native save.");
+            var finalInventory = expected.Select(item => item == target ? after : item).ToArray();
+            RequireInventory(after, finalInventory);
+            requireSupport?.Invoke(after);
             if (!PathIdentity.Comparer.Equals(model.GetPathName(), file) || output.Find(leaf) != staged.Identity ||
                 backup.Find(leaf) != retained.State.Identity || retained.ReadCurrentState() != retained.State)
                 throw new IOException($"The returned native save for '{leaf}' lost its exact private file or backup.");
@@ -390,8 +411,9 @@ internal static partial class AgentAcceptanceFixture
             if (!saved || errors != 0 || warnings != 0 || model.GetSaveFlag() ||
                 current.Identity != staged.Identity || current.Sha256 == staged.Sha256)
                 throw new IOException($"The exact disposable native save failed for '{leaf}' ({errors}/{warnings}).");
-            Record("verified-saved-" + leaf);
-            return current;
+            RequireInventory(after, finalInventory);
+            Record("verified-saved-" + leaf, new { previous = target, current = after, beforeFile = staged, afterFile = current });
+            return (current, after);
         }
 
     }
@@ -400,6 +422,30 @@ internal static partial class AgentAcceptanceFixture
         UiDocument? observedActive, UiDocument[] observed) =>
         expectedActive == observedActive && expected.Length == observed.Length &&
         expected.ToHashSet().SetEquals(observed);
+
+    internal static UiDocument? StyleSaveTarget(UiDocument target, UiDocument[] expected,
+        UiDocument? active, UiDocument[] observed)
+    {
+        if (active is null || !expected.Contains(target) || active.Identity != target.Identity ||
+            !PathIdentity.Comparer.Equals(target.Path, active.Path))
+            return null;
+        if (active != target)
+        {
+            // SolidWorks 2024 SP5 uppercases the native extension on Save3.
+            // Accept case only in the extension of the saved target; the same
+            // COM identity, folder, filename stem and all sibling slots must remain.
+            var extension = Path.GetExtension(target.Path);
+            if ((!PathIdentity.Comparer.Equals(extension, ".sldprt") && !PathIdentity.Comparer.Equals(extension, ".sldasm")) ||
+                !string.Equals(Path.ChangeExtension(target.Path, null), Path.ChangeExtension(active.Path, null),
+                    StringComparison.Ordinal) ||
+                (active.Title != target.Title &&
+                    (target.Title != Path.GetFileName(target.Path) || active.Title != Path.GetFileName(active.Path))))
+                return null;
+        }
+
+        UiDocument[] after = expected.Select(item => item == target ? active : item).ToArray();
+        return StyleInventoryMatches(active, after, active, observed) ? active : null;
+    }
 
     private static JsonObject ObserveU2StyleAssembly(ISldWorks app, string instance, string path,
         FrameInputHold hold, CancellationToken cancel)
