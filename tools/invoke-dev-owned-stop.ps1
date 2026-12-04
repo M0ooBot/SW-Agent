@@ -82,9 +82,11 @@ if ($Action -eq 'ConfirmForce') {
     $type = [System.Windows.Automation.PropertyCondition]::new($automation::ControlTypeProperty,
         [System.Windows.Automation.ControlType]::Text)
     $cost = @($review.FindAll($scope::Descendants, $type) | ForEach-Object { $_.Current.Name }) -join ' '
-    if ($cost -notmatch 'worker' -or $cost -notmatch 'stay open' -or $cost -notmatch 'close them yourself') {
+    if ($cost -notmatch 'ends the worker' -or $cost -notmatch 'loses its ownership records' -or
+        $cost -notmatch 'check SolidWorks and close any unsaved parts and assemblies') {
         throw "The actual confirmation did not explain the cost: $cost"
     }
+    [void](Wait-For { Find-Button $windowName 'Cancel' } 'the confirmation Cancel button')
 }
 if ($Action -eq 'ForceNotification') {
     [void](Wait-For {

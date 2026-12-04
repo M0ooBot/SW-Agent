@@ -72,9 +72,10 @@ internal sealed partial class TrayIcon
                 return TestCommandOutcome.Fail("The actual requested control is unavailable.");
             var text = string.Join(" ", panel.Children.OfType<TextBlock>().Where(item => item.IsVisible)
                 .Select(item => item.Text));
-            if (action == "ConfirmForce" && (!text.Contains("stay open", StringComparison.Ordinal) ||
-                !text.Contains("close them yourself", StringComparison.Ordinal)))
-                return TestCommandOutcome.Fail("The actual confirmation omits the cost of force stop.");
+            if (action == "ConfirmForce" && (!string.Equals(text, ForceStopConfirmation.WarningText, StringComparison.Ordinal) ||
+                FindButton(panel, "Cancel") is not { IsEnabled: true, IsVisible: true, IsDefault: true, IsCancel: true } ||
+                button.IsDefault || button.IsCancel))
+                return TestCommandOutcome.Fail("The actual confirmation did not show the force-stop warning with Cancel as its default.");
             if (action == "ForceNotification" && !text.Contains("Stopping", StringComparison.Ordinal))
                 return TestCommandOutcome.Fail("The notification is not displaying its stopping state.");
             var report = Report(action, change, job, action == "ConfirmForce"

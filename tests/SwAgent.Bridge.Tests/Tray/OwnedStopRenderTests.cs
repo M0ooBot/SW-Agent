@@ -86,7 +86,10 @@ public sealed class OwnedStopRenderTests
             {
                 var panel = Assert.IsType<StackPanel>(confirmation.Content);
                 var text = panel.Children.OfType<TextBlock>().Single().Text;
+                Assert.Equal(ForceStopConfirmation.WarningText, text);
+                Assert.Contains("ends the worker", text, StringComparison.Ordinal);
                 Assert.Contains("loses its ownership records", text, StringComparison.Ordinal);
+                Assert.Contains("check SolidWorks", text, StringComparison.Ordinal);
                 Assert.Contains("close any unsaved parts and assemblies SW-Agent left open", text, StringComparison.Ordinal);
                 var buttons = panel.Children.OfType<StackPanel>().Single().Children.OfType<Button>();
                 var force = buttons.Single(button => (string)button.Content == "Force stop");
@@ -94,6 +97,7 @@ public sealed class OwnedStopRenderTests
                 Assert.True(cancel.IsDefault && cancel.IsCancel);
                 Assert.True(force.Focusable);
                 Assert.False(force.IsDefault);
+                Assert.False(force.IsCancel);
                 Render(confirmation, "owned-act-force-confirmation");
             }
             finally

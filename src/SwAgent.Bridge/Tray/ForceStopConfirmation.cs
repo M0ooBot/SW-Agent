@@ -8,6 +8,8 @@ namespace SwAgent.Bridge.Tray;
 
 internal sealed class ForceStopConfirmation : Window
 {
+    internal const string WarningText = "Force stop ends the worker and loses its ownership records. You’ll need to check SolidWorks and close any unsaved parts and assemblies SW-Agent left open.";
+
     internal ForceStopConfirmation(string title)
     {
         Title = title + " — Force stop";
@@ -24,7 +26,7 @@ internal sealed class ForceStopConfirmation : Window
         var panel = new StackPanel { Margin = new Thickness(16) };
         panel.Children.Add(new TextBlock
         {
-            Text = "Force stop ends the worker and loses its ownership records. You’ll need to check SolidWorks and close any unsaved parts and assemblies SW-Agent left open.",
+            Text = WarningText,
             TextWrapping = TextWrapping.Wrap,
         });
         var buttons = new StackPanel
