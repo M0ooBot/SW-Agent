@@ -1,5 +1,6 @@
 #if DEBUG
 using System.Diagnostics;
+using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -573,28 +574,28 @@ internal static partial class AgentAcceptanceFixture
 
     internal static T WithStylePresentationRestore<T>(Func<T> operation, Action restore, Action<Exception> recordFailure)
     {
-        Exception? primary = null;
-        try { return operation(); }
-        catch (Exception error)
-        {
-            primary = error;
-            throw;
-        }
+        ExceptionDispatchInfo? primary = null;
+        ExceptionDispatchInfo? restoration = null;
+        T result = default!;
+        try { result = operation(); }
+        catch (Exception error) { primary = ExceptionDispatchInfo.Capture(error); }
         finally
         {
             try { restore(); }
             catch (Exception error)
             {
+                restoration = ExceptionDispatchInfo.Capture(error);
                 try { recordFailure(error); }
                 catch (Exception evidenceError)
                 {
-                    (primary ?? error).Data["StylePresentationRecoveryEvidenceError"] = evidenceError.Message;
+                    (primary?.SourceException ?? error).Data["StylePresentationRecoveryEvidenceError"] = evidenceError.Message;
                 }
-                if (primary is null)
-                    throw;
-                primary.Data["StylePresentationRestoreError"] = error.Message;
+                if (primary is not null)
+                    primary.SourceException.Data["StylePresentationRestoreError"] = error.Message;
             }
         }
+        (primary ?? restoration)?.Throw();
+        return result;
     }
 
     internal static bool StylePresentationPreserved(AgentDocumentState assemblyBefore, AgentDocumentState assemblyAfter,
