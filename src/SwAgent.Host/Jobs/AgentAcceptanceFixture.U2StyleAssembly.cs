@@ -1,4 +1,5 @@
 #if DEBUG
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -10,6 +11,7 @@ using SwAgent.Core.Paths;
 using SwAgent.Host.Documents;
 using SwAgent.Internal;
 using SwAgent.Win32.Files;
+using SwAgent.Win32.Windows;
 
 namespace SwAgent.Host.Jobs;
 
@@ -22,7 +24,7 @@ internal static partial class AgentAcceptanceFixture
     private sealed record StyleSeed(string Path, string Sha256);
 
     private static JsonObject PrepareU2StyleAssembly(ISldWorks app, string instance, string path,
-        FrameInputHold hold, CancellationToken cancel)
+        int pid, DateTimeOffset started, FrameInputHold hold, CancellationToken cancel)
     {
         var folder = RequireStyleFixturePath(instance, path);
         using var parent = OutputDirectory.Pin(@"C:\SwAgentSpikes", FileObjectIdentity.ReadDirectory(@"C:\SwAgentSpikes"));
@@ -304,6 +306,12 @@ internal static partial class AgentAcceptanceFixture
         void Record(string stage, object? observation = null)
         {
             RequireAuthority();
+            WriteProgress(stage, observation);
+        }
+
+        void WriteProgress(string stage, object? observation = null)
+        {
+            output.RequireCurrent();
             AtomicFile.Write(Path.Combine(output.Path, "style-progress.json"), JsonSerializer.SerializeToUtf8Bytes(new
             {
                 instance, stage, assembly = path, part = partPath, observation, reopenPresentation,
@@ -354,40 +362,109 @@ internal static partial class AgentAcceptanceFixture
             var type = (int)(assembly ? swDocumentTypes_e.swDocASSEMBLY : swDocumentTypes_e.swDocPART);
             var options = swOpenDocOptions_e.swOpenDocOptions_Silent |
                 (assembly ? swOpenDocOptions_e.swOpenDocOptions_OverrideDefaultLoadLightweight : 0);
-            bool? priorDefault = null;
-            if (autoLoaded is not null)
+            int errors = 0, warnings = 0;
+            ModelDoc2? opened;
+            Action? requirePresentationFrame = null;
+            if (autoLoaded is null)
+                opened = NativeOpen();
+            else
             {
                 if (!assembly || retained is not null)
                     throw new IOException("Only the saved assembly may reopen visibly with its resolved private support.");
-                // OpenDoc6 can load an active model without a visible window. Set the
-                // desired visibility while this exact private session is still empty.
                 RequireInventory(null);
+                var frame = LiveStepInputHold.ReadFrame(app);
+                var desktop = RequirePrivateFrame(frame);
+                requirePresentationFrame = RequireOriginalFrame;
                 var frameInitiallyVisible = app.Visible;
-                priorDefault = app.GetDocumentVisible(type);
-                reopenPresentation = JsonSerializer.SerializeToNode(new
+                var priorDefault = app.GetDocumentVisible(type);
+                bool attemptedDefault = false;
+                var presentation = new JsonObject
                 {
-                    frameInitiallyVisible,
-                    assemblyVisibilityDefault = priorDefault,
-                }, JsonSerializerOptions.Web);
+                    ["pid"] = pid,
+                    ["started"] = started,
+                    ["frame"] = frame.ToInt64(),
+                    ["desktop"] = desktop,
+                    ["frameInitiallyVisible"] = frameInitiallyVisible,
+                    ["assemblyVisibilityDefault"] = priorDefault,
+                };
+                reopenPresentation = presentation;
                 Record("setting-visible-reopen");
-                if (!frameInitiallyVisible)
+                opened = WithStylePresentationRestore(() =>
                 {
-                    RequireInventory(null);
-                    app.Visible = true;
-                }
-                if (priorDefault is false)
+                    if (!frameInitiallyVisible)
+                    {
+                        RequireInventory(null);
+                        RequireOriginalFrame();
+                        // Leave the frame on this private desktop for the expected
+                        // public edit, or for operator inspection if preparation fails.
+                        presentation["frameShowAttempted"] = true;
+                        Record("showing-private-style-frame");
+                        RequireOriginalFrame();
+                        app.Visible = true;
+                    }
+                    if (!priorDefault)
+                    {
+                        RequireInventory(null);
+                        RequireOriginalFrame();
+                        attemptedDefault = true;
+                        presentation["assemblyVisibilityDefaultChangeAttempted"] = true;
+                        Record("setting-private-style-open-preference");
+                        RequireOriginalFrame();
+                        app.DocumentVisible(true, type);
+                    }
+                    RequireOriginalFrame();
+                    if (!app.Visible || !app.GetDocumentVisible(type))
+                        throw new IOException("The exact private SolidWorks frame is not ready for a visible assembly reopen.");
+                    return NativeOpen();
+                }, () =>
                 {
-                    RequireInventory(null);
-                    app.DocumentVisible(true, type);
+                    if (!attemptedDefault)
+                        return;
+                    RequireOriginalFrame();
+                    if (app.GetDocumentVisible(type) != priorDefault)
+                    {
+                        RequireOriginalFrame();
+                        app.DocumentVisible(priorDefault, type);
+                    }
+                    RequireOriginalFrame();
+                    var actual = app.GetDocumentVisible(type);
+                    presentation["assemblyVisibilityDefaultAfter"] = actual;
+                    if (actual != priorDefault)
+                        throw new IOException("The original private assembly-open visibility preference was not restored.");
+                    WriteProgress("restored-style-open-preference");
+                }, error =>
+                {
+                    presentation["styleOpenPreferenceRestoreError"] = error.Message;
+                    WriteProgress("style-open-preference-restore-failed");
+                });
+
+                string RequirePrivateFrame(nint expectedFrame)
+                {
+                    RequireAuthority();
+                    using var process = Process.GetProcessById(pid);
+                    if (process.StartTime.ToUniversalTime() != started.UtcDateTime ||
+                        !hold.MatchesHeldFrame(expectedFrame, pid) || LiveStepInputHold.ReadFrame(app) != expectedFrame)
+                        throw new IOException("The captured private CAD process generation or interaction frame changed.");
+                    return PrivateDesktop.RequireOwnedFrame(expectedFrame, pid);
                 }
-                RequireInventory(null);
-                if (!app.Visible || !app.GetDocumentVisible(type))
-                    throw new IOException("The exact private SolidWorks frame is not ready for a visible assembly reopen.");
+
+                void RequireOriginalFrame()
+                {
+                    if (!string.Equals(RequirePrivateFrame(frame), desktop, StringComparison.Ordinal))
+                        throw new IOException("The captured private CAD desktop changed.");
+                }
+
+                // Retain the native frame authority through the exact-model show below.
+                presentation["assemblyOpenVerifiedOnPrivateFrame"] = true;
             }
-            int errors = 0, warnings = 0;
-            Record("opening-" + leaf);
-            RequireInventory(retained, before);
-            var opened = reads.Keep(app.OpenDoc6(file, type, (int)options, "", ref errors, ref warnings) as ModelDoc2);
+
+            ModelDoc2? NativeOpen()
+            {
+                Record("opening-" + leaf);
+                RequireInventory(retained, before);
+                requirePresentationFrame?.Invoke();
+                return reads.Keep(app.OpenDoc6(file, type, (int)options, "", ref errors, ref warnings) as ModelDoc2);
+            }
             RequireAuthority();
             var inventory = ui.Inventory(app);
             var expectedPaths = new HashSet<string>(PathIdentity.Comparer) { file };
@@ -417,11 +494,16 @@ internal static partial class AgentAcceptanceFixture
                 var assemblyBefore = AgentDocuments.Observe(app, opened);
                 var childBefore = AgentDocuments.Observe(app, child);
                 var selection = UiSelection.Capture(ui, opened);
+                var requireFrame = requirePresentationFrame ?? throw new IOException("The assembly has no bound private presentation frame.");
+                requireFrame();
+                if (!opened.Visible)
+                    throw new IOException("The native visible reopen left the private assembly window hidden.");
                 if (selection.Picks.Count != 0)
                     throw new IOException("The independently reopened assembly has a native selection.");
                 if (active != slot)
                 {
                     RequireInventory(active, inventory);
+                    requireFrame();
                     int activationErrors = 0;
                     var activated = reads.Keep(app.ActivateDoc3(slot.Title, false,
                         (int)swRebuildOnActivation_e.swDontRebuildActiveDoc, ref activationErrors) as ModelDoc2);
@@ -430,11 +512,7 @@ internal static partial class AgentAcceptanceFixture
                         throw new IOException($"Could not activate the exact private reopened assembly ({activationErrors}).");
                 }
                 RequireInventory(slot, inventory);
-                if (!opened.Visible)
-                {
-                    opened.Visible = true;
-                    RequireInventory(slot, inventory);
-                }
+                requireFrame();
                 var assemblyAfter = AgentDocuments.Observe(app, opened);
                 var childAfter = AgentDocuments.Observe(app, child);
                 var afterSelection = UiSelection.Capture(ui, opened);
@@ -445,15 +523,7 @@ internal static partial class AgentAcceptanceFixture
                 if (!StylePresentationPreserved(assemblyBefore, assemblyAfter, childBefore, childAfter) ||
                     !selection.Matches(ui, afterSelection, opened))
                     throw new IOException("Showing the exact reopened assembly changed unexpected document or selection state.");
-                if (priorDefault is false)
-                {
-                    RequireInventory(slot, inventory);
-                    app.DocumentVisible(false, type);
-                    RequireInventory(slot, inventory);
-                    if (app.GetDocumentVisible(type) || !opened.Visible)
-                        throw new IOException("The prior private open-visibility preference was not restored with the assembly still visible.");
-                }
-                presentation["assemblyVisibilityDefaultAfter"] = app.GetDocumentVisible(type);
+                requireFrame();
                 Record("verified-visible-reopen");
             }
             RequireInventory(slot, inventory);
@@ -499,6 +569,32 @@ internal static partial class AgentAcceptanceFixture
             return (current, after);
         }
 
+    }
+
+    internal static T WithStylePresentationRestore<T>(Func<T> operation, Action restore, Action<Exception> recordFailure)
+    {
+        Exception? primary = null;
+        try { return operation(); }
+        catch (Exception error)
+        {
+            primary = error;
+            throw;
+        }
+        finally
+        {
+            try { restore(); }
+            catch (Exception error)
+            {
+                try { recordFailure(error); }
+                catch (Exception evidenceError)
+                {
+                    (primary ?? error).Data["StylePresentationRecoveryEvidenceError"] = evidenceError.Message;
+                }
+                if (primary is null)
+                    throw;
+                primary.Data["StylePresentationRestoreError"] = error.Message;
+            }
+        }
     }
 
     internal static bool StylePresentationPreserved(AgentDocumentState assemblyBefore, AgentDocumentState assemblyAfter,
