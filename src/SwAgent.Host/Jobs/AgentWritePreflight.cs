@@ -18,7 +18,7 @@ internal static class AgentWritePreflight
 
     internal static AgentWritePlan Inspect(AgentWriteRequest request, AttachedInstance instance, DataRoot data,
         CancellationToken cancel, string? saveSetChangeId = null, AgentFirstSaveSetScope? recheckSet = null,
-        Action<AgentFirstSaveSetTarget?>? observingSetMember = null)
+        Action<AgentFirstSaveSetTarget?>? observingSetMember = null, StageTiming? saveSetTiming = null)
     {
         var app = (ISldWorks)instance.App;
         if (request.Instance != new InstanceRef(instance.Pid, instance.Started))
@@ -54,7 +54,7 @@ internal static class AgentWritePreflight
         {
             RequireRevision(AgentWritePlan.FirstSaveSet);
             RequireManualRecovery(AgentWritePlan.FirstSaveSet);
-            return AgentFirstSaveSet.Inspect(request, instance, data, revision, saveSetChangeId, recheckSet, observingSetMember, cancel);
+            return AgentFirstSaveSet.Inspect(request, instance, data, revision, saveSetChangeId, recheckSet, observingSetMember, saveSetTiming, cancel);
         }
 
         if (request.Targets is not [var target, ..])

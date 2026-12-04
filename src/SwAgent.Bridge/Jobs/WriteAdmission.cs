@@ -2086,6 +2086,14 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
     {
         var durableChange = changes.Find(running.Id) ?? throw new IOException("The approved change record disappeared.");
         var stage = durableChange.Stage;
+        if (running.AgentPlan?.Route == AgentWritePlan.FirstSaveSet &&
+            running.Job.EndedWorker is { Kind: WorkerEndKind.Exited, WorkerGeneration: { } generation } ended &&
+            generation == running.WorkerGeneration)
+        {
+            // A spontaneous exit is proof that ownership was lost, but says nothing about the input hold.
+            result = result.WithField("workerTerminated", JsonValue.Create(true)!)
+                .WithField("solidWorksExited", JsonValue.Create(ended.SolidWorksExited)!);
+        }
         if (Flag(result.ToJson(), "workerTerminated"))
             ReconcileLostOwnership(running, durableChange, result);
         if (running.Agent is not null || running.Cleanup is not null)

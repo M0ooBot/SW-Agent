@@ -1230,12 +1230,15 @@ public sealed class WriteAdmissionTests
     [Fact]
     public async Task Owned_routes_dispatch_generation_bound_capture_budgets()
     {
-        var setup = AgentSetup("owned-budget");
-        await using var bridge = await Ready(setup with
+        using var attached = System.Diagnostics.Process.GetCurrentProcess();
+        var attachedStart = new DateTimeOffset(attached.StartTime.ToUniversalTime(), TimeSpan.Zero)
+            .ToString("O", System.Globalization.CultureInfo.InvariantCulture);
+        await using var bridge = await Ready(Setup() with
         {
-            WorkerArgs = [.. setup.WorkerArgs, "--fake-revision", "32.5.0"],
+            WorkerArgs = ["--fake-attached", attached.Id.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                "--fake-attached-started", attachedStart, "--fake-agent-write", "owned-budget", "--fake-revision", "32.5.0"],
             WriteApprovalPresenter = new FixedApproval(true),
-        });
+        }, attached.Id);
         await using var owner = await bridge.ConnectAsync();
         await using var other = await bridge.ConnectAsync();
 
@@ -1260,6 +1263,13 @@ public sealed class WriteAdmissionTests
         Assert.Equal("verify_incomplete", Code(saved));
         Assert.Equal(174_000, ComputeMs(saved, "preflight"));
         Assert.Equal(174_000, ComputeMs(saved, "act"));
+        var timing = saved["artifactCaptureTimings"]!;
+        Assert.Equal(174_000, timing["preflight"]!["computeDeadlineMs"]!.GetValue<int>());
+        Assert.Equal(174_000, timing["act"]!["computeDeadlineMs"]!.GetValue<int>());
+        Assert.Contains(timing["preflight"]!["entries"]!.AsArray(),
+            item => item!["callSite"]!.GetValue<string>() == first.Document.DocumentRef + ".readContent");
+        Assert.Contains(timing["act"]!["entries"]!.AsArray(),
+            item => item!["callSite"]!.GetValue<string>() == second.Document.DocumentRef + ".saveAs");
         var approval = bridge.Host.Changes.Find(saved["changeId"]!.GetValue<string>())!.Approval!.Value;
         Assert.Equal(9_000d, AgentFirstSaveSetScope.Read(AgentWriteActRequest.Parse(approval).Plan).CaptureMilliseconds);
 
@@ -1275,10 +1285,31 @@ public sealed class WriteAdmissionTests
         Assert.False(foreign["actDispatched"]!.GetValue<bool>());
 
         var generation = bridge.Host.Supervisor.Snapshot().WorkerGeneration;
-        Assert.Null(await bridge.Host.Supervisor.RecycleAsync("Test old ownership evidence")
-            .WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
-        await FakeWorkers.Until(() => bridge.Host.Supervisor.Snapshot() is { Attached.Pid: 4242, State: BridgeState.Ready } state
-            && state.WorkerGeneration != generation, TimeSpan.FromSeconds(10), "a new worker on the same SolidWorks instance");
+        var third = await Create(owner);
+        var interrupted = await Submit(owner, "sw_run_snippet", new
+        {
+            save.code, save.purpose, save.effects, save.outputFolder, save.timeoutMinutes, save.writeContract, save.recoveryPolicy,
+            targets = new[] { first.Document.DocumentRef, second.Document.DocumentRef, third.Document.DocumentRef },
+            @params = new { fileNames = save.@params.fileNames.Append("Third.sldprt").ToArray(), simulateWorkerExit = true },
+        });
+        Assert.Equal("query_failed", Code(interrupted));
+        Assert.Equal("partial", interrupted["outcome"]!.GetValue<string>());
+        Assert.True(interrupted["workerTerminated"]!.GetValue<bool>());
+        Assert.Null(interrupted["inputHeldAtKill"]);
+        Assert.Equal("saveAs", interrupted["stoppedAt"]!["stage"]!.GetValue<string>());
+        var fileRows = interrupted["files"]!.AsArray();
+        Assert.Equal(["saved", "unverified", "not-saved"], fileRows.Select(row => row!["status"]!.GetValue<string>()));
+        Assert.True(fileRows[0]!["verified"]!.GetValue<bool>());
+        var lost = interrupted["ownedArtifactReconciliation"]!["ownershipProofLost"]!.AsArray();
+        Assert.DoesNotContain(lost, row => row!["artifactRef"]!.GetValue<string>() == first.ArtifactRef);
+        var attempted = Assert.Single(lost, row => row!["artifactRef"]!.GetValue<string>() == second.ArtifactRef)!;
+        Assert.Equal("mutation-unconfirmed", attempted["agentDisposition"]!.GetValue<string>());
+        var untouched = Assert.Single(lost, row => row!["artifactRef"]!.GetValue<string>() == third.ArtifactRef)!;
+        Assert.Equal("left-to-user", untouched["agentDisposition"]!.GetValue<string>());
+        Assert.All(lost, row => Assert.Equal("open-state-unconfirmed", row!["disposition"]!.GetValue<string>()));
+        await FakeWorkers.Until(() => bridge.Host.Supervisor.Snapshot() is { State: BridgeState.Ready } state
+            && state.Attached?.Pid == attached.Id && state.WorkerGeneration != generation,
+            TimeSpan.FromSeconds(10), "a new worker on the same SolidWorks instance");
 
         var staleCleanup = await Submit(owner, "sw_cleanup_change", cleanup);
         Assert.Equal("preflight_failed", Code(staleCleanup));
@@ -1453,10 +1484,11 @@ public sealed class WriteAdmissionTests
         return code.ToString(0, length);
     }
 
-    private static async Task<BridgeUnderTest> Ready(BridgeSetup setup)
+    private static async Task<BridgeUnderTest> Ready(BridgeSetup setup, int pid = 4242)
     {
         var bridge = await BridgeUnderTest.StartAsync(setup);
-        await FakeWorkers.Until(() => bridge.Host.Supervisor.Snapshot() is { Attached.Pid: 4242, State: BridgeState.Ready },
+        await FakeWorkers.Until(() => bridge.Host.Supervisor.Snapshot() is { State: BridgeState.Ready } state &&
+            state.Attached?.Pid == pid,
             TimeSpan.FromSeconds(10), "the bound fake instance");
         return bridge;
     }

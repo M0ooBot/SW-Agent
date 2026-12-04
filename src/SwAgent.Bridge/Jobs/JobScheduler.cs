@@ -559,7 +559,7 @@ internal sealed class JobScheduler : IDisposable
             _running = null;
             if (job is not null && !job.IsDone)
             {
-                job.EndedWorkerGeneration = end.WorkerGeneration;
+                job.EndedWorker = end;
                 if (job.IsVerifying)
                     job.AddFinding(new("comparisonInterrupted", "(session)", "The worker ended before confirming verification."));
                 job.Complete(JobResults.WithFindings(JobResults.WithExtension(job, JobResults.FromWorkerEnd(job, end)), job.Findings,

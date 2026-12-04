@@ -253,7 +253,8 @@ internal sealed class Job
             pending ? "pending" : receipt.Outcome ?? "pending", BlockedBy);
     }
 
-    internal string? EndedWorkerGeneration { get; set; }
+    internal WorkerEnd? EndedWorker { get; set; }
+    internal string? EndedWorkerGeneration => EndedWorker?.WorkerGeneration;
 
     internal bool SendAttempted => _sendAttempted;
 

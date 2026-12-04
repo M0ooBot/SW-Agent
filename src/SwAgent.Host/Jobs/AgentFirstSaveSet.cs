@@ -21,7 +21,7 @@ internal static class AgentFirstSaveSet
 
     internal static AgentWritePlan Inspect(AgentWriteRequest request, AttachedInstance instance, DataRoot data,
         string revision, string? changeId, AgentFirstSaveSetScope? recheck,
-        Action<AgentFirstSaveSetTarget?>? observingMember, CancellationToken cancel)
+        Action<AgentFirstSaveSetTarget?>? observingMember, StageTiming? timing, CancellationToken cancel)
     {
         const string route = AgentWritePlan.FirstSaveSet;
         if (StepRevisionQualification.Refusal(revision, route) is { } refusal)
@@ -78,10 +78,13 @@ internal static class AgentFirstSaveSet
                 {
                     try
                     {
+                        var member = timing?.At(state.DocumentRef);
+                        using var inspected = member?.Measure("inspectPart");
                         AgentDocuments.RequireCheckpointPart(live.Model, state);
-                        var baseline = AgentDocuments.ReadCheckpointContent(live.Model, state.Configuration, cancel, ownedArtifact: true);
-                        var count = AgentDocuments.BodyCount(part);
-                        using var geometry = count == 0 ? null : LiveStepGeometry.Capture(part);
+                        var baseline = member.Time("readContent",
+                            () => AgentDocuments.ReadCheckpointContent(live.Model, state.Configuration, cancel, ownedArtifact: true));
+                        var count = member.Time("bodyCount", () => AgentDocuments.BodyCount(part));
+                        using var geometry = count == 0 ? null : member.Time("captureGeometry", () => LiveStepGeometry.Capture(part));
                         partEvidence = new(AgentDocuments.ContentHash(baseline), count);
                         content.Add(state.DocumentRef, baseline);
                     }
@@ -157,6 +160,7 @@ internal static class AgentFirstSaveSet
             using var root = OutputDirectory.Pin(dataRoot, FileObjectIdentity.ReadDirectory(dataRoot));
             using var preflight = root.CreateChild(AgentFirstSaveSetScope.PreflightFolderName, allowExisting: true);
             using var approved = preflight.CreateChild(Path.GetFileName(directory));
+            using var stored = timing?.Measure("storePrivateContent");
             var bytes = JsonSerializer.SerializeToUtf8Bytes(content, AgentWritePreflight.Wire);
             if (bytes.Length > MaxPreflightContentBytes)
                 throw AgentWritePreflight.Block(route, "The set exceeds the private part-content limit.");

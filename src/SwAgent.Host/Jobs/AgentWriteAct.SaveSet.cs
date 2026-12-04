@@ -32,7 +32,10 @@ internal sealed partial class AgentWriteAct
         var pending = new Dictionary<string, FileWriteObservation>(PathIdentity.Comparer);
         var targetWork = new Dictionary<string, OutputDirectory>(PathIdentity.Comparer);
         var partProofs = new Dictionary<string, FirstSavePartProof>(StringComparer.Ordinal);
-        var timings = order.ToDictionary(target => target.Document.DocumentRef, _ => new StageTiming(), StringComparer.Ordinal);
+        var timingJournal = captureJournal is null ? new StageTiming() : new StageTiming(
+            entry => captureJournal.Record(entry.CallSite, entry.Milliseconds, entry.Sequence), captureJournal.RecordStart);
+        var timings = order.ToDictionary(target => target.Document.DocumentRef,
+            target => timingJournal.At(target.Document.DocumentRef), StringComparer.Ordinal);
         JsonObject? stoppedAt = null;
         string? difference = null;
         string? stopReason = null;
@@ -56,6 +59,7 @@ internal sealed partial class AgentWriteAct
         try
         {
             Stage(null, "recheck");
+            using var rechecking = timingJournal.Measure("recheck");
             RequireHolding();
             captureJournal?.RefreshOwnershipInventory(AgentDocuments.OwnershipInventory(_app));
             Recheck(scope, target => SetStage(target, "recheck"));
@@ -319,23 +323,32 @@ internal sealed partial class AgentWriteAct
             pins.Add(output.PinForInPlaceEdit(leaf, reservationIdentity));
             report(new("artifactRetained", path, "The owned first-save reservation was published."));
             captureJournal?.RecordOwnershipMutation(documentRef);
-            if (Path.Exists(lockPath) || output.Find(leaf) != reservationIdentity)
-                throw new IOException("The exact destination or lock path changed before the approved SaveAs.");
-            if (AgentDocuments.Observe(_app, live.Model) != live.State)
-                throw new IOException("The approved source changed before the native save.");
-
+            Action? publishSaveTiming = null;
             try
             {
-                RequireHolding();
-                timing.Time("saveAs", () => SaveAs(live.Model, path, copy: false));
+                try
+                {
+                    using var elapsed = timing.Measure("saveAs", publish => publishSaveTiming = publish);
+                    RequireHolding();
+                    // The journal and COM extension lookup precede the final destination, model and hold checks.
+                    SaveAs(live.Model, path, copy: false, beforeSave: () =>
+                    {
+                        if (output.Find(leaf) != reservationIdentity || Path.Exists(lockPath))
+                            throw new IOException("The exact destination or lock path changed before the approved SaveAs.");
+                        if (AgentDocuments.Observe(_app, live.Model) != live.State)
+                            throw new IOException("The approved source changed before the native save.");
+                        RequireHolding();
+                    });
+                }
+                catch
+                {
+                    ClosedStepAct.InspectFailedWrite(path, RecordSaved, report);
+                    throw;
+                }
+                RecordSaved();
+                ArmRootWatch();
             }
-            catch
-            {
-                ClosedStepAct.InspectFailedWrite(path, RecordSaved, report);
-                throw;
-            }
-            RecordSaved();
-            ArmRootWatch();
+            finally { publishSaveTiming?.Invoke(); }
 
             Stage(target, "reopenedCopy");
             using var observed = AgentDocuments.Resolve(_app, documentRef);

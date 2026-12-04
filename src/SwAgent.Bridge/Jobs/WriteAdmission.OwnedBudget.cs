@@ -103,7 +103,8 @@ internal sealed partial class WriteAdmission
 
         var end = report.ToJson();
         var reconciliation = DescribeLostOwnership(inventory, current, closed, saved, mutating, Flag(end, "solidWorksExited"),
-            openStateProtected: running.Job.Request.StopMode == TrayStopMode.OwnedDocumentAct && Flag(end, "inputHeldAtKill"));
+            openStateProtected: running.Job.Request.StopMode == TrayStopMode.OwnedDocumentAct &&
+                running.Job.EndedWorker is { Kind: WorkerEndKind.StoppedFromTray or WorkerEndKind.DeadlineKill, InputHeldAtKill: true });
         changes.RecordOwnershipReconciliation(change.Id, change.Stage, reconciliation);
     }
 

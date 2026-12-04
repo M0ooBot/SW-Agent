@@ -75,7 +75,7 @@ internal static class Program
     private static readonly string[] ReferenceColumns = ["path", "type", "exists"];
     private static readonly string[] FeatureColumns = ["name", "type", "suppressed", "error"];
     private static readonly int[] QueryValue = [1, 2, 3];
-    private static readonly DateTimeOffset Started = new(2026, 11, 18, 8, 0, 0, TimeSpan.Zero);
+    private static DateTimeOffset _started = new(2026, 11, 18, 8, 0, 0, TimeSpan.Zero);
     private static FramedChannel? _channel;
     private static (JobId Id, CancellationTokenSource Cancel)? _job;
     private static Task? _jobTask;
@@ -187,6 +187,7 @@ internal static class Program
                 case "--fake-silent-when-recovering": silentWhenRecovering = true; break;
                 case "--fake-recovery": recovery = args[++i]; break;
                 case "--fake-attached": attached = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
+                case "--fake-attached-started": _started = DateTimeOffset.ParseExact(args[++i], "O", CultureInfo.InvariantCulture); break;
                 case "--fake-document-refusal": _documentRefusal = args[++i]; break;
                 case "--fake-agent-write": _agentWriteMode = args[++i]; break;
                 case "--fake-agent-backups": _agentBackups = args[++i]; break;
@@ -306,7 +307,7 @@ internal static class Program
                 // As the real worker: the state that names the instance, then ready (SPEC/02 §4.1 as built).
                 if (_attached is { } pid)
                 {
-                    Send(new StateMessage(ConnectionState.Attached, pid, Started, _revision));
+                    Send(new StateMessage(ConnectionState.Attached, pid, _started, _revision));
                     if (readyDelay > 0)
                         Thread.Sleep(readyDelay);
                 }
@@ -392,7 +393,7 @@ internal static class Program
                     lock (Gate)
                     {
                         _attached = later.Pid;
-                        Send(new StateMessage(ConnectionState.Attached, later.Pid, Started, _revision));
+                        Send(new StateMessage(ConnectionState.Attached, later.Pid, _started, _revision));
                         SendInstances();
                     }
                 });
@@ -586,7 +587,7 @@ internal static class Program
                 Send(new StateMessage(ConnectionState.NoSolidWorks));
             _attached = next;
             if (next is { } pid)
-                Send(new StateMessage(ConnectionState.Attached, pid, Started, _revision));
+                Send(new StateMessage(ConnectionState.Attached, pid, _started, _revision));
         }
         SendInstances();
         if (answer)
@@ -612,7 +613,7 @@ internal static class Program
     private static bool Admits(int pid, SelectionMessage? selection = null)
     {
         selection ??= _selection;
-        var instance = new InstanceRef(pid, Started);
+        var instance = new InstanceRef(pid, _started);
         return !selection.Excluded.Contains(instance) && (selection.AllowedOnly is null || selection.AllowedOnly.Contains(instance));
     }
 
@@ -626,15 +627,15 @@ internal static class Program
         return null;
     }
 
-    private static InstanceRef? Ref(int? pid) => pid is { } p ? new InstanceRef(p, Started) : null;
+    private static InstanceRef? Ref(int? pid) => pid is { } p ? new InstanceRef(p, _started) : null;
 
     // Under Gate: what it sees, the allow list applied (SPEC/02 §9.1).
     private static void SendInstances() => Send(new InstancesMessage(
-        [.. _seen.Where(p => _selection.AllowedOnly is null || _selection.AllowedOnly.Contains(new InstanceRef(p, Started))).Select(p => p == _elevated
-            ? new InstanceInfo(p, InRot: false, Usable: false, Started, "34.1.0.53", Reason: "elevation-mismatch", Certain: true, Title: "SOLIDWORKS Premium 2026")
+        [.. _seen.Where(p => _selection.AllowedOnly is null || _selection.AllowedOnly.Contains(new InstanceRef(p, _started))).Select(p => p == _elevated
+            ? new InstanceInfo(p, InRot: false, Usable: false, _started, "34.1.0.53", Reason: "elevation-mismatch", Certain: true, Title: "SOLIDWORKS Premium 2026")
             : p == _unusable
-            ? new InstanceInfo(p, InRot: true, Usable: false, Started, "34.1.0.53", Reason: "still starting", Title: "SOLIDWORKS")
-            : new InstanceInfo(p, InRot: true, Usable: true, Started, "34.1.0.53", _revision, StartupDone: true, Title: "SOLIDWORKS Premium 2026"))],
+            ? new InstanceInfo(p, InRot: true, Usable: false, _started, "34.1.0.53", Reason: "still starting", Title: "SOLIDWORKS")
+            : new InstanceInfo(p, InRot: true, Usable: true, _started, "34.1.0.53", _revision, StartupDone: true, Title: "SOLIDWORKS Premium 2026"))],
         DateTimeOffset.UtcNow));
 
     private static bool StartsBefore(string path)
@@ -918,6 +919,9 @@ internal static class Program
                     WriteBoundaryStage.Backup, WriteBoundaryStage.Acting);
                 if (!SendBoundary(agentTransition, cancel).Committed)
                     return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed, "Act boundary refused."), JobTiming.Zero);
+                if (_agentWriteMode == "owned-budget" && agentAct.Plan.Route == AgentWritePlan.FirstSaveSet &&
+                    agentAct.Plan.Request.Params["simulateWorkerExit"]?.GetValue<bool>() == true)
+                    ExitDuringBudgetSaveSet(run, agentAct);
                 if (_agentWriteMode == "closed-crash")
                     Environment.Exit(3);
                 if (_agentWriteMode == "closed-fail")
@@ -936,6 +940,8 @@ internal static class Program
                 if (_agentWriteMode == "owned-budget" && agentAct.Plan.Route == AgentWritePlan.FirstSaveSet)
                 {
                     using var receipt = BudgetJournal(run);
+                    foreach (var target in agentAct.Plan.Request.Targets)
+                        receipt.Record(target + ".saveAs", 1);
                     return Value(run, new { stage = "verified", changeId = agentAct.ChangeId, planHash = agentAct.PlanHash,
                         route = agentAct.Plan.Route, recoveryGuarantee = agentAct.Plan.RecoveryGuarantee });
                 }
@@ -1130,6 +1136,45 @@ internal static class Program
         return Value(run, new { cleanupPlan = JsonSerializer.SerializeToNode(plan, JsonSerializerOptions.Web) });
     }
 
+    private static void ExitDuringBudgetSaveSet(RunMessage run, AgentWriteActRequest act)
+    {
+        var scope = AgentFirstSaveSetScope.Read(act.Plan, requirePartEvidence: true);
+        var targets = scope.Targets;
+        var root = Path.Combine(_agentBackups!, act.ChangeId);
+        var data = new DataRoot(Path.GetDirectoryName(_agentBackups!)!);
+        using var journal = BudgetJournal(run);
+        CleanupTimingJournal.RecordOwnershipInventory(data.ResultsDir, run.JobId, new(_workerGeneration!,
+            [.. BudgetArtifacts.Values.Select(value => value.Artifact)]));
+        var files = targets.Select(target => new JsonObject
+        {
+            ["destination"] = target.Destination,
+            ["previousDocumentRef"] = target.Document.DocumentRef,
+            ["status"] = "not-saved",
+        }).ToArray();
+        var saved = targets[0];
+        var hash = new string('b', 64);
+        files[0]["status"] = "saved";
+        files[0]["verified"] = true;
+        files[0]["document"] = JsonSerializer.SerializeToNode(saved.Document with { Path = saved.Destination, Dirty = false }, JsonSerializerOptions.Web);
+        files[0]["nativeSha256"] = hash;
+        files[0]["nativeFile"] = JsonSerializer.SerializeToNode(new WriteFileState(new(1, 2, 3), 10, hash), JsonSerializerOptions.Web);
+        files[0]["checkpointCopy"] = Path.Combine(root, "1", "checkpoint", "copy.sldprt");
+        files[0]["savedVerificationCopy"] = Path.Combine(root, "1", "reopened.sldprt");
+        files[1]["status"] = "unverified";
+        journal.RecordOwnedSave(saved.Document.DocumentRef);
+        journal.RecordOwnershipMutation(targets[1].Document.DocumentRef);
+        var progress = new JsonObject
+        {
+            ["changeId"] = act.ChangeId,
+            ["planHash"] = act.PlanHash,
+            ["stoppedAt"] = new JsonObject { ["documentRef"] = targets[1].Document.DocumentRef, ["stage"] = "saveAs" },
+            ["files"] = new JsonArray(files),
+        };
+        AtomicFile.Write(Path.Combine(root, "agent-first-save-set.json"), JsonSerializer.SerializeToUtf8Bytes(progress),
+            flushToDisk: true);
+        Environment.Exit(9);
+    }
+
     private static ResultMessage FakeBudgetSavePreflight(RunMessage run, AgentWriteRequest request)
     {
         using var receipt = BudgetJournal(run);
@@ -1143,7 +1188,8 @@ internal static class Program
                 return ResultMessage.Failure(run.JobId,
                     new JobError(ErrorCode.PreflightFailed, "The current worker has no matching owned artifact."), JobTiming.Zero);
             targets.Add(new(target, Path.Combine(folder, leaf), capture.Artifact.Document,
-                capture.Artifact.ArtifactRef, capture.Artifact.ChangeId));
+                capture.Artifact.ArtifactRef, capture.Artifact.ChangeId, new(new string('a', 64), 1)));
+            receipt.Record(target + ".readContent", 1);
             milliseconds += capture.Milliseconds;
         }
 

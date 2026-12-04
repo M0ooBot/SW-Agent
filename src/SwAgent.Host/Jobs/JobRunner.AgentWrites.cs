@@ -88,6 +88,12 @@ internal sealed partial class JobRunner
     private Outcome InspectAgentWrite(RunMessage run, AgentWriteRequest request, List<JobFinding> findings, CancellationToken cancel)
     {
         var clock = Stopwatch.StartNew();
+        using var timingJournal = AgentFirstSaveSetScope.IsRequested(request.Effect, request.Params)
+            ? new CleanupTimingJournal(services.DataRoot.ResultsDir, run.JobId, run.Deadlines.ComputeMs)
+            : null;
+        var timing = timingJournal is null ? null : new StageTiming(
+            entry => timingJournal.Record(entry.CallSite, entry.Milliseconds, entry.Sequence), timingJournal.RecordStart);
+        using var elapsed = timing?.Measure("workerPreflight");
         var instance = services.Connection.Instance;
         if (instance is null)
             return Outcome.Failed(new JobError(ErrorCode.SwLost, NoSolidWorks), clock.ElapsedMilliseconds);
@@ -96,7 +102,7 @@ internal sealed partial class JobRunner
             services.Send(new PhaseMessage(run.JobId, JobPhase.Preflighting));
             var saveSetChangeId = run.Payload.TryGetProperty(AgentFirstSaveSetScope.PreflightChangeField, out var change)
                 ? change.GetString() : null;
-            var plan = AgentWritePreflight.Inspect(request, instance, services.DataRoot, cancel, saveSetChangeId);
+            var plan = AgentWritePreflight.Inspect(request, instance, services.DataRoot, cancel, saveSetChangeId, saveSetTiming: timing);
             var result = new JsonObject { [AgentWriteActRequest.ApprovalField] = plan.ToJson() };
             var qualification = StepRevisionQualification.Describe(plan.Revision, plan.Route);
             if (qualification.State == "unverified-revision")
