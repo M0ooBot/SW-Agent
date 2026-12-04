@@ -87,10 +87,17 @@ internal sealed record LivePartStructure(string[] Features, string[] Sketches)
         NativeCurveEvidence? evidence = null, List<string>? rawSketches = null)
     {
         var details = feature.GetSpecificFeature2();
+#if DEBUG
+        var priorFixtureSketchId = _fixtureSketchId;
+#endif
         try
         {
             if (details is not Sketch sketch)
                 throw new IOException($"Sketch '{feature.Name}' cannot be verified.");
+#if DEBUG
+            if (_fixtureRanges is not null)
+                _fixtureSketchId = feature.GetID();
+#endif
             if (requireUnconstrained)
             {
                 var relations = sketch.RelationManager;
@@ -136,7 +143,13 @@ internal sealed record LivePartStructure(string[] Features, string[] Sketches)
                 ReleaseItems(text);
             }
         }
-        finally { ComObjects.Release(details); }
+        finally
+        {
+#if DEBUG
+            _fixtureSketchId = priorFixtureSketchId;
+#endif
+            ComObjects.Release(details);
+        }
 
         void Add(string row)
         {
@@ -291,6 +304,9 @@ internal sealed record LivePartStructure(string[] Features, string[] Sketches)
                     out var lockEnd))
                 throw new IOException($"Sketch '{sketch}' includes a spline that is not an Equation Driven Curve. " +
                     "Only an equation-driven spline has a definition that can be verified.");
+#if DEBUG
+            RecordFixtureRange(sketch, segment, "equation", start, end);
+#endif
             stage = "the points";
             points = spline.GetPoints2();
             double[][] coordinates = [.. ComObjects.AsArray(points).Select(PointCoordinates)];
@@ -299,7 +315,7 @@ internal sealed record LivePartStructure(string[] Features, string[] Sketches)
             var handles = spline.GetSplineHandleCount();
             stage = "the native curve";
             curve = segment.GetCurve();
-            var native = NativeCurve(curve, sketch, evidence, coordinates);
+            var native = NativeCurve(curve, sketch, segment, evidence, coordinates);
             return new(SplineRow(native.Raw), native.Rebased is null ? null : SplineRow(native.Rebased));
 
             string SplineRow(string nativeCurve) => EquationSpline(construction,
@@ -318,11 +334,14 @@ internal sealed record LivePartStructure(string[] Features, string[] Sketches)
         }
     }
 
-    private static GeometryRow NativeCurve(object? value, string sketch, NativeCurveEvidence? evidence,
+    private static GeometryRow NativeCurve(object? value, string sketch, SketchSegment segment, NativeCurveEvidence? evidence,
         IReadOnlyList<double[]?> sketchEnds)
     {
         if (value is not Curve curve || !curve.GetEndParams(out var start, out var end, out var closed, out var periodic))
             throw new IOException($"The native curve of an equation-driven spline in sketch '{sketch}' could not be read.");
+#if DEBUG
+        RecordFixtureRange(sketch, segment, "native", start, end);
+#endif
         // Native data only: no conversion to cubic, non-rational or non-periodic form.
         var data = curve.GetBCurveParams5(WantCubicIn: false, WantNRational: false, ForceNonPeriodic: false, IsClosed: closed);
         object? controls = null, knots = null;
@@ -579,6 +598,47 @@ internal sealed record LivePartStructure(string[] Features, string[] Sketches)
             return copy._traces.Keys.Any(key => !live._traces.ContainsKey(key)) ? "a curve read only in the copy" : null;
         }
     }
+
+
+#if DEBUG
+    [ThreadStatic] private static List<FixtureRawRange>? _fixtureRanges;
+    [ThreadStatic] private static int? _fixtureSketchId;
+
+    private static void RecordFixtureRange(string sketch, SketchSegment segment, string range, double start, double end)
+    {
+        if (_fixtureRanges is not { } ranges)
+            return;
+        if (_fixtureSketchId is not int featureId || segment.GetID() is not int[] { Length: 2 } id)
+            throw new IOException($"Sketch '{sketch}' has no stable native fixture segment identity.");
+        ranges.Add(new(sketch, featureId, id[0], id[1], range,
+            BitConverter.DoubleToInt64Bits(start), BitConverter.DoubleToInt64Bits(end)));
+    }
+
+    internal sealed record FixtureRawRange(string Sketch, int FeatureId, int SegmentId0, int SegmentId1, string Range,
+        long StartBits, long EndBits)
+    {
+        public double Start => BitConverter.Int64BitsToDouble(StartBits);
+        public double End => BitConverter.Int64BitsToDouble(EndBits);
+    }
+
+    internal static (string Content, FixtureRawRange[] Ranges) MeasureFixtureRanges(Func<string> capture)
+    {
+        if (_fixtureRanges is not null)
+            throw new InvalidOperationException("A fixture is already measuring curve ranges on this worker STA.");
+        var ranges = new List<FixtureRawRange>();
+        _fixtureRanges = ranges;
+        try
+        {
+            var content = capture();
+            var distinct = ranges.GroupBy(row => (row.Sketch, row.FeatureId, row.SegmentId0, row.SegmentId1, row.Range))
+                .Select(group => group.Distinct().Single())
+                .OrderBy(row => row.Sketch, StringComparer.Ordinal).ThenBy(row => row.FeatureId)
+                .ThenBy(row => row.SegmentId0).ThenBy(row => row.SegmentId1).ThenBy(row => row.Range, StringComparer.Ordinal);
+            return (content, [.. distinct]);
+        }
+        finally { _fixtureRanges = null; }
+    }
+#endif
 
     private static string ReadPoint(object? point)
     {

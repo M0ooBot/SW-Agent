@@ -168,7 +168,13 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
                 if (createAssembly && approvedInputs!.Count != assemblyInputs.Length)
                     throw new IOException("The exact approved component inputs are unavailable.");
                 RequireHolding();
+#if DEBUG
+                TraceFixtureCreation("NewDocument enter");
+#endif
                 var candidate = _app.NewDocument(template, 0, 0, 0);
+#if DEBUG
+                TraceFixtureCreation("NewDocument return");
+#endif
                 try
                 {
                     if (candidate is not ModelDoc2 model || model.GetType() != type || !model.Visible ||
@@ -177,6 +183,9 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
                     targetIdentity = created.Identity;
                     if (createAssembly)
                         retainedAssembly = created;
+#if DEBUG
+                    TraceFixtureCreation("allocated visible assembly identified");
+#endif
                     var initial = AgentDocuments.Observe(_app, model);
                     if (createAssembly && !AgentAssemblyCreate.HasSingleConfiguration(model, initial.Configuration))
                     {
@@ -213,7 +222,13 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
                         report(new("unsupportedTemplateClosed", initial.Title, "Closed the untouched allocation before executing a snippet."));
                         throw new IOException("The default assembly template has an unsupported configuration inventory. The untouched assembly was closed before the snippet ran.");
                     }
+#if DEBUG
+                    TraceFixtureCreation("capture ownership enter");
+#endif
                     var artifact = AgentDocuments.Own(_app, request.ChangeId, initial, () => hold.IsHolding, request.OwnerSessionId, RecordOwnership, cancel);
+#if DEBUG
+                    TraceFixtureCreation("capture ownership return");
+#endif
                     retainedArtifact = artifact;
                     ReportRetained(artifact, initial);
                     try
@@ -227,6 +242,9 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
                             FileWriteObservation.Arm(openedInputs.Select(input => input.Path), cancel))
                         {
                             monitoredInputs?.CaptureBaseline(cancel);
+#if DEBUG
+                            TraceFixtureCreation("snippet enter");
+#endif
                             try { _result["result"] = ExecuteInMemoryEdit(runtime, model, parameters, ui, created, requireCreatedPart: !createAssembly); }
                             finally
                             {
@@ -234,7 +252,13 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
                                     LiveEditDiskVerification.RequireUnchanged([], monitoredInputs.Verify(CancellationToken.None), report);
                             }
                         }
+#if DEBUG
+                        TraceFixtureCreation("snippet return, verify enter");
+#endif
                         Verify();
+#if DEBUG
+                        TraceFixtureCreation("verify return");
+#endif
                         if (runtime.Denied)
                             throw new IOException("The snippet attempted a Kit operation outside the isolated creation scope.");
                         RequireBystanders();
@@ -417,6 +441,16 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
         _result["backupDir"] = work.Path;
         return _result;
     }
+
+#if DEBUG
+    private void TraceFixtureCreation(string stage)
+    {
+        if (_plan.Route == AgentWritePlan.CreateAssembly &&
+            _plan.Request.Purpose.StartsWith("U2 assembly ", StringComparison.Ordinal) &&
+            Path.GetFileName(data.Root).StartsWith("SwAgentData-e3saveset", StringComparison.Ordinal))
+            checkpointPhase?.Invoke("U2 assembly fixture: " + stage);
+    }
+#endif
 
     private JsonNode? ExecuteInMemoryEdit(Runtime runtime, ModelDoc2 model, ScriptParams parameters,
         UiDocumentScope ui, UiDocument target, bool requireCreatedPart = false)

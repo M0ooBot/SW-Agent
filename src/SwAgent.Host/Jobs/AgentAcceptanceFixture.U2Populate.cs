@@ -1,0 +1,366 @@
+#if DEBUG
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using SolidWorks.Interop.sldworks;
+using SolidWorks.Interop.swconst;
+using SwAgent.Core;
+using SwAgent.Core.Ipc;
+using SwAgent.Core.Paths;
+using SwAgent.Host.Documents;
+using SwAgent.Internal;
+using SwAgent.Win32.Files;
+
+namespace SwAgent.Host.Jobs;
+
+internal static partial class AgentAcceptanceFixture
+{
+    private sealed record U2Preparation(string DocumentRef, Dictionary<string, string> ChildSha256);
+
+    private static JsonObject PopulateU2Assembly(ISldWorks app, HiddenDoc<ModelDoc2> hidden, string fixtureInstance,
+        string path, string blankHash, string manifest, FrameInputHold hold, CancellationToken cancel)
+    {
+        var folder = RequireSaveSetFixturePath(fixtureInstance, path, assembly: true);
+        if (!PathIdentity.Comparer.Equals(Path.GetFileName(path), "U2Drive.sldasm"))
+            throw new IOException("Only the designated disposable U2 assembly can be populated.");
+        var request = JsonSerializer.Deserialize<U2Preparation>(manifest, JsonSerializerOptions.Web);
+        if (request is not { ChildSha256.Count: 3 } || U2AssemblyInputs.Any(leaf =>
+            !request.ChildSha256.TryGetValue(leaf, out var digest) ||
+            digest is not { Length: 64 } || !digest.All(char.IsAsciiHexDigit)))
+            throw new IOException("Supply the checked layout, pinion and wheel hashes.");
+        using var output = OutputDirectory.Pin(folder, FileObjectIdentity.ReadDirectory(folder));
+        using var document = AgentDocuments.Resolve(app, request.DocumentRef);
+        if (document.Model is not AssemblyDoc assembly || !document.State.Visible || document.State.Dirty ||
+            !PathIdentity.Comparer.Equals(document.State.Path, path) ||
+            !AgentDocuments.IsOriginatingDocument(document.State.DocumentRef) ||
+            AgentDocuments.Inventory(app) is not [var sole] || sole != document.State)
+            throw new IOException("Start with only the approved clean worker-owned saved blank assembly.");
+        var model = document.Model;
+        var blank = AgentAssemblySnapshot.Read(model, cancel);
+        if (blank.Components.Length != 0 || blank.Mates.Length != 0)
+            throw new IOException("The approved U2 assembly is not blank.");
+
+        var children = request.ChildSha256.ToDictionary(entry => Path.Combine(folder, entry.Key),
+            entry => CheckedFile(Path.Combine(folder, entry.Key), entry.Value), PathIdentity.Comparer);
+        foreach (var item in children)
+            _ = WritePreflight.ResolveDeclaredPath(item.Key, "U2 saved fixture input");
+        var original = CheckedFile(path, blankHash);
+        var leaf = Path.GetFileName(path);
+        RequireHold();
+        using var work = output.CreateChild("p-" + Guid.NewGuid().ToString("N")[..8]);
+        using var blankBackup = Copy(leaf, "Blank.sldasm", original);
+        var stages = new JsonArray();
+        var receipt = new JsonObject
+        {
+            ["assembly"] = path,
+            ["documentRef"] = document.State.DocumentRef,
+            ["blankBackup"] = Path.Combine(work.Path, "Blank.sldasm"),
+            ["blankBackupIdentity"] = JsonSerializer.SerializeToNode(blankBackup.State.Identity, JsonSerializerOptions.Web),
+            ["blankSha256"] = blankBackup.State.Sha256,
+            ["stages"] = stages,
+        };
+        var receiptPath = Path.Combine(work.Path, "preparation.json");
+        receipt["receiptPath"] = receiptPath;
+        using var ui = new UiDocumentScope();
+        var opened = new List<UiDocument>();
+        var ownedIdentity = ui.Identify(model);
+        using var reads = new AssemblyReads();
+        var extension = reads.Keep(model.Extension);
+        var stage = "open checked inputs";
+        var saveAttempted = false;
+        var saveReturned = false;
+        var saveErrors = 0;
+        var saveWarnings = 0;
+        Record("verified blank and backup");
+        try
+        {
+            foreach (var input in children)
+            {
+                RequireHold();
+                AgentAssemblyCreate.OpenInput(app, new(input.Key, input.Value, null), ui, opened, _ => { });
+            }
+            ActivateAssembly();
+            VerifyChildren();
+            Record(stage);
+
+            stage = "place fixture occurrences";
+            // Pinned fixture placement, converted from millimetres to metres. The two
+            // axis-coincident and point-distance pairs leave each gear free to rotate.
+            var layout = Insert(U2AssemblyInputs[0], 0, 0, 0);
+            var pinion = Insert(U2AssemblyInputs[1], 0, -.005, 0);
+            var wheel = Insert(U2AssemblyInputs[2], .060, -.005, Math.PI / 60);
+            Record(stage);
+
+            stage = "apply axis, axial position and external gear mates";
+            Mate(swMateType_e.swMateCOINCIDENT, Axis(pinion, "Gear Axis"), Axis(layout, "S1 Axis"));
+            Mate(swMateType_e.swMateCOINCIDENT, Axis(wheel, "Gear Axis"), Axis(layout, "S2 Axis"));
+            var plane = FirstPlane(layout);
+            Mate(swMateType_e.swMateDISTANCE, Origin(pinion), Plane(layout, plane), .005, true);
+            Mate(swMateType_e.swMateDISTANCE, Origin(wheel), Plane(layout, plane), .005, true);
+            Mate(swMateType_e.swMateGEAR, Axis(pinion, "Gear Axis"), Axis(wheel, "Gear Axis"), numerator: 20, denominator: 60);
+            Clear();
+            RequireActive();
+            if (!model.ForceRebuild3(true))
+                throw new IOException("SolidWorks did not solve the fixture assembly.");
+            var populated = ReadPopulated(model);
+            Record(stage);
+
+            stage = "save exact disposable assembly";
+            VerifyChildren();
+            _ = ReadCheckedBlankBackup();
+            if (LivePartWritePreflight.ReadFile(path) != original)
+                throw new IOException("The saved blank or its checked backup changed before native save.");
+            Record("about to save the exact checked disposable assembly");
+            RequireActive();
+            saveAttempted = true;
+            var savedNatively = model.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref saveErrors, ref saveWarnings);
+            saveReturned = true;
+            if (!savedNatively || saveErrors != 0 || saveWarnings != 0 || model.GetSaveFlag())
+                throw new IOException($"SolidWorks did not cleanly save the populated fixture ({saveErrors}/{saveWarnings}).");
+            var saved = LivePartWritePreflight.ReadFile(path);
+            if (saved.Sha256 == original.Sha256)
+                throw new IOException("The populated save did not publish different native bytes.");
+            var after = AgentDocuments.Observe(app, model);
+            if (after.DocumentRef != request.DocumentRef || !PathIdentity.Comparer.Equals(after.Path, path))
+                throw new IOException("The populated save did not keep its exact owned live document.");
+            receipt["assemblySha256"] = saved.Sha256;
+            Record(stage);
+
+            stage = "independently reopen identical native bytes";
+            using var check = Copy(leaf, "Check.sldasm", saved);
+            RequireHold();
+            var persisted = hidden.With(Path.Combine(work.Path, "Check.sldasm"), ReadPopulated, cancel, allowedOpenWarnings: 0);
+            if (!populated.EquivalentCopy(persisted, 1e-7))
+                throw new IOException("The persisted fixture differs from the live assembly: " + populated.DescribeCopyDifference(persisted, 1e-7));
+            ActivateAssembly();
+            _ = ReadCheckedBlankBackup();
+            if (LivePartWritePreflight.ReadFile(path) != saved)
+                throw new IOException("Independent reopening changed the saved source or its blank backup.");
+            VerifyChildren();
+            receipt["persistedOccurrences"] = JsonSerializer.SerializeToNode(persisted.Components, JsonSerializerOptions.Web);
+            receipt["persistedMates"] = JsonSerializer.SerializeToNode(persisted.Mates, JsonSerializerOptions.Web);
+            receipt["verified"] = true;
+            Record(stage);
+        }
+        catch (Exception error) when (error is IOException or InvalidOperationException or OperationCanceledException or System.Runtime.InteropServices.COMException)
+        {
+            receipt["verified"] = false;
+            receipt["failedStage"] = stage;
+            receipt["error"] = error.Message;
+            receipt["saveAttempted"] = saveAttempted;
+            receipt["saveReturned"] = saveReturned;
+            receipt["saveErrors"] = saveErrors;
+            receipt["saveWarnings"] = saveWarnings;
+            receipt["disposition"] = "Live changes left for teardown of the isolated disposable cohort.";
+            Record("fixture preparation failed");
+            Audit("savedSource", () =>
+            {
+                output.RequireCurrent();
+                var current = LivePartWritePreflight.ReadFile(path);
+                return new { path, current, sameAsApprovedBlank = current == original };
+            });
+            Audit("checkedBlankBackup", ReadCheckedBlankBackup);
+            Audit("liveAssembly", () =>
+            {
+                var live = AgentDocuments.Observe(app, model);
+                if (live.DocumentRef != request.DocumentRef || !PathIdentity.Comparer.Equals(live.Path, path))
+                    throw new IOException("The live document no longer has the approved fixture identity.");
+                return live;
+            });
+        }
+        return receipt;
+
+        Component2 Insert(string name, double x, double z, double phase)
+        {
+            RequireActive();
+            var source = Path.Combine(folder, name);
+            var occurrence = reads.Keep(assembly.AddComponent5(source, 0, "", false, "", x, 0, z) as Component2);
+            if (occurrence is null || !PathIdentity.Comparer.Equals(source, occurrence.GetPathName()))
+                throw new IOException($"SolidWorks did not insert the checked '{name}'.");
+            var utility = reads.Keep(app.GetMathUtility() as MathUtility);
+            var c = Math.Cos(phase);
+            var s = Math.Sin(phase);
+            var transform = reads.Keep(utility?.CreateTransform(new double[] { c, s, 0, -s, c, 0, 0, 0, 1, x, 0, z, 1, 0, 0, 0 }) as MathTransform);
+            if (transform is null)
+                throw new IOException($"Could not create the verified placement frame for '{name}'.");
+            RequireActive();
+            occurrence.Transform2 = transform;
+            var fixedExpected = name == U2AssemblyInputs[0];
+            if (occurrence.IsFixed() != fixedExpected)
+            {
+                Clear();
+                RequireActive();
+                if (!occurrence.Select4(false, null, false))
+                    throw new IOException($"Could not select the exact occurrence of '{name}'.");
+                RequireActive();
+                if (fixedExpected)
+                    assembly.FixComponent();
+                else
+                    assembly.UnfixComponent();
+                Clear();
+                if (occurrence.IsFixed() != fixedExpected)
+                    throw new IOException($"The fixed state of '{name}' did not match the fixture recipe.");
+            }
+            return occurrence;
+        }
+
+        void Mate(swMateType_e kind, (Component2 Component, string Name, string Type) first,
+            (Component2 Component, string Name, string Type) second, double distance = 0, bool flip = false,
+            double numerator = 1, double denominator = 1)
+        {
+            Clear();
+            Select(first, false);
+            Select(second, true);
+            RequireActive();
+            var mate = reads.Keep(assembly.AddMate5((int)kind, (int)swMateAlign_e.swMateAlignCLOSEST, flip, distance, distance,
+                distance, numerator, denominator, 0, 0, 0, false, false, 0, out var status));
+            if (mate is null || status != (int)swAddMateError_e.swAddMateError_NoError)
+                throw new IOException($"SolidWorks refused the fixture mate {kind} ({status}).");
+        }
+
+        void Select((Component2 Component, string Name, string Type) endpoint, bool append)
+        {
+            var feature = endpoint.Type == "EXTSKETCHPOINT" ? null : reads.Keep(endpoint.Component.FeatureByName(endpoint.Name) as Feature);
+            RequireActive();
+            if (feature?.Select2(append, 1) == true)
+                return;
+            var stem = Path.GetFileNameWithoutExtension(path);
+            var selection = $"{endpoint.Name}@{endpoint.Component.Name2}@{stem}";
+            RequireActive();
+            if (!extension.SelectByID2(selection, endpoint.Type, 0, 0, 0, append, 1, null, 0))
+                throw new IOException($"Could not select exact fixture entity '{selection}'.");
+        }
+
+        string FirstPlane(Component2 component)
+        {
+            if (reads.Keep(component.GetModelDoc2() as ModelDoc2) is not { } nativePart)
+                throw new IOException("The exact layout occurrence has no resolved part.");
+            for (var feature = reads.Keep(nativePart.FirstFeature() as Feature); feature is not null;
+                feature = reads.Keep(feature.GetNextFeature() as Feature))
+                if (feature.GetTypeName2() == "RefPlane")
+                    return feature.Name;
+            throw new IOException("The exact layout occurrence has no reference plane.");
+        }
+
+        static (Component2, string, string) Axis(Component2 component, string name) => (component, name, "AXIS");
+        static (Component2, string, string) Plane(Component2 component, string name) => (component, name, "PLANE");
+        static (Component2, string, string) Origin(Component2 component) => (component, "Point1@Origin", "EXTSKETCHPOINT");
+
+        AgentAssemblySnapshot ReadPopulated(ModelDoc2 candidate)
+        {
+            var state = AgentAssemblySnapshot.Read(candidate, cancel);
+            if (state.Components.Length != 3 ||
+                !children.Keys.ToHashSet(PathIdentity.Comparer).SetEquals(state.Components.Select(item => item.Path)) ||
+                state.Components.Any(item => item.Virtual || item.DocumentDirty != false ||
+                    item.Fixed != PathIdentity.Comparer.Equals(Path.GetFileName(item.Path), U2AssemblyInputs[0])) ||
+                state.Mates.Length != 5 || state.Mates.Any(item => item.Suppressed || item.Error != 0 || item.Warning) ||
+                state.Mates.SingleOrDefault(item => item.NativeType == (int)swMateType_e.swMateGEAR) is not { Definition: { } definition })
+                throw new IOException("The assembly did not contain the exact resolved three occurrences and five healthy mates.");
+            using var gear = JsonDocument.Parse(definition);
+            if (gear.RootElement.GetProperty("GearRatioNumerator").GetDouble() != 20 ||
+                gear.RootElement.GetProperty("GearRatioDenominator").GetDouble() != 60 ||
+                gear.RootElement.GetProperty("Reverse").GetBoolean())
+                throw new IOException("The saved native gear mate does not have the expected external 20:60 ratio.");
+            return state;
+        }
+
+        void ActivateAssembly()
+        {
+            RequireHold();
+            int errors = 0;
+            var activated = app.ActivateDoc3(document.State.Title, false,
+                (int)swRebuildOnActivation_e.swDontRebuildActiveDoc, ref errors);
+            try
+            {
+                if (activated is not ModelDoc2 active || ui.Identify(active) != ownedIdentity || errors != 0)
+                    throw new IOException("Could not activate the exact owned fixture assembly.");
+            }
+            finally { ComObjects.Release(activated); }
+        }
+
+        void Clear()
+        {
+            RequireActive();
+            model.ClearSelection2(true);
+        }
+
+        void RequireActive()
+        {
+            RequireHold();
+            if (ui.Active(app) != ownedIdentity || !opened.Append(ownedIdentity).ToHashSet().SetEquals(ui.Inventory(app)))
+                throw new IOException("The active assembly or exact disposable document inventory changed.");
+            RequireHold();
+        }
+
+        void RequireHold()
+        {
+            cancel.ThrowIfCancellationRequested();
+            output.RequireCurrent();
+            if (!hold.IsHolding)
+                throw new IOException("SolidWorks input is no longer held for the exact assembly fixture.");
+        }
+
+        void VerifyChildren()
+        {
+            foreach (var input in children)
+                if (LivePartWritePreflight.ReadFile(input.Key) != input.Value)
+                    throw new IOException($"Checked fixture input '{input.Key}' changed.");
+        }
+
+        OutputFileState ReadCheckedBlankBackup()
+        {
+            work.RequireCurrent();
+            var current = blankBackup.ReadCurrentState();
+            if (current.Identity != blankBackup.State.Identity || current.Identity != work.Find("Blank.sldasm") ||
+                current.Length != original.Length || current.Sha256 != original.Sha256)
+                throw new IOException("The pinned blank backup is no longer the checked original.");
+            return current;
+        }
+
+        void Audit<T>(string key, Func<T> inspect)
+        {
+            try { receipt[key] = JsonSerializer.SerializeToNode(inspect(), JsonSerializerOptions.Web); }
+            catch (Exception error) when (error is IOException or InvalidOperationException or
+                System.ComponentModel.Win32Exception or System.Runtime.InteropServices.COMException)
+            {
+                receipt[key + "Error"] = error.Message;
+            }
+            Record("audited " + key);
+        }
+
+        void Record(string label)
+        {
+            stages.Add(label);
+            work.RequireCurrent();
+            AtomicFile.Write(receiptPath, JsonSerializer.SerializeToUtf8Bytes(receipt), flushToDisk: true);
+        }
+
+        OutputDirectory.OutputFile Copy(string from, string to, WriteFileState expected)
+        {
+            RequireHold();
+            work.RequireCurrent();
+            FileObjectIdentity created;
+            using (var source = ClosedPartSnapshot.OpenForBackup(Path.Combine(folder, from)))
+            {
+                _ = FileObjectIdentity.ReadSingleStream(source.SafeFileHandle);
+                using var copy = new FileStream(Path.Combine(work.Path, to), FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
+                source.CopyTo(copy);
+                copy.Flush(flushToDisk: true);
+                created = FileObjectIdentity.ReadSingleStream(copy.SafeFileHandle);
+            }
+            var pin = work.OpenForBackup(to);
+            if (pin.State.Identity == created && pin.State.Sha256 == expected.Sha256)
+                return pin;
+            pin.Dispose();
+            throw new IOException("A fixture backup did not match the checked source bytes.");
+        }
+
+        static WriteFileState CheckedFile(string file, string digest)
+        {
+            var state = LivePartWritePreflight.ReadFile(file);
+            if (!StringComparer.OrdinalIgnoreCase.Equals(digest, state.Sha256))
+                throw new IOException($"The disposable fixture file '{file}' does not have its declared hash.");
+            return state;
+        }
+    }
+}
+#endif

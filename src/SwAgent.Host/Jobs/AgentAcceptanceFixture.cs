@@ -48,8 +48,14 @@ internal static partial class AgentAcceptanceFixture
                 InspectCoordinate(app, hidden, path, feature, cancel),
             "reopenSavedAssembly" when feature is { Length: > 0 } && sha256 is { Length: 64 } && sha256.All(char.IsAsciiHexDigit) =>
                 withHold(path, hold => ReopenSavedAssembly(app, hidden, fixtureInstance, path, sha256, feature, hold, cancel)),
+            "populateU2Assembly" when feature is { Length: > 0 } && sha256 is { Length: 64 } && sha256.All(char.IsAsciiHexDigit) =>
+                withHold(path, hold => PopulateU2Assembly(app, hidden, fixtureInstance, path, sha256, feature, hold, cancel)),
+            "measureProtectedAssembly" when feature is { Length: > 0 } && sha256 is { Length: 64 } && sha256.All(char.IsAsciiHexDigit) =>
+                withHold(path, hold => MeasureProtectedAssembly(app, fixtureInstance, path, sha256, feature, hold, cancel)),
             "closeSaveSetPart" when feature is null && sha256 is { Length: 64 } && sha256.All(char.IsAsciiHexDigit) =>
                 withHold(path, hold => CloseSaveSetPart(app, fixtureInstance, path, sha256, hold)),
+            "measureOwnedSplineSave" when feature is { Length: > 0 } && sha256 is null =>
+                withHold(path, hold => MeasureOwnedSplineSave(app, fixtureInstance, feature, path, hold, cancel)),
             "closeSavedStudy" when feature is null && sha256 is { Length: 64 } && sha256.All(char.IsAsciiHexDigit) =>
                 withHold(path, hold => CloseSavedStudy(app, path, sha256, hold)),
             _ => throw new ArgumentException("Unknown Phase E acceptance fixture action or unexpected feature argument."),
