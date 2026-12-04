@@ -196,3 +196,37 @@ The run roots under `C:\SwAgentSpikes` are `e3populatedasmdd2a9b5e14f146` on SP5
 | `population-progress.jsonl` | `c221c42cd657461f17c25611b5a42b2191dc78dd0076e58f9fa25e848e4af510` | `219cd5b413ad9880fdb25816d53dbd61bdca7c6435d013dad140234bae4fca30` |
 | `launcher.json` | `c1b148d3598684aa01c70dd1cb7d774a416e0d14ada60ebd66447ac442641c54` | `9a87f23bd74ea7dc5e91265470a97247992a0334c97a4e44557fd958e25f0cb2` |
 | On-disk change ledger | `d68eb6abcda590af919d359b4f0f27c5d5a267673f616e718d128aaea54f9d1d` | `6de1d3f77edca70b591f733da9dbacf740301157ed53a23c8a6ea3d6a4478fba` |
+
+## SP0 physical turn stopped at full-depth rebuild
+
+On 2026-12-04, the private Debug run `e3seededturnefbed6feb00e4c` used candidate `01d6fc8460d9cbccbd80df85b4527fbf050381a0` on SOLIDWORKS revision `34.0.0`, PID 4980. Population job `j_01M91KAH45TQPX9WXV1RFKPPKY` took 111,074 ms of worker time. The turn plan allowed 536 seconds and called for 24 protected boundaries, using a maximum measured population boundary of 13,202 ms. Turn job `j_01M91KE7AEWW9WGZ3C5JTF36EF` returned after 253,335 ms of worker time. Its queue outcome was `succeeded` and its diagnostic verdict was `verified: false`.
+
+The receipt records a signed pinion turn of `+0.5235987755982986` rad and wheel turn of `−0.17453292519943303` rad. The temporary drive read back `2.0943951023931953` rad after solving the turn and `1.5707963267948966` rad again before removal. The journal recorded removal and the subsequent solve, and the diagnostic reported `turnAndRestorationVerified: true`. That flag covers the measured turn and restoration of the drive. The later full-depth check still failed.
+
+The ordinary and top-only rebuild boundaries and the sample immediately before full-depth rebuild matched the protected baseline. The first observed drift was in the sample after the private diagnostic's full-depth rebuild. This boundary is distinct from the production top-only rebuild. The changed records were the native intervals for these two segments in `W.sldprt`, `Tooth Space Sketch`, feature ID 35. Values are raw IEEE-754 endpoint bits.
+
+| Segment IDs | Start before | End before | Start after | End after |
+| --- | --- | --- | --- | --- |
+| 1 / 2 | `0000000000000000` | `3FEB6F38A9A13A23` | `3FAD274E07856C96` | `3FED41AD8A1990EC` |
+| 3 / 4 | `0000000000000000` | `3FEB6F38A9A13A23` | `3FAD274E07856C96` | `3FED41AD8A1990EC` |
+
+The corresponding equation intervals stayed at zero for both endpoints. Wheel native segments 0 / 1 and 2 / 3 stayed at `0000000000000000` through `3FF0000000000000`. The wheel's curve identities still matched, while its Exact content digest changed from `df8345eb98a160775239aee3cdee0b1840a8683f8735679b1ebf8f42f91eeb05` to `d30da23e800407289ab6eaaaf44b4d9284d7559c89c3aa45b9ed36ad9d126e57`. Pinion raw ranges and Exact content still matched, and Layout's Exact content matched. These are live measurements. The file hashes below are the recorded pre-turn source and backup hashes.
+
+| File | SHA-256 in the pre-turn receipt for both source and backup |
+| --- | --- |
+| `Populated.sldasm` | `93efcbd879937a3d2c0d0c88dc78f784b5fcd0dde6158edb6575928b0b909397` |
+| `Layout.sldprt` | `04f92507d8c1703b05c9dba1625579b48f11ea14f1a001092e18ae3e1e43fe24` |
+| `P.sldprt` | `78be9db59c59c049961d416839df13cc5619e4b67fa1fea67f2fee46bf0d9e08` |
+| `W.sldprt` | `9920002b25d1c1d6270cf139189a00198e58d89a19172a6728ec85f808490262` |
+
+The journal ended `retained-unverified` at `fullDepthRebuild` with 532 durable records, no partial tail, and no outstanding mutation marker. The runner exited 1, the launcher revoked turn authority, and the private session was preserved for the operator. Closure, empty final inventory, and clean teardown were unverified. U2.10 native qualification remains open.
+
+Evidence is under `C:\SwAgentSpikes\e3seededturnefbed6feb00e4c\evidence`. The turn journal is in the sibling `e3seededturnefbed6feb00e4c-output` directory.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| `baseline.json` | `bc62d9a420c2f16acec8da51db60d0801d8c816291e1f19fa4c4f8a6a7460f99` |
+| `launcher.json` | `851d9f97ccee7d5746823c3ef9b0fd9fe502769d9e7d203cf99b1c9c7713e156` |
+| `population-progress.jsonl` | `e7ef03dff8202dc8756844b9f1205d0f30ae67d9cf1303884b607c600431166b` |
+| `qualified-population.json` | `b2b385d6863cf3b1579685e5ef0dfbdfe9a1e70ad5d2bde13fcfe794133a862f` |
+| `seeded-turn.ndjson` | `90ac08ed0e10632e16869381ca7b6241f5b2927dba6238217782c2edd39a1d9f` |
