@@ -34,6 +34,49 @@ public sealed class AgentDocumentTests
         Assert.Equal("closeAfterFinalChecks", Assert.Single(timing.Snapshot()).CallSite);
     }
 
+    [Theory]
+    [InlineData("stamp")]
+    [InlineData("identity")]
+    [InlineData("configuration")]
+    [InlineData("notice")]
+    [InlineData("unchanged")]
+    public void CleanupReusesOnlyTheCurrentComparisonWithoutMutation(string change)
+    {
+        var compared = new AgentDocumentState(DocumentRef, "", "Part1", "Default", true, 61, 1, true);
+        var observed = compared;
+        var mutation = false;
+        var closed = false;
+
+        void AttemptClose() => AgentDocuments.CloseUnchangedArtifact(
+            inspectReferences: () =>
+            {
+                observed = change switch
+                {
+                    "stamp" => compared with { Stamp = 62 },
+                    "identity" => compared with { DocumentRef = "document:replacement" },
+                    "configuration" => compared with { Configuration = "Other" },
+                    _ => compared,
+                };
+                mutation = change == "notice";
+            },
+            requireUnchanged: () => AgentDocuments.RequireUnchangedSinceComparison(compared, observed, RequireNoMutation),
+            requireNoMutationNotices: RequireNoMutation,
+            close: () => closed = true);
+
+        void RequireNoMutation()
+        {
+            if (mutation)
+                throw new IOException("A mutation notice was reported.");
+        }
+
+        if (change == "unchanged")
+            AttemptClose();
+        else
+            Assert.Throws<IOException>(AttemptClose);
+
+        Assert.Equal(change == "unchanged", closed);
+    }
+
     [Fact]
     public void RenameAndFirstSaveKeepTheReferenceButTitleReuseDoesNot()
     {

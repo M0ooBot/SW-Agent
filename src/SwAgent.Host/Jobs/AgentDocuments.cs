@@ -442,7 +442,8 @@ internal static partial class AgentDocuments
             }
         }
 
-        internal void RequireUnchanged(ModelDoc2 model, CancellationToken cancel, StageTiming? timing = null)
+        internal void RequireUnchanged(ModelDoc2 model, CancellationToken cancel, StageTiming? timing = null,
+            bool comparePartGeometry = true, string? checkpointContentSha256 = null)
         {
             using var elapsed = timing?.Measure("requireUnchanged");
             if (CleanupProofRefusal is { } refusal)
@@ -466,12 +467,16 @@ internal static partial class AgentDocuments
                     case PartDoc part:
                         if (timing.Time("bodyCount", () => BodyCount(part)) is var bodies && bodies != _bodyCount)
                             return $"body count mismatch: {bodies} bodies where the originating proof recorded {_bodyCount}.";
-                        if (NativeGeometry(part) is { } geometry)
+                        if (comparePartGeometry && NativeGeometry(part) is { } geometry)
                             return geometry;
                         var content = timing.Time("readPartContent",
                             () => ReadCheckpointContent(model, artifact.Document.Configuration!, cancel, ownedArtifact: true));
-                        return content == _content ? null : "document structural content mismatch in " +
-                            string.Join(", ", ContentDifferences(_content!, content)) + ".";
+                        if (content != _content)
+                            return "document structural content mismatch in " +
+                                string.Join(", ", ContentDifferences(_content!, content)) + ".";
+                        if (checkpointContentSha256 is not null && ContentHash(content) != checkpointContentSha256)
+                            return "its content no longer matches the verified checkpoint.";
+                        return null;
                     default:
                         return "the document type has no supported comparison.";
                 }
