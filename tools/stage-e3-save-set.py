@@ -42,6 +42,55 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
+def use_visible_control_start(launcher):
+    launcher = replace_once(launcher,
+        "function OwnedStart([string]$image,[string]$command){",
+        "function OwnedStart([string]$image,[string]$command,[switch]$ShowWindow){")
+    launcher = replace_once(launcher,
+        "[SwAgent.Win32.Processes.SuspendedDesktopProcess]::Create($image,$command,$case,$desktop.StartupName,$handle)",
+        r"""if($ShowWindow){
+            [SwAgent.Win32.Processes.SuspendedDesktopProcess]::CreateVisible($image,$command,$case,$desktop.StartupName,$handle)
+        } else {
+            [SwAgent.Win32.Processes.SuspendedDesktopProcess]::Create($image,$command,$case,$desktop.StartupName,$handle)
+        }""")
+    launcher = replace_once(launcher,
+        "        $start.Resume()",
+        r"""        if($ShowWindow){
+            $live=[SwAgent.Win32.Processes.ProcessScan]::Read($proc.Id)
+            if($live.Pid -ne $proc.Id -or [string]$live.Start.UtcTicks -cne $ticks -or
+               ![string]::Equals($live.ExePath,$image,[StringComparison]::OrdinalIgnoreCase) -or $proc.HasExited -or
+               [SwAgent.Win32.Windows.PrivateDesktop]::InputName() -cne $before -or $desktop.Name -ceq $before){
+                throw 'The visible launch did not bind the expected process generation, image and private desktop before resume.'
+            }
+        }
+        $start.Resume()""")
+    launcher = replace_once(launcher,
+        """    $cad=OwnedStart $target ('"'+$target+'"')""",
+        """    $visibleControlStart=$Revision -ceq '34.0.0' -and $Suite -in @(
+        'set_release_input','set_worker_killed','set_preflight_decline','set_preflight_expiry')
+    $cad=OwnedStart $target ('"'+$target+'"') -ShowWindow:$visibleControlStart""")
+    launcher = replace_once(launcher, "normalCompute=$true;revision=$Revision;",
+        "normalCompute=$true;normalShowRequested=$visibleControlStart;revision=$Revision;")
+    launcher = replace_once(launcher, "    $last=''", "    $last=''\n    $lastCadWindows=''")
+    launcher = replace_once(launcher, "        $windows=@($desktop.Windows() | Where-Object Visible",
+        r"""        $snapshot=$desktop.Windows()
+        if($visibleControlStart){
+            $cadWindows=@($snapshot | Where-Object Pid -eq $cad.pid | ForEach-Object {
+                [ordered]@{hwnd=$_.Hwnd.ToInt64();owner=$_.Owner.ToInt64();class=$_.ClassName;visible=$_.Visible;
+                    title=[SwAgent.Win32.Windows.WindowSnapshot]::Caption($_.Hwnd)}
+            })
+            $cadState=ConvertTo-Json -InputObject $cadWindows -Compress
+            if($cadState -ne $lastCadWindows){
+                $record=[ordered]@{observedUtc=[DateTimeOffset]::UtcNow.ToString('O');pid=$cad.pid;
+                    startedTicks=$cad.ticks;desktop=$desktop.StartupName;windows=$cadWindows}
+                Add-Content -LiteralPath "$archive\cad-presentation.jsonl" -Value ($record | ConvertTo-Json -Depth 5 -Compress)
+                $lastCadWindows=$cadState
+            }
+        }
+        $windows=@($snapshot | Where-Object Visible""")
+    return launcher
+
+
 def stage(candidate, archive, commit):
     require(re.fullmatch("[0-9a-f]{40}", commit), "Use the full Git ID of the reviewed integrated commit.")
     build = Path("/mnt/c/SwAgentBuild").resolve(strict=True)
@@ -65,7 +114,7 @@ def stage(candidate, archive, commit):
     runner = run_path(str(candidate / "tools" / RUNNER))
     modes = (*runner["PROOF_CASES"], *runner["PREFLIGHT_CASES"], STYLE_CASE)
 
-    launcher = read(BASELINE / "launch-u2-proofs.ps1")
+    launcher = use_visible_control_start(read(BASELINE / "launch-u2-proofs.ps1"))
     config = "[Parameter(Mandatory)][string]$CandidateRoot, [ValidateSet(" + ",".join(
         f"'{mode}'" for mode in modes) + ")][string]$Suite='set_spline_parts', [switch]$ProbeOnly"
     launcher = replace_once(launcher,
