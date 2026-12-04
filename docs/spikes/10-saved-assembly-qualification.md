@@ -318,6 +318,6 @@ The independent SP5 drive archive is in `C:\SwAgentBuild\spec10-turn-drift-archi
 | `sealed-inputs.json` | `fa1034cd8d0227828af4b12dc20e47b9900e638c3e5d058e73ee15ea06f0749a` |
 | `qualified-population.json` | `a8a955a6f07ef532b1285836dea073cefc9c993777e2cc461af1aafe890f5004` |
 | `archive-map.json` | `506e2a432b402f8d9eafe07ae2fbaa006edaa6df12bbb9b973206ca59805a9ad` |
-| `native-file-pins.json` | `ce3e9c60cea81035e24a102cbdc629d9537a19681f31c504ca6f030474b293d` |
+| `native-file-pins.json` | `ce3e9c60cea81035e24a102cbcdc629d9537a19681f31c504ca6f030474b293d` |
 | `authorized-retirement.json` | `b59202de6b537305d90677759f609584f0e5656c778630fefce21b589c0c0e93` |
 | `launcher-retired.json` | `1f4c28c32883480a95c79047ee90f1160f627c36564eb380164d4a04dfd0b2a7` |
