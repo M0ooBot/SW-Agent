@@ -25,6 +25,33 @@ CASES = (
 )
 
 
+def await_confirmation(folder, call, tool_name, pid, previous, deadline):
+    """Find the new change, allowing the pinned gear preflight's full discovery window."""
+    while monotonic() < deadline:
+        submitted = call.result() if call.done() else None
+        if submitted is not None and not submitted.get("pending"):
+            raise RuntimeError(f"The request ended before confirmation: {submitted}")
+
+        matching = []
+        for path in folder.glob("c_*.json"):
+            if path.stem in previous:
+                continue
+            try:
+                record = json.loads(path.read_text(encoding="utf-8-sig"))
+            except (FileNotFoundError, PermissionError, json.JSONDecodeError):
+                continue
+            if (record["id"] == path.stem and record["tool"] == tool_name and record["instance"]["pid"] == pid and
+                    record["stages"][-1]["stage"] == "confirming" and
+                    (submitted is None or submitted.get("changeId") in (None, record["id"]))):
+                matching.append(record["id"])
+        if len(matching) > 1:
+            raise RuntimeError("More than one new matching confirmation is pending.")
+        if matching:
+            return matching[0]
+        sleep(min(.15, max(0, deadline - monotonic())))
+    raise TimeoutError("The exact approval did not appear within the preflight discovery window.")
+
+
 def verify_interrupted_cleanup(receipt, artifact, backup_root, reason, timed_stage, *, controlled):
     """Check the exact artifact and the recovery copy the worker proved before interruption."""
     rows = receipt.get("cleanupInterruptedArtifacts")
@@ -82,7 +109,6 @@ def qualify(args, evidence):
     public = run_path(str(TOOLS / "e3-live-service-proof.py"))
     sid = powershell("-Command", "[Security.Principal.WindowsIdentity]::GetCurrent().User.Value")
     pipe = rf"\\.\pipe\SwAgent-{sid}-{evidence['instance']}"
-    pending = run_path(str(TOOLS / "e2-dev-write-approval.py"))["read_pending"]
     instance = evidence["instance"]
     manifest = read_json(args.private_manifest) if args.private_manifest else None
     if manifest:
@@ -237,10 +263,13 @@ def qualify(args, evidence):
             return receipt
 
         def execute(label, tool, tool_name, fields, destination, artifact=None, gate=None, action=None):
-            limit = monotonic() + 740
+            started = monotonic()
+            limit = started + 740
+            changes = root / "changes"
+            previous = {path.stem for path in changes.glob("c_*.json")}
             with ThreadPoolExecutor(max_workers=2) as pool:
                 call = pool.submit(tool, tool_name, deadline=limit, **fields)
-                change = pending(root / "changes", call, tool_name, args.pid)
+                change = await_confirmation(changes, call, tool_name, args.pid, previous, started + 615)
                 evidence[label + "Change"] = change
                 release = gate_folder / (change + ".continue")
                 if gate:
