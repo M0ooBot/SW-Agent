@@ -327,3 +327,30 @@ The archive is `C:\SwAgentBuild\spec10-release-control-stage-20261204\e3saveset1
 | `save-proofs/save-set-worker-geometry-after.json` | `595c0afaa15ce066ee70a0fc3af8e9a18c594ba6c204d7563ca49434d4a88e2b` |
 | `save-proofs/save-set-worker-loss-readback.json` | `4d28a91b2bfd8590cc87be54a17bc03acbfddfe713c60eceecc3af7bfe878d7b` |
 | `isolation.json` | `43c9567c80e5c0a4ae740ae874974758b963e8bc300ad8c28e92c77e802854cf` |
+
+## 2024 SP5 save-set review declined and expired
+
+Two fresh `32.5.0` private cohorts using sealed candidate `89fcd5a` reached the real WPF save-set review for one untitled Layout part. In the decline case, the authenticated Debug command verified the exact instance, change, nonce, plan, action and destination before closing the armed WPF review. In the expiry case the fixture left the review unanswered. The durable ledger recorded `confirming` at 22:23:17.6817493 UTC and `done` at 22:33:17.6990872 UTC, an observed 600.017 s for the configured 600 s review.
+
+| Case | Change and successful preflight job | Public `not_confirmed` reason | Plan SHA-256 |
+| --- | --- | --- | --- |
+| `set_preflight_decline` | `c_01M91JDRJGTT0XJCJXRM7FPTDE`, `j_01M91JDRK1FJQRGF2PBP0ZHB7J` | The agent-directed write was declined. | `7f9620c9d3c07f123d2edf1b25ff50decc184700120ca58b3ba3538b9e49705d` |
+| `set_preflight_expiry` | `c_01M91JF3FFKFBK3AZRND2287QF`, `j_01M91JF3FZEWSJTA5YETR90GDC` | The agent-directed write confirmation expired. | `c449968ef9340578c129576e7eb27774b2e07ec056fbe3fd45f46e3ec3ead2e5` |
+
+Within each run, the direct service receipt and authenticated owner `sw_change` readback were byte-identical. The terminal ledger matched the result body and recorded `queued → preflight → confirming → done`. Each queue contained only its dispatched, successful preflight job. Both public receipts reported `failed` at `confirming`, with `actDispatched: false` and `requestedWriteCompleted: false`.
+
+During each review, the sealed driver required the change's private `save-set-preflight/<change>/part-content.json` to exist and matched the stored content digest to the pending plan. Both plans recorded zero bodies and content SHA-256 `c14467d7ec72d157153e08cbe86f68116858453e1b5b363f81513af0e3f0d1ac`. Before teardown, the driver required the entire change-specific private preflight directory to be gone and the output directory to be empty. Both runs passed this check. The archived state still has neither preflight directory nor a change backup directory, and both output directories are empty. Public document readback matched each plan's original document reference, visibility, type, configuration, and stamp 121. The only open document in each cohort was the dirty, visible, untitled `Part1`. The launcher then retired the private cohorts and reported exit zero, all owned processes gone, a vacant CAD slot and input desktop `Default`. The fixture did not request an artifact close.
+
+The archives are `e3savesetdd4fcb91a0864b` (decline) and `e3savesetdac7f052e25b48` (expiry) under `C:\SwAgentBuild\spec10-release-control-stage-20261204`.
+
+| Evidence | Decline SHA-256 | Expiry SHA-256 |
+| --- | --- | --- |
+| `pre-launch-frozen-verification.json` | `62d1f68709993ab5b9abfdcdf627f9e604492eebe16bc1e6c51b90bcff9d01ce` | `19d43cf7fc8e68e4b7da65b20fb032c7984fd893f73c836f1f01669ae862f398` |
+| `save-proofs/save-set-pending-plan.json` | `34c0169479466fd4a5dca616b0cb8895468c5b72a8b8300b1317d491de6e38ab` | `104a0306f45aa8cd2d63ecbe117a0f0c455a159479416dbdf21c93fc03cdb07a` |
+| `save-proofs/save-set-decline.json` | `5f88bc71e6ab1040250f97ec16af8d1cda79ca42f8ebfcbb950a6bb9e06e3b55` | |
+| `save-proofs/save-set-direct-receipt.json` and `save-set-owner-receipt.json` | `38c0ffae0d9b45f8e1dc54df69869196fee6e5780a9184dcfd0a4ae5da3d451f` | `01d8d931bba6207343911439ec5d99257a43b937f5b7983fc1542d5d779bfd6d` |
+| `save-proofs/save-set-terminal-ledger.json` | `40f6b2da1b53623bfc2d031ffd8284b7d42e7e012122c030b3b1013fc18e77b7` | `278912c60d9eb40d1132ef7cfed93d074ddf8abfe6de60317bab5f1dd80b39a5` |
+| `save-proofs/save-set-inventory.json` | `458e8dfef1ed5448668817e74909c60d10f8eac3d9251d4c5d0417fbced44bb6` | `f667482a2fc4ce7952d3be8791582df69b4b583ca5dc78f8495494cb1e66655e` |
+| `save-proofs/summary.json` | `ba2ce26dc212fb63a689934480d7d80e4191e7017206144c27a059399fa4eb1c` | `6783ec433df456b87aa66ebfe2bda53f0fc2d953d1dcf4ca0c4b47a675c3ee99` |
+| `logs/bridge-2026-12-04.log` under the private data root | `76f1acab6a7c4f95d4104cfd62b345466c9e6b0d6be02b9f6fa866f5a36224e3` | `9654ef98df3c476432f31a6790ffbc1696d2368d4aecdffbfeae8bc947247a74` |
+| `isolation.json` | `360d819c2914fafbabb4df758383ad5af95ede114ee3b2cc46fc6acb58af3735` | `9836dafc6f9ff2661d53bdcb18720b1b2e28c3e53890eb12e525aafe17d8eef9` |
