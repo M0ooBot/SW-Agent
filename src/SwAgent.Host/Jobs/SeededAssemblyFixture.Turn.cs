@@ -14,7 +14,7 @@ namespace SwAgent.Host.Jobs;
 internal sealed partial class SeededAssemblyFixture
 {
     internal const string TurnAction = "measurePopulatedSeededTurn";
-    internal const int MaxTurnComputeMs = 900_000;
+    internal const int MaxTurnComputeMs = 1_200_000;
     private const int TurnObservationCount = 24;
     private const double TurnTolerance = 1e-7;
     private const string TurnReceipt = "seeded-turn.ndjson";

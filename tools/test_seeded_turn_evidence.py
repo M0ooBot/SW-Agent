@@ -6,6 +6,7 @@ from pathlib import Path
 import runpy
 import tempfile
 import unittest
+from unittest.mock import patch
 
 VERIFY = runpy.run_path(str(Path(__file__).with_name("seeded-turn-evidence.py")))
 IDENTITY = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]
@@ -127,9 +128,27 @@ class TurnEvidenceTests(unittest.TestCase):
         self.assertEqual(compute("observeSeededAssemblyFrame", turn=True), 30)
         self.assertEqual(compute("measurePopulatedSeededTurn", turn=True, turn_seconds=240), 240)
 
+    def test_private_turn_cap_admits_measured_sp5_budget_only_within_limit(self):
+        # All eight protected-read boundaries from qualified 32.5.0 population.
+        sealed_sp5 = self.timings([17412, 25259, 22476, 22294, 23450, 29586, 21436, 21091], elapsed=226681)
+        plan = VERIFY["plan_turn_budget"]
+        with patch.dict(plan.__globals__, {"TURN_MAX_SECONDS": 900}):
+            with self.assertRaisesRegex(ValueError, "bounded diagnostic turn window"):
+                plan(sealed_sp5)
+        self.assertEqual(1126, plan(sealed_sp5)["turnSeconds"])
+        self.assertEqual(24, plan(sealed_sp5)["protectedBoundaries"])
+        self.assertEqual(1200, plan(self.timings([31666] + [21000] * 7, elapsed=226681))["turnSeconds"])
+        with self.assertRaisesRegex(ValueError, "bounded diagnostic turn window"):
+            plan(self.timings([31667] + [21000] * 7, elapsed=226681))
+        runner = runpy.run_path(str(Path(__file__).with_name("e3-saved-gear-pair-baseline.py")))
+        compute = runner["fixture_compute_seconds"]
+        self.assertEqual(1200, compute("measurePopulatedSeededTurn", turn=True, turn_seconds=1200))
+        with self.assertRaisesRegex(RuntimeError, "bounded qualified timing plan"):
+            compute("measurePopulatedSeededTurn", turn=True, turn_seconds=1201)
+
     def test_budget_declines_bad_or_over_cap_timing(self):
         bad_summaries = [
-            self.timings([True] * 8), self.timings([1, 2]), self.timings([30_000] * 8, 250_000),
+            self.timings([True] * 8), self.timings([1, 2]), self.timings([32_000] * 8, 270_000),
             self.timings([1000] * 8) | {"partialTail": True},
             self.timings([1000] * 8) | {"lastRecord": {"elapsedMs": 90000, "state": "started"}},
         ]
