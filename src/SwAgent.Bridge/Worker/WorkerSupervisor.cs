@@ -246,7 +246,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
     private ActStop? _actStop;
     private JobId? _killingActJob;
     private bool _inputHeldAtActKill;
-    private bool _inputReleaseRequested;
+    private bool _inputMayHaveBeenReleased;
     private DateTimeOffset? _holdObservedAt;
     private DateTimeOffset? _observedHoldDeadline;
     private bool _leftOpen;
@@ -782,7 +782,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             _trayStopMode = stopMode;
             _actStop = null;
             _killingActJob = null;
-            _inputReleaseRequested = false;
+            _inputMayHaveBeenReleased = false;
             _holdObservedAt = _observedHoldDeadline = null;
             _holdOffDeadline = null;
             _jobFollowsBridgeClock = run.Deadlines.FollowBridgeClock && _workerSupportsJobClock;
@@ -882,8 +882,11 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         await WhenRunSentAsync(jobId, worker).ConfigureAwait(false);
         lock (_gate)
         {
-            if (_jobInFlight != jobId)
+            if (_jobInFlight != jobId || !ReferenceEquals(worker, _worker))
                 return; // its run could not be written: nothing to cancel
+            // The worker releases its input shield when it observes cancellation, before
+            // the STA necessarily returns. Do not trust an earlier hold heartbeat after this.
+            _inputMayHaveBeenReleased = true;
         }
         if (!await worker.SendAsync(new CancelMessage(jobId)).ConfigureAwait(false))
             _log.Event("job.cancelNotSent", $"{jobId}: the pipe is closed");
@@ -957,7 +960,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                 _holdOffDeadline is null)
                 return false;
             worker = current;
-            _inputReleaseRequested = true;
+            _inputMayHaveBeenReleased = true;
         }
         return await worker.SendAsync(new HoldOffEndMessage(jobId)).ConfigureAwait(false);
     }
@@ -1501,8 +1504,13 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             if (_jobInFlight != job || !ReferenceEquals(_worker, worker) ||
                 _killingActJob == job || act.Force.Task.IsCompleted)
                 return;
+            // Compete with the force kill under the same lock, before the cancel can reach the
+            // worker. The worker may release input before its next hold report reaches us.
+            _inputMayHaveBeenReleased = true;
         }
-        if (!await worker.SendAsync(new CancelMessage(job)).ConfigureAwait(false))
+        if (await worker.SendAsync(new CancelMessage(job)).ConfigureAwait(false))
+            _log.Event("job.cancelSent", $"{job}: cooperative Stop now");
+        else
             _log.Event("job.cancelNotSent", $"{job}: the pipe is closed");
     }
 
@@ -1515,15 +1523,15 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
     private void ClaimActKillLocked(JobId job)
     {
         _killingActJob = job;
-        _inputHeldAtActKill = HasFreshInputHold(_time.GetUtcNow(), _holdObservedAt, _observedHoldDeadline, _inputReleaseRequested,
+        _inputHeldAtActKill = HasFreshInputHold(_time.GetUtcNow(), _holdObservedAt, _observedHoldDeadline, _inputMayHaveBeenReleased,
             _jobFollowsBridgeClock, _sentClock, _clockSend is { IsCompletedSuccessfully: true, Result: true });
         if (_runSent is { } dispatch && dispatch.Job == job)
             dispatch.EndedByActKill = true;
     }
 
     internal static bool HasFreshInputHold(DateTimeOffset now, DateTimeOffset? observedAt, DateTimeOffset? holdDeadline,
-        bool releaseRequested, bool followsBridgeClock, JobClockMessage? clock, bool clockSent) =>
-        !releaseRequested && observedAt is { } observed && observed <= now && now - observed < TimeSpan.FromSeconds(4) && holdDeadline > now &&
+        bool inputMayHaveBeenReleased, bool followsBridgeClock, JobClockMessage? clock, bool clockSent) =>
+        !inputMayHaveBeenReleased && observedAt is { } observed && observed <= now && now - observed < TimeSpan.FromSeconds(4) && holdDeadline > now &&
         (!followsBridgeClock || clockSent && clock is { } sample &&
             sample.SampledAt <= now && now - sample.SampledAt < JobClockMessage.Lease && sample.EffectiveDeadline > now);
 

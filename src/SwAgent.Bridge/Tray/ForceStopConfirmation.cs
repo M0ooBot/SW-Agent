@@ -24,7 +24,7 @@ internal sealed class ForceStopConfirmation : Window
         var panel = new StackPanel { Margin = new Thickness(16) };
         panel.Children.Add(new TextBlock
         {
-            Text = "Force stop ends the worker. Unsaved parts and assemblies SW-Agent created in SolidWorks will stay open. You’ll need to close them yourself.",
+            Text = "Force stop ends the worker and loses its ownership records. You’ll need to check SolidWorks and close any unsaved parts and assemblies SW-Agent left open.",
             TextWrapping = TextWrapping.Wrap,
         });
         var buttons = new StackPanel

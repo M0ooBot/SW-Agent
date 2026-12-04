@@ -1475,7 +1475,7 @@ internal static class Program
             _releaseInput = release;
         try
         {
-            Send(new HoldOffStateMessage(run.JobId, "on", 20));
+            Send(new HoldOffStateMessage(run.JobId, "on", 20) { ObservedAt = DateTimeOffset.UtcNow });
             BridgeJobClock? clock;
             lock (Gate)
                 clock = _bridgeJobClock;

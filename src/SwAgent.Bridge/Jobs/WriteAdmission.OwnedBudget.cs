@@ -128,19 +128,26 @@ internal sealed partial class WriteAdmission
             var document = artifact.Document;
             if (closedReferences.Contains(artifact.ArtifactRef) || saved.Contains(document.DocumentRef))
                 continue;
+            var mutationUnconfirmed = mutating.Contains(document.DocumentRef);
             var disposition = solidWorksExited ? "solidworks-exited" :
-                !current || !openStateProtected || mutating.Contains(document.DocumentRef) ? "open-state-unconfirmed" : "left-open";
+                !current || !openStateProtected || mutationUnconfirmed ? "open-state-unconfirmed" : "left-open";
             missing.Add(new JsonObject
             {
                 ["artifactRef"] = artifact.ArtifactRef,
                 ["changeId"] = artifact.ChangeId,
                 ["title"] = document.Title,
                 ["documentType"] = document.Type,
+                ["lastVerifiedOpen"] = true,
+                ["agentDisposition"] = solidWorksExited ? "solidworks-exited" :
+                    mutationUnconfirmed ? "mutation-unconfirmed" : "left-to-user",
                 ["disposition"] = disposition,
                 ["detail"] = disposition switch
                 {
                     "left-open" => "The worker's ownership proof was lost. The untitled document stays open for you to close.",
-                    "open-state-unconfirmed" => "The worker's ownership proof was lost. Check whether the untitled document is still open before closing it.",
+                    "open-state-unconfirmed" when mutationUnconfirmed =>
+                        "The worker's ownership proof was lost while a save or close was in progress. Check the document and any approved output before taking further action.",
+                    "open-state-unconfirmed" =>
+                        "The worker's ownership proof was lost. Check whether the document is still open. Any surviving document is yours to manage.",
                     _ => "The SolidWorks instance ended with the worker.",
                 },
             });

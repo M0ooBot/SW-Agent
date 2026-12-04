@@ -53,9 +53,11 @@ public sealed class ChangeHistoryTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void Lost_ownership_reports_both_origins_and_excludes_verified_close_and_save(bool actInventory)
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public void Lost_ownership_reports_both_origins_and_excludes_verified_close_and_save(bool actInventory, bool inputHeld)
     {
         using var folder = new TempFolder();
         var history = new ChangeHistory(Path.Combine(folder.Path, "changes"), TimeProvider.System,
@@ -78,12 +80,12 @@ public sealed class ChangeHistoryTests
         var evidence = history.ReadOwnedDocumentJournal(job, out var confirmedClosed)!;
         var inventory = history.ReadOwnershipInventory(job);
         var reconciliation = WriteAdmission.DescribeLostOwnership(inventory?.Artifacts, actInventory, confirmedClosed,
-            Refs("savedOwnedDocuments"), Refs("mutatingOwnedDocuments"), solidWorksExited: false);
+            Refs("savedOwnedDocuments"), Refs("mutatingOwnedDocuments"), solidWorksExited: false, openStateProtected: inputHeld);
         Assert.Equal(actInventory ? "act" : "preflight", reconciliation["inventorySource"]!.GetValue<string>());
         var missing = reconciliation["ownershipProofLost"]!.AsArray();
         Assert.Collection(missing,
-            entry => Check(entry!, firstOrigin, "open-state-unconfirmed"),
-            entry => Check(entry!, secondOrigin, actInventory ? "left-open" : "open-state-unconfirmed"));
+            entry => Check(entry!, firstOrigin, "mutation-unconfirmed", "open-state-unconfirmed"),
+            entry => Check(entry!, secondOrigin, "left-to-user", actInventory && inputHeld ? "left-open" : "open-state-unconfirmed"));
 
         HashSet<string> Refs(string key) => evidence[key]!.AsArray().Select(item => item!.GetValue<string>())
             .ToHashSet(StringComparer.Ordinal);
@@ -92,9 +94,11 @@ public sealed class ChangeHistoryTests
             new("artifact:" + Guid.NewGuid().ToString("N"), origin,
                 new("document:" + Guid.NewGuid().ToString("N"), "", title, "Default", true, 1, 1, true));
 
-        static void Check(JsonNode row, string changeId, string disposition)
+        static void Check(JsonNode row, string changeId, string agentDisposition, string disposition)
         {
             Assert.Equal(changeId, row["changeId"]!.GetValue<string>());
+            Assert.True(row["lastVerifiedOpen"]!.GetValue<bool>());
+            Assert.Equal(agentDisposition, row["agentDisposition"]!.GetValue<string>());
             Assert.Equal(disposition, row["disposition"]!.GetValue<string>());
         }
     }

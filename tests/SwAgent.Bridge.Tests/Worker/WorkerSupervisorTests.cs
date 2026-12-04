@@ -920,6 +920,34 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
         Assert.Equal("no call is running", await supervisor.ForceStopAsync(job.Id, generation));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task An_owned_force_kill_can_only_rely_on_hold_evidence_before_cancellation(bool stopFirst)
+    {
+        var supervisor = Start(FakeWorkers.Options(KillGate.Spike1Settled, "--fake-ignore-cancel") with
+        {
+            StopJobWait = TimeSpan.FromSeconds(30),
+        });
+        await Ready();
+        var generation = supervisor.Snapshot().WorkerGeneration!;
+        var job = Submit("sw_query", JobKind.Query, """{"code":"holdoff"}""", stopMode: TrayStopMode.OwnedDocumentAct);
+        await FakeWorkers.Until(() => supervisor.Snapshot().HoldOffDeadline is not null, Wait, "the input hold");
+        if (stopFirst)
+        {
+            _ = supervisor.StopNowAsync(job.Id, generation);
+            await FakeWorkers.Until(() => _log.Has("job.cancelSent"), Wait, "the cooperative cancellation frame");
+            // The fake worker keeps its advertised hold and ignores cancellation. The bridge
+            // must already treat that earlier hold sample as untrustworthy.
+            Assert.NotNull(supervisor.Snapshot().HoldOffDeadline);
+        }
+
+        Assert.Null(await supervisor.ForceStopAsync(job.Id, generation).WaitAsync(Wait, TestContext.Current.CancellationToken));
+        var result = (await Done(job)).Result!;
+        Assert.Equal(ErrorCode.Cancelled, result.Error);
+        Assert.Equal(!stopFirst, result.ToJson()["inputHeldAtKill"]!.GetValue<bool>());
+    }
+
     [Fact]
     public async Task Hard_deadline_interrupts_the_owned_stop_wait_and_preserves_timeout_cause()
     {

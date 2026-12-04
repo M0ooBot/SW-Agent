@@ -85,8 +85,9 @@ public sealed class OwnedStopRenderTests
             try
             {
                 var panel = Assert.IsType<StackPanel>(confirmation.Content);
-                Assert.Contains("Unsaved parts and assemblies SW-Agent created in SolidWorks will stay open. You’ll need to close them yourself.",
-                    panel.Children.OfType<TextBlock>().Single().Text, StringComparison.Ordinal);
+                var text = panel.Children.OfType<TextBlock>().Single().Text;
+                Assert.Contains("loses its ownership records", text, StringComparison.Ordinal);
+                Assert.Contains("close any unsaved parts and assemblies SW-Agent left open", text, StringComparison.Ordinal);
                 var buttons = panel.Children.OfType<StackPanel>().Single().Children.OfType<Button>();
                 var force = buttons.Single(button => (string)button.Content == "Force stop");
                 var cancel = buttons.Single(button => (string)button.Content == "Cancel");

@@ -1733,7 +1733,8 @@ The [96 and 144 DPI render evidence](reviews/assets/spec10-owned-stop/) shows th
 
 While cooperative stop is pending, the input notification says **Stopping…** and offers
 **Force stop**. The tray menu offers **Force stop** during guarded write acts. The confirmation
-explains that unsaved parts and assemblies SW-Agent created in SolidWorks stay open for the user to close. The menu
+explains that the worker loses its ownership records and asks the user to close any unsaved
+parts and assemblies SW-Agent left open. The menu
 closes when the displayed job or worker generation changes. Both Force stop entry points bind
 to the displayed job and generation, and recheck that identity after confirmation. A
 SolidWorks dialog can stay open during Force stop confirmation. The worker stop waits for the
@@ -1743,10 +1744,13 @@ Guarded writes snapshot the worker's open untitled ownership registry across all
 preflight and act. Owned cleanup and first-save sets refresh the act snapshot while holding input. The receipt's
 `ownedArtifactReconciliation.inventorySource` identifies the act snapshot, the preflight
 fallback from the same worker generation, or unavailable evidence. The `ownershipProofLost`
-entries omit verified closes and native path remaps. When only preflight evidence exists,
+entries omit verified closes and native path remaps. Each entry records that the last verified
+inventory showed the artifact open. Its `agentDisposition` separately records whether SW-Agent
+left the document to the user, a native mutation remains unconfirmed, or SolidWorks exited.
+When only preflight evidence exists,
 a fresh worker input hold cannot be verified, or a native close or save was in progress, the entry
 reports `open-state-unconfirmed` so the user can check the live document. The guarded input
-thread reports its hold every two seconds. A pending release, expired hold or stale clock
+thread reports its hold every two seconds. A pending release or cancellation, expired hold, or stale clock
 invalidates the bridge's evidence.
 
 A script's `timeoutMinutes` and a snippet's deadline are hard deadlines on the act stage; time

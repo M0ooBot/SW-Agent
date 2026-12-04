@@ -94,6 +94,37 @@ def await_confirmation(folder, call, tool_name, pid, previous, deadline):
     raise TimeoutError("The exact approval did not appear within the preflight discovery window.")
 
 
+def verify_receipt_replay(immediate, replay):
+    for field in ("changeId", "outcome", "stage", "planHash", "error", "actDispatched",
+                  "workerTerminated", "inputHeldAtKill", "solidWorksExited", "verifiedClosedArtifacts",
+                  "cleanupTimings", "ownedArtifactReconciliation", "cleanupInterruptedArtifacts"):
+        if immediate.get(field) != replay.get(field):
+            raise ValueError(f"Immediate and durable receipts differ at {field}.")
+
+
+def verify_worker_loss(receipt, artifacts, *, cancellation_requested):
+    """Validate both the agent hand-off and the evidence of document survival at kill time."""
+    reconciliation = receipt.get("ownedArtifactReconciliation") or {}
+    rows = reconciliation.get("ownershipProofLost")
+    protected = receipt.get("inputHeldAtKill")
+    if (reconciliation.get("inventorySource") != "act" or not isinstance(rows, list) or
+            receipt.get("workerTerminated") is not True or receipt.get("solidWorksExited") is not False or
+            not isinstance(protected, bool)):
+        raise ValueError(f"The worker loss lacks current ownership inventory or termination evidence: {receipt}")
+    if cancellation_requested and protected:
+        raise ValueError("The receipt relied on an input hold after requesting cooperative cancellation.")
+    expected = {(item["artifactRef"], item["changeId"], item["document"]["title"]) for item in artifacts}
+    actual = {(row.get("artifactRef"), row.get("changeId"), row.get("title")) for row in rows}
+    if len(rows) != len(expected) or actual != expected:
+        raise ValueError(f"The ownership reconciliation omits or duplicates a lost artifact: {rows}")
+    state = "left-open" if protected else "open-state-unconfirmed"
+    for row in rows:
+        if (row.get("disposition") != state or row.get("lastVerifiedOpen") is not True or
+                row.get("agentDisposition") != "left-to-user"):
+            raise ValueError(f"The pre-mutation interruption has incorrect open-state or hand-off evidence: {row}")
+    return {"inputHeldAtKill": protected, "receiptOpenState": state, "agentDisposition": "left-to-user"}
+
+
 def verify_interrupted_cleanup(receipt, artifact, backup_root, reason, timed_stage, *, controlled):
     """Check the exact artifact and the recovery copy the worker proved before interruption."""
     rows = receipt.get("cleanupInterruptedArtifacts")
@@ -316,6 +347,18 @@ def qualify(args, evidence):
             require(receipt.get("changeId") == change and not receipt.get("pending"), receipt)
             return receipt
 
+        def await_cancel_sent(job_id, limit):
+            marker = f"[{bridge.pid}] job.cancelSent {job_id}: cooperative Stop now"
+            while monotonic() < limit:
+                matches = [line for log in (root / "logs").glob("bridge-*.log")
+                           for line in log.read_text(encoding="utf-8-sig").splitlines()
+                           if line.partition(" ")[2] == marker]
+                if matches:
+                    require(len(matches) == 1, matches)
+                    return matches[0]
+                sleep(.05)
+            raise TimeoutError(f"The bridge did not dispatch cooperative cancellation for {job_id}.")
+
         def execute(label, tool, tool_name, fields, destination, artifact=None, gate=None, action=None):
             started = monotonic()
             limit = started + 740
@@ -345,6 +388,8 @@ def qualify(args, evidence):
                         pressed = evidence[label + "Input"] = input_task.result(timeout=265)
                         if action == "Release":
                             release.touch()
+                        if gate and gate[1] == "simulated-native" and action == "Stop":
+                            evidence[label + "CancelSent"] = await_cancel_sent(pressed["jobId"], monotonic() + 8)
                         if args.case in ("cleanup_force_stop", "cleanup_force_stop_tray"):
                             if args.case == "cleanup_force_stop":
                                 force = press("ForceNotification", change, wait_seconds=10)
@@ -356,9 +401,7 @@ def qualify(args, evidence):
                     first = call.result(timeout=max(1, limit - monotonic()))
                     result = evidence[label] = full_result(await_receipt(tool, first, change, limit))
                     direct = full_result(tool("sw_change", id=change))
-                    for field in ("changeId", "outcome", "stage", "planHash", "cleanupTimings",
-                                  "ownedArtifactReconciliation", "cleanupInterruptedArtifacts"):
-                        require(direct.get(field) == result.get(field), f"Immediate and durable receipts differ at {field}.")
+                    verify_receipt_replay(result, direct)
                     if gate:
                         require((gate_folder / (change + ".entered")).is_file(),
                                 "The controlled stage never opened.")
@@ -444,7 +487,20 @@ def qualify(args, evidence):
             "cleanup_kill_reported": ("simulated-native", None),
             "cleanup_stop_native_stage": ("observe", "Stop"),
         }[args.case]
+        def geometry(tool, document):
+            document_ref = document["documentRef"]
+            target = json.dumps(document_ref)
+            code = (f"new {{ featureCount = Read.FeatureTree({target}).Count, "
+                    f"min = Read.BoundingBox({target}).MinMetres, max = Read.BoundingBox({target}).MaxMetres }}")
+            result = tool("sw_query", code=code, observeDocument=document_ref)
+            require(result.get("ok") is True and not result.get("truncated") and
+                    all(result["observation"][field] == document[field] for field in
+                        ("documentRef", "configuration", "dirty")) and result["value"]["featureCount"] > 0, result)
+            return result
+
         stage = ref + "." + args.real_stage if args.case == "cleanup_stop_native_stage" else at_close
+        if mode == "simulated-native":
+            evidence["geometryBeforeWorkerLoss"] = [geometry(owner, item["document"]) for item in owned]
         outcome = cleanup("interrupted", owner, first, (stage, mode), action)
         require(not outcome.get("ok"), outcome)
         timings = outcome["cleanupTimings"]["act"]
@@ -452,12 +508,22 @@ def qualify(args, evidence):
         require(stage in report_sites or stage in timings.get("inProgress", []), (stage, timings))
         reconciliation = evidence["interruptedReconciled"].get("ownedArtifactReconciliation")
         if mode == "simulated-native":
-            expected = {(artifact["artifactRef"], artifact["changeId"], artifact["document"]["title"])
-                        for artifact in owned}
-            require(reconciliation and reconciliation["inventorySource"] == "act", outcome)
-            lost = reconciliation["ownershipProofLost"]
-            require({(row["artifactRef"], row["changeId"], row["title"]) for row in lost} == expected and
-                    len(lost) == len(expected) and all(row["disposition"] == "left-open" for row in lost), lost)
+            change = outcome["changeId"]
+            approved = evidence["interruptedApproval"]
+            ledger = read_json(root / "changes" / f"{change}.json")
+            approval = ledger["approval"]
+            [act] = [job for job in outcome["queueReceipt"]["jobs"] if job["changeStage"] == "act"]
+            [durable_act] = [job for job in ledger["queueJobs"] if job["changeStage"] == "act"]
+            require(approved["changeId"] == change == ledger["id"] == approval["changeId"] and
+                    approved["planHash"] == approval["planHash"] and
+                    outcome.get("planHash", approval["planHash"]) == approval["planHash"] and
+                    act["jobId"] == durable_act["jobId"], (approved, approval, act, durable_act))
+            if action is not None:
+                require(evidence["interruptedInput"]["jobId"] == act["jobId"], act)
+            evidence["workerLossApprovalEvidence"] = {"changeId": change, "planHash": approval["planHash"],
+                                                      "jobId": act["jobId"]}
+            evidence["workerLossReceiptEvidence"] = verify_worker_loss(
+                evidence["interruptedReconciled"], owned, cancellation_requested="interruptedCancelSent" in evidence)
             require(outcome["error"]["code"] == ("timeout" if action is None else "cancelled"), outcome)
             require(timings["complete"] is False and stage in timings.get("inProgress", []) and
                     not outcome.get("verifiedClosedArtifacts"), timings)
@@ -468,11 +534,55 @@ def qualify(args, evidence):
                 require(evidence["secondsToReceipt"] >= 29, "Stop did not wait for the cooperative cancellation window.")
             if args.case in ("cleanup_force_stop", "cleanup_force_stop_tray"):
                 require(evidence["secondsToReceipt"] < 15, "Force stop waited for the cooperative cancellation window.")
-            ready(monotonic() + 90)
-            require(worker() != original_worker, "The worker generation survived a forced interruption.")
+            attachment = evidence["attachmentAfter"] = ready(monotonic() + 90)
+            require(attachment == evidence["attachment"], attachment)
+            restarted = evidence["workerAfter"] = worker()
+            require(isinstance(restarted, dict) and restarted != original_worker,
+                    "The worker generation survived a forced interruption.")
+            stable_fields = ("Title", "Path", "Type", "Visible", "Dirty", "ActiveConfiguration")
+
+            def snapshot(rows):
+                return sorted(tuple(row[field] for field in stable_fields) for row in rows)
+
             after = evidence["inventoryAfter"] = inventory()
-            require({(doc["Title"], doc["Path"]) for doc in after} ==
-                    {(doc["Title"], doc["Path"]) for doc in before}, after)
+            require(snapshot(after) == snapshot(before), after)
+
+            # This independently corroborates the isolated fixtures' visible state without
+            # turning a title match into cross-worker identity or ownership proof.
+            refusals = evidence["staleOwnershipRefusals"] = []
+            refreshed = evidence["postRestartDocuments"] = []
+            for tool, artifact in zip((owner, other), owned, strict=True):
+                document = artifact["document"]
+                prior = tool("sw_describe_document", target=document["documentRef"])
+                require(prior.get("ok") is False, prior)
+                observed = tool("sw_describe_document", target=f'doc:{document["title"]}')
+                require(observed.get("ok") is True and observed["documentRef"] != document["documentRef"] and
+                        all(observed[field] == document[field] for field in
+                            ("title", "path", "type", "visible", "dirty", "configuration")), observed)
+                refreshed.append(observed)
+                limit = monotonic() + 45
+                refused = tool("sw_cleanup_change", changeId=artifact["changeId"],
+                               artifactRefs=[artifact["artifactRef"]], deadline=limit)
+                if refused.get("pending"):
+                    refused = await_receipt(tool, refused, refused.get("changeId") or refused["id"], limit)
+                refused = full_result(refused)
+                require(refused.get("ok") is False and refused.get("actDispatched") is False and
+                        refused["error"]["code"] == "preflight_failed" and
+                        "stale or ambiguous ownership evidence" in refused["error"]["message"] and
+                        artifact["artifactRef"] in refused["error"]["message"], refused)
+                replay = full_result(tool("sw_change", id=refused["changeId"]))
+                verify_receipt_replay(refused, replay)
+                stale = read_json(root / "changes" / (refused["changeId"] + ".json"))
+                require(stale["id"] == refused["changeId"] and stale.get("approval") is None and
+                        all(job["changeStage"] != "act" for job in stale["queueJobs"]), stale)
+                refusals.append({"artifactRef": artifact["artifactRef"], "originChangeId": artifact["changeId"],
+                                 "oldDocumentRefRefusal": prior, "cleanup": refused, "replayedCleanup": replay})
+            after_geometry = evidence["geometryAfterWorkerLoss"] = [geometry(owner, doc) for doc in refreshed]
+            require([item["value"] for item in after_geometry] ==
+                    [item["value"] for item in evidence["geometryBeforeWorkerLoss"]],
+                    "The observed feature counts or solid bounds changed across the controlled worker loss.")
+            require(snapshot(inventory()) == snapshot(before), "A refused stale cleanup changed the open inventory.")
+            require(worker() == restarted, "Stale cleanup changed the new worker generation.")
             return
 
         if args.case == "cleanup_stop_native_stage":
