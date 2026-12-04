@@ -41,6 +41,7 @@ public sealed partial class StepRevisionQualificationTests
                 capability is AgentWritePlan.LiveAssemblyEdit or AgentWritePlan.CreateAssembly
                 ? ["32.5.0", "34.1.1"] : service.Contains(capability) ? ["34.1.1"] :
                 capability == AgentWritePlan.CreatePart ? ["34.0.0", "32.5.0", "34.1.1"] :
+                capability is AgentWritePlan.FirstSaveSetEquationCurves or AgentWritePlan.LiveAssemblyEditEquationCurves ? [] :
                 availableOnSp5.Contains(capability) ? ["34.0.0", "32.5.0"] : ["34.0.0"];
             Assert.Equal(expectedRevisions, policy.Verified.Select(evidence => evidence.Revision).Distinct(StringComparer.Ordinal));
             Assert.Equal(expectedRevisions, StepRevisionQualification.Describe(null, capability).VerifiedOn);
