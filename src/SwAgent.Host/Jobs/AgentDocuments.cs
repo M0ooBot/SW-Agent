@@ -144,6 +144,12 @@ internal static partial class AgentDocuments
     internal static StageTiming.Entry[] ArtifactCaptureTiming(string artifactRef) =>
         _registry?.Artifacts.GetValueOrDefault(artifactRef)?.CaptureTiming ?? [];
 
+    internal static double? ArtifactCaptureMilliseconds(string artifactRef) =>
+        _registry?.Artifacts.GetValueOrDefault(artifactRef)?.CaptureMilliseconds;
+
+    internal static AgentDocumentArtifact? CapturedArtifact(string artifactRef) =>
+        _registry?.Artifacts.GetValueOrDefault(artifactRef)?.Artifact;
+
     /// <summary>The cleanup proof status reported with one ownership record. The last status for a reference is current.</summary>
     internal static JobFinding CleanupProofFinding(string artifactRef, string? refusal, int stamp) => refusal is null
         ? new("artifactCleanupProofRecorded", artifactRef,
@@ -368,6 +374,9 @@ internal static partial class AgentDocuments
 
         internal AgentDocumentArtifact Artifact => artifact;
         internal StageTiming.Entry[] CaptureTiming => _captureTiming.Snapshot();
+        internal double CaptureMilliseconds => CaptureTiming
+            .Where(entry => entry.CallSite is "readContent" or "captureGeometry")
+            .Sum(entry => entry.Milliseconds);
         internal string? OwnerSessionId => ownerSessionId;
         internal AgentDocumentState[] WorkerAssemblyInputs { get; set; } = [];
 

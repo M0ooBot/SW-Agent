@@ -46,6 +46,8 @@ internal sealed record JobRunnerServices(
     /// <summary>Signals input release for the current job without requesting cancellation.</summary>
     public CancellationToken ReleaseInput { get; init; }
 
+    internal BridgeJobClock? BridgeClock { get; init; }
+
     /// <summary>The compiled-query cache <c>sw_query</c> compiles through; without one, queries are refused.</summary>
     public QueryCache? Queries { get; init; }
 

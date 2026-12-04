@@ -80,7 +80,8 @@ public sealed record AgentAssemblyLifetimeProof(string WorkerGeneration, string 
 public sealed record AgentCleanupPlan(AgentCleanupRequest Request, AgentDocumentArtifact Artifact,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AgentDocumentArtifact[]? AdditionalArtifacts = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AgentCleanupRetention[]? RetainedArtifacts = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] JsonObject? AssemblyEditEvidence = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] JsonObject? AssemblyEditEvidence = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? CaptureMilliseconds = null)
 {
     /// <summary>The concrete SolidWorks instance to which approval applies.</summary>
     public InstanceRef Instance => Request.Instance;

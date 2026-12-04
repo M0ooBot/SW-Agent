@@ -438,6 +438,20 @@ internal sealed class Job
         ? $"{JobStage.WaitingForDialog.ToWire()}: SolidWorks is showing “{dialog.Title}”{(dialog.Text is { } text ? ": " + text : "")}"
         : Stage.ToWire();
 
+    /// <summary>Projects the dialog-adjusted compute budget and grace for the worker.</summary>
+    internal JobClockMessage ClockSnapshot(DateTimeOffset now)
+    {
+        var countedThrough = _heldSince ?? now;
+        var remaining = TimeSpan.FromMilliseconds(Request.Deadlines.ComputeMs - _computeMs);
+        if (_computeSince is { } since)
+            remaining -= countedThrough - since;
+        if (GraceUntil is { } grace && grace - countedThrough > remaining)
+            remaining = grace - countedThrough;
+        return new JobClockMessage(Id, ++_clockRevision, now, now + remaining, IsHeld || _computeSince is null);
+    }
+
+    private long _clockRevision;
+
     /// <summary>Whether a deadline has passed (SPEC/01 §5.3: compute time excluding opens; each open separately).</summary>
     /// <param name="now">The time.</param>
     /// <param name="what">Which deadline, for the agent.</param>

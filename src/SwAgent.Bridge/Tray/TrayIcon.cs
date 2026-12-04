@@ -494,7 +494,11 @@ internal sealed class TrayIcon : IDisposable
             snapshot.RunningJob is { } id && snapshot.WorkerGeneration is { } generation ? (id, generation) : null;
         _releaseInput.Visible = job is not null;
         if (job == _releaseJob)
+        {
+            if (snapshot.HoldOffDeadline is { } currentDeadline)
+                _releaseNotification?.UpdateClock(currentDeadline, snapshot.HoldOffPausedRemaining);
             return;
+        }
         _releaseJob = job;
         _releaseNotification?.Dismiss();
         if (job is not { } active || snapshot.HoldOffDeadline is not { } deadline)
@@ -503,6 +507,7 @@ internal sealed class TrayIcon : IDisposable
             () => _host.Supervisor.ReleaseInputAsync(active.JobId, active.Generation),
             () => _host.Supervisor.StopNowAsync(active.JobId));
         _releaseNotification = notification;
+        notification.UpdateClock(deadline, snapshot.HoldOffPausedRemaining);
         notification.Closed += (_, _) =>
         {
             if (ReferenceEquals(_releaseNotification, notification))

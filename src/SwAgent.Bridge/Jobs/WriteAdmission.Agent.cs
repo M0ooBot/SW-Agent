@@ -182,24 +182,22 @@ internal sealed partial class WriteAdmission
         }
     }
 
-    internal static JobDeadlines WritePreflightDeadlines(bool pairedOrCapture, bool ownedCleanup, bool saveSet, bool measure)
+    internal static JobDeadlines WritePreflightDeadlines(bool pairedOrCapture, int? ownedBudget)
     {
-        var computeMs = measure && (ownedCleanup || saveSet) ? 600_000
-            : pairedOrCapture ? 60_000 : ToolDispatcher.ReadToolDeadlines.ComputeMs;
-        return ToolDispatcher.ReadToolDeadlines with { ComputeMs = computeMs };
+        var computeMs = ownedBudget ?? (pairedOrCapture ? 60_000 : ToolDispatcher.ReadToolDeadlines.ComputeMs);
+        return ToolDispatcher.ReadToolDeadlines with { ComputeMs = computeMs, FollowBridgeClock = ownedBudget is not null };
     }
 
     internal static JobDeadlines WriteActDeadlines(AgentCleanupPlan? cleanup, bool capture, bool serviceOpenStepSp11,
-        int? timeoutMinutes, bool measure)
+        int? timeoutMinutes, int? ownedBudget)
     {
-        // Capture and cleanup hold input through native backup and verification. Assembly-edit cleanup
-        // uses its existing 60 s deadline (measured 24 s before deletion was permitted).
-        var computeMs = cleanup is { AssemblyEditEvidence: null } ? measure ? 600_000 : 120_000
-            : capture ? 120_000
+        // Study capture retains its 120 s. Live assembly edit cleanup has no Track capture
+        // and retains its 60 s deadline (measured 24 s before deletion was permitted).
+        var computeMs = ownedBudget ?? (capture ? 120_000
             : cleanup is not null || serviceOpenStepSp11 ? 60_000
             : timeoutMinutes is { } timeout ? checked(timeout * 60_000)
-            : ToolDispatcher.ReadToolDeadlines.ComputeMs;
-        return ToolDispatcher.ReadToolDeadlines with { ComputeMs = computeMs };
+            : ToolDispatcher.ReadToolDeadlines.ComputeMs);
+        return ToolDispatcher.ReadToolDeadlines with { ComputeMs = computeMs, FollowBridgeClock = ownedBudget is not null };
     }
 
     private PreparedWrite PrepareCleanup(RunningWrite running, AgentCleanupRequest request, JsonObject observed)
@@ -704,6 +702,8 @@ internal sealed partial class WriteAdmission
         report = ToolResult.FromPersisted(body, report.Error);
         if (canUndo)
             report = WithUndoRoute(report, running.Id);
+        if (crossedAct && running.AgentPlan is { Route: AgentWritePlan.CreatePart or AgentWritePlan.CreateAssembly })
+            RememberOwnedCaptures(running);
         var final = changes.Finish(running.Id, stage,
             outcome ?? (report.Ok ? "success" : crossedAct ? "partial" :
                 report.Error == ErrorCode.Cancelled ? "cancelled" : "failed"), canUndo, report).ToResult();

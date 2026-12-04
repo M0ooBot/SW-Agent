@@ -5,6 +5,7 @@ using SolidWorks.Interop.swconst;
 using SwAgent.Core;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Journal;
+using SwAgent.Core.Jobs;
 using SwAgent.Core.Paths;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
@@ -18,7 +19,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
     CallerContext caller, HiddenDoc<ModelDoc2> hidden, WorkerJournal journal, FrameInputHold hold,
     Action<ChangeBoundary> boundary, Func<IKitRuntime, ModelDoc2?, ScriptParams, JsonNode?> execute,
     Action<JobFinding> report, CancellationToken cancel, Action<string>? checkpointPhase = null,
-    Action<string, double>? recordCapture = null)
+    CleanupTimingJournal? captureJournal = null)
 {
     private readonly ISldWorks _app = (ISldWorks)instance.App;
     private readonly AgentWritePlan _plan = request.Plan;
@@ -312,14 +313,17 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
 
             void RecordCapture(string reference)
             {
-                if (recordCapture is null)
+                if (captureJournal is null)
                     return;
                 ++ownershipCaptures;
                 foreach (var entry in AgentDocuments.ArtifactCaptureTiming(reference))
                 {
                     var callSite = FormattableString.Invariant($"{reference}.capture[{ownershipCaptures}].{entry.CallSite}");
-                    recordCapture(callSite, entry.Milliseconds);
+                    captureJournal.Record(callSite, entry.Milliseconds);
                 }
+                if (AgentDocuments.CapturedArtifact(reference) is { } artifact &&
+                    AgentDocuments.ArtifactCaptureMilliseconds(reference) is { } milliseconds)
+                    captureJournal.RecordOwnedCapture(artifact, milliseconds);
             }
         }
 

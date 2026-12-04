@@ -16,9 +16,13 @@ internal sealed class ReleaseInputNotification : Window
     private readonly Button _stopButton;
     private readonly Func<Task<string?>> _stop;
     private bool _dismissing;
+    private readonly TextBlock _countdown;
+    private DateTimeOffset _deadline;
+    private TimeSpan? _pausedRemaining;
 
     internal ReleaseInputNotification(string title, DateTimeOffset deadline, Func<Task<bool>> release, Func<Task<string?>> stop)
     {
+        _deadline = deadline;
         _release = release;
         _stop = stop;
         Title = title;
@@ -38,8 +42,8 @@ internal sealed class ReleaseInputNotification : Window
             Text = "Click SolidWorks, then press Esc twice, or click Release input.",
             TextWrapping = TextWrapping.Wrap,
         });
-        var countdown = new TextBlock { Margin = new Thickness(0, 8, 0, 12) };
-        panel.Children.Add(countdown);
+        _countdown = new TextBlock { Margin = new Thickness(0, 8, 0, 12) };
+        panel.Children.Add(_countdown);
         _button = new Button
         {
             Content = "Release input",
@@ -57,9 +61,6 @@ internal sealed class ReleaseInputNotification : Window
         panel.Children.Add(stopProblem);
         Content = panel;
 
-        void UpdateCountdown() => countdown.Text = string.Format(CultureInfo.CurrentCulture,
-            "Input hold time remaining: {0} s", Math.Max(0, Math.Ceiling((deadline - DateTimeOffset.UtcNow).TotalSeconds)));
-
         UpdateCountdown();
         var timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(1) };
         timer.Tick += (_, _) => UpdateCountdown();
@@ -74,6 +75,21 @@ internal sealed class ReleaseInputNotification : Window
         Left = area.Right - Width - 16;
         Top = area.Bottom - 200;
         timer.Start();
+    }
+
+    internal void UpdateClock(DateTimeOffset deadline, TimeSpan? pausedRemaining)
+    {
+        _deadline = deadline;
+        _pausedRemaining = pausedRemaining;
+        UpdateCountdown();
+    }
+
+    private void UpdateCountdown()
+    {
+        var remaining = _pausedRemaining ?? _deadline - DateTimeOffset.UtcNow;
+        _countdown.Text = string.Format(CultureInfo.CurrentCulture, _pausedRemaining is null
+            ? "Input hold time remaining: {0} s"
+            : "Input hold paused. Time remaining: {0} s", Math.Max(0, Math.Ceiling(remaining.TotalSeconds)));
     }
 
     internal void Dismiss()

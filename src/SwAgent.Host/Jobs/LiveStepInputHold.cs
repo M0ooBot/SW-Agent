@@ -21,10 +21,10 @@ internal static class LiveStepInputHold
 
     internal static T Run<T>(ISldWorks app, int pid, string source, RunMessage run, TimeSpan remaining,
         Action<IpcMessage> send, Action<JobFinding> report, Func<FrameInputHold, T> execute,
-        CancellationToken releaseInput, CancellationToken cancel)
+        CancellationToken releaseInput, CancellationToken cancel, BridgeJobClock? bridgeClock = null)
     {
         cancel.ThrowIfCancellationRequested();
-        var hold = Create(app, pid, run, remaining, send);
+        var hold = Create(app, pid, run, remaining, send, bridgeClock);
         using var cancelled = cancel.Register(() => hold.Release("cancelled"));
         using var released = releaseInput.Register(() => hold.Release("release-input"));
         try
@@ -56,6 +56,7 @@ internal static class LiveStepInputHold
             "cancelled" => "The input hold was released on cancellation.",
             "user-busy" => "The input hold was released because SolidWorks was busy.",
             "maxDuration" => "The input hold reached the job deadline.",
+            "bridgeClockLost" => "The input hold lost contact with the bridge.",
             "frameGone" => "The input hold ended because the SolidWorks frame disappeared.",
             _ => "The input hold was unavailable.",
         };
@@ -66,10 +67,11 @@ internal static class LiveStepInputHold
         return status;
     }
 
-    internal static FrameInputHold Create(ISldWorks app, int pid, RunMessage run, TimeSpan duration, Action<IpcMessage> send)
+    internal static FrameInputHold Create(ISldWorks app, int pid, RunMessage run, TimeSpan duration, Action<IpcMessage> send,
+        BridgeJobClock? bridgeClock = null)
     {
         return new FrameInputHold(pid, ReadFrame(app), duration, (secondsLeft, reason) =>
-            send(new HoldOffStateMessage(run.JobId, reason is null ? "on" : "off", secondsLeft, reason)));
+            send(new HoldOffStateMessage(run.JobId, reason is null ? "on" : "off", secondsLeft, reason)), bridgeClock);
     }
 
     internal static nint ReadFrame(ISldWorks app)

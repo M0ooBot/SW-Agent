@@ -109,4 +109,7 @@ internal interface IWorkerPort
     /// <param name="jobId">The job.</param>
     /// <param name="what">Which deadline passed.</param>
     void DeadlinePassed(JobId jobId, string what);
+
+    /// <summary>Publishes the current effective compute deadline for an opted-in job.</summary>
+    void UpdateJobClock(JobClockMessage clock) { }
 }

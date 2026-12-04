@@ -53,7 +53,9 @@ internal static partial class AgentDocuments
         if (!inventory.ToHashSet().SetEquals(timing.Time("finalInventory", () => Inventory(app))))
             throw new IOException("The open document inventory changed during cleanup inspection. The artifacts were retained.");
         return new(request, approved[0], approved.Count > 1 ? approved.Skip(1).ToArray() : null,
-            retained.Count == 0 ? null : [.. retained]);
+            retained.Count == 0 ? null : [.. retained],
+            CaptureMilliseconds: candidates.Sum(item => item.Witness is { } witness &&
+                witness.Artifact.ChangeId == request.PriorChangeId ? witness.CaptureMilliseconds : 0));
     }
 
     internal static AgentDocumentArtifact RequireOwnedArtifact(AgentCleanupRequest request, AgentDocumentArtifact? artifact,

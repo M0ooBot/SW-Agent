@@ -27,6 +27,7 @@ internal sealed class FakePort : IWorkerPort
     private WorkerAvailability _availability = WorkerAvailability.ReadyNow(DateTimeOffset.UtcNow);
 
     public ConcurrentQueue<RunMessage> Sent { get; } = new();
+    public ConcurrentQueue<JobClockMessage> Clocks { get; } = new();
 
     public ConcurrentQueue<JobId> Cancelled { get; } = new();
 
@@ -86,6 +87,8 @@ internal sealed class FakePort : IWorkerPort
     }
 
     public void DeadlinePassed(JobId jobId, string what) => Deadlines.Enqueue((jobId, what));
+
+    public void UpdateJobClock(JobClockMessage clock) => Clocks.Enqueue(clock);
 
     public void Phase(JobId id, JobPhase phase, JobError? callbackError = null) =>
         PhaseReceived?.Invoke(new PhaseMessage(id, phase, callbackError));

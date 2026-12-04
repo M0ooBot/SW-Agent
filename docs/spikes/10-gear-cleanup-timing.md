@@ -190,3 +190,45 @@ The 14-tooth `spur_shifted` original ran through ordinary approved cleanup at `b
 | 2026 SP0 (34.0.0) | `c_01M8ZS3VX1AWYFH9ZX2FGZM1B8` | 3.275 s / 18.272 s | 0 / 4 | `77b9b23cb15bb1bb77fe0d3d567101fa0e702efca73aef5a7afc5a037a118f81` |
 
 The SP0 source receipt is `C:\SwAgentBuild\spec10-u3b-evidence-dev-prep\u3b-sp0-prod-spur-b\spur_shifted-original\build-cleanup.json`. The SP5 source receipt is `C:\SwAgentBuild\spec10-u3b-evidence-dev-prep\u3b-sp5-prod-spur-a\spur_shifted-original\build-cleanup.json`. U3b acceptance still requires all 36 runs under the final deadline rule.
+
+## U3b.2 hang guard calibration
+
+Each preflight and act receives a separate compute allowance in milliseconds. The rule is
+`min(600_000, ceil(16 × sum of owned capture milliseconds + 30_000))`. An artifact's cost is the
+sum of the final installed ownership witness's `readContent` and `captureGeometry` durations. The
+earlier template witness and parent timing scopes overlap or describe different state. Queue time,
+operator approval, and journal writes are outside that cost. The bridge records the originating
+act's ownership capture journal and uses its current-generation index for preflight. The worker
+reports the sum for the resolved preflight scope. Cleanup includes retained candidates whose
+same-origin witness may be read again during the act. First-save sets take their allowance from the
+resolved owned members. Cleanup with missing lookup evidence allows at least 120 seconds and
+retains any larger measured allowance. First-save sets use the 600-second ceiling when evidence
+is missing, including a title alias before the worker resolves it to a current document. The
+bridge's lookup holds at most 2,048 recent captures in the attached worker generation. Ownership
+still requires the existing worker checks.
+
+Across all 36 U3a rows, the highest act-to-capture ratio from the final witness journal was 15.087
+for the SP0 edited ring. Its measured act was 45.638 s and the formula gives 78.401 s, the smallest
+act margin at 32.763 s. The longest SP5 act, the edited bevel at 150.115 s, gets 257.719 s. The
+formula gives 71.699–177.275 s on SP0 and 115.356–263.471 s on SP5. All measured preflights and acts
+fit. The ceiling is over twice the largest allowance in the sample and limits the wait after an
+expensive capture or large set. The Debug-only measurement switch still gives 600 seconds as a
+fixed collection allowance. Save-set coverage is qualified separately with `set_bevel_pair` and
+`set_assembly_only`.
+
+Study capture keeps its 120-second act deadline. Live assembly-edit cleanup keeps its 30-second
+preflight and 60-second act deadlines because its recovery scope comes from an assembly-edit
+receipt. Owned cleanup and save-set acts use the same input-hold notification with the countdown,
+Esc twice, Release input, and Stop now.
+
+### Live checks of the calculated deadlines
+
+The Windows Debug build from `0c078b7` ran ordinary tray-approved cleanup with the measurement override disabled. Each preflight and act received the independently calculated budget. All three receipts verified closure, contained zero preflight and four act geometry comparisons, and ended the hold in the same worker generation.
+
+| Fixture (teeth) | Originating capture (s, rounded) | Budget per phase (s) | Preflight / act (s) | Cleanup change | Aggregate receipt SHA-256 |
+| --- | --- | --- | --- | --- | --- |
+| 2026 SP0, shifted spur (14) | 3.0299 | 78.478 | 3.088 / 17.103 | `c_01M8ZSRH1Z9PHH8T719XWS5N68` | `f97eab9e10c650d8616ff7d1528c849916ca6c6a05bc051a7ed6b835f359ddbc` |
+| 2024 SP5, shifted spur (14) | 8.1665 | 160.664 | 8.611 / 45.573 | `c_01M8ZSVDPKE8DJGEZGKJKC0F3B` | `d4ca884570f4454b65846315ab181cb68c293767e1b25edbdc52d07dd448d399` |
+| 2024 SP5, edited bevel (35) | 19.5684 | 343.095 | 21.471 / 161.628 | `c_01M8ZT1PZ6TAVJYKRN0RCGTJP7` | `5237e20bb1bb37264002507a2487375a97cfd275d60606dd9dba6e334e05a84c` |
+
+The SP5 bevel act took 41.628 s longer than the former 120 s allowance. Raw receipts and source/binary provenance are under `C:\SwAgentBuild\spec10-u3b2-live` in the per-case folders. The final nine-kind matrix and cooperative-stop cases are separate acceptance items.

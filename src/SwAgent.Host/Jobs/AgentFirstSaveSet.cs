@@ -85,7 +85,8 @@ internal static class AgentFirstSaveSet
                 evidence["observation"] = AgentDocuments.RequireMeasurement(app, live, request).ToJson();
         }
 
-        var scope = new AgentFirstSaveSetScope(folder, identity, outputTree, targets);
+        var scope = new AgentFirstSaveSetScope(folder, identity, outputTree, targets,
+            targets.Sum(target => AgentDocuments.ArtifactCaptureMilliseconds(target.ArtifactRef) ?? 0));
         evidence["saveSet"] = scope.ToJson();
         var assembly = targets.SingleOrDefault(target => target.Document.Type == 2);
         if (assembly is not null)

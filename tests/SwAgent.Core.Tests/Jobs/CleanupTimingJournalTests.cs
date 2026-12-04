@@ -1,3 +1,4 @@
+using SwAgent.Core.Ipc;
 using SwAgent.Core.Jobs;
 using Xunit;
 
@@ -41,6 +42,27 @@ public sealed class CleanupTimingJournalTests : IDisposable
         Assert.Equal("native", Assert.Single(timing["inProgress"]!.AsArray())!.GetValue<string>());
         Assert.False(timing["complete"]!.GetValue<bool>());
         Assert.Empty(closed);
+    }
+
+    [Fact]
+    public void Last_installed_capture_supersedes_earlier_capture_for_the_same_artifact()
+    {
+        var job = JobId.New();
+        var reference = "artifact:" + Guid.NewGuid().ToString("N");
+        var artifact = new AgentDocumentArtifact(reference, "c_" + job.Value[2..],
+            new("document:" + Guid.NewGuid().ToString("N"), "", "Fixture", "Default", true, 1, 1, true));
+        using (var journal = new CleanupTimingJournal(_directory, job, 30_000))
+        {
+            journal.RecordOwnedCapture(artifact, 1.5);
+            journal.Record("fixture.capture[2].track", 6);
+            journal.RecordOwnedCapture(artifact with { Document = artifact.Document with { Stamp = 2 } }, 5.5);
+        }
+
+        var timing = CleanupTimingJournal.Read(_directory, job, out _)!;
+        var capture = timing["ownedCaptures"]![reference]!;
+        Assert.Equal(2, capture["artifact"]!["document"]!["stamp"]!.GetValue<int>());
+        Assert.Equal(5.5, capture["milliseconds"]!.GetValue<double>());
+        Assert.Single(timing["entries"]!.AsArray());
     }
 
     public void Dispose() => Directory.Delete(_directory, recursive: true);

@@ -591,17 +591,35 @@ internal sealed class JobScheduler : IDisposable
         }
     }
 
+    private int _checkingDeadline;
+
     // SPEC/02 §5.3, on each check: held suspends the deadline (the time held is added to the current phase's); a hold
     // that ends past a deadline gives 30 s of grace; a kill that falls due while a dialog is seen but the call is not held
     // waits up to 3 s for heartbeats (a call that entered the dialog just before its deadline is held, not killed), then
     // is decided; a dialog that holds no call suspends nothing.
     private void CheckDeadline()
     {
+        // Timer callbacks may overlap. An old watchdog reading must not supersede a new
+        // dialog state or publish an older clock sample with a newer revision.
+        if (Interlocked.Exchange(ref _checkingDeadline, 1) != 0)
+            return;
+        try
+        {
+            CheckDeadlineCore();
+        }
+        finally
+        {
+            Volatile.Write(ref _checkingDeadline, 0);
+        }
+    }
+
+    private void CheckDeadlineCore()
+    {
         Job? job;
         lock (_gate)
         {
             job = _running;
-            if (_disposed || job is null || job.IsDone || job.DeadlinePassed)
+            if (_disposed || job is null || job.IsDone || (job.DeadlinePassed && !job.Request.Deadlines.FollowBridgeClock))
                 return;
         }
         var hold = _port.HoldOf(job.Id); // outside this lock: the port has its own
@@ -611,11 +629,17 @@ internal sealed class JobScheduler : IDisposable
         TimeSpan? ended = null;
         var waits = false;
         var kill = false;
+        JobClockMessage? clock = null;
         lock (_gate)
         {
-            if (!ReferenceEquals(_running, job) || job.IsDone || job.DeadlinePassed)
+            if (!ReferenceEquals(_running, job) || job.IsDone)
                 return;
-            if (hold is { Held: true, Dialog: { } dialog })
+            if (job.DeadlinePassed)
+            {
+                if (!job.Request.Deadlines.FollowBridgeClock)
+                    return;
+            }
+            else if (hold is { Held: true, Dialog: { } dialog })
             {
                 if (!job.IsHeld)
                 {
@@ -649,7 +673,11 @@ internal sealed class JobScheduler : IDisposable
                     }
                 }
             }
+            if (job.Request.Deadlines.FollowBridgeClock && job.DispatchedAt is not null)
+                clock = job.ClockSnapshot(now);
         }
+        if (clock is not null)
+            _port.UpdateJobClock(clock);
         if (held is not null)
             _log.Event("job.heldByDialog", $"{job.Id} {job.Request.Tool}: SolidWorks shows “{held}”; the deadline is suspended while it holds the call");
         if (ended is { } duration)
