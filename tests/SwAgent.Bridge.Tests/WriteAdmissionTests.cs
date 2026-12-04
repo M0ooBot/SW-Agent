@@ -777,6 +777,25 @@ public sealed class WriteAdmissionTests
         Assert.Empty(bridge.Host.Changes.Recent(10));
     }
 
+    [Fact]
+    public void First_save_set_status_discloses_verified_sp0_and_keeps_tray_review()
+    {
+        var now = DateTimeOffset.UnixEpoch;
+        var connection = new StateMessage(ConnectionState.Attached, 4242, now, "34.0.0");
+        var snapshot = new SupervisorSnapshot(BridgeState.Ready, now, null, null, 4243, null,
+            connection.State, connection, null, new("8", null, CallAnswer.Run, "ready"),
+            WriteCapabilities: [AgentWriteRequest.Capability, AgentDocumentTools.Capability, AgentWritePlan.FirstSaveSet],
+            WorkerGeneration: "worker");
+        var boundary = WriteCapabilityStatus.Answer(snapshot)["firstSaveSet"]!;
+        Assert.Equal("conditional", boundary["state"]!.GetValue<string>());
+        Assert.Equal("tray-confirmation", boundary["approvalPolicy"]!.GetValue<string>());
+        Assert.Equal("verified", boundary["qualification"]!["state"]!.GetValue<string>());
+        Assert.Equal("34.0.0", boundary["qualification"]!["revision"]!.GetValue<string>());
+        Assert.Contains("agent-managed",
+            boundary["agentV1RecoveryPolicies"]!.AsArray().Select(value => value!.GetValue<string>()));
+        Assert.Null(boundary["equationCurves"]);
+    }
+
     [Theory]
     [InlineData("32.5.0", true, "conditional", "verified")]
     [InlineData("34.1.1", true, "conditional", "verified")]

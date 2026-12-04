@@ -37,7 +37,8 @@ public sealed partial class StepRevisionQualificationTests
         foreach (var (capability, policy) in StepRevisionQualification.Rows)
         {
             Assert.Equal(open.Contains(capability), policy.Open);
-            string[] expectedRevisions = capability is AgentWritePlan.LiveAssemblyEdit or AgentWritePlan.CreateAssembly or AgentWritePlan.FirstSaveSet
+            string[] expectedRevisions = capability == AgentWritePlan.FirstSaveSet ? ["32.5.0", "34.1.1", "34.0.0"] :
+                capability is AgentWritePlan.LiveAssemblyEdit or AgentWritePlan.CreateAssembly
                 ? ["32.5.0", "34.1.1"] : service.Contains(capability) ? ["34.1.1"] :
                 capability == AgentWritePlan.CreatePart ? ["34.0.0", "32.5.0", "34.1.1"] :
                 availableOnSp5.Contains(capability) ? ["34.0.0", "32.5.0"] : ["34.0.0"];
