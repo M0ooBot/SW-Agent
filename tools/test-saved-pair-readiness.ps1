@@ -1,18 +1,13 @@
-# Offline regression against recorded on-disk bridge status files (schema 1).
+# Offline regression against an archived schema 1 marker and the independent launcher proof.
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][string]$VacantStatus,
-    [Parameter(Mandatory)][string]$AttachedStatus
+    [Parameter(Mandatory)][string]$AttachedStatus,
+    [Parameter(Mandatory)][string]$LauncherProof
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\saved-pair-readiness.ps1"
-function Read-Status([string]$Path) {
-    Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json -AsHashtable
-}
-function Read-Bridge($Status) {
-    @{pid=$Status['bridge']['pid']; ticks=[string]([DateTimeOffset]::Parse($Status['bridge']['start']).UtcTicks)}
-}
+
 function ExpectRefusal([scriptblock]$Read, [string]$Reason) {
     try { & $Read | Out-Null } catch {
         if ($_.Exception.Message -like "*$Reason*") { return }
@@ -20,30 +15,86 @@ function ExpectRefusal([scriptblock]$Read, [string]$Reason) {
     }
     throw "The readiness check did not reject $Reason"
 }
-$vacant = Read-Status $VacantStatus
-$attached = Read-Status $AttachedStatus
-$revision = $attached['solidWorks']['revision']
-$cad = @{pid=$attached['solidWorks']['pid']}
-$bridge = Read-Bridge $attached
-if (!$revision -or !$cad.pid -or $attached['openDocuments'] -ne 0 -or
-    $null -ne $attached['solidWorks']['started'] -or $null -ne $attached['state']) {
-    throw 'Supply an archived empty attached bridge marker, not an MCP status response.'
+function ExpectWaiting([string]$Reason) {
+    if (Test-SavedPairPublishedReady $attached $bridge $cad $revision) {
+        throw "The readiness check accepted $Reason"
+    }
 }
-if (Test-SavedPairPublishedReady $vacant (Read-Bridge $vacant) $cad $revision) {
-    throw 'A vacant marker was accepted.'
+
+$proof = Get-Content -LiteralPath $LauncherProof -Raw | ConvertFrom-Json -AsHashtable
+$revision = $proof['revision']
+$cad = $proof['cad']
+$bridge = $proof['bridge']
+$attached = Read-SavedPairPublishedStatus $AttachedStatus
+if (!(Test-SavedPairPublishedReady $attached $bridge $cad $revision)) {
+    throw 'The archived empty idle attachment was rejected.'
 }
-if ($attached['running'] -and (Test-SavedPairPublishedReady $attached $bridge $cad $revision)) {
-    throw 'A busy attached marker was accepted.'
-}
-# The archived empty attachment may be busy. Clear only transient activity to exercise readiness.
-foreach ($key in 'running','writeChange','pendingConfirmation') { $attached[$key] = $null }
-if (!(Test-SavedPairPublishedReady $attached $bridge $cad $revision)) { throw 'The empty idle attachment was rejected.' }
 ExpectRefusal { Test-SavedPairPublishedReady $attached @{pid=($bridge.pid + 1); ticks=$bridge.ticks} $cad $revision } 'exact private bridge'
-ExpectRefusal { Test-SavedPairPublishedReady $attached @{pid=$bridge.pid; ticks='0'} $cad $revision } 'exact private bridge'
+ExpectRefusal { Test-SavedPairPublishedReady $attached @{pid=$bridge.pid; ticks=[string]([long]$bridge.ticks + 1)} $cad $revision } 'exact private bridge'
+$originalStart = $attached['bridge']['start']
+$utcStart = [datetime]::new([long]$bridge.ticks, [DateTimeKind]::Utc)
+$offsetStart = ([DateTimeOffset]$utcStart).ToOffset([TimeSpan]::FromHours(-5))
+foreach ($start in $utcStart, $utcStart.ToLocalTime(), $offsetStart.ToString('O', [Globalization.CultureInfo]::InvariantCulture)) {
+    $attached['bridge']['start'] = $start
+    if (!(Test-SavedPairPublishedReady $attached $bridge $cad $revision)) {
+        throw 'An equivalent bridge start was rejected.'
+    }
+    ExpectRefusal { Test-SavedPairPublishedReady $attached @{pid=$bridge.pid; ticks=[string]($utcStart.Ticks + 1)} $cad $revision } 'exact private bridge'
+}
+$attached['bridge']['start'] = [datetime]::SpecifyKind($utcStart, [DateTimeKind]::Unspecified)
+ExpectRefusal { Test-SavedPairPublishedReady $attached $bridge $cad $revision } 'exact private bridge'
+$attached['bridge']['start'] = $utcStart.ToLocalTime().ToString("yyyy-MM-dd'T'HH:mm:ss.fffffff", [Globalization.CultureInfo]::InvariantCulture)
+ExpectRefusal { Test-SavedPairPublishedReady $attached $bridge $cad $revision } 'exact private bridge'
+$attached['bridge']['start'] = $originalStart
 ExpectRefusal { Test-SavedPairPublishedReady $attached $bridge @{pid=($cad.pid + 1)} $revision } 'wrong SolidWorks'
 ExpectRefusal { Test-SavedPairPublishedReady $attached $bridge $cad '0.0.0' } 'wrong SolidWorks'
-$attached['openDocuments'] = $null
-if (Test-SavedPairPublishedReady $attached $bridge $cad $revision) { throw 'Unknown inventory was accepted.' }
+$attached['schema'] = 2
+ExpectRefusal { Test-SavedPairPublishedReady $attached $bridge $cad $revision } 'exact private bridge'
+$attached['schema'] = '1'
+ExpectRefusal { Test-SavedPairPublishedReady $attached $bridge $cad $revision } 'exact private bridge'
+$attached['schema'] = 1
+$attached['bridge']['pid'] = [string]$bridge.pid
+ExpectRefusal { Test-SavedPairPublishedReady $attached $bridge $cad $revision } 'exact private bridge'
+$attached['bridge']['pid'] = $bridge.pid
+$solidWorks = $attached['solidWorks']
+$solidWorks['pid'] = [string]$cad.pid
+ExpectRefusal { Test-SavedPairPublishedReady $attached $bridge $cad $revision } 'wrong SolidWorks'
+$solidWorks['pid'] = $cad.pid
+$solidWorks['revision'] = $true
+ExpectRefusal { Test-SavedPairPublishedReady $attached $bridge $cad $revision } 'wrong SolidWorks'
+$solidWorks['revision'] = $revision
+foreach ($key in 'state','connection','health') {
+    $originalValue = $solidWorks[$key]
+    $solidWorks[$key] = $true
+    ExpectWaiting "a non-string $key value"
+    $solidWorks[$key] = $originalValue
+}
+$solidWorks['state'] = 'vacant'
+ExpectWaiting 'a vacant marker'
+$solidWorks['state'] = 'ready'
+foreach ($key in 'activeDocument','running','writeChange','pendingConfirmation') {
+    $attached.Remove($key)
+    ExpectWaiting "a missing $key value"
+    $attached[$key] = @{}
+    ExpectWaiting "a populated $key value"
+    $attached[$key] = $null
+}
+foreach ($key in 'dialog','userDialog') {
+    $solidWorks.Remove($key)
+    ExpectWaiting "a missing $key value"
+    $solidWorks[$key] = @{}
+    ExpectWaiting "a populated $key value"
+    $solidWorks[$key] = $null
+}
+$solidWorks['notResponding'] = $null
+ExpectWaiting 'unknown responsiveness'
+$solidWorks['notResponding'] = $true
+ExpectWaiting 'a nonresponsive application'
+$solidWorks['notResponding'] = $false
+foreach ($invalidCount in $null, $false, '0', 0.0, @()) {
+    $attached['openDocuments'] = $invalidCount
+    ExpectWaiting 'unknown or malformed inventory'
+}
 $attached['openDocuments'] = 1
 ExpectRefusal { Test-SavedPairPublishedReady $attached $bridge $cad $revision } 'nonempty'
-'Archived readiness schema checks passed.'
+'Archived readiness schema and generation checks passed.'

@@ -191,7 +191,7 @@ try {
             MonitorPrivate
             Require (!$bridge.HasExited) 'The owned bridge exited before readiness.'
             if (Test-Path -LiteralPath "$data\status.json") {
-                $state = Get-Content -LiteralPath "$data\status.json" -Raw | ConvertFrom-Json -AsHashtable
+                $state = Read-SavedPairPublishedStatus "$data\status.json"
                 if (Test-SavedPairPublishedReady $state $proof.bridge $proof.cad $Revision) {
                     MonitorPrivate
                     Require (!$bridge.HasExited) 'The owned bridge exited after publishing attachment.'

@@ -1,19 +1,55 @@
+# The bridge publishes round-trip timestamps; keep all seven fractional digits in JSON.
+function Read-SavedPairPublishedStatus([string]$Path) {
+    $json = Get-Content -LiteralPath $Path -Raw
+    if ($PSVersionTable.PSVersion -ge [version]'7.5') {
+        return ConvertFrom-Json -InputObject $json -AsHashtable -DateKind String
+    }
+    # Earlier PowerShell versions lack DateKind. The validator also accepts typed timestamps.
+    return ConvertFrom-Json -InputObject $json -AsHashtable
+}
+
+function Test-SavedPairJsonInteger($Value) {
+    return $Value -is [long] -or $Value -is [int]
+}
+
 # Private saved-pair launcher readiness. This consumes the on-disk schema 1, not sw_status.
 function Test-SavedPairPublishedReady([System.Collections.IDictionary]$Status, $Bridge, $Cad, [string]$Revision) {
-    if ($Status['schema'] -ne 1 -or $Status['bridge']['pid'] -ne $Bridge.pid -or
-        [string]([DateTimeOffset]::Parse($Status['bridge']['start']).UtcTicks) -cne $Bridge.ticks) {
-        throw 'The published marker is not from the exact private bridge generation.'
+    $publishedBridge = $Status['bridge']
+    $wrongBridge = 'The published marker is not from the exact private bridge generation.'
+    if (!(Test-SavedPairJsonInteger $Status['schema']) -or $Status['schema'] -ne 1 -or
+        $publishedBridge -isnot [System.Collections.IDictionary] -or
+        !(Test-SavedPairJsonInteger $publishedBridge['pid']) -or $publishedBridge['pid'] -ne $Bridge.pid) {
+        throw $wrongBridge
     }
+    $start = $publishedBridge['start']
+    $started = [DateTimeOffset]::MinValue
+    if ($start -is [datetime] -and $start.Kind -ne [DateTimeKind]::Unspecified) {
+        $started = [DateTimeOffset]$start
+    } elseif ($start -isnot [string] -or
+        ![DateTimeOffset]::TryParseExact($start, "yyyy-MM-dd'T'HH:mm:ss.fffffffzzz", [Globalization.CultureInfo]::InvariantCulture,
+            [Globalization.DateTimeStyles]::None, [ref]$started)) {
+        throw $wrongBridge
+    }
+    if ([string]$started.UtcTicks -cne $Bridge.ticks) { throw $wrongBridge }
     $solidWorks = $Status['solidWorks']
-    if ($solidWorks['state'] -cne 'ready' -or $solidWorks['connection'] -cne 'attached') { return $false }
-    if ($solidWorks['pid'] -ne $Cad.pid -or $solidWorks['revision'] -cne $Revision) {
+    if ($solidWorks -isnot [System.Collections.IDictionary] -or
+        $solidWorks['state'] -isnot [string] -or $solidWorks['state'] -cne 'ready' -or
+        $solidWorks['connection'] -isnot [string] -or $solidWorks['connection'] -cne 'attached') { return $false }
+    if (!(Test-SavedPairJsonInteger $solidWorks['pid']) -or $solidWorks['pid'] -ne $Cad.pid -or
+        $solidWorks['revision'] -isnot [string] -or $solidWorks['revision'] -cne $Revision) {
         throw 'The published marker names the wrong SolidWorks PID or revision.'
     }
-    if ($null -ne $Status['openDocuments'] -and $Status['openDocuments'] -ne 0) {
+    $openDocuments = $Status['openDocuments']
+    if (!(Test-SavedPairJsonInteger $openDocuments)) { return $false }
+    if ($openDocuments -ne 0) {
         throw 'The attached private CAD inventory is nonempty.'
     }
-    return $null -ne $Status['openDocuments'] -and $null -eq $Status['activeDocument'] -and
-        $solidWorks['health'] -ceq 'ok' -and !$solidWorks['notResponding'] -and
-        !$solidWorks['dialog'] -and !$solidWorks['userDialog'] -and !$Status['running'] -and
-        !$Status['writeChange'] -and !$Status['pendingConfirmation']
+    foreach ($key in 'activeDocument','running','writeChange','pendingConfirmation') {
+        if (!$Status.Contains($key) -or $null -ne $Status[$key]) { return $false }
+    }
+    foreach ($key in 'dialog','userDialog') {
+        if (!$solidWorks.Contains($key) -or $null -ne $solidWorks[$key]) { return $false }
+    }
+    return $solidWorks['health'] -is [string] -and $solidWorks['health'] -ceq 'ok' -and
+        $solidWorks['notResponding'] -is [bool] -and !$solidWorks['notResponding']
 }
