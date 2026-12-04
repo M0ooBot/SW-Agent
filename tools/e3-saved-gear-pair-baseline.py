@@ -231,7 +231,7 @@ def desktop_proof(cad_window, cad_pid, evidence=None):
 
 
 def utc_ticks(value):
-    started = re.fullmatch(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,7}))?\+00:00", value or "")
+    started = re.fullmatch(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,7}))?\+00:00", value or "", flags=re.ASCII)
     require(started is not None, "The bridge did not report its exact SolidWorks start time.")
     elapsed = datetime.fromisoformat(started[1]).replace(tzinfo=timezone.utc) - datetime(1, 1, 1, tzinfo=timezone.utc)
     return (elapsed.days * 86400 + elapsed.seconds) * 10_000_000 + int((started[2] or "").ljust(7, "0"))

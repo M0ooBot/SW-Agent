@@ -24,7 +24,8 @@ class PopulatedBaselineTests(unittest.TestCase):
         verify(json.dumps(allowlist), cad_pid, cad_ticks)
 
         for start in ("2026-12-04T19:23:13.1985231+00:00",
-                      "2026-12-04T19:23:13.19852300+00:00", observed[:-6], 1, None):
+                      "2026-12-04T19:23:13.19852300+00:00",
+                      "2026-12-04T19:23:13.198523\u0660+00:00", observed[:-6], 1, None):
             with self.subTest(start=start), self.assertRaises((RuntimeError, ValueError)):
                 allowlist["allowedOnly"][0]["start"] = start
                 verify(json.dumps(allowlist), cad_pid, cad_ticks)
