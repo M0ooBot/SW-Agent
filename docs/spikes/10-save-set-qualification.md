@@ -12,7 +12,7 @@ The product calculated an ordinary 376.913 s allowance for each worker phase fro
 | Spur | `c_01M90360FX9SN0H5K9AF6NE3TJ` | 2 / 2 | 388,085 | `c76446260e53dfdfa65a450bb350fbdc4243541f71268674d5289c3728c529a7` |
 | Helical | `c_01M90373ARPTBEMJ6W88ST97S6` | 2 / 2 | 703,304 | `e49c0b0b62275d27a0cf063bc5b7c0d17283ef05a469d5643847419811568582` |
 
-All three files were saved and verified. The output listing matched their names and byte lengths. The checkpoint and reopened verification copies existed at the reported paths. Independent owner readbacks found the same three document references at their saved paths, clean in `Default`, with their original stamps. The health read found no sketch edit, rollback, rebuild requirement, or document problems. Teardown exited zero, recorded the private CAD slot empty before and after, and confirmed all owned processes were gone while the Windows input desktop stayed `Default`.
+All three files were saved and verified. The native part listing matched their names and byte lengths. The checkpoint and reopened verification copies existed at the reported paths. Independent owner readbacks found the same three document references at their saved paths, clean in `Default`, with their original stamps. The health read found no sketch edit, rollback, rebuild requirement, or document problems. Teardown exited zero, recorded the private CAD slot empty before and after, and confirmed all owned processes were gone while the Windows input desktop stayed `Default`.
 
 The rerun archive is `C:\SwAgentBuild\spec10-save-set-run-4369c35339d7\e3saveset44e686eac81d45`.
 
@@ -23,6 +23,30 @@ The rerun archive is `C:\SwAgentBuild\spec10-save-set-run-4369c35339d7\e3saveset
 | `save-proofs/save-set-owner-receipt.json` | `3ba2eb3f3a7134b158a7741b77dbaf61b5489bcaa78d321e8954d87850bfa1ab` |
 | `save-proofs/save-set-pending-plan.json` | `c5f1aea9b1139e6d127c4a50eeafdf89488398089442caa4b9409c5756bd5714` |
 | `results/j_01M9038QS6GS15G228HAMH4HCX.json` under the private data root | `4286e4985b57a8a2388b5a3999a12187aff8fc98aa730797c6455f43623dc7d6` |
+
+## Verified 2026 SP0 run
+
+The same sealed tools `4369c35` and product binaries `951dec1` ran `set_spline_parts` on a pinned private SolidWorks 2026 SP0 (`34.0.0`) generation. One armed tray review approved change `c_01M9045KAJ4HSD4EGTVCJBCG3F`. The pending plan, approval, durable ledger, and full owner receipt agree on plan SHA-256 `e342e60c1af64f80fb9159b37b84abe6fa4c78c3db6172f8890efc5ecba0a2f7`. The owner receipt exactly matches the full result linked by the abbreviated durable ledger. The three approved Exact content digests match the SP5 baseline and rerun and the corresponding SP0 checkpoint manifests.
+
+The product calculated an ordinary 165.189 s allowance for each worker phase from 8,449.2821 ms of originating capture. Preflight took 8.270 s (job `j_01M9045KB3ZKX34YTENWBDNDXT`) and act took 127.967 s (job `j_01M9045XAQFKV74GAA9VXYGGCJ`). Both finished within their allowance. The owner receipt reported `success` at `verified`, with three of three native saves verified.
+
+| Member | Verified originating change | Rebased curves, checkpoint / saved reopen | Native bytes | Recorded native SHA-256 |
+| --- | --- | --- | --- | --- |
+| Layout | `c_01M9043C27H05WTKKGRE2VDER4` | 0 / 0 | 58,350 | `51409ce2d299e3a4640bafe0124e638e186bbaf48c72941320e86cf33d506d24` |
+| Spur | `c_01M9043VC1DGD0G33S1RP06VB4` | 2 / 2 | 432,624 | `b92421ca4403c0e84bf7fb19c0e6ebd800a443160c32e5a49096e73f1f29f4fa` |
+| Helical | `c_01M9044JEVNDMMXTAV52NM9DME` | 2 / 2 | 697,782 | `1efc03dc178e3b40e7e64a63fa3eafb01a42e332aa77c5c6a1aa92b309004823` |
+
+The listing under `C:\SwAgentSpikes\e3saveseta06ee643090c45-output` matched the approved file names and recorded byte lengths. Each native digest agrees with the worker's native file evidence in the matched receipts. The checkpoint and reopened verification copies existed at their reported paths. Independent owner readbacks found the same three references and original stamps at the saved paths, clean in `Default`. Health reported no sketch edit, rollback, rebuild requirement, or document problems. Teardown exited zero, confirmed the private CAD slot was empty before and after, and recorded all owned processes gone with the input desktop still `Default`. The output directory also contained three hidden SolidWorks lock files. This run qualifies the three-part save set on SP0.
+
+The SP0 archive is `C:\SwAgentBuild\spec10-save-set-run-4369c35339d7\e3saveseta06ee643090c45`.
+
+| SP0 receipt | SHA-256 |
+| --- | --- |
+| `save-proofs/save-set-approval.json` | `7156989772c158ab475cc11d72007f1d5d3500a9e53995fda003abe0a70ce962` |
+| `save-proofs/save-set-durable.json` | `877b62fc5f8bfcccd4946996e42b4cb7e492f8c4150e280b3aef763286823086` |
+| `save-proofs/save-set-owner-receipt.json` | `fe726bc17f6f7506eb2c213a89943f8880ac0023e3a3ae83a89f9e7f123713d3` |
+| `save-proofs/save-set-pending-plan.json` | `cd80bf1becdc2bc42b0c1d1f26862a8bcf96ba542c2e9eef5b877b458ab2ba6a` |
+| `results/j_01M9045KAJ4HSD4EGTVCJBCG3F.json` under the private data root | `1fa1e0d4f5de109a6ad4c12f3205935519a9fa343e85171b276432c6d45957a3` |
 
 ## Initial 2024 SP5 run with ordinary compute budgets
 
