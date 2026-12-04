@@ -192,9 +192,11 @@ def validate_rebuild_study(journal, *, instance, revision, pid, ticks, qualifica
                     before = {raw_key(raw): raw_bits(raw) for raw in prior["rawRanges"]}
                     observed = [(raw_key(raw), raw_bits(raw, with_numbers=True)) for raw in row["rawRanges"]]
                     after = dict(observed)
+                    callbacks = durable_ranges.get(path, [])
+                    # Raw callbacks follow native traversal. Completed part rows sort the same keys.
                     require(not row.get("exactReadError") and row["document"] == prior["document"] and
                             row["configuration"] == prior["configuration"] and digest == row["exactContentSha256"].lower() and
-                            len(after) == len(observed) and observed == durable_ranges.get(path, []) and
+                            len(after) == len(observed) == len(callbacks) and after == dict(callbacks) and
                             tuple(after) == tuple(before) and row["rawRangeInventoryMatches"] is True and
                             (leaf(path) == "Layout.sldprt" or before),
                             "The paired raw range inventory or Exact record is incomplete.")
