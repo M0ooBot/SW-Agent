@@ -53,9 +53,13 @@ def use_visible_control_start(launcher):
         }""")
     launcher = replace_once(launcher,
         "        $start.Resume()",
-        r"""        if($ShowWindow -and ($proc.Path -cne $image -or
-           [SwAgent.Win32.Windows.PrivateDesktop]::InputName() -cne $before -or $desktop.Name -ceq $before)){
-            throw 'The visible launch did not bind the expected image and private desktop before resume.'
+        r"""        if($ShowWindow){
+            $live=[SwAgent.Win32.Processes.ProcessScan]::Read($proc.Id)
+            if($live.Pid -ne $proc.Id -or [string]$live.Start.UtcTicks -cne $ticks -or
+               ![string]::Equals($live.ExePath,$image,[StringComparison]::OrdinalIgnoreCase) -or $proc.HasExited -or
+               [SwAgent.Win32.Windows.PrivateDesktop]::InputName() -cne $before -or $desktop.Name -ceq $before){
+                throw 'The visible launch did not bind the expected process generation, image and private desktop before resume.'
+            }
         }
         $start.Resume()""")
     launcher = replace_once(launcher,
