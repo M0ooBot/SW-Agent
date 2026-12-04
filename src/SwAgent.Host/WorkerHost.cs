@@ -332,7 +332,7 @@ internal sealed class WorkerHost
             var state = _services.Connection.Describe();
             if (state.State != ConnectionState.NoSolidWorks)
                 Post(state);
-            Post(new ReadyMessage(_services.KitVersion, state.State, _services.WriteCapabilities));
+            Post(new ReadyMessage(_services.KitVersion, state.State, _services.WriteCapabilities) { SupportsJobClock = true });
             _ready = true;
 
             // A selection that came before ready (the start already ranked and bound by it) is checked
@@ -454,6 +454,10 @@ internal sealed class WorkerHost
                 case CancelMessage cancel:
                     CancelJob(cancel.JobId);
                     break;
+                case JobClockMessage clock:
+                    lock (_gate)
+                        _active?.Clock?.Apply(clock);
+                    break;
                 case HoldOffEndMessage release:
                     lock (_gate)
                     {
@@ -513,7 +517,10 @@ internal sealed class WorkerHost
             if (!selecting.IsCompleted)
                 _services.Log.Event("job.waitsForSelection", $"{run.JobId}: a selection is being applied first");
             var cancel = new CancellationTokenSource();
-            var job = new ActiveJob(run.JobId, cancel);
+            var clock = run.Deadlines.FollowBridgeClock
+                ? new BridgeJobClock(run.JobId, run.Deadlines.ComputeMs, _services.Time)
+                : null;
+            var job = new ActiveJob(run.JobId, cancel) { Clock = clock };
             _active = job;
             _heartbeat?.Start(run.JobId);
             job.Task = RunJobAsync(run, job, selecting);
@@ -621,6 +628,7 @@ internal sealed class WorkerHost
             ReplayRunning = ReplayRunning, // again on the STA: an attach queued ahead of the job may have started one
             TestJobsAllowed = _services.TestFeaturesAllowed,
             ReleaseInput = job.ReleaseInput.Token,
+            BridgeClock = job.Clock,
             AcknowledgeWriteBoundary = (identity, expected, next, cancel) =>
                 identity.JobId != run.JobId || _services.WorkerGeneration is not { } worker
                     ? Task.FromException(new InvalidOperationException("The active worker generation cannot acknowledge this change."))
@@ -1021,6 +1029,8 @@ internal sealed class WorkerHost
         public CancellationTokenSource Cancel { get; } = cancel;
 
         public CancellationTokenSource ReleaseInput { get; } = new();
+
+        public BridgeJobClock? Clock { get; init; }
 
         public Task? Task { get; set; }
     }

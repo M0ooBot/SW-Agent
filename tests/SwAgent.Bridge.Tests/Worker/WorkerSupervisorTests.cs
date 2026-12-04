@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text.Json;
 using Microsoft.Extensions.Time.Testing;
@@ -118,12 +119,17 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
         Assert.False(await supervisor.ReleaseInputAsync(job.Id, generation));
     }
 
-    [Fact]
-    public async Task Worker_death_clears_the_input_hold_and_the_old_notification_cannot_release_the_successor()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Worker_death_clears_the_input_hold_and_the_old_notification_cannot_release_the_successor(bool followBridgeClock)
     {
-        var supervisor = Start("--fake-attached", "4242");
+        var supervisor = followBridgeClock
+            ? Start("--fake-attached", "4242", "--fake-job-clock")
+            : Start("--fake-attached", "4242");
+        var deadlines = new JobDeadlines(30_000, 600_000) { FollowBridgeClock = followBridgeClock };
         await Ready();
-        var job = Submit("sw_query", JobKind.Query, """{"code":"holdoff"}""");
+        var job = Submit("sw_query", JobKind.Query, """{"code":"holdoff"}""", deadlines);
         await FakeWorkers.Until(() => supervisor.Snapshot().HoldOffDeadline is not null, Wait, "the input hold-off");
         var original = supervisor.Snapshot();
         var generation = original.WorkerGeneration!;
@@ -136,13 +142,85 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
         Assert.Null(supervisor.Snapshot().HoldOffDeadline);
         Assert.False(await supervisor.ReleaseInputAsync(job.Id, generation));
 
-        var successor = Submit("sw_query", JobKind.Query, """{"code":"holdoff"}""");
+        var successor = Submit("sw_query", JobKind.Query, """{"code":"holdoff"}""", deadlines);
         await FakeWorkers.Until(() => supervisor.Snapshot().HoldOffDeadline is not null, Wait, "the replacement hold-off");
         var replacementGeneration = supervisor.Snapshot().WorkerGeneration!;
         Assert.False(await supervisor.ReleaseInputAsync(job.Id, generation));
         Assert.False(await supervisor.ReleaseInputAsync(successor.Id, generation));
         Assert.True(await supervisor.ReleaseInputAsync(successor.Id, replacementGeneration));
         Assert.True((await Done(successor)).Result!.Ok);
+    }
+
+    [Fact]
+    public async Task The_clock_is_sent_after_run_and_late_dialog_grace_reaches_the_held_worker()
+    {
+        var clock = AheadClock();
+        var supervisor = Start(FakeWorkers.Options(true, "--fake-starts", StartsFile, "--fake-attached", "4242", "--fake-job-clock"), clock);
+        var snapshots = new ConcurrentQueue<string>();
+        supervisor.ProgressReceived += message =>
+        {
+            if (message.Line.StartsWith("fake clock ", StringComparison.Ordinal))
+                snapshots.Enqueue(message.Line);
+        };
+        await Ready();
+        var job = Submit("sw_query", JobKind.Query, """{"code":"holdoff"}""",
+            new JobDeadlines(60_000, 600_000) { FollowBridgeClock = true });
+        await FakeWorkers.Until(() => snapshots.TryPeek(out _) && supervisor.Snapshot().HoldOffDeadline is not null,
+            Wait, "the first clock frame received after run");
+        Assert.StartsWith("fake clock running 1 ", snapshots.First(), StringComparison.Ordinal);
+
+        supervisor.OnWatchdog(new WatchdogReport(Box(clock), false, clock.GetUtcNow(), 4242));
+        await FakeWorkers.Until(() => supervisor.HoldOf(job.Id).Held, Wait, "the held call");
+        supervisor.DeadlinePassed(job.Id, "the call ran past its deadline");
+        await FakeWorkers.Until(() => _log.Has("worker.killWaitsForDialog") &&
+            snapshots.Any(line => line.StartsWith("fake clock paused ", StringComparison.Ordinal) &&
+                                  line.EndsWith(" 30.000", StringComparison.Ordinal)), Wait, "the transmitted late pause");
+        Assert.Equal(Job.HoldGrace, supervisor.Snapshot().HoldOffPausedRemaining);
+
+        supervisor.OnWatchdog(new WatchdogReport(null, false, clock.GetUtcNow(), 4242));
+        await FakeWorkers.Until(() => snapshots.Any(line => line.StartsWith("fake clock running ", StringComparison.Ordinal) &&
+                                                           line.EndsWith(" 30.000", StringComparison.Ordinal)), Wait, "the transmitted grace");
+        var resumed = supervisor.Snapshot();
+        Assert.Equal(clock.GetUtcNow() + Job.HoldGrace, resumed.HoldOffDeadline);
+        Assert.Null(resumed.HoldOffPausedRemaining);
+        Assert.True(await supervisor.ReleaseInputAsync(job.Id, resumed.WorkerGeneration!));
+        Assert.True((await Done(job)).Result!.Ok);
+    }
+
+    [Fact]
+    public async Task Kill_disabled_deadline_does_not_renew_a_workers_hold_if_it_ignores_cancel()
+    {
+        var supervisor = StartKillOff("--fake-attached", "4242", "--fake-job-clock", "--fake-ignore-cancel");
+        var firstClock = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        supervisor.ProgressReceived += message =>
+        {
+            if (message.Line.StartsWith("fake clock running 1 ", StringComparison.Ordinal))
+                firstClock.TrySetResult();
+        };
+        await Ready();
+        var job = Submit("sw_query", JobKind.Query, """{"code":"holdoff"}""",
+            new JobDeadlines(60_000, 600_000) { FollowBridgeClock = true });
+        await firstClock.Task.WaitAsync(Wait, TestContext.Current.CancellationToken);
+        var generation = supervisor.Snapshot().WorkerGeneration;
+        supervisor.DeadlinePassed(job.Id, "the call ran past its deadline");
+
+        var result = (await Done(job)).Result!;
+        Assert.Equal("job continued after lease loss", result.ToJson()["value"]!.GetValue<string>());
+        Assert.Null(supervisor.Snapshot().HoldOffDeadline);
+        Assert.Equal(generation, supervisor.Snapshot().WorkerGeneration);
+    }
+
+    [Fact]
+    public async Task A_legacy_worker_receives_no_clock_opt_in_or_control_frame()
+    {
+        var supervisor = Start("--fake-attached", "4242");
+        await Ready();
+        var job = Submit("sw_query", JobKind.Query, """{"code":"holdoff"}""",
+            new JobDeadlines(60_000, 600_000) { FollowBridgeClock = true });
+        await FakeWorkers.Until(() => supervisor.Snapshot().HoldOffDeadline is not null, Wait, "legacy input hold-off");
+        Assert.True(await supervisor.ReleaseInputAsync(job.Id, supervisor.Snapshot().WorkerGeneration!));
+        var result = (await Done(job)).Result!;
+        Assert.Equal("job continued after release", result.ToJson()["value"]!.GetValue<string>());
     }
 
     [Fact]

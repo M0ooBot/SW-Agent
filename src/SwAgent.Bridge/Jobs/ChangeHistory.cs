@@ -454,6 +454,10 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
         return record with { QueueJobs = [.. jobs.Values] };
     }
 
+    internal JsonObject? ReadOwnedCaptures(JobId act) =>
+        resultsDirectory is null ? null :
+            CleanupTimingJournal.Read(resultsDirectory, act, out _)?["ownedCaptures"] as JsonObject;
+
     private ToolResult WithOwnedDocumentEvidence(ChangeRecord record, ToolResult report)
     {
         if (resultsDirectory is null || record.QueueJobs is null ||

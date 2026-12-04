@@ -18,6 +18,7 @@ namespace SwAgent.Core.Ipc;
 [JsonDerivedType(typeof(RecoveryMessage), "recovery")]
 [JsonDerivedType(typeof(RunMessage), "run")]
 [JsonDerivedType(typeof(CancelMessage), "cancel")]
+[JsonDerivedType(typeof(JobClockMessage), "job.clock")]
 [JsonDerivedType(typeof(HoldOffEndMessage), "holdoff.end")]
 [JsonDerivedType(typeof(HoldOffStateMessage), "holdoff.state")]
 [JsonDerivedType(typeof(PhaseMessage), "phase")]
@@ -54,6 +55,10 @@ public sealed record ReadyMessage(string KitVersion, ConnectionState State, IRea
     // Independent worker routes can be advertised together. Bound this low-volume handshake
     // to 4,096 capability characters before JSON encoding, well below the frame budget.
     private const int MaxWriteCapabilities = 64;
+
+    /// <summary>Whether this worker understands bridge job-clock control frames.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool SupportsJobClock { get; init; }
 
     /// <inheritdoc/>
     public override void Validate()
@@ -193,7 +198,28 @@ public sealed record RunMessage(
 /// <summary>A job's deadlines (SPEC/01 §5.3).</summary>
 /// <param name="ComputeMs">Compute time allowed, excluding document opens.</param>
 /// <param name="OpenMs">Time allowed per document open.</param>
-public sealed record JobDeadlines(int ComputeMs, int OpenMs);
+public sealed record JobDeadlines(int ComputeMs, int OpenMs)
+{
+    /// <summary>Use the bridge clock for cooperative budget checks and the input hold.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool FollowBridgeClock { get; init; }
+}
+
+/// <summary>Bridge → worker: an authoritative deadline and lease renewal for an opted-in job.</summary>
+public sealed record JobClockMessage(JobId JobId, long Revision, DateTimeOffset SampledAt,
+    DateTimeOffset EffectiveDeadline, bool Paused) : IpcMessage
+{
+    /// <summary>How long a worker may hold input without a fresh sample from the bridge.</summary>
+    public static readonly TimeSpan Lease = TimeSpan.FromSeconds(10);
+
+    /// <inheritdoc/>
+    public override void Validate()
+    {
+        Wire.Assigned(JobId, "job.clock");
+        Wire.Require(Revision > 0 && SampledAt != default && EffectiveDeadline != default,
+            "job.clock: a positive revision, sample time and deadline are required.");
+    }
+}
 
 /// <summary>Bridge → worker: set the job's cancellation token.</summary>
 /// <param name="JobId">The job.</param>

@@ -44,7 +44,7 @@ internal sealed partial class JobRunner
                             : AgentDocuments.Cleanup((ISldWorks)process.App, request,
                             Path.Combine(services.DataRoot.BackupsDir, request.ChangeId), () => hold.IsHolding, boundary,
                             CreateAgentCheckpointReader(process), cancel, finding => RecordCleanupFinding(findings, finding, journal),
-                            timing), services.ReleaseInput, cancel);
+                            timing), services.ReleaseInput, cancel, services.BridgeClock);
                 }, findings, cancel);
             }
 

@@ -139,8 +139,8 @@ internal sealed partial class JobRunner
                     new AgentWriteAct(request, instance, services.DataRoot, caller, hidden, state.Journal,
                         hold, boundary, Execute, findings.Add, cancel,
                         phase => services.Log.Event("assembly.checkpoint", $"{request.ChangeId}: {phase}"),
-                        captureJournal is null ? null : (site, ms) => captureJournal.Record(site, ms)).Run(),
-                services.ReleaseInput, cancel);
+                        captureJournal).Run(),
+                services.ReleaseInput, cancel, services.BridgeClock);
 
             JsonNode? Execute(IKitRuntime runtime, ModelDoc2? model, ScriptParams parameters)
             {

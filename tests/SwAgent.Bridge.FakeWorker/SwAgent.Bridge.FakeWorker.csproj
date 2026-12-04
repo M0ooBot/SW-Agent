@@ -16,5 +16,6 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\SwAgent.Core\SwAgent.Core.csproj" />
+    <Compile Include="..\..\src\SwAgent.Host\Jobs\BridgeJobClock.cs" Link="BridgeJobClock.cs" />
   </ItemGroup>
 </Project>

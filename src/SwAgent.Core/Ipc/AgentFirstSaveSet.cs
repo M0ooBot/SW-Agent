@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 using SwAgent.Core.Paths;
 
 namespace SwAgent.Core.Ipc;
@@ -10,7 +11,8 @@ public sealed record AgentFirstSaveSetTarget(string Target, string Destination, 
 
 /// <summary>Ordered first-save bindings and the approved output baseline.</summary>
 public sealed record AgentFirstSaveSetScope(string OutputFolder, WriteFileIdentity OutputIdentity,
-    WriteOutputEntry[] OutputTree, AgentFirstSaveSetTarget[] Targets)
+    WriteOutputEntry[] OutputTree, AgentFirstSaveSetTarget[] Targets,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? CaptureMilliseconds = null)
 {
     /// <summary>Temporal coverage of the output inventory and any native lock entry.</summary>
     public const string OutputObservation = "The output root is watched between native saves. " +

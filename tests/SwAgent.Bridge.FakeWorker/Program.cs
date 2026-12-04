@@ -6,6 +6,7 @@ using SwAgent.Core;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Jobs;
+using SwAgent.Host.Jobs;
 
 namespace SwAgent.FakeWorker;
 
@@ -128,10 +129,14 @@ internal static class Program
     private static TaskCompletionSource<WriteBoundaryAck>? _boundaryReply;
     private static string? _agentWriteMode;
     private static string? _agentBackups;
+    private static readonly Dictionary<string, (AgentDocumentArtifact Artifact, double Milliseconds)> BudgetArtifacts =
+        new(StringComparer.Ordinal);
     private static bool _qualifiedPartWrite;
     private static long _privateBytes;
     private static SelectionMessage _selection = SelectionMessage.None;
     private static bool _ignoreShutdown;
+    private static bool _supportsJobClock;
+    private static BridgeJobClock? _bridgeJobClock;
     private static bool _straySelectionResults;
     private static int _skipSelectionResult;
     private static int _selectionsSeen;
@@ -221,6 +226,7 @@ internal static class Program
                 case "--fake-verify-crash": _verifyCrash = true; break;
                 case "--fake-step-restore": _stepRestore = true; break;
                 case "--fake-step-recover": _stepRecovery = args[++i]; break;
+                case "--fake-job-clock": _supportsJobClock = true; break;
                 case "--fake-ignore-cancel": _ignoreCancel = true; break;
                 case "--fake-ignore-shutdown": ignoreShutdown = _ignoreShutdown = true; break;
                 case "--fake-exit-after-ready": exitAfterReady = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
@@ -352,6 +358,8 @@ internal static class Program
                     }
                     if (_agentWriteMode == "live-assembly-features")
                         capabilities.Add(AgentWritePlan.LiveAssemblyEdit);
+                    if (_agentWriteMode == "owned-budget")
+                        capabilities.Add(AgentWritePlan.FirstSaveSet);
                 }
                 capabilities.Add(WriteCapabilities.DocumentWriteInspection);
                 if (_livePartEdit)
@@ -369,7 +377,7 @@ internal static class Program
                 if (_firstSaveWrite)
                     capabilities.Add(FirstSaveWriteScope.Capability);
                 Send(new ReadyMessage("0.1.0", _attached is null ? ConnectionState.NoSolidWorks : ConnectionState.Attached,
-                    capabilities.Count == 0 ? null : capabilities));
+                    capabilities.Count == 0 ? null : capabilities) { SupportsJobClock = _supportsJobClock });
                 if (_attached is not null)
                 {
                     Send(new StatusMessage(1, DateTimeOffset.UtcNow, new ActiveDocumentInfo(@"C:\Work\part.SLDPRT", DocumentKind.Part, "Default"), _privateBytes));
@@ -470,10 +478,15 @@ internal static class Program
                         ApplySelection(selection);
                     break;
                 case RunMessage run:
+                    if (run.Deadlines.FollowBridgeClock && !_supportsJobClock)
+                        return 2;
                     var cancel = new CancellationTokenSource();
                     lock (Gate)
                     {
                         _job = (run.JobId, cancel);
+                        _bridgeJobClock = run.Deadlines.FollowBridgeClock
+                            ? new BridgeJobClock(run.JobId, run.Deadlines.ComputeMs, TimeProvider.System)
+                            : null;
                         _jobTask = Task.Run(() => RunJob(run, cancel.Token));
                     }
                     break;
@@ -483,6 +496,19 @@ internal static class Program
                         if (_job is { } job && job.Id == c.JobId && !_ignoreCancel)
                             job.Cancel.Cancel();
                     }
+                    break;
+                case JobClockMessage clock:
+                    if (!_supportsJobClock)
+                        return 2;
+                    lock (Gate)
+                    {
+                        if (_job is not { } job || job.Id != clock.JobId || _bridgeJobClock is not { } bridgeClock)
+                            break;
+                        bridgeClock.Apply(clock);
+                    }
+                    var remaining = clock.EffectiveDeadline - clock.SampledAt;
+                    Send(new ProgressMessage(clock.JobId, string.Create(CultureInfo.InvariantCulture,
+                        $"fake clock {(clock.Paused ? "paused" : "running")} {clock.Revision} {remaining.TotalSeconds:0.000}")));
                     break;
                 case HoldOffEndMessage release:
                     lock (Gate)
@@ -794,6 +820,8 @@ internal static class Program
                 return FakeVariantReceipt(run, StudyVariantRecoveryRequest.Parse(run.Payload).Approval);
             case AgentWriteRequest.Tool when _agentWriteMode is not null:
                 var agent = AgentWriteRequest.Parse(run.Payload);
+                if (_agentWriteMode == "owned-budget" && AgentFirstSaveSetScope.IsRequested(agent.Effect, agent.Params))
+                    return FakeBudgetSavePreflight(run, agent);
                 if (agent.ExpectedState is { } token && token != FakeStateToken)
                     return FakeStaleState(run, agent);
                 if (agent.ActiveConfiguration is { } expected && expected != "Default")
@@ -905,12 +933,20 @@ internal static class Program
                     return FakeAgentFileReceipt(run, agentAct, _agentWriteMode == "closed-wrong-manifest");
                 if (agentAct.Plan.Route == AgentWritePlan.CreatePart)
                     return FakeAgentCreatedReceipt(run, agentAct);
+                if (_agentWriteMode == "owned-budget" && agentAct.Plan.Route == AgentWritePlan.FirstSaveSet)
+                {
+                    using var receipt = BudgetJournal(run);
+                    return Value(run, new { stage = "verified", changeId = agentAct.ChangeId, planHash = agentAct.PlanHash,
+                        route = agentAct.Plan.Route, recoveryGuarantee = agentAct.Plan.RecoveryGuarantee });
+                }
                 return FakeAgentLiveReceipt(run, agentAct);
             case AgentDocumentTools.Describe or AgentDocumentTools.Checkpoint when _agentWriteMode == "document-stale":
                 return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed,
                     "The document reference is stale or unavailable on this worker."), JobTiming.Zero);
             case AgentDocumentTools.Checkpoint when _agentWriteMode == "checkpoint-wrong":
                 return Value(run, new { documentRef = "document:" + Guid.NewGuid().ToString("N"), checkpointId = "unknown" });
+            case AgentDocumentTools.CleanupPreflight when _agentWriteMode == "owned-budget":
+                return FakeBudgetCleanupPreflight(run);
             case AgentDocumentTools.CleanupPreflight when _agentWriteMode is "cleanup-wrong" or "assembly-cleanup-wrong":
                 var cleanupScope = AgentCleanupRequest.Parse(run.Payload);
                 var assemblyCleanup = _agentWriteMode == "assembly-cleanup-wrong";
@@ -920,7 +956,9 @@ internal static class Program
                     new AgentCleanupPlan(cleanupScope, new(cleanupScope.ArtifactRefs.Single(), cleanupScope.PriorChangeId, cleanupDocument),
                         AssemblyEditEvidence: assemblyCleanup ? new JsonObject() : null),
                     JsonSerializerOptions.Web) });
-            case AgentDocumentTools.CleanupAct when _agentWriteMode is "cleanup-wrong" or "assembly-cleanup-wrong":
+            case AgentDocumentTools.CleanupAct when _agentWriteMode is "cleanup-wrong" or "assembly-cleanup-wrong" or "owned-budget":
+            {
+                using var cleanupBudgetJournal = _agentWriteMode == "owned-budget" ? BudgetJournal(run) : null;
                 var cleanupAct = AgentCleanupActRequest.Parse(run.Payload);
                 var cleanupBoundary = new WriteBoundaryIdentity(run.JobId, cleanupAct.ChangeId, cleanupAct.OwnerSessionId,
                     cleanupAct.Plan.Instance, Guid.ParseExact(cleanupAct.Nonce, "N"), cleanupAct.PlanHash);
@@ -933,6 +971,7 @@ internal static class Program
                 return Value(run, new { stage = "verified", changeId = cleanupAct.ChangeId, planHash = cleanupAct.PlanHash,
                     route = cleanupAct.Plan.Route, recoveryGuarantee = cleanupAct.Plan.RecoveryGuarantee,
                     computeMs = run.Deadlines.ComputeMs, artifacts = Array.Empty<object>() });
+            }
             case WritePreflightRequest.Tool:
                 var scope = WritePreflightRequest.Parse(run.Payload);
                 if (scope.OutputFolder.EndsWith("output-slow", StringComparison.Ordinal))
@@ -1046,7 +1085,15 @@ internal static class Program
     private static ResultMessage FakeAgentCreatedReceipt(RunMessage run, AgentWriteActRequest act)
     {
         var document = new AgentDocumentState("document:" + Guid.NewGuid().ToString("N"), "", "Part1", "Default", true, 1, 1, true);
-        var artifact = "artifact:" + Guid.NewGuid().ToString("N");
+        var artifact = new AgentDocumentArtifact("artifact:" + Guid.NewGuid().ToString("N"), act.ChangeId, document);
+        if (_agentWriteMode == "owned-budget")
+        {
+            var milliseconds = 4_000d + 1_000 * BudgetArtifacts.Count;
+            BudgetArtifacts.Add(document.DocumentRef, (artifact, milliseconds));
+            using var capture = BudgetJournal(run);
+            capture.RecordOwnedCapture(artifact, 125);
+            capture.RecordOwnedCapture(artifact, milliseconds);
+        }
         return Value(run, new JsonObject
         {
             ["summary"] = "Created and verified an isolated untitled part.",
@@ -1055,7 +1102,7 @@ internal static class Program
                 : act.Plan.Request.Code.Length,
             ["document"] = JsonSerializer.SerializeToNode(document, JsonSerializerOptions.Web),
             ["artifacts"] = new JsonArray(JsonSerializer.SerializeToNode(
-                new AgentDocumentArtifact(artifact, act.ChangeId, document), JsonSerializerOptions.Web)),
+                artifact, JsonSerializerOptions.Web)),
             ["verification"] = new JsonObject { ["bystandersPreserved"] = true, ["noNativeSave"] = true },
             ["changeId"] = act.ChangeId,
             ["planHash"] = _agentWriteMode == "large-result-wrong" ? new string('0', 64) : act.PlanHash,
@@ -1065,6 +1112,45 @@ internal static class Program
             ["recoveryPolicy"] = act.Plan.Request.RecoveryPolicy,
             ["recoveryGuarantee"] = act.Plan.RecoveryGuarantee,
         });
+    }
+
+    private static CleanupTimingJournal BudgetJournal(RunMessage run) =>
+        new(new DataRoot(Path.GetDirectoryName(_agentBackups!)!).ResultsDir, run.JobId, run.Deadlines.ComputeMs);
+
+    private static ResultMessage FakeBudgetCleanupPreflight(RunMessage run)
+    {
+        using var receipt = BudgetJournal(run);
+        var request = AgentCleanupRequest.Parse(run.Payload);
+        var match = BudgetArtifacts.Values.SingleOrDefault(value =>
+            value.Artifact.ArtifactRef == request.ArtifactRefs.Single() && value.Artifact.ChangeId == request.PriorChangeId);
+        if (match.Artifact is null)
+            return ResultMessage.Failure(run.JobId,
+                new JobError(ErrorCode.PreflightFailed, "The current worker has no matching owned artifact."), JobTiming.Zero);
+        var plan = new AgentCleanupPlan(request, match.Artifact, CaptureMilliseconds: match.Milliseconds);
+        return Value(run, new { cleanupPlan = JsonSerializer.SerializeToNode(plan, JsonSerializerOptions.Web) });
+    }
+
+    private static ResultMessage FakeBudgetSavePreflight(RunMessage run, AgentWriteRequest request)
+    {
+        using var receipt = BudgetJournal(run);
+        var leaves = AgentFirstSaveSetScope.FileNames(request);
+        var folder = request.OutputFolder!;
+        var targets = new List<AgentFirstSaveSetTarget>();
+        var milliseconds = 0d;
+        foreach (var (target, leaf) in request.Targets.Zip(leaves))
+        {
+            if (!BudgetArtifacts.TryGetValue(target, out var capture))
+                return ResultMessage.Failure(run.JobId,
+                    new JobError(ErrorCode.PreflightFailed, "The current worker has no matching owned artifact."), JobTiming.Zero);
+            targets.Add(new(target, Path.Combine(folder, leaf), capture.Artifact.Document,
+                capture.Artifact.ArtifactRef, capture.Artifact.ChangeId));
+            milliseconds += capture.Milliseconds;
+        }
+
+        var scope = new AgentFirstSaveSetScope(folder, new(1, 2, 3), [], [.. targets], milliseconds);
+        var plan = new AgentWritePlan(request, AgentWritePlan.FirstSaveSet, _revision, true,
+            "manual-checked-copy", null, null, null, new JsonObject { ["saveSet"] = scope.ToJson() });
+        return Value(run, new { agentWritePlan = plan.ToJson() });
     }
 
     private static ResultMessage FakeAgentLiveReceipt(RunMessage run, AgentWriteActRequest act)
@@ -1390,7 +1476,24 @@ internal static class Program
         try
         {
             Send(new HoldOffStateMessage(run.JobId, "on", 20));
-            release.Task.WaitAsync(TimeSpan.FromSeconds(20), cancel).GetAwaiter().GetResult();
+            BridgeJobClock? clock;
+            lock (Gate)
+                clock = _bridgeJobClock;
+            if (clock is null)
+            {
+                release.Task.WaitAsync(TimeSpan.FromSeconds(20), cancel).GetAwaiter().GetResult();
+            }
+            else
+            {
+                while (!release.Task.Wait(TimeSpan.FromMilliseconds(50), cancel))
+                {
+                    if (clock.LeaseExpired)
+                    {
+                        Send(new HoldOffStateMessage(run.JobId, "off", 0, "bridgeClockLost"));
+                        return Value(run, "job continued after lease loss");
+                    }
+                }
+            }
             Send(new HoldOffStateMessage(run.JobId, "off", 10, "release-input"));
             return Value(run, "job continued after release");
         }

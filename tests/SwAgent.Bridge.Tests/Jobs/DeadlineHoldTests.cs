@@ -193,6 +193,53 @@ public sealed class DeadlineHoldTests : IDisposable
     }
 
     [Fact]
+    public void The_owned_clock_publishes_a_frozen_budget_then_resumes_from_the_adjusted_deadline()
+    {
+        var job = _scheduler.Submit(new JobRequest("s1", AgentDocumentTools.CleanupAct, JobKind.Tool,
+            NoArguments, CallerInfo.Windows, new JobDeadlines(10_000, 600_000) { FollowBridgeClock = true }, JobResultReader.Bridge));
+        Run(TimeSpan.FromSeconds(5));
+        Assert.False(_port.Clocks.Last().Paused);
+
+        _port.Hold = Held;
+        Run(TimeSpan.FromSeconds(0.25));
+        var paused = _port.Clocks.Last();
+        Assert.Equal(job.Id, paused.JobId);
+        Assert.True(paused.Paused);
+        var remaining = paused.EffectiveDeadline - paused.SampledAt;
+        Assert.Equal(TimeSpan.FromSeconds(4.75), remaining);
+        Run(TimeSpan.FromMinutes(2));
+        var stillPaused = _port.Clocks.Last();
+        Assert.Equal(remaining, stillPaused.EffectiveDeadline - stillPaused.SampledAt);
+
+        _port.Hold = HoldState.None;
+        Run(TimeSpan.FromSeconds(0.25));
+        var resumed = _port.Clocks.Last();
+        Assert.False(resumed.Paused);
+        Assert.True(resumed.Revision > stillPaused.Revision);
+        Assert.Equal(remaining, resumed.EffectiveDeadline - resumed.SampledAt);
+        Assert.Empty(_port.Deadlines);
+    }
+
+    [Fact]
+    public void The_owned_clock_publishes_grace_after_a_dialog_identified_past_the_deadline()
+    {
+        var job = _scheduler.Submit(new JobRequest("s1", AgentDocumentTools.CleanupAct, JobKind.Tool,
+            NoArguments, CallerInfo.Windows, new JobDeadlines(10_000, 600_000) { FollowBridgeClock = true }, JobResultReader.Bridge));
+        _port.Hold = Seen;
+        Run(TimeSpan.FromSeconds(11));
+        _port.Hold = Held;
+        Run(TimeSpan.FromSeconds(5));
+
+        _port.Hold = HoldState.None;
+        Run(TimeSpan.FromSeconds(0.25));
+        var resumed = _port.Clocks.Last();
+        Assert.False(resumed.Paused);
+        Assert.Equal(job.GraceUntil, resumed.EffectiveDeadline);
+        Assert.Equal(Job.HoldGrace, resumed.EffectiveDeadline - resumed.SampledAt);
+        Assert.Empty(_port.Deadlines);
+    }
+
+    [Fact]
     public void A_dialog_that_holds_no_call_suspends_nothing_after_the_three_second_wait_for_heartbeats()
     {
         var job = Submit();

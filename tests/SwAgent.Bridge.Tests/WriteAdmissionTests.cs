@@ -1150,10 +1150,9 @@ public sealed class WriteAdmissionTests
     }
 
     [Theory]
-    [InlineData(false, 30_000, 120_000)]
-    [InlineData(true, 600_000, 600_000)]
-    public void Measurement_deadlines_apply_only_to_owned_cleanup_and_save_set_preflight(
-        bool measure, int ownedPreflightMs, int ownedActMs)
+    [InlineData(false, 190_000)]
+    [InlineData(true, 600_000)]
+    public void Measurement_deadlines_apply_only_to_owned_cleanup_and_save_set(bool measure, int expectedOwnedBudget)
     {
         var instance = new InstanceRef(42, DateTimeOffset.UnixEpoch);
         var prior = "c_" + JobId.New().Value[2..];
@@ -1162,24 +1161,136 @@ public sealed class WriteAdmissionTests
             new(refs[0], prior, new("document", "", "Fixture", null, true, 1, 1, true)));
         var assemblyEdit = owned with { AssemblyEditEvidence = new JsonObject() };
 
-        Assert.Equal(new JobDeadlines(ownedPreflightMs, 600_000),
-            WriteAdmission.WritePreflightDeadlines(false, true, false, measure));
-        Assert.Equal(new JobDeadlines(ownedPreflightMs, 600_000),
-            WriteAdmission.WritePreflightDeadlines(false, false, true, measure));
-        Assert.Equal(new JobDeadlines(ownedActMs, 600_000),
-            WriteAdmission.WriteActDeadlines(owned, false, false, null, measure));
+        var ownedBudget = WriteAdmission.OwnedDocumentBudget([4_000d, 6_000d], measure);
+        Assert.Equal(expectedOwnedBudget, ownedBudget);
+        Assert.Equal(new JobDeadlines(ownedBudget, 600_000) { FollowBridgeClock = true },
+            WriteAdmission.WritePreflightDeadlines(false, ownedBudget));
+        Assert.Equal(new JobDeadlines(ownedBudget, 600_000) { FollowBridgeClock = true },
+            WriteAdmission.WriteActDeadlines(owned, false, false, null, ownedBudget));
+        Assert.Equal(new JobDeadlines(ownedBudget, 600_000) { FollowBridgeClock = true },
+            WriteAdmission.WriteActDeadlines(null, false, false, 1, ownedBudget));
         Assert.Equal(new JobDeadlines(30_000, 600_000),
-            WriteAdmission.WritePreflightDeadlines(false, false, false, measure));
+            WriteAdmission.WritePreflightDeadlines(false, null));
         Assert.Equal(new JobDeadlines(60_000, 600_000),
-            WriteAdmission.WritePreflightDeadlines(true, false, false, measure));
+            WriteAdmission.WritePreflightDeadlines(true, null));
         Assert.Equal(new JobDeadlines(120_000, 600_000),
-            WriteAdmission.WriteActDeadlines(null, true, false, null, measure));
+            WriteAdmission.WriteActDeadlines(null, true, false, null, null));
         Assert.Equal(new JobDeadlines(60_000, 600_000),
-            WriteAdmission.WriteActDeadlines(assemblyEdit, false, false, null, measure));
+            WriteAdmission.WriteActDeadlines(assemblyEdit, false, false, null, null));
         Assert.Equal(new JobDeadlines(60_000, 600_000),
-            WriteAdmission.WriteActDeadlines(null, false, true, null, measure));
+            WriteAdmission.WriteActDeadlines(null, false, true, null, null));
         Assert.Equal(new JobDeadlines(180_000, 600_000),
-            WriteAdmission.WriteActDeadlines(null, false, false, 3, measure));
+            WriteAdmission.WriteActDeadlines(null, false, false, 3, null));
+    }
+
+    [Fact]
+    public void Owned_budget_rounds_up_saturates_and_tolerates_legacy_capture_gaps()
+    {
+        Assert.Equal(30_000, WriteAdmission.OwnedDocumentBudget([0d], false));
+        Assert.Equal(30_017, WriteAdmission.OwnedDocumentBudget([1.05], false));
+        Assert.Equal(600_000, WriteAdmission.OwnedDocumentBudget([double.MaxValue, double.MaxValue], false));
+        Assert.Equal(120_000, WriteAdmission.OwnedDocumentBudget([null], false));
+        Assert.Equal(190_000, WriteAdmission.OwnedDocumentBudget([10_000d, null], false));
+        Assert.Equal(600_000, WriteAdmission.OwnedDocumentBudget([10_000d, null], false, firstSaveSet: true));
+    }
+
+    [Fact]
+    public void First_save_set_preflight_prices_exact_refs_and_tolerates_stale_title_aliases()
+    {
+        var costs = new Dictionary<string, double>
+        {
+            ["document:first"] = 3_000,
+            ["document:second"] = 4_000,
+            ["doc:Former Title"] = 100,
+        };
+        Assert.Equal(142_000, WriteAdmission.FirstSaveSetPreflightBudget(["document:first", "document:second"], costs, false));
+        Assert.Equal(600_000, WriteAdmission.FirstSaveSetPreflightBudget(["document:first", "doc:Former Title"], costs, false));
+        Assert.Equal(600_000, WriteAdmission.FirstSaveSetPreflightBudget(["doc:New Title"], costs, false));
+    }
+
+    [Fact]
+    public async Task Owned_routes_dispatch_generation_bound_capture_budgets()
+    {
+        var setup = AgentSetup("owned-budget");
+        await using var bridge = await Ready(setup with
+        {
+            WorkerArgs = [.. setup.WorkerArgs, "--fake-revision", "32.5.0"],
+            WriteApprovalPresenter = new FixedApproval(true),
+        });
+        await using var owner = await bridge.ConnectAsync();
+        await using var other = await bridge.ConnectAsync();
+
+        var first = await Create(owner);
+        var second = await Create(owner);
+        var folder = Path.Combine(bridge.DataRoot.Root, "save-set-output");
+        var save = new
+        {
+            code = "ctx.SetResult(1);",
+            purpose = "Test an owned first-save set.",
+            effects = "writes-new-files",
+            targets = new[] { first.Document.DocumentRef, second.Document.DocumentRef },
+            outputFolder = folder,
+            timeoutMinutes = 1,
+            writeContract = "agent-v1",
+            recoveryPolicy = "agent-managed",
+            @params = new { fileNames = new[] { "First.sldprt", "Second.sldprt" } },
+        };
+        var cleanup = new { changeId = first.ChangeId, artifactRefs = new[] { first.ArtifactRef } };
+
+        var saved = await Submit(owner, "sw_run_snippet", save);
+        Assert.Equal("verify_incomplete", Code(saved));
+        Assert.Equal(174_000, ComputeMs(saved, "preflight"));
+        Assert.Equal(174_000, ComputeMs(saved, "act"));
+        var approval = bridge.Host.Changes.Find(saved["changeId"]!.GetValue<string>())!.Approval!.Value;
+        Assert.Equal(9_000d, AgentFirstSaveSetScope.Read(AgentWriteActRequest.Parse(approval).Plan).CaptureMilliseconds);
+
+        // Cleanup permits another session to ask for approval and still uses the exact originating cost.
+        var closed = await Submit(other, "sw_cleanup_change", cleanup);
+        Assert.Equal("verify_incomplete", Code(closed));
+        Assert.Equal(94_000, ComputeMs(closed, "preflight"));
+        Assert.Equal(94_000, ComputeMs(closed, "act"));
+
+        // This caller cannot borrow the original session's first-save budget or approval.
+        var foreign = await Submit(other, "sw_run_snippet", save);
+        Assert.Equal(600_000, ComputeMs(foreign, "preflight"));
+        Assert.False(foreign["actDispatched"]!.GetValue<bool>());
+
+        var generation = bridge.Host.Supervisor.Snapshot().WorkerGeneration;
+        Assert.Null(await bridge.Host.Supervisor.RecycleAsync("Test old ownership evidence")
+            .WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
+        await FakeWorkers.Until(() => bridge.Host.Supervisor.Snapshot() is { Attached.Pid: 4242, State: BridgeState.Ready } state
+            && state.WorkerGeneration != generation, TimeSpan.FromSeconds(10), "a new worker on the same SolidWorks instance");
+
+        var staleCleanup = await Submit(owner, "sw_cleanup_change", cleanup);
+        Assert.Equal("preflight_failed", Code(staleCleanup));
+        Assert.Equal(120_000, ComputeMs(staleCleanup, "preflight"));
+        Assert.False(staleCleanup["actDispatched"]!.GetValue<bool>());
+        var staleSave = await Submit(owner, "sw_run_snippet", save);
+        Assert.Equal("preflight_failed", Code(staleSave));
+        Assert.Equal(600_000, ComputeMs(staleSave, "preflight"));
+        Assert.False(staleSave["actDispatched"]!.GetValue<bool>());
+
+        async Task<AgentDocumentArtifact> Create(BridgeUnderTest.Client client)
+        {
+            var created = await Submit(client, "sw_run_snippet", AgentCreate("ctx.SetResult(1);"));
+            Assert.Equal("success", created["outcome"]!.GetValue<string>());
+            return Assert.Single(created["artifacts"]!.AsArray())!.Deserialize<AgentDocumentArtifact>(JsonSerializerOptions.Web)!;
+        }
+
+        int ComputeMs(JsonObject report, string stage)
+        {
+            var job = Assert.Single(report["queueReceipt"]!["jobs"]!.AsArray(),
+                job => job!["changeStage"]!.GetValue<string>() == stage);
+            Assert.True(JobId.TryParse(job!["jobId"]!.GetValue<string>(), out var id));
+            return CleanupTimingJournal.Read(bridge.DataRoot.ResultsDir, id, out _)!
+                ["computeDeadlineMs"]!.GetValue<int>();
+        }
+
+        static async Task<JsonObject> Submit(BridgeUnderTest.Client client, string tool, object request)
+        {
+            var (result, _) = await client.CallAsync(tool, request);
+            return result["pending"] is null ? result : await PollFinal(client, result["id"]!.GetValue<string>());
+        }
     }
 
     [Theory]

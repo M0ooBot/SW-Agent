@@ -44,6 +44,14 @@ public sealed class CleanupTimingJournal : IDisposable
     public void RecordStart(int sequence, string callSite) =>
         Append(new JsonObject { ["sequence"] = sequence, ["startedCallSite"] = callSite });
 
+    /// <summary>Records the authoritative capture cost and identity installed in the worker's ownership registry.</summary>
+    public void RecordOwnedCapture(Ipc.AgentDocumentArtifact artifact, double milliseconds) =>
+        Append(new JsonObject
+        {
+            ["ownedCapture"] = JsonSerializer.SerializeToNode(artifact, Ipc.IpcJsonContext.Default.AgentDocumentArtifact),
+            ["captureMilliseconds"] = milliseconds,
+        });
+
     /// <summary>Appends an exact artifact reference after the worker has verified its native close.</summary>
     public void RecordVerifiedClose(string artifactRef) => Append(new JsonObject { ["verifiedClosedArtifactRef"] = artifactRef });
 
@@ -120,6 +128,7 @@ public sealed class CleanupTimingJournal : IDisposable
                 return null;
 
             var entries = new JsonArray();
+            var captures = new JsonObject();
             var active = new SortedDictionary<int, string>();
             var latestStart = 0;
             var verified = new HashSet<string>(StringComparer.Ordinal);
@@ -157,12 +166,22 @@ public sealed class CleanupTimingJournal : IDisposable
                     latestStart = sequence;
                     active.Add(sequence, started);
                 }
+                else if (count == 2 && row.TryGetProperty("ownedCapture", out var capture) && capture.ValueKind == JsonValueKind.Object &&
+                    ReadText(capture, "artifactRef") is { } capturedRef && Ipc.AgentCleanupRequest.ValidArtifactRefs([capturedRef]) &&
+                    ReadDuration(row, "captureMilliseconds", out var captureMs))
+                    captures[capturedRef] = new JsonObject
+                    {
+                        ["artifact"] = JsonNode.Parse(capture.GetRawText()),
+                        ["milliseconds"] = captureMs,
+                    };
                 else if (count == 1 && ReadText(row, "verifiedClosedArtifactRef") is { } reference &&
                     Ipc.AgentCleanupRequest.ValidArtifactRefs([reference]))
                     verified.Add(reference);
                 else
                     break;
             }
+            if (captures.Count > 0)
+                result["ownedCaptures"] = captures;
             if (active.Count > 0)
                 result["inProgress"] = new JsonArray([.. active.Values.Select(callSite => (JsonNode?)JsonValue.Create(callSite))]);
             verifiedClosedArtifacts = [.. verified];

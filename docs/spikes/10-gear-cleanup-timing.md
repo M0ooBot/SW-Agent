@@ -179,3 +179,33 @@ Run `python tools/e3-verify-gear-cleanup-timings.py RECEIPT.json` with the full 
 `sw_cleanup_change` receipt for a successful single-gear U3b.1 run. The checker verifies the retained
 and removed stages for that exact artifact, including the native curve traces when the checkpoint records
 the full-support fallback. Historical U3a receipts use the original evidence checks.
+
+## U3b.2 hang guard calibration
+
+Each preflight and act receives a separate compute allowance in milliseconds. The rule is
+`min(600_000, ceil(16 × sum of owned capture milliseconds + 30_000))`. An artifact's cost is the
+sum of the final installed ownership witness's `readContent` and `captureGeometry` durations. The
+earlier template witness and parent timing scopes overlap or describe different state. Queue time,
+operator approval, and journal writes are outside that cost. The bridge records the originating
+act's ownership capture journal and uses its current-generation index for preflight. The worker
+reports the sum for the resolved preflight scope. Cleanup includes retained candidates whose
+same-origin witness may be read again during the act. First-save sets take their allowance from the
+resolved owned members. Cleanup with missing lookup evidence allows at least 120 seconds and
+retains any larger measured allowance. First-save sets use the 600-second ceiling when evidence
+is missing, including a title alias before the worker resolves it to a current document. The
+bridge's lookup holds at most 2,048 recent captures in the attached worker generation. Ownership
+still requires the existing worker checks.
+
+Across all 36 U3a rows, the highest act-to-capture ratio from the final witness journal was 15.087
+for the SP0 edited ring. Its measured act was 45.638 s and the formula gives 78.401 s, the smallest
+act margin at 32.763 s. The longest SP5 act, the edited bevel at 150.115 s, gets 257.719 s. The
+formula gives 71.699–177.275 s on SP0 and 115.356–263.471 s on SP5. All measured preflights and acts
+fit. The ceiling is over twice the largest allowance in the sample and limits the wait after an
+expensive capture or large set. The Debug-only measurement switch still gives 600 seconds as a
+fixed collection allowance. Save-set coverage is qualified separately with `set_bevel_pair` and
+`set_assembly_only`.
+
+Study capture keeps its 120-second act deadline. Live assembly-edit cleanup keeps its 30-second
+preflight and 60-second act deadlines because its recovery scope comes from an assembly-edit
+receipt. Owned cleanup and save-set acts use the same input-hold notification with the countdown,
+Esc twice, Release input, and Stop now.

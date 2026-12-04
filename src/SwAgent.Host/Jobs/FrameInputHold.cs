@@ -6,7 +6,8 @@ using static SwAgent.Host.Jobs.FrameInputNative;
 namespace SwAgent.Host.Jobs;
 
 /// <summary>A bounded mouse shield and keyboard-only hook on their own Windows message thread.</summary>
-internal sealed partial class FrameInputHold(int pid, nint frame, TimeSpan duration, Action<int, string?> stateChanged) : IDisposable
+internal sealed partial class FrameInputHold(int pid, nint frame, TimeSpan duration, Action<int, string?> stateChanged,
+    BridgeJobClock? bridgeClock = null) : IDisposable
 {
     private const uint ReleaseMessage = WM_APP + 1;
     private static readonly TimeSpan TeardownTimeout = TimeSpan.FromSeconds(2);
@@ -27,7 +28,14 @@ internal sealed partial class FrameInputHold(int pid, nint frame, TimeSpan durat
     internal string? RemovalError { get; private set; }
     internal string? Failure { get; private set; }
     internal string Reason => Volatile.Read(ref _reason) ?? "unavailable";
-    internal bool IsHolding => _ready.Task.IsCompletedSuccessfully && Volatile.Read(ref _reason) is null;
+    internal bool IsHolding => _ready.Task.IsCompletedSuccessfully && Volatile.Read(ref _reason) is null &&
+        bridgeClock?.LeaseExpired != true;
+
+    // The bridge adjudicates deadline expiry, including a dialog on the deadline boundary.
+    // A disconnected or stalled bridge cannot keep the input controls installed indefinitely.
+    private string? ExpirationReason => bridgeClock is not null
+        ? (bridgeClock.LeaseExpired ? "bridgeClockLost" : null)
+        : (_clock.Elapsed >= duration ? "maxDuration" : null);
 
     internal void Start()
     {
@@ -59,7 +67,7 @@ internal sealed partial class FrameInputHold(int pid, nint frame, TimeSpan durat
     {
         lock (_releaseGate)
         {
-            if (!IsHolding || _clock.Elapsed >= duration)
+            if (!IsHolding || (bridgeClock is null && _clock.Elapsed >= duration))
                 throw new IOException("SolidWorks input was released before study capture publication.");
             publish();
         }
@@ -97,9 +105,10 @@ internal sealed partial class FrameInputHold(int pid, nint frame, TimeSpan durat
                 return;
 
             InstallControls();
-            var secondsLeft = (int)Math.Ceiling((duration - _clock.Elapsed).TotalSeconds);
-            if (secondsLeft <= 0)
-                Release("maxDuration");
+            var remaining = bridgeClock?.Remaining ?? duration - _clock.Elapsed;
+            var secondsLeft = (int)Math.Clamp(Math.Ceiling(remaining.TotalSeconds), 1, int.MaxValue);
+            if (ExpirationReason is { } expired)
+                Release(expired);
             if (Volatile.Read(ref _reason) is not null)
                 return;
             stateChanged(secondsLeft, null);
@@ -110,9 +119,9 @@ internal sealed partial class FrameInputHold(int pid, nint frame, TimeSpan durat
             {
                 if (Volatile.Read(ref _reason) is not null)
                     break;
-                if (_clock.Elapsed >= duration)
+                if (ExpirationReason is { } expiration)
                 {
-                    Release("maxDuration");
+                    Release(expiration);
                     break;
                 }
                 if (message.hwnd == 0 && message.message == WM_TIMER)
