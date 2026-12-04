@@ -220,3 +220,15 @@ Study capture keeps its 120-second act deadline. Live assembly-edit cleanup keep
 preflight and 60-second act deadlines because its recovery scope comes from an assembly-edit
 receipt. Owned cleanup and save-set acts use the same input-hold notification with the countdown,
 Esc twice, Release input, and Stop now.
+
+### Live checks of the calculated deadlines
+
+The Windows Debug build from `0c078b7` ran ordinary tray-approved cleanup with the measurement override disabled. Each preflight and act received the independently calculated budget. All three receipts verified closure, contained zero preflight and four act geometry comparisons, and ended the hold in the same worker generation.
+
+| Fixture (teeth) | Originating capture (s, rounded) | Budget per phase (s) | Preflight / act (s) | Cleanup change | Aggregate receipt SHA-256 |
+| --- | --- | --- | --- | --- | --- |
+| 2026 SP0, shifted spur (14) | 3.0299 | 78.478 | 3.088 / 17.103 | `c_01M8ZSRH1Z9PHH8T719XWS5N68` | `f97eab9e10c650d8616ff7d1528c849916ca6c6a05bc051a7ed6b835f359ddbc` |
+| 2024 SP5, shifted spur (14) | 8.1665 | 160.664 | 8.611 / 45.573 | `c_01M8ZSVDPKE8DJGEZGKJKC0F3B` | `d4ca884570f4454b65846315ab181cb68c293767e1b25edbdc52d07dd448d399` |
+| 2024 SP5, edited bevel (35) | 19.5684 | 343.095 | 21.471 / 161.628 | `c_01M8ZT1PZ6TAVJYKRN0RCGTJP7` | `5237e20bb1bb37264002507a2487375a97cfd275d60606dd9dba6e334e05a84c` |
+
+The SP5 bevel act took 41.628 s longer than the former 120 s allowance. Raw receipts and source/binary provenance are under `C:\SwAgentBuild\spec10-u3b2-live` in the per-case folders. The final nine-kind matrix and cooperative-stop cases are separate acceptance items.
