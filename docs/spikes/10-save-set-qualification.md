@@ -144,6 +144,7 @@ In each qualifying case, the tray approved the set before a Debug fixture change
 | Revision and case | Affected Part2 | Save-set change | Observed difference | Run | Direct and owner receipt SHA-256 |
 | --- | --- | --- | --- | --- | --- |
 | 2024 SP5, `set_refuse_dimension` | `document:f18417d71033439ea300ae8717a18a2c` | `c_01M908ZV4CGP32TH5RNH9GWK93` | Dimension at position 0 differed by 0.002. Stamp 106 → 108. | `e3saveset75a404e5387d42` | `db31ef8810d098c3f65a64e436e46d3be8c8358a3efb2ffbac6b2b323f36af14` |
+| 2026 SP0, `set_refuse_dimension` | `document:6fef0682c9b44d52b739966a9712a63c` | `c_01M90B50WYJ6HF70BWFZJ2Y962` | Dimension at position 0 differed by 0.002. Stamp 106 → 108. | `e3savesetc1c3dcbf542c41` | `b7af39584824197db22d14e4f0ee6a736dd785687257f97224d34eb05d818506` |
 | 2024 SP5, `set_refuse_relation` | `document:9c518ce079514e1dbdc5453c78d4e9a5` | `c_01M90A1QBQYFJ3XGXZT2EMT63A` | Horizontal relation suppression differed in `U2 Acceptance Relation`. Stamp 104 → 106. | `e3savesetdfef30aae2f94e` | `150de78cb97d21a8ec7c87ba6dafb757d14f8d9e4b7b784faebe2ece33427b5e` |
 | 2026 SP0, `set_refuse_relation` | `document:95eaccb14979425c916d840a0a570048` | `c_01M90A92KEQ0RYRNPPG2SG4302` | Horizontal relation suppression differed in `U2 Acceptance Relation`. Stamp 104 → 106. | `e3saveset1ddb9b0edd6443` | `8472dc5bf35f82f0a7cc64794b3814dfe3dd058e22a94d18cd2da2ccaa8634ec` |
 
@@ -152,10 +153,22 @@ For each qualifying run, separately approved exact-origin cleanups verified clos
 | Case | Part1 closed | Part2 retained | Part3 closed |
 | --- | --- | --- | --- |
 | SP5 dimension | `c_01M90911ZAK6YQ4FRQ8NR5Y7TW` | `c_01M9091FE46ADM06RRAZ1R2SNN` | `c_01M9091FSC2CTJT59SYRTAFV2X` |
+| SP0 dimension | `c_01M90B5HXM35313CYBZVP5BK0M` | `c_01M90B5RKW5DARXVPQBTBRKTWF` | `c_01M90B5RT76E05S7DZXTGSTZR3` |
 | SP5 relation | `c_01M90A2XQ1N4R3DHGHEZ5WJQNF` | `c_01M90A3AQN33TY41CJJXC3SW15` | `c_01M90A3B37528CMT1MMQADDWNT` |
 | SP0 relation | `c_01M90A9KEB3RG2R6MGA5B6ZB8V` | `c_01M90A9T3FWQFTDBYXYM0Y1EJF` | `c_01M90A9TASK5DEFK18MN3M33M6` |
 
-The first SP5 relation attempt, `e3savesete5e8170c721b42`, stopped before publication. In change `c_01M9097MY2XPWMYT8SJ5G3BJ24` the public receipt identified Part2 (`document:ee73a7d623574fefaa61e6e632ac92dc`) and reported that the checkpoint needed a rebuild. The runner failed its expected structural-difference assertion before follow-up cleanup. The direct and owner receipts share SHA-256 `494804375d9189ba61f94135e9baec17af11f1f3d9c60eac6e8d123709a439cf`. This attempt and the qualifying SP5 dimension run are under `C:\SwAgentBuild\spec10-save-set-run-22446acbd8d1`. The qualifying relation runs are under `C:\SwAgentBuild\spec10-save-set-run-ccadaa8a97b0`. The revised Debug fixture completes the relation edit, rebuilds, and verifies the horizontal relation is suppressed before allowing the prepass comparison to continue.
+The first SP5 relation attempt, `e3savesete5e8170c721b42`, stopped before publication. In change `c_01M9097MY2XPWMYT8SJ5G3BJ24` the public receipt identified Part2 (`document:ee73a7d623574fefaa61e6e632ac92dc`) and reported that the checkpoint needed a rebuild. The runner failed its expected structural-difference assertion before follow-up cleanup. The direct and owner receipts share SHA-256 `494804375d9189ba61f94135e9baec17af11f1f3d9c60eac6e8d123709a439cf`. This attempt and both qualifying dimension runs are under `C:\SwAgentBuild\spec10-save-set-run-22446acbd8d1`. The qualifying relation runs are under `C:\SwAgentBuild\spec10-save-set-run-ccadaa8a97b0`. The revised Debug fixture completes the relation edit, rebuilds, and verifies the horizontal relation is suppressed before allowing the prepass comparison to continue.
+
+## Approved prepass title substitution
+
+On both revisions, `set_refuse_substituted` used three independently identified, open, untitled native parts. The approved plan listed Part2 at the original reference and Part3 at a different reference. After approval, the Debug fixture changed the original title to `U2 Displaced Part2` and gave the existing Part3 the title `Part2`. The post-refusal inventory confirmed both titles under their respective original references, with stamps 104 and 144. This exercises title reuse by a different live document. The receipt specifically reports the approved member's title change under its original reference.
+
+| Revision | Approved save set | Original now titled `U2 Displaced Part2` | Replacement title `Part2`, previously `Part3` | Run | Direct and owner receipt SHA-256 |
+| --- | --- | --- | --- | --- | --- |
+| 2024 SP5 | `c_01M90BAP9QYETD2MY569GNPZ7M` | `document:c64ff7bea0d84ec791a06e2ef06da8c8` | `document:bc7a4440e5334bd397b90dc9d16062e0` | `e3savesetd3ab9722d38448` | `9d108705dd64bfe4fa2b3fd3d06eb6bd5f453165da7375da0f8d4c2bc4c772ce` |
+| 2026 SP0 | `c_01M90BK6CMQ82GTJNMX486TEQC` | `document:7869486c66194c249c4d917394875ee9` | `document:0b36b4c92f654b7cabbef075bbc21b38` | `e3saveseta68017c4605445` | `7a8128b8175b992b8ee79262e37fbd29e343d758820a4ed5bf64234c04f3c203` |
+
+Both frozen `22446ac` runs are archived under `C:\SwAgentBuild\spec10-save-set-run-22446acbd8d1`. The direct and owner receipts were byte-identical, and their plan hashes matched the pending plan, tray approval, durable progress, and terminal ledger. Both returned `set_refused` at `backup`, with `stoppedAt.stage: prepass` on the displaced original, `actDispatched: false`, and `requestedWriteCompleted: false`. All three rows were `not-saved` and both output directories were empty. Only unchanged Part1 was separately approved for cleanup and verified closed (`c_01M90BBTZEZN017Y1NNNCGZB4Y` on SP5 and `c_01M90BKQ6GCMN9K4BF5YMDNJ2A` on SP0). Independent readbacks then found both title-changed parts still open, dirty, and untitled. Both private cohorts tore down with exit zero and the input desktop still `Default`.
 
 ## Initial 2024 SP5 run with ordinary compute budgets
 
