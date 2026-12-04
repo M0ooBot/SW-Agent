@@ -18,8 +18,8 @@ def check(condition, message):
         raise RuntimeError(message)
 
 
-def read_pending(folder, worker, tool_name, pid):
-    limit = monotonic() + 30
+def read_pending(folder, worker, tool_name, pid, *, timeout=30):
+    limit = monotonic() + timeout
     while monotonic() < limit and not worker.done():
         pending = []
         for path in folder.glob("c_*.json"):

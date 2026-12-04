@@ -4,10 +4,14 @@ Run on Windows against a private, pinned Debug bridge from the same desktop.
 Uses the pinned Gear Generator M2 development bundle, with no shared install.
 """
 import argparse
+from base64 import b64encode
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, redirect_stdout
+from dataclasses import replace
 from datetime import datetime, timezone
+from hashlib import sha256
 import json
+from math import isclose
 import os
 from pathlib import Path
 import re
@@ -15,11 +19,123 @@ from runpy import run_path
 from secrets import token_hex
 from subprocess import run
 import sys
-from time import monotonic
+from time import monotonic, sleep
 
 TOOLS = Path(__file__).resolve().parent
 FIRST_SAVE = "first-native-save-set"
 SPLINE_REFUSAL = "includes a spline segment whose live geometry cannot be verified"
+ACT_REFUSALS = ("set_refuse_act", "set_refuse_dimension", "set_refuse_relation", "set_refuse_substituted")
+STOP_CASES = ("set_release_input", "set_worker_killed")
+REVIEW_CASES = ("set_preflight_decline", "set_preflight_expiry")
+PROOF_CASES = ("set_spline_parts", "set_symmetric_body", "set_bevel_pair", "set_partial_reported",
+               *ACT_REFUSALS, *STOP_CASES, *REVIEW_CASES)
+PREFLIGHT_CASES = ("set_refuse_two_bodies", "set_refuse_style_spline", "set_refuse_3d_spline")
+EQUATION_FIXTURE = """
+var doc = ctx.Document!;
+if (!doc.Extension.SelectByID2("Front Plane", "PLANE", 0, 0, 0, false, 0, null, 0))
+    throw new InvalidOperationException("The default part template has no Front Plane.");
+var manager = doc.SketchManager;
+manager.InsertSketch(true);
+var sketch = manager.ActiveSketch;
+if (sketch is null || manager.CreateEquationSpline2("0.01*t", "0.01*t*t", "", "0", "1", false,
+        0, 0, 0, true, true) is null)
+    throw new InvalidOperationException("Could not create the isolated fixture equation.");
+var feature = (Feature)sketch;
+feature.Name = "U2 Acceptance Equation";
+manager.InsertSketch(true);
+doc.ClearSelection2(true);
+ctx.SetResult(new { sketch = feature.Name });
+"""
+TWO_BODIES_FIXTURE = """
+var doc = ctx.Document!;
+if (!doc.Extension.SelectByID2("Front Plane", "PLANE", 0, 0, 0, false, 0, null, 0))
+    throw new InvalidOperationException("The default part template has no Front Plane.");
+var manager = doc.SketchManager;
+manager.InsertSketch(true);
+if (manager.CreateCircleByRadius(-.025, 0, 0, .005) is null ||
+    manager.CreateCircleByRadius(.025, 0, 0, .005) is null)
+    throw new InvalidOperationException("Could not draw the two disjoint circles.");
+manager.InsertSketch(true);
+if (!doc.Extension.SelectByID2("Sketch1", "SKETCH", 0, 0, 0, false, 0, null, 0) ||
+    doc.FeatureManager.FeatureExtrusion3(true, false, false, 0, 0, .01, 0,
+        false, false, false, false, 0, 0, false, false, false, false, true, true, true, 0, 0, false) is null)
+    throw new InvalidOperationException("Could not extrude the two disjoint circles.");
+doc.ClearSelection2(true);
+if (((PartDoc)doc).GetBodies2((int)swBodyType_e.swSolidBody, false) is not object[] { Length: 2 })
+    throw new InvalidOperationException("The fixture must have exactly two solid bodies.");
+"""
+DIMENSION_FIXTURE = """
+var doc = ctx.Document!;
+if (!doc.Extension.SelectByID2("Front Plane", "PLANE", 0, 0, 0, false, 0, null, 0))
+    throw new InvalidOperationException("The default part template has no Front Plane.");
+var manager = doc.SketchManager;
+manager.InsertSketch(true);
+var sketch = manager.ActiveSketch;
+if (sketch is null || manager.CreateCircleByRadius(0, 0, 0, .005) is null)
+    throw new InvalidOperationException("Could not draw the isolated fixture circle.");
+((Feature)sketch).Name = "U2 Acceptance Depth Sketch";
+manager.InsertSketch(true);
+if (!doc.Extension.SelectByID2("U2 Acceptance Depth Sketch", "SKETCH", 0, 0, 0, false, 0, null, 0))
+    throw new InvalidOperationException("Could not select the isolated fixture sketch.");
+var boss = doc.FeatureManager.FeatureExtrusion3(true, false, false, 0, 0, .01, 0,
+    false, false, false, false, 0, 0, false, false, false, false, true, true, true, 0, 0, false);
+if (boss is null)
+    throw new InvalidOperationException("Could not extrude the isolated fixture circle.");
+boss.Name = "U2 Acceptance Boss";
+doc.ClearSelection2(true);
+"""
+RELATION_FIXTURE = """
+var doc = ctx.Document!;
+if (!doc.Extension.SelectByID2("Front Plane", "PLANE", 0, 0, 0, false, 0, null, 0))
+    throw new InvalidOperationException("The default part template has no Front Plane.");
+var manager = doc.SketchManager;
+manager.InsertSketch(true);
+var sketch = manager.ActiveSketch;
+manager.AddToDB = true;
+SketchSegment? line;
+try { line = manager.CreateLine(.01, .015, 0, .035, .015, 0); }
+finally { manager.AddToDB = false; }
+if (sketch is null || line is null || !line.Select4(false, null))
+    throw new InvalidOperationException("Could not select the isolated fixture line.");
+doc.SketchAddConstraints("sgHORIZONTAL");
+if (sketch.RelationManager.GetRelations((int)swSketchRelationFilterType_e.swAll)
+    is not object[] { Length: 1 } relations || relations[0] is not SketchRelation { Suppressed: false })
+    throw new InvalidOperationException("The fixture must carry exactly one active relation.");
+((Feature)sketch).Name = "U2 Acceptance Relation";
+manager.InsertSketch(true);
+doc.ClearSelection2(true);
+"""
+STYLE_SPLINE_FIXTURE = """
+var doc = ctx.Document!;
+if (!doc.Extension.SelectByID2("Front Plane", "PLANE", 0, 0, 0, false, 0, null, 0))
+    throw new InvalidOperationException("The default part template has no Front Plane.");
+var manager = doc.SketchManager;
+manager.InsertSketch(true);
+var sketch = manager.ActiveSketch;
+// The SOLIDWORKS API's Get Style Spline Curve Type example appends this
+// sentinel triple to the planar control polygon to request a degree-7 B-spline.
+var points = new double[] { -.06, .005, 0, -.05, .018, 0, -.04, .009, 0,
+    -.025, .02, 0, -.005, -.01, 0, .015, -.004, 0, .027, .006, 0,
+    .04, .012, 0, .052, -.006, 0, .063, -.01, 0, -999999999, -999999999, -999999969 };
+if (sketch is null || sketch.Is3D() || manager.CreateSpline2(points, true) is not SketchSpline spline ||
+    !spline.IsStyleSpline)
+    throw new InvalidOperationException("Could not create the isolated 2D style spline.");
+((Feature)sketch).Name = "U2 Acceptance Style Spline";
+manager.InsertSketch(true);
+doc.ClearSelection2(true);
+"""
+SPLINE_3D_FIXTURE = """
+var doc = ctx.Document!;
+var manager = doc.SketchManager;
+manager.Insert3DSketch(true);
+var sketch = manager.ActiveSketch;
+var points = new double[] { 0, 0, 0, .01, .02, .03, .03, .01, .02, .04, .03, .01 };
+if (sketch is null || !sketch.Is3D() || manager.CreateSpline(points) is null)
+    throw new InvalidOperationException("Could not create the isolated 3D spline.");
+((Feature)sketch).Name = "U2 Acceptance 3D Spline";
+manager.Insert3DSketch(true);
+doc.ClearSelection2(true);
+"""
 
 
 def require(condition, message):
@@ -103,26 +219,307 @@ def compare_noncopy(value, expected_ref):
             "extraCurves": [after_ranges[key] for key in sorted(extra)], "endpointChanges": changed}
 
 
-def first_save(args, driver, client, app, status, folder, refs, names, expected_refusal):
+def assert_save_set_files(outcome, refs, paths, saved_count):
+    rows = outcome["files"]
+    require([row["previousDocumentRef"] for row in rows] == refs and
+            [row["destination"].casefold() for row in rows] == [str(path).casefold() for path in paths],
+            "The receipt did not account for every ordered fixture member.")
+    for index, (row, path) in enumerate(zip(rows, paths, strict=True)):
+        saved = index < saved_count
+        require(row["status"] == ("saved" if saved else "not-saved") and path.is_file() == saved,
+                f"The receipt and output disagree for {path}.")
+        if saved:
+            with path.open("rb") as stream:
+                digest = sha256(stream.read()).hexdigest()
+            require(row.get("verified") is True and row["nativeSha256"].lower() == digest and
+                    row["nativeFile"]["length"] == path.stat().st_size > 0 and
+                    type(row["rebasedCurves"]) is int and row["rebasedCurves"] >= 0 and row["timings"] and
+                    all(entry["milliseconds"] >= 0 and entry["callSite"] for entry in row["timings"]),
+                    f"The checked native artifact and timing receipt disagree for {path}.")
+    allowed = {name.casefold() for path in paths[:saved_count] for name in (path.name, "~$" + path.name)}
+    require(all(path.is_file() and path.name.casefold() in allowed for path in paths[0].parent.iterdir()),
+            "The output folder contains an unexpected entry.")
+
+
+def save_set_request(folder, refs, names):
     paths = [str(folder / leaf) for leaf in names]
     code = "\n".join(
         f"Kit.Docs.FirstSaveOwned({json.dumps(ref)}, SwPath.FromString({json.dumps(path)}));"
         for ref, path in zip(refs, paths, strict=True))
-    request = dict(purpose="U2 acceptance: save exact owned fixture parts", effects="writes-new-files",
-                   targets=refs, outputFolder=str(folder), params={"fileNames": names, "overwrite": False},
-                   writeContract="agent-v1", recoveryPolicy="agent-managed", code=code)
+    return dict(purpose="U2 acceptance: save exact owned fixture parts", effects="writes-new-files",
+                targets=refs, outputFolder=str(folder), params={"fileNames": names, "overwrite": False},
+                writeContract="agent-v1", recoveryPolicy="agent-managed", code=code)
+
+
+def read_origin_cleanup_proof(args, client, target, label):
+    origin = target["originatingChangeId"]
+    artifact = target["artifactRef"]
+    ref = target["document"]["documentRef"]
+    receipt = normalize_result(client("sw_change", id=origin, waitSeconds=0))
+    write(args.evidence / f"{label}-origin-receipt.json", receipt)
+    proofs = [row for row in receipt.get("findings", ()) if row.get("path") == artifact and
+              row.get("kind") in ("artifactCleanupProofRecorded", "artifactCleanupUnproven")]
+    originals = [row for row in receipt.get("artifacts", ()) if row.get("artifactRef") == artifact]
+    require(receipt.get("ok") and receipt["changeId"] == origin and len(originals) == 1 and
+            originals[0]["document"]["documentRef"] == ref and proofs and
+            proofs[-1]["kind"] == "artifactCleanupProofRecorded",
+            "The originating change did not prove ownership and record cleanup evidence for this exact artifact.")
+
+
+def check_mutation_cleanup(args, client, prepared, saved_count, changed_index=None, excluded=()):
+    pending_probe = run_path(str(TOOLS / "e2-dev-write-approval.py"))["read_pending"]
+    closed = []
+    for index, item in enumerate(prepared):
+        if index < saved_count or index in excluded:
+            continue
+        ref = item["document"]["documentRef"]
+        origin = item["originatingChangeId"]
+        artifact = item["artifactRef"]
+        read_origin_cleanup_proof(args, client, item, f"cleanup-{index + 1}")
+        operation = dict(changeId=origin, artifactRefs=[artifact], deadline=monotonic() + 110)
+        if index == changed_index:
+            result = normalize_result(client("sw_cleanup_change", **operation))
+            write(args.evidence / f"cleanup-{index + 1}-changed-retained.json", result)
+            terminal = read(args.data_root / "changes" / (result["changeId"] + ".json"))
+            detail = result.get("error", {}).get("message", "")
+            require(result.get("ok") is False and result.get("stage") == "preflight" and
+                    not result.get("actDispatched") and all(row["stage"] != "confirming" for row in terminal["stages"]) and
+                    (item["document"]["title"] in detail or ref in detail or artifact in detail) and
+                    any(text in detail.lower() for text in ("change notice", "reported a change", "live state changed", "mismatch", "differs")),
+                    "Ordinary cleanup did not refuse the changed fixture's proof at preflight.")
+            still_open = client("sw_describe_document", target=ref)
+            require(still_open.get("ok") and still_open["documentRef"] == ref and still_open["dirty"] and
+                    still_open["path"] == "", "The changed fixture was not retained as unsaved work.")
+            continue
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            worker = pool.submit(client, "sw_cleanup_change", **operation)
+            change = pending_probe(args.data_root / "changes", worker, "sw_cleanup_change", args.pid, timeout=90)
+            command = ["powershell.exe", "-NoProfile", "-NonInteractive", "-File", str(TOOLS / "approve-dev-write.ps1"),
+                       "-Instance", args.instance, "-SolidWorksProcessId", str(args.pid),
+                       "-SolidWorksStartTicks", str(args.ticks), "-ChangeId", change, "-Action", "Close",
+                       "-Destination", item["document"]["title"], "-DocumentKind", "part",
+                       "-PriorChangeId", origin, "-PriorProof", artifact, "-AsJson", "-AllowUnavailableInputDesktop"]
+            answer = run(command, capture_output=True, encoding="utf-8", timeout=40, check=True)
+            approved = json.loads(answer.stdout)
+            result = normalize_result(worker.result(timeout=120))
+        write(args.evidence / f"cleanup-{index + 1}-approval.json", approved)
+        write(args.evidence / f"cleanup-{index + 1}-receipt.json", result)
+        require(result.get("ok") and result.get("outcome") == "success" and result["changeId"] == change and
+                result["planHash"] == approved["planHash"] and
+                [row["artifactRef"] for row in result["artifacts"]] == [artifact],
+                "Approved cleanup did not close the unchanged owned artifact.")
+        closed.append(index)
+    return closed
+
+
+def reopened_boolean_proof(file):
+    prefix = "reopenedPart.geometry."
+    calls = {row["callSite"][len(prefix):] for row in file["timings"] if row["callSite"].startswith(prefix)}
+    return ({"storedMinusCurrent", "currentMinusStored"} <= calls and
+            bool({"storedIntersectCurrent", "storedIntersectCurrentWithTopology"} & calls))
+
+
+def read_member_inventory(client, refs, paths, saved_count, removed=()):
+    described = []
+    for index, target in enumerate(refs):
+        doc = normalize_result(client("sw_describe_document", target=target))
+        if index in removed:
+            require(doc.get("ok") is False, f"The closed fixture {target} still resolves.")
+            continue
+        require(doc.get("ok") and doc["documentRef"] == target and
+                doc["path"].casefold() == (paths[index].casefold() if index < saved_count else "") and
+                doc["dirty"] == (index >= saved_count), f"Unexpected live state for fixture {target}.")
+        described.append(doc)
+    inventory = normalize_result(client("sw_query", code="OpenDocuments()"))
+    require(inventory.get("ok"), "Could not read the complete disposable document inventory.")
+    expected = sorted((doc["title"], doc["path"].casefold(), doc["dirty"]) for doc in described)
+    actual = sorted((doc["Title"], (doc["Path"] or "").casefold(), doc["Dirty"]) for doc in inventory["value"])
+    require(actual == expected, "The live inventory differs from the exact remaining fixtures.")
+    return {"inventory": inventory, "documents": described}
+
+
+def assert_bevel_timings(outcome, terminal):
+    phases = outcome["artifactCaptureTimings"]
+    queues = {row["changeStage"]: row for row in terminal["queueJobs"]}
+    required = {"readBaselineContent", "captureBaselineGeometry", "captureCheckpoint",
+                "validateCheckpoint", "readValidationContent", "beforeSaveAs.readContent",
+                "saveAs", "verifyReopenedCopy", "reopenedPart.readReopenedContent", "afterSaveAs.readContent"}
+    for file in outcome["files"]:
+        observed = {row["callSite"] for row in file["timings"]}
+        require(required <= observed, f"Missing native proof timings for {file['destination']}: {required - observed}")
+    for phase in ("preflight", "act"):
+        journal = phases[phase]
+        budget = journal["computeDeadlineMs"]
+        require(type(budget) is int and budget > 0 and journal["entries"] and journal.get("complete") is True,
+                f"The worker did not record an actual {phase} compute deadline and timings.")
+        require(queues[phase]["jobId"] and queues[phase]["workerDispatched"] is True,
+                f"The ledger did not bind a dispatched {phase} worker job.")
+    for file in outcome["files"]:
+        ref = file["previousDocumentRef"]
+        prefix = ref + "."
+        expected = {"preflight": {"inspectPart", "readContent", "bodyCount", "captureGeometry"}, "act": required}
+        for phase, stages in expected.items():
+            calls = {entry["callSite"][len(prefix):] for entry in phases[phase]["entries"]
+                     if entry["callSite"].startswith(prefix)}
+            require(stages <= calls, f"The {phase} journal omitted {ref} timings for {stages - calls}.")
+    return {"queues": {name: queues[name] for name in ("preflight", "act")}, "timings": phases}
+
+
+def fixture_bridge_command(args, command):
+    public = run_path(str(TOOLS / "e3-live-service-proof.py"))
+    bridge_test = run_path(str(TOOLS / "e3-service-grants.py"))["test_command"]
+    sid = run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+               "[Security.Principal.WindowsIdentity]::GetCurrent().User.Value"],
+              capture_output=True, encoding="utf-8", timeout=15, check=True).stdout.strip()
+    require(re.fullmatch(r"S-1-[0-9-]+", sid), "Could not bind the private Debug bridge pipe to the Windows user.")
+    pipe = rf"\\.\pipe\SwAgent-{sid}-{args.instance}"
+    result = bridge_test(pipe, command, public)
+    require(result.get("ok"), "The exact private Debug bridge declined the fixture control.")
+    return result
+
+
+def decline_pending(args, change, approval, path):
+    action, destination = (b64encode(s.encode()).decode("ascii") for s in ("Save", path))
+    return fixture_bridge_command(args, f"decline-write {change} {approval['nonce']} {approval['planHash']} "
+                                   f"{action} {destination}")
+
+
+def control_save_set(args, change, entered, approved, proof_case):
+    until = monotonic() + 180
+    ledger_path = args.data_root / "changes" / (change + ".json")
+    while monotonic() < until:
+        ledger = read(ledger_path)
+        if ledger["stages"][-1]["stage"] == "done":
+            raise RuntimeError("The set completed before reaching the authorized stop point.")
+        jobs = [row["jobId"] for row in ledger.get("queueJobs", ()) if row["changeStage"] == "act"]
+        if entered.is_file() and len(jobs) == 1:
+            break
+        sleep(.05)
+    else:
+        raise TimeoutError("The approved act did not reach the between-members control point.")
+    command = ["powershell.exe", "-NoProfile", "-NonInteractive", "-File", str(TOOLS / "invoke-dev-owned-stop.ps1"),
+               "-Instance", args.instance, "-BridgePid", str(approved["bridgePid"]),
+               "-CadPid", str(args.pid), "-CadStartTicks", str(args.ticks), "-ChangeId", change,
+               "-ExpectedJobId", jobs[0], "-SaveSet"]
+    actions = ("Release",) if proof_case == "set_release_input" else ("Stop", "ForceNotification", "ConfirmForce")
+    original_worker = None
+    for action in actions:
+        result = run([*command, "-Action", action], capture_output=True, encoding="utf-8", timeout=35, check=True)
+        evidence = json.loads(result.stdout)
+        require(evidence["jobId"] == jobs[0] and evidence["changeId"] == change and evidence["action"] == action,
+                "The actual WPF control changed the approved job or action.")
+        worker = evidence["worker"]
+        require(type(worker["pid"]) is int and worker["pid"] > 0 and int(worker["startTicks"]) > 0 and
+                (original_worker is None or original_worker == worker), "The tray control switched worker generations.")
+        original_worker = worker
+        write(args.evidence / f"save-set-control-{action}.json", evidence)
+    return original_worker
+
+
+def sample_owned_fixture(args, client, status, ref):
+    result = normalize_result(client("test_job", what="phaseEFixture", timeoutSeconds=30,
+        args=dict(action="sampleOpen", pid=args.pid, started=status["solidWorks"]["started"], path=ref)))
+    require(result.get("ok"), "The disposable live geometry read failed.")
+    sample = result["value"]
+    doc = sample["document"]
+    require(doc["documentRef"] == ref and doc["dirty"] is True and doc["path"] == "" and
+            sample.get("solidCount") == 1 and sample.get("sheetCount") == 0 and
+            sample.get("volumeM3", 0) > 0 and len(sample.get("boundsM", ())) == 6,
+            "The disposable loss control did not retain its dirty, untitled solid geometry.")
+    return sample
+
+
+def retained_geometry_matches(before, after):
+    observed = ("solidCount", "sheetCount", "featureCount")
+    return (all(before[key] == after[key] for key in observed) and
+            isclose(before["volumeM3"], after["volumeM3"], rel_tol=1e-10, abs_tol=1e-18) and
+            all(isclose(a, b, rel_tol=1e-10, abs_tol=1e-10) for a, b in
+                zip(before["boundsM"], after["boundsM"], strict=True)))
+
+
+def replacement_worker_proof(args, bridge_pid, original):
+    result = run(["powershell.exe", "-NoProfile", "-NonInteractive", "-File", str(TOOLS / "save-set-process-proof.ps1"),
+                  "-Instance", args.instance, "-BridgePid", str(bridge_pid), "-OriginalWorkerPid", str(original["pid"]),
+                  "-OriginalWorkerStartTicks", str(original["startTicks"])],
+                 capture_output=True, encoding="utf-8", timeout=20, check=True)
+    proof = json.loads(result.stdout)
+    require(proof["bridge"]["pid"] == bridge_pid and proof["originalExited"] is True and
+            proof["original"] == {key: original[key] for key in ("pid", "startTicks")} and
+            int(proof["replacement"]["startTicks"]) > int(original["startTicks"]),
+            "The original worker exit and replacement generation did not verify.")
+    return proof
+
+
+def verify_lost_owner(args, client, app, folder, approved_status, target, absent_path, original_worker, original_geometry,
+                      approval_decision):
+    # The old worker's model tokens are obsolete. Require a healthy replacement attached to
+    # the same disposable CAD process before using the fresh live title to prove ownership loss.
+    until = monotonic() + 75
+    while monotonic() < until:
+        status = client("sw_status", deadline=monotonic() + 8)
+        if (status.get("state"), status.get("connection")) == ("ready", "attached"):
+            break
+        sleep(.25)
+    else:
+        raise TimeoutError("The replacement worker never attached for the ownership-loss readback.")
+    before = approved_status["solidWorks"]
+    after = status["solidWorks"]
+    require(all(before[key] == after[key] for key in ("pid", "started", "revision")) and status.get("pinned") is True and
+            status.get("health", {}).get("state") in ("ok", "warning") and not status.get("notResponding") and
+            not status.get("dialog") and not status.get("userDialog"), "The pinned private CAD generation changed or is unhealthy.")
+    require(status["writeCapabilities"]["workerGeneration"] != approved_status["writeCapabilities"]["workerGeneration"],
+            "The bridge did not change worker generation after force stop.")
+    process_proof = replacement_worker_proof(args, approval_decision["bridgePid"], original_worker)
+    write(args.evidence / "save-set-worker-process-proof.json", process_proof)
+    old = target["document"]
+    current = normalize_result(client("sw_describe_document", target="doc:" + old["title"]))
+    require(current.get("ok") and current["title"] == old["title"] and current["path"] == "" and
+            current["dirty"] and current["documentRef"] != old["documentRef"],
+            "The exact untitled fixture was not retained under the replacement worker.")
+    current_geometry = sample_owned_fixture(args, client, status, current["documentRef"])
+    write(args.evidence / "save-set-worker-geometry-after.json", current_geometry)
+    require(retained_geometry_matches(original_geometry, current_geometry),
+            "The retained fixture geometry changed across the worker loss.")
+    read_origin_cleanup_proof(args, client, target, "worker-loss-cleanup")
+    save = save_set_request(folder, [current["documentRef"]], [Path(absent_path).name])
+    save_refusal = normalize_result(client("sw_run_snippet", **save, requestKey=app["new_request_key"](),
+                                           deadline=monotonic() + 90))
+    cleanup_refusal = normalize_result(client("sw_cleanup_change", changeId=target["originatingChangeId"],
+                                              artifactRefs=[target["artifactRef"]], deadline=monotonic() + 90))
+    write(args.evidence / "save-set-worker-loss-readback.json",
+          {"retained": current, "firstSave": save_refusal, "cleanup": cleanup_refusal})
+    for result, expected in ((save_refusal, "not an open untitled artifact of this owner session"),
+                             (cleanup_refusal, "stale or ambiguous ownership evidence")):
+        record = read(args.data_root / "changes" / (result["changeId"] + ".json"))
+        require(result.get("ok") is False and result.get("stage") == "preflight" and
+                not result.get("actDispatched") and expected in result.get("error", {}).get("message", "") and
+                all(row["stage"] != "confirming" for row in record["stages"]),
+                "The replacement worker did not refuse the ordinary route on ownership grounds.")
+
+
+def first_save(args, driver, client, app, status, folder, refs, names, expected_refusal, proof_case=None):
+    paths = [str(folder / leaf) for leaf in names]
+    request = save_set_request(folder, refs, names)
     key = app["new_request_key"]()
+    if proof_case == "set_worker_killed":
+        status = client("sw_status")
+        require(status.get("pinned") is True and status["solidWorks"]["pid"] == args.pid and
+                status["health"]["state"] == "ok", "The worker-loss fixture requires an exact healthy pinned instance.")
+        origin_geometry = sample_owned_fixture(args, client, status, refs[2])
+        write(args.evidence / "save-set-worker-geometry-before.json", origin_geometry)
 
     def submit_and_settle():
         initial = driver.transport.submit_operation("runSnippet", request, request_key=key)
         driver.log("first-save", event="initial", receipt=app["receipt_of"](initial))
-        return driver.transport.settle(initial.job_id, wait_seconds=240) if initial.pending else initial
+        wait_seconds = 850 if proof_case == "set_preflight_expiry" else 260
+        return driver.transport.settle(initial.job_id, wait_seconds=wait_seconds) if initial.pending else initial
 
     pending_probe = run_path(str(TOOLS / "e2-dev-write-approval.py"))["read_pending"]
     root = Path(args.data_root)
     with ThreadPoolExecutor(max_workers=1) as pool:
         pending = pool.submit(submit_and_settle)
-        change = pending_probe(root / "changes", pending, "sw_run_snippet", status["solidWorks"]["pid"])
+        change = pending_probe(root / "changes", pending, "sw_run_snippet", status["solidWorks"]["pid"],
+                               timeout=90 if proof_case else 30)
         ledger = read(root / "changes" / (change + ".json"))
         approval = ledger["approval"]
         plan = approval["plan"]
@@ -131,22 +528,135 @@ def first_save(args, driver, client, app, status, folder, refs, names, expected_
                 [item["destination"].casefold() for item in prepared] == [path.casefold() for path in paths] and
                 [item["document"]["documentRef"] for item in prepared] == refs,
                 "The WPF plan did not bind all ordered fixture paths and document references.")
+        marker = entered = None
+        if proof_case:
+            require(all(item["partEvidence"]["bodyCount"] in (0, 1) and
+                        re.fullmatch(r"[0-9a-f]{64}", item["partEvidence"]["contentSha256"])
+                        for item in prepared), "Approval did not bind the ordered content hashes and body counts.")
+            write(args.evidence / "save-set-pending-plan.json", approval)
+            transient = root / "save-set-preflight" / change / "part-content.json"
+            require(transient.is_file(), "Pending review has no private preflight content.")
+            content = read(transient)
+            require(all(sha256(content[ref].encode("utf-8")).hexdigest() ==
+                        item["partEvidence"]["contentSha256"] for ref, item in zip(refs, prepared, strict=True)),
+                    "Stored preflight content did not match the plan's bound digests.")
+            if proof_case in (*ACT_REFUSALS, *STOP_CASES, "set_partial_reported"):
+                stage, changed_index = ("prepass", 1) if proof_case in ACT_REFUSALS else ("beforeSaveAs", 2)
+                mutation = {"set_refuse_dimension": "dimension", "set_refuse_relation": "relation",
+                            "set_refuse_substituted": "substitute", "set_release_input": "pause-release",
+                            "set_worker_killed": "pause-force"}.get(proof_case, "equation")
+                arm = root / "save-set-acceptance"
+                arm.mkdir(exist_ok=True)
+                marker = arm / (change + ".json")
+                entered = arm / (change + ".entered")
+                data = dict(mode=stage, mutation=mutation, planHash=approval["planHash"], nonce=approval["nonce"], pid=args.pid,
+                            started=status["solidWorks"]["started"], documentRef=refs[changed_index])
+                write(args.evidence / "save-set-mutation-arm.json", data)
+                write(marker, data)
         command = ["powershell.exe", "-NoProfile", "-NonInteractive", "-File", str(TOOLS / "approve-dev-write.ps1"),
                    "-Instance", args.instance, "-SolidWorksProcessId", str(status["solidWorks"]["pid"]),
                    "-SolidWorksStartTicks", str(args.ticks), "-ChangeId", change, "-Action", "Save",
                    "-Destination", paths[0], "-AsJson", "-AllowUnavailableInputDesktop"]
-        approved = run(command, capture_output=True, encoding="utf-8", timeout=40, check=True)
-        decision = json.loads(approved.stdout)
-        write(args.evidence / "save-set-approval.json", decision)
-        require(decision["planHash"] == approval["planHash"], "The confirmation changed the save-set plan.")
-        answer = pending.result(timeout=240)
+        try:
+            if proof_case in REVIEW_CASES:
+                if proof_case == "set_preflight_decline":
+                    write(args.evidence / "save-set-decline.json", decline_pending(args, change, approval, paths[0]))
+                answer = pending.result(timeout=780 if proof_case == "set_preflight_expiry" else 75)
+            else:
+                approved = run(command, capture_output=True, encoding="utf-8", timeout=40, check=True)
+                decision = json.loads(approved.stdout)
+                write(args.evidence / "save-set-approval.json", decision)
+                require(decision["planHash"] == approval["planHash"], "The confirmation changed the save-set plan.")
+                if proof_case in STOP_CASES:
+                    original_worker = control_save_set(args, change, entered, decision, proof_case)
+                answer = pending.result(timeout=260)
+            if marker:
+                require(not marker.exists(), "The guarded mutation point did not consume the approval-bound marker.")
+        finally:
+            if marker:
+                marker.unlink(missing_ok=True)
+                entered.unlink(missing_ok=True)
     outcome = normalize_result(client("sw_change", id=change, waitSeconds=0))
     terminal = read(root / "changes" / (change + ".json"))
     write(args.evidence / "save-set-owner-receipt.json", outcome)
     require(answer.change_id == change and sum(row["stage"] == "confirming" for row in terminal["stages"]) == 1,
             "The fixture did not report the approved change and one review.")
+    if proof_case in REVIEW_CASES:
+        ended = "was declined" if proof_case == "set_preflight_decline" else "confirmation expired"
+        require(outcome.get("ok") is False and not outcome.get("actDispatched") and
+                outcome.get("error", {}).get("code") == "not_confirmed" and
+                ended in outcome["error"]["message"] and not transient.parent.exists() and not any(folder.iterdir()),
+                "The unapproved review did not end with its exact reason, no output and no private preflight content.")
+        write(args.evidence / "save-set-inventory.json", read_member_inventory(client, refs, paths, 0))
+        return outcome
     require(outcome["planHash"] == approval["planHash"] and outcome.get("actDispatched") is True,
             "The terminal receipt could not be tied to the approved act.")
+    if proof_case:
+        require(not transient.exists(), "Terminal change retained temporary preflight content.")
+        if proof_case in ACT_REFUSALS:
+            require(outcome.get("error", {}).get("code") == "set_refused" and
+                    outcome.get("requestedWriteCompleted") is False,
+                    "The pre-pass edit did not return an explicit gate refusal.")
+        elif proof_case == "set_partial_reported":
+            require(outcome.get("outcome") == "partial" and outcome.get("requestedWriteCompleted") is False,
+                    "The post-prepass edit did not report partial completion.")
+        if proof_case in (*ACT_REFUSALS, "set_partial_reported"):
+            require(outcome.get("stoppedAt") == dict(documentRef=refs[changed_index], stage=stage),
+                    "The stopping receipt did not identify the expected member and stage.")
+            details = outcome.get("difference", "")
+            error_text = outcome.get("error", {}).get("message", "")
+            expected_member = f"Save-set member {refs[changed_index]} ('{prepared[changed_index]['document']['title']}')"
+            require(expected_member in error_text or expected_member in details,
+                    "The refusal did not name the exact changed member and title.")
+            diagnostic = {
+                "substitute": ("title",),
+                "dimension": ("dimensions", "value differs"),
+                "relation": ("U2 Acceptance Relation", "relation suppression"),
+                "equation": ("U2 Acceptance Equation", "equation text"),
+            }[mutation]
+            require(all(value in details for value in diagnostic),
+                    "The terminal receipt omitted the changed member detail.")
+        count = 0 if proof_case in ACT_REFUSALS else 2 if proof_case in (*STOP_CASES, "set_partial_reported") else len(refs)
+        assert_save_set_files(outcome, refs, list(map(Path, paths)), count)
+        if proof_case == "set_bevel_pair":
+            write(args.evidence / "bevel-deadline-proof.json", assert_bevel_timings(outcome, terminal))
+        if proof_case == "set_worker_killed":
+            lost = outcome["ownedArtifactReconciliation"]["ownershipProofLost"]
+            require(outcome.get("outcome") == "partial" and outcome.get("requestedWriteCompleted") is False and
+                    outcome.get("workerTerminated") is True and outcome.get("solidWorksExited") is not True and
+                    outcome.get("stoppedAt") == dict(documentRef=refs[2], stage="beforeSaveAs") and
+                    [(row["artifactRef"], row["changeId"]) for row in lost] ==
+                    [(prepared[2]["artifactRef"], prepared[2]["originatingChangeId"])],
+                    "The reconciled receipt did not report the exact partial set and lost unsaved owner.")
+            verify_lost_owner(args, client, app, folder, status, prepared[2], paths[2], original_worker, origin_geometry, decision)
+            assert_save_set_files(outcome, refs, list(map(Path, paths)), count)
+            return outcome
+        if proof_case == "set_release_input":
+            require(outcome.get("outcome") == "partial" and outcome.get("requestedWriteCompleted") is False and
+                    outcome.get("stoppedAt") == dict(documentRef=refs[2], stage="beforeSaveAs") and
+                    outcome.get("stopReason") == "input-released",
+                    "The receipt did not attest that real input release stopped the set between members.")
+        inventory = read_member_inventory(client, refs, paths, count)
+        write(args.evidence / "save-set-inventory.json", inventory)
+        if proof_case == "set_symmetric_body":
+            observed = reopened_boolean_proof(outcome["files"][0])
+            write(args.evidence / "symmetric-body-proof.json", {"reopenedBooleanProofObserved": observed})
+            require(observed, "The verified save did not observe a native Boolean fallback on the reopened destination.")
+        if count < len(refs):
+            if proof_case == "set_refuse_substituted":
+                original, decoy = inventory["documents"][1:]
+                require(original["title"] == "U2 Displaced " + prepared[1]["document"]["title"] and
+                        decoy["title"] == prepared[1]["document"]["title"],
+                        "The approved title did not resolve to the distinct disposable decoy.")
+            changed = changed_index if proof_case not in (*STOP_CASES, "set_refuse_substituted") else None
+            excluded = (1, 2) if proof_case == "set_refuse_substituted" else ()
+            removed = check_mutation_cleanup(args, client, prepared, count, changed, excluded)
+            require(removed == [index for index in range(count, len(refs)) if index != changed and index not in excluded],
+                    "The cleanup did not account for every unaffected unsaved member.")
+            write(args.evidence / "save-set-post-cleanup-inventory.json",
+                  read_member_inventory(client, refs, paths, count, removed))
+            assert_save_set_files(outcome, refs, list(map(Path, paths)), count)
+            return outcome
     rows = outcome["files"]
     require([row["previousDocumentRef"] for row in rows] == refs and
             [row["destination"].casefold() for row in rows] == [path.casefold() for path in paths],
@@ -194,6 +704,12 @@ def qualify(args):
             require(status.get("state") == "ready" and status.get("connection") == "attached" and
                     solidworks["pid"] == args.pid and revision == args.revision and ticks == args.ticks,
                     "The shim did not attach to the exact disposable revision, PID and generation.")
+            if args.mode in STOP_CASES:
+                fixture_bridge_command(args, f"pin {args.pid}@{args.ticks}")
+                status = client("sw_status")
+                require(status.get("pinned") is True and status["solidWorks"] == solidworks and
+                        status.get("health", {}).get("state") == "ok",
+                        "The actual private CAD pin and healthy attachment did not verify.")
             creation = status["writeCapabilities"]["isolatedPartCreation"]
             require(creation.get("batch") is True and "swInputDimValOnCreate" in creation.get("preferences", []),
                     "The installed bridge does not grant the gear worker's required scopes.")
@@ -234,6 +750,17 @@ def qualify(args):
                 job = pq["job_for"](pinned, app["new_request_key"]())
                 return driver.part(live_state, label, json.dumps(job, ensure_ascii=True))
 
+            def create_fixture(code, label):
+                receipt = normalize_result(client("sw_run_snippet", code=code,
+                    purpose=f"Create the disposable {label} fixture",
+                    effects="edits-open-document", newDocument="part",
+                    writeContract="agent-v1", recoveryPolicy="agent-managed",
+                    requestKey=app["new_request_key"](), deadline=monotonic() + 120))
+                write(args.evidence / f"{label}-creation.json", receipt)
+                require(receipt.get("ok") and receipt["document"]["path"] == "" and receipt["document"]["dirty"],
+                        f"The public creation route did not return the unsaved {label} fixture.")
+                return receipt["document"]["documentRef"]
+
             def diagnostic(label, ref):
                 path = fixture_folder / (label + ".sldprt")
                 wire = client("test_job", what="phaseEFixture", timeoutSeconds=150, deadline=monotonic() + 180,
@@ -269,6 +796,59 @@ def qualify(args):
                 refs = [layout(), gear("Spur", "spur_involute"), gear("Helical", "helical")]
                 names = ["Layout.sldprt", "Spur.sldprt", "Helical.sldprt"]
                 first_save(args, driver, client, app, status, fixture_folder, refs, names, expected_refusal=True)
+            elif args.mode in PROOF_CASES:
+                if args.mode == "set_spline_parts":
+                    refs = [layout(), gear("Spur", "spur_involute"), gear("Helical", "helical")]
+                    names = ["Layout.sldprt", "Spur.sldprt", "Helical.sldprt"]
+                elif args.mode == "set_symmetric_body":
+                    refs = [gear("Symmetric", "spur_involute")]
+                    names = ["Symmetric-25.sldprt"]
+                elif args.mode == "set_bevel_pair":
+                    nominal = pq["load_fixture"]("bevel").spec
+                    designs = [replace(nominal, teeth="20", mate_teeth="35"),
+                               replace(nominal, teeth="35", mate_teeth="20")]
+                    refs = [driver.part(live_state, f"Bevel {spec.teeth}",
+                                        app["parts"].part_build_job(spec, app["new_request_key"]()))
+                            for spec in designs]
+                    names = ["Bevel-20.sldprt", "Bevel-35.sldprt"]
+                elif args.mode in ACT_REFUSALS:
+                    code, label = {"set_refuse_act": (EQUATION_FIXTURE, "equation"),
+                                   "set_refuse_dimension": (DIMENSION_FIXTURE, "dimension"),
+                                   "set_refuse_relation": (RELATION_FIXTURE, "relation"),
+                                   "set_refuse_substituted": (EQUATION_FIXTURE, "substitution")}[args.mode]
+                    refs = [layout(), create_fixture(code, label), gear("Helical", "helical")]
+                    names = ["Layout.sldprt", "Changed.sldprt", "Helical.sldprt"]
+                elif args.mode in STOP_CASES:
+                    refs = [layout(), gear("Spur", "spur_involute"), create_fixture(DIMENSION_FIXTURE, "retained-solid")]
+                    names = ["Layout.sldprt", "Spur.sldprt", "Retained.sldprt"]
+                elif args.mode in REVIEW_CASES:
+                    refs = [layout()]
+                    names = ["Layout.sldprt"]
+                else:
+                    refs = [layout(), gear("Spur", "spur_involute"), create_fixture(EQUATION_FIXTURE, "equation")]
+                    names = ["Layout.sldprt", "Spur.sldprt", "Equation.sldprt"]
+                first_save(args, driver, client, app, status, fixture_folder, refs, names,
+                           expected_refusal=False, proof_case=args.mode)
+            elif args.mode in PREFLIGHT_CASES:
+                code, label, diagnostic = {
+                    "set_refuse_two_bodies": (TWO_BODIES_FIXTURE, "two-bodies",
+                                             ("exactly one visible solid", "found 2 solid")),
+                    "set_refuse_style_spline": (STYLE_SPLINE_FIXTURE, "style-spline",
+                                               ("U2 Acceptance Style Spline", "not an Equation Driven Curve")),
+                    "set_refuse_3d_spline": (SPLINE_3D_FIXTURE, "spline-3d",
+                                            ("U2 Acceptance 3D Spline", "3D spline")),
+                }[args.mode]
+                refs = [layout(), create_fixture(code, label)]
+                request = save_set_request(fixture_folder, refs, ["Layout.sldprt", "Rejected.sldprt"])
+                result = normalize_result(client("sw_run_snippet", **request, requestKey=app["new_request_key"](),
+                                                 deadline=monotonic() + 100))
+                write(args.evidence / "save-set-preflight-refusal.json", result)
+                ledger = read(args.data_root / "changes" / (result["changeId"] + ".json"))
+                message = result.get("error", {}).get("message", "")
+                require(result.get("ok") is False and result.get("stage") == "preflight" and
+                        not result.get("actDispatched") and all(row["stage"] != "confirming" for row in ledger["stages"]) and
+                        all(value in message for value in (refs[1], *diagnostic)) and not any(fixture_folder.iterdir()),
+                        "Preflight did not name the refused fixture before any review or output.")
             elif args.mode == "measure":
                 for label, fixture in (("Spur", "spur_involute"), ("Helical", "helical")):
                     diagnostic(label, gear(label, fixture))
@@ -292,7 +872,7 @@ def qualify(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mode", choices=("baseline", "measure", "assembly-inputs"), required=True)
+    parser.add_argument("--mode", choices=("baseline", "measure", "assembly-inputs", *PROOF_CASES, *PREFLIGHT_CASES), required=True)
     parser.add_argument("--app", type=Path, required=True, help="The private Windows app bin containing the production shim")
     parser.add_argument("--instance", required=True, help="An isolated e3saveset instance with fourteen hex digits")
     parser.add_argument("--data-root", type=Path, required=True)
