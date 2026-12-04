@@ -499,10 +499,10 @@ try {
                     ($failureReport['scratchAuthorityEscaped'] -isnot [bool] -or $failureReport['scratchAuthorityEscaped'])) {
                     $scratchOnlyAuthority = $false
                 }
-                if ($PopulatedAssembly -and $failureReport['preserveLiveForOperator'] -eq $true) {
+                if ($PopulatedAssembly -and $failureReport['preserveLiveForOperator'] -is [bool] -and $failureReport['preserveLiveForOperator']) {
                     $proof.runnerRequestedRetention = $true
                 }
-                if ($PopulatedAssembly -and $failureReport['rawRangeDriftObserved'] -eq $true) {
+                if ($PopulatedAssembly -and $failureReport['rawRangeDriftObserved'] -is [bool] -and $failureReport['rawRangeDriftObserved']) {
                     $proof.observedRawRangeDrift = $true
                 }
             } catch {
