@@ -1,4 +1,5 @@
 #if DEBUG
+using SwAgent.Core.Ipc;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Jobs;
 using Xunit;
@@ -9,6 +10,20 @@ public sealed class StyleAssemblyInventoryTests
 {
     private static readonly UiDocument Assembly = new(@"C:\Private\Style.sldasm", "Style", Guid.NewGuid());
     private static readonly UiDocument Part = new(@"C:\Private\Support.sldprt", "Support.sldprt", Guid.NewGuid());
+
+    [Fact]
+    public void ShowingOnlyTheSameCleanAssemblyPreservesTheReopenedFamily()
+    {
+        AgentDocumentState parent = new("document:parent", Assembly.Path, Assembly.Title, "Default", false, 104, 2, false);
+        AgentDocumentState child = new("document:child", Part.Path, Part.Title, "Default", false, 123, 1, false);
+        var shown = parent with { Visible = true };
+        Assert.True(AgentAcceptanceFixture.StylePresentationPreserved(parent, shown, child, child));
+        Assert.False(AgentAcceptanceFixture.StylePresentationPreserved(parent, parent, child, child));
+        Assert.False(AgentAcceptanceFixture.StylePresentationPreserved(parent, shown with { Dirty = true }, child, child));
+        Assert.False(AgentAcceptanceFixture.StylePresentationPreserved(parent, shown with { DocumentRef = "document:replacement" },
+            child, child));
+        Assert.False(AgentAcceptanceFixture.StylePresentationPreserved(parent, shown, child, child with { Visible = true }));
+    }
 
     [Fact]
     public void SameSlotsMatchRegardlessOfEnumerationOrder()
