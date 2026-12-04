@@ -621,7 +621,8 @@ internal sealed record LivePartStructure(string[] Features, string[] Sketches)
         public double End => BitConverter.Int64BitsToDouble(EndBits);
     }
 
-    internal static (string Content, FixtureRawRange[] Ranges) MeasureFixtureRanges(Func<string> capture)
+    internal static (string Content, FixtureRawRange[] Ranges) MeasureFixtureRanges(Func<string> capture,
+        Action<FixtureRawRange[]>? retainObservedRanges = null)
     {
         if (_fixtureRanges is not null)
             throw new InvalidOperationException("A fixture is already measuring curve ranges on this worker STA.");
@@ -636,7 +637,11 @@ internal sealed record LivePartStructure(string[] Features, string[] Sketches)
                 .ThenBy(row => row.SegmentId0).ThenBy(row => row.SegmentId1).ThenBy(row => row.Range, StringComparer.Ordinal);
             return (content, [.. distinct]);
         }
-        finally { _fixtureRanges = null; }
+        finally
+        {
+            _fixtureRanges = null;
+            retainObservedRanges?.Invoke([.. ranges.Distinct()]);
+        }
     }
 #endif
 

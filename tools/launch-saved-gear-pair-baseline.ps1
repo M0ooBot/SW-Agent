@@ -6,7 +6,8 @@ param(
     [Parameter(Mandatory)][string]$DebugSmokeBin,
     [Parameter(Mandatory)][string]$PythonExe,
     [switch]$ProbeOnly,
-    [switch]$SeededAssembly
+    [switch]$SeededAssembly,
+    [switch]$PopulatedAssembly
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -128,7 +129,11 @@ foreach ($leaf in 'SwAgent.Bridge.exe','SwAgent.Shim.exe','SwAgent.Win32.dll','S
     Require (Test-Path -LiteralPath (Join-Path $package $leaf) -PathType Leaf) "Missing Debug Smoke package file $leaf."
 }
 
-$prefix = if ($SeededAssembly) { 'e3seededassembly' } else { 'e3savedpair' }
+Require (!($SeededAssembly -and $PopulatedAssembly)) 'Select one seeded assembly cohort.'
+$seededCohort = $SeededAssembly -or $PopulatedAssembly
+$prefix = if ($PopulatedAssembly) { 'e3populatedassembly' }
+    elseif ($SeededAssembly) { 'e3seededassembly' }
+    else { 'e3savedpair' }
 $instance = $prefix + [guid]::NewGuid().ToString('N').Substring(0,14)
 $case = Join-Path (Canonical 'C:\SwAgentSpikes') $instance
 $bin = Join-Path $case 'bin'
@@ -173,10 +178,10 @@ $knownEmpty = $false
 $scratchOnlyAuthority = $false
 $runnerReport = Join-Path $evidence 'baseline.json'
 $proof = [ordered]@{
-    passed=$false; instance=$instance; revision=$Revision; seededAssembly=$SeededAssembly.IsPresent; fileVersion=$av.version; cadImageSha256=(Hash $target)
+    passed=$false; instance=$instance; revision=$Revision; seededAssembly=$SeededAssembly.IsPresent; populatedAssembly=$PopulatedAssembly.IsPresent; fileVersion=$av.version; cadImageSha256=(Hash $target)
     pythonSha256=(Hash $python); launcherSha256=(Hash $PSCommandPath); inputBefore=$inputBefore; runnerCliExit=$cliExit
     inputAfter=$null; desktop=$desktop.StartupName; cadSlotEmptyBefore=$true; cadSlotEmptyAfter=$false
-    ownedProcessesGone=$false; cad=$null; bridge=$null; runner=$null; probe=$null; probeOnly=$ProbeOnly.IsPresent
+    observedRawRangeDrift=$false; ownedProcessesGone=$false; cad=$null; bridge=$null; runner=$null; probe=$null; probeOnly=$ProbeOnly.IsPresent
     bridgeArgv=$null; runnerArgv=$null; runnerExit=$null; runnerFailure=$null
     processProofBeforeVerified=$null; processProofAfterVerified=$null; runnerMayOpenNativeDocuments=$false
     failure=$null; uncertainInventory=$false; initialEmptyVerified=$false; preserveForOperator=$false; teardownErrors=@()
@@ -313,10 +318,12 @@ try {
         $scratchEscaped = $result.Contains('scratchAuthorityEscaped') -and
             ($result['scratchAuthorityEscaped'] -isnot [bool] -or $result['scratchAuthorityEscaped'])
         if ($scratchEscaped) { $scratchOnlyAuthority = $false }
+        $proof.observedRawRangeDrift = $PopulatedAssembly -and $result['preserveLiveForOperator'] -is [bool] -and
+            $result['preserveLiveForOperator']
         if ($result['failure'] -is [string]) { $proof.runnerFailure = $result['failure'] }
         $proof.processProofBeforeVerified = Test-RunnerGeneration $result['processProofBefore'] $proof.cad $proof.bridge $desktop.Name $inputBefore
         $endGeneration = Test-RunnerGeneration $result['processProofAfter'] $proof.cad $proof.bridge $desktop.Name $inputBefore
-        if ($SeededAssembly) {
+        if ($seededCohort) {
             $proof.processProofBeforeVerified = Test-SeededRunnerGeneration $result['processProofBefore'] $proof $desktop.Name $inputBefore
             $endGeneration = Test-SeededRunnerGeneration $result['processProofAfter'] $proof $desktop.Name $inputBefore
         }
@@ -328,7 +335,7 @@ try {
             $result['revision'] -is [string] -and $result['revision'] -ceq $Revision -and
             $proof.processProofBeforeVerified -eq $true -and $proof.processProofAfterVerified -eq $true -and
             (Test-RunnerContinuity $result['processProofBefore'] $result['processProofAfter'])
-        if ($SeededAssembly -and $generationsVerified) {
+        if ($seededCohort -and $generationsVerified) {
             $generationsVerified = Test-SeededRunnerContinuity $result['processProofBefore'] $result['processProofAfter']
             $frame = $result['processProofAfter']['cadWindow']
             $nativeWindow = @($desktop.Windows() | Where-Object {
@@ -337,7 +344,7 @@ try {
             $generationsVerified = $generationsVerified -and $nativeWindow.Count -eq 1
         }
         $inventoryAfter = $result['inventoryAfter']
-        $knownEmpty = !$scratchEscaped -and $generationsVerified -and
+        $knownEmpty = !$scratchEscaped -and !$proof.observedRawRangeDrift -and $generationsVerified -and
             $inventoryAfter -is [System.Collections.IDictionary] -and
             $inventoryAfter['ok'] -is [bool] -and $inventoryAfter['ok'] -and
             $inventoryAfter['value'] -is [array] -and $inventoryAfter['value'].Count -eq 0
@@ -347,8 +354,10 @@ try {
         }
         Require (!$result.Contains('scratchAuthorityEscaped')) 'The runner did not verify scratch-only authority.'
         Require $generationsVerified 'The runner evidence did not verify both generations and desktops.'
-        if ($SeededAssembly) {
-            foreach ($phase in 'processProofBeforeStage','processProofBeforeEditCombined','processProofBeforeEditPinion','processProofBeforeEditWheel') {
+        if ($seededCohort) {
+            $editPhases = if ($PopulatedAssembly) { @('processProofBeforeEditPopulated') }
+                else { @('processProofBeforeEditCombined','processProofBeforeEditPinion','processProofBeforeEditWheel') }
+            foreach ($phase in @('processProofBeforeStage') + $editPhases) {
                 Require ((Test-SeededRunnerGeneration $result[$phase] $proof $desktop.Name $inputBefore) -and
                     (Test-SeededRunnerContinuity $result['processProofBefore'] $result[$phase])) "The runner evidence did not verify $phase."
             }
@@ -378,14 +387,19 @@ try {
             }
         }
         $proof.uncertainInventory = !$knownEmpty -and $null -ne $cad
-        $proof.preserveForOperator = $proof.uncertainInventory -and !$scratchOnlyAuthority -and !$cad.HasExited
+        $proof.preserveForOperator = $proof.uncertainInventory -and
+            (!$scratchOnlyAuthority -or $proof.observedRawRangeDrift) -and !$cad.HasExited
         if ($proof.preserveForOperator) {
             try {
                 Write-Proof
             } catch {
                 $proof.teardownErrors += $_.Exception.Message
             }
-            Write-Warning "The CAD inventory is outside verified scratch-only authority. Keep this launcher console open while the operator inspects or closes the documented private CAD process. Closing the console releases its kill-on-close job."
+            if ($proof.observedRawRangeDrift) {
+                Write-Warning 'Native raw range drift was observed. The private CAD remains live for operator review of baseline.json and the retained scratch files.'
+            } else {
+                Write-Warning "The CAD inventory is outside verified scratch-only authority. Keep this launcher console open while the operator inspects or closes the documented private CAD process. Closing the console releases its kill-on-close job."
+            }
             while (!$cad.WaitForExit(1000)) {}
         }
     } finally {

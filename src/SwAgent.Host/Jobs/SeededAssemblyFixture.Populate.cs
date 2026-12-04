@@ -1,0 +1,436 @@
+#if DEBUG
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using SolidWorks.Interop.sldworks;
+using SolidWorks.Interop.swconst;
+using SwAgent.Host.Documents;
+using SwAgent.Win32.Files;
+
+namespace SwAgent.Host.Jobs;
+
+internal sealed partial class SeededAssemblyFixture
+{
+    internal const string PreparePopulatedAction = "preparePopulatedSeededAssembly";
+    private const string PopulatedLeaf = "Populated.sldasm";
+    private Dictionary<string, PartContent>? _populatedParts;
+    private sealed record PartContent(string Exact, LivePartStructure.FixtureRawRange[] Ranges);
+    private sealed class RawRangeDriftException(string message) : IOException(message);
+
+    private JsonObject? Populate(ISldWorks app, Func<bool> holding, CancellationToken cancel)
+    {
+        var output = _scratch!;
+        var blank = _copies[0];
+        var children = _copies.Skip(1).ToArray();
+        var destination = Path.Combine(output.Path, PopulatedLeaf);
+        var measurements = new JsonObject();
+        var nativeErrors = new JsonObject();
+        var receipt = new JsonObject
+        {
+            ["destination"] = destination,
+            ["partMeasurements"] = measurements,
+            ["nativeStageErrors"] = nativeErrors,
+        };
+        _population = receipt;
+        var stage = "verify blank and inputs";
+        try
+        {
+            RequireActive();
+            foreach (var copy in _copies)
+                RequireUnchanged(app, copy, cancel);
+            using var reads = new AssemblyReads();
+            var parent = reads.Keep(app.GetOpenDocumentByName(blank.Path) as ModelDoc2) ??
+                throw new IOException("The verified scratch blank is no longer open.");
+            if (_ui.Identify(parent) != blank.Live!.Document)
+                throw new IOException("The scratch blank changed native identity.");
+
+            using var backupDirectory = output.CreateChild("population-backup");
+            var backupPath = Path.Combine(backupDirectory.Path, Path.GetFileName(blank.Path));
+            _seeds[0].File.CopyBackup(backupPath);
+            using var backup = backupDirectory.OpenForBackup(Path.GetFileName(backupPath));
+            var backupState = backup.State;
+            if (_copies.Any(copy => copy.Fingerprint.Identity == backupState.Identity) ||
+                _seeds.Any(seed => seed.File.State.Identity == backupState.Identity) ||
+                backupState.Sha256 != blank.Fingerprint.Sha256 || backupState.Length != blank.Fingerprint.Length)
+                throw new IOException("The populated fixture blank backup was not physically independent and byte identical.");
+            receipt["blankBackup"] = JsonSerializer.SerializeToNode(new { path = backupPath, state = backupState }, JsonSerializerOptions.Web);
+            // Keep the exact blank and child files pinned throughout native placement and SaveAs.
+            _observer = FileWriteObservation.Arm(_copies.Select(copy => copy.Path), cancel);
+            _observer.CaptureBaseline(cancel);
+            var baseline = Capture("beforePlacement");
+            var childPaths = children.Select(copy => copy.Path).ToArray();
+            stage = "place checked U2 fixture occurrences";
+            var placed = AgentAcceptanceFixture.PlaceU2Assembly(app, parent, blank.Path, childPaths, RequireActive,
+                (boundary, nativeError) =>
+                {
+                    stage = boundary;
+                    if (nativeError is not null)
+                        nativeErrors[boundary] = nativeError.Message;
+                    Capture(boundary, baseline, RequirePlacementDiagnosticAuthority, verifyHealth: nativeError is null);
+                    if (nativeError is null)
+                        RequireActive();
+                    stage = "place checked U2 fixture occurrences";
+                }, cancel);
+            VerifyResolvedGraph(parent, placed);
+
+            stage = "save populated assembly to an absent sibling";
+            RequireActive();
+            if (!Paths.Equals(WritePreflight.ResolveDeclaredPath(destination, "Populated scratch destination"), destination) ||
+                output.Find(PopulatedLeaf) is not null)
+                throw new IOException("The fresh populated scratch destination already exists or is redirected.");
+            var extension = reads.Keep(parent.Extension);
+            var errors = 0;
+            var warnings = 0;
+            backupDirectory.RequireCurrent();
+            if (backup.ReadCurrentState() != backupState || backupDirectory.Find(Path.GetFileName(backupPath)) != backupState.Identity)
+                throw new IOException("The independent blank backup changed before saving the populated fixture.");
+            RequireActive();
+            if (output.Find(PopulatedLeaf) is not null)
+                throw new IOException("The populated scratch destination stopped being absent.");
+            var workingDirectory = app.GetCurrentWorkingDirectory();
+            var saved = false;
+            Exception? saveError = null;
+            try
+            {
+                try
+                {
+                    saved = extension.SaveAs3(destination, (int)swSaveAsVersion_e.swSaveAsCurrentVersion,
+                        (int)swSaveAsOptions_e.swSaveAsOptions_Silent, null, null, ref errors, ref warnings);
+                }
+                catch (System.Runtime.InteropServices.COMException error) { saveError = error; }
+                receipt["save"] = new JsonObject { ["returned"] = saved, ["errors"] = errors, ["warnings"] = warnings };
+                if (saveError is not null)
+                    receipt["save"]!["nativeError"] = saveError.Message;
+                Capture("afterSave", baseline, RequireAfterSaveAuthority, verifyHealth: false);
+            }
+            finally { AgentAssemblyCreate.RestoreWorkingDirectory(app, workingDirectory); }
+            if (saveError is not null)
+                throw new IOException("The populated native save raised an error.", saveError);
+            if (!saved || errors != 0 || warnings != 0 || !Paths.Equals(parent.GetPathName(), destination) ||
+                !Paths.Equals(WritePreflight.ResolveDeclaredPath(destination, "Saved populated scratch assembly"), destination))
+                throw new IOException("SolidWorks did not cleanly save the populated assembly at its exact scratch destination.");
+            RequireHold(holding, cancel);
+            var state = Sample(parent);
+            if (state.Document.Identity != blank.Live.Document.Identity || !state.Visible || state.ReadOnly ||
+                state.Configuration != blank.Live.Configuration)
+                throw new IOException("The populated save changed the parent’s native identity or configuration.");
+            var fingerprint = FileFingerprint.Read(destination);
+            if (_copies.Any(copy => copy.Fingerprint.Identity == fingerprint.Identity) ||
+                _seeds.Any(seed => seed.File.State.Identity == fingerprint.Identity) ||
+                fingerprint.Sha256 == blank.Fingerprint.Sha256)
+                throw new IOException("The populated save did not produce independent, changed assembly bytes.");
+            var pin = output.PinAgainstReplacement(PopulatedLeaf, out var identity);
+            _retainedBlank = blank;
+            _copies[0] = new Copy(destination, fingerprint, pin) { Live = state };
+            if (fingerprint.Identity != identity)
+                throw new IOException("The populated scratch destination changed before it could be pinned.");
+            RequireActive();
+            _publishedObserver = FileWriteObservation.Arm([destination], cancel);
+            _publishedObserver.CaptureBaseline(cancel);
+            var afterSave = AgentAcceptanceFixture.ReadPopulatedU2Assembly(parent, childPaths, cancel);
+            RequireSameAssembly(placed, afterSave);
+
+            stage = "verify stored and searched references with parent closed";
+            RequireActive();
+            try { app.QuitDoc(destination); }
+            catch (System.Runtime.InteropServices.COMException error) { nativeErrors["afterCloseBeforeReopen"] = error.Message; throw; }
+            finally { Capture("afterCloseBeforeReopen", baseline, RequireAfterReopenAuthority, verifyHealth: false); }
+            _copies[0].Live = null;
+            RequireInventory(app, Loaded());
+            receipt["closedDependencies"] = ReadPopulatedDependencies(app, destination, childPaths, holding, cancel);
+            RequireFiles();
+
+            stage = "strictly reopen and read saved assembly";
+            OpenCopy(app, 0, holding, cancel, (openErrors, openWarnings, nativeError) =>
+            {
+                receipt["reopen"] = new JsonObject { ["errors"] = openErrors, ["warnings"] = openWarnings };
+                if (nativeError is not null)
+                    receipt["reopen"]!["nativeError"] = nativeError.Message;
+                Capture("afterReopen", baseline, RequireAfterReopenAuthority, verifyHealth: false);
+            });
+            var reopened = reads.Keep(app.GetOpenDocumentByName(destination) as ModelDoc2) ??
+                throw new IOException("The saved populated scratch parent did not reopen.");
+            var persisted = AgentAcceptanceFixture.ReadPopulatedU2Assembly(reopened, childPaths, cancel);
+            VerifyResolvedGraph(reopened, persisted);
+            RequireSameAssembly(afterSave, persisted);
+            _parentFingerprint = persisted.Fingerprint();
+            receipt["occurrences"] = JsonSerializer.SerializeToNode(persisted.Components, JsonSerializerOptions.Web);
+            receipt["mates"] = JsonSerializer.SerializeToNode(persisted.Mates, JsonSerializerOptions.Web);
+            receipt["retainedBlank"] = JsonSerializer.SerializeToNode(new { blank.Path, blank.Fingerprint }, JsonSerializerOptions.Web);
+            receipt["cleanReopenVerified"] = true;
+
+            stage = "sample per-source strict read results";
+            var refusals = new JsonObject();
+            receipt["strictPartReads"] = refusals;
+            foreach (var child in children)
+            {
+                RequireActive();
+                var part = reads.Keep(app.GetOpenDocumentByName(child.Path) as ModelDoc2) ??
+                    throw new IOException("The protected fixture source is no longer open.");
+                try
+                {
+                    _ = AgentDocuments.ReadCheckpointContent(part, child.Live!.Configuration, cancel);
+                    refusals[child.Path] = new JsonObject { ["verified"] = true };
+                }
+                catch (IOException error) when (error.Message.Contains("includes a spline segment whose live geometry cannot be verified",
+                           StringComparison.Ordinal))
+                {
+                    refusals[child.Path] = new JsonObject { ["verified"] = false, ["error"] = error.Message };
+                }
+            }
+
+            RequireActive();
+            _populatedParts = Capture("beforePublicEdit", baseline);
+            var writes = _observer.Verify(cancel).Concat(_publishedObserver.Verify(cancel)).ToArray();
+            if (writes.Length != 0)
+                throw new IOException("The original scratch write observation found changes: " +
+                    JsonSerializer.Serialize(writes, JsonSerializerOptions.Web));
+            return null;
+        }
+        catch (Exception error) when (error is IOException or InvalidOperationException or
+            System.Runtime.InteropServices.COMException or System.ComponentModel.Win32Exception)
+        {
+            receipt["failedStage"] = stage;
+            receipt["error"] = error.Message;
+            return new JsonObject
+            {
+                ["verified"] = false,
+                ["preserveLiveForOperator"] = measurements.Any(boundary =>
+                    boundary.Value is JsonObject rows && HasObservedRawDrift(rows)),
+                ["population"] = receipt.DeepClone(),
+            };
+        }
+
+        void RequireActive()
+        {
+            RequireHold(holding, cancel);
+            RequireFiles();
+            RequireInventory(app, Loaded());
+            if (_ui.Active(app) != _copies[0].Live!.Document)
+                throw new IOException("Scratch authority escaped: The exact scratch parent is no longer active.");
+            RequireHold(holding, cancel);
+        }
+
+        void RequirePlacementDiagnosticAuthority() => RequireDiagnosticInventory(app, holding,
+            candidate => candidate == blank.Live!.Document, cancel);
+
+        void RequireAfterSaveAuthority() => RequireDiagnosticInventory(app, holding, candidate =>
+            candidate.Identity == blank.Live!.Document.Identity &&
+            (Paths.Equals(candidate.Path, blank.Path) || Paths.Equals(candidate.Path, destination)), cancel);
+
+        void RequireAfterReopenAuthority()
+        {
+            using var reads = new AssemblyReads();
+            RequireHold(holding, cancel);
+            RequireFiles();
+            var reopened = reads.Keep(app.GetOpenDocumentByName(destination) as ModelDoc2);
+            UiDocument? parent = null;
+            if (reopened is not null)
+            {
+                if (reopened is not AssemblyDoc || !Paths.Equals(reopened.GetPathName(), destination))
+                    throw new IOException("Scratch authority escaped: The reopened document was not the exact scratch parent.");
+                parent = _ui.Identify(reopened);
+            }
+            RequireDiagnosticInventory(app, holding, candidate => candidate == parent, cancel);
+        }
+
+        Dictionary<string, PartContent> Capture(string boundary, Dictionary<string, PartContent>? reference = null,
+            Action? requireAuthority = null, bool verifyHealth = true)
+        {
+            var rows = new JsonObject();
+            measurements[boundary] = rows;
+            return ReadProtectedParts(app, boundary, rows, reference, requireAuthority ?? RequireActive, cancel,
+                preparing: true, verifyHealth);
+        }
+
+        void VerifyResolvedGraph(ModelDoc2 model, AgentAssemblySnapshot snapshot)
+        {
+            RequireActive();
+            using var reads = new AssemblyReads();
+            var extension = reads.Keep(model.Extension);
+            var names = new Dictionary<string, string>(Paths);
+            foreach (var occurrence in snapshot.Components)
+            {
+                var child = children.Single(copy => Paths.Equals(copy.Path, occurrence.Path));
+                var native = AgentAssemblySnapshot.ResolveOccurrence((AssemblyDoc)model, extension, occurrence.Identity, reads);
+                var part = reads.Keep(native?.GetModelDoc2() as ModelDoc2);
+                if (part is not PartDoc || _ui.Identify(part) != child.Live!.Document ||
+                    occurrence.Configuration != child.Live.Configuration || occurrence.Suppression is not (2 or 3) ||
+                    occurrence.Transform is null)
+                    throw new IOException($"Occurrence '{occurrence.Name}' did not bind its exact resolved fixture input.");
+                var leaf = Path.GetFileName(occurrence.Path);
+                var frame = occurrence.Transform;
+                var x = leaf == "W.sldprt" ? .060 : 0;
+                var z = leaf == "Layout.sldprt" ? 0 : -.005;
+                if (!At(frame[9], x) || !At(frame[10], 0) || !At(frame[11], z) ||
+                    !At(frame[6], 0) || !At(frame[7], 0) || !At(frame[8], 1) || !At(frame[12], 1))
+                    throw new IOException($"Occurrence '{occurrence.Name}' did not retain its prescribed fixture origin and axis.");
+                names.Add(leaf, occurrence.Name);
+            }
+            var layout = names["Layout.sldprt"];
+            var pinion = names["P.sldprt"];
+            var wheel = names["W.sldprt"];
+            if (!OneMate(swMateType_e.swMateCOINCIDENT, layout, pinion) || !OneMate(swMateType_e.swMateCOINCIDENT, layout, wheel) ||
+                !OneMate(swMateType_e.swMateDISTANCE, layout, pinion) || !OneMate(swMateType_e.swMateDISTANCE, layout, wheel) ||
+                !OneMate(swMateType_e.swMateGEAR, pinion, wheel))
+                throw new IOException("The populated scratch assembly did not contain the expected mate graph.");
+
+            bool OneMate(swMateType_e type, string first, string second) => snapshot.Mates.Count(mate =>
+                mate.NativeType == (int)type && mate.Endpoints.Length == 2 &&
+                mate.Endpoints.Select(endpoint => endpoint.Component).ToHashSet(StringComparer.Ordinal).SetEquals([first, second])) == 1;
+
+            static bool At(double actual, double expected) => Math.Abs(actual - expected) <= 1e-7;
+        }
+    }
+
+    private void RequireDiagnosticInventory(ISldWorks app, Func<bool> holding,
+        Func<UiDocument, bool> isExactParent, CancellationToken cancel)
+    {
+        RequireHold(holding, cancel);
+        RequireFiles();
+        var children = _copies.Skip(1).Select(child => child.Live!.Document).ToHashSet();
+        var inventory = _ui.Inventory(app);
+        var active = _ui.Active(app);
+        if (app.GetDocumentCount() != inventory.Length || inventory.Distinct().Count() != inventory.Length ||
+            inventory.Any(candidate => !children.Contains(candidate) && !isExactParent(candidate)) ||
+            inventory.Count(isExactParent) > 1 || active is not null && !inventory.Contains(active))
+            throw new IOException("Scratch authority escaped: Read-only diagnosis could not verify a scratch-only inventory.");
+        RequireHold(holding, cancel);
+    }
+
+    private Dictionary<string, PartContent> ReadProtectedParts(ISldWorks app, string boundary, JsonObject rows,
+        Dictionary<string, PartContent>? reference, Action requireAuthority, CancellationToken cancel,
+        bool preparing = false, bool verifyHealth = true)
+    {
+        var current = new Dictionary<string, PartContent>(Paths);
+        var readFailures = new List<string>();
+        using var reads = new AssemblyReads();
+        var observed = new List<(Copy Child, ModelDoc2 Model)>();
+        foreach (var child in _copies.Skip(1))
+        {
+            requireAuthority();
+            var live = child.Live!;
+            var row = new JsonObject
+            {
+                ["document"] = JsonSerializer.SerializeToNode(live.Document, JsonSerializerOptions.Web),
+                ["configuration"] = live.Configuration,
+            };
+            rows[child.Path] = row;
+            var model = reads.Keep(app.GetOpenDocumentByName(child.Path) as ModelDoc2);
+            if (model is not PartDoc || _ui.Identify(model) != live.Document)
+            {
+                row["unavailable"] = "The exact protected scratch input could not be rebound.";
+                readFailures.Add(child.Path);
+                continue;
+            }
+            LivePartStructure.FixtureRawRange[] seen = [];
+            PartContent? content = null;
+            try
+            {
+                var (exact, ranges) = LivePartStructure.MeasureFixtureRanges(() =>
+                    AgentDocuments.ReadCheckpointContent(model, live.Configuration, cancel, ownedArtifact: true),
+                    partial => seen = partial);
+                content = new(exact, ranges);
+                if (!Paths.Equals(Path.GetFileName(child.Path), "Layout.sldprt") && ranges.Length == 0)
+                    throw new IOException("The protected gear has no native range witness.");
+                current.Add(child.Path, content);
+                row["exactContentSha256"] = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(exact)));
+            }
+            catch (Exception error) when (error is IOException or InvalidOperationException or System.Runtime.InteropServices.COMException)
+            {
+                row["exactReadError"] = error.Message;
+                readFailures.Add(child.Path);
+            }
+            finally
+            {
+                if (reference is not null)
+                {
+                    var prior = reference[child.Path];
+                    var drift = prior.Ranges.Join(seen, RangeKey, RangeKey, (before, after) => (Before: before, After: after))
+                        .Where(pair => pair.Before.StartBits != pair.After.StartBits || pair.Before.EndBits != pair.After.EndBits)
+                        .Select(pair => new { Before = RawRangeEvidence(pair.Before), After = RawRangeEvidence(pair.After) }).ToArray();
+                    if (drift.Length != 0)
+                        row["rawRangeDifferences"] = JsonSerializer.SerializeToNode(drift, JsonSerializerOptions.Web);
+                    if (content is not null)
+                    {
+                        row["rawRangeInventoryMatches"] = prior.Ranges.Select(RangeKey).SequenceEqual(content.Ranges.Select(RangeKey));
+                        row["exactContentMatches"] = prior.Exact == content.Exact;
+                    }
+                }
+                row["rawRanges"] = new JsonArray((content?.Ranges ?? seen).Select(RawRangeEvidence).ToArray());
+            }
+            observed.Add((child, model));
+        }
+
+        if (HasObservedRawDrift(rows))
+            throw new RawRangeDriftException($"Native raw range drift was observed at '{boundary}'.");
+        if (readFailures.Count != 0)
+            throw new IOException($"Exact protected inputs could not be read at '{boundary}': {string.Join(", ", readFailures)}.");
+        if (reference is not null && current.Any(item =>
+                !reference[item.Key].Ranges.SequenceEqual(item.Value.Ranges) || reference[item.Key].Exact != item.Value.Exact))
+            throw new IOException($"The exact protected input content or native range inventory changed at '{boundary}'.");
+
+        // Sample health only after observing both gears. Incorporation can advance a clean
+        // child's stamp. The public checkpoint requires its final stamp to remain unchanged.
+        if (verifyHealth)
+            foreach (var (child, model) in observed)
+            {
+                requireAuthority();
+                var live = Sample(model);
+                if (live != (preparing ? child.Live! with { UpdateStamp = live.UpdateStamp } : child.Live))
+                    throw new IOException($"Protected input state changed for '{child.Path}' at '{boundary}'.");
+                child.Live = live;
+            }
+        return current;
+    }
+
+    private static (string Sketch, int Feature, int Segment0, int Segment1, string Range) RangeKey(
+        LivePartStructure.FixtureRawRange row) => (row.Sketch, row.FeatureId, row.SegmentId0, row.SegmentId1, row.Range);
+
+    internal static JsonObject RawRangeEvidence(LivePartStructure.FixtureRawRange row) => new()
+    {
+        ["sketch"] = row.Sketch,
+        ["featureId"] = row.FeatureId,
+        ["segmentId0"] = row.SegmentId0,
+        ["segmentId1"] = row.SegmentId1,
+        ["range"] = row.Range,
+        ["startBits"] = row.StartBits.ToString("X16", System.Globalization.CultureInfo.InvariantCulture),
+        ["endBits"] = row.EndBits.ToString("X16", System.Globalization.CultureInfo.InvariantCulture),
+    };
+
+    private static bool HasObservedRawDrift(JsonObject rows) => rows.Any(row =>
+        row.Value is JsonObject part && part["rawRangeDifferences"] is JsonArray { Count: > 0 });
+
+    private static JsonObject ReadPopulatedDependencies(ISldWorks app, string parent, string[] childPaths,
+        Func<bool> holding, CancellationToken cancel)
+    {
+        var result = new JsonObject();
+        var workingDirectory = app.GetCurrentWorkingDirectory();
+        try
+        {
+            foreach (var search in new[] { false, true })
+            {
+                RequireHold(holding, cancel);
+                var rows = app.GetDocumentDependencies2(parent, false, search, false);
+                if (rows is not object[] values || values.Length != childPaths.Length * 2 ||
+                    values.Any(value => value is not string { Length: > 0 }))
+                    throw new IOException($"The closed populated parent returned invalid direct references (search={search}).");
+                var paths = values.Where((_, index) => index % 2 != 0).Cast<string>().ToArray();
+                if (!childPaths.ToHashSet(Paths).SetEquals(paths))
+                    throw new IOException($"The closed populated parent references a path outside the exact scratch family (search={search}).");
+                result[search ? "searched" : "stored"] = JsonSerializer.SerializeToNode(paths, JsonSerializerOptions.Web);
+            }
+            return result;
+        }
+        finally { AgentAssemblyCreate.RestoreWorkingDirectory(app, workingDirectory); }
+    }
+
+    private static void RequireSameAssembly(AgentAssemblySnapshot expected, AgentAssemblySnapshot actual)
+    {
+        if (!expected.EquivalentCopy(actual, 1e-7))
+            throw new IOException("The saved populated assembly differs from the checked live graph: " +
+                expected.DescribeCopyDifference(actual, 1e-7));
+    }
+}
+#endif

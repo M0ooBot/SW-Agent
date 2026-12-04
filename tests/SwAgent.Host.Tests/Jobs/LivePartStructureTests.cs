@@ -11,6 +11,26 @@ public sealed class LivePartStructureTests
 {
     private const string Sketch = "Tooth Space Sketch";
 
+#if DEBUG
+    [Fact]
+    public void Populated_fixture_receipt_keeps_nonfinite_endpoint_bits_without_encoding_floats()
+    {
+        const long nan = 0x7FF8000000000001;
+        const long positiveInfinity = 0x7FF0000000000000;
+        var range = new LivePartStructure.FixtureRawRange(Sketch, 1, 2, 3, "equation", nan, positiveInfinity);
+
+        var evidence = SeededAssemblyFixture.RawRangeEvidence(range);
+        var decoded = System.Text.Json.Nodes.JsonNode.Parse(evidence.ToJsonString())!.AsObject();
+
+        Assert.True(double.IsNaN(range.Start));
+        Assert.True(double.IsPositiveInfinity(range.End));
+        Assert.Equal("7FF8000000000001", decoded["startBits"]!.GetValue<string>());
+        Assert.Equal("7FF0000000000000", decoded["endBits"]!.GetValue<string>());
+        Assert.Null(decoded["start"]);
+        Assert.Null(decoded["end"]);
+    }
+#endif
+
     // A clamped cubic with four control points: 4 + 4 knots.
     private static readonly LivePartStructure.BSplineShape Cubic = new(Identity: 3005, Start: 0, End: 1, Closed: false,
         Periodic: false, Dimension: 3, Order: 4, PeriodicData: 0, ControlPoints: 4, Knots: 8);

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-r"""Exercise public strict refusal on a saved historical 20/40 pair.
+r"""Exercise public strict refusal on a saved assembly in a private CAD generation.
 
 Operator setup: use an isolated Windows study desktop/profile and empty CAD
 generation. Stage the matching Debug Smoke bridge, shim, and worker under
@@ -45,8 +45,12 @@ def main():
     parser.add_argument("--evidence", type=Path, required=True)
     parser.add_argument("--disposable", action="store_true", required=True)
     args = parser.parse_args()
-    scope = ("saved empty assembly and declared 20/60 inputs" if args.instance.startswith("e3seededassembly")
-             else "historical external 20/40 strict refusal baseline")
+    if args.instance.startswith("e3populatedassembly"):
+        scope = "saved populated assembly with resolved 20/60 parts and five mates"
+    elif args.instance.startswith("e3seededassembly"):
+        scope = "saved empty assembly and declared 20/60 inputs"
+    else:
+        scope = "historical external 20/40 strict refusal baseline"
     report = {"passed": False, "scope": scope,
               "pid": args.pid, "revision": args.revision,
               "runner": {"executable": sys.executable, "localAppData": os.environ.get("LOCALAPPDATA")}}
@@ -62,6 +66,8 @@ def main():
         finally:
             json.dump(report, output, indent=2)
             output.write("\n")
+            output.flush()
+            os.fsync(output.fileno())
     return 0 if report["passed"] else 1
 
 
@@ -313,7 +319,7 @@ def seeded_continuity_changes(before, current):
 
 
 def qualify(args, report):
-    seeded = re.fullmatch(r"e3seededassembly[a-f0-9]{14}", args.instance) is not None
+    seeded = re.fullmatch(r"e3(?:seeded|populated)assembly[a-f0-9]{14}", args.instance) is not None
     require(seeded or re.fullmatch(r"e3savedpair[a-f0-9]{14}", args.instance), "Use a dedicated fixture instance.")
     private = Path(r"C:\SwAgentSpikes") / args.instance
     require(args.app == private / "bin" and args.app.resolve(strict=True) == args.app,
@@ -375,6 +381,8 @@ def qualify(args, report):
             report[record_as or action] = result
             require(result.get("ok") is True and result.get("queueReceipt", {}).get("jobId") and
                     isinstance(result.get("value"), dict), result)
+            if result["value"].get("preserveLiveForOperator") is True:
+                report["preserveLiveForOperator"] = True
             return result["value"]
 
         def capture_seeded(phase, sample):
@@ -482,26 +490,44 @@ def qualify(args, report):
 
 
 def qualify_seeded(args, report, tool, fixture, verify_staged_generation, verify_empty_final_generation):
+    populated = args.instance.startswith("e3populatedassembly")
     prepared = None
     primary_failed = False
     try:
-        prepared = fixture("prepareSeededAssembly")
+        prepared = fixture("preparePopulatedSeededAssembly" if populated else "prepareSeededAssembly")
         require(prepared.get("verified") is True, prepared)
         root = Path(r"C:\SwAgentSpikes") / (args.instance + "-output")
-        assembly = str(root / "U2Drive.sldasm")
+        assembly = str(root / ("Populated.sldasm" if populated else "U2Drive.sldasm"))
         layout, pinion, wheel = [str(root / leaf) for leaf in ("Layout.sldprt", "P.sldprt", "W.sldprt")]
         require(prepared.get("assembly") == assembly and prepared.get("declaredInputs") == [layout, pinion, wheel]
                 and prepared.get("blankOccurrences") == 0 and prepared.get("blankMates") == 0
                 and prepared.get("revision") == args.revision, prepared)
         cases = report["declaredInputCases"] = {}
-        for name, targets in (("combined", [assembly, layout, pinion, wheel]),
-                              ("pinion", [assembly, pinion]),
-                              ("wheel", [assembly, wheel])):
+        if populated:
+            population = prepared.get("population") or {}
+            sources = population.get("strictPartReads") or {}
+            protected = [layout, pinion, wheel]
+            require(population.get("cleanReopenVerified") is True and
+                    population.get("save") == {"returned": True, "errors": 0, "warnings": 0} and
+                    len(population.get("occurrences", [])) == 3 and len(population.get("mates", [])) == 5 and
+                    all(set(population.get("closedDependencies", {}).get(mode, [])) == set(protected)
+                        for mode in ("stored", "searched")) and
+                    set(sources) == set(protected) and sources[layout].get("verified") is True and
+                    any(sources[gear].get("verified") is False for gear in (pinion, wheel)), prepared)
+            report["strictProtectedSourceRefusals"] = [path for path in protected if sources[path].get("verified") is False]
+            targets_by_case = (("populated", [assembly]),)
+            purpose = "Reproduce strict protection of resolved saved gear inputs on a populated assembly"
+        else:
+            targets_by_case = (("combined", [assembly, layout, pinion, wheel]),
+                               ("pinion", [assembly, pinion]),
+                               ("wheel", [assembly, wheel]))
+            purpose = "Reproduce strict protection of declared saved gear inputs on a clean empty assembly"
+        for name, targets in targets_by_case:
             verify_staged_generation(name)
             case = cases[name] = {"targets": targets}
             case["publicEdit"] = tool(
                 "sw_run_snippet", code=f'ctx.SetResult("{MARKER}");',
-                purpose="Reproduce strict protection of declared saved gear inputs on a clean empty assembly",
+                purpose=purpose,
                 effects="edits-open-document", targets=targets, params={"expectNoNetChange": True},
                 requestKey=uuid4().hex, writeContract="agent-v1", recoveryPolicy="agent-managed")
             verify_refusal(tool, case, case["publicEdit"])
@@ -515,26 +541,31 @@ def qualify_seeded(args, report, tool, fixture, verify_staged_generation, verify
         primary_failed = True
         raise
     finally:
-        cleanup_error = None
-        try:
-            closed = fixture("closeSeededAssembly")
-            if prepared is not None and prepared.get("verified") is True:
-                require(closed.get("closed") is True and closed.get("scratchWriteObservationVerified") is True and
-                        {key: value for key, value in closed.items()
-                         if key not in ("closed", "scratchWriteObservationVerified")} == prepared, closed)
-            else:
-                require(closed.get("disposition") == "not-staged" or
-                        closed.get("closed") is True and closed.get("scratchWriteObservationVerified") is True, closed)
-        except Exception as error:
-            cleanup_error = error
-            report["cleanupFailure"] = str(error)
-        try:
-            verify_empty_final_generation()
-        except Exception as error:
-            report["finalGenerationFailure"] = str(error)
-            cleanup_error = cleanup_error or error
-        if not primary_failed and cleanup_error is not None:
-            raise cleanup_error
+        if not report.get("preserveLiveForOperator"):
+            cleanup_error = None
+            try:
+                closed = fixture("closeSeededAssembly")
+                if prepared is not None and prepared.get("verified") is True:
+                    if populated:
+                        require(closed.get("postPublicPartMeasurements") ==
+                                prepared["population"]["partMeasurements"]["beforePublicEdit"], closed)
+                    require(closed.get("closed") is True and closed.get("scratchWriteObservationVerified") is True and
+                            {key: value for key, value in closed.items()
+                             if key not in ("closed", "scratchWriteObservationVerified", "postPublicPartMeasurements")} == prepared, closed)
+                else:
+                    require(closed.get("disposition") == "not-staged" or
+                            closed.get("closed") is True and closed.get("scratchWriteObservationVerified") is True, closed)
+            except Exception as error:
+                cleanup_error = error
+                report["cleanupFailure"] = str(error)
+            if not report.get("preserveLiveForOperator"):
+                try:
+                    verify_empty_final_generation()
+                except Exception as error:
+                    report["finalGenerationFailure"] = str(error)
+                    cleanup_error = cleanup_error or error
+            if not primary_failed and cleanup_error is not None:
+                raise cleanup_error
     return True
 
 def verify_refusal(tool, report, refused):

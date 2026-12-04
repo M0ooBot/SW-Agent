@@ -29,7 +29,7 @@ internal static partial class AgentAcceptanceFixture
             throw new IOException("Supply the checked layout, pinion and wheel hashes.");
         using var output = OutputDirectory.Pin(folder, FileObjectIdentity.ReadDirectory(folder));
         using var document = AgentDocuments.Resolve(app, request.DocumentRef);
-        if (document.Model is not AssemblyDoc assembly || !document.State.Visible || document.State.Dirty ||
+        if (document.Model is not AssemblyDoc || !document.State.Visible || document.State.Dirty ||
             !PathIdentity.Comparer.Equals(document.State.Path, path) ||
             !AgentDocuments.IsOriginatingDocument(document.State.DocumentRef) ||
             AgentDocuments.Inventory(app) is not [var sole] || sole != document.State)
@@ -63,8 +63,6 @@ internal static partial class AgentAcceptanceFixture
         using var ui = new UiDocumentScope();
         var opened = new List<UiDocument>();
         var ownedIdentity = ui.Identify(model);
-        using var reads = new AssemblyReads();
-        var extension = reads.Keep(model.Extension);
         var stage = "open checked inputs";
         var saveAttempted = false;
         var saveReturned = false;
@@ -83,25 +81,14 @@ internal static partial class AgentAcceptanceFixture
             Record(stage);
 
             stage = "place fixture occurrences";
-            // Pinned fixture placement, converted from millimetres to metres. The two
-            // axis-coincident and point-distance pairs leave each gear free to rotate.
-            var layout = Insert(U2AssemblyInputs[0], 0, 0, 0);
-            var pinion = Insert(U2AssemblyInputs[1], 0, -.005, 0);
-            var wheel = Insert(U2AssemblyInputs[2], .060, -.005, Math.PI / 60);
-            Record(stage);
-
-            stage = "apply axis, axial position and external gear mates";
-            Mate(swMateType_e.swMateCOINCIDENT, Axis(pinion, "Gear Axis"), Axis(layout, "S1 Axis"));
-            Mate(swMateType_e.swMateCOINCIDENT, Axis(wheel, "Gear Axis"), Axis(layout, "S2 Axis"));
-            var plane = FirstPlane(layout);
-            Mate(swMateType_e.swMateDISTANCE, Origin(pinion), Plane(layout, plane), .005, true);
-            Mate(swMateType_e.swMateDISTANCE, Origin(wheel), Plane(layout, plane), .005, true);
-            Mate(swMateType_e.swMateGEAR, Axis(pinion, "Gear Axis"), Axis(wheel, "Gear Axis"), numerator: 20, denominator: 60);
-            Clear();
-            RequireActive();
-            if (!model.ForceRebuild3(true))
-                throw new IOException("SolidWorks did not solve the fixture assembly.");
-            var populated = ReadPopulated(model);
+            var populated = PlaceU2Assembly(app, model, path, children.Keys, RequireActive, (label, error) =>
+            {
+                if (label == "placed fixture occurrences" && error is null)
+                {
+                    Record(stage);
+                    stage = "apply axis, axial position and external gear mates";
+                }
+            }, cancel);
             Record(stage);
 
             stage = "save exact disposable assembly";
@@ -128,7 +115,8 @@ internal static partial class AgentAcceptanceFixture
             stage = "independently reopen identical native bytes";
             using var check = Copy(leaf, "Check.sldasm", saved);
             RequireHold();
-            var persisted = hidden.With(Path.Combine(work.Path, "Check.sldasm"), ReadPopulated, cancel, allowedOpenWarnings: 0);
+            var persisted = hidden.With(Path.Combine(work.Path, "Check.sldasm"), candidate =>
+                ReadPopulatedU2Assembly(candidate, children.Keys, cancel), cancel, allowedOpenWarnings: 0);
             if (!populated.EquivalentCopy(persisted, 1e-7))
                 throw new IOException("The persisted fixture differs from the live assembly: " + populated.DescribeCopyDifference(persisted, 1e-7));
             ActivateAssembly();
@@ -169,100 +157,6 @@ internal static partial class AgentAcceptanceFixture
         }
         return receipt;
 
-        Component2 Insert(string name, double x, double z, double phase)
-        {
-            RequireActive();
-            var source = Path.Combine(folder, name);
-            var occurrence = reads.Keep(assembly.AddComponent5(source, 0, "", false, "", x, 0, z) as Component2);
-            if (occurrence is null || !PathIdentity.Comparer.Equals(source, occurrence.GetPathName()))
-                throw new IOException($"SolidWorks did not insert the checked '{name}'.");
-            var utility = reads.Keep(app.GetMathUtility() as MathUtility);
-            var c = Math.Cos(phase);
-            var s = Math.Sin(phase);
-            var transform = reads.Keep(utility?.CreateTransform(new double[] { c, s, 0, -s, c, 0, 0, 0, 1, x, 0, z, 1, 0, 0, 0 }) as MathTransform);
-            if (transform is null)
-                throw new IOException($"Could not create the verified placement frame for '{name}'.");
-            RequireActive();
-            occurrence.Transform2 = transform;
-            var fixedExpected = name == U2AssemblyInputs[0];
-            if (occurrence.IsFixed() != fixedExpected)
-            {
-                Clear();
-                RequireActive();
-                if (!occurrence.Select4(false, null, false))
-                    throw new IOException($"Could not select the exact occurrence of '{name}'.");
-                RequireActive();
-                if (fixedExpected)
-                    assembly.FixComponent();
-                else
-                    assembly.UnfixComponent();
-                Clear();
-                if (occurrence.IsFixed() != fixedExpected)
-                    throw new IOException($"The fixed state of '{name}' did not match the fixture recipe.");
-            }
-            return occurrence;
-        }
-
-        void Mate(swMateType_e kind, (Component2 Component, string Name, string Type) first,
-            (Component2 Component, string Name, string Type) second, double distance = 0, bool flip = false,
-            double numerator = 1, double denominator = 1)
-        {
-            Clear();
-            Select(first, false);
-            Select(second, true);
-            RequireActive();
-            var mate = reads.Keep(assembly.AddMate5((int)kind, (int)swMateAlign_e.swMateAlignCLOSEST, flip, distance, distance,
-                distance, numerator, denominator, 0, 0, 0, false, false, 0, out var status));
-            if (mate is null || status != (int)swAddMateError_e.swAddMateError_NoError)
-                throw new IOException($"SolidWorks refused the fixture mate {kind} ({status}).");
-        }
-
-        void Select((Component2 Component, string Name, string Type) endpoint, bool append)
-        {
-            var feature = endpoint.Type == "EXTSKETCHPOINT" ? null : reads.Keep(endpoint.Component.FeatureByName(endpoint.Name) as Feature);
-            RequireActive();
-            if (feature?.Select2(append, 1) == true)
-                return;
-            var stem = Path.GetFileNameWithoutExtension(path);
-            var selection = $"{endpoint.Name}@{endpoint.Component.Name2}@{stem}";
-            RequireActive();
-            if (!extension.SelectByID2(selection, endpoint.Type, 0, 0, 0, append, 1, null, 0))
-                throw new IOException($"Could not select exact fixture entity '{selection}'.");
-        }
-
-        string FirstPlane(Component2 component)
-        {
-            if (reads.Keep(component.GetModelDoc2() as ModelDoc2) is not { } nativePart)
-                throw new IOException("The exact layout occurrence has no resolved part.");
-            for (var feature = reads.Keep(nativePart.FirstFeature() as Feature); feature is not null;
-                feature = reads.Keep(feature.GetNextFeature() as Feature))
-                if (feature.GetTypeName2() == "RefPlane")
-                    return feature.Name;
-            throw new IOException("The exact layout occurrence has no reference plane.");
-        }
-
-        static (Component2, string, string) Axis(Component2 component, string name) => (component, name, "AXIS");
-        static (Component2, string, string) Plane(Component2 component, string name) => (component, name, "PLANE");
-        static (Component2, string, string) Origin(Component2 component) => (component, "Point1@Origin", "EXTSKETCHPOINT");
-
-        AgentAssemblySnapshot ReadPopulated(ModelDoc2 candidate)
-        {
-            var state = AgentAssemblySnapshot.Read(candidate, cancel);
-            if (state.Components.Length != 3 ||
-                !children.Keys.ToHashSet(PathIdentity.Comparer).SetEquals(state.Components.Select(item => item.Path)) ||
-                state.Components.Any(item => item.Virtual || item.DocumentDirty != false ||
-                    item.Fixed != PathIdentity.Comparer.Equals(Path.GetFileName(item.Path), U2AssemblyInputs[0])) ||
-                state.Mates.Length != 5 || state.Mates.Any(item => item.Suppressed || item.Error != 0 || item.Warning) ||
-                state.Mates.SingleOrDefault(item => item.NativeType == (int)swMateType_e.swMateGEAR) is not { Definition: { } definition })
-                throw new IOException("The assembly did not contain the exact resolved three occurrences and five healthy mates.");
-            using var gear = JsonDocument.Parse(definition);
-            if (gear.RootElement.GetProperty("GearRatioNumerator").GetDouble() != 20 ||
-                gear.RootElement.GetProperty("GearRatioDenominator").GetDouble() != 60 ||
-                gear.RootElement.GetProperty("Reverse").GetBoolean())
-                throw new IOException("The saved native gear mate does not have the expected external 20:60 ratio.");
-            return state;
-        }
-
         void ActivateAssembly()
         {
             RequireHold();
@@ -275,12 +169,6 @@ internal static partial class AgentAcceptanceFixture
                     throw new IOException("Could not activate the exact owned fixture assembly.");
             }
             finally { ComObjects.Release(activated); }
-        }
-
-        void Clear()
-        {
-            RequireActive();
-            model.ClearSelection2(true);
         }
 
         void RequireActive()
@@ -361,6 +249,159 @@ internal static partial class AgentAcceptanceFixture
                 throw new IOException($"The disposable fixture file '{file}' does not have its declared hash.");
             return state;
         }
+    }
+
+    internal static AgentAssemblySnapshot PlaceU2Assembly(ISldWorks app, ModelDoc2 model, string path,
+        IEnumerable<string> children, Action requireAuthority, Action<string, Exception?> checkpoint, CancellationToken cancel)
+    {
+        if (model is not AssemblyDoc assembly)
+            throw new IOException("The approved U2 fixture parent is not an assembly.");
+        var folder = Path.GetDirectoryName(path)!;
+        using var reads = new AssemblyReads();
+        var extension = reads.Keep(model.Extension);
+        // Pinned fixture placement, converted from millimetres to metres. The two
+        // axis-coincident and point-distance pairs leave each gear free to rotate.
+        var (layout, pinion, wheel) = RunObserved("placed fixture occurrences", () =>
+            (Insert(U2AssemblyInputs[0], 0, 0, 0),
+             Insert(U2AssemblyInputs[1], 0, -.005, 0),
+             Insert(U2AssemblyInputs[2], .060, -.005, Math.PI / 60)));
+
+        _ = RunObserved("before top-only rebuild", () =>
+        {
+            Mate(swMateType_e.swMateCOINCIDENT, Axis(pinion, "Gear Axis"), Axis(layout, "S1 Axis"));
+            Mate(swMateType_e.swMateCOINCIDENT, Axis(wheel, "Gear Axis"), Axis(layout, "S2 Axis"));
+            var plane = FirstPlane(layout);
+            Mate(swMateType_e.swMateDISTANCE, Origin(pinion), Plane(layout, plane), .005, true);
+            Mate(swMateType_e.swMateDISTANCE, Origin(wheel), Plane(layout, plane), .005, true);
+            Mate(swMateType_e.swMateGEAR, Axis(pinion, "Gear Axis"), Axis(wheel, "Gear Axis"), numerator: 20, denominator: 60);
+            Clear();
+            return true;
+        });
+        _ = RunObserved("after top-only rebuild", () =>
+        {
+            requireAuthority();
+            return model.ForceRebuild3(true) ? true :
+                throw new IOException("SolidWorks did not solve the fixture assembly.");
+        });
+        return ReadPopulatedU2Assembly(model, children, cancel);
+
+        T RunObserved<T>(string boundary, Func<T> mutate)
+        {
+            Exception? nativeError = null;
+            try { return mutate(); }
+            catch (Exception error) when (error is IOException or InvalidOperationException or System.Runtime.InteropServices.COMException)
+            {
+                nativeError = error;
+                throw;
+            }
+            finally
+            {
+                if (!cancel.IsCancellationRequested)
+                    checkpoint(boundary, nativeError);
+            }
+        }
+
+        Component2 Insert(string name, double x, double z, double phase)
+        {
+            requireAuthority();
+            var source = Path.Combine(folder, name);
+            var occurrence = reads.Keep(assembly.AddComponent5(source, 0, "", false, "", x, 0, z) as Component2);
+            if (occurrence is null || !PathIdentity.Comparer.Equals(source, occurrence.GetPathName()))
+                throw new IOException($"SolidWorks did not insert the checked '{name}'.");
+            var utility = reads.Keep(app.GetMathUtility() as MathUtility);
+            var c = Math.Cos(phase);
+            var s = Math.Sin(phase);
+            var transform = reads.Keep(utility?.CreateTransform(new double[] { c, s, 0, -s, c, 0, 0, 0, 1, x, 0, z, 1, 0, 0, 0 }) as MathTransform);
+            if (transform is null)
+                throw new IOException($"Could not create the verified placement frame for '{name}'.");
+            requireAuthority();
+            occurrence.Transform2 = transform;
+            var fixedExpected = name == U2AssemblyInputs[0];
+            if (occurrence.IsFixed() != fixedExpected)
+            {
+                Clear();
+                requireAuthority();
+                if (!occurrence.Select4(false, null, false))
+                    throw new IOException($"Could not select the exact occurrence of '{name}'.");
+                requireAuthority();
+                if (fixedExpected)
+                    assembly.FixComponent();
+                else
+                    assembly.UnfixComponent();
+                Clear();
+                if (occurrence.IsFixed() != fixedExpected)
+                    throw new IOException($"The fixed state of '{name}' did not match the fixture recipe.");
+            }
+            return occurrence;
+        }
+
+        void Mate(swMateType_e kind, (Component2 Component, string Name, string Type) first,
+            (Component2 Component, string Name, string Type) second, double distance = 0, bool flip = false,
+            double numerator = 1, double denominator = 1)
+        {
+            Clear();
+            Select(first, false);
+            Select(second, true);
+            requireAuthority();
+            var mate = reads.Keep(assembly.AddMate5((int)kind, (int)swMateAlign_e.swMateAlignCLOSEST, flip, distance, distance,
+                distance, numerator, denominator, 0, 0, 0, false, false, 0, out var status));
+            if (mate is null || status != (int)swAddMateError_e.swAddMateError_NoError)
+                throw new IOException($"SolidWorks refused the fixture mate {kind} ({status}).");
+        }
+
+        void Select((Component2 Component, string Name, string Type) endpoint, bool append)
+        {
+            var feature = endpoint.Type == "EXTSKETCHPOINT" ? null : reads.Keep(endpoint.Component.FeatureByName(endpoint.Name) as Feature);
+            requireAuthority();
+            if (feature?.Select2(append, 1) == true)
+                return;
+            var stem = Path.GetFileNameWithoutExtension(path);
+            var selection = $"{endpoint.Name}@{endpoint.Component.Name2}@{stem}";
+            requireAuthority();
+            if (!extension.SelectByID2(selection, endpoint.Type, 0, 0, 0, append, 1, null, 0))
+                throw new IOException($"Could not select exact fixture entity '{selection}'.");
+        }
+
+        string FirstPlane(Component2 component)
+        {
+            if (reads.Keep(component.GetModelDoc2() as ModelDoc2) is not { } nativePart)
+                throw new IOException("The exact layout occurrence has no resolved part.");
+            for (var feature = reads.Keep(nativePart.FirstFeature() as Feature); feature is not null;
+                feature = reads.Keep(feature.GetNextFeature() as Feature))
+                if (feature.GetTypeName2() == "RefPlane")
+                    return feature.Name;
+            throw new IOException("The exact layout occurrence has no reference plane.");
+        }
+
+        static (Component2, string, string) Axis(Component2 component, string name) => (component, name, "AXIS");
+        static (Component2, string, string) Plane(Component2 component, string name) => (component, name, "PLANE");
+        static (Component2, string, string) Origin(Component2 component) => (component, "Point1@Origin", "EXTSKETCHPOINT");
+
+        void Clear()
+        {
+            requireAuthority();
+            model.ClearSelection2(true);
+        }
+
+    }
+
+    internal static AgentAssemblySnapshot ReadPopulatedU2Assembly(ModelDoc2 candidate,
+        IEnumerable<string> children, CancellationToken cancel)
+    {
+        var state = AgentAssemblySnapshot.Read(candidate, cancel);
+        if (state.Components.Length != 3 ||
+            !children.ToHashSet(PathIdentity.Comparer).SetEquals(state.Components.Select(item => item.Path)) ||
+            state.Components.Any(item => item.Virtual || item.DocumentDirty != false ||
+                item.Fixed != PathIdentity.Comparer.Equals(Path.GetFileName(item.Path), U2AssemblyInputs[0])) ||
+            state.Mates.Length != 5 || state.Mates.Any(item => item.Suppressed || item.Error != 0 || item.Warning) ||
+            state.Mates.SingleOrDefault(item => item.NativeType == (int)swMateType_e.swMateGEAR) is not { Definition: { } definition })
+            throw new IOException("The assembly did not contain the exact resolved three occurrences and five healthy mates.");
+        using var gear = JsonDocument.Parse(definition);
+        if (gear.RootElement.GetProperty("GearRatioNumerator").GetDouble() != 20 ||
+            gear.RootElement.GetProperty("GearRatioDenominator").GetDouble() != 60 ||
+            gear.RootElement.GetProperty("Reverse").GetBoolean())
+            throw new IOException("The saved native gear mate does not have the expected external 20:60 ratio.");
+        return state;
     }
 }
 #endif
