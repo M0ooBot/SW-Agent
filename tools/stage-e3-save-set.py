@@ -1,0 +1,123 @@
+"""Stage a pinned U2 save-set controller from the private Windows baseline harness.
+
+Run in WSL after mirroring and building the reviewed integrated commit. This
+program reads Git and files, and never launches CAD or a bridge.
+"""
+from argparse import ArgumentParser
+from hashlib import sha256
+import json
+from pathlib import Path
+import re
+from runpy import run_path
+from subprocess import run
+
+
+BASELINE = Path("/mnt/c/SwAgentBuild/spec10-u2-baseline")
+RUNNER = "e3-gear-spline-save-set.py"
+SOURCE_FILES = (
+    RUNNER, "approve-dev-write.ps1", "e2-dev-write-approval.py", "e2-holdoff-probe.py",
+    "e3-live-service-proof.py", "e3-service-grants.py", "invoke-dev-owned-stop.ps1",
+    "save-set-process-proof.ps1",
+)
+
+
+def replace_once(text, old, new):
+    if text.count(old) != 1:
+        raise ValueError(f"Unrecognized baseline launcher or controller: {old}")
+    return text.replace(old, new)
+
+
+def windows_path(path):
+    return run(["wslpath", "-w", str(path)], capture_output=True, text=True, check=True).stdout.strip()
+
+
+def read(path):
+    return path.read_text(encoding="utf-8-sig")
+
+
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def stage(candidate, archive, commit):
+    require(re.fullmatch("[0-9a-f]{40}", commit), "Use the full Git ID of the reviewed integrated commit.")
+    build = Path("/mnt/c/SwAgentBuild").resolve(strict=True)
+    candidate = candidate.resolve(strict=True)
+    require(candidate.parent == build, "A direct private C:\\SwAgentBuild candidate mirror is required.")
+    require(archive.parent.resolve(strict=True) == build and not archive.exists(),
+            "Use a fresh direct C:\\SwAgentBuild evidence staging directory.")
+    repo = Path(__file__).resolve().parent.parent
+    hashes = {}
+    for leaf in SOURCE_FILES:
+        relative = "tools/" + leaf
+        expected = run(["git", "-C", str(repo), "show", f"{commit}:{relative}"],
+                       check=True, capture_output=True).stdout
+        actual = (candidate / relative).read_bytes()
+        require(actual.replace(b"\r\n", b"\n") == expected.replace(b"\r\n", b"\n"),
+                f"The Windows mirror's {relative} differs from the reviewed commit.")
+        hashes[relative] = sha256(actual).hexdigest()
+    runner = run_path(str(candidate / "tools" / RUNNER))
+    modes = (*runner["PROOF_CASES"], *runner["PREFLIGHT_CASES"])
+
+    launcher = read(BASELINE / "launch-u2-proofs.ps1")
+    config = "[Parameter(Mandatory)][string]$CandidateRoot, [ValidateSet(" + ",".join(
+        f"'{mode}'" for mode in modes) + ")][string]$Suite='set_spline_parts', [switch]$ProbeOnly"
+    launcher = replace_once(launcher,
+        "[string]$Driver, [ValidateSet('smoke','baseline','measure','assembly')][string]$Suite='smoke', [switch]$ProbeOnly, [string]$Seed",
+        config)
+    launcher = replace_once(launcher, r"""$source='C:\SwAgentBuild\spec10-u2\src\SwAgent.Smoke\bin\Debug\net10.0-windows\win-x64'
+if(!$ProbeOnly){$Driver=(Resolve-Path -LiteralPath $Driver).Path}""",
+        r"""$CandidateRoot=(Resolve-Path -LiteralPath $CandidateRoot).Path
+$binding=Get-Content -Raw -LiteralPath (Join-Path $root 'candidate-source.json') | ConvertFrom-Json
+if ($CandidateRoot -cne $binding.candidateRoot) { throw 'The staged candidate root did not match.' }
+foreach ($entry in $binding.files.PSObject.Properties) {
+    if ((Get-FileHash -LiteralPath (Join-Path $CandidateRoot $entry.Name)).Hash -ine $entry.Value) {
+        throw "The staged candidate source changed: $($entry.Name)"
+    }
+}
+$source=Join-Path $CandidateRoot 'src\SwAgent.Smoke\bin\Debug\net10.0-windows\win-x64'
+$Driver=Join-Path $root 'proofs-control.py'
+$Seed=$null""")
+    launcher = replace_once(launcher, r"""'gear-generator-m2-dev'="$root\dev" """.rstrip(),
+                            r"""'gear-generator-m2-dev'='C:\SwAgentBuild\spec10-u2-baseline\dev'""")
+    launcher = replace_once(launcher, r"""$sourceFile="C:\SwAgentBuild\spec10-u2\$relative" """.rstrip(),
+                            "$sourceFile=Join-Path $CandidateRoot $relative")
+    launcher = replace_once(launcher, r"""$fixtureSources=@('src\SwAgent.Host\Jobs\AgentAcceptanceFixture.U2Assembly.cs',""",
+        r"""$fixtureSources=@('src\SwAgent.Host\Jobs\AgentAcceptanceFixture.SaveSetMutation.cs',
+    'src\SwAgent.Host\Jobs\AgentSaveSetAcceptance.cs','src\SwAgent.Host\Jobs\AgentWriteAct.SaveSet.cs',
+    'src\SwAgent.Host\Jobs\AgentFirstSaveSet.cs','src\SwAgent.Host\Jobs\FirstSavePartProof.cs',""")
+    launcher = replace_once(launcher, "[ordered]@{base='901e7ad';fixtures=$sourceHashes}",
+                            "[ordered]@{commit=$binding.commit;tools=$binding.files;fixtures=$sourceHashes}")
+    launcher = replace_once(launcher, "normalCompute=$true;revision=$Revision;build=$source}",
+                            "normalCompute=$true;revision=$Revision;build=$source;candidateRoot=$CandidateRoot}")
+    controller = read(BASELINE / "proofs-control.py")
+    controller = replace_once(controller, r"""TOOLS = Path(r"C:\SwAgentBuild\spec10-u2\tools")
+HELPER = run_path(str(TOOLS / "e2-holdoff-probe.py"))""", "")
+    controller = replace_once(controller, "    manifest = load(manifest_path)", """    manifest = load(manifest_path)
+    tools = Path(manifest["candidateRoot"]) / "tools"
+    helper = run_path(str(tools / "e2-holdoff-probe.py"))""")
+    controller = controller.replace("HELPER[", "helper[").replace("driver = TOOLS /", "driver = tools /")
+
+    archive.mkdir()
+    (archive / "candidate-source.json").write_text(json.dumps(
+        dict(commit=commit, candidateRoot=windows_path(candidate), files=hashes), indent=2) + "\n", encoding="utf-8")
+    (archive / "launch-save-set.ps1").write_text(launcher, encoding="utf-8")
+    (archive / "proofs-control.py").write_text(controller, encoding="utf-8")
+    for name in ("verify-proofs-desktop.ps1", "input-sha256.json"):
+        (archive / name).write_bytes((BASELINE / name).read_bytes())
+    plan = json.loads(read(BASELINE / "proofs-plan-baseline.json"))
+    for mode in modes:
+        plan[0]["arguments"][-2] = mode
+        plan[0]["timeoutSeconds"] = 1_000 if mode == "set_preflight_expiry" else 780
+        (archive / f"proofs-plan-{mode}.json").write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
+    print(windows_path(archive / "launch-save-set.ps1"))
+
+
+if __name__ == "__main__":
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("--candidate", type=Path, required=True, help="Built Windows mirror under /mnt/c/SwAgentBuild")
+    parser.add_argument("--archive", type=Path, required=True, help="New direct child of /mnt/c/SwAgentBuild")
+    parser.add_argument("--commit", required=True, help="The exact integrated Git commit as a full 40-hex ID")
+    args = parser.parse_args()
+    stage(args.candidate, args.archive, args.commit)

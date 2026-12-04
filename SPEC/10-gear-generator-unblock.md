@@ -298,7 +298,7 @@ Installed MCP path, on 32.5.0 and 34.0.0.
 | `set_worker_killed` | The worker is killed mid-set. The reconciled receipt reports partial, names every file's disposition, and says that the unsaved members' ownership is lost (neither the set route nor cleanup will take them). |
 | `set_release_input` | Release input between members: earlier members `saved` + `verified`, the rest `not-saved`; the receipt names how the hold ended; approved cleanup then closes the unsaved members. |
 | `edit_rebuild_stable` | U2.10's measurement on both revisions: each gear's Exact content is equal before and after the assembly rebuild and the turn test's drive. |
-| `set_refused_members_cleanable` | After `set_refuse_act` and `set_partial_reported`, approved cleanup closes every unsaved member. |
+| `set_refused_members_cleanable` | After both `set_refuse_act` and `set_partial_reported`, approved cleanup closes any untouched unsaved members. The edited gear remains open and unsaved. |
 | `set_bevel_pair` | A 20- and a 35-tooth bevel gear in one set: saved and verified. Per-stage times are recorded against the preflight and act deadlines. |
 | `set_assembly_only` | After the parts are saved, an assembly over them is saved in its own set (Session A step 8). |
 | `edit_with_spline_components` | An assembly of a layout and two saved gear parts. An `assembly.edit` adds a gear mate and runs the restoring scope (`expectNoNetChange`): passes. The same with a component holding a style spline: refused, naming the part and sketch. |
@@ -514,7 +514,7 @@ Before Gear Generator's M3 meets a real user assembly, a later spec takes up:
   `Refused` (`AgentWriteAct.cs:64-71`, `AgentWriteAct.Files.cs:317`, `:453`), so a stranded gear cannot be saved there
   either.
 
-## Decided with the user (2026-12-01)
+## Decided with the user
 
 1. The 2026 target was originally 34.1.1. On 2026-12-02 the user requested the installed 34.0.0 for qualification (U4.1).
 2. Live assembly edits read equation curves in every protected component part, the user's included (U2.9).
@@ -528,3 +528,6 @@ Before Gear Generator's M3 meets a real user assembly, a later spec takes up:
    tool (U5.2).
 8. Stop now during cleanup or a save set is a cooperative stop that kills only after a short wait; an immediate
    **Force stop** stays available, with its cost stated (U3b.4; 2026-12-02).
+9. **Close untouched members and retain the edited gear** (2026-12-04). After both the pre-pass refusal
+   (`set_refuse_act`) and a partial save-set refusal (`set_partial_reported`), use approved owner cleanup to close
+   any untouched unsaved members. Leave the deliberately edited gear open and unsaved.
