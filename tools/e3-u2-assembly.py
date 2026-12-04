@@ -121,7 +121,9 @@ def style_measurement(report, tool, root, args, started, key, action):
             value.get("sketch") == STYLE_SKETCH and value.get("isStyleSpline") is True and
             type(value.get("styleFeatureId")) is int and
             re.fullmatch(r"-?\d+:-?\d+", value.get("styleSegmentId", "")) and
-            re.fullmatch(r"[0-9a-f]{64}", value.get("nativeStyleGeometrySha256", "")), result)
+            re.fullmatch(r"[0-9a-f]{64}", value.get("nativeStyleGeometrySha256", "")) and
+            re.fullmatch(r"[0-9a-f]{64}", value.get("controlPolygonSha256", "")) and
+            value.get("controlPolygonEdges") == 9, result)
     return value
 
 
