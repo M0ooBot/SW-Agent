@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-r"""Exercise public strict refusal on a saved historical 20/40 pair.
+r"""Exercise public strict refusal on a saved assembly in a private CAD generation.
 
 Operator setup: use an isolated Windows study desktop/profile and empty CAD
 generation. Stage the matching Debug Smoke bridge, shim, and worker under
@@ -26,7 +26,11 @@ from time import monotonic
 from uuid import uuid4
 
 TOOLS = Path(__file__).resolve().parent
+TURN_EVIDENCE = run_path(str(TOOLS / "seeded-turn-evidence.py"))
 MARKER = "historical-saved-pair-unexpected-user-callback"
+PROTECTED_SPLINE_REFUSAL = "Sketch 'Tooth Space Sketch' includes a spline segment whose live geometry cannot be verified."
+POPULATED_PREPARE = "preparePopulatedSeededAssembly"
+POPULATION_PROGRESS = "population-progress.jsonl"
 
 
 def require(condition, detail):
@@ -43,10 +47,21 @@ def main():
     parser.add_argument("--ticks", type=int, required=True)
     parser.add_argument("--revision", choices=("32.5.0", "34.0.0"), required=True)
     parser.add_argument("--evidence", type=Path, required=True)
+    parser.add_argument("--qualified-population", type=Path)
     parser.add_argument("--disposable", action="store_true", required=True)
     args = parser.parse_args()
-    scope = ("saved empty assembly and declared 20/60 inputs" if args.instance.startswith("e3seededassembly")
-             else "historical external 20/40 strict refusal baseline")
+    is_turn = re.fullmatch(r"e3seededturn[a-f0-9]{14}", args.instance) is not None
+    require(is_turn or args.qualified_population is None, "Qualified population evidence is accepted only in the seeded turn cohort.")
+    if is_turn:
+        require(args.qualified_population == args.evidence.with_name("qualified-population.json"),
+                "The turn runner requires its sealed prior populated evidence.")
+        scope = "Debug-only native seeded 20/60 turn diagnostic"
+    elif args.instance.startswith("e3populatedasm"):
+        scope = "saved populated assembly with resolved 20/60 parts and five mates"
+    elif args.instance.startswith("e3seededassembly"):
+        scope = "saved empty assembly and declared 20/60 inputs"
+    else:
+        scope = "historical external 20/40 strict refusal baseline"
     report = {"passed": False, "scope": scope,
               "pid": args.pid, "revision": args.revision,
               "runner": {"executable": sys.executable, "localAppData": os.environ.get("LOCALAPPDATA")}}
@@ -62,6 +77,8 @@ def main():
         finally:
             json.dump(report, output, indent=2)
             output.write("\n")
+            output.flush()
+            os.fsync(output.fileno())
     return 0 if report["passed"] else 1
 
 
@@ -215,13 +232,13 @@ def desktop_proof(cad_window, cad_pid, evidence=None):
 
 
 def utc_ticks(value):
-    started = re.fullmatch(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,7}))?\+00:00", value or "")
+    started = re.fullmatch(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,7}))?\+00:00", value or "", flags=re.ASCII)
     require(started is not None, "The bridge did not report its exact SolidWorks start time.")
     elapsed = datetime.fromisoformat(started[1]).replace(tzinfo=timezone.utc) - datetime(1, 1, 1, tzinfo=timezone.utc)
     return (elapsed.days * 86400 + elapsed.seconds) * 10_000_000 + int((started[2] or "").ljust(7, "0"))
 
 
-def seeded_expectations(args, bridge_pid, shim_pid, started):
+def seeded_expectations(args, bridge_pid, shim_pid):
     cad_folder = {"32.5.0": "SOLIDWORKS (2)", "34.0.0": "SOLIDWORKS (3)"}[args.revision]
     cad = Path(r"C:\Program Files\SOLIDWORKS Corp") / cad_folder / "SLDWORKS.exe"
     bridge = args.app / "SwAgent.Bridge.exe"
@@ -246,7 +263,6 @@ def seeded_expectations(args, bridge_pid, shim_pid, started):
         "cadTicks": str(args.ticks),
         "instance": args.instance,
         "cadPid": args.pid,
-        "cadStarted": started,
     }
 
 
@@ -255,6 +271,21 @@ def unique_json_keys(pairs):
     if len(result) != len(pairs):
         raise ValueError("Duplicate worker selection keys.")
     return result
+
+
+def verify_worker_selection(command_argument, cad_pid, cad_ticks):
+    selection = json.loads(command_argument, object_pairs_hook=unique_json_keys)
+    require(type(selection) is dict and set(selection) == {"seq", "excluded", "allowedOnly"}
+            and type(selection["seq"]) is int and selection["seq"] == 0 and selection["excluded"] == [],
+            "The worker selection is not the expected isolated allowlist.")
+    allowed = selection["allowedOnly"]
+    require(type(allowed) is list and len(allowed) == 1, "The worker must allow exactly one CAD generation.")
+    cad = allowed[0]
+    require(type(cad) is dict and set(cad) == {"pid", "start"} and type(cad["pid"]) is int
+            and cad["pid"] == cad_pid and type(cad["start"]) is str,
+            "The worker allowlist does not pin the expected CAD process.")
+    # The worker's JSON serializer can trim fractional trailing zeros. Compare exact Windows ticks.
+    require(utc_ticks(cad["start"]) == cad_ticks, "The worker allowlist has the wrong CAD creation time.")
 
 
 def record_seeded_processes(evidence, raw, expected):
@@ -285,10 +316,8 @@ def record_seeded_processes(evidence, raw, expected):
                         and re.fullmatch(r"SwAgent-worker-[a-f0-9]{32}", argv[2]) and argv[4] == "user"
                         and argv[8] == expected["instance"] and argv[10] == str(expected["cadPid"]),
                         "The worker argument list is incorrect.")
-                selection = json.loads(argv[6], object_pairs_hook=unique_json_keys)
-                require(selection == {"seq": 0, "excluded": [], "allowedOnly":
-                                     [{"pid": expected["cadPid"], "start": expected["cadStarted"]}]},
-                        "The worker selection does not pin the exact CAD generation.")
+                stage = "worker-selection"
+                verify_worker_selection(argv[6], expected["cadPid"], int(expected["cadTicks"]))
             else:
                 require(argv[1:] == expected_argv[1:], "The process argument list is incorrect.")
             stage = f"{role}-kernel-birth-and-architecture"
@@ -313,7 +342,7 @@ def seeded_continuity_changes(before, current):
 
 
 def qualify(args, report):
-    seeded = re.fullmatch(r"e3seededassembly[a-f0-9]{14}", args.instance) is not None
+    seeded = re.fullmatch(r"e3(?:seededassembly|populatedasm|seededturn)[a-f0-9]{14}", args.instance) is not None
     require(seeded or re.fullmatch(r"e3savedpair[a-f0-9]{14}", args.instance), "Use a dedicated fixture instance.")
     private = Path(r"C:\SwAgentSpikes") / args.instance
     require(args.app == private / "bin" and args.app.resolve(strict=True) == args.app,
@@ -364,17 +393,27 @@ def qualify(args, report):
         worker_generation = status.get("writeCapabilities", {}).get("workerGeneration")
         require(worker_generation, "The private worker lacks its generation identifier.")
         lease = uuid4().hex if seeded else None
-        expected = seeded_expectations(args, bridge_pid, shim_pids[0], started) if seeded else None
+        expected = seeded_expectations(args, bridge_pid, shim_pids[0]) if seeded else None
 
-        def fixture(action, record_as=None):
+        turn_mode = re.fullmatch(r"e3seededturn[a-f0-9]{14}", args.instance) is not None
+
+        def fixture(action, record_as=None, *, turn_seconds=None):
             args_for_job = dict(action=action, pid=args.pid, started=started)
             if lease is not None:
                 args_for_job["lease"] = lease
-            result = normalize(tool("test_job", what="phaseEFixture", timeoutSeconds=90, deadline=monotonic() + 110,
-                                    args=args_for_job), root)
+            compute_seconds = fixture_compute_seconds(action, turn=turn_mode, turn_seconds=turn_seconds)
+            reply_grace = 20
+            if turn_mode and action in ("measurePopulatedSeededTurn", "observeSeededAssemblyFrame"):
+                reply_grace += TURN_EVIDENCE["TURN_OBSERVER_GRACE_SECONDS"]
+            result = normalize(tool("test_job", what="phaseEFixture", timeoutSeconds=compute_seconds,
+                                    deadline=monotonic() + compute_seconds + reply_grace, args=args_for_job), root)
             report[record_as or action] = result
             require(result.get("ok") is True and result.get("queueReceipt", {}).get("jobId") and
                     isinstance(result.get("value"), dict), result)
+            if result["value"].get("preserveLiveForOperator") is True:
+                report["preserveLiveForOperator"] = True
+            if result["value"].get("rawRangeDriftObserved") is True:
+                report["rawRangeDriftObserved"] = True
             return result["value"]
 
         def capture_seeded(phase, sample):
@@ -420,7 +459,7 @@ def qualify(args, report):
         initial = report["inventoryBefore"] = tool("sw_query", code="OpenDocuments().ToArray()")
         require(initial.get("ok") and initial.get("value") == [], "The private generation must start empty.")
 
-        def verify_empty_final_generation():
+        def verify_empty_final_generation(retained=None):
             final = report["inventoryAfter"] = tool("sw_query", code="OpenDocuments().ToArray()")
             end_status = report["statusAfter"] = tool("sw_status", detail="full")
             sample_generation("processProofAfter")
@@ -429,7 +468,21 @@ def qualify(args, report):
                     end_status.get("writeCapabilities", {}).get("workerGeneration") == worker_generation,
                     "The final public attachment or worker generation changed.")
             report["processProofAfterVerified"] = True
-            require(final.get("ok") is True and final.get("value") == [], final)
+            require(final.get("ok") is True and isinstance(final.get("value"), list), final)
+            if retained is None:
+                require(final["value"] == [], final)
+                return
+            parent = retained["assembly"]
+            expected = {entry["path"]: entry["live"] for entry in retained["scratch"]}
+            observed = final["value"]
+            require(len(observed) == len(expected) and {row["Path"] for row in observed} == set(expected) and
+                    all(row["Dirty"] is (row["Path"] == parent) and
+                        row["IsActive"] is (row["Path"] == parent) and
+                        row["Visible"] is expected[row["Path"]]["visible"] and
+                        row["ActiveConfiguration"] == expected[row["Path"]]["configuration"]
+                        for row in observed),
+                    "The retained live inventory differs from the exact populated family and dirty parent.")
+            report["retainedTurnInventoryVerified"] = True
 
         def verify_staged_generation(case=None):
             suffix = "" if case is None else case.capitalize()
@@ -481,56 +534,346 @@ def qualify(args, report):
 
 
 
+def verify_qualified_population(args, current):
+    with args.qualified_population.open(encoding="utf-8-sig") as evidence:
+        prior = json.load(evidence)
+    prior_job = prior["preparePopulatedSeededAssembly"]
+    prior_population = prior_job["value"]
+    require(prior["passed"] is True and prior_job["ok"] is True and prior_population["verified"] is True and
+            prior["revision"] == current["revision"] == args.revision, "The prior native population did not qualify.")
+
+    cases = prior["declaredInputCases"]
+    require(set(cases) == {"populated"} and prior["inventoryBefore"]["value"] == [] and
+            prior["inventoryAfter"]["value"] == [] and prior["scratchClosureVerified"] is True,
+            "The prior populated cohort did not prove native closure.")
+    strict = cases["populated"]
+    verify_populated_refusal(strict, prior_population)
+    TURN_EVIDENCE["compare_population"](prior_population, current)
+    return prior.get("populationProgress")
+
+
+def fixture_compute_seconds(action, *, turn=False, turn_seconds=None):
+    if turn:
+        if action == "measurePopulatedSeededTurn":
+            require(type(turn_seconds) is int and 120 <= turn_seconds <= TURN_EVIDENCE["TURN_MAX_SECONDS"],
+                    "The turn job requires a bounded qualified timing plan.")
+            return turn_seconds
+        if action == "observeSeededAssemblyFrame":
+            return TURN_EVIDENCE["TURN_FRAME_SECONDS"]
+    # The earlier U2 population and measurement jobs each allowed 120 seconds.
+    # This single held job also opens four copies, measures around the native
+    # boundaries, and saves, closes and reopens the parent.
+    return 300 if action == POPULATED_PREPARE else 90
+
+
+PUBLISHED_OBSERVATION = (
+    ("afterSave/armReadHandle", ()),
+    ("afterSaveGraph", ("originalScratch", "readHandle")),
+    ("beforeClose", ("originalScratch", "readHandle")),
+    ("afterClose", ("originalScratch", "readHandle")),
+    ("afterClosedDependencies", ("originalScratch", "readHandle")),
+    ("beforeNativeReopen", ("originalScratch", "readHandle", "read")),
+    ("writableReopen", ()),
+    ("sealPreReopenReadHandle", ("originalScratch", "readHandle", "read")),
+    ("releasedReadHandleForNativeReopen", ("originalScratch", "read")),
+    ("afterNativeReopen", ("originalScratch", "read")),
+    ("afterNativeReopen/armReadHandle", ()),
+    ("restoreReadHandleCoverage", ("originalScratch", "read", "readHandle")),
+    ("afterWritableReopenAndActivation", ("originalScratch", "read", "readHandle")),
+    ("beforeProtectedPhase", ("originalScratch", "readHandle")),
+)
+
+
+def verify_published_observation(prepared, observations):
+    destination = prepared["assembly"]
+    population = prepared["population"]
+    [file] = [entry for entry in prepared["scratch"] if entry["path"] == destination]
+    fingerprint = file["fingerprint"]
+    require(population.get("publishedObservationReopenVerified") is True and
+            population["destination"] == destination and len(observations) == len(PUBLISHED_OBSERVATION),
+            "The exact populated scratch output has incomplete reopen observation.")
+    for row, (stage, modes) in zip(observations, PUBLISHED_OBSERVATION):
+        detail = row["detail"]
+        require(row["stage"] == "publishedObservation/" + stage and detail["path"] == destination,
+                "The published observation path or handoff sequence differs.")
+        if stage == "writableReopen":
+            require(row["state"] == "authorized" and detail["operation"] == "OpenDoc6" and
+                    detail["allowDiskWrites"] is False and detail["published"] == fingerprint,
+                    "The pinned writable reopen intent or file identity differs.")
+        else:
+            require(row["state"] == "verified" and detail["fingerprint"] == fingerprint and
+                    all(detail.get(mode) == [] for mode in modes),
+                    "A published or continuously protected scratch observation failed.")
+    return [row["stage"] for row in observations]
+
+
+def record_population_progress(path, report, prepared, instance, cad_pid, cad_ticks):
+    summary = report["populationProgress"] = {"path": str(path), "records": 0}
+    starts = {}
+    durations = {}
+    published = []
+    try:
+        require(path.resolve(strict=True) == path, "The population progress journal is redirected.")
+        with path.open("rb") as stream:
+            for line in stream:
+                if not line.endswith(b"\n"):
+                    summary["partialTail"] = True
+                    break
+                row = json.loads(line)
+                if summary["records"] == 0:
+                    proof = report["processProofBefore"]
+                    require(row["stage"] == POPULATED_PREPARE and row["state"] == "authority" and
+                            row["detail"] == {"instance": instance, "cadPid": cad_pid,
+                                              "cadStartTicks": str(cad_ticks), "workerPid": proof["worker"]["pid"],
+                                              "workerStartTicks": proof["worker"]["startTicks"]},
+                            "The population progress journal does not belong to the exact private worker and CAD.")
+                summary["records"] += 1
+                stage = row["stage"]
+                if stage.startswith("publishedObservation/"):
+                    published.append(row)
+                    summary["lastPublishedObservation"] = {"stage": stage, "state": row["state"], "detail": row["detail"]}
+                elapsed = row["elapsedMs"]
+                previous = summary.get("lastRecord", {}).get("elapsedMs", 0)
+                require(type(elapsed) is int and elapsed >= previous, "Non-monotonic population progress timing.")
+                if stage.startswith("measureProtectedParts/") and stage.count("/") == 1:
+                    if row["state"] == "started":
+                        require(stage not in starts and stage.split("/", 1)[1] not in durations,
+                                "Duplicate protected boundary start.")
+                        starts[stage] = elapsed
+                    elif row["state"] == "returned":
+                        require(stage in starts, "Protected boundary returned without a start.")
+                        durations[stage.split("/", 1)[1]] = elapsed - starts.pop(stage)
+                summary["lastRecord"] = {"stage": row["stage"], "state": row["state"], "elapsedMs": row["elapsedMs"]}
+                if row["state"] == "rawRange" and row["detail"].get("rawRangeDrift") is True:
+                    report["rawRangeDriftObserved"] = True
+                    report["preserveLiveForOperator"] = True
+        require(summary["records"] > 0, "The population progress journal is empty.")
+        if prepared is not None and prepared.get("verified") is True:
+            require(not summary.get("partialTail") and summary["lastRecord"]["stage"] == POPULATED_PREPARE and
+                    summary["lastRecord"]["state"] == "returned", "The successful population journal is incomplete.")
+            require(not starts and tuple(durations) == TURN_EVIDENCE["POPULATION_BOUNDARIES"],
+                    "The successful population journal omitted an expected protected boundary pair; rerun population.")
+            summary["protectedBoundaryMs"] = durations
+            summary["publishedObservation"] = verify_published_observation(prepared, published)
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
+        summary["error"] = str(error)
+        if prepared is not None and prepared.get("verified") is True:
+            report["preserveLiveForOperator"] = True
+            report["populationDisposition"] = "retained-unverified"
+            raise
+
+
+def verify_seeded_closure(report, prepared, closed, populated, verify_empty_final_generation):
+    require(prepared is not None and prepared.get("verified") is True and closed.get("verified") is True and
+            closed.get("closed") is True and closed.get("scratchWriteObservationVerified") is True and
+            {key: value for key, value in closed.items()
+             if key not in ("closed", "scratchWriteObservationVerified", "postPublicPartMeasurements")} == prepared, closed)
+    if populated:
+        require(closed.get("postPublicPartMeasurements") ==
+                prepared["population"]["partMeasurements"]["beforePublicEdit"], closed)
+    verify_empty_final_generation()
+    report["scratchClosureVerified"] = True
+
+
 def qualify_seeded(args, report, tool, fixture, verify_staged_generation, verify_empty_final_generation):
+    turn = args.instance.startswith("e3seededturn")
+    populated = turn or args.instance.startswith("e3populatedasm")
     prepared = None
     primary_failed = False
+    turn_attempted = False
     try:
-        prepared = fixture("prepareSeededAssembly")
+        try:
+            prepared = fixture(POPULATED_PREPARE if populated else "prepareSeededAssembly")
+        finally:
+            if populated:
+                if prepared is None or prepared.get("verified") is not True:
+                    report["preserveLiveForOperator"] = True
+                    report["populationDisposition"] = "retained-unverified"
+                progress_path = Path(r"C:\SwAgentSpikes") / args.instance / "evidence" / POPULATION_PROGRESS
+                record_population_progress(progress_path, report, prepared, args.instance, args.pid, args.ticks)
         require(prepared.get("verified") is True, prepared)
         root = Path(r"C:\SwAgentSpikes") / (args.instance + "-output")
-        assembly = str(root / "U2Drive.sldasm")
+        assembly = str(root / ("Populated.sldasm" if populated else "U2Drive.sldasm"))
         layout, pinion, wheel = [str(root / leaf) for leaf in ("Layout.sldprt", "P.sldprt", "W.sldprt")]
         require(prepared.get("assembly") == assembly and prepared.get("declaredInputs") == [layout, pinion, wheel]
                 and prepared.get("blankOccurrences") == 0 and prepared.get("blankMates") == 0
                 and prepared.get("revision") == args.revision, prepared)
         cases = report["declaredInputCases"] = {}
-        for name, targets in (("combined", [assembly, layout, pinion, wheel]),
-                              ("pinion", [assembly, pinion]),
-                              ("wheel", [assembly, wheel])):
+        if populated:
+            population = prepared.get("population") or {}
+            sources = population.get("strictPartReads") or {}
+            protected = [layout, pinion, wheel]
+            require(population.get("cleanReopenVerified") is True and
+                    population.get("save") == {"returned": True, "errors": 0, "warnings": 0} and
+                    len(population.get("occurrences", [])) == 3 and len(population.get("mates", [])) == 5 and
+                    all(set(population.get("closedDependencies", {}).get(mode, [])) == set(protected)
+                        for mode in ("stored", "searched")) and
+                    set(sources) == set(protected) and sources[layout].get("verified") is True and
+                    any(sources[gear].get("verified") is False for gear in (pinion, wheel)), prepared)
+            if turn:
+                prior_progress = verify_qualified_population(args, prepared)
+                try:
+                    budget = report["turnBudget"] = TURN_EVIDENCE["plan_turn_budget"](
+                        prior_progress, report.get("populationProgress"))
+                except ValueError:
+                    report["turnTimingAdmission"] = "refused-before-dispatch"
+                    raise
+                report["turnTimingAdmission"] = "admitted-for-worker-reserve-check"
+                qualification = sha256(args.qualified_population.read_bytes()).hexdigest().upper()
+                verify_staged_generation("turn")
+                turn_attempted = True
+                measurement = fixture("measurePopulatedSeededTurn", turn_seconds=budget["turnSeconds"])
+                require(measurement.get("verified") is True and
+                        measurement.get("turnAndRestorationVerified") is True and
+                        measurement.get("diskVerified") is True, measurement)
+                require(measurement.get("receiptPath") == str(root / "seeded-turn.ndjson") and
+                        measurement.get("qualifiedPopulationSha256") == qualification,
+                        "The reported turn journal does not bind the exact scratch lease and prior evidence.")
+                report["turnJournal"] = TURN_EVIDENCE["validate_journal"](
+                    root / "seeded-turn.ndjson", instance=args.instance, revision=args.revision,
+                    pid=args.pid, ticks=args.ticks, qualification=qualification, prepared=prepared,
+                    parent_dirty=measurement["parentDirty"])
+                if measurement.get("preserveLiveForOperator") is True:
+                    require(measurement.get("parentDirty") is True and
+                            measurement.get("observedRawRangeDrift") is not True, measurement)
+                    verify_empty_final_generation(retained=prepared)
+                    report["turnDisposition"] = "verified-motion-and-restoration-retained-dirty-parent"
+                else:
+                    require(measurement.get("parentDirty") is False, measurement)
+                    report["turnDisposition"] = "verified-motion-and-restoration-clean-parent"
+                turn_attempted = False
+                return True
+            report["strictProtectedSourceRefusals"] = [path for path in protected if sources[path].get("verified") is False]
+            targets_by_case = (("populated", [assembly]),)
+            purpose = "Reproduce strict protection of resolved saved gear inputs on a populated assembly"
+        else:
+            targets_by_case = (("combined", [assembly, layout, pinion, wheel]),
+                               ("pinion", [assembly, pinion]),
+                               ("wheel", [assembly, wheel]))
+            purpose = "Reproduce strict protection of declared saved gear inputs on a clean empty assembly"
+        for name, targets in targets_by_case:
             verify_staged_generation(name)
             case = cases[name] = {"targets": targets}
             case["publicEdit"] = tool(
                 "sw_run_snippet", code=f'ctx.SetResult("{MARKER}");',
-                purpose="Reproduce strict protection of declared saved gear inputs on a clean empty assembly",
+                purpose=purpose,
                 effects="edits-open-document", targets=targets, params={"expectNoNetChange": True},
                 requestKey=uuid4().hex, writeContract="agent-v1", recoveryPolicy="agent-managed")
-            verify_declared_input_refusal(tool, case, args.revision, args.data_root)
+            if name == "populated":
+                refused = case["publicEdit"]
+                change_id = validate_populated_refusal(case, prepared, refused)
+                case["publicEditDurable"] = tool("sw_change", id=change_id)
+                verify_populated_refusal(case, prepared)
+            else:
+                verify_declared_input_refusal(tool, case, args.revision, args.data_root)
+            durable = case["publicEditDurable"]
+            require(re.fullmatch(r"[a-f0-9]{64}", durable.get("planHash") or ""), durable)
+            require(all("result" not in reply and not reply.get("checkpointId") and not reply.get("checkpoint") and
+                        MARKER not in json.dumps(reply.get("findings", [])) and
+                        not any(row.get("kind") == "checkpointRetained" for row in reply.get("findings", []))
+                        for reply in (case["publicEdit"], durable)), case)
     except Exception:
         primary_failed = True
         raise
     finally:
-        cleanup_error = None
-        try:
-            closed = fixture("closeSeededAssembly")
-            if prepared is not None and prepared.get("verified") is True:
-                require(closed.get("closed") is True and closed.get("scratchWriteObservationVerified") is True and
-                        {key: value for key, value in closed.items()
-                         if key not in ("closed", "scratchWriteObservationVerified")} == prepared, closed)
-            else:
-                require(closed.get("disposition") == "not-staged" or
-                        closed.get("closed") is True and closed.get("scratchWriteObservationVerified") is True, closed)
-            report["scratchClosureVerified"] = True
-        except Exception as error:
-            cleanup_error = error
-            report["cleanupFailure"] = str(error)
-        try:
-            verify_empty_final_generation()
-        except Exception as error:
-            report["finalGenerationFailure"] = str(error)
-            cleanup_error = cleanup_error or error
-        if not primary_failed and cleanup_error is not None:
-            raise cleanup_error
+        if not populated:
+            finish_declared_input_rehearsal(report, fixture, prepared, primary_failed, verify_empty_final_generation)
+        elif turn_attempted:
+            report["preserveLiveForOperator"] = True
+        if populated and prepared is not None and prepared.get("verified") is True and not report.get("preserveLiveForOperator"):
+            try:
+                closed = fixture("closeSeededAssembly")
+                verify_seeded_closure(report, prepared, closed, populated and not turn, verify_empty_final_generation)
+            except Exception as error:
+                report["cleanupFailure"] = str(error)
+                if not primary_failed:
+                    raise
+        elif populated and (not turn or not report.get('preserveLiveForOperator')):
+            try:
+                verify_empty_final_generation()
+            except Exception as error:
+                report["finalGenerationFailure"] = str(error)
     return True
+
+def validate_populated_refusal(case, prepared, reply):
+    assembly = prepared["assembly"]
+    layout, pinion, wheel = prepared["declaredInputs"]
+    sources = prepared["population"]["strictPartReads"]
+    require(case["targets"] == [assembly] and set(sources) == {layout, pinion, wheel} and
+            sources[layout].get("verified") is True and
+            any(sources[path].get("verified") is False for path in (pinion, wheel)) and
+            all(sources[path].get("verified") is True or
+                sources[path] == {"verified": False, "error": PROTECTED_SPLINE_REFUSAL} for path in (pinion, wheel)),
+            "The strict refusal did not bind the exact populated parent and protected gear members.")
+    change_id = reply.get("changeId")
+    diagnostic = reply.get("diagnostic", {})
+    require(isinstance(change_id, str) and re.fullmatch(r"c_[A-Z0-9]{26}", change_id) and
+            reply.get("ok") is False and reply.get("route") == "live-assembly-edit" and
+            reply.get("stage") == "backup" and reply.get("outcome") == "failed" and
+            reply.get("actDispatched") is False and reply.get("requestedWriteCompleted") is False and
+            reply.get("recoveryGuarantee") == "no-act" and reply.get("writeContract") == "agent-v1" and
+            reply.get("recoveryPolicy") == "agent-managed" and
+            isinstance(reply.get("planHash"), str) and re.fullmatch(r"[a-f0-9]{64}", reply["planHash"]) and
+            reply.get("error") == {"code": "preflight_failed", "message": PROTECTED_SPLINE_REFUSAL} and
+            diagnostic.get("revision") == prepared["revision"] and diagnostic.get("affectedScope") == [assembly] and
+            diagnostic.get("attemptedRoute") == "live-assembly-edit" and diagnostic.get("kind") == "request" and
+            diagnostic.get("failingPrerequisite") == PROTECTED_SPLINE_REFUSAL and
+            diagnostic.get("approvalCouldProceed") is False,
+            "Expected the precise protected spline backup refusal before act dispatch.")
+    findings = reply.get("findings")
+    require(isinstance(findings, list) and MARKER not in json.dumps(findings) and
+            not any(row.get("kind") == "checkpointRetained" for row in findings) and
+            "result" not in reply and not reply.get("checkpointId") and not reply.get("checkpoint"),
+            "The populated refusal unexpectedly published a result or checkpoint.")
+    queue = reply.get("queueReceipt", {})
+    jobs = queue.get("jobs", [])
+    # The write transaction's scheduled act job can fail in its backup preparation.
+    # The public act-dispatched flag records whether the requested action entered execution.
+    require(queue.get("changeId") == change_id and queue.get("slot") == "user" and
+            queue.get("resource") == "solidworks" and queue.get("workerDispatched") is True and
+            queue.get("outcome") == "failed" and len(jobs) == 2 and
+            [(job.get("changeStage"), job.get("outcome")) for job in jobs] ==
+            [("preflight", "succeeded"), ("act", "preflight_failed")] and
+            all(job.get("slot") == "user" and job.get("resource") == "solidworks" and
+                job.get("workerDispatched") is True and re.fullmatch(r"j_[A-Z0-9]{26}", job.get("jobId") or "")
+                for job in jobs) and jobs[0]["jobId"] != jobs[1]["jobId"],
+            "The populated refusal queue does not prove successful preflight followed by a backup refusal.")
+    return change_id
+
+
+def verify_populated_refusal(case, prepared):
+    direct, durable = case["publicEdit"], case["publicEditDurable"]
+    validate_populated_refusal(case, prepared, direct)
+    validate_populated_refusal(case, prepared, durable)
+    binding = ("changeId", "planHash", "route", "stage", "actDispatched", "requestedWriteCompleted",
+               "error", "diagnostic", "recoveryGuarantee", "findings", "queueReceipt")
+    require(all(direct[field] == durable[field] for field in binding),
+            "The direct and durable populated refusal evidence differs.")
+
+
+def finish_declared_input_rehearsal(report, fixture, prepared, primary_failed, verify_empty_final_generation):
+    cleanup_error = None
+    try:
+        closed = fixture("closeSeededAssembly")
+        if prepared is not None and prepared.get("verified") is True:
+            require(closed.get("closed") is True and closed.get("scratchWriteObservationVerified") is True and
+                    {key: value for key, value in closed.items()
+                     if key not in ("closed", "scratchWriteObservationVerified")} == prepared, closed)
+        else:
+            require(closed.get("disposition") == "not-staged" or
+                    closed.get("closed") is True and closed.get("scratchWriteObservationVerified") is True, closed)
+        report["scratchClosureVerified"] = True
+    except Exception as error:
+        cleanup_error = error
+        report["cleanupFailure"] = str(error)
+    try:
+        verify_empty_final_generation()
+    except Exception as error:
+        report["finalGenerationFailure"] = str(error)
+        cleanup_error = cleanup_error or error
+    if not primary_failed and cleanup_error is not None:
+        raise cleanup_error
+
 
 def verify_declared_input_receipt(receipt, targets, revision, data_root):
     # The act worker checks live protected parts before marking the act started,

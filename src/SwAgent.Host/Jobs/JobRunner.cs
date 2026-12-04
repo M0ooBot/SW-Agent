@@ -1303,8 +1303,12 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                     return Outcome.Failed(new JobError(ErrorCode.InvalidArgument,
                         "Phase E fixture work requires an args object with a string action."), clock.ElapsedMilliseconds);
                 var action = fixtureAction.GetString()!;
-                var seeded = action is SeededAssemblyFixture.PrepareAction or SeededAssemblyFixture.CloseAction or
-                    SeededAssemblyFixture.ObserveFrameAction;
+                if (action == SeededAssemblyFixture.TurnAction &&
+                    run.Deadlines.ComputeMs is < 120_000 or > SeededAssemblyFixture.MaxTurnComputeMs)
+                    return Outcome.Failed(new JobError(ErrorCode.InvalidArgument,
+                        "The seeded turn requires a bounded Debug diagnostic compute deadline."), clock.ElapsedMilliseconds);
+                var seeded = action is SeededAssemblyFixture.PrepareAction or SeededAssemblyFixture.PreparePopulatedAction or
+                    SeededAssemblyFixture.CloseAction or SeededAssemblyFixture.ObserveFrameAction or SeededAssemblyFixture.TurnAction;
                 if (seeded || action is SavedGearPairFixture.PrepareAction or SavedGearPairFixture.CloseAction)
                 {
                     var app = (ISldWorks)instance.App;
@@ -1327,7 +1331,8 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                             hold =>
                             {
                                 bool Holding() => Pinned() && hold.IsHolding && !services.ReleaseInput.IsCancellationRequested;
-                                return authority is not null ? SeededAssemblyFixture.Run(app, authority, action, Holding, cancel) :
+                                return authority is not null ? SeededAssemblyFixture.Run(app, authority, action, Holding,
+                                        () => TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs) - clock.Elapsed, cancel) :
                                     SavedGearPairFixture.Run(app, fixtureInstance, fixtureArgs, Holding, cancel);
                             },
                             services.ReleaseInput, cancel);

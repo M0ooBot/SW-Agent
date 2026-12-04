@@ -6,7 +6,10 @@ param(
     [Parameter(Mandatory)][string]$DebugSmokeBin,
     [Parameter(Mandatory)][string]$PythonExe,
     [switch]$ProbeOnly,
-    [switch]$SeededAssembly
+    [switch]$SeededAssembly,
+    [switch]$PopulatedAssembly,
+    [switch]$SeededTurn,
+    [string]$QualifiedPopulationEvidence
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -137,8 +140,14 @@ foreach ($leaf in 'SwAgent.Bridge.exe','SwAgent.Shim.exe','SwAgent.Win32.dll','S
     Require (Test-Path -LiteralPath (Join-Path $package $leaf) -PathType Leaf) "Missing Debug Smoke package file $leaf."
 }
 
-$prefix = if ($SeededAssembly) { 'e3seededassembly' } else { 'e3savedpair' }
+Require (@($SeededAssembly, $PopulatedAssembly, $SeededTurn).Where({ $_.IsPresent }).Count -le 1) 'Select one seeded assembly cohort.'
+$seededCohort = $SeededAssembly -or $PopulatedAssembly -or $SeededTurn
+$prefix = if ($SeededTurn) { 'e3seededturn' }
+    elseif ($PopulatedAssembly) { 'e3populatedasm' }
+    elseif ($SeededAssembly) { 'e3seededassembly' }
+    else { 'e3savedpair' }
 $instance = $prefix + [guid]::NewGuid().ToString('N').Substring(0,14)
+Require ($instance -cmatch '\A[a-z0-9][a-z0-9-]{0,31}\z') 'The fixture instance must satisfy the bridge and worker --instance name contract.'
 $case = Join-Path (Canonical 'C:\SwAgentSpikes') $instance
 $bin = Join-Path $case 'bin'
 $local = Join-Path $case 'p\AppData\Local'
@@ -161,16 +170,74 @@ Require (!($packageItems | Where-Object { $_.Attributes -band [IO.FileAttributes
 foreach ($file in $packageItems | Where-Object { !$_.PSIsContainer }) {
     $sealed += Copy-Sealed $file.FullName (Join-Path $bin ([IO.Path]::GetRelativePath($package, $file.FullName)))
 }
-foreach ($name in 'e3-saved-gear-pair-baseline.py','e3-u2-assembly.py','e2-holdoff-probe.py','saved-pair-desktop-probe.ps1','saved-pair-readiness.ps1') {
+foreach ($name in 'e3-saved-gear-pair-baseline.py','e3-u2-assembly.py','e2-holdoff-probe.py','saved-pair-desktop-probe.ps1','saved-pair-readiness.ps1','seeded-turn-evidence.py') {
     $sealed += Copy-Sealed (Join-Path $PSScriptRoot $name) (Join-Path $tools $name)
+}
+Require (!$SeededTurn -or $ProbeOnly -or ![string]::IsNullOrWhiteSpace($QualifiedPopulationEvidence)) '
+    Supply the evidence directory from a passed native populated rehearsal with this exact candidate.'
+. "$tools\saved-pair-readiness.ps1"
+$priorPopulationHash = $null
+$turnTimingPlan = $null
+if ($SeededTurn -and !$ProbeOnly) {
+    $prior = Canonical $QualifiedPopulationEvidence
+    $priorLauncher = Get-Content -LiteralPath "$prior\launcher.json" -Raw | ConvertFrom-Json -AsHashtable
+    Require ($priorLauncher['passed'] -eq $true -and $priorLauncher['populatedAssembly'] -eq $true -and
+        $priorLauncher['probeOnly'] -eq $false -and $priorLauncher['emptyFinalInventoryVerified'] -eq $true -and
+        $priorLauncher['cleanTeardownVerified'] -eq $true -and $priorLauncher['revision'] -ceq $Revision -and
+        $priorLauncher['launcherSha256'] -ceq (Hash $PSCommandPath) -and
+        $priorLauncher['cadImageSha256'] -ceq (Hash $target) -and $priorLauncher['pythonSha256'] -ceq (Hash $python) -and
+        $priorLauncher['instance'] -cmatch '\Ae3populatedasm[a-f0-9]{14}\z' -and
+        $prior -ceq (Join-Path (Join-Path (Canonical 'C:\SwAgentSpikes') $priorLauncher['instance']) 'evidence')) '
+        Prior populated launcher proof did not attest a passed native run with this revision, candidate and original evidence directory.'
+    $priorDesktopName = ($priorLauncher['desktop'] -split '\\')[-1]
+    Require ($priorLauncher['probe']['desktop'] -ceq $priorLauncher['desktop'] -and
+        ![string]::IsNullOrWhiteSpace($priorDesktopName)) 'The prior native desktop proof is inconsistent.'
+    $previousRoot = [IO.Path]::GetDirectoryName($prior)
+    $previousManifest = @(Get-Content -LiteralPath "$prior\sealed-inputs.json" -Raw | ConvertFrom-Json -AsHashtable)
+    Require ($previousManifest.Count -eq $sealed.Count) 'The prior candidate package or runner file inventory differs.'
+    $previousByPath = @{}
+    foreach ($item in $previousManifest) {
+        $relative = [IO.Path]::GetRelativePath($previousRoot, $item['path'])
+        Require (!$previousByPath.ContainsKey($relative) -and !(($relative -split '[\\/]') -contains '..')) '
+            The prior sealed file inventory contains an alias or escapes its cohort.'
+        $previousByPath[$relative] = $item
+    }
+    foreach ($item in $sealed) {
+        $relative = [IO.Path]::GetRelativePath($case, $item.path)
+        $previous = $previousByPath[$relative]
+        Require ($null -ne $previous -and $previous['sha256'] -ceq $item.sha256 -and
+            (Hash $previous['path']) -ceq $item.sha256) "The prior qualified candidate differs at $relative."
+    }
+    $priorPopulation = Copy-Sealed "$prior\baseline.json" "$evidence\qualified-population.json"
+    $priorPopulationHash = $priorPopulation.sha256
+    Require ($priorLauncher['baselineSha256'] -ceq $priorPopulationHash -and
+        $priorLauncher['initialEmptyVerified'] -eq $true -and $priorLauncher['probe']['exit'] -eq 0 -and
+        $priorLauncher['processProofBeforeVerified'] -eq $true -and
+        $priorLauncher['processProofAfterVerified'] -eq $true) 'The finalized prior proof does not seal this baseline digest.'
+    $baselineProof = Get-Content -LiteralPath $priorPopulation.path -Raw | ConvertFrom-Json -AsHashtable
+    Require ($baselineProof['passed'] -eq $true -and $baselineProof['scratchClosureVerified'] -eq $true -and
+        $baselineProof['processProofAfterVerified'] -eq $true -and $baselineProof['revision'] -ceq $Revision -and
+        $baselineProof['pid'] -eq $priorLauncher['cad']['pid'] -and
+        $baselineProof['processProofAfter']['nativeFrame']['instance'] -ceq $priorLauncher['instance'] -and
+        $baselineProof['processProofAfter']['nativeFrame']['cadStartTicks'] -ceq $priorLauncher['cad']['ticks'] -and
+        (Test-SeededRunnerGeneration $baselineProof['processProofBefore'] $priorLauncher $priorDesktopName $priorLauncher['inputBefore'] $priorLauncher['launcherPid']) -and
+        (Test-SeededRunnerGeneration $baselineProof['processProofAfter'] $priorLauncher $priorDesktopName $priorLauncher['inputBefore'] $priorLauncher['launcherPid']) -and
+        (Test-SeededRunnerContinuity $baselineProof['processProofBefore'] $baselineProof['processProofAfter'])) '
+        The prior populated runner proof does not bind the completed native launcher generation.'
+    $budgetOutput = & $python -B "$tools\seeded-turn-evidence.py" --plan-budget $priorPopulation.path
+    Require ($LASTEXITCODE -eq 0) 'The prior native timing does not fit the bounded turn diagnostic.'
+    $turnTimingPlan = $budgetOutput | ConvertFrom-Json -AsHashtable
+    Require ((Test-SavedPairJsonInteger $turnTimingPlan['wholeCohortSeconds']) -and
+        $turnTimingPlan['wholeCohortSeconds'] -gt 0) 'The bounded turn cohort timing plan is invalid.'
+    $sealed += $priorPopulation
 }
 ConvertTo-Json -InputObject $sealed -Depth 4 | Set-Content -LiteralPath "$evidence\sealed-inputs.json" -Encoding UTF8
 $cli = & $python -B -W error "$tools\e3-saved-gear-pair-baseline.py" --help 2>&1
 $cliExit = $LASTEXITCODE
 $cli | Set-Content -LiteralPath "$evidence\runner-cli.txt" -Encoding UTF8
 Require ($cliExit -eq 0) 'The staged Python runner CLI did not load.'
-. "$tools\saved-pair-readiness.ps1"
 [Reflection.Assembly]::LoadFrom("$bin\SwAgent.Core.dll") | Out-Null
+Require ([SwAgent.Core.InstanceName]::IsValid($instance)) 'The generated fixture instance is not a valid bridge instance name.'
 [Reflection.Assembly]::LoadFrom("$bin\SwAgent.Win32.dll") | Out-Null
 
 $inputBefore = [SwAgent.Win32.Windows.PrivateDesktop]::InputName()
@@ -178,14 +245,17 @@ $desktop = [SwAgent.Win32.Windows.PrivateDesktop]::Create()
 $group = [SwAgent.Core.Processes.KillOnCloseJob]::new()
 $owned = [Collections.Generic.List[Diagnostics.Process]]::new()
 $cad = $null
+$runner = $null
+$bridge = $null
+$retainedTurn = $false
 $knownEmpty = $false
 $scratchOnlyAuthority = $false
 $runnerReport = Join-Path $evidence 'baseline.json'
 $proof = [ordered]@{
-    passed=$false; instance=$instance; revision=$Revision; seededAssembly=$SeededAssembly.IsPresent; launcherPid=$PID; fileVersion=$av.version; cadImageSha256=(Hash $target)
+    passed=$false; instance=$instance; revision=$Revision; qualifiedPopulationSha256=$priorPopulationHash; seededTurn=$SeededTurn.IsPresent; seededAssembly=$SeededAssembly.IsPresent; populatedAssembly=$PopulatedAssembly.IsPresent; launcherPid=$PID; fileVersion=$av.version; cadImageSha256=(Hash $target)
     pythonSha256=(Hash $python); launcherSha256=(Hash $PSCommandPath); inputBefore=$inputBefore; runnerCliExit=$cliExit
     inputAfter=$null; desktop=$desktop.StartupName; cadSlotEmptyBefore=$true; cadSlotEmptyAfter=$false
-    ownedProcessesGone=$false; cad=$null; bridge=$null; runner=$null; probe=$null; probeOnly=$ProbeOnly.IsPresent
+    turnTimingPlan=$turnTimingPlan; baselineSha256=$null; turnAuthorityRevoked=$false; partialTurnJournal=$null; verifiedTurnRetained=$false; observedRawRangeDrift=$false; runnerRequestedRetention=$false; ownedProcessesGone=$false; cad=$null; bridge=$null; runner=$null; probe=$null; probeOnly=$ProbeOnly.IsPresent
     bridgeArgv=$null; runnerArgv=$null; runnerExit=$null; runnerFailure=$null
     processProofBeforeVerified=$null; processProofAfterVerified=$null; runnerMayOpenNativeDocuments=$false
     failure=$null; runnerClosureVerified=$null; emptyFinalInventoryVerified=$false; cleanTeardownVerified=$false; uncertainInventory=$false; initialEmptyVerified=$false; preserveForOperator=$false; teardownErrors=@()
@@ -320,6 +390,7 @@ try {
         $proof.runnerArgv = @('-B','-u',"$tools\e3-saved-gear-pair-baseline.py",'--app',$bin,
             '--instance',$instance,'--data-root',$data,'--pid',[string]$proof.cad.pid,'--ticks',$proof.cad.ticks,
             '--revision',$Revision,'--evidence',$runnerReport,'--disposable')
+        if ($SeededTurn) { $proof.runnerArgv += @('--qualified-population', $priorPopulation.path) }
         $runnerStart = OwnedStart $python $proof.runnerArgv -BeforeResume {
             param($identity)
             # Keep the empty readiness authority until the suspended runner is
@@ -333,7 +404,8 @@ try {
             $script:scratchOnlyAuthority = $false
         }
         $runner = $runnerStart.process
-        $deadline = [DateTime]::UtcNow.AddMinutes(12)
+        $deadline = if ($SeededTurn) { [DateTime]::UtcNow.AddSeconds($turnTimingPlan['wholeCohortSeconds']) }
+            else { [DateTime]::UtcNow.AddMinutes(12) }
         while (!$runner.WaitForExit(500)) {
             MonitorPrivate
             Require (!$bridge.HasExited) 'The owned bridge exited during the rehearsal.'
@@ -346,10 +418,21 @@ try {
         $scratchEscaped = $result.Contains('scratchAuthorityEscaped') -and
             ($result['scratchAuthorityEscaped'] -isnot [bool] -or $result['scratchAuthorityEscaped'])
         if ($scratchEscaped) { $scratchOnlyAuthority = $false }
+        $proof.observedRawRangeDrift = if ($SeededTurn) {
+            $turnJob = $result['measurePopulatedSeededTurn']
+            $turnJob -is [System.Collections.IDictionary] -and
+                $turnJob['value'] -is [System.Collections.IDictionary] -and
+                $turnJob['value']['observedRawRangeDrift'] -eq $true
+        } else {
+            $PopulatedAssembly -and $result['rawRangeDriftObserved'] -is [bool] -and
+                $result['rawRangeDriftObserved']
+        }
+        $proof.runnerRequestedRetention = $PopulatedAssembly -and $result['preserveLiveForOperator'] -is [bool] -and
+            $result['preserveLiveForOperator']
         if ($result['failure'] -is [string]) { $proof.runnerFailure = $result['failure'] }
         $proof.processProofBeforeVerified = Test-RunnerGeneration $result['processProofBefore'] $proof.cad $proof.bridge $desktop.Name $inputBefore
         $endGeneration = Test-RunnerGeneration $result['processProofAfter'] $proof.cad $proof.bridge $desktop.Name $inputBefore
-        if ($SeededAssembly) {
+        if ($seededCohort) {
             $proof.processProofBeforeVerified = Test-SeededRunnerGeneration $result['processProofBefore'] $proof $desktop.Name $inputBefore $proof.launcherPid
             $endGeneration = Test-SeededRunnerGeneration $result['processProofAfter'] $proof $desktop.Name $inputBefore $proof.launcherPid
         }
@@ -361,7 +444,7 @@ try {
             $result['revision'] -is [string] -and $result['revision'] -ceq $Revision -and
             $proof.processProofBeforeVerified -eq $true -and $proof.processProofAfterVerified -eq $true -and
             (Test-RunnerContinuity $result['processProofBefore'] $result['processProofAfter'])
-        if ($SeededAssembly -and $generationsVerified) {
+        if ($seededCohort -and $generationsVerified) {
             $generationsVerified = Test-SeededRunnerContinuity $result['processProofBefore'] $result['processProofAfter']
             $frame = $result['processProofAfter']['cadWindow']
             $nativeWindow = @($desktop.Windows() | Where-Object {
@@ -370,11 +453,11 @@ try {
             $generationsVerified = $generationsVerified -and $nativeWindow.Count -eq 1
         }
         $inventoryAfter = $result['inventoryAfter']
-        if ($SeededAssembly) {
+        if ($seededCohort) {
             $proof.runnerClosureVerified = $result['scratchClosureVerified'] -is [bool] -and $result['scratchClosureVerified']
         }
-        $knownEmpty = !$scratchEscaped -and $generationsVerified -and
-            (!$SeededAssembly -or $proof.runnerClosureVerified -eq $true) -and $inventoryAfter -is [System.Collections.IDictionary] -and
+        $knownEmpty = !$scratchEscaped -and !$proof.runnerRequestedRetention -and $generationsVerified -and
+            (!$seededCohort -or $proof.runnerClosureVerified -eq $true) -and $inventoryAfter -is [System.Collections.IDictionary] -and
             $inventoryAfter['ok'] -is [bool] -and $inventoryAfter['ok'] -and
             $inventoryAfter['value'] -is [array] -and $inventoryAfter['value'].Count -eq 0
         $proof.emptyFinalInventoryVerified = $knownEmpty
@@ -384,18 +467,31 @@ try {
         }
         Require (!$result.Contains('scratchAuthorityEscaped')) 'The runner did not verify scratch-only authority.'
         Require $generationsVerified 'The runner evidence did not verify both generations and desktops.'
-        if ($SeededAssembly) {
-            foreach ($phase in 'processProofBeforeStage','processProofBeforeEditCombined','processProofBeforeEditPinion','processProofBeforeEditWheel') {
+        if ($seededCohort) {
+            $editPhases = if ($SeededTurn) { @('processProofBeforeEditTurn') }
+                elseif ($PopulatedAssembly) { @('processProofBeforeEditPopulated') }
+                else { @('processProofBeforeEditCombined','processProofBeforeEditPinion','processProofBeforeEditWheel') }
+            foreach ($phase in @('processProofBeforeStage') + $editPhases) {
                 Require ((Test-SeededRunnerGeneration $result[$phase] $proof $desktop.Name $inputBefore $proof.launcherPid) -and
                     (Test-SeededRunnerContinuity $result['processProofBefore'] $result[$phase])) "The runner evidence did not verify $phase."
             }
         }
-        Require ($knownEmpty -and $proof.runnerExit -eq 0 -and $result['passed'] -is [bool] -and
-            $result['passed']) 'The strict baseline and empty final inventory did not verify.'
+        $retainedTurn = $SeededTurn -and !$proof.observedRawRangeDrift -and
+            $result['retainedTurnInventoryVerified'] -eq $true -and
+            $result['turnDisposition'] -ceq 'verified-motion-and-restoration-retained-dirty-parent' -and
+            $result['preserveLiveForOperator'] -eq $true -and $proof.runnerClosureVerified -eq $false
+        if ($SeededTurn) {
+            Require ($result['turnJournal']['verified'] -eq $true -and
+                $result['turnJournal']['sha256'] -ceq (Hash "$case-output\seeded-turn.ndjson")) 'The sealed terminal turn journal did not verify.'
+        }
+        Require (($knownEmpty -or $retainedTurn) -and $proof.runnerExit -eq 0 -and
+            $result['passed'] -is [bool] -and $result['passed']) 'Neither clean closure nor the exact retained turn disposition verified.'
         foreach ($file in $sealed) {
             Require ((Hash $file.path) -ceq $file.sha256) "A sealed executable or runner changed: $($file.path)"
         }
         Require ((Hash $target) -ceq $proof.cadImageSha256 -and (Hash $python) -ceq $proof.pythonSha256) 'A bound executable changed.'
+        $proof.baselineSha256 = Hash $runnerReport
+        $proof.verifiedTurnRetained = $retainedTurn
     } else {
         $knownEmpty = $true
     }
@@ -410,19 +506,68 @@ try {
                     ($failureReport['scratchAuthorityEscaped'] -isnot [bool] -or $failureReport['scratchAuthorityEscaped'])) {
                     $scratchOnlyAuthority = $false
                 }
+                if ($PopulatedAssembly -and $failureReport['preserveLiveForOperator'] -is [bool] -and $failureReport['preserveLiveForOperator']) {
+                    $proof.runnerRequestedRetention = $true
+                }
+                if ($PopulatedAssembly -and $failureReport['rawRangeDriftObserved'] -is [bool] -and $failureReport['rawRangeDriftObserved']) {
+                    $proof.observedRawRangeDrift = $true
+                }
             } catch {
                 $proof.teardownErrors += "The runner evidence could not be read: $($_.Exception.Message)"
             }
         }
         $proof.uncertainInventory = !$knownEmpty -and $null -ne $cad
-        $proof.preserveForOperator = $proof.uncertainInventory -and !$scratchOnlyAuthority -and !$cad.HasExited
+        $proof.preserveForOperator = $proof.uncertainInventory -and
+            (!$scratchOnlyAuthority -or $proof.runnerRequestedRetention -or $proof.observedRawRangeDrift -or $SeededTurn) -and !$cad.HasExited
+        if ($proof.preserveForOperator -and $SeededTurn -and !$proof.verifiedTurnRetained) {
+            try {
+                # Retire the attested automation processes before handing over a retained CAD state.
+                foreach ($process in @($runner,$bridge) | Where-Object { $null -ne $_ }) {
+                    if (!$process.HasExited) {
+                        $process.Kill($true)
+                        Require ($process.WaitForExit(12000)) 'An owned turn automation process did not retire.'
+                    }
+                }
+                $turnPeers = @(Get-CimInstance Win32_Process | Where-Object {
+                    $_.ExecutablePath -like "$bin\*" -or $_.CommandLine -like "*$tools\e3-saved-gear-pair-baseline.py*"
+                })
+                Require ($turnPeers.Count -eq 0) 'The turn automation authority could not be verified retired.'
+                $proof.turnAuthorityRevoked = $true
+            } catch {
+                $proof.teardownErrors += $_.Exception.Message
+                $proof.failure = 'Could not safely hand over retained CAD while turn automation might still be active.'
+            }
+        }
+        if ($proof.turnAuthorityRevoked) {
+            try {
+                    $partialPath = "$case-output\seeded-turn.ndjson"
+                    if (Test-Path -LiteralPath $partialPath -PathType Leaf) {
+                        $partial = & $python -B "$tools\seeded-turn-evidence.py" $partialPath $instance $Revision $proof.cad.pid $proof.cad.ticks $priorPopulationHash "$case-output\Populated.sldasm"
+                        if ($LASTEXITCODE -eq 0) {
+                            $proof.partialTurnJournal = $partial | ConvertFrom-Json -AsHashtable
+                        }
+                    }
+            } catch {
+                $proof.teardownErrors += "Partial turn journal could not be summarized: $($_.Exception.Message)"
+            }
+        }
         if ($proof.preserveForOperator) {
             try {
                 Write-Proof
             } catch {
                 $proof.teardownErrors += $_.Exception.Message
             }
-            Write-Warning "The CAD inventory is outside verified scratch-only authority. Keep this launcher console open while the operator inspects or closes the documented private CAD process. Closing the console releases its kill-on-close job."
+            if ($SeededTurn -and !$proof.verifiedTurnRetained -and !$proof.turnAuthorityRevoked) {
+                Write-Warning 'The private CAD remains live, but turn automation retirement is unverified. Keep the launcher open and do not interact with CAD until the owning operator confirms automation retirement.'
+            } elseif ($SeededTurn) {
+                Write-Warning "Seeded turn diagnostics retained the private CAD. Review baseline.json and the seeded-turn.ndjson receipt in the scratch output."
+            } elseif ($proof.observedRawRangeDrift) {
+                Write-Warning 'Native raw range drift was observed. The private CAD remains live for operator review of baseline.json and the retained scratch files.'
+            } elseif ($proof.runnerRequestedRetention) {
+                Write-Warning 'The populated fixture did not verify. The private CAD remains live for operator review of baseline.json and population-progress.jsonl.'
+            } else {
+                Write-Warning "The CAD inventory is outside verified scratch-only authority. Keep this launcher console open while the operator inspects or closes the documented private CAD process. Closing the console releases its kill-on-close job."
+            }
             while (!$cad.WaitForExit(1000)) {}
         }
     } finally {
@@ -455,13 +600,13 @@ try {
             $proof.cleanTeardownVerified = !$proof.teardownErrors.Count -and $knownEmpty -and
                 $proof.ownedProcessesGone -and $proof.cadSlotEmptyAfter -and $proof.inputAfter -ceq $proof.inputBefore
             $proof.passed = !$proof.failure -and $proof.cleanTeardownVerified
-            if (!$proof.passed -and !$proof.failure) { $proof.failure = 'Private teardown did not verify.' }
+            if (!$proof.passed -and !$proof.verifiedTurnRetained -and !$proof.failure) { $proof.failure = 'Private teardown did not verify.' }
             Write-Proof
             foreach ($process in $owned) { $process.Dispose() }
             $desktop.Dispose()
         }
     }
 }
-if ($proof.passed) { exit 0 }
+if ($proof.passed -or $proof.verifiedTurnRetained) { exit 0 }
 Write-Warning $proof.failure
 exit 1

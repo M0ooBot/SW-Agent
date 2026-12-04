@@ -13,7 +13,7 @@ using SwAgent.Win32.Files;
 namespace SwAgent.Host.Jobs;
 
 /// <summary>Stages a saved empty assembly and declared standalone U2 parts in an isolated test generation.</summary>
-internal sealed class SeededAssemblyFixture : IDisposable
+internal sealed partial class SeededAssemblyFixture : IDisposable
 {
     internal const string PrepareAction = "prepareSeededAssembly";
     internal const string CloseAction = "closeSeededAssembly";
@@ -29,8 +29,12 @@ internal sealed class SeededAssemblyFixture : IDisposable
     private readonly List<Copy> _copies = [];
     private OutputDirectory? _scratch;
     private FileWriteObservation? _observer;
+    private FileWriteObservation? _publishedObserver;
     private ClosedStepAct.SessionState? _session;
     private string? _blankFingerprint;
+    private string? _parentFingerprint;
+    private Copy? _retainedBlank;
+    private JsonObject? _population;
 
     internal sealed record Authority(string Instance, FixtureGeneration Generation, Guid Lease);
     private sealed record Source(string Path, string Leaf, string Sha256);
@@ -52,9 +56,15 @@ internal sealed class SeededAssemblyFixture : IDisposable
 
     internal static Authority RequireAuthority(ISldWorks app, string instance, JsonElement args)
     {
-        if (!Regex.IsMatch(instance, @"\Ae3seededassembly[a-f0-9]{14}\z") || args.EnumerateObject().Count() != 4 ||
+        var turn = Regex.IsMatch(instance, @"\Ae3seededturn[a-f0-9]{14}\z");
+        var populated = turn || Regex.IsMatch(instance, @"\Ae3populatedasm[a-f0-9]{14}\z");
+        var action = args.GetProperty("action").GetString();
+        if (!(populated || Regex.IsMatch(instance, @"\Ae3seededassembly[a-f0-9]{14}\z")) ||
+            (action is not (CloseAction or ObserveFrameAction) && action != (populated ? PreparePopulatedAction : PrepareAction) &&
+                !(turn && action == TurnAction)) ||
+            args.EnumerateObject().Count() != 4 ||
             !Guid.TryParseExact(args.GetProperty("lease").GetString(), "N", out var lease) || lease == Guid.Empty)
-            throw new IOException("The saved empty assembly requires its dedicated fixture instance.");
+            throw new IOException("The seeded assembly action requires its matching dedicated fixture instance.");
         var configured = new FixtureGeneration(args.GetProperty("pid").GetInt32(),
             DateTimeOffset.ParseExact(args.GetProperty("started").GetString()!, "O", CultureInfo.InvariantCulture));
         var running = FixtureGeneration.Read(app);
@@ -64,12 +74,14 @@ internal sealed class SeededAssemblyFixture : IDisposable
     }
 
     internal static JsonObject Run(ISldWorks app, Authority authority, string action,
-        Func<bool> holding, CancellationToken cancel)
+        Func<bool> holding, Func<TimeSpan> remaining, CancellationToken cancel)
     {
         RequireHold(holding, cancel);
         return action switch
         {
             PrepareAction => Prepare(app, authority, holding, cancel),
+            PreparePopulatedAction => PreparePopulated(app, authority, holding, cancel),
+            TurnAction => Turn(app, authority, holding, remaining, cancel),
             CloseAction => Close(app, authority, holding, cancel),
             ObserveFrameAction => ObserveFrame(app, authority, holding, cancel),
             _ => throw new IOException("Unknown seeded assembly fixture action."),
@@ -96,8 +108,47 @@ internal sealed class SeededAssemblyFixture : IDisposable
         };
     }
 
-    private static JsonObject Prepare(ISldWorks app, Authority authority, Func<bool> holding,
+    private static JsonObject PreparePopulated(ISldWorks app, Authority authority, Func<bool> holding,
         CancellationToken cancel)
+    {
+        var path = Path.Combine(@"C:\SwAgentSpikes", authority.Instance, "evidence");
+        using var worker = System.Diagnostics.Process.GetCurrentProcess();
+        var generation = JsonSerializer.SerializeToNode(new
+        {
+            authority.Instance,
+            CadPid = authority.Generation.Pid,
+            CadStartTicks = authority.Generation.Started.UtcTicks.ToString(CultureInfo.InvariantCulture),
+            WorkerPid = worker.Id,
+            WorkerStartTicks = worker.StartTime.ToUniversalTime().Ticks.ToString(CultureInfo.InvariantCulture),
+        }, JsonSerializerOptions.Web)!.AsObject();
+        var progressPath = Path.Combine(path, PopulationProgress.Leaf);
+        try
+        {
+            using var directory = OutputDirectory.Pin(path, FileObjectIdentity.ReadDirectory(path));
+            using var progress = new PopulationProgress(progressPath);
+            progress.Record(PreparePopulatedAction, "authority", generation);
+            progress.Record(PreparePopulatedAction, "started");
+            var result = Prepare(app, authority, holding, cancel, progress);
+            if (result["verified"]?.GetValue<bool>() == true)
+                return result;
+            return DescribeRetained(result);
+        }
+        catch (Exception error) when (error is IOException or InvalidOperationException or UnauthorizedAccessException or
+            System.Runtime.InteropServices.COMException or System.ComponentModel.Win32Exception)
+        {
+            return DescribeRetained(RetainedPopulation(error, PreparePopulatedAction));
+        }
+
+        JsonObject DescribeRetained(JsonObject retained)
+        {
+            retained["generation"] = generation;
+            retained["populationProgressPath"] = progressPath;
+            return retained;
+        }
+    }
+
+    private static JsonObject Prepare(ISldWorks app, Authority authority, Func<bool> holding,
+        CancellationToken cancel, PopulationProgress? progress = null)
     {
         if (_prepared is not null)
             throw new IOException("The private worker already has a seeded fixture.");
@@ -105,12 +156,29 @@ internal sealed class SeededAssemblyFixture : IDisposable
         try
         {
             fixture.RequireInventory(app, []);
-            fixture.StageCopies(app, authority.Instance, holding, cancel);
-            fixture.OpenCopies(app, holding, cancel);
+            if (progress is null)
+                fixture.StageCopies(app, authority.Instance, holding, cancel);
+            else
+                progress.Run("stageScratchCopies", () => fixture.StageCopies(app, authority.Instance, holding, cancel, progress));
+            fixture.OpenCopies(app, holding, progress, cancel);
+            if (progress is not null && fixture.Populate(app, holding, progress, cancel) is { } failure)
+                return failure;
             fixture._session = ClosedStepAct.CaptureSession(app, fixture._ui, cancel);
-            fixture._observer = FileWriteObservation.Arm(fixture._copies.Select(copy => copy.Path), cancel);
-            fixture._observer.CaptureBaseline(cancel);
+            if (fixture._observer is null)
+            {
+                fixture._observer = FileWriteObservation.Arm(fixture._copies.Select(copy => copy.Path), cancel);
+                fixture._observer.CaptureBaseline(cancel);
+            }
             var receipt = fixture.Report();
+            if (progress is not null)
+                progress.VerifyAndClose(PreparePopulatedAction, () =>
+                {
+                    RequireHold(holding, cancel);
+                    fixture.RequireFiles();
+                    fixture.RequireInventory(app, fixture.Loaded());
+                    if (fixture._ui.Active(app) != fixture._copies[0].Live!.Document)
+                        throw new IOException("Scratch authority escaped: The verified populated parent is no longer active.");
+                });
             RequireHold(holding, cancel);
             _prepared = fixture;
             return receipt;
@@ -151,7 +219,8 @@ internal sealed class SeededAssemblyFixture : IDisposable
         static Source Part(string directory, string leaf, string digest) => new(Path.Combine(directory, leaf), leaf, digest);
     }
 
-    private void StageCopies(ISldWorks app, string instance, Func<bool> holding, CancellationToken cancel)
+    private void StageCopies(ISldWorks app, string instance, Func<bool> holding, CancellationToken cancel,
+        PopulationProgress? progress = null)
     {
         var identities = new HashSet<FileObjectIdentity>();
         foreach (var source in Sources(_revision))
@@ -170,7 +239,7 @@ internal sealed class SeededAssemblyFixture : IDisposable
                 throw new IOException($"Seed '{source.Leaf}' did not match the pinned original bytes or aliases another seed.");
         }
 
-        RequireReferencesEmpty(app, _seeds.Select(seed => seed.Source.Path), holding, cancel);
+        RequireReferencesEmpty(app, _seeds.Select(seed => seed.Source.Path), holding, progress, cancel);
         RequireInventory(app, []);
         RequireFiles();
 
@@ -193,16 +262,33 @@ internal sealed class SeededAssemblyFixture : IDisposable
                 throw new IOException($"Scratch '{seed.Source.Leaf}' changed before pinning.");
         }
 
-        RequireReferencesEmpty(app, _copies.Select(copy => copy.Path), holding, cancel);
+        RequireReferencesEmpty(app, _copies.Select(copy => copy.Path), holding, progress, cancel);
         RequireInventory(app, []);
         RequireFiles();
     }
 
-    private static void RequireReferencesEmpty(ISldWorks app, IEnumerable<string> paths, Func<bool> holding,
-        CancellationToken cancel)
+    private void RequireReferencesEmpty(ISldWorks app, IEnumerable<string> paths, Func<bool> holding,
+        PopulationProgress? progress, CancellationToken cancel)
     {
         var workingDirectory = app.GetCurrentWorkingDirectory();
-        try
+        if (progress is null)
+        {
+            try { VerifyReferences(); }
+            finally { AgentAssemblyCreate.RestoreWorkingDirectory(app, workingDirectory); }
+        }
+        else
+        {
+            progress.Record("verifyEmptyReferences", "started", new JsonObject { ["priorWorkingDirectory"] = workingDirectory });
+            VerifyReferences();
+            RestoreVerifiedWorkingDirectory(workingDirectory, app.GetCurrentWorkingDirectory, app.SetCurrentWorkingDirectory, () =>
+            {
+                RequireInventory(app, []);
+                RequireFiles();
+                RequireHold(holding, cancel);
+            });
+        }
+
+        void VerifyReferences()
         {
             foreach (var path in paths)
                 foreach (var search in new[] { false, true })
@@ -213,47 +299,96 @@ internal sealed class SeededAssemblyFixture : IDisposable
                         throw new IOException($"Seeded fixture '{path}' has dependencies or an invalid dependency inventory (search={search}).");
                 }
         }
-        finally { AgentAssemblyCreate.RestoreWorkingDirectory(app, workingDirectory); }
     }
 
-    private void OpenCopies(ISldWorks app, Func<bool> holding, CancellationToken cancel)
+    private void OpenCopies(ISldWorks app, Func<bool> holding, PopulationProgress? progress, CancellationToken cancel)
     {
         // Open the read-only declared inputs first so the writable parent becomes active last.
         foreach (var index in new[] { 1, 2, 3, 0 })
         {
-            RequireHold(holding, cancel);
-            RequireFiles();
-            RequireInventory(app, Loaded());
-            var copy = _copies[index];
-            var assembly = index == 0;
-            var type = assembly ? swDocumentTypes_e.swDocASSEMBLY : swDocumentTypes_e.swDocPART;
-            var options = swOpenDocOptions_e.swOpenDocOptions_Silent | (assembly ?
-                swOpenDocOptions_e.swOpenDocOptions_OverrideDefaultLoadLightweight : swOpenDocOptions_e.swOpenDocOptions_ReadOnly);
-            int errors = 0, warnings = 0;
-            using var reads = new AssemblyReads();
-            var workingDirectory = app.GetCurrentWorkingDirectory();
-            ModelDoc2? model;
-            try { model = reads.Keep(app.OpenDoc6(copy.Path, (int)type, (int)options, "", ref errors, ref warnings)); }
-            finally { AgentAssemblyCreate.RestoreWorkingDirectory(app, workingDirectory); }
-            if (model is null || (assembly ? model is not AssemblyDoc : model is not PartDoc) ||
-                errors != 0 || warnings != 0 || !Paths.Equals(model.GetPathName(), copy.Path) ||
-                model.IsOpenedReadOnly() == assembly)
-                throw new IOException($"The exact scratch '{copy.Path}' did not open cleanly ({errors}/{warnings}).");
-            copy.NativeOpen = new(errors, warnings);
-            copy.Live = Sample(model);
-            RequireInventory(app, Loaded());
-            RequireFiles();
-            RequireHold(holding, cancel);
-            if (assembly)
-            {
-                if (copy.Live is not { Visible: true, Configuration: "Default" } || _ui.Active(app) != copy.Live.Document)
-                    throw new IOException("The exact scratch parent did not open as the active visible assembly.");
-                var blank = AgentAssemblySnapshot.Read(model, cancel);
-                if (blank is not { Components.Length: 0, Mates.Length: 0 })
-                    throw new IOException("The exact scratch parent does not contain an empty assembly.");
-                _blankFingerprint = blank.Fingerprint();
-            }
+            if (progress is null)
+                OpenCopy(app, index, holding, cancel);
+            else
+                progress.Run($"openScratchCopy/{Path.GetFileName(_copies[index].Path)}",
+                    () => OpenCopy(app, index, holding, cancel, progress: progress));
         }
+        using var reads = new AssemblyReads();
+        var parent = reads.Keep(app.GetOpenDocumentByName(_copies[0].Path) as ModelDoc2);
+        if (parent is null || AgentAssemblySnapshot.Read(parent, cancel) is not { Components.Length: 0, Mates.Length: 0 } blank)
+            throw new IOException("The exact scratch parent does not contain an empty assembly.");
+        _parentFingerprint = _blankFingerprint = blank.Fingerprint();
+    }
+
+    private void OpenCopy(ISldWorks app, int index, Func<bool> holding, CancellationToken cancel,
+        Action<int, int, Exception?>? afterNativeOpen = null, PopulationProgress? progress = null, Action? beforeNativeOpen = null)
+    {
+        RequireHold(holding, cancel);
+        RequireFiles();
+        RequireInventory(app, Loaded());
+        var copy = _copies[index];
+        var assembly = index == 0;
+        var type = assembly ? swDocumentTypes_e.swDocASSEMBLY : swDocumentTypes_e.swDocPART;
+        var options = swOpenDocOptions_e.swOpenDocOptions_Silent | (assembly ?
+            swOpenDocOptions_e.swOpenDocOptions_OverrideDefaultLoadLightweight : swOpenDocOptions_e.swOpenDocOptions_ReadOnly);
+        int errors = 0, warnings = 0;
+        using var reads = new AssemblyReads();
+        var workingDirectory = app.GetCurrentWorkingDirectory();
+        ModelDoc2? model = null;
+        if (progress is null)
+        {
+            try { OpenNative(); }
+            finally { AgentAssemblyCreate.RestoreWorkingDirectory(app, workingDirectory); }
+        }
+        else
+        {
+            progress.Record($"openNative/{Path.GetFileName(copy.Path)}", "started",
+                new JsonObject { ["priorWorkingDirectory"] = workingDirectory });
+            RequireFiles();
+            RequireInventory(app, Loaded());
+            RequireHold(holding, cancel);
+            OpenNative();
+        }
+        if (model is null || (assembly ? model is not AssemblyDoc : model is not PartDoc) ||
+            errors != 0 || warnings != 0 || !Paths.Equals(model.GetPathName(), copy.Path) ||
+            model.IsOpenedReadOnly() == assembly)
+            throw new IOException($"The exact scratch '{copy.Path}' did not open cleanly ({errors}/{warnings}).");
+        copy.NativeOpen = new(errors, warnings);
+        copy.Live = Sample(model);
+        RequireInventory(app, Loaded());
+        RequireFiles();
+        RequireHold(holding, cancel);
+        if (assembly && (copy.Live is not { Visible: true, Configuration: "Default" } || _ui.Active(app) != copy.Live.Document))
+            throw new IOException("The exact scratch parent did not open as the active visible assembly.");
+        if (progress is not null)
+            RestoreVerifiedWorkingDirectory(workingDirectory, app.GetCurrentWorkingDirectory, app.SetCurrentWorkingDirectory, () =>
+            {
+                RequireFiles();
+                RequireInventory(app, Loaded());
+                if (assembly && _ui.Active(app) != copy.Live.Document)
+                    throw new IOException("Scratch authority escaped: The opened assembly is no longer active.");
+                RequireHold(holding, cancel);
+            });
+
+        void OpenNative()
+        {
+            beforeNativeOpen?.Invoke();
+            RequireHold(holding, cancel);
+            Exception? nativeError = null;
+            try { model = reads.Keep(app.OpenDoc6(copy.Path, (int)type, (int)options, "", ref errors, ref warnings)); }
+            catch (System.Runtime.InteropServices.COMException error) { nativeError = error; throw; }
+            finally { afterNativeOpen?.Invoke(errors, warnings, nativeError); }
+        }
+    }
+
+    internal static void RestoreVerifiedWorkingDirectory(string original, Func<string> read, Func<string, bool> set,
+        Action requireAuthority)
+    {
+        requireAuthority();
+        if (Paths.Equals(original, read()))
+            return;
+        requireAuthority();
+        if (string.IsNullOrEmpty(original) || !set(original) || !Paths.Equals(original, read()))
+            throw new IOException("The verified SolidWorks working directory could not be restored.");
     }
 
     private LiveModel Sample(ModelDoc2 model)
@@ -275,21 +410,47 @@ internal sealed class SeededAssemblyFixture : IDisposable
             return new JsonObject { ["disposition"] = "not-staged" };
         if (fixture._authority != authority)
             throw new IOException("The seeded fixture belongs to a different private generation or runner.");
+        if (fixture._turnStarted && !fixture._turnVerified)
+            return new JsonObject { ["verified"] = false, ["preserveLiveForOperator"] = true };
         try
         {
             var receipt = fixture.Report();
-            ClosedStepAct.RequireSession(app, fixture._ui, fixture._session!, cancel);
+            if (fixture._populatedParts is { } parts)
+            {
+                var rows = new JsonObject();
+                receipt["postPublicPartMeasurements"] = rows;
+                try
+                {
+                    _ = fixture.ReadProtectedParts(app, "afterPublicEdit", rows, parts, RequireMeasurementAuthority, cancel);
+                }
+                catch (Exception error) when (error is IOException or InvalidOperationException or
+                    System.Runtime.InteropServices.COMException or System.ComponentModel.Win32Exception)
+                {
+                    if (HasObservedRawDrift(rows))
+                    {
+                        receipt["preserveLiveForOperator"] = true;
+                        receipt["rawRangeDriftObserved"] = true;
+                    }
+                    receipt["verificationFailure"] = error.Message;
+                    receipt["verified"] = false;
+                    return receipt;
+                }
+            }
             var remaining = fixture.Loaded().ToHashSet();
             fixture.RequireInventory(app, remaining);
             if (fixture._ui.Active(app) != fixture._copies[0].Live!.Document)
                 throw new IOException("The verified assembly was no longer active. All scratch documents were retained.");
+            ClosedStepAct.RequireSession(app, fixture._ui, fixture._session!, cancel);
             foreach (var copy in fixture._copies)
                 fixture.RequireUnchanged(app, copy, cancel);
-            var findings = fixture._observer!.Verify(cancel);
-            if (findings.Count != 0)
+            var findings = fixture._observer!.Verify(cancel)
+                .Concat(fixture._publishedObserver?.Verify(cancel) ?? []).ToArray();
+            if (findings.Length != 0)
                 throw new IOException("The scratch write observation did not remain clean: " + JsonSerializer.Serialize(findings, JsonSerializerOptions.Web));
             fixture._observer.Dispose();
             fixture._observer = null;
+            fixture._publishedObserver?.Dispose();
+            fixture._publishedObserver = null;
             foreach (var copy in fixture._copies)
             {
                 RequireHold(holding, cancel);
@@ -305,14 +466,18 @@ internal sealed class SeededAssemblyFixture : IDisposable
             receipt["closed"] = true;
             receipt["scratchWriteObservationVerified"] = true;
             fixture.RequireFiles();
+            fixture._turnStarted = false;
             return receipt;
         }
         finally { Release(authority); }
+
+        void RequireMeasurementAuthority() => fixture.RequireDiagnosticInventory(app, holding,
+            candidate => candidate == fixture._copies[0].Live!.Document, cancel);
     }
 
     internal static void Release(Authority authority)
     {
-        if (_prepared is not { } fixture || fixture._authority != authority)
+        if (_prepared is not { } fixture || fixture._authority != authority || fixture._turnStarted)
             return;
         _prepared = null;
         fixture.Dispose();
@@ -323,7 +488,7 @@ internal sealed class SeededAssemblyFixture : IDisposable
         using var reads = new AssemblyReads();
         var model = reads.Keep(app.GetOpenDocumentByName(copy.Path) as ModelDoc2);
         if (model is null || Sample(model) != copy.Live ||
-            (copy == _copies[0] && AgentAssemblySnapshot.Read(model, cancel).Fingerprint() != _blankFingerprint))
+            (copy == _copies[0] && AgentAssemblySnapshot.Read(model, cancel).Fingerprint() != _parentFingerprint))
             throw new IOException($"The exact scratch model '{copy.Path}' changed and was retained.");
     }
 
@@ -346,7 +511,7 @@ internal sealed class SeededAssemblyFixture : IDisposable
                 seed.File.ReadCurrentState() != seed.File.State)
                 throw new IOException($"Original seed '{seed.Source.Path}' changed while leased.");
         }
-        foreach (var copy in _copies)
+        foreach (var copy in _retainedBlank is null ? _copies : _copies.Append(_retainedBlank))
             if (_scratch!.Find(Path.GetFileName(copy.Path)) != copy.Fingerprint.Identity ||
                 FileFingerprint.Read(copy.Path) != copy.Fingerprint)
                 throw new IOException($"The pinned scratch fixture '{copy.Path}' changed.");
@@ -366,6 +531,8 @@ internal sealed class SeededAssemblyFixture : IDisposable
             ["originalClosedDependencies"] = new JsonObject { ["stored"] = new JsonArray(), ["searched"] = new JsonArray() },
             ["scratchClosedDependencies"] = new JsonObject { ["stored"] = new JsonArray(), ["searched"] = new JsonArray() },
             ["blankSnapshotSha256"] = _blankFingerprint,
+            ["parentSnapshotSha256"] = _parentFingerprint,
+            ["population"] = _population?.DeepClone(),
             ["declaredInputs"] = JsonSerializer.SerializeToNode(_copies.Skip(1).Select(copy => copy.Path), json),
             ["originals"] = JsonSerializer.SerializeToNode(_seeds.Select(seed => new { seed.Source.Path, seed.File.State }), json),
             ["scratch"] = JsonSerializer.SerializeToNode(_copies.Select(copy => new { copy.Path, copy.Fingerprint, copy.Live, copy.NativeOpen }), json),
@@ -382,9 +549,13 @@ internal sealed class SeededAssemblyFixture : IDisposable
     public void Dispose()
     {
         _observer?.Dispose();
+        _publishedObserver?.Dispose();
+        for (var index = _turnBackupPins.Count - 1; index >= 0; index--)
+            _turnBackupPins[index].Dispose();
         _ui.Dispose();
         foreach (var copy in _copies)
             copy.Pin.Dispose();
+        _retainedBlank?.Pin.Dispose();
         _scratch?.Dispose();
         foreach (var seed in _seeds)
         {

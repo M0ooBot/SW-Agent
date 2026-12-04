@@ -1,0 +1,322 @@
+"""Validate the seeded native turn journal before granting either successful disposition."""
+from hashlib import sha256
+import json
+import math
+from pathlib import Path, PureWindowsPath
+import re
+import struct
+
+MUTATIONS = (
+    "ordinaryRebuild", "topOnlyRebuild", "addTemporaryDrive", "solveTemporaryDrive",
+    "setTurnAngle", "solveTurnAngle", "setOriginalAngle", "solveOriginalAngle",
+    "deleteTemporaryDrive", "solveAfterRemoval", "fullDepthRebuild",
+)
+DEBUG_TEST_JOB_CEILING_SECONDS = 3600
+POPULATE_SECONDS = 300
+TURN_MAX_SECONDS = 3 * POPULATE_SECONDS
+TURN_FRAME_SECONDS = 30
+TURN_CLOSE_SECONDS = 90
+FIXTURE_REPLY_SECONDS = 20
+TURN_OBSERVER_GRACE_SECONDS = 10
+# A turn runs in a new cohort; the preceding strict edit is already sealed in its own launcher receipt.
+TURN_COHORT_SECONDS = (POPULATE_SECONDS + FIXTURE_REPLY_SECONDS + TURN_MAX_SECONDS + FIXTURE_REPLY_SECONDS +
+                       TURN_OBSERVER_GRACE_SECONDS +
+                       4 * (TURN_FRAME_SECONDS + FIXTURE_REPLY_SECONDS + TURN_OBSERVER_GRACE_SECONDS) + TURN_CLOSE_SECONDS +
+                       FIXTURE_REPLY_SECONDS + 30 + 6 * 95)
+
+
+POPULATION_BOUNDARIES = (
+    "beforePlacement", "placed fixture occurrences", "before top-only rebuild", "after top-only rebuild",
+    "afterSave", "afterCloseBeforeReopen", "afterReopen", "beforePublicEdit",
+)
+POPULATION_PREPARE = "preparePopulatedSeededAssembly"
+
+
+def plan_turn_budget(*population_progress):
+    require(population_progress, "The qualified population has no protected-read timing receipt.")
+    samples = []
+    for progress in population_progress:
+        require(type(progress) is dict, "The qualified population has no protected-read timing receipt.")
+        timings = progress.get("protectedBoundaryMs")
+        last = progress.get("lastRecord")
+        elapsed = last.get("elapsedMs") if type(last) is dict else None
+        require(type(elapsed) is int and 0 <= elapsed <= POPULATE_SECONDS * 1000 and
+                last.get("stage") == POPULATION_PREPARE and last.get("state") == "returned" and
+                not progress.get("partialTail") and not progress.get("error") and
+                type(timings) is dict and tuple(timings) == POPULATION_BOUNDARIES and
+                all(type(ms) is int and 0 <= ms <= elapsed for ms in timings.values()) and
+                sum(timings.values()) <= elapsed,
+                "The qualified population has incomplete or malformed protected-read timings; rerun the populated cohort.")
+        samples.extend(timings.values())
+    boundaries = 2 * len(MUTATIONS) + 2
+    # Allow extra Exact evidence and native graph/mutation time over the slowest complete boundary.
+    seconds = max(120, math.ceil(max(samples) * boundaries * 1.5 / 1000) + 60)
+    require(seconds <= min(TURN_MAX_SECONDS, DEBUG_TEST_JOB_CEILING_SECONDS),
+            "The measured protected reads do not fit the bounded diagnostic turn window.")
+    return {"turnSeconds": seconds, "wholeCohortSeconds": TURN_COHORT_SECONDS,
+            "protectedBoundaries": boundaries, "maxMeasuredBoundaryMs": max(samples)}
+
+
+GRAPHS = ("baseline", *[stage for stage in MUTATIONS if not stage.startswith(("set", "delete"))])
+GEARS = {"Layout.sldprt", "P.sldprt", "W.sldprt"}
+RANGE_KEY = ("sketch", "featureId", "segmentId0", "segmentId1", "range")
+BITS = ("startBits", "endBits")
+
+
+def require(condition, detail):
+    if not condition:
+        raise ValueError(detail)
+
+
+def leaf(path):
+    return PureWindowsPath(path.replace("/", "\\")).name
+
+
+def portable_graph(graph):
+    occurrences = []
+    for occurrence in graph["occurrences"]:
+        occurrences.append({key: occurrence[key] for key in (
+            "name", "configuration", "suppression", "fixed", "virtual", "transform", "documentDirty")
+        } | {"file": leaf(occurrence["path"])})
+    mates = []
+    for mate in graph["mates"]:
+        portable = {key: value for key, value in mate.items() if key not in {"identity", "endpoints"}}
+        portable["endpoints"] = [{key: endpoint[key] for key in ("component", "type", "portableEntity")}
+                                 for endpoint in mate["endpoints"]]
+        require(all(endpoint["portableEntity"] for endpoint in portable["endpoints"]), "Missing portable mate endpoint.")
+        mates.append(portable)
+    return sorted(occurrences, key=lambda row: row["name"]), sorted(mates, key=lambda row: row["name"]), graph["context"]
+
+
+def compare_population(prior, current):
+    def evidence(preparation):
+        population = preparation["population"]
+        require(population["cleanReopenVerified"] is True, "Population did not verify after clean native reopening.")
+        parts = sorted((leaf(path), row["configuration"], row["exactContentSha256"], row["rawRanges"])
+                       for path, row in population["partMeasurements"]["beforePublicEdit"].items())
+        originals = sorted((row["path"], row["state"]["sha256"], row["state"]["length"])
+                           for row in preparation["originals"])
+        return portable_graph(population), parts, originals
+
+    require(evidence(prior) == evidence(current), "Qualified and current portable geometry or original sources differ.")
+
+
+def graph_view(snapshot):
+    return {"occurrences": snapshot["components"], "mates": snapshot["mates"],
+            "context": {key: snapshot[key] for key in
+                        ("configuration", "configurations", "equations", "equationSettings", "features", "properties")}}
+
+
+def raw_key(row):
+    return tuple(row[field] for field in RANGE_KEY)
+
+
+def raw_bits(row, with_numbers=False):
+    value = tuple(row[key] for key in BITS)
+    require(all(re.fullmatch("[0-9A-F]{16}", bits) for bits in value), "Invalid raw endpoint bits.")
+    if with_numbers:
+        for endpoint, bits in zip(("start", "end"), value):
+            number = struct.unpack(">d", bytes.fromhex(bits))[0]
+            saved = row[endpoint]
+            if math.isfinite(number):
+                require(isinstance(saved, (int, float)) and not isinstance(saved, bool) and
+                        struct.pack(">d", saved) == bytes.fromhex(bits), "Numeric endpoint differs from native bits.")
+            else:
+                require(saved == ("NaN" if math.isnan(number) else "Infinity" if number > 0 else "-Infinity"),
+                        "Non-finite endpoint differs from native bits.")
+    return value
+
+
+def validate_journal(journal, *, instance, revision, pid, ticks, qualification, prepared, parent_dirty):
+    data = Path(journal).read_bytes()
+    require(len(data) <= 128 * 1024 * 1024 and data.endswith(b"\n"), "Incomplete or oversized turn journal.")
+    records = [json.loads(line, parse_int=lambda token: -0.0 if token == "-0" else int(token)) for line in data.splitlines()]
+    require(len(records) >= 2 and records[0]["kind"] == "opened" and records[-1]["kind"] == "terminal",
+            "The turn journal has no complete begin and terminal attestation.")
+    require(records[0]["data"] == {
+        "revision": revision, "instance": instance, "parent": prepared["assembly"],
+        "qualifiedPopulationSha256": qualification, "cadPid": pid, "cadStartTicks": str(ticks),
+    }, "Turn journal belongs to another generation or qualification.")
+    expected_disposition = "restored-dirty-parent" if parent_dirty else "restored-clean-parent"
+    require(records[-1]["data"] == {
+        "disposition": expected_disposition, "qualifiedPopulationSha256": qualification,
+        "parentDirty": parent_dirty, "nativeInventoryCount": 4,
+    }, "The journal does not attest the reported terminal disposition.")
+    expected_parts = prepared["population"]["partMeasurements"]["beforePublicEdit"]
+    require({leaf(path) for path in expected_parts} == GEARS, "The protected part inventory differs.")
+    expected_inventory = {row["path"]: row["live"] for row in prepared["scratch"]}
+    require(len(expected_inventory) == 4 and set(expected_parts) == set(expected_inventory) - {prepared["assembly"]},
+            "The expected inventory does not bind the scratch document identities.")
+    expected_sequence = [("partBoundary", "baseline")]
+    for stage in MUTATIONS:
+        expected_sequence.extend((("partBoundary", stage + "Before"), ("mutationPending", stage),
+                                  ("mutationReturned", stage), ("partBoundary", stage)))
+    expected_sequence.append(("partBoundary", "fullDepthFinal"))
+    observed_sequence = []
+    graphs = {}
+    part_rows = {}
+    ranges = {}
+    final_inventory = None
+    drive_records = []
+    reserves = []
+    status = None
+    boundary_names = {boundary for kind, boundary in expected_sequence if kind == "partBoundary"}
+    for record in records[1:-1]:
+        kind, item = record["kind"], record["data"]
+        if kind in {"part", "range", "partBoundary"}:
+            boundary = item["boundary"]
+            require(boundary in boundary_names and len(observed_sequence) < len(expected_sequence) and
+                    expected_sequence[len(observed_sequence)] == ("partBoundary", boundary),
+                    "Late or unexpected protected sample.")
+        if kind in {"partBoundary", "mutationPending", "mutationReturned"}:
+            observed_sequence.append((kind, item["boundary"]))
+        if kind == "part":
+            key = (boundary, item["path"])
+            require(key not in part_rows, "Duplicate completed gear sample.")
+            part_rows[key] = item["part"]
+        elif kind == "range":
+            key = (boundary, item["path"])
+            expected = expected_parts[item["path"]]
+            require(key not in part_rows and item["document"] == expected["document"] and
+                    item["configuration"] == expected["configuration"], "Raw sample has the wrong part identity.")
+            ranges.setdefault(key, []).append((raw_key(item["range"]), raw_bits(item["range"])))
+        elif kind == "partBoundary":
+            require(set(item["rows"]) == set(expected_parts), "An entire gear observation is missing.")
+            for path, row in item["rows"].items():
+                expected = expected_parts[path]
+                observed = [(raw_key(raw), raw_bits(raw, with_numbers=True)) for raw in row["rawRanges"]]
+                before = [(raw_key(raw), raw_bits(raw)) for raw in expected["rawRanges"]]
+                require(part_rows.get((boundary, path)) == row and row["document"] == expected["document"] and
+                        row["configuration"] == expected["configuration"] and not row.get("rawRangeDifferences") and
+                        row["exactContentMatches"] is True and row["rawRangeInventoryMatches"] is True and
+                        sha256(row["exactContent"].encode()).hexdigest() == expected["exactContentSha256"].lower() and
+                        observed == before and set(ranges.get((boundary, path), ())) == set(before),
+                        "The independent Exact or raw range evidence is incomplete or changed.")
+                require(leaf(path) == "Layout.sldprt" or before, "A gear has no native raw ranges.")
+        elif kind == "assembly":
+            require(item["boundary"] not in graphs, "Duplicate native assembly graph.")
+            graphs[item["boundary"]] = item["graph"]
+        elif kind == "drive":
+            require(observed_sequence and observed_sequence[-1] in {
+                ("mutationPending", item["boundary"]), ("partBoundary", item["boundary"])
+            }, "The drive identity was sampled outside its native boundary.")
+            drive_records.append(item)
+        elif kind == "finalNativeInventory":
+            require(final_inventory is None, "Duplicate final native inventory.")
+            final_inventory = item
+        elif kind == "status":
+            status = item
+        elif kind == "timingReserve":
+            require(len(observed_sequence) < len(expected_sequence) and
+                    expected_sequence[len(observed_sequence)] == ("mutationPending", item["boundary"]) and
+                    type(item["observationsLeft"]) is int and
+                    item["observationsLeft"] == (2 * len(MUTATIONS) - 2 * len(reserves)) and
+                    all(type(item[key]) in (int, float) and math.isfinite(item[key]) for key in
+                        ("remainingMs", "minimumMs", "slowestObservationMs")) and
+                    item["slowestObservationMs"] >= 0 and
+                    math.isclose(item["minimumMs"], item["observationsLeft"] *
+                                 max(1000, 1.5 * item["slowestObservationMs"]) + 15000, abs_tol=0.001) and
+                    item["minimumMs"] <= item["remainingMs"] <= 1000 * TURN_MAX_SECONDS,
+                    "The native operation did not reserve its protected observation time.")
+            reserves.append(item["boundary"])
+        else:
+            require(kind in {"mutationPending", "mutationReturned"}, "The receipt contains a failed or unsupported native boundary.")
+    require(observed_sequence == expected_sequence and tuple(graphs) == GRAPHS,
+            "The receipt does not contain the complete ordered native mutation and graph evidence.")
+    require(status is not None and status["verified"] is True and status["diskVerified"] is True and
+            status["turnAndRestorationVerified"] is True and status["parentDirty"] is parent_dirty and
+            status["qualifiedPopulationSha256"] == qualification and not status.get("observedRawRangeDrift"),
+            "The terminal journal does not attest successful disk, restoration and raw evidence.")
+    require(tuple(reserves) == MUTATIONS, "A claimed native mutation has no timing reservation.")
+    baseline = graph_view(graphs["baseline"])
+    require(portable_graph(baseline) == portable_graph(prepared["population"]),
+            "The journal baseline does not match the attested populated native graph.")
+    by_name, original_mates, context = portable_graph(baseline)
+    for boundary, snapshot in graphs.items():
+        occurrences, mates, current_context = portable_graph(graph_view(snapshot))
+        extra = [mate for mate in mates if mate["name"] not in {original["name"] for original in original_mates}]
+        temporary = boundary in {"addTemporaryDrive", "solveTemporaryDrive", "solveTurnAngle", "solveOriginalAngle"}
+        require(len(extra) == int(temporary) and [mate for mate in mates if mate not in extra] == original_mates and
+                current_context == context and len(occurrences) == len(by_name), "The native graph or mates changed.")
+        for original, actual in zip(by_name, occurrences):
+            pose = original["transform"].copy()
+            angle = ({"P.sldprt": math.pi / 6, "W.sldprt": -math.pi / 18}.get(original["file"], 0)
+                     if boundary == "solveTurnAngle" else 0)
+            cosine, sine = math.cos(angle), math.sin(angle)
+            for i in range(0, 9, 3):
+                pose[i], pose[i + 1] = (cosine * pose[i] - sine * pose[i + 1],
+                                          sine * pose[i] + cosine * pose[i + 1])
+            require(len(actual["transform"]) == len(pose) == 16 and
+                    all(math.isclose(a, b, abs_tol=1e-7, rel_tol=0) for a, b in zip(pose, actual["transform"])) and
+                    original | {"transform": actual["transform"]} == actual,
+                    "Native transform, occurrence state, or child dirtiness differs.")
+    require(final_inventory is not None and len(final_inventory) == len(expected_inventory) and
+            {row["path"] for row in final_inventory} == set(expected_inventory), "Final native inventory is incomplete.")
+    for row in final_inventory:
+        original = expected_inventory[row["path"]]
+        is_parent = row["path"] == prepared["assembly"]
+        require(all(row[field] == original[field] for field in ("document", "configuration", "visible", "readOnly")) and
+                row["active"] is is_parent and row["dirty"] is (is_parent and parent_dirty),
+                "A native document identity or final state differs.")
+    require(len(drive_records) >= 4, "The exact drive identities were not attested before set, restore and removal.")
+    drive = drive_records[0]
+    require({row["boundary"] for row in drive_records} >= {
+        "solveTemporaryDrive", "setTurnAngle", "solveTurnAngle", "setOriginalAngle", "deleteTemporaryDrive"
+    }, "The temporary drive was not rebound at each required stage.")
+    require(all(row["identity"] == drive["identity"] and row["dimension"] == drive["dimension"] and
+                row["endpoints"] == drive["endpoints"] and row["configuration"] == drive["configuration"] and
+                row["alignment"] == drive["alignment"] and row["flipDimension"] is drive["flipDimension"]
+                for row in drive_records), "The temporary mate or dimension changed identity.")
+    for boundary in ("addTemporaryDrive", "solveTemporaryDrive", "solveTurnAngle", "solveOriginalAngle"):
+        inserted = [mate for mate in graphs[boundary]["mates"] if mate["identity"] == drive["identity"]]
+        require(len(inserted) == 1 and inserted[0]["endpoints"] == drive["endpoints"] and
+                inserted[0]["alignment"] == drive["alignment"] and len(drive["endpoints"]) == 2,
+                "The exact drive endpoints do not match the inserted native graph.")
+    return {"verified": True, "sha256": sha256(data).hexdigest().upper(), "disposition": expected_disposition}
+
+
+
+def collect_partial(journal, *, instance, revision, pid, ticks, qualification, parent):
+    path = Path(journal)
+    require(path.is_file() and path.resolve(strict=True) == path.absolute() and path.stat().st_size <= 128 * 1024 * 1024,
+            "The turn journal is absent, redirected or oversized.")
+    data = path.read_bytes()
+    complete = data.split(b"\n")[:-1]
+    require(complete, "No complete authority record was persisted.")
+    records = [json.loads(line) for line in complete]
+    require(records[0] == {"kind": "opened", "data": {
+        "revision": revision, "instance": instance, "parent": parent, "qualifiedPopulationSha256": qualification,
+        "cadPid": pid, "cadStartTicks": str(ticks),
+    }}, "The partial turn journal does not bind the expected source and native generation.")
+    pending = None
+    current_gear = None
+    observed_drift = False
+    for record in records[1:]:
+        kind, item = record["kind"], record["data"]
+        if kind == "mutationPending":
+            pending = item["boundary"]
+        elif kind in {"mutationReturned", "mutationFailed"}:
+            if pending == item["boundary"]:
+                pending = None
+        elif kind == "range":
+            current_gear = {"path": item["path"], "boundary": item["boundary"], "complete": False}
+            raw_bits(item["range"])
+            observed_drift |= item["range"].get("rawRangeDrift") is True
+        elif kind == "part":
+            current_gear = {"path": item["path"], "boundary": item["boundary"],
+                            "complete": item["part"].get("exactContentSha256") is not None}
+            observed_drift |= bool(item["part"].get("rawRangeDifferences"))
+    return {"verified": False, "authorityMatches": True, "sha256": sha256(data).hexdigest().upper(),
+            "durableRecords": len(records), "partialTail": not data.endswith(b"\n"),
+            "pendingMutation": pending, "lastPart": current_gear, "observedRawRangeDrift": observed_drift}
+
+
+if __name__ == "__main__":
+    import sys
+    if len(sys.argv) == 3 and sys.argv[1] == "--plan-budget":
+        with Path(sys.argv[2]).open(encoding="utf-8-sig") as proof:
+            print(json.dumps(plan_turn_budget(json.load(proof).get("populationProgress"))))
+        sys.exit(0)
+    journal, instance, revision, pid, ticks, qualification, parent = sys.argv[1:]
+    print(json.dumps(collect_partial(journal, instance=instance, revision=revision, pid=int(pid),
+                                    ticks=ticks, qualification=qualification, parent=parent)))

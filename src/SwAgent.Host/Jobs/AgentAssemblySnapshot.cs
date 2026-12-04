@@ -70,7 +70,11 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
         (swComponentSuppressionState_e)component.Suppression is
             swComponentSuppressionState_e.swComponentLightweight or swComponentSuppressionState_e.swComponentFullyLightweight);
 
-    internal static AgentAssemblySnapshot Read(ModelDoc2 model, CancellationToken cancel, AssemblyObjectObservations? observations = null)
+    internal static AgentAssemblySnapshot Read(ModelDoc2 model, CancellationToken cancel, AssemblyObjectObservations? observations = null
+#if DEBUG
+        , PopulationProgress? progress = null, string? gearReadPhase = null
+#endif
+        )
     {
         if (model is not AssemblyDoc assembly)
             throw new IOException("The approved model is not an assembly.");
@@ -152,10 +156,14 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
         RequireUniqueNames(configurations, "configuration");
         RequireUniqueNames(components.Select(component => component.Name), "component");
         RequireUniqueNames(mates.Select(mate => mate.Name), "mate");
-        return new(config.Name, components.OrderBy(item => item.Name, StringComparer.Ordinal).ToArray(),
+        var snapshot = new AgentAssemblySnapshot(config.Name, components.OrderBy(item => item.Name, StringComparer.Ordinal).ToArray(),
             mates.OrderBy(item => item.Name, StringComparer.Ordinal).ToArray(), equations, features.ToArray(),
             new(manager.AutomaticRebuild, manager.AutomaticSolveOrder, manager.AngularEquationUnits, manager.FilePath, manager.LinkToFile, disabledCount),
             configurations, ReadModelContent.ReadProperties(model, config.Name, cancel));
+#if DEBUG
+        progress?.RecordGraph(gearReadPhase, model.GetPathName(), snapshot);
+#endif
+        return snapshot;
 
         void ReadMateGroup(Feature group, int depth)
         {
@@ -177,6 +185,9 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
                 if (count is < 1 or > 32)
                     throw new IOException($"Mate '{feature.Name}' did not return a complete endpoint count.");
                 var endpoints = new AssemblyMateEndpoint[count];
+#if DEBUG
+                var endpointParameters = progress is null ? null : new System.Text.Json.Nodes.JsonArray();
+#endif
                 for (var index = 0; index < count; index++)
                 {
                     var entity = reads.Keep(mate.MateEntity(index)) ??
@@ -190,12 +201,20 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
                     if (endpointType <= 0) throw new IOException($"Mate '{feature.Name}' has an unknown endpoint type.");
                     string portable = PortableReference(owner, reference, endpointType);
                     endpoints[index] = new(owner?.Name2 ?? "", Token(extension, reference), endpointType, portable);
+#if DEBUG
+                    endpointParameters?.Add(PopulationProgress.ReadMateParameters(entity));
+#endif
                 }
                 var error = feature.GetErrorCode2(out var warning);
                 int nativeType = mate.Type;
                 bool distance = nativeType == (int)swMateType_e.swMateDISTANCE;
                 bool angle = nativeType == (int)swMateType_e.swMateANGLE;
                 object? definition = reads.Keep(feature.GetDefinition());
+#if DEBUG
+                if (progress is not null && definition is GearMateFeatureData gear)
+                    AgentAcceptanceFixture.JournalGearMate(progress, gearReadPhase, config.Name, feature.Name, gear,
+                        mate, endpoints, components, reads);
+#endif
                 int alignment = mate.Alignment;
                 var definitionWitness = MateDefinition(nativeType, type, definition, mate, alignment, endpoints);
                 mates.Add(new(Token(extension, feature), feature.Name, type, feature.IsSuppressed(), error, warning,
@@ -203,6 +222,10 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
                     (distance || angle) && mate.CanBeFlipped ? mate.Flipped : null,
                     (definition as ConcentricMateFeatureData)?.LockRotation,
                     distance ? mate.DistanceFirstArcCondition : null, distance ? mate.DistanceSecondArcCondition : null, definitionWitness));
+#if DEBUG
+                if (progress is not null && endpointParameters is not null)
+                    progress.RecordMateParameters(gearReadPhase, config.Name, mates[^1], endpointParameters);
+#endif
             }
         }
 
