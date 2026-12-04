@@ -104,6 +104,23 @@ The `22446ac` runner completed `set_refuse_act` on SolidWorks `34.0.0` in `C:\Sw
 
 Each cleanup response matched its replay, and the Close approvals matched the durable plans. The final inventory contained only Part2 with the same reference and stamp, dirty and untitled. Health showed no sketch edit, rollback, rebuild requirement, or document problems. Teardown exited zero with owned processes gone, the private CAD slot empty before and after, and the input desktop still `Default`. The save-set direct and owner receipts each have SHA-256 `2fe58149fb631b869bfcf4f4c19f629be7cff656a9cf2bc8b3b7d652ec928059`. The durable progress and terminal ledger digests are `ffe5bdf0e93e8ae5461b127695bd386428b078e09616462d45f463bfb6a72197` and `9703b458a1f92912eea0767cc3eb0d218eda72c579c106f35d169b32e5e0101b`.
 
+## Partial publication on 2026 SP0
+
+The `22446ac` runner completed `set_partial_reported` on SolidWorks `34.0.0` in `C:\SwAgentBuild\spec10-save-set-run-22446acbd8d1\e3saveset0404e7da82d442`. The approval, pending plan, public results, durable progress and terminal ledger agreed on change `c_01M90763AH4CVXN3X9BMRYDVB7` and plan SHA-256 `112c13c3acf9a8038c44616c06895f3da28c26359730dd08d00ac503f44e05cd`. The direct result and owner readback matched the full result linked by the durable ledger apart from queue receipt metadata. The result was `partial` at `acting`, stopping at `beforeSaveAs` for Part3 (`document:1f4ec273ba394af09d2005bc8e3708ca`) because the spline equation text in `U2 Acceptance Equation` differed.
+
+Layout and Spur were saved and verified. The two output files matched the receipt lengths (57,897 and 431,774 bytes). Their recorded native SHA-256 values are `a06207e213f5d786e2bca16b0e55167f48ab9b06204f7860d4fb375ab409ba36` and `23b1ed4328f5a0276cea4309612646bf1fe313463407f2a5fb5f7bb59155a8a5`, respectively. The output directory also contained their two lock entries. Equation was reported `not-saved`, and its destination was absent.
+
+Cleanup `c_01M9078G5EQV92R7Y736JM7EJM` targeted Part3's exact origin `c_01M9075VNT7JBTFPW696MGSX1S` and artifact `artifact:01be98baa91f4a259d484370e9107ca1`. It returned `preflight_failed` for a structural mismatch in sketch geometry and relations. Its ledger records `queued`, `preflight`, and `done`. Before/after readbacks agreed on the inventory and document fields. Layout and Spur remained clean at the saved paths, and Part3 remained open, dirty and untitled with the same reference and stamp. Health found no document problems. Teardown exited zero, left the private CAD slot empty with its owned processes gone, and preserved the `Default` input desktop.
+
+| SP0 receipt | SHA-256 |
+| --- | --- |
+| `save-proofs/save-set-direct-receipt.json` | `d9cd783029889dddbb33d6b43a4b4c43f012c1ec0988f6ce944b3cea500c14e6` |
+| `save-proofs/save-set-owner-receipt.json` | `7fc09b73a426bfdfac715ec038c47fd4186e7f8f113f6b56b5bb51102573e224` |
+| `save-proofs/save-set-durable-progress.json` | `cca3b4577331e888a046dbb38b5714f72ad8e8422a1e39b7ff490623f246786d` |
+| `save-proofs/save-set-terminal-ledger.json` | `5b92fe7c7057a31494638a47be9fe2a71a7f5ca7d198e89598263e7fb3a71220` |
+| Linked `results/j_01M90763AH4CVXN3X9BMRYDVB7.json` under the private data root | `377aaa5be6063cc7b47dfa708d9601f39795b16684b0bb37e32a705435bce9bd` |
+| `save-proofs/cleanup-3-changed-retained.json` and matching `cleanup-3-replay.json` | `a3f97201518eae13e111597fde4ebb295499a28bb6a6d738f4f8c2d3c287238b` |
+
 ## Initial 2024 SP5 run with ordinary compute budgets
 
 The first integrated `set_spline_parts` attempt ran SW-Agent `951dec1` on SolidWorks 2024 SP5 (`32.5.0`), attached to the pinned private process generation. The service independently verified all three originations. The `first-native-save-set` preflight recorded one exact content digest per member and body counts of 0, 1, and 1. A single real tray review armed and approved the three ordered destinations with overwrite disabled. The pending plan, approval, and terminal worker result agree on change `c_01M902GDJHDR1W9GKGMV6PWCD1` and plan hash `b3fa2b5f4ea8bfde1263db5239661ca2c9101edfc672db793e64c937c33048ff`.
