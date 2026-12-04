@@ -42,7 +42,7 @@ internal static class AgentSaveSetAcceptance
             new FileInfo(marker).Length > 2048)
             throw new IOException("The save-set acceptance marker is not a small file in the exact private data root.");
 
-        using var input = File.Open(marker, FileMode.Open, FileAccess.Read, FileShare.Delete);
+        using var input = OpenMarker(marker);
         using var json = JsonDocument.Parse(input);
         var fields = new Payload(json.RootElement, "save-set acceptance marker");
         var mode = fields.RequiredString("mode");
@@ -165,6 +165,11 @@ internal static class AgentSaveSetAcceptance
             finally { ComObjects.Release(activated); }
         }
     }
+
+    // Keep the validated handle open through the rename and pause. The tray must be
+    // able to read the published arm while the worker is still holding SolidWorks input.
+    internal static FileStream OpenMarker(string path) =>
+        File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
 
 }
 #endif
