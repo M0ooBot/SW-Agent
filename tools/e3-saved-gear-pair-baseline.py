@@ -50,11 +50,10 @@ def main():
     parser.add_argument("--qualified-population", type=Path)
     parser.add_argument("--disposable", action="store_true", required=True)
     args = parser.parse_args()
-    is_turn = re.fullmatch(r"e3seededturn[a-f0-9]{14}", args.instance) is not None
-    require(is_turn or args.qualified_population is None, "Qualified population evidence is accepted only in the seeded turn cohort.")
-    if is_turn:
-        require(args.qualified_population == args.evidence.with_name("qualified-population.json"),
-                "The turn runner requires its sealed prior populated evidence.")
+    qualification = turn_qualification_path(args)
+    if qualification is not None:
+        require(qualification.is_file() and str(qualification.resolve(strict=True)) == str(qualification),
+                "The sealed prior populated receipt must be the canonical private file.")
         scope = "Debug-only native seeded 20/60 turn diagnostic"
     elif args.instance.startswith("e3populatedasm"):
         scope = "saved populated assembly with resolved 20/60 parts and five mates"
@@ -238,6 +237,18 @@ def utc_ticks(value):
     return (elapsed.days * 86400 + elapsed.seconds) * 10_000_000 + int((started[2] or "").ljust(7, "0"))
 
 
+def turn_qualification_path(args):
+    if re.fullmatch(r"e3seededturn[a-f0-9]{14}", args.instance) is None:
+        require(args.qualified_population is None, "Qualified population evidence is accepted only in the seeded turn cohort.")
+        return None
+    private_evidence = Path(r"C:\SwAgentSpikes") / args.instance / "evidence"
+    qualification = private_evidence / "qualified-population.json"
+    require(str(args.evidence) == str(private_evidence / "baseline.json") and
+            str(args.qualified_population) == str(qualification),
+            "The turn runner requires its exact private evidence and sealed prior populated receipt.")
+    return qualification
+
+
 def seeded_expectations(args, bridge_pid, shim_pid):
     cad_folder = {"32.5.0": "SOLIDWORKS (2)", "34.0.0": "SOLIDWORKS (3)"}[args.revision]
     cad = Path(r"C:\Program Files\SOLIDWORKS Corp") / cad_folder / "SLDWORKS.exe"
@@ -245,6 +256,13 @@ def seeded_expectations(args, bridge_pid, shim_pid):
     worker = args.app / "worker" / "SwAgent.Host.exe"
     runner = Path(sys.executable)
     shim = args.app / "SwAgent.Shim.exe"
+    runner_argv = [str(runner), "-B", "-u", str(TOOLS / "e3-saved-gear-pair-baseline.py"), "--app", str(args.app),
+                   "--instance", args.instance, "--data-root", str(args.data_root), "--pid", str(args.pid),
+                   "--ticks", str(args.ticks), "--revision", args.revision, "--evidence", str(args.evidence),
+                   "--disposable"]
+    qualification = turn_qualification_path(args)
+    if qualification is not None:
+        runner_argv.extend(("--qualified-population", str(qualification)))
     return {
         "shimPid": shim_pid,
         "roles": {
@@ -253,11 +271,7 @@ def seeded_expectations(args, bridge_pid, shim_pid):
                        [str(bridge), "--instance", args.instance, "--test-jobs", "--sw-pid", str(args.pid),
                         "--test-allow", f"{args.pid}@{args.ticks}"]),
             "worker": (None, bridge_pid, worker, None),
-            "runner": (os.getpid(), os.getppid(), runner,
-                       [str(runner), "-B", "-u", str(TOOLS / "e3-saved-gear-pair-baseline.py"), "--app", str(args.app),
-                        "--instance", args.instance, "--data-root", str(args.data_root), "--pid", str(args.pid),
-                        "--ticks", str(args.ticks), "--revision", args.revision, "--evidence", str(args.evidence),
-                        "--disposable"]),
+            "runner": (os.getpid(), os.getppid(), runner, runner_argv),
             "shim": (shim_pid, os.getpid(), shim, [str(shim), "--instance", args.instance, "--caller", "windows"]),
         },
         "cadTicks": str(args.ticks),
