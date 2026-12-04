@@ -70,7 +70,11 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
         (swComponentSuppressionState_e)component.Suppression is
             swComponentSuppressionState_e.swComponentLightweight or swComponentSuppressionState_e.swComponentFullyLightweight);
 
-    internal static AgentAssemblySnapshot Read(ModelDoc2 model, CancellationToken cancel, AssemblyObjectObservations? observations = null)
+    internal static AgentAssemblySnapshot Read(ModelDoc2 model, CancellationToken cancel, AssemblyObjectObservations? observations = null
+#if DEBUG
+        , PopulationProgress? progress = null, string? gearReadPhase = null
+#endif
+        )
     {
         if (model is not AssemblyDoc assembly)
             throw new IOException("The approved model is not an assembly.");
@@ -196,6 +200,11 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
                 bool distance = nativeType == (int)swMateType_e.swMateDISTANCE;
                 bool angle = nativeType == (int)swMateType_e.swMateANGLE;
                 object? definition = reads.Keep(feature.GetDefinition());
+#if DEBUG
+                if (progress is not null && definition is GearMateFeatureData gear)
+                    AgentAcceptanceFixture.JournalGearMate(progress, gearReadPhase, config.Name, feature.Name, gear,
+                        mate, endpoints, components, reads);
+#endif
                 var definitionWitness = MateDefinition(nativeType, definition, mate);
                 mates.Add(new(Token(extension, feature), feature.Name, type, feature.IsSuppressed(), error, warning,
                     Dimensions(feature), endpoints, nativeType, mate.Alignment,

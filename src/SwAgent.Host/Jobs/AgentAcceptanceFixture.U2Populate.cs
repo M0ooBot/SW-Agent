@@ -413,33 +413,86 @@ internal static partial class AgentAcceptanceFixture
     internal static AgentAssemblySnapshot ReadPopulatedU2Assembly(ModelDoc2 candidate,
         IEnumerable<string> children, CancellationToken cancel, PopulationProgress? progress = null, string? phase = null)
     {
-        var state = AgentAssemblySnapshot.Read(candidate, cancel);
+        var state = AgentAssemblySnapshot.Read(candidate, cancel, progress: progress, gearReadPhase: phase);
         if (state.Components.Length != 3 ||
             !children.ToHashSet(PathIdentity.Comparer).SetEquals(state.Components.Select(item => item.Path)) ||
             state.Components.Any(item => item.Virtual || item.DocumentDirty != false ||
                 item.Fixed != PathIdentity.Comparer.Equals(Path.GetFileName(item.Path), U2AssemblyInputs[0])) ||
             state.Mates.Length != 5 || state.Mates.Any(item => item.Suppressed || item.Error != 0 || item.Warning) ||
-            state.Mates.SingleOrDefault(item => item.NativeType == (int)swMateType_e.swMateGEAR) is not { Definition: { } definition } mate)
+            state.Mates.SingleOrDefault(item => item.NativeType == (int)swMateType_e.swMateGEAR) is not { Definition: { } definition })
             throw new IOException("The assembly did not contain the exact resolved three occurrences and five healthy mates.");
         using var gear = JsonDocument.Parse(definition);
         var numerator = gear.RootElement.GetProperty("GearRatioNumerator").GetDouble();
         var denominator = gear.RootElement.GetProperty("GearRatioDenominator").GetDouble();
         var reverse = gear.RootElement.GetProperty("Reverse").GetBoolean();
-        progress?.Record($"gearMate/{phase}", "readback", JsonSerializer.SerializeToNode(new
-        {
-            mate.Name, mate.NativeType, mate.Alignment, state.Configuration, numerator, denominator, reverse,
-            numeratorBits = DoubleBits(numerator), denominatorBits = DoubleBits(denominator),
-            endpoints = mate.Endpoints.Select(endpoint =>
-            {
-                var owner = state.Components.SingleOrDefault(component => component.Name == endpoint.Component);
-                return new { endpoint.Component, endpoint.Type, endpoint.PortableEntity,
-                    identity = owner?.Identity, configuration = owner?.Configuration };
-            }).ToArray(),
-        }, JsonSerializerOptions.Web)!.AsObject());
         if (numerator != 20 || denominator != 60 || reverse)
             throw new IOException("The saved native gear mate does not have the expected external 20:60 ratio.");
         return state;
     }
+
+    internal static void JournalGearMate(PopulationProgress progress, string? phase, string configuration, string name,
+        GearMateFeatureData gear, Mate2 mate, AssemblyMateEndpoint[] endpoints,
+        IReadOnlyList<AssemblyOccurrence> components, AssemblyReads reads)
+    {
+        var numerator = gear.GearRatioNumerator;
+        var denominator = gear.GearRatioDenominator;
+        var reverse = gear.Reverse;
+        var owners = endpoints.Select(endpoint =>
+            components.SingleOrDefault(component => component.Name == endpoint.Component)).ToArray();
+        progress.Record($"gearMate/{phase}", "readback", JsonSerializer.SerializeToNode(new
+        {
+            name, nativeType = mate.Type, alignment = mate.Alignment, configuration, reverse,
+            numerator = ObservedValue(numerator), denominator = ObservedValue(denominator),
+            numeratorBits = DoubleBits(numerator), denominatorBits = DoubleBits(denominator),
+            endpoints = endpoints.Select((endpoint, index) => new
+            {
+                endpoint.Component, endpoint.Type, endpoint.PortableEntity,
+                identity = owners[index]?.Identity, configuration = owners[index]?.Configuration,
+                path = owners[index]?.Path,
+            }).ToArray(),
+        }, JsonSerializerOptions.Web)!.AsObject());
+
+        if (endpoints.Length != 2 || !owners.Select(owner => Path.GetFileName(owner?.Path) ?? "")
+            .ToHashSet(PathIdentity.Comparer).SetEquals(["P.sldprt", "W.sldprt"]))
+            return;
+
+        try
+        {
+            var directions = new[] { Direction(0), Direction(1) };
+            var signs = directions.Select(SignAlongFixtureAxis).ToArray();
+            // This pinned external pair has two planned +Z axes. Rule H compares Reverse
+            // with the requested sense corrected by the signs of both native directions.
+            bool? externalSenseMatches = signs.Contains(0) ? null : reverse == (signs[0] != signs[1]);
+            progress.Record($"gearMate/{phase}", "directions", JsonSerializer.SerializeToNode(new
+            {
+                expectedDirections = new[] { new double[] { 0, 0, 1 }, new double[] { 0, 0, 1 } },
+                nativeDirections = directions.Select(direction => direction?.Select(ObservedValue).ToArray()).ToArray(),
+                nativeDirectionBits = directions.Select(direction => direction?.Select(DoubleBits).ToArray()).ToArray(),
+                signs, externalSenseMatches,
+            }, JsonSerializerOptions.Web)!.AsObject());
+        }
+        catch (System.Runtime.InteropServices.COMException error)
+        {
+            progress.Record($"gearMate/{phase}", "directionsUnavailable", new JsonObject { ["error"] = error.Message });
+        }
+
+        double[]? Direction(int index) => reads.Keep(mate.MateEntity(index))?.EntityParams is double[] { Length: >= 6 } values
+            ? values[3..6] : null;
+
+        static int SignAlongFixtureAxis(double[]? direction)
+        {
+            if (direction is null || direction.Any(value => !double.IsFinite(value)))
+                return 0;
+            var length = Math.Sqrt(direction.Sum(value => value * value));
+            if (!double.IsFinite(length) || length < 1e-12)
+                return 0;
+            var along = direction[2] / length;
+            return Math.Abs(along) >= .99 ? Math.Sign(along) : 0;
+        }
+    }
+
+    private static object ObservedValue(double value) =>
+        double.IsFinite(value) ? value : value.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
     private static string DoubleBits(double value) =>
         BitConverter.DoubleToInt64Bits(value).ToString("X16", System.Globalization.CultureInfo.InvariantCulture);
