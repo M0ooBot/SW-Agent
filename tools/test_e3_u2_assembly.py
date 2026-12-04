@@ -6,6 +6,7 @@ from pathlib import Path
 from runpy import run_path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
+from unittest.mock import patch
 import unittest
 
 RUNNER = run_path(str(Path(__file__).with_name("e3-u2-assembly.py")))
@@ -114,6 +115,74 @@ class StyleSketchDiagnosticsTests(unittest.TestCase):
                     args, "fixture-start", "preparation", "prepareU2StyleAssembly")
         self.assertEqual(native, report["styleSketchEvidence"])
         self.assertEqual(receipt, report["preparation"])
+
+
+class StyleRetainedFailureTests(unittest.TestCase):
+    def setUp(self):
+        self.args = SimpleNamespace(fixture_root=Path("/private/fixture"), app=Path("/private/bin"),
+            pid=41, revision="32.5.0")
+        self.part = self.args.fixture_root / RUNNER["STYLE_PART"]
+        self.report = {
+            "styleLastOperation": "preparation", "bridgePid": 42,
+            "preparation": {"ok": False, "queueReceipt": {"jobId": "j_" + "A" * 26}},
+        }
+        self.status = {
+            "state": "ready", "connection": "attached", "notResponding": False, "health": {"state": "ok"},
+            "solidWorks": {"pid": 41, "revision": "32.5.0", "started": "same-birth"},
+            "queue": [{"running": None, "waitingCount": 0}],
+        }
+        self.inventory = [{"Path": str(self.part), "Dirty": True}]
+        self.calls = []
+
+    def inspect(self, name, **arguments):
+        self.calls.append((name, arguments))
+        if name == "sw_status":
+            return self.status
+        if arguments.get("code") == "OpenDocuments().ToArray()":
+            return {"ok": True, "value": self.inventory}
+        return {"ok": True, "value": []}
+
+    def capture(self):
+        capture = RUNNER["capture_style_failure"]
+        with patch.dict(capture.__globals__, {"style_failure_files": lambda *args: [self.part],
+                "style_failure_windows": lambda *args: None}):
+            capture(self.args, self.report, self.inspect, "same-birth")
+        return self.report["styleFailureEvidence"]
+
+    def test_exact_idle_failure_records_dirty_part_and_direct_dependency_read(self):
+        evidence = self.capture()
+        self.assertEqual(self.inventory, evidence["inventory"]["value"])
+        self.assertEqual("j_" + "A" * 26, evidence["jobId"])
+        name, arguments = self.calls[-1]
+        self.assertEqual("sw_references", name)
+        self.assertEqual(str(self.part), arguments["file"])
+        self.assertEqual("direct", arguments["traverse"])
+        self.assertIs(arguments["search"], False)
+
+    def test_unknown_document_blocks_health_and_dependency_reads(self):
+        self.inventory.append({"Path": "/outside/unknown", "Dirty": True})
+        evidence = self.capture()
+        self.assertIn("nativeReadsSkipped", evidence)
+        self.assertNotIn("health", evidence)
+        self.assertEqual(["sw_status", "sw_query"], [name for name, _ in self.calls])
+
+    def test_no_native_reads_without_terminal_reply(self):
+        self.report.pop("preparation")
+        evidence = self.capture()
+        self.assertIn("nativeReadsSkipped", evidence)
+        self.assertEqual(["sw_status"], [name for name, _ in self.calls])
+
+    def test_no_native_reads_after_process_birth_changed(self):
+        self.status["solidWorks"]["started"] = "other-birth"
+        evidence = self.capture()
+        self.assertIn("nativeReadsSkipped", evidence)
+        self.assertEqual(["sw_status"], [name for name, _ in self.calls])
+
+    def test_no_native_reads_while_worker_is_busy(self):
+        self.status["queue"][0]["running"] = {"jobId": "j_held"}
+        evidence = self.capture()
+        self.assertIn("nativeReadsSkipped", evidence)
+        self.assertEqual(["sw_status"], [name for name, _ in self.calls])
 
 
 if __name__ == "__main__":

@@ -33,6 +33,11 @@ def sha(path):
         return file_digest(stream, "sha256").hexdigest()
 
 
+def fingerprint(path):
+    state = path.stat()
+    return dict(sha256=sha(path), fileId=state.st_ino, writeNs=state.st_mtime_ns, length=state.st_size)
+
+
 def normalize_measurement(payload, root):
     if not payload.get("truncated"):
         return payload
@@ -93,6 +98,7 @@ def assert_style_refusal(direct, replay, ledger, part_title):
 
 def style_measurement(report, tool, root, args, started, key, action):
     path = args.fixture_root / STYLE_ASSEMBLY
+    report["styleLastOperation"] = key
     result = tool("test_job", what="phaseEFixture", timeoutSeconds=180, deadline=monotonic() + 200,
                   args=dict(action=action, path=str(path), pid=args.pid, started=started))
     result = report[key] = normalize_measurement(result, root)
@@ -126,10 +132,6 @@ def qualify_style(args, report, tool, root, started):
     part = args.fixture_root / STYLE_PART
     files = (assembly, part, *(args.fixture_root / "backup" / path.name for path in (assembly, part)))
 
-    def fingerprint(path):
-        state = path.stat()
-        return dict(sha256=sha(path), fileId=state.st_ino, writeNs=state.st_mtime_ns, length=state.st_size)
-
     fingerprints = report["fileWitnessBefore"] = {str(path): fingerprint(path) for path in files}
     for path, key in ((assembly, "assembly"), (part, "part")):
         saved = fingerprints[str(path)]
@@ -138,6 +140,7 @@ def qualify_style(args, report, tool, root, started):
                 archived["sha256"].casefold() == before["backup"][key]["state"]["sha256"].casefold() and
                 saved["sha256"] != archived["sha256"] and saved["fileId"] != archived["fileId"], before)
     try:
+        report["styleLastOperation"] = "publicEdit"
         direct = report["publicEdit"] = tool(
             "sw_run_snippet", code=f'ctx.SetResult("{ACT_MARKER}");',
             purpose="Verify a saved native style spline blocks protected assembly editing", effects="edits-open-document",
@@ -150,10 +153,11 @@ def qualify_style(args, report, tool, root, started):
             (root / "changes" / f"{change}.json").read_text(encoding="utf-8-sig"))
         assert_style_refusal(direct, replay, ledger, before["part"]["title"])
     finally:
-        after = style_measurement(report, tool, root, args, started, "afterRefusal", "observeU2StyleAssembly")
-        report["healthAfter"] = tool("sw_query", code="Health().Where(d => d.Problems.Count > 0).ToArray()")
-        report["fileWitnessAfter"] = {str(path): fingerprint(path) for path in files}
-        require_clean_style_fixture(report, before, after, fingerprints)
+        if "publicEdit" in report and not report["publicEdit"].get("pending"):
+            after = style_measurement(report, tool, root, args, started, "afterRefusal", "observeU2StyleAssembly")
+            report["healthAfter"] = tool("sw_query", code="Health().Where(d => d.Problems.Count > 0).ToArray()")
+            report["fileWitnessAfter"] = {str(path): fingerprint(path) for path in files}
+            require_clean_style_fixture(report, before, after, fingerprints)
 
 
 def require_clean_style_fixture(report, before, after, fingerprints):
@@ -162,6 +166,111 @@ def require_clean_style_fixture(report, before, after, fingerprints):
             report["healthAfter"]["value"] == [],
             "The exact live or saved fixture changed across the public edit's refusal.")
     report["cleanFixtureRetained"] = True
+
+
+def style_failure_files(args, report, evidence):
+    folder = args.fixture_root
+    progress = folder / "style-progress.json"
+    expected = (folder / STYLE_ASSEMBLY, folder / STYLE_PART)
+    if not progress.is_file() or progress.resolve(strict=True) != progress or progress.stat().st_size > 32_768:
+        return []
+    stage = evidence["nativeProgress"] = json.loads(progress.read_text(encoding="utf-8-sig"))
+    require(stage.get("instance") == args.instance and
+            [stage.get(key) for key in ("assembly", "part")] == [str(path) for path in expected],
+            "The native progress does not belong to the exact private style fixture.")
+    disk = evidence["files"] = {}
+    trusted = []
+    for key, path in zip(("assembly", "part"), expected, strict=True):
+        backup = folder / "backup" / path.name
+        for file in (path, backup):
+            if file.is_file() and file.resolve(strict=True) == file and file.stat().st_size <= 64 * 1024 * 1024:
+                disk[str(file)] = fingerprint(file)
+        original = (stage.get("backups") or {}).get(key) or {}
+        saved, archive = disk.get(str(path)), disk.get(str(backup))
+        baseline = report.get("fileWitnessBefore", {}).get(str(path))
+        if (archive and saved and archive["fileId"] != saved["fileId"] and
+                archive["length"] == original.get("length") and
+                archive["sha256"].casefold() == original.get("sha256", "").casefold() and
+                (saved["sha256"] == archive["sha256"] or saved == baseline)):
+            trusted.append(path)
+    return trusted
+
+
+def style_failure_windows(args, evidence):
+    path = args.app.parent / "windows.jsonl"
+    if not path.is_file() or path.resolve(strict=True) != path:
+        return
+    # The launcher samples the exact private desktop independently. Read only the last
+    # complete record so a concurrent append cannot turn an old window into a new witness.
+    with path.open("rb") as stream:
+        end = stream.seek(0, 2)
+        stream.seek(max(0, end - 65_536))
+        tail = stream.read(65_536)
+    if b"\n" not in tail:
+        return
+    last = tail.rsplit(b"\n", 2)[-2]
+    if last.startswith(b"["):
+        windows = json.loads(last)
+        evidence["latestPrivateDesktopWindows"] = [row for row in windows if row.get("pid") == args.pid]
+
+
+def capture_style_failure(args, report, tool, started):
+    evidence = report["styleFailureEvidence"] = {
+        "observedUtc": datetime.now(timezone.utc).isoformat(),
+        "operation": report.get("styleLastOperation"),
+        "bridgePid": report["bridgePid"],
+    }
+    terminal = report.get(evidence["operation"]) or {}
+    evidence["jobId"] = terminal.get("queueReceipt", {}).get("jobId")
+    evidence["changeId"] = terminal.get("changeId")
+    errors = evidence["observationErrors"] = {}
+    trusted = []
+    try:
+        trusted = style_failure_files(args, report, evidence)
+    except (OSError, ValueError, RuntimeError) as error:
+        errors["files"] = str(error)
+    try:
+        style_failure_windows(args, evidence)
+    except (OSError, ValueError) as error:
+        errors["windows"] = str(error)
+
+    end = monotonic() + 18
+
+    def inspect(name, **arguments):
+        return tool(name, deadline=min(end, monotonic() + 5), **arguments)
+
+    try:
+        status = evidence["status"] = inspect("sw_status")
+        sw = status.get("solidWorks") or {}
+        queue = status.get("queue")
+        if (not terminal or type(terminal.get("ok")) is not bool or terminal.get("pending") or
+                status.get("state") != "ready" or
+                status.get("connection") != "attached" or status.get("notResponding") is not False or
+                status.get("dialog") or status.get("userDialog") or (status.get("health") or {}).get("state") != "ok" or
+                sw.get("pid") != args.pid or sw.get("started") != started or sw.get("revision") != args.revision or
+                not isinstance(queue, list) or not queue or
+                any(slot.get("running") or slot.get("waitingCount") != 0 for slot in queue)):
+            evidence["nativeReadsSkipped"] = "No terminal job and exact idle healthy fixture generation could be jointly verified."
+            return
+        inventory = evidence["inventory"] = inspect("sw_query", code="OpenDocuments().ToArray()", timeoutSeconds=3)
+        rows = inventory.get("value")
+        known = {str(args.fixture_root / leaf).casefold() for leaf in (STYLE_ASSEMBLY, STYLE_PART)}
+        if inventory.get("ok") is not True or not isinstance(rows, list) or any(
+                not isinstance(row.get("Path"), str) for row in rows):
+            evidence["nativeReadsSkipped"] = "The bridge did not return a readable native open-document inventory."
+            return
+        observed = {row["Path"].casefold() for row in rows}
+        if len(observed) != len(rows) or not observed <= known:
+            evidence["nativeReadsSkipped"] = "The exact private open-document inventory could not be verified."
+            return
+        evidence["health"] = inspect("sw_query", code="Health().ToArray()", timeoutSeconds=3)
+        references = evidence["references"] = {}
+        for path in trusted:
+            if monotonic() >= end:
+                break
+            references[str(path)] = inspect("sw_references", file=str(path), traverse="direct", search=False)
+    except (OSError, ValueError, RuntimeError) as error:
+        errors["publicReads"] = str(error)
 
 
 def qualify(args, report):
@@ -215,7 +324,14 @@ def qualify(args, report):
         report["healthBefore"] = tool("sw_query", code="Health()")
         require(report["healthBefore"].get("ok"), report["healthBefore"])
         if args.phase == "edit_with_style_spline_component":
-            qualify_style(args, report, tool, root, sw["started"])
+            try:
+                qualify_style(args, report, tool, root, sw["started"])
+            except Exception:
+                try:
+                    capture_style_failure(args, report, tool, sw["started"])
+                except Exception as diagnostic_error:
+                    report["styleFailureDiagnosticError"] = str(diagnostic_error)
+                raise
             return
         start_hashes = {path.name: sha(path) for path in paths}
         ref = create_blank(report, tool, common)
