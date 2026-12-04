@@ -209,3 +209,14 @@ The ordinary `set_bevel_pair` run on `32.5.0` approved one save set for the 20- 
 The script returned. The bridge terminated the worker during final verification and reported `partial`, `verify_incomplete`, and `requestedWriteCompleted: false`. The two durable member results establish individual saves. The time needed to complete final verification remains unmeasured, so this run leaves the overall bevel-pair acceptance open.
 
 The archive is `C:\SwAgentBuild\spec10-save-set-run-22446acbd8d1\e3saveset3d8c8fba970547\save-proofs`. The owner receipt SHA-256 is `080da10a1837312bedb476c341186594dfa0f38b023e7ced51121da77390a565`. The terminal ledger SHA-256 is `9548933e3a91bb37f872f54c3ce8d09404f2fa2d92c426e766f9a88f2aeec3b9`.
+
+## 2026 SP0 bevel pair saved and verified
+
+The original `set_bevel_pair` fixture on `34.0.0` completed change `c_01M91AGAD4DFXBXXH6JBCA2M9T` at `verified`. The measured capture cost of 15,774.3109 ms produced an ordinary allowance of 282,389 ms for each phase. Preflight and act took 16,691 ms and 212,158 ms respectively on the bridge execution clock. The worker measured 16,604 ms and 212,125 ms. The 600,000 ms ceiling remained in effect.
+
+| Native file | Saved and verified | Rebased curves, checkpoint / reopened | Per-member stage timings | Recorded native SHA-256 |
+| --- | --- | --- | --- | --- |
+| `Bevel-20.sldprt` | Yes | 4 / 4 | 54 | `585fcac777ee0259ba5c9f0c5cd48daf3128d73dd08ad510ade77abdd4f940e4` |
+| `Bevel-35.sldprt` | Yes | 4 / 4 | 54 | `cacb36703afa0562987315bf44b56d74d6672f1fd004ab5e8b94adbe48d38b36` |
+
+The archived result is `C:\SwAgentBuild\spec10-save-set-run-22446acbd8d1\e3saveset55fae30edc114e\save-proofs`. The owner receipt SHA-256 is `507a4c95059b809c0d72d2be14922d84c719eab9a048921c024343c9c0bac44b`. The terminal ledger SHA-256 is `c8f6d0cd08d54c3c38a93e2e90f3d9ead53851c5e75ab3fdf838a12bec842d72`. The full fixture passed and the private session retired cleanly. SP5 still requires complete final verification.
