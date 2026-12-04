@@ -17,22 +17,26 @@ TITLE = "U2StyleSpline.SLDPRT"
 class StyleRefusalTests(unittest.TestCase):
     def setUp(self):
         jobs = [
-            dict(jobId="j_" + token * 26, changeStage=stage, workerDispatched=True, outcome=outcome)
-            for token, stage, outcome in (("B", "preflight", "succeeded"), ("C", "act", "query_failed"))
+            dict(jobId="j_" + token * 26, changeStage=stage, slot="user", resource="solidworks",
+                 workerDispatched=True, outcome=outcome)
+            for token, stage, outcome in (("B", "preflight", "succeeded"), ("C", "act", "preflight_failed"))
         ]
         self.direct = {
-            "ok": False, "changeId": CHANGE, "planHash": "d" * 64, "route": "live-assembly-edit",
+            "ok": False, "outcome": "failed", "changeId": CHANGE, "planHash": "d" * 64,
+            "route": "live-assembly-edit", "writeContract": "agent-v1", "recoveryPolicy": "agent-managed",
             "stage": "backup", "actDispatched": False, "requestedWriteCompleted": False,
             "recoveryGuarantee": "no-act",
-            "queueReceipt": {"changeId": CHANGE, "jobs": jobs},
+            "queueReceipt": {"changeId": CHANGE, "jobs": jobs, "slot": "user", "resource": "solidworks",
+                             "outcome": "failed", "workerDispatched": True},
             "error": {
-                "code": "query_failed",
+                "code": "preflight_failed",
                 "message": (f"The assembly component part '{TITLE}' could not be verified. "
-                            f"Sketch '{RUNNER['STYLE_SKETCH']}' includes a spline that is not an Equation Driven Curve."),
+                            f"Sketch '{RUNNER['STYLE_SKETCH']}' includes a spline that is not an Equation Driven Curve. "
+                            "Only an equation-driven spline has a definition that can be verified."),
             },
         }
         self.ledger = {
-            "id": CHANGE, "tool": "sw_run_snippet", "queueJobs": deepcopy(jobs),
+            "id": CHANGE, "tool": "sw_run_snippet", "outcome": "failed", "queueJobs": deepcopy(jobs),
             "stages": [{"stage": stage} for stage in ("queued", "preflight", "backup", "done")],
         }
 
@@ -44,6 +48,38 @@ class StyleRefusalTests(unittest.TestCase):
 
     def test_public_act_flag_is_rejected(self):
         self.direct["actDispatched"] = True
+        with self.assertRaises(RuntimeError):
+            self.verify()
+
+    def test_contradictory_direct_and_durable_fields_are_rejected(self):
+        contradictions = (
+            {"ok": True},
+            {"outcome": "partial"},
+            {"result": None},
+            {"checkpoint": {}},
+            {"checkpointId": "checkpoint-contradiction"},
+            {"findings": [{"kind": "checkpointRetained"}]},
+            {"findings": [{"kind": "inputHoldOff", "detail": RUNNER["ACT_MARKER"]}]},
+            {"findings": [{"kind": "assemblyDifference"}]},
+            {"pending": True},
+            {"retainedArtifacts": [{"artifactRef": "checkpoint-contradiction"}]},
+        )
+        for side in ("direct", "durable"):
+            for fields in contradictions:
+                with self.subTest(side=side, fields=fields):
+                    direct, replay = deepcopy(self.direct), deepcopy(self.direct)
+                    (direct if side == "direct" else replay).update(fields)
+                    with self.assertRaises(RuntimeError):
+                        RUNNER["assert_style_refusal"](direct, replay, self.ledger, TITLE)
+
+    def test_old_query_failure_code_is_rejected(self):
+        self.direct["error"]["code"] = "query_failed"
+        with self.assertRaises(RuntimeError):
+            self.verify()
+
+    def test_wrong_gate_job_outcome_is_rejected_even_if_ledger_matches(self):
+        self.direct["queueReceipt"]["jobs"][1]["outcome"] = "query_failed"
+        self.ledger["queueJobs"][1]["outcome"] = "query_failed"
         with self.assertRaises(RuntimeError):
             self.verify()
 
@@ -66,6 +102,22 @@ class StyleRefusalTests(unittest.TestCase):
         self.ledger["stages"].insert(-1, {"stage": "acting"})
         with self.assertRaises(RuntimeError):
             self.verify()
+
+
+class AssemblyRunnerPhaseTests(unittest.TestCase):
+    def test_current_measurement_is_default_and_explicit_modes_remain_available(self):
+        main = RUNNER["main"]
+        for supplied, expected in (([], "measure"), (["--phase", "baseline"], "baseline"),
+                                   (["--phase", "both"], "both"),
+                                   (["--phase", "edit_with_style_spline_component"], "edit_with_style_spline_component")):
+            with self.subTest(phase=expected), TemporaryDirectory() as folder:
+                evidence = Path(folder) / "evidence.json"
+                argv = ["--app", folder, "--instance", "fixture", "--data-root", folder, "--pid", "41",
+                        "--ticks", "42", "--revision", "32.5.0", "--fixture-root", folder,
+                        "--evidence", str(evidence), "--disposable", *supplied]
+                with patch.dict(main.__globals__, {"qualify": lambda args, report: self.assertEqual(expected, args.phase)}):
+                    self.assertEqual(0, main(argv))
+                self.assertEqual(expected, json.loads(evidence.read_text(encoding="utf-8"))["phase"])
 
 
 class StyleInventoryVerificationTests(unittest.TestCase):
