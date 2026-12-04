@@ -35,7 +35,7 @@ class PopulatedBaselineTests(unittest.TestCase):
         # Token order and cohort-specific arguments from the actual SP0 launcher receipt.
         instance = "e3seededturnad823bf44e6244"
         private = PureWindowsPath(r"C:\SwAgentSpikes") / instance
-        python = r"C:\Python313\python.exe"
+        python = r"C:\Users\M0obo\anaconda3\python.exe"
         script = r"C:\SwAgentSpikes\e3seededturnad823bf44e6244\tools\e3-saved-gear-pair-baseline.py"
         app = r"C:\SwAgentSpikes\e3seededturnad823bf44e6244\bin"
         data = r"C:\SwAgentSpikes\e3seededturnad823bf44e6244\p\AppData\Local\SwAgentData-e3seededturnad823bf44e6244"
