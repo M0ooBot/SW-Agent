@@ -96,6 +96,11 @@ def style_measurement(report, tool, root, args, started, key, action):
     result = tool("test_job", what="phaseEFixture", timeoutSeconds=180, deadline=monotonic() + 200,
                   args=dict(action=action, path=str(path), pid=args.pid, started=started))
     result = report[key] = normalize_measurement(result, root)
+    if action == "prepareU2StyleAssembly":
+        diagnostics = args.fixture_root / "style-sketch-evidence.json"
+        if diagnostics.is_file():
+            require(diagnostics.resolve(strict=True) == diagnostics, "The native sketch evidence path is redirected.")
+            report["styleSketchEvidence"] = json.loads(diagnostics.read_text(encoding="utf-8-sig"))
     value = result.get("value") or {}
     assembly, part = value.get("assembly", {}), value.get("part", {})
     occurrence = value.get("occurrence", {})
@@ -108,6 +113,8 @@ def style_measurement(report, tool, root, args, started, key, action):
             occurrence.get("path", "").casefold() == part["path"].casefold() and
             occurrence.get("virtual") is False and occurrence.get("documentDirty") is False and
             value.get("sketch") == STYLE_SKETCH and value.get("isStyleSpline") is True and
+            type(value.get("styleFeatureId")) is int and
+            re.fullmatch(r"-?\d+:-?\d+", value.get("styleSegmentId", "")) and
             re.fullmatch(r"[0-9a-f]{64}", value.get("nativeStyleGeometrySha256", "")), result)
     return value
 

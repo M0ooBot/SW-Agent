@@ -1,8 +1,11 @@
 """Check that the style assembly oracle requires the exact public no-act boundary."""
 
 from copy import deepcopy
+import json
 from pathlib import Path
 from runpy import run_path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 
 RUNNER = run_path(str(Path(__file__).with_name("e3-u2-assembly.py")))
@@ -95,6 +98,22 @@ class StyleInventoryVerificationTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.verify()
         self.assertNotIn("cleanFixtureRetained", self.report)
+
+
+class StyleSketchDiagnosticsTests(unittest.TestCase):
+    def test_failed_preparation_retains_exact_native_diagnostics(self):
+        native = [{"stage": "reading-native-segments", "evidence": {"segments": [{"nativeType": 3}]}}]
+        receipt = {"ok": False, "error": {"code": "query_failed", "message": "Unexpected native segment count."}}
+        with TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            (root / "style-sketch-evidence.json").write_text(json.dumps(native), encoding="utf-8")
+            report = {}
+            args = SimpleNamespace(fixture_root=root, pid=100)
+            with self.assertRaises(RuntimeError):
+                RUNNER["style_measurement"](report, lambda *args, **kwargs: receipt, root,
+                    args, "fixture-start", "preparation", "prepareU2StyleAssembly")
+        self.assertEqual(native, report["styleSketchEvidence"])
+        self.assertEqual(receipt, report["preparation"])
 
 
 if __name__ == "__main__":

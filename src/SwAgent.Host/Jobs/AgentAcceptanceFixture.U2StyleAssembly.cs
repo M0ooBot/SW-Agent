@@ -7,6 +7,7 @@ using SolidWorks.Interop.swconst;
 using SwAgent.Core;
 using SwAgent.Core.Paths;
 using SwAgent.Host.Documents;
+using SwAgent.Internal;
 using SwAgent.Win32.Files;
 
 namespace SwAgent.Host.Jobs;
@@ -75,9 +76,25 @@ internal static partial class AgentAcceptanceFixture
 
         var part = Open(partPath, false, blankPart);
         RequireActive(part, part);
+        var partSlot = ui.Identify(part);
+        var sketchEvidence = new JsonArray();
+        var beforeSketch = ReadStyleFeatures(part, reads);
         var extension = reads.Keep(part.Extension);
         var manager = reads.Keep(part.SketchManager);
-        if (!extension.SelectByID2("Front Plane", "PLANE", 0, 0, 0, false, 0, null, 0))
+        var startingEdit = ActiveStyleSketch(part, reads);
+        RecordSketch("before-edit", new
+        {
+            document = AgentDocuments.Observe(app, part),
+            features = beforeSketch.Select(row => row.State).ToArray(),
+            active = startingEdit,
+        });
+        if (beforeSketch.Any(row => string.Equals(row.State.Name, StyleSketch, StringComparison.OrdinalIgnoreCase)) ||
+            startingEdit.Document is not null || startingEdit.Manager is not null)
+            throw new IOException("The layout seed already has the fixture sketch name or an active sketch.");
+        RequireActive(part, part);
+        var planeSelected = extension.SelectByID2("Front Plane", "PLANE", 0, 0, 0, false, 0, null, 0);
+        RecordSketch("select-plane", new { planeSelected });
+        if (!planeSelected)
             throw new IOException("The saved layout has no selectable Front Plane.");
         Record("editing-style-part");
         RequireActive(part, part);
@@ -90,17 +107,54 @@ internal static partial class AgentAcceptanceFixture
             -.005, -.01, 0, .015, -.004, 0, .027, .006, 0, .04, .012, 0, .052, -.006, 0,
             .063, -.01, 0, -999999999, -999999999, -999999969];
         RequireActive(part, part);
-        if (sketch is null || sketch.Is3D() ||
-            reads.Keep(manager.CreateSpline2(points, true)) is not SketchSpline { IsStyleSpline: true })
-            throw new IOException("The saved layout did not accept the disposable native planar style spline.");
+        RecordSketch("entered-edit", new { active = ActiveStyleSketch(part, reads), is3D = sketch?.Is3D() });
+        if (sketch is null || sketch.Is3D())
+            throw new IOException("The layout did not enter the expected planar sketch.");
         RequireActive(part, part);
-        ((Feature)sketch).Name = StyleSketch;
+        var created = reads.Keep(manager.CreateSpline2(points, true));
+        RequireActive(part, part);
+        var createdState = ReadStyleSegment(created);
+        RecordSketch("created-spline", new
+        {
+            returned = createdState,
+            active = ActiveStyleSketch(part, reads),
+            segments = ReadStyleSegments(sketch, reads, out _),
+        });
+        if (createdState.IsStyleSpline is not true)
+            throw new IOException("The saved layout did not accept the disposable native planar style spline.");
+
+        // Resolve the new sketch once native edit has committed the feature.
+        // Matching the feature-tree delta prevents renaming one of the layout's existing sketches.
+        RequireActive(part, part);
+        part.ClearSelection2(true);
         RequireActive(part, part);
         manager.InsertSketch(true);
         RequireActive(part, part);
-        part.ClearSelection2(true);
-        _ = ReadStyleSketch(part, reads);
-        var partSlot = ui.Identify(part);
+        var afterSketch = ReadStyleFeatures(part, reads);
+        var activeAfter = ActiveStyleSketch(part, reads);
+        var inherited = beforeSketch.Select(row => row.State).ToHashSet();
+        var added = afterSketch.Where(row => !inherited.Contains(row.State)).ToArray();
+        RecordSketch("exited-edit", new
+        {
+            active = activeAfter,
+            features = afterSketch.Select(row => row.State).ToArray(),
+            added = added.Select(row => row.State).ToArray(),
+        });
+        if (activeAfter.Document is not null || activeAfter.Manager is not null ||
+            !inherited.IsSubsetOf(afterSketch.Select(row => row.State)) ||
+            added is not [var newFeature] || newFeature.State.Type != "ProfileFeature")
+            throw new IOException("Exiting sketch edit did not add exactly one new planar feature to the unchanged layout.");
+        RequireActive(part, part);
+        newFeature.Feature.Name = StyleSketch;
+        RequireActive(part, part);
+        var verifiedSketch = ReadStyleSketch(part, reads, RecordSketch);
+        if (verifiedSketch.FeatureId != newFeature.State.Id)
+            throw new IOException("The resolved named sketch does not match the exact new native feature.");
+        RecordSketch("verified-new-sketch", new
+        {
+            feature = verifiedSketch, createdSegmentId = createdState.Id,
+            segmentIdPreserved = verifiedSketch.SegmentId == createdState.Id,
+        });
         var savedPart = Save(part, partSlot, partBackup, blankPart, [partSlot]);
 
         var model = Open(path, true, blankAssembly, retained: partSlot);
@@ -202,6 +256,14 @@ internal static partial class AgentAcceptanceFixture
             if (!StyleInventoryMatches(active, expected, ui.Active(app), ui.Inventory(app)))
                 throw new IOException("The active model or exact disposable style inventory changed.");
             RequireAuthority();
+        }
+
+        void RecordSketch(string stage, object evidence)
+        {
+            RequireInventory(partSlot, partSlot);
+            sketchEvidence.Add(JsonSerializer.SerializeToNode(new { stage, evidence }, JsonSerializerOptions.Web));
+            AtomicFile.Write(Path.Combine(output.Path, "style-sketch-evidence.json"),
+                JsonSerializer.SerializeToUtf8Bytes(sketchEvidence, JsonSerializerOptions.Web), flushToDisk: true);
         }
 
         void RequireSavedSupport()
@@ -356,14 +418,15 @@ internal static partial class AgentAcceptanceFixture
             reads.Keep(component.GetModelDoc2() as ModelDoc2) is not { } loaded || ui.Identify(loaded) != ui.Identify(part.Model) ||
             part.State.Configuration != occurrence.Configuration)
             throw new IOException("The reopened style fixture does not have the exact clean active assembly and resolved part.");
-        var (sketch, nativeStyleGeometrySha256) = ReadStyleSketch(part.Model, reads);
+        var style = ReadStyleSketch(part.Model, reads);
         output.RequireCurrent();
         cancel.ThrowIfCancellationRequested();
         if (!hold.IsHolding)
             throw new IOException("The style fixture observation lost input authority.");
         return (JsonObject)JsonSerializer.SerializeToNode(new
         {
-            assembly = assembly.State, part = part.State, sketch, isStyleSpline = true, nativeStyleGeometrySha256,
+            assembly = assembly.State, part = part.State, sketch = style.Name, isStyleSpline = true,
+            styleFeatureId = style.FeatureId, styleSegmentId = style.SegmentId, style.NativeStyleGeometrySha256,
             occurrence, snapshotSha256 = snapshot.Fingerprint(),
             assemblyFile = FileFingerprint.Read(path), partFile = FileFingerprint.Read(partPath),
         }, JsonSerializerOptions.Web)!;
@@ -379,15 +442,80 @@ internal static partial class AgentAcceptanceFixture
         return (snapshot, occurrence);
     }
 
-    private static (string Name, string NativeGeometrySha256) ReadStyleSketch(ModelDoc2 part, AssemblyReads reads)
+    private sealed record StyleFeatureState(string Name, string Type, int Id);
+    private sealed record StyleFeature(Feature Feature, StyleFeatureState State);
+    private sealed record StyleSketchState(string Name, int FeatureId, string SegmentId, string NativeStyleGeometrySha256);
+    private sealed record StyleSegmentState(string? RuntimeType, int? NativeType, string? Id,
+        bool? Construction, bool? IsStyleSpline, int? CurveType);
+
+    private static StyleFeatureState StyleFeatureIdentity(Feature feature) =>
+        new(feature.Name, feature.GetTypeName2(), feature.GetID());
+
+    private static StyleFeature[] ReadStyleFeatures(ModelDoc2 model, AssemblyReads reads)
     {
-        var feature = reads.Keep(((PartDoc)part).FeatureByName(StyleSketch) as Feature);
-        if (feature is null || reads.Keep(feature.GetSpecificFeature2()) is not Sketch sketch || sketch.Is3D() ||
-            sketch.GetSketchSegments() is not object[] { Length: 1 } segments ||
-            reads.Keep(segments[0]) is not SketchSpline { IsStyleSpline: true } ||
-            reads.Keep(reads.Keep(part.SketchManager).ActiveSketch) is not null)
-            throw new IOException("The exact named 2D sketch does not contain one native style spline outside sketch editing.");
-        var segment = (SketchSegment)segments[0];
+        var result = new List<StyleFeature>();
+        for (var feature = reads.Keep(model.FirstFeature() as Feature); feature is not null;
+            feature = reads.Keep(feature.GetNextFeature() as Feature))
+            result.Add(new(feature, StyleFeatureIdentity(feature)));
+        return [.. result];
+    }
+
+    private sealed record StyleActiveSketch(StyleFeatureState? Document, StyleFeatureState? Manager);
+
+    private static StyleActiveSketch ActiveStyleSketch(ModelDoc2 part, AssemblyReads reads)
+    {
+        var viaDocument = reads.Keep(part.GetActiveSketch2());
+        var viaManager = reads.Keep(reads.Keep(part.SketchManager).ActiveSketch);
+        return new(viaDocument is null ? null : StyleFeatureIdentity((Feature)viaDocument),
+            viaManager is null ? null : StyleFeatureIdentity((Feature)viaManager));
+    }
+
+    private static StyleSegmentState ReadStyleSegment(object? entity)
+    {
+        if (entity is not SketchSegment segment)
+            return new(entity?.GetType().FullName, null, null, null, null, null);
+        var spline = segment as SketchSpline;
+        var style = spline?.IsStyleSpline;
+        var id = ComObjects.AsArray(segment.GetID());
+        return new(entity.GetType().FullName, segment.GetType(),
+            id is [int first, int second] ? FormattableString.Invariant($"{first}:{second}") : null,
+            segment.ConstructionGeometry, style, style is true ? spline!.CurveType : null);
+    }
+
+    private static StyleSegmentState[] ReadStyleSegments(Sketch sketch, AssemblyReads reads, out object?[] native)
+    {
+        native = ComObjects.AsArray(sketch.GetSketchSegments());
+        reads.KeepAll(native);
+        return native.Select(ReadStyleSegment).ToArray();
+    }
+
+    private static StyleSketchState ReadStyleSketch(ModelDoc2 part, AssemblyReads reads, Action<string, object>? record = null)
+    {
+        var features = ReadStyleFeatures(part, reads);
+        var named = features.Where(row => row.State.Name == StyleSketch && row.State.Type == "ProfileFeature").ToArray();
+        var lookup = reads.Keep(((PartDoc)part).FeatureByName(StyleSketch) as Feature);
+        var active = ActiveStyleSketch(part, reads);
+        record?.Invoke("resolving-named-sketch", new
+        {
+            active,
+            treeMatches = named.Select(row => row.State).ToArray(),
+            nameLookup = lookup is null ? null : StyleFeatureIdentity(lookup),
+            features = features.Select(row => row.State).ToArray(),
+        });
+        if (named is not [var match] || active.Document is not null || active.Manager is not null)
+            throw new IOException("The closed native feature tree does not contain exactly one named planar style sketch.");
+        if (lookup is not null && StyleFeatureIdentity(lookup) != match.State)
+            throw new IOException("Native style sketch lookup disagrees with the exact feature-tree identity.");
+        if (reads.Keep(match.Feature.GetSpecificFeature2()) is not Sketch sketch || sketch.Is3D())
+            throw new IOException("The exact native style feature does not resolve to a planar sketch.");
+
+        var segments = ReadStyleSegments(sketch, reads, out var nativeSegments);
+        record?.Invoke("reading-native-segments", new { feature = match.State, active, segments });
+        var styleIndexes = Enumerable.Range(0, segments.Length)
+            .Where(index => segments[index].IsStyleSpline is true).ToArray();
+        var selected = styleIndexes is [var index] ? segments[index] : null;
+        if (selected?.Id is not { } identity || nativeSegments[styleIndexes[0]] is not SketchSegment segment)
+            throw new IOException("The exact named planar sketch does not identify one native style segment.");
         if (reads.Keep(segment.GetCurve()) is not Curve curve ||
             !curve.GetEndParams(out var start, out var end, out var closed, out var periodic))
             throw new IOException("The planar style spline has no readable native curve.");
@@ -397,12 +525,16 @@ internal static partial class AgentAcceptanceFixture
             rawControls is not double[] { Length: > 0 } controls || rawKnots is not double[] { Length: > 0 } knots ||
             !controls.All(double.IsFinite) || !knots.All(double.IsFinite) || !double.IsFinite(start) || !double.IsFinite(end))
             throw new IOException("The planar style spline has no readable native control or knot data.");
-        var native = JsonSerializer.SerializeToUtf8Bytes(new
+        var native = new
         {
             kind = curve.Identity(), start, end, closed, periodic, data.Dimension,
             data.Order, dataPeriodic = data.Periodic, data.ControlPointsCount, data.KnotPointsCount, controls, knots,
-        });
-        return (feature.Name, Convert.ToHexStringLower(SHA256.HashData(native)));
+        };
+        record?.Invoke("native-style-curve", native);
+        if (segments.Length != 1)
+            throw new IOException("The exact named planar sketch contains native segments in addition to its style spline.");
+        return new(match.State.Name, match.State.Id, identity,
+            Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(native))));
     }
 
     private static string RequireStyleFixturePath(string instance, string path)
