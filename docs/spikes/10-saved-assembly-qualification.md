@@ -135,3 +135,14 @@ The `bec4f3b` runs captured the complete assembly graph before and after the nat
 The stored values outside the alignment enum made the feature-data getter unsuitable as a comparison witness for these mates. The exact graph comparison refused on both revisions. A separate SP5 macro database entry also recorded an out-of-enum feature-data value alongside a valid native mate alignment. [Native mate API](https://help.solidworks.com/2023/english/api/sldworksapi/SolidWorks.Interop.sldworks~SolidWorks.Interop.sldworks.IMate2~Alignment.html) · [Macro database observation](https://github.com/M0ooBot/SW-Macro-Database/blob/2310638/entries/assemblies/06-read-every-mate.md)
 
 The full-graph archives are `C:\SwAgentSpikes\e3populatedasm6fee223b51e245\evidence` on SP5 and `C:\SwAgentSpikes\e3populatedasmc3017975e2d64a\evidence` on SP0. Each contains the two graphs and the comparison result in `population-progress.jsonl`. The journal SHA-256 values are `f7badbf3bf2d855b73e5ab2359d1cda40b99a3d6020d49ba5db6aac99113240e` and `70324ff6482c41d2ab8c75b3189a6fd1170e56d6db8c5af9fc166b3b59639a8f`, respectively. Neither run proceeded to a drive.
+
+## Native save and reopen on both revisions
+
+On each revision at `bc8a510`, the protected gear geometry remained unchanged across eight samples: before placement, after placement, before and after top-only rebuild, after save, while the parent was closed, after reopen, and immediately before the intended public edit. Each gear retained its Exact content digest and eight identity-keyed raw interval records at every sample. Both strict graph comparisons verified three resolved occurrences and five mates, including the point-to-plane distance mates. The stored and searched dependency checks completed, and the native reopen returned zero errors and zero warnings.
+
+| Revision | Run under `C:\SwAgentSpikes` | Baseline SHA-256 | Population journal SHA-256 |
+| --- | --- | --- | --- |
+| 32.5.0 | `e3populatedasma2a025f3115848` | `3b67154c60b29c682a1999234a099376bce1c1f95be16d2f678d914a3f327376` | `b3579a9ada96c2c603040008d6da38389edf2efb47d6080775894e00a101f3f1` |
+| 34.0.0 | `e3populatedasma87e612d693241` | `a839f0ba4c1541a1c4e9fb7cf1df34b28965d17af94fd66d47295e596c1e5c7b` | `91fcfebb49bdb8af75762ae0366083ee50cfe957878fc839c8a12132e9924253` |
+
+In both runs the fixture's final write observation reported an oplock break on the newly published scratch `Populated.sldasm`. The observation had been armed before the fixture closed and reopened that assembly writable. The records establish a break somewhere in that interval and do not identify the specific handle or operation responsible. Preparation stopped before the public edit. The eight matching gear observations and the clean reopen are independent evidence. Neither run supplies a driven-turn result. Each operator retirement receipt confirms a clean private inventory and an empty slot after retirement.
