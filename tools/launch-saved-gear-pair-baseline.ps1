@@ -5,7 +5,8 @@ param(
     [Parameter(Mandatory)][ValidateSet('32.5.0','34.0.0')][string]$Revision,
     [Parameter(Mandatory)][string]$DebugSmokeBin,
     [Parameter(Mandatory)][string]$PythonExe,
-    [switch]$ProbeOnly
+    [switch]$ProbeOnly,
+    [switch]$SeededAssembly
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -82,7 +83,8 @@ foreach ($leaf in 'SwAgent.Bridge.exe','SwAgent.Shim.exe','SwAgent.Win32.dll','S
     Require (Test-Path -LiteralPath (Join-Path $package $leaf) -PathType Leaf) "Missing Debug Smoke package file $leaf."
 }
 
-$instance = 'e3savedpair' + [guid]::NewGuid().ToString('N').Substring(0,14)
+$prefix = if ($SeededAssembly) { 'e3seededassembly' } else { 'e3savedpair' }
+$instance = $prefix + [guid]::NewGuid().ToString('N').Substring(0,14)
 $case = Join-Path (Canonical 'C:\SwAgentSpikes') $instance
 $bin = Join-Path $case 'bin'
 $local = Join-Path $case 'p\AppData\Local'
@@ -126,7 +128,7 @@ $knownEmpty = $false
 $scratchOnlyAuthority = $false
 $runnerReport = Join-Path $evidence 'baseline.json'
 $proof = [ordered]@{
-    passed=$false; instance=$instance; revision=$Revision; fileVersion=$av.version; cadImageSha256=(Hash $target)
+    passed=$false; instance=$instance; revision=$Revision; seededAssembly=$SeededAssembly.IsPresent; fileVersion=$av.version; cadImageSha256=(Hash $target)
     pythonSha256=(Hash $python); launcherSha256=(Hash $PSCommandPath); inputBefore=$inputBefore; runnerCliExit=$cliExit
     inputAfter=$null; desktop=$desktop.StartupName; cadSlotEmptyBefore=$true; cadSlotEmptyAfter=$false
     ownedProcessesGone=$false; cad=$null; bridge=$null; runner=$null; probe=$null; probeOnly=$ProbeOnly.IsPresent
