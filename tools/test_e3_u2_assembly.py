@@ -18,7 +18,7 @@ class StyleRefusalTests(unittest.TestCase):
     def setUp(self):
         jobs = [
             dict(jobId="j_" + token * 26, changeStage=stage, slot="user", resource="solidworks",
-                 workerDispatched=True, outcome=outcome)
+                 workerDispatched=True, outcome=outcome, queueWaitMs=7, executionMs=100, workerRunMs=80)
             for token, stage, outcome in (("B", "preflight", "succeeded"), ("C", "act", "preflight_failed"))
         ]
         self.direct = {
@@ -36,7 +36,11 @@ class StyleRefusalTests(unittest.TestCase):
             },
         }
         self.ledger = {
-            "id": CHANGE, "tool": "sw_run_snippet", "outcome": "failed", "queueJobs": deepcopy(jobs),
+            "id": CHANGE, "tool": "sw_run_snippet", "outcome": "failed", "queueSlot": "user",
+            "report": {key: deepcopy(value) for key, value in self.direct.items() if key != "queueReceipt"},
+            "reportError": "preflight_failed", "undoAvailable": False, "interruption": None, "recovery": None,
+            "queueJobs": [{**{key: value for key, value in job.items() if key != "resource"}, "blockedBy": None}
+                          for job in jobs],
             "stages": [{"stage": stage} for stage in ("queued", "preflight", "backup", "done")],
         }
 
@@ -97,6 +101,37 @@ class StyleRefusalTests(unittest.TestCase):
         self.ledger["queueJobs"][1]["jobId"] = "j_" + "E" * 26
         with self.assertRaises(RuntimeError):
             self.verify()
+
+    def test_public_resource_must_exist_on_both_receipts(self):
+        for index in (0, 1):
+            with self.subTest(public_receipt=index):
+                public = [deepcopy(self.direct), deepcopy(self.direct)]
+                public[index]["queueReceipt"]["jobs"][0].pop("resource")
+                with self.assertRaises(RuntimeError):
+                    RUNNER["assert_style_refusal"](*public, self.ledger, TITLE)
+
+    def test_contrary_queue_ledger_is_rejected(self):
+        for fields in ({"workerDispatched": False}, {"slot": "system"}, {"outcome": "query_failed"},
+                       {"resource": "elsewhere"}, {"workerRunMs": 81}, {"blockedBy": {"slot": "external"}}):
+            with self.subTest(fields=fields):
+                ledger = deepcopy(self.ledger)
+                ledger["queueJobs"][1].update(fields)
+                with self.assertRaises(RuntimeError):
+                    RUNNER["assert_style_refusal"](self.direct, deepcopy(self.direct), ledger, TITLE)
+
+    def test_contrary_persisted_report_or_recovery_is_rejected(self):
+        for fields in ({"actDispatched": True}, {"requestedWriteCompleted": True}, {"checkpoint": {}}):
+            with self.subTest(fields=fields):
+                ledger = deepcopy(self.ledger)
+                ledger["report"].update(fields)
+                with self.assertRaises(RuntimeError):
+                    RUNNER["assert_style_refusal"](self.direct, deepcopy(self.direct), ledger, TITLE)
+        for key, value in (("undoAvailable", True), ("recovery", {"available": True})):
+            with self.subTest(key=key):
+                ledger = deepcopy(self.ledger)
+                ledger[key] = value
+                with self.assertRaises(RuntimeError):
+                    RUNNER["assert_style_refusal"](self.direct, deepcopy(self.direct), ledger, TITLE)
 
     def test_durable_act_transition_is_rejected(self):
         self.ledger["stages"].insert(-1, {"stage": "acting"})
