@@ -297,7 +297,7 @@ internal static partial class AgentAcceptanceFixture
             }
             finally
             {
-                if (!cancel.IsCancellationRequested)
+                if (!cancel.IsCancellationRequested && progress?.Fault is null)
                     checkpoint(boundary, nativeError);
             }
         }
@@ -307,7 +307,7 @@ internal static partial class AgentAcceptanceFixture
             requireAuthority();
             var source = Path.Combine(folder, name);
             Component2? AddComponent() => reads.Keep(assembly.AddComponent5(source, 0, "", false, "", x, 0, z) as Component2);
-            var occurrence = progress is null ? AddComponent() : progress.Run($"insertOccurrence/{name}", AddComponent);
+            var occurrence = progress is null ? AddComponent() : progress.RunMutation($"insertOccurrence/{name}", requireAuthority, AddComponent);
             if (occurrence is null || !PathIdentity.Comparer.Equals(source, occurrence.GetPathName()))
                 throw new IOException($"SolidWorks did not insert the checked '{name}'.");
             var utility = reads.Keep(app.GetMathUtility() as MathUtility);
@@ -356,7 +356,7 @@ internal static partial class AgentAcceptanceFixture
             if (progress is null)
                 AddMate();
             else
-                progress.Run($"addMate/{label}", AddMate);
+                progress.RunMutation($"addMate/{label}", requireAuthority, AddMate);
         }
 
         void Select((Component2 Component, string Name, string Type) endpoint, bool append)

@@ -109,18 +109,39 @@ internal sealed partial class SeededAssemblyFixture : IDisposable
         CancellationToken cancel)
     {
         var path = Path.Combine(@"C:\SwAgentSpikes", authority.Instance, "evidence");
-        using var directory = OutputDirectory.Pin(path, FileObjectIdentity.ReadDirectory(path));
-        using var progress = new PopulationProgress(Path.Combine(directory.Path, PopulationProgress.Leaf));
         using var worker = System.Diagnostics.Process.GetCurrentProcess();
-        progress.Record(PreparePopulatedAction, "authority", JsonSerializer.SerializeToNode(new
+        var generation = JsonSerializer.SerializeToNode(new
         {
             authority.Instance,
             CadPid = authority.Generation.Pid,
             CadStartTicks = authority.Generation.Started.UtcTicks.ToString(CultureInfo.InvariantCulture),
             WorkerPid = worker.Id,
             WorkerStartTicks = worker.StartTime.ToUniversalTime().Ticks.ToString(CultureInfo.InvariantCulture),
-        }, JsonSerializerOptions.Web)!.AsObject());
-        return progress.Run(PreparePopulatedAction, () => Prepare(app, authority, holding, cancel, progress));
+        }, JsonSerializerOptions.Web)!.AsObject();
+        var progressPath = Path.Combine(path, PopulationProgress.Leaf);
+        try
+        {
+            using var directory = OutputDirectory.Pin(path, FileObjectIdentity.ReadDirectory(path));
+            using var progress = new PopulationProgress(progressPath);
+            progress.Record(PreparePopulatedAction, "authority", generation);
+            progress.Record(PreparePopulatedAction, "started");
+            var result = Prepare(app, authority, holding, cancel, progress);
+            if (result["verified"]?.GetValue<bool>() == true)
+                return result;
+            return DescribeRetained(result);
+        }
+        catch (Exception error) when (error is IOException or InvalidOperationException or UnauthorizedAccessException or
+            System.Runtime.InteropServices.COMException or System.ComponentModel.Win32Exception)
+        {
+            return DescribeRetained(RetainedPopulation(error, PreparePopulatedAction));
+        }
+
+        JsonObject DescribeRetained(JsonObject retained)
+        {
+            retained["generation"] = generation;
+            retained["populationProgressPath"] = progressPath;
+            return retained;
+        }
     }
 
     private static JsonObject Prepare(ISldWorks app, Authority authority, Func<bool> holding,
@@ -135,7 +156,7 @@ internal sealed partial class SeededAssemblyFixture : IDisposable
             if (progress is null)
                 fixture.StageCopies(app, authority.Instance, holding, cancel);
             else
-                progress.Run("stageScratchCopies", () => fixture.StageCopies(app, authority.Instance, holding, cancel));
+                progress.Run("stageScratchCopies", () => fixture.StageCopies(app, authority.Instance, holding, cancel, progress));
             fixture.OpenCopies(app, holding, progress, cancel);
             if (progress is not null && fixture.Populate(app, holding, progress, cancel) is { } failure)
                 return failure;
@@ -146,6 +167,15 @@ internal sealed partial class SeededAssemblyFixture : IDisposable
                 fixture._observer.CaptureBaseline(cancel);
             }
             var receipt = fixture.Report();
+            if (progress is not null)
+                progress.VerifyAndClose(PreparePopulatedAction, () =>
+                {
+                    RequireHold(holding, cancel);
+                    fixture.RequireFiles();
+                    fixture.RequireInventory(app, fixture.Loaded());
+                    if (fixture._ui.Active(app) != fixture._copies[0].Live!.Document)
+                        throw new IOException("Scratch authority escaped: The verified populated parent is no longer active.");
+                });
             RequireHold(holding, cancel);
             _prepared = fixture;
             return receipt;
@@ -186,7 +216,8 @@ internal sealed partial class SeededAssemblyFixture : IDisposable
         static Source Part(string directory, string leaf, string digest) => new(Path.Combine(directory, leaf), leaf, digest);
     }
 
-    private void StageCopies(ISldWorks app, string instance, Func<bool> holding, CancellationToken cancel)
+    private void StageCopies(ISldWorks app, string instance, Func<bool> holding, CancellationToken cancel,
+        PopulationProgress? progress = null)
     {
         var identities = new HashSet<FileObjectIdentity>();
         foreach (var source in Sources(_revision))
@@ -205,7 +236,7 @@ internal sealed partial class SeededAssemblyFixture : IDisposable
                 throw new IOException($"Seed '{source.Leaf}' did not match the pinned original bytes or aliases another seed.");
         }
 
-        RequireReferencesEmpty(app, _seeds.Select(seed => seed.Source.Path), holding, cancel);
+        RequireReferencesEmpty(app, _seeds.Select(seed => seed.Source.Path), holding, cancel, progress);
         RequireInventory(app, []);
         RequireFiles();
 
@@ -228,16 +259,33 @@ internal sealed partial class SeededAssemblyFixture : IDisposable
                 throw new IOException($"Scratch '{seed.Source.Leaf}' changed before pinning.");
         }
 
-        RequireReferencesEmpty(app, _copies.Select(copy => copy.Path), holding, cancel);
+        RequireReferencesEmpty(app, _copies.Select(copy => copy.Path), holding, cancel, progress);
         RequireInventory(app, []);
         RequireFiles();
     }
 
-    private static void RequireReferencesEmpty(ISldWorks app, IEnumerable<string> paths, Func<bool> holding,
-        CancellationToken cancel)
+    private void RequireReferencesEmpty(ISldWorks app, IEnumerable<string> paths, Func<bool> holding, CancellationToken cancel,
+        PopulationProgress? progress)
     {
         var workingDirectory = app.GetCurrentWorkingDirectory();
-        try
+        if (progress is null)
+        {
+            try { VerifyReferences(); }
+            finally { AgentAssemblyCreate.RestoreWorkingDirectory(app, workingDirectory); }
+        }
+        else
+        {
+            progress.Record("verifyEmptyReferences", "started", new JsonObject { ["priorWorkingDirectory"] = workingDirectory });
+            VerifyReferences();
+            RestoreVerifiedWorkingDirectory(workingDirectory, app.GetCurrentWorkingDirectory, app.SetCurrentWorkingDirectory, () =>
+            {
+                RequireInventory(app, []);
+                RequireFiles();
+                RequireHold(holding, cancel);
+            });
+        }
+
+        void VerifyReferences()
         {
             foreach (var path in paths)
                 foreach (var search in new[] { false, true })
@@ -248,7 +296,6 @@ internal sealed partial class SeededAssemblyFixture : IDisposable
                         throw new IOException($"Seeded fixture '{path}' has dependencies or an invalid dependency inventory (search={search}).");
                 }
         }
-        finally { AgentAssemblyCreate.RestoreWorkingDirectory(app, workingDirectory); }
     }
 
     private void OpenCopies(ISldWorks app, Func<bool> holding, PopulationProgress? progress, CancellationToken cancel)
@@ -260,7 +307,7 @@ internal sealed partial class SeededAssemblyFixture : IDisposable
                 OpenCopy(app, index, holding, cancel);
             else
                 progress.Run($"openScratchCopy/{Path.GetFileName(_copies[index].Path)}",
-                    () => OpenCopy(app, index, holding, cancel));
+                    () => OpenCopy(app, index, holding, cancel, progress: progress));
         }
         using var reads = new AssemblyReads();
         var parent = reads.Keep(app.GetOpenDocumentByName(_copies[0].Path) as ModelDoc2);
@@ -270,7 +317,7 @@ internal sealed partial class SeededAssemblyFixture : IDisposable
     }
 
     private void OpenCopy(ISldWorks app, int index, Func<bool> holding, CancellationToken cancel,
-        Action<int, int, Exception?>? afterNativeOpen = null)
+        Action<int, int, Exception?>? afterNativeOpen = null, PopulationProgress? progress = null)
     {
         RequireHold(holding, cancel);
         RequireFiles();
@@ -283,15 +330,21 @@ internal sealed partial class SeededAssemblyFixture : IDisposable
         int errors = 0, warnings = 0;
         using var reads = new AssemblyReads();
         var workingDirectory = app.GetCurrentWorkingDirectory();
-        ModelDoc2? model;
-        Exception? nativeError = null;
-        try
+        ModelDoc2? model = null;
+        if (progress is null)
         {
-            try { model = reads.Keep(app.OpenDoc6(copy.Path, (int)type, (int)options, "", ref errors, ref warnings)); }
-            catch (System.Runtime.InteropServices.COMException error) { nativeError = error; throw; }
-            finally { afterNativeOpen?.Invoke(errors, warnings, nativeError); }
+            try { OpenNative(); }
+            finally { AgentAssemblyCreate.RestoreWorkingDirectory(app, workingDirectory); }
         }
-        finally { AgentAssemblyCreate.RestoreWorkingDirectory(app, workingDirectory); }
+        else
+        {
+            progress.Record($"openNative/{Path.GetFileName(copy.Path)}", "started",
+                new JsonObject { ["priorWorkingDirectory"] = workingDirectory });
+            RequireFiles();
+            RequireInventory(app, Loaded());
+            RequireHold(holding, cancel);
+            OpenNative();
+        }
         if (model is null || (assembly ? model is not AssemblyDoc : model is not PartDoc) ||
             errors != 0 || warnings != 0 || !Paths.Equals(model.GetPathName(), copy.Path) ||
             model.IsOpenedReadOnly() == assembly)
@@ -303,6 +356,34 @@ internal sealed partial class SeededAssemblyFixture : IDisposable
         RequireHold(holding, cancel);
         if (assembly && (copy.Live is not { Visible: true, Configuration: "Default" } || _ui.Active(app) != copy.Live.Document))
             throw new IOException("The exact scratch parent did not open as the active visible assembly.");
+        if (progress is not null)
+            RestoreVerifiedWorkingDirectory(workingDirectory, app.GetCurrentWorkingDirectory, app.SetCurrentWorkingDirectory, () =>
+            {
+                RequireFiles();
+                RequireInventory(app, Loaded());
+                if (assembly && _ui.Active(app) != copy.Live.Document)
+                    throw new IOException("Scratch authority escaped: The opened assembly is no longer active.");
+                RequireHold(holding, cancel);
+            });
+
+        void OpenNative()
+        {
+            Exception? nativeError = null;
+            try { model = reads.Keep(app.OpenDoc6(copy.Path, (int)type, (int)options, "", ref errors, ref warnings)); }
+            catch (System.Runtime.InteropServices.COMException error) { nativeError = error; throw; }
+            finally { afterNativeOpen?.Invoke(errors, warnings, nativeError); }
+        }
+    }
+
+    internal static void RestoreVerifiedWorkingDirectory(string original, Func<string> read, Func<string, bool> set,
+        Action requireAuthority)
+    {
+        requireAuthority();
+        if (Paths.Equals(original, read()))
+            return;
+        requireAuthority();
+        if (string.IsNullOrEmpty(original) || !set(original) || !Paths.Equals(original, read()))
+            throw new IOException("The verified SolidWorks working directory could not be restored.");
     }
 
     private LiveModel Sample(ModelDoc2 model)
@@ -339,7 +420,10 @@ internal sealed partial class SeededAssemblyFixture : IDisposable
                     System.Runtime.InteropServices.COMException or System.ComponentModel.Win32Exception)
                 {
                     if (HasObservedRawDrift(rows))
+                    {
                         receipt["preserveLiveForOperator"] = true;
+                        receipt["rawRangeDriftObserved"] = true;
+                    }
                     receipt["verificationFailure"] = error.Message;
                     receipt["verified"] = false;
                     return receipt;

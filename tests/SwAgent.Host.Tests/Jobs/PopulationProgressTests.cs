@@ -35,6 +35,55 @@ public sealed class PopulationProgressTests
         finally { directory.Delete(recursive: true); }
     }
 
+    [Fact]
+    public void Write_ahead_flush_must_finish_before_mutation_authority_is_checked()
+    {
+        using var stream = new MemoryStream();
+        var holding = true;
+        using var progress = new PopulationProgress(stream, () => holding = false);
+        var touchedCad = false;
+
+        Assert.Throws<IOException>(() => progress.RunMutation("save", () =>
+        {
+            if (!holding)
+                throw new IOException("input hold released");
+        }, () => touchedCad = true));
+
+        Assert.False(touchedCad);
+    }
+
+    [Fact]
+    public void Terminal_journal_fault_prevents_publish_and_retains_the_failed_stage()
+    {
+        using var stream = new MemoryStream();
+        using var progress = new PopulationProgress(stream, () => throw new IOException("disk fault"));
+        var authorizedToPublish = false;
+
+        var error = Assert.Throws<PopulationProgress.JournalException>(() =>
+            progress.VerifyAndClose("preparePopulatedSeededAssembly", () => authorizedToPublish = true));
+
+        Assert.False(authorizedToPublish);
+        Assert.Equal("preparePopulatedSeededAssembly", error.Stage);
+        Assert.Same(error, progress.Fault);
+    }
+
+    [Fact]
+    public void Working_directory_setter_is_skipped_if_drift_or_authority_loss_prevents_verification()
+    {
+        var setCalls = 0;
+        for (var failOnCheck = 1; failOnCheck <= 2; failOnCheck++)
+        {
+            var checks = 0;
+            Assert.Throws<IOException>(() => SeededAssemblyFixture.RestoreVerifiedWorkingDirectory(
+                "original", () => "changed", _ => { setCalls++; return true; }, () =>
+                {
+                    if (++checks == failOnCheck)
+                        throw new IOException("part drift or authority lost");
+                }));
+        }
+        Assert.Equal(0, setCalls);
+    }
+
     private static JsonNode[] Read(string path)
     {
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);

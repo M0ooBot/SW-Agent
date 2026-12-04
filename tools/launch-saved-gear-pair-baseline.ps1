@@ -191,7 +191,7 @@ $proof = [ordered]@{
     passed=$false; instance=$instance; revision=$Revision; seededAssembly=$SeededAssembly.IsPresent; populatedAssembly=$PopulatedAssembly.IsPresent; launcherPid=$PID; fileVersion=$av.version; cadImageSha256=(Hash $target)
     pythonSha256=(Hash $python); launcherSha256=(Hash $PSCommandPath); inputBefore=$inputBefore; runnerCliExit=$cliExit
     inputAfter=$null; desktop=$desktop.StartupName; cadSlotEmptyBefore=$true; cadSlotEmptyAfter=$false
-    observedRawRangeDrift=$false; ownedProcessesGone=$false; cad=$null; bridge=$null; runner=$null; probe=$null; probeOnly=$ProbeOnly.IsPresent
+    observedRawRangeDrift=$false; runnerRequestedRetention=$false; ownedProcessesGone=$false; cad=$null; bridge=$null; runner=$null; probe=$null; probeOnly=$ProbeOnly.IsPresent
     bridgeArgv=$null; runnerArgv=$null; runnerExit=$null; runnerFailure=$null
     processProofBeforeVerified=$null; processProofAfterVerified=$null; runnerMayOpenNativeDocuments=$false
     failure=$null; runnerClosureVerified=$null; emptyFinalInventoryVerified=$false; cleanTeardownVerified=$false; uncertainInventory=$false; initialEmptyVerified=$false; preserveForOperator=$false; teardownErrors=@()
@@ -352,7 +352,9 @@ try {
         $scratchEscaped = $result.Contains('scratchAuthorityEscaped') -and
             ($result['scratchAuthorityEscaped'] -isnot [bool] -or $result['scratchAuthorityEscaped'])
         if ($scratchEscaped) { $scratchOnlyAuthority = $false }
-        $proof.observedRawRangeDrift = $PopulatedAssembly -and $result['preserveLiveForOperator'] -is [bool] -and
+        $proof.observedRawRangeDrift = $PopulatedAssembly -and $result['rawRangeDriftObserved'] -is [bool] -and
+            $result['rawRangeDriftObserved']
+        $proof.runnerRequestedRetention = $PopulatedAssembly -and $result['preserveLiveForOperator'] -is [bool] -and
             $result['preserveLiveForOperator']
         if ($result['failure'] -is [string]) { $proof.runnerFailure = $result['failure'] }
         $proof.processProofBeforeVerified = Test-RunnerGeneration $result['processProofBefore'] $proof.cad $proof.bridge $desktop.Name $inputBefore
@@ -381,7 +383,7 @@ try {
         if ($seededCohort) {
             $proof.runnerClosureVerified = $result['scratchClosureVerified'] -is [bool] -and $result['scratchClosureVerified']
         }
-        $knownEmpty = !$scratchEscaped -and !$proof.observedRawRangeDrift -and $generationsVerified -and
+        $knownEmpty = !$scratchEscaped -and !$proof.runnerRequestedRetention -and $generationsVerified -and
             (!$seededCohort -or $proof.runnerClosureVerified -eq $true) -and $inventoryAfter -is [System.Collections.IDictionary] -and
             $inventoryAfter['ok'] -is [bool] -and $inventoryAfter['ok'] -and
             $inventoryAfter['value'] -is [array] -and $inventoryAfter['value'].Count -eq 0
@@ -420,13 +422,19 @@ try {
                     ($failureReport['scratchAuthorityEscaped'] -isnot [bool] -or $failureReport['scratchAuthorityEscaped'])) {
                     $scratchOnlyAuthority = $false
                 }
+                if ($PopulatedAssembly -and $failureReport['preserveLiveForOperator'] -eq $true) {
+                    $proof.runnerRequestedRetention = $true
+                }
+                if ($PopulatedAssembly -and $failureReport['rawRangeDriftObserved'] -eq $true) {
+                    $proof.observedRawRangeDrift = $true
+                }
             } catch {
                 $proof.teardownErrors += "The runner evidence could not be read: $($_.Exception.Message)"
             }
         }
         $proof.uncertainInventory = !$knownEmpty -and $null -ne $cad
         $proof.preserveForOperator = $proof.uncertainInventory -and
-            (!$scratchOnlyAuthority -or $proof.observedRawRangeDrift) -and !$cad.HasExited
+            (!$scratchOnlyAuthority -or $proof.runnerRequestedRetention -or $proof.observedRawRangeDrift) -and !$cad.HasExited
         if ($proof.preserveForOperator) {
             try {
                 Write-Proof
@@ -435,6 +443,8 @@ try {
             }
             if ($proof.observedRawRangeDrift) {
                 Write-Warning 'Native raw range drift was observed. The private CAD remains live for operator review of baseline.json and the retained scratch files.'
+            } elseif ($proof.runnerRequestedRetention) {
+                Write-Warning 'The populated fixture did not verify. The private CAD remains live for operator review of baseline.json and population-progress.jsonl.'
             } else {
                 Write-Warning "The CAD inventory is outside verified scratch-only authority. Keep this launcher console open while the operator inspects or closes the documented private CAD process. Closing the console releases its kill-on-close job."
             }
