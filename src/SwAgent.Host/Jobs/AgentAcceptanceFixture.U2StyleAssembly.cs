@@ -100,30 +100,38 @@ internal static partial class AgentAcceptanceFixture
         RequireActive(part, part);
         part.ClearSelection2(true);
         _ = ReadStyleSketch(part, reads);
-        var savedPart = Save(part, partPath, partBackup, blankPart, part);
         var partSlot = ui.Identify(part);
+        var savedPart = Save(part, partSlot, partBackup, blankPart, [partSlot]);
 
         var model = Open(path, true, blankAssembly, retained: partSlot);
         var assembly = (AssemblyDoc)model;
-        RequireActive(model, part, model);
+        var assemblySlot = ui.Identify(model);
+        UiDocument[] family = [partSlot, assemblySlot];
+        RequireInventory(assemblySlot, family);
         if (AgentAssemblySnapshot.Read(model, cancel) is not { Components.Length: 0, Mates.Length: 0 })
             throw new IOException("The checked assembly seed is not empty.");
-        Record("inserting-style-part");
-        RequireActive(model, part, model);
-        var component = reads.Keep(assembly.AddComponent5(partPath, 0, "", false, "", 0, 0, 0) as Component2);
-        RequireActive(model, part, model);
-        if (component is null || !PathIdentity.Comparer.Equals(component.GetPathName(), partPath))
-            throw new IOException("The native assembly did not bind the exact saved style part.");
-        RequireActive(model, part, model);
-        RequireOccurrence(model, partPath, cancel);
-        var savedAssembly = Save(model, path, assemblyBackup, blankAssembly, part, model);
 
-        RequireActive(model, part, model);
+        FileFingerprint savedAssembly;
+        using (output.PinForInPlaceEdit(StylePart, savedPart.Identity))
+        {
+            Record("inserting-style-part");
+            RequireSavedSupport();
+            var component = reads.Keep(assembly.AddComponent5(partPath, 0, "", false, "", 0, 0, 0) as Component2);
+            RequireSavedSupport();
+            if (component is null || !PathIdentity.Comparer.Equals(component.GetPathName(), partPath) ||
+                reads.Keep(component.GetModelDoc2() as ModelDoc2) is not { } mounted || ui.Identify(mounted) != partSlot)
+                throw new IOException("The native assembly did not bind the exact saved style part.");
+            RequireOccurrence(model, partPath, cancel);
+            savedAssembly = Save(model, assemblySlot, assemblyBackup, blankAssembly, family, RequireSavedSupport);
+            RequireSavedSupport();
+        }
+
+        RequireInventory(assemblySlot, family);
         RequireSavedFamily(savedAssembly, savedPart);
         if (model.GetSaveFlag() || part.GetSaveFlag())
             throw new IOException("The independently reopened scratch family must first close cleanly.");
         Record("closing-verified-assembly");
-        RequireActive(model, part, model);
+        RequireInventory(assemblySlot, family);
         app.QuitDoc(path);
 
         RequireAuthority();
@@ -191,9 +199,18 @@ internal static partial class AgentAcceptanceFixture
         void RequireInventory(UiDocument? active, params UiDocument[] expected)
         {
             RequireAuthority();
-            if (ui.Active(app) != active || !expected.ToHashSet().SetEquals(ui.Inventory(app)))
+            if (!StyleInventoryMatches(active, expected, ui.Active(app), ui.Inventory(app)))
                 throw new IOException("The active model or exact disposable style inventory changed.");
             RequireAuthority();
+        }
+
+        void RequireSavedSupport()
+        {
+            RequireInventory(assemblySlot, family);
+            if (output.Find(StylePart) != savedPart.Identity || FileFingerprint.Read(partPath) != savedPart ||
+                part.GetSaveFlag())
+                throw new IOException("The exact saved style component changed during assembly preparation.");
+            RequireInventory(assemblySlot, family);
         }
 
         void RequireSavedFamily(FileFingerprint assembly, FileFingerprint part)
@@ -281,10 +298,11 @@ internal static partial class AgentAcceptanceFixture
             return opened;
         }
 
-        FileFingerprint Save(ModelDoc2 model, string file, OutputDirectory.OutputFile retained, FileFingerprint staged,
-            params ModelDoc2[] expected)
+        FileFingerprint Save(ModelDoc2 model, UiDocument target, OutputDirectory.OutputFile retained, FileFingerprint staged,
+            UiDocument[] expected, Action? requireSupport = null)
         {
-            RequireActive(model, expected);
+            RequireInventory(target, expected);
+            var file = target.Path;
             var leaf = Path.GetFileName(file);
             using var pin = output.PinForInPlaceEdit(leaf, staged.Identity);
             if (!PathIdentity.Comparer.Equals(model.GetPathName(), file) ||
@@ -292,10 +310,12 @@ internal static partial class AgentAcceptanceFixture
                 FileFingerprint.Read(file) != staged || !model.GetSaveFlag())
                 throw new IOException($"The native save for '{leaf}' lost its checked destination or backup.");
             Record("saving-" + leaf);
-            RequireActive(model, expected);
+            requireSupport?.Invoke();
+            RequireInventory(target, expected);
             int errors = 0, warnings = 0;
             var saved = model.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings);
-            RequireActive(model, expected);
+            RequireInventory(target, expected);
+            requireSupport?.Invoke();
             if (!PathIdentity.Comparer.Equals(model.GetPathName(), file) || output.Find(leaf) != staged.Identity ||
                 backup.Find(leaf) != retained.State.Identity || retained.ReadCurrentState() != retained.State)
                 throw new IOException($"The returned native save for '{leaf}' lost its exact private file or backup.");
@@ -308,6 +328,11 @@ internal static partial class AgentAcceptanceFixture
         }
 
     }
+
+    internal static bool StyleInventoryMatches(UiDocument? expectedActive, UiDocument[] expected,
+        UiDocument? observedActive, UiDocument[] observed) =>
+        expectedActive == observedActive && expected.Length == observed.Length &&
+        expected.ToHashSet().SetEquals(observed);
 
     private static JsonObject ObserveU2StyleAssembly(ISldWorks app, string instance, string path,
         FrameInputHold hold, CancellationToken cancel)
