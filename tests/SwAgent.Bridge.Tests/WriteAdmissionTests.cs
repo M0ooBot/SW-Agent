@@ -793,7 +793,7 @@ public sealed class WriteAdmissionTests
         Assert.Equal("34.0.0", boundary["qualification"]!["revision"]!.GetValue<string>());
         Assert.Contains("agent-managed",
             boundary["agentV1RecoveryPolicies"]!.AsArray().Select(value => value!.GetValue<string>()));
-        Assert.Null(boundary["equationCurves"]);
+        Assert.False(boundary["equationCurves"]!.GetValue<bool>());
     }
 
     [Theory]
