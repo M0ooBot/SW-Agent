@@ -237,7 +237,7 @@ def utc_ticks(value):
     return (elapsed.days * 86400 + elapsed.seconds) * 10_000_000 + int((started[2] or "").ljust(7, "0"))
 
 
-def seeded_expectations(args, bridge_pid, shim_pid, started):
+def seeded_expectations(args, bridge_pid, shim_pid):
     cad_folder = {"32.5.0": "SOLIDWORKS (2)", "34.0.0": "SOLIDWORKS (3)"}[args.revision]
     cad = Path(r"C:\Program Files\SOLIDWORKS Corp") / cad_folder / "SLDWORKS.exe"
     bridge = args.app / "SwAgent.Bridge.exe"
@@ -262,7 +262,6 @@ def seeded_expectations(args, bridge_pid, shim_pid, started):
         "cadTicks": str(args.ticks),
         "instance": args.instance,
         "cadPid": args.pid,
-        "cadStarted": started,
     }
 
 
@@ -271,6 +270,21 @@ def unique_json_keys(pairs):
     if len(result) != len(pairs):
         raise ValueError("Duplicate worker selection keys.")
     return result
+
+
+def verify_worker_selection(command_argument, cad_pid, cad_ticks):
+    selection = json.loads(command_argument, object_pairs_hook=unique_json_keys)
+    require(type(selection) is dict and set(selection) == {"seq", "excluded", "allowedOnly"}
+            and type(selection["seq"]) is int and selection["seq"] == 0 and selection["excluded"] == [],
+            "The worker selection is not the expected isolated allowlist.")
+    allowed = selection["allowedOnly"]
+    require(type(allowed) is list and len(allowed) == 1, "The worker must allow exactly one CAD generation.")
+    cad = allowed[0]
+    require(type(cad) is dict and set(cad) == {"pid", "start"} and type(cad["pid"]) is int
+            and cad["pid"] == cad_pid and type(cad["start"]) is str,
+            "The worker allowlist does not pin the expected CAD process.")
+    # The worker's JSON serializer can trim fractional trailing zeros. Compare exact Windows ticks.
+    require(utc_ticks(cad["start"]) == cad_ticks, "The worker allowlist has the wrong CAD creation time.")
 
 
 def record_seeded_processes(evidence, raw, expected):
@@ -301,10 +315,8 @@ def record_seeded_processes(evidence, raw, expected):
                         and re.fullmatch(r"SwAgent-worker-[a-f0-9]{32}", argv[2]) and argv[4] == "user"
                         and argv[8] == expected["instance"] and argv[10] == str(expected["cadPid"]),
                         "The worker argument list is incorrect.")
-                selection = json.loads(argv[6], object_pairs_hook=unique_json_keys)
-                require(selection == {"seq": 0, "excluded": [], "allowedOnly":
-                                     [{"pid": expected["cadPid"], "start": expected["cadStarted"]}]},
-                        "The worker selection does not pin the exact CAD generation.")
+                stage = "worker-selection"
+                verify_worker_selection(argv[6], expected["cadPid"], int(expected["cadTicks"]))
             else:
                 require(argv[1:] == expected_argv[1:], "The process argument list is incorrect.")
             stage = f"{role}-kernel-birth-and-architecture"
@@ -380,7 +392,7 @@ def qualify(args, report):
         worker_generation = status.get("writeCapabilities", {}).get("workerGeneration")
         require(worker_generation, "The private worker lacks its generation identifier.")
         lease = uuid4().hex if seeded else None
-        expected = seeded_expectations(args, bridge_pid, shim_pids[0], started) if seeded else None
+        expected = seeded_expectations(args, bridge_pid, shim_pids[0]) if seeded else None
 
         turn_mode = re.fullmatch(r"e3seededturn[a-f0-9]{14}", args.instance) is not None
 
