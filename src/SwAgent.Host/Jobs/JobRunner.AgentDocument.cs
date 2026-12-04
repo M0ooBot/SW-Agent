@@ -61,7 +61,7 @@ internal sealed partial class JobRunner
                 var cleanup = AgentAssemblyEditCleanup.HasReceipt(services.DataRoot, request)
                     ? timing.Time("inspectLiveAssemblyEditCleanup", () =>
                         AgentAssemblyEditCleanup.Inspect(app, services.DataRoot, request, services.AgentWriteGeneration, cancel))
-                    : AgentDocuments.InspectCleanup(app, request, cancel, timing);
+                    : AgentDocuments.InspectCleanup(app, request, timing, cancel);
                 return new Outcome(JsonSerializer.SerializeToNode(cleanup, JsonSerializerOptions.Web),
                     null, total.ElapsedMilliseconds, 0, null);
             }

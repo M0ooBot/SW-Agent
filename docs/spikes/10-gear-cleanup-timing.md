@@ -151,3 +151,42 @@ The maxima are taken independently for each column. Wall time includes approval 
 ## Measurement scope
 
 U3a stops at measurement. U3b owns the cleanup design decision, and issue #21 remains open pending U3b. [Issue #21](https://github.com/M0ooBot/SW-Agent/issues/21)
+
+## U3b.1 proof coverage
+
+- The approval preflight still compares part body count and exact structural content to the originating proof,
+  checks the model's change notices and inspects incoming references. The act runs its own full originating
+  comparison, including native geometry, before creating any checkpoint. No preflight observation carries into
+  the act.
+- Before closing an owned part, the full originating comparison reads exact structural content once. The same
+  result is also hashed against the checkpoint's recorded live content hash, replacing the separate checkpoint
+  validation read. The exact live identity and update stamp are observed on both sides of the comparison, and
+  the witness checks for sticky model mutation notices and loss of notice coverage. The checkpoint SHA-256 is
+  checked against the pinned backup at acquisition and the pinned bytes are checked again immediately before
+  closing. The checkpoint is for an untitled source and has no source disk evidence to validate.
+- After incoming-reference and checkpoint file inspection, a fresh observation must match the full live state,
+  including exact document reference and update stamp, from the originating comparison earlier in that same
+  act. The same witness must report no mutation or loss of notice coverage. Together these checks cover the
+  removed second body count, native geometry comparison and structural content read. The close boundary still
+  checks the hold and mutation notices after publishing the timing stage.
+- The part checkpoint capture still reads its baseline and verifies the source again after the authorized Save As
+  Copy and reopen. Save As Copy can emit temporarily exempted source notices, and the reopened copy needs its
+  own native geometry and exact content comparison. The native curve traces on the live part and reopened copy
+  still run when the full-support fallback is needed. Assembly cleanup and non-cleanup checkpoint routes still
+  take their independent comparisons.
+
+Run `python tools/e3-verify-gear-cleanup-timings.py RECEIPT.json` with the full direct
+`sw_cleanup_change` receipt for a successful single-gear U3b.1 run. The checker verifies the retained
+and removed stages for that exact artifact, including the native curve traces when the checkpoint records
+the full-support fallback. Historical U3a receipts use the original evidence checks.
+
+### Live U3b.1 smoke
+
+The 14-tooth `spur_shifted` original ran through ordinary approved cleanup at `b2693c0` with the measurement override disabled. The direct receipt verifier checked the exact artifact, the retained native comparisons, and verified closure. The production deadline policy in this build predates U3b.2.
+
+| SolidWorks | Cleanup change | Preflight / act worker time | Native geometry comparisons, preflight / act | Native cleanup receipt SHA-256 |
+| --- | --- | --- | --- | --- |
+| 2024 SP5 (32.5.0) | `c_01M8ZRN8C8KFDXR93WJTY1H06F` | 9.091 s / 44.569 s | 0 / 4 | `dd39928590236468f8c7a62b44bef9aefb12f002fa9d6bdc6ba98b4ab8081339` |
+| 2026 SP0 (34.0.0) | `c_01M8ZS3VX1AWYFH9ZX2FGZM1B8` | 3.275 s / 18.272 s | 0 / 4 | `77b9b23cb15bb1bb77fe0d3d567101fa0e702efca73aef5a7afc5a037a118f81` |
+
+The SP0 source receipt is `C:\SwAgentBuild\spec10-u3b-evidence-dev-prep\u3b-sp0-prod-spur-b\spur_shifted-original\build-cleanup.json`. The SP5 source receipt is `C:\SwAgentBuild\spec10-u3b-evidence-dev-prep\u3b-sp5-prod-spur-a\spur_shifted-original\build-cleanup.json`. U3b acceptance still requires all 36 runs under the final deadline rule.

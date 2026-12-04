@@ -12,8 +12,12 @@ namespace SwAgent.Host.Jobs;
 
 internal static partial class AgentDocuments
 {
-    internal static AgentCleanupPlan InspectCleanup(ISldWorks app, AgentCleanupRequest request, CancellationToken cancel,
-        StageTiming? timing = null)
+    internal static AgentCleanupPlan InspectCleanup(ISldWorks app, AgentCleanupRequest request, StageTiming? timing,
+        CancellationToken cancel) =>
+        InspectCleanup(app, request, timing, comparePartGeometry: false, cancel);
+
+    private static AgentCleanupPlan InspectCleanup(ISldWorks app, AgentCleanupRequest request, StageTiming? timing,
+        bool comparePartGeometry, CancellationToken cancel)
     {
         using var elapsed = timing?.Measure("inspectCleanup");
         var inventory = timing.Time("initialInventory", () => Inventory(app));
@@ -32,7 +36,7 @@ internal static partial class AgentDocuments
             {
                 var artifact = RequireOwnedArtifact(request, witness?.Artifact, inventory, reference);
                 using var live = Resolve(app, artifact.Document.DocumentRef);
-                witness!.RequireUnchanged(live.Model, cancel, artifactTiming);
+                witness!.RequireUnchanged(live.Model, cancel, artifactTiming, comparePartGeometry);
                 artifactTiming.Time("inspectIncomingReferences", () =>
                     RequireNoIncomingReferences(app, live.Model, identities, approved.Select(item => item.Document.DocumentRef), cancel));
                 if (live.State != artifact.Document || Observe(app, live.Model) != artifact.Document)
@@ -89,6 +93,15 @@ internal static partial class AgentDocuments
         close();
     }
 
+    // The caller supplies the state tied to its full comparison in this act and a fresh observation of that model.
+    internal static void RequireUnchangedSinceComparison(AgentDocumentState compared, AgentDocumentState observed,
+        Action requireNoMutation)
+    {
+        if (observed != compared)
+            throw new IOException($"'{compared.Title}' changed during cleanup verification and was retained.");
+        requireNoMutation();
+    }
+
     internal static void RequireNoIncomingReferences(ISldWorks app, ModelDoc2 model, UiDocumentScope identities,
         IEnumerable<string> exclude, CancellationToken cancel)
     {
@@ -119,7 +132,7 @@ internal static partial class AgentDocuments
     {
         using var elapsed = timing?.Measure("cleanup");
         RequireHold();
-        var current = InspectCleanup(app, request.Plan.Request, cancel, timing?.At("recheck"));
+        var current = InspectCleanup(app, request.Plan.Request, timing?.At("recheck"), comparePartGeometry: true, cancel);
         if (!current.OrderedArtifacts().SequenceEqual(request.Plan.OrderedArtifacts()) ||
             !(current.RetainedArtifacts ?? []).SequenceEqual(request.Plan.RetainedArtifacts ?? []))
             throw new IOException("Cleanup ownership changed after approval. The artifacts were retained.");
@@ -166,10 +179,16 @@ internal static partial class AgentDocuments
             var copyFolder = Path.GetDirectoryName(checkpoint.CopyPath)!;
             using var checkpointDirectory = OutputDirectory.Pin(copyFolder, FileObjectIdentity.ReadDirectory(copyFolder));
             using var checkpointCopy = checkpointDirectory.OpenForBackup(Path.GetFileName(checkpoint.CopyPath));
-            if (document.Type == (int)swDocumentTypes_e.swDocASSEMBLY)
+            var isAssembly = document.Type == (int)swDocumentTypes_e.swDocASSEMBLY;
+            if (isAssembly)
                 ValidateAssemblyCleanupCheckpoint(app, checkpoint, cancel, artifactTiming);
             else
-                ValidateCheckpoint(app, checkpoint, ownedArtifact: true, cancel, artifactTiming);
+            {
+                using var validation = artifactTiming?.Measure("validateCheckpointBytes");
+                if (checkpoint.Document != document || checkpoint.SourceDisk is not null ||
+                    checkpointCopy.State.Sha256 != checkpoint.Sha256)
+                    throw new IOException("The checkpoint no longer matches the approved live identity, state or verified copy.");
+            }
 
             if (!expectedInventory.SetEquals(Inventory(app)))
                 throw new IOException("The open inventory changed during cleanup. Remaining artifacts were kept.");
@@ -178,7 +197,12 @@ internal static partial class AgentDocuments
             var workerInputs = witness.WorkerAssemblyInputs;
             using (var live = Resolve(app, document.DocumentRef))
             {
-                witness.RequireUnchanged(live.Model, cancel, artifactTiming?.At("beforeReferenceInspection"));
+                if (!isAssembly && live.State != document)
+                    throw new IOException("The checkpoint no longer matches the approved live identity, state or verified copy.");
+                witness.RequireUnchanged(live.Model, cancel, artifactTiming?.At("beforeReferenceInspection"),
+                    checkpointContentSha256: isAssembly ? null : checkpoint.LiveContentSha256);
+                if (!isAssembly)
+                    RequireUnchangedSinceComparison(document, Observe(app, live.Model), witness.RequireNoMutationBeforeClose);
                 CloseUnchangedArtifact(
                     inspectReferences: () =>
                     {
@@ -191,9 +215,9 @@ internal static partial class AgentDocuments
                     },
                     requireUnchanged: () =>
                     {
-                        witness.RequireUnchanged(live.Model, cancel, artifactTiming?.At("afterReferenceInspection"));
-                        if (Observe(app, live.Model) != document)
-                            throw new IOException($"'{document.Title}' changed during reference inspection and was retained.");
+                        if (isAssembly)
+                            witness.RequireUnchanged(live.Model, cancel, artifactTiming?.At("afterReferenceInspection"));
+                        RequireUnchangedSinceComparison(document, Observe(app, live.Model), witness.RequireNoMutationBeforeClose);
                         RequireHold();
                     },
                     requireNoMutationNotices: () =>
