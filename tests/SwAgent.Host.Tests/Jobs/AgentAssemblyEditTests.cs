@@ -10,6 +10,69 @@ namespace SwAgent.Host.Tests.Jobs;
 
 public sealed class AgentAssemblyEditTests
 {
+    [Fact]
+    public void Point_plane_distance_copy_uses_authoritative_alignment_and_checks_other_constraints()
+    {
+        const int distanceType = (int)swMateType_e.swMateDISTANCE;
+        const int closest = (int)swMateAlign_e.swMateAlignCLOSEST;
+        AssemblyMateEndpoint[] endpoints =
+        [
+            new("P-1", "point", (int)swSelectType_e.swSelEXTSKETCHPOINTS, "component-origin:point"),
+            new("Layout-1", "plane", (int)swSelectType_e.swSelDATUMPLANES, "component-plane:plane"),
+        ];
+        var mate = Read(closest);
+        var graph = new AgentAssemblySnapshot("Default", [], [mate], []);
+        Assert.True(graph.EquivalentCopy(graph with { Mates = [Read(closest)] }, AgentAssemblySnapshot.DefaultTolerance));
+        Reject(Read((int)swMateAlign_e.swMateAlignALIGNED));
+        Reject(Read(closest, length: .006));
+        Reject(Read(closest, flip: false));
+        Reject(mate with { Dimensions = [.006] });
+        Reject(mate with { FirstArcCondition = 1 });
+        Reject(mate with { SecondArcCondition = 1 });
+        Reject(mate with { Flipped = false });
+        Reject(mate with { Endpoints = [endpoints[1], endpoints[0]] });
+        Reject(mate with { Endpoints = [endpoints[0], endpoints[1] with { PortableEntity = "component-plane:other" }] });
+
+        var invalid = Read(262888);
+        Assert.Null(invalid.Definition);
+        Assert.False(AgentAssemblySnapshot.IsSupportedMate(invalid with { Definition = mate.Definition }));
+        Reject(invalid);
+        Reject(Read(closest, advanced: true));
+
+        void Reject(AssemblyMate actual) =>
+            Assert.False(graph.EquivalentCopy(graph with { Mates = [actual] }, AgentAssemblySnapshot.DefaultTolerance));
+
+        AssemblyMate Read(int alignment, double length = .005, bool flip = true, bool advanced = false)
+        {
+            var native = StandIn.Create<Mate2>(("get_Alignment", _ => alignment));
+            var definition = StandIn.Create<DistanceMateFeatureData>(
+                ("get_IsAdvancedMate", _ => advanced), ("get_Distance", _ => length),
+                ("get_FlipDimension", _ => flip),
+                ("get_MateAlignment", _ => throw new InvalidOperationException("The unstable getter must never be called.")));
+            int actualAlignment = native.Alignment;
+            return new("mate", "Distance1", "MateDistanceDim", false, 0, false, [.005], endpoints,
+                distanceType, actualAlignment, Flipped: true, FirstArcCondition: 0, SecondArcCondition: 0,
+                Definition: AgentAssemblySnapshot.DistanceDefinition("MateDistanceDim", definition, actualAlignment, endpoints));
+        }
+    }
+
+    [Fact]
+    public void Other_distance_geometries_keep_their_existing_definition_alignment_witness()
+    {
+        AssemblyMateEndpoint[] endpoints =
+        [
+            new("First-1", "first", (int)swSelectType_e.swSelDATUMPLANES, "component-plane:first"),
+            new("Second-1", "second", (int)swSelectType_e.swSelDATUMPLANES, "component-plane:second"),
+        ];
+        var distance = StandIn.Create<DistanceMateFeatureData>(
+            ("get_IsAdvancedMate", _ => false), ("get_Distance", _ => .005),
+            ("get_FlipDimension", _ => false), ("get_MateAlignment", _ => 1));
+
+        var definition = AgentAssemblySnapshot.DistanceDefinition("MateDistanceDim", distance, 2, endpoints);
+
+        Assert.Equal("""{"Distance":0.005,"FlipDimension":false,"MateAlignment":1}""", definition);
+    }
+
     [Theory]
     [InlineData(true, true, true, false, true)]
     [InlineData(false, true, true, false, true)]
