@@ -1,3 +1,4 @@
+from copy import deepcopy
 import json
 from pathlib import Path
 from runpy import run_path
@@ -53,6 +54,38 @@ class PopulatedBaselineTests(unittest.TestCase):
         self.assertEqual(300, deadline(prepare))
         self.assertEqual([90] * 4, [deadline(action) for action in (
             "prepareSeededAssembly", "prepareSavedGearPair", "observeSeededAssemblyFrame", "closeSeededAssembly")])
+
+    def test_published_observation_requires_exact_overlapping_handoff(self):
+        check = baseline["verify_published_observation"]
+        destination = "private/Populated.sldasm"
+        fingerprint = {"identity": {"volume": 4, "file": 7}, "sha256": "checked", "length": 1024}
+        prepared = {"assembly": destination, "scratch": [{"path": destination, "fingerprint": fingerprint}],
+                    "population": {"destination": destination, "publishedObservationReopenVerified": True}}
+        observations = []
+        for stage, modes in baseline["PUBLISHED_OBSERVATION"]:
+            if stage == "writableReopen":
+                state = "authorized"
+                detail = {"path": destination, "operation": "OpenDoc6", "allowDiskWrites": False,
+                          "published": fingerprint}
+            else:
+                state = "verified"
+                detail = {"path": destination, "fingerprint": fingerprint} | {mode: [] for mode in modes}
+            observations.append({"stage": "publishedObservation/" + stage, "state": state, "detail": detail})
+        self.assertEqual(len(observations), len(check(prepared, observations)))
+        before = next(i for i, row in enumerate(observations) if row["stage"].endswith("/beforeNativeReopen"))
+        after = next(i for i, row in enumerate(observations) if row["stage"].endswith("/restoreReadHandleCoverage"))
+        for mutation in ("omit", "reorder", "write", "original"):
+            with self.subTest(mutation=mutation), self.assertRaises(RuntimeError):
+                altered = deepcopy(observations)
+                if mutation == "omit":
+                    del altered[after]
+                elif mutation == "reorder":
+                    altered[before], altered[after] = altered[after], altered[before]
+                elif mutation == "write":
+                    altered[after]["detail"]["read"] = [{"kind": "oplockBroken"}]
+                else:
+                    altered[after]["detail"]["originalScratch"] = [{"kind": "oplockBroken"}]
+                check(prepared, altered)
 
     def test_timed_out_prepare_and_replacement_not_staged_do_not_prove_closure(self):
         report = {prepare: {"ok": False, "error": {"code": "timeout"}},

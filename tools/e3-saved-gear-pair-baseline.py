@@ -570,10 +570,52 @@ def fixture_compute_seconds(action, *, turn=False, turn_seconds=None):
     return 300 if action == POPULATED_PREPARE else 90
 
 
+PUBLISHED_OBSERVATION = (
+    ("afterSave/armReadHandle", ()),
+    ("afterSaveGraph", ("originalScratch", "readHandle")),
+    ("beforeClose", ("originalScratch", "readHandle")),
+    ("afterClose", ("originalScratch", "readHandle")),
+    ("afterClosedDependencies", ("originalScratch", "readHandle")),
+    ("beforeNativeReopen", ("originalScratch", "readHandle", "read")),
+    ("writableReopen", ()),
+    ("sealPreReopenReadHandle", ("originalScratch", "readHandle", "read")),
+    ("releasedReadHandleForNativeReopen", ("originalScratch", "read")),
+    ("afterNativeReopen", ("originalScratch", "read")),
+    ("afterNativeReopen/armReadHandle", ()),
+    ("restoreReadHandleCoverage", ("originalScratch", "read", "readHandle")),
+    ("afterWritableReopenAndActivation", ("originalScratch", "read", "readHandle")),
+    ("beforeProtectedPhase", ("originalScratch", "readHandle")),
+)
+
+
+def verify_published_observation(prepared, observations):
+    destination = prepared["assembly"]
+    population = prepared["population"]
+    [file] = [entry for entry in prepared["scratch"] if entry["path"] == destination]
+    fingerprint = file["fingerprint"]
+    require(population.get("publishedObservationReopenVerified") is True and
+            population["destination"] == destination and len(observations) == len(PUBLISHED_OBSERVATION),
+            "The exact populated scratch output has incomplete reopen observation.")
+    for row, (stage, modes) in zip(observations, PUBLISHED_OBSERVATION):
+        detail = row["detail"]
+        require(row["stage"] == "publishedObservation/" + stage and detail["path"] == destination,
+                "The published observation path or handoff sequence differs.")
+        if stage == "writableReopen":
+            require(row["state"] == "authorized" and detail["operation"] == "OpenDoc6" and
+                    detail["allowDiskWrites"] is False and detail["published"] == fingerprint,
+                    "The pinned writable reopen intent or file identity differs.")
+        else:
+            require(row["state"] == "verified" and detail["fingerprint"] == fingerprint and
+                    all(detail.get(mode) == [] for mode in modes),
+                    "A published or continuously protected scratch observation failed.")
+    return [row["stage"] for row in observations]
+
+
 def record_population_progress(path, report, prepared, instance, cad_pid, cad_ticks):
     summary = report["populationProgress"] = {"path": str(path), "records": 0}
     starts = {}
     durations = {}
+    published = []
     try:
         require(path.resolve(strict=True) == path, "The population progress journal is redirected.")
         with path.open("rb") as stream:
@@ -591,6 +633,9 @@ def record_population_progress(path, report, prepared, instance, cad_pid, cad_ti
                             "The population progress journal does not belong to the exact private worker and CAD.")
                 summary["records"] += 1
                 stage = row["stage"]
+                if stage.startswith("publishedObservation/"):
+                    published.append(row)
+                    summary["lastPublishedObservation"] = {"stage": stage, "state": row["state"], "detail": row["detail"]}
                 elapsed = row["elapsedMs"]
                 previous = summary.get("lastRecord", {}).get("elapsedMs", 0)
                 require(type(elapsed) is int and elapsed >= previous, "Non-monotonic population progress timing.")
@@ -613,6 +658,7 @@ def record_population_progress(path, report, prepared, instance, cad_pid, cad_ti
             require(not starts and tuple(durations) == TURN_EVIDENCE["POPULATION_BOUNDARIES"],
                     "The successful population journal omitted an expected protected boundary pair; rerun population.")
             summary["protectedBoundaryMs"] = durations
+            summary["publishedObservation"] = verify_published_observation(prepared, published)
     except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
         summary["error"] = str(error)
         if prepared is not None and prepared.get("verified") is True:

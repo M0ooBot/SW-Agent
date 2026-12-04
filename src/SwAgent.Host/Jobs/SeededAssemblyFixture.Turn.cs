@@ -27,6 +27,7 @@ internal sealed partial class SeededAssemblyFixture
     {
         if (_prepared is not { } fixture || fixture._authority != authority ||
             fixture._populatedParts is null || fixture._population?["cleanReopenVerified"]?.GetValue<bool>() != true ||
+            fixture._population?["publishedObservationReopenVerified"]?.GetValue<bool>() != true ||
             fixture._turnStarted)
             throw new IOException("The diagnostic requires the exact clean populated cohort and is single-use.");
         var qualification = fixture.RequirePriorPopulation();
@@ -56,6 +57,7 @@ internal sealed partial class SeededAssemblyFixture
             priorProof["preparePopulatedSeededAssembly"]?["value"] is not JsonObject qualified ||
             qualified["verified"]?.GetValue<bool>() != true || qualified["population"] is not JsonObject population ||
             population["cleanReopenVerified"]?.GetValue<bool>() != true ||
+            population["publishedObservationReopenVerified"]?.GetValue<bool>() != true ||
             qualified["originals"] is not JsonArray originals || originals.Count != _seeds.Count ||
             population["partMeasurements"]?["beforePublicEdit"] is not JsonObject parts ||
             parts.Count != _copies.Count - 1)

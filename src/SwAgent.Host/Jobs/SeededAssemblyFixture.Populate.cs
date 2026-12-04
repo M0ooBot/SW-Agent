@@ -131,14 +131,15 @@ internal sealed partial class SeededAssemblyFixture
             if (fingerprint.Identity != identity)
                 throw new IOException("The populated scratch destination changed before it could be pinned.");
             RequireActive();
-            _publishedObserver = FileWriteObservation.Arm([destination], cancel);
-            _publishedObserver.CaptureBaseline(cancel);
+            _publishedObserver = ArmPublished("afterSave");
             var afterSave = AgentAcceptanceFixture.ReadPopulatedU2Assembly(parent, childPaths, _revision, cancel, progress, "afterSave");
             RequireSameAssembly(placed, afterSave, progress, "afterTopOnlyRebuild", "afterSave");
+            VerifyPublished("afterSaveGraph", ("readHandle", _publishedObserver));
             RestoreVerifiedWorkingDirectory(workingDirectory, app.GetCurrentWorkingDirectory, app.SetCurrentWorkingDirectory, RequireActive);
 
             stage = "verify stored and searched references with parent closed";
             RequireActive();
+            VerifyPublished("beforeClose", ("readHandle", _publishedObserver));
             progress.RunMutation("closePopulatedAssembly", RequireActive, () =>
             {
                 try { app.QuitDoc(destination); }
@@ -147,24 +148,67 @@ internal sealed partial class SeededAssemblyFixture
                     nativeErrors["afterCloseBeforeReopen"] = error.Message;
                     throw;
                 }
-                finally { Capture("afterCloseBeforeReopen", baseline, RequireAfterReopenAuthority, verifyHealth: false); }
+                finally
+                {
+                    try { VerifyPublished("afterClose", ("readHandle", _publishedObserver)); }
+                    finally { Capture("afterCloseBeforeReopen", baseline, RequireAfterReopenAuthority, verifyHealth: false); }
+                }
             });
             _copies[0].Live = null;
             RequireInventory(app, Loaded());
             receipt["closedDependencies"] = progress.Run("readClosedDependencies",
                 () => ReadPopulatedDependencies(app, destination, childPaths, RequireClosedAuthority, holding, cancel));
-            RequireFiles();
+            VerifyPublished("afterClosedDependencies", ("readHandle", _publishedObserver));
 
             stage = "strictly reopen and read saved assembly";
+            RequireClosedAuthority();
             progress.Record("reopenPopulatedAssembly", "started");
-            OpenCopy(app, 0, holding, cancel, (openErrors, openWarnings, nativeError) =>
+            using (var reopenObservation = FileWriteObservation.ArmForPinnedFixtureReopen(destination, cancel))
             {
-                receipt["reopen"] = new JsonObject { ["errors"] = openErrors, ["warnings"] = openWarnings };
-                if (nativeError is not null)
-                    receipt["reopen"]!["nativeError"] = nativeError.Message;
-                progress.Record("reopenPopulatedAssembly", nativeError is null ? "returned" : "failed", receipt["reopen"]!.AsObject());
-                Capture("afterReopen", baseline, RequireAfterReopenAuthority, verifyHealth: false);
-            }, progress);
+                reopenObservation.CaptureBaseline(cancel);
+                OpenCopy(app, 0, holding, cancel, (openErrors, openWarnings, nativeError) =>
+                {
+                    receipt["reopen"] = new JsonObject { ["errors"] = openErrors, ["warnings"] = openWarnings };
+                    if (nativeError is not null)
+                        receipt["reopen"]!["nativeError"] = nativeError.Message;
+                    progress.Record("reopenPopulatedAssembly", nativeError is null ? "returned" : "failed", receipt["reopen"]!.AsObject());
+                    try
+                    {
+                        RequireAfterReopenAuthority();
+                        VerifyPublished("afterNativeReopen", ("read", reopenObservation));
+                        if (nativeError is null && openErrors == 0 && openWarnings == 0)
+                        {
+                            using var rebind = new AssemblyReads();
+                            var opened = rebind.Keep(app.GetOpenDocumentByName(destination) as ModelDoc2);
+                            if (opened is not AssemblyDoc || !Paths.Equals(opened.GetPathName(), destination) ||
+                                _ui.Active(app) != _ui.Identify(opened) || opened.IsOpenedReadOnly())
+                                throw new IOException("The native reopen did not bind the exact active writable scratch parent.");
+                            _publishedObserver = ArmPublished("afterNativeReopen");
+                            VerifyPublished("restoreReadHandleCoverage", ("read", reopenObservation), ("readHandle", _publishedObserver));
+                        }
+                    }
+                    finally { Capture("afterReopen", baseline, RequireAfterReopenAuthority, verifyHealth: false); }
+                }, progress, beforeNativeOpen: () =>
+                {
+                    RequireClosedAuthority();
+                    VerifyPublished("beforeNativeReopen", ("readHandle", _publishedObserver), ("read", reopenObservation));
+                    progress.Record("publishedObservation/writableReopen", "authorized", JsonSerializer.SerializeToNode(new
+                    {
+                        path = destination,
+                        published = _copies[0].Fingerprint,
+                        operation = "OpenDoc6",
+                        allowDiskWrites = false,
+                    }, JsonSerializerOptions.Web)!.AsObject());
+                    RequireClosedAuthority();
+                    VerifyPublished("sealPreReopenReadHandle", ("readHandle", _publishedObserver), ("read", reopenObservation));
+                    // The Read witness overlaps both Read-Handle intervals. The owned file
+                    // and its pinned ancestor stay bound while SolidWorks obtains its handle.
+                    _publishedObserver!.Dispose();
+                    _publishedObserver = null;
+                    VerifyPublished("releasedReadHandleForNativeReopen", ("read", reopenObservation));
+                });
+                VerifyPublished("afterWritableReopenAndActivation", ("read", reopenObservation), ("readHandle", _publishedObserver));
+            }
             var reopened = reads.Keep(app.GetOpenDocumentByName(destination) as ModelDoc2) ??
                 throw new IOException("The saved populated scratch parent did not reopen.");
             var persisted = AgentAcceptanceFixture.ReadPopulatedU2Assembly(reopened, childPaths, _revision, cancel, progress, "afterReopen");
@@ -218,10 +262,8 @@ internal sealed partial class SeededAssemblyFixture
 
             RequireActive();
             _populatedParts = Capture("beforePublicEdit", baseline);
-            var writes = _observer.Verify(cancel).Concat(_publishedObserver.Verify(cancel)).ToArray();
-            if (writes.Length != 0)
-                throw new IOException("The original scratch write observation found changes: " +
-                    JsonSerializer.Serialize(writes, JsonSerializerOptions.Web));
+            VerifyPublished("beforeProtectedPhase", ("readHandle", _publishedObserver));
+            receipt["publishedObservationReopenVerified"] = true;
             return null;
         }
         catch (Exception error) when (error is IOException or InvalidOperationException or
@@ -252,6 +294,48 @@ internal sealed partial class SeededAssemblyFixture
         void RequireAfterSaveAuthority() => RequireDiagnosticInventory(app, holding, candidate =>
             candidate.Identity == blank.Live!.Document.Identity &&
             (Paths.Equals(candidate.Path, blank.Path) || Paths.Equals(candidate.Path, destination)), cancel);
+
+        FileWriteObservation ArmPublished(string boundary)
+        {
+            var observer = FileWriteObservation.Arm([destination], cancel);
+            try
+            {
+                observer.CaptureBaseline(cancel);
+                RequireFiles();
+                progress.Record($"publishedObservation/{boundary}/armReadHandle", "verified",
+                    JsonSerializer.SerializeToNode(new { path = destination, fingerprint = _copies[0].Fingerprint }, JsonSerializerOptions.Web)!.AsObject());
+                return observer;
+            }
+            catch
+            {
+                observer.Dispose();
+                throw;
+            }
+        }
+
+        void VerifyPublished(string boundary, params (string Mode, FileWriteObservation? Observer)[] witnesses)
+        {
+            RequireHold(holding, cancel);
+            RequireFiles();
+            var evidence = new JsonObject
+            {
+                ["path"] = destination,
+                ["fingerprint"] = JsonSerializer.SerializeToNode(_copies[0].Fingerprint, JsonSerializerOptions.Web),
+            };
+            var originalFindings = _observer!.Verify(cancel);
+            evidence["originalScratch"] = JsonSerializer.SerializeToNode(originalFindings, JsonSerializerOptions.Web);
+            var sound = originalFindings.Count == 0;
+            foreach (var (mode, observer) in witnesses)
+            {
+                var findings = observer?.Verify(cancel);
+                evidence[mode] = JsonSerializer.SerializeToNode(findings, JsonSerializerOptions.Web);
+                sound &= findings is { Count: 0 };
+            }
+            progress.Record($"publishedObservation/{boundary}", sound ? "verified" : "refused", evidence);
+            if (!sound)
+                throw new IOException($"The pinned scratch write observation failed at '{boundary}': " +
+                    evidence.ToJsonString(JsonSerializerOptions.Web));
+        }
 
         void RequireClosedAuthority()
         {

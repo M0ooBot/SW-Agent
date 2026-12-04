@@ -29,6 +29,71 @@ public sealed partial class FileWriteObservationTests : IDisposable
         Assert.Equal("BBBB", File.ReadAllText(path));
     }
 
+#if DEBUG
+    [Fact]
+    public void Pinned_fixture_handoff_overlaps_both_read_handle_observers_across_a_writable_reopen()
+    {
+        var path = NewFile("fixture.txt");
+        var protectedPart = NewFile("part.txt");
+        var cancel = TestContext.Current.CancellationToken;
+        using var directory = OutputDirectory.Pin(_directory, FileObjectIdentity.ReadDirectory(_directory));
+        using var pin = directory.PinAgainstReplacement("fixture.txt", out var identity);
+        using var original = Arm(path);
+        original.CaptureBaseline(cancel);
+        using var parts = Arm(protectedPart);
+        parts.CaptureBaseline(cancel);
+
+        using var transition = FileWriteObservation.ArmForPinnedFixtureReopen(path, cancel);
+        transition.CaptureBaseline(cancel);
+        Assert.Empty(original.Verify(cancel));
+        original.Dispose();
+        using (var writer = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete))
+        {
+            Assert.Equal(4L, writer.Length);
+            Assert.Equal(65, writer.ReadByte());
+            using var rearmed = Arm(path);
+            rearmed.CaptureBaseline(cancel);
+            Assert.Equal(identity, directory.Find("fixture.txt"));
+            Assert.Empty(parts.Verify(cancel));
+            Assert.Empty(transition.Verify(cancel));
+            transition.Dispose();
+
+            WriteAndRevert(writer);
+            Assert.Contains(rearmed.Verify(cancel), finding => finding.Kind == FileObservationFindingKind.OplockBroken);
+            Assert.Empty(parts.Verify(cancel));
+        }
+        Assert.Equal("AAAA", File.ReadAllText(path));
+    }
+
+    [Fact]
+    public void Pinned_fixture_handoff_reports_write_and_revert_without_sensitive_metadata()
+    {
+        var path = NewFile("fixture.txt");
+        var cancel = TestContext.Current.CancellationToken;
+        using var directory = OutputDirectory.Pin(_directory, FileObjectIdentity.ReadDirectory(_directory));
+        using var pin = directory.PinAgainstReplacement("fixture.txt", out var identity);
+        using var writer = OpenWriter(path);
+        long unchanged = -1;
+        Assert.True(SetFileTime(writer.SafeFileHandle, 0, 0, ref unchanged));
+        WriteAndRevert(writer);
+        var timestamp = File.GetLastWriteTimeUtc(path);
+
+        using var original = Arm(path);
+        original.CaptureBaseline(cancel);
+        using var transition = FileWriteObservation.ArmForPinnedFixtureReopen(path, cancel);
+        transition.CaptureBaseline(cancel);
+        Assert.Empty(original.Verify(cancel));
+        original.Dispose();
+
+        WriteAndRevert(writer);
+
+        Assert.Equal(identity, directory.Find("fixture.txt"));
+        Assert.Equal(timestamp, File.GetLastWriteTimeUtc(path));
+        Assert.Contains(transition.Verify(cancel), finding => finding.Kind == FileObservationFindingKind.OplockBroken);
+        Assert.Equal("AAAA", File.ReadAllText(path));
+    }
+#endif
+
     [Fact]
     public void Directory_observation_allows_enumeration_without_a_break()
     {

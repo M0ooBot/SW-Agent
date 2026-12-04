@@ -320,7 +320,7 @@ internal sealed partial class SeededAssemblyFixture : IDisposable
     }
 
     private void OpenCopy(ISldWorks app, int index, Func<bool> holding, CancellationToken cancel,
-        Action<int, int, Exception?>? afterNativeOpen = null, PopulationProgress? progress = null)
+        Action<int, int, Exception?>? afterNativeOpen = null, PopulationProgress? progress = null, Action? beforeNativeOpen = null)
     {
         RequireHold(holding, cancel);
         RequireFiles();
@@ -371,6 +371,8 @@ internal sealed partial class SeededAssemblyFixture : IDisposable
 
         void OpenNative()
         {
+            beforeNativeOpen?.Invoke();
+            RequireHold(holding, cancel);
             Exception? nativeError = null;
             try { model = reads.Keep(app.OpenDoc6(copy.Path, (int)type, (int)options, "", ref errors, ref warnings)); }
             catch (System.Runtime.InteropServices.COMException error) { nativeError = error; throw; }
