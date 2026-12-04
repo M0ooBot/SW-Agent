@@ -174,6 +174,18 @@ def verify_interrupted_cleanup(receipt, artifact, backup_root, reason, timed_sta
     return row
 
 
+def matches_saved_set_survivor(inventory, expected_path, saved):
+    if len(inventory) != 1:
+        return False
+    [document] = inventory
+    native = saved["nativeFile"]
+    return (bool(document["Path"]) and Path(document["Path"]) == expected_path
+            and document["Type"] == "Part" and document["Dirty"] is False and document["Visible"] is True
+            and document["ActiveConfiguration"] == saved["document"]["configuration"]
+            and expected_path.stat().st_size == native["length"]
+            and sha256(expected_path.read_bytes()).hexdigest() == native["sha256"].casefold())
+
+
 def qualify(args, evidence):
     common = run_path(str(TOOLS / "e3-assembly-save-set.py"))
     powershell, require, read_json = (common[name] for name in ("powershell", "require", "read_json"))
@@ -475,7 +487,8 @@ def qualify(args, evidence):
                     rows[0]["nativeSha256"].casefold() == sha256(paths[0].read_bytes()).hexdigest() and
                     not paths[1].exists(), result)
             closed = cleanup("cleanupRemainingSetMember", owner, second)
-            require(closed.get("ok") and [doc["Path"] for doc in inventory()] == [str(paths[0])], closed)
+            remaining = evidence["inventoryAfterSetCleanup"] = inventory()
+            require(closed.get("ok") and matches_saved_set_survivor(remaining, paths[0], rows[0]), closed)
             return
 
         mode, action = {
