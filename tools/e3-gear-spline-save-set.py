@@ -1015,7 +1015,8 @@ def qualify(args):
             elif args.mode in PREFLIGHT_CASES:
                 code, label, diagnostic = {
                     "set_refuse_two_bodies": (TWO_BODIES_FIXTURE, "two-bodies",
-                                             ("exactly one visible solid", "found 2 solid")),
+                                             ("native geometry proof requires one solid body, which must be visible, and no sheet bodies",
+                                              "(found 2 solid, 2 visible, 0 sheet).")),
                     "set_refuse_style_spline": (STYLE_SPLINE_FIXTURE, "style-spline",
                                                ("U2 Acceptance Style Spline", "not an Equation Driven Curve")),
                     "set_refuse_3d_spline": (SPLINE_3D_FIXTURE, "spline-3d",
