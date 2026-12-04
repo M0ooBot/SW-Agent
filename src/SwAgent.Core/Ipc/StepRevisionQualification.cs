@@ -111,6 +111,9 @@ public static class StepRevisionQualification
                     "c_01M8R609B6YQ3NPCVZYAKMTVRH", "c_01M8R60MG564Q06860PW8ZN0GV"),
                  Evidence(Sp11, SaveSetEvidence, "c_01M8R6CNHHTV1EEZP82CT9F26Y", "c_01M8R6DJB27KE2R1GW537M9F7S",
                     "c_01M8R6E49WW1CKAWBPKFZFDBS7", "c_01M8R6EECDDSK8XFQYTMFEQD9D")], []),
+            // U4 records evidence independently for each equation-curve capability.
+            [AgentWritePlan.FirstSaveSetEquationCurves] = new(false, [], []),
+            [AgentWritePlan.LiveAssemblyEditEquationCurves] = new(false, [], []),
             [AgentWritePlan.CreatePart] = new(true,
                 [Evidence(Sp0, AgentEvidence),
                  Evidence(Sp0, X34DeadlineEvidence),

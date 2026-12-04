@@ -127,6 +127,10 @@ public sealed record AgentWritePlan(AgentWriteRequest Request, string Route, str
     public const string FirstSave = "first-native-save";
     /// <summary>First native save of an owned document set.</summary>
     public const string FirstSaveSet = "first-native-save-set";
+    /// <summary>Worker support for guarded equation-curve proof during owned set first save.</summary>
+    public const string FirstSaveSetEquationCurves = "firstSaveSet.equationCurves";
+    /// <summary>Worker support for protecting equation curves during live assembly edit.</summary>
+    public const string LiveAssemblyEditEquationCurves = "liveAssemblyEdit.equationCurves";
     /// <summary>Guarded STEP publication.</summary>
     public const string Export = "export";
     /// <summary>Save to the current native path of a live part.</summary>

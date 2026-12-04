@@ -808,6 +808,59 @@ public sealed class WriteAdmissionTests
     }
 
     [Theory]
+    [InlineData(AgentWritePlan.FirstSaveSetEquationCurves, AgentWritePlan.LiveAssemblyEditEquationCurves)]
+    [InlineData(AgentWritePlan.LiveAssemblyEditEquationCurves, AgentWritePlan.FirstSaveSetEquationCurves)]
+    public void Equation_curves_require_independent_worker_support_and_exact_revision_evidence(string qualified, string other)
+    {
+        const string revision = "32.5.0";
+        var now = DateTimeOffset.UnixEpoch;
+        var attached = new StateMessage(ConnectionState.Attached, 4242, now, revision);
+        var snapshot = new SupervisorSnapshot(BridgeState.Ready, now, null, null, 4243, null,
+            attached.State, attached, null, new("8", null, CallAnswer.Run, "ready"),
+            WriteCapabilities: [AgentWriteRequest.Capability, AgentDocumentTools.Capability, AgentWritePlan.FirstSaveSet,
+                AgentWritePlan.LiveAssemblyEdit, qualified, other], WorkerGeneration: "worker");
+        var policies = new Dictionary<string, RevisionPolicy>
+        {
+            [qualified] = new(false, [new(revision, "Test acceptance report", ["test-change"])], []),
+            [other] = new(false, [new("34.0.0", "Test acceptance report", ["test-change"])], []),
+        };
+
+        Assert.True(WriteCapabilityStatus.SupportsEquationCurves(snapshot, true, qualified, policies));
+        Assert.False(WriteCapabilityStatus.SupportsEquationCurves(snapshot, true, other, policies));
+        Assert.False(WriteCapabilityStatus.SupportsEquationCurves(snapshot, false, qualified, policies));
+        Assert.False(WriteCapabilityStatus.SupportsEquationCurves(snapshot with { WriteCapabilities = [other] }, true, qualified, policies));
+        Assert.False(WriteCapabilityStatus.SupportsEquationCurves(snapshot with { SelectionPending = true }, true, qualified, policies));
+        Assert.False(WriteCapabilityStatus.SupportsEquationCurves(snapshot with { WorkerGeneration = null }, true, qualified, policies));
+        Assert.False(WriteCapabilityStatus.SupportsEquationCurves(snapshot with { Connection = new(ConnectionState.NoSolidWorks) },
+            true, qualified, policies));
+
+        var status = WriteCapabilityStatus.Answer(snapshot);
+        foreach (var name in new[] { "firstSaveSet", "liveAssemblyEdit" })
+        {
+            Assert.Equal("conditional", status[name]!["state"]!.GetValue<string>());
+            Assert.False(status[name]!["equationCurves"]!.GetValue<bool>());
+        }
+    }
+
+    [Theory]
+    [InlineData("owned-budget", "firstSaveSet")]
+    [InlineData("live-assembly-features", "liveAssemblyEdit")]
+    public async Task Equation_curve_fields_are_additive_booleans_for_workers_with_only_the_parent_route(string mode, string parent)
+    {
+        await using var bridge = await Ready(AgentSetup(mode));
+        await using var client = await bridge.ConnectAsync();
+        var (status, isError) = await client.CallAsync("sw_status");
+
+        Assert.False(isError);
+        var capabilities = status["writeCapabilities"]!;
+        Assert.Equal("conditional", capabilities[parent]!["state"]!.GetValue<string>());
+        Assert.Equal(["agent-v1"], capabilities[parent]!["acceptedContracts"]!.AsArray().Select(value => value!.GetValue<string>()));
+        Assert.False(capabilities["firstSaveSet"]!["equationCurves"]!.GetValue<bool>());
+        Assert.False(capabilities["liveAssemblyEdit"]!["equationCurves"]!.GetValue<bool>());
+    }
+
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task An_in_memory_preference_requires_an_attachment_that_can_restore_it(bool create)
