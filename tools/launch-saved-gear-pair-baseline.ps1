@@ -27,13 +27,15 @@ function CadProcesses {
     Get-Process -Name SLDWORKS -ErrorAction SilentlyContinue
 }
 function Identity([Diagnostics.Process]$Process, [string]$ExpectedImage) {
-    # The Process object from suspended creation may have a cached null image.
-    # Re-read through the actual process ID and require the same creation time.
+    # StartTime is read on the process handle already held by the suspended launcher.
+    # Query the actual image and birth independently through a fresh limited-access handle.
+    Require (!$Process.HasExited) 'The owned process exited before identity verification.'
     $ticks = $Process.StartTime.ToUniversalTime().Ticks
-    $live = Get-Process -Id $Process.Id
-    $matches = $live.StartTime.ToUniversalTime().Ticks -eq $ticks -and $live.Path -ieq $ExpectedImage
-    Require $matches 'The owned process creation time or executable image did not verify.'
-    [ordered]@{pid=$live.Id; ticks=[string]$ticks; image=$live.Path}
+    $live = [SwAgent.Win32.Processes.ProcessScan]::Read($Process.Id)
+    $matches = $live.Pid -eq $Process.Id -and $null -ne $live.Start -and
+        $live.Start.UtcTicks -eq $ticks -and [string]::Equals($live.ExePath, $ExpectedImage, [StringComparison]::OrdinalIgnoreCase)
+    Require ($matches -and !$Process.HasExited) 'The owned process kernel birth or executable image did not verify.'
+    [ordered]@{pid=$live.Pid; ticks=[string]$ticks; image=$live.ExePath}
 }
 function Test-RunnerGeneration($Generation, $Cad, $Bridge, [string]$DesktopName, [string]$InputName) {
     if ($null -eq $Generation) { return $null }
@@ -59,7 +61,7 @@ function Test-RunnerContinuity($Before, $After) {
     foreach ($role in 'cad','bridge','worker') {
         if ($Before[$role] -isnot [System.Collections.IDictionary] -or $After[$role] -isnot [System.Collections.IDictionary] -or
             $Before[$role]['image'] -isnot [string] -or $After[$role]['image'] -isnot [string] -or
-            $Before[$role]['image'] -cne $After[$role]['image']) { return $false }
+            ![string]::Equals($Before[$role]['image'], $After[$role]['image'], [StringComparison]::Ordinal)) { return $false }
     }
     foreach ($name in 'commandLineSha256','cadWindow') {
         if ($Before[$name] -isnot [string] -or $After[$name] -isnot [string] -or $Before[$name] -cne $After[$name]) {
@@ -96,23 +98,24 @@ function Test-SeededRunnerGeneration($Generation, $Launch, [string]$DesktopName,
             !(Test-SavedPairJsonInteger $item['processMachine']) -or $item['processMachine'] -ne 0 -or
             !(Test-SavedPairJsonInteger $item['nativeMachine']) -or $item['nativeMachine'] -ne 0x8664) { return $false }
     }
-    return $Generation['cad']['image'] -ieq $Launch.cad.image -and $Generation['cad']['parent'] -eq $LauncherPid -and
-        $Generation['bridge']['image'] -ieq $Launch.bridge.image -and $Generation['bridge']['parent'] -eq $LauncherPid -and
+    return [string]::Equals($Generation['cad']['image'], $Launch.cad.image, [StringComparison]::OrdinalIgnoreCase) -and $Generation['cad']['parent'] -eq $LauncherPid -and
+        [string]::Equals($Generation['bridge']['image'], $Launch.bridge.image, [StringComparison]::OrdinalIgnoreCase) -and $Generation['bridge']['parent'] -eq $LauncherPid -and
         $Generation['bridge']['commandLineSha256'] -ceq $Generation['commandLineSha256'] -and
         $Generation['worker']['parent'] -eq $Launch.bridge.pid -and
         $frame['workerPid'] -eq $Generation['worker']['pid'] -and
         $frame['workerStartTicks'] -ceq $Generation['worker']['startTicks'] -and
         $Generation['runner']['pid'] -eq $Launch.runner.pid -and
         $Generation['runner']['startTicks'] -ceq $Launch.runner.ticks -and
-        $Generation['runner']['image'] -ieq $Launch.runner.image -and $Generation['runner']['parent'] -eq $LauncherPid -and
+        [string]::Equals($Generation['runner']['image'], $Launch.runner.image, [StringComparison]::OrdinalIgnoreCase) -and $Generation['runner']['parent'] -eq $LauncherPid -and
         $Generation['shim']['parent'] -eq $Launch.runner.pid -and
-        $Generation['shim']['image'] -ieq (Join-Path (Split-Path $Launch.bridge.image) 'SwAgent.Shim.exe')
+        [string]::Equals($Generation['shim']['image'], (Join-Path (Split-Path $Launch.bridge.image) 'SwAgent.Shim.exe'), [StringComparison]::OrdinalIgnoreCase)
 }
 
 function Test-SeededRunnerContinuity($Before, $After) {
     if (!(Test-RunnerContinuity $Before $After)) { return $false }
     foreach ($role in 'cad','bridge','worker','runner','shim') {
-        foreach ($field in 'pid','startTicks','image','parent','commandLineSha256','processMachine','nativeMachine') {
+        if (![string]::Equals($Before[$role]['image'], $After[$role]['image'], [StringComparison]::Ordinal)) { return $false }
+        foreach ($field in 'pid','startTicks','parent','commandLineSha256','processMachine','nativeMachine') {
             if ($Before[$role][$field] -cne $After[$role][$field]) { return $false }
         }
     }
@@ -189,9 +192,19 @@ $proof = [ordered]@{
 }
 Write-Output "Saved-pair evidence: $evidence"
 function Write-Proof {
-    $proof | ConvertTo-Json -Depth 7 | Set-Content -LiteralPath "$evidence\launcher.json" -Encoding UTF8
+    $path = Join-Path $evidence 'launcher.json'
+    $temporary = Join-Path $evidence ("launcher-" + [guid]::NewGuid().ToString('N') + '.tmp')
+    $bytes = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $proof -Depth 7))
+    try {
+        $stream = [IO.File]::Open($temporary, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+        try {
+            $stream.Write($bytes, 0, $bytes.Length)
+            $stream.Flush($true)
+        } finally { $stream.Dispose() }
+        [IO.File]::Move($temporary, $path, $true)
+    } finally { [IO.File]::Delete($temporary) }
 }
-function OwnedStart([string]$Image, [string[]]$Argv, [switch]$ShowWindow) {
+function OwnedStart([string]$Image, [string[]]$Argv, [switch]$ShowWindow, [scriptblock]$BeforeResume) {
     Require ([SwAgent.Win32.Windows.PrivateDesktop]::InputName() -ceq $inputBefore -and
         $desktop.Name -cne $inputBefore) 'The private desktop proof changed.'
     $quoted = foreach ($argument in @($Image) + $Argv) {
@@ -210,9 +223,11 @@ function OwnedStart([string]$Image, [string[]]$Argv, [switch]$ShowWindow) {
     }
     $start = $group.UseLaunchHandle[SwAgent.Win32.Processes.SuspendedDesktopProcess]($factory)
     try {
+        $identity = Identity $start.Process $Image
+        if ($null -ne $BeforeResume) { & $BeforeResume $identity | Out-Null }
         $start.Resume()
         $owned.Add($start.Process)
-        $start.Process
+        [ordered]@{process=$start.Process; identity=$identity}
     } finally { $start.Dispose() }
 }
 function Run-DesktopProbe {
@@ -220,8 +235,9 @@ function Run-DesktopProbe {
     $receipt = Join-Path $evidence 'desktop ready.json'
     $token = 'isolated probe ' + [guid]::NewGuid().ToString('N')
     $shell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    $probe = OwnedStart $shell @('-NoProfile','-NonInteractive','-Sta','-File',$source,$token,$receipt) -ShowWindow
-    $identity = Identity $probe $shell
+    $probeStart = OwnedStart $shell @('-NoProfile','-NonInteractive','-Sta','-File',$source,$token,$receipt) -ShowWindow
+    $probe = $probeStart.process
+    $identity = $probeStart.identity
     $deadline = [DateTime]::UtcNow.AddSeconds(20)
     $observed = $null
     while (!$probe.HasExited -and [DateTime]::UtcNow -lt $deadline) {
@@ -249,7 +265,9 @@ function Run-DesktopProbe {
 function MonitorPrivate {
     $observed = @(CadProcesses)
     Require (!$cad.HasExited -and $observed.Count -eq 1 -and $observed[0].Id -eq $proof.cad.pid -and
-        [string]$observed[0].StartTime.ToUniversalTime().Ticks -ceq $proof.cad.ticks -and $observed[0].Path -ieq $target) 'The sole owned CAD generation did not verify.'
+        [string]$observed[0].StartTime.ToUniversalTime().Ticks -ceq $proof.cad.ticks) 'The sole owned CAD generation did not verify.'
+    $observedIdentity = Identity $cad $target
+    Require ($observedIdentity.ticks -ceq $proof.cad.ticks) 'The owned CAD creation time changed.'
     Require ([SwAgent.Win32.Windows.PrivateDesktop]::InputName() -ceq $inputBefore) 'The input desktop changed.'
 }
 
@@ -270,14 +288,16 @@ try {
     Run-DesktopProbe
     if (!$ProbeOnly) {
         Require (@(CadProcesses).Count -eq 0) 'Another CAD generation appeared before private launch.'
-        $cad = OwnedStart $target @() -ShowWindow
-        $proof.cad = Identity $cad $target
+        $cadStart = OwnedStart $target @() -ShowWindow
+        $cad = $cadStart.process
+        $proof.cad = $cadStart.identity
         MonitorPrivate
         $proof.bridgeArgv = @('--instance',$instance,'--test-jobs','--sw-pid',[string]$proof.cad.pid,
             '--test-allow',"$($proof.cad.pid)@$($proof.cad.ticks)")
         $bridgeImage = Join-Path $bin 'SwAgent.Bridge.exe'
-        $bridge = OwnedStart $bridgeImage $proof.bridgeArgv
-        $proof.bridge = Identity $bridge $bridgeImage
+        $bridgeStart = OwnedStart $bridgeImage $proof.bridgeArgv
+        $bridge = $bridgeStart.process
+        $proof.bridge = $bridgeStart.identity
         Write-Proof
         $deadline = [DateTime]::UtcNow.AddSeconds(90)
         $ready = $false
@@ -300,13 +320,19 @@ try {
         $proof.runnerArgv = @('-B','-u',"$tools\e3-saved-gear-pair-baseline.py",'--app',$bin,
             '--instance',$instance,'--data-root',$data,'--pid',[string]$proof.cad.pid,'--ticks',$proof.cad.ticks,
             '--revision',$Revision,'--evidence',$runnerReport,'--disposable')
-        # Readiness proves an empty slot only until the runner can attempt a native open.
-        $scratchOnlyAuthority = $false
-        $proof.runnerMayOpenNativeDocuments = $true
-        Write-Proof
-        $runner = OwnedStart $python $proof.runnerArgv
-        $proof.runner = Identity $runner $python
-        Write-Proof
+        $runnerStart = OwnedStart $python $proof.runnerArgv -BeforeResume {
+            param($identity)
+            # Keep the empty readiness authority until the suspended runner is
+            # attested and its ability to open native documents is on disk.
+            $proof.runner = $identity
+            $proof.runnerMayOpenNativeDocuments = $true
+            try { Write-Proof } catch {
+                $proof.runnerMayOpenNativeDocuments = $false
+                throw
+            }
+            $script:scratchOnlyAuthority = $false
+        }
+        $runner = $runnerStart.process
         $deadline = [DateTime]::UtcNow.AddMinutes(12)
         while (!$runner.WaitForExit(500)) {
             MonitorPrivate
