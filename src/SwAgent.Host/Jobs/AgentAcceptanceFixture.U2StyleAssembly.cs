@@ -55,6 +55,11 @@ internal static partial class AgentAcceptanceFixture
         using var partSource = partOriginal.OpenForBackup(Path.GetFileName(partSeed.Path));
         using var assemblyBackup = Stage(assemblySeed, assemblySource, StyleAssembly);
         using var partBackup = Stage(partSeed, partSource, StylePart);
+        var blankAssembly = FileFingerprint.Read(path);
+        var blankPart = FileFingerprint.Read(partPath);
+        if (blankAssembly.Sha256 != assemblySeed.Sha256 || blankPart.Sha256 != partSeed.Sha256 ||
+            blankAssembly.Identity == assemblyBackup.State.Identity || blankPart.Identity == partBackup.State.Identity)
+            throw new IOException("The exact staged native destinations no longer match the checked seeds.");
         using var reads = new AssemblyReads();
         var workingDirectory = app.GetCurrentWorkingDirectory();
         try
@@ -67,7 +72,7 @@ internal static partial class AgentAcceptanceFixture
                         throw new IOException($"Disposable seed '{input}' has a native dependency.");
                 }
 
-            var part = Open(partPath, false);
+            var part = Open(partPath, false, blankPart);
             RequireActive(part, part);
             var extension = reads.Keep(part.Extension);
             var manager = reads.Keep(part.SketchManager);
@@ -92,10 +97,10 @@ internal static partial class AgentAcceptanceFixture
             RequireActive(part, part);
             part.ClearSelection2(true);
             _ = ReadStyleSketch(part, reads);
-            Save(part, partBackup, part);
-            var savedPart = LivePartWritePreflight.ReadFile(partPath);
+            Save(part, partBackup, blankPart, part);
+            var savedPart = FileFingerprint.Read(partPath);
 
-            var model = Open(path, true);
+            var model = Open(path, true, blankAssembly);
             var assembly = (AssemblyDoc)model;
             RequireActive(model, part, model);
             if (AgentAssemblySnapshot.Read(model, cancel) is not { Components.Length: 0, Mates.Length: 0 })
@@ -106,8 +111,8 @@ internal static partial class AgentAcceptanceFixture
                 throw new IOException("The native assembly did not bind the exact saved style part.");
             RequireActive(model, part, model);
             RequireOccurrence(model, partPath, cancel);
-            Save(model, assemblyBackup, part, model);
-            var savedAssembly = LivePartWritePreflight.ReadFile(path);
+            Save(model, assemblyBackup, blankAssembly, part, model);
+            var savedAssembly = FileFingerprint.Read(path);
 
             RequireActive(model, part, model);
             if (model.GetSaveFlag() || part.GetSaveFlag())
@@ -121,14 +126,15 @@ internal static partial class AgentAcceptanceFixture
             if (ui.Inventory(app).Length != 0)
                 throw new IOException("The exact clean style fixture did not close for an independent reopen.");
 
-            var reopened = Open(path, true);
+            if (FileFingerprint.Read(partPath) != savedPart)
+                throw new IOException("The exact saved style part changed before independent reopen.");
+            var reopened = Open(path, true, savedAssembly);
             var proof = ObserveU2StyleAssembly(app, instance, path, hold, cancel);
             RequireActive(reopened, reopened, reads.Keep(app.GetOpenDocumentByName(partPath) as ModelDoc2)
                 ?? throw new IOException("The reopened assembly did not load the exact saved component."));
             VerifySeed(assemblySeed, assemblySource, assemblyOriginal, assemblyBackup, StyleAssembly);
             VerifySeed(partSeed, partSource, partOriginal, partBackup, StylePart);
-            if (LivePartWritePreflight.ReadFile(path) != savedAssembly ||
-                LivePartWritePreflight.ReadFile(partPath) != savedPart)
+            if (FileFingerprint.Read(path) != savedAssembly || FileFingerprint.Read(partPath) != savedPart)
                 throw new IOException("Independent reopening changed the native saved files.");
             proof["reopened"] = true;
             proof["backup"] = JsonSerializer.SerializeToNode(new
@@ -186,8 +192,11 @@ internal static partial class AgentAcceptanceFixture
                 throw new IOException($"A pinned original or its recovery backup changed for '{leaf}'.");
         }
 
-        ModelDoc2 Open(string file, bool assembly)
+        ModelDoc2 Open(string file, bool assembly, FileFingerprint expected)
         {
+            output.RequireCurrent();
+            if (FileFingerprint.Read(file) != expected)
+                throw new IOException($"The checked native input changed before open: '{file}'.");
             RequireHold();
             var options = swOpenDocOptions_e.swOpenDocOptions_Silent |
                 (assembly ? swOpenDocOptions_e.swOpenDocOptions_OverrideDefaultLoadLightweight : 0);
@@ -197,25 +206,25 @@ internal static partial class AgentAcceptanceFixture
                 (int)options, "", ref errors, ref warnings) as ModelDoc2);
             if (opened is null || (assembly ? opened is not AssemblyDoc : opened is not PartDoc) ||
                 errors != 0 || warnings != 0 || opened.IsOpenedReadOnly() || opened.GetSaveFlag() ||
-                !PathIdentity.Comparer.Equals(opened.GetPathName(), file))
+                !PathIdentity.Comparer.Equals(opened.GetPathName(), file) || FileFingerprint.Read(file) != expected)
                 throw new IOException($"The disposable native seed '{file}' did not open cleanly ({errors}/{warnings}).");
             return opened;
         }
 
-        void Save(ModelDoc2 model, OutputDirectory.OutputFile retained, params ModelDoc2[] expected)
+        void Save(ModelDoc2 model, OutputDirectory.OutputFile retained, FileFingerprint staged, params ModelDoc2[] expected)
         {
             RequireActive(model, expected);
             var file = model.GetPathName();
             var leaf = Path.GetFileName(file);
             if (!PathIdentity.Comparer.Equals(Path.GetDirectoryName(file), folder) ||
                 backup.Find(leaf) != retained.State.Identity || retained.ReadCurrentState() != retained.State ||
-                LivePartWritePreflight.ReadFile(file).Sha256 != retained.State.Sha256 || !model.GetSaveFlag())
+                FileFingerprint.Read(file) != staged || !model.GetSaveFlag())
                 throw new IOException($"The native save for '{leaf}' lost its checked destination or backup.");
             RequireActive(model, expected);
             int errors = 0, warnings = 0;
             if (!model.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings) ||
                 errors != 0 || warnings != 0 || model.GetSaveFlag() ||
-                LivePartWritePreflight.ReadFile(file).Sha256 == retained.State.Sha256)
+                FileFingerprint.Read(file).Sha256 == staged.Sha256)
                 throw new IOException($"The exact disposable native save failed for '{leaf}' ({errors}/{warnings}).");
         }
     }
