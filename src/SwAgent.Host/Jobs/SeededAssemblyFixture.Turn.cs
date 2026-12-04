@@ -21,6 +21,91 @@ internal sealed partial class SeededAssemblyFixture
     private bool _turnStarted;
     private bool _turnVerified;
     private readonly List<IDisposable> _turnBackupPins = [];
+    private readonly Dictionary<Copy, OutputDirectory.OutputFile> _turnBackups = [];
+    private OutputDirectory? _turnBackupDirectory;
+    private bool IsTurnFixture => _authority.Instance.StartsWith("e3seededturn", StringComparison.Ordinal);
+
+    private void PrepareClosedTurnChildBackups(ISldWorks app, Func<bool> holding, PopulationProgress progress,
+        CancellationToken cancel)
+    {
+        RequireClosed();
+        var directory = _scratch!.CreateChild("turn-backup");
+        _turnBackupPins.Add(directory);
+        _turnBackupDirectory = directory;
+        foreach (var child in _copies.Skip(1))
+            CaptureClosedTurnBackup(child, "closed-before-initial-open", RequireClosed, progress, cancel);
+
+        void RequireClosed()
+        {
+            RequireHold(holding, cancel);
+            RequireFiles();
+            RequireInventory(app, []);
+            RequireHold(holding, cancel);
+        }
+    }
+
+    private void CaptureClosedTurnBackup(Copy copy, string boundary, Action requireClosed, PopulationProgress progress,
+        CancellationToken cancel)
+    {
+        var directory = _turnBackupDirectory ?? throw new IOException("The exact private turn backup directory is missing.");
+        var leaf = Path.GetFileName(copy.Path);
+        var destination = Path.Combine(directory.Path, leaf);
+        var stage = $"turnBackup/{leaf}";
+        var evidence = new JsonObject { ["source"] = copy.Path, ["path"] = destination, ["boundary"] = boundary };
+        progress.Record(stage, "started", evidence);
+        try
+        {
+            requireClosed();
+            using var source = _scratch!.OpenForBackup(leaf, 32 * 1024 * 1024);
+            if (!MatchesTurnBackupContent(copy, source.State) || source.State.Identity != copy.Fingerprint.Identity)
+                throw new IOException("The exclusively opened scratch source does not match the exact published bytes and identity.");
+            directory.RequireCurrent();
+            cancel.ThrowIfCancellationRequested();
+            requireClosed();
+            source.CopyBackup(destination);
+            var backup = directory.OpenForBackup(leaf, 32 * 1024 * 1024);
+            _turnBackupPins.Add(backup);
+            if (!MatchesTurnBackupContent(copy, backup.State) ||
+                _copies.Any(item => item.Fingerprint.Identity == backup.State.Identity) ||
+                _retainedBlank?.Fingerprint.Identity == backup.State.Identity ||
+                _seeds.Any(seed => seed.File.State.Identity == backup.State.Identity) ||
+                _turnBackups.Values.Any(item => item.State.Identity == backup.State.Identity) ||
+                directory.Find(leaf) != backup.State.Identity || source.ReadCurrentState() != source.State)
+                throw new IOException("The immutable backup is not independent or no longer matches the scratch file.");
+            requireClosed();
+            _turnBackups.Add(copy, backup);
+            evidence["sourceState"] = JsonSerializer.SerializeToNode(source.State, JsonSerializerOptions.Web);
+            evidence["backupState"] = JsonSerializer.SerializeToNode(backup.State, JsonSerializerOptions.Web);
+            progress.Record(stage, "verified", evidence);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        {
+            evidence["error"] = error.Message;
+            if (error is System.ComponentModel.Win32Exception native)
+                evidence["nativeError"] = native.NativeErrorCode;
+            if (progress.Fault is null)
+                progress.Record(stage, "failed", evidence);
+            throw new IOException($"The closed turn backup of '{copy.Path}' could not be captured at '{boundary}': {error.Message}", error);
+        }
+    }
+
+    private static bool MatchesTurnBackupContent(Copy source, OutputFileState backup) =>
+        source.Fingerprint.Sha256 == backup.Sha256 && source.Fingerprint.Length == backup.Length;
+
+    private void RequireTurnBackups()
+    {
+        if (_turnBackupDirectory is not { } directory || _turnBackups.Count != _copies.Count)
+            throw new IOException("The exact closed-source turn backups are incomplete.");
+        directory.RequireCurrent();
+        foreach (var source in _copies)
+        {
+            var leaf = Path.GetFileName(source.Path);
+            if (!_turnBackups.TryGetValue(source, out var backup) ||
+                directory.Find(leaf) != backup.State.Identity || backup.ReadCurrentState() != backup.State ||
+                !MatchesTurnBackupContent(source, backup.State))
+                throw new IOException($"The backup for the exact pinned scratch file '{source.Path}' changed.");
+        }
+    }
 
     private static JsonObject Turn(ISldWorks app, Authority authority, Func<bool> holding,
         Func<TimeSpan> remaining, CancellationToken cancel)
@@ -105,12 +190,11 @@ internal sealed partial class SeededAssemblyFixture
             ["qualifiedPopulationSha256"] = qualification,
             ["stages"] = stages,
         };
-        string stage = "baseline";
+        string stage = "verify private turn setup authority";
         using var reads = new AssemblyReads();
         FileStream? journal = null;
         var slowestObservation = TimeSpan.Zero;
         var observedBoundaries = 0;
-        var backups = new Dictionary<Copy, OutputDirectory.OutputFile>();
         try
         {
             RequireActive();
@@ -124,28 +208,19 @@ internal sealed partial class SeededAssemblyFixture
                 qualifiedPopulationSha256 = qualification, cadPid = _authority.Generation.Pid,
                 cadStartTicks = _authority.Generation.Started.UtcTicks.ToString(System.Globalization.CultureInfo.InvariantCulture),
             });
+            stage = "verify immutable closed-source backups";
             foreach (var copy in _copies)
                 RequireUnchanged(app, copy, cancel);
-            var backupDirectory = output.CreateChild("turn-backup");
-            _turnBackupPins.Add(backupDirectory);
-            foreach (var copy in _copies)
+            VerifyDiskObservation();
+            receipt["backups"] = JsonSerializer.SerializeToNode(_turnBackups.Select(pair => new
             {
-                RequireActive();
-                var leaf = Path.GetFileName(copy.Path);
-                using (var source = output.OpenForBackup(leaf, 32 * 1024 * 1024))
-                    source.CopyBackup(Path.Combine(backupDirectory.Path, leaf));
-                var backup = backupDirectory.OpenForBackup(leaf, 32 * 1024 * 1024);
-                _turnBackupPins.Add(backup);
-                backups.Add(copy, backup);
-                if (backup.State.Identity == copy.Fingerprint.Identity || backup.State.Sha256 != copy.Fingerprint.Sha256 ||
-                    backup.State.Length != copy.Fingerprint.Length)
-                    throw new IOException($"The independent turn backup of '{leaf}' did not verify.");
-            }
-            receipt["backups"] = JsonSerializer.SerializeToNode(backups.Select(pair => new
-            {
-                path = Path.Combine(backupDirectory.Path, Path.GetFileName(pair.Key.Path)),
+                source = pair.Key.Path,
+                sourceFingerprint = pair.Key.Fingerprint,
+                path = Path.Combine(_turnBackupDirectory!.Path, Path.GetFileName(pair.Key.Path)),
                 pair.Value.State,
             }), JsonSerializerOptions.Web);
+            Persist();
+            stage = "baseline";
             var model = reads.Keep(app.GetOpenDocumentByName(parent.Path) as ModelDoc2)
                 ?? throw new IOException("The exact populated assembly is unavailable.");
             if (model is not AssemblyDoc assembly || _ui.Identify(model) != parent.Live!.Document)
@@ -278,9 +353,7 @@ internal sealed partial class SeededAssemblyFixture
             if (recursiveGraph.Components.Any(occurrence => occurrence.DocumentDirty != false))
                 throw new IOException("Recursive rebuild left protected children dirty. The exact private state was retained.");
             Observe("fullDepthFinal");
-            var findings = _observer!.Verify(cancel).Concat(_publishedObserver!.Verify(cancel)).ToArray();
-            if (findings.Length != 0)
-                throw new IOException("The turn write observation found changes: " + JsonSerializer.Serialize(findings, JsonSerializerOptions.Web));
+            VerifyDiskObservation();
             RequireActive();
             var nativeInventory = _copies.Select(copy =>
             {
@@ -520,13 +593,20 @@ internal sealed partial class SeededAssemblyFixture
         {
             RequireHold(holding, cancel);
             RequireFiles();
-            foreach (var backup in backups.Values)
-                if (backup.ReadCurrentState() != backup.State)
-                    throw new IOException("An independently pinned turn backup changed.");
+            RequireTurnBackups();
             RequireInventory(app, Loaded());
             if (_ui.Active(app) != parent.Live!.Document)
                 throw new IOException("Scratch authority escaped: The exact populated scratch parent is no longer active.");
             RequireHold(holding, cancel);
+        }
+
+        void VerifyDiskObservation()
+        {
+            if (_observer is null || _publishedObserver is null)
+                throw new IOException("The continuous protected turn file observers are unavailable.");
+            var findings = _observer.Verify(cancel).Concat(_publishedObserver.Verify(cancel)).ToArray();
+            if (findings.Length != 0)
+                throw new IOException("The turn write observation found changes: " + JsonSerializer.Serialize(findings, JsonSerializerOptions.Web));
         }
 
         void Observe(string boundary, bool requireCleanParts = true)

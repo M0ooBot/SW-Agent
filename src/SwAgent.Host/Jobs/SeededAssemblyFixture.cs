@@ -160,6 +160,8 @@ internal sealed partial class SeededAssemblyFixture : IDisposable
                 fixture.StageCopies(app, authority.Instance, holding, cancel);
             else
                 progress.Run("stageScratchCopies", () => fixture.StageCopies(app, authority.Instance, holding, cancel, progress));
+            if (progress is not null && fixture.IsTurnFixture)
+                fixture.PrepareClosedTurnChildBackups(app, holding, progress, cancel);
             fixture.OpenCopies(app, holding, progress, cancel);
             if (progress is not null && fixture.Populate(app, holding, progress, cancel) is { } failure)
                 return failure;

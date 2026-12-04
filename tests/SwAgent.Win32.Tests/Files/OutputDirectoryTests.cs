@@ -40,6 +40,44 @@ public sealed class OutputDirectoryTests : IDisposable
     }
 
     [Fact]
+    public void Exclusive_backup_of_pinned_source_must_precede_writable_reopen()
+    {
+        var (work, _) = MakeDirectories();
+        const string leaf = "fixture.txt";
+        var sourcePath = Path.Combine(work, leaf);
+        File.WriteAllText(sourcePath, "saved baseline");
+        using var sourceDir = Pin(work);
+        using var sourcePin = sourceDir.PinAgainstReplacement(leaf, out var sourceIdentity);
+        using (var writer = new FileStream(sourcePath, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite))
+        {
+            var refused = Assert.Throws<Win32Exception>(() => sourceDir.OpenForBackup(leaf, maximumLength: 1024));
+            Assert.Equal(32, refused.NativeErrorCode);
+        }
+
+        using var backups = sourceDir.CreateChild("turn-backup");
+        var backupPath = Path.Combine(backups.Path, leaf);
+        using (var closed = sourceDir.OpenForBackup(leaf, maximumLength: 1024))
+        {
+            Assert.Equal(sourceIdentity, closed.State.Identity);
+            Assert.ThrowsAny<IOException>(() => File.OpenWrite(sourcePath));
+            closed.CopyBackup(backupPath);
+        }
+
+        using var backup = backups.OpenForBackup(leaf, maximumLength: 1024);
+        Assert.NotEqual(sourceIdentity, backup.State.Identity);
+        using var reopened = new FileStream(sourcePath, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
+        Assert.ThrowsAny<IOException>(() => File.OpenWrite(backupPath));
+        Assert.Equal(sourceIdentity, sourceDir.Find(leaf));
+        Assert.Equal(reopened.Length, backup.State.Length);
+        Assert.Equal(backup.State, backup.ReadCurrentState());
+        Assert.Equal("saved baseline", backup.Read(stream =>
+        {
+            using var reader = new StreamReader(stream, leaveOpen: true);
+            return reader.ReadToEnd();
+        }));
+    }
+
+    [Fact]
     public void Private_child_creation_is_exclusive_and_pins_the_directory()
     {
         var (work, _) = MakeDirectories();

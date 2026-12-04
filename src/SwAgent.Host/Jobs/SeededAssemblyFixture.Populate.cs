@@ -159,6 +159,11 @@ internal sealed partial class SeededAssemblyFixture
             receipt["closedDependencies"] = progress.Run("readClosedDependencies",
                 () => ReadPopulatedDependencies(app, destination, childPaths, RequireClosedAuthority, holding, cancel));
             VerifyPublished("afterClosedDependencies", ("readHandle", _publishedObserver));
+            if (IsTurnFixture)
+            {
+                stage = "capture immutable closed turn parent backup";
+                CaptureClosedTurnBackup(_copies[0], "closed-before-writable-reopen", RequireClosedAuthority, progress, cancel);
+            }
 
             stage = "strictly reopen and read saved assembly";
             RequireClosedAuthority();
