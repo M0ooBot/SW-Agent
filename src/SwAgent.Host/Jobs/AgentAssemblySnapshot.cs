@@ -217,10 +217,23 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
             var underlying = reads.Keep(topology ? childExtension.GetCorrespondingEntity2(reference) : childExtension.GetCorresponding2(reference));
             var endpointToken = Token(extension, reference);
             var nativeToken = TryToken(childExtension, underlying ?? reference);
+            string? originFailure = null;
             if (nativeToken.Length != 0 && Resolve(childExtension, nativeToken, reads) is { } native)
             {
                 if (MatchesOccurrence(native))
                     return "component-entity:" + nativeToken;
+            }
+            if (endpointType == (int)swSelectType_e.swSelEXTSKETCHPOINTS && child is PartDoc)
+            {
+                var occurrenceToken = Token(extension, owner);
+                var occurrenceName = owner.Name2;
+                if (components.Count(component => component.Name == occurrenceName &&
+                    SameIdentity(extension, component.Identity, occurrenceToken)) != 1 ||
+                    !owner.IsVirtual && !PathIdentity.Comparer.Equals(child.GetPathName(), owner.GetPathName()))
+                    throw new IOException("A mate sketch point does not bind a verified part occurrence.");
+                if (TryComponentOrigin(owner, child, childExtension, extension, reference, endpointToken, reads,
+                    () => GuardWalk(0), out originFailure) is { } originToken)
+                    return "component-origin:" + originToken;
             }
             if (reference is Face2 && child is PartDoc part)
             {
@@ -250,8 +263,8 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
                 if (sourceToken is not null) return "component-entity:" + sourceToken;
             }
             throw new IOException($"Mate endpoint for '{owner.Name2}' could not be mapped to its source document (native type {endpointType}, " +
-                $"raw {(reference is Face2 ? "face" : (reference as Feature)?.GetTypeName2() ?? "other")}, source mapping {underlying is not null}, " +
-                $"source token {nativeToken.Length != 0}).");
+                $"raw {(reference is Face2 ? "face" : reference is SketchPoint ? "sketch point" : (reference as Feature)?.GetTypeName2() ?? "other")}, source mapping {underlying is not null}, " +
+                $"source token {nativeToken.Length != 0})." + (originFailure is null ? "" : " " + originFailure));
 
             bool MatchesOccurrence(object candidate)
             {
@@ -556,6 +569,79 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
     {
         var item = reads.Keep(extension.GetObjectByPersistReference3(Convert.FromBase64String(identity), out var status));
         return status == 0 ? item : null;
+    }
+
+    internal static string? TryComponentOrigin(Component2 owner, ModelDoc2 source, ModelDocExtension sourceExtension,
+        ModelDocExtension assemblyExtension, object endpoint, string endpointToken, AssemblyReads reads, Action guardWalk,
+        out string? failure)
+    {
+        // A mate's external sketch point may not translate from assembly to part.
+        // Find the native origin in the source graph, then translate it into this occurrence.
+        Feature? origin = null;
+        for (var item = reads.Keep(source.FirstFeature()); item is not null;)
+        {
+            guardWalk();
+            if (item is not Feature feature)
+                throw new IOException("The mate source feature graph contains an unreadable entry.");
+            if (feature.GetTypeName2() == "OriginProfileFeature")
+            {
+                if (origin is not null)
+                    throw new IOException("The mate source contains multiple native origin features.");
+                origin = feature;
+            }
+            item = reads.Keep(feature.GetNextFeature());
+        }
+        failure = origin is null ? "The source origin feature is absent." : "The source origin sketch did not return a point.";
+        if (origin is null || OriginPoint(origin) is not { } sourcePoint)
+            return null;
+
+        var direct = reads.Keep(owner.GetCorresponding(sourcePoint));
+        if (!MatchesEndpoint(direct))
+        {
+            var mapped = reads.Keep(owner.GetCorresponding(origin));
+            var mappedPoint = mapped is Feature occurrenceOrigin && occurrenceOrigin.GetTypeName2() == "OriginProfileFeature"
+                ? OriginPoint(occurrenceOrigin) : null;
+            if (!MatchesEndpoint(mappedPoint))
+            {
+                failure = $"The source origin did not map to the mate endpoint (direct point {direct is SketchPoint}, " +
+                    $"mapped feature {mapped is Feature}, mapped feature point {mappedPoint is not null}).";
+                return null;
+            }
+        }
+
+        // The unique point belongs to this reserved feature. Use the durable feature identity
+        // as the portable anchor, just as for datum planes.
+        failure = "The source origin feature did not round-trip its persistent identity.";
+        var sourceToken = TryToken(sourceExtension, origin);
+        if (sourceToken.Length == 0 || Resolve(sourceExtension, sourceToken, reads) is not Feature rebound ||
+            rebound.GetTypeName2() != "OriginProfileFeature")
+            return null;
+        var reboundToken = TryToken(sourceExtension, rebound);
+        if (reboundToken.Length == 0 || !SameIdentity(sourceExtension, sourceToken, reboundToken))
+            return null;
+        failure = null;
+        return sourceToken;
+
+        SketchPoint? OriginPoint(Feature feature)
+        {
+            if (reads.Keep(feature.GetSpecificFeature2()) is not Sketch sketch)
+                return null;
+            var points = ReadNativeArray(sketch.GetSketchPoints2(), "mate origin points");
+            reads.KeepAll(points);
+            if (points.Length > 1)
+                throw new IOException("A native origin sketch contains multiple points.");
+            return points.Length == 1 ? points[0] as SketchPoint : null;
+        }
+
+        bool MatchesEndpoint(object? mapped)
+        {
+            if (mapped is not SketchPoint)
+                return false;
+            if (ReferenceEquals(endpoint, mapped))
+                return true;
+            var mappedToken = TryToken(assemblyExtension, mapped);
+            return mappedToken.Length != 0 && SameIdentity(assemblyExtension, endpointToken, mappedToken);
+        }
     }
 
     internal static Component2? ResolveOccurrence(AssemblyDoc assembly, ModelDocExtension extension, string identity,
