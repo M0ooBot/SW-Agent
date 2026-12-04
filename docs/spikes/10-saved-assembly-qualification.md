@@ -65,3 +65,25 @@ Run `e3seededassemblyd6a4d5cd72f149` verified the native interaction frame and s
 The harness expected the historical populated-assembly refusal stage and stopped before the individual gear calls. The scratch closure and final public inventory verified. The launcher marked the inventory uncertain because its Windows process records lacked executable paths. An independent operator check verified empty inventory and retired the private cohort. The combined attempt used an empty assembly. A populated assembly and its rebuild and driven turn still require separate evidence.
 
 The archived baseline.json SHA-256 is 513cc17a191384c032d5119972315028f8f2115b4589e1e3919c592dba486ff3. The independent operator-empty-inventory.json SHA-256 is b0cc9d1d3c07b008c54d5b4f8147c88b69b7c9369b132777a851bed7f32b8c3c.
+
+## Declared saved gear inputs on both revisions
+
+At fixture commit `80ac15d`, both revisions ran three public `assembly.edit` requests against a disposable copy of the U1 empty assembly. The combined request declared the layout, pinion and wheel. The individual requests each declared one gear. In all six cases the immediate and durable receipts agreed on `backup`, `preflight_failed`, `actDispatched: false` and `requestedWriteCompleted: false`. The protected-input read named the spline in `Tooth Space Sketch`. Both workers confirmed guarded scratch closure and their final public inventories were empty.
+
+| Revision | Combined change | Pinion change | Wheel change |
+| --- | --- | --- | --- |
+| 2024 SP5 | `c_01M90CS51WRMEMBV9EMAYH687N` | `c_01M90CSY4RTXSFY3B3TQK2T61S` | `c_01M90CTJVGC1PPSBH29302S0NP` |
+| 2026 SP0 | `c_01M90CZPQFRJ5XF3QGECWYEHWB` | `c_01M90D07YP413V01TFFC5D7M66` | `c_01M90D0QG1C8179KSFZV74BSRE` |
+
+The archives below are under `C:\SwAgentSpikes`. Digests are for `evidence\baseline.json`.
+
+| Revision | Run | SHA-256 |
+| --- | --- | --- |
+| 32.5.0 | `e3seededassembly34a5374859974a` | `8d69187e510673ca156d6349f0ac7e120ec064efeecb2a9ffaaca0710aa5bfa4` |
+| 34.0.0 | `e3seededassemblyc43870602d4d42` | `9767469d76bc0b435b144ec019c71e7436df9a9f48736cfef0b2e05211b4048d` |
+
+## Populated assembly setup on 2024 SP5
+
+At fixture commit `4743cd0`, Debug preparation job `j_01M90D3461W40YT95JC0FKM0MH` reached its 90-second deadline after 90,303 ms. The worker stopped before returning a range report or submitting a public edit. The replacement worker reported `not-staged`. The subsequent public inventory listed three clean scratch parts and one dirty scratch assembly, `U2Drive.sldasm`. This inventory contradicts the runner's `scratchClosureVerified: true` flag. The operator retained the private session. The on-disk assembly backup predates population. The receipt establishes neither closure nor a result for the rebuild or driven-turn range checks.
+
+Run `e3populatedasmaeb62cc616374e` has baseline SHA-256 `bc974eebdab388f4cc148750a7919e75c706ad4144b5fa31b91bfb5133628692` and launcher SHA-256 `c8f91cdf22c90513e06d77881419c76b5cfdd6e87494910af5abd96e527c81a9`.
