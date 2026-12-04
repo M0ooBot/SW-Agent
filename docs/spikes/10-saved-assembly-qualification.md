@@ -57,3 +57,11 @@ Run `e3seededassemblyea547bf6a99c43` staged the saved empty assembly and all thr
 The runner saved its first window sample but discarded the process samples that failed comparison. The later operator sample came from the input desktop and reported HWND 0. That sample cannot establish which window the private runner saw after staging. The evidence remains a successful staging and closure. The strict public refusal and populated-assembly rebuild and drive checks remain pending.
 
 Evidence under C:\SwAgentSpikes\e3seededassemblyea547bf6a99c43\evidence includes baseline.json (SHA-256 f040596191c22feab93974a1ab47b7266296c2ea5f800b89925e0790620e4755).
+
+## Seeded declared-input refusal on 2024 SP5
+
+Run `e3seededassemblyd6a4d5cd72f149` verified the native interaction frame and submitted the combined public edit on the saved empty assembly with Layout, P and W declared. Change `c_01M90APQTWK1FPW649VHRVKKTQ` returned `preflight_failed` at `backup` with the `Tooth Space Sketch` diagnostic. The worker preflight succeeded. The act worker refused at the protected-input gate, before marking act dispatch or running the callback. The direct reply and the independently polled durable reply agree on the plan hash, exact scope, and two queue jobs.
+
+The harness expected the historical populated-assembly refusal stage and stopped before the individual gear calls. The scratch closure and final public inventory verified. The launcher marked the inventory uncertain because its Windows process records lacked executable paths. An independent operator check verified empty inventory and retired the private cohort. The combined attempt used an empty assembly. A populated assembly and its rebuild and driven turn still require separate evidence.
+
+The archived baseline.json SHA-256 is 513cc17a191384c032d5119972315028f8f2115b4589e1e3919c592dba486ff3. The independent operator-empty-inventory.json SHA-256 is b0cc9d1d3c07b008c54d5b4f8147c88b69b7c9369b132777a851bed7f32b8c3c.

@@ -504,13 +504,7 @@ def qualify_seeded(args, report, tool, fixture, verify_staged_generation, verify
                 purpose="Reproduce strict protection of declared saved gear inputs on a clean empty assembly",
                 effects="edits-open-document", targets=targets, params={"expectNoNetChange": True},
                 requestKey=uuid4().hex, writeContract="agent-v1", recoveryPolicy="agent-managed")
-            verify_refusal(tool, case, case["publicEdit"])
-            durable = case["publicEditDurable"]
-            require(re.fullmatch(r"[a-f0-9]{64}", durable.get("planHash") or ""), durable)
-            require(all("result" not in reply and not reply.get("checkpointId") and not reply.get("checkpoint") and
-                        MARKER not in json.dumps(reply.get("findings", [])) and
-                        not any(row.get("kind") == "checkpointRetained" for row in reply.get("findings", []))
-                        for reply in (case["publicEdit"], durable)), case)
+            verify_declared_input_refusal(tool, case, args.revision, args.data_root)
     except Exception:
         primary_failed = True
         raise
@@ -525,6 +519,7 @@ def qualify_seeded(args, report, tool, fixture, verify_staged_generation, verify
             else:
                 require(closed.get("disposition") == "not-staged" or
                         closed.get("closed") is True and closed.get("scratchWriteObservationVerified") is True, closed)
+            report["scratchClosureVerified"] = True
         except Exception as error:
             cleanup_error = error
             report["cleanupFailure"] = str(error)
@@ -536,6 +531,56 @@ def qualify_seeded(args, report, tool, fixture, verify_staged_generation, verify
         if not primary_failed and cleanup_error is not None:
             raise cleanup_error
     return True
+
+def verify_declared_input_receipt(receipt, targets, revision, data_root):
+    # The act worker checks live protected parts before marking the act started,
+    # opening a checkpoint, or executing the callback.
+    refusal = "Sketch 'Tooth Space Sketch' includes a spline segment whose live geometry cannot be verified."
+    change_id = receipt.get("changeId", "")
+    require(re.fullmatch(r"c_[A-Z0-9]{26}", change_id) and
+            re.fullmatch(r"[a-f0-9]{64}", receipt.get("planHash") or "") and
+            receipt.get("ok") is False and receipt.get("outcome") == "failed" and
+            receipt.get("route") == "live-assembly-edit" and receipt.get("stage") == "backup" and
+            receipt.get("actDispatched") is False and receipt.get("requestedWriteCompleted") is False and
+            receipt.get("writeContract") == "agent-v1" and receipt.get("recoveryPolicy") == "agent-managed" and
+            receipt.get("recoveryGuarantee") == "no-act" and
+            receipt.get("error") == {"code": "preflight_failed", "message": refusal} and
+            all(field not in receipt for field in ("result", "checkpointId", "checkpoint", "artifacts", "output", "outputs", "outputFolder")),
+            "The declared inputs did not produce the exact pre-act spline refusal.")
+    diagnostic = receipt.get("diagnostic", {})
+    require(diagnostic.get("revision") == revision and diagnostic.get("attemptedRoute") == receipt["route"] and
+            diagnostic.get("kind") == "request" and diagnostic.get("failingPrerequisite") == refusal and
+            diagnostic.get("affectedScope") == targets and "outputFolder" in diagnostic and
+            diagnostic["outputFolder"] is None and diagnostic.get("approvalCouldProceed") is False,
+            "The strict refusal diagnostic is not bound to the exact declared inputs and no-output request.")
+    findings = receipt.get("findings", [])
+    require([(row.get("kind"), row.get("path")) for row in findings] ==
+            [("inputHoldOff", targets[0]), ("backupRetained", str(data_root / "backups" / change_id))] and
+            MARKER not in json.dumps(findings),
+            "The pre-act refusal shows unexpected findings or artifacts.")
+    queue = receipt.get("queueReceipt", {})
+    require(queue.get("slot") == "user" and queue.get("resource") == "solidworks" and
+            queue.get("workerDispatched") is True and queue.get("outcome") == "failed" and
+            queue.get("changeId") == change_id, "The queue did not record the exact failed request.")
+    jobs = queue.get("jobs", [])
+    require([(job.get("changeStage"), job.get("outcome")) for job in jobs] ==
+            [("preflight", "succeeded"), ("act", "preflight_failed")] and
+            all(job.get("slot") == "user" and job.get("resource") == "solidworks" and
+                job.get("workerDispatched") is True and re.fullmatch(r"j_[A-Z0-9]{26}", job.get("jobId", ""))
+                for job in jobs) and jobs[0]["jobId"] != jobs[1]["jobId"],
+            "The queue did not record a successful worker preflight and failed act gate.")
+
+
+def verify_declared_input_refusal(tool, case, revision, data_root):
+    immediate = case["publicEdit"]
+    targets = case["targets"]
+    verify_declared_input_receipt(immediate, targets, revision, data_root)
+    durable = case["publicEditDurable"] = tool("sw_change", id=immediate["changeId"])
+    verify_declared_input_receipt(durable, targets, revision, data_root)
+    require(all(durable.get(field) == immediate.get(field) for field in
+                ("changeId", "planHash", "findings", "diagnostic", "queueReceipt")),
+            "The immediate and durable refusals disagree on the plan, declared inputs, or dispatched jobs.")
+
 
 def verify_refusal(tool, report, refused):
     change_id = refused.get("changeId", "")
