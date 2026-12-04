@@ -252,7 +252,8 @@ internal static partial class AgentAcceptanceFixture
     }
 
     internal static AgentAssemblySnapshot PlaceU2Assembly(ISldWorks app, ModelDoc2 model, string path,
-        IEnumerable<string> children, Action requireAuthority, Action<string, Exception?> checkpoint, CancellationToken cancel)
+        IEnumerable<string> children, Action requireAuthority, Action<string, Exception?> checkpoint, CancellationToken cancel,
+        PopulationProgress? progress = null)
     {
         if (model is not AssemblyDoc assembly)
             throw new IOException("The approved U2 fixture parent is not an assembly.");
@@ -261,23 +262,23 @@ internal static partial class AgentAcceptanceFixture
         var extension = reads.Keep(model.Extension);
         // Pinned fixture placement, converted from millimetres to metres. The two
         // axis-coincident and point-distance pairs leave each gear free to rotate.
-        var (layout, pinion, wheel) = RunObserved("placed fixture occurrences", () =>
+        var (layout, pinion, wheel) = RunObserved("placeOccurrences", "placed fixture occurrences", () =>
             (Insert(U2AssemblyInputs[0], 0, 0, 0),
              Insert(U2AssemblyInputs[1], 0, -.005, 0),
              Insert(U2AssemblyInputs[2], .060, -.005, Math.PI / 60)));
 
-        _ = RunObserved("before top-only rebuild", () =>
+        _ = RunObserved("applyMates", "before top-only rebuild", () =>
         {
-            Mate(swMateType_e.swMateCOINCIDENT, Axis(pinion, "Gear Axis"), Axis(layout, "S1 Axis"));
-            Mate(swMateType_e.swMateCOINCIDENT, Axis(wheel, "Gear Axis"), Axis(layout, "S2 Axis"));
+            Mate("pinionAxis", swMateType_e.swMateCOINCIDENT, Axis(pinion, "Gear Axis"), Axis(layout, "S1 Axis"));
+            Mate("wheelAxis", swMateType_e.swMateCOINCIDENT, Axis(wheel, "Gear Axis"), Axis(layout, "S2 Axis"));
             var plane = FirstPlane(layout);
-            Mate(swMateType_e.swMateDISTANCE, Origin(pinion), Plane(layout, plane), .005, true);
-            Mate(swMateType_e.swMateDISTANCE, Origin(wheel), Plane(layout, plane), .005, true);
-            Mate(swMateType_e.swMateGEAR, Axis(pinion, "Gear Axis"), Axis(wheel, "Gear Axis"), numerator: 20, denominator: 60);
+            Mate("pinionOffset", swMateType_e.swMateDISTANCE, Origin(pinion), Plane(layout, plane), .005, true);
+            Mate("wheelOffset", swMateType_e.swMateDISTANCE, Origin(wheel), Plane(layout, plane), .005, true);
+            Mate("gearRatio", swMateType_e.swMateGEAR, Axis(pinion, "Gear Axis"), Axis(wheel, "Gear Axis"), numerator: 20, denominator: 60);
             Clear();
             return true;
         });
-        _ = RunObserved("after top-only rebuild", () =>
+        _ = RunObserved("rebuildTopOnly", "after top-only rebuild", () =>
         {
             requireAuthority();
             return model.ForceRebuild3(true) ? true :
@@ -285,10 +286,10 @@ internal static partial class AgentAcceptanceFixture
         });
         return ReadPopulatedU2Assembly(model, children, cancel);
 
-        T RunObserved<T>(string boundary, Func<T> mutate)
+        T RunObserved<T>(string stage, string boundary, Func<T> mutate)
         {
             Exception? nativeError = null;
-            try { return mutate(); }
+            try { return progress is null ? mutate() : progress.Run(stage, mutate); }
             catch (Exception error) when (error is IOException or InvalidOperationException or System.Runtime.InteropServices.COMException)
             {
                 nativeError = error;
@@ -305,7 +306,8 @@ internal static partial class AgentAcceptanceFixture
         {
             requireAuthority();
             var source = Path.Combine(folder, name);
-            var occurrence = reads.Keep(assembly.AddComponent5(source, 0, "", false, "", x, 0, z) as Component2);
+            Component2? AddComponent() => reads.Keep(assembly.AddComponent5(source, 0, "", false, "", x, 0, z) as Component2);
+            var occurrence = progress is null ? AddComponent() : progress.Run($"insertOccurrence/{name}", AddComponent);
             if (occurrence is null || !PathIdentity.Comparer.Equals(source, occurrence.GetPathName()))
                 throw new IOException($"SolidWorks did not insert the checked '{name}'.");
             var utility = reads.Keep(app.GetMathUtility() as MathUtility);
@@ -335,7 +337,7 @@ internal static partial class AgentAcceptanceFixture
             return occurrence;
         }
 
-        void Mate(swMateType_e kind, (Component2 Component, string Name, string Type) first,
+        void Mate(string label, swMateType_e kind, (Component2 Component, string Name, string Type) first,
             (Component2 Component, string Name, string Type) second, double distance = 0, bool flip = false,
             double numerator = 1, double denominator = 1)
         {
@@ -343,10 +345,18 @@ internal static partial class AgentAcceptanceFixture
             Select(first, false);
             Select(second, true);
             requireAuthority();
-            var mate = reads.Keep(assembly.AddMate5((int)kind, (int)swMateAlign_e.swMateAlignCLOSEST, flip, distance, distance,
-                distance, numerator, denominator, 0, 0, 0, false, false, 0, out var status));
-            if (mate is null || status != (int)swAddMateError_e.swAddMateError_NoError)
-                throw new IOException($"SolidWorks refused the fixture mate {kind} ({status}).");
+            void AddMate()
+            {
+                var mate = reads.Keep(assembly.AddMate5((int)kind, (int)swMateAlign_e.swMateAlignCLOSEST, flip, distance, distance,
+                    distance, numerator, denominator, 0, 0, 0, false, false, 0, out var status));
+                if (mate is null || status != (int)swAddMateError_e.swAddMateError_NoError)
+                    throw new IOException($"SolidWorks refused the fixture mate {kind} ({status}).");
+            }
+
+            if (progress is null)
+                AddMate();
+            else
+                progress.Run($"addMate/{label}", AddMate);
         }
 
         void Select((Component2 Component, string Name, string Type) endpoint, bool append)

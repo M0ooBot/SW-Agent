@@ -27,6 +27,8 @@ from uuid import uuid4
 
 TOOLS = Path(__file__).resolve().parent
 MARKER = "historical-saved-pair-unexpected-user-callback"
+POPULATED_PREPARE = "preparePopulatedSeededAssembly"
+POPULATION_PROGRESS = "population-progress.jsonl"
 
 
 def require(condition, detail):
@@ -376,8 +378,9 @@ def qualify(args, report):
             args_for_job = dict(action=action, pid=args.pid, started=started)
             if lease is not None:
                 args_for_job["lease"] = lease
-            result = normalize(tool("test_job", what="phaseEFixture", timeoutSeconds=90, deadline=monotonic() + 110,
-                                    args=args_for_job), root)
+            compute_seconds = fixture_compute_seconds(action)
+            result = normalize(tool("test_job", what="phaseEFixture", timeoutSeconds=compute_seconds,
+                                    deadline=monotonic() + compute_seconds + 20, args=args_for_job), root)
             report[record_as or action] = result
             require(result.get("ok") is True and result.get("queueReceipt", {}).get("jobId") and
                     isinstance(result.get("value"), dict), result)
@@ -436,8 +439,8 @@ def qualify(args, report):
                     end_status.get("solidWorks") == sw and
                     end_status.get("writeCapabilities", {}).get("workerGeneration") == worker_generation,
                     "The final public attachment or worker generation changed.")
-            report["processProofAfterVerified"] = True
             require(final.get("ok") is True and final.get("value") == [], final)
+            report["processProofAfterVerified"] = True
 
         def verify_staged_generation(case=None):
             suffix = "" if case is None else case.capitalize()
@@ -489,12 +492,67 @@ def qualify(args, report):
 
 
 
+def fixture_compute_seconds(action):
+    # The earlier U2 population and measurement jobs each allowed 120 seconds.
+    # This single held job also opens four copies, measures around the native
+    # boundaries, and saves, closes and reopens the parent.
+    return 300 if action == POPULATED_PREPARE else 90
+
+
+def record_population_progress(path, report, prepared, instance, cad_pid, cad_ticks):
+    summary = report["populationProgress"] = {"path": str(path), "records": 0}
+    try:
+        require(path.resolve(strict=True) == path, "The population progress journal is redirected.")
+        with path.open("rb") as stream:
+            for line in stream:
+                if not line.endswith(b"\n"):
+                    summary["partialTail"] = True
+                    break
+                row = json.loads(line)
+                if summary["records"] == 0:
+                    proof = report["processProofBefore"]
+                    require(row["stage"] == POPULATED_PREPARE and row["state"] == "authority" and
+                            row["detail"] == {"instance": instance, "cadPid": cad_pid,
+                                              "cadStartTicks": str(cad_ticks), "workerPid": proof["worker"]["pid"],
+                                              "workerStartTicks": proof["worker"]["startTicks"]},
+                            "The population progress journal does not belong to the exact private worker and CAD.")
+                summary["records"] += 1
+                summary["lastRecord"] = {"stage": row["stage"], "state": row["state"], "elapsedMs": row["elapsedMs"]}
+                if row["state"] == "rawRange" and row["detail"].get("rawRangeDrift") is True:
+                    report["preserveLiveForOperator"] = True
+        require(summary["records"] > 0, "The population progress journal is empty.")
+        if prepared is not None and prepared.get("verified") is True:
+            require(not summary.get("partialTail") and summary["lastRecord"]["stage"] == POPULATED_PREPARE and
+                    summary["lastRecord"]["state"] == "returned", "The successful population journal is incomplete.")
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
+        summary["error"] = str(error)
+        if prepared is not None and prepared.get("verified") is True:
+            raise
+
+
+def verify_seeded_closure(report, prepared, closed, populated, verify_empty_final_generation):
+    require(prepared is not None and prepared.get("verified") is True and closed.get("verified") is True and
+            closed.get("closed") is True and closed.get("scratchWriteObservationVerified") is True and
+            {key: value for key, value in closed.items()
+             if key not in ("closed", "scratchWriteObservationVerified", "postPublicPartMeasurements")} == prepared, closed)
+    if populated:
+        require(closed.get("postPublicPartMeasurements") ==
+                prepared["population"]["partMeasurements"]["beforePublicEdit"], closed)
+    verify_empty_final_generation()
+    report["scratchClosureVerified"] = True
+
+
 def qualify_seeded(args, report, tool, fixture, verify_staged_generation, verify_empty_final_generation):
     populated = args.instance.startswith("e3populatedasm")
     prepared = None
     primary_failed = False
     try:
-        prepared = fixture("preparePopulatedSeededAssembly" if populated else "prepareSeededAssembly")
+        try:
+            prepared = fixture(POPULATED_PREPARE if populated else "prepareSeededAssembly")
+        finally:
+            if populated:
+                progress_path = Path(r"C:\SwAgentSpikes") / args.instance / "evidence" / POPULATION_PROGRESS
+                record_population_progress(progress_path, report, prepared, args.instance, args.pid, args.ticks)
         require(prepared.get("verified") is True, prepared)
         root = Path(r"C:\SwAgentSpikes") / (args.instance + "-output")
         assembly = str(root / ("Populated.sldasm" if populated else "U2Drive.sldasm"))
@@ -542,31 +600,19 @@ def qualify_seeded(args, report, tool, fixture, verify_staged_generation, verify
         raise
     finally:
         if not report.get("preserveLiveForOperator"):
-            cleanup_error = None
-            try:
-                closed = fixture("closeSeededAssembly")
-                if prepared is not None and prepared.get("verified") is True:
-                    if populated:
-                        require(closed.get("postPublicPartMeasurements") ==
-                                prepared["population"]["partMeasurements"]["beforePublicEdit"], closed)
-                    require(closed.get("closed") is True and closed.get("scratchWriteObservationVerified") is True and
-                            {key: value for key, value in closed.items()
-                             if key not in ("closed", "scratchWriteObservationVerified", "postPublicPartMeasurements")} == prepared, closed)
-                else:
-                    require(closed.get("disposition") == "not-staged" or
-                            closed.get("closed") is True and closed.get("scratchWriteObservationVerified") is True, closed)
-                report["scratchClosureVerified"] = True
-            except Exception as error:
-                cleanup_error = error
-                report["cleanupFailure"] = str(error)
-            if not report.get("preserveLiveForOperator"):
+            if prepared is not None and prepared.get("verified") is True:
+                try:
+                    closed = fixture("closeSeededAssembly")
+                    verify_seeded_closure(report, prepared, closed, populated, verify_empty_final_generation)
+                except Exception as error:
+                    report["cleanupFailure"] = str(error)
+                    if not primary_failed:
+                        raise
+            else:
                 try:
                     verify_empty_final_generation()
                 except Exception as error:
                     report["finalGenerationFailure"] = str(error)
-                    cleanup_error = cleanup_error or error
-            if not primary_failed and cleanup_error is not None:
-                raise cleanup_error
     return True
 
 def verify_refusal(tool, report, refused):

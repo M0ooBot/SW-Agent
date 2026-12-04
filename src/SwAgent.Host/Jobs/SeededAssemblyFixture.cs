@@ -77,7 +77,8 @@ internal sealed partial class SeededAssemblyFixture : IDisposable
         RequireHold(holding, cancel);
         return action switch
         {
-            PrepareAction or PreparePopulatedAction => Prepare(app, authority, action == PreparePopulatedAction, holding, cancel),
+            PrepareAction => Prepare(app, authority, holding, cancel),
+            PreparePopulatedAction => PreparePopulated(app, authority, holding, cancel),
             CloseAction => Close(app, authority, holding, cancel),
             ObserveFrameAction => ObserveFrame(app, authority, holding, cancel),
             _ => throw new IOException("Unknown seeded assembly fixture action."),
@@ -104,8 +105,26 @@ internal sealed partial class SeededAssemblyFixture : IDisposable
         };
     }
 
-    private static JsonObject Prepare(ISldWorks app, Authority authority, bool populate, Func<bool> holding,
+    private static JsonObject PreparePopulated(ISldWorks app, Authority authority, Func<bool> holding,
         CancellationToken cancel)
+    {
+        var path = Path.Combine(@"C:\SwAgentSpikes", authority.Instance, "evidence");
+        using var directory = OutputDirectory.Pin(path, FileObjectIdentity.ReadDirectory(path));
+        using var progress = new PopulationProgress(Path.Combine(directory.Path, PopulationProgress.Leaf));
+        using var worker = System.Diagnostics.Process.GetCurrentProcess();
+        progress.Record(PreparePopulatedAction, "authority", JsonSerializer.SerializeToNode(new
+        {
+            authority.Instance,
+            CadPid = authority.Generation.Pid,
+            CadStartTicks = authority.Generation.Started.UtcTicks.ToString(CultureInfo.InvariantCulture),
+            WorkerPid = worker.Id,
+            WorkerStartTicks = worker.StartTime.ToUniversalTime().Ticks.ToString(CultureInfo.InvariantCulture),
+        }, JsonSerializerOptions.Web)!.AsObject());
+        return progress.Run(PreparePopulatedAction, () => Prepare(app, authority, holding, cancel, progress));
+    }
+
+    private static JsonObject Prepare(ISldWorks app, Authority authority, Func<bool> holding,
+        CancellationToken cancel, PopulationProgress? progress = null)
     {
         if (_prepared is not null)
             throw new IOException("The private worker already has a seeded fixture.");
@@ -113,9 +132,12 @@ internal sealed partial class SeededAssemblyFixture : IDisposable
         try
         {
             fixture.RequireInventory(app, []);
-            fixture.StageCopies(app, authority.Instance, holding, cancel);
-            fixture.OpenCopies(app, holding, cancel);
-            if (populate && fixture.Populate(app, holding, cancel) is { } failure)
+            if (progress is null)
+                fixture.StageCopies(app, authority.Instance, holding, cancel);
+            else
+                progress.Run("stageScratchCopies", () => fixture.StageCopies(app, authority.Instance, holding, cancel));
+            fixture.OpenCopies(app, holding, progress, cancel);
+            if (progress is not null && fixture.Populate(app, holding, progress, cancel) is { } failure)
                 return failure;
             fixture._session = ClosedStepAct.CaptureSession(app, fixture._ui, cancel);
             if (fixture._observer is null)
@@ -229,11 +251,17 @@ internal sealed partial class SeededAssemblyFixture : IDisposable
         finally { AgentAssemblyCreate.RestoreWorkingDirectory(app, workingDirectory); }
     }
 
-    private void OpenCopies(ISldWorks app, Func<bool> holding, CancellationToken cancel)
+    private void OpenCopies(ISldWorks app, Func<bool> holding, PopulationProgress? progress, CancellationToken cancel)
     {
         // Open the read-only declared inputs first so the writable parent becomes active last.
         foreach (var index in new[] { 1, 2, 3, 0 })
-            OpenCopy(app, index, holding, cancel);
+        {
+            if (progress is null)
+                OpenCopy(app, index, holding, cancel);
+            else
+                progress.Run($"openScratchCopy/{Path.GetFileName(_copies[index].Path)}",
+                    () => OpenCopy(app, index, holding, cancel));
+        }
         using var reads = new AssemblyReads();
         var parent = reads.Keep(app.GetOpenDocumentByName(_copies[0].Path) as ModelDoc2);
         if (parent is null || AgentAssemblySnapshot.Read(parent, cancel) is not { Components.Length: 0, Mates.Length: 0 } blank)

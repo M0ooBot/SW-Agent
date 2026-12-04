@@ -18,7 +18,7 @@ internal sealed partial class SeededAssemblyFixture
     private sealed record PartContent(string Exact, LivePartStructure.FixtureRawRange[] Ranges);
     private sealed class RawRangeDriftException(string message) : IOException(message);
 
-    private JsonObject? Populate(ISldWorks app, Func<bool> holding, CancellationToken cancel)
+    private JsonObject? Populate(ISldWorks app, Func<bool> holding, PopulationProgress progress, CancellationToken cancel)
     {
         var output = _scratch!;
         var blank = _copies[0];
@@ -36,6 +36,7 @@ internal sealed partial class SeededAssemblyFixture
         var stage = "verify blank and inputs";
         try
         {
+            progress.Record(stage, "started");
             RequireActive();
             foreach (var copy in _copies)
                 RequireUnchanged(app, copy, cancel);
@@ -58,6 +59,7 @@ internal sealed partial class SeededAssemblyFixture
             // Keep the exact blank and child files pinned throughout native placement and SaveAs.
             _observer = FileWriteObservation.Arm(_copies.Select(copy => copy.Path), cancel);
             _observer.CaptureBaseline(cancel);
+            progress.Record(stage, "returned");
             var baseline = Capture("beforePlacement");
             var childPaths = children.Select(copy => copy.Path).ToArray();
             stage = "place checked U2 fixture occurrences";
@@ -71,8 +73,8 @@ internal sealed partial class SeededAssemblyFixture
                     if (nativeError is null)
                         RequireActive();
                     stage = "place checked U2 fixture occurrences";
-                }, cancel);
-            VerifyResolvedGraph(parent, placed);
+                }, cancel, progress);
+            progress.Run("verifyPlacedGraph", () => VerifyResolvedGraph(parent, placed));
 
             stage = "save populated assembly to an absent sibling";
             RequireActive();
@@ -93,6 +95,7 @@ internal sealed partial class SeededAssemblyFixture
             Exception? saveError = null;
             try
             {
+                progress.Record("savePopulatedAssembly", "started");
                 try
                 {
                     saved = extension.SaveAs3(destination, (int)swSaveAsVersion_e.swSaveAsCurrentVersion,
@@ -102,6 +105,7 @@ internal sealed partial class SeededAssemblyFixture
                 receipt["save"] = new JsonObject { ["returned"] = saved, ["errors"] = errors, ["warnings"] = warnings };
                 if (saveError is not null)
                     receipt["save"]!["nativeError"] = saveError.Message;
+                progress.Record("savePopulatedAssembly", saveError is null ? "returned" : "failed", receipt["save"]!.AsObject());
                 Capture("afterSave", baseline, RequireAfterSaveAuthority, verifyHealth: false);
             }
             finally { AgentAssemblyCreate.RestoreWorkingDirectory(app, workingDirectory); }
@@ -133,20 +137,23 @@ internal sealed partial class SeededAssemblyFixture
 
             stage = "verify stored and searched references with parent closed";
             RequireActive();
-            try { app.QuitDoc(destination); }
+            try { progress.Run("closePopulatedAssembly", () => app.QuitDoc(destination)); }
             catch (System.Runtime.InteropServices.COMException error) { nativeErrors["afterCloseBeforeReopen"] = error.Message; throw; }
             finally { Capture("afterCloseBeforeReopen", baseline, RequireAfterReopenAuthority, verifyHealth: false); }
             _copies[0].Live = null;
             RequireInventory(app, Loaded());
-            receipt["closedDependencies"] = ReadPopulatedDependencies(app, destination, childPaths, holding, cancel);
+            receipt["closedDependencies"] = progress.Run("readClosedDependencies",
+                () => ReadPopulatedDependencies(app, destination, childPaths, holding, cancel));
             RequireFiles();
 
             stage = "strictly reopen and read saved assembly";
+            progress.Record("reopenPopulatedAssembly", "started");
             OpenCopy(app, 0, holding, cancel, (openErrors, openWarnings, nativeError) =>
             {
                 receipt["reopen"] = new JsonObject { ["errors"] = openErrors, ["warnings"] = openWarnings };
                 if (nativeError is not null)
                     receipt["reopen"]!["nativeError"] = nativeError.Message;
+                progress.Record("reopenPopulatedAssembly", nativeError is null ? "returned" : "failed", receipt["reopen"]!.AsObject());
                 Capture("afterReopen", baseline, RequireAfterReopenAuthority, verifyHealth: false);
             });
             var reopened = reads.Keep(app.GetOpenDocumentByName(destination) as ModelDoc2) ??
@@ -159,6 +166,7 @@ internal sealed partial class SeededAssemblyFixture
             receipt["mates"] = JsonSerializer.SerializeToNode(persisted.Mates, JsonSerializerOptions.Web);
             receipt["retainedBlank"] = JsonSerializer.SerializeToNode(new { blank.Path, blank.Fingerprint }, JsonSerializerOptions.Web);
             receipt["cleanReopenVerified"] = true;
+            progress.Record("verifyReopenedGraph", "verified");
 
             stage = "sample per-source strict read results";
             var refusals = new JsonObject();
@@ -170,7 +178,8 @@ internal sealed partial class SeededAssemblyFixture
                     throw new IOException("The protected fixture source is no longer open.");
                 try
                 {
-                    _ = AgentDocuments.ReadCheckpointContent(part, child.Live!.Configuration, cancel);
+                    var strictStage = $"strictPartRead/{Path.GetFileName(child.Path)}";
+                    _ = progress.Run(strictStage, () => AgentDocuments.ReadCheckpointContent(part, child.Live!.Configuration, cancel));
                     refusals[child.Path] = new JsonObject { ["verified"] = true };
                 }
                 catch (IOException error) when (error.Message.Contains("includes a spline segment whose live geometry cannot be verified",
@@ -193,6 +202,7 @@ internal sealed partial class SeededAssemblyFixture
         {
             receipt["failedStage"] = stage;
             receipt["error"] = error.Message;
+            progress.Record(stage, "refused", new JsonObject { ["error"] = error.Message });
             return new JsonObject
             {
                 ["verified"] = false,
@@ -240,8 +250,10 @@ internal sealed partial class SeededAssemblyFixture
         {
             var rows = new JsonObject();
             measurements[boundary] = rows;
-            return ReadProtectedParts(app, boundary, rows, reference, requireAuthority ?? RequireActive, cancel,
-                preparing: true, verifyHealth);
+            stage = boundary;
+            return progress.Run($"measureProtectedParts/{boundary}", () =>
+                ReadProtectedParts(app, boundary, rows, reference, requireAuthority ?? RequireActive, cancel,
+                    preparing: true, verifyHealth, progress));
         }
 
         void VerifyResolvedGraph(ModelDoc2 model, AgentAssemblySnapshot snapshot)
@@ -301,7 +313,7 @@ internal sealed partial class SeededAssemblyFixture
 
     private Dictionary<string, PartContent> ReadProtectedParts(ISldWorks app, string boundary, JsonObject rows,
         Dictionary<string, PartContent>? reference, Action requireAuthority, CancellationToken cancel,
-        bool preparing = false, bool verifyHealth = true)
+        bool preparing = false, bool verifyHealth = true, PopulationProgress? progress = null)
     {
         var current = new Dictionary<string, PartContent>(Paths);
         var readFailures = new List<string>();
@@ -309,6 +321,8 @@ internal sealed partial class SeededAssemblyFixture
         var observed = new List<(Copy Child, ModelDoc2 Model)>();
         foreach (var child in _copies.Skip(1))
         {
+            var partStage = $"measureProtectedParts/{boundary}/{Path.GetFileName(child.Path)}";
+            progress?.Record(partStage, "started", new JsonObject { ["path"] = child.Path });
             requireAuthority();
             var live = child.Live!;
             var row = new JsonObject
@@ -321,6 +335,7 @@ internal sealed partial class SeededAssemblyFixture
             if (model is not PartDoc || _ui.Identify(model) != live.Document)
             {
                 row["unavailable"] = "The exact protected scratch input could not be rebound.";
+                progress?.Record(partStage, "failed", row);
                 readFailures.Add(child.Path);
                 continue;
             }
@@ -328,9 +343,22 @@ internal sealed partial class SeededAssemblyFixture
             PartContent? content = null;
             try
             {
+                var earlier = reference?[child.Path].Ranges.ToDictionary(RangeKey);
+                var logged = new HashSet<LivePartStructure.FixtureRawRange>();
                 var (exact, ranges) = LivePartStructure.MeasureFixtureRanges(() =>
                     AgentDocuments.ReadCheckpointContent(model, live.Configuration, cancel, ownedArtifact: true),
-                    partial => seen = partial);
+                    partial => seen = partial, progress is null ? null : range =>
+                    {
+                        if (!logged.Add(range))
+                            return;
+                        var evidence = RawRangeEvidence(range);
+                        if (earlier?.TryGetValue(RangeKey(range), out var prior) == true && prior != range)
+                        {
+                            evidence["rawRangeDrift"] = true;
+                            evidence["before"] = RawRangeEvidence(prior);
+                        }
+                        progress.Record(partStage, "rawRange", evidence);
+                    });
                 content = new(exact, ranges);
                 if (!Paths.Equals(Path.GetFileName(child.Path), "Layout.sldprt") && ranges.Length == 0)
                     throw new IOException("The protected gear has no native range witness.");
@@ -359,6 +387,7 @@ internal sealed partial class SeededAssemblyFixture
                     }
                 }
                 row["rawRanges"] = new JsonArray((content?.Ranges ?? seen).Select(RawRangeEvidence).ToArray());
+                progress?.Record(partStage, row["exactContentSha256"] is null ? "incomplete" : "returned", row);
             }
             observed.Add((child, model));
         }
