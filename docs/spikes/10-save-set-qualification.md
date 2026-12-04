@@ -298,3 +298,32 @@ The owner found the third source still dirty and untitled as `Part3`. A separate
 | `isolation.json` | `b1bf3c80faaef1d7b75569ef7108a05121f23463efcd3954be96fd563ee4040a` |
 
 The earlier `79fba7c` SP5 run in `C:\SwAgentBuild\spec10-set-control-stage-20261204\e3saveset9fb8c3d4e72f4a` failed the Release scenario. The worker's Debug fixture kept a delete-share-only handle open across the rename to `.entered`, so the tray's read of the armed marker failed during the pause. The actual WPF action could not be verified. The bridge cancelled act job `j_01M91CFG0CV1NRNQZYSEHQXD43` when it quit, and change `c_01M91CF0RBJPS89G41M2JYSM99` recorded a partial save with `stopReason: cancelled`. The archive preserves `operator-durable-progress.json` (SHA-256 `6e32825456cffa7280956429aaf849c831ef6b567c67578f1293a0837c44cc1b`) and `operator-durable-ledger.json` (SHA-256 `f7a674635467cc14370549179e2a452a1efd75509c8cc278eb201e0718097e0b`).
+
+## 2024 SP5 Force stop between save-set members
+
+The same sealed Debug candidate `89fcd5a` passed `set_worker_killed` in a fresh private SolidWorks `32.5.0` cohort. One WPF **Save** approval bound change `c_01M91HF7ZDNZ0Z6MBW9B0HWBH0` and plan SHA-256 `3c267d60680ab30b4990663047abda860313aa6048e5baae897cdc70fb97a48f`. The authenticated driver invoked **Stop now** on the WPF hold notification, **Force stop** on the ensuing **Stopping…** notification, and **Force stop** in the WPF confirmation warning about lost worker ownership records. All three controls named act job `j_01M91HFQFKV7Z0CVSQC6JZ23GE` and original worker PID 68572. The bridge logged `off cancelled` after **Stop now** and accepted both subsequent Force actions.
+
+The direct service result, authenticated owner readback and terminal ledger's linked full result agree on the result body. The owner queue receipt reports a successful preflight and a cancelled act. The result was `partial` at `acting`, with `actDispatched: true`, `requestedWriteCompleted: false`, `stopReason: cancelled`, `workerTerminated: true`, and `solidWorksExited: false`. Layout and Spur were `saved` and verified. `Retained.sldprt` was `not-saved`, with the stop recorded at `beforeSaveAs` for `document:8e8658ddee6d4109861bcd8d8ff62d7f`. The receipt recorded loss of ownership proof for `artifact:b47c3389b3d3480d944e1673a5fbf47f` from creation `c_01M91HEPVYYWA0NG4RTKX5DHG4`, with `lastVerifiedOpen: true`, `open-state-unconfirmed` and `left-to-user` at reconciliation.
+
+Process proof recorded the original worker's exit and attachment by replacement PID 71184 with a new worker generation. Bridge PID 83984 and the SolidWorks generation, PID 54564 with the same start time, survived the stop. The replacement observed visible, dirty, untitled `Part3` under new reference `document:38b8d00d00ae42d59478fe6022937be3`. Its observed solid and sheet counts, volume, bounds, and feature count matched the pre-stop sample. The original ownership claim remained unverified. First-save probe `c_01M91HMTT4VXQPYD34RYX0ZTYC` and cleanup probe `c_01M91HMV81THJ6P3FT7HBF88W1` both refused on ownership grounds at preflight with `actDispatched: false`. The launcher exited zero after retiring the private cohort and recorded the CAD slot empty, all cohort processes gone, and the input desktop still `Default`.
+
+The archive is `C:\SwAgentBuild\spec10-release-control-stage-20261204\e3saveset1bc6211de14943`.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| `save-proofs/save-set-approval.json` | `df422586806cf4b3cf24ec847fe1acbb9c49b544ac33d485a3027f0768164b53` |
+| `save-proofs/save-set-control-Stop.json` | `203a569e43a401ace16461b0c745693968207710afc4d1871feae2b6e0fa1bfe` |
+| `save-proofs/save-set-control-ForceNotification.json` | `a349685e00a7a0e628ab02e51199a9920f4993a21d3e80136a1a73d44f64a0a0` |
+| `save-proofs/save-set-control-ConfirmForce.json` | `e11a058d28c39c3f78c2d4c7addcdd39dd8650e9806a169e79dea0fcba441071` |
+| `save-proofs/save-set-direct-receipt.json` | `348bd8a4706aa37e00907935b5f61815da76eaf3688e184e275044d1c91bc9a1` |
+| `save-proofs/save-set-owner-receipt.json` | `63923472348acbdeebb4e6e49272518e141ef74eeb80f0cebd088ede6519f147` |
+| `save-proofs/save-set-terminal-ledger.json` | `60d6d987021f5d33ca2720b64c2dd460285342343bc6c27f0fdb35a720ac5cca` |
+| `results/j_01M91HF7ZDNZ0Z6MBW9B0HWBH0.json` under the private data root | `996e9a1e1dfdfc35390287580aa4b850b17fde23310fbe4f77c4fd03ef3c9a40` |
+| `logs/bridge-2026-12-04.log` under the private data root | `065ad940b366ad9235f85f397cc33e31a30f4fd1301d7a17344f2fb75ce32408` |
+| `save-proofs/save-set-worker-process-proof.json` | `7b478c22ed8a5be8b1d2b681f5fb2fdde046a91351ef6c054f744f8e274bee63` |
+| `save-proofs/save-set-initial-attachment.json` | `180358fb06cdaec6e507a70ee895fdd7190f5e1890b8f78227c0802aad5cf4ae` |
+| `save-proofs/save-set-replacement-attachment.json` | `824d7f99e8186fc73bfcbe57eb5462a41a247c220439492b41d42844eebf7a30` |
+| `save-proofs/save-set-worker-geometry-before.json` | `c6eaab72095c897bf9f115f7709b3071ce4d6a4ac3c3d94ecfa5941a0840f6d0` |
+| `save-proofs/save-set-worker-geometry-after.json` | `595c0afaa15ce066ee70a0fc3af8e9a18c594ba6c204d7563ca49434d4a88e2b` |
+| `save-proofs/save-set-worker-loss-readback.json` | `4d28a91b2bfd8590cc87be54a17bc03acbfddfe713c60eceecc3af7bfe878d7b` |
+| `isolation.json` | `43c9567c80e5c0a4ae740ae874974758b963e8bc300ad8c28e92c77e802854cf` |
