@@ -134,7 +134,7 @@ internal sealed partial class SeededAssemblyFixture
             _publishedObserver = FileWriteObservation.Arm([destination], cancel);
             _publishedObserver.CaptureBaseline(cancel);
             var afterSave = AgentAcceptanceFixture.ReadPopulatedU2Assembly(parent, childPaths, _revision, cancel, progress, "afterSave");
-            RequireSameAssembly(placed, afterSave);
+            RequireSameAssembly(placed, afterSave, progress, "afterTopOnlyRebuild", "afterSave");
             RestoreVerifiedWorkingDirectory(workingDirectory, app.GetCurrentWorkingDirectory, app.SetCurrentWorkingDirectory, RequireActive);
 
             stage = "verify stored and searched references with parent closed";
@@ -169,7 +169,7 @@ internal sealed partial class SeededAssemblyFixture
                 throw new IOException("The saved populated scratch parent did not reopen.");
             var persisted = AgentAcceptanceFixture.ReadPopulatedU2Assembly(reopened, childPaths, _revision, cancel, progress, "afterReopen");
             VerifyResolvedGraph(reopened, persisted);
-            RequireSameAssembly(afterSave, persisted);
+            RequireSameAssembly(afterSave, persisted, progress, "afterSave", "afterReopen");
             _parentFingerprint = persisted.Fingerprint();
             receipt["occurrences"] = JsonSerializer.SerializeToNode(persisted.Components, JsonSerializerOptions.Web);
             receipt["mates"] = JsonSerializer.SerializeToNode(persisted.Mates, JsonSerializerOptions.Web);
@@ -512,11 +512,22 @@ internal sealed partial class SeededAssemblyFixture
         return result;
     }
 
-    private static void RequireSameAssembly(AgentAssemblySnapshot expected, AgentAssemblySnapshot actual)
+    private static void RequireSameAssembly(AgentAssemblySnapshot expected, AgentAssemblySnapshot actual,
+        PopulationProgress progress, string expectedPhase, string actualPhase)
     {
-        if (!expected.EquivalentCopy(actual, 1e-7))
+        const double tolerance = 1e-7;
+        var equivalent = expected.EquivalentCopy(actual, tolerance);
+        progress.Record($"assemblyGraph/{actualPhase}", "copyComparison", new JsonObject
+        {
+            ["expectedPhase"] = expectedPhase,
+            ["expectedFingerprint"] = expected.Fingerprint(),
+            ["actualFingerprint"] = actual.Fingerprint(),
+            ["occurrenceTransformTolerance"] = tolerance,
+            ["equivalent"] = equivalent,
+        });
+        if (!equivalent)
             throw new IOException("The saved populated assembly differs from the checked live graph: " +
-                expected.DescribeCopyDifference(actual, 1e-7));
+                expected.DescribeCopyDifference(actual, tolerance));
     }
 }
 #endif

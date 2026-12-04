@@ -8,6 +8,34 @@ namespace SwAgent.Host.Tests.Jobs;
 public sealed class PopulationProgressTests
 {
     [Fact]
+    public void Assembly_graph_evidence_retains_the_complete_mate_and_exact_dimension_bits()
+    {
+        using var stream = new MemoryStream();
+        int flushes = 0;
+        using var progress = new PopulationProgress(stream, () => flushes++);
+        const string definition = """{"Distance":0.005,"FlipDimension":false,"MateAlignment":2}""";
+        var distance = new AssemblyMate("persistent mate", "Distance1", "MateDistanceDim", false, 0, false, [0.005],
+            [new("P-1", "point", 25, "component-origin:origin"), new("Layout-1", "plane", 4, "component-plane:plane")],
+            NativeType: 5, Alignment: 2, Flipped: false, FirstArcCondition: 0, SecondArcCondition: 1, Definition: definition);
+        var graph = new AgentAssemblySnapshot("Default", [], [distance], []);
+
+        progress.RecordGraph("afterTopOnlyRebuild", "U2Drive.sldasm", graph);
+        var row = JsonNode.Parse(stream.ToArray())!;
+        var detail = row["detail"]!;
+
+        Assert.Equal(1, flushes);
+        Assert.Equal("assemblyGraph/afterTopOnlyRebuild", (string?)row["stage"]);
+        Assert.Equal(graph.Fingerprint(), (string?)detail["fingerprint"]);
+        var recordedMate = detail["graph"]!["mates"]![0]!;
+        Assert.Equal(definition, (string?)recordedMate["definition"]);
+        Assert.Equal("plane", (string?)recordedMate["endpoints"]![1]!["entity"]);
+        Assert.Equal(1, (int?)recordedMate["secondArcCondition"]);
+        Assert.Equal(0.005, (double?)recordedMate["dimensions"]![0]);
+        Assert.Equal("3F747AE147AE147B", (string?)detail["mateParameterBits"]![0]!["dimensionBits"]![0]);
+        Assert.Equal("3F747AE147AE147B", (string?)detail["mateParameterBits"]![0]!["definitionBits"]!["Distance"]);
+    }
+
+    [Fact]
     public void Raw_observation_is_readable_before_native_action_finishes_and_is_retained_on_failure()
     {
         var directory = Directory.CreateTempSubdirectory();
