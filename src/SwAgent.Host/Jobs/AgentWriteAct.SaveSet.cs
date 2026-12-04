@@ -73,9 +73,11 @@ internal sealed partial class AgentWriteAct
         }
 
         using var ui = new UiDocumentScope();
-        var session = ClosedStepAct.CaptureSession(_app, ui, cancel);
+        var setup = timingJournal.At("setup");
+        var session = setup.Time("captureSession", () => ClosedStepAct.CaptureSession(_app, ui, cancel,
+            timing: setup.At("captureSession")));
         var active = session.Active;
-        var allDocuments = AgentDocuments.Inventory(_app);
+        var allDocuments = setup.Time("inventory", () => AgentDocuments.Inventory(_app));
         var bystanders = allDocuments.Where(item => !targetRefs.Contains(item.DocumentRef)).ToArray();
         var protectedPaths = bystanders.Where(item => item.Path.Length != 0).Select(item => item.Path)
             .Concat(components.Where(item => item.Disk is not null).Select(item => item.SourcePath))
@@ -99,7 +101,7 @@ internal sealed partial class AgentWriteAct
             for (var index = 0; index < order.Length; index++)
                 targetWork.Add(order[index].Destination, work.CreateChild((index + 1).ToString(CultureInfo.InvariantCulture)));
 
-            Prepass();
+            timingJournal.Time("prepass", Prepass);
             foreach (var target in order)
             {
                 var path = target.Destination;
@@ -118,7 +120,7 @@ internal sealed partial class AgentWriteAct
                 files[path]["previousDestinationBackup"] = archive;
                 report(new("backupRetained", archive, "The approved original destination was archived and verified."));
             }
-            RequireTree();
+            timingJournal.Time("treeBeforeStart", RequireTree);
             Stage(order[0], "beforeSaveAs");
             Start();
             runtime.SaveOwned = (reference, path) =>
@@ -134,12 +136,13 @@ internal sealed partial class AgentWriteAct
             Verify();
             if (runtime.Denied || next != order.Length)
                 throw new IOException("The snippet did not complete every guarded native first save in the approved set.");
-            RequireTree();
-            RequireIntegrity();
-            RestoreActive();
-            siblings.VerifyArchive(cancel);
-            RequireIntegrity();
-            RequireTree();
+            var final = timingJournal.At("finalVerification");
+            final.Time("treeBeforeRestore", RequireTree);
+            RequireIntegrity(final.At("integrityBeforeRestore"));
+            final.Time("restoreActive", RestoreActive);
+            final.Time("verifyArchive", () => siblings.VerifyArchive(cancel));
+            RequireIntegrity(final.At("integrityAfterRestore"));
+            final.Time("treeAfterRestore", RequireTree);
             RequireHolding();
             stoppedAt = null;
             SaveProgress();
@@ -160,7 +163,7 @@ internal sealed partial class AgentWriteAct
             stopReason ??= StopReason(failure is SaveSetRefusedException);
             ClosedStepAct.InspectFailedWrite(work.Path, SaveProgress, report);
             ClosedStepAct.InspectFailedWrite(output.Path, AuditFailedTree, report);
-            ClosedStepAct.InspectFailedWrite(output.Path, RequireIntegrity, report);
+            ClosedStepAct.InspectFailedWrite(output.Path, () => RequireIntegrity(timingJournal.At("failedIntegrity")), report);
             if (hold.IsHolding)
                 ClosedStepAct.InspectFailedWrite("(active document)", RestoreActive, report);
             throw;
@@ -241,8 +244,10 @@ internal sealed partial class AgentWriteAct
 #if DEBUG
             AgentSaveSetAcceptance.BeforeMember(data, request, _app, order, next, () => hold.IsHolding, cancel);
 #endif
-            RequireTree();
-            RequireIntegrity();
+            var timing = timings[documentRef];
+            using var member = timing.Measure("saveMember");
+            timing.Time("treeBeforeResolve", RequireTree);
+            RequireIntegrity(timing.At("integrityBeforeResolve"));
             using var live = AgentDocuments.Resolve(_app, documentRef);
             var owned = AgentDocuments.RequireFirstSaveOwner(_app, documentRef, request.OwnerSessionId);
             if (owned.ArtifactRef != target.ArtifactRef || owned.ChangeId != target.OriginatingChangeId ||
@@ -265,7 +270,6 @@ internal sealed partial class AgentWriteAct
             var priorBackup = Path.Combine(memberWork.Path, "prior" + extension);
             var configuration = live.State.Configuration!;
             var proof = partProofs.GetValueOrDefault(documentRef);
-            var timing = timings[documentRef];
             var projectedAssembly = proof is null ? ExpectedAssembly(live.Model) : null;
             var assemblyFeatures = proof is null ? AgentAssemblyCheckpoint.Features(live.Model, cancel) : null;
             var checkpoint = proof?.Checkpoint ?? timing.Time("captureCheckpoint", () =>
@@ -289,8 +293,8 @@ internal sealed partial class AgentWriteAct
                     _ = AgentFirstSaveSet.ReadComponents(_app, (AssemblyDoc)parent.Model, scope, privateRoot, cancel);
                 AgentFirstSaveSet.RequireDestinationClosed(path, instance, parent?.State, cancel);
             }
-            RequireTree();
-            RequireIntegrity();
+            timing.Time("treeBeforeSave", RequireTree);
+            RequireIntegrity(timing.At("integrityBeforeSave"));
             if (proof is not null)
                 RequirePartMatches(live.Model, "beforeSaveAs", live.State != target.Document);
             else if (!AssemblyMatches(live.Model))
@@ -385,8 +389,8 @@ internal sealed partial class AgentWriteAct
             expectedTree = newTree;
             publishingLeaf = null;
             publishingIdentity = null;
-            RequireTree();
-            RequireIntegrity();
+            timing.Time("treeAfterSave", RequireTree);
+            RequireIntegrity(timing.At("integrityAfterSave"));
             file["verified"] = true;
             if (next + 1 < order.Length)
                 Stage(order[next + 1], "beforeSaveAs");
@@ -574,20 +578,29 @@ internal sealed partial class AgentWriteAct
             }
         }
 
-        void RequireIntegrity()
+        void RequireIntegrity(StageTiming timing)
         {
-            if (protectedFiles is not null)
-                LiveEditDiskVerification.RequireUnchanged([], protectedFiles.Verify(CancellationToken.None), report);
-            foreach (var observation in written)
-                ClosedStepAct.RequireCompleteScriptObservation(observation.Verify(CancellationToken.None), report);
-            if (childFiles.Any(item => LivePartWritePreflight.ReadFile(item.SourcePath) != item.Disk))
+            using var elapsed = timing.Measure("total");
+            using (timing.Measure("protectedFiles"))
+            {
+                if (protectedFiles is not null)
+                    LiveEditDiskVerification.RequireUnchanged([], protectedFiles.Verify(CancellationToken.None), report);
+            }
+            using (timing.Measure("writtenFiles"))
+            {
+                foreach (var observation in written)
+                    ClosedStepAct.RequireCompleteScriptObservation(observation.Verify(CancellationToken.None), report);
+            }
+            if (timing.Time("childFiles", () => childFiles.Any(item => LivePartWritePreflight.ReadFile(item.SourcePath) != item.Disk)))
                 throw new IOException("A saved assembly component changed on disk during first save.");
-            var current = AgentDocuments.Inventory(_app);
+            var current = timing.Time("inventory", () => AgentDocuments.Inventory(_app));
             if (current.Length != allDocuments.Length ||
                 !bystanders.ToHashSet().SetEquals(current.Where(item => !targetRefs.Contains(item.DocumentRef))) ||
                 states.Values.Any(item => !current.Contains(item)))
                 throw new IOException("An open bystander or a saved first-save document changed.");
-            var currentSession = ClosedStepAct.CaptureSession(_app, ui, CancellationToken.None);
+            var currentSession = timing.Time("captureSession", () => ClosedStepAct.CaptureSession(_app, ui,
+                CancellationToken.None, timing: timing.At("captureSession")));
+            using var compareBystanders = timing.Measure("compareBystanders");
             foreach (var bystander in bystanders)
             {
                 using var live = AgentDocuments.Resolve(_app, bystander.DocumentRef);
