@@ -605,6 +605,10 @@ internal sealed class WorkerHost
             AgentWriteGeneration = _services.WriteCapabilities?.Contains(AgentWriteRequest.Capability) == true
                 ? _services.WorkerGeneration : null,
             Slot = _services.Slot,
+#if DEBUG
+            SavedPairSelection = () => _services.Selection.Current,
+            SavedPairPinnedPid = _services.PinnedPid,
+#endif
             StudyCaptures = _services.WriteCapabilities?.Contains(StudyCaptureActRequest.Capability) == true,
             StudyVariants = _services.WriteCapabilities?.Contains(StudyVariantRequest.Capability) == true,
             LivePartWrites = _services.WriteCapabilities?.Contains(LivePartWriteScope.Capability) == true,

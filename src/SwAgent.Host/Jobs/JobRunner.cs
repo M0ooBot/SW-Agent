@@ -54,6 +54,10 @@ internal sealed record JobRunnerServices(
     public QueryCache? Queries { get; init; }
 
     internal SlotId Slot { get; init; } = SlotId.User;
+#if DEBUG
+    internal Func<InstanceSelection>? SavedPairSelection { get; init; }
+    internal int? SavedPairPinnedPid { get; init; }
+#endif
     internal string? AgentWriteGeneration { get; init; }
     internal string? WorkerGeneration { get; init; }
 
@@ -1298,6 +1302,26 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                     !fixtureArgs.TryGetProperty("action", out var fixtureAction) || fixtureAction.ValueKind != JsonValueKind.String)
                     return Outcome.Failed(new JobError(ErrorCode.InvalidArgument,
                         "Phase E fixture work requires an args object with a string action."), clock.ElapsedMilliseconds);
+                if (fixtureAction.GetString() is SavedGearPairFixture.PrepareAction or SavedGearPairFixture.CloseAction)
+                {
+                    var app = (ISldWorks)instance.App;
+                    var generation = SavedGearPairFixture.RequireGeneration(app, fixtureInstance, fixtureArgs);
+                    var exact = new InstanceRef(generation.Pid, generation.Started);
+                    bool Pinned() => services.SavedPairPinnedPid == generation.Pid &&
+                        services.SavedPairSelection?.Invoke() is { } selection &&
+                        selection.AllowedOnly is { Count: 1 } allowed && allowed.Contains(exact) &&
+                        selection.Admits(generation.Pid, generation.Started);
+                    if (instance.Pid != generation.Pid || instance.Started != generation.Started || !Pinned())
+                        return Outcome.Failed(new JobError(ErrorCode.InvalidArgument,
+                            "The fixture requires --sw-pid and a singleton --test-allow for the same exact generation."),
+                            clock.ElapsedMilliseconds);
+                    var evidence = LiveStepInputHold.Run(app, instance.Pid, "Disposable historical gear pair", run,
+                        TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs) - clock.Elapsed, services.Send, _ => { },
+                        hold => SavedGearPairFixture.Run(app, fixtureInstance, fixtureArgs,
+                            () => Pinned() && hold.IsHolding && !services.ReleaseInput.IsCancellationRequested, cancel),
+                        services.ReleaseInput, cancel);
+                    return new Outcome(evidence, null, clock.ElapsedMilliseconds, 0, null);
+                }
                 if (fixtureAction.GetString() is ReleasedBevelFixture.EditAction or ReleasedBevelFixture.ObserveAction)
                 {
                     var evidence = ReleasedBevelFixture.Run(instance, services.DataRoot, services.AgentWriteGeneration,

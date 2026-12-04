@@ -1,0 +1,299 @@
+# Run from an idle Windows operator console using PowerShell with the Debug Smoke .NET runtime.
+# Supply a separately built package. This launcher does not build.
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][ValidateSet('32.5.0','34.0.0')][string]$Revision,
+    [Parameter(Mandatory)][string]$DebugSmokeBin,
+    [Parameter(Mandatory)][string]$PythonExe,
+    [switch]$ProbeOnly
+)
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+function Require($Condition, [string]$Message) {
+    if (!$Condition) { throw $Message }
+}
+function Hash([string]$Path) {
+    (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash
+}
+function Canonical([string]$Path) {
+    $item = Get-Item -LiteralPath $Path
+    Require ($item.FullName -eq [IO.Path]::GetFullPath($Path) -and
+        !($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) "Unexpected path or reparse point: $Path"
+    $item.FullName
+}
+function CadProcesses {
+    Get-Process -Name SLDWORKS -ErrorAction SilentlyContinue
+}
+function Identity([Diagnostics.Process]$Process) {
+    [ordered]@{pid=$Process.Id; ticks=[string]$Process.StartTime.ToUniversalTime().Ticks; image=$Process.Path}
+}
+
+$package = Canonical $DebugSmokeBin
+$python = Canonical $PythonExe
+Require ([IO.Path]::GetFileName($python) -ieq 'python.exe') 'Supply the Windows Python executable.'
+$versions = @{
+    '32.5.0' = @{folder='SOLIDWORKS (2)'; version='32.5.0.0048'}
+    '34.0.0' = @{folder='SOLIDWORKS (3)'; version='34.0.0.5070'}
+}
+$av = $versions[$Revision]
+$target = Canonical ("C:\Program Files\SOLIDWORKS Corp\" + $av.folder + '\SLDWORKS.exe')
+Require ((Get-Item -LiteralPath $target).VersionInfo.FileVersion -ceq $av.version) 'Installed CAD image version did not match.'
+Require (@(CadProcesses).Count -eq 0) 'Start with an empty CAD process slot.'
+foreach ($leaf in 'SwAgent.Bridge.exe','SwAgent.Shim.exe','SwAgent.Win32.dll','SwAgent.Core.dll','worker\SwAgent.Host.exe') {
+    Require (Test-Path -LiteralPath (Join-Path $package $leaf) -PathType Leaf) "Missing Debug Smoke package file $leaf."
+}
+
+$instance = 'e3savedpair' + [guid]::NewGuid().ToString('N').Substring(0,14)
+$case = Join-Path (Canonical 'C:\SwAgentSpikes') $instance
+$bin = Join-Path $case 'bin'
+$local = Join-Path $case 'p\AppData\Local'
+$data = Join-Path $local "SwAgentData-$instance"
+$evidence = Join-Path $case 'evidence'
+$tools = Join-Path $case 'tools'
+Require (!(Test-Path -LiteralPath $case) -and !(Test-Path -LiteralPath "$case-output")) 'The cohort paths must be vacant.'
+New-Item -ItemType Directory -Path $case,$bin,$data,$evidence,$tools,"$case\t","$case\p\AppData\Roaming" | Out-Null
+$sealed = @()
+function Copy-Sealed([string]$Source,[string]$Destination) {
+    $sourcePath = Canonical $Source
+    New-Item -ItemType Directory -Path ([IO.Path]::GetDirectoryName($Destination)) -Force | Out-Null
+    $digest = Hash $sourcePath
+    Copy-Item -LiteralPath $sourcePath -Destination $Destination
+    Require ((Hash $Destination) -ceq $digest) "Source changed during copy: $Source"
+    [ordered]@{source=$sourcePath; path=$Destination; sha256=$digest}
+}
+$packageItems = @(Get-ChildItem -LiteralPath $package -Recurse -Force)
+Require (!($packageItems | Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint })) 'Debug Smoke package includes a reparse point.'
+foreach ($file in $packageItems | Where-Object { !$_.PSIsContainer }) {
+    $sealed += Copy-Sealed $file.FullName (Join-Path $bin ([IO.Path]::GetRelativePath($package, $file.FullName)))
+}
+foreach ($name in 'e3-saved-gear-pair-baseline.py','e3-u2-assembly.py','e2-holdoff-probe.py','saved-pair-desktop-probe.ps1','saved-pair-readiness.ps1') {
+    $sealed += Copy-Sealed (Join-Path $PSScriptRoot $name) (Join-Path $tools $name)
+}
+ConvertTo-Json -InputObject $sealed -Depth 4 | Set-Content -LiteralPath "$evidence\sealed-inputs.json" -Encoding UTF8
+$cli = & $python -B -W error "$tools\e3-saved-gear-pair-baseline.py" --help 2>&1
+$cliExit = $LASTEXITCODE
+$cli | Set-Content -LiteralPath "$evidence\runner-cli.txt" -Encoding UTF8
+Require ($cliExit -eq 0) 'The staged Python runner CLI did not load.'
+. "$tools\saved-pair-readiness.ps1"
+[Reflection.Assembly]::LoadFrom("$bin\SwAgent.Core.dll") | Out-Null
+[Reflection.Assembly]::LoadFrom("$bin\SwAgent.Win32.dll") | Out-Null
+
+$inputBefore = [SwAgent.Win32.Windows.PrivateDesktop]::InputName()
+$desktop = [SwAgent.Win32.Windows.PrivateDesktop]::Create()
+$group = [SwAgent.Core.Processes.KillOnCloseJob]::new()
+$owned = [Collections.Generic.List[Diagnostics.Process]]::new()
+$cad = $null
+$knownEmpty = $false
+$scratchOnlyAuthority = $false
+$runnerReport = Join-Path $evidence 'baseline.json'
+$proof = [ordered]@{
+    passed=$false; instance=$instance; revision=$Revision; fileVersion=$av.version; cadImageSha256=(Hash $target)
+    pythonSha256=(Hash $python); launcherSha256=(Hash $PSCommandPath); inputBefore=$inputBefore; runnerCliExit=$cliExit
+    inputAfter=$null; desktop=$desktop.StartupName; cadSlotEmptyBefore=$true; cadSlotEmptyAfter=$false
+    ownedProcessesGone=$false; cad=$null; bridge=$null; runner=$null; probe=$null; probeOnly=$ProbeOnly.IsPresent
+    bridgeArgv=$null; runnerArgv=$null; runnerExit=$null; failure=$null; uncertainInventory=$false; initialEmptyVerified=$false; preserveForOperator=$false; teardownErrors=@()
+}
+Write-Output "Saved-pair evidence: $evidence"
+function Write-Proof {
+    $proof | ConvertTo-Json -Depth 7 | Set-Content -LiteralPath "$evidence\launcher.json" -Encoding UTF8
+}
+function OwnedStart([string]$Image, [string[]]$Argv, [switch]$ShowWindow) {
+    Require ([SwAgent.Win32.Windows.PrivateDesktop]::InputName() -ceq $inputBefore -and
+        $desktop.Name -cne $inputBefore) 'The private desktop proof changed.'
+    $quoted = foreach ($argument in @($Image) + $Argv) {
+        Require (!$argument.Contains('"') -and !$argument.EndsWith('\')) "Invalid process argument: $argument"
+        '"' + $argument + '"'
+    }
+    $command = $quoted -join ' '
+    $factory = [Func[System.Runtime.InteropServices.SafeHandle,SwAgent.Win32.Processes.SuspendedDesktopProcess]]{
+        param($handle)
+        $directory = [IO.Path]::GetDirectoryName($Image)
+        if ($ShowWindow) {
+            [SwAgent.Win32.Processes.SuspendedDesktopProcess]::CreateVisible($Image,$command,$directory,$desktop.StartupName,$handle)
+        } else {
+            [SwAgent.Win32.Processes.SuspendedDesktopProcess]::Create($Image,$command,$directory,$desktop.StartupName,$handle)
+        }
+    }
+    $start = $group.UseLaunchHandle[SwAgent.Win32.Processes.SuspendedDesktopProcess]($factory)
+    try {
+        $start.Resume()
+        $owned.Add($start.Process)
+        $start.Process
+    } finally { $start.Dispose() }
+}
+function Run-DesktopProbe {
+    $source = Join-Path $tools 'saved-pair-desktop-probe.ps1'
+    $receipt = Join-Path $evidence 'desktop ready.json'
+    $token = 'isolated probe ' + [guid]::NewGuid().ToString('N')
+    $shell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $probe = OwnedStart $shell @('-NoProfile','-NonInteractive','-Sta','-File',$source,$token,$receipt) -ShowWindow
+    $identity = Identity $probe
+    $deadline = [DateTime]::UtcNow.AddSeconds(20)
+    $observed = $null
+    while (!$probe.HasExited -and [DateTime]::UtcNow -lt $deadline) {
+        Require ([SwAgent.Win32.Windows.PrivateDesktop]::InputName() -ceq $inputBefore -and
+            @(CadProcesses).Count -eq 0) 'The harmless desktop preflight is no longer isolated.'
+        if (Test-Path -LiteralPath $receipt) {
+            $signal = Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json -AsHashtable
+            Require ($signal['pid'] -eq $identity.pid -and $signal['token'] -ceq $token -and
+                $signal['workingDirectory'] -ieq [IO.Path]::GetDirectoryName($shell)) 'The harmless readiness marker has the wrong process, argv or working directory.'
+            $observed = $desktop.Windows() | Where-Object {
+                $_.Pid -eq $identity.pid -and $_.Visible -and
+                [SwAgent.Win32.Windows.WindowSnapshot]::Caption($_.Hwnd) -ceq $token
+            } | Select-Object -First 1
+            if ($observed) { break }
+        }
+        Start-Sleep -Milliseconds 100
+    }
+    Require ($observed -and $probe.WaitForExit(8000) -and $probe.ExitCode -eq 0 -and
+        [SwAgent.Win32.Windows.PrivateDesktop]::InputName() -ceq $inputBefore) 'The harmless private visible process did not verify.'
+    $proof.probe = [ordered]@{process=$identity; desktop=$desktop.StartupName; marker=$token;
+        window=$observed.Hwnd.ToInt64(); sourceSha256=(Hash $source); exit=$probe.ExitCode}
+    Write-Proof
+}
+
+function MonitorPrivate {
+    $observed = @(CadProcesses)
+    Require (!$cad.HasExited -and $observed.Count -eq 1 -and $observed[0].Id -eq $proof.cad.pid -and
+        [string]$observed[0].StartTime.ToUniversalTime().Ticks -ceq $proof.cad.ticks -and $observed[0].Path -ieq $target) 'The sole owned CAD generation did not verify.'
+    Require ([SwAgent.Win32.Windows.PrivateDesktop]::InputName() -ceq $inputBefore) 'The input desktop changed.'
+}
+
+$originalEnvironment = @{}
+foreach ($name in 'USERPROFILE','HOME','TEMP','TMP','APPDATA','LOCALAPPDATA','PYTHONDONTWRITEBYTECODE','PYTHONUTF8') {
+    $originalEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+}
+try {
+    $env:USERPROFILE = "$case\p"
+    $env:HOME = "$case\p"
+    $env:TEMP = "$case\t"
+    $env:TMP = "$case\t"
+    $env:APPDATA = "$case\p\AppData\Roaming"
+    $env:LOCALAPPDATA = $local
+    $env:PYTHONDONTWRITEBYTECODE = '1'
+    $env:PYTHONUTF8 = '1'
+
+    Run-DesktopProbe
+    if (!$ProbeOnly) {
+        Require (@(CadProcesses).Count -eq 0) 'Another CAD generation appeared before private launch.'
+        $cad = OwnedStart $target @() -ShowWindow
+        $proof.cad = Identity $cad
+        MonitorPrivate
+        $proof.bridgeArgv = @('--instance',$instance,'--test-jobs','--sw-pid',[string]$proof.cad.pid,
+            '--test-allow',"$($proof.cad.pid)@$($proof.cad.ticks)")
+        $bridge = OwnedStart "$bin\SwAgent.Bridge.exe" $proof.bridgeArgv
+        $proof.bridge = Identity $bridge
+        Write-Proof
+        $deadline = [DateTime]::UtcNow.AddSeconds(90)
+        $ready = $false
+        while (!$ready -and [DateTime]::UtcNow -lt $deadline) {
+            MonitorPrivate
+            Require (!$bridge.HasExited) 'The owned bridge exited before readiness.'
+            if (Test-Path -LiteralPath "$data\status.json") {
+                $state = Get-Content -LiteralPath "$data\status.json" -Raw | ConvertFrom-Json -AsHashtable
+                if (Test-SavedPairPublishedReady $state $proof.bridge $proof.cad $Revision) {
+                    MonitorPrivate
+                    Require (!$bridge.HasExited) 'The owned bridge exited after publishing attachment.'
+                    $proof.initialEmptyVerified = $true
+                    $scratchOnlyAuthority = $true
+                    $ready = $true
+                }
+            }
+            if (!$ready) { Start-Sleep -Milliseconds 500 }
+        }
+        Require $ready 'The authorized private bridge did not publish its CAD attachment.'
+        $proof.runnerArgv = @('-B','-u',"$tools\e3-saved-gear-pair-baseline.py",'--app',$bin,
+            '--instance',$instance,'--data-root',$data,'--pid',[string]$proof.cad.pid,'--ticks',$proof.cad.ticks,
+            '--revision',$Revision,'--evidence',$runnerReport,'--disposable')
+        $runner = OwnedStart $python $proof.runnerArgv
+        $proof.runner = Identity $runner
+        Write-Proof
+        $deadline = [DateTime]::UtcNow.AddMinutes(12)
+        while (!$runner.WaitForExit(500)) {
+            MonitorPrivate
+            Require (!$bridge.HasExited) 'The owned bridge exited during the rehearsal.'
+            Require ([DateTime]::UtcNow -lt $deadline) 'The private runner exceeded its execution window.'
+        }
+        $proof.runnerExit = $runner.ExitCode
+        MonitorPrivate
+        Require (Test-Path -LiteralPath $runnerReport -PathType Leaf) 'The runner produced no evidence.'
+        $result = Get-Content -LiteralPath $runnerReport -Raw | ConvertFrom-Json -AsHashtable
+        if ($result['scratchAuthorityEscaped'] -eq $true) { $scratchOnlyAuthority = $false }
+        $after = $result['processProofAfter']
+        Require ($after -and $result['pid'] -eq $proof.cad.pid -and $result['revision'] -ceq $Revision -and
+            $after['cad']['startTicks'] -ceq $proof.cad.ticks -and $after['bridge']['pid'] -eq $proof.bridge.pid -and
+            $after['bridge']['startTicks'] -ceq $proof.bridge.ticks -and
+            $after['desktop']['cadDesktop'] -ceq $desktop.Name -and $after['desktop']['inputDesktop'] -ceq $inputBefore) 'The runner evidence named the wrong generation or desktop.'
+        $knownEmpty = $result['inventoryAfter']['ok'] -eq $true -and $result['inventoryAfter']['value'] -is [array] -and
+            $result['inventoryAfter']['value'].Count -eq 0
+        Require ($knownEmpty -and $proof.runnerExit -eq 0 -and $result['passed'] -eq $true) 'The strict baseline and empty final inventory did not verify.'
+        foreach ($file in $sealed) {
+            Require ((Hash $file.path) -ceq $file.sha256) "A sealed executable or runner changed: $($file.path)"
+        }
+        Require ((Hash $target) -ceq $proof.cadImageSha256 -and (Hash $python) -ceq $proof.pythonSha256) 'A bound executable changed.'
+    } else {
+        $knownEmpty = $true
+    }
+} catch {
+    $proof.failure = $_.Exception.Message
+} finally {
+    try {
+        if (!$knownEmpty -and (Test-Path -LiteralPath $runnerReport -PathType Leaf)) {
+            try {
+                $failureReport = Get-Content -LiteralPath $runnerReport -Raw | ConvertFrom-Json -AsHashtable
+                if ($failureReport['scratchAuthorityEscaped'] -eq $true) { $scratchOnlyAuthority = $false }
+            } catch {
+                $proof.teardownErrors += "The runner evidence could not be read: $($_.Exception.Message)"
+            }
+        }
+        $proof.uncertainInventory = !$knownEmpty -and $null -ne $cad
+        $proof.preserveForOperator = $proof.uncertainInventory -and !$scratchOnlyAuthority -and !$cad.HasExited
+        if ($proof.preserveForOperator) {
+            try {
+                Write-Proof
+            } catch {
+                $proof.teardownErrors += $_.Exception.Message
+            }
+            Write-Warning "The CAD inventory is outside verified scratch-only authority. Keep this launcher console open while the operator inspects or closes the documented private CAD process. Closing the console releases its kill-on-close job."
+            while (!$cad.WaitForExit(1000)) {}
+        }
+    } finally {
+        try {
+            foreach ($entry in $originalEnvironment.GetEnumerator()) {
+                [Environment]::SetEnvironmentVariable($entry.Key, $entry.Value, 'Process')
+            }
+        } catch {
+            $proof.teardownErrors += $_.Exception.Message
+        }
+        try {
+            $group.Dispose()
+            foreach ($process in $owned) { $process.WaitForExit(12000) | Out-Null }
+        } catch {
+            $proof.teardownErrors += $_.Exception.Message
+        }
+        try {
+            $proof.inputAfter = [SwAgent.Win32.Windows.PrivateDesktop]::InputName()
+        } catch {
+            $proof.teardownErrors += $_.Exception.Message
+        }
+        try {
+            $proof.cadSlotEmptyAfter = @(CadProcesses).Count -eq 0
+            $peers = @(Get-CimInstance Win32_Process -Filter "Name='SwAgent.Bridge.exe' OR Name='SwAgent.Host.exe' OR Name='SwAgent.Shim.exe'" |
+                Where-Object { $_.ExecutablePath -like "$bin\*" })
+            $proof.ownedProcessesGone = @($owned | Where-Object { !$_.HasExited }).Count -eq 0 -and $peers.Count -eq 0
+        } catch {
+            $proof.teardownErrors += $_.Exception.Message
+        } finally {
+            $proof.passed = !$proof.failure -and !$proof.teardownErrors.Count -and $knownEmpty -and
+                $proof.ownedProcessesGone -and $proof.cadSlotEmptyAfter -and $proof.inputAfter -ceq $proof.inputBefore
+            if (!$proof.passed -and !$proof.failure) { $proof.failure = 'Private teardown did not verify.' }
+            Write-Proof
+            foreach ($process in $owned) { $process.Dispose() }
+            $desktop.Dispose()
+        }
+    }
+}
+if ($proof.passed) { exit 0 }
+Write-Warning $proof.failure
+exit 1
