@@ -270,3 +270,21 @@ manifest are revalidated. The worker checks that SolidWorks released an incomple
 retires only the staged file and its empty private directory by identity. If it
 cannot verify safe retirement, the finding names the retained path and the
 reason. Verified closes of earlier members remain in the receipt.
+
+### Live cooperative stop and retry
+
+The `cleanup_budget_retry` fixture ran one 14-tooth original shifted spur per revision on a private desktop with the measurement override disabled. The Debug fixture armed only the `readReopenedContent` budget check for the exact owned artifact and document. Each first attempt completed preflight and received a tray Close approval. During backup, the worker saved and reopened a staged copy, then stopped before the reopened-content read. The public receipt reported `preflight_failed` at `backup`, with `actDispatched: false` and `requestedWriteCompleted: false`. The worker queue records the dispatched backup work under the act job. The ledger recorded no interruption, and the fixture verified retirement of the incomplete checkpoint and its private directory.
+
+| SolidWorks | Originating change | Approved stop change | Separately approved retry change | Budget per phase / stop estimate / remaining (ms) | Worker preflight / act (s), stop → retry |
+| --- | --- | --- | --- | --- | --- |
+| 2024 SP5 (32.5.0) | `c_01M8ZV06CTWGJ09D4XGH6EJYD3` | `c_01M8ZV1K72K5K86VMGRYHWBG45` | `c_01M8ZV2NX5Z5NWTFK8MCBC49CV` | 184084 / 160413 / 160412 | 8.877 / 23.935 → 8.113 / 47.459 |
+| 2026 SP0 (34.0.0) | `c_01M8ZTX33WEZDV6CRB55V6H5VZ` | `c_01M8ZTY4ZR7ANYFYMK8QY62HET` | `c_01M8ZTYJ4ZFSB64T5YGW94DV43` | 96776 / 88968 / 88967 | 3.301 / 7.871 → 4.546 / 21.042 |
+
+On each revision, the stop and retry approvals matched their respective durable plan hashes. Direct stop and retry responses each matched their owner `sw_change` replay byte for byte. The creation replay also matched before and after the stop. The part stayed dirty and untitled, with the same reference, stamp, configuration, state token and inventory. The stop released the input hold, and status confirmed the same healthy worker generation and CAD process generation through the unarmed retry. That retry revalidated the pinned checkpoint SHA-256 before close, verified the same exact artifact closed, released its hold, and left an empty document inventory. These two runs cover cooperative backup stop and retry for this fixture.
+
+The raw evidence is under `C:\SwAgentBuild\spec10-u3b3-retry`, in each run's `spur_shifted-original` folder. The table gives the SHA-256 of each direct JSON receipt and the checked native checkpoint digest from the retry manifest.
+
+| Run | `budget-stop/cleanup.json` | `unarmed-retry/cleanup.json` | Pinned retry checkpoint |
+| --- | --- | --- | --- |
+| `retry-32.5.0-545dbac0` | `6400a09dda232282b8a6d732ce37a5aff27bbed92826a5ebbd1315fb44aa90eb` | `25a06220bf0e0437ee32d7a237a61c312502e8607801f021539673ccd71b4420` | `56eaeef4e70019ad3678abc3de058a5b0a7a6046c6b37e7115ef08d9f60ff2ac` |
+| `retry-34.0.0-266c067e` | `6df016e554d0a248174f8134b44a594a970604827f4728e694af9ed116ca8ca0` | `49f83f8af324bfeb8c43d3232ccced7f3199200c365c551e23eeabf503b71b96` | `da8cf6e0e6c335781a18a59e37ed7a43c869fb735fde61be24ab7175a15e6176` |
