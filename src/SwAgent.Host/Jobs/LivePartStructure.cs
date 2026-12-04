@@ -27,8 +27,8 @@ internal sealed record LivePartStructure(string[] Features, string[] Sketches)
         Features.SequenceEqual(other.Features, StringComparer.Ordinal) &&
         Sketches.SequenceEqual(other.Sketches, StringComparer.Ordinal);
 
-    /// <remarks>Unless <paramref name="splines"/> opts in, every spline is refused. Owned cleanup and first-save set
-    /// proofs opt in. The reopened copy comparison passes <paramref name="evidence"/> with
+    /// <remarks>Unless <paramref name="splines"/> opts in, every spline is refused. Owned cleanup, first-save set
+    /// proofs and protected assembly edit part reads opt in. The reopened copy comparison passes <paramref name="evidence"/> with
     /// <see cref="SplineRecord.Exact"/> to test for full-support rebasing.</remarks>
     internal static LivePartStructure Capture(ModelDoc2 model, CancellationToken cancel, bool requireUnconstrained = false,
         bool compareRelations = false, string? alsoUnsuppressedIn = null, SplineRecord splines = SplineRecord.Refused,

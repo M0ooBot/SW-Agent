@@ -200,6 +200,38 @@ public sealed class LivePartStructureTests
     }
 
     [Fact]
+    public void Protected_assembly_part_content_compares_the_live_native_range_exactly()
+    {
+        var stable = EquationCurve();
+        var shifted = EquationCurve(curve: _ => NativeCurve(Controls, Cubic with { Start = 0.125 }, Knots));
+
+        var baseline = ReadProtectedPart(stable);
+        Assert.Equal(baseline, ReadProtectedPart(stable));
+        Assert.NotEqual(baseline, ReadProtectedPart(shifted));
+    }
+
+    [Theory]
+    [InlineData("style", "not an Equation Driven Curve")]
+    [InlineData("3D", "a 3D spline segment")]
+    [InlineData("unreadable", "could not report the definition")]
+    public void Protected_assembly_part_spline_refusals_name_the_part_and_sketch(string reason, string detail)
+    {
+        var segment = reason == "unreadable"
+            ? EquationCurve(parameters: _ => throw new ComFailure(unchecked((int)0x80004005)))
+            : EquationCurve(style: reason == "style");
+
+        var error = Assert.Throws<IOException>(() => ReadProtectedPart(segment, is3D: reason == "3D"));
+
+        Assert.Contains("Gear.sldprt", error.Message, StringComparison.Ordinal);
+        Assert.Contains(Sketch, error.Message, StringComparison.Ordinal);
+        Assert.Contains(detail, error.Message, StringComparison.Ordinal);
+    }
+
+    private static string ReadProtectedPart(SketchSegment segment, bool is3D = false) =>
+        AgentDocuments.ReadAssemblyPartContent(PartWithSketch(segment, is3D), "Default", "Gear.sldprt", SplineRecord.Exact,
+            CancellationToken.None);
+
+    [Fact]
     public void A_spline_without_a_readable_equation_definition_is_refused()
     {
         Assert.Contains("not an Equation Driven Curve", Assert.Throws<IOException>(() =>
@@ -253,16 +285,20 @@ public sealed class LivePartStructureTests
 
     private static readonly bool[] Unsuppressed = [false];
 
-    private static ModelDoc2 PartWithSketch(SketchSegment segment)
+    private static ModelDoc2 PartWithSketch(SketchSegment segment, bool is3D = false)
     {
+        var relations = StandIn.Create<SketchRelationManager>(("GetRelations", _ => null), ("GetRelationsCount", _ => 0));
+        var properties = StandIn.Create<CustomPropertyManager>(("GetNames", _ => null), ("get_Count", _ => 0));
+        var extension = StandIn.Create<ModelDocExtension>(("get_CustomPropertyManager", _ => properties));
         var sketch = StandIn.Create<Sketch>(
+            ("get_RelationManager", _ => relations),
             ("get_ModelToSketchTransform", _ => StandIn.Create<MathTransform>(
                 ("get_ArrayData", _ => new double[] { 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0 }))),
             ("GetSketchPoints2", _ => null), ("GetSketchSegments", _ => new object[] { segment }),
             ("GetSketchBlockInstances", _ => null), ("GetSketchTextSegments", _ => null));
-        var feature = StandIn.Create<Feature>(("get_Name", _ => Sketch), ("GetTypeName2", _ => "ProfileFeature"),
+        var feature = StandIn.Create<Feature>(("get_Name", _ => Sketch), ("GetTypeName2", _ => is3D ? "3DProfileFeature" : "ProfileFeature"),
             ("IsSuppressed2", _ => Unsuppressed.ToArray()), ("GetSpecificFeature2", _ => sketch), ("GetFirstSubFeature", _ => null),
-            ("GetNextFeature", _ => null));
-        return StandIn.Create<ModelDoc2>(("FirstFeature", _ => feature));
+            ("GetNextFeature", _ => null), ("GetFirstDisplayDimension", _ => null));
+        return StandIn.Create<ModelDoc2>(("FirstFeature", _ => feature), ("get_Extension", _ => extension));
     }
 }
