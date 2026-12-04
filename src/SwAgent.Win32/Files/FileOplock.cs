@@ -317,7 +317,7 @@ internal sealed unsafe class FileOplock : IDisposable
 
     private FileObservationFinding DescribeCompletion(bool success, uint bytes, int error) =>
         success && bytes == sizeof(OplockOutput) && _request->Output.Version == 1 &&
-        _request->Output.Length == sizeof(OplockOutput) && _request->Output.OriginalLevel == CacheReadAndHandle
+        _request->Output.Length == sizeof(OplockOutput) && _request->Output.OriginalLevel == _request->Input.Level
             ? Finding(FileObservationFindingKind.OplockBroken, "Windows broke the filesystem oplock.")
             : Finding(FileObservationFindingKind.CoverageLost, "The oplock ended unexpectedly.", error);
 

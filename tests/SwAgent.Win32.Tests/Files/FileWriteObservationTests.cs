@@ -90,6 +90,7 @@ public sealed partial class FileWriteObservationTests : IDisposable
         Assert.Equal(identity, directory.Find("fixture.txt"));
         Assert.Equal(timestamp, File.GetLastWriteTimeUtc(path));
         Assert.Contains(transition.Verify(cancel), finding => finding.Kind == FileObservationFindingKind.OplockBroken);
+        writer.Dispose();
         Assert.Equal("AAAA", File.ReadAllText(path));
     }
 #endif
