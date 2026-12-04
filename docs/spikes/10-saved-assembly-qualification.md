@@ -102,3 +102,19 @@ Run `e3populatedasm9d48cdc1c39343` used the sealed `2595d31` fixture on revision
 After the rebuild, the native mate inspector could not verify that a type-25 endpoint on `P-1` belonged to its source document. Preparation returned a retained, unverified fixture after 94,121 ms. The run did not reach a verified populated save, public edit, or driven turn. The operator verified the originals, backup, private process identity and four-document scratch inventory before discarding the private assembly edits. The three scratch parts were clean. The slot was empty after retirement.
 
 The archived `evidence\baseline.json` SHA-256 is `1b310a96a2d46fa1b9106db3bea7d6e34b175a21b59abe449128cca88309baef`. The flushed `population-progress.jsonl` SHA-256 is `88e45484f2fc5e4e3cee0a54dcae83c08e76c6657c10c8cdf9d0ca5dd66f3a4f`, and the operator disposition SHA-256 is `20ae69226bd753abfde934de601deacf3e6f856c265842cc5a819d72e0f823b2`.
+
+## SP5 gear mate readback
+
+Binding the component origin through its native source feature allowed run `e3populatedasmb6001e903ba343` at `78e620e` to inspect the five healthy mates on three resolved occurrences. It then refused the gear-ratio check. The refusal did not record the numeric values, so the next run retained the original check and captured them before comparison.
+
+Run `e3populatedasmd64ff9de0eba4d` at `6aef543` recorded the following values on `32.5.0` after the top-only rebuild.
+
+| Observation | Pinion / first endpoint | Wheel / second endpoint |
+| --- | --- | --- |
+| Tooth-count argument to native `AddMate5` | 20 | 60 |
+| Endpoint occurrence and configuration | `P-1`, `Default` | `W-1`, `Default` |
+| Native axis direction | +Z | +Z |
+
+The native feature data reported numerator 60 (IEEE bits `404E000000000000`), denominator 20 (`4034000000000000`), `Reverse=false`, and alignment 2. The two native axes agreed with the requested directions and satisfied Gear Generator's external-mesh direction rule. The four measured content and raw-range boundaries remained equal. The fixture still expected the constructor values in the two feature-data fields and stopped before saving or turning. Gear Generator's pinned driver checks the constructor inputs, the native mesh direction, the actual +30° / −10° motion, and restoration. The native ratio readback alone does not establish that motion.
+
+The diagnostic run's baseline SHA-256 is `56e4b5eb13e7810422d8d9edb5febbfe728995c584f77ded231e4a650714defd`. Its durable population journal SHA-256 is `17c44da76fc80aa1b71385f5b2012f564bcbe9a9f5faf41f255c65a32096d821`. The operator verified and retired both scratch sessions. The disposition SHA-256 values are `8d55e4e3ace8d90f3eacc4edc8331a0beace2bf4c3f8c20eda98479fc6a6c2e7` and `0fd6697d77094a82bd7ff56a0f7005bc8e5684bb77ea78ecd5363f42bbddd79d`, respectively.
