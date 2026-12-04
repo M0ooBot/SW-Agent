@@ -147,7 +147,7 @@ internal static partial class AgentAcceptanceFixture
         RequireActive(part, part);
         newFeature.Feature.Name = StyleSketch;
         RequireActive(part, part);
-        var verifiedSketch = ReadStyleSketch(app, part, reads, RecordSketch);
+        var verifiedSketch = ReadStyleSketch(part, reads, RecordSketch);
         if (verifiedSketch.FeatureId != newFeature.State.Id || verifiedSketch.SegmentId != createdState.Id)
             throw new IOException("The named sketch and spline do not match the exact newly created native identities.");
         RecordSketch("verified-new-sketch", new
@@ -423,7 +423,7 @@ internal static partial class AgentAcceptanceFixture
             reads.Keep(component.GetModelDoc2() as ModelDoc2) is not { } loaded || ui.Identify(loaded) != ui.Identify(part.Model) ||
             part.State.Configuration != occurrence.Configuration)
             throw new IOException("The reopened style fixture does not have the exact clean active assembly and resolved part.");
-        var style = ReadStyleSketch(app, part.Model, reads);
+        var style = ReadStyleSketch(part.Model, reads);
         output.RequireCurrent();
         cancel.ThrowIfCancellationRequested();
         if (!hold.IsHolding)
@@ -498,7 +498,7 @@ internal static partial class AgentAcceptanceFixture
         return native.Select(ReadStyleSegment).ToArray();
     }
 
-    private static StyleSketchState ReadStyleSketch(ISldWorks app, ModelDoc2 part, AssemblyReads reads,
+    private static StyleSketchState ReadStyleSketch(ModelDoc2 part, AssemblyReads reads,
         Action<string, object>? record = null)
     {
         var features = ReadStyleFeatures(part, reads);
@@ -537,7 +537,10 @@ internal static partial class AgentAcceptanceFixture
             data.Dimension != 3 || data.Order != 8 || data.ControlPointsCount != 10 || controls.Length != 30 ||
             data.KnotPointsCount != 18 || knots.Length != 18 || closed || periodic || data.Periodic != 0 ||
             !controls.All(double.IsFinite) || !knots.All(double.IsFinite) || !double.IsFinite(start) || !double.IsFinite(end) ||
-            start >= end || knots.Zip(knots.Skip(1)).Any(pair => pair.First > pair.Second))
+            start >= end || knots.Zip(knots.Skip(1)).Any(pair => pair.First > pair.Second) ||
+            knots.Take(data.Order).Any(knot => knot != start) ||
+            knots.TakeLast(data.Order).Any(knot => knot != end) || knots[data.Order] <= start ||
+            knots[^(data.Order + 1)] >= end)
             throw new IOException("The planar style spline has no readable native control or knot data.");
         var native = new
         {
@@ -545,17 +548,23 @@ internal static partial class AgentAcceptanceFixture
             data.Order, dataPeriodic = data.Periodic, data.ControlPointsCount, data.KnotPointsCount, controls, knots,
         };
         record?.Invoke("native-style-curve", native);
-        var transform = reads.Keep(sketch.ModelToSketchTransform);
-        var math = reads.Keep(app.GetMathUtility() as MathUtility);
-        if (transform is null || math is null)
-            throw new IOException("The style control polygon cannot be compared in the sketch coordinate frame.");
-        double[][] sketchControls = controls.Chunk(3).Select(control =>
+        // SketchSegment.GetCurve evaluates in sketch space. GetBCurveParams5
+        // describes that same curve, and the line's SketchPoint X/Y/Z are also
+        // sketch coordinates. The clamped endpoint evaluations verify the frame
+        // before the raw control vertices are used to validate the polygon.
+        var sketchControls = controls.Chunk(3).ToArray();
+        var evaluatedStart = (curve.Evaluate2(start, 0) as double[])?.Take(3).ToArray();
+        var evaluatedEnd = (curve.Evaluate2(end, 0) as double[])?.Take(3).ToArray();
+        if (record is not null)
         {
-            var point = reads.Keep(math.CreatePoint(control) as MathPoint);
-            var sketchPoint = reads.Keep(point?.MultiplyTransform(transform) as MathPoint);
-            return sketchPoint?.ArrayData as double[] ??
-                throw new IOException("The native style control point does not transform into sketch coordinates.");
-        }).ToArray();
+            var transform = reads.Keep(sketch.ModelToSketchTransform);
+            record("native-style-coordinate-frame", new
+            {
+                sketchControls, evaluatedStart, evaluatedEnd, modelToSketch = transform?.ArrayData,
+            });
+        }
+        if (!StyleControlsMatchCurveEndpoints(sketchControls, evaluatedStart, evaluatedEnd))
+            throw new IOException("The raw controls do not agree with the clamped native curve endpoints in sketch coordinates.");
 
         var edges = new List<StylePolygonEdge>();
         for (int index = 0; index < segments.Length; index++)
@@ -582,6 +591,10 @@ internal static partial class AgentAcceptanceFixture
             Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(ordered))), ordered.Length);
     }
 
+    internal static bool StyleControlsMatchCurveEndpoints(double[][] controls, double[]? start, double[]? end) =>
+        controls.Length >= 2 && start is not null && end is not null &&
+        SameStylePoint(controls[0], start) && SameStylePoint(controls[^1], end);
+
     internal static bool StyleControlPolygonMatches(double[][] controls, StylePolygonEdge[] edges)
     {
         // The SP5 fixture reports native line IDs 0:1 through 8:9. Match the
@@ -595,17 +608,17 @@ internal static partial class AgentAcceptanceFixture
             var matches = edges.Where(edge => edge.Id == expectedId).ToArray();
             var first = controls[index];
             var last = controls[index + 1];
-            if (matches is not [{ Construction: true } edge] || SamePoint(first, last) ||
-                !(SamePoint(edge.Start, first) && SamePoint(edge.End, last) ||
-                  SamePoint(edge.Start, last) && SamePoint(edge.End, first)))
+            if (matches is not [{ Construction: true } edge] || SameStylePoint(first, last) ||
+                !(SameStylePoint(edge.Start, first) && SameStylePoint(edge.End, last) ||
+                  SameStylePoint(edge.Start, last) && SameStylePoint(edge.End, first)))
                 return false;
         }
         return true;
-
-        static bool SamePoint(double[] a, double[] b) => a.Length == 3 && b.Length == 3 &&
-            a.Zip(b).All(pair => double.IsFinite(pair.First) && double.IsFinite(pair.Second) &&
-                Math.Abs(pair.First - pair.Second) <= 1e-10);
     }
+
+    private static bool SameStylePoint(double[] a, double[] b) => a.Length == 3 && b.Length == 3 &&
+        a.Zip(b).All(pair => double.IsFinite(pair.First) && double.IsFinite(pair.Second) &&
+            Math.Abs(pair.First - pair.Second) <= 1e-10);
 
     private static string RequireStyleFixturePath(string instance, string path)
     {

@@ -19,6 +19,17 @@ public sealed class StyleAssemblyControlPolygonTests
     }
 
     [Fact]
+    public void SketchEndpointsRejectControlsTransformedThroughANonidentityFrame()
+    {
+        // Illustrative offset and rotation of the sketch plane in model space.
+        double[][] model = Controls.Select(point => new[] { point[1] + .2, .1, point[0] + .3 }).ToArray();
+        Assert.True(AgentAcceptanceFixture.StyleControlsMatchCurveEndpoints(Controls, Controls[0], Controls[2]));
+        Assert.False(AgentAcceptanceFixture.StyleControlsMatchCurveEndpoints(model, Controls[0], Controls[2]));
+        Assert.False(AgentAcceptanceFixture.StyleControlsMatchCurveEndpoints(Controls, model[0], model[2]));
+        Assert.False(AgentAcceptanceFixture.StyleControlPolygonMatches(model, [First, Second]));
+    }
+
+    [Fact]
     public void RejectsAdditionalCoincidentGeometry()
     {
         var extra = First with { Id = "8:9" };
