@@ -164,6 +164,11 @@ internal sealed partial class SeededAssemblyFixture
             _parentFingerprint = persisted.Fingerprint();
             receipt["occurrences"] = JsonSerializer.SerializeToNode(persisted.Components, JsonSerializerOptions.Web);
             receipt["mates"] = JsonSerializer.SerializeToNode(persisted.Mates, JsonSerializerOptions.Web);
+            receipt["context"] = JsonSerializer.SerializeToNode(new
+            {
+                persisted.Configuration, persisted.Configurations, persisted.Equations, persisted.EquationSettings,
+                persisted.Features, persisted.Properties,
+            }, JsonSerializerOptions.Web);
             receipt["retainedBlank"] = JsonSerializer.SerializeToNode(new { blank.Path, blank.Fingerprint }, JsonSerializerOptions.Web);
             receipt["cleanReopenVerified"] = true;
             progress.Record("verifyReopenedGraph", "verified");
@@ -443,7 +448,7 @@ internal sealed partial class SeededAssemblyFixture
         ["endBits"] = row.EndBits.ToString("X16", System.Globalization.CultureInfo.InvariantCulture),
     };
 
-    private static JsonNode? NativeEndpoint(double value) => double.IsFinite(value) ? JsonValue.Create(value) :
+    private static JsonValue? NativeEndpoint(double value) => double.IsFinite(value) ? JsonValue.Create(value) :
         JsonValue.Create(value.ToString("R", System.Globalization.CultureInfo.InvariantCulture));
 
     private static bool HasObservedRawDrift(JsonObject rows) => rows.Any(row =>

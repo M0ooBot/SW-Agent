@@ -26,6 +26,7 @@ from time import monotonic
 from uuid import uuid4
 
 TOOLS = Path(__file__).resolve().parent
+TURN_EVIDENCE = run_path(str(TOOLS / "seeded-turn-evidence.py"))
 MARKER = "historical-saved-pair-unexpected-user-callback"
 POPULATED_PREPARE = "preparePopulatedSeededAssembly"
 POPULATION_PROGRESS = "population-progress.jsonl"
@@ -519,22 +520,18 @@ def verify_qualified_population(args, current):
     require(prior["passed"] is True and prior_job["ok"] is True and prior_population["verified"] is True and
             prior["revision"] == current["revision"] == args.revision, "The prior native population did not qualify.")
 
-    def geometry(preparation):
-        population = preparation["population"]
-        require(population["cleanReopenVerified"] is True, "The population did not verify after a clean native reopen.")
-        occurrences = sorted((Path(row["path"]).name, row["configuration"], row["suppression"],
-                              row["fixed"], row["transform"]) for row in population["occurrences"])
-        mates = sorted((row["name"], row["nativeType"], row["definition"], row["dimensions"],
-                        sorted((endpoint["component"], endpoint["type"]) for endpoint in row["endpoints"]))
-                       for row in population["mates"])
-        parts = sorted((Path(path).name, part["configuration"], part["exactContentSha256"], part["rawRanges"])
-                       for path, part in population["partMeasurements"]["beforePublicEdit"].items())
-        sources = sorted((source["path"], source["state"]["sha256"], source["state"]["length"])
-                         for source in preparation["originals"])
-        return occurrences, mates, parts, sources
-
-    require(geometry(prior_population) == geometry(current),
-            "Prior native population and current scratch differ in source data, exact gear geometry, transforms or mates.")
+    strict = prior["declaredInputCases"]["populated"]
+    refused, durable = strict["publicEdit"], strict["publicEditDurable"]
+    require(prior["inventoryBefore"]["value"] == [] and prior["inventoryAfter"]["value"] == [] and
+            prior["scratchClosureVerified"] is True and
+            refused["ok"] is False and refused["actDispatched"] is True and
+            refused["requestedWriteCompleted"] is False and refused["route"] == "live-assembly-edit" and
+            refused["stage"] == "acting" and refused["changeId"] == durable["changeId"] and
+            "includes a spline segment whose live geometry cannot be verified" in refused["error"]["message"] and
+            re.fullmatch(r"[a-f0-9]{64}", durable["planHash"]),
+            "The prior populated cohort did not prove strict refusal and native closure.")
+    verify_refusal(lambda name, **args: durable, {}, refused)
+    TURN_EVIDENCE["compare_population"](prior_population, current)
 
 
 def fixture_compute_seconds(action):
@@ -621,12 +618,20 @@ def qualify_seeded(args, report, tool, fixture, verify_staged_generation, verify
                     any(sources[gear].get("verified") is False for gear in (pinion, wheel)), prepared)
             if turn:
                 verify_qualified_population(args, prepared)
+                qualification = sha256(args.qualified_population.read_bytes()).hexdigest().upper()
                 verify_staged_generation("turn")
                 turn_attempted = True
                 measurement = fixture("measurePopulatedSeededTurn")
                 require(measurement.get("verified") is True and
                         measurement.get("turnAndRestorationVerified") is True and
                         measurement.get("diskVerified") is True, measurement)
+                require(measurement.get("receiptPath") == str(root / "seeded-turn.ndjson") and
+                        measurement.get("qualifiedPopulationSha256") == qualification,
+                        "The reported turn journal does not bind the exact scratch lease and prior evidence.")
+                report["turnJournal"] = TURN_EVIDENCE["validate_journal"](
+                    root / "seeded-turn.ndjson", instance=args.instance, revision=args.revision,
+                    pid=args.pid, ticks=args.ticks, qualification=qualification, prepared=prepared,
+                    parent_dirty=measurement["parentDirty"])
                 if measurement.get("preserveLiveForOperator") is True:
                     require(measurement.get("parentDirty") is True and
                             measurement.get("observedRawRangeDrift") is not True, measurement)

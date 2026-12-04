@@ -170,11 +170,12 @@ Require (!($packageItems | Where-Object { $_.Attributes -band [IO.FileAttributes
 foreach ($file in $packageItems | Where-Object { !$_.PSIsContainer }) {
     $sealed += Copy-Sealed $file.FullName (Join-Path $bin ([IO.Path]::GetRelativePath($package, $file.FullName)))
 }
-foreach ($name in 'e3-saved-gear-pair-baseline.py','e3-u2-assembly.py','e2-holdoff-probe.py','saved-pair-desktop-probe.ps1','saved-pair-readiness.ps1') {
+foreach ($name in 'e3-saved-gear-pair-baseline.py','e3-u2-assembly.py','e2-holdoff-probe.py','saved-pair-desktop-probe.ps1','saved-pair-readiness.ps1','seeded-turn-evidence.py') {
     $sealed += Copy-Sealed (Join-Path $PSScriptRoot $name) (Join-Path $tools $name)
 }
 Require (!$SeededTurn -or $ProbeOnly -or ![string]::IsNullOrWhiteSpace($QualifiedPopulationEvidence)) '
     Supply the evidence directory from a passed native populated rehearsal with this exact candidate.'
+. "$tools\saved-pair-readiness.ps1"
 $priorPopulationHash = $null
 if ($SeededTurn -and !$ProbeOnly) {
     $prior = Canonical $QualifiedPopulationEvidence
@@ -187,6 +188,9 @@ if ($SeededTurn -and !$ProbeOnly) {
         $priorLauncher['instance'] -cmatch '\Ae3populatedasm[a-f0-9]{14}\z' -and
         $prior -ceq (Join-Path (Join-Path (Canonical 'C:\SwAgentSpikes') $priorLauncher['instance']) 'evidence')) '
         Prior populated launcher proof did not attest a passed native run with this revision, candidate and original evidence directory.'
+    $priorDesktopName = ($priorLauncher['desktop'] -split '\\')[-1]
+    Require ($priorLauncher['probe']['desktop'] -ceq $priorLauncher['desktop'] -and
+        ![string]::IsNullOrWhiteSpace($priorDesktopName)) 'The prior native desktop proof is inconsistent.'
     $previousRoot = [IO.Path]::GetDirectoryName($prior)
     $previousManifest = @(Get-Content -LiteralPath "$prior\sealed-inputs.json" -Raw | ConvertFrom-Json -AsHashtable)
     Require ($previousManifest.Count -eq $sealed.Count) 'The prior candidate package or runner file inventory differs.'
@@ -205,11 +209,19 @@ if ($SeededTurn -and !$ProbeOnly) {
     }
     $priorPopulation = Copy-Sealed "$prior\baseline.json" "$evidence\qualified-population.json"
     $priorPopulationHash = $priorPopulation.sha256
+    Require ($priorLauncher['baselineSha256'] -ceq $priorPopulationHash -and
+        $priorLauncher['initialEmptyVerified'] -eq $true -and $priorLauncher['probe']['exit'] -eq 0 -and
+        $priorLauncher['processProofBeforeVerified'] -eq $true -and
+        $priorLauncher['processProofAfterVerified'] -eq $true) 'The finalized prior proof does not seal this baseline digest.'
     $baselineProof = Get-Content -LiteralPath $priorPopulation.path -Raw | ConvertFrom-Json -AsHashtable
     Require ($baselineProof['passed'] -eq $true -and $baselineProof['scratchClosureVerified'] -eq $true -and
         $baselineProof['processProofAfterVerified'] -eq $true -and $baselineProof['revision'] -ceq $Revision -and
         $baselineProof['pid'] -eq $priorLauncher['cad']['pid'] -and
-        $baselineProof['processProofAfter']['nativeFrame']['instance'] -ceq $priorLauncher['instance']) '
+        $baselineProof['processProofAfter']['nativeFrame']['instance'] -ceq $priorLauncher['instance'] -and
+        $baselineProof['processProofAfter']['nativeFrame']['cadStartTicks'] -ceq $priorLauncher['cad']['ticks'] -and
+        (Test-SeededRunnerGeneration $baselineProof['processProofBefore'] $priorLauncher $priorDesktopName $priorLauncher['inputBefore'] $priorLauncher['launcherPid']) -and
+        (Test-SeededRunnerGeneration $baselineProof['processProofAfter'] $priorLauncher $priorDesktopName $priorLauncher['inputBefore'] $priorLauncher['launcherPid']) -and
+        (Test-SeededRunnerContinuity $baselineProof['processProofBefore'] $baselineProof['processProofAfter'])) '
         The prior populated runner proof does not bind the completed native launcher generation.'
     $sealed += $priorPopulation
 }
@@ -218,7 +230,6 @@ $cli = & $python -B -W error "$tools\e3-saved-gear-pair-baseline.py" --help 2>&1
 $cliExit = $LASTEXITCODE
 $cli | Set-Content -LiteralPath "$evidence\runner-cli.txt" -Encoding UTF8
 Require ($cliExit -eq 0) 'The staged Python runner CLI did not load.'
-. "$tools\saved-pair-readiness.ps1"
 [Reflection.Assembly]::LoadFrom("$bin\SwAgent.Core.dll") | Out-Null
 Require ([SwAgent.Core.InstanceName]::IsValid($instance)) 'The generated fixture instance is not a valid bridge instance name.'
 [Reflection.Assembly]::LoadFrom("$bin\SwAgent.Win32.dll") | Out-Null
@@ -228,6 +239,9 @@ $desktop = [SwAgent.Win32.Windows.PrivateDesktop]::Create()
 $group = [SwAgent.Core.Processes.KillOnCloseJob]::new()
 $owned = [Collections.Generic.List[Diagnostics.Process]]::new()
 $cad = $null
+$runner = $null
+$bridge = $null
+$retainedTurn = $false
 $knownEmpty = $false
 $scratchOnlyAuthority = $false
 $runnerReport = Join-Path $evidence 'baseline.json'
@@ -235,7 +249,7 @@ $proof = [ordered]@{
     passed=$false; instance=$instance; revision=$Revision; qualifiedPopulationSha256=$priorPopulationHash; seededTurn=$SeededTurn.IsPresent; seededAssembly=$SeededAssembly.IsPresent; populatedAssembly=$PopulatedAssembly.IsPresent; launcherPid=$PID; fileVersion=$av.version; cadImageSha256=(Hash $target)
     pythonSha256=(Hash $python); launcherSha256=(Hash $PSCommandPath); inputBefore=$inputBefore; runnerCliExit=$cliExit
     inputAfter=$null; desktop=$desktop.StartupName; cadSlotEmptyBefore=$true; cadSlotEmptyAfter=$false
-    verifiedTurnRetained=$false; observedRawRangeDrift=$false; ownedProcessesGone=$false; cad=$null; bridge=$null; runner=$null; probe=$null; probeOnly=$ProbeOnly.IsPresent
+    baselineSha256=$null; turnAuthorityRevoked=$false; partialTurnJournal=$null; verifiedTurnRetained=$false; observedRawRangeDrift=$false; ownedProcessesGone=$false; cad=$null; bridge=$null; runner=$null; probe=$null; probeOnly=$ProbeOnly.IsPresent
     bridgeArgv=$null; runnerArgv=$null; runnerExit=$null; runnerFailure=$null
     processProofBeforeVerified=$null; processProofAfterVerified=$null; runnerMayOpenNativeDocuments=$false
     failure=$null; runnerClosureVerified=$null; emptyFinalInventoryVerified=$false; cleanTeardownVerified=$false; uncertainInventory=$false; initialEmptyVerified=$false; preserveForOperator=$false; teardownErrors=@()
@@ -453,12 +467,21 @@ try {
                     (Test-SeededRunnerContinuity $result['processProofBefore'] $result[$phase])) "The runner evidence did not verify $phase."
             }
         }
-        Require ($knownEmpty -and $proof.runnerExit -eq 0 -and $result['passed'] -is [bool] -and
-            $result['passed']) 'The strict baseline and empty final inventory did not verify.'
+        $retainedTurn = $SeededTurn -and !$proof.observedRawRangeDrift -and
+            $result['retainedTurnInventoryVerified'] -eq $true -and
+            $result['turnDisposition'] -ceq 'verified-motion-and-restoration-retained-dirty-parent' -and
+            $result['preserveLiveForOperator'] -eq $true -and $proof.runnerClosureVerified -eq $false
+        if ($SeededTurn) {
+            Require ($result['turnJournal']['verified'] -eq $true -and
+                $result['turnJournal']['sha256'] -ceq (Hash "$case-output\seeded-turn.ndjson")) 'The sealed terminal turn journal did not verify.'
+        }
+        Require (($knownEmpty -or $retainedTurn) -and $proof.runnerExit -eq 0 -and
+            $result['passed'] -is [bool] -and $result['passed']) 'Neither clean closure nor the exact retained turn disposition verified.'
         foreach ($file in $sealed) {
             Require ((Hash $file.path) -ceq $file.sha256) "A sealed executable or runner changed: $($file.path)"
         }
         Require ((Hash $target) -ceq $proof.cadImageSha256 -and (Hash $python) -ceq $proof.pythonSha256) 'A bound executable changed.'
+        $proof.baselineSha256 = Hash $runnerReport
         $proof.verifiedTurnRetained = $retainedTurn
     } else {
         $knownEmpty = $true
@@ -481,13 +504,47 @@ try {
         $proof.uncertainInventory = !$knownEmpty -and $null -ne $cad
         $proof.preserveForOperator = $proof.uncertainInventory -and
             (!$scratchOnlyAuthority -or $proof.observedRawRangeDrift -or $SeededTurn) -and !$cad.HasExited
+        if ($proof.preserveForOperator -and $SeededTurn -and !$proof.verifiedTurnRetained) {
+            try {
+                # Retire the attested automation processes before handing over a retained CAD state.
+                foreach ($process in @($runner,$bridge) | Where-Object { $null -ne $_ }) {
+                    if (!$process.HasExited) {
+                        $process.Kill($true)
+                        Require ($process.WaitForExit(12000)) 'An owned turn automation process did not retire.'
+                    }
+                }
+                $turnPeers = @(Get-CimInstance Win32_Process | Where-Object {
+                    $_.ExecutablePath -like "$bin\*" -or $_.CommandLine -like "*$tools\e3-saved-gear-pair-baseline.py*"
+                })
+                Require ($turnPeers.Count -eq 0) 'The turn automation authority could not be verified retired.'
+                $proof.turnAuthorityRevoked = $true
+            } catch {
+                $proof.teardownErrors += $_.Exception.Message
+                $proof.failure = 'Could not safely hand over retained CAD while turn automation might still be active.'
+            }
+        }
+        if ($proof.turnAuthorityRevoked) {
+            try {
+                    $partialPath = "$case-output\seeded-turn.ndjson"
+                    if (Test-Path -LiteralPath $partialPath -PathType Leaf) {
+                        $partial = & $python -B "$tools\seeded-turn-evidence.py" $partialPath $instance $Revision $proof.cad.pid $proof.cad.ticks $priorPopulationHash "$case-output\Populated.sldasm"
+                        if ($LASTEXITCODE -eq 0) {
+                            $proof.partialTurnJournal = $partial | ConvertFrom-Json -AsHashtable
+                        }
+                    }
+            } catch {
+                $proof.teardownErrors += "Partial turn journal could not be summarized: $($_.Exception.Message)"
+            }
+        }
         if ($proof.preserveForOperator) {
             try {
                 Write-Proof
             } catch {
                 $proof.teardownErrors += $_.Exception.Message
             }
-            if ($SeededTurn) {
+            if ($SeededTurn -and !$proof.verifiedTurnRetained -and !$proof.turnAuthorityRevoked) {
+                Write-Warning 'The private CAD remains live, but turn automation retirement is unverified. Keep the launcher open and do not interact with CAD until the owning operator confirms automation retirement.'
+            } elseif ($SeededTurn) {
                 Write-Warning "Seeded turn diagnostics retained the private CAD. Review baseline.json and the seeded-turn.ndjson receipt in the scratch output."
             } elseif ($proof.observedRawRangeDrift) {
                 Write-Warning 'Native raw range drift was observed. The private CAD remains live for operator review of baseline.json and the retained scratch files.'

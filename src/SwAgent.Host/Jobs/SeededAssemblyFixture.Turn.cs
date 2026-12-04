@@ -109,7 +109,12 @@ internal sealed partial class SeededAssemblyFixture
                 throw new IOException("A previous turn receipt exists.");
             journal = new FileStream(receiptPath, FileMode.CreateNew, FileAccess.Write, FileShare.Read);
             _turnStarted = true;
-            Log("opened", new { _revision, instance = _authority.Instance, parent = parent.Path });
+            Log("opened", new
+            {
+                revision = _revision, instance = _authority.Instance, parent = parent.Path,
+                qualifiedPopulationSha256 = qualification, cadPid = _authority.Generation.Pid,
+                cadStartTicks = _authority.Generation.Started.UtcTicks.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            });
             foreach (var copy in _copies)
                 RequireUnchanged(app, copy, cancel);
             var backupDirectory = output.CreateChild("turn-backup");
@@ -146,6 +151,8 @@ internal sealed partial class SeededAssemblyFixture
             var layout = Gear(baseline, "Layout.sldprt");
             var fixedPlane = Plane(layout, "Right Plane");
             var movingPlane = Plane(pinion, "Top Plane");
+            string? driveDimensionName = null;
+            bool? driveFlipDimension = null;
             var pinionAxis = Axis(pinion, "Gear Axis");
             var wheelAxis = Axis(wheel, "Gear Axis");
             var layoutPinionAxis = Axis(layout, "S1 Axis");
@@ -188,9 +195,11 @@ internal sealed partial class SeededAssemblyFixture
                 RequireActive();
                 model.ClearSelection2(true);
                 RequireActive();
-                if (!fixedPlane.Context.Select2(false, 1) || !movingPlane.Context.Select2(true, 1) ||
+                var fixedCurrent = RebindPlane(layout, "Right Plane", fixedPlane);
+                var movingCurrent = RebindPlane(pinion, "Top Plane", movingPlane);
+                if (!fixedCurrent.Context.Select2(false, 1) || !movingCurrent.Context.Select2(true, 1) ||
                     selection.GetSelectedObjectCount2(-1) != 2 || selection.GetSelectedObjectCount2(1) != 2 ||
-                    !MatchesSelection(1, fixedPlane) || !MatchesSelection(2, movingPlane))
+                    !MatchesSelection(1, fixedCurrent) || !MatchesSelection(2, movingCurrent))
                     throw new IOException("The exact temporary drive plane selections could not be verified.");
                 RequireActive();
                 var mate = reads.Keep(assembly.AddMate5((int)swMateType_e.swMateANGLE,
@@ -246,12 +255,38 @@ internal sealed partial class SeededAssemblyFixture
             Persist();
 
             // Run last so the recursive rebuild's child save-flag effect cannot be mistaken for a drive effect.
-            Rebuild("fullDepthRebuild", () => model.ForceRebuild3(false));
-            RequireGraph(HealthyGraph("fullDepthRebuild"), 0, 0);
+            Native("fullDepthRebuild", () =>
+            {
+                if (!model.ForceRebuild3(false))
+                    throw new IOException("SolidWorks did not verify the recursive fixture rebuild.");
+            }, requireCleanParts: false);
+            var recursiveGraph = HealthyGraph("fullDepthRebuild");
+            RequireGraph(recursiveGraph, 0, 0);
+            if (recursiveGraph.Components.Any(occurrence => occurrence.DocumentDirty != false))
+                throw new IOException("Recursive rebuild left protected children dirty. The exact private state was retained.");
+            Observe("fullDepthFinal");
             var findings = _observer!.Verify(cancel).Concat(_publishedObserver!.Verify(cancel)).ToArray();
             if (findings.Length != 0)
                 throw new IOException("The turn write observation found changes: " + JsonSerializer.Serialize(findings, JsonSerializerOptions.Web));
             RequireActive();
+            var nativeInventory = _copies.Select(copy =>
+            {
+                var document = reads.Keep(app.GetOpenDocumentByName(copy.Path) as ModelDoc2);
+                if (document is null || _ui.Identify(document) != copy.Live!.Document)
+                    throw new IOException("The final native inventory did not bind the same scratch document.");
+                var config = reads.Keep(document.GetActiveConfiguration() as Configuration);
+                if (config is null || config.Name != copy.Live.Configuration || document.Visible != copy.Live.Visible ||
+                    document.IsOpenedReadOnly() != copy.Live.ReadOnly || (copy != parent && document.GetSaveFlag()))
+                    throw new IOException("The final native inventory differs from the exact restored scratch family.");
+                return new
+                {
+                    copy.Path, copy.Live.Document, configuration = config.Name,
+                    visible = document.Visible, readOnly = document.IsOpenedReadOnly(), dirty = document.GetSaveFlag(),
+                    active = _ui.Active(app) == copy.Live.Document,
+                };
+            }).ToArray();
+            RequireActive();
+            Log("finalNativeInventory", nativeInventory);
             var parentDirty = model.GetSaveFlag();
             if (!parentDirty)
             {
@@ -263,6 +298,8 @@ internal sealed partial class SeededAssemblyFixture
             receipt["parentDirty"] = parentDirty;
             receipt["preserveLiveForOperator"] = parentDirty;
             Persist();
+            Log("terminal", new { disposition = parentDirty ? "restored-dirty-parent" : "restored-clean-parent",
+                qualifiedPopulationSha256 = qualification, parentDirty, nativeInventoryCount = nativeInventory.Length });
             _turnVerified = !parentDirty;
 
             void SetAngle(string boundary, double priorAngle, double angle, double priorPinion, double priorWheel) => Native(boundary, () =>
@@ -336,6 +373,11 @@ internal sealed partial class SeededAssemblyFixture
                     graph.Configuration != baseline.Configuration || graph.Configurations is not [var active] ||
                     active != baseline.Configuration)
                     throw new IOException("The temporary mate identity, alignment or exact configuration changed.");
+                var fixedCurrent = RebindPlane(layout, "Right Plane", fixedPlane);
+                var movingCurrent = RebindPlane(pinion, "Top Plane", movingPlane);
+                if (!actual.Endpoints.Any(endpoint => OnPlane(endpoint, layout, fixedCurrent)) ||
+                    !actual.Endpoints.Any(endpoint => OnPlane(endpoint, pinion, movingCurrent)))
+                    throw new IOException("The native drive endpoint references no longer resolve to the exact datum planes.");
                 var feature = DriveFeature(actual);
                 var definition = reads.Keep(feature.GetDefinition() as AngleMateFeatureData);
                 var display = reads.Keep(feature.GetFirstDisplayDimension() as DisplayDimension);
@@ -343,8 +385,31 @@ internal sealed partial class SeededAssemblyFixture
                 if (definition is null || definition.IsAdvancedMate || reads.Keep(definition.ReferenceEntity) is not null ||
                     !Near(definition.Angle, angle) || dimension is null || !Near(dimension.SystemValue, angle))
                     throw new IOException("The native temporary mate definition or driving dimension differs from its attested angle.");
+                var dimensionName = dimension.FullName;
+                if (string.IsNullOrWhiteSpace(dimensionName) ||
+                    (driveDimensionName is not null && driveDimensionName != dimensionName) ||
+                    (driveFlipDimension is not null && driveFlipDimension != definition.FlipDimension))
+                    throw new IOException("The exact native drive dimension or flip orientation changed.");
+                driveDimensionName = dimensionName;
+                driveFlipDimension = definition.FlipDimension;
+                Log("drive", new
+                {
+                    boundary = stage, actual.Identity, dimension = dimensionName, actual.Endpoints, graph.Configuration,
+                    actual.Alignment, flipDimension = definition.FlipDimension, dimensionValue = dimension.SystemValue,
+                });
                 return (feature, dimension);
             }
+
+            TurnPlane RebindPlane(AssemblyOccurrence occurrence, string name, TurnPlane expected)
+            {
+                var actual = Plane(occurrence, name);
+                if (actual.Portable != expected.Portable || (actual.Normal - expected.Normal).Length > TurnTolerance ||
+                    !AgentAssemblySnapshot.SameIdentity(extension, AgentAssemblySnapshot.Token(extension, actual.Context),
+                        AgentAssemblySnapshot.Token(extension, expected.Context)))
+                    throw new IOException("A temporary drive datum plane changed identity or orientation.");
+                return actual;
+            }
+
             bool MatchesSelection(int index, TurnPlane endpoint)
             {
                 var selectedObject = reads.Keep(selection.GetSelectedObject6(index, 1));
@@ -423,7 +488,10 @@ internal sealed partial class SeededAssemblyFixture
             receipt["failedStage"] = stage;
             receipt["error"] = error.Message;
             if (_turnStarted)
+            {
                 Persist();
+                Log("terminal", new { disposition = "retained-unverified", failedStage = stage, error = error.Message });
+            }
         }
         finally
         {
