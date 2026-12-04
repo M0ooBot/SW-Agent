@@ -1,0 +1,172 @@
+# SPEC/10 saved assembly qualification
+
+## Historical external 20/40 pair on 2024 SP5
+
+The first isolated attempt returned `query_failed` with Win32 access denied. A fresh attempt reached the native open of the disposable scratch assembly on revision `32.5.0`. SolidWorks returned error 0 and warning 32 (`NeedsRegen`), which failed the preparation check before the public assembly edit. The launcher's before/after source fingerprints matched. Its initial public inventory was empty. The runner recorded no post-failure public inventory, and the launcher marked that inventory uncertain. The launcher separately verified that the owned processes exited and the CAD slot was empty. Evidence under `C:\SwAgentSpikes\e3savedpairdde7a570de864b\evidence` includes `launcher.json` and `baseline.json` (SHA-256 `a2d7b1c39e6b579c2f8d4d4ed9fb4b9e7353af33478111a7d6e2de0641b71d85`). The access-denied receipt is under `C:\SwAgentSpikes\e3savedpairb7307cc3028b43\evidence`.
+
+The closed-only diagnostic at `dcc2de5` examined both the originals and their disposable scratch family. The direct and transitive dependency results agreed within each mode.
+
+| Closed file | Stored references | References with search enabled |
+| --- | --- | --- |
+| Source assembly | Both source parts | Both source parts |
+| As-copied scratch assembly | Both source parts | Both scratch parts |
+| Both source parts and both scratch parts | Empty | Empty |
+
+The diagnostic stopped on the scratch assembly's stored paths. Its receipt recorded `nativeOpenAttempted: false` and empty public inventories before and after. The launcher's source fingerprints matched. Evidence is `C:\SwAgentSpikes\e3savedpairf21357d612c24f\evidence\baseline.json` (SHA-256 `c81a37b472efdf154f7383f9614fcbf3f5d2e8d1edb61601cb190261eac20692`). These attempts leave the strict public edit and rebuild/turn spline drift unmeasured.
+
+## Retained U1 empty assemblies
+
+The [U1 X3.1 fixture](10-extension-integration.md#assembly-editing-and-first-saves) threw before its snippet inserted any component. Its public cleanup retained a checked native copy of clean, untitled `Assem3` in `Default`. Both declared parts were closed as unchanged and unreferenced. The native reopen matched the feature, equation and active occurrence evidence. Both copies had the same live content digest, `eb9920543c1e4a10d7197449d5f9e2cbf7db6b9521227b8f30108e950799fba9`. The receipts establish the empty source and matching reopened copy. They do not include a standalone stored and searched dependency inventory.
+
+| Revision | Originating change | Cleanup change | Native copy SHA-256 |
+| --- | --- | --- | --- |
+| 2024 SP5 (`32.5.0`) | `c_01M8YHK4E7172T7PW4JP1F700Y` | `c_01M8YHKN8HBY6RHGX3TC4J5JVX` | `63615e2030dffaa6f800f41998e32f8d002529bff804af1235d7fc2d22b6584a` |
+| 2026 SP0 (`34.0.0`) | `c_01M8V6EXPMFEN36KJ9XK3Q9HEE` | `c_01M8V6FE9CCGCDA6GBFN7FZZN4` | `36fe85f17792ba0895010d67966daaadc366ef10fe09b9dccef308f0e6505f52` |
+
+The `failureWithoutInsertionCleanup.checkpoint.copyPath` field gives the exact native path in each receipt. Both paths still existed at inspection. They remain recovery artifacts. The public live edit guard requires a visible, writable assembly and blocks targets inside its private data root. An archived copy also lacks the originating-document identity required by the Debug U2 population action.
+
+- 2024 SP5 receipt `C:\SwAgentBuild\spec10-2024\x3\create-8d6546a1df07\assembly-create\assembly-create.json`, SHA-256 `7619fca68fa0ee32729d214404f466b9baff35109db4a4c9a2ec2d0f2ca1fb15`.
+- 2026 SP0 receipt `C:\SwAgentBuild\spec10-u1-evidence\x3-private-harness\create-7f883553af6f\assembly-create\assembly-create.json`, SHA-256 `23e3652bcf4a6fb155f01bf5066b6f430356be6328b19f73ebd7f9f3701a2526`.
+
+## Saved 20/60 fixture parts
+
+The independent [U2 measurement driver](10-gear-spline-measurements.md) used the pinned Gear Generator `8a2558d` Session A fixture definition to build a layout and two printed module 1.5 spur gears with 20 and 60 teeth. These runs used public first save for the layout and diagnostic non-copy saves for the gears. Both gear saves preserved Exact live content and identity-bound native parameter ranges. Each run independently reported three clean, healthy saved parts. The 25-tooth spur and helical save-set fixture was a separate case, and the [original Session A baseline](10-session-a-baseline.md) stopped before either gear could be saved.
+
+| Revision | Folder under `C:\SwAgentSpikes` | File | Native SHA-256 |
+| --- | --- | --- | --- |
+| 2024 SP5 | `e3saveset0984c795bcbb4e-output` | `Layout.sldprt` | `bcc5c4ab83f7c4af5e85c6cf14aaca8ac9dcc4afd2a87ccca83f9875a0ca281d` |
+| 2024 SP5 | Same | `P.sldprt` | `0e20866a0e1d941c28bbd7506d71e2d08aa02b32708716f5c02b007e4e685b0f` |
+| 2024 SP5 | Same | `W.sldprt` | `b8f096b7b53ad999c64112943d457efece86d226517c04ba9ae00e646db1ea2c` |
+| 2026 SP0 | `e3saveset1c48444cab9442-output` | `Layout.sldprt` | `04f92507d8c1703b05c9dba1625579b48f11ea14f1a001092e18ae3e1e43fe24` |
+| 2026 SP0 | Same | `P.sldprt` | `78be9db59c59c049961d416839df13cc5619e4b67fa1fea67f2fee46bf0d9e08` |
+| 2026 SP0 | Same | `W.sldprt` | `9920002b25d1c1d6270cf139189a00198e58d89a19172a6728ec85f808490262` |
+
+Each run's `save-proofs` directory under `C:\SwAgentBuild\spec10-u2-baseline` holds `save-set-owner-receipt.json` for Layout, `P-noncopy.json` and `W-noncopy.json` for the gears, and `summary.json` for the final readback.
+
+| Run | Public Layout save | Summary SHA-256 |
+| --- | --- | --- |
+| `e3saveset0984c795bcbb4e` | `c_01M8ZR5A61XT49RYCYF0FDQYTG` | `d3fec175410270e29738d9a4ee5834ae94e98d3483fb4cfd52bb23a6b8ece25d` |
+| `e3saveset1c48444cab9442` | `c_01M8ZSC6THZ501D8XBSDRGG6PG` | `8ef8b616f4a26e473eecb34d233f94b8535b07c224a98356913287f697d79a87` |
+
+The SP0 `e3saveset05cf8ab734f842\seed-file-identities.json` additionally recorded matching before/after hashes for all three inputs during the subsequent blank-creation attempt. The part receipts do not include separate stored and searched dependency inventories for the three-file sets.
+
+## First seeded 20/60 staging on 2024 SP5
+
+Run `e3seededassemblyea547bf6a99c43` staged the saved empty assembly and all three standalone parts. The worker verified the closed dependency checks, native opens and four-file scratch identity. The harness stopped at its post-stage process continuity assertion before submitting a public assembly edit. The subsequent guarded close completed and the public inventory was empty. The before, staged and final public status agreed on the SolidWorks instance and worker generation. The operator separately confirmed matching CAD, bridge and worker process identities and then retired the cohort.
+
+The runner saved its first window sample but discarded the process samples that failed comparison. The later operator sample came from the input desktop and reported HWND 0. That sample cannot establish which window the private runner saw after staging. The evidence remains a successful staging and closure. The strict public refusal and populated-assembly rebuild and drive checks remain pending.
+
+Evidence under C:\SwAgentSpikes\e3seededassemblyea547bf6a99c43\evidence includes baseline.json (SHA-256 f040596191c22feab93974a1ab47b7266296c2ea5f800b89925e0790620e4755).
+
+## Seeded declared-input refusal on 2024 SP5
+
+Run `e3seededassemblyd6a4d5cd72f149` verified the native interaction frame and submitted the combined public edit on the saved empty assembly with Layout, P and W declared. Change `c_01M90APQTWK1FPW649VHRVKKTQ` returned `preflight_failed` at `backup` with the `Tooth Space Sketch` diagnostic. The worker preflight succeeded. The act worker refused at the protected-input gate, before marking act dispatch or running the callback. The direct reply and the independently polled durable reply agree on the plan hash, exact scope, and two queue jobs.
+
+The harness expected the historical populated-assembly refusal stage and stopped before the individual gear calls. The scratch closure and final public inventory verified. The launcher marked the inventory uncertain because its Windows process records lacked executable paths. An independent operator check verified empty inventory and retired the private cohort. The combined attempt used an empty assembly. A populated assembly and its rebuild and driven turn still require separate evidence.
+
+The archived baseline.json SHA-256 is 513cc17a191384c032d5119972315028f8f2115b4589e1e3919c592dba486ff3. The independent operator-empty-inventory.json SHA-256 is b0cc9d1d3c07b008c54d5b4f8147c88b69b7c9369b132777a851bed7f32b8c3c.
+
+## Declared saved gear inputs on both revisions
+
+At fixture commit `80ac15d`, both revisions ran three public `assembly.edit` requests against a disposable copy of the U1 empty assembly. The combined request declared the layout, pinion and wheel. The individual requests each declared one gear. In all six cases the immediate and durable receipts agreed on `backup`, `preflight_failed`, `actDispatched: false` and `requestedWriteCompleted: false`. The protected-input read named the spline in `Tooth Space Sketch`. Both workers confirmed guarded scratch closure and their final public inventories were empty.
+
+| Revision | Combined change | Pinion change | Wheel change |
+| --- | --- | --- | --- |
+| 2024 SP5 | `c_01M90CS51WRMEMBV9EMAYH687N` | `c_01M90CSY4RTXSFY3B3TQK2T61S` | `c_01M90CTJVGC1PPSBH29302S0NP` |
+| 2026 SP0 | `c_01M90CZPQFRJ5XF3QGECWYEHWB` | `c_01M90D07YP413V01TFFC5D7M66` | `c_01M90D0QG1C8179KSFZV74BSRE` |
+
+The archives below are under `C:\SwAgentSpikes`. Digests are for `evidence\baseline.json`.
+
+| Revision | Run | SHA-256 |
+| --- | --- | --- |
+| 32.5.0 | `e3seededassembly34a5374859974a` | `8d69187e510673ca156d6349f0ac7e120ec064efeecb2a9ffaaca0710aa5bfa4` |
+| 34.0.0 | `e3seededassemblyc43870602d4d42` | `9767469d76bc0b435b144ec019c71e7436df9a9f48736cfef0b2e05211b4048d` |
+
+## Populated assembly setup on 2024 SP5
+
+At fixture commit `4743cd0`, Debug preparation job `j_01M90D3461W40YT95JC0FKM0MH` reached its 90-second deadline after 90,303 ms. The worker stopped before returning a range report or submitting a public edit. The replacement worker reported `not-staged`. The subsequent public inventory listed three clean scratch parts and one dirty scratch assembly, `U2Drive.sldasm`. This inventory contradicts the runner's `scratchClosureVerified: true` flag. The operator retained the private session. The on-disk assembly backup predates population. The receipt establishes neither closure nor a result for the rebuild or driven-turn range checks.
+
+Run `e3populatedasmaeb62cc616374e` has baseline SHA-256 `bc974eebdab388f4cc148750a7919e75c706ad4144b5fa31b91bfb5133628692` and launcher SHA-256 `c8f91cdf22c90513e06d77881419c76b5cfdd6e87494910af5abd96e527c81a9`.
+
+The operator later confirmed that only the disposable assembly had unsaved edits and that all four original inputs and the pre-test backup matched their pins. With permission to discard the scratch edits, the operator retired the private CAD instance and verified that its processes had exited and the slot was empty. The disposition receipt `evidence\operator-authorized-discard.json` has SHA-256 `2766b1bcf9e9181d7acca68dc975e70fc52e5262fa148700f0628b1e693c8d24`.
+
+## SP5 top-only rebuild before native mate inspection
+
+Run `e3populatedasm9d48cdc1c39343` used the sealed `2595d31` fixture on revision `32.5.0`. It captured the layout and both gears at four boundaries: before placement, after placement, immediately before the top-only assembly rebuild, and after it. The Exact content digest and all eight identity-keyed raw range records for each gear matched at every boundary, including both endpoint bit patterns. The layout had zero raw curve records throughout.
+
+| Protected part | Exact content SHA-256 at all four boundaries |
+| --- | --- |
+| `P.sldprt` | `285248d5513ad69facf122fd49c92f50451a6318e3132ef2055f766872e20b3e` |
+| `W.sldprt` | `df8345eb98a160775239aee3cdee0b1840a8683f8735679b1ebf8f42f91eeb05` |
+
+After the rebuild, the native mate inspector could not verify that a type-25 endpoint on `P-1` belonged to its source document. Preparation returned a retained, unverified fixture after 94,121 ms. The run did not reach a verified populated save, public edit, or driven turn. The operator verified the originals, backup, private process identity and four-document scratch inventory before discarding the private assembly edits. The three scratch parts were clean. The slot was empty after retirement.
+
+The archived `evidence\baseline.json` SHA-256 is `1b310a96a2d46fa1b9106db3bea7d6e34b175a21b59abe449128cca88309baef`. The flushed `population-progress.jsonl` SHA-256 is `88e45484f2fc5e4e3cee0a54dcae83c08e76c6657c10c8cdf9d0ca5dd66f3a4f`, and the operator disposition SHA-256 is `20ae69226bd753abfde934de601deacf3e6f856c265842cc5a819d72e0f823b2`.
+
+## SP5 gear mate readback
+
+Binding the component origin through its native source feature allowed run `e3populatedasmb6001e903ba343` at `78e620e` to inspect the five healthy mates on three resolved occurrences. It then refused the gear-ratio check. The refusal did not record the numeric values, so the next run retained the original check and captured them before comparison.
+
+Run `e3populatedasmd64ff9de0eba4d` at `6aef543` recorded the following values on `32.5.0` after the top-only rebuild.
+
+| Observation | Pinion / first endpoint | Wheel / second endpoint |
+| --- | --- | --- |
+| Tooth-count argument to native `AddMate5` | 20 | 60 |
+| Endpoint occurrence and configuration | `P-1`, `Default` | `W-1`, `Default` |
+| Native axis direction | +Z | +Z |
+
+The native feature data reported numerator 60 (IEEE bits `404E000000000000`), denominator 20 (`4034000000000000`), `Reverse=false`, and alignment 2. The two native axes agreed with the requested directions and satisfied Gear Generator's external-mesh direction rule. The four measured content and raw-range boundaries remained equal. The fixture still expected the constructor values in the two feature-data fields and stopped before saving or turning. Gear Generator's pinned driver checks the constructor inputs, the native mesh direction, the actual +30° / −10° motion, and restoration. The native ratio readback alone does not establish that motion.
+
+The diagnostic run's baseline SHA-256 is `56e4b5eb13e7810422d8d9edb5febbfe728995c584f77ded231e4a650714defd`. Its durable population journal SHA-256 is `17c44da76fc80aa1b71385f5b2012f564bcbe9a9f5faf41f255c65a32096d821`. The operator verified and retired both scratch sessions. The disposition SHA-256 values are `8d55e4e3ace8d90f3eacc4edc8331a0beace2bf4c3f8c20eda98479fc6a6c2e7` and `0fd6697d77094a82bd7ff56a0f7005bc8e5684bb77ea78ecd5363f42bbddd79d`, respectively.
+
+## Point-to-plane distance mate readback across native save
+
+On SP0, run `e3populatedasmf1506647a8464b` independently reproduced the 20/60 constructor inputs, stored 60/20 feature-data fields, ordered P/W axes, and external mesh direction seen on SP5. Its journal SHA-256 is `0144f5cac528edfceb88f03e5302d79b0b4b29015369dbc993cdb95b984a4713`.
+
+The `bec4f3b` runs captured the complete assembly graph before and after the native save and retained the failing comparison. Each gear kept its Exact content and all eight raw curve records on both revisions. The two point-to-plane distance mates kept their 0.005 m dimensions, flip flags, endpoint order and portable identities. All three occurrences kept identical transform bits. The native mate alignment and the feature-data alignment getters returned the following values.
+
+| SolidWorks revision | Mate | IMate2.Alignment before / after | IDistanceMateFeatureData.MateAlignment before / after |
+| --- | --- | --- | --- |
+| 32.5.0 | Distance1 | 2 / 2 | 0 / 262888 |
+| 32.5.0 | Distance2 | 2 / 2 | 2 / 0 |
+| 34.0.0 | Distance1 | 2 / 2 | 6553699 / -291133667 |
+| 34.0.0 | Distance2 | 2 / 2 | -291133667 / -291133667 |
+
+The stored values outside the alignment enum made the feature-data getter unsuitable as a comparison witness for these mates. The exact graph comparison refused on both revisions. A separate SP5 macro database entry also recorded an out-of-enum feature-data value alongside a valid native mate alignment. [Native mate API](https://help.solidworks.com/2023/english/api/sldworksapi/SolidWorks.Interop.sldworks~SolidWorks.Interop.sldworks.IMate2~Alignment.html) · [Macro database observation](https://github.com/M0ooBot/SW-Macro-Database/blob/2310638/entries/assemblies/06-read-every-mate.md)
+
+The full-graph archives are `C:\SwAgentSpikes\e3populatedasm6fee223b51e245\evidence` on SP5 and `C:\SwAgentSpikes\e3populatedasmc3017975e2d64a\evidence` on SP0. Each contains the two graphs and the comparison result in `population-progress.jsonl`. The journal SHA-256 values are `f7badbf3bf2d855b73e5ab2359d1cda40b99a3d6020d49ba5db6aac99113240e` and `70324ff6482c41d2ab8c75b3189a6fd1170e56d6db8c5af9fc166b3b59639a8f`, respectively. Neither run proceeded to a drive.
+
+## Native save and reopen on both revisions
+
+On each revision at `bc8a510`, the protected gear geometry remained unchanged across eight samples: before placement, after placement, before and after top-only rebuild, after save, while the parent was closed, after reopen, and immediately before the intended public edit. Each gear retained its Exact content digest and eight identity-keyed raw interval records at every sample. Both strict graph comparisons verified three resolved occurrences and five mates, including the point-to-plane distance mates. The stored and searched dependency checks completed, and the native reopen returned zero errors and zero warnings.
+
+| Revision | Run under `C:\SwAgentSpikes` | Baseline SHA-256 | Population journal SHA-256 |
+| --- | --- | --- | --- |
+| 32.5.0 | `e3populatedasma2a025f3115848` | `3b67154c60b29c682a1999234a099376bce1c1f95be16d2f678d914a3f327376` | `b3579a9ada96c2c603040008d6da38389edf2efb47d6080775894e00a101f3f1` |
+| 34.0.0 | `e3populatedasma87e612d693241` | `a839f0ba4c1541a1c4e9fb7cf1df34b28965d17af94fd66d47295e596c1e5c7b` | `91fcfebb49bdb8af75762ae0366083ee50cfe957878fc839c8a12132e9924253` |
+
+In both runs the fixture's final write observation reported an oplock break on the newly published scratch `Populated.sldasm`. The observation had been armed before the fixture closed and reopened that assembly writable. The records establish a break somewhere in that interval and do not identify the specific handle or operation responsible. Preparation stopped before the public edit. The eight matching gear observations and the clean reopen are independent evidence. Neither run supplies a driven-turn result. Each operator retirement receipt confirms a clean private inventory and an empty slot after retirement.
+
+
+## SP5 populated assembly refusal after verified reopen
+
+Run `e3populatedasm1bc1862bd79347` used the sealed `43bd68f38061b5776e10daa05dd9765d152df907` Windows candidate on revision `32.5.0`. The fixture saved the populated scratch assembly and reopened it writable with zero errors and warnings. The reopened graph verified three resolved occurrences and five mates. Both the stored and searched dependency inventories matched the exact private Layout, pinion and wheel paths. The parent file kept SHA-256 `fdb654f2699ce22a4b2ef4b8ae9de835783964e0776dc5b5e13e8138927db58e` through the final pre-edit observation.
+
+The durable observation journal recorded the read-handle observer before the native reopen, its sealed transfer under the original scratch observation, and the restored read-handle coverage after reopen. The last pre-edit entry confirmed both observation sources with empty finding lists. Native preparation returned verified. Its worker ran for 188,397 ms and the journal recorded 294 entries.
+
+The two gears retained their Exact content digests and all eight identity-keyed raw interval records at each of eight boundaries. The checks ran before and after placement, before and after the top-only rebuild, after save, after closing the parent, after reopen, and immediately before the public edit. Each gear preserved both endpoint bit patterns for every equation and native interval. Layout retained its Exact content digest and had no curve records.
+
+The public request targeted only the physically populated scratch `Populated.sldasm`, with no declared extra files. Change `c_01M91CXM05NYVMW6VG3TESK6E8` reported `preflight_failed` at `backup` for the unverified spline in `Tooth Space Sketch`. The preflight worker succeeded. The worker handling the act transaction refused before dispatching the edit callback. The public receipt records `actDispatched: false` and `requestedWriteCompleted: false`, with no callback result or retained checkpoint. The plan hash is `f41416d6f212359df6939d8edac215082116b7881076579b9eb259a957f8d935`.
+
+The populated runner expected an older `acting` and `query_failed` outcome with act dispatch. Its assertion stopped before the `sw_change` poll. The direct public reply remains in `baseline.json`. The separately archived original on-disk change ledger matches the public reply on plan, route, backup stage, error, no dispatch, no requested write, and both job IDs. The guarded closure verified, the final live inventory was empty, and the launcher verified private teardown with the input desktop preserved. The overall runner exited 1. This archive records the populated public refusal and does not qualify a driven turn or supply a passing run credential.
+
+Evidence is under `C:\SwAgentSpikes\e3populatedasm1bc1862bd79347\evidence`.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Native preparation and direct public receipt in `baseline.json` | `35c2e32eb23cdebac060f8105dad13e02566b3364256034a230294c8770a249c` |
+| `population-progress.jsonl` | `17f7769fb2a0458291f7104e6216be99bcffb14596b6028d0e36d5e9e3008c9b` |
+| Original durable change record in `operator-public-refusal-ledger.json` | `53a7b2ef89e1917e027ca84f3a3e2d69f9a658608b55dc88292606eca5722606` |
+| `launcher.json` | `fa4ce829142e88aefceffa73bdb5d30554b0f990a567a919c8ece6f6708fd56e` |
+| Frozen runner `e3-saved-gear-pair-baseline.py` | `89cebd72e5f2cd2738f73e896dda8bf9d79e1b2ca3f6862b7100fc131ae02cbb` |
+| Candidate seal `candidate-sha256.json` | `82584101b8991c963a44dee236db68764bf718ebdb71b1d34d2b21f66de12161` |

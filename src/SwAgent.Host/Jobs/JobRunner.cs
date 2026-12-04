@@ -54,6 +54,10 @@ internal sealed record JobRunnerServices(
     public QueryCache? Queries { get; init; }
 
     internal SlotId Slot { get; init; } = SlotId.User;
+#if DEBUG
+    internal Func<InstanceSelection>? SavedPairSelection { get; init; }
+    internal int? SavedPairPinnedPid { get; init; }
+#endif
     internal string? AgentWriteGeneration { get; init; }
     internal string? WorkerGeneration { get; init; }
 
@@ -1298,6 +1302,43 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                     !fixtureArgs.TryGetProperty("action", out var fixtureAction) || fixtureAction.ValueKind != JsonValueKind.String)
                     return Outcome.Failed(new JobError(ErrorCode.InvalidArgument,
                         "Phase E fixture work requires an args object with a string action."), clock.ElapsedMilliseconds);
+                var action = fixtureAction.GetString()!;
+                var seeded = action is SeededAssemblyFixture.PrepareAction or SeededAssemblyFixture.CloseAction or
+                    SeededAssemblyFixture.ObserveFrameAction;
+                if (seeded || action is SavedGearPairFixture.PrepareAction or SavedGearPairFixture.CloseAction)
+                {
+                    var app = (ISldWorks)instance.App;
+                    var authority = seeded ? SeededAssemblyFixture.RequireAuthority(app, fixtureInstance, fixtureArgs) : null;
+                    var generation = authority?.Generation ?? SavedGearPairFixture.RequireGeneration(app, fixtureInstance, fixtureArgs);
+                    try
+                    {
+                        var exact = new InstanceRef(generation.Pid, generation.Started);
+                        bool Pinned() => services.SavedPairPinnedPid == generation.Pid &&
+                            services.SavedPairSelection?.Invoke() is { } selection &&
+                            selection.AllowedOnly is { Count: 1 } allowed && allowed.Contains(exact) &&
+                            selection.Admits(generation.Pid, generation.Started);
+                        if (instance.Pid != generation.Pid || instance.Started != generation.Started || !Pinned())
+                            return Outcome.Failed(new JobError(ErrorCode.InvalidArgument,
+                                "The fixture requires --sw-pid and a singleton --test-allow for the same exact generation."),
+                                clock.ElapsedMilliseconds);
+                        var label = seeded ? "Disposable seeded assembly and declared inputs" : "Disposable historical gear pair";
+                        var evidence = LiveStepInputHold.Run(app, instance.Pid, label, run,
+                            TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs) - clock.Elapsed, services.Send, _ => { },
+                            hold =>
+                            {
+                                bool Holding() => Pinned() && hold.IsHolding && !services.ReleaseInput.IsCancellationRequested;
+                                return authority is not null ? SeededAssemblyFixture.Run(app, authority, action, Holding, cancel) :
+                                    SavedGearPairFixture.Run(app, fixtureInstance, fixtureArgs, Holding, cancel);
+                            },
+                            services.ReleaseInput, cancel);
+                        return new Outcome(evidence, null, clock.ElapsedMilliseconds, 0, null);
+                    }
+                    finally
+                    {
+                        if (authority is not null && action == SeededAssemblyFixture.CloseAction)
+                            SeededAssemblyFixture.Release(authority);
+                    }
+                }
                 if (fixtureAction.GetString() is ReleasedBevelFixture.EditAction or ReleasedBevelFixture.ObserveAction)
                 {
                     var evidence = ReleasedBevelFixture.Run(instance, services.DataRoot, services.AgentWriteGeneration,

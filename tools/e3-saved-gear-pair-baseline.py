@@ -1,0 +1,605 @@
+#!/usr/bin/env python3
+r"""Exercise public strict refusal on a saved historical 20/40 pair.
+
+Operator setup: use an isolated Windows study desktop/profile and empty CAD
+generation. Stage the matching Debug Smoke bridge, shim, and worker under
+C:\SwAgentSpikes\<instance>\bin, with the isolated profile's LOCALAPPDATA
+at C:\SwAgentSpikes\<instance>\p\AppData\Local. Start the private bridge
+with --instance, --test-jobs, and --sw-pid plus one --test-allow PID@UTC-ticks.
+Run from that profile. On completion the launcher owns process teardown.
+If empty inventory cannot be verified, the launcher retains the scratch files and failure receipt.
+"""
+
+import argparse
+from contextlib import ExitStack
+from ctypes import byref, create_unicode_buffer, wintypes
+from datetime import datetime, timezone
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import re
+import sys
+from runpy import run_path
+from subprocess import TimeoutExpired, run
+from time import monotonic
+from uuid import uuid4
+
+TOOLS = Path(__file__).resolve().parent
+MARKER = "historical-saved-pair-unexpected-user-callback"
+
+
+def require(condition, detail):
+    if not condition:
+        raise RuntimeError(str(detail))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--app", type=Path, required=True)
+    parser.add_argument("--instance", required=True)
+    parser.add_argument("--data-root", type=Path, required=True)
+    parser.add_argument("--pid", type=int, required=True)
+    parser.add_argument("--ticks", type=int, required=True)
+    parser.add_argument("--revision", choices=("32.5.0", "34.0.0"), required=True)
+    parser.add_argument("--evidence", type=Path, required=True)
+    parser.add_argument("--disposable", action="store_true", required=True)
+    args = parser.parse_args()
+    scope = ("saved empty assembly and declared 20/60 inputs" if args.instance.startswith("e3seededassembly")
+             else "historical external 20/40 strict refusal baseline")
+    report = {"passed": False, "scope": scope,
+              "pid": args.pid, "revision": args.revision,
+              "runner": {"executable": sys.executable, "localAppData": os.environ.get("LOCALAPPDATA")}}
+    with args.evidence.open("x", encoding="utf-8") as output:
+        try:
+            report["passed"] = qualify(args, report)
+        except Exception as error:
+            report["failure"] = str(error)
+            report["scratchAuthorityEscaped"] = (
+                "Scratch authority escaped:" in json.dumps(report) or
+                ("inventoryBefore" in report and report["inventoryBefore"].get("value") != []))
+            raise
+        finally:
+            json.dump(report, output, indent=2)
+            output.write("\n")
+    return 0 if report["passed"] else 1
+
+
+def process_proof(bridge_pid, cad_pid, evidence=None, expected=None):
+    seeded = expected is not None
+    shim_pid = expected["shimPid"] if seeded else 0
+    script = rf"""
+$ErrorActionPreference = 'Stop'
+function ReadExact($procId) {{
+    $process = Get-Process -Id $procId
+    $identity = @{{pid = $process.Id; image = $process.Path; startTicks = [string]$process.StartTime.ToUniversalTime().Ticks}}
+    if (${str(seeded).lower()}) {{
+        $kernel = Get-CimInstance Win32_Process -Filter "ProcessId=$procId"
+        if (!$kernel -or !$kernel.CommandLine -or !$kernel.ExecutablePath -or $kernel.ExecutablePath -ine $identity.image) {{
+            throw "Could not corroborate process $procId."
+        }}
+        $identity.parent = $kernel.ParentProcessId
+        $identity.commandLine = $kernel.CommandLine
+    }}
+    $identity
+}}
+$bridge = Get-CimInstance Win32_Process -Filter 'ProcessId={bridge_pid}'
+$children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId={bridge_pid} AND Name='SwAgent.Host.exe'")
+if (!$bridge -or !$bridge.CommandLine -or $children.Count -ne 1) {{ throw 'Expected the private bridge and its sole worker.' }}
+$cads = @(Get-Process -Name SLDWORKS)
+if ($cads.Count -ne 1 -or $cads[0].Id -ne {cad_pid}) {{ throw 'Expected the sole private SolidWorks process.' }}
+$proof = @{{bridge = (ReadExact {bridge_pid}); worker = (ReadExact $children[0].ProcessId);
+  cad = (ReadExact {cad_pid}); commandLine = $bridge.CommandLine}}
+if (${str(seeded).lower()}) {{
+    $proof.runner = ReadExact {os.getpid()}
+    $proof.shim = ReadExact {shim_pid}
+    try {{ $proof.mainWindowTelemetry = [string]$cads[0].MainWindowHandle.ToInt64() }} catch {{ }}
+}} else {{ $proof.cadWindow = [string]$cads[0].MainWindowHandle.ToInt64() }}
+$proof | ConvertTo-Json -Compress -Depth 3
+"""
+    try:
+        result = run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+                     capture_output=True, encoding="utf-8", timeout=20, check=False)
+        require(result.returncode == 0 and len(result.stdout) <= 65536, "Kernel process query failed.")
+        proof = json.loads(result.stdout)
+    except (OSError, TimeoutExpired, ValueError, RuntimeError):
+        if seeded:
+            evidence["refusedAt"] = "kernel-process-query"
+        raise RuntimeError("Could not read the bounded kernel process inventory.") from None
+    if seeded:
+        record_seeded_processes(evidence, proof, expected)
+        return evidence
+    proof["desktop"] = desktop_proof(int(proof["cadWindow"]), cad_pid)
+    return proof
+
+
+def native_process_proof(pid, start_ticks):
+    from ctypes import WinDLL, POINTER, WinError
+
+    kernel = WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel.CloseHandle.restype = wintypes.BOOL
+    kernel.IsWow64Process2.argtypes = (wintypes.HANDLE, POINTER(wintypes.USHORT), POINTER(wintypes.USHORT))
+    kernel.IsWow64Process2.restype = wintypes.BOOL
+    kernel.GetProcessTimes.argtypes = (wintypes.HANDLE,) + (POINTER(wintypes.FILETIME),) * 4
+    kernel.GetProcessTimes.restype = wintypes.BOOL
+
+    handle = kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        raise WinError()
+    try:
+        times = [wintypes.FILETIME() for _ in range(4)]
+        if not kernel.GetProcessTimes(handle, *(byref(value) for value in times)):
+            raise WinError()
+        born = times[0]
+        ticks = (born.dwHighDateTime << 32 | born.dwLowDateTime) + 504911232000000000
+        require(str(ticks) == start_ticks, f"Kernel process {pid} no longer has its reported creation time.")
+        process_machine = wintypes.USHORT()
+        native_machine = wintypes.USHORT()
+        if not kernel.IsWow64Process2(handle, byref(process_machine), byref(native_machine)):
+            raise WinError()
+        return {"processMachine": process_machine.value, "nativeMachine": native_machine.value}
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def windows_argv(command):
+    from ctypes import WinDLL, POINTER, WinError
+
+    shell32 = WinDLL("shell32", use_last_error=True)
+    kernel32 = WinDLL("kernel32", use_last_error=True)
+    shell32.CommandLineToArgvW.argtypes = (wintypes.LPCWSTR, POINTER(wintypes.INT))
+    shell32.CommandLineToArgvW.restype = POINTER(wintypes.LPWSTR)
+    kernel32.LocalFree.argtypes = (wintypes.HLOCAL,)
+    kernel32.LocalFree.restype = wintypes.HLOCAL
+    count = wintypes.INT()
+    argv = shell32.CommandLineToArgvW(command, byref(count))
+    if not argv:
+        raise WinError()
+    try:
+        return [argv[index] for index in range(count.value)]
+    finally:
+        kernel32.LocalFree(argv)
+
+
+def desktop_proof(cad_window, cad_pid, evidence=None):
+    from ctypes import WinDLL
+    user32 = WinDLL("user32", use_last_error=True)
+    kernel32 = WinDLL("kernel32", use_last_error=True)
+    user32.IsWindowVisible.argtypes = (wintypes.HWND,)
+    user32.IsWindowVisible.restype = wintypes.BOOL
+    user32.GetWindowThreadProcessId.argtypes = (wintypes.HWND, wintypes.LPDWORD)
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    user32.GetThreadDesktop.argtypes = (wintypes.DWORD,)
+    user32.GetThreadDesktop.restype = wintypes.HANDLE
+    user32.GetUserObjectInformationW.argtypes = (wintypes.HANDLE, wintypes.INT, wintypes.LPVOID,
+                                                wintypes.DWORD, wintypes.LPDWORD)
+    user32.GetUserObjectInformationW.restype = wintypes.BOOL
+    user32.OpenInputDesktop.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    user32.OpenInputDesktop.restype = wintypes.HANDLE
+    user32.CloseDesktop.argtypes = (wintypes.HANDLE,)
+    user32.CloseDesktop.restype = wintypes.BOOL
+    kernel32.GetCurrentThreadId.restype = wintypes.DWORD
+
+    def name(desktop):
+        buf = create_unicode_buffer(256)
+        size = wintypes.DWORD()
+        require(desktop and user32.GetUserObjectInformationW(desktop, 2, buf, 512, byref(size)),
+                "Could not read the exact Windows desktop name.")
+        return buf.value
+
+    owner = wintypes.DWORD()
+    cad_thread = user32.GetWindowThreadProcessId(cad_window, byref(owner))
+    visible = bool(user32.IsWindowVisible(cad_window))
+    if evidence is not None:
+        evidence["windowOwner"] = {"pid": owner.value, "thread": cad_thread, "visible": visible}
+    require(cad_thread and owner.value == cad_pid and visible,
+            "The observed CAD window is not visible or is not owned by the pinned process.")
+    cad_desktop = name(user32.GetThreadDesktop(cad_thread))
+    runner_desktop = name(user32.GetThreadDesktop(kernel32.GetCurrentThreadId()))
+    input_desktop = user32.OpenInputDesktop(0, False, 0x0001)
+    try:
+        active_desktop = name(input_desktop)
+    finally:
+        if input_desktop:
+            user32.CloseDesktop(input_desktop)
+    desktop = {"cadThread": cad_thread, "cadDesktop": cad_desktop,
+               "runnerDesktop": runner_desktop, "inputDesktop": active_desktop}
+    if evidence is not None:
+        evidence["desktop"] = desktop
+    require(cad_desktop == runner_desktop and cad_desktop.casefold() != active_desktop.casefold(),
+            "The CAD window and driver must share a private desktop distinct from the input desktop.")
+    return desktop
+
+
+def utc_ticks(value):
+    started = re.fullmatch(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,7}))?\+00:00", value or "")
+    require(started is not None, "The bridge did not report its exact SolidWorks start time.")
+    elapsed = datetime.fromisoformat(started[1]).replace(tzinfo=timezone.utc) - datetime(1, 1, 1, tzinfo=timezone.utc)
+    return (elapsed.days * 86400 + elapsed.seconds) * 10_000_000 + int((started[2] or "").ljust(7, "0"))
+
+
+def seeded_expectations(args, bridge_pid, shim_pid, started):
+    cad_folder = {"32.5.0": "SOLIDWORKS (2)", "34.0.0": "SOLIDWORKS (3)"}[args.revision]
+    cad = Path(r"C:\Program Files\SOLIDWORKS Corp") / cad_folder / "SLDWORKS.exe"
+    bridge = args.app / "SwAgent.Bridge.exe"
+    worker = args.app / "worker" / "SwAgent.Host.exe"
+    runner = Path(sys.executable)
+    shim = args.app / "SwAgent.Shim.exe"
+    return {
+        "shimPid": shim_pid,
+        "roles": {
+            "cad": (args.pid, os.getppid(), cad, [str(cad)]),
+            "bridge": (bridge_pid, os.getppid(), bridge,
+                       [str(bridge), "--instance", args.instance, "--test-jobs", "--sw-pid", str(args.pid),
+                        "--test-allow", f"{args.pid}@{args.ticks}"]),
+            "worker": (None, bridge_pid, worker, None),
+            "runner": (os.getpid(), os.getppid(), runner,
+                       [str(runner), "-B", "-u", str(TOOLS / "e3-saved-gear-pair-baseline.py"), "--app", str(args.app),
+                        "--instance", args.instance, "--data-root", str(args.data_root), "--pid", str(args.pid),
+                        "--ticks", str(args.ticks), "--revision", args.revision, "--evidence", str(args.evidence),
+                        "--disposable"]),
+            "shim": (shim_pid, os.getpid(), shim, [str(shim), "--instance", args.instance, "--caller", "windows"]),
+        },
+        "cadTicks": str(args.ticks),
+        "instance": args.instance,
+        "cadPid": args.pid,
+        "cadStarted": started,
+    }
+
+
+def unique_json_keys(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("Duplicate worker selection keys.")
+    return result
+
+
+def record_seeded_processes(evidence, raw, expected):
+    stage = "kernel-process-shape"
+    try:
+        role_names = expected["roles"].keys()
+        require(len({raw[role]["pid"] for role in role_names}) == len(role_names),
+                "The private process IDs must be distinct.")
+        require(raw["commandLine"] == raw["bridge"]["commandLine"], "The bridge command line changed during sampling.")
+        for role, (pid, parent, image, expected_argv) in expected["roles"].items():
+            stage = f"{role}-process-identity"
+            process = raw[role]
+            start = process["startTicks"]
+            actual_pid = process["pid"]
+            require(type(actual_pid) is int and 0 < actual_pid <= 0xffffffff and (pid is None or actual_pid == pid)
+                    and type(process["parent"]) is int and process["parent"] == parent
+                    and isinstance(start, str) and re.fullmatch(r"[1-9][0-9]{0,18}", start)
+                    and Path(process["image"]) == image, "Process identity does not match the expected private process.")
+            if role == "cad":
+                require(start == expected["cadTicks"], "CAD process has the wrong creation time.")
+            stage = f"{role}-command-line"
+            command = process["commandLine"]
+            require(isinstance(command, str) and 0 < len(command) <= 4096, "Process command line is invalid.")
+            argv = windows_argv(command)
+            require(argv and Path(argv[0]) == image, "The executable argument is incorrect.")
+            if role == "worker":
+                require(len(argv) == 11 and argv[1::2] == ["--pipe", "--slot", "--selection", "--instance", "--sw-pid"]
+                        and re.fullmatch(r"SwAgent-worker-[a-f0-9]{32}", argv[2]) and argv[4] == "user"
+                        and argv[8] == expected["instance"] and argv[10] == str(expected["cadPid"]),
+                        "The worker argument list is incorrect.")
+                selection = json.loads(argv[6], object_pairs_hook=unique_json_keys)
+                require(selection == {"seq": 0, "excluded": [], "allowedOnly":
+                                     [{"pid": expected["cadPid"], "start": expected["cadStarted"]}]},
+                        "The worker selection does not pin the exact CAD generation.")
+            else:
+                require(argv[1:] == expected_argv[1:], "The process argument list is incorrect.")
+            stage = f"{role}-kernel-birth-and-architecture"
+            native = native_process_proof(actual_pid, start)
+            require((native["processMachine"], native["nativeMachine"]) == (0, 0x8664), "Expected native x64.")
+            evidence[role] = {"pid": actual_pid, "startTicks": start, "image": str(image), "parent": parent,
+                              "commandLineSha256": sha256(command.encode("utf-8")).hexdigest(), **native}
+        evidence["commandLineSha256"] = evidence["bridge"]["commandLineSha256"]
+        telemetry = raw.get("mainWindowTelemetry")
+        if isinstance(telemetry, str) and re.fullmatch(r"-?[0-9]{1,19}", telemetry):
+            evidence["mainWindowTelemetry"] = telemetry
+    except (KeyError, ValueError, TypeError, RuntimeError, OSError):
+        evidence["refusedAt"] = stage
+        raise RuntimeError(f"The private process proof failed at {stage}.") from None
+
+
+def seeded_continuity_changes(before, current):
+    # The Win32 MainWindowHandle heuristic is recorded separately. All of these
+    # fields must come from the verified process family and the native frame.
+    keys = ("cad", "bridge", "worker", "runner", "shim", "nativeFrame", "cadWindow", "windowOwner", "desktop")
+    return [key for key in keys if key not in before or key not in current or before[key] != current[key]]
+
+
+def qualify(args, report):
+    seeded = re.fullmatch(r"e3seededassembly[a-f0-9]{14}", args.instance) is not None
+    require(seeded or re.fullmatch(r"e3savedpair[a-f0-9]{14}", args.instance), "Use a dedicated fixture instance.")
+    private = Path(r"C:\SwAgentSpikes") / args.instance
+    require(args.app == private / "bin" and args.app.resolve(strict=True) == args.app,
+            "Use the exact privately staged Debug Smoke program folder.")
+    local = Path(os.environ["LOCALAPPDATA"])
+    require(local == private / "p" / "AppData" / "Local", "The launcher must supply the exact private CAD profile.")
+    require(local.is_absolute() and local.resolve(strict=True) == local,
+            "Use the canonical private LOCALAPPDATA inherited from the fixture launcher.")
+    root = local / ("SwAgentData-" + args.instance)
+    require(root == args.data_root and root.resolve(strict=True) == root,
+            "The explicit data root must match the exact isolated fixture instance and inherited profile.")
+    status_path = root / "status.json"
+    require(status_path.resolve(strict=True) == status_path, "The private status file is redirected.")
+    published = report["publishedStatus"] = json.loads(status_path.read_text(encoding="utf-8-sig"))
+    bridge_pid = published.get("bridge", {}).get("pid")
+    require(type(bridge_pid) is int and bridge_pid > 0 and published.get("solidWorks", {}).get("pid") == args.pid,
+            "The named private bridge must publish the authorized CAD attachment.")
+    proof = report["processProofBefore"] = {}
+    if not seeded:
+        historical = process_proof(bridge_pid, args.pid)
+        command = historical.pop("commandLine")
+        require(Path(historical["bridge"]["image"]) == args.app / "SwAgent.Bridge.exe" and
+                Path(historical["worker"]["image"]) == args.app / "worker" / "SwAgent.Host.exe" and
+                historical["cad"]["pid"] == args.pid and int(historical["cad"]["startTicks"]) == args.ticks,
+                "Unexpected bridge, worker or kernel CAD process identity.")
+        bridge = args.app / "SwAgent.Bridge.exe"
+        expected_argv = ["--instance", args.instance, "--test-jobs", "--sw-pid", str(args.pid),
+                         "--test-allow", f"{args.pid}@{args.ticks}"]
+        argv = windows_argv(command)
+        require(argv and Path(argv[0]) == bridge and argv[1:] == expected_argv,
+                "The private bridge command line does not bind the exact fixture arguments.")
+        historical["commandLineSha256"] = sha256(command.encode("utf-8")).hexdigest()
+        proof.update(historical)
+        report["bridgeArgv"] = [str(bridge), *expected_argv]
+    open_shim = run_path(str(TOOLS / "e2-holdoff-probe.py"))["open_shim"]
+    normalize = run_path(str(TOOLS / "e3-u2-assembly.py"))["normalize_measurement"]
+    with ExitStack() as stack:
+        shim_pids = []
+        _, tool = open_shim(args, stack, args.instance, monotonic() + 30, caller=("windows",),
+                            started=lambda process: shim_pids.append(process.pid),
+                            client_name="Seeded saved assembly refusal" if seeded else "Historical saved pair refusal")
+        status = report["status"] = tool("sw_status", detail="full")
+        sw = status.get("solidWorks", {})
+        started = sw.get("started")
+        require(status.get("state") == "ready" and status.get("connection") == "attached" and
+                sw.get("pid") == args.pid and sw.get("revision") == args.revision and utc_ticks(started) == args.ticks,
+                "The installed bridge did not select the authorized fixture generation.")
+        worker_generation = status.get("writeCapabilities", {}).get("workerGeneration")
+        require(worker_generation, "The private worker lacks its generation identifier.")
+        lease = uuid4().hex if seeded else None
+        expected = seeded_expectations(args, bridge_pid, shim_pids[0], started) if seeded else None
+
+        def fixture(action, record_as=None):
+            args_for_job = dict(action=action, pid=args.pid, started=started)
+            if lease is not None:
+                args_for_job["lease"] = lease
+            result = normalize(tool("test_job", what="phaseEFixture", timeoutSeconds=90, deadline=monotonic() + 110,
+                                    args=args_for_job), root)
+            report[record_as or action] = result
+            require(result.get("ok") is True and result.get("queueReceipt", {}).get("jobId") and
+                    isinstance(result.get("value"), dict), result)
+            return result["value"]
+
+        def capture_seeded(phase, sample):
+            frame = sample["nativeFrame"] = fixture("observeSeededAssemblyFrame", f"{phase}FrameJob")
+            require(frame.get("cadPid") == args.pid and frame.get("cadStartTicks") == str(args.ticks)
+                    and frame.get("workerPid") == sample["worker"]["pid"]
+                    and frame.get("workerStartTicks") == sample["worker"]["startTicks"]
+                    and frame.get("instance") == args.instance
+                    and isinstance(frame.get("frame"), str) and re.fullmatch(r"[1-9][0-9]{0,18}", frame["frame"])
+                    and int(frame["frame"]) < 2**63,
+                    f"{phase} native frame does not belong to the exact pinned CAD and worker.")
+            sample["cadWindow"] = frame["frame"]
+            desktop_proof(int(frame["frame"]), args.pid, sample)
+            # The worker frame receipt was sampled between the first process set and this one.
+            after_frame = sample["kernelAfterFrame"] = {}
+            process_proof(bridge_pid, args.pid, after_frame, expected)
+            require(all(after_frame[key] == sample[key] for key in ("cad", "bridge", "worker", "runner", "shim")),
+                    f"{phase} process family changed during the native frame observation.")
+            require(desktop_proof(int(frame["frame"]), args.pid, after_frame) == sample["desktop"]
+                    and after_frame["windowOwner"] == sample["windowOwner"],
+                    f"{phase} native frame owner or desktop changed during observation.")
+
+        def sample_generation(phase):
+            sample = report[phase] = {}
+            if seeded:
+                process_proof(bridge_pid, args.pid, sample, expected)
+                capture_seeded(phase, sample)
+                changes = seeded_continuity_changes(proof, sample)
+                report[f"{phase}Changes"] = changes
+                require(not changes, f"{phase} verified process, native frame or desktop changed: {changes}")
+            else:
+                historical_sample = process_proof(bridge_pid, args.pid)
+                command = historical_sample.pop("commandLine")
+                historical_sample["commandLineSha256"] = sha256(command.encode("utf-8")).hexdigest()
+                sample.update(historical_sample)
+                require(sample == proof, f"{phase} private process or desktop changed.")
+            return sample
+
+        if seeded:
+            process_proof(bridge_pid, args.pid, proof, expected)
+            capture_seeded("processProofBefore", proof)
+        sample_generation("processProofBeforeStage")
+        initial = report["inventoryBefore"] = tool("sw_query", code="OpenDocuments().ToArray()")
+        require(initial.get("ok") and initial.get("value") == [], "The private generation must start empty.")
+
+        def verify_empty_final_generation():
+            final = report["inventoryAfter"] = tool("sw_query", code="OpenDocuments().ToArray()")
+            end_status = report["statusAfter"] = tool("sw_status", detail="full")
+            sample_generation("processProofAfter")
+            require(end_status.get("state") == "ready" and end_status.get("connection") == "attached" and
+                    end_status.get("solidWorks") == sw and
+                    end_status.get("writeCapabilities", {}).get("workerGeneration") == worker_generation,
+                    "The final public attachment or worker generation changed.")
+            report["processProofAfterVerified"] = True
+            require(final.get("ok") is True and final.get("value") == [], final)
+
+        def verify_staged_generation(case=None):
+            suffix = "" if case is None else case.capitalize()
+            staged_status = report[f"statusBeforeEdit{suffix}"] = tool("sw_status", detail="full")
+            sample_generation(f"processProofBeforeEdit{suffix}")
+            require(staged_status.get("state") == "ready" and staged_status.get("connection") == "attached" and
+                    staged_status.get("solidWorks") == sw and
+                    staged_status.get("writeCapabilities", {}).get("workerGeneration") == worker_generation,
+                    "The public attachment or worker generation changed before editing.")
+
+        if seeded:
+            return qualify_seeded(args, report, tool, fixture, verify_staged_generation, verify_empty_final_generation)
+
+        prepared = fixture("prepareSavedGearPair")
+        if prepared.get("disposition") == "closed-references-do-not-bind-to-scratch":
+            require(prepared.get("verified") is False and prepared.get("nativeOpenAttempted") is False and
+                    isinstance(prepared.get("dependencyDiagnosis"), list), prepared)
+            report["diagnosticDisposition"] = prepared["disposition"]
+            report["failure"] = "The as-copied assembly does not bind exclusively to scratch in both reference inventories."
+            verify_empty_final_generation()
+            return False
+        require(prepared.get("verified") is True, prepared)
+        primary_failed = False
+        try:
+            require(prepared.get("readOnlyReopenVerified") is True and prepared.get("revision") == args.revision, prepared)
+            assembly = Path(prepared["assembly"])
+            require(assembly == Path(r"C:\SwAgentSpikes") / (args.instance + "-output") / "spur pair.SLDASM", prepared)
+            verify_staged_generation()
+            refused = report["publicEdit"] = tool(
+                "sw_run_snippet", code=f'ctx.SetResult("{MARKER}");',
+                purpose="Reproduce strict protected spline refusal on the disposable historical gear pair",
+                effects="edits-open-document", targets=[str(assembly)], params={"expectNoNetChange": True},
+                requestKey=uuid4().hex, writeContract="agent-v1", recoveryPolicy="agent-managed")
+            verify_refusal(tool, report, refused)
+        except Exception:
+            primary_failed = True
+            raise
+        finally:
+            try:
+                closed = fixture("closeSavedGearPair")
+                require(closed.get("verified") is True and closed.get("closed") is True and
+                        all(closed[field] == prepared[field] for field in ("assembly", "originals", "scratch", "live")), closed)
+                verify_empty_final_generation()
+            except Exception as cleanup_error:
+                report["cleanupFailure"] = str(cleanup_error)
+                if not primary_failed:
+                    raise
+        return True
+
+
+
+def qualify_seeded(args, report, tool, fixture, verify_staged_generation, verify_empty_final_generation):
+    prepared = None
+    primary_failed = False
+    try:
+        prepared = fixture("prepareSeededAssembly")
+        require(prepared.get("verified") is True, prepared)
+        root = Path(r"C:\SwAgentSpikes") / (args.instance + "-output")
+        assembly = str(root / "U2Drive.sldasm")
+        layout, pinion, wheel = [str(root / leaf) for leaf in ("Layout.sldprt", "P.sldprt", "W.sldprt")]
+        require(prepared.get("assembly") == assembly and prepared.get("declaredInputs") == [layout, pinion, wheel]
+                and prepared.get("blankOccurrences") == 0 and prepared.get("blankMates") == 0
+                and prepared.get("revision") == args.revision, prepared)
+        cases = report["declaredInputCases"] = {}
+        for name, targets in (("combined", [assembly, layout, pinion, wheel]),
+                              ("pinion", [assembly, pinion]),
+                              ("wheel", [assembly, wheel])):
+            verify_staged_generation(name)
+            case = cases[name] = {"targets": targets}
+            case["publicEdit"] = tool(
+                "sw_run_snippet", code=f'ctx.SetResult("{MARKER}");',
+                purpose="Reproduce strict protection of declared saved gear inputs on a clean empty assembly",
+                effects="edits-open-document", targets=targets, params={"expectNoNetChange": True},
+                requestKey=uuid4().hex, writeContract="agent-v1", recoveryPolicy="agent-managed")
+            verify_declared_input_refusal(tool, case, args.revision, args.data_root)
+    except Exception:
+        primary_failed = True
+        raise
+    finally:
+        cleanup_error = None
+        try:
+            closed = fixture("closeSeededAssembly")
+            if prepared is not None and prepared.get("verified") is True:
+                require(closed.get("closed") is True and closed.get("scratchWriteObservationVerified") is True and
+                        {key: value for key, value in closed.items()
+                         if key not in ("closed", "scratchWriteObservationVerified")} == prepared, closed)
+            else:
+                require(closed.get("disposition") == "not-staged" or
+                        closed.get("closed") is True and closed.get("scratchWriteObservationVerified") is True, closed)
+            report["scratchClosureVerified"] = True
+        except Exception as error:
+            cleanup_error = error
+            report["cleanupFailure"] = str(error)
+        try:
+            verify_empty_final_generation()
+        except Exception as error:
+            report["finalGenerationFailure"] = str(error)
+            cleanup_error = cleanup_error or error
+        if not primary_failed and cleanup_error is not None:
+            raise cleanup_error
+    return True
+
+def verify_declared_input_receipt(receipt, targets, revision, data_root):
+    # The act worker checks live protected parts before marking the act started,
+    # opening a checkpoint, or executing the callback.
+    refusal = "Sketch 'Tooth Space Sketch' includes a spline segment whose live geometry cannot be verified."
+    change_id = receipt.get("changeId", "")
+    require(re.fullmatch(r"c_[A-Z0-9]{26}", change_id) and
+            re.fullmatch(r"[a-f0-9]{64}", receipt.get("planHash") or "") and
+            receipt.get("ok") is False and receipt.get("outcome") == "failed" and
+            receipt.get("route") == "live-assembly-edit" and receipt.get("stage") == "backup" and
+            receipt.get("actDispatched") is False and receipt.get("requestedWriteCompleted") is False and
+            receipt.get("writeContract") == "agent-v1" and receipt.get("recoveryPolicy") == "agent-managed" and
+            receipt.get("recoveryGuarantee") == "no-act" and
+            receipt.get("error") == {"code": "preflight_failed", "message": refusal} and
+            all(field not in receipt for field in ("result", "checkpointId", "checkpoint", "artifacts", "output", "outputs", "outputFolder")),
+            "The declared inputs did not produce the exact pre-act spline refusal.")
+    diagnostic = receipt.get("diagnostic", {})
+    require(diagnostic.get("revision") == revision and diagnostic.get("attemptedRoute") == receipt["route"] and
+            diagnostic.get("kind") == "request" and diagnostic.get("failingPrerequisite") == refusal and
+            diagnostic.get("affectedScope") == targets and "outputFolder" in diagnostic and
+            diagnostic["outputFolder"] is None and diagnostic.get("approvalCouldProceed") is False,
+            "The strict refusal diagnostic is not bound to the exact declared inputs and no-output request.")
+    findings = receipt.get("findings", [])
+    require([(row.get("kind"), row.get("path")) for row in findings] ==
+            [("inputHoldOff", targets[0]), ("backupRetained", str(data_root / "backups" / change_id))] and
+            MARKER not in json.dumps(findings),
+            "The pre-act refusal shows unexpected findings or artifacts.")
+    queue = receipt.get("queueReceipt", {})
+    require(queue.get("slot") == "user" and queue.get("resource") == "solidworks" and
+            queue.get("workerDispatched") is True and queue.get("outcome") == "failed" and
+            queue.get("changeId") == change_id, "The queue did not record the exact failed request.")
+    jobs = queue.get("jobs", [])
+    require([(job.get("changeStage"), job.get("outcome")) for job in jobs] ==
+            [("preflight", "succeeded"), ("act", "preflight_failed")] and
+            all(job.get("slot") == "user" and job.get("resource") == "solidworks" and
+                job.get("workerDispatched") is True and re.fullmatch(r"j_[A-Z0-9]{26}", job.get("jobId", ""))
+                for job in jobs) and jobs[0]["jobId"] != jobs[1]["jobId"],
+            "The queue did not record a successful worker preflight and failed act gate.")
+
+
+def verify_declared_input_refusal(tool, case, revision, data_root):
+    immediate = case["publicEdit"]
+    targets = case["targets"]
+    verify_declared_input_receipt(immediate, targets, revision, data_root)
+    durable = case["publicEditDurable"] = tool("sw_change", id=immediate["changeId"])
+    verify_declared_input_receipt(durable, targets, revision, data_root)
+    require(all(durable.get(field) == immediate.get(field) for field in
+                ("changeId", "planHash", "findings", "diagnostic", "queueReceipt")),
+            "The immediate and durable refusals disagree on the plan, declared inputs, or dispatched jobs.")
+
+
+def verify_refusal(tool, report, refused):
+    change_id = refused.get("changeId", "")
+    error = refused.get("error", {})
+    require(re.fullmatch(r"c_[A-Z0-9]{26}", change_id) and refused.get("ok") is False and
+            refused.get("route") == "live-assembly-edit" and refused.get("stage") == "acting" and
+            refused.get("actDispatched") is True and refused.get("requestedWriteCompleted") is False and
+            "result" not in refused and not refused.get("checkpointId") and not refused.get("checkpoint") and
+            MARKER not in json.dumps(refused.get("findings", [])) and
+            error.get("code") == "query_failed" and "Tooth Space Sketch" in error.get("message", "") and
+            "includes a spline segment whose live geometry cannot be verified" in error.get("message", ""), refused)
+    jobs = refused["queueReceipt"]["jobs"]
+    require(all(any(job.get("changeStage") == stage and job.get("workerDispatched") is True
+                    for job in jobs) for stage in ("preflight", "act")), jobs)
+    durable = report["publicEditDurable"] = tool("sw_change", id=change_id)
+    require(all(durable.get(field) == refused.get(field) for field in
+                ("changeId", "planHash", "route", "stage", "actDispatched", "requestedWriteCompleted", "error")) and
+            [job.get("jobId") for job in durable["queueReceipt"]["jobs"]] == [job.get("jobId") for job in jobs], durable)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
