@@ -1,6 +1,6 @@
 from copy import deepcopy
 import json
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from runpy import run_path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -30,6 +30,63 @@ class PopulatedBaselineTests(unittest.TestCase):
             with self.subTest(start=start), self.assertRaises((RuntimeError, ValueError)):
                 allowlist["allowedOnly"][0]["start"] = start
                 verify(json.dumps(allowlist), cad_pid, cad_ticks)
+
+    def test_sp0_archived_seeded_turn_runner_vector_binds_exact_qualification(self):
+        # Token order and cohort-specific arguments from the actual SP0 launcher receipt.
+        instance = "e3seededturnad823bf44e6244"
+        private = PureWindowsPath(r"C:\SwAgentSpikes") / instance
+        python = r"C:\Users\M0obo\anaconda3\python.exe"
+        script = r"C:\SwAgentSpikes\e3seededturnad823bf44e6244\tools\e3-saved-gear-pair-baseline.py"
+        app = r"C:\SwAgentSpikes\e3seededturnad823bf44e6244\bin"
+        data = r"C:\SwAgentSpikes\e3seededturnad823bf44e6244\p\AppData\Local\SwAgentData-e3seededturnad823bf44e6244"
+        report = r"C:\SwAgentSpikes\e3seededturnad823bf44e6244\evidence\baseline.json"
+        qualification = r"C:\SwAgentSpikes\e3seededturnad823bf44e6244\evidence\qualified-population.json"
+        actual = [python, "-B", "-u", script, "--app", app, "--instance", instance, "--data-root", data,
+                  "--pid", "18136", "--ticks", "639320173939502034", "--revision", "34.0.0",
+                  "--evidence", report, "--disposable", "--qualified-population", qualification]
+        args = SimpleNamespace(instance=instance, app=PureWindowsPath(app), data_root=PureWindowsPath(data),
+                               pid=18136, ticks=639320173939502034, revision="34.0.0",
+                               evidence=PureWindowsPath(report), qualified_population=PureWindowsPath(qualification))
+        expectations = baseline["seeded_expectations"]
+        record = baseline["record_seeded_processes"]
+        with patch.dict(expectations.__globals__, {"Path": PureWindowsPath, "TOOLS": private / "tools"}), \
+                patch.object(expectations.__globals__["sys"], "executable", python):
+            expected = expectations(args, 65200, 8324)
+            self.assertEqual(actual, expected["roles"]["runner"][3])
+            vector = {role: cmd for role, (_, _, _, cmd) in expected["roles"].items()}
+            vector["worker"] = [
+                str(expected["roles"]["worker"][2]), "--pipe", "SwAgent-worker-" + "a" * 32,
+                "--slot", "user", "--selection", json.dumps({"seq": 0, "excluded": [], "allowedOnly": [
+                    {"pid": args.pid, "start": "2026-12-04T21:43:13.9502034+00:00"}]}),
+                "--instance", instance, "--sw-pid", str(args.pid),
+            ]
+            raw = {role: {"pid": pid or 85112, "parent": parent, "image": str(image),
+                          "startTicks": str(args.ticks), "commandLine": role}
+                   for role, (pid, parent, image, _) in expected["roles"].items()}
+            raw["commandLine"] = "bridge"
+            vector["runner"] = actual
+            with patch.dict(record.__globals__, {
+                "windows_argv": vector.__getitem__,
+                "native_process_proof": lambda *_: {"processMachine": 0, "nativeMachine": 0x8664},
+            }):
+                proof = {}
+                record(proof, raw, expected)
+                self.assertIn("runner", proof)
+                for tampered in (actual[:-2], actual[:-1] + [report], actual[:-1] + [qualification.upper()],
+                                 actual + actual[-2:], actual[:-3] + actual[-2:] + ["--disposable"],
+                                 actual[:-1] + [qualification.replace(instance, "e3seededturn" + "5" * 14)]):
+                    vector["runner"] = tampered
+                    with self.subTest(tampered=tampered[-4:]), self.assertRaisesRegex(RuntimeError, "runner-command-line"):
+                        record({}, raw, expected)
+
+            for wrong in (None, PureWindowsPath(report), PureWindowsPath(qualification.upper())):
+                with self.subTest(qualification=wrong), self.assertRaisesRegex(RuntimeError, "exact private"):
+                    expectations(SimpleNamespace(**(vars(args) | {"qualified_population": wrong})), 65200, 8324)
+            population = SimpleNamespace(**(vars(args) | {"instance": "e3populatedasm" + "5" * 14}))
+            with self.assertRaisesRegex(RuntimeError, "only in the seeded turn cohort"):
+                expectations(population, 65200, 8324)
+            population.qualified_population = None
+            self.assertEqual("--disposable", expectations(population, 65200, 8324)["roles"]["runner"][3][-1])
 
     def test_worker_selection_refuses_other_shapes(self):
         verify = baseline["verify_worker_selection"]
