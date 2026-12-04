@@ -177,6 +177,10 @@ public sealed record RunMessage(
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool ReportExecutionStart { get; init; }
 
+    /// <summary>Records the worker's full untitled ownership inventory before this guarded write stage.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool CaptureOwnershipInventory { get; init; }
+
     /// <inheritdoc/>
     public override void Validate()
     {
@@ -239,6 +243,10 @@ public sealed record HoldOffEndMessage(JobId JobId) : IpcMessage
 /// <summary>Worker → bridge: this job put on or removed its input hold-off.</summary>
 public sealed record HoldOffStateMessage(JobId JobId, string State, int SecondsLeft, string? Reason = null) : IpcMessage
 {
+    /// <summary>When the worker's input thread observed the hold, so buffered samples cannot imply fresh input protection.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTimeOffset? ObservedAt { get; init; }
+
     /// <inheritdoc/>
     public override void Validate()
     {

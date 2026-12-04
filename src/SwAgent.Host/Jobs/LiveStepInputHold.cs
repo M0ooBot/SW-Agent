@@ -70,8 +70,14 @@ internal static class LiveStepInputHold
     internal static FrameInputHold Create(ISldWorks app, int pid, RunMessage run, TimeSpan duration, Action<IpcMessage> send,
         BridgeJobClock? bridgeClock = null)
     {
-        return new FrameInputHold(pid, ReadFrame(app), duration, (secondsLeft, reason) =>
-            send(new HoldOffStateMessage(run.JobId, reason is null ? "on" : "off", secondsLeft, reason)), bridgeClock);
+        void Report(int secondsLeft, string? reason) =>
+            send(new HoldOffStateMessage(run.JobId, reason is null ? "on" : "off", secondsLeft, reason)
+            {
+                ObservedAt = DateTimeOffset.UtcNow,
+            });
+
+        return new FrameInputHold(pid, ReadFrame(app), duration, Report, bridgeClock,
+            run.CaptureOwnershipInventory ? secondsLeft => Report(secondsLeft, null) : null);
     }
 
     internal static nint ReadFrame(ISldWorks app)

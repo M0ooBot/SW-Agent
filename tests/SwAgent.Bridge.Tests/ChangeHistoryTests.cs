@@ -16,6 +16,159 @@ namespace SwAgent.Bridge.Tests;
 
 public sealed class ChangeHistoryTests
 {
+    [Fact]
+    public void Early_force_uses_only_preflight_inventory_from_the_worker_that_actually_ended()
+    {
+        using var folder = new TempFolder();
+        var preflight = JobId.New();
+        CleanupTimingJournal.RecordOwnershipInventory(folder.Path, preflight,
+            new("dispatched-worker", [new("artifact:" + Guid.NewGuid().ToString("N"), "fixture",
+                new("document:" + Guid.NewGuid().ToString("N"), "", "Part", "Default", true, 1, 1, true))]));
+        var snapshot = CleanupTimingJournal.ReadOwnershipInventory(folder.Path, preflight)!;
+
+        var (foreign, foreignCurrent) = WriteAdmission.SelectOwnershipInventory("replacement-worker", null, snapshot);
+        Assert.Null(foreign);
+        Assert.False(foreignCurrent);
+        var (fallback, fallbackCurrent) = WriteAdmission.SelectOwnershipInventory("dispatched-worker", null, snapshot);
+        Assert.Equal(snapshot.Artifacts, fallback);
+        Assert.False(fallbackCurrent);
+        var (current, fromAct) = WriteAdmission.SelectOwnershipInventory("dispatched-worker", snapshot,
+            snapshot with { WorkerGeneration = "replacement-worker" });
+        Assert.Equal(snapshot.Artifacts, current);
+        Assert.True(fromAct);
+    }
+
+    [Fact]
+    public void Ownership_inventory_is_complete_beyond_the_budget_index_capacity()
+    {
+        using var folder = new TempFolder();
+        var job = JobId.New();
+        var inventory = Enumerable.Range(0, 2_500).Select(index =>
+            new AgentDocumentArtifact("artifact:" + Guid.NewGuid().ToString("N"), "fixture",
+                new("document:" + Guid.NewGuid().ToString("N"), "", $"Part {index}", "Default", true, 1, 1, true))).ToArray();
+        CleanupTimingJournal.RecordOwnershipInventory(folder.Path, job, new("worker", inventory));
+        var snapshot = CleanupTimingJournal.ReadOwnershipInventory(folder.Path, job)!;
+        Assert.Equal("worker", snapshot.WorkerGeneration);
+        Assert.Equal(inventory, snapshot.Artifacts);
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public void Lost_ownership_reports_both_origins_and_excludes_verified_close_and_save(bool actInventory, bool inputHeld)
+    {
+        using var folder = new TempFolder();
+        var history = new ChangeHistory(Path.Combine(folder.Path, "changes"), TimeProvider.System,
+            resultsDirectory: folder.Path);
+        var firstOrigin = "c_" + JobId.New().Value[2..];
+        var secondOrigin = "c_" + JobId.New().Value[2..];
+        var first = Artifact(firstOrigin, "Part 1");
+        var second = Artifact(secondOrigin, "Part 2");
+        var saved = Artifact(secondOrigin, "Part 3");
+        var closed = Artifact(firstOrigin, "Part 4");
+        var job = JobId.New();
+        using (var journal = new CleanupTimingJournal(folder.Path, job, 30_000))
+        {
+            CleanupTimingJournal.RecordOwnershipInventory(folder.Path, job, new("worker", [first, second, saved, closed]));
+            journal.RecordOwnershipMutation(first.Document.DocumentRef);
+            journal.RecordVerifiedClose(closed.ArtifactRef);
+            journal.RecordOwnedSave(saved.Document.DocumentRef);
+        }
+
+        var evidence = history.ReadOwnedDocumentJournal(job, out var confirmedClosed)!;
+        var inventory = history.ReadOwnershipInventory(job);
+        var reconciliation = WriteAdmission.DescribeLostOwnership(inventory?.Artifacts, actInventory, confirmedClosed,
+            Refs("savedOwnedDocuments"), Refs("mutatingOwnedDocuments"), solidWorksExited: false, openStateProtected: inputHeld);
+        Assert.Equal(actInventory ? "act" : "preflight", reconciliation["inventorySource"]!.GetValue<string>());
+        var missing = reconciliation["ownershipProofLost"]!.AsArray();
+        Assert.Collection(missing,
+            entry => Check(entry!, firstOrigin, "mutation-unconfirmed", "open-state-unconfirmed"),
+            entry => Check(entry!, secondOrigin, "left-to-user", actInventory && inputHeld ? "left-open" : "open-state-unconfirmed"));
+
+        HashSet<string> Refs(string key) => evidence[key]!.AsArray().Select(item => item!.GetValue<string>())
+            .ToHashSet(StringComparer.Ordinal);
+
+        static AgentDocumentArtifact Artifact(string origin, string title) =>
+            new("artifact:" + Guid.NewGuid().ToString("N"), origin,
+                new("document:" + Guid.NewGuid().ToString("N"), "", title, "Default", true, 1, 1, true));
+
+        static void Check(JsonNode row, string changeId, string agentDisposition, string disposition)
+        {
+            Assert.Equal(changeId, row["changeId"]!.GetValue<string>());
+            Assert.True(row["lastVerifiedOpen"]!.GetValue<bool>());
+            Assert.Equal(agentDisposition, row["agentDisposition"]!.GetValue<string>());
+            Assert.Equal(disposition, row["disposition"]!.GetValue<string>());
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Released_cleanup_receipt_keeps_the_stop_stage_and_checkpoint_across_replay(bool replay)
+    {
+        using var folder = new TempFolder();
+        var results = Path.Combine(folder.Path, "results");
+        var directory = Path.Combine(folder.Path, "changes");
+        var history = new ChangeHistory(directory, TimeProvider.System, resultsDirectory: results);
+        var prior = "c_" + JobId.New().Value[2..];
+        var artifact = new AgentDocumentArtifact("artifact:" + Guid.NewGuid().ToString("N"), prior,
+            new("document:fixture", "", "Gear", "Default", true, 1, 1, true));
+        var instance = new InstanceRef(42, DateTimeOffset.UnixEpoch);
+        var plan = new AgentCleanupPlan(new(instance, prior, [artifact.ArtifactRef]), artifact);
+        Assert.True(history.TryAdmit(new ChangeOwner("owner", "fixture"), new ChangeInstance(instance.Pid, instance.Start),
+            AgentWriteArguments.CleanupTool, "Cleanup fixture", plan.Request.ToPayload(), out var admitted, queueSlot: SlotId.User));
+        var unsigned = new AgentCleanupActRequest(admitted.Id, "owner", Guid.NewGuid().ToString("N"), "", plan);
+        var approval = (unsigned with { PlanHash = unsigned.ComputePlanHash() }).ToPayload();
+        history.Advance(admitted.Id, ChangeStage.Queued, ChangeStage.Preflight);
+        history.Advance(admitted.Id, ChangeStage.Preflight, ChangeStage.Confirming, approval: approval);
+        history.Advance(admitted.Id, ChangeStage.Confirming, ChangeStage.Backup);
+        var act = new Job(JobId.New(), new("owner", AgentDocumentTools.CleanupAct, JobKind.Tool, approval,
+            CallerInfo.Windows, new(120_000, 120_000), JobResultReader.Bridge), DateTimeOffset.UtcNow);
+        history.TrackQueueJob(admitted.Id, SlotId.User, "act", act);
+        history.Advance(admitted.Id, ChangeStage.Backup, ChangeStage.Acting);
+        var evidence = new JsonObject
+        {
+            ["artifactRef"] = artifact.ArtifactRef,
+            ["documentRef"] = artifact.Document.DocumentRef,
+            ["stage"] = "beforeClose.closeArtifact",
+            ["reason"] = "input-released",
+            ["disposition"] = "not-closed",
+            ["liveOpenVerified"] = false,
+            ["checkpoint"] = new JsonObject
+            {
+                ["copyPath"] = "fixture.sldprt",
+                ["manifestPath"] = "checkpoint.json",
+                ["sha256"] = new string('A', 64),
+            },
+        };
+        var failure = ToolResult.Failure(ErrorCode.UserBusy, "SolidWorks input was released.");
+        if (replay)
+        {
+            using (var journal = new CleanupTimingJournal(results, act.Id, 120_000))
+                journal.RecordCleanupInterruption(evidence);
+            history = new ChangeHistory(directory, TimeProvider.System, resultsDirectory: results);
+        }
+        else
+        {
+            failure = failure.WithField("findings", new JsonArray(new JsonObject
+            {
+                ["kind"] = "cleanupInterrupted",
+                ["path"] = artifact.ArtifactRef,
+                ["detail"] = evidence.ToJsonString(),
+            }));
+        }
+
+        var completed = history.Finish(admitted.Id, ChangeStage.Acting, "partial", undoAvailable: false, failure);
+        var receipt = completed.ToResult().ToJson();
+        var interruption = Assert.Single(receipt["cleanupInterruptedArtifacts"]!.AsArray());
+        Assert.True(JsonNode.DeepEquals(evidence, interruption));
+        var reopened = new ChangeHistory(directory, TimeProvider.System, resultsDirectory: results)
+            .Find(admitted.Id)!.ToResult().ToJson();
+        Assert.True(JsonNode.DeepEquals(receipt["cleanupInterruptedArtifacts"], reopened["cleanupInterruptedArtifacts"]));
+    }
+
     [Theory]
     [InlineData("Confirming", "failed", ErrorCode.NotConfirmed)]
     [InlineData("Acting", "partial", ErrorCode.BridgeRestarted)]
@@ -75,6 +228,8 @@ public sealed class ChangeHistoryTests
         }
 
         // Finalization also runs after a bridge restart using only durable queue identities.
+        if (terminalStage == ChangeStage.Acting)
+            history.RecordOwnershipReconciliation(admitted.Id, terminalStage, new JsonObject { ["inventorySource"] = "act" });
         var restarted = new ChangeHistory(directory, TimeProvider.System, resultsDirectory: results);
         restarted.Finish(admitted.Id, terminalStage, outcome, undoAvailable: false, error is { } code
             ? ToolResult.Failure(code, "Fixture stopped.")
@@ -82,6 +237,8 @@ public sealed class ChangeHistoryTests
         var receipt = history.Find(admitted.Id)!;
         Assert.Equal(actRequest.PlanHash, receipt.Approval!.Value.GetProperty("planHash").GetString());
         Assert.Equal(error, receipt.ReportError);
+        if (terminalStage == ChangeStage.Acting)
+            Assert.Equal("act", receipt.Report!["ownedArtifactReconciliation"]!["inventorySource"]!.GetValue<string>());
         var timings = receipt.Report!["cleanupTimings"]!;
         Assert.Equal(31.5, timings["preflight"]!["entries"]![0]!["milliseconds"]!.GetValue<double>());
         Assert.True(timings["preflight"]!["complete"]!.GetValue<bool>());

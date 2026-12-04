@@ -7,7 +7,7 @@ namespace SwAgent.Host.Jobs;
 
 /// <summary>A bounded mouse shield and keyboard-only hook on their own Windows message thread.</summary>
 internal sealed partial class FrameInputHold(int pid, nint frame, TimeSpan duration, Action<int, string?> stateChanged,
-    BridgeJobClock? bridgeClock = null) : IDisposable
+    BridgeJobClock? bridgeClock = null, Action<int>? observeHold = null) : IDisposable
 {
     private const uint ReleaseMessage = WM_APP + 1;
     private static readonly TimeSpan TeardownTimeout = TimeSpan.FromSeconds(2);
@@ -86,6 +86,12 @@ internal sealed partial class FrameInputHold(int pid, nint frame, TimeSpan durat
             Environment.FailFast("The SolidWorks input hold thread did not exit after release.");
     }
 
+    private int SecondsLeft()
+    {
+        var remaining = bridgeClock?.Remaining ?? duration - _clock.Elapsed;
+        return (int)Math.Clamp(Math.Ceiling(remaining.TotalSeconds), 1, int.MaxValue);
+    }
+
     private void Run()
     {
         nuint timer = 0;
@@ -105,13 +111,12 @@ internal sealed partial class FrameInputHold(int pid, nint frame, TimeSpan durat
                 return;
 
             InstallControls();
-            var remaining = bridgeClock?.Remaining ?? duration - _clock.Elapsed;
-            var secondsLeft = (int)Math.Clamp(Math.Ceiling(remaining.TotalSeconds), 1, int.MaxValue);
+            var nextObservation = _clock.Elapsed + TimeSpan.FromSeconds(2);
             if (ExpirationReason is { } expired)
                 Release(expired);
             if (Volatile.Read(ref _reason) is not null)
                 return;
-            stateChanged(secondsLeft, null);
+            stateChanged(SecondsLeft(), null);
             _ready.TrySetResult();
 
             int read;
@@ -130,6 +135,11 @@ internal sealed partial class FrameInputHold(int pid, nint frame, TimeSpan durat
                     {
                         Release("frameGone");
                         break;
+                    }
+                    if (observeHold is not null && _clock.Elapsed >= nextObservation && IsHolding)
+                    {
+                        observeHold(SecondsLeft());
+                        nextObservation = _clock.Elapsed + TimeSpan.FromSeconds(2);
                     }
                     ProbeStall();
                     PlaceShield();

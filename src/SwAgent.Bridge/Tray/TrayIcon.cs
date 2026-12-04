@@ -12,9 +12,9 @@ namespace SwAgent.Bridge.Tray;
 /// The WinForms tray icon lives on the WPF dispatcher and shows the user slot, worker controls,
 /// knowledge and agent setup. Desktop warnings are retained as Windows notifications. Each Review
 /// action is bound to the pending package that caused it. The live hold-off window and tray menu
-/// expose Release input and Stop now for the current job.
+/// expose Release input, Stop now and Force stop for the current job.
 /// </summary>
-internal sealed class TrayIcon : IDisposable
+internal sealed partial class TrayIcon : IDisposable
 {
     /// <summary>After this long in <c>waiting_for_solidworks</c> the tray says so (SPEC/01 §5.4).</summary>
     public static readonly TimeSpan WaitingNotice = TimeSpan.FromMinutes(2);
@@ -27,6 +27,7 @@ internal sealed class TrayIcon : IDisposable
     private readonly string _title;
     private readonly ToolStripMenuItem _status;
     private readonly ToolStripMenuItem _stopNow;
+    private readonly ToolStripMenuItem _forceStop;
     private readonly ToolStripMenuItem _releaseInput;
     private readonly DesktopNotifications _notifications;
     private readonly ToolStripMenuItem _retry;
@@ -44,7 +45,9 @@ internal sealed class TrayIcon : IDisposable
     private string? _reportAnnounced;
     private DispatcherTimer? _recheck;
     private ReleaseInputNotification? _releaseNotification;
-    private (JobId JobId, string Generation)? _releaseJob;
+    private (JobId JobId, string Generation)? _notificationJob;
+    private readonly TrayJobMenu _jobMenu = new();
+    private ForceStopConfirmation? _forceConfirmation;
     private readonly string? _instance;
     private AgentSetupWindow? _agentSetup;
     private readonly AppUpdater? _updater;
@@ -71,10 +74,19 @@ internal sealed class TrayIcon : IDisposable
         _updater = updater;
         _appActivationResult = updater?.ReadActivationResult();
         _status = new ToolStripMenuItem("Starting…") { Enabled = false };
-        _stopNow = new ToolStripMenuItem("Stop now", null, (_, _) => StopNow()) { Visible = false };
-        _releaseInput = new ToolStripMenuItem("Release input", null, (_, _) =>
+        _stopNow = new ToolStripMenuItem(TrayJobMenu.StopLabel, null, (_, _) =>
         {
-            if (_releaseJob is { } active)
+            if (_jobMenu.ActionTarget is { } active)
+                _ = ReportStopProblemAsync(() => RequestStopAsync(active.JobId, active.Generation));
+        }) { Visible = false };
+        _forceStop = new ToolStripMenuItem(TrayJobMenu.ForceLabel, null, (_, _) =>
+        {
+            if (_jobMenu.ActionTarget is { } active)
+                _ = ReportStopProblemAsync(() => ConfirmForceStopAsync(active.JobId, active.Generation));
+        }) { Visible = false };
+        _releaseInput = new ToolStripMenuItem(TrayJobMenu.ReleaseLabel, null, (_, _) =>
+        {
+            if (_jobMenu.ActionTarget is { } active)
                 _ = _host.Supervisor.ReleaseInputAsync(active.JobId, active.Generation);
         }) { Visible = false };
         _retry = new ToolStripMenuItem("Retry", null, (_, _) => _host.Retry()) { Visible = false };
@@ -91,6 +103,12 @@ internal sealed class TrayIcon : IDisposable
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(_stopNow);
         menu.Items.Add(_releaseInput);
+        menu.Items.Add(_forceStop);
+        menu.Opening += (_, _) =>
+        {
+            Refresh();
+            _jobMenu.Open();
+        };
         var stopStudy = new ToolStripMenuItem("Stop study job", null, (_, _) => _host.StudyVariants.CancelFromTray());
         stopStudy.Visible = false;
         menu.Items.Add(stopStudy);
@@ -135,6 +153,9 @@ internal sealed class TrayIcon : IDisposable
             ContextMenuStrip = menu,
             Visible = true,
         };
+#if DEBUG
+        RegisterOwnedStopAcceptance();
+#endif
         new TrayShownCheck(_log, _title, () => TrayPresence.Find(_icon),
             id => Environment.ProcessPath is { } exe ? TrayPresence.Promoted(exe, id) : null, AddAgain, Later).Run();
         // The supervisor raises Changed on its own threads; the icon is refreshed on this one. The
@@ -232,6 +253,7 @@ internal sealed class TrayIcon : IDisposable
         _extensionsWindow?.Close();
         _waitingNotice.Stop();
         _recheck?.Stop();
+        _forceConfirmation?.Close();
         _releaseNotification?.Dismiss();
         _icon.Visible = false;
         _icon.Dispose();
@@ -432,22 +454,52 @@ internal sealed class TrayIcon : IDisposable
 
     private void Pin(InstanceRef? pin) => _ = _host.PinAsync(pin); // a refusal comes back as a notice
 
-    private void StopNow() => _ = StopNowAsync();
+    private async Task ReportStopProblemAsync(Func<Task<string?>> stop)
+    {
+        if (await stop().ConfigureAwait(true) is { } why)
+            Notify(Fit("The call was not stopped: " + why, 250), ToolTipIcon.Warning);
+    }
 
-    // SPEC/02 §6: kills the running job's worker (after the dialog holding its call closes, which the supervisor says).
-    private async Task StopNowAsync()
+    private Task<string?> RequestStopAsync(JobId jobId, string generation) =>
+        RunStopActionAsync(() => _host.Supervisor.StopNowAsync(jobId, generation));
+
+    private Task<string?> ConfirmForceStopAsync(JobId jobId, string generation) => RunStopActionAsync(async () =>
+    {
+        if (!CanForceStop(_host.Supervisor.Snapshot(), _host.Quitting, jobId, generation))
+            return "The selected job can no longer be force stopped.";
+        if (_forceConfirmation is { } existing)
+        {
+            existing.Activate();
+            return null;
+        }
+
+        var confirmation = new ForceStopConfirmation(_title);
+        _forceConfirmation = confirmation;
+        bool approved;
+        try { approved = confirmation.ShowDialog() == true; }
+        finally { _forceConfirmation = null; }
+        if (!approved)
+            return null;
+        if (!CanForceStop(_host.Supervisor.Snapshot(), _host.Quitting, jobId, generation))
+            return "The selected job can no longer be force stopped.";
+        return await _host.Supervisor.ForceStopAsync(jobId, generation).ConfigureAwait(true);
+    });
+
+    internal static bool CanForceStop(SupervisorSnapshot snapshot, bool quitting, JobId jobId, string generation) =>
+        !quitting && snapshot.State != BridgeState.Stopping && snapshot.CanForceStop &&
+        snapshot.RunningJob == jobId && snapshot.WorkerGeneration == generation;
+
+    private static async Task<string?> RunStopActionAsync(Func<Task<string?>> stop)
     {
         try
         {
-            var stop = _releaseJob is { } active ? _host.Supervisor.StopNowAsync(active.JobId) : _host.StopNowAsync();
-            if (await stop.ConfigureAwait(true) is { } why)
-                Notify(Fit("The call was not stopped: " + why, 250), ToolTipIcon.Warning);
+            return await stop().ConfigureAwait(true);
         }
 #pragma warning disable CA1031 // A menu click must not bring the tray down.
         catch (Exception ex)
 #pragma warning restore CA1031
         {
-            Notify(Fit("The call was not stopped: " + ex.Message, 250), ToolTipIcon.Error);
+            return ex.Message;
         }
     }
 
@@ -471,13 +523,17 @@ internal sealed class TrayIcon : IDisposable
     private void Refresh()
     {
         var snapshot = _host.Supervisor.Snapshot();
+        var changedMenuTarget = _jobMenu.Refresh(snapshot.RunningJob, snapshot.WorkerGeneration);
+        if (changedMenuTarget && _icon.ContextMenuStrip is { Visible: true } menu)
+            menu.Close();
         ScheduleWaitingNotice(snapshot);
         var line = StatusLine(snapshot);
         _status.Text = Fit(_title == "SW-Agent" ? line : _title + ": " + line, 120);
         _icon.Text = Fit(_title + ": " + line, 127);
         var quitting = _host.Quitting || snapshot.State == BridgeState.Stopping;
         _stopNow.Visible = snapshot.RunningJob is not null;
-        _stopNow.Enabled = StopNowEnabled(snapshot, quitting);
+        _stopNow.Enabled = _jobMenu.Displayed is not null && StopNowEnabled(snapshot, quitting);
+        _forceStop.Visible = snapshot.CanForceStop && !quitting && _jobMenu.Displayed is not null;
         RefreshReleaseInput(snapshot, quitting);
         _quitItem.Enabled = !quitting; // a second Quit would do nothing: the line says what the quit waits for
         _quitItem.Text = quitting ? "Quitting…" : "Quit";
@@ -490,24 +546,29 @@ internal sealed class TrayIcon : IDisposable
 
     private void RefreshReleaseInput(SupervisorSnapshot snapshot, bool quitting)
     {
-        (JobId JobId, string Generation)? job = !quitting && snapshot.HoldOffDeadline is not null &&
-            snapshot.RunningJob is { } id && snapshot.WorkerGeneration is { } generation ? (id, generation) : null;
-        _releaseInput.Visible = job is not null;
-        if (job == _releaseJob)
+        var holdActive = !quitting && snapshot.HoldOffDeadline is not null;
+        var pending = !quitting && snapshot.StopNowPending;
+        var job = holdActive || pending ? _jobMenu.Displayed : null;
+        _releaseInput.Visible = holdActive && job is not null;
+        if (job == _notificationJob)
         {
             if (snapshot.HoldOffDeadline is { } currentDeadline)
                 _releaseNotification?.UpdateClock(currentDeadline, snapshot.HoldOffPausedRemaining);
+            _releaseNotification?.UpdateStopping(pending, snapshot.CanForceStop);
             return;
         }
-        _releaseJob = job;
+        _notificationJob = job;
         _releaseNotification?.Dismiss();
-        if (job is not { } active || snapshot.HoldOffDeadline is not { } deadline)
+        if (job is not { } active)
             return;
+        var deadline = snapshot.HoldOffDeadline ?? DateTimeOffset.UtcNow;
         var notification = new ReleaseInputNotification(_title, deadline,
             () => _host.Supervisor.ReleaseInputAsync(active.JobId, active.Generation),
-            () => _host.Supervisor.StopNowAsync(active.JobId));
+            () => RequestStopAsync(active.JobId, active.Generation),
+            () => ConfirmForceStopAsync(active.JobId, active.Generation));
         _releaseNotification = notification;
         notification.UpdateClock(deadline, snapshot.HoldOffPausedRemaining);
+        notification.UpdateStopping(pending, snapshot.CanForceStop);
         notification.Closed += (_, _) =>
         {
             if (ReferenceEquals(_releaseNotification, notification))
@@ -566,8 +627,7 @@ internal sealed class TrayIcon : IDisposable
     }
 
     /// <summary>
-    /// Whether Stop now can be clicked: not while a kill already waits for a dialog (it would wait for the same one), nor
-    /// while SW-Agent quits (the quit sees to the running call's worker).
+    /// Whether Stop now can be clicked. Disable it while a stop is pending, a kill waits for a dialog, or SW-Agent quits.
     /// </summary>
     /// <param name="snapshot">The user slot now.</param>
     /// <param name="quitting">A quit has been asked for.</param>
@@ -575,7 +635,7 @@ internal sealed class TrayIcon : IDisposable
     internal static bool StopNowEnabled(SupervisorSnapshot snapshot, bool quitting)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
-        return snapshot.KillWaitsFor is null && !quitting && snapshot.State != BridgeState.Stopping;
+        return !snapshot.StopNowPending && snapshot.KillWaitsFor is null && !quitting && snapshot.State != BridgeState.Stopping;
     }
 
     /// <summary>The quit report's notification: short, pointing where the report is in full (the log, or the kept file when the log could not take it).</summary>
@@ -614,6 +674,8 @@ internal sealed class TrayIcon : IDisposable
     {
         if (snapshot.KillWaitsFor is { } waiting)
             return $"SW-Agent will stop its call when you answer “{waiting.Title}” in SolidWorks";
+        if (snapshot.StopNowPending)
+            return "Stopping…";
         if (snapshot.Notice is { } notice)
             return notice;
         if (snapshot.ModalDialog is { } dialog)
@@ -644,4 +706,32 @@ internal sealed class TrayIcon : IDisposable
     private static string Capitalised(string text) => text.Length == 0 ? text : char.ToUpperInvariant(text[0]) + text[1..];
 
     private static string Fit(string text, int max) => text.Length <= max ? text : text[..(max - 1)] + "…";
+}
+
+internal sealed class TrayJobMenu
+{
+    internal const string StopLabel = "Stop now";
+    internal const string ReleaseLabel = "Release input";
+    internal const string ForceLabel = "Force stop";
+
+    private bool _opened;
+    private (JobId JobId, string Generation)? _openedFor;
+
+    internal (JobId JobId, string Generation)? Displayed { get; private set; }
+
+    // Keep a delayed click bound to the old job until the menu is opened again.
+    internal (JobId JobId, string Generation)? ActionTarget => _opened ? _openedFor : Displayed;
+
+    internal void Open()
+    {
+        _openedFor = Displayed;
+        _opened = true;
+    }
+
+    // The tray closes a visible menu before showing controls for a different job or worker.
+    internal bool Refresh(JobId? jobId, string? generation)
+    {
+        Displayed = jobId is { } id && generation is not null ? (id, generation) : null;
+        return _opened && Displayed != _openedFor;
+    }
 }

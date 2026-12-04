@@ -230,8 +230,11 @@ internal sealed partial class AgentWriteAct
             reservation.Dispose();
             pins.Add(output.PinForInPlaceEdit(leaf, reservationIdentity));
             report(new("artifactRetained", path, "The owned first-save reservation was published."));
+            captureJournal?.RecordOwnershipMutation(documentRef);
             if (Path.Exists(lockPath) || output.Find(leaf) != reservationIdentity)
                 throw new IOException("The exact destination or lock path changed before the approved SaveAs.");
+            if (AgentDocuments.Observe(_app, live.Model) != live.State)
+                throw new IOException("The approved source changed before the native save.");
 
             try
             {
@@ -278,6 +281,10 @@ internal sealed partial class AgentWriteAct
             RequireIntegrity();
             SaveProgress();
             next++;
+#if DEBUG
+            if (next < order.Length)
+                OwnedStopAcceptance.Reach(data, new(instance.Pid, instance.Started), request.ChangeId, "betweenSaveSetMembers", cancel);
+#endif
 
             void RecordSaved()
             {
@@ -301,6 +308,7 @@ internal sealed partial class AgentWriteAct
                 file["nativeSha256"] = native.Sha256;
                 file["nativeFile"] = JsonSerializer.SerializeToNode(native, Wire);
                 SaveProgress();
+                captureJournal?.RecordOwnedSave(documentRef);
                 report(new("nativeSaveSurvived", path, $"{documentRef} remapped to the native path with SHA-256 {native.Sha256}."));
                 if (Path.Exists(lockPath))
                 {

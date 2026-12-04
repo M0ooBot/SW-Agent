@@ -120,7 +120,7 @@ internal sealed partial class JobRunner
     private Outcome ExecuteAgentWrite(RunMessage run, AgentWriteActRequest request,
         Action<IKitRuntime, ScriptContext> execute, Stopwatch total, List<JobFinding> findings, CancellationToken cancel)
     {
-        using var captureJournal = request.Plan.Route is AgentWritePlan.CreatePart or AgentWritePlan.CreateAssembly
+        using var captureJournal = request.Plan.Route is AgentWritePlan.CreatePart or AgentWritePlan.CreateAssembly or AgentWritePlan.FirstSaveSet
             ? new CleanupTimingJournal(services.DataRoot.ResultsDir, run.JobId, run.Deadlines.ComputeMs)
             : null;
         var identity = new WriteBoundaryIdentity(run.JobId, request.ChangeId, request.OwnerSessionId,

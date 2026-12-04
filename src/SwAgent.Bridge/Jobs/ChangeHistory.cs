@@ -77,7 +77,8 @@ internal sealed record ChangeRecord(
     DateTimeOffset Started, JsonElement Request, ChangeStep[] Stages, string? Outcome = null,
     bool UndoAvailable = false, JsonObject? Report = null, ErrorCode? ReportError = null, JsonElement? Approval = null,
     JsonObject? Interruption = null, JsonObject? Recovery = null, ChangeRequestBinding? RequestBinding = null,
-    string? QueueSlot = null, QueueJobReceipt[]? QueueJobs = null, RevisionDisclosure? Qualification = null)
+    string? QueueSlot = null, QueueJobReceipt[]? QueueJobs = null, RevisionDisclosure? Qualification = null,
+    JsonObject? OwnedArtifactReconciliation = null)
 {
     [JsonIgnore]
     public ChangeStage Stage => Stages[^1].Stage;
@@ -89,6 +90,8 @@ internal sealed record ChangeRecord(
     public ToolResult ToResult()
     {
         var result = ToResultBody();
+        if (Report is null && OwnedArtifactReconciliation is { } reconciliation)
+            result = result.WithField("ownedArtifactReconciliation", reconciliation.DeepClone());
         if (Report is null && Qualification is { } qualification)
             result = result.WithField("qualification", JsonSerializer.SerializeToNode(qualification, JsonSerializerOptions.Web)!);
         if (Extension is { } extension)
@@ -287,7 +290,10 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
                 Outcome = outcome,
                 UndoAvailable = undoAvailable,
                 ReportError = report.Error,
+                OwnedArtifactReconciliation = null, // the finished report retains this evidence, including in its full spill
             });
+            if (current.OwnedArtifactReconciliation is { } reconciliation)
+                report = report.WithField("ownedArtifactReconciliation", reconciliation.DeepClone());
             report = WithOwnedDocumentEvidence(finished, report);
             var whole = ToolResult.FromPersisted(FinalReport(id, outcome, current.Qualification is { } qualification
                 ? report.WithField("qualification", JsonSerializer.SerializeToNode(qualification, JsonSerializerOptions.Web)!)
@@ -298,6 +304,15 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
             var updated = Write(finished with { Report = Bounded(whole, WholeReportName(current), Math.Max(receipt, 0)).ToJson() });
             _liveQueueJobs.Remove(id);
             return updated;
+        }
+    }
+
+    internal void RecordOwnershipReconciliation(string id, ChangeStage expected, JsonObject reconciliation)
+    {
+        lock (_gate)
+        {
+            var current = RequireStage(id, expected);
+            Write(current with { OwnedArtifactReconciliation = reconciliation });
         }
     }
 
@@ -458,6 +473,15 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
         resultsDirectory is null ? null :
             CleanupTimingJournal.Read(resultsDirectory, act, out _)?["ownedCaptures"] as JsonObject;
 
+    internal OwnedDocumentInventory? ReadOwnershipInventory(JobId job) =>
+        resultsDirectory is null ? null : CleanupTimingJournal.ReadOwnershipInventory(resultsDirectory, job);
+
+    internal JsonObject? ReadOwnedDocumentJournal(JobId job, out string[] closed)
+    {
+        closed = [];
+        return resultsDirectory is null ? null : CleanupTimingJournal.Read(resultsDirectory, job, out closed);
+    }
+
     private ToolResult WithOwnedDocumentEvidence(ChangeRecord record, ToolResult report)
     {
         if (resultsDirectory is null || record.QueueJobs is null ||
@@ -465,6 +489,7 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
             return report;
 
         var timings = new JsonObject();
+        var interruptions = new List<JsonObject>();
         var verifiedClosed = new HashSet<string>(StringComparer.Ordinal);
         foreach (var job in record.QueueJobs)
         {
@@ -474,10 +499,17 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
                 continue;
             timings[job.ChangeStage] = timing;
             if (job.ChangeStage == "act")
+            {
                 verifiedClosed.UnionWith(observedClosed);
+                if (timing["cleanupInterruptedArtifacts"] is JsonArray rows)
+                    interruptions.AddRange(rows.OfType<JsonObject>());
+                timing.Remove("cleanupInterruptedArtifacts");
+            }
         }
         if (timings.Count == 0)
-            return report;
+            return record.Tool == AgentWriteArguments.CleanupTool
+                ? WithCleanupInterruption(record, report, interruptions, verifiedClosed)
+                : report;
 
         // A worker spill covers the original worker result. Keep that link separately so the
         // change report's own spill can contain this merged evidence.
@@ -497,8 +529,13 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
             return report.WithField("artifactCaptureTimings", timings);
 
         report = report.WithField("cleanupTimings", timings);
-        if (report.Ok || verifiedClosed.Count == 0 || !record.Stages.Any(step => step.Stage == ChangeStage.Acting) ||
-            record.Approval is not { } approval)
+        return WithCleanupInterruption(record, report, interruptions, verifiedClosed);
+    }
+
+    private static ToolResult WithCleanupInterruption(ChangeRecord record, ToolResult report, List<JsonObject> interruptions,
+        HashSet<string> verifiedClosed)
+    {
+        if (report.Ok || record.Approval is not { } approval)
             return report;
 
         try
@@ -506,15 +543,54 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
             var act = AgentCleanupActRequest.Parse(approval);
             if (act.ChangeId != record.Id || act.Plan.AssemblyEditEvidence is not null)
                 return report;
-            var artifacts = act.Plan.OrderedArtifacts().Where(artifact => verifiedClosed.Contains(artifact.ArtifactRef))
+            var artifacts = act.Plan.OrderedArtifacts().ToArray();
+            if (report.ToJson()["findings"] is JsonArray findings)
+            {
+                foreach (var finding in findings.OfType<JsonObject>())
+                {
+                    var kind = Text(finding, "kind");
+                    if (kind == "artifactClosed" && Text(finding, "path") is { } verifiedRef)
+                        verifiedClosed.Add(verifiedRef);
+                    if (kind != "cleanupInterrupted" || Text(finding, "detail") is not { } detail)
+                        continue;
+                    try
+                    {
+                        if (JsonNode.Parse(detail) is JsonObject evidence)
+                            interruptions.Add(evidence);
+                    }
+                    catch (JsonException) { } // A clipped finding is not evidence.
+                }
+            }
+            var interrupted = new JsonArray();
+            foreach (var artifact in artifacts.Where(artifact => !verifiedClosed.Contains(artifact.ArtifactRef)))
+            {
+                var row = interruptions.FirstOrDefault(candidate =>
+                    Text(candidate, "artifactRef") == artifact.ArtifactRef &&
+                    Text(candidate, "documentRef") == artifact.Document.DocumentRef &&
+                    Text(candidate, "reason") is "input-released" or "cooperative-stop" &&
+                    Text(candidate, "disposition") is "not-closed" or "close-unconfirmed" &&
+                    (Text(candidate, "stage") is { Length: > 0 } || Text(candidate, "lastObservedStage") is { Length: > 0 }) &&
+                    candidate["liveOpenVerified"] is JsonValue verified && verified.TryGetValue<bool>(out _));
+                if (row is not null)
+                    interrupted.Add(row.DeepClone());
+            }
+            if (interrupted.Count > 0)
+                report = report.WithField("cleanupInterruptedArtifacts", interrupted);
+            if (!record.Stages.Any(step => step.Stage == ChangeStage.Acting))
+                return report;
+
+            var closed = artifacts.Where(artifact => verifiedClosed.Contains(artifact.ArtifactRef))
                 .Select(artifact => new { artifact.ArtifactRef, document = artifact.Document, disposition = "closed" }).ToArray();
-            return artifacts.Length == 0 ? report
-                : report.WithField("verifiedClosedArtifacts", JsonSerializer.SerializeToNode(artifacts, JsonSerializerOptions.Web)!);
+            return closed.Length == 0 ? report
+                : report.WithField("verifiedClosedArtifacts", JsonSerializer.SerializeToNode(closed, JsonSerializerOptions.Web)!);
         }
         catch (Exception error) when (error is ArgumentException or JsonException)
         {
             return report;
         }
+
+        static string? Text(JsonObject row, string key) => row[key] is JsonValue value &&
+            value.TryGetValue<string>(out var text) ? text : null;
     }
 
     private ChangeRecord Write(ChangeRecord record)

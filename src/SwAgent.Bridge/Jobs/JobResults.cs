@@ -197,8 +197,19 @@ internal static class JobResults
     {
         ArgumentNullException.ThrowIfNull(job);
         ArgumentNullException.ThrowIfNull(end);
-        if (end.SolidWorksExited && Extension(job) is not null)
-            return ToolResult.Failure(ErrorCode.SwLost, "SolidWorks exited during the extension job. Check sw_status before retrying.");
+        var result = end.SolidWorksExited && Extension(job) is not null
+            ? ToolResult.Failure(ErrorCode.SwLost, "SolidWorks exited during the extension job. Check sw_status before retrying.")
+            : WorkerEndResult(job, end);
+        return job.Request.StopMode != TrayStopMode.Legacy &&
+            end.Kind is WorkerEndKind.StoppedFromTray or WorkerEndKind.DeadlineKill
+            ? result.WithField("workerTerminated", JsonValue.Create(true)!)
+                .WithField("solidWorksExited", JsonValue.Create(end.SolidWorksExited)!)
+                .WithField("inputHeldAtKill", JsonValue.Create(end.InputHeldAtKill)!)
+            : result;
+    }
+
+    private static ToolResult WorkerEndResult(Job job, WorkerEnd end)
+    {
         var expiredPriorPhase = job.ExpiredPriorSnippetPhase;
         if (job.IsVerifying && (end.Kind != WorkerEndKind.DeadlineKill || expiredPriorPhase is null))
         {
@@ -216,7 +227,7 @@ internal static class JobResults
         if (end.Kind == WorkerEndKind.StoppedFromTray)
         {
             return ToolResult.Failure(ErrorCode.Cancelled,
-                "The call was stopped from the tray (Stop now): SW-Agent stopped the worker and is starting a new one, which restores SolidWorks first. Check sw_status before retrying.");
+                "The call was stopped from the tray: SW-Agent stopped the worker and is starting a new one, which restores SolidWorks first. Check sw_status before retrying.");
         }
         if (end.IsStackOverflow && Extension(job) is not null)
             return ToolResult.Failure(ErrorCode.ExtensionFailed,

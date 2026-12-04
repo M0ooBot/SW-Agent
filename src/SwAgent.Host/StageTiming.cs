@@ -52,6 +52,9 @@ internal sealed class StageTiming
         return null;
     }
 
+    internal string? LastStartedCallSite =>
+        _samples.Count == 0 ? null : _samples[Math.Min(_samples.Count, MaxEntries) - 1].CallSite;
+
     internal Entry[] Snapshot()
     {
         var now = Stopwatch.GetTimestamp();
@@ -62,6 +65,7 @@ internal sealed class StageTiming
 
     private sealed class Sample(string callSite, int sequence, Action<Entry>? record) : IDisposable
     {
+        internal string CallSite => callSite;
         private long? _start;
         private long? _end;
 

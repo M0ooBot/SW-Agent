@@ -953,7 +953,7 @@ writable (P5-5 above; P5-4's hint when that fails).
        brought to the front by a click on its title bar) closed the box and was not counted: the
        hook passes an Esc that another window gets, and the hold-off stayed on until Esc Esc.
     2. A **Release input** button on the tray notification shown while a hold-off is on (hands-on
-       test due in E2). The job continues. **Stop now** interrupts it (§12.9). The notification says
+       test due in E2). The job normally continues, subject to P6-3. **Stop now** interrupts it (§12.9). The notification says
        "click SolidWorks, then press Esc twice, or click Release input" and shows the time left to act's
        deadline.
     3. The automatic end (P6-4).
@@ -966,6 +966,9 @@ writable (P5-5 above; P5-4's hint when that fails).
       "changed during the job". The report says how the hold-off ended: act ended, Esc Esc, Release input, or
       the worker's death. It also says if the hold-off could not be put on (window or hook refused),
       in which case act runs without it.
+      For the owned-part cleanup and first-save set in SPEC/10 U3b, the next required hold check
+      stops the act when input was released. Cleanup keeps the part and its ownership proof
+      intact for a retry. The first-save set reports verified saves completed before its stop.
     - **P6-4.** There is no fixed cap: a 60 s cap would leave most long acts unprotected. The
       hold-off lasts the whole act and ends when act ends. It is bounded by act's own deadline
       (§10.2: a snippet's 10 min by default, a script's 30 min), at which the worker is killed and
@@ -1719,7 +1722,36 @@ stage:
 | `preflight`, `backup` | stops at the stage boundary; nothing was touched |
 | `acting` | cooperative: `ctx.Cancel` is set and the code stops at its next checkpoint (§11.2). Verify and report then run on what was done; outcome `cancelled`; no automatic restore |
 | `verifying` | ignored: verification always completes |
-| `acting`, tray **Stop now** | an interrupted change (§12.10) |
+
+| Tray route | **Stop now** | **Force stop** |
+|---|---|---|
+| Owned untitled-part cleanup and first-save set | Request cancellation and wait for the act to finish at a checkpoint. A cooperative stop preserves the worker and its ownership records. If the job is still running at the end of the wait, stop the worker and recover (§12.10). | Confirm, then stop the worker without the cooperative wait and recover. |
+| Other guarded write acts, including single first save, live edits, STEP export and assembly-edit cleanup | Stop the worker and recover (§12.10). | Confirm, then stop the worker and recover. |
+| Other running worker jobs, including queries and preflight | Stop the worker using the existing recovery rules. | Unavailable. |
+
+The [96 and 144 DPI render evidence](reviews/assets/spec10-owned-stop/) shows the input-held notification, stopping notification, and Force stop confirmation on their WPF client backgrounds. The WinForms menu images show the off-screen job-command group. The 144 DPI menu image is a scaled rendering from the test machine's native DPI.
+
+While cooperative stop is pending, the input notification says **Stopping…** and offers
+**Force stop**. The tray menu offers **Force stop** during guarded write acts. The confirmation
+explains that the worker loses its ownership records and asks the user to close any unsaved
+parts and assemblies SW-Agent left open. The menu
+closes when the displayed job or worker generation changes. Both Force stop entry points bind
+to the displayed job and generation, and recheck that identity after confirmation. A
+SolidWorks dialog can stay open during Force stop confirmation. The worker stop waits for the
+SolidWorks dialog to close. The reconciled receipt identifies every owned artifact whose proof
+was lost with the worker.
+Guarded writes snapshot the worker's open untitled ownership registry across all sessions during
+preflight and act. Owned cleanup and first-save sets refresh the act snapshot while holding input. The receipt's
+`ownedArtifactReconciliation.inventorySource` identifies the act snapshot, the preflight
+fallback from the same worker generation, or unavailable evidence. The `ownershipProofLost`
+entries omit verified closes and native path remaps. Each entry records that the last verified
+inventory showed the artifact open. Its `agentDisposition` separately records whether SW-Agent
+left the document to the user, a native mutation remains unconfirmed, or SolidWorks exited.
+When only preflight evidence exists,
+a fresh worker input hold cannot be verified, or a native close or save was in progress, the entry
+reports `open-state-unconfirmed` so the user can check the live document. The guarded input
+thread reports its hold every two seconds. A pending release or cancellation, expired hold, or stale clock
+invalidates the bridge's evidence.
 
 A script's `timeoutMinutes` and a snippet's deadline are hard deadlines on the act stage; time
 waiting for the dialog does not count. Every other gate step has its own deadline (§10.2).
@@ -1727,7 +1759,7 @@ waiting for the dialog does not count. Every other gate step has its own deadlin
 ### 12.10 Interrupted changes
 
 A change is interrupted by a deadline kill, a worker crash, a bridge crash, SolidWorks exiting, or
-**Stop now**. The bridge finds it from the change record (also at start-up: any record not in a
+a worker stop from **Stop now** or **Force stop**. The bridge finds it from the change record (also at start-up: any record not in a
 final stage) and runs §7.4 with the slot held as `needs_recovery`.
 
 - **Interrupted before `acting`:** nothing was touched; outcome `timeout` for a deadline kill,

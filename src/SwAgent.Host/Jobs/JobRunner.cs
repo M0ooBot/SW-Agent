@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
@@ -6,6 +7,7 @@ using SwAgent.Core;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Extensions;
 using SwAgent.Core.Ipc;
+using SwAgent.Core.Jobs;
 using SwAgent.Core.Paths;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
@@ -53,6 +55,7 @@ internal sealed record JobRunnerServices(
 
     internal SlotId Slot { get; init; } = SlotId.User;
     internal string? AgentWriteGeneration { get; init; }
+    internal string? WorkerGeneration { get; init; }
 
     internal bool StudyCaptures { get; init; }
     internal bool StudyVariants { get; init; }
@@ -1000,7 +1003,7 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                 findings.Add(stale.Finding("(write target)"));
             var diagnosis = error switch
             {
-                CleanupStageInterrupted interrupted when !lost && !cancel.IsCancellationRequested => interrupted.Error,
+                CleanupStageInterrupted interrupted when !lost => interrupted.Error,
                 ExtensionExecutionException extension when !lost && !cancel.IsCancellationRequested =>
                     new JobError(ErrorCode.ExtensionFailed, extension.Message, extension.Result),
                 WritePreflight.BusyException when !lost && !cancel.IsCancellationRequested =>
@@ -1288,8 +1291,18 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                 if (services.DataRoot.Instance is not { } fixtureInstance)
                     return Outcome.Failed(new JobError(ErrorCode.InvalidArgument,
                         "Phase E fixture work requires a named test instance."), clock.ElapsedMilliseconds);
+                if (!run.Payload.TryGetProperty("args", out var fixtureArgs) || fixtureArgs.ValueKind != JsonValueKind.Object ||
+                    !fixtureArgs.TryGetProperty("action", out var fixtureAction) || fixtureAction.ValueKind != JsonValueKind.String)
+                    return Outcome.Failed(new JobError(ErrorCode.InvalidArgument,
+                        "Phase E fixture work requires an args object with a string action."), clock.ElapsedMilliseconds);
+                if (fixtureAction.GetString() is ReleasedBevelFixture.EditAction or ReleasedBevelFixture.ObserveAction)
+                {
+                    var evidence = ReleasedBevelFixture.Run(instance, services.DataRoot, services.AgentWriteGeneration,
+                        fixtureArgs, cancel);
+                    return new Outcome(evidence, null, clock.ElapsedMilliseconds, 0, null);
+                }
                 var sample = AgentAcceptanceFixture.Run(instance, services.StateFor(instance), CreateAgentCheckpointReader(instance), fixtureInstance,
-                    run.Payload.GetProperty("args"), (source, act) => LiveStepInputHold.Run((ISldWorks)instance.App, instance.Pid,
+                    fixtureArgs, (source, act) => LiveStepInputHold.Run((ISldWorks)instance.App, instance.Pid,
                         source, run, TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs) - clock.Elapsed, services.Send, _ => { },
                         act, services.ReleaseInput, cancel), cancel);
                 return new Outcome(sample, null, clock.ElapsedMilliseconds, 0, null);
@@ -2084,6 +2097,22 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                     services.Send(new RunStartedMessage(run.JobId));
                 using var measurements = new KitMeasurements();
                 using var faults = ComErrors.CountServerFaults(NoteServerFault); // faults caught anywhere in the job's STA work
+                if (run.CaptureOwnershipInventory && services.WorkerGeneration is { } generation &&
+                    services.Connection.Instance is { App: ISldWorks app } instance)
+                {
+                    try
+                    {
+                        CleanupTimingJournal.RecordOwnershipInventory(services.DataRoot.ResultsDir, run.JobId,
+                            new(generation, AgentDocuments.OwnershipInventory(app)));
+                    }
+                    catch (Exception error) when (error is IOException or UnauthorizedAccessException or COMException)
+                    {
+                        var lost = Lost(instance, error);
+                        return Outcome.Failed(lost ? new JobError(ErrorCode.SwLost, NoSolidWorks) :
+                            new JobError(ErrorCode.PreflightFailed, "SW-Agent could not record the ownership inventory before running the guarded write stage."),
+                            0, lost ? instance : null);
+                    }
+                }
                 var outcome = execute();
                 return outcome with { SlowMember = measurements.SlowMember, SlowMemberMs = measurements.SlowMemberMs };
             }).ConfigureAwait(false);

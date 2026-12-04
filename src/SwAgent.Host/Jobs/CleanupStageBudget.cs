@@ -17,9 +17,9 @@ internal sealed class CleanupStageBudget(BridgeJobClock clock, CancellationToken
 #endif
 
     internal CleanupStageGuard For(AgentDocumentArtifact artifact, double contentMilliseconds,
-        Func<bool>? isHolding = null) => (stage, operation) =>
+        Func<bool>? isHolding = null, Func<bool>? wasInputReleased = null) => (stage, operation) =>
     {
-        RequireAvailable();
+        RequireAvailable(isHolding, wasInputReleased);
         var estimate = Estimate(operation, contentMilliseconds);
         var sample = clock.Read();
         RequireClock(sample);
@@ -31,13 +31,13 @@ internal sealed class CleanupStageBudget(BridgeJobClock clock, CancellationToken
                 clock.WaitForBudget(estimate, refresh < RefreshWindow ? refresh : RefreshWindow,
                     UnwindAllowance, isHolding, cancel, isHolding is null ? default : releaseInput);
         }
-        RequireAvailable();
+        RequireAvailable(isHolding, wasInputReleased);
         sample = clock.Read();
         RequireClock(sample);
 #if DEBUG && HOLD_OFF_PROBE
         if (FixtureMode && isHolding is not null && ConsumeFixtureStop(artifact, stage))
         {
-            RequireAvailable();
+            RequireAvailable(isHolding, wasInputReleased);
             sample = clock.Read();
             RequireClock(sample);
             estimate = TimeSpan.FromMilliseconds(Math.Max(1, sample.Remaining.TotalMilliseconds + 1));
@@ -47,15 +47,30 @@ internal sealed class CleanupStageBudget(BridgeJobClock clock, CancellationToken
             throw new CleanupStageInterrupted(ErrorCode.UserBusy, "SolidWorks is still reported busy after the dialog. Remaining artifacts were kept.");
         if (sample.Remaining < estimate)
             throw new CleanupBudgetStop(artifact, stage, estimate, sample.Remaining);
-
-        void RequireAvailable()
-        {
-            cancel.ThrowIfCancellationRequested();
-            RequireClock(clock.Read());
-            if (isHolding is not null && (releaseInput.IsCancellationRequested || !isHolding()))
-                throw new CleanupStageInterrupted(ErrorCode.UserBusy, "SolidWorks input was released. Remaining artifacts were kept.");
-        }
     };
+
+    internal void RequireAvailable(Func<bool>? isHolding, Func<bool>? wasInputReleased) =>
+        RequireAvailable(clock, isHolding, () => releaseInput.IsCancellationRequested || wasInputReleased?.Invoke() == true, cancel);
+
+    internal static void RequireAvailable(BridgeJobClock? clock, Func<bool>? isHolding, Func<bool>? wasInputReleased,
+        CancellationToken cancel)
+    {
+        cancel.ThrowIfCancellationRequested();
+        if (isHolding is not null && wasInputReleased?.Invoke() == true)
+            throw CleanupStageInterrupted.InputReleased();
+        if (clock is not null)
+            RequireClock(clock.Read());
+        if (isHolding?.Invoke() != false)
+            return;
+
+        // The hook may lose its lease between the first clock sample and reading its held state.
+        if (wasInputReleased?.Invoke() == true)
+            throw CleanupStageInterrupted.InputReleased();
+        if (clock is not null)
+            RequireClock(clock.Read());
+        throw new CleanupStageInterrupted(ErrorCode.UserBusy,
+            "SolidWorks input could no longer be verified as held. Remaining artifacts were kept.");
+    }
 
 #if DEBUG && HOLD_OFF_PROBE
     private static bool ConsumeFixtureStop(AgentDocumentArtifact artifact, string stage)
@@ -109,14 +124,19 @@ internal sealed class CleanupStageBudget(BridgeJobClock clock, CancellationToken
 }
 
 // Stage interruption must bypass evidence readers that interpret IOException as geometric mismatch.
-internal sealed class CleanupStageInterrupted(ErrorCode code, string message) : Exception(message)
+internal sealed class CleanupStageInterrupted(ErrorCode code, string message, bool inputWasReleased = false) : Exception(message)
 {
     internal JobError Error => new(code, Message);
+    internal bool InputWasReleased => inputWasReleased;
+
+    internal static CleanupStageInterrupted InputReleased() =>
+        new(ErrorCode.UserBusy, "SolidWorks input was released. Remaining artifacts were kept.", inputWasReleased: true);
 }
 
 internal sealed record CleanupUnverifiedCheckpoint(string ArtifactRef, string DirectoryPath, string Reason);
 
-internal sealed record CleanupBudgetCheckpoint(string ArtifactRef, string CheckpointId, string CopyPath, string ManifestPath);
+internal sealed record CleanupBudgetCheckpoint(string ArtifactRef, string CheckpointId, string CopyPath, string ManifestPath,
+    string? Sha256 = null);
 
 internal sealed class CleanupBudgetStop(AgentDocumentArtifact artifact, string stage, TimeSpan estimate, TimeSpan remaining)
     : Exception(FormattableString.Invariant(

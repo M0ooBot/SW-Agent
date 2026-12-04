@@ -68,7 +68,7 @@ internal sealed class FakePort : IWorkerPort
         AvailabilityChanged?.Invoke();
     }
 
-    public Task<bool> TrySendAsync(RunMessage run, Action sending)
+    public Task<bool> TrySendAsync(RunMessage run, Action sending, TrayStopMode stopMode = TrayStopMode.Legacy)
     {
         if (RefuseSends || !Availability.Ready)
             return Task.FromResult(false);

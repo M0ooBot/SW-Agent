@@ -10,6 +10,7 @@ using SwAgent.Bridge.Watchdog;
 using SwAgent.Bridge.Worker;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Ipc;
+using SwAgent.Core.Jobs;
 using SwAgent.Core.Paths;
 using Xunit;
 
@@ -87,8 +88,9 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
         return _supervisor;
     }
 
-    private Job Submit(string tool, JobKind kind, string payload, JobDeadlines? deadlines = null) =>
-        _scheduler!.Submit(new JobRequest("s1", tool, kind, JsonDocument.Parse(payload).RootElement.Clone(), CallerInfo.Windows, deadlines ?? new JobDeadlines(30_000, 600_000), JobResultReader.Client));
+    private Job Submit(string tool, JobKind kind, string payload, JobDeadlines? deadlines = null, TrayStopMode stopMode = TrayStopMode.Legacy) =>
+        _scheduler!.Submit(new JobRequest("s1", tool, kind, JsonDocument.Parse(payload).RootElement.Clone(), CallerInfo.Windows,
+            deadlines ?? new JobDeadlines(30_000, 600_000), JobResultReader.Client, StopMode: stopMode));
 
     private static async Task<Job> Done(Job job)
     {
@@ -845,6 +847,179 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
         Assert.False(supervisor.KilledAtStop);
     }
 
+    [Fact]
+    public async Task Owned_stop_now_cancels_on_the_pipe_and_preserves_the_worker()
+    {
+        var supervisor = Start();
+        await Ready();
+        var generation = supervisor.Snapshot().WorkerGeneration!;
+        var job = Submit("test_sleep", JobKind.Tool, """{"seconds":60}""", stopMode: TrayStopMode.OwnedDocumentAct);
+        await FakeWorkers.Until(() => supervisor.Snapshot().RunningJob == job.Id, Wait, "the owned act to run");
+
+        Assert.Equal("no call is running", await supervisor.ForceStopAsync(job.Id, generation + "-stale"));
+        Assert.Null(await supervisor.StopNowAsync(job.Id, generation).WaitAsync(Wait, TestContext.Current.CancellationToken));
+        Assert.Equal(ErrorCode.Cancelled, (await Done(job)).Result!.Error);
+        Assert.Equal(generation, supervisor.Snapshot().WorkerGeneration);
+        Assert.False(supervisor.Snapshot().StopNowPending);
+        Assert.False(_log.Has("worker.kill"));
+        Assert.Equal("no call is running", await supervisor.ForceStopAsync(job.Id, generation));
+    }
+
+    [Fact]
+    public async Task Owned_stop_now_accepts_ordinary_completion_during_the_cooperative_wait()
+    {
+        var supervisor = Start("--fake-ignore-cancel");
+        await Ready();
+        var generation = supervisor.Snapshot().WorkerGeneration!;
+        var job = Submit("test_sleep", JobKind.Tool, """{"seconds":2}""", stopMode: TrayStopMode.OwnedDocumentAct);
+        await FakeWorkers.Until(() => supervisor.Snapshot().RunningJob == job.Id, Wait, "the owned act to run");
+        var stopping = supervisor.StopNowAsync(job.Id, generation);
+
+        Assert.Null(await stopping.WaitAsync(Wait, TestContext.Current.CancellationToken));
+        Assert.True((await Done(job)).Result!.Ok);
+        Assert.Equal(generation, supervisor.Snapshot().WorkerGeneration);
+        Assert.False(_log.Has("worker.kill"));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task Owned_stop_escalates_at_the_bound_or_when_force_is_confirmed(bool immediateForce, bool force)
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var supervisor = Start(FakeWorkers.Options(KillGate.Spike1Settled, "--fake-ignore-cancel") with
+        {
+            StopJobWait = TimeSpan.FromSeconds(30),
+        }, clock);
+        await Ready();
+        var generation = supervisor.Snapshot().WorkerGeneration!;
+        var job = Submit("test_sleep", JobKind.Tool, """{"seconds":60}""", stopMode: TrayStopMode.OwnedDocumentAct);
+        await FakeWorkers.Until(() => supervisor.Snapshot().RunningJob == job.Id, Wait, "the owned act to run");
+        Assert.True(supervisor.Snapshot().CanForceStop);
+        var stopping = immediateForce ? supervisor.ForceStopAsync(job.Id, generation) : supervisor.StopNowAsync(job.Id, generation);
+        if (!immediateForce)
+        {
+            await FakeWorkers.Until(() => _log.Has("worker.stopCancelsJob"), Wait, "the cooperative cancellation");
+            Assert.True(supervisor.Snapshot().StopNowPending);
+            Assert.False(stopping.IsCompleted);
+            if (force)
+                Assert.Same(stopping, supervisor.ForceStopAsync(job.Id, generation));
+            else
+                for (var step = 0; step < 4 && !stopping.IsCompleted; ++step)
+                {
+                    clock.Advance(TimeSpan.FromSeconds(30));
+                    await Task.WhenAny(stopping, Task.Delay(250, TestContext.Current.CancellationToken));
+                }
+        }
+        Assert.Null(await stopping.WaitAsync(Wait, TestContext.Current.CancellationToken));
+        var result = (await Done(job)).Result!;
+        Assert.Equal(ErrorCode.Cancelled, result.Error);
+        Assert.True(result.ToJson()["workerTerminated"]!.GetValue<bool>());
+        Assert.True(_log.Has("worker.kill"));
+        Assert.Equal("no call is running", await supervisor.ForceStopAsync(job.Id, generation));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task An_owned_force_kill_can_only_rely_on_hold_evidence_before_cancellation(bool stopFirst)
+    {
+        var supervisor = Start(FakeWorkers.Options(KillGate.Spike1Settled, "--fake-ignore-cancel") with
+        {
+            StopJobWait = TimeSpan.FromSeconds(30),
+        });
+        await Ready();
+        var generation = supervisor.Snapshot().WorkerGeneration!;
+        var job = Submit("sw_query", JobKind.Query, """{"code":"holdoff"}""", stopMode: TrayStopMode.OwnedDocumentAct);
+        await FakeWorkers.Until(() => supervisor.Snapshot().HoldOffDeadline is not null, Wait, "the input hold");
+        if (stopFirst)
+        {
+            _ = supervisor.StopNowAsync(job.Id, generation);
+            await FakeWorkers.Until(() => _log.Has("job.cancelSent"), Wait, "the cooperative cancellation frame");
+            // The fake worker keeps its advertised hold and ignores cancellation. The bridge
+            // must already treat that earlier hold sample as untrustworthy.
+            Assert.NotNull(supervisor.Snapshot().HoldOffDeadline);
+        }
+
+        Assert.Null(await supervisor.ForceStopAsync(job.Id, generation).WaitAsync(Wait, TestContext.Current.CancellationToken));
+        var result = (await Done(job)).Result!;
+        Assert.Equal(ErrorCode.Cancelled, result.Error);
+        Assert.Equal(!stopFirst, result.ToJson()["inputHeldAtKill"]!.GetValue<bool>());
+    }
+
+    [Fact]
+    public async Task Hard_deadline_interrupts_the_owned_stop_wait_and_preserves_timeout_cause()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var supervisor = Start(FakeWorkers.Options(KillGate.Spike1Settled, "--fake-ignore-cancel") with
+        {
+            StopJobWait = TimeSpan.FromSeconds(30),
+        }, clock);
+        await Ready();
+        var generation = supervisor.Snapshot().WorkerGeneration!;
+        var job = Submit("test_sleep", JobKind.Tool, """{"seconds":60}""",
+            new JobDeadlines(600_000, 600_000), TrayStopMode.OwnedDocumentAct);
+        await FakeWorkers.Until(() => supervisor.Snapshot().RunningJob == job.Id, Wait, "the owned act to run");
+        var stop = supervisor.StopNowAsync(job.Id, generation);
+        await FakeWorkers.Until(() => _log.Has("worker.stopCancelsJob"), Wait, "the cooperative stop");
+        Assert.False(stop.IsCompleted);
+
+        supervisor.DeadlinePassed(job.Id, "the act passed its deadline");
+
+        // The fake clock has not advanced through the thirty-second cooperative window.
+        Assert.Null(await stop.WaitAsync(Wait, TestContext.Current.CancellationToken));
+        var ended = await Done(job);
+        Assert.Equal(ErrorCode.Timeout, ended.Result!.Error);
+        Assert.Equal(generation, ended.EndedWorkerGeneration);
+        Assert.True(_log.Has("worker.deadlineKill"));
+    }
+
+    [Fact]
+    public void Ownership_disposition_requires_a_fresh_hold_with_a_live_clock_and_no_pending_release()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var observed = now.AddSeconds(-2);
+        var expires = now.AddSeconds(10);
+        var clock = new JobClockMessage(JobId.New(), 1, observed, expires, false);
+        Assert.True(WorkerSupervisor.HasFreshInputHold(now, observed, expires, false, true, clock, true));
+        Assert.False(WorkerSupervisor.HasFreshInputHold(now, observed, expires, true, true, clock, true));
+        Assert.False(WorkerSupervisor.HasFreshInputHold(now, now.AddSeconds(-5), expires, false, true, clock, true));
+        Assert.False(WorkerSupervisor.HasFreshInputHold(now, observed, now, false, true, clock, true));
+        Assert.False(WorkerSupervisor.HasFreshInputHold(now, observed, expires, false, true, clock, false));
+        Assert.False(WorkerSupervisor.HasFreshInputHold(now, observed, expires, false, true,
+            clock with { SampledAt = now - JobClockMessage.Lease }, true));
+        Assert.False(WorkerSupervisor.HasFreshInputHold(now, null, expires, false, false, null, false));
+    }
+
+    [Fact]
+    public async Task Force_armed_during_a_deadline_dialog_wait_stops_as_soon_as_the_dialog_closes()
+    {
+        var clock = AheadClock();
+        var supervisor = Start(FakeWorkers.Options(KillGate.Spike1Settled, "--fake-attached", "4242"), clock);
+        await Ready();
+        var generation = supervisor.Snapshot().WorkerGeneration!;
+        var job = Submit("test_sleep", JobKind.Tool, """{"seconds":60}""",
+            new JobDeadlines(600_000, 600_000), TrayStopMode.OwnedDocumentAct);
+        await FakeWorkers.Until(() => supervisor.Snapshot().RunningJob == job.Id, Wait, "the owned act to run");
+        supervisor.OnWatchdog(new WatchdogReport(Box(clock), false, clock.GetUtcNow(), 4242));
+        await FakeWorkers.Until(() => supervisor.HoldOf(job.Id).Held, Wait, "the held act to be detected");
+        supervisor.DeadlinePassed(job.Id, "the act passed its deadline");
+        await FakeWorkers.Until(() => supervisor.KillWaitsForDialog, Wait, "the deadline kill waiting for the dialog");
+        Assert.True(supervisor.Snapshot().CanForceStop);
+
+        var force = supervisor.ForceStopAsync(job.Id, generation);
+        await FakeWorkers.Until(() => _log.Lines.Any(line => line.Contains("Force stop", StringComparison.Ordinal)),
+            Wait, "the confirmed force waiting in the protected dialog");
+        Assert.False(force.IsCompleted);
+        Assert.False(_log.Has("worker.kill"));
+
+        supervisor.OnWatchdog(new WatchdogReport(null, false, clock.GetUtcNow(), 4242));
+        Assert.Null(await force.WaitAsync(Wait, TestContext.Current.CancellationToken));
+        Assert.True((await Done(job)).Result!.ToJson()["workerTerminated"]!.GetValue<bool>());
+        Assert.False(_log.Has("worker.killAfterDialog"));
+    }
+
     // A clock ahead of the worker's: the calls its heartbeats report look long under way (held as soon as a dialog is
     // seen), and a heartbeat's age is what the test makes it.
     private static FakeTimeProvider AheadClock() => new(DateTimeOffset.UtcNow.AddMinutes(1));
@@ -1010,6 +1185,50 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
         Assert.Equal(ErrorCode.Cancelled, (await Done(job)).Result!.Error);
         Assert.False(supervisor.KilledAtStop);
         Assert.False(_log.Has("worker.kill"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Stop_before_the_owned_run_is_sent_cannot_requeue_the_act(bool confirmForce)
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var supervisor = Start(FakeWorkers.Options(KillGate.Spike1Settled, "--fake-attached", "4242") with
+        {
+            StopJobWait = TimeSpan.FromSeconds(5),
+            BeforeRunSent = _ =>
+            {
+                held.TrySetResult();
+                return gate.Task;
+            },
+        }, clock);
+        await Ready();
+        var generation = supervisor.Snapshot().WorkerGeneration!;
+        var job = Submit("test_sleep", JobKind.Tool, """{"seconds":60}""", stopMode: TrayStopMode.OwnedDocumentAct);
+        try
+        {
+            await held.Task.WaitAsync(Wait, TestContext.Current.CancellationToken);
+            var stop = supervisor.StopNowAsync(job.Id, generation);
+            await FakeWorkers.Until(() => _log.Has("worker.stopCancelsJob"), Wait, "the stop waiting for the run");
+            if (confirmForce)
+                Assert.Same(stop, supervisor.ForceStopAsync(job.Id, generation));
+            else
+                for (var step = 0; step < 4 && !stop.IsCompleted; ++step)
+                {
+                    clock.Advance(TimeSpan.FromSeconds(5));
+                    await Task.WhenAny(stop, Task.Delay(250, TestContext.Current.CancellationToken));
+                }
+            Assert.Null(await stop.WaitAsync(Wait, TestContext.Current.CancellationToken));
+            Assert.False(job.SendAttempted);
+            Assert.Equal(ErrorCode.Cancelled, (await Done(job)).Result!.Error);
+            Assert.False(_log.Has("job.requeued"));
+        }
+        finally
+        {
+            gate.TrySetResult();
+        }
     }
 
     [Fact]

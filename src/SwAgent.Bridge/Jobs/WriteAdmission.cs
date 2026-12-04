@@ -1299,7 +1299,8 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                         running.Export?.ServiceOpenStep?.Revision == "34.1.1", minutes, ownedActBudget);
                     actJob = SubmitChangeJob(running.Id, "act", new JobRequest(running.Session.SessionId, prepared.Tool, JobKind.Tool,
                         prepared.Payload, running.Session.Caller, deadlines, JobResultReader.Bridge, Service: running.Service?.Attribution,
-                        Durable: running.Job.Request.Durable, Origin: new(running.Session.DisplayClient, running.Session.Caller.Kind)));
+                        Durable: running.Job.Request.Durable, Origin: new(running.Session.DisplayClient, running.Session.Caller.Kind),
+                        StopMode: ownedActBudget is not null ? TrayStopMode.OwnedDocumentAct : TrayStopMode.WriteAct));
                 }
                 catch (ObjectDisposedException)
                 {
@@ -2080,6 +2081,8 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
     {
         var durableChange = changes.Find(running.Id) ?? throw new IOException("The approved change record disappeared.");
         var stage = durableChange.Stage;
+        if (Flag(result.ToJson(), "workerTerminated"))
+            ReconcileLostOwnership(running, durableChange, result);
         if (running.Agent is not null || running.Cleanup is not null)
             return FinishNegotiatedWrite(running, durableChange, result);
         if (running.Capture is not null)
@@ -2986,7 +2989,8 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
     // A change's preflight, act and recovery results are its evidence: the bridge reads them whole (issue #18). The client sees
     // only the report built from them, bounded in the change record and capped where it is answered.
     private Job SubmitChangeJob(string id, string stage, JobRequest request) => request.ResultReader == JobResultReader.Bridge
-        ? slot.Scheduler.Submit(request, job => changes.TrackQueueJob(id, slot.Id, stage, job))
+        ? slot.Scheduler.Submit(request with { CaptureOwnershipInventory = stage is "preflight" or "act" },
+            job => changes.TrackQueueJob(id, slot.Id, stage, job))
         : throw new ArgumentException("A change's worker jobs are read by the bridge.", nameof(request));
 
     // The whole result, taken once: the job keeps only its bounded form for sw_change.
