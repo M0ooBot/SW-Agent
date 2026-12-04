@@ -230,3 +230,38 @@ Evidence is under `C:\SwAgentSpikes\e3seededturnefbed6feb00e4c\evidence`. The tu
 | `population-progress.jsonl` | `e7ef03dff8202dc8756844b9f1205d0f30ae67d9cf1303884b607c600431166b` |
 | `qualified-population.json` | `b2b385d6863cf3b1579685e5ef0dfbdfe9a1e70ad5d2bde13fcfe794133a862f` |
 | `seeded-turn.ndjson` | `90ac08ed0e10632e16869381ca7b6241f5b2927dba6238217782c2edd39a1d9f` |
+
+## Matched SP0 rebuild study
+
+The study uses separate fresh private populations on SOLIDWORKS `34.0.0` with candidate `f0d9dc4b06ef665c2439917bdc8cc7a6568beaf9`. The earlier `01d6fc8` turn run is a separate lineage and supplies a corroborating observation.
+
+### A. Full-depth rebuild without a drive
+
+Run `e3seededturn8acc32db054640` recorded one diagnostic full-depth rebuild and zero drive records. Worker job `j_01M91MNNFB5RBWJ87Y25Y8QG8D` used 32,824 ms. The native rebuild call took 2,814.8901 ms. The journal contains 48 raw interval records, with 16 at each of `baseline`, `fullDepthRebuildOnlyBefore`, and `fullDepthRebuildOnly`. Native termination recorded `rebuild-study-observed-drift`. The original Python runner exited 1 with “The paired raw range inventory or Exact record is incomplete.” Its comparison treated records in a different order as incomplete.
+
+A separate offline adjudication at `c307de97bfab69a9a1c8b9abdc607297c3628adf` checked unique identities before pairing and verified the complete pairs against the original journal. The native intervals for wheel `Tooth Space Sketch`, feature ID 35, segments 1 / 2 and 3 / 4, changed from `0000000000000000`–`3FEB6F38A9A13A23` to `3FAD274E07856C96`–`3FED41AD8A1990EC`. Those identities and bits match the earlier `01d6fc8` post-turn observation. The wheel's Exact digest changed as in that earlier run. Layout and pinion Exact digests matched, and curve identity inventories matched. The archive contains no post-drift native proof of graph and poses, inventory and save flags, resolved dependencies, file observers and disk, or worker-frame state. Geometry equivalence remains unknown. The adjudication explicitly records `passesAcceptance: false`. Exact guards remain unchanged.
+
+The original A evidence is under `C:\SwAgentSpikes\e3seededturn8acc32db054640\evidence` and its turn journal is in the sibling `e3seededturn8acc32db054640-output` directory. The corrected sidecar is `C:\SwAgentBuild\spec10-rebuild-study-f0d9dc4\e3seededturn8acc32db054640-offline-adjudication-c307de9.json`.
+
+| A evidence | SHA-256 |
+| --- | --- |
+| `baseline.json` | `e83cd6a28538fb0b2ebb4d7addb5102a56d09e6f805c9a3bf9fff07dcac1b9bc` |
+| `launcher.json` | `5e8cad32d7e2d70d904e5402f4fb5b7ecfb19a58c045c61d06c6e0786c5204c0` |
+| `qualified-population.json` | `cf5eceeaf2aa846d3dce46c8f4432ab9b04543e6df1b0238d3a294724ac3ea7c` |
+| `seeded-turn.ndjson` | `22cc612b9b30d5ca3f361c063db43e7e8ff96367cb18e8d009c43ad70d8543df` |
+| Corrected offline adjudication | `4245e427f4bb7c6e5ac061a840587884d4c821f793edac9d9c602366e0ca75c0` |
+
+### B. Drive sequence before full-depth rebuild
+
+Run `e3seededturn8d8fb0b1d8b843` used the same candidate and qualified-population input SHA-256 as A. The preliminary plan used the prior population alone and allowed 400 seconds from a 9,436 ms maximum. The runner admitted 405 seconds using both the prior and current population receipts, with a 9,565 ms maximum and 24 protected boundaries. Turn worker job `j_01M91MZYXH6QWDMBBTZFNW07C6` ran 126,373 ms. The ordinary and top-only rebuilds returned. The temporary drive was added and solved at its initial angle. The reserve check at `setTurnAngle` recorded 295,542.1556 ms remaining against 292,647.5772 ms required before the drive read back its initial `1.5707963267948966` rad. The next input-hold guard failed before `SetSystemValue3`, and the journal contains no returned angle change. The run did not reach a final pose measurement, restoration, or the full-depth rebuild.
+
+The live Exact digests and raw interval records still matched at the final protected sample. The journal contains 259 durable records with no partial tail. It ended `retained-unverified`, the runner exited 1, and turn authority was revoked. The runner left the private scratch session for the operator, who later retired that scoped session without saving. The final launcher reports that the owned processes were gone and qualification teardown remained unverified. This arm provides no matched post-turn full-depth sample. The earlier `01d6fc8` run remains the separate post-turn comparison. U2.10 native qualification remains open.
+
+B evidence is under `C:\SwAgentSpikes\e3seededturn8d8fb0b1d8b843\evidence` and its turn journal is in the sibling `e3seededturn8d8fb0b1d8b843-output` directory.
+
+| B evidence | SHA-256 |
+| --- | --- |
+| `baseline.json` | `091f6284659584da7fe0efc649c884c2fbde815cba75d1a486065c97370b83a3` |
+| `launcher.json` after operator retirement | `9aef28794791744098133afaeeda8b5752f11e7cc0e57d62ef9099ead8a91b82` |
+| `qualified-population.json` | `cf5eceeaf2aa846d3dce46c8f4432ab9b04543e6df1b0238d3a294724ac3ea7c` |
+| `seeded-turn.ndjson` | `56544dfa31677c3432d300d17a7324425d774f00fc7f9bae593bef6408fbbe61` |
