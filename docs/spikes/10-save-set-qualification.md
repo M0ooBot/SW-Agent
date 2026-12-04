@@ -1,0 +1,52 @@
+# SPEC/10 U2 first-save-set qualification
+
+## Verified 2024 SP5 rerun
+
+The rerun used tools `4369c35` with the same `951dec1` product binaries. The frozen provenance verified identical product source and installed app files. The pinned private SolidWorks `32.5.0` generation produced three verified originations, then one armed tray approval for save set `c_01M9038QS6GS15G228HAMH4HCX`. The pending plan, approval, durable ledger, and full owner receipt all record plan SHA-256 `28cb45748ab1ca32322a6efb17ce1827710cf821ad0e7fedbd728f9ef0735f1a`. The owner receipt exactly matches the full result linked by the abbreviated durable ledger. Each file row matches its approved destination and source document reference. The three approved Exact content digests match the earlier run and the corresponding rerun checkpoint manifests.
+
+The product calculated an ordinary 376.913 s allowance for each worker phase from 21,682.0311 ms of originating capture. Preflight took 24.179 s (job `j_01M9038QSPASF6HMM5BRT6SJE7`) and act took 324.698 s (job `j_01M9039HC8N3KNWPGD21HQE6WG`). Both completed under their allowance, and the owner receipt reported `success` at `verified`.
+
+| Member | Verified originating change | Rebased curves, checkpoint / saved reopen | Native bytes | Recorded native SHA-256 |
+| --- | --- | --- | --- | --- |
+| Layout | `c_01M9035N3MNHKTFENMFK1RVPB9` | 0 / 0 | 56,106 | `fcfdce56e05f8098ee565d7600f302b82cf91c26774e7e253c09ff1e2b8fed72` |
+| Spur | `c_01M90360FX9SN0H5K9AF6NE3TJ` | 2 / 2 | 388,085 | `c76446260e53dfdfa65a450bb350fbdc4243541f71268674d5289c3728c529a7` |
+| Helical | `c_01M90373ARPTBEMJ6W88ST97S6` | 2 / 2 | 703,304 | `e49c0b0b62275d27a0cf063bc5b7c0d17283ef05a469d5643847419811568582` |
+
+All three files were saved and verified. The output listing matched their names and byte lengths. The checkpoint and reopened verification copies existed at the reported paths. Independent owner readbacks found the same three document references at their saved paths, clean in `Default`, with their original stamps. The health read found no sketch edit, rollback, rebuild requirement, or document problems. Teardown exited zero, recorded the private CAD slot empty before and after, and confirmed all owned processes were gone while the Windows input desktop stayed `Default`.
+
+The rerun archive is `C:\SwAgentBuild\spec10-save-set-run-4369c35339d7\e3saveset44e686eac81d45`.
+
+| Rerun receipt | SHA-256 |
+| --- | --- |
+| `save-proofs/save-set-approval.json` | `45a60cc98e3b7abc1e01195e5283054c1276d275f001a8d6d2dea677cf46b75f` |
+| `save-proofs/save-set-durable.json` | `1afa48832b269e6367eb3a0e20697cdbf8c8bed47618e723281b987bf90f9be7` |
+| `save-proofs/save-set-owner-receipt.json` | `3ba2eb3f3a7134b158a7741b77dbaf61b5489bcaa78d321e8954d87850bfa1ab` |
+| `save-proofs/save-set-pending-plan.json` | `c5f1aea9b1139e6d127c4a50eeafdf89488398089442caa4b9409c5756bd5714` |
+| `results/j_01M9038QS6GS15G228HAMH4HCX.json` under the private data root | `4286e4985b57a8a2388b5a3999a12187aff8fc98aa730797c6455f43623dc7d6` |
+
+## Initial 2024 SP5 run with ordinary compute budgets
+
+The first integrated `set_spline_parts` attempt ran SW-Agent `951dec1` on SolidWorks 2024 SP5 (`32.5.0`), attached to the pinned private process generation. The service independently verified all three originations. The `first-native-save-set` preflight recorded one exact content digest per member and body counts of 0, 1, and 1. A single real tray review armed and approved the three ordered destinations with overwrite disabled. The pending plan, approval, and terminal worker result agree on change `c_01M902GDJHDR1W9GKGMV6PWCD1` and plan hash `b3fa2b5f4ea8bfde1263db5239661ca2c9101edfc672db793e64c937c33048ff`.
+
+Each worker phase received the ordinary calculated allowance of 376.597 s. Preflight completed in 23.890 s (job `j_01M902GDK4JZXTZC5JA6048FMJ`). The fixture driver defaulted to 240 s for individual operations. The save set supplied its own 260 s service wait spanning preflight, approval, and act. It expired with the job still `acting`. The shim logged closed stdin on fixture exit. The act ended as `cancelled` after 238.529 s of worker time (job `j_01M902H6XXF7SH7FZ3HYFPPN5A`), inside its compute allowance. The durable outcome was `partial` at `acting`, with `actDispatched: true` and `requestedWriteCompleted: false`. The full result names Spur at `afterSaveAs`, where the recorded live content read did not finish verification. The input hold was released on cancellation.
+
+| Member | Verified originating change | Checkpoint rebased curves | Native save disposition | Reopened native save rebased curves | Recorded native SHA-256 |
+| --- | --- | --- | --- | --- | --- |
+| Layout | `c_01M902D4YHWAGP27V9Q7D5XQKD` | 0 | Saved and verified, 55,731 bytes | 0 | `60ccf28ef3e9e9b8a77107a3e8b54561a8b2940509caa7eddc9553f7652ad3ec` |
+| Spur | `c_01M902DGD4113V8K6V2V6XAC5P` | 2 | Saved before cancellation, 386,656 bytes, verification incomplete | 2 | `c36f8f0c0ec9d627ffbbd6dbe3111cc74f6ff26c01efeaed211a072eeca8c7fb` |
+| Helical | `c_01M902EQ5CH64R0M24V7W92MRG` | 2 | No native save | — | — |
+
+All three checkpoint manifests matched the approved live content digests. The respective checkpoint IDs were `checkpoint-dac0d18dfac2491db65b39274eda6652`, `checkpoint-021c9bc087854e7a808e8f5c75609c46`, and `checkpoint-2b8a2f96e70e422ab1167e0ea4bdc640`. The build reached one verified native save out of three and produced two native files. The terminal evidence came from the durable ledger and its full result path. The fixture never received the terminal owner response or ran its final live inventory and health assertions. Teardown recorded an empty private CAD slot before and after, owned processes gone, and the input desktop still `Default`.
+
+The [fixture runner](../../tools/e3-gear-spline-save-set.py) now observes qualification preflight and act separately, each with a 600 s ceiling plus a 90 s observation margin, and follows the same approved job. That change is in the test runner and its [staging tool](../../tools/stage-e3-save-set.py). These waits leave the product's ordinary calculate-and-enforce budgets in place. The successful rerun above used a fresh cohort.
+
+## Evidence
+
+The initial archive is `C:\SwAgentBuild\spec10-save-set-run-951dec18c346\e3saveset4468da39609647`. The manifest and input hashes document the pinned build. The abbreviated ledger report points to the full result JSON in the private cohort's data root.
+
+| Receipt | SHA-256 |
+| --- | --- |
+| `save-proofs/save-set-pending-plan.json` | `f8e39984e6360d3b56d7668855212a4d9f01a573ee42fee0f2244fa204834ca8` |
+| `save-proofs/save-set-approval.json` | `de71fe8649640af679ee0bba06b0e1ad03761360d8aadbd73f4cc3bbe3ead968` |
+| `save-proofs/save-set-durable-incomplete.json` | `9941842fdfb414b50263f0988b509d10255d452721e65717038545d5c43c4576` |
+| `results/j_01M902GDJHDR1W9GKGMV6PWCD1.json` under the private data root | `61d1c31d983e4a2b533ca50d90a44bf77f18be7749a6d51df3eaa2fa64ac835c` |
