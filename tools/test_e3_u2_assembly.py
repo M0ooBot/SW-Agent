@@ -64,5 +64,38 @@ class StyleRefusalTests(unittest.TestCase):
             self.verify()
 
 
+class StyleInventoryVerificationTests(unittest.TestCase):
+    def setUp(self):
+        self.before = {"nativeStyleGeometrySha256": "a" * 64, "reopened": True, "backup": {}}
+        self.after = {"nativeStyleGeometrySha256": "a" * 64}
+        self.files = {"part": {"sha256": "b" * 64, "writeNs": 1}}
+        self.report = {"fileWitnessAfter": deepcopy(self.files), "healthAfter": {"ok": True, "value": []}}
+
+    def verify(self):
+        RUNNER["require_clean_style_fixture"](self.report, self.before, self.after, self.files)
+
+    def test_clean_geometry_and_files_allow_disposable_teardown(self):
+        self.verify()
+        self.assertIs(self.report["cleanFixtureRetained"], True)
+
+    def test_even_same_style_class_geometry_drift_prevents_teardown(self):
+        self.after["nativeStyleGeometrySha256"] = "c" * 64
+        with self.assertRaises(RuntimeError):
+            self.verify()
+        self.assertNotIn("cleanFixtureRetained", self.report)
+
+    def test_identical_bytes_rewritten_prevents_teardown(self):
+        self.report["fileWitnessAfter"]["part"]["writeNs"] = 2
+        with self.assertRaises(RuntimeError):
+            self.verify()
+        self.assertNotIn("cleanFixtureRetained", self.report)
+
+    def test_unavailable_health_prevents_teardown(self):
+        self.report["healthAfter"] = {"ok": False}
+        with self.assertRaises(RuntimeError):
+            self.verify()
+        self.assertNotIn("cleanFixtureRetained", self.report)
+
+
 if __name__ == "__main__":
     unittest.main()

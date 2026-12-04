@@ -1,8 +1,10 @@
 #if DEBUG
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
+using SwAgent.Core;
 using SwAgent.Core.Paths;
 using SwAgent.Host.Documents;
 using SwAgent.Win32.Files;
@@ -62,89 +64,108 @@ internal static partial class AgentAcceptanceFixture
             throw new IOException("The exact staged native destinations no longer match the checked seeds.");
         using var reads = new AssemblyReads();
         var workingDirectory = app.GetCurrentWorkingDirectory();
-        try
-        {
-            foreach (var input in new[] { path, partPath })
-                foreach (var search in new[] { false, true })
-                {
-                    RequireHold();
-                    if (app.GetDocumentDependencies2(input, false, search, false) is not (null or object[] { Length: 0 }))
-                        throw new IOException($"Disposable seed '{input}' has a native dependency.");
-                }
-
-            var part = Open(partPath, false, blankPart);
-            RequireActive(part, part);
-            var extension = reads.Keep(part.Extension);
-            var manager = reads.Keep(part.SketchManager);
-            if (!extension.SelectByID2("Front Plane", "PLANE", 0, 0, 0, false, 0, null, 0))
-                throw new IOException("The saved layout has no selectable Front Plane.");
-            RequireActive(part, part);
-            manager.InsertSketch(true);
-            var sketch = reads.Keep(manager.ActiveSketch);
-            // The same control polygon and degree-7 style-spline sentinel as the
-            // independently verified U2 first-save style refusal fixture.
-            double[] points = [-.06, .005, 0, -.05, .018, 0, -.04, .009, 0, -.025, .02, 0,
-                -.005, -.01, 0, .015, -.004, 0, .027, .006, 0, .04, .012, 0, .052, -.006, 0,
-                .063, -.01, 0, -999999999, -999999999, -999999969];
-            RequireActive(part, part);
-            if (sketch is null || sketch.Is3D() ||
-                reads.Keep(manager.CreateSpline2(points, true)) is not SketchSpline { IsStyleSpline: true })
-                throw new IOException("The saved layout did not accept the disposable native planar style spline.");
-            RequireActive(part, part);
-            ((Feature)sketch).Name = StyleSketch;
-            RequireActive(part, part);
-            manager.InsertSketch(true);
-            RequireActive(part, part);
-            part.ClearSelection2(true);
-            _ = ReadStyleSketch(part, reads);
-            Save(part, partBackup, blankPart, part);
-            var savedPart = FileFingerprint.Read(partPath);
-
-            var model = Open(path, true, blankAssembly);
-            var assembly = (AssemblyDoc)model;
-            RequireActive(model, part, model);
-            if (AgentAssemblySnapshot.Read(model, cancel) is not { Components.Length: 0, Mates.Length: 0 })
-                throw new IOException("The checked assembly seed is not empty.");
-            RequireActive(model, part, model);
-            var component = reads.Keep(assembly.AddComponent5(partPath, 0, "", false, "", 0, 0, 0) as Component2);
-            if (component is null || !PathIdentity.Comparer.Equals(component.GetPathName(), partPath))
-                throw new IOException("The native assembly did not bind the exact saved style part.");
-            RequireActive(model, part, model);
-            RequireOccurrence(model, partPath, cancel);
-            Save(model, assemblyBackup, blankAssembly, part, model);
-            var savedAssembly = FileFingerprint.Read(path);
-
-            RequireActive(model, part, model);
-            if (model.GetSaveFlag() || part.GetSaveFlag())
-                throw new IOException("The independently reopened scratch family must first close cleanly.");
-            app.QuitDoc(path);
-            RequireHold();
-            var left = ui.Inventory(app);
-            if (left is [var remaining] && remaining == ui.Identify(part) && !part.GetSaveFlag())
-                app.QuitDoc(partPath);
-            RequireHold();
-            if (ui.Inventory(app).Length != 0)
-                throw new IOException("The exact clean style fixture did not close for an independent reopen.");
-
-            if (FileFingerprint.Read(partPath) != savedPart)
-                throw new IOException("The exact saved style part changed before independent reopen.");
-            var reopened = Open(path, true, savedAssembly);
-            var proof = ObserveU2StyleAssembly(app, instance, path, hold, cancel);
-            RequireActive(reopened, reopened, reads.Keep(app.GetOpenDocumentByName(partPath) as ModelDoc2)
-                ?? throw new IOException("The reopened assembly did not load the exact saved component."));
-            VerifySeed(assemblySeed, assemblySource, assemblyOriginal, assemblyBackup, StyleAssembly);
-            VerifySeed(partSeed, partSource, partOriginal, partBackup, StylePart);
-            if (FileFingerprint.Read(path) != savedAssembly || FileFingerprint.Read(partPath) != savedPart)
-                throw new IOException("Independent reopening changed the native saved files.");
-            proof["reopened"] = true;
-            proof["backup"] = JsonSerializer.SerializeToNode(new
+        Record("verified-seeds-and-backups");
+        foreach (var input in new[] { path, partPath })
+            foreach (var search in new[] { false, true })
             {
-                assembly = new { path = Path.Combine(backup.Path, StyleAssembly), state = assemblyBackup.State },
-                part = new { path = Path.Combine(backup.Path, StylePart), state = partBackup.State },
-            }, JsonSerializerOptions.Web);
-            return proof;
+                RequireInventory(null);
+                if (app.GetDocumentDependencies2(input, false, search, false) is not (null or object[] { Length: 0 }))
+                    throw new IOException($"Disposable seed '{input}' has a native dependency.");
+            }
+
+        var part = Open(partPath, false, blankPart);
+        RequireActive(part, part);
+        var extension = reads.Keep(part.Extension);
+        var manager = reads.Keep(part.SketchManager);
+        if (!extension.SelectByID2("Front Plane", "PLANE", 0, 0, 0, false, 0, null, 0))
+            throw new IOException("The saved layout has no selectable Front Plane.");
+        Record("editing-style-part");
+        RequireActive(part, part);
+        manager.InsertSketch(true);
+        RequireActive(part, part);
+        var sketch = reads.Keep(manager.ActiveSketch);
+        // The same control polygon and degree-7 style-spline sentinel as the
+        // independently verified U2 first-save style refusal fixture.
+        double[] points = [-.06, .005, 0, -.05, .018, 0, -.04, .009, 0, -.025, .02, 0,
+            -.005, -.01, 0, .015, -.004, 0, .027, .006, 0, .04, .012, 0, .052, -.006, 0,
+            .063, -.01, 0, -999999999, -999999999, -999999969];
+        RequireActive(part, part);
+        if (sketch is null || sketch.Is3D() ||
+            reads.Keep(manager.CreateSpline2(points, true)) is not SketchSpline { IsStyleSpline: true })
+            throw new IOException("The saved layout did not accept the disposable native planar style spline.");
+        RequireActive(part, part);
+        ((Feature)sketch).Name = StyleSketch;
+        RequireActive(part, part);
+        manager.InsertSketch(true);
+        RequireActive(part, part);
+        part.ClearSelection2(true);
+        _ = ReadStyleSketch(part, reads);
+        var savedPart = Save(part, partPath, partBackup, blankPart, part);
+        var partSlot = ui.Identify(part);
+
+        var model = Open(path, true, blankAssembly, retained: partSlot);
+        var assembly = (AssemblyDoc)model;
+        RequireActive(model, part, model);
+        if (AgentAssemblySnapshot.Read(model, cancel) is not { Components.Length: 0, Mates.Length: 0 })
+            throw new IOException("The checked assembly seed is not empty.");
+        Record("inserting-style-part");
+        RequireActive(model, part, model);
+        var component = reads.Keep(assembly.AddComponent5(partPath, 0, "", false, "", 0, 0, 0) as Component2);
+        RequireActive(model, part, model);
+        if (component is null || !PathIdentity.Comparer.Equals(component.GetPathName(), partPath))
+            throw new IOException("The native assembly did not bind the exact saved style part.");
+        RequireActive(model, part, model);
+        RequireOccurrence(model, partPath, cancel);
+        var savedAssembly = Save(model, path, assemblyBackup, blankAssembly, part, model);
+
+        RequireActive(model, part, model);
+        RequireSavedFamily(savedAssembly, savedPart);
+        if (model.GetSaveFlag() || part.GetSaveFlag())
+            throw new IOException("The independently reopened scratch family must first close cleanly.");
+        Record("closing-verified-assembly");
+        RequireActive(model, part, model);
+        app.QuitDoc(path);
+
+        RequireAuthority();
+        if (ui.Inventory(app) is [var remaining] && remaining == partSlot)
+        {
+            RequireInventory(partSlot, partSlot);
+            RequireSavedFamily(savedAssembly, savedPart);
+            if (part.GetSaveFlag())
+                throw new IOException("The exact remaining style part is dirty and has been retained.");
+            Record("closing-verified-part");
+            RequireInventory(partSlot, partSlot);
+            app.QuitDoc(partPath);
         }
-        finally { AgentAssemblyCreate.RestoreWorkingDirectory(app, workingDirectory); }
+        RequireInventory(null);
+        RequireSavedFamily(savedAssembly, savedPart);
+
+        var reopened = Open(path, true, savedAssembly, autoLoaded: savedPart);
+        var proof = ObserveU2StyleAssembly(app, instance, path, hold, cancel);
+        var reopenedPart = reads.Keep(app.GetOpenDocumentByName(partPath) as ModelDoc2)
+            ?? throw new IOException("The reopened assembly did not load the exact saved component.");
+        RequireActive(reopened, reopened, reopenedPart);
+        VerifySeed(assemblySeed, assemblySource, assemblyOriginal, assemblyBackup, StyleAssembly);
+        VerifySeed(partSeed, partSource, partOriginal, partBackup, StylePart);
+        RequireSavedFamily(savedAssembly, savedPart);
+        // Leave the private working directory alone after a failed or ambiguous operation.
+        RequireActive(reopened, reopened, reopenedPart);
+        var currentDirectory = app.GetCurrentWorkingDirectory();
+        RequireActive(reopened, reopened, reopenedPart);
+        if (!PathIdentity.Comparer.Equals(currentDirectory, workingDirectory) &&
+            (string.IsNullOrEmpty(workingDirectory) || !app.SetCurrentWorkingDirectory(workingDirectory)))
+            throw new IOException("Could not restore the working directory of the exact private style fixture.");
+        RequireActive(reopened, reopened, reopenedPart);
+        if (!PathIdentity.Comparer.Equals(app.GetCurrentWorkingDirectory(), workingDirectory))
+            throw new IOException("The private style fixture working directory changed during verification.");
+        Record("verified-clean-reopen");
+        proof["reopened"] = true;
+        proof["backup"] = JsonSerializer.SerializeToNode(new
+        {
+            assembly = new { path = Path.Combine(backup.Path, StyleAssembly), state = assemblyBackup.State },
+            part = new { path = Path.Combine(backup.Path, StylePart), state = partBackup.State },
+        }, JsonSerializerOptions.Web);
+        return proof;
 
         void RequireHold()
         {
@@ -154,14 +175,43 @@ internal static partial class AgentAcceptanceFixture
                 throw new IOException("Input authority was released from the disposable style fixture.");
         }
 
-        void RequireActive(ModelDoc2 active, params ModelDoc2[] expected)
+        void RequireAuthority()
         {
             RequireHold();
             output.RequireCurrent();
-            if (ui.Active(app) != ui.Identify(active) ||
-                !expected.Select(ui.Identify).ToHashSet().SetEquals(ui.Inventory(app)))
-                throw new IOException("The active model or exact disposable style inventory changed.");
             RequireHold();
+        }
+
+        void RequireActive(ModelDoc2 active, params ModelDoc2[] expected)
+        {
+            RequireAuthority();
+            RequireInventory(ui.Identify(active), expected.Select(ui.Identify).ToArray());
+        }
+
+        void RequireInventory(UiDocument? active, params UiDocument[] expected)
+        {
+            RequireAuthority();
+            if (ui.Active(app) != active || !expected.ToHashSet().SetEquals(ui.Inventory(app)))
+                throw new IOException("The active model or exact disposable style inventory changed.");
+            RequireAuthority();
+        }
+
+        void RequireSavedFamily(FileFingerprint assembly, FileFingerprint part)
+        {
+            RequireAuthority();
+            if (FileFingerprint.Read(path) != assembly || FileFingerprint.Read(partPath) != part)
+                throw new IOException("A saved native file in the exact style fixture family changed.");
+            RequireAuthority();
+        }
+
+        void Record(string stage)
+        {
+            RequireAuthority();
+            AtomicFile.Write(Path.Combine(output.Path, "style-progress.json"), JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                instance, stage, assembly = path, part = partPath,
+                backups = new { assembly = assemblyBackup.State, part = partBackup.State },
+            }, JsonSerializerOptions.Web), flushToDisk: true);
         }
 
         OutputDirectory.OutputFile Stage(StyleSeed seed, OutputDirectory.OutputFile source, string leaf)
@@ -192,41 +242,71 @@ internal static partial class AgentAcceptanceFixture
                 throw new IOException($"A pinned original or its recovery backup changed for '{leaf}'.");
         }
 
-        ModelDoc2 Open(string file, bool assembly, FileFingerprint expected)
+        ModelDoc2 Open(string file, bool assembly, FileFingerprint expected, UiDocument? retained = null,
+            FileFingerprint? autoLoaded = null)
         {
-            output.RequireCurrent();
-            if (FileFingerprint.Read(file) != expected)
-                throw new IOException($"The checked native input changed before open: '{file}'.");
-            RequireHold();
+            UiDocument[] before = retained is { } retainedSlot ? [retainedSlot] : [];
+            RequireInventory(retained, before);
+            var leaf = Path.GetFileName(file);
+            using var pin = output.PinForInPlaceEdit(leaf, expected.Identity);
+            using var childPin = autoLoaded is null ? null : output.PinForInPlaceEdit(StylePart, autoLoaded.Identity);
+            if (FileFingerprint.Read(file) != expected ||
+                autoLoaded is not null && FileFingerprint.Read(partPath) != autoLoaded)
+                throw new IOException($"The checked native inputs changed before open: '{file}'.");
             var options = swOpenDocOptions_e.swOpenDocOptions_Silent |
                 (assembly ? swOpenDocOptions_e.swOpenDocOptions_OverrideDefaultLoadLightweight : 0);
             int errors = 0, warnings = 0;
+            Record("opening-" + leaf);
+            RequireInventory(retained, before);
             var opened = reads.Keep(app.OpenDoc6(file,
                 (int)(assembly ? swDocumentTypes_e.swDocASSEMBLY : swDocumentTypes_e.swDocPART),
                 (int)options, "", ref errors, ref warnings) as ModelDoc2);
+            RequireAuthority();
+            var inventory = ui.Inventory(app);
+            var expectedPaths = new HashSet<string>(PathIdentity.Comparer) { file };
+            if (retained is not null)
+                expectedPaths.Add(retained.Path);
+            if (autoLoaded is not null)
+                expectedPaths.Add(partPath);
+            if (inventory.Length != expectedPaths.Count || !expectedPaths.SetEquals(inventory.Select(doc => doc.Path)) ||
+                retained is not null && !inventory.Contains(retained))
+                throw new IOException($"The native open of '{file}' escaped the exact disposable inventory.");
+            var slot = inventory.Single(doc => PathIdentity.Comparer.Equals(doc.Path, file));
+            RequireInventory(slot, inventory);
             if (opened is null || (assembly ? opened is not AssemblyDoc : opened is not PartDoc) ||
-                errors != 0 || warnings != 0 || opened.IsOpenedReadOnly() || opened.GetSaveFlag() ||
-                !PathIdentity.Comparer.Equals(opened.GetPathName(), file) || FileFingerprint.Read(file) != expected)
+                errors != 0 || warnings != 0 || ui.Identify(opened) != slot || opened.IsOpenedReadOnly() ||
+                opened.GetSaveFlag() || FileFingerprint.Read(file) != expected ||
+                autoLoaded is not null && FileFingerprint.Read(partPath) != autoLoaded)
                 throw new IOException($"The disposable native seed '{file}' did not open cleanly ({errors}/{warnings}).");
             return opened;
         }
 
-        void Save(ModelDoc2 model, OutputDirectory.OutputFile retained, FileFingerprint staged, params ModelDoc2[] expected)
+        FileFingerprint Save(ModelDoc2 model, string file, OutputDirectory.OutputFile retained, FileFingerprint staged,
+            params ModelDoc2[] expected)
         {
             RequireActive(model, expected);
-            var file = model.GetPathName();
             var leaf = Path.GetFileName(file);
-            if (!PathIdentity.Comparer.Equals(Path.GetDirectoryName(file), folder) ||
+            using var pin = output.PinForInPlaceEdit(leaf, staged.Identity);
+            if (!PathIdentity.Comparer.Equals(model.GetPathName(), file) ||
                 backup.Find(leaf) != retained.State.Identity || retained.ReadCurrentState() != retained.State ||
                 FileFingerprint.Read(file) != staged || !model.GetSaveFlag())
                 throw new IOException($"The native save for '{leaf}' lost its checked destination or backup.");
+            Record("saving-" + leaf);
             RequireActive(model, expected);
             int errors = 0, warnings = 0;
-            if (!model.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings) ||
-                errors != 0 || warnings != 0 || model.GetSaveFlag() ||
-                FileFingerprint.Read(file).Sha256 == staged.Sha256)
+            var saved = model.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings);
+            RequireActive(model, expected);
+            if (!PathIdentity.Comparer.Equals(model.GetPathName(), file) || output.Find(leaf) != staged.Identity ||
+                backup.Find(leaf) != retained.State.Identity || retained.ReadCurrentState() != retained.State)
+                throw new IOException($"The returned native save for '{leaf}' lost its exact private file or backup.");
+            var current = FileFingerprint.Read(file);
+            if (!saved || errors != 0 || warnings != 0 || model.GetSaveFlag() ||
+                current.Identity != staged.Identity || current.Sha256 == staged.Sha256)
                 throw new IOException($"The exact disposable native save failed for '{leaf}' ({errors}/{warnings}).");
+            Record("verified-saved-" + leaf);
+            return current;
         }
+
     }
 
     private static JsonObject ObserveU2StyleAssembly(ISldWorks app, string instance, string path,
@@ -241,22 +321,24 @@ internal static partial class AgentAcceptanceFixture
             throw new IOException("The style fixture observation lost input authority.");
         using var assembly = AgentDocuments.Resolve(app, path);
         using var part = AgentDocuments.Resolve(app, partPath);
+        if (assembly.State.Dirty || part.State.Dirty || ui.Active(app) != ui.Identify(assembly.Model) ||
+            !new[] { ui.Identify(assembly.Model), ui.Identify(part.Model) }.ToHashSet().SetEquals(ui.Inventory(app)) ||
+            AgentDocuments.Inventory(app).Length != 2 || !hold.IsHolding)
+            throw new IOException("The style fixture observation requires the exact clean active assembly and part.");
         var (snapshot, occurrence) = RequireOccurrence(assembly.Model, partPath, cancel);
         var native = ((AssemblyDoc)assembly.Model).GetComponents(true);
         if (native is not object[] { Length: 1 } components || reads.Keep(components[0]) is not Component2 component ||
             reads.Keep(component.GetModelDoc2() as ModelDoc2) is not { } loaded || ui.Identify(loaded) != ui.Identify(part.Model) ||
-            part.State.Configuration != occurrence.Configuration || assembly.State.Dirty || part.State.Dirty ||
-            ui.Active(app) != ui.Identify(assembly.Model) || ui.Inventory(app).Length != 2 ||
-            AgentDocuments.Inventory(app).Length != 2)
+            part.State.Configuration != occurrence.Configuration)
             throw new IOException("The reopened style fixture does not have the exact clean active assembly and resolved part.");
-        var sketch = ReadStyleSketch(part.Model, reads);
+        var (sketch, nativeStyleGeometrySha256) = ReadStyleSketch(part.Model, reads);
         output.RequireCurrent();
         cancel.ThrowIfCancellationRequested();
         if (!hold.IsHolding)
             throw new IOException("The style fixture observation lost input authority.");
         return (JsonObject)JsonSerializer.SerializeToNode(new
         {
-            assembly = assembly.State, part = part.State, sketch, isStyleSpline = true,
+            assembly = assembly.State, part = part.State, sketch, isStyleSpline = true, nativeStyleGeometrySha256,
             occurrence, snapshotSha256 = snapshot.Fingerprint(),
             assemblyFile = FileFingerprint.Read(path), partFile = FileFingerprint.Read(partPath),
         }, JsonSerializerOptions.Web)!;
@@ -272,7 +354,7 @@ internal static partial class AgentAcceptanceFixture
         return (snapshot, occurrence);
     }
 
-    private static string ReadStyleSketch(ModelDoc2 part, AssemblyReads reads)
+    private static (string Name, string NativeGeometrySha256) ReadStyleSketch(ModelDoc2 part, AssemblyReads reads)
     {
         var feature = reads.Keep(((PartDoc)part).FeatureByName(StyleSketch) as Feature);
         if (feature is null || reads.Keep(feature.GetSpecificFeature2()) is not Sketch sketch || sketch.Is3D() ||
@@ -280,7 +362,22 @@ internal static partial class AgentAcceptanceFixture
             reads.Keep(segments[0]) is not SketchSpline { IsStyleSpline: true } ||
             reads.Keep(reads.Keep(part.SketchManager).ActiveSketch) is not null)
             throw new IOException("The exact named 2D sketch does not contain one native style spline outside sketch editing.");
-        return feature.Name;
+        var segment = (SketchSegment)segments[0];
+        if (reads.Keep(segment.GetCurve()) is not Curve curve ||
+            !curve.GetEndParams(out var start, out var end, out var closed, out var periodic))
+            throw new IOException("The planar style spline has no readable native curve.");
+        var data = reads.Keep(curve.GetBCurveParams5(WantCubicIn: false, WantNRational: false,
+            ForceNonPeriodic: false, IsClosed: closed));
+        if (data is null || !data.GetControlPoints(out var rawControls) || !data.GetKnotPoints(out var rawKnots) ||
+            rawControls is not double[] { Length: > 0 } controls || rawKnots is not double[] { Length: > 0 } knots ||
+            !controls.All(double.IsFinite) || !knots.All(double.IsFinite) || !double.IsFinite(start) || !double.IsFinite(end))
+            throw new IOException("The planar style spline has no readable native control or knot data.");
+        var native = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            kind = curve.Identity(), start, end, closed, periodic, data.Dimension,
+            data.Order, dataPeriodic = data.Periodic, data.ControlPointsCount, data.KnotPointsCount, controls, knots,
+        });
+        return (feature.Name, Convert.ToHexStringLower(SHA256.HashData(native)));
     }
 
     private static string RequireStyleFixturePath(string instance, string path)

@@ -107,7 +107,8 @@ def style_measurement(report, tool, root, args, started, key, action):
             assembly["documentRef"] != part["documentRef"] and occurrence.get("identity") and
             occurrence.get("path", "").casefold() == part["path"].casefold() and
             occurrence.get("virtual") is False and occurrence.get("documentDirty") is False and
-            value.get("sketch") == STYLE_SKETCH and value.get("isStyleSpline") is True, result)
+            value.get("sketch") == STYLE_SKETCH and value.get("isStyleSpline") is True and
+            re.fullmatch(r"[0-9a-f]{64}", value.get("nativeStyleGeometrySha256", "")), result)
     return value
 
 
@@ -145,11 +146,15 @@ def qualify_style(args, report, tool, root, started):
         after = style_measurement(report, tool, root, args, started, "afterRefusal", "observeU2StyleAssembly")
         report["healthAfter"] = tool("sw_query", code="Health().Where(d => d.Problems.Count > 0).ToArray()")
         report["fileWitnessAfter"] = {str(path): fingerprint(path) for path in files}
-        require({key: value for key, value in before.items() if key not in ("reopened", "backup")} == after and
-                report["fileWitnessAfter"] == fingerprints and report["healthAfter"].get("ok") and
-                report["healthAfter"]["value"] == [],
-                "The exact live or saved fixture changed across the public edit's refusal.")
-        report["cleanFixtureRetained"] = True
+        require_clean_style_fixture(report, before, after, fingerprints)
+
+
+def require_clean_style_fixture(report, before, after, fingerprints):
+    require({key: value for key, value in before.items() if key not in ("reopened", "backup")} == after and
+            report["fileWitnessAfter"] == fingerprints and report["healthAfter"].get("ok") and
+            report["healthAfter"]["value"] == [],
+            "The exact live or saved fixture changed across the public edit's refusal.")
+    report["cleanFixtureRetained"] = True
 
 
 def qualify(args, report):
@@ -314,7 +319,8 @@ def main():
     parser.add_argument("--phase", choices=("baseline", "measure", "both", "edit_with_style_spline_component"), default="both")
     parser.add_argument("--disposable", action="store_true", required=True)
     args = parser.parse_args()
-    report = {"passed": False, "phase": args.phase, "revision": args.revision, "pid": args.pid}
+    report = {"passed": False, "phase": args.phase, "revision": args.revision, "pid": args.pid,
+              "ticks": str(args.ticks), "instance": args.instance}
     with args.evidence.open("x", encoding="utf-8") as output:
         try:
             qualify(args, report)
@@ -328,6 +334,8 @@ def main():
         finally:
             json.dump(report, output, indent=2)
             output.write("\n")
+            output.flush()
+            os.fsync(output.fileno())
 
 
 if __name__ == "__main__":

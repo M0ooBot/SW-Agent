@@ -104,12 +104,45 @@ $controllerLimit=[int]( @($plan)[0].timeoutSeconds ) + 180""")
     launcher = replace_once(launcher, "    if(!$control.process.HasExited){throw 'Disposable reproduction controller exceeded 45 minutes'}",
         r"""    if(!$control.process.HasExited){
         $stageFile=Join-Path (Join-Path $archive 'save-proofs') 'active-stage.json'
+        if($Suite -eq 'edit_with_style_spline_component'){$stageFile="C:\SwAgentSpikes\$instance-output\style-progress.json"}
         $lastStage=Get-Content -Raw -LiteralPath $stageFile -ErrorAction SilentlyContinue
         [ordered]@{status='timed-out';scope='controller';suite=$Suite;timeoutSeconds=$controllerLimit;
             recordedUtc=[DateTimeOffset]::UtcNow.ToString('O');lastStage=$lastStage} |
             ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $archive 'controller-timeout.json')
         throw "Disposable reproduction controller exceeded $controllerLimit seconds"
     }""")
+    launcher = replace_once(launcher, """} finally {
+    $job.Dispose()
+""", r"""} finally {
+    if($Suite -eq 'edit_with_style_spline_component' -and $cad -and !$cad.process.HasExited){
+        $verifiedClean=$false
+        $styleReport=Join-Path $archive 'assembly-proofs.json'
+        $styleProgress="C:\SwAgentSpikes\$instance-output\style-progress.json"
+        try {
+            if($control -and $control.process.HasExited -and (Test-Path -LiteralPath $styleReport -PathType Leaf)){
+                $styleTerminal=Get-Content -Raw -LiteralPath $styleReport | ConvertFrom-Json
+                $verifiedClean=$styleTerminal.phase -ceq $Suite -and $styleTerminal.instance -ceq $instance -and
+                    $styleTerminal.pid -eq $cad.pid -and [string]$styleTerminal.ticks -ceq $cad.ticks -and
+                    $styleTerminal.revision -ceq $Revision -and
+                    $styleTerminal.cleanFixtureRetained -is [bool] -and $styleTerminal.cleanFixtureRetained
+            }
+        } catch { $proof.styleTerminalError=$_.Exception.Message }
+        $proof.styleCleanFixtureVerified=$verifiedClean
+        if(!$verifiedClean){
+            $proof.stylePreservedForOperator=$true
+            $proof.cadPid=$cad.pid
+            $proof.cadTicks=$cad.ticks
+            $proof.styleProgress=$styleProgress
+            $proof.activeController=$control -and !$control.process.HasExited
+            try {
+                $proof | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$archive\retained-style-isolation.json"
+            } catch { Write-Warning "Could not persist the private style retention receipt: $($_.Exception.Message)" }
+            Write-Warning "The exact private SolidWorks PID $($cad.pid) remains live. Keep this launcher open to preserve it. Inspect the dedicated desktop only after the automation processes have retired. Progress: $styleProgress. Evidence: $archive."
+            while(!$cad.process.WaitForExit(1000)){}
+        }
+    }
+    $job.Dispose()
+""")
     controller = read(BASELINE / "proofs-control.py")
     controller = replace_once(controller, r"""TOOLS = Path(r"C:\SwAgentBuild\spec10-u2\tools")
 HELPER = run_path(str(TOOLS / "e2-holdoff-probe.py"))""", "")
@@ -132,7 +165,9 @@ HELPER = run_path(str(TOOLS / "e2-holdoff-probe.py"))""", "")
                     try:
                         child.wait(timeout=timeout)
                     except TimeoutExpired:
-                        live_stage = archive / "save-proofs" / "active-stage.json"
+                        live_stage = (case.with_name(instance + "-output") / "style-progress.json"
+                                      if manifest["suite"] == "edit_with_style_spline_component"
+                                      else archive / "save-proofs" / "active-stage.json")
                         try:
                             last_stage = load(live_stage) if live_stage.is_file() else None
                         except (OSError, ValueError) as error:
