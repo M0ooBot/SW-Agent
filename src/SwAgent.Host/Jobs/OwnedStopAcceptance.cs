@@ -8,11 +8,14 @@ namespace SwAgent.Host.Jobs;
 /// <summary>A one-shot, non-COM gate for acceptance on an explicitly pinned disposable CAD generation.</summary>
 internal static class OwnedStopAcceptance
 {
+    internal static bool IsPinned(DataRoot data, InstanceRef instance) =>
+        data.Instance is { } instanceName && instanceName.StartsWith("e3ownedstop", StringComparison.Ordinal) &&
+        Endpoints.TryParseInstance(Environment.GetEnvironmentVariable("SW_AGENT_TEST_OWNED_STOP") ?? "", out var pin) &&
+        pin.Pid == instance.Pid && pin.Start == instance.Start;
+
     internal static bool Reach(DataRoot data, InstanceRef instance, string changeId, string stage, CancellationToken cancel)
     {
-        if (data.Instance is not { } instanceName || !instanceName.StartsWith("e3ownedstop", StringComparison.Ordinal) ||
-            !Endpoints.TryParseInstance(Environment.GetEnvironmentVariable("SW_AGENT_TEST_OWNED_STOP") ?? "", out var pin) ||
-            pin.Pid != instance.Pid || pin.Start != instance.Start)
+        if (!IsPinned(data, instance))
             return false;
 
         if (changeId.Length != 28 || !changeId.StartsWith("c_", StringComparison.Ordinal) ||

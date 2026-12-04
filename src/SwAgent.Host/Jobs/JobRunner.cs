@@ -1291,8 +1291,18 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                 if (services.DataRoot.Instance is not { } fixtureInstance)
                     return Outcome.Failed(new JobError(ErrorCode.InvalidArgument,
                         "Phase E fixture work requires a named test instance."), clock.ElapsedMilliseconds);
+                if (!run.Payload.TryGetProperty("args", out var fixtureArgs) || fixtureArgs.ValueKind != JsonValueKind.Object ||
+                    !fixtureArgs.TryGetProperty("action", out var fixtureAction) || fixtureAction.ValueKind != JsonValueKind.String)
+                    return Outcome.Failed(new JobError(ErrorCode.InvalidArgument,
+                        "Phase E fixture work requires an args object with a string action."), clock.ElapsedMilliseconds);
+                if (fixtureAction.GetString() is ReleasedBevelFixture.EditAction or ReleasedBevelFixture.ObserveAction)
+                {
+                    var evidence = ReleasedBevelFixture.Run(instance, services.DataRoot, services.AgentWriteGeneration,
+                        fixtureArgs, cancel);
+                    return new Outcome(evidence, null, clock.ElapsedMilliseconds, 0, null);
+                }
                 var sample = AgentAcceptanceFixture.Run(instance, services.StateFor(instance), CreateAgentCheckpointReader(instance), fixtureInstance,
-                    run.Payload.GetProperty("args"), (source, act) => LiveStepInputHold.Run((ISldWorks)instance.App, instance.Pid,
+                    fixtureArgs, (source, act) => LiveStepInputHold.Run((ISldWorks)instance.App, instance.Pid,
                         source, run, TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs) - clock.Elapsed, services.Send, _ => { },
                         act, services.ReleaseInput, cancel), cancel);
                 return new Outcome(sample, null, clock.ElapsedMilliseconds, 0, null);

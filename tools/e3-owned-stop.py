@@ -615,30 +615,69 @@ def qualify(args, evidence):
                     outcome["stage"] == "acting", outcome)
         else:
             require(outcome["error"]["code"] == "cancelled", outcome)
-        if args.post_release_edit or args.post_release_edit_code:
-            edit_code = args.post_release_edit_code.read_text(encoding="utf-8-sig") if args.post_release_edit_code else (
-                run_path(str(TOOLS / "e3-created-part-settings.py"))["DIMENSION_SKETCH"])
+        if args.post_release_edit:
             document = first["document"]
-            edit = evidence["postReleaseEdit"] = owner("sw_run_snippet", purpose="Edit the exact released disposable fixture",
-                effects="edits-open-document", writeContract="agent-v1", recoveryPolicy="agent-managed",
-                targets=["doc:" + document["title"]], params={"preferences": ["swInputDimValOnCreate"]}, batch=True,
-                code=edit_code, requestKey=uuid4().hex)
-            require(edit.get("ok"), edit)
-            described = owner("sw_describe_document", target="doc:" + document["title"])
-            changed = evidence["editedDocument"] = described.get("document", described)
-            require(described.get("ok") and changed["documentRef"] == document["documentRef"] and
-                    changed["stamp"] != document["stamp"] and changed["path"] == "", described)
-            edited_inventory = inventory()
-            require(len(edited_inventory) == 1 and edited_inventory[0]["Title"] == document["title"] and
-                    not edited_inventory[0]["Path"], edited_inventory)
-            refused = evidence["retryRefused"] = full_result(owner("sw_cleanup_change", changeId=first["changeId"],
-                                                     artifactRefs=[ref], deadline=monotonic() + 180))
+            [act] = [job for job in outcome["queueReceipt"]["jobs"] if job["changeStage"] == "act"]
+            approved = evidence["interruptedApproval"]
+            released = evidence["interruptedInput"]
+            ledger = read_json(root / "changes" / (outcome["changeId"] + ".json"))
+            require(act["jobId"] == released["jobId"] and ledger["approval"]["planHash"] == approved["planHash"],
+                    (act, released, approved, ledger))
+            backup = evidence["validatedInterruption"]["checkpoint"]
+            fixture_args = dict(cleanupChangeId=outcome["changeId"], originChangeId=first["changeId"],
+                                artifactRef=ref, documentRef=document["documentRef"], revision=args.revision,
+                                actJobId=act["jobId"], sha256=backup["sha256"])
+
+            def phase_fixture(action):
+                limit = monotonic() + 100
+                reply = owner("test_job", what="phaseEFixture", args=dict(fixture_args, action=action),
+                              timeoutSeconds=90, deadline=limit)
+                while reply.get("pending") and monotonic() < limit:
+                    reply = owner("sw_change", id=reply["id"], waitSeconds=5, deadline=limit)
+                require(reply.get("ok") is True and isinstance(reply.get("value"), dict), reply)
+                return reply
+
+            def describe_edited():
+                described = owner("sw_describe_document", target=document["documentRef"])
+                require(described.get("ok") is True, described)
+                return {field: described[field] for field in document}
+
+            edited = evidence["postReleaseEdit"] = phase_fixture("editReleasedBevelFixture")
+            proof = edited["value"]
+            changed = evidence["editedDocument"] = describe_edited()
+            require(proof["before"] == document and proof["after"] == changed and
+                    proof["artifactRef"] == ref and proof["checkpointSha256"] == backup["sha256"] and
+                    proof["patternBefore"] == 35 and proof["patternAfter"] == 20 and proof["healthy"] and
+                    changed["documentRef"] == document["documentRef"] and changed["path"] == "" and changed["dirty"] and
+                    worker() == original_worker, (proof, changed))
+            edited_inventory = evidence["editedInventory"] = inventory()
+            require(edited_inventory == before, edited_inventory)
+            health = evidence["editedHealth"] = owner("sw_query", code="Health()")
+            require(health.get("ok") and len(health["value"]) == 1 and health["value"][0]["Title"] == document["title"] and
+                    health["value"][0]["Problems"] == [], health)
+            first_retry = owner("sw_cleanup_change", changeId=first["changeId"], artifactRefs=[ref], deadline=monotonic() + 180)
+            retry_id = first_retry.get("changeId") or first_retry.get("id")
+            refused = evidence["retryRefused"] = full_result(await_receipt(owner, first_retry, retry_id, monotonic() + 180))
+            readback = evidence["retryReconciled"] = full_result(owner("sw_change", id=retry_id))
+            for field in ("changeId", "outcome", "stage", "error", "actDispatched", "requestedWriteCompleted",
+                          "verifiedClosedArtifacts", "ownedArtifactReconciliation"):
+                require(readback.get(field) == refused.get(field), f"Immediate and durable retry differ at {field}.")
             diagnostic = refused["error"]["message"].casefold()
-            require(not refused.get("ok") and not refused.get("actDispatched", False) and
-                    refused["error"]["code"] == "preflight_failed" and ref in diagnostic and
-                    "changed" in diagnostic and "retain" in diagnostic and inventory() == edited_inventory, refused)
-            ledger = read_json(root / "changes" / (refused["changeId"] + ".json"))
-            require(all(row["stage"] not in ("confirming", "acting", "verifying") for row in ledger["stages"]), ledger)
+            require(refused.get("ok") is False and refused.get("actDispatched") is False and
+                    refused.get("requestedWriteCompleted") is False and
+                    refused["error"]["code"] == "preflight_failed" and ref in diagnostic and "retain" in diagnostic and
+                    any(detail in diagnostic for detail in ("state changed", "reported a change", "content mismatch")) and
+                    not refused.get("verifiedClosedArtifacts") and inventory() == edited_inventory and
+                    worker() == original_worker, refused)
+            retry_ledger = read_json(root / "changes" / (retry_id + ".json"))
+            require(retry_ledger["id"] == retry_id and retry_ledger.get("approval") is None and
+                    all(row["stage"] not in ("confirming", "acting", "verifying") for row in retry_ledger["stages"]) and
+                    all(job["changeStage"] != "act" for job in retry_ledger["queueJobs"]), retry_ledger)
+            retained = evidence["editedDocumentAfterRefusal"] = describe_edited()
+            observed = evidence["editedProofAfterRefusal"] = phase_fixture("observeReleasedBevelFixture")["value"]
+            require(retained == changed == observed["document"] and observed["artifactRef"] == ref and
+                    observed["checkpointSha256"] == backup["sha256"] and observed["equation"] == proof["equationAfter"] and
+                    observed["patternCount"] == 20 and observed["healthy"] and worker() == original_worker, observed)
         else:
             retry = cleanup("reapprovedRetry", owner, first)
             require(retry.get("ok") and retry["stage"] == "verified" and
@@ -662,8 +701,7 @@ def main():
     parser.add_argument("--private-manifest", type=Path,
                         help="Manifest of an unswitched private desktop with its prestarted Debug bridge")
     parser.add_argument("--post-release-edit", action="store_true",
-                        help="Add a proven disposable sketch edit after Release input and require retry refusal")
-    parser.add_argument("--post-release-edit-code", type=Path, help="Agent-v1 snippet editing the exact released part")
+                        help="Edit the released bevel from 35 to 20 teeth and require ordinary cleanup refusal")
     parser.add_argument("--real-stage", default="beforeClose.beforeReferenceInspection.readPartContent",
                         help="Exact artifact-relative cleanup timing stage to observe without pausing it")
     parser.add_argument("--external-uia", action="store_true",
@@ -672,8 +710,8 @@ def main():
     args = parser.parse_args()
     if os.name != "nt" or args.pid < 1 or args.utc_start_ticks < 1:
         parser.error("Run Windows Python against the exact disposable CAD PID and UTC start ticks.")
-    if (args.post_release_edit or args.post_release_edit_code) and args.case != "cleanup_release_input":
-        parser.error("The post-release edit applies only to cleanup_release_input.")
+    if args.post_release_edit and (args.case != "cleanup_release_input" or not args.private_manifest):
+        parser.error("The post-release edit requires cleanup_release_input and its private desktop manifest.")
     if args.case in ("cleanup_release_input", "cleanup_stop_native_stage") and not args.gear_harness:
         parser.error("This case requires the pinned 35-tooth bevel on the private harness.")
     if args.fixture and (not args.gear_harness or args.case == "set_stop_now"):
