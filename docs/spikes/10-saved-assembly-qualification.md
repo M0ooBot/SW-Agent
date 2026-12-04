@@ -253,15 +253,15 @@ The original A evidence is under `C:\SwAgentSpikes\e3seededturn8acc32db054640\ev
 
 ### B. Drive sequence before full-depth rebuild
 
-Run `e3seededturn8d8fb0b1d8b843` used the same candidate and qualified-population input SHA-256 as A. The private planner allowed 400 seconds with 24 protected boundaries and a 9,436 ms maximum measured population boundary. Turn worker job `j_01M91MZYXH6QWDMBBTZFNW07C6` ran 126,373 ms. The ordinary and top-only rebuilds returned. The temporary drive was added and solved at its initial angle. At `setTurnAngle`, the drive still read `1.5707963267948966` rad. The terminal records that the remaining verified input-hold window could not cover protected observation and restoration. The target angle was not set, and the full turn, restoration, and full-depth rebuild were not reached.
+Run `e3seededturn8d8fb0b1d8b843` used the same candidate and qualified-population input SHA-256 as A. The preliminary plan used the prior population alone and allowed 400 seconds from a 9,436 ms maximum. The runner admitted 405 seconds using both the prior and current population receipts, with a 9,565 ms maximum and 24 protected boundaries. Turn worker job `j_01M91MZYXH6QWDMBBTZFNW07C6` ran 126,373 ms. The ordinary and top-only rebuilds returned. The temporary drive was added and solved at its initial angle. The reserve check at `setTurnAngle` recorded 295,542.1556 ms remaining against 292,647.5772 ms required before the drive read back its initial `1.5707963267948966` rad. The next input-hold guard failed before `SetSystemValue3`, and the journal contains no returned angle change. The run did not reach a final pose measurement, restoration, or the full-depth rebuild.
 
-The live Exact digests and raw interval records still matched at the final protected sample. The journal contains 259 durable records with no partial tail. It ended `retained-unverified`, the runner exited 1, and turn authority was revoked. The operator retained the private scratch session. This arm provides no matched post-turn full-depth sample. The earlier `01d6fc8` run remains the separate post-turn comparison. U2.10 native qualification remains open.
+The live Exact digests and raw interval records still matched at the final protected sample. The journal contains 259 durable records with no partial tail. It ended `retained-unverified`, the runner exited 1, and turn authority was revoked. The runner left the private scratch session for the operator, who later retired that scoped session without saving. The final launcher reports that the owned processes were gone and qualification teardown remained unverified. This arm provides no matched post-turn full-depth sample. The earlier `01d6fc8` run remains the separate post-turn comparison. U2.10 native qualification remains open.
 
 B evidence is under `C:\SwAgentSpikes\e3seededturn8d8fb0b1d8b843\evidence` and its turn journal is in the sibling `e3seededturn8d8fb0b1d8b843-output` directory.
 
 | B evidence | SHA-256 |
 | --- | --- |
 | `baseline.json` | `091f6284659584da7fe0efc649c884c2fbde815cba75d1a486065c97370b83a3` |
-| `launcher.json` | `9470f2929af969d70113538a715ec91c41473ddf4adad22117602667ed5134b0` |
+| `launcher.json` after operator retirement | `9aef28794791744098133afaeeda8b5752f11e7cc0e57d62ef9099ead8a91b82` |
 | `qualified-population.json` | `cf5eceeaf2aa846d3dce46c8f4432ab9b04543e6df1b0238d3a294724ac3ea7c` |
 | `seeded-turn.ndjson` | `56544dfa31677c3432d300d17a7324425d774f00fc7f9bae593bef6408fbbe61` |
