@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Text.RegularExpressions;
+using SwAgent.Extensions.Packaging;
 
 namespace SwAgent.Bridge.Knowledge;
 

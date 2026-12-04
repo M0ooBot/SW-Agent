@@ -1,20 +1,20 @@
 using System.IO;
 using System.Net.Http;
 using System.Text.Json;
-using SwAgent.Bridge.Knowledge;
 using SwAgent.Core;
 using SwAgent.Core.Extensions;
+using SwAgent.Extensions.Packaging;
 
 namespace SwAgent.Bridge.Mcp;
 
-internal sealed class PendingExtension(string stage, InstalledExtension package, ExtensionToolDefinition[] tools,
-    InstalledExtension? previous, ExtensionToolDefinition[] previousTools) : IDisposable
+internal sealed class PendingExtension(string stage, InstalledExtension package, ToolInfo[] tools,
+    InstalledExtension? previous, ToolInfo[] previousTools) : IDisposable
 {
     internal string Tree => Path.Combine(stage, "package");
     internal InstalledExtension Package { get; } = package;
-    internal ExtensionToolDefinition[] Tools { get; } = tools;
+    internal ToolInfo[] Tools { get; } = tools;
     internal InstalledExtension? Previous { get; } = previous;
-    internal ExtensionToolDefinition[] PreviousTools { get; } = previousTools;
+    internal ToolInfo[] PreviousTools { get; } = previousTools;
 
     public void Dispose() => ExtensionManagement.TryDelete(stage);
 }

@@ -4,6 +4,7 @@ using System.Net.Http;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using SwAgent.Bridge.Knowledge;
+using SwAgent.Extensions.Packaging;
 
 namespace SwAgent.Bridge.Mcp;
 

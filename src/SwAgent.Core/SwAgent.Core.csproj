@@ -19,5 +19,64 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="SwAgent.Bridge" />
+    <InternalsVisibleTo Include="SwAgent.Extensions.Packaging" />
   </ItemGroup>
+  <!-- A self-contained publish can already request these packs through the SDK.
+       Add only missing downloads after framework resolution, including on a Linux build. -->
+  <Target Name="EnsureWorkerRuntimePacks" BeforeTargets="CollectPackageDownloads"
+          DependsOnTargets="ProcessFrameworkReferences">
+    <PropertyGroup>
+      <_WorkerRuntimePackVersion>$(BundledNETCoreAppPackageVersion)</_WorkerRuntimePackVersion>
+      <_WorkerRuntimePackVersion Condition="'$(RuntimeFrameworkVersion)' != ''">$(RuntimeFrameworkVersion)</_WorkerRuntimePackVersion>
+    </PropertyGroup>
+    <ItemGroup>
+      <_RequiredWorkerRuntimePack Include="Microsoft.NETCore.App.Runtime.win-x64;Microsoft.WindowsDesktop.App.Runtime.win-x64" />
+      <PackageDownload Include="@(_RequiredWorkerRuntimePack)" Exclude="@(PackageDownload)"
+                       Version="[$(_WorkerRuntimePackVersion)]" />
+      <_WorkerRuntimePack Include="@(PackageDownload)"
+          Condition="'%(PackageDownload.Identity)' == 'Microsoft.NETCore.App.Runtime.win-x64' Or
+                     '%(PackageDownload.Identity)' == 'Microsoft.WindowsDesktop.App.Runtime.win-x64'">
+        <NuGetPackageId>%(PackageDownload.Identity)</NuGetPackageId>
+        <NuGetPackageVersion>$([System.String]::Copy('%(PackageDownload.Version)').Replace('[', '').Replace(']', ''))</NuGetPackageVersion>
+      </_WorkerRuntimePack>
+    </ItemGroup>
+  </Target>
+
+  <Target Name="CreateWorkerFrameworkNames" BeforeTargets="AssignTargetPaths"
+          DependsOnTargets="EnsureWorkerRuntimePacks;ResolvePackageAssets" Condition="'$(DesignTimeBuild)' != 'true'">
+    <PropertyGroup>
+      <_WorkerFrameworkNamesFile>$(IntermediateOutputPath)WorkerFrameworkNames.txt</_WorkerFrameworkNamesFile>
+    </PropertyGroup>
+    <GetPackageDirectory Items="@(_WorkerRuntimePack)" PackageFolders="@(AssetsFilePackageFolder)">
+      <Output TaskParameter="Output" ItemName="_ResolvedWorkerRuntimePack" />
+    </GetPackageDirectory>
+    <Error Condition="'@(_ResolvedWorkerRuntimePack->Count())' != '2'"
+           Text="Both Windows worker runtime packs must be restored." />
+    <Error Condition="'%(_ResolvedWorkerRuntimePack.PackageDirectory)' == ''"
+           Text="Could not locate worker runtime pack '%(_ResolvedWorkerRuntimePack.Identity)' version '%(_ResolvedWorkerRuntimePack.NuGetPackageVersion)' in restored package folders." />
+    <ItemGroup>
+      <_ResolvedWorkerCorePack Include="@(_ResolvedWorkerRuntimePack)"
+          Condition="'%(_ResolvedWorkerRuntimePack.Identity)' == 'Microsoft.NETCore.App.Runtime.win-x64'" />
+      <_ResolvedWorkerDesktopPack Include="@(_ResolvedWorkerRuntimePack)"
+          Condition="'%(_ResolvedWorkerRuntimePack.Identity)' == 'Microsoft.WindowsDesktop.App.Runtime.win-x64'" />
+    </ItemGroup>
+    <XmlPeek XmlInputPath="@(_ResolvedWorkerCorePack->'%(PackageDirectory)/data/RuntimeList.xml')"
+             Query="/FileList/File[@Type='Managed']/@AssemblyName">
+      <Output TaskParameter="Result" ItemName="_WorkerCoreFrameworkName" />
+    </XmlPeek>
+    <Error Condition="'@(_WorkerCoreFrameworkName)' == ''"
+           Text="The Windows worker .NET runtime pack did not provide managed assembly names." />
+    <XmlPeek XmlInputPath="@(_ResolvedWorkerDesktopPack->'%(PackageDirectory)/data/RuntimeList.xml')"
+             Query="/FileList/File[@Type='Managed']/@AssemblyName">
+      <Output TaskParameter="Result" ItemName="_WorkerDesktopFrameworkName" />
+    </XmlPeek>
+    <Error Condition="'@(_WorkerDesktopFrameworkName)' == ''"
+           Text="The Windows worker Desktop runtime pack did not provide managed assembly names." />
+    <MakeDir Directories="$(IntermediateOutputPath)" />
+    <WriteLinesToFile File="$(_WorkerFrameworkNamesFile)" Lines="@(_WorkerCoreFrameworkName);@(_WorkerDesktopFrameworkName)"
+                      Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <ItemGroup>
+      <EmbeddedResource Include="$(_WorkerFrameworkNamesFile)" LogicalName="SwAgent.Core.WorkerFrameworkNames.txt" WithCulture="false" />
+    </ItemGroup>
+  </Target>
 </Project>

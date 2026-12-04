@@ -1,5 +1,6 @@
 using System.IO;
 using SwAgent.Core;
+using SwAgent.Extensions.Packaging;
 
 namespace SwAgent.Bridge.Knowledge;
 

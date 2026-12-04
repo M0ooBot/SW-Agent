@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <BridgeVersion>$(Version)</BridgeVersion>
+    <Version>1.0.0</Version>
+    <NoWarn>$(NoWarn.Replace('CS1591', ''))</NoWarn>
+    <WarningsAsErrors>$(WarningsAsErrors);RS0016;RS0017</WarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\SwAgent.Core\SwAgent.Core.csproj" />
+    <PackageReference Include="JsonSchema.Net" />
+    <PackageReference Include="Microsoft.CodeAnalysis.PublicApiAnalyzers" PrivateAssets="all" />
+    <AssemblyMetadata Include="SwAgent.BridgeVersion" Value="$(BridgeVersion)" />
+    <AssemblyMetadata Include="SwAgent.KitVersion" Value="$(SwAgentKitVersion)" />
+    <InternalsVisibleTo Include="SwAgent.Bridge" />
+    <InternalsVisibleTo Include="SwAgent.Bridge.Tests" />
+    <InternalsVisibleTo Include="SwAgent.Smoke" />
+    <AdditionalFiles Include="PublicAPI*.txt" />
+  </ItemGroup>
+</Project>

@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using SwAgent.Bridge.Knowledge;
 using SwAgent.Core;
+using SwAgent.Extensions.Packaging;
 
 namespace SwAgent.Smoke;
 

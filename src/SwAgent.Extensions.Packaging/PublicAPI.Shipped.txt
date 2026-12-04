@@ -1,0 +1,84 @@
+#nullable enable
+SwAgent.Extensions.Packaging.ArgumentsResult
+SwAgent.Extensions.Packaging.ArgumentsResult.Accepted.get -> bool
+SwAgent.Extensions.Packaging.ArgumentsResult.Accepted.init -> void
+SwAgent.Extensions.Packaging.ArgumentsResult.Arguments.get -> System.Text.Json.JsonElement?
+SwAgent.Extensions.Packaging.ArgumentsResult.Arguments.init -> void
+SwAgent.Extensions.Packaging.ArgumentsResult.ArgumentsResult(bool Accepted, System.Text.Json.JsonElement? Arguments, System.Collections.Generic.IReadOnlyList<SwAgent.Extensions.Packaging.PackageProblem!>! Problems) -> void
+SwAgent.Extensions.Packaging.ArgumentsResult.Problems.get -> System.Collections.Generic.IReadOnlyList<SwAgent.Extensions.Packaging.PackageProblem!>!
+SwAgent.Extensions.Packaging.ArgumentsResult.Problems.init -> void
+SwAgent.Extensions.Packaging.ExtensionPackage
+SwAgent.Extensions.Packaging.InstalledPackage
+SwAgent.Extensions.Packaging.InstalledPackage.Id.get -> string!
+SwAgent.Extensions.Packaging.InstalledPackage.Id.init -> void
+SwAgent.Extensions.Packaging.InstalledPackage.InstalledPackage(string! Id, string! ToolPrefix) -> void
+SwAgent.Extensions.Packaging.InstalledPackage.ToolPrefix.get -> string!
+SwAgent.Extensions.Packaging.InstalledPackage.ToolPrefix.init -> void
+SwAgent.Extensions.Packaging.PackageProblem
+SwAgent.Extensions.Packaging.PackageProblem.Code.get -> string!
+SwAgent.Extensions.Packaging.PackageProblem.Code.init -> void
+SwAgent.Extensions.Packaging.PackageProblem.Message.get -> string!
+SwAgent.Extensions.Packaging.PackageProblem.Message.init -> void
+SwAgent.Extensions.Packaging.PackageProblem.PackageProblem(string! Code, string! Message, string? Path = null) -> void
+SwAgent.Extensions.Packaging.PackageProblem.Path.get -> string?
+SwAgent.Extensions.Packaging.PackageProblem.Path.init -> void
+SwAgent.Extensions.Packaging.PackageReport
+SwAgent.Extensions.Packaging.PackageReport.Accepted.get -> bool
+SwAgent.Extensions.Packaging.PackageReport.Accepted.init -> void
+SwAgent.Extensions.Packaging.PackageReport.ExtensionApi.get -> int?
+SwAgent.Extensions.Packaging.PackageReport.ExtensionApi.init -> void
+SwAgent.Extensions.Packaging.PackageReport.ExtractedRoot.get -> string!
+SwAgent.Extensions.Packaging.PackageReport.ExtractedRoot.init -> void
+SwAgent.Extensions.Packaging.PackageReport.FrontEndCommand.get -> System.Collections.Generic.IReadOnlyList<string!>!
+SwAgent.Extensions.Packaging.PackageReport.FrontEndCommand.init -> void
+SwAgent.Extensions.Packaging.PackageReport.Id.get -> string?
+SwAgent.Extensions.Packaging.PackageReport.Id.init -> void
+SwAgent.Extensions.Packaging.PackageReport.PackageReport(bool Accepted, string? Id, string? Version, int? ExtensionApi, string? Sha256, string! ExtractedRoot, System.Collections.Generic.IReadOnlyList<string!>! FrontEndCommand, System.Collections.Generic.IReadOnlyList<SwAgent.Extensions.Packaging.ToolInfo!>! Tools, System.Collections.Generic.IReadOnlyList<SwAgent.Extensions.Packaging.PackageProblem!>! Problems) -> void
+SwAgent.Extensions.Packaging.PackageReport.Problems.get -> System.Collections.Generic.IReadOnlyList<SwAgent.Extensions.Packaging.PackageProblem!>!
+SwAgent.Extensions.Packaging.PackageReport.Problems.init -> void
+SwAgent.Extensions.Packaging.PackageReport.Sha256.get -> string?
+SwAgent.Extensions.Packaging.PackageReport.Sha256.init -> void
+SwAgent.Extensions.Packaging.PackageReport.Tools.get -> System.Collections.Generic.IReadOnlyList<SwAgent.Extensions.Packaging.ToolInfo!>!
+SwAgent.Extensions.Packaging.PackageReport.Tools.init -> void
+SwAgent.Extensions.Packaging.PackageReport.Version.get -> string?
+SwAgent.Extensions.Packaging.PackageReport.Version.init -> void
+SwAgent.Extensions.Packaging.PackagingCaller
+SwAgent.Extensions.Packaging.ReleaseBinding
+SwAgent.Extensions.Packaging.ReleaseBinding.FileName.get -> string!
+SwAgent.Extensions.Packaging.ReleaseBinding.FileName.init -> void
+SwAgent.Extensions.Packaging.ReleaseBinding.Owner.get -> string!
+SwAgent.Extensions.Packaging.ReleaseBinding.Owner.init -> void
+SwAgent.Extensions.Packaging.ReleaseBinding.ReleaseBinding(string! Owner, string! FileName, long Size, string! Sha256) -> void
+SwAgent.Extensions.Packaging.ReleaseBinding.Sha256.get -> string!
+SwAgent.Extensions.Packaging.ReleaseBinding.Sha256.init -> void
+SwAgent.Extensions.Packaging.ReleaseBinding.Size.get -> long
+SwAgent.Extensions.Packaging.ReleaseBinding.Size.init -> void
+SwAgent.Extensions.Packaging.ToolInfo
+SwAgent.Extensions.Packaging.ToolInfo.Definition.get -> System.Text.Json.JsonElement
+SwAgent.Extensions.Packaging.ToolInfo.Definition.init -> void
+SwAgent.Extensions.Packaging.ToolInfo.Effect.get -> string!
+SwAgent.Extensions.Packaging.ToolInfo.Effect.init -> void
+SwAgent.Extensions.Packaging.ToolInfo.Name.get -> string!
+SwAgent.Extensions.Packaging.ToolInfo.Name.init -> void
+SwAgent.Extensions.Packaging.ToolInfo.NeedsSolidWorks.get -> bool
+SwAgent.Extensions.Packaging.ToolInfo.NeedsSolidWorks.init -> void
+SwAgent.Extensions.Packaging.ToolInfo.TimeoutMinutes.get -> int
+SwAgent.Extensions.Packaging.ToolInfo.TimeoutMinutes.init -> void
+SwAgent.Extensions.Packaging.ToolInfo.Title.get -> string!
+SwAgent.Extensions.Packaging.ToolInfo.Title.init -> void
+SwAgent.Extensions.Packaging.ToolInfo.ToolInfo(string! Name, string! Title, string! Effect, int TimeoutMinutes, bool NeedsSolidWorks, System.Text.Json.JsonElement Definition) -> void
+SwAgent.Extensions.Packaging.VerifyOptions
+SwAgent.Extensions.Packaging.VerifyOptions.ExtensionApi.get -> int?
+SwAgent.Extensions.Packaging.VerifyOptions.ExtensionApi.init -> void
+SwAgent.Extensions.Packaging.VerifyOptions.ExtractTo.get -> string!
+SwAgent.Extensions.Packaging.VerifyOptions.ExtractTo.init -> void
+SwAgent.Extensions.Packaging.VerifyOptions.Installed.get -> System.Collections.Generic.IReadOnlyCollection<SwAgent.Extensions.Packaging.InstalledPackage!>?
+SwAgent.Extensions.Packaging.VerifyOptions.Installed.init -> void
+SwAgent.Extensions.Packaging.VerifyOptions.Release.get -> SwAgent.Extensions.Packaging.ReleaseBinding?
+SwAgent.Extensions.Packaging.VerifyOptions.Release.init -> void
+SwAgent.Extensions.Packaging.VerifyOptions.VerifyOptions(string! ExtractTo, SwAgent.Extensions.Packaging.ReleaseBinding? Release = null, System.Collections.Generic.IReadOnlyCollection<SwAgent.Extensions.Packaging.InstalledPackage!>? Installed = null, int? ExtensionApi = null) -> void
+static SwAgent.Extensions.Packaging.ExtensionPackage.PrepareArguments(SwAgent.Extensions.Packaging.PackageReport! package, string! tool, System.Text.Json.JsonElement arguments, SwAgent.Extensions.Packaging.PackagingCaller! caller) -> SwAgent.Extensions.Packaging.ArgumentsResult!
+static SwAgent.Extensions.Packaging.ExtensionPackage.SupportedExtensionApis.get -> System.Collections.Generic.IReadOnlyList<int>!
+static SwAgent.Extensions.Packaging.ExtensionPackage.Verify(string! zipPath, SwAgent.Extensions.Packaging.VerifyOptions! options) -> SwAgent.Extensions.Packaging.PackageReport!
+static SwAgent.Extensions.Packaging.PackagingCaller.Windows.get -> SwAgent.Extensions.Packaging.PackagingCaller!
+static SwAgent.Extensions.Packaging.PackagingCaller.Wsl(string! distro, string! automount = "/mnt") -> SwAgent.Extensions.Packaging.PackagingCaller!

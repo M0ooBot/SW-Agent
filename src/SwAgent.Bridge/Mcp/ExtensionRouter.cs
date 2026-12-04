@@ -10,6 +10,7 @@ using SwAgent.Core.Errors;
 using SwAgent.Core.Extensions;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Paths;
+using SwAgent.Extensions.Packaging;
 
 namespace SwAgent.Bridge.Mcp;
 
@@ -215,7 +216,7 @@ internal sealed class ExtensionRouter : IAsyncDisposable
         {
             await slot.Admission.WaitAsync(admission.Token).ConfigureAwait(false);
             Frontend frontend;
-            ExtensionToolDefinition tool;
+            ToolInfo tool;
             Dictionary<string, object?> translated;
             try
             {
@@ -533,7 +534,7 @@ internal sealed class ExtensionRouter : IAsyncDisposable
         }
     }
 
-    private ExtensionToolDefinition[] ReadTools(InstalledExtension package)
+    private ToolInfo[] ReadTools(InstalledExtension package)
     {
         try { return ExtensionPackageVerifier.ReadTools(Folder(package), package.Manifest); }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or JsonException or ArgumentException)
@@ -688,11 +689,11 @@ internal sealed class ExtensionRouter : IAsyncDisposable
         internal (InstalledExtension Package, string Message, DateTimeOffset RetryAt)? ToolsMismatch;
     }
 
-    private sealed class Frontend(InstalledExtension package, ExtensionToolDefinition[] tools, ExtensionFrontendProcess process,
+    private sealed class Frontend(InstalledExtension package, ToolInfo[] tools, ExtensionFrontendProcess process,
         ExtensionServiceLaunch launch)
     {
         internal InstalledExtension Package { get; } = package;
-        internal ExtensionToolDefinition[] Tools { get; } = tools;
+        internal ToolInfo[] Tools { get; } = tools;
         internal ExtensionFrontendProcess Process { get; } = process;
         internal ExtensionServiceLaunch Launch { get; } = launch;
         internal CancellationTokenSource Lifetime { get; } = new();

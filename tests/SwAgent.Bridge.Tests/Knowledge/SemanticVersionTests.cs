@@ -1,5 +1,5 @@
-using SwAgent.Bridge.Knowledge;
 using Xunit;
+using SwAgent.Extensions.Packaging;
 
 namespace SwAgent.Bridge.Tests.Knowledge;
 

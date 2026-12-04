@@ -25,6 +25,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\SwAgent.Core\SwAgent.Core.csproj" />
+    <ProjectReference Include="..\SwAgent.Extensions.Packaging\SwAgent.Extensions.Packaging.csproj" />
     <!-- The watchdog's dialog rule and process reads (SPEC/02 §5.2, §9.3), no COM. -->
     <ProjectReference Include="..\SwAgent.Win32\SwAgent.Win32.csproj" />
   </ItemGroup>
@@ -34,7 +35,6 @@
     <PackageReference Include="Microsoft.Data.Sqlite" />
     <!-- MCP sessions over the agent pipe (SPEC/01 §3, §11): the official C# SDK's stream transport. -->
     <PackageReference Include="ModelContextProtocol.Core" />
-    <PackageReference Include="JsonSchema.Net" />
     <PackageReference Include="Velopack" />
   </ItemGroup>
 
