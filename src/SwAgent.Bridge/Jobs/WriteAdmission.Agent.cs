@@ -402,6 +402,7 @@ internal sealed partial class WriteAdmission
         if (approval?.Plan is { Route: AgentWritePlan.FirstSaveSet } saveSet)
         {
             body["files"] = FirstSaveSetProgress(record.Id, saveSet, approval.PlanHash, dispatched);
+            AddSaveSetStop(body, record.Id, saveSet, approval.PlanHash, completed: false);
             if (dispatched)
                 body["outputObservation"] = AgentFirstSaveSetScope.OutputObservation;
         }

@@ -957,7 +957,8 @@ internal sealed partial class JobRunner(JobRunnerServices services)
     }
 
     private Outcome ExecuteControlledWrite(RunMessage run, WriteBoundaryIdentity identity,
-        Func<AttachedInstance, Action<ChangeBoundary>, JsonObject> execute, List<JobFinding> findings, CancellationToken cancel)
+        Func<AttachedInstance, Action<ChangeBoundary>, JsonObject> execute, List<JobFinding> findings, CancellationToken cancel,
+        bool classifySaveSetFailure = false)
     {
         var clock = Stopwatch.StartNew();
         var instance = services.Connection.Instance;
@@ -995,6 +996,9 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                     new JobError(ErrorCode.ExtensionFailed, extension.Message, extension.Result),
                 WritePreflight.BusyException when !lost && !cancel.IsCancellationRequested =>
                     new JobError(ErrorCode.UserBusy, error.Message),
+                SaveSetRefusedException refusal when !lost && !cancel.IsCancellationRequested =>
+                    new JobError(ErrorCode.SetRefused, refusal.Message),
+                _ when classifySaveSetFailure && JobErrors.ClassifyKnown(error, cancel.IsCancellationRequested, lost) is { } known => known,
                 LiveEditDiskVerification.ChangedException or AssemblyVerificationException when !lost && entered is not null =>
                     new JobError(ErrorCode.VerifyFailed, error.Message),
                 _ when !lost && entered == ChangeBoundary.Verifying && run.Tool == PackageDryRunActRequest.Tool &&

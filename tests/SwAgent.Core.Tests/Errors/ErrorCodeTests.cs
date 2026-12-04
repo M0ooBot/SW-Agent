@@ -11,7 +11,7 @@ public sealed class ErrorCodeTests
     private static readonly string[] DesignCodes =
     [
         "bridge_unavailable", "bridge_restarted", "sw_not_running", "sw_lost", "sw_busy", "sw_rejected",
-        "sw_modal_dialog", "user_busy", "write_busy", "preflight_failed", "not_confirmed", "cancelled",
+        "sw_modal_dialog", "user_busy", "write_busy", "preflight_failed", "set_refused", "not_confirmed", "cancelled",
         "timeout", "verify_failed", "verify_incomplete", "stale_change", "compile_error", "rejected_symbol",
         "query_failed", "invalid_argument", "not_owner", "not_found", "sw_faulted",
         "extension_failed", "extension_disabled", "extension_unavailable", "extension_invalid", "extension_timeout",

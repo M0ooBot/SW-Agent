@@ -27,13 +27,16 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
 
     internal JsonObject Run()
     {
+        if (_plan.Route == AgentWritePlan.FirstSaveSet)
+        {
+            using var setWork = ClosedStepAct.NewBackupDirectory(data, request.ChangeId);
+            return Complete(setWork, FirstSaveSet(setWork));
+        }
         RequireHolding();
         Recheck();
         using var work = ClosedStepAct.NewBackupDirectory(data, request.ChangeId);
         if (_plan.Route == AgentWritePlan.LiveAssemblyEdit)
             return Complete(work, EditAssembly(work));
-        if (_plan.Route == AgentWritePlan.FirstSaveSet)
-            return Complete(work, FirstSaveSet(work));
         using var live = _plan.Document is null ? null :
             AgentDocuments.Resolve(_app, _plan.Document["documentRef"]!.GetValue<string>());
         using var ui = new UiDocumentScope();
@@ -558,9 +561,10 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
         RequireHolding();
     }
 
-    private void Recheck()
+    private void Recheck(AgentFirstSaveSetScope? set = null, Action<AgentFirstSaveSetTarget?>? observingMember = null)
     {
-        var observed = AgentWritePreflight.Inspect(_plan.Request, instance, data, cancel);
+        var observed = AgentWritePreflight.Inspect(_plan.Request, instance, data, cancel, recheckSet: set,
+            observingSetMember: observingMember);
         if (!JsonNode.DeepEquals(observed.ToJson(), _plan.ToJson()))
             throw new IOException("The approved scope changed after preflight. Submit a fresh request and obtain applicable approval again.");
     }

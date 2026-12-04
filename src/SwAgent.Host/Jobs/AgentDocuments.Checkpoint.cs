@@ -21,14 +21,13 @@ internal static partial class AgentDocuments
 
     internal static AgentDocumentCheckpoint CaptureCheckpoint(ISldWorks app, AgentDocumentState expected,
         string checkpointRoot, HiddenDoc<ModelDoc2> hidden, Func<bool>? isHolding, Action<string, Action>? saveCopy,
-        CancellationToken cancel, bool ownedArtifact = false, StageTiming? timing = null)
+        CancellationToken cancel, bool ownedArtifact = false, StageTiming? timing = null,
+        FirstSavePartProof? saveSetProof = null)
     {
         using var elapsed = timing?.Measure("captureCheckpoint");
 
-        // Only cleanup of an owned artifact, whose originating proof already recorded its splines, compares Equation
-        // Driven Curves, can prove the solid through native Booleans and recognizes a reopened copy
-        // that reports an unchanged curve's full clamped knot support from a zero origin. Every other capture keeps
-        // refusing all splines and requires the identity coincidence.
+        // Owned cleanup and first-save sets compare Equation Driven Curves, can prove the solid through native
+        // Booleans, and recognize an unchanged reopened curve's zero-origin full clamped knot support.
         using var document = Resolve(app, expected.DocumentRef);
         if (document.State != expected)
             throw new IOException("The live document changed after its scope was observed.");
@@ -39,8 +38,11 @@ internal static partial class AgentDocuments
         var baseline = timing.Time("readBaselineContent",
             () => ReadCheckpointContent(document.Model, expected.Configuration!, cancel, ownedArtifact));
         var kind = BodyCount((PartDoc)document.Model);
-        using var geometry = kind == 0 ? null :
-            timing.Time("captureBaselineGeometry", () => LiveStepGeometry.Capture((PartDoc)document.Model));
+        var baselineHash = ContentHash(baseline);
+        saveSetProof?.RequireApproved(document.State, kind, baseline, baselineHash);
+        using var baselineGeometry = new CheckpointGeometry(kind == 0 ? null :
+            timing.Time("captureBaselineGeometry", () => LiveStepGeometry.Capture((PartDoc)document.Model)));
+        var geometry = baselineGeometry.Value;
 
         var id = "checkpoint-" + Guid.NewGuid().ToString("N");
         var directory = Path.Combine(checkpointRoot, id);
@@ -88,7 +90,7 @@ internal static partial class AgentDocuments
 
         RequireHold();
         var checkpoint = new AgentDocumentCheckpoint(id, expected, ManualRecovery, path, captured.Sha256,
-            ContentHash(baseline), initialDisk,
+            baselineHash, initialDisk,
             [
                 "native copy reopened with the source configuration",
                 "feature inventory, displayed dimensions, custom properties and supported sketch geometry and relations matched",
@@ -102,6 +104,8 @@ internal static partial class AgentDocuments
             ["independent comparison covers the listed observations. Detailed definitions of arbitrary features and transient UI state are outside that coverage."]);
         AtomicFile.Write(Path.Combine(directory, "checkpoint.json"),
             JsonSerializer.SerializeToUtf8Bytes(checkpoint, JsonSerializerOptions.Web), flushToDisk: true);
+        if (saveSetProof is not null)
+            saveSetProof.Retain(checkpoint, baseline, baselineGeometry.Take(), kind, rebased);
         return checkpoint;
 
         void RequireHold()
@@ -132,19 +136,41 @@ internal static partial class AgentDocuments
     internal static void ValidateCheckpoint(ISldWorks app, AgentDocumentCheckpoint checkpoint, CancellationToken cancel = default) =>
         ValidateCheckpoint(app, checkpoint, ownedArtifact: false, cancel);
 
-    /// <summary>Revalidates a checkpoint. Only an owned artifact's cleanup checkpoint compares Equation Driven Curves.</summary>
+    private sealed class CheckpointGeometry(LiveStepGeometry? value) : IDisposable
+    {
+        internal LiveStepGeometry? Value { get; private set; } = value;
+
+        internal LiveStepGeometry? Take()
+        {
+            var retained = Value;
+            Value = null;
+            return retained;
+        }
+
+        public void Dispose() => Value?.Dispose();
+    }
+
+    /// <summary>Revalidates a checkpoint, opting into equation curves for owned cleanup and first-save sets.</summary>
     internal static void ValidateCheckpoint(ISldWorks app, AgentDocumentCheckpoint checkpoint, bool ownedArtifact,
-        CancellationToken cancel, StageTiming? timing = null)
+        CancellationToken cancel, StageTiming? timing = null, FirstSavePartProof? saveSetProof = null)
     {
         using var elapsed = timing?.Measure("validateCheckpoint");
         using var live = Resolve(app, checkpoint.Document.DocumentRef);
         if (live.State != checkpoint.Document ||
             LivePartWritePreflight.ReadFile(checkpoint.CopyPath).Sha256 != checkpoint.Sha256 ||
             (checkpoint.SourceDisk is not null && LivePartWritePreflight.ReadFile(live.State.Path) != checkpoint.SourceDisk) ||
-            ContentHash(timing.Time("readValidationContent",
-                () => ReadCheckpointContent(live.Model, live.State.Configuration!, cancel, ownedArtifact))) != checkpoint.LiveContentSha256 ||
-            Observe(app, live.Model) != checkpoint.Document)
+            !ContentMatches() || Observe(app, live.Model) != checkpoint.Document)
             throw new IOException("The checkpoint no longer matches the approved live identity, state or verified copy.");
+
+        bool ContentMatches()
+        {
+            var content = timing.Time("readValidationContent",
+                () => ReadCheckpointContent(live.Model, live.State.Configuration!, cancel, ownedArtifact));
+            var matches = ContentHash(content) == checkpoint.LiveContentSha256;
+            if (!matches)
+                saveSetProof?.RefuseChangedContent(content);
+            return matches;
+        }
     }
 
     internal static void RequireCheckpointPart(ModelDoc2 model, AgentDocumentState state)
@@ -186,8 +212,8 @@ internal static partial class AgentDocuments
     }
 
     /// <summary>The compared feature, property, dimension and sketch content of a part. With <c>ownedArtifact</c> it also
-    /// records 2D Equation Driven Curves. Only an owned artifact's cleanup proof and its checkpoint capture and validation
-    /// set it; the content of a part without splines is identical either way.</summary>
+    /// records 2D Equation Driven Curves for owned cleanup and first-save sets. The content of a part without splines
+    /// is identical either way.</summary>
     internal static string ReadCheckpointContent(ModelDoc2 model, string configuration, CancellationToken cancel,
         bool ownedArtifact = false) =>
         ReadCheckpointContent(model, configuration, ownedArtifact ? SplineRecord.Exact : SplineRecord.Refused, cancel);
@@ -220,7 +246,7 @@ internal static partial class AgentDocuments
         return separator > name.IndexOf('@') ? name[..separator] : name;
     }
 
-    private static string ContentHash(string content) =>
+    internal static string ContentHash(string content) =>
         Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(content)));
 
     // ---- Reopened copy comparison --------------------------------------------------------------------------------
@@ -280,8 +306,8 @@ internal static partial class AgentDocuments
             if (actual != baseline)
             {
                 string? detail = "content mismatch: " + FirstContentDifference(baseline, actual);
-                // Only an owned artifact's cleanup copy may report an unchanged Equation Driven Curve's full clamped knot
-                // support from a zero origin, and only that reading is rebased; everything else stays exact.
+                // A reopened copy may report an unchanged Equation Driven Curve's full clamped knot
+                // support from a zero origin. Only that reading is rebased.
                 if (ownedArtifact)
                 {
                     (string? Mismatch, int Rebased) identity;
@@ -367,7 +393,7 @@ internal static partial class AgentDocuments
 
     /// <summary>The first difference between two <see cref="ReadCheckpointContent(ModelDoc2, string, CancellationToken, bool)"/>
     /// contents: its section, row position, row kind and field, then the other sections that also differ.</summary>
-    internal static string FirstContentDifference(string liveContent, string copyContent)
+    internal static string FirstContentDifference(string liveContent, string copyContent, bool includeSketchName = false)
     {
         JsonObject? live, copy;
         try
@@ -389,14 +415,17 @@ internal static partial class AgentDocuments
             ("feature tree", (live["Structure"] as JsonObject)?["Features"], (copy["Structure"] as JsonObject)?["Features"],
                 ByPosition),
             ("sketch geometry and relations", (live["Structure"] as JsonObject)?["Sketches"],
-                (copy["Structure"] as JsonObject)?["Sketches"], (a, b) => SketchDifference([.. a.Select(Text)], [.. b.Select(Text)])),
+                (copy["Structure"] as JsonObject)?["Sketches"], (a, b) =>
+                    SketchDifference([.. a.Select(Text)], [.. b.Select(Text)], includeSketchName)),
         ];
         var differing = sections.Where(section => !JsonNode.DeepEquals(section.Live, section.Copy)).ToList();
         if (differing.Count == 0)
             return liveContent == copyContent ? "none" : "content layout";
         var (name, before, after, first) = differing[0];
         var text = $"{name}: {first(Items(before), Items(after))}";
-        return differing.Count == 1 ? text : text + "; also differs: " + string.Join(", ", differing.Skip(1).Select(item => item.Name));
+        return differing.Count == 1 ? text : text + "; also differs: " + string.Join(", ", differing.Skip(1).Select(item =>
+            includeSketchName && item.Name == "sketch geometry and relations"
+                ? $"{item.Name}: {item.First(Items(item.Live), Items(item.Copy))}" : item.Name));
     }
 
     private static List<JsonNode?> Items(JsonNode? node) => node is JsonArray array ? [.. array] : [];
@@ -444,7 +473,7 @@ internal static partial class AgentDocuments
         return FormattableString.Invariant($"position {index} value differs by ") + Delta(Text(before, "Value"), Text(after, "Value"));
     }
 
-    private static string SketchDifference(string[] live, string[] copy)
+    private static string SketchDifference(string[] live, string[] copy, bool includeSketchName)
     {
         var index = 0;
         while (index < live.Length && index < copy.Length && live[index] == copy[index])
@@ -454,6 +483,15 @@ internal static partial class AgentDocuments
             : Array.FindLastIndex(live, index - 1, index, row => row.StartsWith("sketch|", StringComparison.Ordinal));
         var where = header < 0 ? FormattableString.Invariant($"row {index}")
             : FormattableString.Invariant($"sketch row {index - header} (position {index})");
+        if (includeSketchName)
+        {
+            const string prefix = "sketch|";
+            var sketch = index < live.Length && live[index].StartsWith(prefix, StringComparison.Ordinal) ? live[index] :
+                header >= 0 ? live[header] : index < copy.Length && copy[index].StartsWith(prefix, StringComparison.Ordinal)
+                    ? copy[index] : null;
+            if (sketch is not null)
+                where = $"Sketch '{sketch[prefix.Length..]}', {where}";
+        }
         if (index == live.Length && index == copy.Length)
             return "sketch row layout differs";
         if (index == copy.Length)

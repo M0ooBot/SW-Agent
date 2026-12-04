@@ -11,9 +11,54 @@ namespace SwAgent.Bridge.Jobs;
 
 internal sealed partial class WriteAdmission
 {
+    private static JsonElement BindSaveSetPreflight(JsonElement payload, string changeId)
+    {
+        var request = JsonObject.Create(payload)!;
+        request[AgentFirstSaveSetScope.PreflightChangeField] = changeId;
+        return JsonSerializer.SerializeToElement(request);
+    }
+
+    private string SaveSetDataRoot => Path.GetDirectoryName(backupsDirectory)!;
+
+    private void ClearSaveSetPreflights()
+    {
+        var root = Path.Combine(SaveSetDataRoot, AgentFirstSaveSetScope.PreflightFolderName);
+        try
+        {
+            if (Directory.Exists(root) && !File.GetAttributes(root).HasFlag(FileAttributes.ReparsePoint))
+                foreach (var directory in Directory.EnumerateDirectories(root))
+                    if (Path.GetFileName(directory) is { } id && WriteActRequest.IsChangeId(id))
+                        ClearSaveSetPreflight(id);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            log.Event("saveSet.preflightCleanupFailed", error.Message);
+        }
+    }
+
+    private void ClearSaveSetPreflight(string changeId)
+    {
+        var directory = AgentFirstSaveSetScope.PreflightDirectory(SaveSetDataRoot, changeId);
+        try
+        {
+            if (!Directory.Exists(directory) ||
+                File.GetAttributes(directory).HasFlag(FileAttributes.ReparsePoint) ||
+                File.GetAttributes(Path.GetDirectoryName(directory)!).HasFlag(FileAttributes.ReparsePoint))
+                return;
+            File.Delete(Path.Combine(directory, AgentFirstSaveSetScope.PreflightContentName));
+            foreach (var temp in Directory.EnumerateFiles(directory, AgentFirstSaveSetScope.PreflightContentName + ".*.tmp"))
+                File.Delete(temp);
+            Directory.Delete(directory);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            log.Event("saveSet.preflightCleanupFailed", $"{changeId}: {error.Message}");
+        }
+    }
+
     private PreparedWrite PrepareFirstSaveSet(RunningWrite running, AgentWritePlan plan, JsonElement payload, Guid nonce, string hash)
     {
-        var scope = AgentFirstSaveSetScope.Read(plan);
+        var scope = AgentFirstSaveSetScope.Read(plan, requirePartEvidence: true);
         if (plan.Request.OutputFolder is not { } output || !Path.IsPathFullyQualified(output) ||
             plan.Request.OwnerSessionId != running.Session.SessionId)
             throw new ArgumentException("The first-save set lacks an output folder or a bound submitting owner.");
@@ -62,6 +107,7 @@ internal sealed partial class WriteAdmission
                 .WithField("observation", receipt);
         var body = result.ToJson();
         body["files"] = progress;
+        AddSaveSetStop(body, running.Id, plan, plan.ComputeHash(), result.Ok);
         if (stage is ChangeStage.Acting or ChangeStage.Verifying)
             body["outputObservation"] = AgentFirstSaveSetScope.OutputObservation;
         return FinishScopedAct(running, stage, ToolResult.FromPersisted(body, result.Error));
@@ -71,9 +117,8 @@ internal sealed partial class WriteAdmission
     {
         var scope = AgentFirstSaveSetScope.Read(plan);
         var root = Path.Combine(backupsDirectory, id);
-        var intent = dispatched ? ReadEvidence(Path.Combine(root, "agent-first-save-set.json")) : null;
-        var accepted = intent is not null && ReceiptText(intent, "changeId") == id && ReceiptText(intent, "planHash") == hash &&
-            intent["files"] is JsonArray saved && saved.Count == scope.Targets.Length ? saved : null;
+        var intent = ReadSaveSetProgress(id, hash);
+        var accepted = intent?["files"] is JsonArray saved && saved.Count == scope.Targets.Length ? saved : null;
         var order = scope.SaveOrder().Select((target, index) => (target.Destination, Index: index + 1))
             .ToDictionary(item => item.Destination, item => item.Index, PathIdentity.Comparer);
         return new JsonArray([.. scope.Targets.Select((target, index) =>
@@ -91,7 +136,7 @@ internal sealed partial class WriteAdmission
                 var prior = ReceiptText(entry, "previousDestinationBackup");
                 var original = scope.Existing(target);
                 var correctExtension = Path.GetExtension(target.Destination);
-                if (ReceiptText(entry, "status") == "saved" &&
+                if (dispatched && ReceiptText(entry, "status") == "saved" &&
                     ParseEvidence<AgentDocumentState>(entry["document"]) is { Dirty: false, Visible: true } current &&
                     current.DocumentRef == state.DocumentRef && current.Configuration == state.Configuration && current.Type == state.Type &&
                     PathIdentity.Comparer.Equals(current.Path, target.Destination) &&
@@ -111,6 +156,30 @@ internal sealed partial class WriteAdmission
                 ["status"] = dispatched ? "unverified" : "not-saved",
             };
         })]);
+    }
+
+    private JsonObject? ReadSaveSetProgress(string changeId, string planHash)
+    {
+        var intent = ReadEvidence(Path.Combine(backupsDirectory, changeId, "agent-first-save-set.json"));
+        return intent is not null && ReceiptText(intent, "changeId") == changeId &&
+            ReceiptText(intent, "planHash") == planHash ? intent : null;
+    }
+
+    private void AddSaveSetStop(JsonObject body, string changeId, AgentWritePlan plan, string planHash, bool completed)
+    {
+        if (completed)
+            return;
+        var progress = ReadSaveSetProgress(changeId, planHash);
+        if (progress?["stoppedAt"] is JsonObject stage && ReceiptText(stage, "stage") is { } name &&
+            name is "recheck" or "prepass" or "beforeSaveAs" or "saveAs" or "reopenedCopy" or "afterSaveAs" &&
+            (name == "recheck" && stage["documentRef"] is null ||
+             AgentFirstSaveSetScope.Read(plan).Targets.Any(target => target.Document.DocumentRef == ReceiptText(stage, "documentRef"))))
+            body["stoppedAt"] = stage.DeepClone();
+        if (progress is not null && ReceiptText(progress, "difference") is { } difference)
+            body["difference"] = difference;
+        if (progress is not null && ReceiptText(progress, "stopReason") is { } reason &&
+            reason is "cancelled" or "input-released" or "set-refused" or "failed")
+            body["stopReason"] = reason;
     }
 
     private static bool WritePreflightPathContains(string parent, string path) =>

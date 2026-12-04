@@ -94,7 +94,9 @@ internal sealed partial class JobRunner
         try
         {
             services.Send(new PhaseMessage(run.JobId, JobPhase.Preflighting));
-            var plan = AgentWritePreflight.Inspect(request, instance, services.DataRoot, cancel);
+            var saveSetChangeId = run.Payload.TryGetProperty(AgentFirstSaveSetScope.PreflightChangeField, out var change)
+                ? change.GetString() : null;
+            var plan = AgentWritePreflight.Inspect(request, instance, services.DataRoot, cancel, saveSetChangeId);
             var result = new JsonObject { [AgentWriteActRequest.ApprovalField] = plan.ToJson() };
             var qualification = StepRevisionQualification.Describe(plan.Revision, plan.Route);
             if (qualification.State == "unverified-revision")
@@ -165,6 +167,6 @@ internal sealed partial class JobRunner
                     throw new IOException($"The snippet reported a failure: {failure}");
                 return context.TryGetResult(out var result) ? result : null;
             }
-        }, findings, cancel);
+        }, findings, cancel, classifySaveSetFailure: request.Plan.Route == AgentWritePlan.FirstSaveSet);
     }
 }

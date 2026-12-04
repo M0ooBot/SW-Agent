@@ -23,6 +23,23 @@ public sealed class OutputDirectoryTests : IDisposable
     }
 
     [Fact]
+    public void A_bounded_read_uses_the_same_pinned_file_for_each_consumer()
+    {
+        var (work, _) = MakeDirectories();
+        const string leaf = "evidence.json";
+        var path = Path.Combine(work, leaf);
+        File.WriteAllBytes(path, "[1,2]"u8.ToArray());
+        using var directory = Pin(work);
+
+        Assert.Throws<IOException>(() => directory.OpenForBackup(leaf, maximumLength: 4));
+        using var evidence = directory.OpenForBackup(leaf, maximumLength: 5);
+        Assert.ThrowsAny<IOException>(() => File.WriteAllText(path, "[3]"));
+        var values = Assert.IsType<int[]>(evidence.Read(stream => System.Text.Json.JsonSerializer.Deserialize<int[]>(stream)));
+        Assert.Equal([1, 2], values);
+        Assert.Equal((int)'[', evidence.Read(stream => stream.ReadByte()));
+    }
+
+    [Fact]
     public void Private_child_creation_is_exclusive_and_pins_the_directory()
     {
         var (work, _) = MakeDirectories();

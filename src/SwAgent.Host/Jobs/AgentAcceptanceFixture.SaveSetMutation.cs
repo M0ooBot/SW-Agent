@@ -1,0 +1,137 @@
+#if DEBUG
+using SolidWorks.Interop.sldworks;
+using SolidWorks.Interop.swconst;
+using SwAgent.Core.Ipc;
+using SwAgent.Internal;
+
+namespace SwAgent.Host.Jobs;
+
+internal static partial class AgentAcceptanceFixture
+{
+    private const string SketchName = "U2 Acceptance Equation";
+    private const string InitialExpression = "0.01*t";
+    private const string ChangedExpression = "t*0.01";
+
+    internal static void SubstituteSaveSetTitle(ISldWorks app, ModelDoc2 original, AgentDocumentState expectedOriginal,
+        ModelDoc2 decoy, AgentDocumentState expectedDecoy, Func<bool> holding, CancellationToken cancel)
+    {
+        if (original is not PartDoc source || decoy is not PartDoc ||
+            expectedOriginal.Path.Length != 0 || expectedDecoy.Path.Length != 0 ||
+            expectedDecoy == expectedOriginal || expectedDecoy.Title == expectedOriginal.Title)
+            throw new IOException("The title substitution needs two distinct untitled part fixtures.");
+        var seed = source.FeatureByName(SketchName);
+        try
+        {
+            if (seed is not Feature)
+                throw new IOException("The original disposable equation fixture was not found.");
+        }
+        finally { ComObjects.Release(seed); }
+
+        var displaced = "U2 Displaced " + expectedOriginal.Title;
+        cancel.ThrowIfCancellationRequested();
+        if (!holding() || AgentDocuments.Inventory(app).Any(row => row.Title.Equals(displaced, StringComparison.OrdinalIgnoreCase)) ||
+            !original.SetTitle2(displaced))
+            throw new IOException("The original fixture could not take the disposable title.");
+        var moved = AgentDocuments.Observe(app, original);
+        if (moved.DocumentRef != expectedOriginal.DocumentRef || moved.Title != displaced)
+            throw new IOException("The exact original fixture did not take its disposable title.");
+        cancel.ThrowIfCancellationRequested();
+        if (!holding() || !decoy.SetTitle2(expectedOriginal.Title))
+            throw new IOException("The decoy could not reuse the approved title.");
+        var impostor = AgentDocuments.Observe(app, decoy);
+        if (impostor.DocumentRef != expectedDecoy.DocumentRef || impostor.Title != expectedOriginal.Title)
+            throw new IOException("The exact decoy fixture did not reuse the approved title.");
+    }
+
+    internal static void ChangeSaveSetPart(ModelDoc2 model, PartDoc part, string mutation, Func<bool> holding,
+        CancellationToken cancel)
+    {
+        cancel.ThrowIfCancellationRequested();
+        if (!holding())
+            throw new IOException("The input hold ended before the disposable edit.");
+        switch (mutation)
+        {
+            case "dimension":
+                const string name = "D1@U2 Acceptance Boss";
+                if (!LivePartDimension.SameValue(LivePartDimension.Read(model, name), .01))
+                    throw new IOException("The disposable driving depth does not match the seeded value.");
+                LivePartDimension.Set(model, name, .012);
+                if (!holding())
+                    throw new IOException("The input hold ended before rebuilding the disposable part.");
+                LivePartDimension.Rebuild(model);
+                break;
+            case "relation":
+                SuppressSaveSetRelation(part, holding, cancel);
+                break;
+            case "equation":
+                ChangeSaveSetEquation(part, holding, cancel);
+                break;
+            default:
+                throw new IOException("Unsupported disposable mutation.");
+        }
+    }
+
+    private static void SuppressSaveSetRelation(PartDoc part, Func<bool> holding, CancellationToken cancel)
+    {
+        var feature = part.FeatureByName("U2 Acceptance Relation");
+        object? specific = null;
+        SketchRelationManager? manager = null;
+        object?[] rows = [];
+        try
+        {
+            if (feature is not Feature named || (specific = named.GetSpecificFeature2()) is not Sketch sketch || sketch.Is3D())
+                throw new IOException("The disposable 2D relation sketch was not found.");
+            manager = sketch.RelationManager;
+            rows = ComObjects.AsArray(manager?.GetRelations((int)swSketchRelationFilterType_e.swAll));
+            if (rows is not [SketchRelation relation] || relation.Suppressed)
+                throw new IOException("The disposable relation sketch does not carry one active relation.");
+            cancel.ThrowIfCancellationRequested();
+            if (!holding())
+                throw new IOException("The input hold ended before suppressing the disposable relation.");
+            relation.Suppressed = true;
+            if (!relation.Suppressed)
+                throw new IOException("The disposable sketch relation suppression could not be verified.");
+        }
+        finally
+        {
+            foreach (var row in rows)
+                ComObjects.Release(row);
+            ComObjects.Release(manager);
+            ComObjects.Release(specific);
+            ComObjects.Release(feature);
+        }
+    }
+
+    private static void ChangeSaveSetEquation(PartDoc part, Func<bool> holding, CancellationToken cancel)
+    {
+        var feature = part.FeatureByName(SketchName);
+        object? specific = null;
+        object?[] segments = [];
+        try
+        {
+            if (feature is not Feature named || (specific = named.GetSpecificFeature2()) is not Sketch sketch ||
+                sketch.Is3D())
+                throw new IOException("The disposable 2D equation sketch was not found.");
+            segments = ComObjects.AsArray(sketch.GetSketchSegments());
+            if (segments is not [SketchSpline spline] || spline.IsStyleSpline ||
+                !spline.GetEquationParameters2(out var x, out var y, out var z, out _, out _,
+                    out var angle, out var rotation, out var dx, out var dy, out var lockStart, out var lockEnd) ||
+                x != InitialExpression)
+                throw new IOException("The disposable equation sketch does not match the seeded expression.");
+            cancel.ThrowIfCancellationRequested();
+            if (!holding() ||
+                !spline.SetEquationParameters2(ChangedExpression, y, z, 0, 1, angle, rotation, dx, dy, lockStart, lockEnd) ||
+                !spline.GetEquationParameters2(out var actual, out _, out _, out _, out _, out _, out _, out _, out _, out _, out _) ||
+                actual != ChangedExpression)
+                throw new IOException("The disposable equation edit could not be verified.");
+        }
+        finally
+        {
+            foreach (var segment in segments)
+                ComObjects.Release(segment);
+            ComObjects.Release(specific);
+            ComObjects.Release(feature);
+        }
+    }
+}
+#endif

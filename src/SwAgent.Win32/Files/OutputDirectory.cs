@@ -215,6 +215,17 @@ public sealed class OutputDirectory : IDisposable
             return new(identity, length, Convert.ToHexString(SHA256.HashData(stream)));
         }
 
+        /// <summary>Reads this exact pinned file object from the beginning without reopening the path.</summary>
+        public T Read<T>(Func<Stream, T> reader)
+        {
+            ArgumentNullException.ThrowIfNull(reader);
+            ObjectDisposedException.ThrowIf(_handle.IsClosed, this);
+            using var borrowed = new SafeFileHandle(_handle.DangerousGetHandle(), ownsHandle: false);
+            using var stream = new FileStream(borrowed, FileAccess.Read, 4096, isAsync: false);
+            stream.Position = 0;
+            return reader(stream);
+        }
+
         /// <summary>Writes an independent new backup from the same pinned object and flushes its contents.</summary>
         public void CopyBackup(string destination)
         {
