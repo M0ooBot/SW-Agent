@@ -70,27 +70,41 @@ def create_blank(report, tool, common):
 def assert_style_refusal(direct, replay, ledger, part_title):
     change = direct.get("changeId", "")
     require(re.fullmatch(r"c_[A-Z0-9]{26}", change), direct)
-    message = direct.get("error", {}).get("message", "")
-    require(direct.get("ok") is False and direct.get("route") == "live-assembly-edit" and
-            direct.get("recoveryGuarantee") == "no-act" and direct.get("actDispatched") is False and
-            direct.get("requestedWriteCompleted") is False and direct.get("stage") == "backup" and
-            direct.get("error", {}).get("code") == "query_failed" and
-            f"component part '{part_title}'" in message and f"Sketch '{STYLE_SKETCH}'" in message and
-            "not an Equation Driven Curve" in message and "result" not in direct and "checkpoint" not in direct and
-            ACT_MARKER not in json.dumps(direct.get("findings", [])), direct)
-    fields = ("changeId", "planHash", "route", "stage", "actDispatched", "requestedWriteCompleted",
-              "error", "recoveryGuarantee", "queueReceipt")
+    expected_error = {
+        "code": "preflight_failed",
+        "message": (f"The assembly component part '{part_title}' could not be verified. "
+                    f"Sketch '{STYLE_SKETCH}' includes a spline that is not an Equation Driven Curve. "
+                    "Only an equation-driven spline has a definition that can be verified."),
+    }
+    action_fields = ("result", "checkpoint", "checkpointId", "retainedArtifacts", "artifacts", "output", "outputs")
+    for receipt in (direct, replay):
+        findings = receipt.get("findings", [])
+        require(receipt.get("ok") is False and receipt.get("outcome") == "failed" and
+                receipt.get("route") == "live-assembly-edit" and receipt.get("recoveryGuarantee") == "no-act" and
+                receipt.get("actDispatched") is False and receipt.get("requestedWriteCompleted") is False and
+                receipt.get("stage") == "backup" and not receipt.get("pending") and
+                receipt.get("writeContract") == "agent-v1" and receipt.get("recoveryPolicy") == "agent-managed" and
+                re.fullmatch(r"[a-f0-9]{64}", receipt.get("planHash") or "") and
+                receipt.get("error") == expected_error and all(field not in receipt for field in action_fields) and
+                ACT_MARKER not in json.dumps(receipt) and isinstance(findings, list) and
+                all(isinstance(row, dict) and row.get("kind") in ("inputHoldOff", "backupRetained") for row in findings),
+                receipt)
+    fields = ("changeId", "planHash", "findings", "queueReceipt")
     require(all(replay.get(field) == direct.get(field) for field in fields), replay)
-    jobs = direct["queueReceipt"]["jobs"]
+    queue = direct["queueReceipt"]
+    jobs = queue["jobs"]
     native_jobs = ledger["queueJobs"]
-    queue_fields = ("jobId", "changeStage", "workerDispatched", "outcome")
+    queue_fields = ("jobId", "changeStage", "slot", "resource", "workerDispatched", "outcome")
     expected_queue = [tuple(job[field] for field in queue_fields) for job in jobs]
-    require(direct["queueReceipt"]["changeId"] == ledger["id"] == change and
-            ledger["tool"] == "sw_run_snippet" and
+    require(queue["changeId"] == ledger["id"] == change and
+            queue.get("slot") == "user" and queue.get("resource") == "solidworks" and
+            queue.get("workerDispatched") is True and queue.get("outcome") == "failed" and
+            ledger["tool"] == "sw_run_snippet" and ledger.get("outcome") == "failed" and
             expected_queue == [tuple(job[field] for field in queue_fields) for job in native_jobs] and
-            [job["changeStage"] for job in jobs] == ["preflight", "act"] and
-            jobs[0]["outcome"] == "succeeded" and jobs[1]["outcome"] == "query_failed" and
-            all(job["workerDispatched"] is True and re.fullmatch(r"j_[A-Z0-9]{26}", job["jobId"]) for job in jobs) and
+            [(job["changeStage"], job["outcome"]) for job in jobs] ==
+            [("preflight", "succeeded"), ("act", "preflight_failed")] and
+            all(job["slot"] == "user" and job["resource"] == "solidworks" and job["workerDispatched"] is True and
+                re.fullmatch(r"j_[A-Z0-9]{26}", job["jobId"]) for job in jobs) and
             len({job["jobId"] for job in jobs}) == 2, ledger)
     stages = [row["stage"] for row in ledger["stages"]]
     require(stages == ["queued", "preflight", "backup", "done"], ledger)
@@ -379,6 +393,7 @@ def qualify(args, report):
         require(prepared["assemblySha256"] == assembly_hash and blank_hash != assembly_hash and
                 start_hashes == {path.name: sha(path) for path in paths},
                 "The saved populated assembly or its inputs did not match the verified fixture receipt.")
+        # Preserve the old SP5 refusal only for explicit reproduction on its historical build.
         if args.phase in ("baseline", "both"):
             refused = report["publicEdit"] = tool("sw_run_snippet", code=f'ctx.SetResult("{ACT_MARKER}");',
                 purpose="Reproduce strict protected gear spline refusal", effects="edits-open-document",
@@ -431,7 +446,7 @@ def qualify(args, report):
                 "The disposable assembly or saved component bytes changed.")
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app", type=Path, required=True)
     parser.add_argument("--instance", required=True)
@@ -441,9 +456,11 @@ def main():
     parser.add_argument("--revision", choices=("32.5.0", "34.0.0"), required=True)
     parser.add_argument("--fixture-root", type=Path, required=True)
     parser.add_argument("--evidence", type=Path, required=True)
-    parser.add_argument("--phase", choices=("baseline", "measure", "both", "edit_with_style_spline_component"), default="both")
+    parser.add_argument("--phase", choices=("baseline", "measure", "both", "edit_with_style_spline_component"),
+                        default="measure", help="Measure current rebuild and turn behavior by default. "
+                        "The baseline and both phases require the historical pre-fix product build.")
     parser.add_argument("--disposable", action="store_true", required=True)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     report = {"passed": False, "phase": args.phase, "revision": args.revision, "pid": args.pid,
               "ticks": str(args.ticks), "instance": args.instance}
     with args.evidence.open("x", encoding="utf-8") as output:
