@@ -220,3 +220,41 @@ Study capture keeps its 120-second act deadline. Live assembly-edit cleanup keep
 preflight and 60-second act deadlines because its recovery scope comes from an assembly-edit
 receipt. Owned cleanup and save-set acts use the same input-hold notification with the countdown,
 Esc twice, Release input, and Stop now.
+
+## U3b.3 cooperative stage checks
+
+Owned cleanup estimates each expensive call from the originating artifact's final
+`readContent` measurement. The ratios below are the maximum for an individual
+call in the 36 portable U3a traces. They include historical reads since removed
+by U3b.1.
+
+| Call | Maximum measured ratio | Estimate multiplier |
+| --- | ---: | ---: |
+| One content read, including a full-support reread | 1.846 | 2.00 |
+| Save native copy | 0.129 | 0.20 |
+| Reopen native copy | 0.227 | 0.30 |
+| Coincidence query | 0.107 | 0.15 |
+| One directed cut or intersection | 0.245 | 0.35 |
+
+The estimate adds three seconds to leave time to unwind and report a stop.
+The originating geometry capture copies one body without running a Boolean.
+Each native Boolean checks its own budget against the artifact's content cost,
+using the calibrated Boolean multiplier. The same content-based estimates apply
+to owned assemblies. U3a measured gear parts, so the assembly estimates still
+need separate fixture evidence.
+
+When a budget looks short or a clock sample remains paused after a native call
+returns, the worker waits up to one second for the bridge's adjusted clock. The
+watchdog samples every 500 ms during a job and the scheduler checks every 250 ms.
+The remaining interval allows the clock message to arrive. For a running clock,
+only the time above the unwind reserve is available for synchronization. Cancellation
+and input release end this wait promptly. A stale lease or a dialog still reported
+busy after this interval has its own interruption outcome. The hard deadline
+continues to belong to the bridge.
+
+A cooperative stop reports the artifact and stage as not closed. Each completed
+native checkpoint appears in the stop finding after its pinned copy and durable
+manifest are revalidated. The worker checks that SolidWorks released an incomplete copy and
+retires only the staged file and its empty private directory by identity. If it
+cannot verify safe retirement, the finding names the retained path and the
+reason. Verified closes of earlier members remain in the receipt.

@@ -9,13 +9,18 @@ public static class AtomicFile
     /// <summary>Writes the file atomically, creating its folder.</summary>
     public static void Write(string path, ReadOnlySpan<byte> bytes) => Write(path, bytes, flushToDisk: false);
 
+    /// <summary>Writes or replaces the file atomically, creating its folder.</summary>
+    public static void Write(string path, ReadOnlySpan<byte> bytes, bool flushToDisk) =>
+        Write(path, bytes, flushToDisk, overwrite: true);
+
     /// <summary>Writes the file atomically, creating its folder.</summary>
     /// <param name="path">The file.</param>
     /// <param name="bytes">Its whole content.</param>
     /// <param name="flushToDisk">Flush the temporary file before replacing the original.</param>
+    /// <param name="overwrite">Whether an already-existing destination can be replaced.</param>
     /// <exception cref="IOException">It could not be written.</exception>
     /// <exception cref="UnauthorizedAccessException">It could not be written.</exception>
-    public static void Write(string path, ReadOnlySpan<byte> bytes, bool flushToDisk)
+    public static void Write(string path, ReadOnlySpan<byte> bytes, bool flushToDisk, bool overwrite)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         var full = Path.GetFullPath(path);
@@ -30,7 +35,7 @@ public static class AtomicFile
                 if (flushToDisk)
                     stream.Flush(flushToDisk: true);
             }
-            File.Move(temp, full, overwrite: true);
+            File.Move(temp, full, overwrite);
         }
         finally
         {

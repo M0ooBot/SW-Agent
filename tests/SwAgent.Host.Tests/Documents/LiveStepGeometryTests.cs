@@ -145,6 +145,32 @@ public sealed class LiveStepGeometryTests
         Assert.Equal(["SWBODYCUT", "SWBODYCUT", "SWBODYINTERSECT", "SWBODYINTERSECT"], modeler.Operations);
     }
 
+    [Theory]
+    [InlineData("storedMinusCurrent", 0)]
+    [InlineData("currentMinusStored", 1)]
+    [InlineData("storedIntersectCurrentWithTopology", 2)]
+    [InlineData("currentIntersectStoredWithTopology", 3)]
+    public void A_checkpoint_budget_stop_prevents_the_exact_Boolean_and_escapes_copy_comparison(string stage, int completed)
+    {
+        var modeler = new StandInModeler { Coincident = false, Transform = null };
+        var live = modeler.Live(Gear);
+        var copy = modeler.Live(Gear);
+        using var stored = LiveStepGeometry.Capture(live.Part);
+        var expected = new AgentDocumentState("owned", "", "Private.SLDPRT", null, true, 1,
+            (int)swDocumentTypes_e.swDocPART, true);
+        var artifact = new AgentDocumentArtifact("artifact:fixture", "change", expected);
+        var refusal = new CleanupBudgetStop(artifact, stage, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(1));
+
+        Assert.Same(refusal, Assert.Throws<CleanupBudgetStop>(() =>
+            AgentDocuments.CompareCheckpointCopy((ModelDoc2)live.Part, (ModelDoc2)copy.Part,
+                expected, 1, stored, "", ownedArtifact: true, CancellationToken.None, requireBudget: (name, operation) =>
+                {
+                    if (operation == CleanupNativeOperation.Boolean && name == stage)
+                        throw refusal;
+                })));
+        Assert.Equal(completed, modeler.Operations.Count);
+    }
+
     [Fact]
     public void Unavailable_native_coincidence_never_tries_a_Boolean()
     {

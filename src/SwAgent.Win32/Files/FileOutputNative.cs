@@ -11,6 +11,7 @@ internal static partial class FileObservationNative
     private const uint FileDirectoryFile = 1;
     private const uint FileSynchronousIoNonalert = 0x20;
     private const int FileRenameInformation = 10;
+    private const int FileDispositionInformation = 13;
     private const int FileStandardInfo = 1;
     private const int FileStreamInfo = 7;
 
@@ -150,6 +151,14 @@ internal static partial class FileObservationNative
                 !new ReadOnlySpan<char>((char*)(bytes + streamNameOffset), 7).SequenceEqual("::$DATA"))
                 throw new IOException("The file has unsupported NTFS alternate data streams.");
         }
+    }
+
+    internal static unsafe void DeleteOutput(SafeFileHandle file)
+    {
+        byte delete = 1;
+        var status = NtSetInformationFile(file, out _, &delete, sizeof(byte), FileDispositionInformation);
+        if (status != 0)
+            throw new Win32Exception((int)RtlNtStatusToDosError(status));
     }
 
     internal static unsafe void RenameOutput(SafeFileHandle file, SafeFileHandle destination, string leaf)
