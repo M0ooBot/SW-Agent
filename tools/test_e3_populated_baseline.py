@@ -13,6 +13,40 @@ prepare = baseline["POPULATED_PREPARE"]
 
 
 class PopulatedBaselineTests(unittest.TestCase):
+    def test_worker_selection_matches_archived_sp0_birth_without_rounding(self):
+        verify = baseline["verify_worker_selection"]
+        cad_pid = 52000
+        cad_ticks = 639320089931985230
+        observed = "2026-12-04T19:23:13.1985230+00:00"
+        allowlist = {"seq": 0, "excluded": [], "allowedOnly": [{"pid": cad_pid, "start": observed}]}
+        verify(json.dumps(allowlist), cad_pid, cad_ticks)
+        allowlist["allowedOnly"][0]["start"] = "2026-12-04T19:23:13.198523+00:00"
+        verify(json.dumps(allowlist), cad_pid, cad_ticks)
+
+        for start in ("2026-12-04T19:23:13.1985231+00:00",
+                      "2026-12-04T19:23:13.19852300+00:00", observed[:-6], 1, None):
+            with self.subTest(start=start), self.assertRaises((RuntimeError, ValueError)):
+                allowlist["allowedOnly"][0]["start"] = start
+                verify(json.dumps(allowlist), cad_pid, cad_ticks)
+
+    def test_worker_selection_refuses_other_shapes(self):
+        verify = baseline["verify_worker_selection"]
+        cad = {"pid": 52000, "start": "2026-12-04T19:23:13.198523+00:00"}
+        allowed = {"seq": 0, "excluded": [], "allowedOnly": [cad]}
+        for selection in (
+            {**allowed, "seq": False}, {**allowed, "seq": 0.0}, {**allowed, "excluded": [cad]},
+            {**allowed, "allowedOnly": [cad, cad]}, {**allowed, "allowedOnly": {0: cad}},
+            {**allowed, "allowedOnly": [{**cad, "pid": 52000.0}]},
+            {**allowed, "allowedOnly": [{**cad, "pid": 52001}]},
+            {**allowed, "allowedOnly": [{**cad, "extra": 0}]},
+            {**allowed, "pinned": cad},
+        ):
+            with self.subTest(selection=selection), self.assertRaises(RuntimeError):
+                verify(json.dumps(selection), 52000, 639320089931985230)
+        duplicate = json.dumps(allowed).replace('"seq": 0', '"seq": 1, "seq": 0')
+        with self.assertRaisesRegex(ValueError, "Duplicate"):
+            verify(duplicate, 52000, 639320089931985230)
+
     def test_only_populated_prepare_gets_extended_budget(self):
         deadline = baseline["fixture_compute_seconds"]
         self.assertEqual(300, deadline(prepare))
