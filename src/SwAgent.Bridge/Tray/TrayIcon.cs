@@ -475,9 +475,18 @@ internal sealed partial class TrayIcon : IDisposable
 
         var confirmation = new ForceStopConfirmation(_title);
         _forceConfirmation = confirmation;
+#if DEBUG
+        _forceConfirmationJob = (jobId, generation);
+#endif
         bool approved;
         try { approved = confirmation.ShowDialog() == true; }
-        finally { _forceConfirmation = null; }
+        finally
+        {
+            _forceConfirmation = null;
+#if DEBUG
+            _forceConfirmationJob = null;
+#endif
+        }
         if (!approved)
             return null;
         if (!CanForceStop(_host.Supervisor.Snapshot(), _host.Quitting, jobId, generation))

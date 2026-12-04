@@ -1,6 +1,6 @@
 """Replay the owned spline save-set baseline and measure disposable non-copy saves.
 
-Run on Windows against a private, pinned Debug bridge from the same desktop.
+Run on Windows against a private Debug bridge restricted to one SolidWorks generation.
 Uses the pinned Gear Generator M2 development bundle, with no shared install.
 """
 import argparse
@@ -383,16 +383,18 @@ def assert_bevel_timings(outcome, terminal):
     return {"queues": {name: queues[name] for name in ("preflight", "act")}, "timings": phases}
 
 
-def fixture_bridge_command(args, command):
-    public = run_path(str(TOOLS / "e3-live-service-proof.py"))
-    bridge_test = run_path(str(TOOLS / "e3-service-grants.py"))["test_command"]
-    sid = run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-               "[Security.Principal.WindowsIdentity]::GetCurrent().User.Value"],
-              capture_output=True, encoding="utf-8", timeout=15, check=True).stdout.strip()
-    require(re.fullmatch(r"S-1-[0-9-]+", sid), "Could not bind the private Debug bridge pipe to the Windows user.")
-    pipe = rf"\\.\pipe\SwAgent-{sid}-{args.instance}"
-    result = bridge_test(pipe, command, public)
-    require(result.get("ok"), "The exact private Debug bridge declined the fixture control.")
+def fixture_bridge_command(args, command, *, retry=False):
+    if not hasattr(args, "fixture_pipe"):
+        sid = run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                   "[Security.Principal.WindowsIdentity]::GetCurrent().User.Value"],
+                  capture_output=True, encoding="utf-8", timeout=15, check=True).stdout.strip()
+        require(re.fullmatch(r"S-1-[0-9-]+", sid), "Could not bind the private Debug bridge pipe to the Windows user.")
+        args.fixture_pipe = rf"\\.\pipe\SwAgent-{sid}-{args.instance}"
+        args.fixture_public = run_path(str(TOOLS / "e3-live-service-proof.py"))
+        args.fixture_bridge_test = run_path(str(TOOLS / "e3-service-grants.py"))["test_command"]
+    result = args.fixture_bridge_test(args.fixture_pipe, command, args.fixture_public)
+    if not retry:
+        require(result.get("ok"), "The exact private Debug bridge declined the fixture control: " + str(result.get("error")))
     return result
 
 
@@ -402,7 +404,25 @@ def decline_pending(args, change, approval, path):
                                    f"{action} {destination}")
 
 
+def fixed_save_set_attachment(args, status):
+    pid, ticks, revision, generation = status_identity(status)
+    require((pid, ticks, revision) == (args.pid, args.ticks, args.revision),
+            "The disposable SolidWorks generation changed.")
+    proof = json.loads(fixture_bridge_command(args, f"save-set-attachment {generation}")["message"])
+    current = read(args.data_root / "status.json")
+    worker = proof["worker"]
+    require(proof["bridgePid"] == current["bridge"]["pid"] and proof["cadPid"] == args.pid and
+            int(proof["cadStartTicks"]) == args.ticks and proof["workerGeneration"] == generation and
+            type(worker["pid"]) is int and worker["pid"] > 0 and int(worker["startTicks"]) > 0 and
+            Path(worker["image"]).resolve() == (args.app / "worker" / "SwAgent.Host.exe").resolve(),
+            "The private bridge did not prove its fixed startup generation and current worker.")
+    return proof
+
+
 def control_save_set(args, change, entered, approved, proof_case, until):
+    original = args.fixed_attachment
+    require(approved["bridgePid"] == original["bridgePid"],
+            "The approval did not come from the exact disposable bridge.")
     ledger_path = args.data_root / "changes" / (change + ".json")
     while monotonic() < until:
         ledger = read(ledger_path)
@@ -414,23 +434,25 @@ def control_save_set(args, change, entered, approved, proof_case, until):
         sleep(.05)
     else:
         raise TimeoutError("The approved act did not reach the between-members control point.")
-    command = ["powershell.exe", "-NoProfile", "-NonInteractive", "-File", str(TOOLS / "invoke-dev-owned-stop.ps1"),
-               "-Instance", args.instance, "-BridgePid", str(approved["bridgePid"]),
-               "-CadPid", str(args.pid), "-CadStartTicks", str(args.ticks), "-ChangeId", change,
-               "-ExpectedJobId", jobs[0], "-SaveSet"]
     actions = ("Release",) if proof_case == "set_release_input" else ("Stop", "ForceNotification", "ConfirmForce")
-    original_worker = None
     for action in actions:
-        result = run([*command, "-Action", action], capture_output=True, encoding="utf-8", timeout=35, check=True)
-        evidence = json.loads(result.stdout)
-        require(evidence["jobId"] == jobs[0] and evidence["changeId"] == change and evidence["action"] == action,
+        command = f"save-set-control {action} {change} {jobs[0]} {original['workerGeneration']}"
+        deadline = min(until, monotonic() + 12)
+        while True:
+            reply = fixture_bridge_command(args, command, retry=True)
+            if reply.get("ok"):
+                break
+            if monotonic() >= deadline:
+                raise RuntimeError(f"The actual WPF {action} control could not be verified: {reply.get('error')}")
+            sleep(.1)
+        evidence = json.loads(reply["message"])
+        require(evidence["jobId"] == jobs[0] and evidence["changeId"] == change and evidence["action"] == action and
+                evidence["bridgePid"] == approved["bridgePid"],
                 "The actual WPF control changed the approved job or action.")
         worker = evidence["worker"]
-        require(type(worker["pid"]) is int and worker["pid"] > 0 and int(worker["startTicks"]) > 0 and
-                (original_worker is None or original_worker == worker), "The tray control switched worker generations.")
-        original_worker = worker
+        require(worker == original["worker"], "The tray control switched worker generations.")
         write(args.evidence / f"save-set-control-{action}.json", evidence)
-    return original_worker
+    return original["worker"]
 
 
 def sample_owned_fixture(args, client, status, ref):
@@ -481,12 +503,17 @@ def verify_lost_owner(args, client, app, folder, approved_status, target, absent
         raise TimeoutError("The replacement worker never attached for the ownership-loss readback.")
     before = approved_status["solidWorks"]
     after = status["solidWorks"]
-    require(all(before[key] == after[key] for key in ("pid", "started", "revision")) and status.get("pinned") is True and
+    require(all(before[key] == after[key] for key in ("pid", "started", "revision")) and
             status.get("health", {}).get("state") in ("ok", "warning") and not status.get("notResponding") and
-            not status.get("dialog") and not status.get("userDialog"), "The pinned private CAD generation changed or is unhealthy.")
+            not status.get("dialog") and not status.get("userDialog"), "The fixed private CAD generation changed or is unhealthy.")
     require(status["writeCapabilities"]["workerGeneration"] != approved_status["writeCapabilities"]["workerGeneration"],
             "The bridge did not change worker generation after force stop.")
     process_proof = replacement_worker_proof(args, approval_decision["bridgePid"], original_worker)
+    attachment = fixed_save_set_attachment(args, status)
+    require(attachment["bridgePid"] == approval_decision["bridgePid"] and
+            attachment["worker"] == process_proof["replacement"],
+            "The replacement worker does not match the same private startup restriction.")
+    write(args.evidence / "save-set-replacement-attachment.json", attachment)
     write(args.evidence / "save-set-worker-process-proof.json", process_proof)
     old = target["document"]
     current = normalize_result(client("sw_describe_document", target="doc:" + old["title"]))
@@ -702,7 +729,7 @@ def first_save(args, driver, client, app, status, folder, refs, names, expected_
     key = app["new_request_key"]()
     if proof_case == "set_worker_killed":
         status = client("sw_status")
-        require(status.get("pinned") is True and status["solidWorks"]["pid"] == args.pid and
+        require(status["solidWorks"]["pid"] == args.pid and
                 status["health"]["state"] == "ok", "The worker-loss fixture requires an exact healthy pinned instance.")
         origin_geometry = sample_owned_fixture(args, client, status, refs[2])
         write(args.evidence / "save-set-worker-geometry-before.json", origin_geometry)
@@ -829,6 +856,9 @@ def first_save(args, driver, client, app, status, folder, refs, names, expected_
                     outcome.get("stoppedAt") == dict(documentRef=refs[2], stage="beforeSaveAs") and
                     outcome.get("stopReason") == "input-released",
                     "The receipt did not attest that real input release stopped the set between members.")
+            attachment = fixed_save_set_attachment(args, client("sw_status"))
+            require(attachment == args.fixed_attachment, "Release input changed the private bridge or worker generation.")
+            write(args.evidence / "save-set-release-attachment.json", attachment)
         inventory = read_member_inventory(client, refs, paths, count)
         write(args.evidence / "save-set-inventory.json", inventory)
         if proof_case == "set_symmetric_body":
@@ -895,11 +925,9 @@ def qualify(args):
                     solidworks["pid"] == args.pid and revision == args.revision and ticks == args.ticks,
                     "The shim did not attach to the exact disposable revision, PID and generation.")
             if args.mode in STOP_CASES:
-                fixture_bridge_command(args, f"pin {args.pid}@{args.ticks}")
-                status = client("sw_status")
-                require(status.get("pinned") is True and status["solidWorks"] == solidworks and
-                        status.get("health", {}).get("state") == "ok",
-                        "The actual private CAD pin and healthy attachment did not verify.")
+                require(status.get("health", {}).get("state") == "ok", "The private attachment is unhealthy.")
+                args.fixed_attachment = fixed_save_set_attachment(args, status)
+                write(args.evidence / "save-set-initial-attachment.json", args.fixed_attachment)
             creation = status["writeCapabilities"]["isolatedPartCreation"]
             require(creation.get("batch") is True and "swInputDimValOnCreate" in creation.get("preferences", []),
                     "The installed bridge does not grant the gear worker's required scopes.")
