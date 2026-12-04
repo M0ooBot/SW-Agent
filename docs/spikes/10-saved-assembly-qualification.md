@@ -118,3 +118,20 @@ Run `e3populatedasmd64ff9de0eba4d` at `6aef543` recorded the following values on
 The native feature data reported numerator 60 (IEEE bits `404E000000000000`), denominator 20 (`4034000000000000`), `Reverse=false`, and alignment 2. The two native axes agreed with the requested directions and satisfied Gear Generator's external-mesh direction rule. The four measured content and raw-range boundaries remained equal. The fixture still expected the constructor values in the two feature-data fields and stopped before saving or turning. Gear Generator's pinned driver checks the constructor inputs, the native mesh direction, the actual +30° / −10° motion, and restoration. The native ratio readback alone does not establish that motion.
 
 The diagnostic run's baseline SHA-256 is `56e4b5eb13e7810422d8d9edb5febbfe728995c584f77ded231e4a650714defd`. Its durable population journal SHA-256 is `17c44da76fc80aa1b71385f5b2012f564bcbe9a9f5faf41f255c65a32096d821`. The operator verified and retired both scratch sessions. The disposition SHA-256 values are `8d55e4e3ace8d90f3eacc4edc8331a0beace2bf4c3f8c20eda98479fc6a6c2e7` and `0fd6697d77094a82bd7ff56a0f7005bc8e5684bb77ea78ecd5363f42bbddd79d`, respectively.
+
+## Point-to-plane distance mate readback across native save
+
+On SP0, run `e3populatedasmf1506647a8464b` independently reproduced the 20/60 constructor inputs, stored 60/20 feature-data fields, ordered P/W axes, and external mesh direction seen on SP5. Its journal SHA-256 is `0144f5cac528edfceb88f03e5302d79b0b4b29015369dbc993cdb95b984a4713`.
+
+The `bec4f3b` runs captured the complete assembly graph before and after the native save and retained the failing comparison. Each gear kept its Exact content and all eight raw curve records on both revisions. The two point-to-plane distance mates kept their 0.005 m dimensions, flip flags, endpoint order and portable identities. All three occurrences kept identical transform bits. The native mate alignment and the feature-data alignment getters returned the following values.
+
+| SolidWorks revision | Mate | IMate2.Alignment before / after | IDistanceMateFeatureData.MateAlignment before / after |
+| --- | --- | --- | --- |
+| 32.5.0 | Distance1 | 2 / 2 | 0 / 262888 |
+| 32.5.0 | Distance2 | 2 / 2 | 2 / 0 |
+| 34.0.0 | Distance1 | 2 / 2 | 6553699 / -291133667 |
+| 34.0.0 | Distance2 | 2 / 2 | -291133667 / -291133667 |
+
+The stored values outside the alignment enum made the feature-data getter unsuitable as a comparison witness for these mates. The exact graph comparison refused on both revisions. A separate SP5 macro database entry also recorded an out-of-enum feature-data value alongside a valid native mate alignment. [Native mate API](https://help.solidworks.com/2023/english/api/sldworksapi/SolidWorks.Interop.sldworks~SolidWorks.Interop.sldworks.IMate2~Alignment.html) · [Macro database observation](https://github.com/M0ooBot/SW-Macro-Database/blob/2310638/entries/assemblies/06-read-every-mate.md)
+
+The full-graph archives are `C:\SwAgentSpikes\e3populatedasm6fee223b51e245\evidence` on SP5 and `C:\SwAgentSpikes\e3populatedasmc3017975e2d64a\evidence` on SP0. Each contains the two graphs and the comparison result in `population-progress.jsonl`. The journal SHA-256 values are `f7badbf3bf2d855b73e5ab2359d1cda40b99a3d6020d49ba5db6aac99113240e` and `70324ff6482c41d2ab8c75b3189a6fd1170e56d6db8c5af9fc166b3b59639a8f`, respectively. Neither run proceeded to a drive.
