@@ -49,8 +49,7 @@ def main():
               "runner": {"executable": sys.executable, "argv": sys.argv, "localAppData": os.environ.get("LOCALAPPDATA")}}
     with args.evidence.open("x", encoding="utf-8") as output:
         try:
-            qualify(args, report)
-            report["passed"] = True
+            report["passed"] = qualify(args, report)
         except Exception as error:
             report["failure"] = str(error)
             report["scratchAuthorityEscaped"] = (
@@ -60,7 +59,7 @@ def main():
         finally:
             json.dump(report, output, indent=2)
             output.write("\n")
-    return 0
+    return 0 if report["passed"] else 1
 
 
 def process_proof(bridge_pid, cad_pid):
@@ -203,11 +202,32 @@ def qualify(args, report):
             result = normalize(tool("test_job", what="phaseEFixture", timeoutSeconds=90, deadline=monotonic() + 110,
                                     args=dict(action=action, pid=args.pid, started=sw["started"])), root)
             report[action] = result
-            require(result.get("ok") and result.get("queueReceipt", {}).get("jobId") and
-                    result.get("value", {}).get("verified") is True, result)
+            require(result.get("ok") is True and result.get("queueReceipt", {}).get("jobId") and
+                    isinstance(result.get("value"), dict), result)
             return result["value"]
 
+        def verify_empty_final_generation():
+            final = report["inventoryAfter"] = tool("sw_query", code="OpenDocuments().ToArray()")
+            require(final.get("ok") is True and final.get("value") == [], final)
+            end_status = report["statusAfter"] = tool("sw_status", detail="full")
+            end_proof = process_proof(bridge_pid, args.pid)
+            require(end_proof == proof and end_status.get("state") == "ready" and
+                    end_status.get("connection") == "attached" and end_status.get("solidWorks") == sw and
+                    end_status.get("writeCapabilities", {}).get("workerGeneration") == worker_generation,
+                    "The private bridge, worker or SolidWorks generation changed.")
+            report["processProofAfter"] = end_proof
+            report["processProofAfterVerified"] = True
+
         prepared = fixture("prepareSavedGearPair")
+        if prepared.get("disposition") == "closed-references-do-not-bind-to-scratch":
+            require(prepared.get("verified") is False and prepared.get("nativeOpenAttempted") is False and
+                    isinstance(prepared.get("dependencyDiagnosis"), list), prepared)
+            report["diagnosticDisposition"] = prepared["disposition"]
+            report["failure"] = "The as-copied assembly does not bind exclusively to scratch in both reference inventories."
+            verify_empty_final_generation()
+            return False
+        require(prepared.get("verified") is True, prepared)
+        primary_failed = False
         try:
             require(prepared.get("readOnlyReopenVerified") is True and prepared.get("revision") == args.revision, prepared)
             assembly = Path(prepared["assembly"])
@@ -222,21 +242,20 @@ def qualify(args, report):
                 effects="edits-open-document", targets=[str(assembly)], params={"expectNoNetChange": True},
                 requestKey=uuid4().hex, writeContract="agent-v1", recoveryPolicy="agent-managed")
             verify_refusal(tool, report, refused)
+        except Exception:
+            primary_failed = True
+            raise
         finally:
             try:
                 closed = fixture("closeSavedGearPair")
-                require(closed.get("closed") is True and
+                require(closed.get("verified") is True and closed.get("closed") is True and
                         all(closed[field] == prepared[field] for field in ("assembly", "originals", "scratch", "live")), closed)
-                final = report["inventoryAfter"] = tool("sw_query", code="OpenDocuments().ToArray()")
-                require(final.get("ok") and final.get("value") == [], final)
-                end_status = report["statusAfter"] = tool("sw_status", detail="full")
-                end_proof = report["processProofAfter"] = process_proof(bridge_pid, args.pid)
-                require(end_proof == proof and end_status.get("solidWorks") == sw and
-                        end_status.get("writeCapabilities", {}).get("workerGeneration") == worker_generation,
-                        "The private bridge, worker or SolidWorks generation changed.")
+                verify_empty_final_generation()
             except Exception as cleanup_error:
                 report["cleanupFailure"] = str(cleanup_error)
-                raise
+                if not primary_failed:
+                    raise
+        return True
 
 
 def verify_refusal(tool, report, refused):

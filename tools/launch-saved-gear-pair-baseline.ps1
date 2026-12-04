@@ -131,7 +131,7 @@ $proof = [ordered]@{
     inputAfter=$null; desktop=$desktop.StartupName; cadSlotEmptyBefore=$true; cadSlotEmptyAfter=$false
     ownedProcessesGone=$false; cad=$null; bridge=$null; runner=$null; probe=$null; probeOnly=$ProbeOnly.IsPresent
     bridgeArgv=$null; runnerArgv=$null; runnerExit=$null; runnerFailure=$null
-    processProofBeforeVerified=$null; processProofAfterVerified=$null
+    processProofBeforeVerified=$null; processProofAfterVerified=$null; runnerMayOpenNativeDocuments=$false
     failure=$null; uncertainInventory=$false; initialEmptyVerified=$false; preserveForOperator=$false; teardownErrors=@()
 }
 Write-Output "Saved-pair evidence: $evidence"
@@ -246,6 +246,10 @@ try {
         $proof.runnerArgv = @('-B','-u',"$tools\e3-saved-gear-pair-baseline.py",'--app',$bin,
             '--instance',$instance,'--data-root',$data,'--pid',[string]$proof.cad.pid,'--ticks',$proof.cad.ticks,
             '--revision',$Revision,'--evidence',$runnerReport,'--disposable')
+        # Readiness proves an empty slot only until the runner can attempt a native open.
+        $scratchOnlyAuthority = $false
+        $proof.runnerMayOpenNativeDocuments = $true
+        Write-Proof
         $runner = OwnedStart $python $proof.runnerArgv
         $proof.runner = Identity $runner
         Write-Proof
@@ -264,7 +268,11 @@ try {
         if ($scratchEscaped) { $scratchOnlyAuthority = $false }
         if ($result['failure'] -is [string]) { $proof.runnerFailure = $result['failure'] }
         $proof.processProofBeforeVerified = Test-RunnerGeneration $result['processProofBefore'] $proof.cad $proof.bridge $desktop.Name $inputBefore
-        $proof.processProofAfterVerified = Test-RunnerGeneration $result['processProofAfter'] $proof.cad $proof.bridge $desktop.Name $inputBefore
+        $endGeneration = Test-RunnerGeneration $result['processProofAfter'] $proof.cad $proof.bridge $desktop.Name $inputBefore
+        if ($null -ne $endGeneration) {
+            $proof.processProofAfterVerified = $endGeneration -and
+                $result['processProofAfterVerified'] -is [bool] -and $result['processProofAfterVerified']
+        }
         $generationsVerified = (Test-SavedPairJsonInteger $result['pid']) -and $result['pid'] -eq $proof.cad.pid -and
             $result['revision'] -is [string] -and $result['revision'] -ceq $Revision -and
             $proof.processProofBeforeVerified -eq $true -and $proof.processProofAfterVerified -eq $true -and

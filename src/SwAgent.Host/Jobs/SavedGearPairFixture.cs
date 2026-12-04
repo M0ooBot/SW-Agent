@@ -23,7 +23,12 @@ internal static class SavedGearPairFixture
     private static Prepared? _prepared;
 
     private sealed record Prepared(FixtureGeneration Generation, OutputDirectory Origin, OutputDirectory Scratch,
-        OutputDirectory.OutputFile[] Originals, string[] Copies, FileFingerprint[] Baseline, JsonArray Live, UiDocumentScope Scope, UiDocument[] Documents);
+        OutputDirectory.OutputFile[] Originals, SafeFileHandle[] Pins, string[] Copies, FileFingerprint[] Baseline,
+        JsonArray Live, UiDocumentScope Scope, UiDocument[] Documents);
+
+    private sealed record DependencyPath(string Path, string Location);
+    private sealed record DependencySample(DependencyPath[] Direct, DependencyPath[]? Transitive, bool MatchesScope);
+    private sealed record DependencyDiagnosis(string File, DependencySample Stored, DependencySample Searching);
 
     internal static FixtureGeneration RequireGeneration(ISldWorks app, string instance, JsonElement args)
     {
@@ -64,6 +69,8 @@ internal static class SavedGearPairFixture
         OutputDirectory? scratch = null;
         UiDocumentScope? scope = null;
         var pins = new List<SafeFileHandle>();
+        JsonNode? dependencyEvidence = null;
+        var retained = false;
         try
         {
             var source = Leaves.Select(leaf => WritePreflight.ResolveDeclaredPath(Path.Combine(origin.Path, leaf), "Historical member")).ToArray();
@@ -71,7 +78,8 @@ internal static class SavedGearPairFixture
                 originals.Add(origin.OpenForBackup(leaf, 32 * 1024 * 1024));
             var identities = originals.Select(file => file.State.Identity).ToHashSet();
             Require(identities.Count == Leaves.Length, "The historical files alias one another.");
-            RequireGraph(app, source, cancel);
+            var sourceDiagnosis = InspectBoundedGraph(app, source, "source", holding, cancel);
+            Require(HasExactScope(sourceDiagnosis), $"The closed historical dependency graph differs: {SerializeDiagnosis(sourceDiagnosis)}");
             Require(app.GetDocumentCount() == 0, "Scratch authority escaped: The closed source graph read opened a model.");
             var scratchRoot = WritePreflight.ResolveDeclaredPath(@"C:\SwAgentSpikes", "Disposable fixture root");
             using var parent = OutputDirectory.Pin(scratchRoot, FileObjectIdentity.ReadDirectory(scratchRoot));
@@ -93,53 +101,65 @@ internal static class SavedGearPairFixture
                 pins.Add(scratch.PinAgainstReplacement(Leaves[i], out var identity));
                 Require(identity == copied[i].Identity, "A scratch file was replaced before pinning.");
             }
-            var privateParent = copied[0].Identity;
-            for (var i = 1; i < copies.Length; i++)
+            var diagnosis = DiagnoseClosedCopies(app, scratch, source, sourceDiagnosis, copies, copied, holding, cancel);
+            dependencyEvidence = SerializeDiagnosis(diagnosis);
+            Require(app.GetDocumentCount() == 0, "Scratch authority escaped: A closed reference check opened a model.");
+            if (!HasExactScope(diagnosis))
             {
                 RequireHolding(holding, cancel);
-                Require(app.ReplaceReferencedDocument(copies[0], source[i], copies[i]), "Could not rebase an exact native reference.");
+                RequireOriginals(origin, originals);
+                return new JsonObject
+                {
+                    ["verified"] = false,
+                    ["disposition"] = "closed-references-do-not-bind-to-scratch",
+                    ["nativeOpenAttempted"] = false,
+                    ["sourceDependencyDiagnosis"] = SerializeDiagnosis(sourceDiagnosis),
+                    ["dependencyDiagnosis"] = dependencyEvidence,
+                };
             }
-            RequireGraph(app, copies, cancel);
-            var baseline = copies.Select(FileFingerprint.Read).ToArray();
-            Require(baseline[0].Identity == privateParent &&
-                baseline.Skip(1).SequenceEqual(copied.Skip(1)),
-                "Rebasing changed a private file identity or a copied child.");
+            var baseline = copied;
             using (var checkScope = new UiDocumentScope())
             {
                 RequireHolding(holding, cancel);
-                RequireVerifiedGraph(app, scratch, copies, baseline, cancel);
+                RequireVerifiedGraph(app, scratch, copies, baseline, holding, cancel);
                 var checkedLive = VerifyOpen(app, copies, baseline, readOnly: true, checkScope);
                 var checkedDocs = checkScope.Inventory(app);
                 CloseScratch(app, copies, baseline, checkedLive, checkScope, checkedDocs, readOnly: true, holding, cancel);
             }
             RequireHolding(holding, cancel);
-            RequireVerifiedGraph(app, scratch, copies, baseline, cancel);
+            RequireVerifiedGraph(app, scratch, copies, baseline, holding, cancel);
             scope = new UiDocumentScope();
             var live = VerifyOpen(app, copies, baseline, readOnly: false, scope);
-            var prepared = new Prepared(generation, origin, scratch, [.. originals], copies, baseline,
+            var prepared = new Prepared(generation, origin, scratch, [.. originals], [.. pins], copies, baseline,
                 live, scope, scope.Inventory(app));
             var report = Report(prepared);
             report["revision"] = app.RevisionNumber();
             report["historicalRun"] = historical;
             report["trackedLogCommit"] = ProvenanceCommit;
             report["readOnlyReopenVerified"] = true;
+            report["sourceDependencyDiagnosis"] = SerializeDiagnosis(sourceDiagnosis);
+            report["dependencyDiagnosis"] = dependencyEvidence;
             RequireHolding(holding, cancel);
             _prepared = prepared;
+            retained = true;
             return report;
         }
-        catch
+        catch (IOException error) when (dependencyEvidence is not null)
         {
-            scope?.Dispose();
-            scratch?.Dispose();
-            foreach (var file in originals)
-                file.Dispose();
-            origin.Dispose();
-            throw;
+            throw new IOException($"{error.Message} Closed copy references: {dependencyEvidence.ToJsonString()}", error);
         }
         finally
         {
-            foreach (var pin in pins)
-                pin.Dispose();
+            if (!retained)
+            {
+                foreach (var pin in pins)
+                    pin.Dispose();
+                scope?.Dispose();
+                scratch?.Dispose();
+                foreach (var file in originals)
+                    file.Dispose();
+                origin.Dispose();
+            }
         }
     }
 
@@ -150,8 +170,10 @@ internal static class SavedGearPairFixture
         Require(prepared.Generation == generation, "The fixture belongs to a different generation.");
         CloseScratch(app, prepared.Copies, prepared.Baseline, prepared.Live, prepared.Scope, prepared.Documents,
             readOnly: false, holding, cancel);
-        RequireGraph(app, prepared.Copies, cancel);
+        RequireVerifiedGraph(app, prepared.Scratch, prepared.Copies, prepared.Baseline, holding, cancel);
         var report = Report(prepared);
+        foreach (var pin in prepared.Pins)
+            pin.Dispose();
         prepared.Scratch.Dispose();
         foreach (var file in prepared.Originals)
             file.Dispose();
@@ -162,13 +184,89 @@ internal static class SavedGearPairFixture
         return report;
     }
 
-    private static void RequireGraph(ISldWorks app, string[] files, CancellationToken cancel)
+    private static DependencyDiagnosis[] DiagnoseClosedCopies(ISldWorks app, OutputDirectory scratch, string[] sources,
+        DependencyDiagnosis[] sourceDiagnosis, string[] copies, FileFingerprint[] copied, Func<bool> holding, CancellationToken cancel)
     {
-        var graph = ClosedPartReferenceGraph.Inspect(app, files[0], cancel);
-        Require(graph.Count == files.Length && graph.Select(node => node.Path).ToHashSet(Paths).SetEquals(files) &&
-            graph[0].References.ToHashSet(Paths).SetEquals(files.Skip(1)) &&
-            graph.Skip(1).All(node => node.References.Length == 0), "The native dependency closure is not the exact three files.");
+        var leases = new List<OutputDirectory.OutputFile>();
+        try
+        {
+            for (var i = 0; i < copies.Length; i++)
+            {
+                var file = scratch.OpenForBackup(Leaves[i], 32 * 1024 * 1024);
+                leases.Add(file);
+                Require(file.State == new OutputFileState(copied[i].Identity, copied[i].Length, copied[i].Sha256),
+                    "A closed scratch member changed before inspecting its references.");
+            }
+            var diagnosis = InspectBoundedGraph(app, copies, "scratch", holding, cancel, sources, sourceDiagnosis);
+            scratch.RequireCurrent();
+            Require(copies.Select(FileFingerprint.Read).SequenceEqual(copied), "A scratch member changed during closed reference inspection.");
+            return diagnosis;
+        }
+        finally
+        {
+            foreach (var lease in leases)
+                lease.Dispose();
+        }
     }
+
+    private static DependencyDiagnosis[] InspectBoundedGraph(ISldWorks app, string[] files, string scope, Func<bool> holding,
+        CancellationToken cancel, string[]? sources = null, DependencyDiagnosis[]? sourceDiagnosis = null)
+    {
+        var stored = ReadMode(search: false);
+        var searching = ReadMode(search: true);
+        return [.. files.Select((path, index) => new DependencyDiagnosis(path, stored[index], searching[index]))];
+
+        DependencySample[] ReadMode(bool search)
+        {
+            var direct = new DependencyPath[files.Length][];
+            for (var index = 0; index < files.Length; index++)
+            {
+                RequireHolding(holding, cancel);
+                var rows = app.GetDocumentDependencies2(files[index], false, search, false);
+                direct[index] = rows switch
+                {
+                    null => [],
+                    object[] values when values.Length % 2 == 0 && values.All(row => row is string { Length: > 0 }) =>
+                        [.. values.Where((_, item) => item % 2 != 0).Cast<string>().Select(path =>
+                            new DependencyPath(path, files.Contains(path, Paths) ? scope :
+                                sources?.Contains(path, Paths) == true ? "source" : "unexpected"))],
+                    _ => throw new IOException("The closed reference inventory returned invalid rows."),
+                };
+            }
+
+            var samples = new DependencySample[files.Length];
+            for (var index = 1; index < files.Length; index++)
+            {
+                bool leaf = direct[index].Length == 0;
+                samples[index] = new(direct[index], leaf ? [] : null, leaf);
+            }
+            // This fixture is exactly two leaf children. Resolve each edge only against a known
+            // physical path already queried directly, and never ask SolidWorks to follow an edge.
+            var children = new HashSet<int>();
+            var parent = direct[0];
+            bool bounded = parent.Length == files.Length - 1 && parent.All(IsProvenLeaf);
+            samples[0] = new(parent, bounded ? parent : null, bounded && parent.All(edge => edge.Location == scope));
+            return samples;
+
+            bool IsProvenLeaf(DependencyPath edge)
+            {
+                int child = Array.FindIndex(files, path => Paths.Equals(path, edge.Path));
+                if (child >= 0)
+                    return child > 0 && samples[child].MatchesScope && children.Add(child);
+                if (sources is null || sourceDiagnosis is null)
+                    return false;
+                child = Array.FindIndex(sources, path => Paths.Equals(path, edge.Path));
+                return child > 0 && (search ? sourceDiagnosis[child].Searching : sourceDiagnosis[child].Stored).MatchesScope &&
+                    children.Add(child);
+            }
+        }
+    }
+
+    private static bool HasExactScope(DependencyDiagnosis[] diagnosis) =>
+        diagnosis.All(member => member.Stored.MatchesScope && member.Searching.MatchesScope);
+
+    private static JsonNode? SerializeDiagnosis(DependencyDiagnosis[] diagnosis) =>
+        JsonSerializer.SerializeToNode(diagnosis, JsonSerializerOptions.Web);
 
     private static JsonArray VerifyOpen(ISldWorks app, string[] copies, FileFingerprint[] fingerprints, bool readOnly, UiDocumentScope ui)
     {
@@ -232,11 +330,13 @@ internal static class SavedGearPairFixture
     }
 
     private static void RequireVerifiedGraph(ISldWorks app, OutputDirectory scratch, string[] copies,
-        FileFingerprint[] fingerprints, CancellationToken cancel)
+        FileFingerprint[] fingerprints, Func<bool> holding, CancellationToken cancel)
     {
         scratch.RequireCurrent();
         Require(copies.Select(FileFingerprint.Read).SequenceEqual(fingerprints), "A verified scratch fingerprint changed.");
-        RequireGraph(app, copies, cancel);
+        var diagnosis = InspectBoundedGraph(app, copies, "scratch", holding, cancel);
+        Require(HasExactScope(diagnosis), $"The closed scratch dependency graph differs: {SerializeDiagnosis(diagnosis)}");
+        Require(app.GetDocumentCount() == 0, "Scratch authority escaped: A closed reference check opened a model.");
         Require(copies.Select(FileFingerprint.Read).SequenceEqual(fingerprints), "A scratch fingerprint changed during dependency inspection.");
     }
 
@@ -283,10 +383,9 @@ internal static class SavedGearPairFixture
 
     private static JsonObject Report(Prepared prepared)
     {
-        prepared.Origin.RequireCurrent();
         prepared.Scratch.RequireCurrent();
-        Require(prepared.Originals.Select((file, index) => file.ReadCurrentState() == file.State && prepared.Origin.Find(Leaves[index]) == file.State.Identity).All(same => same) &&
-            prepared.Copies.Select(FileFingerprint.Read).SequenceEqual(prepared.Baseline), "An origin or scratch fingerprint changed.");
+        RequireOriginals(prepared.Origin, prepared.Originals);
+        Require(prepared.Copies.Select(FileFingerprint.Read).SequenceEqual(prepared.Baseline), "A scratch fingerprint changed.");
         return new JsonObject
         {
             ["verified"] = true,
@@ -297,6 +396,13 @@ internal static class SavedGearPairFixture
                 new { Path = path, State = prepared.Baseline[i] }), JsonSerializerOptions.Web),
             ["live"] = prepared.Live.DeepClone(),
         };
+    }
+
+    private static void RequireOriginals(OutputDirectory origin, IReadOnlyList<OutputDirectory.OutputFile> originals)
+    {
+        origin.RequireCurrent();
+        Require(originals.Select((file, index) => file.ReadCurrentState() == file.State &&
+            origin.Find(Leaves[index]) == file.State.Identity).All(same => same), "An origin fingerprint changed.");
     }
 
     private static void RequireHolding(Func<bool> holding, CancellationToken cancel)
