@@ -77,14 +77,18 @@ internal sealed class LiveStepGeometry : IDisposable
     /// <summary>Whether the part's solid is the captured material region in the same coordinates. Only the owned
     /// artifact cleanup proof and its checkpoint set <paramref name="allowBooleanProof"/>.</summary>
     /// <exception cref="IOException">The solid could not be captured or the native comparison was unavailable.</exception>
-    internal bool Matches(PartDoc part, bool allowBooleanProof, StageTiming? timing = null)
+    internal bool Matches(PartDoc part, bool allowBooleanProof, StageTiming? timing = null, CleanupStageGuard? requireBudget = null)
     {
         using var elapsed = timing?.Measure("matchGeometry");
         using var current = timing.Time("captureCurrentGeometry", () => Capture(part, compareName: OriginalName is not null));
         if (OriginalName != current.OriginalName || !SameTopology(_body, current._body))
             return false;
         var coincidence = timing.Time("coincidence",
-            () => ReadCoincidence(_body, current._body, requireFiniteArray: allowBooleanProof));
+            () =>
+            {
+                requireBudget?.Invoke("coincidence", CleanupNativeOperation.Coincidence);
+                return ReadCoincidence(_body, current._body, requireFiniteArray: allowBooleanProof);
+            });
         if (coincidence == Coincidence.Identity)
             return true;
         if (!allowBooleanProof || coincidence == Coincidence.Malformed)
@@ -93,19 +97,24 @@ internal sealed class LiveStepGeometry : IDisposable
         // Each direction alone proves only containment; both together prove the same region.
         var requireFullIntersection = coincidence == Coincidence.NotCoincident;
         if (timing.Time("storedMinusCurrent",
-                () => Operate(_body, current._body, swBodyOperationType_e.SWBODYCUT, requireFullIntersection)) != Region.Empty ||
+                () => Operate(_body, current._body, swBodyOperationType_e.SWBODYCUT, requireFullIntersection,
+                    requireBudget, "storedMinusCurrent")) != Region.Empty ||
             timing.Time("currentMinusStored",
-                () => Operate(current._body, _body, swBodyOperationType_e.SWBODYCUT, requireFullIntersection)) != Region.Empty)
+                () => Operate(current._body, _body, swBodyOperationType_e.SWBODYCUT, requireFullIntersection,
+                    requireBudget, "currentMinusStored")) != Region.Empty)
             return false;
         if (requireFullIntersection)
         {
             using (timing?.Measure("storedIntersectCurrentWithTopology"))
-                Operate(_body, current._body, swBodyOperationType_e.SWBODYINTERSECT, requireFullIntersection);
+                Operate(_body, current._body, swBodyOperationType_e.SWBODYINTERSECT, requireFullIntersection,
+                    requireBudget, "storedIntersectCurrentWithTopology");
             using (timing?.Measure("currentIntersectStoredWithTopology"))
-                Operate(current._body, _body, swBodyOperationType_e.SWBODYINTERSECT, requireFullIntersection);
+                Operate(current._body, _body, swBodyOperationType_e.SWBODYINTERSECT, requireFullIntersection,
+                    requireBudget, "currentIntersectStoredWithTopology");
         }
         else if (timing.Time("storedIntersectCurrent",
-            () => Operate(_body, current._body, swBodyOperationType_e.SWBODYINTERSECT)) != Region.Material)
+            () => Operate(_body, current._body, swBodyOperationType_e.SWBODYINTERSECT,
+                requireBudget: requireBudget, stage: "storedIntersectCurrent")) != Region.Material)
         {
             throw new IOException("The native Boolean comparison contradicted itself: both differences were empty but " +
                 "the intersection was not a solid.");
@@ -158,7 +167,7 @@ internal sealed class LiveStepGeometry : IDisposable
     /// <remarks>SolidWorks 2024 consumes the operands: after a cut the target copy reported no faces, and after an
     /// intersection the tool copy reported none, so a copy is never reused.</remarks>
     private static Region Operate(Body2 target, Body2 tool, swBodyOperationType_e operation,
-        bool requireFullIntersection = false)
+        bool requireFullIntersection = false, CleanupStageGuard? requireBudget = null, string stage = "")
     {
         object? targetCopy = null, toolCopy = null;
         object?[] results = [];
@@ -168,6 +177,7 @@ internal sealed class LiveStepGeometry : IDisposable
             toolCopy = tool.Copy();
             if (targetCopy is not Body2 operand || toolCopy is not Body2 other)
                 throw new IOException("The exact solid body could not be copied for the native Boolean comparison.");
+            requireBudget?.Invoke(stage, CleanupNativeOperation.Boolean);
             var nativeResult = operand.Operations2((int)operation, other, out var code);
             results = ComObjects.AsArray(nativeResult);
             if (requireFullIntersection && nativeResult is not (null or Array { Rank: 1 }))

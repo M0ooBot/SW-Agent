@@ -959,7 +959,8 @@ internal sealed partial class JobRunner(JobRunnerServices services)
     }
 
     private Outcome ExecuteControlledWrite(RunMessage run, WriteBoundaryIdentity identity,
-        Func<AttachedInstance, Action<ChangeBoundary>, JsonObject> execute, List<JobFinding> findings, CancellationToken cancel)
+        Func<AttachedInstance, Action<ChangeBoundary>, JsonObject> execute, List<JobFinding> findings, CancellationToken cancel,
+        bool reportBackupDirectory = true)
     {
         var clock = Stopwatch.StartNew();
         var instance = services.Connection.Instance;
@@ -985,14 +986,21 @@ internal sealed partial class JobRunner(JobRunnerServices services)
 #pragma warning restore CA1031
         {
             var lost = Lost(instance, error);
+            if (error is CleanupBudgetStop stop && !lost && !cancel.IsCancellationRequested)
+            {
+                findings.Add(stop.Finding());
+                return Outcome.Failed(new JobError(entered is null ? ErrorCode.PreflightFailed : ErrorCode.VerifyIncomplete,
+                    stop.Message), clock.ElapsedMilliseconds);
+            }
             var backup = Path.Combine(services.DataRoot.BackupsDir, identity.ChangeId);
-            if (Directory.Exists(backup))
+            if (reportBackupDirectory && Directory.Exists(backup))
                 findings.Add(new JobFinding("backupRetained", backup, "The work and manifest are retained for this change."));
             services.Log.Event("write.failed", $"{identity.ChangeId}: {VerifiedReadFindings.Diagnosis(error)}");
             if (error is StaleMeasurementException stale)
                 findings.Add(stale.Finding("(write target)"));
             var diagnosis = error switch
             {
+                CleanupStageInterrupted interrupted when !lost && !cancel.IsCancellationRequested => interrupted.Error,
                 ExtensionExecutionException extension when !lost && !cancel.IsCancellationRequested =>
                     new JobError(ErrorCode.ExtensionFailed, extension.Message, extension.Result),
                 WritePreflight.BusyException when !lost && !cancel.IsCancellationRequested =>

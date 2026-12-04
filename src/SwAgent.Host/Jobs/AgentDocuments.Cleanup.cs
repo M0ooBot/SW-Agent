@@ -4,6 +4,7 @@ using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SwAgent.Core;
 using SwAgent.Core.Ipc;
+using SwAgent.Core.Paths;
 using SwAgent.Host.Documents;
 using SwAgent.Internal;
 using SwAgent.Win32.Files;
@@ -13,11 +14,11 @@ namespace SwAgent.Host.Jobs;
 internal static partial class AgentDocuments
 {
     internal static AgentCleanupPlan InspectCleanup(ISldWorks app, AgentCleanupRequest request, StageTiming? timing,
-        CancellationToken cancel) =>
-        InspectCleanup(app, request, timing, comparePartGeometry: false, cancel);
+        CleanupStageBudget? budget, CancellationToken cancel) =>
+        InspectCleanup(app, request, timing, comparePartGeometry: false, budget, isHolding: null, cancel);
 
     private static AgentCleanupPlan InspectCleanup(ISldWorks app, AgentCleanupRequest request, StageTiming? timing,
-        bool comparePartGeometry, CancellationToken cancel)
+        bool comparePartGeometry, CleanupStageBudget? budget, Func<bool>? isHolding, CancellationToken cancel)
     {
         using var elapsed = timing?.Measure("inspectCleanup");
         var inventory = timing.Time("initialInventory", () => Inventory(app));
@@ -36,7 +37,9 @@ internal static partial class AgentDocuments
             {
                 var artifact = RequireOwnedArtifact(request, witness?.Artifact, inventory, reference);
                 using var live = Resolve(app, artifact.Document.DocumentRef);
-                witness!.RequireUnchanged(live.Model, cancel, artifactTiming, comparePartGeometry);
+                var owned = witness!;
+                owned.RequireUnchanged(live.Model, cancel, artifactTiming, comparePartGeometry,
+                    requireBudget: budget?.For(artifact, owned.CaptureContentMilliseconds, isHolding));
                 artifactTiming.Time("inspectIncomingReferences", () =>
                     RequireNoIncomingReferences(app, live.Model, identities, approved.Select(item => item.Document.DocumentRef), cancel));
                 if (live.State != artifact.Document || Observe(app, live.Model) != artifact.Document)
@@ -128,49 +131,166 @@ internal static partial class AgentDocuments
         }
     }
 
-    internal static JsonObject Cleanup(ISldWorks app, AgentCleanupActRequest request, string backupRoot,
+    internal static JsonObject Cleanup(ISldWorks app, AgentCleanupActRequest request, DataRoot data,
         Func<bool> isHolding, Action<ChangeBoundary> boundary, HiddenDoc<ModelDoc2> hidden, CancellationToken cancel,
-        Action<JobFinding>? report = null, StageTiming? timing = null)
+        Action<JobFinding>? report = null, StageTiming? timing = null, CleanupStageBudget? budget = null)
     {
         using var elapsed = timing?.Measure("cleanup");
         RequireHold();
-        var current = InspectCleanup(app, request.Plan.Request, timing?.At("recheck"), comparePartGeometry: true, cancel);
+        var current = InspectCleanup(app, request.Plan.Request, timing?.At("recheck"), comparePartGeometry: true, budget, isHolding, cancel);
         if (!current.OrderedArtifacts().SequenceEqual(request.Plan.OrderedArtifacts()) ||
             !(current.RetainedArtifacts ?? []).SequenceEqual(request.Plan.RetainedArtifacts ?? []))
             throw new IOException("Cleanup ownership changed after approval. The artifacts were retained.");
 
         var scope = current.OrderedArtifacts().ToArray();
         var checkpoints = new List<AgentDocumentCheckpoint>();
-        foreach (var artifact in scope)
+        using var dataRoot = OutputDirectory.Pin(data.Root, FileObjectIdentity.ReadDirectory(data.Root));
+        using var backupsRoot = dataRoot.CreateChild(Path.GetFileName(data.BackupsDir), allowExisting: true);
+        using var backupDirectory = backupsRoot.CreateChild(request.ChangeId);
+        var backupRoot = backupDirectory.Path;
+        using var pinnedCheckpoints = new OwnedCleanupCheckpoint.Collection();
+        try
+        {
+            foreach (var artifact in scope)
+                CaptureBackup(artifact);
+        }
+        catch (CleanupBudgetStop stop)
+        {
+            stop.Checkpoints = VerifyCompletedCheckpoints(stop);
+            if (checkpoints.Count == 0 && stop.IncompleteCheckpoint is null)
+                OwnedCleanupCheckpoint.RetireDirectory(backupsRoot, backupDirectory, request.ChangeId, stop);
+            throw;
+        }
+        catch
+        {
+            ReportVerifiedCheckpoints();
+            throw;
+        }
+
+        CleanupBudgetCheckpoint[] VerifyCompletedCheckpoints(CleanupBudgetStop? stop = null)
+        {
+            var verified = new List<CleanupBudgetCheckpoint>();
+            for (var index = 0; index < checkpoints.Count; index++)
+            {
+                var checkpoint = checkpoints[index];
+                var pinned = pinnedCheckpoints.Items[index];
+                var artifactRef = scope[index].ArtifactRef;
+                try
+                {
+                    pinned.RequirePublished(checkpoint);
+                    verified.Add(new(artifactRef, checkpoint.CheckpointId, checkpoint.CopyPath, pinned.ManifestPath));
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+                {
+                    var problem = new CleanupUnverifiedCheckpoint(artifactRef, pinned.DirectoryPath, error.Message);
+                    stop?.UnverifiedCheckpoints.Add(problem);
+                    ReportIncomplete(problem);
+                }
+            }
+            return [.. verified];
+        }
+
+        void ReportVerifiedCheckpoints()
+        {
+            foreach (var checkpoint in VerifyCompletedCheckpoints())
+                report?.Invoke(new("cleanupCheckpointVerified", checkpoint.ManifestPath,
+                    JsonSerializer.Serialize(checkpoint, JsonSerializerOptions.Web)));
+        }
+
+        void ReportIncomplete(CleanupUnverifiedCheckpoint checkpoint) =>
+            report?.Invoke(new("cleanupCheckpointIncomplete", checkpoint.DirectoryPath,
+                JsonSerializer.Serialize(checkpoint, JsonSerializerOptions.Web)));
+
+        void CaptureBackup(AgentDocumentArtifact artifact)
         {
             var artifactTiming = timing?.At(artifact.ArtifactRef).At("backup");
             using var backedUp = artifactTiming?.Measure("backupArtifact");
             RequireHold();
             var witness = _registry!.Artifacts[artifact.ArtifactRef];
-            var checkpoint = artifact.Document.Type == (int)swDocumentTypes_e.swDocASSEMBLY
-                ? CaptureAssemblyCleanupCheckpoint(app, artifact.Document, backupRoot, hidden, isHolding, witness, cancel, artifactTiming)
-                : CaptureCheckpoint(app, artifact.Document, backupRoot, hidden, isHolding, witness.WithCheckpointCopy, cancel,
-                    ownedArtifact: true, timing: artifactTiming);
-            checkpoints.Add(checkpoint);
+            var requireBudget = budget?.For(artifact, witness.CaptureContentMilliseconds, isHolding);
+            var assembly = artifact.Document.Type == (int)swDocumentTypes_e.swDocASSEMBLY;
+            var staging = new OwnedCleanupCheckpoint(backupDirectory, artifact.ArtifactRef, assembly);
+            pinnedCheckpoints.Items.Add(staging);
+            try
+            {
+                var checkpoint = assembly
+                    ? CaptureAssemblyCleanupCheckpoint(app, artifact.Document, hidden, isHolding, witness,
+                        artifactTiming, requireBudget, staging, cancel)
+                    : CaptureCheckpoint(app, artifact.Document, backupRoot, hidden, isHolding, witness.WithCheckpointCopy, cancel,
+                        ownedArtifact: true, timing: artifactTiming, requireBudget: requireBudget, staging: staging);
+                checkpoints.Add(checkpoint);
+            }
+            catch (CleanupBudgetStop stop)
+            {
+                staging.Retire(stop, () => !Inventory(app).Any(item =>
+                    PathIdentity.Comparer.Equals(item.Path, staging.CopyPath)));
+                if (stop.IncompleteCheckpoint is { } incomplete)
+                    ReportIncomplete(new(artifact.ArtifactRef, incomplete, stop.RetirementFailure ?? "Retirement was not verified."));
+                throw;
+            }
+            catch (Exception error)
+            {
+                ReportIncomplete(new(artifact.ArtifactRef, staging.DirectoryPath,
+                    "The private native copy and manifest were not verified. " + error.Message));
+                throw;
+            }
         }
 
-        AtomicFile.Write(Path.Combine(backupRoot, "cleanup.json"), JsonSerializer.SerializeToUtf8Bytes(new
-        {
-            request.ChangeId,
-            request.Plan,
-            checkpoint = checkpoints[0],
-            checkpoints,
-        }, JsonSerializerOptions.Web), flushToDisk: true);
-
-        var expectedInventory = Inventory(app).ToHashSet();
+        HashSet<AgentDocumentState> expectedInventory;
         var retainedInputs = new List<string>();
         using var ui = new UiDocumentScope();
-        using (timing?.Measure("actingBoundary"))
+        try
         {
-            RequireHold();
-            boundary(ChangeBoundary.Acting);
+            if (VerifyCompletedCheckpoints().Length != checkpoints.Count)
+                throw new IOException("A private checkpoint could not be verified before publishing the cleanup manifest.");
+            AtomicFile.Write(Path.Combine(backupRoot, "cleanup.json"), JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                request.ChangeId,
+                request.Plan,
+                checkpoint = checkpoints[0],
+                checkpoints,
+            }, JsonSerializerOptions.Web), flushToDisk: true, overwrite: false);
+
+            expectedInventory = Inventory(app).ToHashSet();
+            using (timing?.Measure("actingBoundary"))
+            {
+                RequireHold();
+                boundary(ChangeBoundary.Acting);
+            }
+            for (var index = 0; index < scope.Length; index++)
+                CloseArtifact(index);
+            timing.Time("verifyingBoundary", () => boundary(ChangeBoundary.Verifying));
         }
-        for (var index = 0; index < scope.Length; index++)
+        catch (CleanupBudgetStop stop)
+        {
+            stop.Checkpoints = VerifyCompletedCheckpoints(stop);
+            throw;
+        }
+        catch
+        {
+            ReportVerifiedCheckpoints();
+            throw;
+        }
+
+        var closed = scope.Select(artifact => new { artifact.ArtifactRef, document = artifact.Document, disposition = "closed" });
+        return JsonSerializer.SerializeToNode(new
+        {
+            outcome = "success",
+            stage = "verified",
+            actDispatched = true,
+            request.ChangeId,
+            request.PlanHash,
+            current.Route,
+            current.RecoveryGuarantee,
+            checkpointId = checkpoints[0].CheckpointId,
+            checkpoint = checkpoints[0],
+            checkpoints,
+            artifacts = closed,
+            current.RetainedArtifacts,
+            retainedComponentInputs = retainedInputs,
+        }, JsonSerializerOptions.Web)!.AsObject();
+
+        void CloseArtifact(int index)
         {
             var artifact = scope[index];
             var artifactTiming = timing?.At(artifact.ArtifactRef).At("beforeClose");
@@ -178,31 +298,29 @@ internal static partial class AgentDocuments
             RequireHold();
             var document = artifact.Document;
             var checkpoint = checkpoints[index];
-            var copyFolder = Path.GetDirectoryName(checkpoint.CopyPath)!;
-            using var checkpointDirectory = OutputDirectory.Pin(copyFolder, FileObjectIdentity.ReadDirectory(copyFolder));
-            using var checkpointCopy = checkpointDirectory.OpenForBackup(Path.GetFileName(checkpoint.CopyPath));
+            var pinned = pinnedCheckpoints.Items[index];
             var isAssembly = document.Type == (int)swDocumentTypes_e.swDocASSEMBLY;
-            if (isAssembly)
-                ValidateAssemblyCleanupCheckpoint(app, checkpoint, cancel, artifactTiming);
-            else
+            var witness = _registry!.Artifacts[artifact.ArtifactRef];
+            var requireBudget = budget?.For(artifact, witness.CaptureContentMilliseconds, isHolding);
+            using (artifactTiming?.Measure("validateCheckpointBytes"))
             {
-                using var validation = artifactTiming?.Measure("validateCheckpointBytes");
-                if (checkpoint.Document != document || checkpoint.SourceDisk is not null ||
-                    checkpointCopy.State.Sha256 != checkpoint.Sha256)
-                    throw new IOException("The checkpoint no longer matches the approved live identity, state or verified copy.");
+                if (checkpoint.Document != document || checkpoint.SourceDisk is not null)
+                    throw new IOException("The checkpoint no longer matches the approved live identity or state.");
+                pinned.RequirePublished(checkpoint);
             }
+            if (isAssembly)
+                ValidateAssemblyCleanupCheckpoint(app, checkpoint, artifactTiming, requireBudget, cancel);
 
             if (!expectedInventory.SetEquals(Inventory(app)))
                 throw new IOException("The open inventory changed during cleanup. Remaining artifacts were kept.");
             RequireUniqueCloseAlias([.. expectedInventory], document);
-            var witness = _registry!.Artifacts[artifact.ArtifactRef];
             var workerInputs = witness.WorkerAssemblyInputs;
             using (var live = Resolve(app, document.DocumentRef))
             {
                 if (!isAssembly && live.State != document)
                     throw new IOException("The checkpoint no longer matches the approved live identity, state or verified copy.");
                 witness.RequireUnchanged(live.Model, cancel, artifactTiming?.At("beforeReferenceInspection"),
-                    checkpointContentSha256: isAssembly ? null : checkpoint.LiveContentSha256);
+                    checkpointContentSha256: isAssembly ? null : checkpoint.LiveContentSha256, requireBudget: requireBudget);
                 if (!isAssembly)
                     RequireUnchangedSinceComparison(document, Observe(app, live.Model), witness.RequireNoMutationBeforeClose);
                 CloseUnchangedArtifact(
@@ -210,15 +328,13 @@ internal static partial class AgentDocuments
                     {
                         artifactTiming.Time("inspectIncomingReferences", () =>
                             RequireNoIncomingReferences(app, live.Model, ui, [], cancel));
-                        checkpointDirectory.RequireCurrent();
-                        if (checkpointCopy.State.Sha256 != checkpoint.Sha256 ||
-                            checkpointCopy.ReadCurrentState() != checkpointCopy.State)
-                            throw new IOException("The required native checkpoint no longer matches its verified bytes. The artifact was retained.");
+                        pinned.RequirePublished(checkpoint);
                     },
                     requireUnchanged: () =>
                     {
                         if (isAssembly)
-                            witness.RequireUnchanged(live.Model, cancel, artifactTiming?.At("afterReferenceInspection"));
+                            witness.RequireUnchanged(live.Model, cancel, artifactTiming?.At("afterReferenceInspection"),
+                                requireBudget: requireBudget);
                         RequireUnchangedSinceComparison(document, Observe(app, live.Model), witness.RequireNoMutationBeforeClose);
                         RequireHold();
                     },
@@ -251,26 +367,6 @@ internal static partial class AgentDocuments
                 }
             }
         }
-        timing.Time("verifyingBoundary", () => boundary(ChangeBoundary.Verifying));
-
-        var closed = scope.Select(artifact => new { artifact.ArtifactRef, document = artifact.Document, disposition = "closed" });
-        return JsonSerializer.SerializeToNode(new
-        {
-            outcome = "success",
-            stage = "verified",
-            actDispatched = true,
-            request.ChangeId,
-            request.PlanHash,
-            current.Route,
-            current.RecoveryGuarantee,
-            checkpointId = checkpoints[0].CheckpointId,
-            checkpoint = checkpoints[0],
-            checkpoints,
-            artifacts = closed,
-            current.RetainedArtifacts,
-            retainedComponentInputs = retainedInputs,
-        }, JsonSerializerOptions.Web)!.AsObject();
-
         void CloseReleasedInput(AgentDocumentState expected, StageTiming? inputTiming)
         {
             try

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Jobs;
 
@@ -8,26 +9,56 @@ internal sealed class BridgeJobClock(JobId jobId, int budgetMs, TimeProvider tim
 {
     private sealed record Sample(long Revision, long Received, TimeSpan Remaining, TimeSpan Lease, bool Paused);
 
+    private readonly object _update = new();
+
+    internal readonly record struct Reading(TimeSpan Remaining, bool Paused, bool LeaseExpired);
+
     private Sample _sample = new(0, time.GetTimestamp(), TimeSpan.FromMilliseconds(budgetMs), JobClockMessage.Lease, false);
 
-    internal TimeSpan Remaining
+    internal TimeSpan Remaining => Read().Remaining;
+    internal bool LeaseExpired => Read().LeaseExpired;
+
+    internal Reading Read()
     {
-        get
-        {
-            var current = Volatile.Read(ref _sample);
-            var elapsed = time.GetElapsedTime(current.Received);
-            if (elapsed >= current.Lease)
-                return TimeSpan.Zero;
-            return current.Paused ? current.Remaining : current.Remaining - elapsed;
-        }
+        var current = Volatile.Read(ref _sample);
+        var elapsed = time.GetElapsedTime(current.Received);
+        var expired = elapsed >= current.Lease;
+        return new(expired ? TimeSpan.Zero : current.Paused ? current.Remaining : current.Remaining - elapsed,
+            current.Paused, expired);
     }
 
-    internal bool LeaseExpired
+    internal void WaitForBudget(TimeSpan minimum, TimeSpan timeout, TimeSpan unwindReserve, Func<bool>? isHolding,
+        CancellationToken cancel, CancellationToken release)
     {
-        get
+        using var interrupted = cancel.Register(Wake);
+        using var released = release.Register(Wake);
+        lock (_update)
         {
-            var current = Volatile.Read(ref _sample);
-            return time.GetElapsedTime(current.Received) >= current.Lease;
+            var started = Stopwatch.GetTimestamp();
+            while (true)
+            {
+                var current = Read();
+                var left = timeout - Stopwatch.GetElapsedTime(started);
+                if (!current.Paused)
+                {
+                    var available = current.Remaining - unwindReserve;
+                    if (available < left)
+                        left = available;
+                }
+                if (left <= TimeSpan.Zero || cancel.IsCancellationRequested || release.IsCancellationRequested || current.LeaseExpired ||
+                    isHolding?.Invoke() == false ||
+                    (!current.Paused && current.Remaining >= minimum))
+                    return;
+                // Esc Esc is local to the frame hold, so poll its cheap atomic state while waiting for IPC.
+                var releasePoll = TimeSpan.FromMilliseconds(50);
+                Monitor.Wait(_update, isHolding is not null && releasePoll < left ? releasePoll : left);
+            }
+        }
+
+        void Wake()
+        {
+            lock (_update)
+                Monitor.PulseAll(_update);
         }
     }
 
@@ -47,6 +78,10 @@ internal sealed class BridgeJobClock(JobId jobId, int budgetMs, TimeProvider tim
         var remaining = clock.EffectiveDeadline - clock.SampledAt;
         if (!clock.Paused)
             remaining -= transit;
-        Volatile.Write(ref _sample, new Sample(clock.Revision, received, remaining, JobClockMessage.Lease - transit, clock.Paused));
+        lock (_update)
+        {
+            Volatile.Write(ref _sample, new Sample(clock.Revision, received, remaining, JobClockMessage.Lease - transit, clock.Paused));
+            Monitor.PulseAll(_update);
+        }
     }
 }

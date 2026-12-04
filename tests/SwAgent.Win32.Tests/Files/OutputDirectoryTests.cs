@@ -35,6 +35,33 @@ public sealed class OutputDirectoryTests : IDisposable
     }
 
     [Fact]
+    public void Private_retirement_requires_the_exact_file_and_an_empty_owned_directory()
+    {
+        var (work, _) = MakeDirectories();
+        using var parent = Pin(work);
+        using var child = parent.CreateChild("private");
+        var original = Path.Combine(child.Path, "native");
+        var other = Path.Combine(child.Path, "other");
+        File.WriteAllText(original, "staged");
+        File.WriteAllText(other, "unexpected");
+        var identity = FileObjectIdentity.Read(original);
+        var otherIdentity = FileObjectIdentity.Read(other);
+
+        Assert.Throws<IOException>(() => child.DeleteChildFile("native", otherIdentity));
+        using (var held = new FileStream(original, FileMode.Open, FileAccess.Read, FileShare.Read))
+            Assert.Throws<Win32Exception>(() => child.DeleteChildFile("native", identity));
+        child.DeleteChildFile("native", identity);
+        Assert.False(File.Exists(original));
+
+        child.Dispose();
+        Assert.Throws<Win32Exception>(() => parent.DeleteEmptyChild("private", child.Identity));
+        Assert.Equal("unexpected", File.ReadAllText(other));
+        File.Delete(other);
+        parent.DeleteEmptyChild("private", child.Identity);
+        Assert.False(Directory.Exists(child.Path));
+    }
+
+    [Fact]
     public void Private_in_place_edit_preserves_file_identity_and_denies_replacement()
     {
         var (work, _) = MakeDirectories();

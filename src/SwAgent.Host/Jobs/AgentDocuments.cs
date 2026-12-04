@@ -377,6 +377,8 @@ internal static partial class AgentDocuments
         internal double CaptureMilliseconds => CaptureTiming
             .Where(entry => entry.CallSite is "readContent" or "captureGeometry")
             .Sum(entry => entry.Milliseconds);
+        internal double CaptureContentMilliseconds => CaptureTiming
+            .Where(entry => entry.CallSite == "readContent").Sum(entry => entry.Milliseconds);
         internal string? OwnerSessionId => ownerSessionId;
         internal AgentDocumentState[] WorkerAssemblyInputs { get; set; } = [];
 
@@ -452,7 +454,7 @@ internal static partial class AgentDocuments
         }
 
         internal void RequireUnchanged(ModelDoc2 model, CancellationToken cancel, StageTiming? timing = null,
-            bool comparePartGeometry = true, string? checkpointContentSha256 = null)
+            bool comparePartGeometry = true, string? checkpointContentSha256 = null, CleanupStageGuard? requireBudget = null)
         {
             using var elapsed = timing?.Measure("requireUnchanged");
             if (CleanupProofRefusal is { } refusal)
@@ -470,7 +472,7 @@ internal static partial class AgentDocuments
                 switch (model)
                 {
                     case AssemblyDoc:
-                        return timing.Time("readAssemblyContent",
+                        return CleanupStageBudget.ReadContent(timing, requireBudget, "readAssemblyContent",
                             () => AgentAssemblyReferences.Content(model, cancel)) == _content ? null
                             : "its assembly references differ from the originating proof.";
                     case PartDoc part:
@@ -478,7 +480,7 @@ internal static partial class AgentDocuments
                             return $"body count mismatch: {bodies} bodies where the originating proof recorded {_bodyCount}.";
                         if (comparePartGeometry && NativeGeometry(part) is { } geometry)
                             return geometry;
-                        var content = timing.Time("readPartContent",
+                        var content = CleanupStageBudget.ReadContent(timing, requireBudget, "readPartContent",
                             () => ReadCheckpointContent(model, artifact.Document.Configuration!, cancel, ownedArtifact: true));
                         if (content != _content)
                             return "document structural content mismatch in " +
@@ -496,7 +498,7 @@ internal static partial class AgentDocuments
             {
                 try
                 {
-                    return _geometry?.Matches(part, allowBooleanProof: true, timing: timing?.At("originatingGeometry")) == false
+                    return _geometry?.Matches(part, allowBooleanProof: true, timing: timing?.At("originatingGeometry"), requireBudget: requireBudget) == false
                         ? "native geometry mismatch: the solid no longer occupies the originating native region."
                         : null;
                 }
