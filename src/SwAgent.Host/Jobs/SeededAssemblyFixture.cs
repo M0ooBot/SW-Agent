@@ -17,6 +17,7 @@ internal sealed class SeededAssemblyFixture : IDisposable
 {
     internal const string PrepareAction = "prepareSeededAssembly";
     internal const string CloseAction = "closeSeededAssembly";
+    internal const string ObserveFrameAction = "observeSeededAssemblyFrame";
 
     private static readonly StringComparer Paths = PathIdentity.Comparer;
     private static SeededAssemblyFixture? _prepared;
@@ -66,8 +67,33 @@ internal sealed class SeededAssemblyFixture : IDisposable
         Func<bool> holding, CancellationToken cancel)
     {
         RequireHold(holding, cancel);
-        return action == PrepareAction ? Prepare(app, authority, holding, cancel) :
-            Close(app, authority, holding, cancel);
+        return action switch
+        {
+            PrepareAction => Prepare(app, authority, holding, cancel),
+            CloseAction => Close(app, authority, holding, cancel),
+            ObserveFrameAction => ObserveFrame(app, authority, holding, cancel),
+            _ => throw new IOException("Unknown seeded assembly fixture action."),
+        };
+    }
+
+    private static JsonObject ObserveFrame(ISldWorks app, Authority authority, Func<bool> holding, CancellationToken cancel)
+    {
+        if (_prepared is { } fixture && fixture._authority != authority)
+            throw new IOException("The seeded fixture frame observation belongs to another runner.");
+        var frame = LiveStepInputHold.ReadFrame(app);
+        RequireHold(holding, cancel);
+        if (frame == 0 || frame != LiveStepInputHold.ReadFrame(app))
+            throw new IOException("SolidWorks did not report a stable interaction frame during the held observation.");
+        using var worker = System.Diagnostics.Process.GetCurrentProcess();
+        return new JsonObject
+        {
+            ["cadPid"] = authority.Generation.Pid,
+            ["cadStartTicks"] = authority.Generation.Started.UtcTicks.ToString(CultureInfo.InvariantCulture),
+            ["frame"] = frame.ToInt64().ToString(CultureInfo.InvariantCulture),
+            ["workerPid"] = worker.Id,
+            ["workerStartTicks"] = worker.StartTime.ToUniversalTime().Ticks.ToString(CultureInfo.InvariantCulture),
+            ["instance"] = authority.Instance,
+        };
     }
 
     private static JsonObject Prepare(ISldWorks app, Authority authority, Func<bool> holding,

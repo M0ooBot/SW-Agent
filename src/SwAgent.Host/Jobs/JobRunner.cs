@@ -1303,7 +1303,8 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                     return Outcome.Failed(new JobError(ErrorCode.InvalidArgument,
                         "Phase E fixture work requires an args object with a string action."), clock.ElapsedMilliseconds);
                 var action = fixtureAction.GetString()!;
-                var seeded = action is SeededAssemblyFixture.PrepareAction or SeededAssemblyFixture.CloseAction;
+                var seeded = action is SeededAssemblyFixture.PrepareAction or SeededAssemblyFixture.CloseAction or
+                    SeededAssemblyFixture.ObserveFrameAction;
                 if (seeded || action is SavedGearPairFixture.PrepareAction or SavedGearPairFixture.CloseAction)
                 {
                     var app = (ISldWorks)instance.App;

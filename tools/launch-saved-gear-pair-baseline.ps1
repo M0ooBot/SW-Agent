@@ -55,7 +55,7 @@ function Test-RunnerContinuity($Before, $After) {
             $Before[$role]['image'] -isnot [string] -or $After[$role]['image'] -isnot [string] -or
             $Before[$role]['image'] -cne $After[$role]['image']) { return $false }
     }
-    foreach ($name in 'commandLine','cadWindow') {
+    foreach ($name in 'commandLineSha256','cadWindow') {
         if ($Before[$name] -isnot [string] -or $After[$name] -isnot [string] -or $Before[$name] -cne $After[$name]) {
             return $false
         }
@@ -66,6 +66,51 @@ function Test-RunnerContinuity($Before, $After) {
         $Before['worker']['startTicks'] -ceq $After['worker']['startTicks'] -and
         (Test-SavedPairJsonInteger $Before['desktop']['cadThread']) -and (Test-SavedPairJsonInteger $After['desktop']['cadThread']) -and
         $Before['desktop']['cadThread'] -eq $After['desktop']['cadThread']
+}
+
+function Test-SeededRunnerGeneration($Generation, $Launch, [string]$DesktopName, [string]$InputName) {
+    if (!(Test-RunnerGeneration $Generation $Launch.cad $Launch.bridge $DesktopName $InputName)) { return $false }
+    $frame = $Generation['nativeFrame']
+    $owner = $Generation['windowOwner']
+    if ($frame -isnot [System.Collections.IDictionary] -or $owner -isnot [System.Collections.IDictionary] -or
+        $Generation['cadWindow'] -isnot [string] -or $Generation['cadWindow'] -cnotmatch '^[1-9][0-9]{0,19}$' -or
+        $frame['frame'] -cne $Generation['cadWindow'] -or $owner['visible'] -isnot [bool] -or !$owner['visible'] -or
+        !(Test-SavedPairJsonInteger $owner['pid']) -or $owner['pid'] -ne $Launch.cad.pid -or
+        !(Test-SavedPairJsonInteger $owner['thread']) -or $owner['thread'] -ne $Generation['desktop']['cadThread'] -or
+        $frame['cadPid'] -ne $Launch.cad.pid -or $frame['cadStartTicks'] -cne $Launch.cad.ticks -or
+        $frame['instance'] -cne $Launch.instance) { return $false }
+    foreach ($role in 'cad','bridge','worker','runner','shim') {
+        $item = $Generation[$role]
+        if ($item -isnot [System.Collections.IDictionary] -or
+            !(Test-SavedPairJsonInteger $item['pid']) -or $item['pid'] -le 0 -or
+            !(Test-SavedPairJsonInteger $item['parent']) -or $item['parent'] -le 0 -or
+            $item['startTicks'] -isnot [string] -or $item['startTicks'] -cnotmatch '^[0-9]+$' -or
+            $item['image'] -isnot [string] -or $item['commandLineSha256'] -isnot [string] -or
+            $item['commandLineSha256'] -cnotmatch '^[a-f0-9]{64}$' -or
+            !(Test-SavedPairJsonInteger $item['processMachine']) -or $item['processMachine'] -ne 0 -or
+            !(Test-SavedPairJsonInteger $item['nativeMachine']) -or $item['nativeMachine'] -ne 0x8664) { return $false }
+    }
+    return $Generation['cad']['image'] -ieq $Launch.cad.image -and $Generation['cad']['parent'] -eq $PID -and
+        $Generation['bridge']['image'] -ieq $Launch.bridge.image -and $Generation['bridge']['parent'] -eq $PID -and
+        $Generation['bridge']['commandLineSha256'] -ceq $Generation['commandLineSha256'] -and
+        $Generation['worker']['parent'] -eq $Launch.bridge.pid -and
+        $frame['workerPid'] -eq $Generation['worker']['pid'] -and
+        $frame['workerStartTicks'] -ceq $Generation['worker']['startTicks'] -and
+        $Generation['runner']['pid'] -eq $Launch.runner.pid -and
+        $Generation['runner']['startTicks'] -ceq $Launch.runner.ticks -and
+        $Generation['runner']['image'] -ieq $Launch.runner.image -and $Generation['runner']['parent'] -eq $PID -and
+        $Generation['shim']['parent'] -eq $Launch.runner.pid -and
+        $Generation['shim']['image'] -ieq (Join-Path (Split-Path $Launch.bridge.image) 'SwAgent.Shim.exe')
+}
+
+function Test-SeededRunnerContinuity($Before, $After) {
+    if (!(Test-RunnerContinuity $Before $After)) { return $false }
+    foreach ($role in 'cad','bridge','worker','runner','shim') {
+        foreach ($field in 'pid','startTicks','image','parent','commandLineSha256','processMachine','nativeMachine') {
+            if ($Before[$role][$field] -cne $After[$role][$field]) { return $false }
+        }
+    }
+    return $true
 }
 
 $package = Canonical $DebugSmokeBin
@@ -271,6 +316,10 @@ try {
         if ($result['failure'] -is [string]) { $proof.runnerFailure = $result['failure'] }
         $proof.processProofBeforeVerified = Test-RunnerGeneration $result['processProofBefore'] $proof.cad $proof.bridge $desktop.Name $inputBefore
         $endGeneration = Test-RunnerGeneration $result['processProofAfter'] $proof.cad $proof.bridge $desktop.Name $inputBefore
+        if ($SeededAssembly) {
+            $proof.processProofBeforeVerified = Test-SeededRunnerGeneration $result['processProofBefore'] $proof $desktop.Name $inputBefore
+            $endGeneration = Test-SeededRunnerGeneration $result['processProofAfter'] $proof $desktop.Name $inputBefore
+        }
         if ($null -ne $endGeneration) {
             $proof.processProofAfterVerified = $endGeneration -and
                 $result['processProofAfterVerified'] -is [bool] -and $result['processProofAfterVerified']
@@ -279,6 +328,14 @@ try {
             $result['revision'] -is [string] -and $result['revision'] -ceq $Revision -and
             $proof.processProofBeforeVerified -eq $true -and $proof.processProofAfterVerified -eq $true -and
             (Test-RunnerContinuity $result['processProofBefore'] $result['processProofAfter'])
+        if ($SeededAssembly -and $generationsVerified) {
+            $generationsVerified = Test-SeededRunnerContinuity $result['processProofBefore'] $result['processProofAfter']
+            $frame = $result['processProofAfter']['cadWindow']
+            $nativeWindow = @($desktop.Windows() | Where-Object {
+                $_.Pid -eq $proof.cad.pid -and $_.Visible -and [string]$_.Hwnd.ToInt64() -ceq $frame
+            })
+            $generationsVerified = $generationsVerified -and $nativeWindow.Count -eq 1
+        }
         $inventoryAfter = $result['inventoryAfter']
         $knownEmpty = !$scratchEscaped -and $generationsVerified -and
             $inventoryAfter -is [System.Collections.IDictionary] -and
@@ -290,6 +347,12 @@ try {
         }
         Require (!$result.Contains('scratchAuthorityEscaped')) 'The runner did not verify scratch-only authority.'
         Require $generationsVerified 'The runner evidence did not verify both generations and desktops.'
+        if ($SeededAssembly) {
+            foreach ($phase in 'processProofBeforeStage','processProofBeforeEditCombined','processProofBeforeEditPinion','processProofBeforeEditWheel') {
+                Require ((Test-SeededRunnerGeneration $result[$phase] $proof $desktop.Name $inputBefore) -and
+                    (Test-SeededRunnerContinuity $result['processProofBefore'] $result[$phase])) "The runner evidence did not verify $phase."
+            }
+        }
         Require ($knownEmpty -and $proof.runnerExit -eq 0 -and $result['passed'] -is [bool] -and
             $result['passed']) 'The strict baseline and empty final inventory did not verify.'
         foreach ($file in $sealed) {

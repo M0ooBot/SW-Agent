@@ -49,3 +49,11 @@ Each run's `save-proofs` directory under `C:\SwAgentBuild\spec10-u2-baseline` ho
 | `e3saveset1c48444cab9442` | `c_01M8ZSC6THZ501D8XBSDRGG6PG` | `8ef8b616f4a26e473eecb34d233f94b8535b07c224a98356913287f697d79a87` |
 
 The SP0 `e3saveset05cf8ab734f842\seed-file-identities.json` additionally recorded matching before/after hashes for all three inputs during the subsequent blank-creation attempt. The part receipts do not include separate stored and searched dependency inventories for the three-file sets.
+
+## First seeded 20/60 staging on 2024 SP5
+
+Run `e3seededassemblyea547bf6a99c43` staged the saved empty assembly and all three standalone parts. The worker verified the closed dependency checks, native opens and four-file scratch identity. The harness stopped at its post-stage process continuity assertion before submitting a public assembly edit. The subsequent guarded close completed and the public inventory was empty. The before, staged and final public status agreed on the SolidWorks instance and worker generation. The operator separately confirmed matching CAD, bridge and worker process identities and then retired the cohort.
+
+The runner saved its first window sample but discarded the process samples that failed comparison. The later operator sample came from the input desktop and reported HWND 0. That sample cannot establish which window the private runner saw after staging. The evidence remains a successful staging and closure. The strict public refusal and populated-assembly rebuild and drive checks remain pending.
+
+Evidence under C:\SwAgentSpikes\e3seededassemblyea547bf6a99c43\evidence includes baseline.json (SHA-256 f040596191c22feab93974a1ab47b7266296c2ea5f800b89925e0790620e4755).
