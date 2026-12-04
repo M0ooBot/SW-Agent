@@ -407,14 +407,22 @@ def qualify(args, evidence):
         at_close = ref + ".beforeClose.closeArtifact"
         if args.case == "set_stop_now":
             refs = [item["document"]["documentRef"] for item in owned]
-            paths = [output / name for name in ("first.sldprt", "second.sldprt")]
+            save_root = Path(r"C:\SwAgentSpikes")
+            require(save_root.resolve(strict=True) == save_root and save_root.is_dir(),
+                    "The disposable native save root is redirected or unavailable.")
+            save_output = save_root / f"{instance}-set-output"
+            save_output.mkdir(exist_ok=False)
+            require(save_output.resolve(strict=True) == save_output,
+                    "The disposable native save directory is redirected.")
+            evidence["nativeSaveOutput"] = str(save_output)
+            paths = [save_output / name for name in ("first.sldprt", "second.sldprt")]
             code = "\n".join(
                 f"Kit.Docs.FirstSaveOwned({json.dumps(source)}, SwPath.FromString({json.dumps(str(path))}));"
                 for source, path in zip(refs, paths, strict=True)
             )
             result = execute("stoppedSet", owner, "sw_run_snippet", dict(
                 purpose="First save the exact disposable owned parts", code=code, effects="writes-new-files",
-                writeContract="agent-v1", recoveryPolicy="agent-managed", targets=refs, outputFolder=str(output),
+                writeContract="agent-v1", recoveryPolicy="agent-managed", targets=refs, outputFolder=str(save_output),
                 params={"fileNames": [path.name for path in paths]}, requestKey=uuid4().hex),
                 str(paths[0]), gate=("betweenSaveSetMembers", "cooperative"), action="Stop")
             rows = result["files"]
