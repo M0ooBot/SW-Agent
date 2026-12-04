@@ -91,6 +91,30 @@ public sealed class OutputDirectory : IDisposable
             throw new IOException("The published directory changed identity.");
     }
 
+    /// <summary>Deletes only the expected empty child directory through its checked handle.</summary>
+    public void DeleteEmptyChild(string leaf, FileObjectIdentity expected)
+    {
+        RequireLeaf(leaf);
+        RequireCurrent();
+        using var child = OpenOutputSubdirectory(_handle, leaf, rename: true);
+        if (OutputIdentity(child) != expected)
+            throw new IOException("The private directory changed before retirement.");
+        DeleteOutput(child);
+    }
+
+    /// <summary>Deletes only the expected ordinary file through its checked handle.</summary>
+    public void DeleteChildFile(string leaf, FileObjectIdentity expected)
+    {
+        RequireLeaf(leaf);
+        RequireCurrent();
+        using var file = OpenOutputRelative(_handle, leaf, pinFile: true, rename: true);
+        if (OutputIdentity(file) != expected)
+            throw new IOException("The private file changed before retirement.");
+        _ = OutputSize(file);
+        RequireSingleDataStream(file);
+        DeleteOutput(file);
+    }
+
     /// <summary>Reads the identity under the anchored directory, or null if the leaf is absent.</summary>
     public FileObjectIdentity? Find(string leaf)
     {
@@ -129,6 +153,25 @@ public sealed class OutputDirectory : IDisposable
         {
             if (OutputIdentity(handle) != expected)
                 throw new IOException($"The private file '{leaf}' changed identity before its in-place edit.");
+            _ = OutputSize(handle);
+            return handle;
+        }
+        catch
+        {
+            handle.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>Denies replacement while a writer is finishing the file, and reads the identity on that same handle.</summary>
+    public SafeFileHandle PinAgainstReplacement(string leaf, out FileObjectIdentity identity)
+    {
+        RequireLeaf(leaf);
+        RequireCurrent();
+        var handle = OpenOutputRelative(_handle, leaf, pinFile: false, allowInPlaceEdit: true);
+        try
+        {
+            identity = OutputIdentity(handle);
             _ = OutputSize(handle);
             return handle;
         }

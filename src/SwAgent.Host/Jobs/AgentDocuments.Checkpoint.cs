@@ -21,7 +21,8 @@ internal static partial class AgentDocuments
 
     internal static AgentDocumentCheckpoint CaptureCheckpoint(ISldWorks app, AgentDocumentState expected,
         string checkpointRoot, HiddenDoc<ModelDoc2> hidden, Func<bool>? isHolding, Action<string, Action>? saveCopy,
-        CancellationToken cancel, bool ownedArtifact = false, StageTiming? timing = null)
+        CancellationToken cancel, bool ownedArtifact = false, StageTiming? timing = null,
+        CleanupStageGuard? requireBudget = null, OwnedCleanupCheckpoint? staging = null)
     {
         using var elapsed = timing?.Measure("captureCheckpoint");
 
@@ -36,16 +37,17 @@ internal static partial class AgentDocuments
         var initialDisk = expected.Path.Length == 0 ? null : LivePartWritePreflight.ReadFile(expected.Path);
         var initialInventory = Inventory(app);
         var initialActive = ActiveReference(app);
-        var baseline = timing.Time("readBaselineContent",
+        var baseline = CleanupStageBudget.ReadContent(timing, requireBudget, "readBaselineContent",
             () => ReadCheckpointContent(document.Model, expected.Configuration!, cancel, ownedArtifact));
         var kind = BodyCount((PartDoc)document.Model);
         using var geometry = kind == 0 ? null :
             timing.Time("captureBaselineGeometry", () => LiveStepGeometry.Capture((PartDoc)document.Model));
 
-        var id = "checkpoint-" + Guid.NewGuid().ToString("N");
-        var directory = Path.Combine(checkpointRoot, id);
-        Directory.CreateDirectory(directory);
-        var path = Path.Combine(directory, id + ".sldprt");
+        var id = staging?.Id ?? "checkpoint-" + Guid.NewGuid().ToString("N");
+        var directory = staging?.DirectoryPath ?? Path.Combine(checkpointRoot, id);
+        if (staging is null)
+            Directory.CreateDirectory(directory);
+        var path = staging?.CopyPath ?? Path.Combine(directory, id + ".sldprt");
         if (Path.Exists(path))
             throw new IOException("The private native checkpoint destination is occupied.");
         RequireHold();
@@ -54,9 +56,7 @@ internal static partial class AgentDocuments
         else
             saveCopy(path, SaveCopy);
 
-        using (var file = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.Read))
-            file.Flush(flushToDisk: true);
-        var captured = LivePartWritePreflight.ReadFile(path);
+        var captured = staging?.SealSavedCopy() ?? FlushAndReadCopy();
         if (captured.Length == 0)
             throw new IOException("SolidWorks produced an empty native checkpoint.");
         RequireHold();
@@ -66,24 +66,24 @@ internal static partial class AgentDocuments
             _ = hidden.With(path, copy =>
             {
                 var comparison = CompareCheckpointCopy(document.Model, copy, expected, kind, geometry, baseline, ownedArtifact,
-                    cancel, timing?.At("compareCopy"));
+                    cancel, timing?.At("compareCopy"), requireBudget);
                 if (comparison.Mismatches.Length != 0)
                     throw new IOException(CopyMismatchMessage(comparison.Mismatches));
                 rebased = comparison.Rebased;
                 return true;
             }, cancel, allowedOpenWarnings: 0, timing: timing?.At("hiddenCopy"),
-                beforeOpen: timing is null ? null : RequireHold);
+                beforeOpen: timing is null && requireBudget is null ? null : RequireReopenBudget);
         }
 
         if (Observe(app, document.Model) != expected ||
-            timing.Time("readFinalLiveContent",
+            CleanupStageBudget.ReadContent(timing, requireBudget, "readFinalLiveContent",
                 () => ReadCheckpointContent(document.Model, expected.Configuration!, cancel, ownedArtifact)) != baseline ||
             geometry?.Matches((PartDoc)document.Model, allowBooleanProof: ownedArtifact,
-                timing: timing?.At("finalLiveGeometry")) == false ||
+                timing: timing?.At("finalLiveGeometry"), requireBudget: requireBudget) == false ||
             (initialDisk is not null && LivePartWritePreflight.ReadFile(expected.Path) != initialDisk) ||
             ActiveReference(app) != initialActive ||
             !initialInventory.ToHashSet().SetEquals(Inventory(app)) ||
-            LivePartWritePreflight.ReadFile(path) != captured)
+            (staging is null && LivePartWritePreflight.ReadFile(path) != captured))
             throw new IOException("The checkpoint or SolidWorks state changed during native capture verification.");
 
         RequireHold();
@@ -100,15 +100,31 @@ internal static partial class AgentDocuments
                 initialDisk is null ? "the source remained untitled" : "the source disk identity and bytes were unchanged",
             ],
             ["independent comparison covers the listed observations. Detailed definitions of arbitrary features and transient UI state are outside that coverage."]);
-        AtomicFile.Write(Path.Combine(directory, "checkpoint.json"),
-            JsonSerializer.SerializeToUtf8Bytes(checkpoint, JsonSerializerOptions.Web), flushToDisk: true);
+        if (staging is null)
+            AtomicFile.Write(Path.Combine(directory, "checkpoint.json"),
+                JsonSerializer.SerializeToUtf8Bytes(checkpoint, JsonSerializerOptions.Web), flushToDisk: true);
+        else
+            staging.Publish(checkpoint);
         return checkpoint;
+
+        WriteFileState FlushAndReadCopy()
+        {
+            using (var file = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.Read))
+                file.Flush(flushToDisk: true);
+            return LivePartWritePreflight.ReadFile(path);
+        }
 
         void RequireHold()
         {
             cancel.ThrowIfCancellationRequested();
             if (isHolding?.Invoke() == false)
                 throw new IOException("SolidWorks input was released during native checkpoint capture.");
+        }
+
+        void RequireReopenBudget()
+        {
+            RequireHold();
+            requireBudget?.Invoke("reopen", CleanupNativeOperation.Reopen);
         }
 
         void SaveCopy()
@@ -122,6 +138,7 @@ internal static partial class AgentDocuments
                 // The timing start can write to disk. Recheck the hold before dispatching the save.
                 if (timing is not null)
                     RequireHold();
+                requireBudget?.Invoke("saveCopy", CleanupNativeOperation.Save);
                 if (!extension.SaveAs3(path, 0, (int)options, null, null, ref errors, ref warnings) || errors != 0 || warnings != 0)
                     throw new IOException($"SolidWorks could not capture the private native checkpoint ({errors}/{warnings}).");
             }
@@ -247,7 +264,8 @@ internal static partial class AgentDocuments
     }
 
     internal static CopyComparison CompareCheckpointCopy(ModelDoc2 live, ModelDoc2 copy, AgentDocumentState expected, int kind,
-        LiveStepGeometry? geometry, string baseline, bool ownedArtifact, CancellationToken cancel, StageTiming? timing = null)
+        LiveStepGeometry? geometry, string baseline, bool ownedArtifact, CancellationToken cancel, StageTiming? timing = null,
+        CleanupStageGuard? requireBudget = null)
     {
         if (copy is not PartDoc copiedPart)
             return new(["the copy did not reopen as a part"], 0);
@@ -262,7 +280,7 @@ internal static partial class AgentDocuments
         {
             try
             {
-                if (!geometry.Matches(copiedPart, allowBooleanProof: ownedArtifact, timing: timing?.At("geometry")))
+                if (!geometry.Matches(copiedPart, allowBooleanProof: ownedArtifact, timing: timing?.At("geometry"), requireBudget: requireBudget))
                     mismatches.Add("native geometry mismatch: the solids did not match in place");
             }
             catch (IOException)
@@ -276,7 +294,7 @@ internal static partial class AgentDocuments
         var rebased = 0;
         try
         {
-            var actual = timing.Time("readReopenedContent", () => ReadCheckpointContent(copy, configuration, cancel, ownedArtifact));
+            var actual = CleanupStageBudget.ReadContent(timing, requireBudget, "readReopenedContent", () => ReadCheckpointContent(copy, configuration, cancel, ownedArtifact));
             if (actual != baseline)
             {
                 string? detail = "content mismatch: " + FirstContentDifference(baseline, actual);
@@ -288,7 +306,7 @@ internal static partial class AgentDocuments
                     try
                     {
                         identity = FullSupportIdentity(live, copy, expected.Configuration!, configuration, baseline, actual,
-                            timing?.At("fullSupportIdentity"), cancel);
+                            timing?.At("fullSupportIdentity"), requireBudget, cancel);
                     }
                     catch (IOException)
                     {
@@ -318,16 +336,19 @@ internal static partial class AgentDocuments
     /// at the absolute knot support (<see cref="LivePartStructure.FullSupportOrigin"/>).</summary>
     private static (string? Mismatch, int Rebased) FullSupportIdentity(ModelDoc2 live, ModelDoc2 copy,
         string liveConfiguration, string copyConfiguration, string baseline, string firstCopy, StageTiming? timing,
-        CancellationToken cancel)
+        CleanupStageGuard? requireBudget, CancellationToken cancel)
     {
         var liveEvidence = new LivePartStructure.NativeCurveEvidence(copy: false);
         var copyEvidence = new LivePartStructure.NativeCurveEvidence(copy: true);
-        var liveContent = timing.Time("readLiveContent",
+        var liveContent = CleanupStageBudget.ReadContent(timing, requireBudget, "readLiveContent",
             () => ReadCheckpointContent(live, liveConfiguration, SplineRecord.Exact, liveEvidence, out _, cancel));
         string copyContent;
         string? rawCopy;
         using (timing?.Measure("readReopenedContent"))
+        {
+            requireBudget?.Invoke("readReopenedContent", CleanupNativeOperation.Content);
             copyContent = ReadCheckpointContent(copy, copyConfiguration, SplineRecord.Exact, copyEvidence, out rawCopy, cancel);
+        }
         return FullSupportVerdict(baseline, liveContent, liveEvidence, firstCopy, rawCopy, copyContent, copyEvidence);
     }
 

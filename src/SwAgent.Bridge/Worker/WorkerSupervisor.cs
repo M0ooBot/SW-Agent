@@ -514,7 +514,10 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                 {
                     _actStop = new ActStop(done, _trayStopMode == TrayStopMode.OwnedDocumentAct);
                     if (force)
+                    {
                         _actStop.Force.TrySetResult();
+                        PulseHoldLocked(); // a deadline kill may already be waiting on this dialog
+                    }
                 }
                 _commands.Writer.TryWrite(Command.StopNowFor(jobId, _worker, done, _actStop));
             }

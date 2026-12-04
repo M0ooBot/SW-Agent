@@ -42,6 +42,14 @@ internal sealed partial class JobRunner
 #endif
         var timing = journal is null ? null : new StageTiming(recordEnd, recordStart);
         using var elapsed = timing?.Measure("worker");
+        var budget = services.BridgeClock is { } clock
+            ? new CleanupStageBudget(clock, cancel, services.ReleaseInput)
+            {
+#if DEBUG && HOLD_OFF_PROBE
+                FixtureMode = services.DataRoot.Instance is not null,
+#endif
+            }
+            : null;
         try
         {
             if (instance?.App is not ISldWorks app)
@@ -64,10 +72,10 @@ internal sealed partial class JobRunner
                                 point => services.Log.Event("assemblyCleanup.checkpoint", $"{request.ChangeId}: {point}"),
                                 services.AgentWriteGeneration, cancel)
                             : AgentDocuments.Cleanup((ISldWorks)process.App, request,
-                            Path.Combine(services.DataRoot.BackupsDir, request.ChangeId), () => hold.IsHolding, boundary,
-                            CreateAgentCheckpointReader(process), cancel, finding => RecordCleanupFinding(findings, finding, journal),
-                            timing, journal), services.ReleaseInput, cancel, services.BridgeClock);
-                }, findings, cancel);
+                                services.DataRoot, () => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested, boundary,
+                                CreateAgentCheckpointReader(process, findings.Add), cancel, finding => RecordCleanupFinding(findings, finding, journal),
+                                timing, budget, journal), services.ReleaseInput, cancel, services.BridgeClock);
+                }, findings, cancel, reportBackupDirectory: request.Plan.AssemblyEditEvidence is not null);
             }
 
             cancel.ThrowIfCancellationRequested();
@@ -83,7 +91,7 @@ internal sealed partial class JobRunner
                 var cleanup = AgentAssemblyEditCleanup.HasReceipt(services.DataRoot, request)
                     ? timing.Time("inspectLiveAssemblyEditCleanup", () =>
                         AgentAssemblyEditCleanup.Inspect(app, services.DataRoot, request, services.AgentWriteGeneration, cancel))
-                    : AgentDocuments.InspectCleanup(app, request, timing, cancel);
+                    : AgentDocuments.InspectCleanup(app, request, timing, budget, cancel);
                 return new Outcome(JsonSerializer.SerializeToNode(cleanup, JsonSerializerOptions.Web),
                     null, total.ElapsedMilliseconds, 0, null);
             }
@@ -107,6 +115,13 @@ internal sealed partial class JobRunner
         catch (Exception error)
         {
             var lost = Lost(instance, error);
+            if (error is CleanupBudgetStop stop && !lost && !cancel.IsCancellationRequested)
+            {
+                findings.Add(stop.Finding());
+                return Outcome.Failed(new JobError(ErrorCode.PreflightFailed, stop.Message), total.ElapsedMilliseconds);
+            }
+            if (error is CleanupStageInterrupted interrupted && !lost && !cancel.IsCancellationRequested)
+                return Outcome.Failed(interrupted.Error, total.ElapsedMilliseconds);
             var failure = JobErrors.ClassifyKnown(error, cancel.IsCancellationRequested, lost) ??
                 new JobError(error is ArgumentException or JsonException ? ErrorCode.InvalidArgument : ErrorCode.PreflightFailed, error.Message);
             return Outcome.Failed(failure, total.ElapsedMilliseconds, lost ? instance : null);
@@ -120,10 +135,11 @@ internal sealed partial class JobRunner
         findings.Add(finding);
     }
 
-    private HiddenDoc<ModelDoc2> CreateAgentCheckpointReader(AttachedInstance attached)
+    private HiddenDoc<ModelDoc2> CreateAgentCheckpointReader(AttachedInstance attached, Action<JobFinding>? report = null)
     {
         var state = services.StateFor(attached);
         return new HiddenDoc<ModelDoc2>(new SldWorksHiddenDocHost((ISldWorks)attached.App, attached.Pid, attached.Started),
-            state.Journal, state.Leftovers, state.Unrestored, services.Log, services.Time);
+            state.Journal, state.Leftovers, state.Unrestored, services.Log, services.Time,
+            report is null ? null : new HiddenDocOptions(OnFinding: report));
     }
 }
