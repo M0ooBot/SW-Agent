@@ -85,8 +85,12 @@ internal static class AgentAssemblyCheckpoint
 
             void VerifyReopenedContent(AssemblyOccurrence original, AssemblyOccurrence reopened)
             {
-                var sourcePart = (ModelDoc2)embeddedSource.Children[original.Name].Part;
-                var copyPart = (ModelDoc2)embeddedCopy.Children[reopened.Name].Part;
+                var sourceChild = embeddedSource.Children[original.Name];
+                var copyChild = embeddedCopy.Children[reopened.Name];
+                if (sourceChild.Identity == copyChild.Identity)
+                    throw new IOException($"The reopened embedded part '{reopened.Name}' shares its source model identity.");
+                var sourcePart = (ModelDoc2)sourceChild.Part;
+                var copyPart = (ModelDoc2)copyChild.Part;
                 string? mismatch;
                 try
                 {
@@ -102,7 +106,7 @@ internal static class AgentAssemblyCheckpoint
                     throw new IOException($"The reopened embedded part of '{original.Name}' has changed content. {mismatch}");
             }
 
-            static string Limit(string value) => value.Length <= 96 ? value : value[..96] + "…";
+            static string Limit(string value) => value.Length <= 96 ? value : value[..96] + "â€¦";
             return true;
         }, cancel, allowedOpenWarnings: permittedOpenWarnings, retainedDependencies: retained, allowVisibleRetainedDependencies: true,
             observeOpenWarnings: warnings => nativeOpenWarnings = warnings);
