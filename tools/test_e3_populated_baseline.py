@@ -87,6 +87,115 @@ class PopulatedBaselineTests(unittest.TestCase):
                     altered[after]["detail"]["originalScratch"] = [{"kind": "oplockBroken"}]
                 check(prepared, altered)
 
+    def populated_strict_case(self):
+        assembly = r"C:\SwAgentSpikes\private-output\Populated.sldasm"
+        children = [rf"C:\SwAgentSpikes\private-output\{name}.sldprt" for name in ("Layout", "P", "W")]
+        refusal = baseline["PROTECTED_SPLINE_REFUSAL"]
+        prepared = {"assembly": assembly, "declaredInputs": children, "revision": "32.5.0",
+                    "population": {"strictPartReads": {
+                        children[0]: {"verified": True}, children[1]: {"verified": False, "error": refusal},
+                        children[2]: {"verified": False, "error": refusal},
+                    }}}
+        change_id = "c_" + "1" * 26
+        jobs = [{"slot": "user", "resource": "solidworks", "workerDispatched": True,
+                 "changeStage": stage, "outcome": outcome, "jobId": "j_" + ident * 26}
+                for stage, outcome, ident in (("preflight", "succeeded", "2"), ("act", "preflight_failed", "3"))]
+        direct = {"ok": False, "route": "live-assembly-edit", "stage": "backup", "outcome": "failed",
+                  "changeId": change_id, "planHash": "f" * 64, "actDispatched": False,
+                  "requestedWriteCompleted": False, "recoveryGuarantee": "no-act",
+                  "writeContract": "agent-v1", "recoveryPolicy": "agent-managed",
+                  "findings": [{"kind": "backupRetained"}],
+                  "error": {"code": "preflight_failed", "message": refusal},
+                  "diagnostic": {"revision": prepared["revision"], "affectedScope": [assembly],
+                                 "attemptedRoute": "live-assembly-edit", "kind": "request",
+                                 "failingPrerequisite": refusal, "approvalCouldProceed": False},
+                  "queueReceipt": {"changeId": change_id, "slot": "user", "resource": "solidworks",
+                                   "workerDispatched": True, "outcome": "failed", "jobs": jobs}}
+        return prepared, {"targets": [assembly], "publicEdit": direct, "publicEditDurable": deepcopy(direct)}
+
+    def test_populated_backup_refusal_requires_exact_public_and_durable_evidence(self):
+        check = baseline["verify_populated_refusal"]
+        prepared, observed = self.populated_strict_case()
+        check(observed, prepared)
+        substitutions = [
+            ("stage", "acting"), ("actDispatched", True), ("actDispatched", None),
+            ("requestedWriteCompleted", True), ("requestedWriteCompleted", None),
+            ("error", {"code": "preflight_failed", "message": "Something else failed."}),
+            ("error", {"code": "query_failed", "message": baseline["PROTECTED_SPLINE_REFUSAL"]}),
+            ("recoveryGuarantee", "manual-assembly-copy"),
+            ("findings", [{"kind": "checkpointRetained"}]), ("checkpointId", "checkpoint"),
+        ]
+        for field, value in substitutions:
+            with self.subTest(field=field, value=value), self.assertRaises(RuntimeError):
+                case = deepcopy(observed)
+                for reply in (case["publicEdit"], case["publicEditDurable"]):
+                    if value is None:
+                        del reply[field]
+                    else:
+                        reply[field] = value
+                check(case, prepared)
+        for changed in ("target", "scope", "source", "job", "plan"):
+            with self.subTest(changed=changed), self.assertRaises(RuntimeError):
+                case = deepcopy(observed)
+                snapshot = deepcopy(prepared)
+                if changed == "target":
+                    case["targets"] = prepared["declaredInputs"][1:]
+                elif changed == "scope":
+                    case["publicEditDurable"]["diagnostic"]["affectedScope"] = prepared["declaredInputs"][1:]
+                elif changed == "source":
+                    snapshot["population"]["strictPartReads"][prepared["declaredInputs"][0]]["verified"] = False
+                elif changed == "job":
+                    case["publicEditDurable"]["queueReceipt"]["jobs"][1]["jobId"] = "j_" + "8" * 26
+                else:
+                    case["publicEditDurable"]["planHash"] = "e" * 64
+                check(case, snapshot)
+
+    def test_turn_prerequisite_requires_passed_populated_no_act_receipt(self):
+        verify = baseline["verify_qualified_population"]
+        prepared, case = self.populated_strict_case()
+        prepared["verified"] = True
+        prior = {"passed": True, "revision": prepared["revision"], "scratchClosureVerified": True,
+                 "inventoryBefore": {"value": []}, "inventoryAfter": {"value": []},
+                 "preparePopulatedSeededAssembly": {"ok": True, "value": prepared},
+                 "declaredInputCases": {"populated": case}, "populationProgress": {"timings": "from the sealed run"}}
+        with TemporaryDirectory() as directory:
+            evidence = Path(directory) / "baseline.json"
+            args = SimpleNamespace(revision=prepared["revision"], qualified_population=evidence)
+            with patch.dict(verify.__globals__["TURN_EVIDENCE"], {"compare_population": lambda first, current: None}):
+                evidence.write_text(json.dumps(prior), encoding="utf-8")
+                self.assertEqual(prior["populationProgress"], verify(args, prepared))
+                for mutation in ("old-failed-report", "missing-durable", "later-stage", "dirty-closure"):
+                    changed = deepcopy(prior)
+                    if mutation == "old-failed-report":
+                        changed["passed"] = False
+                    elif mutation == "missing-durable":
+                        changed["declaredInputCases"]["populated"].pop("publicEditDurable")
+                    elif mutation == "later-stage":
+                        changed["declaredInputCases"]["populated"]["publicEdit"]["stage"] = "acting"
+                    else:
+                        changed["inventoryAfter"]["value"] = [prepared["assembly"]]
+                    evidence.write_text(json.dumps(changed), encoding="utf-8")
+                    with self.subTest(mutation=mutation), self.assertRaises((RuntimeError, KeyError)):
+                        verify(args, prepared)
+
+    def test_declared_and_historical_oracle_keeps_acting_contract(self):
+        legacy = baseline["verify_refusal"]
+        prepared, case = self.populated_strict_case()
+        observed = case["publicEdit"]
+        later = deepcopy(observed)
+        later.update({"stage": "acting", "actDispatched": True,
+                      "error": later["error"] | {"code": "query_failed"}})
+        replies = []
+        def durable(name, **arguments):
+            replies.append((name, arguments["id"]))
+            return deepcopy(later)
+        legacy(durable, {}, later)
+        self.assertEqual(replies, [("sw_change", observed["changeId"])])
+        with self.assertRaises(RuntimeError):
+            legacy(durable, {}, observed)
+        with self.assertRaises(RuntimeError):
+            baseline["verify_populated_refusal"](case | {"publicEdit": later, "publicEditDurable": later}, prepared)
+
     def test_timed_out_prepare_and_replacement_not_staged_do_not_prove_closure(self):
         report = {prepare: {"ok": False, "error": {"code": "timeout"}},
                   "closeSeededAssembly": {"ok": True, "value": {"disposition": "not-staged"}}}

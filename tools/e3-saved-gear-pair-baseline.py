@@ -28,6 +28,7 @@ from uuid import uuid4
 TOOLS = Path(__file__).resolve().parent
 TURN_EVIDENCE = run_path(str(TOOLS / "seeded-turn-evidence.py"))
 MARKER = "historical-saved-pair-unexpected-user-callback"
+PROTECTED_SPLINE_REFUSAL = "Sketch 'Tooth Space Sketch' includes a spline segment whose live geometry cannot be verified."
 POPULATED_PREPARE = "preparePopulatedSeededAssembly"
 POPULATION_PROGRESS = "population-progress.jsonl"
 
@@ -541,17 +542,12 @@ def verify_qualified_population(args, current):
     require(prior["passed"] is True and prior_job["ok"] is True and prior_population["verified"] is True and
             prior["revision"] == current["revision"] == args.revision, "The prior native population did not qualify.")
 
-    strict = prior["declaredInputCases"]["populated"]
-    refused, durable = strict["publicEdit"], strict["publicEditDurable"]
-    require(prior["inventoryBefore"]["value"] == [] and prior["inventoryAfter"]["value"] == [] and
-            prior["scratchClosureVerified"] is True and
-            refused["ok"] is False and refused["actDispatched"] is True and
-            refused["requestedWriteCompleted"] is False and refused["route"] == "live-assembly-edit" and
-            refused["stage"] == "acting" and refused["changeId"] == durable["changeId"] and
-            "includes a spline segment whose live geometry cannot be verified" in refused["error"]["message"] and
-            re.fullmatch(r"[a-f0-9]{64}", durable["planHash"]),
-            "The prior populated cohort did not prove strict refusal and native closure.")
-    verify_refusal(lambda name, **args: durable, {}, refused)
+    cases = prior["declaredInputCases"]
+    require(set(cases) == {"populated"} and prior["inventoryBefore"]["value"] == [] and
+            prior["inventoryAfter"]["value"] == [] and prior["scratchClosureVerified"] is True,
+            "The prior populated cohort did not prove native closure.")
+    strict = cases["populated"]
+    verify_populated_refusal(strict, prior_population)
     TURN_EVIDENCE["compare_population"](prior_population, current)
     return prior.get("populationProgress")
 
@@ -763,7 +759,13 @@ def qualify_seeded(args, report, tool, fixture, verify_staged_generation, verify
                 purpose=purpose,
                 effects="edits-open-document", targets=targets, params={"expectNoNetChange": True},
                 requestKey=uuid4().hex, writeContract="agent-v1", recoveryPolicy="agent-managed")
-            verify_refusal(tool, case, case["publicEdit"])
+            if name == "populated":
+                refused = case["publicEdit"]
+                change_id = validate_populated_refusal(case, prepared, refused)
+                case["publicEditDurable"] = tool("sw_change", id=change_id)
+                verify_populated_refusal(case, prepared)
+            else:
+                verify_refusal(tool, case, case["publicEdit"])
             durable = case["publicEditDurable"]
             require(re.fullmatch(r"[a-f0-9]{64}", durable.get("planHash") or ""), durable)
             require(all("result" not in reply and not reply.get("checkpointId") and not reply.get("checkpoint") and
@@ -790,6 +792,62 @@ def qualify_seeded(args, report, tool, fixture, verify_staged_generation, verify
             except Exception as error:
                 report["finalGenerationFailure"] = str(error)
     return True
+
+def validate_populated_refusal(case, prepared, reply):
+    assembly = prepared["assembly"]
+    layout, pinion, wheel = prepared["declaredInputs"]
+    sources = prepared["population"]["strictPartReads"]
+    require(case["targets"] == [assembly] and set(sources) == {layout, pinion, wheel} and
+            sources[layout].get("verified") is True and
+            any(sources[path].get("verified") is False for path in (pinion, wheel)) and
+            all(sources[path].get("verified") is True or
+                sources[path] == {"verified": False, "error": PROTECTED_SPLINE_REFUSAL} for path in (pinion, wheel)),
+            "The strict refusal did not bind the exact populated parent and protected gear members.")
+    change_id = reply.get("changeId")
+    diagnostic = reply.get("diagnostic", {})
+    require(isinstance(change_id, str) and re.fullmatch(r"c_[A-Z0-9]{26}", change_id) and
+            reply.get("ok") is False and reply.get("route") == "live-assembly-edit" and
+            reply.get("stage") == "backup" and reply.get("outcome") == "failed" and
+            reply.get("actDispatched") is False and reply.get("requestedWriteCompleted") is False and
+            reply.get("recoveryGuarantee") == "no-act" and reply.get("writeContract") == "agent-v1" and
+            reply.get("recoveryPolicy") == "agent-managed" and
+            isinstance(reply.get("planHash"), str) and re.fullmatch(r"[a-f0-9]{64}", reply["planHash"]) and
+            reply.get("error") == {"code": "preflight_failed", "message": PROTECTED_SPLINE_REFUSAL} and
+            diagnostic.get("revision") == prepared["revision"] and diagnostic.get("affectedScope") == [assembly] and
+            diagnostic.get("attemptedRoute") == "live-assembly-edit" and diagnostic.get("kind") == "request" and
+            diagnostic.get("failingPrerequisite") == PROTECTED_SPLINE_REFUSAL and
+            diagnostic.get("approvalCouldProceed") is False,
+            "Expected the precise protected spline backup refusal before act dispatch.")
+    findings = reply.get("findings")
+    require(isinstance(findings, list) and MARKER not in json.dumps(findings) and
+            not any(row.get("kind") == "checkpointRetained" for row in findings) and
+            "result" not in reply and not reply.get("checkpointId") and not reply.get("checkpoint"),
+            "The populated refusal unexpectedly published a result or checkpoint.")
+    queue = reply.get("queueReceipt", {})
+    jobs = queue.get("jobs", [])
+    # The write transaction's scheduled act job can fail in its backup preparation.
+    # The public act-dispatched flag records whether the requested action entered execution.
+    require(queue.get("changeId") == change_id and queue.get("slot") == "user" and
+            queue.get("resource") == "solidworks" and queue.get("workerDispatched") is True and
+            queue.get("outcome") == "failed" and len(jobs) == 2 and
+            [(job.get("changeStage"), job.get("outcome")) for job in jobs] ==
+            [("preflight", "succeeded"), ("act", "preflight_failed")] and
+            all(job.get("slot") == "user" and job.get("resource") == "solidworks" and
+                job.get("workerDispatched") is True and re.fullmatch(r"j_[A-Z0-9]{26}", job.get("jobId") or "")
+                for job in jobs) and jobs[0]["jobId"] != jobs[1]["jobId"],
+            "The populated refusal queue does not prove successful preflight followed by a backup refusal.")
+    return change_id
+
+
+def verify_populated_refusal(case, prepared):
+    direct, durable = case["publicEdit"], case["publicEditDurable"]
+    validate_populated_refusal(case, prepared, direct)
+    validate_populated_refusal(case, prepared, durable)
+    binding = ("changeId", "planHash", "route", "stage", "actDispatched", "requestedWriteCompleted",
+               "error", "diagnostic", "recoveryGuarantee", "findings", "queueReceipt")
+    require(all(direct[field] == durable[field] for field in binding),
+            "The direct and durable populated refusal evidence differs.")
+
 
 def verify_refusal(tool, report, refused):
     change_id = refused.get("changeId", "")
