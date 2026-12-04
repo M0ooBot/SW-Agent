@@ -301,7 +301,8 @@ internal sealed partial class SeededAssemblyFixture
 
     private Dictionary<string, PartContent> ReadProtectedParts(ISldWorks app, string boundary, JsonObject rows,
         Dictionary<string, PartContent>? reference, Action requireAuthority, CancellationToken cancel,
-        bool preparing = false, bool verifyHealth = true)
+        bool preparing = false, bool verifyHealth = true, bool includeExact = false,
+        Action<string, JsonObject>? recordRange = null, Action<string, JsonObject>? recordPart = null)
     {
         var current = new Dictionary<string, PartContent>(Paths);
         var readFailures = new List<string>();
@@ -330,11 +331,14 @@ internal sealed partial class SeededAssemblyFixture
             {
                 var (exact, ranges) = LivePartStructure.MeasureFixtureRanges(() =>
                     AgentDocuments.ReadCheckpointContent(model, live.Configuration, cancel, ownedArtifact: true),
-                    partial => seen = partial);
+                    partial => seen = partial, recordRange is null ? null :
+                        range => recordRange(child.Path, RawRangeEvidence(range)));
                 content = new(exact, ranges);
                 if (!Paths.Equals(Path.GetFileName(child.Path), "Layout.sldprt") && ranges.Length == 0)
                     throw new IOException("The protected gear has no native range witness.");
                 current.Add(child.Path, content);
+                if (includeExact)
+                    row["exactContent"] = exact;
                 row["exactContentSha256"] = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(exact)));
             }
             catch (Exception error) when (error is IOException or InvalidOperationException or System.Runtime.InteropServices.COMException)
@@ -358,7 +362,16 @@ internal sealed partial class SeededAssemblyFixture
                         row["exactContentMatches"] = prior.Exact == content.Exact;
                     }
                 }
-                row["rawRanges"] = new JsonArray((content?.Ranges ?? seen).Select(RawRangeEvidence).ToArray());
+                row["rawRanges"] = new JsonArray((content?.Ranges ?? seen).Select(range =>
+                {
+                    var evidence = RawRangeEvidence(range);
+                    if (includeExact)
+                    {
+                        evidence["start"] = BitConverter.Int64BitsToDouble(unchecked((long)range.StartBits));
+                        evidence["end"] = BitConverter.Int64BitsToDouble(unchecked((long)range.EndBits));
+                    }
+                    return evidence;
+                }).ToArray());
             }
             observed.Add((child, model));
         }
@@ -398,6 +411,9 @@ internal sealed partial class SeededAssemblyFixture
         ["startBits"] = row.StartBits.ToString("X16", System.Globalization.CultureInfo.InvariantCulture),
         ["endBits"] = row.EndBits.ToString("X16", System.Globalization.CultureInfo.InvariantCulture),
     };
+
+    private static JsonNode? NativeEndpoint(double value) => double.IsFinite(value) ? JsonValue.Create(value) :
+        JsonValue.Create(value.ToString("R", System.Globalization.CultureInfo.InvariantCulture));
 
     private static bool HasObservedRawDrift(JsonObject rows) => rows.Any(row =>
         row.Value is JsonObject part && part["rawRangeDifferences"] is JsonArray { Count: > 0 });

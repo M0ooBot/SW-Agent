@@ -1,0 +1,572 @@
+#if DEBUG
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using SolidWorks.Interop.sldworks;
+using SolidWorks.Interop.swconst;
+using SwAgent.Win32.Files;
+
+namespace SwAgent.Host.Jobs;
+
+internal sealed partial class SeededAssemblyFixture
+{
+    internal const string TurnAction = "measurePopulatedSeededTurn";
+    private const double TurnTolerance = 1e-7;
+    private const string TurnReceipt = "seeded-turn.ndjson";
+    private bool _turnStarted;
+    private bool _turnVerified;
+    private readonly List<IDisposable> _turnBackupPins = [];
+
+    private static JsonObject Turn(ISldWorks app, Authority authority, Func<bool> holding, CancellationToken cancel)
+    {
+        if (_prepared is not { } fixture || fixture._authority != authority ||
+            fixture._populatedParts is null || fixture._population?["cleanReopenVerified"]?.GetValue<bool>() != true ||
+            fixture._turnStarted)
+            throw new IOException("The diagnostic requires the exact clean populated cohort and is single-use.");
+        var qualification = fixture.RequirePriorPopulation();
+        return fixture.MeasureTurn(app, qualification, holding, cancel);
+    }
+
+    private string RequirePriorPopulation()
+    {
+        var path = Path.Combine(Path.GetDirectoryName(_scratch!.Path)!, _authority.Instance, "evidence");
+        using var evidence = OutputDirectory.Pin(path, FileObjectIdentity.ReadDirectory(path));
+        using var launcher = evidence.OpenForBackup("launcher.json", 2 * 1024 * 1024);
+        using var prior = evidence.OpenForBackup("qualified-population.json", 32 * 1024 * 1024);
+        var launcherProof = ReadPinnedJson(launcher, Path.Combine(path, "launcher.json"));
+        var priorProof = ReadPinnedJson(prior, Path.Combine(path, "qualified-population.json"));
+        if (launcherProof["seededTurn"]?.GetValue<bool>() != true ||
+            launcherProof["runnerMayOpenNativeDocuments"]?.GetValue<bool>() != true ||
+            launcherProof["instance"]?.GetValue<string>() != _authority.Instance ||
+            launcherProof["cad"]?["pid"]?.GetValue<int>() != _authority.Generation.Pid ||
+            launcherProof["cad"]?["ticks"]?.GetValue<string>() !=
+                _authority.Generation.Started.UtcTicks.ToString(System.Globalization.CultureInfo.InvariantCulture) ||
+            launcherProof["revision"]?.GetValue<string>() != _revision ||
+            !string.Equals(launcherProof["qualifiedPopulationSha256"]?.GetValue<string>(), prior.State.Sha256,
+                StringComparison.OrdinalIgnoreCase) || priorProof["passed"]?.GetValue<bool>() != true ||
+            priorProof["scratchClosureVerified"]?.GetValue<bool>() != true ||
+            priorProof["processProofAfterVerified"]?.GetValue<bool>() != true ||
+            priorProof["revision"]?.GetValue<string>() != _revision ||
+            priorProof["preparePopulatedSeededAssembly"]?["value"] is not JsonObject qualified ||
+            qualified["verified"]?.GetValue<bool>() != true || qualified["population"] is not JsonObject population ||
+            population["cleanReopenVerified"]?.GetValue<bool>() != true ||
+            qualified["originals"] is not JsonArray originals || originals.Count != _seeds.Count ||
+            population["partMeasurements"]?["beforePublicEdit"] is not JsonObject parts ||
+            parts.Count != _copies.Count - 1)
+            throw new IOException("The turn did not bind the launcher-authorized passed population proof for the exact revision.");
+
+        foreach (var seed in _seeds)
+            if (!originals.Any(row => Paths.Equals(row?["path"]?.GetValue<string>(), seed.Source.Path) &&
+                    row?["state"]?["sha256"]?.GetValue<string>() == seed.File.State.Sha256 &&
+                    row?["state"]?["length"]?.GetValue<long>() == seed.File.State.Length))
+                throw new IOException("The qualified population source files differ from the current pinned seeds.");
+
+        foreach (var (currentPath, part) in _populatedParts!)
+        {
+            var row = parts.Single(item => Paths.Equals(Path.GetFileName(item.Key), Path.GetFileName(currentPath))).Value;
+            var digest = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(part.Exact)));
+            var ranges = new JsonArray(part.Ranges.Select(RawRangeEvidence).ToArray());
+            if (row is null || row["exactContentSha256"]?.GetValue<string>() != digest || !JsonNode.DeepEquals(row["rawRanges"], ranges))
+                throw new IOException("The current native part differs from its qualified Exact or raw geometry evidence.");
+        }
+        return prior.State.Sha256;
+
+        static JsonObject ReadPinnedJson(OutputDirectory.OutputFile file, string path)
+        {
+            var bytes = File.ReadAllBytes(path);
+            if (file.ReadCurrentState() != file.State || bytes.LongLength != file.State.Length ||
+                !string.Equals(Convert.ToHexString(SHA256.HashData(bytes)), file.State.Sha256, StringComparison.OrdinalIgnoreCase))
+                throw new IOException("A pinned turn qualification receipt changed during the evidence read.");
+            var json = Encoding.UTF8.GetString(bytes).TrimStart('\uFEFF');
+            return JsonNode.Parse(json) as JsonObject ?? throw new IOException("A turn qualification receipt is incomplete.");
+        }
+    }
+
+    private JsonObject MeasureTurn(ISldWorks app, string qualification, Func<bool> holding, CancellationToken cancel)
+    {
+        var parent = _copies[0];
+        var output = _scratch!;
+        var receiptPath = Path.Combine(output.Path, TurnReceipt);
+        var stages = new JsonObject();
+        var receipt = new JsonObject
+        {
+            ["verified"] = false,
+            ["preserveLiveForOperator"] = true,
+            ["receiptPath"] = receiptPath,
+            ["qualifiedPopulationSha256"] = qualification,
+            ["stages"] = stages,
+        };
+        string stage = "baseline";
+        using var reads = new AssemblyReads();
+        FileStream? journal = null;
+        var backups = new Dictionary<Copy, OutputDirectory.OutputFile>();
+        try
+        {
+            RequireActive();
+            if (output.Find(TurnReceipt) is not null)
+                throw new IOException("A previous turn receipt exists.");
+            journal = new FileStream(receiptPath, FileMode.CreateNew, FileAccess.Write, FileShare.Read);
+            _turnStarted = true;
+            Log("opened", new { _revision, instance = _authority.Instance, parent = parent.Path });
+            foreach (var copy in _copies)
+                RequireUnchanged(app, copy, cancel);
+            var backupDirectory = output.CreateChild("turn-backup");
+            _turnBackupPins.Add(backupDirectory);
+            foreach (var copy in _copies)
+            {
+                RequireActive();
+                var leaf = Path.GetFileName(copy.Path);
+                using (var source = output.OpenForBackup(leaf, 32 * 1024 * 1024))
+                    source.CopyBackup(Path.Combine(backupDirectory.Path, leaf));
+                var backup = backupDirectory.OpenForBackup(leaf, 32 * 1024 * 1024);
+                _turnBackupPins.Add(backup);
+                backups.Add(copy, backup);
+                if (backup.State.Identity == copy.Fingerprint.Identity || backup.State.Sha256 != copy.Fingerprint.Sha256 ||
+                    backup.State.Length != copy.Fingerprint.Length)
+                    throw new IOException($"The independent turn backup of '{leaf}' did not verify.");
+            }
+            receipt["backups"] = JsonSerializer.SerializeToNode(backups.Select(pair => new
+            {
+                path = Path.Combine(backupDirectory.Path, Path.GetFileName(pair.Key.Path)),
+                pair.Value.State,
+            }), JsonSerializerOptions.Web);
+            var model = reads.Keep(app.GetOpenDocumentByName(parent.Path) as ModelDoc2)
+                ?? throw new IOException("The exact populated assembly is unavailable.");
+            if (model is not AssemblyDoc assembly || _ui.Identify(model) != parent.Live!.Document)
+                throw new IOException("The exact populated assembly changed identity.");
+            var extension = reads.Keep(model.Extension);
+            Observe(stage);
+            var baseline = AgentAcceptanceFixture.ReadPopulatedU2Assembly(model, _copies.Skip(1).Select(copy => copy.Path), cancel);
+            if (baseline.Configurations is not [var configuration] || configuration != baseline.Configuration)
+                throw new IOException("The diagnostic requires exactly one parent configuration.");
+            var pinion = Gear(baseline, "P.sldprt");
+            var wheel = Gear(baseline, "W.sldprt");
+            var layout = Gear(baseline, "Layout.sldprt");
+            var fixedPlane = Plane(layout, "Right Plane");
+            var movingPlane = Plane(pinion, "Top Plane");
+            var pinionAxis = Axis(pinion, "Gear Axis");
+            var wheelAxis = Axis(wheel, "Gear Axis");
+            var layoutPinionAxis = Axis(layout, "S1 Axis");
+            var layoutWheelAxis = Axis(layout, "S2 Axis");
+            var initialPinionAxis = WorldAxis(pinion, pinionAxis);
+            var initialWheelAxis = WorldAxis(wheel, wheelAxis);
+            var positiveZ = Vector(Frame(layout), 6).Unit();
+            var layoutAxis1 = WorldAxis(layout, layoutPinionAxis);
+            var layoutAxis2 = WorldAxis(layout, layoutWheelAxis);
+            if (!SameLine(initialPinionAxis, layoutAxis1) || !SameLine(initialWheelAxis, layoutAxis2) ||
+                !Near(Dot(positiveZ, new TurnVector(0, 0, 1)), 1) ||
+                !Near(Dot(layoutAxis1.Direction, positiveZ), 1) || !Near(Dot(layoutAxis2.Direction, positiveZ), 1))
+                throw new IOException("The exact native gear axes do not bind to the fixed layout and assembly Z.");
+            CheckGearEndpoints(baseline.Mates.Single(mate => mate.NativeType == (int)swMateType_e.swMateGEAR));
+            var fixedNormal = TransformDirection(Frame(layout), fixedPlane.Normal).Unit();
+            var movingNormal = TransformDirection(Frame(pinion), movingPlane.Normal).Unit();
+            var signedAngle = Math.Atan2(Dot(positiveZ, Cross(fixedNormal, movingNormal)), Dot(fixedNormal, movingNormal));
+            var initialAngle = Math.Abs(signedAngle);
+            var targetAngle = initialAngle + Math.CopySign(Math.PI / 6, signedAngle);
+            if (Math.Abs(Dot(fixedNormal, positiveZ)) > TurnTolerance ||
+                Math.Abs(Dot(movingNormal, positiveZ)) > TurnTolerance ||
+                initialAngle <= TurnTolerance || initialAngle >= Math.PI - TurnTolerance ||
+                targetAngle <= TurnTolerance || targetAngle >= Math.PI - TurnTolerance)
+                throw new IOException("The native plane pair does not admit an unambiguous positive 30 degree drive.");
+            receipt["initialGeometry"] = JsonSerializer.SerializeToNode(new
+            {
+                fixedNormal, movingNormal, initialPinionAxis, initialWheelAxis, layoutAxis1, layoutAxis2, positiveZ, signedAngle, targetAngle,
+            }, JsonSerializerOptions.Web);
+            RecordGraph("baseline", baseline);
+
+            Rebuild("ordinaryRebuild", model.EditRebuild3);
+            RequireGraph(HealthyGraph("ordinaryRebuild"), 0, 0);
+            Rebuild("topOnlyRebuild", () => model.ForceRebuild3(true));
+            RequireGraph(HealthyGraph("topOnlyRebuild"), 0, 0);
+
+            var selection = reads.Keep(model.SelectionManager as SelectionMgr)
+                ?? throw new IOException("The temporary drive selection could not be inspected.");
+            Native("addTemporaryDrive", () =>
+            {
+                RequireActive();
+                model.ClearSelection2(true);
+                RequireActive();
+                if (!fixedPlane.Context.Select2(false, 1) || !movingPlane.Context.Select2(true, 1) ||
+                    selection.GetSelectedObjectCount2(-1) != 2 || selection.GetSelectedObjectCount2(1) != 2 ||
+                    !MatchesSelection(1, fixedPlane) || !MatchesSelection(2, movingPlane))
+                    throw new IOException("The exact temporary drive plane selections could not be verified.");
+                RequireActive();
+                var mate = reads.Keep(assembly.AddMate5((int)swMateType_e.swMateANGLE,
+                    (int)swMateAlign_e.swMateAlignCLOSEST, false, 0, 0, 0, 1, 1,
+                    initialAngle, initialAngle, initialAngle, false, false, 0, out var status));
+                if (mate is null || status != (int)swAddMateError_e.swAddMateError_NoError)
+                    throw new IOException($"SolidWorks did not accept the measured temporary angle drive ({status}).");
+            });
+
+            var withDrive = AgentAssemblySnapshot.Read(model, cancel);
+            RecordGraph("addTemporaryDrive", withDrive);
+            var angleMate = withDrive.Mates.Single(mate => baseline.Mates.All(existing => existing.Name != mate.Name));
+            RequireGraph(withDrive, 0, 0, angleMate);
+            Rebuild("solveTemporaryDrive", model.EditRebuild3);
+            RequireGraph(HealthyGraph("solveTemporaryDrive"), 0, 0, angleMate);
+            var originalDriveValue = ReadDrive(angleMate, initialAngle).Dimension.SystemValue;
+            SetAngle("setTurnAngle", originalDriveValue, targetAngle, 0, 0);
+            Rebuild("solveTurnAngle", model.EditRebuild3);
+            var driven = HealthyGraph("solveTurnAngle");
+            RequireGraph(driven, Math.PI / 6, -Math.PI / 18, angleMate);
+            _ = ReadDrive(angleMate, targetAngle);
+            CheckAxis(pinion, pinionAxis, initialPinionAxis);
+            CheckAxis(wheel, wheelAxis, initialWheelAxis);
+            var pinionTurn = SignedTurn(pinion, driven, positiveZ);
+            var wheelTurn = SignedTurn(wheel, driven, positiveZ);
+            receipt["pinionTurnRadians"] = pinionTurn;
+            receipt["wheelTurnRadians"] = wheelTurn;
+            if (!Near(pinionTurn, Math.PI / 6) || !Near(wheelTurn, -Math.PI / 18))
+                throw new IOException("The independently measured signed turns do not match the native 20:60 drive.");
+            Persist();
+
+            SetAngle("setOriginalAngle", targetAngle, originalDriveValue, Math.PI / 6, -Math.PI / 18);
+            Rebuild("solveOriginalAngle", model.EditRebuild3);
+            RequireGraph(HealthyGraph("solveOriginalAngle"), 0, 0, angleMate);
+            Native("deleteTemporaryDrive", () =>
+            {
+                RequireGraph(AgentAssemblySnapshot.Read(model, cancel), 0, 0, angleMate);
+                var exactDrive = ReadDrive(angleMate, originalDriveValue).Feature;
+                RequireActive();
+                model.ClearSelection2(true);
+                RequireActive();
+                if (!exactDrive.Select2(false, 0) || selection.GetSelectedObjectCount2(-1) != 1 ||
+                    reads.Keep(selection.GetSelectedObject6(1, -1)) is not Feature selected ||
+                    !AgentAssemblySnapshot.SameIdentity(extension, AgentAssemblySnapshot.Token(extension, selected), angleMate.Identity))
+                    throw new IOException("The exact temporary angle mate did not bind for removal.");
+                RequireActive();
+                if (!extension.DeleteSelection2(0))
+                    throw new IOException("The exact temporary angle mate could not be removed.");
+            });
+            Rebuild("solveAfterRemoval", model.EditRebuild3);
+            RequireGraph(HealthyGraph("solveAfterRemoval"), 0, 0);
+            receipt["turnAndRestorationVerified"] = true;
+            Persist();
+
+            // Run last so the recursive rebuild's child save-flag effect cannot be mistaken for a drive effect.
+            Rebuild("fullDepthRebuild", () => model.ForceRebuild3(false));
+            RequireGraph(HealthyGraph("fullDepthRebuild"), 0, 0);
+            var findings = _observer!.Verify(cancel).Concat(_publishedObserver!.Verify(cancel)).ToArray();
+            if (findings.Length != 0)
+                throw new IOException("The turn write observation found changes: " + JsonSerializer.Serialize(findings, JsonSerializerOptions.Web));
+            RequireActive();
+            var parentDirty = model.GetSaveFlag();
+            if (!parentDirty)
+            {
+                parent.Live = Sample(model);
+                _session = ClosedStepAct.CaptureSession(app, _ui, cancel);
+            }
+            receipt["verified"] = true;
+            receipt["diskVerified"] = true;
+            receipt["parentDirty"] = parentDirty;
+            receipt["preserveLiveForOperator"] = parentDirty;
+            Persist();
+            _turnVerified = !parentDirty;
+
+            void SetAngle(string boundary, double priorAngle, double angle, double priorPinion, double priorWheel) => Native(boundary, () =>
+            {
+                RequireGraph(AgentAssemblySnapshot.Read(model, cancel), priorPinion, priorWheel, angleMate);
+                var dimension = ReadDrive(angleMate, priorAngle).Dimension;
+                RequireActive();
+                if (dimension.SetSystemValue3(angle, (int)swSetValueInConfiguration_e.swSetValue_InThisConfiguration, null) != 0)
+                    throw new IOException("The temporary pinion angle could not be set in the exact configuration.");
+            });
+
+            void Rebuild(string boundary, Func<bool> rebuild) => Native(boundary, () =>
+            {
+                if (!rebuild())
+                    throw new IOException("SolidWorks did not verify the requested rebuild.");
+            }, requireCleanParts: true);
+
+            AgentAssemblySnapshot HealthyGraph(string boundary)
+            {
+                RequireActive();
+                var graph = AgentAssemblySnapshot.Read(model, cancel);
+                RecordGraph(boundary, graph);
+                if (extension.NeedsRebuild2 != (int)swModelRebuildStatus_e.swModelRebuildStatus_FullyRebuilt ||
+                    extension.GetWhatsWrongCount() != 0 || graph.Mates.Any(mate => mate.Suppressed || mate.Error != 0 || mate.Warning))
+                    throw new IOException($"The assembly solver reported an unhealthy state at '{boundary}'.");
+                return graph;
+            }
+
+            void RequireGraph(AgentAssemblySnapshot current, double pinionTurn, double wheelTurn, AssemblyMate? temporary = null)
+            {
+                if (temporary is not null)
+                {
+                    var currentMate = current.Mates.Single(mate => mate.Name == temporary.Name);
+                    _ = DriveFeature(currentMate);
+                    if (!AgentAssemblySnapshot.SameIdentity(extension, currentMate.Identity, temporary.Identity))
+                        throw new IOException("The temporary drive identity changed.");
+                    current = current with { Mates = current.Mates.Where(mate => mate.Name != temporary.Name).ToArray() };
+                }
+                var expected = baseline with
+                {
+                    Components = baseline.Components.Select(item => item.Name == pinion.Name ? Rotated(item, pinionTurn) :
+                        item.Name == wheel.Name ? Rotated(item, wheelTurn) : item).ToArray(),
+                };
+                if (!expected.Compare(model, current, TurnTolerance).IsEmpty)
+                    throw new IOException($"The assembly graph, configurations or expected native poses changed at '{stage}'.");
+            }
+
+            Feature DriveFeature(AssemblyMate item)
+            {
+                if (item.NativeType != (int)swMateType_e.swMateANGLE || item.Suppressed || item.Error != 0 ||
+                    item.Warning || item.Definition is null || item.Dimensions.Length != 1 || item.Endpoints.Length != 2 ||
+                    !item.Endpoints.Any(endpoint => OnPlane(endpoint, layout, fixedPlane)) ||
+                    !item.Endpoints.Any(endpoint => OnPlane(endpoint, pinion, movingPlane)) ||
+                    AgentAssemblySnapshot.Resolve(extension, item.Identity, reads) is not Feature feature || feature.Name != item.Name)
+                    throw new IOException("The temporary mate does not bind the exact two healthy drive datum planes.");
+                return feature;
+            }
+
+            bool OnPlane(AssemblyMateEndpoint endpoint, AssemblyOccurrence occurrence, TurnPlane plane) =>
+                endpoint.Component == occurrence.Name && endpoint.PortableEntity == plane.Portable &&
+                (AgentAssemblySnapshot.SameIdentity(extension, endpoint.Entity, AgentAssemblySnapshot.Token(extension, plane.Context)) ||
+                    AgentAssemblySnapshot.SameIdentity(extension, endpoint.Entity, AgentAssemblySnapshot.Token(extension, plane.Specific)));
+
+            (Feature Feature, Dimension Dimension) ReadDrive(AssemblyMate expected, double angle)
+            {
+                RequireActive();
+                var graph = AgentAssemblySnapshot.Read(model, cancel);
+                var actual = graph.Mates.Single(mate => mate.Name == expected.Name);
+                if (!AgentAssemblySnapshot.SameIdentity(extension, actual.Identity, expected.Identity) ||
+                    actual.Alignment != expected.Alignment || actual.Flipped != expected.Flipped ||
+                    graph.Configuration != baseline.Configuration || graph.Configurations is not [var active] ||
+                    active != baseline.Configuration)
+                    throw new IOException("The temporary mate identity, alignment or exact configuration changed.");
+                var feature = DriveFeature(actual);
+                var definition = reads.Keep(feature.GetDefinition() as AngleMateFeatureData);
+                var display = reads.Keep(feature.GetFirstDisplayDimension() as DisplayDimension);
+                var dimension = reads.Keep(display?.GetDimension2(0) as Dimension);
+                if (definition is null || definition.IsAdvancedMate || reads.Keep(definition.ReferenceEntity) is not null ||
+                    !Near(definition.Angle, angle) || dimension is null || !Near(dimension.SystemValue, angle))
+                    throw new IOException("The native temporary mate definition or driving dimension differs from its attested angle.");
+                return (feature, dimension);
+            }
+            bool MatchesSelection(int index, TurnPlane endpoint)
+            {
+                var selectedObject = reads.Keep(selection.GetSelectedObject6(index, 1));
+                if (selectedObject is null)
+                    return false;
+                object reference = selectedObject is RefPlane ? endpoint.Specific : endpoint.Context;
+                return AgentAssemblySnapshot.SameIdentity(extension, AgentAssemblySnapshot.Token(extension, selectedObject), AgentAssemblySnapshot.Token(extension, reference));
+            }
+
+            Component2 Resolve(AssemblyOccurrence item) =>
+                AgentAssemblySnapshot.ResolveOccurrence(assembly, extension, item.Identity, reads)
+                ?? throw new IOException($"Could not rebind '{item.Name}'.");
+
+            TurnPlane Plane(AssemblyOccurrence item, string name)
+            {
+                var occurrence = Resolve(item);
+                var part = RequirePart(item, occurrence);
+                var partExtension = reads.Keep(part.Extension);
+                var feature = reads.Keep(((PartDoc)part).FeatureByName(name) as Feature);
+                if (feature?.GetTypeName2() != "RefPlane" ||
+                    reads.Keep(feature.GetSpecificFeature2() as RefPlane) is not { } plane ||
+                    reads.Keep(plane.Transform)?.ArrayData is not double[] { Length: 16 } planeFrame ||
+                    reads.Keep(occurrence.GetCorresponding(feature)) is not Feature context ||
+                    reads.Keep(occurrence.GetCorresponding(plane)) is not RefPlane specific)
+                    throw new IOException($"Could not bind native datum plane '{name}' on '{item.Name}'.");
+                return new(context, specific, "component-plane:" + AgentAssemblySnapshot.Token(partExtension, feature), Vector(planeFrame, 6).Unit());
+            }
+
+            TurnAxis Axis(AssemblyOccurrence item, string name)
+            {
+                var occurrence = Resolve(item);
+                var part = RequirePart(item, occurrence);
+                var feature = reads.Keep(((PartDoc)part).FeatureByName(name) as Feature);
+                if (feature?.GetTypeName2() != "RefAxis" ||
+                    reads.Keep(feature.GetSpecificFeature2() as RefAxis) is not { } axis ||
+                    axis.GetRefAxisParams() is not double[] { Length: 6 } coordinates ||
+                    reads.Keep(occurrence.GetCorresponding(feature)) is not Feature context ||
+                    reads.Keep(occurrence.GetCorresponding(axis)) is not RefAxis specific)
+                    throw new IOException($"Could not bind native datum axis '{name}' on '{item.Name}'.");
+                var origin = Vector(coordinates, 0);
+                return new(origin, (Vector(coordinates, 3) - origin).Unit(), AgentAssemblySnapshot.Token(extension, context), AgentAssemblySnapshot.Token(extension, specific));
+            }
+
+            ModelDoc2 RequirePart(AssemblyOccurrence item, Component2 occurrence)
+            {
+                var copy = _copies.Single(candidate => Paths.Equals(candidate.Path, item.Path));
+                var part = reads.Keep(occurrence.GetModelDoc2() as ModelDoc2);
+                if (part is not PartDoc || _ui.Identify(part) != copy.Live!.Document ||
+                    occurrence.ReferencedConfiguration != copy.Live.Configuration ||
+                    part.GetConfigurationCount() != 1)
+                    throw new IOException($"The exact single-configuration part could not be verified for '{item.Name}'.");
+                return part;
+            }
+
+            void CheckGearEndpoints(AssemblyMate gear)
+            {
+                if (gear.Endpoints.Length != 2 || !OnAxis(pinion, pinionAxis) || !OnAxis(wheel, wheelAxis))
+                    throw new IOException("The 20:60 mate does not bind the attested native gear axes.");
+                bool OnAxis(AssemblyOccurrence occurrence, TurnAxis axis) => gear.Endpoints.Any(endpoint =>
+                    endpoint.Component == occurrence.Name && (AgentAssemblySnapshot.SameIdentity(extension, endpoint.Entity, axis.Feature) ||
+                        AgentAssemblySnapshot.SameIdentity(extension, endpoint.Entity, axis.Specific)));
+            }
+
+            void CheckAxis(AssemblyOccurrence saved, TurnAxis axis, TurnLine expected)
+            {
+                var current = driven.Components.Single(item => item.Name == saved.Name);
+                if (!SameLine(expected, WorldAxis(current, axis)))
+                    throw new IOException($"The exact shaft axis changed while driving '{saved.Name}'.");
+            }
+        }
+        catch (Exception error) when (error is IOException or InvalidOperationException or COMException or
+            OperationCanceledException or System.ComponentModel.Win32Exception)
+        {
+            receipt["verified"] = false;
+            receipt["preserveLiveForOperator"] = _turnStarted;
+            receipt["failedStage"] = stage;
+            receipt["error"] = error.Message;
+            if (_turnStarted)
+                Persist();
+        }
+        finally
+        {
+            journal?.Dispose();
+        }
+        var summary = (JsonObject)receipt.DeepClone();
+        summary.Remove("stages");
+        return summary;
+
+        void RequireActive()
+        {
+            RequireHold(holding, cancel);
+            RequireFiles();
+            foreach (var backup in backups.Values)
+                if (backup.ReadCurrentState() != backup.State)
+                    throw new IOException("An independently pinned turn backup changed.");
+            RequireInventory(app, Loaded());
+            if (_ui.Active(app) != parent.Live!.Document)
+                throw new IOException("Scratch authority escaped: The exact populated scratch parent is no longer active.");
+            RequireHold(holding, cancel);
+        }
+
+        void Observe(string boundary, bool requireCleanParts = true)
+        {
+            var rows = new JsonObject();
+            if (stages[boundary] is not JsonObject row)
+                stages[boundary] = row = new JsonObject();
+            row["parts"] = rows;
+            try
+            {
+                _ = ReadProtectedParts(app, boundary, rows, _populatedParts, RequireActive, cancel,
+                    preparing: true, verifyHealth: requireCleanParts, includeExact: true,
+                    recordRange: (path, range) => Log("range", new { boundary, path, document = rows[path]!["document"],
+                        configuration = rows[path]!["configuration"], range }),
+                    recordPart: (path, part) => Log("part", new { boundary, path, part }));
+            }
+            catch (Exception error) when (error is IOException or InvalidOperationException or COMException or OperationCanceledException)
+            {
+                Log("partBoundaryFailed", new { boundary, error = error.Message });
+                throw;
+            }
+            finally
+            {
+                if (HasObservedRawDrift(rows))
+                    receipt["observedRawRangeDrift"] = true;
+                Log("partBoundary", new { boundary, rows });
+            }
+        }
+
+        void Native(string boundary, Action mutate, bool requireCleanParts = true)
+        {
+            stage = boundary;
+            Observe(boundary + "Before", requireCleanParts);
+            stages[boundary] = new JsonObject { ["nativeState"] = "pending" };
+            Log("mutationPending", new { boundary });
+            RequireActive();
+            try
+            {
+                mutate();
+                stages[boundary]!["nativeState"] = "returned";
+                Log("mutationReturned", new { boundary });
+            }
+            catch (Exception error) when (error is IOException or InvalidOperationException or COMException)
+            {
+                stages[boundary]!["nativeState"] = "failed";
+                stages[boundary]!["nativeError"] = error.Message;
+                Log("mutationFailed", new { boundary, error = error.Message });
+                throw;
+            }
+            finally { Observe(boundary, requireCleanParts); }
+        }
+
+        void RecordGraph(string boundary, AgentAssemblySnapshot graph)
+        {
+            stages[boundary]!["assembly"] = JsonSerializer.SerializeToNode(graph, JsonSerializerOptions.Web);
+            Log("assembly", new { boundary, graph });
+        }
+
+        void Persist()
+        {
+            var header = (JsonObject)receipt.DeepClone();
+            header.Remove("stages");
+            Log("status", header);
+        }
+
+        void Log<T>(string kind, T data)
+        {
+            output.RequireCurrent();
+            var stream = journal ?? throw new IOException("The append-only receipt is unavailable.");
+            stream.Write(JsonSerializer.SerializeToUtf8Bytes(new { kind, data }, JsonSerializerOptions.Web));
+            stream.WriteByte((byte)'\n');
+            stream.Flush(flushToDisk: true);
+        }
+    }
+
+    private sealed record TurnPlane(Feature Context, RefPlane Specific, string Portable, TurnVector Normal);
+    private sealed record TurnLine(TurnVector Origin, TurnVector Direction);
+    private sealed record TurnAxis(TurnVector Origin, TurnVector Direction, string Feature, string Specific);
+
+    private readonly record struct TurnVector(double X, double Y, double Z)
+    {
+        public double Length => Math.Sqrt(Dot(this, this));
+        public TurnVector Unit() => double.IsFinite(Length) && Length > 1e-12 ? this * (1 / Length) :
+            throw new IOException("A native datum direction is non-finite or degenerate.");
+        public static TurnVector operator +(TurnVector a, TurnVector b) => new(a.X + b.X, a.Y + b.Y, a.Z + b.Z);
+        public static TurnVector operator -(TurnVector a, TurnVector b) => new(a.X - b.X, a.Y - b.Y, a.Z - b.Z);
+        public static TurnVector operator *(TurnVector a, double b) => new(a.X * b, a.Y * b, a.Z * b);
+    }
+
+    private static double Dot(TurnVector a, TurnVector b) => a.X * b.X + a.Y * b.Y + a.Z * b.Z;
+    private static TurnVector Cross(TurnVector a, TurnVector b) =>
+        new(a.Y * b.Z - a.Z * b.Y, a.Z * b.X - a.X * b.Z, a.X * b.Y - a.Y * b.X);
+    private static TurnVector Vector(double[] frame, int index) => new(frame[index], frame[index + 1], frame[index + 2]);
+    private static TurnVector TransformDirection(double[] frame, TurnVector local) =>
+        Vector(frame, 0) * local.X + Vector(frame, 3) * local.Y + Vector(frame, 6) * local.Z;
+    private static double[] Frame(AssemblyOccurrence item) =>
+        item.Transform ?? throw new IOException($"Occurrence '{item.Name}' has no measured transform.");
+    private static TurnLine WorldAxis(AssemblyOccurrence item, TurnAxis axis) =>
+        new(TransformDirection(Frame(item), axis.Origin) + Vector(Frame(item), 9),
+            TransformDirection(Frame(item), axis.Direction).Unit());
+    private static bool SameLine(TurnLine a, TurnLine b) =>
+        Near(Dot(a.Direction, b.Direction), 1) && Cross(a.Origin - b.Origin, b.Direction).Length <= TurnTolerance;
+    private static bool Near(double actual, double expected) => Math.Abs(actual - expected) <= TurnTolerance;
+    private static AssemblyOccurrence Gear(AgentAssemblySnapshot snapshot, string leaf) =>
+        snapshot.Components.Single(item => Paths.Equals(Path.GetFileName(item.Path), leaf));
+    private static double SignedTurn(AssemblyOccurrence original, AgentAssemblySnapshot actual, TurnVector axis)
+    {
+        var start = Vector(Frame(original), 0);
+        var end = Vector(Frame(actual.Components.Single(item => item.Name == original.Name)), 0);
+        return Math.Atan2(Dot(axis, Cross(start, end)), Dot(start, end));
+    }
+
+    private static AssemblyOccurrence Rotated(AssemblyOccurrence original, double radians)
+    {
+        var expected = Frame(original).ToArray();
+        var cosine = Math.Cos(radians);
+        var sine = Math.Sin(radians);
+        for (int i = 0; i < 9; i += 3)
+        {
+            (expected[i], expected[i + 1]) = (cosine * expected[i] - sine * expected[i + 1],
+                sine * expected[i] + cosine * expected[i + 1]);
+        }
+        return original with { Transform = expected };
+    }
+}
+#endif

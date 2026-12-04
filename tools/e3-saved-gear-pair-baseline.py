@@ -43,9 +43,14 @@ def main():
     parser.add_argument("--ticks", type=int, required=True)
     parser.add_argument("--revision", choices=("32.5.0", "34.0.0"), required=True)
     parser.add_argument("--evidence", type=Path, required=True)
+    parser.add_argument("--qualified-population", type=Path)
     parser.add_argument("--disposable", action="store_true", required=True)
     args = parser.parse_args()
-    if args.instance.startswith("e3populatedasm"):
+    if args.instance.startswith("e3seededturn"):
+        require(args.qualified_population == args.evidence.with_name("qualified-population.json"),
+                "The turn runner requires its sealed prior populated evidence.")
+        scope = "Debug-only native seeded 20/60 turn diagnostic"
+    elif args.instance.startswith("e3populatedasm"):
         scope = "saved populated assembly with resolved 20/60 parts and five mates"
     elif args.instance.startswith("e3seededassembly"):
         scope = "saved empty assembly and declared 20/60 inputs"
@@ -319,7 +324,7 @@ def seeded_continuity_changes(before, current):
 
 
 def qualify(args, report):
-    seeded = re.fullmatch(r"e3(?:seededassembly|populatedasm)[a-f0-9]{14}", args.instance) is not None
+    seeded = re.fullmatch(r"e3(?:seededassembly|populatedasm|seededturn)[a-f0-9]{14}", args.instance) is not None
     require(seeded or re.fullmatch(r"e3savedpair[a-f0-9]{14}", args.instance), "Use a dedicated fixture instance.")
     private = Path(r"C:\SwAgentSpikes") / args.instance
     require(args.app == private / "bin" and args.app.resolve(strict=True) == args.app,
@@ -428,7 +433,7 @@ def qualify(args, report):
         initial = report["inventoryBefore"] = tool("sw_query", code="OpenDocuments().ToArray()")
         require(initial.get("ok") and initial.get("value") == [], "The private generation must start empty.")
 
-        def verify_empty_final_generation():
+        def verify_empty_final_generation(retained=None):
             final = report["inventoryAfter"] = tool("sw_query", code="OpenDocuments().ToArray()")
             end_status = report["statusAfter"] = tool("sw_status", detail="full")
             sample_generation("processProofAfter")
@@ -437,7 +442,21 @@ def qualify(args, report):
                     end_status.get("writeCapabilities", {}).get("workerGeneration") == worker_generation,
                     "The final public attachment or worker generation changed.")
             report["processProofAfterVerified"] = True
-            require(final.get("ok") is True and final.get("value") == [], final)
+            require(final.get("ok") is True and isinstance(final.get("value"), list), final)
+            if retained is None:
+                require(final["value"] == [], final)
+                return
+            parent = retained["assembly"]
+            expected = {entry["path"]: entry["live"] for entry in retained["scratch"]}
+            observed = final["value"]
+            require(len(observed) == len(expected) and {row["Path"] for row in observed} == set(expected) and
+                    all(row["Dirty"] is (row["Path"] == parent) and
+                        row["IsActive"] is (row["Path"] == parent) and
+                        row["Visible"] is expected[row["Path"]]["visible"] and
+                        row["ActiveConfiguration"] == expected[row["Path"]]["configuration"]
+                        for row in observed),
+                    "The retained live inventory differs from the exact populated family and dirty parent.")
+            report["retainedTurnInventoryVerified"] = True
 
         def verify_staged_generation(case=None):
             suffix = "" if case is None else case.capitalize()
@@ -489,10 +508,38 @@ def qualify(args, report):
 
 
 
+def verify_qualified_population(args, current):
+    with args.qualified_population.open(encoding="utf-8-sig") as evidence:
+        prior = json.load(evidence)
+    prior_job = prior["preparePopulatedSeededAssembly"]
+    prior_population = prior_job["value"]
+    require(prior["passed"] is True and prior_job["ok"] is True and prior_population["verified"] is True and
+            prior["revision"] == current["revision"] == args.revision, "The prior native population did not qualify.")
+
+    def geometry(preparation):
+        population = preparation["population"]
+        require(population["cleanReopenVerified"] is True, "The population did not verify after a clean native reopen.")
+        occurrences = sorted((Path(row["path"]).name, row["configuration"], row["suppression"],
+                              row["fixed"], row["transform"]) for row in population["occurrences"])
+        mates = sorted((row["name"], row["nativeType"], row["definition"], row["dimensions"],
+                        sorted((endpoint["component"], endpoint["type"]) for endpoint in row["endpoints"]))
+                       for row in population["mates"])
+        parts = sorted((Path(path).name, part["configuration"], part["exactContentSha256"], part["rawRanges"])
+                       for path, part in population["partMeasurements"]["beforePublicEdit"].items())
+        sources = sorted((source["path"], source["state"]["sha256"], source["state"]["length"])
+                         for source in preparation["originals"])
+        return occurrences, mates, parts, sources
+
+    require(geometry(prior_population) == geometry(current),
+            "Prior native population and current scratch differ in source data, exact gear geometry, transforms or mates.")
+
+
 def qualify_seeded(args, report, tool, fixture, verify_staged_generation, verify_empty_final_generation):
-    populated = args.instance.startswith("e3populatedasm")
+    turn = args.instance.startswith("e3seededturn")
+    populated = turn or args.instance.startswith("e3populatedasm")
     prepared = None
     primary_failed = False
+    turn_attempted = False
     try:
         prepared = fixture("preparePopulatedSeededAssembly" if populated else "prepareSeededAssembly")
         require(prepared.get("verified") is True, prepared)
@@ -514,6 +561,24 @@ def qualify_seeded(args, report, tool, fixture, verify_staged_generation, verify
                         for mode in ("stored", "searched")) and
                     set(sources) == set(protected) and sources[layout].get("verified") is True and
                     any(sources[gear].get("verified") is False for gear in (pinion, wheel)), prepared)
+            if turn:
+                verify_qualified_population(args, prepared)
+                verify_staged_generation("turn")
+                turn_attempted = True
+                measurement = fixture("measurePopulatedSeededTurn")
+                require(measurement.get("verified") is True and
+                        measurement.get("turnAndRestorationVerified") is True and
+                        measurement.get("diskVerified") is True, measurement)
+                if measurement.get("preserveLiveForOperator") is True:
+                    require(measurement.get("parentDirty") is True and
+                            measurement.get("observedRawRangeDrift") is not True, measurement)
+                    verify_empty_final_generation(retained=prepared)
+                    report["turnDisposition"] = "verified-motion-and-restoration-retained-dirty-parent"
+                else:
+                    require(measurement.get("parentDirty") is False, measurement)
+                    report["turnDisposition"] = "verified-motion-and-restoration-clean-parent"
+                turn_attempted = False
+                return True
             report["strictProtectedSourceRefusals"] = [path for path in protected if sources[path].get("verified") is False]
             targets_by_case = (("populated", [assembly]),)
             purpose = "Reproduce strict protection of resolved saved gear inputs on a populated assembly"
@@ -541,12 +606,14 @@ def qualify_seeded(args, report, tool, fixture, verify_staged_generation, verify
         primary_failed = True
         raise
     finally:
+        if turn_attempted:
+            report["preserveLiveForOperator"] = True
         if not report.get("preserveLiveForOperator"):
             cleanup_error = None
             try:
                 closed = fixture("closeSeededAssembly")
                 if prepared is not None and prepared.get("verified") is True:
-                    if populated:
+                    if populated and not turn:
                         require(closed.get("postPublicPartMeasurements") ==
                                 prepared["population"]["partMeasurements"]["beforePublicEdit"], closed)
                     require(closed.get("closed") is True and closed.get("scratchWriteObservationVerified") is True and

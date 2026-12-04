@@ -56,10 +56,12 @@ internal sealed partial class SeededAssemblyFixture : IDisposable
 
     internal static Authority RequireAuthority(ISldWorks app, string instance, JsonElement args)
     {
-        var populated = Regex.IsMatch(instance, @"\Ae3populatedasm[a-f0-9]{14}\z");
+        var turn = Regex.IsMatch(instance, @"\Ae3seededturn[a-f0-9]{14}\z");
+        var populated = turn || Regex.IsMatch(instance, @"\Ae3populatedasm[a-f0-9]{14}\z");
         var action = args.GetProperty("action").GetString();
         if (!(populated || Regex.IsMatch(instance, @"\Ae3seededassembly[a-f0-9]{14}\z")) ||
-            (action is not (CloseAction or ObserveFrameAction) && action != (populated ? PreparePopulatedAction : PrepareAction)) ||
+            (action is not (CloseAction or ObserveFrameAction) && action != (populated ? PreparePopulatedAction : PrepareAction) &&
+                !(turn && action == TurnAction)) ||
             args.EnumerateObject().Count() != 4 ||
             !Guid.TryParseExact(args.GetProperty("lease").GetString(), "N", out var lease) || lease == Guid.Empty)
             throw new IOException("The seeded assembly action requires its matching dedicated fixture instance.");
@@ -78,6 +80,7 @@ internal sealed partial class SeededAssemblyFixture : IDisposable
         return action switch
         {
             PrepareAction or PreparePopulatedAction => Prepare(app, authority, action == PreparePopulatedAction, holding, cancel),
+            TurnAction => Turn(app, authority, holding, cancel),
             CloseAction => Close(app, authority, holding, cancel),
             ObserveFrameAction => ObserveFrame(app, authority, holding, cancel),
             _ => throw new IOException("Unknown seeded assembly fixture action."),
@@ -296,6 +299,8 @@ internal sealed partial class SeededAssemblyFixture : IDisposable
             return new JsonObject { ["disposition"] = "not-staged" };
         if (fixture._authority != authority)
             throw new IOException("The seeded fixture belongs to a different private generation or runner.");
+        if (fixture._turnStarted && !fixture._turnVerified)
+            return new JsonObject { ["verified"] = false, ["preserveLiveForOperator"] = true };
         try
         {
             var receipt = fixture.Report();
@@ -347,6 +352,7 @@ internal sealed partial class SeededAssemblyFixture : IDisposable
             receipt["closed"] = true;
             receipt["scratchWriteObservationVerified"] = true;
             fixture.RequireFiles();
+            fixture._turnStarted = false;
             return receipt;
         }
         finally { Release(authority); }
@@ -357,7 +363,7 @@ internal sealed partial class SeededAssemblyFixture : IDisposable
 
     internal static void Release(Authority authority)
     {
-        if (_prepared is not { } fixture || fixture._authority != authority)
+        if (_prepared is not { } fixture || fixture._authority != authority || fixture._turnStarted)
             return;
         _prepared = null;
         fixture.Dispose();
@@ -430,6 +436,8 @@ internal sealed partial class SeededAssemblyFixture : IDisposable
     {
         _observer?.Dispose();
         _publishedObserver?.Dispose();
+        for (var index = _turnBackupPins.Count - 1; index >= 0; index--)
+            _turnBackupPins[index].Dispose();
         _ui.Dispose();
         foreach (var copy in _copies)
             copy.Pin.Dispose();
