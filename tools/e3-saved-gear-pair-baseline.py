@@ -49,7 +49,9 @@ def main():
     parser.add_argument("--qualified-population", type=Path)
     parser.add_argument("--disposable", action="store_true", required=True)
     args = parser.parse_args()
-    if args.instance.startswith("e3seededturn"):
+    is_turn = re.fullmatch(r"e3seededturn[a-f0-9]{14}", args.instance) is not None
+    require(is_turn or args.qualified_population is None, "Qualified population evidence is accepted only in the seeded turn cohort.")
+    if is_turn:
         require(args.qualified_population == args.evidence.with_name("qualified-population.json"),
                 "The turn runner requires its sealed prior populated evidence.")
         scope = "Debug-only native seeded 20/60 turn diagnostic"
@@ -380,13 +382,18 @@ def qualify(args, report):
         lease = uuid4().hex if seeded else None
         expected = seeded_expectations(args, bridge_pid, shim_pids[0], started) if seeded else None
 
-        def fixture(action, record_as=None):
+        turn_mode = re.fullmatch(r"e3seededturn[a-f0-9]{14}", args.instance) is not None
+
+        def fixture(action, record_as=None, *, turn_seconds=None):
             args_for_job = dict(action=action, pid=args.pid, started=started)
             if lease is not None:
                 args_for_job["lease"] = lease
-            compute_seconds = fixture_compute_seconds(action)
+            compute_seconds = fixture_compute_seconds(action, turn=turn_mode, turn_seconds=turn_seconds)
+            reply_grace = 20
+            if turn_mode and action in ("measurePopulatedSeededTurn", "observeSeededAssemblyFrame"):
+                reply_grace += TURN_EVIDENCE["TURN_OBSERVER_GRACE_SECONDS"]
             result = normalize(tool("test_job", what="phaseEFixture", timeoutSeconds=compute_seconds,
-                                    deadline=monotonic() + compute_seconds + 20, args=args_for_job), root)
+                                    deadline=monotonic() + compute_seconds + reply_grace, args=args_for_job), root)
             report[record_as or action] = result
             require(result.get("ok") is True and result.get("queueReceipt", {}).get("jobId") and
                     isinstance(result.get("value"), dict), result)
@@ -534,9 +541,17 @@ def verify_qualified_population(args, current):
             "The prior populated cohort did not prove strict refusal and native closure.")
     verify_refusal(lambda name, **args: durable, {}, refused)
     TURN_EVIDENCE["compare_population"](prior_population, current)
+    return prior.get("populationProgress")
 
 
-def fixture_compute_seconds(action):
+def fixture_compute_seconds(action, *, turn=False, turn_seconds=None):
+    if turn:
+        if action == "measurePopulatedSeededTurn":
+            require(type(turn_seconds) is int and 120 <= turn_seconds <= TURN_EVIDENCE["TURN_MAX_SECONDS"],
+                    "The turn job requires a bounded qualified timing plan.")
+            return turn_seconds
+        if action == "observeSeededAssemblyFrame":
+            return TURN_EVIDENCE["TURN_FRAME_SECONDS"]
     # The earlier U2 population and measurement jobs each allowed 120 seconds.
     # This single held job also opens four copies, measures around the native
     # boundaries, and saves, closes and reopens the parent.
@@ -545,6 +560,8 @@ def fixture_compute_seconds(action):
 
 def record_population_progress(path, report, prepared, instance, cad_pid, cad_ticks):
     summary = report["populationProgress"] = {"path": str(path), "records": 0}
+    starts = {}
+    durations = {}
     try:
         require(path.resolve(strict=True) == path, "The population progress journal is redirected.")
         with path.open("rb") as stream:
@@ -561,6 +578,18 @@ def record_population_progress(path, report, prepared, instance, cad_pid, cad_ti
                                               "workerStartTicks": proof["worker"]["startTicks"]},
                             "The population progress journal does not belong to the exact private worker and CAD.")
                 summary["records"] += 1
+                stage = row["stage"]
+                elapsed = row["elapsedMs"]
+                previous = summary.get("lastRecord", {}).get("elapsedMs", 0)
+                require(type(elapsed) is int and elapsed >= previous, "Non-monotonic population progress timing.")
+                if stage.startswith("measureProtectedParts/") and stage.count("/") == 1:
+                    if row["state"] == "started":
+                        require(stage not in starts and stage.split("/", 1)[1] not in durations,
+                                "Duplicate protected boundary start.")
+                        starts[stage] = elapsed
+                    elif row["state"] == "returned":
+                        require(stage in starts, "Protected boundary returned without a start.")
+                        durations[stage.split("/", 1)[1]] = elapsed - starts.pop(stage)
                 summary["lastRecord"] = {"stage": row["stage"], "state": row["state"], "elapsedMs": row["elapsedMs"]}
                 if row["state"] == "rawRange" and row["detail"].get("rawRangeDrift") is True:
                     report["rawRangeDriftObserved"] = True
@@ -569,6 +598,9 @@ def record_population_progress(path, report, prepared, instance, cad_pid, cad_ti
         if prepared is not None and prepared.get("verified") is True:
             require(not summary.get("partialTail") and summary["lastRecord"]["stage"] == POPULATED_PREPARE and
                     summary["lastRecord"]["state"] == "returned", "The successful population journal is incomplete.")
+            require(not starts and tuple(durations) == TURN_EVIDENCE["POPULATION_BOUNDARIES"],
+                    "The successful population journal omitted an expected protected boundary pair; rerun population.")
+            summary["protectedBoundaryMs"] = durations
     except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
         summary["error"] = str(error)
         if prepared is not None and prepared.get("verified") is True:
@@ -625,11 +657,18 @@ def qualify_seeded(args, report, tool, fixture, verify_staged_generation, verify
                     set(sources) == set(protected) and sources[layout].get("verified") is True and
                     any(sources[gear].get("verified") is False for gear in (pinion, wheel)), prepared)
             if turn:
-                verify_qualified_population(args, prepared)
+                prior_progress = verify_qualified_population(args, prepared)
+                try:
+                    budget = report["turnBudget"] = TURN_EVIDENCE["plan_turn_budget"](
+                        prior_progress, report.get("populationProgress"))
+                except ValueError:
+                    report["turnTimingAdmission"] = "refused-before-dispatch"
+                    raise
+                report["turnTimingAdmission"] = "admitted-for-worker-reserve-check"
                 qualification = sha256(args.qualified_population.read_bytes()).hexdigest().upper()
                 verify_staged_generation("turn")
                 turn_attempted = True
-                measurement = fixture("measurePopulatedSeededTurn")
+                measurement = fixture("measurePopulatedSeededTurn", turn_seconds=budget["turnSeconds"])
                 require(measurement.get("verified") is True and
                         measurement.get("turnAndRestorationVerified") is True and
                         measurement.get("diskVerified") is True, measurement)

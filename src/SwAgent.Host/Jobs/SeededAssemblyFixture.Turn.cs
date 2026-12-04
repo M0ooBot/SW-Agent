@@ -1,4 +1,5 @@
 #if DEBUG
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -13,20 +14,23 @@ namespace SwAgent.Host.Jobs;
 internal sealed partial class SeededAssemblyFixture
 {
     internal const string TurnAction = "measurePopulatedSeededTurn";
+    internal const int MaxTurnComputeMs = 900_000;
+    private const int TurnObservationCount = 24;
     private const double TurnTolerance = 1e-7;
     private const string TurnReceipt = "seeded-turn.ndjson";
     private bool _turnStarted;
     private bool _turnVerified;
     private readonly List<IDisposable> _turnBackupPins = [];
 
-    private static JsonObject Turn(ISldWorks app, Authority authority, Func<bool> holding, CancellationToken cancel)
+    private static JsonObject Turn(ISldWorks app, Authority authority, Func<bool> holding,
+        Func<TimeSpan> remaining, CancellationToken cancel)
     {
         if (_prepared is not { } fixture || fixture._authority != authority ||
             fixture._populatedParts is null || fixture._population?["cleanReopenVerified"]?.GetValue<bool>() != true ||
             fixture._turnStarted)
             throw new IOException("The diagnostic requires the exact clean populated cohort and is single-use.");
         var qualification = fixture.RequirePriorPopulation();
-        return fixture.MeasureTurn(app, qualification, holding, cancel);
+        return fixture.MeasureTurn(app, qualification, holding, remaining, cancel);
     }
 
     private string RequirePriorPopulation()
@@ -84,7 +88,8 @@ internal sealed partial class SeededAssemblyFixture
         }
     }
 
-    private JsonObject MeasureTurn(ISldWorks app, string qualification, Func<bool> holding, CancellationToken cancel)
+    private JsonObject MeasureTurn(ISldWorks app, string qualification, Func<bool> holding,
+        Func<TimeSpan> remaining, CancellationToken cancel)
     {
         var parent = _copies[0];
         var output = _scratch!;
@@ -101,6 +106,8 @@ internal sealed partial class SeededAssemblyFixture
         string stage = "baseline";
         using var reads = new AssemblyReads();
         FileStream? journal = null;
+        var slowestObservation = TimeSpan.Zero;
+        var observedBoundaries = 0;
         var backups = new Dictionary<Copy, OutputDirectory.OutputFile>();
         try
         {
@@ -202,6 +209,7 @@ internal sealed partial class SeededAssemblyFixture
                     !MatchesSelection(1, fixedCurrent) || !MatchesSelection(2, movingCurrent))
                     throw new IOException("The exact temporary drive plane selections could not be verified.");
                 RequireActive();
+                RequireMutationTime();
                 var mate = reads.Keep(assembly.AddMate5((int)swMateType_e.swMateANGLE,
                     (int)swMateAlign_e.swMateAlignCLOSEST, false, 0, 0, 0, 1, 1,
                     initialAngle, initialAngle, initialAngle, false, false, 0, out var status));
@@ -246,6 +254,7 @@ internal sealed partial class SeededAssemblyFixture
                     !AgentAssemblySnapshot.SameIdentity(extension, AgentAssemblySnapshot.Token(extension, selected), angleMate.Identity))
                     throw new IOException("The exact temporary angle mate did not bind for removal.");
                 RequireActive();
+                RequireMutationTime();
                 if (!extension.DeleteSelection2(0))
                     throw new IOException("The exact temporary angle mate could not be removed.");
             });
@@ -257,6 +266,7 @@ internal sealed partial class SeededAssemblyFixture
             // Run last so the recursive rebuild's child save-flag effect cannot be mistaken for a drive effect.
             Native("fullDepthRebuild", () =>
             {
+                RequireMutationTime();
                 if (!model.ForceRebuild3(false))
                     throw new IOException("SolidWorks did not verify the recursive fixture rebuild.");
             }, requireCleanParts: false);
@@ -307,12 +317,14 @@ internal sealed partial class SeededAssemblyFixture
                 RequireGraph(AgentAssemblySnapshot.Read(model, cancel), priorPinion, priorWheel, angleMate);
                 var dimension = ReadDrive(angleMate, priorAngle).Dimension;
                 RequireActive();
+                RequireMutationTime();
                 if (dimension.SetSystemValue3(angle, (int)swSetValueInConfiguration_e.swSetValue_InThisConfiguration, null) != 0)
                     throw new IOException("The temporary pinion angle could not be set in the exact configuration.");
             });
 
             void Rebuild(string boundary, Func<bool> rebuild) => Native(boundary, () =>
             {
+                RequireMutationTime();
                 if (!rebuild())
                     throw new IOException("SolidWorks did not verify the requested rebuild.");
             }, requireCleanParts: true);
@@ -516,6 +528,7 @@ internal sealed partial class SeededAssemblyFixture
 
         void Observe(string boundary, bool requireCleanParts = true)
         {
+            var started = Stopwatch.GetTimestamp();
             var rows = new JsonObject();
             if (stages[boundary] is not JsonObject row)
                 stages[boundary] = row = new JsonObject();
@@ -539,12 +552,23 @@ internal sealed partial class SeededAssemblyFixture
                     receipt["observedRawRangeDrift"] = true;
                 Log("partBoundary", new { boundary, rows });
             }
+            var elapsed = Stopwatch.GetElapsedTime(started);
+            if (elapsed > slowestObservation)
+                slowestObservation = elapsed;
+            observedBoundaries++;
         }
 
         void Native(string boundary, Action mutate, bool requireCleanParts = true)
         {
             stage = boundary;
             Observe(boundary + "Before", requireCleanParts);
+            var observationsLeft = TurnObservationCount - observedBoundaries;
+            var millisecondsPerObservation = Math.Max(1000, 1.5 * slowestObservation.TotalMilliseconds);
+            var minimumRemaining = TimeSpan.FromMilliseconds(observationsLeft * millisecondsPerObservation + 15_000);
+            var holdBudget = remaining();
+            Log("timingReserve", new { boundary, observationsLeft, remainingMs = holdBudget.TotalMilliseconds,
+                minimumMs = minimumRemaining.TotalMilliseconds, slowestObservationMs = slowestObservation.TotalMilliseconds });
+            RequireMutationTime();
             stages[boundary] = new JsonObject { ["nativeState"] = "pending" };
             Log("mutationPending", new { boundary });
             RequireActive();
@@ -562,6 +586,20 @@ internal sealed partial class SeededAssemblyFixture
                 throw;
             }
             finally { Observe(boundary, requireCleanParts); }
+        }
+
+        void RequireMutationTime()
+        {
+            RequireHold(holding, cancel);
+            var minimumMs = (TurnObservationCount - observedBoundaries) *
+                Math.Max(1000, 1.5 * slowestObservation.TotalMilliseconds) + 15_000;
+            if (remaining().TotalMilliseconds < minimumMs)
+            {
+                receipt["turnTimingAdmission"] = observedBoundaries == 2 ? "refused-before-first-native-mutation" :
+                    "stopped-before-next-native-mutation";
+                throw new IOException("The remaining verified input-hold window cannot cover protected observation and restoration.");
+            }
+            RequireHold(holding, cancel);
         }
 
         void RecordGraph(string boundary, AgentAssemblySnapshot graph)

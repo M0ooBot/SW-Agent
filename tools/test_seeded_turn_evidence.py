@@ -58,8 +58,11 @@ def fixture(parent_dirty):
         event("partBoundary", {"boundary": boundary, "rows": readings})
     observe("baseline")
     event("assembly", {"boundary": "baseline", "graph": snapshot})
-    for boundary in VERIFY["MUTATIONS"]:
+    for index, boundary in enumerate(VERIFY["MUTATIONS"]):
         observe(boundary + "Before")
+        event("timingReserve", {"boundary": boundary, "observationsLeft": 22 - 2 * index,
+                                "remainingMs": 60000, "minimumMs": (22 - 2 * index) * 1000 + 15000,
+                                "slowestObservationMs": 400})
         event("mutationPending", {"boundary": boundary})
         if boundary in {"setTurnAngle", "setOriginalAngle", "deleteTemporaryDrive"}:
             event("drive", {"boundary": boundary, "identity": "drive", "dimension": "D1@Angle",
@@ -104,6 +107,55 @@ class TurnEvidenceTests(unittest.TestCase):
                 rows, settings = fixture(dirty)
                 self.assertEqual(self.verify(rows, settings)["disposition"],
                                  "restored-dirty-parent" if dirty else "restored-clean-parent")
+
+    def timings(self, values, elapsed=90_000):
+        return {"lastRecord": {"elapsedMs": elapsed, "stage": VERIFY["POPULATION_PREPARE"], "state": "returned"},
+                "protectedBoundaryMs": dict(zip(VERIFY["POPULATION_BOUNDARIES"], values))}
+
+    def test_budget_uses_slowest_protected_boundary_without_changing_other_modes(self):
+        plan = VERIFY["plan_turn_budget"](
+            self.timings([3000] * 8), self.timings([5000] * 8))
+        self.assertEqual(plan["turnSeconds"], 240)
+        self.assertEqual(plan["protectedBoundaries"], 24)
+        self.assertGreater(plan["wholeCohortSeconds"], plan["turnSeconds"] + VERIFY["POPULATE_SECONDS"])
+        with self.assertRaisesRegex(ValueError, "no protected-read timing"):
+            VERIFY["plan_turn_budget"](None, {})
+        runner = runpy.run_path(str(Path(__file__).with_name("e3-saved-gear-pair-baseline.py")))
+        compute = runner["fixture_compute_seconds"]
+        self.assertEqual(compute("preparePopulatedSeededAssembly"), 300)
+        self.assertEqual(compute("observeSeededAssemblyFrame"), 90)
+        self.assertEqual(compute("observeSeededAssemblyFrame", turn=True), 30)
+        self.assertEqual(compute("measurePopulatedSeededTurn", turn=True, turn_seconds=240), 240)
+
+    def test_budget_declines_bad_or_over_cap_timing(self):
+        bad_summaries = [
+            self.timings([True] * 8), self.timings([1, 2]), self.timings([30_000] * 8, 250_000),
+            self.timings([1000] * 8) | {"partialTail": True},
+            self.timings([1000] * 8) | {"lastRecord": {"elapsedMs": 90000, "state": "started"}},
+        ]
+        for summary in bad_summaries:
+            with self.subTest(summary=summary), self.assertRaisesRegex(ValueError, "malformed|bounded"):
+                VERIFY["plan_turn_budget"](summary)
+
+    def test_journal_refuses_insufficient_remaining_hold(self):
+        rows, settings = fixture(False)
+        first = next(row for row in rows if row["kind"] == "timingReserve")
+        for field, value in (("remainingMs", 1), ("minimumMs", float("inf")), ("slowestObservationMs", True),
+                             ("observationsLeft", 1), ("minimumMs", 1000)):
+            with self.subTest(field=field, value=value), self.assertRaisesRegex(ValueError, "observation time"):
+                original = first["data"][field]
+                first["data"][field] = value
+                try:
+                    self.verify(rows, settings)
+                finally:
+                    first["data"][field] = original
+        for invalid in ([row for row in rows if row is not first], [first if i == 0 else row for i, row in enumerate(rows)]):
+            with self.assertRaises(ValueError):
+                self.verify(invalid, settings)
+        duplicate = rows.copy()
+        duplicate.insert(rows.index(first), first)
+        with self.assertRaises(ValueError):
+            self.verify(duplicate, settings)
 
     def test_wrong_generation_or_qualification(self):
         rows, settings = fixture(False)

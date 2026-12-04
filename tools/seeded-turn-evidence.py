@@ -11,6 +11,52 @@ MUTATIONS = (
     "setTurnAngle", "solveTurnAngle", "setOriginalAngle", "solveOriginalAngle",
     "deleteTemporaryDrive", "solveAfterRemoval", "fullDepthRebuild",
 )
+DEBUG_TEST_JOB_CEILING_SECONDS = 3600
+POPULATE_SECONDS = 300
+TURN_MAX_SECONDS = 3 * POPULATE_SECONDS
+TURN_FRAME_SECONDS = 30
+TURN_CLOSE_SECONDS = 90
+FIXTURE_REPLY_SECONDS = 20
+TURN_OBSERVER_GRACE_SECONDS = 10
+# A turn runs in a new cohort; the preceding strict edit is already sealed in its own launcher receipt.
+TURN_COHORT_SECONDS = (POPULATE_SECONDS + FIXTURE_REPLY_SECONDS + TURN_MAX_SECONDS + FIXTURE_REPLY_SECONDS +
+                       TURN_OBSERVER_GRACE_SECONDS +
+                       4 * (TURN_FRAME_SECONDS + FIXTURE_REPLY_SECONDS + TURN_OBSERVER_GRACE_SECONDS) + TURN_CLOSE_SECONDS +
+                       FIXTURE_REPLY_SECONDS + 30 + 6 * 95)
+
+
+POPULATION_BOUNDARIES = (
+    "beforePlacement", "placed fixture occurrences", "before top-only rebuild", "after top-only rebuild",
+    "afterSave", "afterCloseBeforeReopen", "afterReopen", "beforePublicEdit",
+)
+POPULATION_PREPARE = "preparePopulatedSeededAssembly"
+
+
+def plan_turn_budget(*population_progress):
+    require(population_progress, "The qualified population has no protected-read timing receipt.")
+    samples = []
+    for progress in population_progress:
+        require(type(progress) is dict, "The qualified population has no protected-read timing receipt.")
+        timings = progress.get("protectedBoundaryMs")
+        last = progress.get("lastRecord")
+        elapsed = last.get("elapsedMs") if type(last) is dict else None
+        require(type(elapsed) is int and 0 <= elapsed <= POPULATE_SECONDS * 1000 and
+                last.get("stage") == POPULATION_PREPARE and last.get("state") == "returned" and
+                not progress.get("partialTail") and not progress.get("error") and
+                type(timings) is dict and tuple(timings) == POPULATION_BOUNDARIES and
+                all(type(ms) is int and 0 <= ms <= elapsed for ms in timings.values()) and
+                sum(timings.values()) <= elapsed,
+                "The qualified population has incomplete or malformed protected-read timings; rerun the populated cohort.")
+        samples.extend(timings.values())
+    boundaries = 2 * len(MUTATIONS) + 2
+    # Allow extra Exact evidence and native graph/mutation time over the slowest complete boundary.
+    seconds = max(120, math.ceil(max(samples) * boundaries * 1.5 / 1000) + 60)
+    require(seconds <= min(TURN_MAX_SECONDS, DEBUG_TEST_JOB_CEILING_SECONDS),
+            "The measured protected reads do not fit the bounded diagnostic turn window.")
+    return {"turnSeconds": seconds, "wholeCohortSeconds": TURN_COHORT_SECONDS,
+            "protectedBoundaries": boundaries, "maxMeasuredBoundaryMs": max(samples)}
+
+
 GRAPHS = ("baseline", *[stage for stage in MUTATIONS if not stage.startswith(("set", "delete"))])
 GEARS = {"Layout.sldprt", "P.sldprt", "W.sldprt"}
 RANGE_KEY = ("sketch", "featureId", "segmentId0", "segmentId1", "range")
@@ -112,6 +158,7 @@ def validate_journal(journal, *, instance, revision, pid, ticks, qualification, 
     ranges = {}
     final_inventory = None
     drive_records = []
+    reserves = []
     status = None
     boundary_names = {boundary for kind, boundary in expected_sequence if kind == "partBoundary"}
     for record in records[1:-1]:
@@ -159,6 +206,19 @@ def validate_journal(journal, *, instance, revision, pid, ticks, qualification, 
             final_inventory = item
         elif kind == "status":
             status = item
+        elif kind == "timingReserve":
+            require(len(observed_sequence) < len(expected_sequence) and
+                    expected_sequence[len(observed_sequence)] == ("mutationPending", item["boundary"]) and
+                    type(item["observationsLeft"]) is int and
+                    item["observationsLeft"] == (2 * len(MUTATIONS) - 2 * len(reserves)) and
+                    all(type(item[key]) in (int, float) and math.isfinite(item[key]) for key in
+                        ("remainingMs", "minimumMs", "slowestObservationMs")) and
+                    item["slowestObservationMs"] >= 0 and
+                    math.isclose(item["minimumMs"], item["observationsLeft"] *
+                                 max(1000, 1.5 * item["slowestObservationMs"]) + 15000, abs_tol=0.001) and
+                    item["minimumMs"] <= item["remainingMs"] <= 1000 * TURN_MAX_SECONDS,
+                    "The native operation did not reserve its protected observation time.")
+            reserves.append(item["boundary"])
         else:
             require(kind in {"mutationPending", "mutationReturned"}, "The receipt contains a failed or unsupported native boundary.")
     require(observed_sequence == expected_sequence and tuple(graphs) == GRAPHS,
@@ -167,6 +227,7 @@ def validate_journal(journal, *, instance, revision, pid, ticks, qualification, 
             status["turnAndRestorationVerified"] is True and status["parentDirty"] is parent_dirty and
             status["qualifiedPopulationSha256"] == qualification and not status.get("observedRawRangeDrift"),
             "The terminal journal does not attest successful disk, restoration and raw evidence.")
+    require(tuple(reserves) == MUTATIONS, "A claimed native mutation has no timing reservation.")
     baseline = graph_view(graphs["baseline"])
     require(portable_graph(baseline) == portable_graph(prepared["population"]),
             "The journal baseline does not match the attested populated native graph.")
@@ -252,6 +313,10 @@ def collect_partial(journal, *, instance, revision, pid, ticks, qualification, p
 
 if __name__ == "__main__":
     import sys
+    if len(sys.argv) == 3 and sys.argv[1] == "--plan-budget":
+        with Path(sys.argv[2]).open(encoding="utf-8-sig") as proof:
+            print(json.dumps(plan_turn_budget(json.load(proof).get("populationProgress"))))
+        sys.exit(0)
     journal, instance, revision, pid, ticks, qualification, parent = sys.argv[1:]
     print(json.dumps(collect_partial(journal, instance=instance, revision=revision, pid=int(pid),
                                     ticks=ticks, qualification=qualification, parent=parent)))

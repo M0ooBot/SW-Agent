@@ -177,6 +177,7 @@ Require (!$SeededTurn -or $ProbeOnly -or ![string]::IsNullOrWhiteSpace($Qualifie
     Supply the evidence directory from a passed native populated rehearsal with this exact candidate.'
 . "$tools\saved-pair-readiness.ps1"
 $priorPopulationHash = $null
+$turnTimingPlan = $null
 if ($SeededTurn -and !$ProbeOnly) {
     $prior = Canonical $QualifiedPopulationEvidence
     $priorLauncher = Get-Content -LiteralPath "$prior\launcher.json" -Raw | ConvertFrom-Json -AsHashtable
@@ -223,6 +224,11 @@ if ($SeededTurn -and !$ProbeOnly) {
         (Test-SeededRunnerGeneration $baselineProof['processProofAfter'] $priorLauncher $priorDesktopName $priorLauncher['inputBefore'] $priorLauncher['launcherPid']) -and
         (Test-SeededRunnerContinuity $baselineProof['processProofBefore'] $baselineProof['processProofAfter'])) '
         The prior populated runner proof does not bind the completed native launcher generation.'
+    $budgetOutput = & $python -B "$tools\seeded-turn-evidence.py" --plan-budget $priorPopulation.path
+    Require ($LASTEXITCODE -eq 0) 'The prior native timing does not fit the bounded turn diagnostic.'
+    $turnTimingPlan = $budgetOutput | ConvertFrom-Json -AsHashtable
+    Require ((Test-SavedPairJsonInteger $turnTimingPlan['wholeCohortSeconds']) -and
+        $turnTimingPlan['wholeCohortSeconds'] -gt 0) 'The bounded turn cohort timing plan is invalid.'
     $sealed += $priorPopulation
 }
 ConvertTo-Json -InputObject $sealed -Depth 4 | Set-Content -LiteralPath "$evidence\sealed-inputs.json" -Encoding UTF8
@@ -249,7 +255,7 @@ $proof = [ordered]@{
     passed=$false; instance=$instance; revision=$Revision; qualifiedPopulationSha256=$priorPopulationHash; seededTurn=$SeededTurn.IsPresent; seededAssembly=$SeededAssembly.IsPresent; populatedAssembly=$PopulatedAssembly.IsPresent; launcherPid=$PID; fileVersion=$av.version; cadImageSha256=(Hash $target)
     pythonSha256=(Hash $python); launcherSha256=(Hash $PSCommandPath); inputBefore=$inputBefore; runnerCliExit=$cliExit
     inputAfter=$null; desktop=$desktop.StartupName; cadSlotEmptyBefore=$true; cadSlotEmptyAfter=$false
-    baselineSha256=$null; turnAuthorityRevoked=$false; partialTurnJournal=$null; verifiedTurnRetained=$false; observedRawRangeDrift=$false; runnerRequestedRetention=$false; ownedProcessesGone=$false; cad=$null; bridge=$null; runner=$null; probe=$null; probeOnly=$ProbeOnly.IsPresent
+    turnTimingPlan=$turnTimingPlan; baselineSha256=$null; turnAuthorityRevoked=$false; partialTurnJournal=$null; verifiedTurnRetained=$false; observedRawRangeDrift=$false; runnerRequestedRetention=$false; ownedProcessesGone=$false; cad=$null; bridge=$null; runner=$null; probe=$null; probeOnly=$ProbeOnly.IsPresent
     bridgeArgv=$null; runnerArgv=$null; runnerExit=$null; runnerFailure=$null
     processProofBeforeVerified=$null; processProofAfterVerified=$null; runnerMayOpenNativeDocuments=$false
     failure=$null; runnerClosureVerified=$null; emptyFinalInventoryVerified=$false; cleanTeardownVerified=$false; uncertainInventory=$false; initialEmptyVerified=$false; preserveForOperator=$false; teardownErrors=@()
@@ -398,7 +404,8 @@ try {
             $script:scratchOnlyAuthority = $false
         }
         $runner = $runnerStart.process
-        $deadline = [DateTime]::UtcNow.AddMinutes(12)
+        $deadline = if ($SeededTurn) { [DateTime]::UtcNow.AddSeconds($turnTimingPlan['wholeCohortSeconds']) }
+            else { [DateTime]::UtcNow.AddMinutes(12) }
         while (!$runner.WaitForExit(500)) {
             MonitorPrivate
             Require (!$bridge.HasExited) 'The owned bridge exited during the rehearsal.'

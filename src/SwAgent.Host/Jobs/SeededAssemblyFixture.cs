@@ -74,14 +74,14 @@ internal sealed partial class SeededAssemblyFixture : IDisposable
     }
 
     internal static JsonObject Run(ISldWorks app, Authority authority, string action,
-        Func<bool> holding, CancellationToken cancel)
+        Func<bool> holding, Func<TimeSpan> remaining, CancellationToken cancel)
     {
         RequireHold(holding, cancel);
         return action switch
         {
             PrepareAction => Prepare(app, authority, holding, cancel),
             PreparePopulatedAction => PreparePopulated(app, authority, holding, cancel),
-            TurnAction => Turn(app, authority, holding, cancel),
+            TurnAction => Turn(app, authority, holding, remaining, cancel),
             CloseAction => Close(app, authority, holding, cancel),
             ObserveFrameAction => ObserveFrame(app, authority, holding, cancel),
             _ => throw new IOException("Unknown seeded assembly fixture action."),
