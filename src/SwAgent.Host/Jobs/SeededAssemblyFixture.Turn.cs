@@ -234,8 +234,11 @@ internal sealed partial class SeededAssemblyFixture
             var pinion = Gear(baseline, "P.sldprt");
             var wheel = Gear(baseline, "W.sldprt");
             var layout = Gear(baseline, "Layout.sldprt");
-            var fixedPlane = Plane(layout, "Right Plane");
-            var movingPlane = Plane(pinion, "Top Plane");
+            RecordGraph("baseline", baseline);
+            var datums = new JsonObject();
+            receipt["nativeDatums"] = datums;
+            var fixedPlane = Plane(layout, "Right Plane", 3);
+            var movingPlane = Plane(pinion, "Top Plane", 2);
             string? driveDimensionName = null;
             bool? driveFlipDimension = null;
             var pinionAxis = Axis(pinion, "Gear Axis");
@@ -247,6 +250,11 @@ internal sealed partial class SeededAssemblyFixture
             var positiveZ = Vector(Frame(layout), 6).Unit();
             var layoutAxis1 = WorldAxis(layout, layoutPinionAxis);
             var layoutAxis2 = WorldAxis(layout, layoutWheelAxis);
+            receipt["nativeAxisLines"] = JsonSerializer.SerializeToNode(new
+            {
+                initialPinionAxis, initialWheelAxis, layoutAxis1, layoutAxis2, positiveZ,
+            }, JsonSerializerOptions.Web);
+            Persist();
             if (!SameLine(initialPinionAxis, layoutAxis1) || !SameLine(initialWheelAxis, layoutAxis2) ||
                 !Near(Dot(positiveZ, new TurnVector(0, 0, 1)), 1) ||
                 !Near(Dot(layoutAxis1.Direction, positiveZ), 1) || !Near(Dot(layoutAxis2.Direction, positiveZ), 1))
@@ -266,8 +274,6 @@ internal sealed partial class SeededAssemblyFixture
             {
                 fixedNormal, movingNormal, initialPinionAxis, initialWheelAxis, layoutAxis1, layoutAxis2, positiveZ, signedAngle, targetAngle,
             }, JsonSerializerOptions.Web);
-            RecordGraph("baseline", baseline);
-
             Rebuild("ordinaryRebuild", model.EditRebuild3);
             RequireGraph(HealthyGraph("ordinaryRebuild"), 0, 0);
             Rebuild("topOnlyRebuild", () => model.ForceRebuild3(true));
@@ -280,11 +286,11 @@ internal sealed partial class SeededAssemblyFixture
                 RequireActive();
                 model.ClearSelection2(true);
                 RequireActive();
-                var fixedCurrent = RebindPlane(layout, "Right Plane", fixedPlane);
-                var movingCurrent = RebindPlane(pinion, "Top Plane", movingPlane);
-                if (!fixedCurrent.Context.Select2(false, 1) || !movingCurrent.Context.Select2(true, 1) ||
+                var fixedCurrent = RebindPlane(layout, fixedPlane);
+                var movingCurrent = RebindPlane(pinion, movingPlane);
+                if (!SelectPlane(layout, fixedCurrent, append: false) || !SelectPlane(pinion, movingCurrent, append: true) ||
                     selection.GetSelectedObjectCount2(-1) != 2 || selection.GetSelectedObjectCount2(1) != 2 ||
-                    !MatchesSelection(1, fixedCurrent) || !MatchesSelection(2, movingCurrent))
+                    !MatchesSelection(1, layout, fixedCurrent) || !MatchesSelection(2, pinion, movingCurrent))
                     throw new IOException("The exact temporary drive plane selections could not be verified.");
                 RequireActive();
                 RequireNativeMutation();
@@ -446,10 +452,10 @@ internal sealed partial class SeededAssemblyFixture
                 return feature;
             }
 
+            // The independent graph reader ties the actual mate object (Feature or RefPlane)
+            // to a unique source plane using its native reference and occurrence.
             bool OnPlane(AssemblyMateEndpoint endpoint, AssemblyOccurrence occurrence, TurnPlane plane) =>
-                endpoint.Component == occurrence.Name && endpoint.PortableEntity == plane.Portable &&
-                (AgentAssemblySnapshot.SameIdentity(extension, endpoint.Entity, AgentAssemblySnapshot.Token(extension, plane.Context)) ||
-                    AgentAssemblySnapshot.SameIdentity(extension, endpoint.Entity, AgentAssemblySnapshot.Token(extension, plane.Specific)));
+                endpoint.Component == occurrence.Name && endpoint.PortableEntity == plane.Portable;
 
             (Feature Feature, Dimension Dimension) ReadDrive(AssemblyMate expected, double angle)
             {
@@ -458,11 +464,14 @@ internal sealed partial class SeededAssemblyFixture
                 var actual = graph.Mates.Single(mate => mate.Name == expected.Name);
                 if (!AgentAssemblySnapshot.SameIdentity(extension, actual.Identity, expected.Identity) ||
                     actual.Alignment != expected.Alignment || actual.Flipped != expected.Flipped ||
+                    actual.Endpoints.Length != expected.Endpoints.Length ||
+                    !actual.Endpoints.Zip(expected.Endpoints).All(pair => pair.First.Component == pair.Second.Component &&
+                        AgentAssemblySnapshot.SameIdentity(extension, pair.First.Entity, pair.Second.Entity)) ||
                     graph.Configuration != baseline.Configuration || graph.Configurations is not [var active] ||
                     active != baseline.Configuration)
                     throw new IOException("The temporary mate identity, alignment or exact configuration changed.");
-                var fixedCurrent = RebindPlane(layout, "Right Plane", fixedPlane);
-                var movingCurrent = RebindPlane(pinion, "Top Plane", movingPlane);
+                var fixedCurrent = RebindPlane(layout, fixedPlane);
+                var movingCurrent = RebindPlane(pinion, movingPlane);
                 if (!actual.Endpoints.Any(endpoint => OnPlane(endpoint, layout, fixedCurrent)) ||
                     !actual.Endpoints.Any(endpoint => OnPlane(endpoint, pinion, movingCurrent)))
                     throw new IOException("The native drive endpoint references no longer resolve to the exact datum planes.");
@@ -488,57 +497,130 @@ internal sealed partial class SeededAssemblyFixture
                 return (feature, dimension);
             }
 
-            TurnPlane RebindPlane(AssemblyOccurrence occurrence, string name, TurnPlane expected)
+            TurnPlane RebindPlane(AssemblyOccurrence occurrence, TurnPlane expected)
             {
-                var actual = Plane(occurrence, name);
+                var actual = Plane(occurrence, expected.Name, expected.Ordinal);
                 if (actual.Portable != expected.Portable || (actual.Normal - expected.Normal).Length > TurnTolerance ||
-                    !AgentAssemblySnapshot.SameIdentity(extension, AgentAssemblySnapshot.Token(extension, actual.Context),
-                        AgentAssemblySnapshot.Token(extension, expected.Context)))
+                    !AgentAssemblySnapshot.SameIdentity(extension, actual.ContextToken, expected.ContextToken))
                     throw new IOException("A temporary drive datum plane changed identity or orientation.");
                 return actual;
             }
 
-            bool MatchesSelection(int index, TurnPlane endpoint)
+            bool SelectPlane(AssemblyOccurrence item, TurnPlane plane, bool append)
             {
-                var selectedObject = reads.Keep(selection.GetSelectedObject6(index, 1));
-                if (selectedObject is null)
+                var before = selection.GetSelectedObjectCount2(-1);
+                if (plane.Context.Select2(append, 1))
+                    return true;
+                if (selection.GetSelectedObjectCount2(-1) != before)
                     return false;
-                object reference = selectedObject is RefPlane ? endpoint.Specific : endpoint.Context;
-                return AgentAssemblySnapshot.SameIdentity(extension, AgentAssemblySnapshot.Token(extension, selectedObject), AgentAssemblySnapshot.Token(extension, reference));
+                var title = Path.GetFileNameWithoutExtension(model.GetTitle());
+                return extension.SelectByID2($"{plane.Name}@{item.Name}@{title}", "PLANE",
+                    0, 0, 0, append, 1, null, 0);
+            }
+
+            bool MatchesSelection(int index, AssemblyOccurrence item, TurnPlane endpoint)
+            {
+                var owner = reads.Keep(selection.GetSelectedObjectsComponent4(index, 1) as Component2);
+                var selectedObject = reads.Keep(selection.GetSelectedObject6(index, 1));
+                if (owner is null || !AgentAssemblySnapshot.SameIdentity(extension, item.Identity,
+                        AgentAssemblySnapshot.Token(extension, owner)) ||
+                    selection.GetSelectedObjectType3(index, 1) != (int)swSelectType_e.swSelDATUMPLANES)
+                    return false;
+                object? expected = selectedObject switch
+                {
+                    Feature feature when feature.GetTypeName2() == "RefPlane" => endpoint.Context,
+                    RefPlane => reads.Keep(owner.GetCorresponding(endpoint.SourcePlane)),
+                    _ => null,
+                };
+                return expected is not null && selectedObject is not null &&
+                    (ReferenceEquals(selectedObject, expected) || AgentAssemblySnapshot.SameIdentity(extension,
+                        AgentAssemblySnapshot.Token(extension, selectedObject), AgentAssemblySnapshot.Token(extension, expected)));
             }
 
             Component2 Resolve(AssemblyOccurrence item) =>
                 AgentAssemblySnapshot.ResolveOccurrence(assembly, extension, item.Identity, reads)
                 ?? throw new IOException($"Could not rebind '{item.Name}'.");
 
-            TurnPlane Plane(AssemblyOccurrence item, string name)
+            TurnPlane Plane(AssemblyOccurrence item, string name, int ordinal)
             {
                 var occurrence = Resolve(item);
                 var part = RequirePart(item, occurrence);
+                var source = SourceDatum(part, item, name, "RefPlane", ordinal);
+                var plane = reads.Keep(source.GetSpecificFeature2() as RefPlane)
+                    ?? throw new IOException($"Native source plane '{name}' on '{item.Name}' did not return RefPlane.");
+                if (reads.Keep(plane.Transform)?.ArrayData is not double[] { Length: 16 } frame ||
+                    frame.Any(value => !double.IsFinite(value)))
+                    throw new IOException($"Native source plane '{name}' on '{item.Name}' has no finite local frame.");
+
+                // Use the same occurrence feature API as the original gear turn driver.
+                var context = reads.Keep(occurrence.FeatureByName(source.Name));
+                if (context?.GetTypeName2() != "RefPlane" || context.Name != source.Name || context.IsSuppressed())
+                    throw new IOException($"The exact occurrence '{item.Name}' did not return a selectable RefPlane '{name}'.");
+                var contextToken = AgentAssemblySnapshot.Token(extension, context);
                 var partExtension = reads.Keep(part.Extension);
-                var feature = reads.Keep(((PartDoc)part).FeatureByName(name) as Feature);
-                if (feature?.GetTypeName2() != "RefPlane" ||
-                    reads.Keep(feature.GetSpecificFeature2() as RefPlane) is not { } plane ||
-                    reads.Keep(plane.Transform)?.ArrayData is not double[] { Length: 16 } planeFrame ||
-                    reads.Keep(occurrence.GetCorresponding(feature)) is not Feature context ||
-                    reads.Keep(occurrence.GetCorresponding(plane)) is not RefPlane specific)
-                    throw new IOException($"Could not bind native datum plane '{name}' on '{item.Name}'.");
-                return new(context, specific, "component-plane:" + AgentAssemblySnapshot.Token(partExtension, feature), Vector(planeFrame, 6).Unit());
+                var sourceToken = AgentAssemblySnapshot.Token(partExtension, source);
+                var mapped = reads.Keep(occurrence.GetCorresponding(source));
+                var mappedToken = mapped is null ? null : OptionalDatumToken(extension, mapped);
+                datums[$"{item.Name}/{name}"] = JsonSerializer.SerializeToNode(new
+                {
+                    item.Identity, item.Configuration, ordinal, sourceToken, contextToken, mappedToken, frame,
+                }, JsonSerializerOptions.Web);
+                Persist();
+                if (!ReferenceEquals(context, mapped) && (mappedToken is null ||
+                    !AgentAssemblySnapshot.SameIdentity(extension, contextToken, mappedToken)))
+                    throw new IOException($"Occurrence plane '{name}' on '{item.Name}' does not map to the exact source feature.");
+                return new(name, ordinal, context, plane, contextToken, "component-plane:" + sourceToken, Vector(frame, 6).Unit());
             }
 
             TurnAxis Axis(AssemblyOccurrence item, string name)
             {
                 var occurrence = Resolve(item);
                 var part = RequirePart(item, occurrence);
-                var feature = reads.Keep(((PartDoc)part).FeatureByName(name) as Feature);
-                if (feature?.GetTypeName2() != "RefAxis" ||
-                    reads.Keep(feature.GetSpecificFeature2() as RefAxis) is not { } axis ||
-                    axis.GetRefAxisParams() is not double[] { Length: 6 } coordinates ||
-                    reads.Keep(occurrence.GetCorresponding(feature)) is not Feature context ||
-                    reads.Keep(occurrence.GetCorresponding(axis)) is not RefAxis specific)
-                    throw new IOException($"Could not bind native datum axis '{name}' on '{item.Name}'.");
+                var feature = SourceDatum(part, item, name, "RefAxis");
+                var axis = reads.Keep(feature.GetSpecificFeature2() as RefAxis)
+                    ?? throw new IOException($"Native source axis '{name}' on '{item.Name}' did not return RefAxis.");
+                var partExtension = reads.Keep(part.Extension);
+                var featureToken = AgentAssemblySnapshot.Token(partExtension, feature);
+                var axisToken = OptionalDatumToken(partExtension, axis);
+                var coordinates = axis.GetRefAxisParams() as double[];
+                datums[$"{item.Name}/{name}"] = JsonSerializer.SerializeToNode(new
+                {
+                    item.Identity, item.Configuration, featureToken, axisToken, coordinateBits = coordinates?.Select(value =>
+                        BitConverter.DoubleToInt64Bits(value).ToString("X16", System.Globalization.CultureInfo.InvariantCulture)),
+                }, JsonSerializerOptions.Web);
+                Persist();
+                if (coordinates is not { Length: 6 } || coordinates.Any(value => !double.IsFinite(value)))
+                    throw new IOException($"Native source axis '{name}' on '{item.Name}' has no finite endpoint coordinates.");
                 var origin = Vector(coordinates, 0);
-                return new(origin, (Vector(coordinates, 3) - origin).Unit(), AgentAssemblySnapshot.Token(extension, context), AgentAssemblySnapshot.Token(extension, specific));
+                return new(origin, (Vector(coordinates, 3) - origin).Unit(), featureToken, axisToken);
+            }
+
+            Feature SourceDatum(ModelDoc2 part, AssemblyOccurrence item, string name, string kind, int? ordinal = null)
+            {
+                var index = 0;
+                var foundIndex = 0;
+                var budget = 65_536;
+                Feature? found = null;
+                var node = reads.Keep(part.FirstFeature());
+                while (node is not null)
+                {
+                    cancel.ThrowIfCancellationRequested();
+                    if (--budget == 0 || node is not Feature feature)
+                        throw new IOException($"The native source feature inventory for '{item.Name}' is incomplete.");
+                    node = reads.Keep(feature.GetNextFeature());
+                    if (feature.GetTypeName2() != kind)
+                        continue;
+                    index++;
+                    if (feature.Name != name)
+                        continue;
+                    if (found is not null || feature.IsSuppressed())
+                        throw new IOException($"Native source {kind} '{name}' on '{item.Name}' is duplicate or suppressed.");
+                    found = feature;
+                    foundIndex = index;
+                }
+                if (found is null || (ordinal is not null && ordinal != foundIndex))
+                    throw new IOException($"Native source {kind} '{name}' on '{item.Name}' did not match expected ordinal {ordinal?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "(any)"} (found {foundIndex}).");
+                return found;
             }
 
             ModelDoc2 RequirePart(AssemblyOccurrence item, Component2 occurrence)
@@ -547,6 +629,8 @@ internal sealed partial class SeededAssemblyFixture
                 var part = reads.Keep(occurrence.GetModelDoc2() as ModelDoc2);
                 if (part is not PartDoc || _ui.Identify(part) != copy.Live!.Document ||
                     occurrence.ReferencedConfiguration != copy.Live.Configuration ||
+                    item.Configuration != copy.Live.Configuration ||
+                    reads.Keep(part.GetActiveConfiguration() as Configuration)?.Name != copy.Live.Configuration ||
                     part.GetConfigurationCount() != 1)
                     throw new IOException($"The exact single-configuration part could not be verified for '{item.Name}'.");
                 return part;
@@ -556,9 +640,17 @@ internal sealed partial class SeededAssemblyFixture
             {
                 if (gear.Endpoints.Length != 2 || !OnAxis(pinion, pinionAxis) || !OnAxis(wheel, wheelAxis))
                     throw new IOException("The 20:60 mate does not bind the attested native gear axes.");
-                bool OnAxis(AssemblyOccurrence occurrence, TurnAxis axis) => gear.Endpoints.Any(endpoint =>
-                    endpoint.Component == occurrence.Name && (AgentAssemblySnapshot.SameIdentity(extension, endpoint.Entity, axis.Feature) ||
-                        AgentAssemblySnapshot.SameIdentity(extension, endpoint.Entity, axis.Specific)));
+                bool OnAxis(AssemblyOccurrence occurrence, TurnAxis axis)
+                {
+                    var part = RequirePart(occurrence, Resolve(occurrence));
+                    var sourceExtension = reads.Keep(part.Extension);
+                    const string prefix = "component-entity:";
+                    return gear.Endpoints.Any(endpoint => endpoint.Component == occurrence.Name &&
+                        endpoint.PortableEntity is { } portable && portable.StartsWith(prefix, StringComparison.Ordinal) &&
+                        (AgentAssemblySnapshot.SameIdentity(sourceExtension, portable[prefix.Length..], axis.FeatureToken) ||
+                            axis.SpecificToken is { } specific &&
+                            AgentAssemblySnapshot.SameIdentity(sourceExtension, portable[prefix.Length..], specific)));
+                }
             }
 
             void CheckAxis(AssemblyOccurrence saved, TurnAxis axis, TurnLine expected)
@@ -714,9 +806,13 @@ internal sealed partial class SeededAssemblyFixture
         }
     }
 
-    private sealed record TurnPlane(Feature Context, RefPlane Specific, string Portable, TurnVector Normal);
+    private sealed record TurnPlane(string Name, int Ordinal, Feature Context, RefPlane SourcePlane, string ContextToken,
+        string Portable, TurnVector Normal);
     private sealed record TurnLine(TurnVector Origin, TurnVector Direction);
-    private sealed record TurnAxis(TurnVector Origin, TurnVector Direction, string Feature, string Specific);
+    private sealed record TurnAxis(TurnVector Origin, TurnVector Direction, string FeatureToken, string? SpecificToken);
+
+    private static string? OptionalDatumToken(ModelDocExtension extension, object datum) =>
+        extension.GetPersistReference3(datum) is byte[] { Length: > 0 } bytes ? Convert.ToBase64String(bytes) : null;
 
     private readonly record struct TurnVector(double X, double Y, double Z)
     {
