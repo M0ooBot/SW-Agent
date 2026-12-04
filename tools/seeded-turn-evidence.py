@@ -189,12 +189,17 @@ def validate_rebuild_study(journal, *, instance, revision, pid, ticks, qualifica
                 for path, row in durable_parts.items():
                     prior = expected[path]
                     digest = sha256(row["exactContent"].encode()).hexdigest()
-                    before = {raw_key(raw): raw_bits(raw) for raw in prior["rawRanges"]}
+                    expected_ranges = [(raw_key(raw), raw_bits(raw)) for raw in prior["rawRanges"]]
                     observed = [(raw_key(raw), raw_bits(raw, with_numbers=True)) for raw in row["rawRanges"]]
-                    after = dict(observed)
+                    callbacks = durable_ranges.get(path, [])
+                    require(all(len({key for key, _ in rows}) == len(rows)
+                                for rows in (expected_ranges, observed, callbacks)),
+                            "The paired raw range inventory has duplicate native identities.")
+                    before, after = dict(expected_ranges), dict(observed)
+                    # Raw callbacks follow native traversal. Completed part rows sort the same keys.
                     require(not row.get("exactReadError") and row["document"] == prior["document"] and
                             row["configuration"] == prior["configuration"] and digest == row["exactContentSha256"].lower() and
-                            len(after) == len(observed) and observed == durable_ranges.get(path, []) and
+                            after == dict(callbacks) and
                             tuple(after) == tuple(before) and row["rawRangeInventoryMatches"] is True and
                             (leaf(path) == "Layout.sldprt" or before),
                             "The paired raw range inventory or Exact record is incomplete.")

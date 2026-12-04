@@ -163,6 +163,31 @@ class TurnEvidenceTests(unittest.TestCase):
             self.assertEqual(len(result["rawDifferences"]), int(drift))
             self.assertFalse(settings["measurement"]["verified"])
 
+    def test_direct_rebuild_joins_range_callbacks_by_identity_not_native_traversal_order(self):
+        rows, settings = self.study()
+        path = "scratch/P.sldprt"
+        expected = settings["prepared"]["population"]["partMeasurements"]["beforePublicEdit"][path]
+        second = dict(expected["rawRanges"][0], segmentId0=3, segmentId1=4)
+        expected["rawRanges"].append(second)
+        for index in range(len(rows) - 1, -1, -1):
+            event = rows[index]
+            data = event["data"]
+            if event["kind"] == "range" and data["path"] == path:
+                rows.insert(index, dict(event, data=dict(data, range=second)))
+            if event["kind"] == "part" and data["path"] == path:
+                data["part"]["rawRanges"].append(second | {"start": 0, "end": 1})
+        self.assertEqual(self.verify_study(rows, settings)["disposition"], "no-change")
+        callbacks = [row for row in rows if row["kind"] == "range" and row["data"]["path"] == path]
+        with self.subTest(tamper="duplicate native identity"), self.assertRaisesRegex(ValueError, "paired raw"):
+            altered = deepcopy(rows)
+            position = rows.index(callbacks[0])
+            altered[position]["data"]["range"] = altered[position + 1]["data"]["range"]
+            self.verify_study(altered, settings)
+        with self.subTest(tamper="altered endpoint bits"), self.assertRaisesRegex(ValueError, "paired raw"):
+            altered = deepcopy(rows)
+            altered[rows.index(callbacks[0])]["data"]["range"]["endBits"] = "4000000000000000"
+            self.verify_study(altered, settings)
+
     def test_direct_rebuild_refuses_other_calls_missing_pairs_and_identity_drift(self):
         for kind, tamper in (
             ("rebuildCall", {"topOnly": True}), ("rebuildCall", {"returned": False}), ("opened", {"cadPid": 5}),
