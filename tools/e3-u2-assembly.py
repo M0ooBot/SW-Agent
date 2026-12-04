@@ -7,6 +7,7 @@ from contextlib import ExitStack
 from datetime import datetime, timezone
 from hashlib import file_digest
 import json
+import os
 from pathlib import Path
 import re
 from runpy import run_path
@@ -80,13 +81,28 @@ def normalize_measurement(payload, root):
 
 
 def qualify(args, report):
-    profile = run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-        "[Environment]::GetFolderPath('LocalApplicationData')"], capture_output=True, text=True, timeout=15, check=True)
-    root = Path(profile.stdout.strip()) / ("SwAgentData-" + args.instance)
     require(re.fullmatch(r"e3saveset[a-f0-9]{14}", args.instance), "Use the exact fixture instance.")
+    local = Path(os.environ["LOCALAPPDATA"])
+    require(local.is_absolute() and local.resolve(strict=True) == local,
+            "Use the canonical isolated LOCALAPPDATA inherited from the fixture launcher.")
+    root = local / ("SwAgentData-" + args.instance)
+    require(args.data_root.is_absolute() and args.data_root == root and root.resolve(strict=True) == root,
+            "The explicit data root must match the exact isolated fixture instance and inherited profile.")
     expected_folder = Path(r"C:\SwAgentSpikes") / (args.instance + "-output")
     require(args.fixture_root.resolve(strict=True) == expected_folder.resolve(strict=True),
             "The fixture folder must be owned by the exact acceptance instance.")
+    status_path = root / "status.json"
+    require(status_path.resolve(strict=True) == status_path, "The published bridge status is redirected.")
+    published = json.loads(status_path.read_text(encoding="utf-8-sig"))
+    bridge_pid = published.get("bridge", {}).get("pid")
+    require(type(bridge_pid) is int and bridge_pid > 0 and published.get("solidWorks", {}).get("pid") == args.pid,
+            "The isolated data root does not publish the exact ready fixture attachment.")
+    bridge_image = run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+        f"(Get-Process -Id {bridge_pid} -ErrorAction Stop).Path"], capture_output=True, text=True, timeout=15, check=True)
+    require(Path(bridge_image.stdout.strip()).resolve(strict=True) == (args.app / "SwAgent.Bridge.exe").resolve(strict=True),
+            "The isolated data root does not belong to the bridge binary in the supplied app.")
+    report["dataRoot"] = str(root)
+    report["bridgePid"] = bridge_pid
     paths = [args.fixture_root / name for name in NAMES]
     assembly = args.fixture_root / "U2Drive.sldasm"
     require(not assembly.exists(), "Use a previously absent disposable assembly destination.")
@@ -201,6 +217,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app", type=Path, required=True)
     parser.add_argument("--instance", required=True)
+    parser.add_argument("--data-root", type=Path, required=True)
     parser.add_argument("--pid", type=int, required=True)
     parser.add_argument("--ticks", type=int, required=True)
     parser.add_argument("--revision", choices=("32.5.0", "34.0.0"), required=True)

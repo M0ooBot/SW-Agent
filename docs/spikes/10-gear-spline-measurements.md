@@ -6,6 +6,10 @@ On 2026-12-04, a private SolidWorks `32.5.0` session started with zero open docu
 
 The `first-native-save-set` preflight succeeded. The act receipt reported `query_failed`, `outcome: partial`, and `requestedWriteCompleted: false`, with the message “Sketch 'Tooth Space Sketch' includes a spline segment whose live geometry cannot be verified.” Layout had been saved and verified against the reopened native file. Its receipt recorded a length of 55,868 bytes and SHA-256 `9136c34433b245d155a1d9650ba0c70e354037e5ac9ba8a6f7ebee59563e8424`. Layout was the sole native output present at inspection. The owner receipt marked Spur and Helical `not-saved`. Final inventory showed a clean saved Layout and two dirty untitled parts. All three health rows reported no sketch edit, rollback, rebuild requirement, or document problems. This reproduced [the Session A refusal](10-session-a-baseline.md) on an independent three-part fixture.
 
+## SolidWorks 2026 SP0 baseline refusal
+
+A private `34.0.0` run of the same baseline driver reproduced the failure. The armed tray approval and terminal owner receipt agreed on change `c_01M8ZQV7H4G47TNQF1ZFTJCPTS` and plan hash `cc99b77489b159b3cfba8c3ecd2600bcdc8abfd71c6044151aaabcf6f0b70d05`. Preflight succeeded. Act failed with the same `query_failed` verification message for `Tooth Space Sketch`, `outcome: partial`, and `requestedWriteCompleted: false`. Layout was saved, verified against the reopened native file, and the sole native output present (58,243 bytes, receipt SHA-256 `16b13f1ca4b0a28b0eefd693e9ca5e82c279771d4ce8091c4785e8e5182d2908`). The owner receipt marked Spur and Helical `not-saved`. The final inventory and health reads again showed Layout clean, both gears dirty and untitled, and all documents clear of sketch edit, rollback, rebuild requirements, and document problems.
+
 ## Exploratory non-copy save on SolidWorks 2024 SP5
 
 A separate private `32.5.0` session built the same spur and helical fixtures. For each gear, the development diagnostic captured Exact live content and raw parameter endpoints, took a disposable native backup, and issued a non-copy `SaveAs` on the active owned part. Each receipt retained the same live document reference through the save, reported a clean saved part, and confirmed that bystanders were preserved. The four reported native paths, including the two backups, existed at inspection. Before/after content strings and the raw endpoint arrays, including their IEEE 754 bit patterns, matched exactly in both receipts. Each array contained repeated observations of `Tooth Space Sketch`.
@@ -17,11 +21,24 @@ A separate private `32.5.0` session built the same spur and helical fixtures. Fo
 
 These measurements are exploratory pending the identity-bound runs for U2.1. U2.10 requires separate readings after the full assembly rebuild and the turn drive.
 
+## Identity-bound non-copy save on SolidWorks 2026 SP0
+
+On a separate `34.0.0` cohort, the U2.1 diagnostic compared the Exact live strings and the raw equation and native endpoint bit patterns before and after a non-copy `SaveAs`. The before/after arrays were identical for all eight unique observations per gear. The revised capture groups repeated visits by sketch, feature ID, segment ID pair, and range source, and requires observations within each group to agree. The exploratory SP5 counts are visits from the earlier capture and cannot be compared as segment counts. The numeric endpoints reported by both runs agree by fixture and range source.
+
+| Fixture | Tooth Space Sketch feature ID | Segment ID pairs | Equation endpoints | Native endpoints |
+| --- | --- | --- | --- | --- |
+| Spur involute | `35` | `(0, 1), (2, 3)` | `[0, 0]` | `[0, 1]` |
+| Spur involute | `35` | `(1, 2), (3, 4)` | `[0, 0]` | `[0.017463299453665874, 0.9106784868692028]` |
+| Helical | `37` | `(0, 1), (2, 3)` | `[0, 0]` | `[0, 1]` |
+| Helical | `37` | `(1, 2), (3, 4)` | `[0, 0]` | `[0.03125237545012703, 0.9119320386501176]` |
+
+Both receipts preserved the live document reference (`document:cb1b53cd7d38497ca25aadebdf4e1b75` for Spur and `document:67d2112dbc71459da41ef1748e55b377` for Helical), stamp, and configuration while making the live part clean at its new path. Helical's receipt also matched the saved Spur bystander's reference, native digest, and 411,331-byte length to the preceding save. Both backups and both saved gear paths existed. Final inventory and health showed two clean saved, healthy parts. This completes the non-copy measurement on SP0. The same identity-bound check on SP5 and the assembly rebuild and turn checks on both revisions are separate gates.
+
 ## Reproduction and receipts
 
 Use the Windows Debug Smoke build with the production shim and the pinned Gear Generator source and development bundle. Launch the target revision on a private study desktop with an empty CAD session and ordinary compute settings. From Windows, run [the fixture driver](../../tools/e3-gear-spline-save-set.py) with `--mode baseline` or `--mode measure`, `--app <Smoke bin>`, `--instance <private instance>`, `--data-root <private data root>`, `--pid <CAD PID>`, `--ticks <CAD UTC start ticks>`, `--revision <API revision>`, `--gear <pinned source>`, `--evidence <new receipt directory>`, and `--disposable`. The modes require separate cohorts and fresh destinations. The baseline mode exit of zero means the expected refusal and surviving state matched its assertions.
 
-The local evidence root is `C:\SwAgentBuild\spec10-u2-baseline`. Both archives record the driver SHA-256 `08e2228734837caebdbebb2cf02e472ab26db5cb4474026d2ebffbae91d2b732` in `proofs-summary.json`. The per-run `manifest.json` and hash manifests identify the process and inputs. Both `isolation.json` files show the input desktop stayed `Default`, the private CAD slot was empty before and after, and the owned processes exited.
+The local evidence root is `C:\SwAgentBuild\spec10-u2-baseline`. The two baseline archives and exploratory SP5 archive record the driver SHA-256 `08e2228734837caebdbebb2cf02e472ab26db5cb4474026d2ebffbae91d2b732` in `proofs-summary.json`. The identity-bound SP0 archive records driver SHA-256 `453ab66edfa34790faf0e0eaadf0efbe5806768605d848621a0adebd0d1abffb`. The per-run `manifest.json` and hash manifests identify the process and inputs. The `isolation.json` files show the input desktop stayed `Default`, the private CAD slot was empty before and after, and the owned processes exited.
 
 | Run | Receipt under `save-proofs` | SHA-256 |
 | --- | --- | --- |
@@ -30,3 +47,8 @@ The local evidence root is `C:\SwAgentBuild\spec10-u2-baseline`. Both archives r
 | Same | `summary.json` | `d121185691f4b19a245241454c279c6d79f42b5435a24ca6e58f1e5e29032e56` |
 | `e3saveset303852e5888f4f` | `Spur-noncopy.json` | `357b2847b8bfa0deaefb751ddd6bd5b9964f953064c947fffea2715618c06cba` |
 | Same | `Helical-noncopy.json` | `243e2476f113d9eb4a4f3bafce920135aa84ad09a9aa377a0b2f0b1693770945` |
+| `e3saveset2a323c7b861248` | `save-set-approval.json` | `0aed2852c68fe0179813d3e49a51d8afd3f008488af694fabbd35a5f8b073de2` |
+| Same | `save-set-owner-receipt.json` | `5a49b31f867b124ee496dcc1def3647f4c1c268bc158b5621765bf672f2660e5` |
+| Same | `summary.json` | `7a8e82704d7fff8d8c35c41d4b96ae601a70d1fa9fa5c9a09822fcd1ddbe93c8` |
+| `e3saveset745b5fd191e94d` | `Spur-noncopy.json` | `56805578f075dd31c1c808928e67c6af990788965ec8c442b0b609fe1ca1c758` |
+| Same | `Helical-noncopy.json` | `86b87035e88ea4e03b6c248d6250236de95d6d02b89dbf497f84367a9ceca8b2` |
