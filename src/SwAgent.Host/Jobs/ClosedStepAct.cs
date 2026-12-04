@@ -375,7 +375,8 @@ internal static class ClosedStepAct
         internal int Count => Models.Count;
     }
 
-    internal static SessionState CaptureSession(ISldWorks app, UiDocumentScope ui, CancellationToken cancel, SessionState? expected = null)
+    internal static SessionState CaptureSession(ISldWorks app, UiDocumentScope ui, CancellationToken cancel,
+        SessionState? expected = null, StageTiming? timing = null)
     {
         var active = ui.Active(app);
         var documents = ComObjects.AsArray(app.GetDocuments());
@@ -387,8 +388,10 @@ internal static class ClosedStepAct
                 cancel.ThrowIfCancellationRequested();
                 if (item is not ModelDoc2 model)
                     throw new IOException("An open SolidWorks model could not be inspected.");
-                var selection = UiSelection.Capture(ui, model);
-                var current = new SessionModel(selection, model.Visible, ReadModelState.Capture(model, full: true, cancel));
+                var selection = timing.Time("readSelection", () => UiSelection.Capture(ui, model));
+                var visible = model.Visible;
+                var state = timing.Time("readModel", () => ReadModelState.Capture(model, full: true, cancel));
+                var current = new SessionModel(selection, visible, state);
                 if (expected is not null &&
                     (!expected.Models.TryGetValue(selection.Document.Identity, out var earlier) ||
                     !earlier.State.SameAs(current.State) || earlier.Visible != current.Visible ||

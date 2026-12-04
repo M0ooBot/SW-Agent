@@ -1,6 +1,8 @@
 using System.Text.Json;
+using SolidWorks.Interop.sldworks;
 using SwAgent.Core.Ipc;
 using SwAgent.Host.Jobs;
+using SwAgent.Host.Tests.Support;
 using SwAgent.Host.Verification;
 using Xunit;
 
@@ -10,6 +12,7 @@ namespace SwAgent.Host.Tests.Jobs;
 public sealed class CheckpointCopyDiagnosticsTests
 {
     private const string Sketch = "Tooth Space Sketch";
+    private static readonly bool[] Unsuppressed = [false];
 
     private static readonly LivePartStructure.BSplineShape Cubic = new(Identity: 3005, Start: 0, End: 1, Closed: false,
         Periodic: false, Dimension: 3, Order: 4, PeriodicData: 0, ControlPoints: 4, Knots: 8);
@@ -49,6 +52,63 @@ public sealed class CheckpointCopyDiagnosticsTests
             LivePartStructure.BSpline(shape, controls ?? Controls, knots, Sketch), Sketch);
 
     private static string First(Part live, Part copy) => AgentDocuments.FirstContentDifference(live.Content(), copy.Content());
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Checkpoint_keeps_independent_inventory_and_structure_reads(bool transientInInventory)
+    {
+        var observations = new List<string>();
+        var baselineTop = Feature("Original");
+        var transientTop = Feature("Transient", Feature("Transient child", subfeature: true));
+        var baseline = AgentDocuments.ReadCheckpointContent(Model(baselineTop, baselineTop), "Default", CancellationToken.None);
+        observations.Clear();
+        var observed = AgentDocuments.ReadCheckpointContent(
+            transientInInventory ? Model(transientTop, baselineTop) : Model(baselineTop, transientTop),
+            "Default", CancellationToken.None);
+
+        var detail = AgentDocuments.FirstContentDifference(baseline, observed);
+        Assert.StartsWith(transientInInventory ? "feature inventory:" : "feature tree:", detail, StringComparison.Ordinal);
+        Assert.Equal(2, observations.Count(row => row == "begin feature read"));
+        Assert.Equal(2, observations.Count(row => row == "properties"));
+        Assert.Equal(transientInInventory ? 2 : 1, observations.Count(row => row == "dimensions"));
+        Assert.Equal(transientInInventory ? 1 : 2, observations.Count(row => row == "structure"));
+        Assert.True(observations.IndexOf("dimensions") < observations.IndexOf("properties"));
+        Assert.True(observations.LastIndexOf("properties") < observations.LastIndexOf("begin feature read"));
+        Assert.True(observations.LastIndexOf("begin feature read") < observations.IndexOf("structure"));
+
+        ModelDoc2 Model(Feature inventory, Feature structure)
+        {
+            var phase = 0;
+            var properties = StandIn.Create<CustomPropertyManager>(("GetNames", _ => null), ("get_Count", _ => 0));
+            var extension = StandIn.Create<ModelDocExtension>(("get_CustomPropertyManager", _ =>
+            {
+                observations.Add("properties");
+                return properties;
+            }));
+            return StandIn.Create<ModelDoc2>(("FirstFeature", _ =>
+            {
+                observations.Add("begin feature read");
+                return ++phase == 1 ? inventory : structure;
+            }), ("get_Extension", _ => extension));
+        }
+
+        Feature Feature(string name, Feature? child = null, bool subfeature = false) =>
+            StandIn.Create<Feature>(
+                ("get_Name", _ => name), ("GetFirstSubFeature", _ => child),
+                (subfeature ? "GetNextSubFeature" : "GetNextFeature", _ => null),
+                ("GetFirstDisplayDimension", _ =>
+                {
+                    observations.Add("dimensions");
+                    return null;
+                }),
+                ("GetTypeName2", _ =>
+                {
+                    observations.Add("structure");
+                    return "Extrusion";
+                }),
+                ("IsSuppressed2", _ => Unsuppressed));
+    }
 
     [Fact]
     public void A_native_parameter_change_is_named_by_sketch_row_kind_and_field_with_only_its_size()
