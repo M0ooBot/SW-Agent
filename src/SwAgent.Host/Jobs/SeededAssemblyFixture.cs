@@ -236,7 +236,7 @@ internal sealed partial class SeededAssemblyFixture : IDisposable
                 throw new IOException($"Seed '{source.Leaf}' did not match the pinned original bytes or aliases another seed.");
         }
 
-        RequireReferencesEmpty(app, _seeds.Select(seed => seed.Source.Path), holding, cancel, progress);
+        RequireReferencesEmpty(app, _seeds.Select(seed => seed.Source.Path), holding, progress, cancel);
         RequireInventory(app, []);
         RequireFiles();
 
@@ -259,13 +259,13 @@ internal sealed partial class SeededAssemblyFixture : IDisposable
                 throw new IOException($"Scratch '{seed.Source.Leaf}' changed before pinning.");
         }
 
-        RequireReferencesEmpty(app, _copies.Select(copy => copy.Path), holding, cancel, progress);
+        RequireReferencesEmpty(app, _copies.Select(copy => copy.Path), holding, progress, cancel);
         RequireInventory(app, []);
         RequireFiles();
     }
 
-    private void RequireReferencesEmpty(ISldWorks app, IEnumerable<string> paths, Func<bool> holding, CancellationToken cancel,
-        PopulationProgress? progress)
+    private void RequireReferencesEmpty(ISldWorks app, IEnumerable<string> paths, Func<bool> holding,
+        PopulationProgress? progress, CancellationToken cancel)
     {
         var workingDirectory = app.GetCurrentWorkingDirectory();
         if (progress is null)
