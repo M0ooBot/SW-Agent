@@ -1,0 +1,51 @@
+# SPEC/10 saved assembly qualification
+
+## Historical external 20/40 pair on 2024 SP5
+
+The first isolated attempt returned `query_failed` with Win32 access denied. A fresh attempt reached the native open of the disposable scratch assembly on revision `32.5.0`. SolidWorks returned error 0 and warning 32 (`NeedsRegen`), which failed the preparation check before the public assembly edit. The launcher's before/after source fingerprints matched. Its initial public inventory was empty. The runner recorded no post-failure public inventory, and the launcher marked that inventory uncertain. The launcher separately verified that the owned processes exited and the CAD slot was empty. Evidence under `C:\SwAgentSpikes\e3savedpairdde7a570de864b\evidence` includes `launcher.json` and `baseline.json` (SHA-256 `a2d7b1c39e6b579c2f8d4d4ed9fb4b9e7353af33478111a7d6e2de0641b71d85`). The access-denied receipt is under `C:\SwAgentSpikes\e3savedpairb7307cc3028b43\evidence`.
+
+The closed-only diagnostic at `dcc2de5` examined both the originals and their disposable scratch family. The direct and transitive dependency results agreed within each mode.
+
+| Closed file | Stored references | References with search enabled |
+| --- | --- | --- |
+| Source assembly | Both source parts | Both source parts |
+| As-copied scratch assembly | Both source parts | Both scratch parts |
+| Both source parts and both scratch parts | Empty | Empty |
+
+The diagnostic stopped on the scratch assembly's stored paths. Its receipt recorded `nativeOpenAttempted: false` and empty public inventories before and after. The launcher's source fingerprints matched. Evidence is `C:\SwAgentSpikes\e3savedpairf21357d612c24f\evidence\baseline.json` (SHA-256 `c81a37b472efdf154f7383f9614fcbf3f5d2e8d1edb61601cb190261eac20692`). These attempts leave the strict public edit and rebuild/turn spline drift unmeasured.
+
+## Retained U1 empty assemblies
+
+The [U1 X3.1 fixture](10-extension-integration.md#assembly-editing-and-first-saves) threw before its snippet inserted any component. Its public cleanup retained a checked native copy of clean, untitled `Assem3` in `Default`. Both declared parts were closed as unchanged and unreferenced. The native reopen matched the feature, equation and active occurrence evidence. Both copies had the same live content digest, `eb9920543c1e4a10d7197449d5f9e2cbf7db6b9521227b8f30108e950799fba9`. The receipts establish the empty source and matching reopened copy. They do not include a standalone stored and searched dependency inventory.
+
+| Revision | Originating change | Cleanup change | Native copy SHA-256 |
+| --- | --- | --- | --- |
+| 2024 SP5 (`32.5.0`) | `c_01M8YHK4E7172T7PW4JP1F700Y` | `c_01M8YHKN8HBY6RHGX3TC4J5JVX` | `63615e2030dffaa6f800f41998e32f8d002529bff804af1235d7fc2d22b6584a` |
+| 2026 SP0 (`34.0.0`) | `c_01M8V6EXPMFEN36KJ9XK3Q9HEE` | `c_01M8V6FE9CCGCDA6GBFN7FZZN4` | `36fe85f17792ba0895010d67966daaadc366ef10fe09b9dccef308f0e6505f52` |
+
+The `failureWithoutInsertionCleanup.checkpoint.copyPath` field gives the exact native path in each receipt. Both paths still existed at inspection. They remain recovery artifacts. The public live edit guard requires a visible, writable assembly and blocks targets inside its private data root. An archived copy also lacks the originating-document identity required by the Debug U2 population action.
+
+- 2024 SP5 receipt `C:\SwAgentBuild\spec10-2024\x3\create-8d6546a1df07\assembly-create\assembly-create.json`, SHA-256 `7619fca68fa0ee32729d214404f466b9baff35109db4a4c9a2ec2d0f2ca1fb15`.
+- 2026 SP0 receipt `C:\SwAgentBuild\spec10-u1-evidence\x3-private-harness\create-7f883553af6f\assembly-create\assembly-create.json`, SHA-256 `23e3652bcf4a6fb155f01bf5066b6f430356be6328b19f73ebd7f9f3701a2526`.
+
+## Saved 20/60 fixture parts
+
+The independent [U2 measurement driver](10-gear-spline-measurements.md) used the pinned Gear Generator `8a2558d` Session A fixture definition to build a layout and two printed module 1.5 spur gears with 20 and 60 teeth. These runs used public first save for the layout and diagnostic non-copy saves for the gears. Both gear saves preserved Exact live content and identity-bound native parameter ranges. Each run independently reported three clean, healthy saved parts. The 25-tooth spur and helical save-set fixture was a separate case, and the [original Session A baseline](10-session-a-baseline.md) stopped before either gear could be saved.
+
+| Revision | Folder under `C:\SwAgentSpikes` | File | Native SHA-256 |
+| --- | --- | --- | --- |
+| 2024 SP5 | `e3saveset0984c795bcbb4e-output` | `Layout.sldprt` | `bcc5c4ab83f7c4af5e85c6cf14aaca8ac9dcc4afd2a87ccca83f9875a0ca281d` |
+| 2024 SP5 | Same | `P.sldprt` | `0e20866a0e1d941c28bbd7506d71e2d08aa02b32708716f5c02b007e4e685b0f` |
+| 2024 SP5 | Same | `W.sldprt` | `b8f096b7b53ad999c64112943d457efece86d226517c04ba9ae00e646db1ea2c` |
+| 2026 SP0 | `e3saveset1c48444cab9442-output` | `Layout.sldprt` | `04f92507d8c1703b05c9dba1625579b48f11ea14f1a001092e18ae3e1e43fe24` |
+| 2026 SP0 | Same | `P.sldprt` | `78be9db59c59c049961d416839df13cc5619e4b67fa1fea67f2fee46bf0d9e08` |
+| 2026 SP0 | Same | `W.sldprt` | `9920002b25d1c1d6270cf139189a00198e58d89a19172a6728ec85f808490262` |
+
+Each run's `save-proofs` directory under `C:\SwAgentBuild\spec10-u2-baseline` holds `save-set-owner-receipt.json` for Layout, `P-noncopy.json` and `W-noncopy.json` for the gears, and `summary.json` for the final readback.
+
+| Run | Public Layout save | Summary SHA-256 |
+| --- | --- | --- |
+| `e3saveset0984c795bcbb4e` | `c_01M8ZR5A61XT49RYCYF0FDQYTG` | `d3fec175410270e29738d9a4ee5834ae94e98d3483fb4cfd52bb23a6b8ece25d` |
+| `e3saveset1c48444cab9442` | `c_01M8ZSC6THZ501D8XBSDRGG6PG` | `8ef8b616f4a26e473eecb34d233f94b8535b07c224a98356913287f697d79a87` |
+
+The SP0 `e3saveset05cf8ab734f842\seed-file-identities.json` additionally recorded matching before/after hashes for all three inputs during the subsequent blank-creation attempt. The part receipts do not include separate stored and searched dependency inventories for the three-file sets.
