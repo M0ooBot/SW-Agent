@@ -199,16 +199,56 @@ The initial archive is `C:\SwAgentBuild\spec10-save-set-run-951dec18c346\e3saves
 
 ## 2024 SP5 bevel pair reached the final verification deadline
 
-The ordinary `set_bevel_pair` run on `32.5.0` approved one save set for the 20- and 35-tooth bevels, change `c_01M90BXPWJGDTK4TBFA2VWQS6X`. Its pending plan reported 41,933.9713 ms of originating capture. The budget formula gives 700,944 ms before the 600,000 ms ceiling. Preflight completed in 46,328 ms. The act job `j_01M90BZ5WPB70BNW54V3AJKHP3` reached its deadline at 600,255 ms on the bridge clock.
+The ordinary `set_bevel_pair` run on `32.5.0` used runner `22446ac` and product binaries `951dec1`. It approved one save set for the 20- and 35-tooth bevels, change `c_01M90BXPWJGDTK4TBFA2VWQS6X`. Its pending plan reported 41,933.9713 ms of originating capture. The budget formula gives 700,944 ms before the 600,000 ms ceiling. Preflight job `j_01M90BXPWZQRCKHTB1SX4HHKTH` completed in 46,328 ms on the bridge clock and 46,199 ms on the worker clock. The act job `j_01M90BZ5WPB70BNW54V3AJKHP3` reached its deadline at 600,255 ms on the bridge clock. The terminated worker returned no act duration.
 
 | Native output | Saved and individually verified | Rebased curves, checkpoint / reopened | Native SHA-256 |
 | --- | --- | --- | --- |
 | `Bevel-20.sldprt` | Yes | 4 / 4 | `654345455921631f7174777e1eac9b218d69b3beff54edc1d7f72324b07c715b` |
 | `Bevel-35.sldprt` | Yes | 4 / 4 | `594b604ef84d236f8cbccd8bba4d77daea2eeff38149627d3a4eaa2b032a6233` |
 
-The script returned. The bridge terminated the worker during final verification and reported `partial`, `verify_incomplete`, and `requestedWriteCompleted: false`. The two durable member results establish individual saves. The time needed to complete final verification remains unmeasured, so this run leaves the overall bevel-pair acceptance open.
+The script returned. The bridge terminated the worker during final verification and reported `partial`, `verify_incomplete`, and `requestedWriteCompleted: false`. The two durable member results establish individual saves. This run did not measure the time needed to finish final verification or qualify the complete set. The launcher exited 1, then verified that its private processes had exited, the CAD slot was empty, and the input desktop was still `Default`.
 
 The archive is `C:\SwAgentBuild\spec10-save-set-run-22446acbd8d1\e3saveset3d8c8fba970547\save-proofs`. The owner receipt SHA-256 is `080da10a1837312bedb476c341186594dfa0f38b023e7ced51121da77390a565`. The terminal ledger SHA-256 is `9548933e3a91bb37f872f54c3ce8d09404f2fa2d92c426e766f9a88f2aeec3b9`.
+
+## 2024 SP5 bevel pair saved and verified with integrity timings
+
+The original `set_bevel_pair` fixture completed on `32.5.0` with both runner and binaries from `d05102dd468aa0d468c7d8504fc4c8a55dc4da47`. That commit instruments the existing save-set and session checks in `AgentWriteAct.SaveSet.cs` and `ClosedStepAct.cs`. The sealed Git source manifest SHA-256 is `3ee3ec9e638fa421ddad4544ad54c90af020b4a62e7ecf47f1f85985baec0cd9`. The worker binary SHA-256 is `4eb3661bdd565e17d341372dd5f2ff7cd36dd9de7c9a63fcb13e64b3bb17c356`.
+
+One tray review approved change `c_01M91BFEV0M60WDTQ7SDSAJDH4`. Its plan hash `6ba04fd02b3a14196163a747b23cb45f11c6ad27b669be5f5b0e44e426a0044b` matched the pending plan, approval, public receipts, and terminal ledger. The direct and owner receipts agreed apart from queue metadata. Both recorded `success` at `verified`, including preserved bystanders and verified saved paths and live remaps.
+
+The recorded originating capture cost was 40,780.0097 ms. The formula produced 682,481 ms before the ceiling set both ordinary worker phases to 600,000 ms. Preflight job `j_01M91BFEVFQQAZRAY06MPG0XHA` took 42,386 ms on the bridge clock and 42,246 ms on the worker clock. Act job `j_01M91BGT1K94WE672N1Q1Q45X9` took 569,735 ms and 569,643 ms respectively. On this run the act finished 30,265 ms below the ceiling on the bridge clock and 30,357 ms below it on the worker clock. The earlier deadline failure shows that this margin varied across the observed runs.
+
+| Native output | Bytes | Rebased curves, checkpoint / reopened | Per-member timing entries | Verified native SHA-256 |
+| --- | --- | --- | --- | --- |
+| `Bevel-20.sldprt` | 458,619 | 4 / 4 | 91 | `096d61733f1c2ab26c8c531bde71a5bab66044c6f4eb957b06765c0f7933aeed` |
+| `Bevel-35.sldprt` | 697,444 | 4 / 4 | 91 | `26ae89b252f6a583e6731c4af30e54b4a1aa56d766d385eeb64fcb8867c56cb2` |
+
+The prepass took 277.088 s. It includes checkpoint capture and validation for both members. The two save-member scopes took 135.610 s and 136.663 s. Their largest measured stages were reopened-copy verification, at 71.363 s and 71.785 s. The native SaveAs calls took 0.354 s and 0.357 s. The timings below are nested within their enclosing scopes.
+
+| Measured stage | Bevel-20 (s) | Bevel-35 (s) |
+| --- | ---: | ---: |
+| Capture checkpoint | 115.259 | 118.885 |
+| Validate checkpoint | 21.572 | 21.274 |
+| Compare before SaveAs | 21.798 | 22.084 |
+| Verify reopened copy | 71.363 | 71.785 |
+| Compare live state after SaveAs | 21.720 | 22.297 |
+| Workspace integrity before resolving member / before save / after save | 6.456 / 6.505 / 6.344 | 6.380 / 6.243 / 6.441 |
+
+The two final workspace integrity checks took 6.236 s and 6.427 s. The session captures accounted for 6.150 s and 6.353 s of those totals. The disk-observation and output-tree checks remained in the verified route. Independent readback matched the two original document references at their saved paths, clean in `Default`, with no health problems or rebuild requirement. The runner and launcher exited zero. Teardown found the CAD slot empty, the owned processes gone, and the input desktop still `Default`.
+
+The successful archive is `C:\SwAgentBuild\spec10-bevel-timing-stage\e3saveset7f873792abbb4b`.
+
+| Receipt | SHA-256 |
+| --- | --- |
+| `binary-and-tool-provenance.json` | `04d5f90f5e2d0ca184bd7ef69bc054a6133c0017b2a89529c304a19bc1cbb833` |
+| `save-proofs/save-set-pending-plan.json` | `936f094c39635aab061295268e29eabe4e1e7074775ca1ae94eb0c780dd5e2b7` |
+| `save-proofs/save-set-approval.json` | `50d1c21735700c7fe20a277735be5df0d1f5a6e618322c79a7ceecf1c6b8ac2c` |
+| `save-proofs/save-set-direct-receipt.json` | `ef042584991c4c770c1314b06de6541cc6ddac4b595df92f373f8349bfa9ca9d` |
+| `save-proofs/save-set-owner-receipt.json` | `70af66378049029a9e7e3a70d942ac6aecf0317f9e74e9f1297fdce67ffbbe22` |
+| `save-proofs/save-set-terminal-ledger.json` | `423f045fb510cd8caca4a5833956905ef1d5fe7dedfff85f98058b317f5f733f` |
+| `save-proofs/bevel-deadline-proof.json` | `71c7ba839d3c278010f486126ee976ca4dc8620dc7ba837c7fbb1ce32c475b2c` |
+| `results/j_01M91BFEV0M60WDTQ7SDSAJDH4.json` under the private data root | `1e44437e50873e20eeaeb9d3219bb33d91ff8742b3a6054b5c618513e2fcb090` |
+| `isolation.json` | `abce7de7ff7eeff9acfa1570f6783e5e7d451df95ed40989560a53bbc93af304` |
 
 ## 2026 SP0 bevel pair saved and verified
 
@@ -219,4 +259,4 @@ The original `set_bevel_pair` fixture on `34.0.0` completed change `c_01M91AGAD4
 | `Bevel-20.sldprt` | Yes | 4 / 4 | 54 | `585fcac777ee0259ba5c9f0c5cd48daf3128d73dd08ad510ade77abdd4f940e4` |
 | `Bevel-35.sldprt` | Yes | 4 / 4 | 54 | `cacb36703afa0562987315bf44b56d74d6672f1fd004ab5e8b94adbe48d38b36` |
 
-The archived result is `C:\SwAgentBuild\spec10-save-set-run-22446acbd8d1\e3saveset55fae30edc114e\save-proofs`. The owner receipt SHA-256 is `507a4c95059b809c0d72d2be14922d84c719eab9a048921c024343c9c0bac44b`. The terminal ledger SHA-256 is `c8f6d0cd08d54c3c38a93e2e90f3d9ead53851c5e75ab3fdf838a12bec842d72`. The full fixture passed and the private session retired cleanly. SP5 still requires complete final verification.
+The archived result is `C:\SwAgentBuild\spec10-save-set-run-22446acbd8d1\e3saveset55fae30edc114e\save-proofs`. The owner receipt SHA-256 is `507a4c95059b809c0d72d2be14922d84c719eab9a048921c024343c9c0bac44b`. The terminal ledger SHA-256 is `c8f6d0cd08d54c3c38a93e2e90f3d9ead53851c5e75ab3fdf838a12bec842d72`. The full fixture passed and the private session retired cleanly.
