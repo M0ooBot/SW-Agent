@@ -150,7 +150,8 @@ internal sealed partial class SeededAssemblyFixture
                 throw new IOException("The exact populated assembly changed identity.");
             var extension = reads.Keep(model.Extension);
             Observe(stage);
-            var baseline = AgentAcceptanceFixture.ReadPopulatedU2Assembly(model, _copies.Skip(1).Select(copy => copy.Path), cancel);
+            var baseline = AgentAcceptanceFixture.ReadPopulatedU2Assembly(model, _copies.Skip(1).Select(copy => copy.Path),
+                _revision, cancel);
             if (baseline.Configurations is not [var configuration] || configuration != baseline.Configuration)
                 throw new IOException("The diagnostic requires exactly one parent configuration.");
             var pinion = Gear(baseline, "P.sldprt");

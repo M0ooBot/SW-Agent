@@ -116,7 +116,7 @@ internal static partial class AgentAcceptanceFixture
             using var check = Copy(leaf, "Check.sldasm", saved);
             RequireHold();
             var persisted = hidden.With(Path.Combine(work.Path, "Check.sldasm"), candidate =>
-                ReadPopulatedU2Assembly(candidate, children.Keys, cancel), cancel, allowedOpenWarnings: 0);
+                ReadPopulatedU2Assembly(candidate, children.Keys, app.RevisionNumber(), cancel), cancel, allowedOpenWarnings: 0);
             if (!populated.EquivalentCopy(persisted, 1e-7))
                 throw new IOException("The persisted fixture differs from the live assembly: " + populated.DescribeCopyDifference(persisted, 1e-7));
             ActivateAssembly();
@@ -274,7 +274,9 @@ internal static partial class AgentAcceptanceFixture
             var plane = FirstPlane(layout);
             Mate("pinionOffset", swMateType_e.swMateDISTANCE, Origin(pinion), Plane(layout, plane), .005, true);
             Mate("wheelOffset", swMateType_e.swMateDISTANCE, Origin(wheel), Plane(layout, plane), .005, true);
-            Mate("gearRatio", swMateType_e.swMateGEAR, Axis(pinion, "Gear Axis"), Axis(wheel, "Gear Axis"), numerator: 20, denominator: 60);
+            Mate("gearRatio", swMateType_e.swMateGEAR, Axis(pinion, "Gear Axis"), Axis(wheel, "Gear Axis"),
+                flip: U2GearMateEvidence.RequestedFlip, numerator: U2GearMateEvidence.RequestedNumerator,
+                denominator: U2GearMateEvidence.RequestedDenominator);
             Clear();
             return true;
         });
@@ -284,7 +286,7 @@ internal static partial class AgentAcceptanceFixture
             return model.ForceRebuild3(true) ? true :
                 throw new IOException("SolidWorks did not solve the fixture assembly.");
         });
-        return ReadPopulatedU2Assembly(model, children, cancel, progress, "afterTopOnlyRebuild");
+        return ReadPopulatedU2Assembly(model, children, app.RevisionNumber(), cancel, progress, "afterTopOnlyRebuild");
 
         T RunObserved<T>(string stage, string boundary, Func<T> mutate)
         {
@@ -411,22 +413,35 @@ internal static partial class AgentAcceptanceFixture
     }
 
     internal static AgentAssemblySnapshot ReadPopulatedU2Assembly(ModelDoc2 candidate,
-        IEnumerable<string> children, CancellationToken cancel, PopulationProgress? progress = null, string? phase = null)
+        IEnumerable<string> children, string revision, CancellationToken cancel, PopulationProgress? progress = null,
+        string? phase = null)
     {
         var state = AgentAssemblySnapshot.Read(candidate, cancel, progress: progress, gearReadPhase: phase);
+        var expectedPaths = children.ToHashSet(PathIdentity.Comparer);
         if (state.Components.Length != 3 ||
-            !children.ToHashSet(PathIdentity.Comparer).SetEquals(state.Components.Select(item => item.Path)) ||
+            !expectedPaths.SetEquals(state.Components.Select(item => item.Path)) ||
             state.Components.Any(item => item.Virtual || item.DocumentDirty != false ||
                 item.Fixed != PathIdentity.Comparer.Equals(Path.GetFileName(item.Path), U2AssemblyInputs[0])) ||
             state.Mates.Length != 5 || state.Mates.Any(item => item.Suppressed || item.Error != 0 || item.Warning) ||
-            state.Mates.SingleOrDefault(item => item.NativeType == (int)swMateType_e.swMateGEAR) is not { Definition: { } definition })
+            state.Mates.SingleOrDefault(item => item.NativeType == (int)swMateType_e.swMateGEAR) is not { Definition: { } definition } mate)
             throw new IOException("The assembly did not contain the exact resolved three occurrences and five healthy mates.");
         using var gear = JsonDocument.Parse(definition);
         var numerator = gear.RootElement.GetProperty("GearRatioNumerator").GetDouble();
         var denominator = gear.RootElement.GetProperty("GearRatioDenominator").GetDouble();
         var reverse = gear.RootElement.GetProperty("Reverse").GetBoolean();
-        if (numerator != 20 || denominator != 60 || reverse)
-            throw new IOException("The saved native gear mate does not have the expected external 20:60 ratio.");
+        if (!U2GearMateEvidence.MatchesObservedRatio(revision, numerator, denominator, reverse))
+            throw new IOException($"The native gear mate's stored ratio and Reverse differ from the fixture expectation for {revision}.");
+        if (revision == U2GearMateEvidence.ObservedRevision)
+        {
+            using var reads = new AssemblyReads();
+            var extension = reads.Keep(candidate.Extension);
+            if (AgentAssemblySnapshot.Resolve(extension, mate.Identity, reads) is not Feature feature ||
+                !AgentAssemblySnapshot.SameIdentity(extension, mate.Identity, AgentAssemblySnapshot.Token(extension, feature)) ||
+                reads.Keep(feature.GetSpecificFeature2()) is not Mate2 native || native.GetMateEntityCount() != 2 ||
+                !U2GearMateEvidence.MatchesObservedEndpoints(state, mate, expectedPaths,
+                    SignAlongFixtureAxis(GearDirection(native, 0, reads)), SignAlongFixtureAxis(GearDirection(native, 1, reads))))
+                throw new IOException("The native gear mate did not bind the observed pinion-to-wheel axes, configurations and directions.");
+        }
         return state;
     }
 
@@ -458,7 +473,7 @@ internal static partial class AgentAcceptanceFixture
 
         try
         {
-            var directions = new[] { Direction(0), Direction(1) };
+            var directions = new[] { GearDirection(mate, 0, reads), GearDirection(mate, 1, reads) };
             var signs = directions.Select(SignAlongFixtureAxis).ToArray();
             // This pinned external pair has two planned +Z axes. Rule H compares Reverse
             // with the requested sense corrected by the signs of both native directions.
@@ -476,19 +491,20 @@ internal static partial class AgentAcceptanceFixture
             progress.Record($"gearMate/{phase}", "directionsUnavailable", new JsonObject { ["error"] = error.Message });
         }
 
-        double[]? Direction(int index) => reads.Keep(mate.MateEntity(index))?.EntityParams is double[] { Length: >= 6 } values
-            ? values[3..6] : null;
+    }
 
-        static int SignAlongFixtureAxis(double[]? direction)
-        {
-            if (direction is null || direction.Any(value => !double.IsFinite(value)))
-                return 0;
-            var length = Math.Sqrt(direction.Sum(value => value * value));
-            if (!double.IsFinite(length) || length < 1e-12)
-                return 0;
-            var along = direction[2] / length;
-            return Math.Abs(along) >= .99 ? Math.Sign(along) : 0;
-        }
+    private static double[]? GearDirection(Mate2 mate, int index, AssemblyReads reads) =>
+        reads.Keep(mate.MateEntity(index))?.EntityParams is double[] { Length: >= 6 } values ? values[3..6] : null;
+
+    private static int SignAlongFixtureAxis(double[]? direction)
+    {
+        if (direction is null || direction.Any(value => !double.IsFinite(value)))
+            return 0;
+        var length = Math.Sqrt(direction.Sum(value => value * value));
+        if (!double.IsFinite(length) || length < 1e-12)
+            return 0;
+        var along = direction[2] / length;
+        return Math.Abs(along) >= .99 ? Math.Sign(along) : 0;
     }
 
     private static object ObservedValue(double value) =>

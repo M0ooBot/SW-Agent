@@ -133,7 +133,7 @@ internal sealed partial class SeededAssemblyFixture
             RequireActive();
             _publishedObserver = FileWriteObservation.Arm([destination], cancel);
             _publishedObserver.CaptureBaseline(cancel);
-            var afterSave = AgentAcceptanceFixture.ReadPopulatedU2Assembly(parent, childPaths, cancel, progress, "afterSave");
+            var afterSave = AgentAcceptanceFixture.ReadPopulatedU2Assembly(parent, childPaths, _revision, cancel, progress, "afterSave");
             RequireSameAssembly(placed, afterSave);
             RestoreVerifiedWorkingDirectory(workingDirectory, app.GetCurrentWorkingDirectory, app.SetCurrentWorkingDirectory, RequireActive);
 
@@ -167,12 +167,25 @@ internal sealed partial class SeededAssemblyFixture
             }, progress);
             var reopened = reads.Keep(app.GetOpenDocumentByName(destination) as ModelDoc2) ??
                 throw new IOException("The saved populated scratch parent did not reopen.");
-            var persisted = AgentAcceptanceFixture.ReadPopulatedU2Assembly(reopened, childPaths, cancel, progress, "afterReopen");
+            var persisted = AgentAcceptanceFixture.ReadPopulatedU2Assembly(reopened, childPaths, _revision, cancel, progress, "afterReopen");
             VerifyResolvedGraph(reopened, persisted);
             RequireSameAssembly(afterSave, persisted);
             _parentFingerprint = persisted.Fingerprint();
             receipt["occurrences"] = JsonSerializer.SerializeToNode(persisted.Components, JsonSerializerOptions.Web);
             receipt["mates"] = JsonSerializer.SerializeToNode(persisted.Mates, JsonSerializerOptions.Web);
+            if (_revision == U2GearMateEvidence.ObservedRevision)
+                receipt["gearMateReadbackProvenance"] = JsonSerializer.SerializeToNode(new
+                {
+                    revision = _revision,
+                    instance = U2GearMateEvidence.ObservedInstance,
+                    populationProgressSha256 = U2GearMateEvidence.JournalSha256,
+                    requestedNumerator = U2GearMateEvidence.RequestedNumerator,
+                    requestedDenominator = U2GearMateEvidence.RequestedDenominator,
+                    requestedFlip = U2GearMateEvidence.RequestedFlip,
+                    storedNumerator = U2GearMateEvidence.ObservedNumerator,
+                    storedDenominator = U2GearMateEvidence.ObservedDenominator,
+                    storedReverse = false,
+                }, JsonSerializerOptions.Web);
             receipt["context"] = JsonSerializer.SerializeToNode(new
             {
                 persisted.Configuration, persisted.Configurations, persisted.Equations, persisted.EquationSettings,
