@@ -4,6 +4,7 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+from dataclasses import replace
 from datetime import datetime, timezone
 from hashlib import file_digest
 import json
@@ -11,49 +12,15 @@ import os
 from pathlib import Path
 import re
 from runpy import run_path
+from secrets import token_hex
 from subprocess import run
+import sys
 from time import monotonic
 from uuid import uuid4
 
 TOOLS = Path(__file__).resolve().parent
 NAMES = ("Layout.sldprt", "P.sldprt", "W.sldprt")
 ACT_MARKER = "u2-public-edit-ran"
-CREATE = r"""
-var model = ctx.Document!;
-var assembly = (AssemblyDoc)model;
-var paths = ctx.Params.GetFiles("targets");
-string Source(string leaf) => paths.Single(path => String.Equals(System.IO.Path.GetFileName(path), leaf, StringComparison.OrdinalIgnoreCase));
-Component2 Add(string leaf, double x) => (Component2)(assembly.AddComponent5(Source(leaf), 0, "", false, "", x, 0, 0)
-    ?? throw new InvalidOperationException($"The disposable input {leaf} could not be inserted."));
-Feature Pick(Component2 part, string name) => (Feature)(part.FeatureByName(name)
-    ?? throw new InvalidOperationException($"The disposable input {part.Name2} has no {name}."));
-void Mate(Feature a, Feature b, swMateType_e kind, double numerator = 1, double denominator = 1)
-{
-    model.ClearSelection2(true);
-    if (!a.Select2(false, 1) || !b.Select2(true, 1))
-        throw new InvalidOperationException($"Could not select both endpoints of the disposable {kind} mate.");
-    var mate = assembly.AddMate5((int)kind, (int)swMateAlign_e.swMateAlignCLOSEST, false,
-        0, 0, 0, numerator, denominator, 0, 0, 0, false, false, 0, out int status);
-    model.ClearSelection2(true);
-    if (mate is null || status != (int)swAddMateError_e.swAddMateError_NoError)
-        throw new InvalidOperationException($"SolidWorks did not create the disposable {kind} mate ({status}).");
-}
-var layout = Add("Layout.sldprt", 0);
-var pinion = Add("P.sldprt", 0);
-var wheel = Add("W.sldprt", .06);
-if (!layout.IsFixed() || pinion.IsFixed() || wheel.IsFixed())
-    throw new InvalidOperationException("The fixture requires the layout fixed and both gears free.");
-Mate(Pick(pinion, "Gear Axis"), Pick(layout, "S1 Axis"), swMateType_e.swMateCONCENTRIC);
-Mate(Pick(wheel, "Gear Axis"), Pick(layout, "S2 Axis"), swMateType_e.swMateCONCENTRIC);
-Mate(Pick(pinion, "Front Plane"), Pick(layout, "Front Plane"), swMateType_e.swMateCOINCIDENT);
-Mate(Pick(wheel, "Front Plane"), Pick(layout, "Front Plane"), swMateType_e.swMateCOINCIDENT);
-Mate(Pick(pinion, "Gear Axis"), Pick(wheel, "Gear Axis"), swMateType_e.swMateGEAR, 20, 60);
-if (!model.ForceRebuild3(true) || assembly.GetComponentCount(false) != 3)
-    throw new InvalidOperationException("The assembled Session A fixture did not rebuild.");
-ctx.SetResult(new { components = 3, gearRatio = "20:60" });
-"""
-
-
 def require(value, detail):
     if not value:
         raise RuntimeError(str(detail))
@@ -78,6 +45,93 @@ def normalize_measurement(payload, root):
         require(complete["ok"] == payload["ok"], "The whole measurement differs from its terminal receipt.")
         return {**complete, "queueReceipt": queue}
     return {**payload, "value": complete}
+
+
+def probe_create(args, root, report, tool, read_pending, paths):
+    code = 'ctx.Log("U2 create probe: user snippet entered"); ctx.SetResult(true);'
+    formed = report["creationProbe"] = tool("sw_run_snippet", code=code,
+        purpose="U2 assembly allocation boundary only", newDocument="assembly", effects="edits-open-document",
+        targets=list(map(str, paths)), writeContract="agent-v1", recoveryPolicy="agent-managed",
+        requestKey=uuid4().hex)
+    require(formed.get("ok") and formed.get("result") is True and formed.get("document", {}).get("path") == "", formed)
+    artifacts = formed.get("artifacts", [])
+    require(len(artifacts) == 1 and artifacts[0].get("document") == formed["document"], formed)
+    artifact = artifacts[0]["artifactRef"]
+    title = formed["document"]["title"]
+    with ThreadPoolExecutor(max_workers=1) as workers:
+        pending = workers.submit(tool, "sw_cleanup_change", changeId=formed["changeId"], artifactRefs=[artifact],
+                                 deadline=monotonic() + 120)
+        cleanup = read_pending(root / "changes", pending, "sw_cleanup_change", args.pid)
+        approval = run(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
+            str(TOOLS / "approve-dev-write.ps1"), "-Instance", args.instance, "-SolidWorksProcessId", str(args.pid),
+            "-SolidWorksStartTicks", str(args.ticks), "-ChangeId", cleanup, "-Action", "Close", "-Destination", title,
+            "-DocumentKind", "assembly", "-PriorChangeId", formed["changeId"], "-PriorProof", artifact,
+            "-AsJson", "-AllowUnavailableInputDesktop"], capture_output=True, text=True, timeout=45, check=True)
+        closed = report["creationProbeCleanup"] = pending.result(timeout=90)
+    require(closed.get("ok") and closed.get("outcome") == "success" and closed.get("changeId") == cleanup and
+            closed.get("planHash") == json.loads(approval.stdout)["planHash"] and
+            [row["artifactRef"] for row in closed.get("artifacts", [])] == [artifact], closed)
+
+
+def pinned_assembly_request(app, paths):
+    api = app["ap"]
+    box, _ = app["fixture"]()
+    box = api.with_layout(box, str(paths[0]))
+    first = api.place_plan(box, "P", str(paths[1]), on_shaft="S1", at_mm=0, hold=api.HOLD_TURNING)
+    second = api.place_plan(first.box, "W", str(paths[2]), on_shaft="S2", at_mm=0,
+                            hold=api.HOLD_TURNING, phase_to="P")
+    frames = {**first.frames, **second.frames}
+    # The strict baseline cannot place W through assembly.edit once the live P spline is protected.
+    # Keep the pinned placement and mesh operations; admit them together on the fresh owned assembly.
+    mesh = api.mesh_plan(second.box, "P", "W",
+        read_frames={part.handle: part.frame for part in second.box.placements}, turn_test=False)
+    require(mesh.sends and mesh.mesh.ratio == (20, 60) and not mesh.mesh.same, "Unexpected pinned fixture ratio.")
+    placements = mesh.box.placements
+    motion = api.motion.MotionPlan(mates=first.mates + second.mates + (mesh.mate,), fixed=())
+    mounted = api.motion.motion_assembly_plan(str(paths[0]),
+        [(part.handle, part.part_path, part.frame) for part in placements],
+        {part.gear: part.handle for part in placements}, motion, "", "")
+    combined = replace(first, ops=api._without_save(mounted.ops), box=mesh.box,
+                       creates=first.creates + second.creates, frames=frames,
+                       summary="Session A fixture placements and external mesh in a single owned creation")
+    asv = app["asv"]
+    key = app["new_request_key"]()
+    require(not combined.problems(), combined.problems())
+    fields = combined.job_fields()
+    fields["senses"] = mesh.job_fields()["senses"]
+    job = asv.assemble_job(fields, key, {})
+    inserted = tuple((operation["id"], operation["path"]) for operation in job["plan"]["ops"]
+                     if operation["op"] == "AddComponent")
+    route = asv.build_route([path for _, path in inserted], extension=app["EXTENSION"],
+                            purpose="U2 assembly pinned placements and mesh")
+    gear_of = {api.layout.LAYOUT_HANDLE: "", **{part.handle: part.gear for part in placements}}
+    request = asv.AssemblyRequest(asv.ENTRY_BUILD, key, job, route, None, inserted, gear_of, {}, None)
+    request.input()
+    return request
+
+
+def create_pinned_assembly(args, stack, rpc, report, paths):
+    require(args.gear and args.gear.is_absolute(), "Supply the absolute pinned Gear Generator fixture source.")
+    sys.path.insert(0, str(args.gear / "probe" / "csharp"))
+    app = run_path(str(args.gear / "probe" / "csharp" / "m2_session_a.py"))
+    request = pinned_assembly_request(app, paths)
+    service = app["service"]
+    transport = stack.enter_context(service.ServiceTransport(instance=args.instance, service_name=app["SERVICE"],
+        owner_token=token_hex(32), operations=app["OPERATIONS"]))
+    granted = rpc("tools/call", {"name": "sw_grant_service", "arguments":
+        {"service": app["SERVICE"], "effects": "modifies-models", "minutes": 20}}, deadline=monotonic() + 30)
+    grant = json.loads(granted["content"][0]["text"])
+    require(grant.get("ok") and re.fullmatch("[0-9a-fA-F]{64}", grant.get("grant", "")),
+            "The owning shim could not grant the already connected Gear Generator fixture.")
+    transport.set_grant(grant["grant"])
+    log = stack.enter_context(args.evidence.with_suffix(".creation.jsonl").open("x", encoding="utf-8"))
+    driver = app["Run"](transport, log, 240, args.revision)
+    placed = driver.assembly("pinned one-shot placements and mesh", request)
+    ref = placed.record.document.document_ref
+    require(re.fullmatch(r"document:[0-9a-f]{32}", ref), "The assembly build returned no exact owned reference.")
+    report["creation"] = {"changeId": placed.change_id, "documentRef": ref,
+                          "extension": app["EXTENSION"], "ratio": [20, 60]}
+    return ref
 
 
 def qualify(args, report):
@@ -110,7 +164,7 @@ def qualify(args, report):
     stack_helpers = run_path(str(TOOLS / "e2-holdoff-probe.py"))
     read_pending = run_path(str(TOOLS / "e2-dev-write-approval.py"))["read_pending"]
     with ExitStack() as stack:
-        _, tool = stack_helpers["open_shim"](args, stack, args.instance, monotonic() + 30, client_name="U2 assembly")
+        rpc, tool = stack_helpers["open_shim"](args, stack, args.instance, monotonic() + 30, client_name="U2 assembly")
         status = report["status"] = tool("sw_status", detail="full")
         sw = status.get("solidWorks", {})
         started = re.fullmatch(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,7}))?\+00:00", sw.get("started") or "")
@@ -127,11 +181,12 @@ def qualify(args, report):
         common = dict(writeContract="agent-v1", recoveryPolicy="agent-managed")
         report["healthBefore"] = tool("sw_query", code="Health()")
         require(report["healthBefore"].get("ok"), report["healthBefore"])
-        made = report["creation"] = tool("sw_run_snippet", code=CREATE, purpose="Build disposable U2 gear-mate assembly",
-            newDocument="assembly", effects="edits-open-document", targets=list(map(str, paths)), requestKey=uuid4().hex, **common)
-        require(made.get("ok") and made.get("verification", {}).get("bystandersPreserved") and
-                made.get("result", {}).get("gearRatio") == "20:60", made)
-        ref = made["document"]["documentRef"]
+        if args.create_probe:
+            probe_create(args, root, report, tool, read_pending, paths)
+            if args.phase == "allocation":
+                return
+        require(args.phase != "allocation", "The allocation phase requires --create-probe.")
+        ref = create_pinned_assembly(args, stack, rpc, report, paths)
         source = json.dumps(ref)
         destination = json.dumps(str(assembly))
         with ThreadPoolExecutor(max_workers=1) as workers:
@@ -176,7 +231,7 @@ def qualify(args, report):
                     refused)
             jobs = refused["queueReceipt"]["jobs"]
             require(any(job.get("changeStage") == "preflight" and job.get("workerDispatched") is True for job in jobs)
-                    and any(job.get("changeStage") == "acting" and job.get("workerDispatched") is True for job in jobs), jobs)
+                    and any(job.get("changeStage") == "act" and job.get("workerDispatched") is True for job in jobs), jobs)
             durable = report["publicEditDurable"] = tool("sw_change", id=change_id)
             require(all(durable.get(field) == refused.get(field) for field in (
                 "changeId", "planHash", "route", "stage", "actDispatched", "requestedWriteCompleted", "error")),
@@ -223,7 +278,9 @@ def main():
     parser.add_argument("--revision", choices=("32.5.0", "34.0.0"), required=True)
     parser.add_argument("--fixture-root", type=Path, required=True)
     parser.add_argument("--evidence", type=Path, required=True)
-    parser.add_argument("--phase", choices=("baseline", "measure", "both"), default="both")
+    parser.add_argument("--gear", type=Path)
+    parser.add_argument("--create-probe", action="store_true", help="Probe and clean up allocation before placement.")
+    parser.add_argument("--phase", choices=("allocation", "baseline", "measure", "both"), default="both")
     parser.add_argument("--disposable", action="store_true", required=True)
     args = parser.parse_args()
     report = {"passed": False, "phase": args.phase, "revision": args.revision, "pid": args.pid}

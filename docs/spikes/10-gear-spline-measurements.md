@@ -19,7 +19,7 @@ A separate private `32.5.0` session built the same spur and helical fixtures. Fo
 | Spur involute | `[0, 0]` (16) | `[0, 1]` (4), `[0.017463299453665874, 0.9106784868692028]` (12) |
 | Helical | `[0, 0]` (16) | `[0, 1]` (4), `[0.03125237545012703, 0.9119320386501176]` (12) |
 
-These measurements are exploratory pending the identity-bound runs for U2.1. U2.10 requires separate readings after the full assembly rebuild and the turn drive.
+These preliminary observations are superseded by the identity-bound SP5 run below. U2.10 requires separate readings after the full assembly rebuild and the turn drive.
 
 ## Identity-bound non-copy save on SolidWorks 2026 SP0
 
@@ -32,7 +32,13 @@ On a separate `34.0.0` cohort, the U2.1 diagnostic compared the Exact live strin
 | Helical | `37` | `(0, 1), (2, 3)` | `[0, 0]` | `[0, 1]` |
 | Helical | `37` | `(1, 2), (3, 4)` | `[0, 0]` | `[0.03125237545012703, 0.9119320386501176]` |
 
-Both receipts preserved the live document reference (`document:cb1b53cd7d38497ca25aadebdf4e1b75` for Spur and `document:67d2112dbc71459da41ef1748e55b377` for Helical), stamp, and configuration while making the live part clean at its new path. Helical's receipt also matched the saved Spur bystander's reference, native digest, and 411,331-byte length to the preceding save. Both backups and both saved gear paths existed. Final inventory and health showed two clean saved, healthy parts. This completes the non-copy measurement on SP0. The same identity-bound check on SP5 and the assembly rebuild and turn checks on both revisions are separate gates.
+Both receipts preserved the live document reference (`document:cb1b53cd7d38497ca25aadebdf4e1b75` for Spur and `document:67d2112dbc71459da41ef1748e55b377` for Helical), stamp, and configuration while making the live part clean at its new path. Helical's receipt also matched the saved Spur bystander's reference, native digest, and 411,331-byte length to the preceding save. Both backups and both saved gear paths existed. Final inventory and health showed two clean saved, healthy parts. This completes the non-copy measurement on SP0. The assembly rebuild and turn measurements have separate acceptance criteria.
+
+## Identity-bound non-copy save on SolidWorks 2024 SP5
+
+The final `32.5.0` run repeated each measurement against the same live owned part in the Default configuration. Both the spur and the helical gear retained their full Exact content and all eight identified raw endpoint records after the checked backup and after the non-copy save. Each save returned zero native errors and warnings. Both receipts passed the backup, bystander, destination and hold audits. The driver completed with exit zero and its SHA-256 was `7653df08a4ecfc99490792d6c4d5da0c26993e3fd6bb56302c73967a7ac5908e`.
+
+U2.1's native save measurement passed on both installed revisions. The public first-save set still reproduces #22 on both. The rebuild and turn measurements in U2.10 remain open.
 
 ## Reproduction and receipts
 
@@ -52,3 +58,5 @@ The local evidence root is `C:\SwAgentBuild\spec10-u2-baseline`. The two baselin
 | Same | `summary.json` | `7a8e82704d7fff8d8c35c41d4b96ae601a70d1fa9fa5c9a09822fcd1ddbe93c8` |
 | `e3saveset745b5fd191e94d` | `Spur-noncopy.json` | `56805578f075dd31c1c808928e67c6af990788965ec8c442b0b609fe1ca1c758` |
 | Same | `Helical-noncopy.json` | `86b87035e88ea4e03b6c248d6250236de95d6d02b89dbf497f84367a9ceca8b2` |
+| `e3saveset296e1389bd9247` | `Spur-noncopy.json` | `a0522ab7b39a0bd1d48f01f85015e31673869e5b06a23a153675905fefe23732` |
+| Same | `Helical-noncopy.json` | `f158ceceb9abadd92dce8512401b91fdcb69530c25f3319a82e92294e34b868d` |
