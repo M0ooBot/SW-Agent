@@ -27,7 +27,7 @@ internal static partial class AgentAcceptanceFixture
         var supplied = JsonSerializer.Deserialize<Dictionary<string, string>>(inputManifest);
         if (supplied is not { Count: 3 } || U2AssemblyInputs.Any(name =>
                 !supplied.TryGetValue(name, out var hash) || hash.Length != 64 || !hash.All(char.IsAsciiHexDigit)))
-            throw new IOException("Supply the checked saved layout and both Session A gears.");
+            throw new IOException("Supply the checked saved layout and both measured fixture gears.");
         var expected = supplied.ToDictionary(entry => Path.Combine(folder, entry.Key), entry => entry.Value, PathIdentity.Comparer);
         expected.Add(path, assemblyHash);
         var inventory = AgentDocuments.Inventory(app);
@@ -75,7 +75,7 @@ internal static partial class AgentAcceptanceFixture
                 backup.State.Sha256,
             });
         }
-        var result = new JsonObject { ["backups"] = backupEvidence, ["sessionARebuildTopOnly"] = true };
+        var result = new JsonObject { ["backups"] = backupEvidence, ["topOnlyRebuild"] = true };
         var errors = new JsonArray();
         result["errors"] = errors;
         var rawDrift = new JsonArray();
@@ -106,7 +106,7 @@ internal static partial class AgentAcceptanceFixture
                 return result;
 
             stage = "make the native angle drive";
-            // The public creation fixture installs one real gear mate. Drive its linked pinion and
+            // The disposable fixture contains one real gear mate. Drive its linked pinion and
             // measure the native follower instead of assigning the wheel's pose independently.
             if (pinion.IsFixed() || wheel.IsFixed())
                 throw new IOException("A U2 gear is fixed and cannot witness a driven turn.");
