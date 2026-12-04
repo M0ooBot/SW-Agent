@@ -106,7 +106,7 @@ internal static class AgentAssemblyCheckpoint
                     throw new IOException($"The reopened embedded part of '{original.Name}' has changed content. {mismatch}");
             }
 
-            static string Limit(string value) => value.Length <= 96 ? value : value[..96] + "â€¦";
+            static string Limit(string value) => value.Length <= 96 ? value : value[..96] + "…";
             return true;
         }, cancel, allowedOpenWarnings: permittedOpenWarnings, retainedDependencies: retained, allowVisibleRetainedDependencies: true,
             observeOpenWarnings: warnings => nativeOpenWarnings = warnings);
