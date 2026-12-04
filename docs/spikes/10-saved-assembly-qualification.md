@@ -87,3 +87,18 @@ The archives below are under `C:\SwAgentSpikes`. Digests are for `evidence\basel
 At fixture commit `4743cd0`, Debug preparation job `j_01M90D3461W40YT95JC0FKM0MH` reached its 90-second deadline after 90,303 ms. The worker stopped before returning a range report or submitting a public edit. The replacement worker reported `not-staged`. The subsequent public inventory listed three clean scratch parts and one dirty scratch assembly, `U2Drive.sldasm`. This inventory contradicts the runner's `scratchClosureVerified: true` flag. The operator retained the private session. The on-disk assembly backup predates population. The receipt establishes neither closure nor a result for the rebuild or driven-turn range checks.
 
 Run `e3populatedasmaeb62cc616374e` has baseline SHA-256 `bc974eebdab388f4cc148750a7919e75c706ad4144b5fa31b91bfb5133628692` and launcher SHA-256 `c8f91cdf22c90513e06d77881419c76b5cfdd6e87494910af5abd96e527c81a9`.
+
+The operator later confirmed that only the disposable assembly had unsaved edits and that all four original inputs and the pre-test backup matched their pins. With permission to discard the scratch edits, the operator retired the private CAD instance and verified that its processes had exited and the slot was empty. The disposition receipt `evidence\operator-authorized-discard.json` has SHA-256 `2766b1bcf9e9181d7acca68dc975e70fc52e5262fa148700f0628b1e693c8d24`.
+
+## SP5 top-only rebuild before native mate inspection
+
+Run `e3populatedasm9d48cdc1c39343` used the sealed `2595d31` fixture on revision `32.5.0`. It captured the layout and both gears at four boundaries: before placement, after placement, immediately before the top-only assembly rebuild, and after it. The Exact content digest and all eight identity-keyed raw range records for each gear matched at every boundary, including both endpoint bit patterns. The layout had zero raw curve records throughout.
+
+| Protected part | Exact content SHA-256 at all four boundaries |
+| --- | --- |
+| `P.sldprt` | `285248d5513ad69facf122fd49c92f50451a6318e3132ef2055f766872e20b3e` |
+| `W.sldprt` | `df8345eb98a160775239aee3cdee0b1840a8683f8735679b1ebf8f42f91eeb05` |
+
+After the rebuild, the native mate inspector could not verify that a type-25 endpoint on `P-1` belonged to its source document. Preparation returned a retained, unverified fixture after 94,121 ms. The run did not reach a verified populated save, public edit, or driven turn. The operator verified the originals, backup, private process identity and four-document scratch inventory before discarding the private assembly edits. The three scratch parts were clean. The slot was empty after retirement.
+
+The archived `evidence\baseline.json` SHA-256 is `1b310a96a2d46fa1b9106db3bea7d6e34b175a21b59abe449128cca88309baef`. The flushed `population-progress.jsonl` SHA-256 is `88e45484f2fc5e4e3cee0a54dcae83c08e76c6657c10c8cdf9d0ca5dd66f3a4f`, and the operator disposition SHA-256 is `20ae69226bd753abfde934de601deacf3e6f856c265842cc5a819d72e0f823b2`.
