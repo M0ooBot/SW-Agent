@@ -92,21 +92,33 @@ def assert_style_refusal(direct, replay, ledger, part_title):
     fields = ("changeId", "planHash", "findings", "queueReceipt")
     require(all(replay.get(field) == direct.get(field) for field in fields), replay)
     queue = direct["queueReceipt"]
-    jobs = queue["jobs"]
-    native_jobs = ledger["queueJobs"]
-    queue_fields = ("jobId", "changeStage", "slot", "resource", "workerDispatched", "outcome")
-    expected_queue = [tuple(job[field] for field in queue_fields) for job in jobs]
-    require(queue["changeId"] == ledger["id"] == change and
-            queue.get("slot") == "user" and queue.get("resource") == "solidworks" and
+    jobs = queue.get("jobs")
+    native_jobs = ledger.get("queueJobs")
+    # The public receipt adds a resource label. The persisted queue records
+    # carry the shared fields but intentionally omit that public projection.
+    time_fields = ("queueWaitMs", "executionMs", "workerRunMs")
+    queue_fields = ("jobId", "changeStage", "slot", "workerDispatched", "outcome", *time_fields)
+    require(isinstance(jobs, list) and isinstance(native_jobs, list) and len(jobs) == len(native_jobs) == 2 and
+            all(isinstance(job, dict) and all(field in job for field in queue_fields)
+                for job in (*jobs, *native_jobs)), ledger)
+    require(queue.get("changeId") == ledger.get("id") == change and
+            queue.get("slot") == ledger.get("queueSlot") == "user" and queue.get("resource") == "solidworks" and
             queue.get("workerDispatched") is True and queue.get("outcome") == "failed" and
-            ledger["tool"] == "sw_run_snippet" and ledger.get("outcome") == "failed" and
-            expected_queue == [tuple(job[field] for field in queue_fields) for job in native_jobs] and
+            ledger.get("tool") == "sw_run_snippet" and ledger.get("outcome") == "failed" and
+            ledger.get("reportError") == expected_error["code"] and ledger.get("undoAvailable") is False and
+            ledger.get("recovery") is None and ledger.get("interruption") is None and
+            ledger.get("report") == {key: value for key, value in direct.items() if key != "queueReceipt"} and
+            [tuple(job[field] for field in queue_fields) for job in jobs] ==
+            [tuple(job[field] for field in queue_fields) for job in native_jobs] and
             [(job["changeStage"], job["outcome"]) for job in jobs] ==
             [("preflight", "succeeded"), ("act", "preflight_failed")] and
-            all(job["slot"] == "user" and job["resource"] == "solidworks" and job["workerDispatched"] is True and
-                re.fullmatch(r"j_[A-Z0-9]{26}", job["jobId"]) for job in jobs) and
-            len({job["jobId"] for job in jobs}) == 2, ledger)
-    stages = [row["stage"] for row in ledger["stages"]]
+            all(job.get("resource") == "solidworks" for job in jobs) and
+            all(job.get("resource", "solidworks") == "solidworks" for job in native_jobs) and
+            all(job["slot"] == "user" and job["workerDispatched"] is True and job.get("blockedBy") is None and
+                isinstance(job["jobId"], str) and re.fullmatch(r"j_[A-Z0-9]{26}", job["jobId"]) and
+                all(type(job[field]) is int and job[field] >= 0 for field in time_fields)
+                for job in (*jobs, *native_jobs)) and len({job["jobId"] for job in jobs}) == 2, ledger)
+    stages = [row["stage"] for row in ledger.get("stages", [])]
     require(stages == ["queued", "preflight", "backup", "done"], ledger)
 
 
