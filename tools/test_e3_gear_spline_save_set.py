@@ -1,10 +1,41 @@
 """Offline checks for the save-set diagnostic's identity-sensitive stop reasons."""
 from copy import deepcopy
+import json
 from pathlib import Path
 from runpy import run_path
+from types import SimpleNamespace
+
+import pytest
 
 compare = run_path(str(Path(__file__).with_name("e3-gear-spline-save-set.py")))["compare_noncopy"]
 REF = "document:fixture"
+
+
+def test_stop_fixture_accepts_fixed_startup_attachment_without_sending_pin(tmp_path, monkeypatch):
+    attachment = run_path(str(Path(__file__).with_name("e3-gear-spline-save-set.py")))["fixed_save_set_attachment"]
+    args = SimpleNamespace(pid=56816, ticks=639319790885472060, revision="32.5.0", app=tmp_path / "bin",
+                           data_root=tmp_path)
+    old_generation = "SwAgent-worker-017bfc28cf7d41c38f46cc8fb8a17833"
+    status = {"solidWorks": {"pid": args.pid, "started": "2026-12-04T11:04:48.5472060+00:00",
+                             "revision": args.revision}, "pinned": False,
+              "writeCapabilities": {"workerGeneration": old_generation}}
+    response = {"bridgePid": 83656, "cadPid": args.pid, "cadStartTicks": str(args.ticks),
+                "workerGeneration": old_generation, "worker": {"pid": 77120, "startTicks": "639319790893389817",
+                "image": str(args.app / "worker" / "SwAgent.Host.exe")}}
+    (tmp_path / "status.json").write_text('{"bridge":{"pid":83656}}', encoding="utf-8")
+    commands = []
+
+    def command(fixture, text):
+        assert fixture is args
+        commands.append(text)
+        return {"ok": True, "message": json.dumps(response)}
+
+    monkeypatch.setitem(attachment.__globals__, "fixture_bridge_command", command)
+    assert attachment(args, status) == response
+    assert commands == [f"save-set-attachment {old_generation}"]
+    response["cadStartTicks"] = str(args.ticks + 1)
+    with pytest.raises(RuntimeError, match="fixed startup generation"):
+        attachment(args, status)
 
 
 def receipt():

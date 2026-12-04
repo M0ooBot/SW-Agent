@@ -111,6 +111,12 @@ HELPER = run_path(str(TOOLS / "e2-holdoff-probe.py"))""", "")
     tools = Path(manifest["candidateRoot"]) / "tools"
     helper = run_path(str(tools / "e2-holdoff-probe.py"))""")
     controller = controller.replace("HELPER[", "helper[").replace("driver = TOOLS /", "driver = tools /")
+    controller = replace_once(controller, '    guard.pop("SWAGENT_MEASURE_GEAR_CLEANUP", None)', """
+    guard.pop("SWAGENT_MEASURE_GEAR_CLEANUP", None)
+    guard.pop("SW_AGENT_TEST_SAVE_SET_CONTROL", None)
+    stop_mode = {"set_release_input": "pause-release", "set_worker_killed": "pause-force"}.get(manifest["suite"])
+    if stop_mode:
+        guard["SW_AGENT_TEST_SAVE_SET_CONTROL"] = stop_mode""".lstrip("\n"))
     controller = replace_once(controller, "from subprocess import PIPE, Popen, run",
                               "from subprocess import PIPE, Popen, TimeoutExpired, run")
     controller = replace_once(controller,
