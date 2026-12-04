@@ -284,7 +284,7 @@ internal static partial class AgentAcceptanceFixture
             return model.ForceRebuild3(true) ? true :
                 throw new IOException("SolidWorks did not solve the fixture assembly.");
         });
-        return ReadPopulatedU2Assembly(model, children, cancel);
+        return ReadPopulatedU2Assembly(model, children, cancel, progress, "afterTopOnlyRebuild");
 
         T RunObserved<T>(string stage, string boundary, Func<T> mutate)
         {
@@ -345,9 +345,24 @@ internal static partial class AgentAcceptanceFixture
             Select(first, false);
             Select(second, true);
             requireAuthority();
+            const int alignment = (int)swMateAlign_e.swMateAlignCLOSEST;
+            if (kind == swMateType_e.swMateGEAR)
+                progress?.Record("gearMate/constructor", "arguments", JsonSerializer.SerializeToNode(new
+                {
+                    nativeType = (int)kind, alignment, flip, distance, distanceUpper = distance, distanceLower = distance,
+                    numerator, denominator, numeratorBits = DoubleBits(numerator), denominatorBits = DoubleBits(denominator),
+                    angle = 0.0, angleUpper = 0.0, angleLower = 0.0,
+                    forPositioningOnly = false, lockRotation = false, widthMateOption = 0,
+                    endpoints = new[] { first, second }.Select(endpoint => new
+                    {
+                        owner = endpoint.Component.Name2, configuration = endpoint.Component.ReferencedConfiguration,
+                        selectionName = endpoint.Name, selectionType = endpoint.Type,
+                    }).ToArray(),
+                }, JsonSerializerOptions.Web)!.AsObject());
+
             void AddMate()
             {
-                var mate = reads.Keep(assembly.AddMate5((int)kind, (int)swMateAlign_e.swMateAlignCLOSEST, flip, distance, distance,
+                var mate = reads.Keep(assembly.AddMate5((int)kind, alignment, flip, distance, distance,
                     distance, numerator, denominator, 0, 0, 0, false, false, 0, out var status));
                 if (mate is null || status != (int)swAddMateError_e.swAddMateError_NoError)
                     throw new IOException($"SolidWorks refused the fixture mate {kind} ({status}).");
@@ -396,7 +411,7 @@ internal static partial class AgentAcceptanceFixture
     }
 
     internal static AgentAssemblySnapshot ReadPopulatedU2Assembly(ModelDoc2 candidate,
-        IEnumerable<string> children, CancellationToken cancel)
+        IEnumerable<string> children, CancellationToken cancel, PopulationProgress? progress = null, string? phase = null)
     {
         var state = AgentAssemblySnapshot.Read(candidate, cancel);
         if (state.Components.Length != 3 ||
@@ -404,14 +419,29 @@ internal static partial class AgentAcceptanceFixture
             state.Components.Any(item => item.Virtual || item.DocumentDirty != false ||
                 item.Fixed != PathIdentity.Comparer.Equals(Path.GetFileName(item.Path), U2AssemblyInputs[0])) ||
             state.Mates.Length != 5 || state.Mates.Any(item => item.Suppressed || item.Error != 0 || item.Warning) ||
-            state.Mates.SingleOrDefault(item => item.NativeType == (int)swMateType_e.swMateGEAR) is not { Definition: { } definition })
+            state.Mates.SingleOrDefault(item => item.NativeType == (int)swMateType_e.swMateGEAR) is not { Definition: { } definition } mate)
             throw new IOException("The assembly did not contain the exact resolved three occurrences and five healthy mates.");
         using var gear = JsonDocument.Parse(definition);
-        if (gear.RootElement.GetProperty("GearRatioNumerator").GetDouble() != 20 ||
-            gear.RootElement.GetProperty("GearRatioDenominator").GetDouble() != 60 ||
-            gear.RootElement.GetProperty("Reverse").GetBoolean())
+        var numerator = gear.RootElement.GetProperty("GearRatioNumerator").GetDouble();
+        var denominator = gear.RootElement.GetProperty("GearRatioDenominator").GetDouble();
+        var reverse = gear.RootElement.GetProperty("Reverse").GetBoolean();
+        progress?.Record($"gearMate/{phase}", "readback", JsonSerializer.SerializeToNode(new
+        {
+            mate.Name, mate.NativeType, mate.Alignment, state.Configuration, numerator, denominator, reverse,
+            numeratorBits = DoubleBits(numerator), denominatorBits = DoubleBits(denominator),
+            endpoints = mate.Endpoints.Select(endpoint =>
+            {
+                var owner = state.Components.SingleOrDefault(component => component.Name == endpoint.Component);
+                return new { endpoint.Component, endpoint.Type, endpoint.PortableEntity,
+                    identity = owner?.Identity, configuration = owner?.Configuration };
+            }).ToArray(),
+        }, JsonSerializerOptions.Web)!.AsObject());
+        if (numerator != 20 || denominator != 60 || reverse)
             throw new IOException("The saved native gear mate does not have the expected external 20:60 ratio.");
         return state;
     }
+
+    private static string DoubleBits(double value) =>
+        BitConverter.DoubleToInt64Bits(value).ToString("X16", System.Globalization.CultureInfo.InvariantCulture);
 }
 #endif

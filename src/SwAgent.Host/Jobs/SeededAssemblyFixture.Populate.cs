@@ -133,7 +133,7 @@ internal sealed partial class SeededAssemblyFixture
             RequireActive();
             _publishedObserver = FileWriteObservation.Arm([destination], cancel);
             _publishedObserver.CaptureBaseline(cancel);
-            var afterSave = AgentAcceptanceFixture.ReadPopulatedU2Assembly(parent, childPaths, cancel);
+            var afterSave = AgentAcceptanceFixture.ReadPopulatedU2Assembly(parent, childPaths, cancel, progress, "afterSave");
             RequireSameAssembly(placed, afterSave);
             RestoreVerifiedWorkingDirectory(workingDirectory, app.GetCurrentWorkingDirectory, app.SetCurrentWorkingDirectory, RequireActive);
 
@@ -167,7 +167,7 @@ internal sealed partial class SeededAssemblyFixture
             }, progress);
             var reopened = reads.Keep(app.GetOpenDocumentByName(destination) as ModelDoc2) ??
                 throw new IOException("The saved populated scratch parent did not reopen.");
-            var persisted = AgentAcceptanceFixture.ReadPopulatedU2Assembly(reopened, childPaths, cancel);
+            var persisted = AgentAcceptanceFixture.ReadPopulatedU2Assembly(reopened, childPaths, cancel, progress, "afterReopen");
             VerifyResolvedGraph(reopened, persisted);
             RequireSameAssembly(afterSave, persisted);
             _parentFingerprint = persisted.Fingerprint();
