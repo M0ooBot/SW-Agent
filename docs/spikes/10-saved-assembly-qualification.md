@@ -170,3 +170,29 @@ Evidence is under `C:\SwAgentSpikes\e3populatedasm1bc1862bd79347\evidence`.
 | `launcher.json` | `fa4ce829142e88aefceffa73bdb5d30554b0f990a567a919c8ece6f6708fd56e` |
 | Frozen runner `e3-saved-gear-pair-baseline.py` | `89cebd72e5f2cd2738f73e896dda8bf9d79e1b2ca3f6862b7100fc131ae02cbb` |
 | Candidate seal `candidate-sha256.json` | `82584101b8991c963a44dee236db68764bf718ebdb71b1d34d2b21f66de12161` |
+
+## Populated assembly and strict public refusal on both revisions
+
+The sealed Windows candidate `2d75714` passed the population and public-refusal runner on SOLIDWORKS 2024 SP5 (`32.5.0`) and SOLIDWORKS 2026 SP0 (`34.0.0`). Each run saved the scratch `Populated.sldasm`, closed it, independently checked all three stored and searched dependencies, and reopened it writable with zero errors and warnings. The reopened fixture had three occurrences and five mates. Both final pre-edit observations verified the published file after the writable reopen. Population returned after 226,681 ms on SP5 and 126,988 ms on SP0, with 294 journal records each.
+
+Each journal contains 128 raw interval records across the two gears and eight sample boundaries. For each gear, the eight identity-keyed equation and native interval records had identical start and end bits throughout placement, top-only rebuild, save, close, reopen, and the final pre-edit observation. The post-refusal closure independently matched the Exact content and raw range inventories of Layout, pinion, and wheel. Strict reads verified Layout and refused both protected gear parts.
+
+Both direct public replies targeted only the scratch parent. They returned `preflight_failed` at `backup` on the `live-assembly-edit` route because the spline in `Tooth Space Sketch` could not be verified. The preflight worker succeeded and the worker handling the act transaction refused before dispatching the edit callback. Both replies record `actDispatched: false` and `requestedWriteCompleted: false`. On each revision the full `sw_change` replay in `baseline.json` matched the direct terminal reply, including its queue jobs. The independent on-disk change ledger records `queued`, `preflight`, `backup`, and `done`, outcome `failed`, and no undo availability.
+
+| Revision | Change ID | Plan hash |
+| --- | --- | --- |
+| 32.5.0 | `c_01M91FSW2SHQWKH3KX3W9T93BV` | `6d436f96c6233ef078a7549c6f6830e7b370f39f24dd724b262be787fca545b2` |
+| 34.0.0 | `c_01M91G2MX34ZTEV8W1JR1FQWTQ` | `e30368270de981595a40e2b02394f56bec5ce4e12552f85cd70efa98800f93a8` |
+
+The guarded closure verified the scratch write observation and closed the private documents. Both final public inventories were empty. Each launcher exited successfully, verified an empty CAD slot and no owned processes remaining, and recorded the input desktop as `Default` before and after.
+
+The two runs used population mode with `seededTurn: false`. The private turn planner at `e33cd4d` derives 1,126 seconds for SP5 from its 29,586 ms maximum observed boundary and 599 seconds for SP0 from its 14,958 ms maximum. Both plans require 24 protected observations and a 2,500-second whole-cohort bound. The SP5 estimate exceeded the previous private 900-second ceiling. The authorized private ceiling is 1,200 seconds, leaving 74 seconds above that estimate. These are planning inputs from population measurements. A later candidate must supply its own qualifying population receipt before a turn can start. A successful physical turn remains outstanding.
+
+The run roots under `C:\SwAgentSpikes` are `e3populatedasmdd2a9b5e14f146` on SP5 and `e3populatedasm4b5ff3025c1049` on SP0. The first three artifacts are in each run's `evidence` directory. The fourth is the original `p\AppData\Local\SwAgentData-<instance>\changes\<change-id>.json` file.
+
+| Evidence SHA-256 | 32.5.0 | 34.0.0 |
+| --- | --- | --- |
+| `baseline.json` | `5030c791567388a6ae1efb80f24d0ea432c9f1594c33e4e99e1e5bb4fbf6fdca` | `fbce3d5adb5a8b5654b74ef714d7393f750f610199df7f299b3910ca9ba9931a` |
+| `population-progress.jsonl` | `c221c42cd657461f17c25611b5a42b2191dc78dd0076e58f9fa25e848e4af510` | `219cd5b413ad9880fdb25816d53dbd61bdca7c6435d013dad140234bae4fca30` |
+| `launcher.json` | `c1b148d3598684aa01c70dd1cb7d774a416e0d14ada60ebd66447ac442641c54` | `9a87f23bd74ea7dc5e91265470a97247992a0334c97a4e44557fd958e25f0cb2` |
+| On-disk change ledger | `d68eb6abcda590af919d359b4f0f27c5d5a267673f616e718d128aaea54f9d1d` | `6de1d3f77edca70b591f733da9dbacf740301157ed53a23c8a6ea3d6a4478fba` |
