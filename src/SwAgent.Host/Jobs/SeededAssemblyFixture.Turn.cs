@@ -21,7 +21,7 @@ internal sealed partial class SeededAssemblyFixture
     private bool _turnStarted;
     private bool _turnVerified;
     private readonly List<IDisposable> _turnBackupPins = [];
-    private readonly Dictionary<Copy, OutputDirectory.OutputFile> _turnBackups = [];
+    private readonly Dictionary<FileObjectIdentity, OutputDirectory.OutputFile> _turnBackups = [];
     private OutputDirectory? _turnBackupDirectory;
     private bool IsTurnFixture => _authority.Instance.StartsWith("e3seededturn", StringComparison.Ordinal);
 
@@ -73,7 +73,7 @@ internal sealed partial class SeededAssemblyFixture
                 directory.Find(leaf) != backup.State.Identity || source.ReadCurrentState() != source.State)
                 throw new IOException("The immutable backup is not independent or no longer matches the scratch file.");
             requireClosed();
-            _turnBackups.Add(copy, backup);
+            _turnBackups.Add(copy.Fingerprint.Identity, backup);
             evidence["sourceState"] = JsonSerializer.SerializeToNode(source.State, JsonSerializerOptions.Web);
             evidence["backupState"] = JsonSerializer.SerializeToNode(backup.State, JsonSerializerOptions.Web);
             progress.Record(stage, "verified", evidence);
@@ -100,7 +100,7 @@ internal sealed partial class SeededAssemblyFixture
         foreach (var source in _copies)
         {
             var leaf = Path.GetFileName(source.Path);
-            if (!_turnBackups.TryGetValue(source, out var backup) ||
+            if (!_turnBackups.TryGetValue(source.Fingerprint.Identity, out var backup) ||
                 directory.Find(leaf) != backup.State.Identity || backup.ReadCurrentState() != backup.State ||
                 !MatchesTurnBackupContent(source, backup.State))
                 throw new IOException($"The backup for the exact pinned scratch file '{source.Path}' changed.");
@@ -212,12 +212,12 @@ internal sealed partial class SeededAssemblyFixture
             foreach (var copy in _copies)
                 RequireUnchanged(app, copy, cancel);
             VerifyDiskObservation();
-            receipt["backups"] = JsonSerializer.SerializeToNode(_turnBackups.Select(pair => new
+            receipt["backups"] = JsonSerializer.SerializeToNode(_copies.Select(source => new
             {
-                source = pair.Key.Path,
-                sourceFingerprint = pair.Key.Fingerprint,
-                path = Path.Combine(_turnBackupDirectory!.Path, Path.GetFileName(pair.Key.Path)),
-                pair.Value.State,
+                source = source.Path,
+                sourceFingerprint = source.Fingerprint,
+                path = Path.Combine(_turnBackupDirectory!.Path, Path.GetFileName(source.Path)),
+                _turnBackups[source.Fingerprint.Identity].State,
             }), JsonSerializerOptions.Web);
             Persist();
             stage = "baseline";
@@ -287,7 +287,7 @@ internal sealed partial class SeededAssemblyFixture
                     !MatchesSelection(1, fixedCurrent) || !MatchesSelection(2, movingCurrent))
                     throw new IOException("The exact temporary drive plane selections could not be verified.");
                 RequireActive();
-                RequireMutationTime();
+                RequireNativeMutation();
                 var mate = reads.Keep(assembly.AddMate5((int)swMateType_e.swMateANGLE,
                     (int)swMateAlign_e.swMateAlignCLOSEST, false, 0, 0, 0, 1, 1,
                     initialAngle, initialAngle, initialAngle, false, false, 0, out var status));
@@ -332,7 +332,7 @@ internal sealed partial class SeededAssemblyFixture
                     !AgentAssemblySnapshot.SameIdentity(extension, AgentAssemblySnapshot.Token(extension, selected), angleMate.Identity))
                     throw new IOException("The exact temporary angle mate did not bind for removal.");
                 RequireActive();
-                RequireMutationTime();
+                RequireNativeMutation();
                 if (!extension.DeleteSelection2(0))
                     throw new IOException("The exact temporary angle mate could not be removed.");
             });
@@ -344,7 +344,7 @@ internal sealed partial class SeededAssemblyFixture
             // Run last so the recursive rebuild's child save-flag effect cannot be mistaken for a drive effect.
             Native("fullDepthRebuild", () =>
             {
-                RequireMutationTime();
+                RequireNativeMutation();
                 if (!model.ForceRebuild3(false))
                     throw new IOException("SolidWorks did not verify the recursive fixture rebuild.");
             }, requireCleanParts: false);
@@ -393,14 +393,14 @@ internal sealed partial class SeededAssemblyFixture
                 RequireGraph(AgentAssemblySnapshot.Read(model, cancel), priorPinion, priorWheel, angleMate);
                 var dimension = ReadDrive(angleMate, priorAngle).Dimension;
                 RequireActive();
-                RequireMutationTime();
+                RequireNativeMutation();
                 if (dimension.SetSystemValue3(angle, (int)swSetValueInConfiguration_e.swSetValue_InThisConfiguration, null) != 0)
                     throw new IOException("The temporary pinion angle could not be set in the exact configuration.");
             });
 
             void Rebuild(string boundary, Func<bool> rebuild) => Native(boundary, () =>
             {
-                RequireMutationTime();
+                RequireNativeMutation();
                 if (!rebuild())
                     throw new IOException("SolidWorks did not verify the requested rebuild.");
             }, requireCleanParts: true);
@@ -669,6 +669,12 @@ internal sealed partial class SeededAssemblyFixture
                 throw;
             }
             finally { Observe(boundary, requireCleanParts); }
+        }
+
+        void RequireNativeMutation()
+        {
+            VerifyDiskObservation();
+            RequireMutationTime();
         }
 
         void RequireMutationTime()

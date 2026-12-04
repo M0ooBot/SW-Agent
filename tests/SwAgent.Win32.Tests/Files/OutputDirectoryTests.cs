@@ -65,8 +65,12 @@ public sealed class OutputDirectoryTests : IDisposable
 
         using var backup = backups.OpenForBackup(leaf, maximumLength: 1024);
         Assert.NotEqual(sourceIdentity, backup.State.Identity);
+        var captured = new Dictionary<FileObjectIdentity, OutputDirectory.OutputFile> { [sourceIdentity] = backup };
         using var reopened = new FileStream(sourcePath, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
         Assert.ThrowsAny<IOException>(() => File.OpenWrite(backupPath));
+        var liveIdentity = FileObjectIdentity.Read(sourcePath);
+        Assert.Same(backup, captured[liveIdentity]);
+        Assert.Equal(sourceIdentity, liveIdentity);
         Assert.Equal(sourceIdentity, sourceDir.Find(leaf));
         Assert.Equal(reopened.Length, backup.State.Length);
         Assert.Equal(backup.State, backup.ReadCurrentState());
