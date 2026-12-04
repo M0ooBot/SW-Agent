@@ -2,7 +2,9 @@ import json
 from pathlib import Path
 from runpy import run_path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 baseline = run_path(str(Path(__file__).with_name("e3-saved-gear-pair-baseline.py")))
 verify_closure = baseline["verify_seeded_closure"]
@@ -23,6 +25,36 @@ class PopulatedBaselineTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             verify_closure(report, None, report["closeSeededAssembly"]["value"], True,
                            lambda: self.fail("a replacement receipt cannot prove closure"))
+        self.assertNotIn("scratchClosureVerified", report)
+
+    def test_archived_timeout_rechecks_inventory_without_dispatching_close(self):
+        qualify = baseline["qualify_seeded"]
+        report = {}
+        actions = []
+        inventory_sampled = []
+
+        def fixture(action):
+            actions.append(action)
+            raise RuntimeError({"ok": False, "queueReceipt": {"executionMs": 90303, "outcome": "timeout"},
+                                "error": {"code": "timeout"}})
+
+        def read_inventory():
+            inventory_sampled.append(True)
+            report["inventoryAfter"] = {"ok": True, "value": [
+                {"Path": "Layout.sldprt", "Dirty": False}, {"Path": "P.sldprt", "Dirty": False},
+                {"Path": "W.sldprt", "Dirty": False}, {"Path": "U2Drive.sldasm", "Dirty": True}]}
+            raise RuntimeError("worker replaced and inventory nonempty")
+
+        with patch.dict(qualify.__globals__, {"record_population_progress": lambda *_: None}):
+            with self.assertRaisesRegex(RuntimeError, "timeout"):
+                qualify(SimpleNamespace(instance="e3populatedasmaeb62cc616374e", pid=2, ticks=3),
+                        report, None, fixture, None, read_inventory)
+
+        self.assertEqual([prepare], actions)
+        self.assertEqual([True], inventory_sampled)
+        self.assertEqual("retained-unverified", report["populationDisposition"])
+        self.assertIs(report["preserveLiveForOperator"], True)
+        self.assertNotIn("rawRangeDriftObserved", report)
         self.assertNotIn("scratchClosureVerified", report)
 
     def test_match_requires_empty_inventory_and_same_generation(self):
@@ -67,4 +99,3 @@ class PopulatedBaselineTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-

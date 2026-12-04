@@ -93,22 +93,23 @@ internal sealed partial class SeededAssemblyFixture
             var workingDirectory = app.GetCurrentWorkingDirectory();
             var saved = false;
             Exception? saveError = null;
+            progress.Record("savePopulatedAssembly", "started", new JsonObject { ["priorWorkingDirectory"] = workingDirectory });
+            backupDirectory.RequireCurrent();
+            if (backup.ReadCurrentState() != backupState || backupDirectory.Find(Path.GetFileName(backupPath)) != backupState.Identity ||
+                output.Find(PopulatedLeaf) is not null)
+                throw new IOException("The blank backup or destination changed before native save.");
+            RequireActive();
             try
             {
-                progress.Record("savePopulatedAssembly", "started");
-                try
-                {
-                    saved = extension.SaveAs3(destination, (int)swSaveAsVersion_e.swSaveAsCurrentVersion,
-                        (int)swSaveAsOptions_e.swSaveAsOptions_Silent, null, null, ref errors, ref warnings);
-                }
-                catch (System.Runtime.InteropServices.COMException error) { saveError = error; }
-                receipt["save"] = new JsonObject { ["returned"] = saved, ["errors"] = errors, ["warnings"] = warnings };
-                if (saveError is not null)
-                    receipt["save"]!["nativeError"] = saveError.Message;
-                progress.Record("savePopulatedAssembly", saveError is null ? "returned" : "failed", receipt["save"]!.AsObject());
-                Capture("afterSave", baseline, RequireAfterSaveAuthority, verifyHealth: false);
+                saved = extension.SaveAs3(destination, (int)swSaveAsVersion_e.swSaveAsCurrentVersion,
+                    (int)swSaveAsOptions_e.swSaveAsOptions_Silent, null, null, ref errors, ref warnings);
             }
-            finally { AgentAssemblyCreate.RestoreWorkingDirectory(app, workingDirectory); }
+            catch (System.Runtime.InteropServices.COMException error) { saveError = error; }
+            receipt["save"] = new JsonObject { ["returned"] = saved, ["errors"] = errors, ["warnings"] = warnings };
+            if (saveError is not null)
+                receipt["save"]!["nativeError"] = saveError.Message;
+            progress.Record("savePopulatedAssembly", saveError is null ? "returned" : "failed", receipt["save"]!.AsObject());
+            Capture("afterSave", baseline, RequireAfterSaveAuthority, verifyHealth: false);
             if (saveError is not null)
                 throw new IOException("The populated native save raised an error.", saveError);
             if (!saved || errors != 0 || warnings != 0 || !Paths.Equals(parent.GetPathName(), destination) ||
@@ -134,16 +135,24 @@ internal sealed partial class SeededAssemblyFixture
             _publishedObserver.CaptureBaseline(cancel);
             var afterSave = AgentAcceptanceFixture.ReadPopulatedU2Assembly(parent, childPaths, cancel);
             RequireSameAssembly(placed, afterSave);
+            RestoreVerifiedWorkingDirectory(workingDirectory, app.GetCurrentWorkingDirectory, app.SetCurrentWorkingDirectory, RequireActive);
 
             stage = "verify stored and searched references with parent closed";
             RequireActive();
-            try { progress.Run("closePopulatedAssembly", () => app.QuitDoc(destination)); }
-            catch (System.Runtime.InteropServices.COMException error) { nativeErrors["afterCloseBeforeReopen"] = error.Message; throw; }
-            finally { Capture("afterCloseBeforeReopen", baseline, RequireAfterReopenAuthority, verifyHealth: false); }
+            progress.RunMutation("closePopulatedAssembly", RequireActive, () =>
+            {
+                try { app.QuitDoc(destination); }
+                catch (System.Runtime.InteropServices.COMException error)
+                {
+                    nativeErrors["afterCloseBeforeReopen"] = error.Message;
+                    throw;
+                }
+                finally { Capture("afterCloseBeforeReopen", baseline, RequireAfterReopenAuthority, verifyHealth: false); }
+            });
             _copies[0].Live = null;
             RequireInventory(app, Loaded());
             receipt["closedDependencies"] = progress.Run("readClosedDependencies",
-                () => ReadPopulatedDependencies(app, destination, childPaths, holding, cancel));
+                () => ReadPopulatedDependencies(app, destination, childPaths, RequireClosedAuthority, holding, cancel));
             RequireFiles();
 
             stage = "strictly reopen and read saved assembly";
@@ -155,7 +164,7 @@ internal sealed partial class SeededAssemblyFixture
                     receipt["reopen"]!["nativeError"] = nativeError.Message;
                 progress.Record("reopenPopulatedAssembly", nativeError is null ? "returned" : "failed", receipt["reopen"]!.AsObject());
                 Capture("afterReopen", baseline, RequireAfterReopenAuthority, verifyHealth: false);
-            });
+            }, progress);
             var reopened = reads.Keep(app.GetOpenDocumentByName(destination) as ModelDoc2) ??
                 throw new IOException("The saved populated scratch parent did not reopen.");
             var persisted = AgentAcceptanceFixture.ReadPopulatedU2Assembly(reopened, childPaths, cancel);
@@ -207,14 +216,11 @@ internal sealed partial class SeededAssemblyFixture
         {
             receipt["failedStage"] = stage;
             receipt["error"] = error.Message;
-            progress.Record(stage, "refused", new JsonObject { ["error"] = error.Message });
-            return new JsonObject
-            {
-                ["verified"] = false,
-                ["preserveLiveForOperator"] = measurements.Any(boundary =>
-                    boundary.Value is JsonObject rows && HasObservedRawDrift(rows)),
-                ["population"] = receipt.DeepClone(),
-            };
+            var retained = RetainedPopulation(error, stage);
+            retained["rawRangeDriftObserved"] = measurements.Any(boundary =>
+                boundary.Value is JsonObject rows && HasObservedRawDrift(rows));
+            retained["population"] = receipt.DeepClone();
+            return retained;
         }
 
         void RequireActive()
@@ -233,6 +239,13 @@ internal sealed partial class SeededAssemblyFixture
         void RequireAfterSaveAuthority() => RequireDiagnosticInventory(app, holding, candidate =>
             candidate.Identity == blank.Live!.Document.Identity &&
             (Paths.Equals(candidate.Path, blank.Path) || Paths.Equals(candidate.Path, destination)), cancel);
+
+        void RequireClosedAuthority()
+        {
+            RequireFiles();
+            RequireInventory(app, Loaded());
+            RequireHold(holding, cancel);
+        }
 
         void RequireAfterReopenAuthority()
         {
@@ -300,6 +313,15 @@ internal sealed partial class SeededAssemblyFixture
             static bool At(double actual, double expected) => Math.Abs(actual - expected) <= 1e-7;
         }
     }
+
+    private static JsonObject RetainedPopulation(Exception error, string stage) => new()
+    {
+        ["verified"] = false,
+        ["disposition"] = "retained-unverified",
+        ["preserveLiveForOperator"] = true,
+        ["failedStage"] = error is PopulationProgress.JournalException journal ? journal.Stage : stage,
+        ["error"] = error.Message,
+    };
 
     private void RequireDiagnosticInventory(ISldWorks app, Func<bool> holding,
         Func<UiDocument, bool> isExactParent, CancellationToken cancel)
@@ -375,7 +397,8 @@ internal sealed partial class SeededAssemblyFixture
                     row["exactContent"] = exact;
                 row["exactContentSha256"] = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(exact)));
             }
-            catch (Exception error) when (error is IOException or InvalidOperationException or System.Runtime.InteropServices.COMException)
+            catch (Exception error) when (error is not PopulationProgress.JournalException &&
+                error is IOException or InvalidOperationException or System.Runtime.InteropServices.COMException)
             {
                 row["exactReadError"] = error.Message;
                 readFailures.Add(child.Path);
@@ -406,7 +429,8 @@ internal sealed partial class SeededAssemblyFixture
                     }
                     return evidence;
                 }).ToArray());
-                progress?.Record(partStage, row["exactContentSha256"] is null ? "incomplete" : "returned", row);
+                if (progress?.Fault is null)
+                    progress?.Record(partStage, row["exactContentSha256"] is null ? "incomplete" : "returned", row);
                 recordPart?.Invoke(child.Path, row);
             }
             observed.Add((child, model));
@@ -455,27 +479,24 @@ internal sealed partial class SeededAssemblyFixture
         row.Value is JsonObject part && part["rawRangeDifferences"] is JsonArray { Count: > 0 });
 
     private static JsonObject ReadPopulatedDependencies(ISldWorks app, string parent, string[] childPaths,
-        Func<bool> holding, CancellationToken cancel)
+        Action requireAuthority, Func<bool> holding, CancellationToken cancel)
     {
         var result = new JsonObject();
         var workingDirectory = app.GetCurrentWorkingDirectory();
-        try
+        foreach (var search in new[] { false, true })
         {
-            foreach (var search in new[] { false, true })
-            {
-                RequireHold(holding, cancel);
-                var rows = app.GetDocumentDependencies2(parent, false, search, false);
-                if (rows is not object[] values || values.Length != childPaths.Length * 2 ||
-                    values.Any(value => value is not string { Length: > 0 }))
-                    throw new IOException($"The closed populated parent returned invalid direct references (search={search}).");
-                var paths = values.Where((_, index) => index % 2 != 0).Cast<string>().ToArray();
-                if (!childPaths.ToHashSet(Paths).SetEquals(paths))
-                    throw new IOException($"The closed populated parent references a path outside the exact scratch family (search={search}).");
-                result[search ? "searched" : "stored"] = JsonSerializer.SerializeToNode(paths, JsonSerializerOptions.Web);
-            }
-            return result;
+            RequireHold(holding, cancel);
+            var rows = app.GetDocumentDependencies2(parent, false, search, false);
+            if (rows is not object[] values || values.Length != childPaths.Length * 2 ||
+                values.Any(value => value is not string { Length: > 0 }))
+                throw new IOException($"The closed populated parent returned invalid direct references (search={search}).");
+            var paths = values.Where((_, index) => index % 2 != 0).Cast<string>().ToArray();
+            if (!childPaths.ToHashSet(Paths).SetEquals(paths))
+                throw new IOException($"The closed populated parent references a path outside the exact scratch family (search={search}).");
+            result[search ? "searched" : "stored"] = JsonSerializer.SerializeToNode(paths, JsonSerializerOptions.Web);
         }
-        finally { AgentAssemblyCreate.RestoreWorkingDirectory(app, workingDirectory); }
+        RestoreVerifiedWorkingDirectory(workingDirectory, app.GetCurrentWorkingDirectory, app.SetCurrentWorkingDirectory, requireAuthority);
+        return result;
     }
 
     private static void RequireSameAssembly(AgentAssemblySnapshot expected, AgentAssemblySnapshot actual)

@@ -392,6 +392,8 @@ def qualify(args, report):
                     isinstance(result.get("value"), dict), result)
             if result["value"].get("preserveLiveForOperator") is True:
                 report["preserveLiveForOperator"] = True
+            if result["value"].get("rawRangeDriftObserved") is True:
+                report["rawRangeDriftObserved"] = True
             return result["value"]
 
         def capture_seeded(phase, sample):
@@ -561,6 +563,7 @@ def record_population_progress(path, report, prepared, instance, cad_pid, cad_ti
                 summary["records"] += 1
                 summary["lastRecord"] = {"stage": row["stage"], "state": row["state"], "elapsedMs": row["elapsedMs"]}
                 if row["state"] == "rawRange" and row["detail"].get("rawRangeDrift") is True:
+                    report["rawRangeDriftObserved"] = True
                     report["preserveLiveForOperator"] = True
         require(summary["records"] > 0, "The population progress journal is empty.")
         if prepared is not None and prepared.get("verified") is True:
@@ -569,6 +572,8 @@ def record_population_progress(path, report, prepared, instance, cad_pid, cad_ti
     except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
         summary["error"] = str(error)
         if prepared is not None and prepared.get("verified") is True:
+            report["preserveLiveForOperator"] = True
+            report["populationDisposition"] = "retained-unverified"
             raise
 
 
@@ -595,6 +600,9 @@ def qualify_seeded(args, report, tool, fixture, verify_staged_generation, verify
             prepared = fixture(POPULATED_PREPARE if populated else "prepareSeededAssembly")
         finally:
             if populated:
+                if prepared is None or prepared.get("verified") is not True:
+                    report["preserveLiveForOperator"] = True
+                    report["populationDisposition"] = "retained-unverified"
                 progress_path = Path(r"C:\SwAgentSpikes") / args.instance / "evidence" / POPULATION_PROGRESS
                 record_population_progress(progress_path, report, prepared, args.instance, args.pid, args.ticks)
         require(prepared.get("verified") is True, prepared)
@@ -671,20 +679,19 @@ def qualify_seeded(args, report, tool, fixture, verify_staged_generation, verify
     finally:
         if turn_attempted:
             report["preserveLiveForOperator"] = True
-        if not report.get("preserveLiveForOperator"):
-            if prepared is not None and prepared.get("verified") is True:
-                try:
-                    closed = fixture("closeSeededAssembly")
-                    verify_seeded_closure(report, prepared, closed, populated and not turn, verify_empty_final_generation)
-                except Exception as error:
-                    report["cleanupFailure"] = str(error)
-                    if not primary_failed:
-                        raise
-            else:
-                try:
-                    verify_empty_final_generation()
-                except Exception as error:
-                    report["finalGenerationFailure"] = str(error)
+        if prepared is not None and prepared.get("verified") is True and not report.get("preserveLiveForOperator"):
+            try:
+                closed = fixture("closeSeededAssembly")
+                verify_seeded_closure(report, prepared, closed, populated and not turn, verify_empty_final_generation)
+            except Exception as error:
+                report["cleanupFailure"] = str(error)
+                if not primary_failed:
+                    raise
+        elif not turn or not report.get('preserveLiveForOperator'):
+            try:
+                verify_empty_final_generation()
+            except Exception as error:
+                report["finalGenerationFailure"] = str(error)
     return True
 
 def verify_refusal(tool, report, refused):
