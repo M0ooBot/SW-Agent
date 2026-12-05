@@ -372,12 +372,12 @@ internal sealed partial class SeededAssemblyFixture
                 .Select(occurrence => occurrence.Path).Order(Paths).ToArray();
             // A recursive rebuild can set child save flags even when the protected Exact content and poses match.
             Observe("fullDepthFinal", requireCleanParts: false);
-            VerifyDiskObservation();
             RequireActive();
             var nativeInventory = FinalInventory(dirtyChildren.ToHashSet(Paths));
             var parentDirty = model.GetSaveFlag();
             var retainScratch = parentDirty || dirtyChildren.Length != 0;
             if (!retainScratch) RefreshCleanSession(model);
+            VerifyDiskObservation();
             receipt["verified"] = true;
             receipt["diskVerified"] = true;
             receipt["parentDirty"] = parentDirty;
