@@ -369,3 +369,32 @@ slot before and after, and input on `Default`.
 | `vendor-startup-sha256.json` | `282f7adf9b1b5d671883f35c8936ecee2e126aba688e2367fef248bcf0755120` |
 | `cad-simulation-startup-action.json` | `f386f0a001e40fdd5fde658bb64f2df11c6713f42ed2ef82aca8e38d45922807` |
 | `isolation.json` | `f0e7a0de7fd2ae4b9879dc6621f4e2938af24d23d0d7ec22cf7614f1e1447bac` |
+
+### 34.0.0 final-build startup and public capabilities
+
+Exclusive cohort `e3saveset4bf3e74bbde142` used the same sealed product
+build `418dde6d857dbe8ff0751211c4a9d0cf532f881f` with the native startup
+helper. The archive is
+`C:\SwAgentBuild\spec10-final-418dde6-simulation-native\shared\e3saveset4bf3e74bbde142`.
+The action receipt records the authorized affirmative Simulation choice
+as `attempted: true` and `result: invoked` on private PID 64536.
+
+The public `sw_status` controller and fixture readbacks independently
+reported that exact SolidWorks 2026 SP0 (`34.0.0`) process as ready,
+attached and healthy, on worker generation
+`SwAgent-worker-f0d0b88c1bb54816aab4431614282d55`. The initial public
+inventory was empty. The qualification state for isolated part creation,
+first native save set, isolated assembly creation and live assembly edit
+was `verified` on `34.0.0`. The corresponding route rows retained
+`32.5.0` and `34.1.1` in `verifiedOn`. Both
+`firstSaveSet.equationCurves` and `liveAssemblyEdit.equationCurves`
+reported `true`.
+
+| Record relative to the run archive | SHA-256 |
+| --- | --- |
+| `build-sha256.json` | `ade4ad2f8ae6db764a05ee99fb2fd6240c611ac7846b25ad19f9bd6f0424613b` |
+| `vendor-startup-sha256.json` | `ed6c78db9ee6ec118d60ed43ed3a9be2275ec64f88fca13cfaf24203fe724502` |
+| `cad-simulation-startup-action.json` | `9005d37b95201ebb1751254720400e3cac0f73a9e67d79afb59e5246de0dbf75` |
+| `status.json` | `0c8d8375d9c2ab16a5e49e642d102ba12aa157d279c0407dabf1bdc2812a8bce` |
+| `initial-inventory.json` | `03c2d9df1eeec542cfd19bff95687ef1c02e72c38a98cfa186796b222cbc2cdf` |
+| `save-proofs/initial-status.json` | `1360faedd4bb94890d70794380cc4a2fb74e861f77a30753b95240318d26681c` |
