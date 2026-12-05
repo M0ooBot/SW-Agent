@@ -294,3 +294,56 @@ The raw evidence is under `C:\SwAgentBuild\spec10-u3b3-retry`, in each run's `sp
 ### Historical SP5 bevel comparison
 
 With the earlier job-wide guard, the 20/35-tooth bevel set on 32.5.0 reached the 600 s act ceiling during final verification. Both native members had been individually saved and verified, but the owner receipt for `c_01M90BXPWJGDTK4TBFA2VWQS6X` reported `partial`, `verify_incomplete` and `requestedWriteCompleted: false`. The bridge recorded 600.255 s for act job `j_01M90BZ5WPB70BNW54V3AJKHP3`. The worker was killed and did not return an act duration. A separate run under the same job-wide ceiling completed in 569.735 s on the bridge clock and 569.643 s on the worker clock. Its 277.088 s prepass included both members' checkpoint capture and validation. These historical measurements predate post-R1 stage calibration. [Historical save-set evidence](10-save-set-qualification.md#2024-sp5-bevel-pair-reached-the-final-verification-deadline)
+
+### Post-R1 save-set measurement
+
+The 20/35-tooth bevel run on SOLIDWORKS 2024 SP5 (32.5.0) used Windows Debug
+build `0cc61fbd7bc9de4dabf6f5827db67263b0266923` and the 600 s per-stage
+measurement override. The build manifest SHA-256 is
+`095a753d64b4b16d1ad06de0fc38fc16dec60e1f4fa87d912f6b7cf7bf9a5e2d`.
+The durable product result for `c_01M920PDJVZG4F94EB2FH19EAT` reports
+`success` at `verified`. Both native saves verified their exact live
+document remaps and recorded four rebased curves in each checkpoint and
+reopened copy. The archive binds the tray approval, exact originating
+artifacts, worker generation and phase jobs to 38 completed guard rows.
+The fixture client was suspended to prevent its obsolete file-hashing
+post-check. The worker completed and wrote the native product result and
+terminal ledger. A separate owner readback confirmed the verified result,
+final inventory and checkpoint record. This run supplies measurement evidence.
+
+| Phase | Worker (s) | Bridge execution (s) | Guard wall sum (s) | Guard active sum (s) |
+| --- | ---: | ---: | ---: | ---: |
+| Preflight | 44.058 | 44.112 | 44.111 | 44.119 |
+| Act | 649.716 | 649.720 | 649.716 | 649.712 |
+
+The ledger recorded 695.734 s from queued to done, including tray review.
+Guard wall time records elapsed time. Guard active compute comes from the
+bridge clock and excludes its dialog pauses. Setup includes a lead sample
+and can show a small difference between the clocks. The act surpassed the
+previous 600 s job ceiling by 49.720 s on the bridge clock.
+
+Capture cost sums `readContent` and `captureGeometry` from the final
+ownership witness for the exact artifact. Each member stage uses its own
+cost and each job-wide stage uses the sum of member costs. With the
+30,000 ms overhead, this sample gives a minimum save-set multiplier of
+13× by `max(1, ceil((2 × activeMs − 30_000) / scopeCostMs))` across the
+sampled stages. Every guarded stage finished within 300 s of active
+compute. The 20-tooth capture set the minimum and had 8.397 s left before
+half of its calculated 295.615 s allowance at 13×. The measurement run
+itself acknowledged 600 s for every stage.
+
+| Guard scope | Capture cost (s) | Longest stage | Raw wall (s) | Active compute (s) | Floor for scope |
+| --- | ---: | --- | ---: | ---: | ---: |
+| Bevel 20 | 20.432 | Act capture | 139.411 | 139.411 | 13× |
+| Bevel 35 | 20.197 | Act capture | 135.470 | 135.470 | 12× |
+| Job-wide | 40.629 | Workspace check after second save | 6.585 | 6.585 | 1× |
+
+The enclosing diagnostic prepass took 317.309 s and spans both members'
+capture and validation guards. The job-wide `prepass` guard itself took
+0.0065 s active. The job-wide `restoreAndVerifyArchive` guard took
+0.1084 s active. The workspace checks before and after restoration took
+6.451 s and 6.396 s active.
+
+The [R3 calibration data](10-r3-owned-stage-calibration.json) lists every
+guard row, the original capture components, raw archive locators and
+receipt and journal hashes.
