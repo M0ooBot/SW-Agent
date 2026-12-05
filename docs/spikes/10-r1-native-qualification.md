@@ -69,3 +69,17 @@ The `47c2f7f1d8` Windows build manifest at `C:\SwAgentBuild\spec10-followups-r1-
 Private cohort `e3populatedasmb3a93514602047` passed the public acceptance runner. Change `c_01M91XQX46Z7KK2KP6QQQWZZBQ` added the gear mate. Change `c_01M91XS4YNWNY54HVQEMJTQ08S` verified the separate restoring full-depth rebuild with one native sample, no recorded assembly deltas or moves, and all three children initially protected. The independent post-edit worker confirmed Exact equality for all three parts, observed the wheel's two raw range shifts, and verified disk state and native mate endpoints. The launcher verified exact retained inventory and scoped retirement without saving, and returned 0 with the CAD slot empty.
 
 Evidence under `C:\SwAgentSpikes\e3populatedasmb3a93514602047\evidence` has baseline SHA-256 `c0be08a1c8d675b22a7db4aea65c1e739ceae7ef5476a69f6595068595bd00e9` and launcher SHA-256 `d24b79dac99ceffe40488e80f2718b983939340660d3597659b8b8e2def849ca`.
+
+## Fresh 34.0.0 driven-turn qualification
+
+The `47c2f7f1d8` staging-only population `e3populatedasm7f5c8a387f2542` passed with verified clean closure. Its preparation job `j_01M91XY2ATFFHDE08GTDRHK992` ran for 112.297 seconds and its baseline SHA-256 is `a74dce2b21390867127f6c7912a076bce29c56a58879116269353f96a5a9a96a`.
+
+The separate paired cohort `e3seededturn5d63a7074f9943` passed the independent 24-boundary journal validator. Native job `j_01M91Y8TPEMJDC6WCTSHEA7N5Y` ran for 271.955 seconds. It verified the driven +30° pinion and −10° wheel turn, restored the original poses, removed the temporary drive, and verified the mate graph. Both gears and Layout kept equal Exact content across the top-only rebuild, turn and full-depth rebuild. The raw range witness retained the wheel's observed endpoint changes. The final graph and native and public inventories agreed on the dirty parent and all three dirty child save flags. The final check verified disk state.
+
+The original launcher recorded `verifiedTurnRetained: true`, `runnerExit: 0`, `passed: false` and `cleanTeardownVerified: false`. It separately verified opt-in scoped retirement of the four disposable documents without saving, no writes to the fourteen observed native pins, retirement of all owned processes, and an empty CAD slot. The 34.0.0 public run above had the analogous `verifiedSplineAssemblyEditRetained: true` disposition and ten retirement pins. The launcher receipt correction is separate from these archived runs.
+
+| Evidence for `e3seededturn5d63a7074f9943` | SHA-256 |
+| --- | --- |
+| `evidence/baseline.json` | `2f238f1a130a7ffb6b7a68de2e77f495144fdc96fef3e9278b1d2e6a2c937776` |
+| `evidence/launcher.json` | `36744ef0e5c8713ecfb6b28fb36a7509d726d8f01edd2c6250c83f2409510c75` |
+| `e3seededturn5d63a7074f9943-output/seeded-turn.ndjson` | `8201a4a1651e0367aa441fb1549e1db0b18e86e77ed209cccc8035eb70d70221` |
