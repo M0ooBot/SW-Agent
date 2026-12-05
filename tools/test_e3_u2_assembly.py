@@ -26,9 +26,9 @@ class RebuildQualificationTests(unittest.TestCase):
         for row in dirty:
             row["document"].update(dirty=True, stamp=158)
         fields = ("measurementCompleted", "rebuildStable", "turnStable", "turnVerified",
-                  "restorationStable", "restored", "fullDepthStable")
+                  "restorationStable", "restored", "fullDepthStable", "stableDriveAxes")
         value = dict.fromkeys(fields, True)
-        value.update(errors=[], files=files, diskVerified=True, before=before, afterRebuild=before,
+        value.update(errors=[], files=files, diskVerified=True, fullDepthRebuildTopOnly=False, before=before, afterRebuild=before,
                      afterTurn=before, afterRestoration=before, afterFullDepthRebuild=dirty)
 
         def tool(name, **kwargs):
@@ -49,6 +49,27 @@ class RebuildQualificationTests(unittest.TestCase):
             for index, (phase, folder) in enumerate(zip(phases, folders), 1):
                 folder.mkdir()
                 verified_seeds = {name: {"sha256": "d" * 64} for name in RUNNER["NAMES"]}
+                assembly_file = {"sha256": "f" * 64}
+                files = {**verified_seeds, "U2Drive.sldasm": assembly_file}
+                rows = [{"occurrenceId": f"occurrence-{part}", "contentSha256": "e" * 64,
+                         "document": {"path": rf"C:\fixture\{name}", "documentRef": f"document-{part}",
+                                      "dirty": False}}
+                        for part, name in enumerate(RUNNER["NAMES"])]
+                readback = {"value": {"files": files, "errors": [], "diskVerified": True, "observed": rows},
+                            "ok": True, "queueReceipt": {"jobId": "j_" + "D" * 26}}
+                native_value = {**readback["value"], "fullDepthRebuildTopOnly": False}
+                native_value.update(dict.fromkeys(("measurementCompleted", "rebuildStable", "stableDriveAxes",
+                    "turnStable", "turnVerified", "restorationStable", "restored", "fullDepthStable"), True))
+                native_value.update(dict.fromkeys(("before", "afterRebuild", "afterTurn", "afterRestoration",
+                                                    "afterFullDepthRebuild"), rows))
+                rebuilt = {"ok": True, "changeId": CHANGE, "planHash": "a" * 64, "unprotected": [], "moved": [],
+                           "created": {}, "removed": {}, "changed": {}, "nativeRebuildSamples": 1,
+                           "result": "full-depth-rebuild-returned", "route": "live-assembly-edit",
+                           "actDispatched": True, "stage": "verified", "outcome": "success",
+                           "queueReceipt": {"changeId": CHANGE, "slot": "user", "resource": "solidworks",
+                               "workerDispatched": True, "outcome": "success", "jobs": [
+                                   {"jobId": "j_" + token * 26, "workerDispatched": True, "outcome": "succeeded",
+                                    "changeStage": stage} for token, stage in (("B", "preflight"), ("C", "act"))]}}
                 document = {
                     "manifest": {"suite": phase, "instance": folder.name, "revision": "32.5.0",
                                  "cadPid": index, "cadTicks": str(index)},
@@ -56,9 +77,11 @@ class RebuildQualificationTests(unittest.TestCase):
                                         "pid": index, "ticks": str(index),
                                         "seedFiles": {"ok": True, "value": {"verified": True, "files": verified_seeds}},
                                         "requiredCompanion": phases[1],
-                                        "measurement": {"queueReceipt": {"jobId": "j_" + "B" * 26}},
-                                        "restoringFullDepthRebuild": {"ok": True, "changeId": CHANGE},
-                                        "restoringFullDepthRebuildDurable": {"changeId": CHANGE}},
+                                        "preparation": {"value": {"assemblyFile": assembly_file}},
+                                        "measurement": {**readback, "value": native_value},
+                                        "beforePublicEdit": readback, "afterPublicEdit": readback,
+                                        "restoringFullDepthRebuild": rebuilt,
+                                        "restoringFullDepthRebuildDurable": deepcopy(rebuilt)},
                     "source-sha256": {"commit": "a" * 40, "tools": {"build-manifest.json": "b" * 64,
                                                                   "tools/e3-u2-assembly.py": "c" * 64}},
                     "isolation": {"exit": 0, "cadSlotEmptyBefore": True, "cadSlotEmptyAfter": True,
@@ -70,11 +93,26 @@ class RebuildQualificationTests(unittest.TestCase):
                     (folder / f"{filename}.json").write_text(json.dumps(value), encoding="utf-8")
             verify = RUNNER["verify_rebuild_pair"]
             self.assertEqual(CHANGE, verify(*folders)["publicRebuildChangeId"])
-            evidence = folders[1] / "assembly-proofs.json"
-            document["assembly-proofs"]["seedFiles"]["value"]["files"]["Layout.sldprt"]["sha256"] = "e" * 64
-            evidence.write_text(json.dumps(document["assembly-proofs"]), encoding="utf-8")
-            with self.assertRaisesRegex(RuntimeError, "identical build, revision and seed hashes"):
-                verify(*folders)
+            for index, path, replacement in (
+                    (0, ("measurement", "value"), {}),
+                    (0, ("measurement", "value", "afterTurn"), []),
+                    (1, ("restoringFullDepthRebuildDurable", "ok"), False),
+                    (1, ("restoringFullDepthRebuildDurable", "unprotected"), ["Layout-1"]),
+                    (1, ("afterPublicEdit", "value", "observed"), []),
+                    (1, ("seedFiles", "value", "files", "Layout.sldprt", "sha256"), "0" * 64)):
+                with self.subTest(path=path, bad=replacement):
+                    evidence = folders[index] / "assembly-proofs.json"
+                    original = evidence.read_text(encoding="utf-8")
+                    modified = json.loads(original)
+                    member = modified
+                    for name in path[:-1]:
+                        member = member[name]
+                    member[path[-1]] = replacement
+                    evidence.write_text(json.dumps(modified), encoding="utf-8")
+                    with self.assertRaises(RuntimeError):
+                        verify(*folders)
+                    evidence.write_text(original, encoding="utf-8")
+
 
 
 class StyleRefusalTests(unittest.TestCase):

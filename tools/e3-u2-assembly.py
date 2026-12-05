@@ -7,7 +7,7 @@ from contextlib import ExitStack
 from datetime import datetime, timezone
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import re
 from runpy import run_path
 from subprocess import run
@@ -320,10 +320,52 @@ def verify_successful_spline_edit(reply, replay, marker):
                     re.fullmatch(r"j_[A-Z0-9]{26}", job["jobId"]) for job in jobs), observed)
     require(all(replay.get(key) == reply.get(key) for key in
                 ("changeId", "planHash", "result", "created", "removed", "changed",
-                 "moved", "dirtyComponents", "nativeRebuildSamples", "checkpointId")) and
+                 "moved", "dirtyComponents", "unprotected", "nativeRebuildSamples", "checkpointId")) and
             [job["jobId"] for job in reply["queueReceipt"]["jobs"]] ==
             [job["jobId"] for job in replay["queueReceipt"]["jobs"]],
             {"immediate": reply, "durable": replay})
+
+
+def verified_measurement(reply, disk_files):
+    value = reply.get("value") or {}
+    require(reply.get("ok") is True and
+            re.fullmatch(r"j_[A-Z0-9]{26}", reply.get("queueReceipt", {}).get("jobId", "")) and
+            value.get("errors") == [] and value.get("diskVerified") is True and
+            value.get("files") == disk_files, reply)
+    return value
+
+
+def part_digests(rows):
+    require(len(rows) == len(NAMES) and {PureWindowsPath(row["document"]["path"]).name for row in rows} == set(NAMES)
+            and len({row.get("occurrenceId") for row in rows}) == len(NAMES)
+            and all(row.get("occurrenceId") and row["document"].get("documentRef") and
+                    re.fullmatch(r"[a-f0-9]{64}", row.get("contentSha256", "")) for row in rows), rows)
+    return {PureWindowsPath(row["document"]["path"]).name:
+                (row["occurrenceId"], row["document"]["documentRef"], row["contentSha256"]) for row in rows}
+
+
+def verify_native_rebuild(native):
+    require(all(native.get(field) is True for field in
+                ("measurementCompleted", "rebuildStable", "stableDriveAxes", "turnStable", "turnVerified",
+                 "restorationStable", "restored", "fullDepthStable")) and
+            native.get("fullDepthRebuildTopOnly") is False, native)
+    before = part_digests(native.get("before", []))
+    require(all(part_digests(native.get(boundary, [])) == before for boundary in
+                ("afterRebuild", "afterTurn", "afterRestoration", "afterFullDepthRebuild")), native)
+
+
+def clean_public_baseline(baseline):
+    before = part_digests(baseline.get("observed", []))
+    require(all(row["document"].get("dirty") is False for row in baseline["observed"]), baseline)
+    return before
+
+
+def verify_restoring_rebuild(reply, replay):
+    verify_successful_spline_edit(reply, replay, "full-depth-rebuild-returned")
+    require(reply.get("unprotected") == [] and all(isinstance(reply.get(field), dict) and
+            not any(reply[field].values()) for field in ("created", "removed", "changed"))
+            and reply.get("moved") == [] and type(reply.get("nativeRebuildSamples")) is int
+            and reply["nativeRebuildSamples"] >= 1, reply)
 
 
 def qualify_protected_edit(args, report, tool, root, started, assembly, disk_files, prepared):
@@ -336,11 +378,7 @@ def qualify_protected_edit(args, report, tool, root, started, assembly, disk_fil
         reply = report[label] = normalize_measurement(tool("test_job", what="phaseEFixture", timeoutSeconds=compute,
             deadline=monotonic() + compute + 30, args=dict(action=action, pid=args.pid, started=started, path=str(assembly),
                 sha256=assembly_hash, feature=input_manifest)), root)
-        value = reply.get("value") or {}
-        require(reply.get("ok") and reply.get("queueReceipt", {}).get("jobId") and
-                not value.get("errors") and value.get("diskVerified") is True and
-                value.get("files") == disk_files, reply)
-        return value
+        return verified_measurement(reply, disk_files)
 
     def edit(label, snippet, marker, **params):
         reply = report[label] = tool("sw_run_snippet", code=snippet,
@@ -353,31 +391,15 @@ def qualify_protected_edit(args, report, tool, root, started, assembly, disk_fil
         verify_successful_spline_edit(reply, replay, marker)
         return reply
 
-    def part_digests(rows, files):
-        require(len(rows) == len(files) and {Path(row["document"]["path"]).name for row in rows} == files
-                and len({row.get("occurrenceId") for row in rows}) == len(files)
-                and all(row.get("occurrenceId") and row["document"].get("documentRef") and
-                        re.fullmatch(r"[a-f0-9]{64}", row.get("contentSha256", "")) for row in rows), rows)
-        return {Path(row["document"]["path"]).name:
-                    (row["occurrenceId"], row["document"]["documentRef"], row["contentSha256"]) for row in rows}
-
-    all_parts = set(NAMES)
     if args.phase == "edit_rebuild_stable":
-        native = measure("measurement", "measureProtectedAssembly")
-        require(all(native.get(field) is True for field in
-                    ("measurementCompleted", "rebuildStable", "turnStable", "turnVerified",
-                     "restorationStable", "restored", "fullDepthStable")), native)
-        before = part_digests(native["before"], all_parts)
-        require(all(part_digests(native[boundary], all_parts) == before for boundary in
-                    ("afterRebuild", "afterTurn", "afterRestoration", "afterFullDepthRebuild")), native)
+        verify_native_rebuild(measure("measurement", "measureProtectedAssembly"))
         # The first native full-depth rebuild may dirty protected components. The
         # public phase uses its own clean fixture so it tests that first rebuild.
         report["requiredCompanion"] = "edit_with_spline_components"
         return
 
     baseline = measure("beforePublicEdit", "observeProtectedAssembly")
-    before = part_digests(baseline["observed"], all_parts)
-    require(all(row["document"]["dirty"] is False for row in baseline["observed"]), baseline)
+    before = clean_public_baseline(baseline)
     paths = {Path(row["path"]).name: row["name"] for row in prepared["persistedOccurrences"]}
     names = [paths["P.sldprt"], paths["W.sldprt"]]
     require(all(re.fullmatch(r"[A-Za-z0-9_-]+", name) for name in names), names)
@@ -396,11 +418,9 @@ if (!ctx.Document!.ForceRebuild3(false))
     throw new System.IO.IOException("The full-depth assembly rebuild failed.");
 ctx.SetResult("full-depth-rebuild-returned");
 """, "full-depth-rebuild-returned", expectNoNetChange=True)
-    require(not restored["unprotected"] and not any(restored["created"].values()) and not any(restored["removed"].values())
-            and not any(restored["changed"].values()) and not restored["moved"]
-            and restored["nativeRebuildSamples"] >= 1, restored)
+    verify_restoring_rebuild(restored, report["restoringFullDepthRebuildDurable"])
     after = measure("afterPublicEdit", "observeProtectedAssembly")
-    require(part_digests(after["observed"], all_parts) == before, after)
+    require(part_digests(after.get("observed", [])) == before, after)
     persisted = [mate for mate in after["mates"] if mate["nativeType"] == 10]
     require(len(persisted) == 1 and all(persisted[0][key] == added_mate[key] for key in
                 ("name", "nativeType", "alignment", "definition", "error", "warning", "suppressed"))
@@ -564,13 +584,21 @@ def verify_rebuild_pair(native_folder, public_folder):
     public, public_provenance = read(public_folder, "edit_with_spline_components")
     require(native["instance"] != public["instance"] and (native["pid"], native["ticks"]) != (public["pid"], public["ticks"])
             and native_provenance == public_provenance, "The rebuild proofs require different CAD generations and identical build, revision and seed hashes.")
-    native_job = native["measurement"]["queueReceipt"]["jobId"]
-    public_change = public["restoringFullDepthRebuild"]["changeId"]
-    require(native.get("requiredCompanion") == public["phase"] and
-            re.fullmatch(r"j_[A-Z0-9]{26}", native_job) and re.fullmatch(r"c_[A-Z0-9]{26}", public_change) and
-            public["restoringFullDepthRebuild"]["ok"] is True and
-            public["restoringFullDepthRebuildDurable"]["changeId"] == public_change,
-            "The pair does not contain separate native and durable public rebuild proofs.")
+    def saved_family(proof):
+        return {**proof["seedFiles"]["value"]["files"],
+                "U2Drive.sldasm": proof["preparation"]["value"]["assemblyFile"]}
+
+    require(native.get("requiredCompanion") == public["phase"], "The native proof does not identify its public companion.")
+    measurement = native.get("measurement", {})
+    verify_native_rebuild(verified_measurement(measurement, saved_family(native)))
+    public_disk = saved_family(public)
+    before = clean_public_baseline(verified_measurement(public.get("beforePublicEdit", {}), public_disk))
+    after = verified_measurement(public.get("afterPublicEdit", {}), public_disk)
+    require(part_digests(after.get("observed", [])) == before, after)
+    restored = public.get("restoringFullDepthRebuild", {})
+    verify_restoring_rebuild(restored, public.get("restoringFullDepthRebuildDurable", {}))
+    native_job = measurement["queueReceipt"]["jobId"]
+    public_change = restored["changeId"]
     commit, seal, revision, hashes = native_provenance
     return {"passed": True, "revision": revision, "commit": commit, "buildManifestSha256": seal,
             "seedSha256": hashes, "measurementInstance": native["instance"], "measurementJobId": native_job,
