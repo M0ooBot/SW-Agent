@@ -892,3 +892,37 @@ CAD slot and input on `Default`.
 | `save-proofs/save-set-owner-receipt.json` | `54968c582462a75fb8a10bb8b4c6b4252e6e9986eae8e77183f8c32255c0cc05` |
 | `save-proofs/save-set-terminal-ledger.json` | `70a251cac07bbe713ccbb056d42b3ddfed0904798a7c1329108ae47b97b95681` |
 | `isolation.json` | `afcf292a0cf8819dad33c86d75fefef344fcf34bba2cf19eb19a3b2f03546739` |
+
+## Final-build R2 prepass refusal and retained gear on SOLIDWORKS 2026 SP0
+
+The ordinary `set_refuse_act` cohort `e3saveset285d5d95cc964a` passed
+on sealed Debug build `4a1d9ea13f6ae33fa5102624a5a955e522981f3d`.
+The archive is under `C:\SwAgentBuild\spec10-final-native-4a1d9ea`.
+
+Approved change `c_01M94A5HGEZHTSWTN80JW2BQAH` refused the backup
+prepass at the changed member and published zero files. The direct
+and owner receipts matched exactly. The durable ledger ended
+`failed`, with `actDispatched: false`, `requestedWriteCompleted: false`
+and all three destinations `not-saved`.
+
+Public reads before the test edit and after cleanup found the same
+25-tooth, one-body live gear, sketch `U2 Acceptance Equation`, feature
+66 and segment `[1, 2]`. Its X equation went from `10*t` to `t*10`.
+The other recorded equation fields matched, and Part2 stayed visible,
+dirty and untitled. Approved cleanups `c_01M94A679JV9FDWJFKXQ86E78E`
+and `c_01M94A6GG3Q4K75ME70468B1FY` verified closure of the two
+unchanged parts. Cleanup `c_01M94A6D13YQG9G0R80VFV3X5D` refused the
+changed part at preflight and left it open. The launcher exited 0
+with owned processes retired, the CAD slot empty and input on `Default`.
+
+| Record relative to the run archive | SHA-256 |
+| --- | --- |
+| `save-proofs/retained-gear-before.json` | `762495a367fb23d782916d2bb508d98677a8782be4ace0dba3ec879d2de0e332` |
+| `save-proofs/retained-gear-after.json` | `65c2afbb52f46c139cd3a437c400f1d06e890ba4b21fc588905bc8a3244a0ace` |
+| `save-proofs/save-set-owner-receipt.json` | `feef993be8ac1742e5836a6ff6b560aa9a46bf55cec60a50f04f08b73ef09273` |
+| `save-proofs/save-set-terminal-ledger.json` | `21f3bc549ade85e246cc59c437277f586b52c328551b3a85a2981c9ac0cd17a4` |
+| `save-proofs/save-set-durable-progress.json` | `5337e51e506996770a17cf0dbe561c9d91e06a03dc6d5812a8fc9b7e6e37397e` |
+| `save-proofs/cleanup-1-receipt.json` | `69e40415a2017d1db351f02cc7ac54d15f9d3ffa1c38b930a46114d1b372e667` |
+| `save-proofs/cleanup-2-changed-retained.json` | `f9e5a1010a992eeb8a34e7dd04506d9b83e5e11340319441024fd8255566ecb1` |
+| `save-proofs/cleanup-3-receipt.json` | `3b61e8ab0c79c8e0cdb05b28615d38a5ca4b183c36ec01553476b69e9dd34dcb` |
+| `isolation.json` | `732c54fcced895662e253ee9cb7001a999f0b87ac522ea58b08103ef51cc20b6` |
