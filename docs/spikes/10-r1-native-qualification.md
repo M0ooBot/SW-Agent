@@ -31,3 +31,18 @@ Evidence is under `C:\SwAgentSpikes\e3populatedasmda5475783a4a44\evidence`.
 | `scoped-retirement.json` | `470d895431400f3fd9f0eef2cde9b4e6dd445c60305531e3257cd588b4c0b200` |
 
 The follow-up `f2312e7c28` qualifies the clean native staged population without a public write. It verifies public success from the actual terminal change and queue receipts. Its build manifest at `C:\SwAgentBuild\spec10-followups-r1-f2312e7c28\build-manifest.json` has SHA-256 `6d59457b3fcf255a6225cd9105d323752e35957ddc07b2e403dd607ceeed9098`.
+
+## 32.5.0 population and driven-turn evidence
+
+The staging-only population `e3populatedasm841c5f8a34564a` qualified with 187.065 seconds in the native preparation job `j_01M91VXJKKARW1533CXA62ZE32`. Guarded closure and empty inventory verified. The baseline SHA-256 is `8028699338b1f7e560b74c69031459039fa302ccc81830b012d9d4b6779da596`. Evidence is under `C:\SwAgentSpikes\e3populatedasm841c5f8a34564a\evidence`.
+
+The fresh private turn cohort `e3seededturn3c110071c6b944` sealed and matched that population. Native turn job `j_01M91WD73SAGNXSF8M8FZZZ7DN` verified the driven turn and restoration, including removal of the temporary angle mate. After the full-depth rebuild all three Exact rows and native range identity inventories matched the baseline. The journal retained two raw endpoint differences for the pinion and two for the wheel. The assembly graph check accepted the restored poses and mate graph. The three child save flags became dirty at the recursive rebuild. An additional fixture guard ended the run at `fullDepthRebuild` before the final native inventory and disk checks. This run remains a failed acceptance cohort.
+
+After the launcher revoked turn authority, scoped retirement verified the exact private CAD PID, start time, image, visible window and private desktop, plus the recorded post-rebuild family and complete journal with no pending mutation. The existing write observer found no writes to the fourteen native source, scratch and backup paths through retirement. The launcher verified the empty CAD slot and exit of its owned processes. These retirement observations cover the retirement window.
+
+| Evidence for `e3seededturn3c110071c6b944` | SHA-256 |
+| --- | --- |
+| `evidence/baseline.json` | `e604bd005910ffa0cab2957ceb21bc448ed1efbf56cab2029bd1ab98f5fc242b` |
+| `evidence/launcher.json` | `689b1aa3b702a3e73745b8cc2e9db9384a8daff0b9eb8fd690777db1c41aa183` |
+| `evidence/scoped-retirement.json` | `b7fa799eef9cc21e18d223b4449c60cb6b7eca8888ec6a4813f8ff7cb6f26473` |
+| `e3seededturn3c110071c6b944-output/seeded-turn.ndjson` | `8dd5d84064cbc2802e8e2a666903a315553f1a80db328e48ce0d7540a4064333` |
