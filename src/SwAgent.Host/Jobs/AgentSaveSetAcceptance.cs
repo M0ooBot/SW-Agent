@@ -1,4 +1,5 @@
 #if DEBUG
+using System.Diagnostics;
 using System.Text.Json;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
@@ -131,13 +132,7 @@ internal static class AgentSaveSetAcceptance
             // Publish a bounded rendezvous only after two verified saves. The force probe simulates
             // an in-flight native call with no COM work so the real tray can exercise worker loss.
             File.Move(marker, Path.Combine(directory, request.ChangeId + ".entered"));
-            var until = System.Diagnostics.Stopwatch.StartNew();
-            while (holding() && until.Elapsed < TimeSpan.FromSeconds(45))
-            {
-                if (mutation != "pause-force")
-                    cancel.ThrowIfCancellationRequested();
-                Thread.Sleep(25);
-            }
+            WaitForControl(mutation == "pause-force", holding, TimeSpan.FromSeconds(45), cancel);
             cancel.ThrowIfCancellationRequested();
             requireHolding!.Invoke();
             throw new IOException("The expected acceptance control did not interrupt the set.");
@@ -188,8 +183,27 @@ internal static class AgentSaveSetAcceptance
         }
     }
 
+    internal static void WaitForControl(bool simulatesNativeCall, Func<bool> holding, TimeSpan duration,
+        CancellationToken cancel)
+    {
+        if (simulatesNativeCall)
+        {
+            // Stop releases the hold and requests cancellation. An in-flight native call
+            // may observe neither, so let the real Force stop confirmation act on this worker.
+            Thread.Sleep(duration);
+            return;
+        }
+
+        var elapsed = Stopwatch.StartNew();
+        while (holding() && elapsed.Elapsed < duration)
+        {
+            cancel.ThrowIfCancellationRequested();
+            Thread.Sleep(25);
+        }
+    }
+
     // Keep the validated handle open through the rename and pause. The tray must be
-    // able to read the published arm while the worker is still holding SolidWorks input.
+    // able to read the published arm even after Stop releases SolidWorks input.
     internal static FileStream OpenMarker(string path) =>
         File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
 
