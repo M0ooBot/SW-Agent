@@ -195,7 +195,7 @@ if($PSBoundParameters.ContainsKey('Foreign32Generation')){
     return launcher, controller
 
 
-def stage(candidate, archive, commit, manifest_sha256, save_stage_multiple=16):
+def stage(candidate, archive, commit, manifest_sha256, save_stage_multiple=DEFAULT_SAVE_STAGE_MULTIPLE):
     require(type(save_stage_multiple) is int and save_stage_multiple > 0, "Use the positive built save-set multiplier.")
     require(re.fullmatch("[0-9a-f]{40}", commit), "Use the full Git ID of the reviewed integrated commit.")
     build = Path("/mnt/c/SwAgentBuild").resolve(strict=True)
@@ -307,6 +307,7 @@ $controllerLimit=[int]( @($plan)[0].timeoutSeconds ) + 180""")
 """)
     controller = read(BASELINE / "proofs-control.py")
     controller = replace_once(controller, r"""TOOLS = Path(r"C:\SwAgentBuild\spec10-u2\tools")
+DEFAULT_SAVE_STAGE_MULTIPLE = 14
 HELPER = run_path(str(TOOLS / "e2-holdoff-probe.py"))""", "")
     controller = replace_once(controller, "    manifest = load(manifest_path)", """    manifest = load(manifest_path)
     tools = Path(manifest["candidateRoot"]) / "tools"
@@ -394,6 +395,6 @@ if __name__ == "__main__":
     parser.add_argument("--archive", type=Path, required=True, help="New direct child of /mnt/c/SwAgentBuild")
     parser.add_argument("--commit", required=True, help="The exact integrated Git commit as a full 40-hex ID")
     parser.add_argument("--manifest-sha256", required=True, help="Independently supplied SHA-256 of build-manifest.json")
-    parser.add_argument("--save-stage-multiple", type=int, default=16)
+    parser.add_argument("--save-stage-multiple", type=int, default=DEFAULT_SAVE_STAGE_MULTIPLE)
     args = parser.parse_args()
     stage(args.candidate, args.archive, args.commit, args.manifest_sha256, args.save_stage_multiple)

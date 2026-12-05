@@ -1286,6 +1286,15 @@ public sealed class WriteAdmissionTests
     }
 
     [Fact]
+    public void Save_set_stage_pricing_uses_its_normal_multiplier_and_retains_the_stage_ceiling()
+    {
+        Assert.Equal(30_015, OwnedStagePlan.Price([1.05], measure: false, saveSet: true));
+        Assert.Equal(30_000, OwnedStagePlan.Price([0d], measure: false, saveSet: true));
+        Assert.Equal(600_000, OwnedStagePlan.Price([50_000d], measure: false, saveSet: true));
+        Assert.Equal(600_000, OwnedStagePlan.Price([1.05], measure: true, saveSet: true));
+    }
+
+    [Fact]
     public void First_save_set_preflight_prices_exact_refs_and_uses_the_ceiling_for_title_aliases()
     {
         var costs = new Dictionary<string, double?>
@@ -1371,10 +1380,10 @@ public sealed class WriteAdmissionTests
         var saved = await Submit(owner, "sw_run_snippet", save);
         Assert.Equal("verify_incomplete", Code(saved));
         var timing = saved["artifactCaptureTimings"]!;
-        Assert.Equal(OwnedStagePlan.Price([4_000d, 5_000d], false, true), Allowance(saved, "preflight", "setup"));
-        Assert.Equal(OwnedStagePlan.Price([4_000d, 5_000d], false, true), Allowance(saved, "act", "setup"));
-        Assert.Equal(OwnedStagePlan.Price([4_000d], false, true), Allowance(saved, "preflight", "inspectMember", "target:1"));
-        Assert.Equal(OwnedStagePlan.Price([5_000d], false, true), Allowance(saved, "act", "save", second.Document.DocumentRef));
+        Assert.Equal(156_000, Allowance(saved, "preflight", "setup"));
+        Assert.Equal(156_000, Allowance(saved, "act", "setup"));
+        Assert.Equal(86_000, Allowance(saved, "preflight", "inspectMember", "target:1"));
+        Assert.Equal(100_000, Allowance(saved, "act", "save", second.Document.DocumentRef));
         Assert.Null(timing["preflight"]!["computeDeadlineMs"]);
         Assert.Null(timing["act"]!["computeDeadlineMs"]);
         Assert.True(timing["act"]!["computeAllowanceTotalMs"]!.GetValue<long>() > 600_000);
@@ -1442,7 +1451,7 @@ public sealed class WriteAdmissionTests
         var killedStage = actTiming["activeGuardStage"]!;
         Assert.Equal("save", killedStage["stage"]!.GetValue<string>());
         Assert.Equal(second.Document.DocumentRef, killedStage["memberRef"]!.GetValue<string>());
-        Assert.Equal(OwnedStagePlan.Price([5_000d], false, true), killedStage["allowanceMs"]!.GetValue<int>());
+        Assert.Equal(100_000, killedStage["allowanceMs"]!.GetValue<int>());
         Assert.Equal(3L, killedStage["sequence"]!.GetValue<long>());
         var attemptedStage = actTiming["guardStages"]!.AsArray().Last()!;
         Assert.Equal("unexpected", attemptedStage["stage"]!.GetValue<string>());

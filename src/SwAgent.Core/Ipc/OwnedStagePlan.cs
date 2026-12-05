@@ -15,8 +15,8 @@ public sealed record OwnedStagePlan(IReadOnlyList<OwnedStageAllowance> Stages)
 
     private const int OverheadMs = 30_000;
     private const int CleanupMultiple = 16;
-    // Provisional until the post-R1 native save-set measurements establish a separate multiple.
-    private const int SaveSetMultiple = 16;
+    // Calibrated on the bevel pair and standard spline set on 32.5.0 and 34.0.0.
+    private const int SaveSetMultiple = 14;
 
     /// <summary>The first stage also bounds dispatch before the worker can acknowledge it.</summary>
     [JsonIgnore]

@@ -23,6 +23,7 @@ import sys
 from time import monotonic, sleep
 
 TOOLS = Path(__file__).resolve().parent
+DEFAULT_SAVE_STAGE_MULTIPLE = 14
 FIRST_SAVE = "first-native-save-set"
 SPLINE_REFUSAL = "includes a spline segment whose live geometry cannot be verified"
 ACT_REFUSALS = ("set_refuse_act", "set_refuse_dimension", "set_refuse_relation", "set_refuse_substituted")
@@ -1178,7 +1179,7 @@ if __name__ == "__main__":
     parser.add_argument("--revision", choices=("32.5.0", "34.0.0"), required=True)
     parser.add_argument("--gear", type=Path, required=True, help="The exact LF archive of Gear Generator 8a2558d")
     parser.add_argument("--evidence", type=Path, required=True, help="New directory under the private cohort")
-    parser.add_argument("--save-stage-multiple", type=int, default=16,
+    parser.add_argument("--save-stage-multiple", type=int, default=DEFAULT_SAVE_STAGE_MULTIPLE,
                         help="Expect the built stage policy's save-set multiplier in normal R3 mode.")
     parser.add_argument("--disposable", action="store_true", required=True)
     args = parser.parse_args()
