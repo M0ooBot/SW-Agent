@@ -214,3 +214,13 @@ The launcher verified process retirement, an empty CAD slot and unchanged input 
 | `cad-presentation.jsonl` | `5a9c0df2ff71987aa35d89bfcbbeaea2d2c278a29a86439ad495cd5b7cc708d4` |
 | `save-proofs/heavy-template-preparation.json` | `c0eacbb3da6bef74e9867456a2ab955a66ef97da3ca5543cec6cfd8ddc1b2a01` |
 | `save-proofs/heavy-source-references.json` | `2934069c5c53166fca2ba237e6bfc6c8e10f4414043441bf8941b915969080a9` |
+
+### 32.5.0 assembly creation crash with worker tracing
+
+The diagnostic-only `003db38` cohort `e3savesete5e2292958b542` reproduced the same native failure on public assembly creation `c_01M92VEKYQ6KQE2JMWK0HX7ESZ`. The worker trace logs `NewDocument` return, visible assembly identification, successful ownership and witness document resolutions, and successful app notice registration. The last trace is `witness model notices enter` at 10:19:36.612 UTC. The native worker recorded neither assembly event subscription nor a terminal receipt. A process-only observer captured additional PID 40516 with exact private CAD PID 17576 as its parent. An OS census found both processes and the private bridge and worker gone after the abnormal exit, with no save of the newly allocated assembly. The diagnostic run supplies a causal boundary for the investigation and no passing assembly-only evidence.
+
+| Artifact under `C:\SwAgentBuild\spec10-f3-av-pinpoint-native\e3savesete5e2292958b542` | SHA-256 |
+| --- | --- |
+| `isolation.json` | `679f51ad580f42dd65895069b3f1c1193145b13ab0ca4505445c8304df4ffcd6` |
+| `verified-process-lineage.ndjson` | `ceebf57fbdd8aca8366dc2d0734dff95c70db3179ede7038595b067ddaea11d9` |
+| `assembly-ownership-trace.log` | `dcd7cee552e88e65086e5bc3a6a5cab1411ba297e49541db2ec12379b29f99d7` |
