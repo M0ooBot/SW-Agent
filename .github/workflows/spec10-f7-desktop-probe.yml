@@ -47,7 +47,7 @@ jobs:
             explorer = @(Get-Process explorer -ErrorAction SilentlyContinue | Select-Object Id, SessionId)
             taskbar = $taskbar.ToInt64()
             inputDesktop = $desktop -ne [IntPtr]::Zero
-            inputDesktopError = if ($desktop -eq [IntPtr]::Zero) { $desktopError }
+            inputDesktopError = $(if ($desktop -eq [IntPtr]::Zero) { $desktopError })
             pmv2 = $prior -ne [IntPtr]::Zero
             screens = @([System.Windows.Forms.Screen]::AllScreens | ForEach-Object { $_.Bounds.ToString() })
             measuredDpi = $null
