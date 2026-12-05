@@ -2,7 +2,9 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
+using SwAgent.Core;
 using SwAgent.Core.Ipc;
+using SwAgent.Host.Verification;
 using SwAgent.Internal;
 using SwAgent.Win32.Files;
 
@@ -10,7 +12,7 @@ namespace SwAgent.Host.Jobs;
 
 internal sealed partial class AgentWriteAct
 {
-    private JsonObject CreateR3HeavyCleanupFixture(string lease)
+    private JsonObject CreateR3HeavyCleanupFixture(OutputDirectory work, string lease)
     {
         if (_plan.Route != AgentWritePlan.CreatePart || captureJournal is null ||
             AgentDocuments.Inventory(_app).Length != 0 || _app.GetDocumentCount() != 0)
@@ -27,16 +29,23 @@ internal sealed partial class AgentWriteAct
         foreach (var template in group.Templates)
         {
             RequireInventory();
-            RequireTemplate(template);
             using var pinned = directory.OpenForBackup(Path.GetFileName(template.Path));
+            AgentAcceptanceFixture.RequireR3Template(directory, template, pinned.State);
             RequireHolding();
-            var candidate = _app.NewDocument(template.Path, 0, 0, 0);
+            object? candidate = null;
+            AgentDocumentState? observed = null;
+            string? ownedReference = null;
             try
             {
-                if (candidate is not PartDoc part || candidate is not ModelDoc2 model ||
-                    AgentDocuments.Observe(_app, model) is not { Path.Length: 0, Visible: true, Type: 1 } document ||
-                    document.Configuration != template.Configuration ||
-                    created.Any(item => item.Document.DocumentRef == document.DocumentRef) || AgentDocuments.BodyCount(part) != 1)
+                candidate = _app.NewDocument(template.Path, 0, 0, 0);
+                if (candidate is not ModelDoc2 model)
+                    throw new IOException("The private native template returned no model.");
+                var document = AgentDocuments.Observe(_app, model);
+                if (created.Any(item => item.Document.DocumentRef == document.DocumentRef))
+                    throw new IOException("SolidWorks returned an existing owned fixture document.");
+                observed = document;
+                if (candidate is not PartDoc part || document is not { Path.Length: 0, Visible: true, Type: 1 } ||
+                    document.Configuration != template.Configuration || AgentDocuments.BodyCount(part) != 1)
                     throw new IOException("The private native template did not create an exact visible untitled single-solid part.");
                 var evidence = AgentAcceptanceFixture.ReadR3Content(model, document, template.Teeth,
                     template.EquationDrivenCurves, template.Arcs, cancel);
@@ -46,11 +55,13 @@ internal sealed partial class AgentWriteAct
                     throw new IOException("The fresh untitled gear does not match the independently verified native template.");
                 RequireInventory(document);
                 RequireHolding();
-                var artifactRef = AgentDocuments.Own(_app, request.ChangeId, document,
-                    () => hold.IsHolding, request.OwnerSessionId, RecordOwnership, cancel);
-                var artifact = AgentDocuments.CapturedArtifact(artifactRef) ??
+                ownedReference = AgentDocuments.Own(_app, request.ChangeId, document,
+                    () => hold.IsHolding, request.OwnerSessionId, cancel);
+                var artifact = AgentDocuments.CapturedArtifact(ownedReference) ??
                     throw new IOException("No normal originating ownership record was installed for the created part.");
                 created.Add(artifact);
+                RecordOwnership(artifact);
+                var artifactRef = artifact.ArtifactRef;
                 var refusal = AgentDocuments.CleanupProofRefusal(artifactRef);
                 report(new("artifactRetained", artifactRef, document.DocumentRef));
                 report(AgentDocuments.CleanupProofFinding(artifactRef, refusal, document.Stamp));
@@ -61,6 +72,11 @@ internal sealed partial class AgentWriteAct
                 captureJournal.RecordOwnedCapture(artifact, milliseconds);
                 RequireTemplate(template);
                 RequireInventory();
+            }
+            catch (Exception error) when (ownedReference is null)
+            {
+                ClosedStepAct.InspectFailedWrite(work.Path, () => ReconcileAllocation(template, observed, error), report);
+                throw;
             }
             finally { ComObjects.Release(candidate); }
         }
@@ -85,6 +101,45 @@ internal sealed partial class AgentWriteAct
                 ["arcs"] = JsonSerializer.SerializeToNode(group.Templates.Select(template => template.Arcs), Wire),
             },
         };
+
+        void ReconcileAllocation(AgentAcceptanceFixture.R3Template template, AgentDocumentState? observed, Exception failure)
+        {
+            var disposition = "open-state-unconfirmed";
+            AgentDocumentState[]? unmatched = null;
+            if (hold.IsHolding && !cancel.IsCancellationRequested)
+            {
+                try
+                {
+                    var known = created.Select(item => item.Document.DocumentRef).ToHashSet(StringComparer.Ordinal);
+                    var inventory = AgentDocuments.Inventory(_app);
+                    if (inventory.Length == _app.GetDocumentCount() && hold.IsHolding && !cancel.IsCancellationRequested)
+                    {
+                        unmatched = inventory.Where(document => !known.Contains(document.DocumentRef)).ToArray();
+                        disposition = unmatched.Length == 0 ? "no-unowned-document-observed" : "unowned-documents-retained";
+                    }
+                }
+                catch (Exception error) when (error is IOException or InvalidOperationException or System.Runtime.InteropServices.COMException)
+                {
+                    // The failed native allocation may have returned no handle or disconnected CAD.
+                    // Preserve the last exact observation and leave any uncertain documents untouched.
+                }
+            }
+
+            var detail = JsonSerializer.Serialize(new
+            {
+                changeId = request.ChangeId,
+                template.Label,
+                template.Path,
+                disposition,
+                lastObservedDocument = observed,
+                unmatchedOpenDocuments = unmatched,
+                reason = VerifiedReadFindings.Diagnosis(failure),
+            }, Wire);
+            report(new("r3HeavyAllocationInterrupted", observed?.DocumentRef ?? template.Label, detail));
+            work.RequireCurrent();
+            AtomicFile.Write(Path.Combine(work.Path, $"r3-heavy-interruption-{template.Label}.json"),
+                System.Text.Encoding.UTF8.GetBytes(detail), flushToDisk: true, overwrite: false);
+        }
 
         void RequireInventory(AgentDocumentState? candidate = null)
         {

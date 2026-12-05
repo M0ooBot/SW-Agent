@@ -25,7 +25,7 @@ internal static partial class AgentAcceptanceFixture
         FileObjectIdentity DirectoryIdentity);
     internal const string R3HeavyPurpose = "R3 private heavy cleanup fixture";
     [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-    private sealed record R3Source(string DocumentRef, string Label);
+    private sealed record R3Source(string DocumentRef, string Label, string ArtifactRef, string ChangeId);
 
     private sealed record R3Design(string Label, int Teeth, int EquationDrivenCurves, int MinimumArcs);
 
@@ -61,11 +61,13 @@ internal static partial class AgentAcceptanceFixture
     internal static OutputDirectory PinR3Templates(R3TemplateGroup group) =>
         OutputDirectory.Pin(Path.GetDirectoryName(group.Templates[0].Path)!, group.DirectoryIdentity);
 
-    internal static void RequireR3Template(OutputDirectory directory, R3Template template)
+    internal static void RequireR3Template(OutputDirectory directory, R3Template template, OutputFileState? pinned = null)
     {
         directory.RequireCurrent();
         var leaf = Path.GetFileName(template.Path);
-        if (!PathIdentity.Comparer.Equals(template.Path, Path.Combine(directory.Path, leaf)) ||
+        if (pinned is not null && (pinned.Identity != template.File.Identity || pinned.Length != template.File.Length ||
+                pinned.Sha256 != template.File.Sha256) ||
+            !PathIdentity.Comparer.Equals(template.Path, Path.Combine(directory.Path, leaf)) ||
             directory.Find(leaf) != template.File.Identity || FileFingerprint.Read(template.Path) != template.File ||
             directory.Find("~$" + leaf) is not null)
             throw new IOException("The approved private heavy template identity, bytes or lock state changed.");
@@ -112,15 +114,23 @@ internal static partial class AgentAcceptanceFixture
         if (sources is not { Length: 4 } ||
             sources.Any(source => source?.DocumentRef is not { Length: 41 } reference ||
                 !reference.StartsWith("document:", StringComparison.Ordinal) || !Guid.TryParseExact(reference.AsSpan(9), "N", out _)) ||
+            !AgentCleanupRequest.ValidArtifactRefs(sources.Select(source => source.ArtifactRef).ToArray()) ||
             !sources.Select(source => source.Label).SequenceEqual(R3HeavyDesigns.Select(design => design.Label)) ||
-            sources.Select(source => source.DocumentRef).Distinct(StringComparer.Ordinal).Count() != sources.Length)
+            sources.Select(source => source.DocumentRef).Distinct(StringComparer.Ordinal).Count() != sources.Length ||
+            sources.Select(source => source.ChangeId).Distinct(StringComparer.Ordinal).Count() != sources.Length)
             throw new IOException("Supply the exact four heavy gear source references in fixture order.");
         var initial = AgentDocuments.Inventory(app);
         if (initial.Length != sources.Length ||
             !initial.Select(item => item.DocumentRef).ToHashSet(StringComparer.Ordinal).SetEquals(sources.Select(source => source.DocumentRef)) ||
-            initial.Any(item => item is not { Path.Length: 0, Visible: true, Dirty: true, Type: 1, Configuration: { Length: > 0 } } ||
-                !AgentDocuments.IsOriginatingDocument(item.DocumentRef)))
+            initial.Any(item => item is not { Path.Length: 0, Visible: true, Dirty: true, Type: 1, Configuration: { Length: > 0 } }))
             throw new IOException("The private CAD inventory must contain only the four exact owned untitled gear sources.");
+
+        var originalByReference = initial.ToDictionary(document => document.DocumentRef, StringComparer.Ordinal);
+        var originOwner = sources.Select(source => AgentDocuments.R3FixtureSource(
+            new AgentDocumentArtifact(source.ArtifactRef, source.ChangeId, originalByReference[source.DocumentRef])).Owner)
+            .Distinct(StringComparer.Ordinal).ToArray();
+        if (originOwner.Length != 1)
+            throw new IOException("The four R3 source proofs must belong to the same originating owner session.");
 
         RequireHold();
         using var pinned = OutputDirectory.Pin(parent, FileObjectIdentity.ReadDirectory(parent));
@@ -139,6 +149,8 @@ internal static partial class AgentAcceptanceFixture
             var expected = live.State;
             if (!originals.Contains(expected) || live.Model is not PartDoc part || AgentDocuments.BodyCount(part) != 1)
                 throw new IOException("The intended heavy source is no longer an unchanged single solid part.");
+            var ownership = new AgentDocumentArtifact(source.ArtifactRef, source.ChangeId, expected);
+            var witness = AgentDocuments.R3FixtureSource(ownership);
             var sourceEvidence = ReadR3Content(live.Model, expected, design.Teeth, design.EquationDrivenCurves, design.MinimumArcs, cancel);
             using var geometry = LiveStepGeometry.Capture(part);
             var configuration = expected.Configuration!;
@@ -160,9 +172,13 @@ internal static partial class AgentAcceptanceFixture
             var extension = reads.Keep(live.Model.Extension);
             const int options = (int)(swSaveAsOptions_e.swSaveAsOptions_Silent | swSaveAsOptions_e.swSaveAsOptions_Copy);
             RequireHold();
-            if (!extension.SaveAs3(target, (int)swSaveAsVersion_e.swSaveAsCurrentVersion, options, null, null, ref errors, ref warnings) ||
-                errors != 0 || warnings != 0)
-                throw new IOException($"The disposable {source.Label} native template copy failed ({errors}/{warnings}).");
+            witness.SaveCopy(target, () =>
+            {
+                RequireHold();
+                if (!extension.SaveAs3(target, (int)swSaveAsVersion_e.swSaveAsCurrentVersion, options,
+                    null, null, ref errors, ref warnings) || errors != 0 || warnings != 0)
+                    throw new IOException($"The disposable {source.Label} native template copy failed ({errors}/{warnings}).");
+            });
             output.RequireCurrent();
             using var template = output.OpenForBackup(leaf);
             var file = FileFingerprint.Read(target);
@@ -218,13 +234,17 @@ internal static partial class AgentAcceptanceFixture
             {
                 instance = fixtureInstance,
                 generation,
-                sources = initial,
+                sources = sources.Select(source => new AgentDocumentArtifact(source.ArtifactRef,
+                    source.ChangeId, originalByReference[source.DocumentRef])),
                 templates,
             }, JsonSerializerOptions.Web), flushToDisk: true, overwrite: false);
             for (var index = 0; index < sources.Length; index++)
             {
                 RequireInventory(originals);
-                var expected = originals.Single(item => item.DocumentRef == sources[index].DocumentRef);
+                var source = sources[index];
+                var expected = originalByReference[source.DocumentRef];
+                if (AgentDocuments.R3FixtureSource(new(source.ArtifactRef, source.ChangeId, expected)).Owner != originOwner[0])
+                    throw new IOException("The source ownership changed before verified retirement.");
                 var backup = backups[index];
                 if (backup.ReadCurrentState() != backup.State)
                     throw new IOException("The verified source backup changed before disposal.");
@@ -273,6 +293,18 @@ internal static partial class AgentAcceptanceFixture
             if (!hold.IsHolding)
                 throw new IOException("The private template operation no longer holds input.");
         }
+    }
+}
+
+internal static partial class AgentDocuments
+{
+    internal static (string Owner, Action<string, Action> SaveCopy) R3FixtureSource(AgentDocumentArtifact expected)
+    {
+        var witness = _registry?.Artifacts.GetValueOrDefault(expected.ArtifactRef);
+        if (witness?.Artifact != expected || witness.OwnerSessionId is not { Length: > 0 } owner ||
+            witness.CleanupProofRefusal is not null)
+            throw new IOException("The private R3 source did not match a proven artifact and its originating change.");
+        return (owner, witness.WithCheckpointCopy);
     }
 }
 #endif

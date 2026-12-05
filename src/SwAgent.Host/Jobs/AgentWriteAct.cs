@@ -42,7 +42,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
             return Complete(work, EditAssembly(work));
 #if DEBUG
         if (_plan.Route == AgentWritePlan.CreatePart && AgentAcceptanceFixture.R3HeavyLease(_plan.Request) is { } heavyLease)
-            return Complete(work, CreateR3HeavyCleanupFixture(heavyLease));
+            return Complete(work, CreateR3HeavyCleanupFixture(work, heavyLease));
 #endif
         using var live = _plan.Document is null ? null :
             AgentDocuments.Resolve(_app, _plan.Document["documentRef"]!.GetValue<string>());
