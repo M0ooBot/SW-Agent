@@ -128,6 +128,25 @@ def verify_worker_loss(receipt, artifacts, *, cancellation_requested):
     return {"inputHeldAtKill": protected, "receiptOpenState": state, "agentDisposition": "left-to-user"}
 
 
+def verify_hang_marker(marker, cad_pid, cad_start_ticks, worker_pid, change):
+    ticks = run_path(str(TOOLS / "e3-gear-spline-save-set.py"))["utc_start_ticks"]
+    instance = marker["instance"]
+    if (marker["changeId"] != change or marker["workerPid"] != worker_pid or type(instance["pid"]) is not int or
+            instance["pid"] != cad_pid or ticks(instance["start"]) != cad_start_ticks):
+        raise ValueError("The stage marker does not bind the exact CAD and worker generations.")
+
+
+def verify_hang_inventory(journals, artifacts):
+    expected = {row["artifactRef"]: row for row in artifacts}
+    preflight, act = (journals[phase]["ownershipInventory"] for phase in ("preflight", "act"))
+    if (len(expected) != len(artifacts) or not preflight["workerGeneration"] or
+            preflight["workerGeneration"] != act["workerGeneration"] or
+            any(len(inv["artifacts"]) != len(artifacts) or
+                {row["artifactRef"]: row for row in inv["artifacts"]} != expected for inv in (preflight, act)) or
+            journals["act"]["closedArtifacts"]):
+        raise ValueError("The raw hang inventories do not bind the exact unchanged originating artifact tuples.")
+
+
 def verify_hang_guard(timing, act, durable_act, marker, observed_ms, artifact, captured):
     from math import ceil, isfinite
     rows = timing["guardStages"]
@@ -398,8 +417,7 @@ def qualify(args, evidence):
             while monotonic() < deadline and not stop.is_set():
                 if marker.is_file() and entered.is_file():
                     stage_marker = read_json(marker)
-                    require(stage_marker["changeId"] == change and stage_marker["workerPid"] == original_worker["pid"],
-                            "The staged hang marker did not bind the original private worker.")
+                    verify_hang_marker(stage_marker, args.pid, args.utc_start_ticks, original_worker["pid"], change)
                     return stage_marker, monotonic()
                 sleep(.05)
             raise TimeoutError("The isolated worker did not report its acknowledged hang stage.")
@@ -592,10 +610,8 @@ def qualify(args, evidence):
                 phases = outcome["cleanupTimings"]
                 journals = evidence["hangRawJournals"] = guard["archive_stage_journals"](
                     root, output, ledger["queueJobs"], phases, killed=True)
-                actual_artifacts = journals["act"]["ownershipInventory"]["artifacts"]
-                require({row["artifactRef"] for row in actual_artifacts} == {row["artifactRef"] for row in owned} and
-                        not journals["act"]["closedArtifacts"] and not outcome.get("verifiedClosedArtifacts"),
-                        "The raw killed-stage ownership proof did not record the exact open, unclosed artifacts.")
+                verify_hang_inventory(journals, owned)
+                require(not outcome.get("verifiedClosedArtifacts"), "The killed backup unexpectedly verified a closure.")
             else:
                 require(timings["complete"] is False and stage in timings.get("inProgress", []) and
                         not outcome.get("verifiedClosedArtifacts"), timings)

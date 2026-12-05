@@ -172,6 +172,27 @@ class OwnedStageTests(unittest.TestCase):
             STAGES["replay_owned_proof"](proof)
         self.assertEqual(STAGES["replay_owned_proof"](proof, allow_torn_tail=True), (6, [], True))
 
+    def test_hang_binds_exact_cad_birth_and_both_artifact_snapshots(self):
+        stop = run_path(str(Path(__file__).with_name("e3-owned-stop.py")))
+        marker = {"changeId": "c_origin", "workerPid": 23, "instance": {"pid": 44, "start": "0001-01-01T00:00:00.0000009Z"}}
+        stop["verify_hang_marker"](marker, 44, 9, 23, "c_origin")
+        for variant in ({"pid": 45}, {"start": "0001-01-01T00:00:00.0000010Z"}):
+            with self.assertRaisesRegex(ValueError, "generations"):
+                stop["verify_hang_marker"](marker | {"instance": marker["instance"] | variant}, 44, 9, 23, "c_origin")
+        artifacts = [{"artifactRef": "artifact:a", "changeId": "c_a", "document": {"documentRef": "document:a"}},
+                     {"artifactRef": "artifact:b", "changeId": "c_b", "document": {"documentRef": "document:b"}}]
+        inventory = {"workerGeneration": "generation", "artifacts": artifacts}
+        journals = {phase: {"ownershipInventory": deepcopy(inventory), "closedArtifacts": []}
+                    for phase in ("preflight", "act")}
+        stop["verify_hang_inventory"](journals, artifacts)
+        for variant in ({"workerGeneration": "different"}, {"artifacts": [artifacts[0], artifacts[0]]},
+                        {"artifacts": [artifacts[0] | {"changeId": "foreign"}, artifacts[1]]},
+                        {"artifacts": [artifacts[0] | {"document": {"documentRef": "document:other"}}, artifacts[1]]}):
+            changed = deepcopy(journals)
+            changed["act"]["ownershipInventory"].update(variant)
+            with self.assertRaisesRegex(ValueError, "originating artifact tuples"):
+                stop["verify_hang_inventory"](changed, artifacts)
+
     def test_hang_reconciles_the_expired_input_as_uncertain(self):
         stop = run_path(str(Path(__file__).with_name("e3-owned-stop.py")))
         artifact = {"artifactRef": "artifact:one", "changeId": "c_origin", "document": {"title": "Part1"}}
