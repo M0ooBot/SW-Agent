@@ -159,3 +159,14 @@ For the second restart archive, `save-proofs/owned-stage-proof.json` SHA-256 is 
 For the third restart archive, `save-proofs/owned-stage-proof.json` SHA-256 is `fa429b10f45d1836f15b6558421caf3f9b18ce0ed2da42bdba34a28929135a59`, `save-proofs/owned-stage-headroom.json` is `f6313dff9d71d9828df27efc206dc63894fff45373b02aa9b8fc61e03a5db0de`, `save-proofs/save-set-owner-receipt.json` is `fa20ef71f4997629d38c2696f50552a495938827399e91fda0f5a8bee1487684` and `isolation.json` is `4e2807a106a758250c765a5d98566cd29e6b9d2161dd748210cecb7e073a6560`.
 
 All three restart cohorts passed with no intervening attempt or scope change. Each finished with a successful public save receipt, accepted native reopen verification, verified private process retirement and an empty CAD slot. Across the three, the slowest stage used 116.134195 s of compute. Peak allowance use was 32.3173%.
+
+### 34.0.0 confirmed SolidWorks Simulation startup prompt
+
+Exclusive cohort `e3savesete26c1e4def4142` used the reviewed Debug build `e17d864` and opt-in startup capture on the same unswitched private desktop. The captured prompt identified problems the previous time SolidWorks loaded its Simulation add-in and asked whether to load it again. The two options continue loading SOLIDWORKS Simulation or disable it. The startup timeout expired without an answer. The runner dispatched no fixture work, and the launcher verified that its own processes exited and the CAD slot was empty before and after. This is direct evidence of the vendor prompt that blocked attachment, with no qualification stage measurements or live SP0 status.
+
+| Artifact under `C:\SwAgentBuild\spec10-m20-native-e17d864\e3savesete26c1e4def4142` | SHA-256 |
+| --- | --- |
+| `cad-startup-modal-3820716.bmp` | `190c5b46dc1437a694e302e118b85cb6f02df1aa39372ecc1b440c24ef4ed666` |
+| `cad-startup-modals.jsonl` | `d26593db09f402ae8bab948e0ade17e13669e2cc09e9ed40fdeba847b9451691` |
+| `proofs-summary.json` | `3831bc23f732ce20617ec28102c720a903fac069747f4d74aa9d7ede615eff9d` |
+| `isolation.json` | `32cb799e1240c072822660173e0ae2e38eff8e1a02620921db1e8a9905173ce9` |
