@@ -157,6 +157,43 @@ class OwnedStageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "allowance"):
             replay(raw + [{"guardStageAllowance": 2, "allowanceMs": 700_000}])
 
+    def test_only_kill_may_archive_torn_stage_tail(self):
+        raw = (b'{"computeAllowanceTotalMs":900000,"guardStageLimit":2}\n'
+               b'{"guardStageStart":1,"stage":"backup","memberRef":"artifact:one"}\n'
+               b'{"guardStageAllowance":1,"allowanceMs":600000}\n'
+               b'{"guardStageEnd":')
+        with self.assertRaisesRegex(ValueError, "partial row"):
+            STAGES["replay_raw_stages"](raw)
+        raw_result = STAGES["replay_raw_stages"](raw, allow_torn_tail=True)
+        self.assertTrue(raw_result["tornTail"])
+        self.assertNotIn("milliseconds", raw_result["guardStages"][-1])
+        proof = b'{"proofRowLimit":6}\n{"mutatingOwnedDocument":'
+        with self.assertRaisesRegex(ValueError, "partial row"):
+            STAGES["replay_owned_proof"](proof)
+        self.assertEqual(STAGES["replay_owned_proof"](proof, allow_torn_tail=True), (6, [], True))
+
+    def test_hang_reconciles_the_expired_input_as_uncertain(self):
+        stop = run_path(str(Path(__file__).with_name("e3-owned-stop.py")))
+        artifact = {"artifactRef": "artifact:one", "changeId": "c_origin", "document": {"title": "Part1"}}
+        marker = {"stage": "backup", "sequence": 2, "allowanceMs": 190_000, "memberRef": artifact["artifactRef"]}
+        guard = {"jobId": "j_act", "hangGuard": marker}
+        timing = {"complete": False, "activeGuardStage": marker,
+                  "guardStages": [{"stage": "setup", "sequence": 1, "milliseconds": 13}, marker]}
+        captured = {"artifact": artifact, "milliseconds": 10_000}
+        self.assertEqual(stop["verify_hang_guard"](timing, guard, guard, marker | {"jobId": "j_act"},
+                                                   190_020, artifact, captured), marker)
+        with self.assertRaisesRegex(ValueError, "priced stage allowance"):
+            stop["verify_hang_guard"](timing, guard, guard, marker | {"jobId": "j_act"}, 45_000, artifact, captured)
+        lost = {"artifactRef": artifact["artifactRef"], "changeId": artifact["changeId"], "title": "Part1",
+                "disposition": "open-state-unconfirmed", "lastVerifiedOpen": True, "agentDisposition": "left-to-user"}
+        receipt = {"ownedArtifactReconciliation": {"inventorySource": "act", "ownershipProofLost": [lost]},
+                   "inputHeldAtKill": False, "workerTerminated": True, "solidWorksExited": False}
+        self.assertEqual(stop["verify_worker_loss"](receipt, [artifact], cancellation_requested=False)["receiptOpenState"],
+                         "open-state-unconfirmed")
+        lost["disposition"] = "left-open"
+        with self.assertRaisesRegex(ValueError, "incorrect open-state"):
+            stop["verify_worker_loss"](receipt, [artifact], cancellation_requested=False)
+
     def test_stage_calibration_uses_measured_compute_and_stops_above_half_cap(self):
         base = {"phase": "act", "stage": "capture", "milliseconds": 150_006, "computeMilliseconds": 150_001,
                 "captureCostMs": 15_000}

@@ -13,6 +13,7 @@ from pathlib import Path
 from runpy import run_path
 from subprocess import PIPE, Popen
 from types import SimpleNamespace
+from threading import Event
 from time import monotonic, sleep
 from uuid import uuid4
 
@@ -21,12 +22,13 @@ TOOLS = Path(__file__).resolve().parent
 CASES = (
     "cleanup_release_input", "cleanup_stop_now", "cleanup_stop_timeout",
     "cleanup_force_stop", "cleanup_force_stop_tray", "cleanup_kill_reported",
-    "set_stop_now", "cleanup_stop_native_stage",
+    "set_stop_now", "cleanup_stop_native_stage", "stage_hang_killed",
 )
 
 
 SYNTHETIC_KILL_CASES = {
     "cleanup_stop_timeout", "cleanup_force_stop", "cleanup_force_stop_tray", "cleanup_kill_reported",
+    "stage_hang_killed",
 }
 
 # A single rectangular extrusion using the same native sketch/extrude sequence as MeasurementFixtureJob.Extrude.
@@ -117,12 +119,29 @@ def verify_worker_loss(receipt, artifacts, *, cancellation_requested):
     actual = {(row.get("artifactRef"), row.get("changeId"), row.get("title")) for row in rows}
     if len(rows) != len(expected) or actual != expected:
         raise ValueError(f"The ownership reconciliation omits or duplicates a lost artifact: {rows}")
-    state = "left-open" if protected else "open-state-unconfirmed"
+    proof_readable = receipt.get("cleanupTimings", {}).get("act", {}).get("ownershipProofReadable")
+    state = "left-open" if protected and proof_readable is not False else "open-state-unconfirmed"
     for row in rows:
         if (row.get("disposition") != state or row.get("lastVerifiedOpen") is not True or
                 row.get("agentDisposition") != "left-to-user"):
             raise ValueError(f"The pre-mutation interruption has incorrect open-state or hand-off evidence: {row}")
     return {"inputHeldAtKill": protected, "receiptOpenState": state, "agentDisposition": "left-to-user"}
+
+
+def verify_hang_guard(timing, act, durable_act, marker, observed_ms, artifact, captured):
+    from math import ceil, isfinite
+    rows = timing["guardStages"]
+    stage = {key: marker[key] for key in ("stage", "sequence", "allowanceMs", "memberRef")}
+    maximum = min(600_000, ceil(16 * captured["milliseconds"] + 30_000))
+    if not rows or timing["complete"] is not False or timing.get("activeGuardStage") != stage or rows[-1] != stage or (
+            marker["jobId"] != act["jobId"] or act["jobId"] != durable_act["jobId"] or
+            act.get("hangGuard") != stage or durable_act.get("hangGuard") != stage or
+            captured["artifact"] != artifact or stage["memberRef"] != artifact["artifactRef"] or
+            stage["stage"] != "backup" or stage["allowanceMs"] != maximum or
+            any("milliseconds" not in row for row in rows[:-1]) or not isfinite(observed_ms) or
+            not maximum - 1500 <= observed_ms <= maximum + 20_000):
+        raise ValueError("The timeout did not bind a single acknowledged unfinished backup at its priced stage allowance.")
+    return stage
 
 
 def verify_interrupted_cleanup(receipt, artifact, backup_root, reason, timed_stage, *, controlled):
@@ -218,6 +237,8 @@ def qualify(args, evidence):
     evidence["output"] = str(output)
 
     bridge_environment = os.environ | {"SW_AGENT_TEST_OWNED_STOP": pin}
+    if args.case == "stage_hang_killed":
+        bridge_environment.pop("SWAGENT_MEASURE_GEAR_CLEANUP", None)
     if args.case in ("cleanup_stop_timeout", "cleanup_force_stop", "cleanup_force_stop_tray"):
         # Keep the independent hard deadline from racing the cooperative wait under test.
         bridge_environment["SWAGENT_MEASURE_GEAR_CLEANUP"] = "1"
@@ -371,6 +392,18 @@ def qualify(args, evidence):
                 sleep(.05)
             raise TimeoutError(f"The bridge did not dispatch cooperative cancellation for {job_id}.")
 
+        def await_hang_gate(change, deadline, stop):
+            marker = gate_folder / (change + ".stage.json")
+            entered = gate_folder / (change + ".entered")
+            while monotonic() < deadline and not stop.is_set():
+                if marker.is_file() and entered.is_file():
+                    stage_marker = read_json(marker)
+                    require(stage_marker["changeId"] == change and stage_marker["workerPid"] == original_worker["pid"],
+                            "The staged hang marker did not bind the original private worker.")
+                    return stage_marker, monotonic()
+                sleep(.05)
+            raise TimeoutError("The isolated worker did not report its acknowledged hang stage.")
+
         def execute(label, tool, tool_name, fields, destination, artifact=None, gate=None, action=None):
             started = monotonic()
             limit = started + 740
@@ -385,6 +418,8 @@ def qualify(args, evidence):
                     gate_folder.mkdir(exist_ok=True)
                     (gate_folder / (change + ".arm")).write_text("\n".join(gate) + "\n", encoding="ascii")
                 input_task = pool.submit(press, action, change) if action else None
+                hang_stop = Event()
+                hang_task = pool.submit(await_hang_gate, change, limit, hang_stop) if args.case == "stage_hang_killed" and gate else None
                 close_args = ["-DocumentKind", "part", "-PriorChangeId", artifact["changeId"],
                               "-PriorProof", artifact["artifactRef"]] if artifact else []
                 try:
@@ -412,6 +447,11 @@ def qualify(args, evidence):
                             evidence[label + "ForceConfirmation"] = confirmed
                     first = call.result(timeout=max(1, limit - monotonic()))
                     result = evidence[label] = full_result(await_receipt(tool, first, change, limit))
+                    if hang_task:
+                        observed = monotonic()
+                        marker, entered = hang_task.result(timeout=2)
+                        evidence["hangMarker"] = marker
+                        evidence["hangObservedMs"] = (observed - entered) * 1000
                     direct = full_result(tool("sw_change", id=change))
                     verify_receipt_replay(result, direct)
                     if gate:
@@ -431,6 +471,7 @@ def qualify(args, evidence):
                     require(not result.get("ok") or result["planHash"] == approval["planHash"], result)
                     return result
                 finally:
+                    hang_stop.set()
                     if gate:
                         release.touch()
 
@@ -448,7 +489,7 @@ def qualify(args, evidence):
         first = create(owner, owner_rpc, 0)
         second = None
         if args.case in ("cleanup_stop_timeout", "cleanup_force_stop", "cleanup_force_stop_tray",
-                         "cleanup_kill_reported", "set_stop_now"):
+                         "cleanup_kill_reported", "set_stop_now", "stage_hang_killed"):
             second = create(owner, owner_rpc, 1) if args.case == "set_stop_now" else create(other, other_rpc, 1)
         owned = [artifact for artifact in (first, second) if artifact is not None]
         evidence["artifacts"] = owned
@@ -498,6 +539,7 @@ def qualify(args, evidence):
             "cleanup_force_stop": ("simulated-native", "Stop"),
             "cleanup_force_stop_tray": ("simulated-native", "ForceTray"),
             "cleanup_kill_reported": ("simulated-native", None),
+            "stage_hang_killed": ("simulated-native", None),
             "cleanup_stop_native_stage": ("observe", "Stop"),
         }[args.case]
         def geometry(tool, document):
@@ -512,13 +554,16 @@ def qualify(args, evidence):
             return result
 
         stage = ref + "." + args.real_stage if args.case == "cleanup_stop_native_stage" else at_close
+        if args.case == "stage_hang_killed":
+            stage = "r3.backup"
         if mode == "simulated-native":
             evidence["geometryBeforeWorkerLoss"] = [geometry(owner, item["document"]) for item in owned]
         outcome = cleanup("interrupted", owner, first, (stage, mode), action)
         require(not outcome.get("ok"), outcome)
         timings = outcome["cleanupTimings"]["act"]
         report_sites = {item["callSite"] for item in timings["entries"]}
-        require(stage in report_sites or stage in timings.get("inProgress", []), (stage, timings))
+        if args.case != "stage_hang_killed":
+            require(stage in report_sites or stage in timings.get("inProgress", []), (stage, timings))
         reconciliation = evidence["interruptedReconciled"].get("ownedArtifactReconciliation")
         if mode == "simulated-native":
             change = outcome["changeId"]
@@ -538,11 +583,27 @@ def qualify(args, evidence):
             evidence["workerLossReceiptEvidence"] = verify_worker_loss(
                 evidence["interruptedReconciled"], owned, cancellation_requested="interruptedCancelSent" in evidence)
             require(outcome["error"]["code"] == ("timeout" if action is None else "cancelled"), outcome)
-            require(timings["complete"] is False and stage in timings.get("inProgress", []) and
-                    not outcome.get("verifiedClosedArtifacts"), timings)
+            if args.case == "stage_hang_killed":
+                origin = full_result(owner("sw_change", id=first["changeId"]))
+                origin_timing = origin["artifactCaptureTimings"]["act"]["ownedCaptures"][ref]
+                guard = run_path(str(TOOLS / "e3-verify-owned-stages.py"))
+                evidence["validatedHangGuard"] = verify_hang_guard(
+                    timings, act, durable_act, evidence["hangMarker"], evidence["hangObservedMs"], first, origin_timing)
+                phases = outcome["cleanupTimings"]
+                journals = evidence["hangRawJournals"] = guard["archive_stage_journals"](
+                    root, output, ledger["queueJobs"], phases, killed=True)
+                actual_artifacts = journals["act"]["ownershipInventory"]["artifacts"]
+                require({row["artifactRef"] for row in actual_artifacts} == {row["artifactRef"] for row in owned} and
+                        not journals["act"]["closedArtifacts"] and not outcome.get("verifiedClosedArtifacts"),
+                        "The raw killed-stage ownership proof did not record the exact open, unclosed artifacts.")
+            else:
+                require(timings["complete"] is False and stage in timings.get("inProgress", []) and
+                        not outcome.get("verifiedClosedArtifacts"), timings)
             if args.case in ("cleanup_stop_timeout", "cleanup_force_stop", "cleanup_force_stop_tray"):
-                require(timings["computeDeadlineMs"] == 600000,
-                        "The prestarted bridge did not enable the independent hard deadline measurement override.")
+                guard_rows = timings.get("guardStages")
+                measured = (guard_rows and all(row.get("allowanceMs") == 600_000 for row in guard_rows)
+                            if guard_rows is not None else timings.get("computeDeadlineMs") == 600_000)
+                require(measured, "The bridge did not enable the independent hard deadline measurement override.")
             if args.case == "cleanup_stop_timeout":
                 require(evidence["secondsToReceipt"] >= 29, "Stop did not wait for the cooperative cancellation window.")
             if args.case in ("cleanup_force_stop", "cleanup_force_stop_tray"):

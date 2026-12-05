@@ -124,11 +124,18 @@ def settings_from_origins(targets, origins):
     return result
 
 
-def replay_raw_stages(data):
-    """Reconstruct paired stage samples from the worker's unmodified JSON Lines."""
+def complete_lines(data, *, allow_torn_tail=False):
     lines = data.splitlines(keepends=True)
-    require(lines and len(data) <= 8 * 1024 * 1024 and all(line.endswith(b"\n") for line in lines),
-            "The raw stage journal is oversized or has a partial row.")
+    torn = bool(lines and not lines[-1].endswith(b"\n"))
+    require(lines and len(data) <= 8 * 1024 * 1024 and (allow_torn_tail or not torn),
+            "The raw journal is oversized or has a partial row.")
+    return (lines[:-1] if torn else lines), torn
+
+
+def replay_raw_stages(data, *, allow_torn_tail=False):
+    """Reconstruct paired stage samples from the worker's unmodified JSON Lines."""
+    lines, torn = complete_lines(data, allow_torn_tail=allow_torn_tail)
+    require(lines, "The raw stage journal has no durable header.")
     header = json.loads(lines[0])
     split = "guardStageLimit" in header
     require(set(header) == ({"computeAllowanceTotalMs", "guardStageLimit"} if split else {"computeAllowanceTotalMs"}) and
@@ -166,13 +173,13 @@ def replay_raw_stages(data):
             complete = True
     if split:
         require(len(stages) <= header["guardStageLimit"], "The dedicated guard stream exceeded its plan bound.")
-        return {**header, "guardStages": stages}
-    return {**header, "complete": complete, "guardStages": stages}
+        return {**header, "guardStages": stages} | ({"tornTail": True} if torn else {})
+    return {**header, "complete": complete, "guardStages": stages} | ({"tornTail": True} if torn else {})
 
 
-def replay_owned_proof(data):
-    lines = data.splitlines(keepends=True)
-    require(lines and all(line.endswith(b"\n") for line in lines), "The raw ownership proof has a partial row.")
+def replay_owned_proof(data, *, allow_torn_tail=False):
+    lines, torn = complete_lines(data, allow_torn_tail=allow_torn_tail)
+    require(lines, "The raw ownership proof has no durable header.")
     header = json.loads(lines[0])
     require(set(header) == {"proofRowLimit"} and type(header["proofRowLimit"]) is int and
             0 < header["proofRowLimit"] and len(lines) - 1 <= header["proofRowLimit"],
@@ -181,10 +188,10 @@ def replay_owned_proof(data):
     expected = {"verifiedClosedArtifactRef", "mutatingOwnedDocument", "savedOwnedDocument", "cleanupInterrupted"}
     require(all(isinstance(row, dict) and len(row) == 1 and row.keys() <= expected for row in events),
             "The raw ownership proof contains an unknown row.")
-    return events
+    return header["proofRowLimit"], events, torn
 
 
-def archive_stage_journals(data_root, evidence, queue_jobs, phases):
+def archive_stage_journals(data_root, evidence, queue_jobs, phases, *, killed=False):
     result = {}
     for phase in ("preflight", "act"):
         bind = [row for row in queue_jobs if row["changeStage"] == phase]
@@ -204,29 +211,35 @@ def archive_stage_journals(data_root, evidence, queue_jobs, phases):
             files[kind] = {"sha256": sha256(data).hexdigest(), "path": destination.name}
             return data
 
+        interrupted = killed and phase == "act"
         diagnostics = copy_stream("diagnostics", "cleanup-timings")
+        diagnostic_lines, diagnostic_torn = complete_lines(diagnostics, allow_torn_tail=interrupted)
         if "ownershipProofReadable" in record:
-            guard = replay_raw_stages(copy_stream("guard", "owned-guard"))
-            events = replay_owned_proof(copy_stream("proof", "owned-proof"))
+            guard = replay_raw_stages(copy_stream("guard", "owned-guard"), allow_torn_tail=interrupted)
+            proof_limit, events, proof_torn = replay_owned_proof(copy_stream("proof", "owned-proof"),
+                                                                allow_torn_tail=interrupted)
             inventory = json.loads(copy_stream("inventory", "owned-inventory"))
-            require(record["ownershipProofReadable"] is True and isinstance(inventory["artifacts"], list) and
+            require(record["ownershipProofReadable"] is (not proof_torn) and isinstance(inventory["artifacts"], list) and
                     inventory.get("workerGeneration"), "The raw ownership scope was not present and readable.")
-            require(guard["guardStageLimit"] * 3 == json.loads(
-                (evidence / files["proof"]["path"]).read_bytes().splitlines()[0])["proofRowLimit"],
-                    "Guard and ownership proof bounds differ.")
+            require(guard["guardStageLimit"] * 3 == proof_limit, "Guard and ownership proof bounds differ.")
             for key, raw_key in (("mutatingOwnedDocuments", "mutatingOwnedDocument"),
                                  ("savedOwnedDocuments", "savedOwnedDocument")):
                 require(record.get(key, []) == [row[raw_key] for row in events if raw_key in row],
                         f"Raw ownership events differ from public {key}.")
-            require(json.loads(diagnostics.splitlines()[0])["computeAllowanceTotalMs"] == guard["computeAllowanceTotalMs"],
-                    "Guard and optional diagnostic plan allowances differ.")
+            require(json.loads(diagnostic_lines[0])["computeAllowanceTotalMs"] == guard["computeAllowanceTotalMs"] and
+                    bool(diagnostic_lines and json.loads(diagnostic_lines[-1]).get("complete")) == record["complete"],
+                    "Guard and optional diagnostic plan allowances or completion differ.")
             replayed = {key: guard[key] for key in ("computeAllowanceTotalMs", "guardStages")}
             result[phase] = {"guardStageLimit": guard["guardStageLimit"],
+                             "tornStreams": [name for name, torn in (("diagnostics", diagnostic_torn),
+                                                                    ("guard", guard.get("tornTail")),
+                                                                    ("proof", proof_torn)) if torn],
+                             "ownershipInventory": inventory,
                              "closedArtifacts": [row["verifiedClosedArtifactRef"] for row in events
                                                  if "verifiedClosedArtifactRef" in row]}
         else:
-            replayed = replay_raw_stages(diagnostics)
-            result[phase] = {}
+            replayed = replay_raw_stages(diagnostics, allow_torn_tail=interrupted)
+            result[phase] = {"tornStreams": ["diagnostics"] if replayed.pop("tornTail", False) else []}
         require(replayed == {key: record[key] for key in replayed},
                 f"Raw {phase} journal and public timing receipt differ.")
         result[phase].update(jobId=job, files=files, workerRunMs=bind[0]["workerRunMs"], outcome=bind[0]["outcome"])
