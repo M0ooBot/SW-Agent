@@ -487,7 +487,15 @@ internal sealed partial class AgentWriteAct
             {
                 if (proof is null)
                     return AssemblyMatches(copy);
+#if DEBUG
+                Action<LiveStepGeometry.CoincidenceObservation>? observeCoincidence =
+                    AgentSaveSetAcceptance.MeasureReopenedSymmetry(data, _app, order)
+                        ? sample => file["reopenedCoincidence"] = JsonSerializer.SerializeToNode(sample, Wire)
+                        : null;
+                var comparison = proof.CompareReopened(live.Model, copy, timing.At("reopenedPart"), cancel, observeCoincidence);
+#else
                 var comparison = proof.CompareReopened(live.Model, copy, timing.At("reopenedPart"), cancel);
+#endif
                 RequireMatch(comparison.Mismatches);
                 file["rebasedCurves"] = comparison.Rebased;
                 return true;

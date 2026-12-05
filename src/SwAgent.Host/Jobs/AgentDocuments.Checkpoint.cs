@@ -311,7 +311,7 @@ internal static partial class AgentDocuments
 
     internal static CopyComparison CompareCheckpointCopy(ModelDoc2 live, ModelDoc2 copy, AgentDocumentState expected, int kind,
         LiveStepGeometry? geometry, string baseline, bool ownedArtifact, CancellationToken cancel, StageTiming? timing = null,
-        CleanupStageGuard? requireBudget = null)
+        CleanupStageGuard? requireBudget = null, Action<LiveStepGeometry.CoincidenceObservation>? observeCoincidence = null)
     {
         if (copy is not PartDoc copiedPart)
             return new(["the copy did not reopen as a part"], 0);
@@ -326,7 +326,8 @@ internal static partial class AgentDocuments
         {
             try
             {
-                if (!geometry.Matches(copiedPart, allowBooleanProof: ownedArtifact, timing: timing?.At("geometry"), requireBudget: requireBudget))
+                if (!geometry.Matches(copiedPart, allowBooleanProof: ownedArtifact, timing: timing?.At("geometry"),
+                    requireBudget: requireBudget, observeCoincidence: observeCoincidence))
                     mismatches.Add("native geometry mismatch: the solids did not match in place");
             }
             catch (IOException)

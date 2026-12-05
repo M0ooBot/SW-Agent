@@ -15,6 +15,21 @@ internal static class AgentSaveSetAcceptance
     private const string InstancePrefix = "e3saveset";
     private const string ArmDirectory = "save-set-acceptance";
 
+    internal static bool MeasureReopenedSymmetry(DataRoot data, ISldWorks app, AgentFirstSaveSetTarget[] order)
+    {
+        if (Environment.GetEnvironmentVariable("SW_AGENT_TEST_SAVE_SET_SYMMETRY") is not { } pin ||
+            data.Instance is not { Length: 23 } instance || !instance.StartsWith(InstancePrefix, StringComparison.Ordinal) ||
+            !instance[InstancePrefix.Length..].All(char.IsAsciiHexDigitLower) ||
+            order is not [{ Document.Type: (int)swDocumentTypes_e.swDocPART } target] ||
+            !PathIdentity.Comparer.Equals(data.Root, Path.Combine(@"C:\SwAgentSpikes", instance, "p", "AppData",
+                "Local", "SwAgentData-" + instance)) ||
+            !PathIdentity.Comparer.Equals(target.Destination, Path.Combine(@"C:\SwAgentSpikes", instance + "-output",
+                "Symmetric-25.sldprt")))
+            return false;
+        var generation = FixtureGeneration.Read(app);
+        return pin == FormattableString.Invariant($"{generation.Pid}@{generation.Started.UtcTicks}");
+    }
+
     internal static void BeforePrepass(DataRoot data, AgentWriteActRequest request, ISldWorks app,
         AgentFirstSaveSetTarget[] order, Func<bool> holding, CancellationToken cancel) =>
         Apply(data, request, app, order, "prepass", 1, holding, cancel);

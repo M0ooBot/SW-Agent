@@ -190,6 +190,27 @@ def test_symmetric_body_requires_reopened_native_boolean_proof():
     assert proves(dict(timings=unrelated + reopened))
 
 
+def test_standalone_symmetric_save_requires_actual_rotation_or_unavailable_transform():
+    import pytest
+
+    verify = run_path(str(Path(__file__).with_name("e3-gear-spline-save-set.py")))["standalone_symmetry_evidence"]
+    prefix = "reopenedPart.geometry."
+    cuts = ("storedMinusCurrent", "currentMinusStored")
+    rotated = {"classification": "OtherTransform", "transform": [0, 1, 0, -1, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]}
+    payload = {"reopenedCoincidence": rotated,
+               "timings": [{"callSite": prefix + stage} for stage in (*cuts, "storedIntersectCurrent")]}
+    assert verify(payload)["nativeCoincidence"] == rotated
+    payload["reopenedCoincidence"] = {"classification": "NotCoincident"}
+    with pytest.raises(RuntimeError, match="Boolean proof"):
+        verify(payload)
+    payload["timings"] = [{"callSite": prefix + stage}
+                          for stage in (*cuts, "storedIntersectCurrentWithTopology", "currentIntersectStoredWithTopology")]
+    assert verify(payload)["reopenedBooleanProofObserved"]
+    payload["reopenedCoincidence"] = {"classification": "Identity", "transform": rotated["transform"]}
+    with pytest.raises(RuntimeError, match="rotated transform"):
+        verify(payload)
+
+
 def test_bevel_timing_audit_requires_routed_phases_and_each_native_call():
     from unittest import TestCase
 

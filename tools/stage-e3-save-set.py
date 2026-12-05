@@ -321,6 +321,9 @@ HELPER = run_path(str(TOOLS / "e2-holdoff-probe.py"))""", "")
     if measurement:
         guard["SWAGENT_MEASURE_GEAR_CLEANUP"] = "1"
     guard.pop("SW_AGENT_TEST_SAVE_SET_CONTROL", None)
+    guard.pop("SW_AGENT_TEST_SAVE_SET_SYMMETRY", None)
+    if manifest["suite"] == "set_symmetric_body":
+        guard["SW_AGENT_TEST_SAVE_SET_SYMMETRY"] = f"{manifest['cadPid']}@{manifest['cadTicks']}"
     guard.pop("SW_AGENT_TEST_R3_HEAVY", None)
     if manifest["suite"] in {"calibrate_cleanup_many_heavy", "cleanup_many_heavy"}:
         guard["SW_AGENT_TEST_R3_HEAVY"] = f"{manifest['cadPid']}@{manifest['cadTicks']}"

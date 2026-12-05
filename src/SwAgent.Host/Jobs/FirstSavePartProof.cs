@@ -64,8 +64,9 @@ internal sealed class FirstSavePartProof(AgentFirstSaveSetTarget target, string 
     }
 
     internal AgentDocuments.CopyComparison CompareReopened(ModelDoc2 live, ModelDoc2 copy, StageTiming timing,
-        CancellationToken cancel) => AgentDocuments.CompareCheckpointCopy(live, copy, target.Document, _bodyCount,
-            _geometry, _content!, ownedArtifact: true, cancel, timing);
+        CancellationToken cancel, Action<LiveStepGeometry.CoincidenceObservation>? observeCoincidence = null) =>
+        AgentDocuments.CompareCheckpointCopy(live, copy, target.Document, _bodyCount,
+            _geometry, _content!, ownedArtifact: true, cancel, timing, observeCoincidence: observeCoincidence);
 
     public void Dispose() => _geometry?.Dispose();
 }

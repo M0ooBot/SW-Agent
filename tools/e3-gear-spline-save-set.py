@@ -12,7 +12,7 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
-from math import isclose
+from math import isclose, isfinite
 import os
 from pathlib import Path
 import re
@@ -368,6 +368,27 @@ def reopened_boolean_proof(file):
     calls = {row["callSite"][len(prefix):] for row in file["timings"] if row["callSite"].startswith(prefix)}
     return ({"storedMinusCurrent", "currentMinusStored"} <= calls and
             bool({"storedIntersectCurrent", "storedIntersectCurrentWithTopology"} & calls))
+
+
+def standalone_symmetry_evidence(file):
+    geometry = file["reopenedCoincidence"]
+    outcome = geometry["classification"]
+    matrix = geometry.get("transform")
+    prefix = "reopenedPart.geometry."
+    calls = {row["callSite"][len(prefix):] for row in file["timings"] if row["callSite"].startswith(prefix)}
+    if outcome == "NotCoincident":
+        require(matrix is None, "The unavailable native transform must have no matrix.")
+        positives = {"storedIntersectCurrentWithTopology", "currentIntersectStoredWithTopology"}
+    else:
+        identity_rotation = (1, 0, 0, 0, 1, 0, 0, 0, 1)
+        require(outcome == "OtherTransform" and isinstance(matrix, list) and len(matrix) == 16 and
+                all(type(value) in (float, int) and isfinite(value) for value in matrix) and
+                any(abs(actual - expected) > 1e-12 for actual, expected in zip(matrix[:9], identity_rotation, strict=True)),
+                "The reopened symmetric native geometry did not report a finite rotated transform.")
+        positives = {"storedIntersectCurrent"}
+    require(positives | {"storedMinusCurrent", "currentMinusStored"} <= calls,
+            "The checked save lacked the reopened native Boolean proof for the observed classification.")
+    return {"nativeCoincidence": geometry, "reopenedBooleanProofObserved": True}
 
 
 def read_member_inventory(client, refs, paths, saved_count, removed=()):
@@ -983,9 +1004,7 @@ def first_save(args, driver, client, app, status, folder, refs, names, expected_
         inventory = read_member_inventory(client, refs, paths, count)
         write(args.evidence / "save-set-inventory.json", inventory)
         if proof_case == "set_symmetric_body":
-            observed = reopened_boolean_proof(outcome["files"][0])
-            write(args.evidence / "symmetric-body-proof.json", {"reopenedBooleanProofObserved": observed})
-            require(observed, "The verified save did not observe a native Boolean fallback on the reopened destination.")
+            write(args.evidence / "symmetric-body-proof.json", standalone_symmetry_evidence(outcome["files"][0]))
         if count < len(refs):
             if proof_case == "set_refuse_substituted":
                 original, decoy = inventory["documents"][1:]
