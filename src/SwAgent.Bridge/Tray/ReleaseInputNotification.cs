@@ -14,8 +14,8 @@ namespace SwAgent.Bridge.Tray;
 internal sealed class ReleaseInputNotification : Window
 {
     private const string HoldInstructions = "To release input, click Release input or switch to SolidWorks and press Esc twice.";
-    private const string StoppingInstructions = "Stopping… Waiting for the current operation to finish cancelling. If it is still running after the stop wait, SW-Agent will stop its worker automatically.";
-    private const string DialogInstructions = "Stopping… Waiting for the SolidWorks dialog to close. If the operation is still running after the stop wait, SW-Agent will stop its worker automatically.";
+    private const string StoppingInstructions = "Stopping… Waiting for the operation to cancel.\nSW-Agent will stop its worker automatically if the operation is still running after the stop wait.";
+    private const string DialogInstructions = "Stopping… Waiting for the SolidWorks dialog to close.\nSW-Agent will stop its worker automatically if the operation is still running after the stop wait.";
 
     private readonly Func<Task<bool>> _release;
     private readonly Button _button;
@@ -161,7 +161,7 @@ internal sealed class ReleaseInputNotification : Window
         {
             var label = Jobs.OwnedStageDisplay.Label(stage);
             _countdown.Text = _pausedRemaining is null
-                ? string.Create(CultureInfo.CurrentCulture, $"{seconds:0} s to finish {label}. SW-Agent stops its worker at zero.")
+                ? string.Create(CultureInfo.CurrentCulture, $"{seconds:0} s remaining for {label}.\nSW-Agent stops its worker at zero.")
                 : string.Create(CultureInfo.CurrentCulture, $"The deadline for {label} is paused with {seconds:0} s remaining.");
         }
         else
