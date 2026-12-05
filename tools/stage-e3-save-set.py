@@ -18,7 +18,7 @@ from subprocess import run
 BASELINE = Path("/mnt/c/SwAgentBuild/spec10-u2-baseline")
 RUNNER = "e3-gear-spline-save-set.py"
 STYLE_RUNNER = "e3-u2-assembly.py"
-DEFAULT_SAVE_STAGE_MULTIPLE = 14
+DEFAULT_SAVE_STAGE_MULTIPLE = 20
 STYLE_CASE = "edit_with_style_spline_component"
 ASSEMBLY_CASES = ("edit_rebuild_stable", "edit_with_spline_components")
 SOURCE_FILES = (

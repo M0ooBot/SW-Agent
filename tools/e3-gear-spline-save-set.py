@@ -24,7 +24,7 @@ import sys
 from time import monotonic, sleep
 
 TOOLS = Path(__file__).resolve().parent
-DEFAULT_SAVE_STAGE_MULTIPLE = 14
+DEFAULT_SAVE_STAGE_MULTIPLE = 20
 FIRST_SAVE = "first-native-save-set"
 SPLINE_REFUSAL = "includes a spline segment whose live geometry cannot be verified"
 ACT_REFUSALS = ("set_refuse_act", "set_refuse_dimension", "set_refuse_relation", "set_refuse_substituted")

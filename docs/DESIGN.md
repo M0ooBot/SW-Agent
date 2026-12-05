@@ -1763,7 +1763,7 @@ Owned cleanup and first-save sets use a hang guard for each planned stage of pre
 A member stage uses that member's originating capture cost, and a job-wide stage uses the sum for
 its members. Job-wide stages include Recheck, workspace integrity, pre-pass work, the snippet,
 manifest writes and the acting and verifying boundaries. The allowance is the rounded-up cost in
-milliseconds at 14× for save sets or 16× for cleanup, plus 30 seconds, capped at 600 seconds per
+milliseconds at 20× for save sets or 16× for cleanup, plus 30 seconds, capped at 600 seconds per
 stage. A missing capture measurement or the development measurement mode assigns the full
 600 seconds to the affected stage. `JobDeadlines.ComputeMs` accounts for every permitted start,
 including repeats, as the sum of each stage's allowance multiplied by its start count. The active

@@ -15,8 +15,8 @@ def test_save_set_runner_and_stager_defaults_match_the_calibrated_multiplier():
     tools = Path(__file__).parent
     runner = run_path(str(tools / "e3-gear-spline-save-set.py"))
     stager = run_path(str(tools / "stage-e3-save-set.py"))
-    assert runner["DEFAULT_SAVE_STAGE_MULTIPLE"] == 14
-    assert stager["stage"].__defaults__ == (14,)
+    assert runner["DEFAULT_SAVE_STAGE_MULTIPLE"] == 20
+    assert stager["stage"].__defaults__ == (20,)
 
 
 def test_stop_fixture_accepts_fixed_startup_attachment_without_sending_pin(tmp_path, monkeypatch):

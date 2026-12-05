@@ -1318,8 +1318,9 @@ public sealed class WriteAdmissionTests
     [Fact]
     public void Save_set_stage_pricing_uses_its_normal_multiplier_and_retains_the_stage_ceiling()
     {
-        Assert.Equal(30_015, OwnedStagePlan.Price([1.05], measure: false, saveSet: true));
+        Assert.Equal(30_022, OwnedStagePlan.Price([1.051], measure: false, saveSet: true));
         Assert.Equal(30_000, OwnedStagePlan.Price([0d], measure: false, saveSet: true));
+        Assert.Equal(183_826, OwnedStagePlan.Price([7_691.295], measure: false, saveSet: true));
         Assert.Equal(600_000, OwnedStagePlan.Price([50_000d], measure: false, saveSet: true));
         Assert.Equal(600_000, OwnedStagePlan.Price([1.05], measure: true, saveSet: true));
     }
