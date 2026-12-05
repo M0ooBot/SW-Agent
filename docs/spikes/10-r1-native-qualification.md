@@ -61,3 +61,11 @@ The scoped retirement re-attested the held process and visible private window. T
 | `launcher.json` | `fd46b50ee50c04603ad9d18347691822115b661c311d0be3da06283634fb6955` |
 | `retained-inventory-adjudication-47c2f7f.json` | `76d4767e05f447230d47f4fc0cd002ef9583a604a8945d4d0820f85772eb5848` |
 | `scoped-retirement.json` | `95eb555c18da63c497a02704efd8db4e19624b7cc85e5a0ccc5d0cea2fee617e` |
+
+## Fresh 34.0.0 public qualification
+
+The `47c2f7f1d8` Windows build manifest at `C:\SwAgentBuild\spec10-followups-r1-47c2f7f1d8\build-manifest.json` has SHA-256 `399c5fe627800c2e5d24e04c9b10fa9c7e33211389a0ee940ea176d40e408657`.
+
+Private cohort `e3populatedasmb3a93514602047` passed the public acceptance runner. Change `c_01M91XQX46Z7KK2KP6QQQWZZBQ` added the gear mate. Change `c_01M91XS4YNWNY54HVQEMJTQ08S` verified the separate restoring full-depth rebuild with one native sample, no recorded assembly deltas or moves, and all three children initially protected. The independent post-edit worker confirmed Exact equality for all three parts, observed the wheel's two raw range shifts, and verified disk state and native mate endpoints. The launcher verified exact retained inventory and scoped retirement without saving, and returned 0 with the CAD slot empty.
+
+Evidence under `C:\SwAgentSpikes\e3populatedasmb3a93514602047\evidence` has baseline SHA-256 `c0be08a1c8d675b22a7db4aea65c1e739ceae7ef5476a69f6595068595bd00e9` and launcher SHA-256 `d24b79dac99ceffe40488e80f2718b983939340660d3597659b8b8e2def849ca`.
