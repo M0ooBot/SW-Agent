@@ -68,10 +68,9 @@ jobs:
             } finally { $probe.Dispose() }
           }
           $report | ConvertTo-Json -Depth 4 | Tee-Object -FilePath desktop-capability.json
-      - name: Try native 150 percent scale on the expendable runner
+      - name: Set native 150 percent scale on the expendable runner
         shell: powershell
         run: |
-          Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
           Add-Type -TypeDefinition @"
           using System;
           using System.Runtime.InteropServices;
@@ -222,78 +221,27 @@ jobs:
           }
           "@
 
-          function Find-Control($Root, $Condition) {
-            $Root.FindFirst([Windows.Automation.TreeScope]::Descendants, $Condition)
-          }
-
           $report = [ordered]@{
             before = [ScaleProbe]::Sample()
             after = $null
-            reason = $null
-            fallback = $null
             modes = $null
             remoteSession = [ScaleProbe]::GetSystemMetrics(0x1000) -ne 0
-            sessionName = $env:SESSIONNAME
-            choices = @()
+            source = $env:GITHUB_SHA
           }
           try {
-            Start-Process 'ms-settings:display'
-            $desktop = [Windows.Automation.AutomationElement]::RootElement
-            $comboType = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,
-              [Windows.Automation.ControlType]::ComboBox)
+            if ($report.remoteSession) { throw 'A console display is required for this hosted capture.' }
+            $report.modes = [ScaleProbe]::LargestMode()
+            [ScaleProbe]::Select150Percent()
             $clock = [Diagnostics.Stopwatch]::StartNew()
-            do {
-              $settings = Get-Process SystemSettings -ErrorAction SilentlyContinue |
-                Where-Object { $_.SessionId -eq [Diagnostics.Process]::GetCurrentProcess().SessionId } |
-                Select-Object -First 1
-              if ($settings) {
-                $settingsCondition = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ProcessIdProperty, [int]$settings.Id)
-                $window = $desktop.FindFirst([Windows.Automation.TreeScope]::Children, $settingsCondition)
-                if ($window) {
-                  $combos = $window.FindAll([Windows.Automation.TreeScope]::Descendants, $comboType)
-                  $report.choices = @($combos | ForEach-Object { "$($_.Current.Name) [$($_.Current.AutomationId)]" })
-                  $scale = $combos | Where-Object { $_.Current.Name -match 'scale|size of text' -or $_.Current.AutomationId -match 'scale' } |
-                    Select-Object -First 1
-                  if ($scale) { break }
-                }
-              }
-              Start-Sleep -Milliseconds 300
-            } while ($clock.Elapsed.TotalSeconds -lt 12)
-            if (!$scale) { throw 'Display Settings did not expose its Scale combo.' }
-            $scale.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
-            $itemType = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,
-              [Windows.Automation.ControlType]::ListItem)
-            $items = $scale.FindAll([Windows.Automation.TreeScope]::Descendants, $itemType)
-            $report.choices += @($items | ForEach-Object { $_.Current.Name })
-            $candidate = $items | Where-Object { $_.Current.Name -match '^150%( |$)' } | Select-Object -First 1
-            if (!$candidate) { throw '150 percent scale is unavailable in this display mode.' }
-            $candidate.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
-            $clock.Restart()
             do {
               $report.after = [ScaleProbe]::Sample()
               if ($report.after -eq 144) { break }
               Start-Sleep -Milliseconds 250
             } while ($clock.Elapsed.TotalSeconds -lt 10)
-            if ($report.after -ne 144) { throw 'The Windows native DPI did not change to 144.' }
-          } catch {
-            $report.reason = $_.Exception.Message
-            try {
-              $report.modes = [ScaleProbe]::LargestMode()
-              [ScaleProbe]::Select150Percent()
-              $clock.Restart()
-              do {
-                $report.after = [ScaleProbe]::Sample()
-                if ($report.after -eq 144) { break }
-                Start-Sleep -Milliseconds 250
-              } while ($clock.Elapsed.TotalSeconds -lt 10)
-              if ($report.after -ne 144) { throw 'The native display command did not produce 144 DPI.' }
-            } catch {
-              $report.fallback = $_.Exception.Message
-            }
+            if ($report.after -ne 144) { throw 'The native display command did not produce 144 DPI.' }
           } finally {
             $report | ConvertTo-Json -Depth 4 | Tee-Object -FilePath desktop-scale.json
           }
-          if ($report.after -ne 144) { throw 'The hosted display must measure native 144 DPI before capture.' }
       - name: Capture real tray and windows at native 144 DPI
         shell: pwsh
         run: |
