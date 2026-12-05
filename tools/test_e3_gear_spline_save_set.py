@@ -103,7 +103,9 @@ def test_save_set_receipt_rejects_mismatched_digests_and_unexpected_native_outpu
     rows = [dict(previousDocumentRef=ref, destination=str(path), status="not-saved")
             for ref, path in zip(refs, paths, strict=True)]
     rows[0].update(status="saved", verified=True, nativeSha256=sha256(payload).hexdigest(),
-                   nativeFile={"length": len(payload)}, rebasedCurves=0,
+                   nativeFile={"length": len(payload), "sha256": sha256(payload).hexdigest(),
+                               "identity": {"volume": 1, "low": 2, "high": 0}},
+                   document={"documentRef": refs[0], "path": str(paths[0])}, rebasedCurves=0,
                    timings=[dict(callSite="saveAs", milliseconds=12.0)])
     outcome = dict(files=rows)
     assert_files(outcome, refs, paths, 1)

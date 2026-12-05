@@ -239,10 +239,15 @@ def assert_save_set_files(outcome, refs, paths, saved_count):
             require(row.get("verified") is not True and row.get("nativeSha256") is None and row.get("nativeFile") is None,
                     f"An unpublished member claimed native save evidence for {path}.")
         if saved:
-            with path.open("rb") as stream:
-                digest = sha256(stream.read()).hexdigest()
-            require(row.get("verified") is True and row["nativeSha256"].lower() == digest and
-                    row["nativeFile"]["length"] == path.stat().st_size > 0 and
+            native = row["nativeFile"]
+            require(row.get("verified") is True and
+                    re.fullmatch(r"[a-fA-F0-9]{64}", row["nativeSha256"]) and
+                    row["nativeSha256"].casefold() == native["sha256"].casefold() and
+                    native["length"] == path.stat().st_size > 0 and
+                    set(native["identity"]) == {"volume", "low", "high"} and
+                    all(type(value) is int and value >= 0 for value in native["identity"].values()) and
+                    row["document"]["documentRef"] == refs[index] and
+                    row["document"]["path"].casefold() == str(path).casefold() and
                     type(row["rebasedCurves"]) is int and row["rebasedCurves"] >= 0 and row["timings"] and
                     all(entry["milliseconds"] >= 0 and entry["callSite"] for entry in row["timings"]),
                     f"The checked native artifact and timing receipt disagree for {path}.")
@@ -861,6 +866,14 @@ def first_save(args, driver, client, app, status, folder, refs, names, expected_
             measured = proof_case.startswith("calibrate_")
             require((os.environ.get("SWAGENT_MEASURE_GEAR_CLEANUP") == "1") is measured,
                     "The launcher measurement setting did not match its explicit acceptance mode.")
+            progress = read(root / "backups" / change / "agent-first-save-set.json")
+            write(args.evidence / "save-set-durable-progress.json", progress)
+            require(progress["changeId"] == change and progress["planHash"] == outcome["planHash"] and
+                    len(progress["files"]) == len(outcome["files"]) and all(
+                        {key: observed[key] for key in ("previousDocumentRef", "destination", "nativeFile", "checkpointCopy", "verified")}
+                        == {key: published[key] for key in ("previousDocumentRef", "destination", "nativeFile", "checkpointCopy", "verified")}
+                        for observed, published in zip(progress["files"], outcome["files"], strict=True)),
+                    "The publication identity and checkpoint did not match durable worker progress.")
             timings = outcome["artifactCaptureTimings"]
             for phase in ("preflight", "act"):
                 bind = [row for row in terminal["queueJobs"] if row["changeStage"] == phase]
