@@ -369,3 +369,56 @@ satisfy the current SP5 F10 acceptance case.
 | --- | --- | --- |
 | `e3savesetd6ce6c96f72340` | `e9e77ee739d91bbce7a3f98b1380e438d6a18b99328fa5a0bd2ca5e16c7b9442` | `b9876bf2f1f7bbe1e72d2f0420cf0b5f1f45300e508d5ad76c49d047544c6b7a` |
 | `e3savesetd494b49ad75b4b` | `7c114c479cd2e2782f8c4657b00ce84c8e9c6b66286127fa471c247adda8e3ce` | `9bb5082c98d17642024bafc64c66c7493f9168416a16b284714dc6630d6c1782` |
+
+## F4 cooperative cleanup preflight Stop on SOLIDWORKS 2024 SP5
+
+The `cleanup_preflight_stop` case passed on 32.5.0 with
+`a47c13aa769ba4a2383ec1e9b5baec00538d4c36`. The run archive is
+`C:\SwAgentBuild\u3c3072a83` and the operator receipt is in
+`C:\SwAgentBuild\spec10-keeper-operator-a47c13a-14d473a4\run-c3072a83`.
+
+The actual tray **Stop now** action cancelled cleanup preflight
+`c_01M932GDR4J2VB0C903YS8X4M2` at `inspectMember`, guard sequence 2,
+for the first of two visible, dirty, untitled 35-tooth bevels. The
+bridge logged a cooperative cancel for the exact preflight job. The
+terminal receipt arrived 0.072 s after Stop and matched the owner
+replay. The ledger recorded `cancelled` with no approval, interruption
+or act job. The receipt reported no requested write completion.
+
+A fresh tray approval authorized retry
+`c_01M932GFAQ1B7BY9RHFBPRV8RW`. It verified a recovery checkpoint
+and closure of the exact targeted artifact and live document.
+The retry receipt, owner replay and terminal ledger agreed. The
+driver and keeper exited 0 and the process census returned to an
+empty CAD slot with the input desktop still on `Default`.
+
+| Record | SHA-256 |
+| --- | --- |
+| `owned-stop-verdict.json` | `36f9fe71f8d95aaba65453c1e35e3d87760c18db13e28fd39db9c94c80fe4e6d` |
+| `teardown-processes.json` | `3d63aabd3c4a5a24511bb5f1f5f72a1e1ef6117cea25bbb4ef8b6e7b3a25a0b5` |
+| `operator-status.json` | `72dda5977624504eecc6e97a2f1808036b13114acfc0e349780d5390e675e700` |
+| Retry change ledger in the private data root | `7c855d54bbf2a49aaa039c327283ec74de63714f07f81af6f13f863610fe3c33` |
+
+## F3 historical release before close on SOLIDWORKS 2024 SP5
+
+The `cleanup_release_input` control on `a47c13a` supplied partial
+evidence. The run is under `C:\SwAgentBuild\u3baf95147`. The actual
+WPF control released input at the acting boundary for cleanup
+`c_01M93215JYS57MM6RYEQB2V2AS`. The direct and owner results agreed
+on `partial` with “SolidWorks input was released. Remaining artifacts
+were kept.” The interrupted artifact result reported `close` with a
+checked checkpoint and `not-closed`. Both live inventories showed the
+same retained 35-tooth bevel.
+
+The fixture required the precise checked pre-close substage. The
+receipt reported `lastObservedStage: null`, and the assertion stopped
+the case. The driver exited 1 and the keeper exited 0. The private
+teardown census confirmed an empty CAD slot and the input desktop on
+`Default`. Commits `76edd2b` and `418dde6` track the correction.
+A native rerun is pending.
+
+| Record | SHA-256 |
+| --- | --- |
+| `owned-stop-verdict.json` | `1995a63445b0c3047d982be09adf02c998de37723f330ad867c288fe8602608b` |
+| `teardown-processes.json` | `3d63aabd3c4a5a24511bb5f1f5f72a1e1ef6117cea25bbb4ef8b6e7b3a25a0b5` |
+| `run-baf95147/operator-status.json` | `400dfe07b1f5401f10ca52b036b3ceae526255b4da5e015f41c8af040c940d57` |
