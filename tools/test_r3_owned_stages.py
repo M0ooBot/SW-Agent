@@ -44,6 +44,47 @@ class OwnedStageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "total allowance"):
             verify(measured, costs, route="save-set", multiple=16)
 
+    def test_normal_headroom_and_measurement_ceiling(self):
+        row = dict(phase="act", stage="backup", captureCostMs=10_000, allowanceMs=190_000,
+                   milliseconds=110_000, computeMilliseconds=100_000)
+        with self.assertRaisesRegex(ValueError, "headroom"):
+            STAGES["stage_headroom"]([row], measurement=False, multiple=16)
+        self.assertEqual(STAGES["stage_headroom"]([row], measurement=True, multiple=16)["minimumMultiple"], 17)
+        row["computeMilliseconds"] = 300_001
+        with self.assertRaisesRegex(ValueError, "Stop for review"):
+            STAGES["stage_headroom"]([row], measurement=True, multiple=16)
+
+    def test_minimum_multiple_uses_exact_rounded_product_allowance(self):
+        row = dict(phase="act", stage="backup", captureCostMs=10_000.03125, allowanceMs=190_001,
+                   milliseconds=100_000, computeMilliseconds=95_000.5)
+        self.assertEqual(STAGES["stage_headroom"]([row], measurement=False, multiple=16)["minimumMultiple"], 16)
+        row["computeMilliseconds"] += 0.00001
+        self.assertEqual(STAGES["minimum_multiple"]([row]), 17)
+
+    def test_checkpoint_receipt_archives_worker_attestation_without_opening_model(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            checkpoint = root / "backups" / "c_fixture" / "member"
+            checkpoint.mkdir(parents=True)
+            evidence = root / "evidence"
+            evidence.mkdir()
+            native_path = checkpoint / "native.sldprt"
+            receipt = {"copyPath": str(native_path), "document": {"documentRef": "doc:1"}, "sha256": "a" * 64,
+                       "liveContentSha256": "b" * 64, "verifiedChecks": ["native copy reopened"]}
+            (checkpoint / "checkpoint.json").write_text(json.dumps(receipt))
+            archive = STAGES["archive_checkpoint_receipts"]
+            self.assertEqual(archive(root, evidence, "c_fixture", [str(native_path)], ["doc:1"]), [receipt])
+            with self.assertRaisesRegex(ValueError, "approved native member"):
+                archive(root, evidence, "c_fixture", [str(native_path)], ["doc:2"])
+            (evidence / "owned-checkpoint-1.json").unlink()
+            raw = json.dumps({"artifactRef": "artifact:1", **receipt})
+            (checkpoint / "checkpoint.json").write_text(raw)
+            with self.assertRaisesRegex(ValueError, "exact originating artifact"):
+                archive(root, evidence, "c_fixture", [str(native_path)], ["doc:1"], artifact_refs=["artifact:2"])
+            self.assertEqual(archive(root, evidence, "c_fixture", [str(native_path)], ["doc:1"],
+                                     artifact_refs=["artifact:1"]), [receipt])
+            self.assertEqual((evidence / "owned-checkpoint-1.json").read_text(), raw)
+
     def test_successful_save_set_requires_each_workspace_repeat(self):
         costs = {"preflight": {"target:1": 10_000, "target:2": 10_000},
                  "act": {"document:one": 10_000, "document:two": 10_000}}

@@ -152,6 +152,11 @@ def qualify_heavy_cleanup(args, driver, client, app, pq, live_state, fixture_fol
     for name, value in (("direct", direct), ("replay", replay), ("ledger", ledger)):
         write(args.evidence / f"heavy-cleanup-{name}.json", value)
     verify_closed_group(direct, replay, ledger, artifacts)
+    archived = timing["archive_checkpoint_receipts"](
+        root, args.evidence, change, [row["copyPath"] for row in direct["checkpoints"]],
+        [row["document"]["documentRef"] for row in artifacts], artifact_refs=refs)
+    require(archived == direct["checkpoints"],
+            "The worker's pinned checkpoint manifests do not match the accepted cleanup receipts.")
     post = client("sw_query", code="OpenDocuments().ToArray()")
     write(args.evidence / "heavy-cleanup-final-inventory.json", post)
     require(post.get("ok") is True and post.get("value") == [], "The approved four-heavy cleanup left live documents.")
@@ -165,5 +170,5 @@ def qualify_heavy_cleanup(args, driver, client, app, pq, live_state, fixture_fol
     write(args.evidence / "owned-stage-proof.json",
           dict(mode=args.mode, route="cleanup", revision=args.revision, changeId=change, originChangeId=origin,
                captureCosts=member_costs, timings=phases, stageRows=rows, journals=journals))
-    if measured:
-        write(args.evidence / "owned-stage-calibration.json", {"minimumMultiple": timing["minimum_multiple"](rows)})
+    write(args.evidence / "owned-stage-headroom.json",
+          timing["stage_headroom"](rows, measurement=measured, multiple=16))

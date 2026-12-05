@@ -17,6 +17,7 @@ from pathlib import Path
 import re
 from runpy import run_path
 from secrets import token_hex
+from stat import FILE_ATTRIBUTE_REPARSE_POINT, S_ISDIR, S_ISREG
 from subprocess import run
 import sys
 from time import monotonic, sleep
@@ -226,23 +227,41 @@ def compare_noncopy(value, expected_ref):
             "extraCurves": [after_ranges[key] for key in sorted(extra)], "endpointChanges": changed}
 
 
+def direct_native_metadata(path, kind):
+    try:
+        metadata = path.lstat()
+    except FileNotFoundError:
+        return None
+    require(not getattr(metadata, "st_file_attributes", 0) & FILE_ATTRIBUTE_REPARSE_POINT and
+            kind(metadata.st_mode), f"The native output path is redirected or has the wrong type: {path}")
+    return metadata
+
+
 def assert_save_set_files(outcome, refs, paths, saved_count):
+    require(direct_native_metadata(paths[0].parent, S_ISDIR) is not None,
+            "The exact native output directory is missing.")
     rows = outcome["files"]
     require([row["previousDocumentRef"] for row in rows] == refs and
             [row["destination"].casefold() for row in rows] == [str(path).casefold() for path in paths],
             "The receipt did not account for every ordered fixture member.")
     for index, (row, path) in enumerate(zip(rows, paths, strict=True)):
         saved = index < saved_count
-        require(row["status"] == ("saved" if saved else "not-saved") and path.is_file() == saved,
+        metadata = direct_native_metadata(path, S_ISREG)
+        require(row["status"] == ("saved" if saved else "not-saved") and (metadata is not None) == saved,
                 f"The receipt and output disagree for {path}.")
         if not saved:
             require(row.get("verified") is not True and row.get("nativeSha256") is None and row.get("nativeFile") is None,
                     f"An unpublished member claimed native save evidence for {path}.")
         if saved:
-            with path.open("rb") as stream:
-                digest = sha256(stream.read()).hexdigest()
-            require(row.get("verified") is True and row["nativeSha256"].lower() == digest and
-                    row["nativeFile"]["length"] == path.stat().st_size > 0 and
+            native = row["nativeFile"]
+            require(row.get("verified") is True and
+                    re.fullmatch(r"[a-fA-F0-9]{64}", row["nativeSha256"]) and
+                    row["nativeSha256"].casefold() == native["sha256"].casefold() and
+                    native["length"] == metadata.st_size > 0 and
+                    set(native["identity"]) == {"volume", "low", "high"} and
+                    all(type(value) is int and value >= 0 for value in native["identity"].values()) and
+                    row["document"]["documentRef"] == refs[index] and
+                    row["document"]["path"].casefold() == str(path).casefold() and
                     type(row["rebasedCurves"]) is int and row["rebasedCurves"] >= 0 and row["timings"] and
                     all(entry["milliseconds"] >= 0 and entry["callSite"] for entry in row["timings"]),
                     f"The checked native artifact and timing receipt disagree for {path}.")
@@ -748,8 +767,7 @@ def first_save(args, driver, client, app, status, folder, refs, names, expected_
     status = exact
     phase_wait = R3_STAGE_WAIT_SECONDS if proof_case in (*R3_SAVE_CASES, "set_bevel_pair") else OWNED_PHASE_WAIT_SECONDS
     preflight_deadline = monotonic() + (phase_wait if proof_case else 30)
-    write_stage(args, "save-set-preflight", computeCeilingSeconds=OWNED_COMPUTE_SECONDS,
-                transportSlackSeconds=OBSERVATION_MARGIN_SECONDS)
+    write_stage(args, "save-set-preflight", fixtureTransportWaitSeconds=phase_wait if proof_case else 30)
     initial = driver.transport.submit_operation("runSnippet", request, request_key=key)
     driver.log("first-save", event="initial", receipt=app["receipt_of"](initial))
     root = Path(args.data_root)
@@ -804,8 +822,8 @@ def first_save(args, driver, client, app, status, folder, refs, names, expected_
             write(args.evidence / "save-set-approval.json", decision)
             require(decision["planHash"] == approval["planHash"], "The confirmation changed the save-set plan.")
             act_deadline = monotonic() + (phase_wait if proof_case else 260)
-            write_stage(args, "save-set-act", jobId=initial.job_id, changeId=change, computeCeilingSeconds=OWNED_COMPUTE_SECONDS,
-                        transportSlackSeconds=OBSERVATION_MARGIN_SECONDS)
+            write_stage(args, "save-set-act", jobId=initial.job_id, changeId=change,
+                        fixtureTransportWaitSeconds=phase_wait if proof_case else 260)
             if proof_case in STOP_CASES:
                 original_worker = control_save_set(args, change, entered, decision, proof_case, act_deadline)
             answer = driver.transport.settle(initial.job_id, wait_seconds=max(0, act_deadline - monotonic()))
@@ -862,6 +880,14 @@ def first_save(args, driver, client, app, status, folder, refs, names, expected_
             measured = proof_case.startswith("calibrate_")
             require((os.environ.get("SWAGENT_MEASURE_GEAR_CLEANUP") == "1") is measured,
                     "The launcher measurement setting did not match its explicit acceptance mode.")
+            progress = read(root / "backups" / change / "agent-first-save-set.json")
+            write(args.evidence / "save-set-durable-progress.json", progress)
+            require(progress["changeId"] == change and progress["planHash"] == outcome["planHash"] and
+                    len(progress["files"]) == len(outcome["files"]) and all(
+                        {key: observed[key] for key in ("previousDocumentRef", "destination", "nativeFile", "checkpointCopy", "verified")}
+                        == {key: published[key] for key in ("previousDocumentRef", "destination", "nativeFile", "checkpointCopy", "verified")}
+                        for observed, published in zip(progress["files"], outcome["files"], strict=True)),
+                    "The publication identity and checkpoint did not match durable worker progress.")
             timings = outcome["artifactCaptureTimings"]
             for phase in ("preflight", "act"):
                 bind = [row for row in terminal["queueJobs"] if row["changeStage"] == phase]
@@ -875,9 +901,10 @@ def first_save(args, driver, client, app, status, folder, refs, names, expected_
                         "measurementOverride": measured, "builtSaveMultiple": args.save_stage_multiple,
                         "captureCosts": costs, "timings": timings, "stageRows": rows, "journals": raw}
             write(args.evidence / "owned-stage-proof.json", evidence)
-            if measured:
-                write(args.evidence / "owned-stage-calibration.json",
-                      {"minimumMultiple": guard["minimum_multiple"](rows)})
+            write(args.evidence / "owned-stage-headroom.json", guard["stage_headroom"](
+                rows, measurement=measured, multiple=args.save_stage_multiple))
+            guard["archive_checkpoint_receipts"](
+                root, args.evidence, change, [row["checkpointCopy"] for row in outcome["files"]], refs)
         if proof_case == "set_worker_killed":
             lost = outcome["ownedArtifactReconciliation"]["ownershipProofLost"]
             require(outcome.get("outcome") == "partial" and outcome.get("requestedWriteCompleted") is False and

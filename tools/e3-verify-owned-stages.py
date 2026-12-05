@@ -45,6 +45,10 @@ def stage_plan(route, phase, members):
             {(member, stage): 1 for member in members for stage in per_member}), optional
 
 
+def planned_allowance(cost, multiple):
+    return CEILING_MS if cost is None else min(CEILING_MS, ceil(multiple * cost + OVERHEAD_MS))
+
+
 def verify_owned_stages(phases, member_costs, *, route, multiple, measurement=False):
     """Return disjoint elapsed stages in native order, validating the recorded allowances."""
     observed = []
@@ -62,7 +66,7 @@ def verify_owned_stages(phases, member_costs, *, route, multiple, measurement=Fa
         plan, optional = stage_plan(route, phase, costs)
         def allowance(member):
             cost = scope_cost if member is None else costs[member]
-            return CEILING_MS if measurement or cost is None else min(CEILING_MS, ceil(multiple * cost + OVERHEAD_MS))
+            return CEILING_MS if measurement else planned_allowance(cost, multiple)
         expected_total = sum(allowance(member) * starts for (member, _), starts in plan.items())
         require(journal.get("computeAllowanceTotalMs") == expected_total, f"{phase} planned total allowance differs.")
         seen = Counter()
@@ -95,11 +99,60 @@ def minimum_multiple(rows):
         require(elapsed <= CEILING_MS / 2,
                 f"{row['phase']} {row['stage']} measured {elapsed:g} ms. Stop for review before raising the 600-second ceiling.")
         cost = row["captureCostMs"]
-        if cost == 0:
-            require(2 * elapsed <= OVERHEAD_MS, "A stage with zero measured cost already uses over half its allowance.")
-        elif cost is not None:
-            required = max(required, ceil((2 * elapsed - OVERHEAD_MS) / cost))
+        target = 2 * elapsed
+        if target <= planned_allowance(cost, required):
+            continue
+        require(cost != 0, "A stage with zero measured cost already uses over half its allowance.")
+        lower = required
+        upper = 2_147_483_647
+        require(target <= planned_allowance(cost, upper), "No supported stage multiplier provides 50% headroom.")
+        while upper - lower > 1:
+            middle = (lower + upper) // 2
+            if target <= planned_allowance(cost, middle):
+                upper = middle
+            else:
+                lower = middle
+        required = upper
     return required
+
+
+def stage_headroom(rows, *, measurement, multiple):
+    required = minimum_multiple(rows)
+    slowest = max(rows, key=lambda row: row.get("computeMilliseconds", row["milliseconds"]))
+    most_used = max(rows, key=lambda row: row.get("computeMilliseconds", row["milliseconds"]) / row["allowanceMs"])
+    utilization = most_used.get("computeMilliseconds", most_used["milliseconds"]) / most_used["allowanceMs"]
+    require(measurement or (multiple >= required and utilization <= 0.5),
+            f"Normal stage allowance lacks 50% headroom (minimum multiple {required}, peak fraction {utilization:.4f}).")
+    return {"minimumMultiple": required, "slowestStage": slowest, "mostUsedStage": most_used,
+            "peakAllowanceFraction": utilization}
+
+
+def archive_checkpoint_receipts(data_root, evidence, change, copy_paths, document_refs, *, artifact_refs=None):
+    backup_root = (data_root / "backups" / change).resolve(strict=True)
+    receipt_paths = []
+    receipts = []
+    if artifact_refs is None:
+        artifact_refs = [None] * len(document_refs)
+    for index, (copy, ref, artifact) in enumerate(zip(copy_paths, document_refs, artifact_refs, strict=True), 1):
+        native_copy = Path(copy)
+        path = native_copy.parent / "checkpoint.json"
+        resolved = path.resolve(strict=True)
+        require(resolved.is_relative_to(backup_root) and resolved not in receipt_paths
+                and resolved == path, "The native checkpoint manifest is redirected or duplicated.")
+        data = path.read_bytes()
+        receipt = json.loads(data)
+        require(receipt.pop("artifactRef", None) == artifact,
+                "The durable checkpoint manifest does not bind the exact originating artifact.")
+        require(Path(receipt["copyPath"]) == native_copy and receipt["document"]["documentRef"] == ref
+                and re.fullmatch("[a-fA-F0-9]{64}", receipt["sha256"])
+                and re.fullmatch("[a-fA-F0-9]{64}", receipt["liveContentSha256"])
+                and receipt["verifiedChecks"], "The worker's verified checkpoint does not bind the approved native member.")
+        destination = evidence / f"owned-checkpoint-{index}.json"
+        with destination.open("xb") as target:
+            target.write(data)
+        receipt_paths.append(resolved)
+        receipts.append(receipt)
+    return receipts
 
 
 def settings_from_origins(targets, origins):

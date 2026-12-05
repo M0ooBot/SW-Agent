@@ -2,6 +2,8 @@
 
 import argparse
 from hashlib import sha256
+
+from r3_build_seal import DEBUG_SMOKE, verify_build_seal
 import json
 from pathlib import Path
 import re
@@ -26,14 +28,15 @@ def windows(path):
     return run(["wslpath", "-w", str(path)], check=True, capture_output=True, text=True).stdout.strip()
 
 
-def stage(candidate, archive, commit):
+def stage(candidate, archive, commit, manifest_sha256):
     require(re.fullmatch(r"[a-f0-9]{40}", commit), "Supply the exact integrated commit.")
     build = BUILD.resolve(strict=True)
     candidate = candidate.resolve(strict=True)
     require(candidate.parent == build and archive.parent.resolve(strict=True) == build and not archive.exists(),
             "Use a sealed candidate and a vacant staging directory directly under C:\\SwAgentBuild.")
     repo = Path(__file__).resolve().parent.parent
-    inputs = {}
+    inputs = {str(candidate / relative): digest
+              for relative, digest in verify_build_seal(candidate, commit, manifest_sha256).items()}
     for leaf in (*REQUIRED, Path(__file__).name):
         relative = "tools/" + leaf
         expected = run(["git", "-C", str(repo), "show", f"{commit}:{relative}"], check=True, capture_output=True).stdout
@@ -66,7 +69,11 @@ foreach ($map in @($binding['files'], $binding['generated'])) {
             throw "A pinned watchdog input changed: $($entry.Key)"
         }
     }
-}""")
+}
+$sealedBinaries=@($binding['files'].Keys | Where-Object { $_ -match '\.(exe|dll)$' })
+$actualBinaries=@(Get-ChildItem -LiteralPath $Build -Recurse -File | Where-Object { $_.Extension -in '.dll','.exe' } | ForEach-Object { $_.FullName })
+if (Compare-Object -ReferenceObject $sealedBinaries -DifferenceObject $actualBinaries) { throw 'The sealed watchdog build binary inventory changed.' }
+""")
         if leaf == "run.py":
             original = 'TOOLS = ROOT.parent.parent / "spec10-u3b" / "tools"'
             require(text.count(original) == 1, "The frozen keeper's helper path changed.")
@@ -74,7 +81,7 @@ foreach ($map in @($binding['files'], $binding['generated'])) {
         (harness / leaf).write_text(text, encoding="utf-8")
     records = {windows(Path(path)): digest for path, digest in inputs.items()}
     generated = {windows(path): sha256(path.read_bytes()).hexdigest() for path in harness.iterdir()}
-    bin_path = candidate / "src" / "SwAgent.Smoke" / "bin" / "Debug" / "net10.0-windows" / "win-x64"
+    bin_path = candidate / DEBUG_SMOKE
     (archive / "keeper-inputs.json").write_text(json.dumps(
         dict(commit=commit, files=records, generated=generated, debugSmokeBin=windows(bin_path)), indent=2) + "\n",
         encoding="utf-8")
@@ -86,5 +93,6 @@ if __name__ == "__main__":
     parser.add_argument("--candidate", required=True, type=Path)
     parser.add_argument("--archive", required=True, type=Path)
     parser.add_argument("--commit", required=True)
+    parser.add_argument("--manifest-sha256", required=True, help="Independently supplied SHA-256 of build-manifest.json")
     args = parser.parse_args()
-    stage(args.candidate, args.archive, args.commit)
+    stage(args.candidate, args.archive, args.commit, args.manifest_sha256)
