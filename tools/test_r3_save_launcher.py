@@ -24,6 +24,43 @@ normalCompute=$true;revision=$Revision;
         self.assertLess(launcher.index("The visible launch did not bind"), launcher.index("$start.Resume()"))
         self.assertIn("normalShowRequested=$visibleControlStart", launcher)
 
+    def test_coexistence_requires_parent_attestation_before_the_opted_in_document_query(self):
+        configure = run_path(str(Path(__file__).with_name("stage-e3-save-set.py")))["use_pinned_external_cad"]
+        launcher = """[switch]$ProbeOnly
+)
+if(Get-Process SLDWORKS -ErrorAction SilentlyContinue){throw 'A fresh sole CAD slot is required'}
+$Seed=$null
+try {
+    $env:USERPROFILE
+    if(Get-Process SLDWORKS -ErrorAction SilentlyContinue){throw 'The sole CAD slot changed before launch'}
+    $manifest | ConvertTo-Json -Depth 4 | Set-Content
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+        if($tick.Elapsed.TotalSeconds -gt 4){
+            if($other){
+    $proof.exit=$control.process.ExitCode
+    $proof.ownedProcessesGone=$proof.cadSlotEmptyAfter -and !$procs
+"""
+        controller = """def attach():
+    if ready:
+        if bridge:
+            bridge = ["--sw-pid", str(manifest["cadPid"]), "--test-allow", f"{manifest['cadPid']}@{manifest['cadTicks']}"]
+            initial = tool("sw_query", code="OpenDocuments()")
+            record(archive, "initial-inventory", initial)
+            require(status.get("openDocuments") == 0 and initial.get("value") == [],
+                    "Unexpected document inventory in fresh CAD")
+            record(archive, "desktop-processes", json.loads(desktops.stdout))
+"""
+        launch, control = configure(launcher, controller)
+        compile(control, "<controller fixture>", "exec")
+        self.assertIn("elseif(Get-Process SLDWORKS -ErrorAction SilentlyContinue)", launch)
+        self.assertIn("if($external){Complete-R3Coexistence}", launch)
+        self.assertIn("Assert-R3IdentitySet @($external,$privateExpected) $current", launch)
+        self.assertIn('if not external:\n                initial = tool("sw_query"', control)
+        self.assertLess(control.index('authorized["privateJobVerified"]'),
+                        control.rindex('initial = tool("sw_query"'))
+        self.assertEqual(control.count('"--test-allow"'), 1)
+        self.assertIn('f"{manifest[\'cadPid\']}@{manifest[\'cadTicks\']}"', control)
+
 
 if __name__ == "__main__":
     unittest.main()

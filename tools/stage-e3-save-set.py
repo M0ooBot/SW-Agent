@@ -23,6 +23,7 @@ SOURCE_FILES = (
     RUNNER, STYLE_RUNNER, "approve-dev-write.ps1", "e2-dev-write-approval.py", "e2-holdoff-probe.py",
     "e3-live-service-proof.py", "e3-service-grants.py", "invoke-dev-owned-stop.ps1",
     "save-set-process-proof.ps1", "e3-verify-owned-stages.py", "e3-r3-heavy-cleanup.py",
+    "r3-save-coexistence.ps1",
 )
 
 
@@ -91,6 +92,106 @@ def use_visible_control_start(launcher):
         }
         $windows=@($snapshot | Where-Object Visible""")
     return launcher
+
+
+def use_pinned_external_cad(launcher, controller):
+    launcher = replace_once(launcher, "[switch]$ProbeOnly\n)", "[switch]$ProbeOnly, [string]$Foreign32Generation\n)")
+    launcher = replace_once(launcher,
+        "if(Get-Process SLDWORKS -ErrorAction SilentlyContinue){throw 'A fresh sole CAD slot is required'}",
+        r"""$external=$null
+$privateValidation=$null
+if($PSBoundParameters.ContainsKey('Foreign32Generation')){
+    if($ProbeOnly -or $Suite -in 'edit_with_style_spline_component','set_worker_killed'){
+        throw 'The explicit SP0 coexistence option is only for save-set and cleanup qualification suites.'
+    }
+} elseif(Get-Process SLDWORKS -ErrorAction SilentlyContinue){
+    throw 'A fresh sole CAD slot is required'
+}""")
+    launcher = replace_once(launcher, "$Seed=$null", r"""$Seed=$null
+if($PSBoundParameters.ContainsKey('Foreign32Generation')){
+    . (Join-Path $CandidateRoot 'tools\r3-save-coexistence.ps1')
+    $external=New-R3ExternalPin $Revision $Foreign32Generation ([Diagnostics.Process]::GetCurrentProcess().SessionId)
+}""")
+    launcher = replace_once(launcher, "try {\n    $env:USERPROFILE", r"""try {
+    if($external){
+        Initialize-R3IsolationProbe
+        if($before -cne 'Default'){throw 'SP0 coexistence requires the Default input desktop.'}
+        $first=@(Read-R3CadSet $external)
+        Assert-R3IdentitySet @($external) $first
+        $proof.cadSlotEmptyBefore=$false
+        $proof.externalBefore=$first[0]
+        $proof.externalCadSamplingSeconds=4
+    }
+    $env:USERPROFILE""")
+    launcher = replace_once(launcher,
+        "    if(Get-Process SLDWORKS -ErrorAction SilentlyContinue){throw 'The sole CAD slot changed before launch'}",
+        r"""    if($external){
+        Assert-R3IdentitySet @($external) @(Read-R3CadSet $external)
+        if(Test-R3JobMember $external.Pid){throw 'The foreign CAD unexpectedly belongs to the private launcher job.'}
+    } elseif(Get-Process SLDWORKS -ErrorAction SilentlyContinue){
+        throw 'The sole CAD slot changed before launch'
+    }""")
+    launcher = replace_once(launcher, "    $manifest | ConvertTo-Json -Depth 4 | Set-Content",
+        "    if($external){$manifest.externalCad=$external}\n    $manifest | ConvertTo-Json -Depth 4 | Set-Content")
+    launcher = replace_once(launcher, "    $clock=[Diagnostics.Stopwatch]::StartNew()", r"""    if($external){
+        $privateExpected=[pscustomobject]@{Pid=$cad.pid;Ticks=$cad.ticks;Image=$target;Version='34.0.0.5070'
+            Session=$external.Session;Desktop=$desktop.Name}
+    }
+    $clock=[Diagnostics.Stopwatch]::StartNew()""")
+    launcher = replace_once(launcher, "        if($tick.Elapsed.TotalSeconds -gt 4){", r"""        if($external){
+            if([SwAgent.Win32.Windows.PrivateDesktop]::InputName() -cne $before){throw 'The input desktop changed.'}
+            if(!$privateValidation){$privateValidation=Read-R3Handoff}
+        }
+        if($tick.Elapsed.TotalSeconds -gt 4){""")
+    launcher = replace_once(launcher, "            if($other){", r"""            if($external){
+                $current=@(Read-R3CadSet $external)
+                Assert-R3IdentitySet @($external,$privateExpected) $current
+                if($privateValidation -and !$control.process.HasExited -and !(Test-Path -LiteralPath (Join-Path $case 'coexistence-driver-finished'))){
+                    Confirm-R3PrivateCohort $privateValidation
+                }
+                $proof.externalDuring=$current | Where-Object Pid -eq $external.Pid
+            } elseif($other){""")
+    launcher = replace_once(launcher, "    $proof.exit=$control.process.ExitCode", r"""    if($external){
+        $current=@(Read-R3CadSet $external)
+        Assert-R3IdentitySet @($external,$privateExpected) $current
+        $proof.externalDuring=$current | Where-Object Pid -eq $external.Pid
+        if(!$privateValidation){throw 'No private worker generation was authorized.'}
+    }
+    $proof.exit=$control.process.ExitCode""")
+    launcher = replace_once(launcher, "    $proof.ownedProcessesGone=$proof.cadSlotEmptyAfter -and !$procs",
+        "    $proof.ownedProcessesGone=$proof.cadSlotEmptyAfter -and !$procs\n    if($external){Complete-R3Coexistence}")
+    initial = """            initial = tool("sw_query", code="OpenDocuments()")
+            record(archive, "initial-inventory", initial)
+            require(status.get("openDocuments") == 0 and initial.get("value") == [],
+                    "Unexpected document inventory in fresh CAD")
+"""
+    controller = replace_once(controller, initial,
+        '            external = manifest.get("externalCad")\n'
+        "            if not external:\n" + "".join("    " + line for line in initial.splitlines(keepends=True)))
+    controller = replace_once(controller, '            record(archive, "desktop-processes", json.loads(desktops.stdout))',
+        """            processes = json.loads(desktops.stdout)
+            record(archive, "desktop-processes", processes)
+            if external:
+                generation = status["writeCapabilities"]["workerGeneration"]
+                request = dict(workerGeneration=generation, processes=processes)
+                record(case, "coexistence-request.pending", request)
+                (case / "coexistence-request.pending.json").rename(case / "coexistence-request.json")
+                token = case / "coexistence-verified.json"
+                until = monotonic() + 40
+                while not token.is_file():
+                    require(monotonic() < until, "The private launcher did not attest the exact worker job and desktop.")
+                    sleep(.2)
+                authorized = load(token)
+                require(authorized["privateJobVerified"] is True and authorized["workerGeneration"] == generation
+                        and authorized["processes"] == processes and authorized["external"] == external
+                        and authorized["privateCad"]["Pid"] == manifest["cadPid"]
+                        and authorized["privateCad"]["Ticks"] == manifest["cadTicks"],
+                        "The launcher attested a different private process group or foreign generation.")
+                require(tool("sw_status")["writeCapabilities"]["workerGeneration"] == generation,
+                        "The private worker generation changed before driver dispatch.")
+                stack.callback(lambda: (case / "coexistence-driver-finished").touch())
+""" + "".join("    " + line for line in initial.splitlines(keepends=True)).rstrip("\n"))
+    return launcher, controller
 
 
 def stage(candidate, archive, commit, manifest_sha256, save_stage_multiple=16):
@@ -257,7 +358,9 @@ HELPER = run_path(str(TOOLS / "e2-holdoff-probe.py"))""", "")
                             child.wait(timeout=20)
                         raise""")
 
+    launcher, controller = use_pinned_external_cad(launcher, controller)
     archive.mkdir()
+    (archive / "r3-save-coexistence.ps1").write_bytes((candidate / "tools" / "r3-save-coexistence.ps1").read_bytes())
     (archive / "candidate-source.json").write_text(json.dumps(
         dict(commit=commit, candidateRoot=windows_path(candidate), files=hashes), indent=2) + "\n", encoding="utf-8")
     (archive / "launch-save-set.ps1").write_text(launcher, encoding="utf-8")
