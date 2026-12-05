@@ -7,6 +7,7 @@ import argparse
 from base64 import b64encode
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, redirect_stdout
+from copy import copy
 from dataclasses import replace
 from datetime import datetime, timezone
 from hashlib import sha256
@@ -38,7 +39,7 @@ R3_BEVEL_CASES = ("calibrate_set_bevel_pair", "r3_set_bevel_pair")
 R3_CLEANUP_CASES = ("calibrate_cleanup_many_heavy", "cleanup_many_heavy")
 R3_STAGE_WAIT_SECONDS = 1_800
 REVIEW_CASES = ("set_preflight_decline", "set_preflight_expiry")
-PROOF_CASES = ("set_spline_parts", "set_symmetric_body", "set_bevel_pair", "set_partial_reported",
+PROOF_CASES = ("set_assembly_only", "set_spline_parts", "set_symmetric_body", "set_bevel_pair", "set_partial_reported",
                *R3_SAVE_CASES, *R3_CLEANUP_CASES, *ACT_REFUSALS, *STOP_CASES, *REVIEW_CASES)
 PREFLIGHT_CASES = ("set_refuse_two_bodies", "set_refuse_style_spline", "set_refuse_3d_spline")
 EQUATION_FIXTURE = """
@@ -243,7 +244,7 @@ def direct_native_metadata(path, kind):
     return metadata
 
 
-def assert_save_set_files(outcome, refs, paths, saved_count):
+def assert_save_set_files(outcome, refs, paths, saved_count, *, prior_paths=()):
     require(direct_native_metadata(paths[0].parent, S_ISDIR) is not None,
             "The exact native output directory is missing.")
     rows = outcome["files"]
@@ -271,7 +272,10 @@ def assert_save_set_files(outcome, refs, paths, saved_count):
                     type(row["rebasedCurves"]) is int and row["rebasedCurves"] >= 0 and row["timings"] and
                     all(entry["milliseconds"] >= 0 and entry["callSite"] for entry in row["timings"]),
                     f"The checked native artifact and timing receipt disagree for {path}.")
-    allowed = {name.casefold() for path in paths[:saved_count] for name in (path.name, "~$" + path.name)}
+    require(all(path.parent == paths[0].parent and direct_native_metadata(path, S_ISREG) is not None
+                for path in prior_paths), "An approved saved child path changed or redirected.")
+    allowed = {name.casefold() for path in (*paths[:saved_count], *prior_paths)
+               for name in (path.name, "~$" + path.name)}
     require(all(path.is_file() and path.name.casefold() in allowed for path in paths[0].parent.iterdir()),
             "The output folder contains an unexpected entry.")
 
@@ -764,7 +768,33 @@ def assert_mutation_refusal(receipt, progress, expected_doc, stage, mutation):
             "The terminal and durable receipts did not prove the expected member difference.")
 
 
-def first_save(args, driver, client, app, status, folder, refs, names, expected_refusal, proof_case=None):
+def assert_worker_save_progress(progress, outcome):
+    keys = ("previousDocumentRef", "destination", "nativeFile", "checkpointCopy", "verified")
+    require(progress["changeId"] == outcome["changeId"] and progress["planHash"] == outcome["planHash"] and
+            len(progress["files"]) == len(outcome["files"]) and all(
+                all(observed[key] == published[key] for key in keys)
+                for observed, published in zip(progress["files"], outcome["files"], strict=True)),
+            "The publication identity and checkpoint did not match durable worker progress.")
+
+
+def verify_assembly_only_plan(plan, prepared, child_files):
+    evidence = plan["evidence"]
+    observed = evidence["assemblyComponents"]
+    occurrences = evidence["assemblySnapshot"]["components"]
+    expected = {
+        row["destination"].casefold(): row["nativeFile"] for row in child_files
+    }
+    require(len(prepared) == 1 and prepared[0]["document"]["type"] == 2 and prepared[0].get("partEvidence") is None
+            and len(expected) == len(observed) == 2 and
+            {item["sourcePath"].casefold(): item["disk"] for item in observed} == expected and
+            all(item.get("setDocumentRef") is None and
+                item["destination"].casefold() == item["sourcePath"].casefold() for item in observed) and
+            len(occurrences) == 2 and {item["path"].casefold() for item in occurrences} == set(expected),
+            "Assembly-only approval did not bind both already saved child identities without resaving them.")
+
+
+def first_save(args, driver, client, app, status, folder, refs, names, expected_refusal, proof_case=None,
+               *, child_files=()):
     paths = [str(folder / leaf) for leaf in names]
     request = save_set_request(folder, refs, names)
     key = app["new_request_key"]()
@@ -796,7 +826,11 @@ def first_save(args, driver, client, app, status, folder, refs, names, expected_
             [item["document"]["documentRef"] for item in prepared] == refs,
             "The WPF plan did not bind all ordered fixture paths and document references.")
     marker = entered = None
-    if proof_case:
+    assembly_only = proof_case == "set_assembly_only"
+    if assembly_only:
+        verify_assembly_only_plan(plan, prepared, child_files)
+        write(args.evidence / "save-set-pending-plan.json", approval)
+    if proof_case and not assembly_only:
         require(all(item["partEvidence"]["bodyCount"] in (0, 1) and
                     re.fullmatch(r"[0-9a-f]{64}", item["partEvidence"]["contentSha256"])
                     for item in prepared), "Approval did not bind the ordered content hashes and body counts.")
@@ -868,7 +902,7 @@ def first_save(args, driver, client, app, status, folder, refs, names, expected_
         return outcome
     if proof_case:
         assert_approved_save_set_boundary(outcome, terminal, approval, proof_case in ACT_REFUSALS)
-        require(not transient.exists(), "Terminal change retained temporary preflight content.")
+        require(assembly_only or not transient.exists(), "Terminal change retained temporary preflight content.")
         if proof_case == "set_partial_reported":
             require(outcome.get("ok") is False and outcome.get("stage") == "acting" and
                     outcome.get("outcome") == "partial" and outcome.get("requestedWriteCompleted") is False,
@@ -878,7 +912,15 @@ def first_save(args, driver, client, app, status, folder, refs, names, expected_
             write(args.evidence / "save-set-durable-progress.json", progress)
             assert_mutation_refusal(outcome, progress, prepared[changed_index]["document"], stage, mutation)
         count = 0 if proof_case in ACT_REFUSALS else 2 if proof_case in (*STOP_CASES, "set_partial_reported") else len(refs)
-        assert_save_set_files(outcome, refs, list(map(Path, paths)), count)
+        prior_paths = tuple(Path(row["destination"]) for row in child_files)
+        assert_save_set_files(outcome, refs, list(map(Path, paths)), count, prior_paths=prior_paths)
+        if assembly_only:
+            progress = read(root / "backups" / change / "agent-first-save-set.json")
+            assert_worker_save_progress(progress, outcome)
+            write(args.evidence / "save-set-durable-progress.json", progress)
+            guard = run_path(str(TOOLS / "e3-verify-owned-stages.py"))
+            guard["archive_checkpoint_receipts"](
+                root, args.evidence, change, [outcome["files"][0]["checkpointCopy"]], refs)
         staged_bevel = proof_case == "set_bevel_pair" and "guardStages" in outcome["artifactCaptureTimings"]["act"]
         if proof_case == "set_bevel_pair" and not staged_bevel:
             write(args.evidence / "bevel-deadline-proof.json", assert_bevel_timings(outcome, terminal))
@@ -896,12 +938,7 @@ def first_save(args, driver, client, app, status, folder, refs, names, expected_
                     "The launcher measurement setting did not match its explicit acceptance mode.")
             progress = read(root / "backups" / change / "agent-first-save-set.json")
             write(args.evidence / "save-set-durable-progress.json", progress)
-            require(progress["changeId"] == change and progress["planHash"] == outcome["planHash"] and
-                    len(progress["files"]) == len(outcome["files"]) and all(
-                        {key: observed[key] for key in ("previousDocumentRef", "destination", "nativeFile", "checkpointCopy", "verified")}
-                        == {key: published[key] for key in ("previousDocumentRef", "destination", "nativeFile", "checkpointCopy", "verified")}
-                        for observed, published in zip(progress["files"], outcome["files"], strict=True)),
-                    "The publication identity and checkpoint did not match durable worker progress.")
+            assert_worker_save_progress(progress, outcome)
             timings = outcome["artifactCaptureTimings"]
             for phase in ("preflight", "act"):
                 bind = [row for row in terminal["queueJobs"] if row["changeStage"] == phase]
@@ -988,6 +1025,51 @@ def first_save(args, driver, client, app, status, folder, refs, names, expected_
                 outcome.get("outcome") == "success" and outcome.get("requestedWriteCompleted") is not False,
                 "The ordinary fixture save did not verify.")
     return outcome
+
+
+def qualify_assembly_only(args, driver, client, app, status, folder, parts):
+    fixture = copy(args)
+    fixture.evidence = args.evidence / "part-save"
+    fixture.evidence.mkdir()
+    write_stage(args, "assembly-input-save")
+    part_receipt = first_save(fixture, driver, client, app, status, folder, parts,
+                              ["Layout.sldprt", "Spur.sldprt"], False, proof_case="set_spline_parts")
+    require(part_receipt.get("ok") is True and part_receipt["outcome"] == "success",
+            "The already saved assembly inputs did not verify.")
+    children = part_receipt["files"]
+    paths = [row["destination"] for row in children]
+    code = "\n".join(
+        f"if (((AssemblyDoc)ctx.Document).AddComponent5({json.dumps(path)}, 0, \"\", false, \"\", {i * .04}, 0, 0) is null) "
+        "throw new InvalidOperationException(\"The saved fixture child could not be inserted.\");"
+        for i, path in enumerate(paths)
+    )
+    write_stage(args, "assembly-creation")
+    created = normalize_result(client("sw_run_snippet", code=code,
+        purpose="Build one disposable assembly over the saved fixture parts", effects="edits-open-document",
+        newDocument="assembly", targets=paths, writeContract="agent-v1", recoveryPolicy="agent-managed",
+        requestKey=app["new_request_key"](), deadline=monotonic() + OWNED_PHASE_WAIT_SECONDS))
+    write(args.evidence / "assembly-creation.json", created)
+    require(created.get("ok") is True and created["document"]["type"] == 2 and
+            created["document"]["path"] == "" and created["document"]["dirty"] is True,
+            "The public assembly creation did not produce the exact untitled fixture.")
+    assembly_ref = created["document"]["documentRef"]
+    saved = first_save(args, driver, client, app, status, folder, [assembly_ref],
+                       ["Gearbox.sldasm"], False, proof_case="set_assembly_only", child_files=children)
+    require(saved.get("ok") is True and saved["outcome"] == "success" and saved["stage"] == "verified" and
+            saved["changeId"] != part_receipt["changeId"], "The assembly did not complete its own approved first save.")
+    destination = saved["files"][0]
+    write_stage(args, "assembly-independent-reopen")
+    reopened = normalize_result(client("test_job", what="phaseEFixture", timeoutSeconds=150,
+        deadline=monotonic() + 180, args=dict(action="reopenSavedAssembly", pid=args.pid,
+            started=status["solidWorks"]["started"], path=destination["destination"], sha256=destination["nativeSha256"],
+            feature=json.dumps({Path(row["destination"]).name: row["nativeSha256"] for row in children}))))
+    write(args.evidence / "assembly-independent-native-reopen.json", reopened)
+    result = reopened.get("value") or {}
+    require(reopened.get("ok") is True and result.get("startedWithEmptyInventory") is True and
+            {path.casefold() for path in result["resolvedChildPaths"]} == {path.casefold() for path in paths} and
+            result["assemblySha256"].casefold() == destination["nativeSha256"].casefold() and
+            client("sw_query", code="OpenDocuments()")["value"] == [],
+            "The verified saved assembly did not independently reopen with both original children and clean teardown.")
 
 
 def qualify(args):
@@ -1109,6 +1191,9 @@ def qualify(args):
             elif args.mode in R3_CLEANUP_CASES:
                 fixture = run_path(str(TOOLS / "e3-r3-heavy-cleanup.py"))
                 fixture["qualify_heavy_cleanup"](args, driver, client, app, pq, live_state, fixture_folder, status)
+            elif args.mode == "set_assembly_only":
+                qualify_assembly_only(args, driver, client, app, status, fixture_folder,
+                                      [layout(), gear("Spur", "spur_involute")])
             elif args.mode in PROOF_CASES:
                 if args.mode in ("set_spline_parts", "calibrate_set_spline_parts"):
                     refs = [layout(), gear("Spur", "spur_involute"), gear("Helical", "helical")]

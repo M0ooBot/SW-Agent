@@ -127,6 +127,23 @@ def test_save_set_receipt_rejects_mismatched_digests_and_unexpected_native_outpu
 
 
 
+def test_assembly_only_approval_binds_two_existing_children_and_their_file_identities():
+    import pytest
+
+    driver = run_path(str(Path(__file__).with_name("e3-gear-spline-save-set.py")))
+    files = [{"destination": f"C:/scratch/{name}.sldprt", "nativeFile": {"sha256": name * 64}}
+             for name in ("a", "b")]
+    occurrences = [{"path": item["destination"].upper()} for item in files]
+    components = [dict(sourcePath=row["destination"], destination=row["destination"], disk=row["nativeFile"])
+                  for row in files]
+    approval = {"evidence": {"assemblyComponents": components, "assemblySnapshot": {"components": occurrences}}}
+    prepared = [{"document": {"type": 2}}]
+    driver["verify_assembly_only_plan"](approval, prepared, files)
+    components[0]["setDocumentRef"] = "document:publishes-again"
+    with pytest.raises(RuntimeError, match="without resaving"):
+        driver["verify_assembly_only_plan"](approval, prepared, files)
+
+
 def test_cooperative_save_set_stop_rejects_native_worker_termination():
     import pytest
 
