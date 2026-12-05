@@ -41,6 +41,19 @@ class OwnedPreflightAcceptanceTests(unittest.TestCase):
         self.assertEqual(verify(killed, LEDGER, dict(MARKER, stage="setup"), [ARTIFACT], "force", "pid/worker"),
                          "pid/worker")
 
+    def test_saved_survivor_checks_independent_fingerprint_without_content_read(self):
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "first.sldprt"
+            path.touch()
+            native = {"length": 0, "identity": {"volume": 2, "low": 3, "high": 4}, "sha256": "a" * 64}
+            document = {"Path": str(path).upper(), "Type": "Part", "Dirty": False, "Visible": True,
+                        "ActiveConfiguration": "Default"}
+            saved = {"nativeFile": native, "nativeSha256": "a" * 64, "document": {"configuration": "Default"}}
+            verify = STOP["matches_saved_set_survivor"]
+            self.assertTrue(verify([document], path, saved, native))
+            self.assertFalse(verify([document], path, saved, dict(native, identity={"volume": 2, "low": 0, "high": 0})))
+
     def test_release_during_backup_does_not_invent_completed_recovery_copy(self):
         verify = STOP["verify_interrupted_cleanup"]
         row = {"artifactRef": "artifact:1", "documentRef": "document:1", "disposition": "not-closed",

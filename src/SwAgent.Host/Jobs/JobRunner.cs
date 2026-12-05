@@ -1309,6 +1309,11 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                     return Outcome.Failed(new JobError(ErrorCode.InvalidArgument,
                         "Phase E fixture work requires an args object with a string action."), clock.ElapsedMilliseconds);
                 var action = fixtureAction.GetString()!;
+                if (action == OwnedStopNativeReadback.Action)
+                {
+                    var native = OwnedStopNativeReadback.Run(services.DataRoot, new(instance.Pid, instance.Started), fixtureArgs);
+                    return new Outcome(native, null, clock.ElapsedMilliseconds, 0, null);
+                }
                 if (action is (SeededAssemblyFixture.TurnAction or SeededAssemblyFixture.RebuildStudyAction) &&
                     run.Deadlines.ComputeMs is < 120_000 or > SeededAssemblyFixture.MaxTurnComputeMs)
                     return Outcome.Failed(new JobError(ErrorCode.InvalidArgument,

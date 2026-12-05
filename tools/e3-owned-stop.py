@@ -253,16 +253,17 @@ def verify_interrupted_cleanup(receipt, artifact, backup_root, reason, timed_sta
     return row
 
 
-def matches_saved_set_survivor(inventory, expected_path, saved):
+def matches_saved_set_survivor(inventory, expected_path, saved, independently_observed):
     if len(inventory) != 1:
         return False
     [document] = inventory
     native = saved["nativeFile"]
-    return (bool(document["Path"]) and Path(document["Path"]) == expected_path
+    return (bool(document["Path"]) and document["Path"].casefold() == str(expected_path).casefold()
             and document["Type"] == "Part" and document["Dirty"] is False and document["Visible"] is True
             and document["ActiveConfiguration"] == saved["document"]["configuration"]
-            and expected_path.stat().st_size == native["length"]
-            and sha256(expected_path.read_bytes()).hexdigest() == native["sha256"].casefold())
+            and expected_path.lstat().st_size == native["length"]
+            and independently_observed == native
+            and saved["nativeSha256"].casefold() == native["sha256"].casefold())
 
 
 def qualify(args, evidence):
@@ -307,7 +308,7 @@ def qualify(args, evidence):
             bridge = SimpleNamespace(pid=manifest["BridgePid"])
         else:
             bridge = Popen([args.app / "SwAgent.Bridge.exe", "--instance", instance, "--sw-pid", str(args.pid),
-                            "--test-allow", pin, "--test-commands", "--test-approve-writes"],
+                            "--test-allow", pin, "--test-commands", "--test-jobs", "--test-approve-writes"],
                            stdin=PIPE, env=bridge_environment)
             stack.callback(launch["stop"], bridge, instance)
         owner_rpc, owner = launch["open_shim"](args, stack, instance, monotonic() + 30, client_name="Owned stop acceptance")
@@ -396,6 +397,20 @@ def qualify(args, evidence):
             require(path.parent == (root / "results").resolve() and path.suffix == ".json",
                     "The complete receipt is outside the private results directory.")
             return read_json(path)
+
+        def read_native_file(label, path, role):
+            deadline = monotonic() + 40
+            result = owner("test_job", what="phaseEFixture", timeoutSeconds=30, deadline=deadline,
+                args=dict(action="readOwnedStopNativeFile", role=role,
+                          pid=args.pid, ticks=str(args.utc_start_ticks), path=str(path)))
+            while result.get("pending") and monotonic() < deadline:
+                result = owner("sw_change", id=result["id"], waitSeconds=5, deadline=deadline)
+            result = full_result(result)
+            evidence[label] = result
+            value = result.get("value") or {}
+            require(result.get("ok") is True and value["path"].casefold() == str(path).casefold(),
+                    "The worker could not independently fingerprint the declared native file.")
+            return value["fingerprint"]
 
         def control(action, change):
             return ["-File", str(TOOLS / "invoke-dev-owned-stop.ps1"), "-Action", action, "-Instance", instance,
@@ -726,11 +741,13 @@ def qualify(args, evidence):
             require(result["error"]["code"] == "cancelled" and worker() == original_worker and
                     [row["previousDocumentRef"] for row in rows] == refs and
                     [row["status"] for row in rows] == ["saved", "not-saved"] and rows[0]["verified"] and
-                    rows[0]["nativeSha256"].casefold() == sha256(paths[0].read_bytes()).hexdigest() and
+                    rows[0]["nativeSha256"].casefold() == rows[0]["nativeFile"]["sha256"].casefold() and
+                    read_native_file("savedMemberBeforeCleanup", paths[0], "publication") == rows[0]["nativeFile"] and
                     not paths[1].exists(), result)
             closed = cleanup("cleanupRemainingSetMember", owner, second)
             remaining = evidence["inventoryAfterSetCleanup"] = inventory()
-            require(closed.get("ok") and matches_saved_set_survivor(remaining, paths[0], rows[0]), closed)
+            require(closed.get("ok") and matches_saved_set_survivor(remaining, paths[0], rows[0],
+                    read_native_file("savedMemberAfterCleanup", paths[0], "publication")), closed)
             return
 
         mode, action = {
@@ -876,6 +893,11 @@ def qualify(args, evidence):
             outcome, first, root / "backups" / outcome["changeId"], reason,
             stage.removeprefix(ref + "."), controlled=mode == "cooperative",
             checkpoint_required=args.case != "cleanup_release_during_backup")
+        checkpoint = evidence["validatedInterruption"].get("checkpoint")
+        if checkpoint:
+            native = read_native_file("retainedCheckpointWorkerReadback", checkpoint["copyPath"], "checkpoint")
+            require(native["length"] > 0 and native["sha256"].casefold() == checkpoint["sha256"].casefold(),
+                    "The checked worker fingerprint did not match the claimed retained checkpoint hash.")
         if action == "Release":
             phase = "backup" if args.case == "cleanup_release_during_backup" else "acting"
             require("input was released" in outcome["error"]["message"].casefold() and
