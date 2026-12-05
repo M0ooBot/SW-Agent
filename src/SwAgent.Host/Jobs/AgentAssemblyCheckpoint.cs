@@ -106,9 +106,9 @@ internal static class AgentAssemblyCheckpoint
                     else
                         (mismatch, _) = AgentDocuments.FullSupportIdentity(sourcePart, copyPart, original.Configuration,
                             reopened.Configuration, sourceContent.NativeContent, rawSource, rawCopy, firstMatch.UseTiltedCopy,
-                            timing: null, requireBudget: null, cancel);
+                            original.Name, timing: null, requireBudget: null, cancel);
                 }
-                catch (IOException error)
+                catch (IOException error) when (error is not AgentDocuments.CheckpointLiveMismatch)
                 {
                     throw new IOException($"The reopened embedded part of '{original.Name}' could not be verified. {error.Message}", error);
                 }

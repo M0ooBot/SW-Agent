@@ -32,17 +32,17 @@ internal static class AgentSaveSetAcceptance
 
     internal static void BeforePrepass(DataRoot data, AgentWriteActRequest request, ISldWorks app,
         AgentFirstSaveSetTarget[] order, Func<bool> holding, CancellationToken cancel) =>
-        Apply(data, request, app, order, "prepass", 1, holding, cancel);
+        Apply(data, request, app, order, "prepass", 1, holding, requireHolding: null, cancel);
 
     internal static void BeforeMember(DataRoot data, AgentWriteActRequest request, ISldWorks app,
-        AgentFirstSaveSetTarget[] order, int next, Func<bool> holding, CancellationToken cancel)
+        AgentFirstSaveSetTarget[] order, int next, Func<bool> holding, Action requireHolding, CancellationToken cancel)
     {
         if (next == 2)
-            Apply(data, request, app, order, "beforeSaveAs", next, holding, cancel);
+            Apply(data, request, app, order, "beforeSaveAs", next, holding, requireHolding, cancel);
     }
 
     private static void Apply(DataRoot data, AgentWriteActRequest request, ISldWorks app,
-        AgentFirstSaveSetTarget[] order, string stage, int index, Func<bool> holding, CancellationToken cancel)
+        AgentFirstSaveSetTarget[] order, string stage, int index, Func<bool> holding, Action? requireHolding, CancellationToken cancel)
     {
         if (data.Instance is not { } instance || !instance.StartsWith(InstancePrefix, StringComparison.Ordinal) ||
             instance.Length != InstancePrefix.Length + 14 || !instance[InstancePrefix.Length..].All(char.IsAsciiHexDigitLower))
@@ -133,9 +133,8 @@ internal static class AgentSaveSetAcceptance
                 Thread.Sleep(25);
             }
             cancel.ThrowIfCancellationRequested();
-            throw new IOException(holding()
-                ? "The expected acceptance control did not interrupt the set."
-                : "The user released SolidWorks input while between save-set members.");
+            requireHolding!.Invoke();
+            throw new IOException("The expected acceptance control did not interrupt the set.");
         }
         var active = app.ActiveDoc;
         try

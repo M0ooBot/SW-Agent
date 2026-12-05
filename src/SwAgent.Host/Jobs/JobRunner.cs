@@ -996,9 +996,10 @@ internal sealed partial class JobRunner(JobRunnerServices services)
             if (error is CleanupBudgetStop stop && !lost && !cancel.IsCancellationRequested)
             {
                 findings.Add(stop.Finding());
-                return Outcome.Failed(new JobError(entered is null ? ErrorCode.PreflightFailed : ErrorCode.VerifyIncomplete,
-                    stop.Message), clock.ElapsedMilliseconds);
+                return Outcome.Failed(new JobError(ErrorCode.VerifyIncomplete, stop.Message), clock.ElapsedMilliseconds);
             }
+            if (error is CleanupStageInterrupted { InputWasReleased: true } interruptedInput && !lost)
+                findings.Add(new JobFinding("ownedInputReleased", "", interruptedInput.Message));
             var backup = Path.Combine(services.DataRoot.BackupsDir, identity.ChangeId);
             if (reportBackupDirectory && Directory.Exists(backup))
                 findings.Add(new JobFinding("backupRetained", backup, "The work and manifest are retained for this change."));

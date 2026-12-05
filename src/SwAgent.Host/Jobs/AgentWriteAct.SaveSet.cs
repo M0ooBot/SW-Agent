@@ -17,6 +17,10 @@ namespace SwAgent.Host.Jobs;
 
 internal sealed partial class AgentWriteAct
 {
+    internal static bool IsSaveSetGateRefusal(Exception failure, JobError? known, bool cancelled, bool holding) =>
+        known is null && !cancelled && holding && failure is not StaleMeasurementException &&
+        failure is IOException or JsonException or UnauthorizedAccessException or COMException or Win32Exception;
+
     private JsonObject FirstSaveSet(OutputDirectory work)
     {
         var scope = AgentFirstSaveSetScope.Read(_plan, requirePartEvidence: true);
@@ -254,7 +258,7 @@ internal sealed partial class AgentWriteAct
             var proof = new FirstSavePartProof(target, approved);
             partProofs.Add(docRef, proof);
             var checkpoint = AgentDocuments.CaptureCheckpoint(_app, live.State, targetWork[target.Destination].Path,
-                hidden, () => hold.IsHolding, copy, cancel, ownedArtifact: true, timing: timing, saveSetProof: proof);
+                hidden, _ => RequireHolding(), copy, cancel, ownedArtifact: true, timing: timing, saveSetProof: proof);
             files[target.Destination]["checkpointCopy"] = checkpoint.CopyPath;
             files[target.Destination]["checkpointRebasedCurves"] = proof.CheckpointRebasedCurves;
             report(new("checkpointRetained", checkpoint.CopyPath, "The native copy was reopened and compared to the approved live source."));
@@ -272,7 +276,7 @@ internal sealed partial class AgentWriteAct
             ownedStages?.Start("workspaceBeforeResolve");
             Stage(target, "beforeSaveAs");
 #if DEBUG
-            AgentSaveSetAcceptance.BeforeMember(data, request, _app, order, next, () => hold.IsHolding, cancel);
+            AgentSaveSetAcceptance.BeforeMember(data, request, _app, order, next, () => hold.IsHolding, RequireHolding, cancel);
 #endif
             var timing = timings[documentRef];
             using var member = timing.Measure("saveMember");
@@ -504,7 +508,11 @@ internal sealed partial class AgentWriteAct
             void RequirePartMatches(ModelDoc2 model, string site, bool stateChanged = false)
             {
                 var differences = timing.Time(site, () => proof!.LiveMismatches(model, timing.At(site), cancel));
-                RequireMatch(stateChanged ? ["the live document state changed after the pre-pass", .. differences] : differences);
+                var mismatches = stateChanged ? ["the live document state changed after the pre-pass", .. differences] : differences;
+                if (mismatches.Length == 0)
+                    return;
+                difference = AgentDocuments.LiveMismatchMessage(target.Document.Title, mismatches);
+                throw new IOException($"Save-set member {documentRef}: {difference}");
             }
 
             void RequireMatch(string[] differences)
@@ -711,9 +719,7 @@ internal sealed partial class AgentWriteAct
         bool RecordGateFailure(Exception failure)
         {
             var known = JobErrors.ClassifyKnown(failure, cancel.IsCancellationRequested, connectionLost: false);
-            var refused = known is null && failure is not StaleMeasurementException &&
-                (failure is IOException or JsonException or UnauthorizedAccessException or COMException or Win32Exception) &&
-                !cancel.IsCancellationRequested && hold.IsHolding;
+            var refused = IsSaveSetGateRefusal(failure, known, cancel.IsCancellationRequested, hold.IsHolding);
             difference = known?.Message ?? failure.Message;
             stopReason = StopReason(refused);
             ClosedStepAct.InspectFailedWrite(work.Path, SaveProgress, report);
@@ -729,7 +735,7 @@ internal sealed partial class AgentWriteAct
         }
 
         string StopReason(bool refused) => cancel.IsCancellationRequested ? "cancelled" :
-            !hold.IsHolding ? "input-released" : refused ? "set-refused" : "failed";
+            hold.WasReleasedByUser ? "input-released" : refused ? "set-refused" : "failed";
 
         void SaveProgress() => AtomicFile.Write(Path.Combine(work.Path, "agent-first-save-set.json"),
             JsonSerializer.SerializeToUtf8Bytes(new JsonObject

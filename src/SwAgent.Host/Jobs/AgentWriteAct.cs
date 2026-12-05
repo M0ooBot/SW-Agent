@@ -73,7 +73,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
             _result["diskBackup"] = liveDiskBackup.Backup;
         }
         var checkpoint = live is null ? null : AgentDocuments.CaptureCheckpoint(_app, live.State, work.Path, hidden,
-            () => hold.IsHolding, saveCopy: null, cancel);
+            _ => RequireHolding(), saveCopy: null, cancel);
         if (checkpoint is not null)
         {
             _result["checkpointId"] = checkpoint.CheckpointId;
@@ -578,12 +578,8 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
             throw new IOException("The approved scope changed after preflight. Submit a fresh request and obtain applicable approval again.");
     }
 
-    private void RequireHolding()
-    {
-        cancel.ThrowIfCancellationRequested();
-        if (!hold.IsHolding)
-            throw new IOException("SolidWorks input was released. The worker retained the observed artifacts for inspection.");
-    }
+    private void RequireHolding() =>
+        CleanupStageBudget.RequireAvailable(null, () => hold.IsHolding, () => hold.WasReleasedByUser, cancel);
 
     private static ScriptParams Parameters(AgentWritePlan plan)
     {

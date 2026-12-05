@@ -28,6 +28,7 @@ internal sealed partial class FrameInputHold(int pid, nint frame, TimeSpan durat
     internal string? RemovalError { get; private set; }
     internal string? Failure { get; private set; }
     internal string Reason => Volatile.Read(ref _reason) ?? "unavailable";
+    internal bool WasReleasedByUser => Reason is "release-input" or "esc-esc";
     internal bool IsHolding => _ready.Task.IsCompletedSuccessfully && Volatile.Read(ref _reason) is null &&
         bridgeClock?.LeaseExpired != true;
 
