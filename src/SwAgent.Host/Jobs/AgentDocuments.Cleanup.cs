@@ -122,6 +122,24 @@ internal static partial class AgentDocuments
             throw new IOException("The owned document has an ambiguous close title. The artifact was retained.");
     }
 
+    internal static IDisposable? BeginCleanupCloseCheck(StageTiming? timing, Action enterCloseStage, Action checkInput)
+    {
+        // The call-site timing can pause at its start in a Debug acceptance run.
+        // Enter the acknowledged close stage first, then recheck the hold before any close work.
+        enterCloseStage();
+        var elapsed = timing?.Measure("closeArtifact");
+        try
+        {
+            checkInput();
+            return elapsed;
+        }
+        catch
+        {
+            elapsed?.Dispose();
+            throw;
+        }
+    }
+
     internal static void CloseUnchangedArtifact(Action inspectReferences, Action requireUnchanged,
         Action requireNoMutationNotices, Action close, StageTiming? timing = null)
     {
@@ -376,9 +394,8 @@ internal static partial class AgentDocuments
         {
             var artifact = scope[index];
             var artifactTiming = timing?.At(artifact.ArtifactRef).At("beforeClose");
-            using var checkedClose = artifactTiming?.Measure("closeArtifact");
-            StartStage("close", artifact.ArtifactRef);
-            RequireHold("beforeClose.closeArtifact");
+            using var checkedClose = BeginCleanupCloseCheck(artifactTiming,
+                () => StartStage("close", artifact.ArtifactRef), () => RequireHold("beforeClose.closeArtifact"));
             var document = artifact.Document;
             var checkpoint = checkpoints[index];
             var pinned = pinnedCheckpoints.Items[index];

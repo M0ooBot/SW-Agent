@@ -69,6 +69,55 @@ public sealed class OwnedStageGuardTests : IDisposable
         Assert.Null(row["milliseconds"]);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Close_check_acknowledges_its_guard_before_the_timed_input_check(bool releaseInput)
+    {
+        const string artifact = "artifact:gear";
+        var job = JobId.New();
+        var time = new FakeTimeProvider();
+        var clock = new BridgeJobClock(job, 30_000, time);
+        using var journal = new CleanupTimingJournal(_root.FullName, job, 60_000, staged: true, maxGuardStages: 1);
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        using var release = new CancellationTokenSource();
+        StageMessage? request = null;
+        using var guard = new OwnedStageGuard(job, clock, journal, message =>
+        {
+            request = Assert.IsType<StageMessage>(message);
+            clock.Apply(StageClock(job, time.GetUtcNow(), revision: 1, paused: false));
+        }, cancel.Token, release.Token);
+
+        int? allowanceAtMarker = null;
+        string? stageAtMarker = null;
+        var timing = new StageTiming(started: (_, stage) =>
+        {
+            stageAtMarker = stage;
+            allowanceAtMarker = CleanupTimingJournal.Read(_root.FullName, job, out _)?["guardStages"]?[0]?["allowanceMs"]?.GetValue<int>();
+            (releaseInput ? release : cancel).Cancel();
+        });
+        var reachedCloseWork = false;
+
+        var error = Record.Exception(() =>
+        {
+            using var elapsed = AgentDocuments.BeginCleanupCloseCheck(timing.At(artifact).At("beforeClose"),
+                () => guard.Start("close", artifact),
+                () => CleanupStageBudget.RequireAvailable(clock, () => !release.IsCancellationRequested,
+                    () => release.IsCancellationRequested, cancel.Token));
+            reachedCloseWork = true;
+        });
+
+        Assert.False(reachedCloseWork);
+        Assert.Equal(new StageMessage(job, artifact, "close", 1), request);
+        Assert.Equal(60_000, allowanceAtMarker);
+        Assert.Equal(artifact + ".beforeClose.closeArtifact", stageAtMarker);
+        Assert.Single(timing.Snapshot());
+        if (releaseInput)
+            Assert.True(Assert.IsType<CleanupStageInterrupted>(error).InputWasReleased);
+        else
+            Assert.IsType<OperationCanceledException>(error);
+    }
+
     [Fact]
     public async Task A_paused_acknowledgement_can_resume_the_same_stage()
     {
