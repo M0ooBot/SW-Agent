@@ -366,6 +366,9 @@ internal static class Program
                         capabilities.Add(AgentWritePlan.LiveAssemblyEdit);
                     if (_agentWriteMode == "owned-budget")
                         capabilities.Add(AgentWritePlan.FirstSaveSet);
+                    if (_agentWriteMode == "equation-curves")
+                        capabilities.AddRange([AgentWritePlan.CreateAssemblyCapability, AgentWritePlan.FirstSaveSet,
+                            AgentWritePlan.LiveAssemblyEdit, AgentWritePlan.FirstSaveSetEquationCurves, AgentWritePlan.LiveAssemblyEditEquationCurves]);
                 }
                 capabilities.Add(WriteCapabilities.DocumentWriteInspection);
                 if (_livePartEdit)

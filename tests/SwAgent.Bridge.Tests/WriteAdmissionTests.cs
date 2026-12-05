@@ -16,7 +16,7 @@ namespace SwAgent.Bridge.Tests;
 
 public sealed class WriteAdmissionTests
 {
-    private static readonly string[] VerifiedAssemblyRevisions = ["32.5.0", "34.1.1"];
+    private static readonly string[] VerifiedAssemblyRevisions = ["32.5.0", "34.1.1", "34.0.0"];
 
     private static BridgeSetup Setup() => new()
     {
@@ -800,7 +800,7 @@ public sealed class WriteAdmissionTests
     [Theory]
     [InlineData("32.5.0", true, "conditional", "verified")]
     [InlineData("34.1.1", true, "conditional", "verified")]
-    [InlineData("34.0.0", true, "conditional", "unverified-revision")]
+    [InlineData("34.0.0", true, "conditional", "verified")]
     [InlineData("future revision", true, "conditional", "unverified-revision")]
     [InlineData("34.1.1", false, "unavailable", "verified")]
     [InlineData(null, true, "unavailable", "unavailable")]
@@ -858,8 +858,36 @@ public sealed class WriteAdmissionTests
         foreach (var name in new[] { "firstSaveSet", "liveAssemblyEdit" })
         {
             Assert.Equal("conditional", status[name]!["state"]!.GetValue<string>());
-            Assert.False(status[name]!["equationCurves"]!.GetValue<bool>());
+            Assert.True(status[name]!["equationCurves"]!.GetValue<bool>());
         }
+    }
+
+    [Theory]
+    [InlineData("32.5.0", "verified", true)]
+    [InlineData("34.0.0", "verified", true)]
+    [InlineData("34.1.1", "verified", false)]
+    [InlineData("34.2.0", "unverified-revision", false)]
+    public async Task Public_status_qualifies_session_a_routes_and_equation_curves_independently(
+        string revision, string qualification, bool curves)
+    {
+        var setup = AgentSetup("equation-curves");
+        await using var bridge = await Ready(setup with
+        {
+            WorkerArgs = [.. setup.WorkerArgs, "--fake-revision", revision],
+        });
+        await using var client = await bridge.ConnectAsync();
+        var (status, isError) = await client.CallAsync("sw_status");
+        Assert.False(isError);
+
+        var capabilities = status["writeCapabilities"]!;
+        foreach (var name in new[] { "isolatedPartCreation", "isolatedAssemblyCreation", "liveAssemblyEdit", "firstSaveSet" })
+        {
+            var boundary = capabilities[name]!;
+            Assert.Equal("conditional", boundary["state"]!.GetValue<string>());
+            Assert.Equal(qualification, boundary["qualification"]!["state"]!.GetValue<string>());
+        }
+        Assert.Equal(curves, capabilities["firstSaveSet"]!["equationCurves"]!.GetValue<bool>());
+        Assert.Equal(curves, capabilities["liveAssemblyEdit"]!["equationCurves"]!.GetValue<bool>());
     }
 
     [Theory]
