@@ -1570,10 +1570,15 @@ public sealed class WriteAdmissionTests
         var saved = await Submit(owner, "sw_run_snippet", save);
         Assert.Equal("verify_incomplete", Code(saved));
         var timing = saved["artifactCaptureTimings"]!;
-        Assert.Equal(156_000, Allowance(saved, "preflight", "setup"));
-        Assert.Equal(156_000, Allowance(saved, "act", "setup"));
-        Assert.Equal(86_000, Allowance(saved, "preflight", "inspectMember", "target:1"));
-        Assert.Equal(100_000, Allowance(saved, "act", "save", second.Document.DocumentRef));
+        const double firstCaptureMs = 4_000d;
+        const double secondCaptureMs = 5_000d;
+        var setupAllowance = OwnedStagePlan.Price([firstCaptureMs, secondCaptureMs], measure: false, saveSet: true);
+        var firstAllowance = OwnedStagePlan.Price([firstCaptureMs], measure: false, saveSet: true);
+        var secondAllowance = OwnedStagePlan.Price([secondCaptureMs], measure: false, saveSet: true);
+        Assert.Equal(setupAllowance, Allowance(saved, "preflight", "setup"));
+        Assert.Equal(setupAllowance, Allowance(saved, "act", "setup"));
+        Assert.Equal(firstAllowance, Allowance(saved, "preflight", "inspectMember", "target:1"));
+        Assert.Equal(secondAllowance, Allowance(saved, "act", "save", second.Document.DocumentRef));
         Assert.Null(timing["preflight"]!["computeDeadlineMs"]);
         Assert.Null(timing["act"]!["computeDeadlineMs"]);
         Assert.True(timing["act"]!["computeAllowanceTotalMs"]!.GetValue<long>() > 600_000);
@@ -1641,7 +1646,7 @@ public sealed class WriteAdmissionTests
         var killedStage = actTiming["activeGuardStage"]!;
         Assert.Equal("save", killedStage["stage"]!.GetValue<string>());
         Assert.Equal(second.Document.DocumentRef, killedStage["memberRef"]!.GetValue<string>());
-        Assert.Equal(100_000, killedStage["allowanceMs"]!.GetValue<int>());
+        Assert.Equal(secondAllowance, killedStage["allowanceMs"]!.GetValue<int>());
         Assert.Equal(3L, killedStage["sequence"]!.GetValue<long>());
         var attemptedStage = actTiming["guardStages"]!.AsArray().Last()!;
         Assert.Equal("unexpected", attemptedStage["stage"]!.GetValue<string>());
