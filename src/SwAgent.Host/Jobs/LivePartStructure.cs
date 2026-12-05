@@ -135,8 +135,12 @@ internal sealed record LivePartStructure(string[] Features, string[] Sketches)
                     throw new IOException($"Sketch '{feature.Name}' contains blocks or text whose live geometry cannot be verified.");
                 foreach (var point in ComObjects.AsArray(points).Select(Point).Order(StringComparer.Ordinal))
                     Add(point);
-                AddRows(ComObjects.AsArray(segments)
-                    .Select(segment => SegmentRow(segment, is3D, modelSpace, feature.Name, splines, evidence)).ToArray());
+                var segmentRows = ComObjects.AsArray(segments)
+                    .Select(segment => SegmentRow(segment, is3D, modelSpace, feature.Name, splines, evidence)).ToArray();
+                AddRows(segmentRows);
+#if DEBUG
+                RecordFixtureSketchProfile(feature, segmentRows);
+#endif
                 if (compareRelations)
                     AddRows(ReadRelations(sketch, is3D, modelSpace, feature.Name, splines, evidence, cancel));
             }
@@ -638,6 +642,31 @@ internal sealed record LivePartStructure(string[] Features, string[] Sketches)
     [ThreadStatic] private static List<FixtureRawRange>? _fixtureRanges;
     [ThreadStatic] private static Action<FixtureRawRange>? _observeFixtureRange;
     [ThreadStatic] private static int? _fixtureSketchId;
+    [ThreadStatic] private static List<FixtureSketchProfile>? _fixtureSketchProfiles;
+
+    internal sealed record FixtureSketchProfile(int FeatureId, string Name, int EquationDrivenCurves, int Arcs);
+
+    private static void RecordFixtureSketchProfile(Feature feature, GeometryRow[] rows)
+    {
+        if (_fixtureSketchProfiles is not { } profiles)
+            return;
+
+        // Count segment rows, before adding any relation references to the Exact sketch block.
+        var equations = rows.Count(row => row.CanonicalRow.StartsWith("spline|", StringComparison.Ordinal) &&
+            row.CanonicalRow.Contains("|equation|", StringComparison.Ordinal));
+        var arcs = rows.Count(row => row.CanonicalRow.StartsWith("arc|", StringComparison.Ordinal));
+        profiles.Add(new(feature.GetID(), feature.Name, equations, arcs));
+    }
+
+    internal static (string Content, FixtureSketchProfile[] Profiles) MeasureFixtureSketchProfiles(Func<string> capture)
+    {
+        if (_fixtureSketchProfiles is not null)
+            throw new InvalidOperationException("A fixture is already measuring sketch profiles on this worker STA.");
+        var profiles = new List<FixtureSketchProfile>();
+        _fixtureSketchProfiles = profiles;
+        try { return (capture(), [.. profiles]); }
+        finally { _fixtureSketchProfiles = null; }
+    }
 
     private static void RecordFixtureRange(string sketch, SketchSegment segment, string range, double start, double end)
     {
