@@ -521,8 +521,8 @@ through 20×.
 
 18× is the smallest multiplier that puts every observed guard at or
 below 50%. The 45% sizing target selects 20×, the smallest multiplier
-that satisfies the target across all 328 guards. Qualification at 20×
-requires a new streak of three consecutive SP5 bevel sets and an SP0
+that satisfies the target across all 328 guards. The qualification plan
+at 20× required a new streak of three consecutive SP5 bevel sets and an SP0
 bevel set under ordinary deadlines, with every guard using at most half
 its acknowledged allowance.
 
@@ -556,6 +556,20 @@ In the restarted streak, all 114 guards across three consecutive SP5
 runs used less than half their acknowledged allowance. The highest
 fraction was 32.3173% in the second run. The longest guard used
 116.134 s active in the first run.
+
+### Final-build SP0 bevel save timing at 20×
+
+SOLIDWORKS 2026 SP0 cohort `e3saveset4bf3e74bbde142` passed on sealed
+Debug build `418dde6d857dbe8ff0751211c4a9d0cf532f881f`. Independent
+replay matched all 38 raw guards to their phase jobs, originating
+capture costs and acknowledged ordinary 20× allowances. Every guard used
+less than half its allowance. Worker preflight and act took 15.646 s
+and 247.039 s, and the ledger recorded 264.618 s from queued to done.
+The 35-tooth capture used the highest fraction at 31.1506%, with
+51.069522 s active against 163.944 s. The 20-tooth capture was longest
+at 51.629939 s active against 184.048 s. Together with the three
+consecutive SP5 saves, this completes the ordinary 20× bevel timing
+qualification. [Verified guard rows and native receipts](10-r3-native-qualification.md#3400-final-build-normal-bevel-save-at-20)
 
 ### Normal four-heavy cleanup timing at 16×
 
