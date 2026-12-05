@@ -310,7 +310,7 @@ public sealed class CleanupTimingJournal : IDisposable
             var entry = new JsonObject { ["sequence"] = start, ["stage"] = name };
             if (member is not null)
                 entry["memberRef"] = member;
-            stages.Add(entry);
+            stages.Add((JsonNode)entry);
             return true;
         }
         if (count == 2 && GuardSequence(row, "guardStageAllowance", out var acknowledge) &&
