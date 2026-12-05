@@ -185,21 +185,7 @@ if($PSBoundParameters.ContainsKey('Foreign32Generation')){
     if($CaptureStartupModal){$capturedWindows=[Collections.Generic.HashSet[long]]::new()}""")
     launcher = replace_once(launcher, "        $snapshot=$desktop.Windows()", r"""        if(($external -or $CaptureStartupModal) -and !$privateValidation -and $startupModalSample.ElapsedMilliseconds -ge 1000){
             $startupModalSample.Restart()
-            $modals=@(Read-R3StartupModalEvidence $cad $privateExpected $desktop $before $capturedWindows)
-            foreach($modal in $modals){
-                if($modal.bitmap){
-                    $bitmapName="cad-startup-modal-$($modal.hwnd).bmp"
-                    [IO.File]::WriteAllBytes((Join-Path $archive $bitmapName),$modal.bitmap)
-                }
-                $modal.Remove('bitmap')
-            }
-            $modalState=ConvertTo-Json -InputObject $modals -Depth 5 -Compress
-            if($modals.Count -gt 0 -and $modalState -cne $lastStartupModals){
-                [ordered]@{observedUtc=[DateTimeOffset]::UtcNow.ToString('O');pid=$cad.pid;startedTicks=$cad.ticks;
-                    desktop=$desktop.StartupName;modals=$modals} |
-                    ConvertTo-Json -Depth 6 -Compress | Add-Content -LiteralPath "$archive\cad-startup-modals.jsonl"
-            }
-            $lastStartupModals=$modalState
+            Write-R3StartupModalSample $cad $privateExpected $desktop $before $capturedWindows $archive ([ref]$lastStartupModals)
         }
         $snapshot=$desktop.Windows()""")
     launcher = replace_once(launcher, "    $proof.exit=$control.process.ExitCode", r"""    if($external){

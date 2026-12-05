@@ -439,6 +439,41 @@ function Read-R3StartupModalEvidence($Cad, $PrivateExpected, $Desktop, [string]$
     }
 }
 
+function Write-R3StartupModalSample($Cad, $PrivateExpected, $Desktop, [string]$InputBefore,
+    [Collections.Generic.HashSet[long]]$CaptureAttempted, [string]$Archive, [ref]$LastState) {
+    # The controller records its attached status before any fixture work. Check
+    # again after capture in case the worker attached while PrintWindow was running.
+    $statusPath=Join-Path $Archive 'status.json'
+    if (Test-Path -LiteralPath $statusPath) { return }
+    try {
+        $modals=@(Read-R3StartupModalEvidence $Cad $PrivateExpected $Desktop $InputBefore $CaptureAttempted)
+        if (!$modals.Count -or (Test-Path -LiteralPath $statusPath)) { return }
+        $state=ConvertTo-Json -InputObject @($modals | ForEach-Object {
+            [ordered]@{hwnd=$_.hwnd;owner=$_.owner;controls=$_.controls}
+        }) -Depth 5 -Compress
+        if ($state -ceq $LastState.Value) { return }
+
+        foreach ($modal in $modals) {
+            if ($modal.bitmap) {
+                $name="cad-startup-modal-$($modal.hwnd).bmp"
+                try {
+                    [IO.File]::WriteAllBytes((Join-Path $Archive $name),$modal.bitmap)
+                    $modal.bitmapFile=$name
+                } catch {
+                    $modal.bitmapFailure=$_.Exception.Message
+                }
+            }
+            $modal.Remove('bitmap')
+        }
+        [ordered]@{observedUtc=[DateTimeOffset]::UtcNow.ToString('O');pid=$Cad.pid;startedTicks=$Cad.ticks;
+            desktop=$Desktop.StartupName;modals=$modals} |
+            ConvertTo-Json -Depth 6 -Compress | Add-Content -LiteralPath (Join-Path $Archive 'cad-startup-modals.jsonl')
+        $LastState.Value=$state
+    } catch {
+        Write-Warning "Startup modal diagnostic could not be recorded: $($_.Exception.Message)"
+    }
+}
+
 function Assert-R3StartupContainment($Cad, $External, $Desktop, [string]$InputBefore) {
     if ([SwAgent.Win32.Windows.PrivateDesktop]::InputName() -cne $InputBefore -or
         $Desktop.Name -ceq $InputBefore) { throw 'The input desktop changed during private startup.' }

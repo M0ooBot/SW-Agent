@@ -112,6 +112,26 @@ try {
     if (Read-R3StartupModalEvidence $child $other $desktop $before) {
         throw 'The diagnostic accepted a different process generation.'
     }
+    $archive=Join-Path $case 'archive'
+    New-Item -ItemType Directory -Path $archive | Out-Null
+    $blockedImage=Join-Path $archive "cad-startup-modal-$($modal[0].hwnd).bmp"
+    New-Item -ItemType Directory -Path $blockedImage | Out-Null
+    $state=''
+    $attempted=[Collections.Generic.HashSet[long]]::new()
+    Write-R3StartupModalSample $child $private $desktop $before $attempted $archive ([ref]$state)
+    $modalArchive=Join-Path $archive 'cad-startup-modals.jsonl'
+    $record=Get-Content -Raw -LiteralPath $modalArchive | ConvertFrom-Json
+    if (!$record.modals[0].bitmapFailure -or $record.modals[0].hwnd -ne $modal[0].hwnd -or
+        $record.modals[0].controls.Text -cnotcontains 'R3 disposable modal body') {
+        throw 'Modal metadata was lost when writing the bitmap failed.'
+    }
+    '{}' | Set-Content (Join-Path $archive 'status.json')
+    $attempted.Clear()
+    $state=''
+    Write-R3StartupModalSample $child $private $desktop $before $attempted $archive ([ref]$state)
+    if ($attempted.Count -ne 0 -or @(Get-Content -LiteralPath $modalArchive).Count -ne 1) {
+        throw 'The diagnostic still sampled the visible modal after worker readiness.'
+    }
     Write-Output 'R3 native delayed private GUI, bounded startup, nested polling, desktop refusal and modal diagnostics verified.'
 } finally {
     $job.Dispose()
@@ -120,6 +140,11 @@ try {
         $child.process.Dispose()
     }
     $desktop.Dispose()
+    if ($blockedImage -and (Test-Path -LiteralPath $blockedImage)) { Remove-Item -LiteralPath $blockedImage }
+    if ($archive -and (Test-Path -LiteralPath $archive)) {
+        foreach ($file in Get-ChildItem -LiteralPath $archive -File) { Remove-Item -LiteralPath $file.FullName }
+        Remove-Item -LiteralPath $archive
+    }
     if (Test-Path -LiteralPath $case) {
         foreach ($file in Get-ChildItem -LiteralPath (Join-Path $case 't') -File) { Remove-Item -LiteralPath $file.FullName }
         Remove-Item -LiteralPath (Join-Path $case 't')

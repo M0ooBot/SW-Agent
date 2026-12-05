@@ -70,10 +70,8 @@ try {
                         launch.index("$control=OwnedStart"))
         self.assertIn("Assert-R3IdentitySet @($external,$privateExpected) $current", launch)
         self.assertIn("if(($external -or $CaptureStartupModal) -and !$privateValidation -and $startupModalSample.ElapsedMilliseconds", launch)
-        self.assertIn("Read-R3StartupModalEvidence $cad $privateExpected $desktop $before", launch)
-        self.assertIn("cad-startup-modals.jsonl", launch)
+        self.assertIn("Write-R3StartupModalSample $cad $privateExpected $desktop $before", launch)
         self.assertIn("[switch]$CaptureStartupModal", launch)
-        self.assertIn("cad-startup-modal-$($modal.hwnd).bmp", launch)
         self.assertIn('if not external:\n                initial = tool("sw_query"', control)
         self.assertLess(control.index('authorized["privateJobVerified"]'),
                         control.rindex('initial = tool("sw_query"'))
