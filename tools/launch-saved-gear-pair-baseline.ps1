@@ -686,7 +686,7 @@ try {
                 $proof.rebuildStudyVerified = $studyValidated -and !$proof.failure -and
                     ($proof.cleanTeardownVerified -or ($proof.preserveForOperator -and $proof.turnAuthorityRevoked))
             }
-            if ($proof.scratchRetirement -and (!$proof.scratchRetirement.diskVerified -or
+            if ($proof.scratchRetirement -and ($proof.teardownErrors.Count -ne 0 -or !$proof.scratchRetirement.diskVerified -or
                 !$proof.ownedProcessesGone -or !$proof.cadSlotEmptyAfter -or $proof.inputAfter -cne $proof.inputBefore)) {
                 $proof.failure = 'The scoped disposable retirement did not verify.'
             }
