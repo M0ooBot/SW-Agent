@@ -37,3 +37,16 @@ The first archive's `save-proofs/owned-stage-proof.json` SHA-256 is `69238bcf718
 The second archive’s `save-proofs/owned-stage-proof.json` SHA-256 is `f11679f7005d85f5f0d4b791c470b9671483756e52e2fa7b80de5b8105114208`, `save-proofs/owned-stage-headroom.json` is `fd3603ee2304c697623da881854076fd71c4e96bb7015ea7569c8fa77bbe9ff0`, `save-proofs/save-set-owner-receipt.json` is `c03a5660a216b9c5b47a40e350ee372a5f18f80c059c691eeffcc2253cd1604e` and `isolation.json` is `67a80290bc6b783c24f47a924525d69236379a19e2589958542ea5297787cd37`.
 
 The third archive’s `save-proofs/owned-stage-proof.json` SHA-256 is `fbfada053ee2a525a26627a9202d6784ebc0776c083f63e7451e445c3ddd3c4c`, `save-proofs/owned-stage-headroom.json` is `0ea696a62a0f16e0df7d9c33401c1817e1304919cf5ef2ecce4be179729b8a6f`, `save-proofs/save-set-owner-receipt.json` is `ccded0594ec1e361a1bbef894441a8811d4e641383fa9708f9e271d84d6c7aed` and `isolation.json` is `aa9f2f78c5b334cb942776c2925c6417e14467b0d5f6be6d48c8cc2ef4f19f53`.
+
+### 34.0.0 normal run at 14×
+
+Cohort `e3savesetb0f2d54fe0b441` completed native bevel save `c_01M9282JHWRGASPV7CXZ166N97`. Both preflight `j_01M9282JJDWAPZ4MESWJFSSPAD` and act `j_01M928359T0BYG7041QWYZSX4D` succeeded, in 17.302 s and 337.279 s of worker time. The second member’s `verify` stage used 81,015.6367 ms of its 137,679 ms allowance, or 58.8439%. That sample required a minimum multiplier of 18 for 50% headroom. The normal runner failed the headroom check and exited 1 after the native save succeeded. The launcher verified its private processes exited, the CAD slot was empty, and the input desktop remained `Default`.
+
+Independent offline readback verified the split timing journals against the actual 14× policy, matched the successful owner result to durable worker progress, verified both original worker checkpoint manifests and confirmed the published file metadata. No stage exceeded 300 s. The trial supplies a new production timing sample and does not count as a passing normal qualification.
+
+| Artifact in `e3savesetb0f2d54fe0b441` | SHA-256 |
+| --- | --- |
+| `save-proofs/owned-stage-proof.json` | `cf55937280250e0902267cc18533983c456c13043f64e5bd15b65800d70751ff` |
+| `save-proofs/independently-verified-headroom-failure.json` | `2c3e07e2594e291265aa1a6fb3e89f0e22877c0031d0710392e496f0e2b398da` |
+| `save-proofs/save-set-owner-receipt.json` | `605b00103a8b40222876ecb6e060b4664a35858ad9dc10fa57ea44a882d17d54` |
+| `isolation.json` | `31156a817702c88e07bc276556ee6dad4e1200772be5bb930f67608e745a5c75` |
