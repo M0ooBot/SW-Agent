@@ -78,3 +78,18 @@ The third startup cohort `e3savesetf46c3db1788e44` used sealed Debug commit `ddd
 | Private `worker-2026-12-05.log` | `60b7a0e090c4868a05f66deb386e498b9a1c3a20cf790c6c7be9784e21aeb56c` |
 
 The launcher evidence is under `C:\SwAgentBuild\spec10-m20-native-ddda0d4\e3savesetf46c3db1788e44`. The private controller and worker logs are under `C:\SwAgentSpikes\e3savesetf46c3db1788e44`.
+
+The read-only diagnostic cohort `e3saveseta142f8b0ab3343` used sealed Debug commit `31c0cdfc3466c61360ca096ece4703d0e3e99779`. The launcher attested its private 34.0.0 process and desktop after 2,154 ms. The same startup symptom returned. The private window evidence records a visible owned `#32770` with the caption “SOLIDWORKS Design” at 06:57:25.106 UTC. The bounded diagnostic read no control text. The private SolidWorks performance logs for this and the preceding cohort both record `ADDIN_CRASHED_ON_LAST_LOAD` for the installed SOLIDWORKS Simulation add-in (`{C8F79410-CD71-4061-A2E4-B6BF17CCB27F}`). Those records establish the startup observation and leave the dialog contents and cause unknown.
+
+The controller again timed out before it could attach or dispatch fixture work. The proof summary has no stages. The launcher verified that its processes exited and that the exact external 32.5.0 generation and input desktop `Default` remained unchanged. No dialog was dismissed, and this attempt adds no save measurement or live capability readback.
+
+| Artifact for `e3saveseta142f8b0ab3343` | SHA-256 |
+| --- | --- |
+| `isolation.json` | `e81f6af06e70f19f20d73c7bd70129763207ea9ffa04e85618525b8d95d04d61` |
+| `cad-startup-modals.jsonl` | `149a1e557cbc25f1dbeed44d8bf7ed0a567f78d00396989f729b0dc1ea73912c` |
+| `cad-presentation.jsonl` | `21a6aed6d96697d5d7e87418d23dfbcfdd7e974d7130b5dd7537489f0e8d246d` |
+| `proofs-summary.json` | `10dcb1d837f7df09d5cb3397d5ac4bccbeb37644008721d786638aebc71d98f4` |
+| Private `controller.log` | `c80d3daca6eb7fc31dcb9e7fe038e8c8c258640f28a3029c4751632777077a65` |
+| Private `SolidWorksPerformance.log` | `fdb941ed3c09ae38a84d0a0fa3f445fee862e0ab13b54a15be68e3d0da6ef104` |
+
+The launcher evidence is under `C:\SwAgentBuild\spec10-m20-native-31c0cdf\e3saveseta142f8b0ab3343`. The private controller and performance logs are under `C:\SwAgentSpikes\e3saveseta142f8b0ab3343`.
