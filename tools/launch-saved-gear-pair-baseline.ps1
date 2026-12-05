@@ -223,7 +223,7 @@ if ($SeededTurn -and !$ProbeOnly) {
         $priorLauncher['processProofBeforeVerified'] -eq $true -and
         $priorLauncher['processProofAfterVerified'] -eq $true) 'The finalized prior proof does not seal this baseline digest.'
     $baselineProof = Get-Content -LiteralPath $priorPopulation.path -Raw | ConvertFrom-Json -AsHashtable
-    Require ($baselineProof['passed'] -eq $true -and $baselineProof['scratchClosureVerified'] -eq $true -and
+    Require ($baselineProof['passed'] -eq $true -and $baselineProof['populationForTurnVerified'] -eq $true -and $baselineProof['scratchClosureVerified'] -eq $true -and
         $baselineProof['processProofAfterVerified'] -eq $true -and $baselineProof['revision'] -ceq $Revision -and
         $baselineProof['pid'] -eq $priorLauncher['cad']['pid'] -and
         $baselineProof['processProofAfter']['nativeFrame']['instance'] -ceq $priorLauncher['instance'] -and
@@ -490,6 +490,9 @@ try {
                 Require ((Test-SeededRunnerGeneration $result[$phase] $proof $desktop.Name $inputBefore $proof.launcherPid) -and
                     (Test-SeededRunnerContinuity $result['processProofBefore'] $result[$phase])) "The runner evidence did not verify $phase."
             }
+        }
+        if ($PopulatedAssembly -and !$SplineAssemblyEdit) {
+            Require ($result['populationForTurnVerified'] -eq $true) 'The durable staged population did not qualify for a turn.'
         }
         $retainedTurn = $SeededTurn -and !$RebuildOnlyStudy -and $result['turnJournal']['verified'] -eq $true -and
             $result['retainedTurnInventoryVerified'] -eq $true -and

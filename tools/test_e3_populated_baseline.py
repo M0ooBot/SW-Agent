@@ -203,6 +203,36 @@ class PopulatedBaselineTests(unittest.TestCase):
                                    "workerDispatched": True, "outcome": "failed", "jobs": jobs}}
         return prepared, {"targets": [assembly], "publicEdit": direct, "publicEditDurable": deepcopy(direct)}
 
+    def test_spline_public_edit_success_uses_observed_bridge_receipt_contract(self):
+        check = baseline["verify_successful_spline_edit"]
+        change = "c_" + "A" * 26
+        jobs = [{"jobId": "j_" + digit * 26, "outcome": "succeeded", "workerDispatched": True,
+                 "changeStage": stage} for digit, stage in (("B", "preflight"), ("C", "act"))]
+        direct = {"ok": True, "route": "live-assembly-edit", "actDispatched": True,
+                  "stage": "verified", "outcome": "success", "changeId": change, "planHash": "a" * 64,
+                  "result": "gear-mate-added", "checkpointId": "checkpoint-scrubbed",
+                  "created": {"components": [], "mates": [{"name": "GearMate1"}]},
+                  "removed": {"components": [], "mates": []}, "changed": {"mates": []},
+                  "moved": [], "dirtyComponents": [], "nativeRebuildSamples": 0,
+                  "queueReceipt": {"resource": "solidworks", "slot": "user", "workerDispatched": True,
+                                   "outcome": "success", "changeId": change, "jobs": jobs}}
+        # The completed native no-op omitted requestedWriteCompleted in both result and durable report.
+        check(direct, deepcopy(direct), "gear-mate-added")
+        tampering = {
+            "failed-flag": lambda row: row.update(requestedWriteCompleted=False),
+            "missing-stage": lambda row: row.pop("stage"),
+            "failed-queue": lambda row: row["queueReceipt"]["jobs"][1].update(outcome="failed"),
+            "different-job": lambda row: row["queueReceipt"]["jobs"][1].update(jobId="j_" + "D" * 26),
+            "different-plan": lambda row: row.update(planHash="e" * 64),
+            "result-wrapper": lambda row: row.update(result={"value": "gear-mate-added"}),
+            "missing-delta": lambda row: row.pop("created"),
+        }
+        for label, tamper in tampering.items():
+            replay = deepcopy(direct)
+            tamper(replay)
+            with self.subTest(label=label), self.assertRaises(RuntimeError):
+                check(direct, replay, "gear-mate-added")
+
     def test_populated_backup_refusal_requires_exact_public_and_durable_evidence(self):
         check = baseline["verify_populated_refusal"]
         prepared, observed = self.populated_strict_case()
@@ -240,32 +270,48 @@ class PopulatedBaselineTests(unittest.TestCase):
                     case["publicEditDurable"]["planHash"] = "e" * 64
                 check(case, snapshot)
 
-    def test_turn_prerequisite_requires_passed_populated_no_act_receipt(self):
+    def test_turn_prerequisite_requires_terminal_population_with_no_public_edit(self):
         verify = baseline["verify_qualified_population"]
-        prepared, case = self.populated_strict_case()
-        prepared["verified"] = True
-        prior = {"passed": True, "revision": prepared["revision"], "scratchClosureVerified": True,
-                 "inventoryBefore": {"value": []}, "inventoryAfter": {"value": []},
-                 "preparePopulatedSeededAssembly": {"ok": True, "value": prepared},
-                 "declaredInputCases": {"populated": case}, "populationProgress": {"timings": "from the sealed run"}}
+        prepared, _ = self.populated_strict_case()
+        parts = {path: {"exactContentSha256": "a" * 64} for path in prepared["declaredInputs"]}
+        prepared.update(verified=True, population={"partMeasurements": {"beforePublicEdit": parts}})
+        closed = dict(prepared, closed=True, scratchWriteObservationVerified=True, postPublicPartMeasurements=parts)
+        def receipt(value, digit):
+            return {"ok": True, "value": value, "queueReceipt": {"outcome": "succeeded", "workerDispatched": True,
+                                                                 "jobId": "j_" + digit * 26, "workerRunMs": 20}}
+        verdict = baseline["TURN_EVIDENCE"]
+        timing = {name: 1000 for name in verdict["POPULATION_BOUNDARIES"]}
+        prior = {"passed": True, "revision": prepared["revision"], "populationForTurnVerified": True,
+                 "scratchClosureVerified": True, "processProofAfterVerified": True,
+                 "declaredInputCases": {},
+                 "inventoryBefore": {"ok": True, "value": []}, "inventoryAfter": {"ok": True, "value": []},
+                 prepare: receipt(prepared, "A"), "closeSeededAssembly": receipt(closed, "B"),
+                 "populationProgress": {"protectedBoundaryMs": timing, "lastRecord": {"state": "returned"}}}
         with TemporaryDirectory() as directory:
             evidence = Path(directory) / "baseline.json"
             args = SimpleNamespace(revision=prepared["revision"], qualified_population=evidence)
-            with patch.dict(verify.__globals__["TURN_EVIDENCE"], {"compare_population": lambda first, current: None}):
+            with patch.dict(verdict, {"compare_population": lambda first, current: None}):
                 evidence.write_text(json.dumps(prior), encoding="utf-8")
                 self.assertEqual(prior["populationProgress"], verify(args, prepared))
-                for mutation in ("old-failed-report", "missing-durable", "later-stage", "dirty-closure"):
+                for mutation in ("old-failed-report", "unqualified", "failed-stage", "dirty-closure", "incomplete-journal",
+                                 "reused-job", "public-edit"):
                     changed = deepcopy(prior)
                     if mutation == "old-failed-report":
                         changed["passed"] = False
-                    elif mutation == "missing-durable":
-                        changed["declaredInputCases"]["populated"].pop("publicEditDurable")
-                    elif mutation == "later-stage":
-                        changed["declaredInputCases"]["populated"]["publicEdit"]["stage"] = "acting"
-                    else:
+                    elif mutation == "unqualified":
+                        changed.pop("populationForTurnVerified")
+                    elif mutation == "failed-stage":
+                        changed[prepare]["queueReceipt"]["outcome"] = "failed"
+                    elif mutation == "dirty-closure":
                         changed["inventoryAfter"]["value"] = [prepared["assembly"]]
-                    evidence.write_text(json.dumps(changed), encoding="utf-8")
-                    with self.subTest(mutation=mutation), self.assertRaises((RuntimeError, KeyError)):
+                    elif mutation == "reused-job":
+                        changed["closeSeededAssembly"]["queueReceipt"]["jobId"] = changed[prepare]["queueReceipt"]["jobId"]
+                    elif mutation == "public-edit":
+                        changed["declaredInputCases"] = {"unexpected": {}}
+                    else:
+                        changed["populationProgress"]["partialTail"] = True
+                    with self.subTest(mutation=mutation), self.assertRaises(RuntimeError):
+                        evidence.write_text(json.dumps(changed), encoding="utf-8")
                         verify(args, prepared)
 
     def test_declared_and_historical_oracle_keeps_acting_contract(self):

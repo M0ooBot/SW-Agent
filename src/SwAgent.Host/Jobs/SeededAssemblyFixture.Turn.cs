@@ -138,6 +138,7 @@ internal sealed partial class SeededAssemblyFixture
             launcherProof["revision"]?.GetValue<string>() != _revision ||
             !string.Equals(launcherProof["qualifiedPopulationSha256"]?.GetValue<string>(), prior.State.Sha256,
                 StringComparison.OrdinalIgnoreCase) || priorProof["passed"]?.GetValue<bool>() != true ||
+            priorProof["populationForTurnVerified"]?.GetValue<bool>() != true ||
             priorProof["scratchClosureVerified"]?.GetValue<bool>() != true ||
             priorProof["processProofAfterVerified"]?.GetValue<bool>() != true ||
             priorProof["revision"]?.GetValue<string>() != _revision ||

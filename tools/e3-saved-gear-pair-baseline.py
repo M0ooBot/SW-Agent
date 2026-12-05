@@ -65,7 +65,7 @@ def main():
     elif args.spline_edit:
         scope = "public assembly gear-mate edit and restoring full-depth rebuild"
     elif args.instance.startswith("e3populatedasm"):
-        scope = "saved populated assembly with resolved 20/60 parts and five mates"
+        scope = "clean native population and closure for the driven turn"
     elif args.instance.startswith("e3seededassembly"):
         scope = "saved empty assembly and declared 20/60 inputs"
     else:
@@ -575,14 +575,36 @@ def verify_qualified_population(args, current):
     require(prior["passed"] is True and prior_job["ok"] is True and prior_population["verified"] is True and
             prior["revision"] == current["revision"] == args.revision, "The prior native population did not qualify.")
 
-    cases = prior["declaredInputCases"]
-    require(set(cases) == {"populated"} and prior["inventoryBefore"]["value"] == [] and
-            prior["inventoryAfter"]["value"] == [] and prior["scratchClosureVerified"] is True,
-            "The prior populated cohort did not prove native closure.")
-    strict = cases["populated"]
-    verify_populated_refusal(strict, prior_population)
+    require(prior.get("populationForTurnVerified") is True,
+            "The prior population was not qualified for a driven turn.")
+    verify_population_for_turn(prior, prior_population)
     TURN_EVIDENCE["compare_population"](prior_population, current)
     return prior.get("populationProgress")
+
+
+def verify_population_for_turn(report, prepared):
+    require(report["inventoryBefore"].get("ok") is True and report["inventoryBefore"].get("value") == [],
+            "The staged population must start with a verified empty inventory.")
+    require(report["scratchClosureVerified"] is True and report["processProofAfterVerified"] is True and
+            report["inventoryAfter"].get("ok") is True and report["inventoryAfter"].get("value") == [],
+            "The staged population must end with verified native closure and worker continuity.")
+    require(report["declaredInputCases"] == {}, "Population qualification must contain no public edit cases.")
+    job_ids = set()
+    for key in (POPULATED_PREPARE, "closeSeededAssembly"):
+        job = report[key]
+        queue = job["queueReceipt"]
+        require(job["ok"] is True and queue["outcome"] == "succeeded" and queue["workerDispatched"] is True and
+                re.fullmatch(r"j_[A-Z0-9]{26}", queue["jobId"]) and queue["jobId"] not in job_ids and
+                type(queue["workerRunMs"]) is int and queue["workerRunMs"] > 0,
+                "The population and closure require distinct terminal native worker receipts.")
+        job_ids.add(queue["jobId"])
+    require(report[POPULATED_PREPARE]["value"] == prepared, "The population receipt differs from the staged fixture.")
+    progress = report["populationProgress"]
+    require(progress.get("partialTail") is not True and not progress.get("error") and
+            progress.get("lastRecord", {}).get("state") == "returned" and
+            tuple(progress["protectedBoundaryMs"]) == TURN_EVIDENCE["POPULATION_BOUNDARIES"],
+            "The durable population journal did not cover each protected boundary.")
+    verify_seeded_closure(report, prepared, report["closeSeededAssembly"]["value"], True, lambda: None)
 
 
 def fixture_compute_seconds(action, *, turn=False, turn_seconds=None):
@@ -736,15 +758,12 @@ def qualify_seeded(args, report, tool, fixture, verify_staged_generation, verify
         cases = report["declaredInputCases"] = {}
         if populated:
             population = prepared.get("population") or {}
-            sources = population.get("strictPartReads") or {}
             protected = [layout, pinion, wheel]
             require(population.get("cleanReopenVerified") is True and
                     population.get("save") == {"returned": True, "errors": 0, "warnings": 0} and
                     len(population.get("occurrences", [])) == 3 and len(population.get("mates", [])) == (4 if spline_edit else 5) and
                     all(set(population.get("closedDependencies", {}).get(mode, [])) == set(protected)
-                        for mode in ("stored", "searched")) and
-                    set(sources) == set(protected) and sources[layout].get("verified") is True and
-                    any(sources[gear].get("verified") is False for gear in (pinion, wheel)), prepared)
+                        for mode in ("stored", "searched")), prepared)
             if spline_edit:
                 verify_staged_generation("populated")
                 report["preserveLiveForOperator"] = True
@@ -807,35 +826,27 @@ def qualify_seeded(args, report, tool, fixture, verify_staged_generation, verify
                     report["turnDisposition"] = "verified-motion-and-restoration-clean-parent"
                 turn_attempted = False
                 return True
-            report["strictProtectedSourceRefusals"] = [path for path in protected if sources[path].get("verified") is False]
-            targets_by_case = (("populated", [assembly]),)
-            purpose = "Reproduce strict protection of resolved saved gear inputs on a populated assembly"
+            verify_staged_generation("populated")
         else:
             targets_by_case = (("combined", [assembly, layout, pinion, wheel]),
                                ("pinion", [assembly, pinion]),
                                ("wheel", [assembly, wheel]))
             purpose = "Reproduce strict protection of declared saved gear inputs on a clean empty assembly"
-        for name, targets in targets_by_case:
-            verify_staged_generation(name)
-            case = cases[name] = {"targets": targets}
-            case["publicEdit"] = tool(
-                "sw_run_snippet", code=f'ctx.SetResult("{MARKER}");',
-                purpose=purpose,
-                effects="edits-open-document", targets=targets, params={"expectNoNetChange": True},
-                requestKey=uuid4().hex, writeContract="agent-v1", recoveryPolicy="agent-managed")
-            if name == "populated":
-                refused = case["publicEdit"]
-                change_id = validate_populated_refusal(case, prepared, refused)
-                case["publicEditDurable"] = tool("sw_change", id=change_id)
-                verify_populated_refusal(case, prepared)
-            else:
+            for name, targets in targets_by_case:
+                verify_staged_generation(name)
+                case = cases[name] = {"targets": targets}
+                case["publicEdit"] = tool(
+                    "sw_run_snippet", code=f'ctx.SetResult("{MARKER}");',
+                    purpose=purpose,
+                    effects="edits-open-document", targets=targets, params={"expectNoNetChange": True},
+                    requestKey=uuid4().hex, writeContract="agent-v1", recoveryPolicy="agent-managed")
                 verify_declared_input_refusal(tool, case, args.revision, args.data_root)
-            durable = case["publicEditDurable"]
-            require(re.fullmatch(r"[a-f0-9]{64}", durable.get("planHash") or ""), durable)
-            require(all("result" not in reply and not reply.get("checkpointId") and not reply.get("checkpoint") and
-                        MARKER not in json.dumps(reply.get("findings", [])) and
-                        not any(row.get("kind") == "checkpointRetained" for row in reply.get("findings", []))
-                        for reply in (case["publicEdit"], durable)), case)
+                durable = case["publicEditDurable"]
+                require(re.fullmatch(r"[a-f0-9]{64}", durable.get("planHash") or ""), durable)
+                require(all("result" not in reply and not reply.get("checkpointId") and not reply.get("checkpoint") and
+                            MARKER not in json.dumps(reply.get("findings", [])) and
+                            not any(row.get("kind") == "checkpointRetained" for row in reply.get("findings", []))
+                            for reply in (case["publicEdit"], durable)), case)
     except Exception:
         primary_failed = True
         raise
@@ -857,6 +868,9 @@ def qualify_seeded(args, report, tool, fixture, verify_staged_generation, verify
                 verify_empty_final_generation()
             except Exception as error:
                 report["finalGenerationFailure"] = str(error)
+    if populated and not turn:
+        verify_population_for_turn(report, prepared)
+        report["populationForTurnVerified"] = True
     return True
 
 GEAR_MATE_EDIT = r"""
@@ -876,6 +890,31 @@ ctx.SetResult("gear-mate-added");
 """
 
 
+def verify_successful_spline_edit(reply, replay, marker):
+    for observed in (reply, replay):
+        change = observed.get("changeId", "")
+        require(observed.get("ok") is True and observed.get("route") == "live-assembly-edit" and
+                observed.get("actDispatched") is True and observed.get("stage") == "verified" and
+                observed.get("outcome") == "success" and "error" not in observed and
+                observed.get("requestedWriteCompleted") is not False and observed.get("result") == marker and
+                re.fullmatch(r"c_[A-Z0-9]{26}", change) and re.fullmatch(r"[a-f0-9]{64}", observed.get("planHash", "")),
+                observed)
+        queue = observed["queueReceipt"]
+        jobs = queue["jobs"]
+        require(queue.get("changeId") == change and queue.get("resource") == "solidworks" and
+                queue.get("slot") == "user" and queue.get("workerDispatched") is True and
+                queue.get("outcome") == "success" and [job.get("changeStage") for job in jobs] == ["preflight", "act"] and
+                len({job["jobId"] for job in jobs}) == 2 and
+                all(job.get("workerDispatched") is True and job.get("outcome") == "succeeded" and
+                    re.fullmatch(r"j_[A-Z0-9]{26}", job["jobId"]) for job in jobs), observed)
+    require(all(replay.get(key) == reply.get(key) for key in
+                ("changeId", "planHash", "result", "created", "removed", "changed",
+                 "moved", "dirtyComponents", "nativeRebuildSamples", "checkpointId")) and
+            [job["jobId"] for job in reply["queueReceipt"]["jobs"]] ==
+            [job["jobId"] for job in replay["queueReceipt"]["jobs"]],
+            {"immediate": reply, "durable": replay})
+
+
 def edit_spline_assembly(tool, fixture, report, prepared, verify_inventory):
     paths = {row["path"]: row["name"] for row in prepared["population"]["occurrences"]}
     names = [paths[path] for path in prepared["declaredInputs"][1:]]
@@ -885,18 +924,12 @@ def edit_spline_assembly(tool, fixture, report, prepared, verify_inventory):
     def edit(label, snippet, marker, **params):
         reply = report[label] = tool(
             "sw_run_snippet", code=snippet, purpose="Qualify protected equation curves in a disposable assembly",
-            effects="edits-open-document", targets=[prepared["assembly"]], params=params,
+            effects="edits-open-document", targets=[prepared["assembly"]], params=params, deadline=monotonic() + 180,
             requestKey=uuid4().hex, writeContract="agent-v1", recoveryPolicy="agent-managed")
         change = reply.get("changeId", "")
         require(re.fullmatch(r"c_[A-Z0-9]{26}", change), reply)
         replay = report[label + "Durable"] = tool("sw_change", id=change)
-        require(reply.get("ok") is True and reply.get("route") == "live-assembly-edit" and
-                reply.get("actDispatched") is True and reply.get("requestedWriteCompleted") is True and
-                reply.get("result") == marker and re.fullmatch(r"[a-f0-9]{64}", reply.get("planHash", "")) and
-                all(replay.get(key) == reply.get(key) for key in
-                    ("ok", "route", "changeId", "planHash", "result", "created", "removed", "changed",
-                     "moved", "dirtyComponents", "nativeRebuildSamples", "requestedWriteCompleted")),
-                {"immediate": reply, "durable": replay})
+        verify_successful_spline_edit(reply, replay, marker)
         return reply
 
     added = edit("addGearMate", code, "gear-mate-added")
