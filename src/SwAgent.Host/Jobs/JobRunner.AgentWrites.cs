@@ -90,7 +90,8 @@ internal sealed partial class JobRunner
     {
         var clock = Stopwatch.StartNew();
         using var timingJournal = AgentFirstSaveSetScope.IsRequested(request.Effect, request.Params)
-            ? new CleanupTimingJournal(services.DataRoot.ResultsDir, run.JobId, run.Deadlines.ComputeMs, staged: run.OwnedStagePlan is not null)
+            ? new CleanupTimingJournal(services.DataRoot.ResultsDir, run.JobId, run.Deadlines.ComputeMs, staged: run.OwnedStagePlan is not null,
+                maxGuardStages: run.OwnedStagePlan?.StageStarts)
             : null;
         var timing = timingJournal is null ? null : new StageTiming(
             entry => timingJournal.Record(entry.CallSite, entry.Milliseconds, entry.Sequence), timingJournal.RecordStart);
@@ -134,7 +135,8 @@ internal sealed partial class JobRunner
         Action<IKitRuntime, ScriptContext> execute, Stopwatch total, List<JobFinding> findings, CancellationToken cancel)
     {
         using var captureJournal = request.Plan.Route is AgentWritePlan.CreatePart or AgentWritePlan.CreateAssembly or AgentWritePlan.FirstSaveSet
-            ? new CleanupTimingJournal(services.DataRoot.ResultsDir, run.JobId, run.Deadlines.ComputeMs, staged: run.OwnedStagePlan is not null)
+            ? new CleanupTimingJournal(services.DataRoot.ResultsDir, run.JobId, run.Deadlines.ComputeMs, staged: run.OwnedStagePlan is not null,
+                maxGuardStages: run.OwnedStagePlan?.StageStarts)
             : null;
         using var stages = CreateOwnedStages(run, captureJournal, cancel);
         var identity = new WriteBoundaryIdentity(run.JobId, request.ChangeId, request.OwnerSessionId,

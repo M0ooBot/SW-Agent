@@ -16,7 +16,8 @@ internal sealed partial class JobRunner
     {
         var instance = services.Connection.Instance;
         using var journal = run.Tool is AgentDocumentTools.CleanupPreflight or AgentDocumentTools.CleanupAct
-            ? new CleanupTimingJournal(services.DataRoot.ResultsDir, run.JobId, run.Deadlines.ComputeMs, staged: run.OwnedStagePlan is not null)
+            ? new CleanupTimingJournal(services.DataRoot.ResultsDir, run.JobId, run.Deadlines.ComputeMs, staged: run.OwnedStagePlan is not null,
+                maxGuardStages: run.OwnedStagePlan?.StageStarts)
             : null;
         Action<int, string>? recordStart = journal is null ? null : journal.RecordStart;
         Action<StageTiming.Entry>? recordEnd = journal is null ? null :

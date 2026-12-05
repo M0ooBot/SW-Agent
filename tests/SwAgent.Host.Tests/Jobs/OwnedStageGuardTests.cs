@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Microsoft.Extensions.Time.Testing;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Ipc;
@@ -17,7 +18,7 @@ public sealed class OwnedStageGuardTests : IDisposable
         var time = new FakeTimeProvider();
         var job = JobId.New();
         var clock = new BridgeJobClock(job, 30_000, time);
-        using var journal = new CleanupTimingJournal(_root.FullName, job, 90_000, staged: true);
+        using var journal = new CleanupTimingJournal(_root.FullName, job, 90_000, staged: true, maxGuardStages: 1);
         var cancel = TestContext.Current.CancellationToken;
         var requested = new TaskCompletionSource<StageMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
         using var guard = new OwnedStageGuard(job, clock, journal,
@@ -55,7 +56,7 @@ public sealed class OwnedStageGuardTests : IDisposable
         var job = JobId.New();
         var time = new FakeTimeProvider();
         var clock = new BridgeJobClock(job, 30_000, time);
-        using var journal = new CleanupTimingJournal(_root.FullName, job, 90_000, staged: true);
+        using var journal = new CleanupTimingJournal(_root.FullName, job, 90_000, staged: true, maxGuardStages: 1);
         using var release = new CancellationTokenSource();
         using var guard = new OwnedStageGuard(job, clock, journal, _ => release.Cancel(), default, release.Token);
 
@@ -67,6 +68,60 @@ public sealed class OwnedStageGuardTests : IDisposable
         Assert.Null(row["allowanceMs"]);
         Assert.Null(row["milliseconds"]);
     }
+
+    [Fact]
+    public async Task A_paused_acknowledgement_can_resume_the_same_stage()
+    {
+        var cancel = TestContext.Current.CancellationToken;
+        var job = JobId.New();
+        var time = new FakeTimeProvider();
+        var clock = new BridgeJobClock(job, 30_000, time);
+        using var journal = new CleanupTimingJournal(_root.FullName, job, 60_000, staged: true, maxGuardStages: 1);
+        var acknowledged = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var guard = new OwnedStageGuard(job, clock, journal, _ =>
+        {
+            clock.Apply(StageClock(job, time.GetUtcNow(), revision: 1, paused: true));
+            acknowledged.SetResult();
+        }, cancel, default);
+
+        var start = Task.Run(() => guard.Start("backup"), cancel);
+        await acknowledged.Task.WaitAsync(TimeSpan.FromSeconds(5), cancel);
+        var elapsed = Stopwatch.StartNew();
+        while (CleanupTimingJournal.Read(_root.FullName, job, out _)?["guardStages"]?[0]?["allowanceMs"] is null)
+        {
+            Assert.True(elapsed.Elapsed < TimeSpan.FromSeconds(5), "The worker failed to record the paused acknowledgement.");
+            await Task.Delay(10, cancel);
+        }
+
+        clock.Apply(StageClock(job, time.GetUtcNow(), revision: 2, paused: false));
+        await start.WaitAsync(TimeSpan.FromSeconds(5), cancel);
+    }
+
+    [Fact]
+    public void A_sustained_pause_expires_the_refresh_without_starting_stage_work()
+    {
+        var job = JobId.New();
+        var time = new FakeTimeProvider();
+        var clock = new BridgeJobClock(job, 30_000, time);
+        using var journal = new CleanupTimingJournal(_root.FullName, job, 60_000, staged: true, maxGuardStages: 1);
+        using var guard = new OwnedStageGuard(job, clock, journal, _ =>
+            clock.Apply(StageClock(job, time.GetUtcNow(), revision: 1, paused: true)),
+            TestContext.Current.CancellationToken, default);
+
+        var elapsed = Stopwatch.StartNew();
+        var error = Assert.Throws<CleanupStageInterrupted>(() => guard.Start("backup"));
+
+        Assert.Equal(ErrorCode.UserBusy, error.Error.Code);
+        Assert.True(elapsed.Elapsed >= BridgeJobClock.RefreshWindow - TimeSpan.FromMilliseconds(20));
+        Assert.False(guard.CanAuditFailure);
+    }
+
+    private static JobClockMessage StageClock(JobId job, DateTimeOffset now, long revision, bool paused) =>
+        new(job, revision, now, now.AddSeconds(60), paused)
+        {
+            StageSeq = 1,
+            StageAllowanceMs = 60_000,
+        };
 
     public void Dispose() => _root.Delete(recursive: true);
 }
