@@ -40,6 +40,10 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
         using var work = ClosedStepAct.NewBackupDirectory(data, request.ChangeId);
         if (_plan.Route == AgentWritePlan.LiveAssemblyEdit)
             return Complete(work, EditAssembly(work));
+#if DEBUG
+        if (_plan.Request.Params["r3HeavyLease"]?.GetValue<string>() is { } heavyLease)
+            return Complete(work, CreateR3HeavyCleanupFixture(heavyLease));
+#endif
         using var live = _plan.Document is null ? null :
             AgentDocuments.Resolve(_app, _plan.Document["documentRef"]!.GetValue<string>());
         using var ui = new UiDocumentScope();

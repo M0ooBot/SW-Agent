@@ -50,6 +50,8 @@ internal static partial class AgentAcceptanceFixture
                 withHold(path, hold => ReopenSavedAssembly(app, hidden, fixtureInstance, path, sha256, feature, hold, cancel)),
             "populateU2Assembly" when feature is { Length: > 0 } && sha256 is { Length: 64 } && sha256.All(char.IsAsciiHexDigit) =>
                 withHold(path, hold => PopulateU2Assembly(app, hidden, fixtureInstance, path, sha256, feature, hold, cancel)),
+            "prepareR3HeavyTemplates" when feature is { Length: > 0 } && sha256 is null =>
+                withHold(path, hold => PrepareR3HeavyTemplates(app, instance, fixtureInstance, path, feature, hold, cancel)),
             "prepareU2StyleAssembly" when feature is null && sha256 is null =>
                 withHold(path, hold => PrepareU2StyleAssembly(app, fixtureInstance, path, pid, started, hold, cancel)),
             "observeU2StyleAssembly" when feature is null && sha256 is null =>
