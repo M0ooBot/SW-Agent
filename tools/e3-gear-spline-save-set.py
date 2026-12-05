@@ -995,6 +995,7 @@ def first_save(args, driver, client, app, status, folder, refs, names, expected_
             write(args.evidence / "save-set-stop-attachment.json", attachment)
         if proof_case == "set_release_input":
             require(outcome.get("outcome") == "partial" and outcome.get("requestedWriteCompleted") is False and
+                    outcome.get("error", {}).get("code") == "user_busy" and
                     outcome.get("stoppedAt") == dict(documentRef=refs[2], stage="beforeSaveAs") and
                     outcome.get("stopReason") == "input-released",
                     "The receipt did not attest that real input release stopped the set between members.")

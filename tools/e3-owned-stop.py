@@ -23,7 +23,9 @@ CASES = (
     "cleanup_release_input", "cleanup_stop_now", "cleanup_stop_timeout",
     "cleanup_force_stop", "cleanup_force_stop_tray", "cleanup_kill_reported",
     "set_stop_now", "cleanup_stop_native_stage", "stage_hang_killed",
+    "cleanup_release_during_backup", "cleanup_preflight_stop", "set_preflight_stop",
 )
+PREFLIGHT_STOP_CASES = {"cleanup_preflight_stop", "set_preflight_stop"}
 
 
 SYNTHETIC_KILL_CASES = {
@@ -128,6 +130,38 @@ def verify_worker_loss(receipt, artifacts, *, cancellation_requested):
     return {"inputHeldAtKill": protected, "receiptOpenState": state, "agentDisposition": "left-to-user"}
 
 
+def verify_preflight_stop(receipt, ledger, marker, artifacts, mode, worker_generation):
+    change = ledger["id"]
+    queue = ledger["queueJobs"]
+    public = receipt["queueReceipt"]["jobs"]
+    stages = [row["stage"] for row in ledger["stages"]]
+    if (receipt.get("ok") is not False or receipt.get("stage") != "preflight" or
+            receipt.get("actDispatched") is not False or receipt.get("changeId") != change or
+            receipt.get("error", {}).get("code") != "cancelled" or ledger.get("approval") is not None or
+            stages != ["queued", "preflight", "done"] or len(queue) != 1 or len(public) != 1 or
+            any(row["changeStage"] != "preflight" or row["jobId"] != marker["jobId"] or
+                row["workerDispatched"] is not True for row in (queue[0], public[0]))):
+        raise ValueError("The interrupted operation did not terminate at the exact dispatched preflight without approval.")
+    reconciliation = receipt.get("ownedArtifactReconciliation")
+    if mode == "cooperative":
+        if receipt.get("workerTerminated") is True or reconciliation:
+            raise ValueError("Cooperative Stop now terminated a worker or lost ownership proof.")
+        return
+    expected = {(item["artifactRef"], item["changeId"], item["document"]["title"]) for item in artifacts}
+    source = "generation" if marker["stage"] == "setup" else "preflight"
+    rows = (reconciliation or {}).get("ownershipProofLost", [])
+    if (receipt.get("workerTerminated") is not True or receipt.get("solidWorksExited") is not False or
+            receipt.get("inputHeldAtKill") is not False or
+            (reconciliation or {}).get("inventorySource") != source or len(rows) != len(expected) or
+            {(row.get("artifactRef"), row.get("changeId"), row.get("title")) for row in rows} != expected or
+            any(row.get("agentDisposition") != "left-to-user" or
+                row.get("disposition") != "open-state-unconfirmed" for row in rows)):
+        raise ValueError("Hard preflight stop did not reconcile all exact artifacts without claiming later open state.")
+    if source == "preflight":
+        return worker_generation
+    return None
+
+
 def verify_hang_marker(marker, cad_pid, cad_start_ticks, worker_pid, change):
     ticks = run_path(str(TOOLS / "e3-gear-spline-save-set.py"))["utc_start_ticks"]
     instance = marker["instance"]
@@ -167,7 +201,7 @@ def verify_hang_guard(timing, act, durable_act, marker, observed_ms, artifact, c
     return stage
 
 
-def verify_interrupted_cleanup(receipt, artifact, backup_root, reason, timed_stage, *, controlled):
+def verify_interrupted_cleanup(receipt, artifact, backup_root, reason, timed_stage, *, controlled, checkpoint_required=True):
     """Check the exact artifact and the recovery copy the worker proved before interruption."""
     rows = receipt.get("cleanupInterruptedArtifacts")
     if not isinstance(rows, list) or len(rows) != 1:
@@ -195,6 +229,11 @@ def verify_interrupted_cleanup(receipt, artifact, backup_root, reason, timed_sta
         raise ValueError("The receipt overstates live open proof after releasing input.")
 
     checkpoint = row.get("checkpoint")
+    if not checkpoint_required:
+        if checkpoint is not None or receipt.get("verifiedClosedArtifacts") or any(
+                finding["kind"] == "cleanupCheckpointVerified" for finding in receipt.get("findings", [])):
+            raise ValueError("Release before native checkpoint dispatch claimed a verified backup or closure.")
+        return row
     if not isinstance(checkpoint, dict) or checkpoint.get("artifactRef") != artifact["artifactRef"]:
         raise ValueError("The receipt did not name the verified backup for the exact artifact.")
     checkpoint_id = checkpoint["checkpointId"]
@@ -365,11 +404,11 @@ def qualify(args, evidence):
                     "-BridgePid", str(bridge.pid), "-CadPid", str(args.pid), "-CadStartTicks", str(args.utc_start_ticks),
                     "-ChangeId", change]
 
-        def press(action, change, wait_seconds=260):
+        def press(action, change, wait_seconds=260, *, preflight_job=None):
             if args.external_uia and action != "ForceTray":
                 _, script, *words = control(action, change)
                 return private_powershell(f"{change}-{action}", script, *words, "-WaitForStageSeconds", str(wait_seconds))
-            entered = gate_folder / (change + ".entered")
+            entered = gate_folder / ((preflight_job or change) + ".entered")
             deadline = monotonic() + wait_seconds
             last = None
             while monotonic() < deadline:
@@ -377,6 +416,7 @@ def qualify(args, evidence):
                     status = read_json(root / "status.json")
                     job = (status.get("running") or {}).get("id")
                     if (status["bridge"]["pid"] == bridge.pid and status["solidWorks"]["pid"] == args.pid and job and
+                            (preflight_job is None or job == preflight_job) and
                             (status.get("writeChange") or {}).get("changeId") == change):
                         last = test_command(pipe, f"owned-stop-control {action} {change} {job}", public)
                         if last.get("ok"):
@@ -497,6 +537,112 @@ def qualify(args, evidence):
                     if gate:
                         release.touch()
 
+        def stop_preflight(artifacts, save_members):
+            mode = args.preflight_stop_mode
+            stage = "setup" if mode == "force" else "inspectMember"
+            transport = "cooperative" if mode == "cooperative" else "simulated-native"
+            is_save = args.case == "set_preflight_stop"
+            tool_name = "sw_run_snippet" if is_save else "sw_cleanup_change"
+            gate_folder.mkdir(exist_ok=True)
+            role = "save-set" if is_save else "cleanup"
+            arm = gate_folder / f"preflight-{role}.arm"
+            with arm.open("x", encoding="ascii") as stream:
+                stream.write(f"r3.{stage}\n{transport}\n")
+            if is_save:
+                save_root = Path(r"C:\SwAgentSpikes")
+                require(save_root.resolve(strict=True) == save_root, "The disposable output root is redirected.")
+                target = save_root / f"{instance}-preflight-set-output"
+                target.mkdir(exist_ok=False)
+                runner = run_path(str(TOOLS / "e3-gear-spline-save-set.py"))
+                fields = runner["save_set_request"](target, save_members, ["First.sldprt", "Second.sldprt"])
+                fields["requestKey"] = uuid4().hex
+            else:
+                first = artifacts[0]
+                fields = dict(changeId=first["changeId"], artifactRefs=[first["artifactRef"]])
+            changes = root / "changes"
+            previous = {path.stem for path in changes.glob("c_*.json")}
+            prior_generation = owner("sw_status")["writeCapabilities"]["workerGeneration"]
+            limit = monotonic() + 180
+            marker = change = None
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                call = pool.submit(owner, tool_name, deadline=limit, **fields)
+                try:
+                    while monotonic() < limit:
+                        if call.done() and not call.result().get("pending"):
+                            raise RuntimeError(f"The request ended before the preflight control: {call.result()}")
+                        for path in changes.glob("c_*.json"):
+                            if path.stem in previous:
+                                continue
+                            ledger = read_json(path)
+                            if ledger["tool"] != tool_name or ledger["instance"]["pid"] != args.pid:
+                                continue
+                            jobs = [row for row in ledger.get("queueJobs") or [] if row["changeStage"] == "preflight"]
+                            if len(jobs) != 1:
+                                continue
+                            job = jobs[0]["jobId"]
+                            marked = gate_folder / (job + ".stage.json")
+                            entered = gate_folder / (job + ".entered")
+                            if marked.is_file() and entered.is_file():
+                                marker, change = read_json(marked), ledger["id"]
+                                break
+                        if marker is not None:
+                            break
+                        sleep(.05)
+                    require(marker is not None and marker["jobId"] == job and marker["stage"] == stage,
+                            "The acknowledged preflight gate did not bind its exact queued worker job.")
+                    verify_hang_marker(marker, args.pid, args.utc_start_ticks, original_worker["pid"], None)
+                    evidence["preflightStage"] = marker
+                    pressed = evidence["preflightStop"] = press("StopTray", change, preflight_job=job)
+                    require(pressed["jobId"] == job, pressed)
+                    evidence["preflightCancelSent"] = await_cancel_sent(job, monotonic() + 8)
+                    if mode == "force":
+                        force = evidence["preflightForce"] = press("ForceTray", change, preflight_job=job)
+                        confirmed = evidence["preflightForceConfirmation"] = press("ConfirmForce", change, preflight_job=job)
+                        require(force["jobId"] == confirmed["jobId"] == job, (force, confirmed))
+                    first_result = call.result(timeout=max(1, limit - monotonic()))
+                    outcome = evidence["preflightReceipt"] = full_result(await_receipt(owner, first_result, change, limit))
+                    replay = evidence["preflightReplay"] = full_result(owner("sw_change", id=change))
+                    verify_receipt_replay(outcome, replay)
+                    ledger = evidence["preflightLedger"] = read_json(changes / (change + ".json"))
+                    inventory_generation = verify_preflight_stop(replay, ledger, marker, artifacts, mode, prior_generation)
+                    if inventory_generation:
+                        native_inventory = root / "results" / (job + "-owned-inventory.json")
+                        inventory_raw = evidence["preflightRawInventory"] = read_json(native_inventory)
+                        by_ref = {row["artifactRef"]: row for row in inventory_raw["artifacts"]}
+                        require(inventory_raw["workerGeneration"] == inventory_generation and
+                                len(by_ref) == len(inventory_raw["artifacts"]) == len(artifacts) and
+                                by_ref == {item["artifactRef"]: item for item in artifacts},
+                                "The raw preflight inventory did not bind all original ownership tuples.")
+                    seconds = (datetime.now().astimezone() - datetime.fromisoformat(pressed["invokedAt"])).total_seconds()
+                    evidence["preflightSecondsAfterStop"] = seconds
+                    require(mode != "timeout" or 29 <= seconds <= 50, "Stop now did not wait for its cooperative timeout.")
+                    require(mode != "force" or seconds < 30, "Force stop fell through to the cooperative timeout.")
+                    require(not is_save or not any(target.iterdir()), "Interrupted read-only preflight published a file.")
+                finally:
+                    if marker:
+                        (gate_folder / (marker["jobId"] + ".continue")).touch()
+                    arm.unlink(missing_ok=True)
+            if mode == "cooperative":
+                require(worker() == original_worker and inventory() == before, "Cooperative Stop changed native inventory.")
+                for artifact in artifacts:
+                    result = (owner if artifact != artifacts[-1] else other)(
+                        "sw_describe_document", target=artifact["document"]["documentRef"])
+                    require(result.get("ok") and not result["path"] and result["dirty"],
+                            "The original owned document reference stopped resolving.")
+            else:
+                attachment = evidence["attachmentAfter"] = ready(monotonic() + 80)
+                restarted = evidence["workerAfter"] = worker()
+                require(attachment == evidence["attachment"] and restarted != original_worker,
+                        "The worker did not restart against the original disposable CAD.")
+                require({(row["Title"], row["Path"], row["Dirty"]) for row in inventory()} ==
+                        {(row["Title"], row["Path"], row["Dirty"]) for row in before},
+                        "The replacement worker observed an unexpected disposable document inventory.")
+                for artifact in artifacts:
+                    stale = (owner if artifact != artifacts[-1] else other)(
+                        "sw_cleanup_change", changeId=artifact["changeId"], artifactRefs=[artifact["artifactRef"]])
+                    require(stale.get("ok") is False and stale.get("actDispatched") is not True and
+                            stale.get("stage") == "preflight", "Stale ownership was usable on the replacement worker.")
+
         def cleanup(label, tool, artifact, gate=None, action=None):
             return execute(label, tool, "sw_cleanup_change",
                            {"changeId": artifact["changeId"], "artifactRefs": [artifact["artifactRef"]]},
@@ -513,13 +659,22 @@ def qualify(args, evidence):
         if args.case in ("cleanup_stop_timeout", "cleanup_force_stop", "cleanup_force_stop_tray",
                          "cleanup_kill_reported", "set_stop_now", "stage_hang_killed"):
             second = create(owner, owner_rpc, 1) if args.case == "set_stop_now" else create(other, other_rpc, 1)
-        owned = [artifact for artifact in (first, second) if artifact is not None]
+        if args.case in PREFLIGHT_STOP_CASES:
+            saved_second = create(owner, owner_rpc, 1) if args.case == "set_preflight_stop" else None
+            second = create(other, other_rpc, 2)
+        else:
+            saved_second = None
+        owned = [artifact for artifact in (first, saved_second, second) if artifact is not None]
         evidence["artifacts"] = owned
         before = evidence["inventoryBefore"] = inventory()
         require({doc["Title"] for doc in before} == {item["document"]["title"] for item in owned} and
                 all(not doc["Path"] and doc["Visible"] for doc in before), before)
         original_worker = evidence["workerBefore"] = worker()
         require(isinstance(original_worker, dict), "There is no unique worker for the isolated bridge.")
+
+        if args.case in PREFLIGHT_STOP_CASES:
+            stop_preflight(owned, [item["document"]["documentRef"] for item in (first, saved_second) if item])
+            return
 
         ref = first["artifactRef"]
         at_close = ref + ".beforeClose.closeArtifact"
@@ -556,6 +711,7 @@ def qualify(args, evidence):
 
         mode, action = {
             "cleanup_release_input": ("cooperative", "Release"),
+            "cleanup_release_during_backup": ("cooperative", "Release"),
             "cleanup_stop_now": ("cooperative", "Stop"),
             "cleanup_stop_timeout": ("simulated-native", "Stop"),
             "cleanup_force_stop": ("simulated-native", "Stop"),
@@ -578,6 +734,8 @@ def qualify(args, evidence):
         stage = ref + "." + args.real_stage if args.case == "cleanup_stop_native_stage" else at_close
         if args.case == "stage_hang_killed":
             stage = "r3.backup"
+        if args.case == "cleanup_release_during_backup":
+            stage = ref + ".backup.saveCopy"
         if mode == "simulated-native":
             evidence["geometryBeforeWorkerLoss"] = [geometry(owner, item["document"]) for item in owned]
         outcome = cleanup("interrupted", owner, first, (stage, mode), action)
@@ -692,10 +850,11 @@ def qualify(args, evidence):
         reason = "input-released" if action == "Release" else "cooperative-stop"
         evidence["validatedInterruption"] = verify_interrupted_cleanup(
             outcome, first, root / "backups" / outcome["changeId"], reason,
-            stage.removeprefix(ref + "."), controlled=mode == "cooperative")
+            stage.removeprefix(ref + "."), controlled=mode == "cooperative",
+            checkpoint_required=args.case != "cleanup_release_during_backup")
         if action == "Release":
             require("input was released" in outcome["error"]["message"].casefold() and
-                    outcome["stage"] == "acting", outcome)
+                    outcome["stage"] == "acting" and outcome["error"]["code"] == "user_busy", outcome)
         else:
             require(outcome["error"]["code"] == "cancelled", outcome)
         if args.post_release_edit:
@@ -748,10 +907,18 @@ def qualify(args, evidence):
             diagnostic = refused["error"]["message"].casefold()
             require(refused.get("ok") is False and refused.get("actDispatched") is False and
                     refused.get("requestedWriteCompleted") is False and
-                    refused["error"]["code"] == "preflight_failed" and ref in diagnostic and "retain" in diagnostic and
+                    refused["error"]["code"] == "preflight_failed" and ref in diagnostic and
+                    ("retain" in diagnostic or "left open" in diagnostic) and
                     any(detail in diagnostic for detail in ("state changed", "reported a change", "content mismatch")) and
                     not refused.get("verifiedClosedArtifacts") and inventory() == edited_inventory and
                     worker() == original_worker, refused)
+            retention = refused.get("retainedArtifacts") or []
+            require(len(retention) == 1 and retention[0]["artifactRef"] == ref and
+                    document["title"] in retention[0]["reason"] and "left open" in retention[0]["reason"].casefold() and
+                    "save or close" in retention[0]["reason"].casefold() and
+                    "sketch" in retention[0]["reason"].casefold() and
+                    "equation" in retention[0]["reason"].casefold(),
+                    "The native changed-gear refusal did not give the user the precise retained-document handoff.")
             retry_ledger = read_json(root / "changes" / (retry_id + ".json"))
             require(retry_ledger["id"] == retry_id and retry_ledger.get("approval") is None and
                     all(row["stage"] not in ("confirming", "acting", "verifying") for row in retry_ledger["stages"]) and
@@ -787,15 +954,21 @@ def main():
                         help="Edit the released bevel from 35 to 20 teeth and require ordinary cleanup refusal")
     parser.add_argument("--real-stage", default="beforeClose.beforeReferenceInspection.readPartContent",
                         help="Exact artifact-relative cleanup timing stage to observe without pausing it")
+    parser.add_argument("--preflight-stop-mode", choices=("cooperative", "timeout", "force"),
+                        help="Use one real tray preflight Stop path on a fresh disposable cohort")
     parser.add_argument("--external-uia", action="store_true",
                         help="Invoke WPF controls from the client on the same interactive desktop")
     parser.add_argument("--disposable", action="store_true", required=True)
     args = parser.parse_args()
     if os.name != "nt" or args.pid < 1 or args.utc_start_ticks < 1:
         parser.error("Run Windows Python against the exact disposable CAD PID and UTC start ticks.")
+    if (args.case in PREFLIGHT_STOP_CASES) != (args.preflight_stop_mode is not None):
+        parser.error("Use an explicit preflight Stop mode only for a preflight Stop case.")
+    if args.case in PREFLIGHT_STOP_CASES and (not args.private_manifest or args.external_uia):
+        parser.error("Preflight Stop requires the sealed private keeper's actual tray menu.")
     if args.post_release_edit and (args.case != "cleanup_release_input" or not args.private_manifest):
         parser.error("The post-release edit requires cleanup_release_input and its private desktop manifest.")
-    if args.case in ("cleanup_release_input", "cleanup_stop_native_stage") and not args.gear_harness:
+    if args.case in ("cleanup_release_input", "cleanup_release_during_backup", "cleanup_stop_native_stage") and not args.gear_harness:
         parser.error("This case requires the pinned 35-tooth bevel on the private harness.")
     if args.fixture and (not args.gear_harness or args.case == "set_stop_now"):
         parser.error("Select a gear only for gear fixtures on the pinned private harness.")
