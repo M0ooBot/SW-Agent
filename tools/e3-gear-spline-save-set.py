@@ -746,13 +746,9 @@ def first_save(args, driver, client, app, status, folder, refs, names, expected_
     require(status_identity(exact)[:3] == status_identity(status)[:3],
             "The SolidWorks identity changed before submitting the save set.")
     status = exact
-    staged_wait = proof_case in (*R3_SAVE_CASES, "set_bevel_pair")
-    phase_wait = R3_STAGE_WAIT_SECONDS if staged_wait else OWNED_PHASE_WAIT_SECONDS
-    phase_diagnostic = ({"perStageComputeCeilingSeconds": OWNED_COMPUTE_SECONDS} if staged_wait
-                        else {"legacyPhaseComputeCeilingSeconds": OWNED_COMPUTE_SECONDS})
+    phase_wait = R3_STAGE_WAIT_SECONDS if proof_case in (*R3_SAVE_CASES, "set_bevel_pair") else OWNED_PHASE_WAIT_SECONDS
     preflight_deadline = monotonic() + (phase_wait if proof_case else 30)
-    write_stage(args, "save-set-preflight", fixtureTransportWaitSeconds=phase_wait if proof_case else 30,
-                **phase_diagnostic)
+    write_stage(args, "save-set-preflight", fixtureTransportWaitSeconds=phase_wait if proof_case else 30)
     initial = driver.transport.submit_operation("runSnippet", request, request_key=key)
     driver.log("first-save", event="initial", receipt=app["receipt_of"](initial))
     root = Path(args.data_root)
@@ -808,7 +804,7 @@ def first_save(args, driver, client, app, status, folder, refs, names, expected_
             require(decision["planHash"] == approval["planHash"], "The confirmation changed the save-set plan.")
             act_deadline = monotonic() + (phase_wait if proof_case else 260)
             write_stage(args, "save-set-act", jobId=initial.job_id, changeId=change,
-                        fixtureTransportWaitSeconds=phase_wait if proof_case else 260, **phase_diagnostic)
+                        fixtureTransportWaitSeconds=phase_wait if proof_case else 260)
             if proof_case in STOP_CASES:
                 original_worker = control_save_set(args, change, entered, decision, proof_case, act_deadline)
             answer = driver.transport.settle(initial.job_id, wait_seconds=max(0, act_deadline - monotonic()))
