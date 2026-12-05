@@ -291,3 +291,46 @@ the input desktop still `Default`.
 | `teardown-processes.json` | `3d63aabd3c4a5a24511bb5f1f5f72a1e1ef6117cea25bbb4ef8b6e7b3a25a0b5` |
 | Interrupted change ledger in the private data root | `84fe22c61abbe69d818eaa12f99a9ea7f998cf81c07ac6b7f65a7c92a06f1989` |
 | Retry change ledger in the private data root | `9ee47fe218f955c91e67f960317659d570e3e2d530242bfe288dd4cd51c004ee` |
+
+## R2 corrected partial-report run on SOLIDWORKS 2024 SP5
+
+The ordinary `set_partial_reported` rerun passed on 32.5.0 with sealed
+Debug build `a47c13aa769ba4a2383ec1e9b5baec00538d4c36`. Its archive is
+`C:\SwAgentBuild\spec10-r2-f10-native-a47c13a\e3saveset20adcd51f0af49`.
+
+The direct and owner results for approved change
+`c_01M93166PXNJKNMR7BBDGGJBQ9` agreed on `partial` at `acting`,
+and the terminal ledger and durable progress agreed. The two
+verified saves retained their exact live document references. Paths
+below are relative to `C:\SwAgentSpikes\e3saveset20adcd51f0af49-output`.
+
+| Verified native path | Live document reference |
+| --- | --- |
+| `Layout.sldprt` | `document:d5c89d4bedac400a9a8237e43018bdb8` |
+| `Spur.sldprt` | `document:a96d4e87f13b4f7ea997a78fcb71a8a9` |
+
+The public result named `Part3` and its exact reference,
+`document:0f9d9c10dce847d18fd6346c7b3cecb6`. It stopped
+`beforeSaveAs` and marked `ChangedGear.sldprt` as `not-saved`.
+Independent reads verified the same visible, dirty, untitled
+25-tooth gear with one body. On sketch `U2 Acceptance Equation`,
+feature 66, segment `[1, 2]`, the X expression changed from
+`10*t` to `t*10`. The other captured fields matched.
+
+Cleanup change `c_01M931CW1RVY8APE7TRH9NAH44` refused the changed
+gear in preflight before dispatching an act. The direct result and
+owner replay agreed that Part3 “was left open for you to save or
+close.” Both inventories retained the exact edited Part3 and the
+two clean, saved members. The keeper retired the disposable cohort
+with exit 0, an empty CAD slot and input still on `Default`.
+
+| Record relative to the run archive | SHA-256 |
+| --- | --- |
+| `save-proofs/save-set-owner-receipt.json` | `9273fb5b4a55400d3907a16f636d98ad13cb4ed9e30d6206912d2714b6698040` |
+| `save-proofs/save-set-durable-progress.json` | `aa123cc8042eb98dd41287c5a8db53493c5ec3612c347f26149981630d25d143` |
+| `save-proofs/save-set-terminal-ledger.json` | `5d9f8c3defd2e96598694b1fe426eda3da6ae92d513acdc0dbba3ec37f0133be` |
+| `save-proofs/retained-gear-before.json` | `79e0c6ed6a3613af20a9bf209ca5dea0627eb4c3250bcd6abd3bb1d759c9c7ae` |
+| `save-proofs/retained-gear-after.json` | `c7cbf2dc358110b4f15487c812a48d3c43ef4c4d29b4f6615b26fa0c66c33c23` |
+| `save-proofs/cleanup-3-changed-retained.json` | `45321a0c70a354a65911603d40de6a75e0d8c3bcb2e16708fab22162ec1f7904` |
+| `save-proofs/save-set-post-cleanup-inventory.json` | `f091f19412e02e88ba3be2907388a0109ea66ab5c7b7b79dd2a354e59ad2dc01` |
+| `isolation.json` | `c0b338faaaa87e30bb740eb0d8ec52ff8ba6ebc6a3380d7f196e99cc9cc41afa` |
