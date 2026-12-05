@@ -124,6 +124,43 @@ jobs:
               [DllImport("user32.dll")]
               public static extern int GetSystemMetrics(int index);
 
+              [StructLayout(LayoutKind.Explicit, Size = 220, CharSet = CharSet.Unicode)]
+              private struct DisplayMode
+              {
+                  [FieldOffset(68)] public ushort Size;
+                  [FieldOffset(72)] public uint Fields;
+                  [FieldOffset(172)] public uint Width;
+                  [FieldOffset(176)] public uint Height;
+              }
+              [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+              private static extern bool EnumDisplaySettings(string device, int selector, ref DisplayMode mode);
+              [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+              private static extern int ChangeDisplaySettings(ref DisplayMode mode, uint flags);
+
+              public static string LargestMode()
+              {
+                  var current = new DisplayMode { Size = 220 };
+                  if (!EnumDisplaySettings(null, -1, ref current))
+                      throw new InvalidOperationException("Cannot read the hosted display mode.");
+                  var largest = current;
+                  for (int index = 0; index < 512; index++)
+                  {
+                      var candidate = new DisplayMode { Size = 220 };
+                      if (!EnumDisplaySettings(null, index, ref candidate))
+                          break;
+                      if ((long)candidate.Width * candidate.Height > (long)largest.Width * largest.Height)
+                          largest = candidate;
+                  }
+                  string result = current.Width + "x" + current.Height + " -> " + largest.Width + "x" + largest.Height;
+                  if (largest.Width != current.Width || largest.Height != current.Height)
+                  {
+                      largest.Fields = 0x180000;
+                      Check("ChangeDisplaySettings test", ChangeDisplaySettings(ref largest, 2));
+                      Check("ChangeDisplaySettings", ChangeDisplaySettings(ref largest, 0));
+                  }
+                  return result;
+              }
+
               private static void Check(string operation, int status)
               {
                   if (status != 0)
@@ -146,10 +183,14 @@ jobs:
                   var get = new GetScale { Header = new ScaleHeader { Type = -3, Size = 32,
                       AdapterLow = display.AdapterLow, AdapterHigh = display.AdapterHigh, Source = display.Source } };
                   Check("DisplayConfigGetDeviceInfo", DisplayConfigGetDeviceInfo(ref get));
-                  // 150% is the third preset after 100% and 125%; Min is relative to the recommended scale.
-                  int relative = get.Min + 2;
+                  // An independent 96 DPI HWND sample confirms that the currently active minimum
+                  // represents the 100% preset. Windows' next standard steps are 125% and 150%.
+                  string range = " min=" + get.Min + ", current=" + get.Current + ", max=" + get.Max;
+                  if (Sample() != 96 || get.Min != get.Current)
+                      throw new InvalidOperationException("Cannot anchor the preset sequence at measured 100 percent:" + range);
+                  int relative = get.Current + 2;
                   if (relative > get.Max)
-                      throw new InvalidOperationException("150 percent is outside the advertised display range.");
+                      throw new InvalidOperationException("150 percent is outside the advertised display range:" + range);
                   var set = new SetScale { Header = get.Header, Relative = relative };
                   set.Header.Type = -4;
                   set.Header.Size = 24;
@@ -184,6 +225,7 @@ jobs:
             after = $null
             reason = $null
             fallback = $null
+            modes = $null
             remoteSession = [ScaleProbe]::GetSystemMetrics(0x1000) -ne 0
             sessionName = $env:SESSIONNAME
             choices = @()
@@ -230,6 +272,7 @@ jobs:
           } catch {
             $report.reason = $_.Exception.Message
             try {
+              $report.modes = [ScaleProbe]::LargestMode()
               [ScaleProbe]::Select150Percent()
               $clock.Restart()
               do {
