@@ -829,3 +829,43 @@ empty and input on `Default`.
 | `save-proofs/save-set-release-attachment.json` | `078d4be63707a9604bc4f62fe66911b29076badb1a7223bdf9a9009ca9456c35` |
 | `save-proofs/cleanup-3-receipt.json` | `f695d0e8bfddab5323ca0b1bf343bae7aea278745ed4f1f43386eeacc1dcc3c3` |
 | `isolation.json` | `18f27e4c8c9bba73c2e90af77a9c2d98bfddbe832097d30d8cdfb9f264b8df76` |
+
+## Final-build F3 Force stop and worker-loss reconciliation on SOLIDWORKS 2026 SP0
+
+The `set_worker_killed` retry `e3saveset22d179a76c1442` passed on sealed
+Debug build `4a1d9ea13f6ae33fa5102624a5a955e522981f3d`. Its debug-only
+fixture held the worker at the between-members rendezvous long enough
+to exercise the real notification and confirmation. The build manifest
+SHA-256 is `c9431e73baa0534bdd85ffeb39c73fd4b2f7ea1cc958743c097f8cc68a1ec658`.
+The archive is under `C:\SwAgentBuild\spec10-final-native-4a1d9ea`.
+
+The WPF notification invoked Stop followed by Force stop while
+stopping. The WPF confirmation named the loss of ownership and need
+to close any retained unsaved documents. It then confirmed Force stop
+for change `c_01M949WCX7FBVS7ZBBG0M5JEYY`, act job
+`j_01M949WKY2KMZ89RD76H26XY82`. Direct and owner receipts agreed on
+`partial` with Layout and Spur saved and verified. The third member
+was `not-saved` and the only ownership loss, with terminal disposition
+`open-state-unconfirmed` and `agentDisposition: left-to-user`.
+
+Process evidence verified original worker 56196 exited. Replacement
+worker 78700 attached to the same private bridge and CAD generation.
+The fresh live read found the same dirty untitled Part3 under a new
+reference and matched solid and sheet counts, features, volume and
+bounds. The replacement worker refused ordinary first save and
+cleanup at preflight on ownership grounds. The launcher exited 0,
+retired its processes and verified an empty CAD slot and input on
+`Default`.
+
+| Record relative to the run archive | SHA-256 |
+| --- | --- |
+| `save-proofs/save-set-control-Stop.json` | `786e0e50058c2586663a80d879523453c36799b3a805285caf2996dd021f692a` |
+| `save-proofs/save-set-control-ForceNotification.json` | `f867d9b506f6d10c5f822690ce38484ac1c9e854b6314669cddfa6253327a7b8` |
+| `save-proofs/save-set-control-ConfirmForce.json` | `7b5ae716bdb9dc3b5f36b1baeabb748c05436aa93ca23766f9e977425d8ac133` |
+| `save-proofs/save-set-owner-receipt.json` | `3f150007eb6e3e0de1f73b10ba90fbd7a7c22ef936ebac691224f7d73f6b0303` |
+| `save-proofs/save-set-terminal-ledger.json` | `f0fb571097d6eab88d86bb9b51aa0e78bbaa1ed34e40fb19a85b5dc8712119e8` |
+| `save-proofs/save-set-worker-process-proof.json` | `ac66d1d02e22872fd57df0f1a781e14375b053f577f30d7b18bac25588d0131c` |
+| `save-proofs/save-set-worker-geometry-before.json` | `8fe5ea83386b8cbe428cfc08e8ff8662c28de38fdb5946ddc290db3b63f92cb3` |
+| `save-proofs/save-set-worker-geometry-after.json` | `35dbabbfb1a83d5f63cee38e5bc4878acee45ab3dae90d400599109d46ef1a48` |
+| `save-proofs/save-set-worker-loss-readback.json` | `be516b9cd4eeec89c547a93aded8c865b405fa6e3078170ed51b61df0affe643` |
+| `isolation.json` | `38d8a7ffa60cda01b8d557a45f96ab9896c760edf67c8084d3057b16736b3225` |
