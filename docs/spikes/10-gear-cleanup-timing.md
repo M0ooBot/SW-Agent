@@ -589,3 +589,55 @@ guard, at 118712.4147 ms active and 118712.5928 ms raw wall. It had
 finished within 300 s of active compute and used less than half its
 allowance. The observed 50% floor for this sample was 14×. The ordinary
 SP5 result confirms the existing 16× cleanup setting on this fixture.
+
+### Final-build SP5 four-heavy cleanup at 16×
+
+The ordinary repeat `e3savesetd8b84c6e568f46` passed on
+`418dde6d857dbe8ff0751211c4a9d0cf532f881f` after the close guard
+change. Independent replay matched every acknowledged allowance to
+the same 16× formula and the released build's originating ownership
+capture. [Final-build cleanup receipts](10-r3-native-qualification.md#3250-final-build-normal-four-heavy-cleanup-at-16)
+
+| Phase | Worker (s) | Bridge execution (s) | Guard active sum (s) | Guard wall sum (s) |
+| --- | ---: | ---: | ---: | ---: |
+| Preflight | 73.073 | 73.074 | 73.076 | 73.073 |
+| Act | 507.537 | 507.679 | 507.677 | 507.679 |
+
+The cleanup ledger recorded 582.504 s from queued to done, including
+the tray approval. Template preparation took 588.389 s of worker
+time and grouped creation took 149.799 s in its act before cleanup.
+
+| Phase / sequence | Guard | Member | Active (s) | Raw wall (s) | Allowance (s) |
+| --- | --- | --- | ---: | ---: | ---: |
+| Preflight 1 | `setup` | Job-wide | 0.305 | 0.297 | 600.000 |
+| Preflight 2 | `inspectMember` | Bevel 20 | 18.049 | 18.049 | 282.164 |
+| Preflight 3 | `inspectMember` | Bevel 35 | 18.392 | 18.395 | 302.172 |
+| Preflight 4 | `inspectMember` | Crown 40 | 18.156 | 18.156 | 297.613 |
+| Preflight 5 | `inspectMember` | Crown 55 | 18.031 | 18.032 | 314.583 |
+| Preflight 6 | `finishInspection` | Job-wide | 0.143 | 0.143 | 600.000 |
+| Act 1 | `setup` | Job-wide | 0.182 | 0.180 | 600.000 |
+| Act 2 | `recheck` | Job-wide | 0.283 | 0.283 | 600.000 |
+| Act 3 | `recheckMember` | Bevel 20 | 18.505 | 18.505 | 282.164 |
+| Act 4 | `recheckMember` | Bevel 35 | 19.283 | 19.284 | 302.172 |
+| Act 5 | `recheckMember` | Crown 40 | 19.518 | 19.518 | 297.613 |
+| Act 6 | `recheckMember` | Crown 55 | 21.095 | 21.096 | 314.583 |
+| Act 7 | `finishRecheck` | Job-wide | 0.149 | 0.149 | 600.000 |
+| Act 8 | `backup` | Bevel 20 | 117.355 | 117.355 | 282.164 |
+| Act 9 | `backup` | Bevel 35 | 119.259 | 119.259 | 302.172 |
+| Act 10 | `backup` | Crown 40 | 57.098 | 57.098 | 297.613 |
+| Act 11 | `backup` | Crown 55 | 60.014 | 60.014 | 314.583 |
+| Act 12 | `writeManifest` | Job-wide | 0.145 | 0.145 | 600.000 |
+| Act 13 | `actingBoundary` | Job-wide | 0.008 | 0.008 | 600.000 |
+| Act 14 | `close` | Bevel 20 | 19.527 | 19.527 | 282.164 |
+| Act 15 | `close` | Bevel 35 | 18.879 | 18.880 | 302.172 |
+| Act 16 | `close` | Crown 40 | 17.773 | 17.773 | 297.613 |
+| Act 17 | `close` | Crown 55 | 18.591 | 18.591 | 314.583 |
+| Act 18 | `verifyingBoundary` | Job-wide | 0.013 | 0.013 | 600.000 |
+
+All 24 guards used less than half their acknowledged allowance
+and less than 300 s active. Bevel 20 backup used the highest
+fraction at 41.5909%, taking 117354.6480 ms active against
+282164 ms. Bevel 35 backup was the longest guard, taking
+119259.1182 ms active against 302172 ms. This repeat's observed
+50% floor was 13×. The two ordinary SP5 four-heavy runs support
+retaining the 16× cleanup setting.

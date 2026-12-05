@@ -305,3 +305,32 @@ input desktop stayed on `Default`.
 | `cad-startup-modals.jsonl` | `c5a80ca75104e489c88729351a3da3f7b6174975867de19f3348243d615db200` |
 | `proofs-summary.json` | `14c85aab0580e4861eb63238cb2c8d7c62f02bbeeb41096570c4ad7bc7cad217` |
 | `isolation.json` | `239240484883a48310e48d7975f10769a7500f70cdcea8635f2cb722770ce3fc` |
+
+### 32.5.0 final-build normal four-heavy cleanup at 16×
+
+Final-build cohort `e3savesetd8b84c6e568f46` passed under ordinary
+deadlines on `418dde6d857dbe8ff0751211c4a9d0cf532f881f`. Its archive
+is `C:\SwAgentBuild\spec10-final-native-418dde6\e3savesetd8b84c6e568f46`.
+
+The verified native templates supplied Bevel20, Bevel35, Crown40
+and Crown55. Grouped creation `c_01M937BZP9X18409F45MA34RDG`
+verified four distinct untitled artifacts with the template content
+hashes. One plan-bound tray approval authorized cleanup
+`c_01M937GJ832CKVSFHYQ3QN6Y5T`. Both receipts matched exactly and
+the durable ledger ended in success. Each artifact received one
+checked checkpoint matching its template content, one completed
+close guard and one verified closure. Final inventory and health were
+empty. Scoped retirement exited 0 with the CAD slot empty and input
+on `Default`. [Final-build guard timing](10-gear-cleanup-timing.md#final-build-sp5-four-heavy-cleanup-at-16)
+
+| Record relative to the run archive | SHA-256 |
+| --- | --- |
+| `save-proofs/heavy-native-template-manifest.json` | `061d189a7523e17d71ab7bd9797a67d60a04ee520bf781546705e843485ff5a3` |
+| `save-proofs/heavy-group-creation.json` | `828ed550b82b770d78cab6f7b898ebbf3e568c18848436c7c8c7f04d1980c2f1` |
+| `save-proofs/heavy-cleanup-approval.json` | `7ffd140b6e5ed5b83df5169cdad4607683c3706373f2cf9251c2972b61911b17` |
+| `save-proofs/heavy-cleanup-direct.json` and `save-proofs/heavy-cleanup-replay.json` | `e853c31d5f5d2fef8ad0f7dd6b00f882c8e76a7b228dc3fdaadd98573c50ced7` |
+| `save-proofs/heavy-cleanup-ledger.json` | `43796d90ff238c63239719b70c45bf64de91de801fc68af46c5fc8a45d33fa2d` |
+| `save-proofs/owned-stage-proof.json` | `5683231a1c48516aa43de8716eff0716f453bdaec309e2dfd183c348d320e9a5` |
+| `save-proofs/owned-stage-headroom.json` | `be01dc55da412ea3b1a93212c9a8fcd6fcd733c75f523f78e083269eabe52de2` |
+| `save-proofs/heavy-cleanup-final-inventory.json` | `4b7837298a1c5b322e9413d8974231f41d14e0d1629e8e2de05c0dc3a988c080` |
+| `isolation.json` | `ba443e62628506eef1caff04cad7d703d7c2b20880cf6b2bdba2ec3513a2d82f` |
