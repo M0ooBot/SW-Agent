@@ -52,8 +52,7 @@ public static class StepRevisionQualification
     private const string AssemblyEditEvidence = "docs/spikes/09-assembly-edits.md#installed-x32-qualification";
     private const string IntegratedPartEvidence = "docs/spikes/10-extension-integration.md#part-creation-and-live-part-edits";
     private const string IntegratedAssemblyEvidence = "docs/spikes/10-extension-integration.md#assembly-editing-and-first-saves";
-    private const string R1Evidence = "docs/spikes/10-r1-native-qualification.md";
-    private const string SplineSaveEvidence = "docs/spikes/10-save-set-qualification.md";
+    private const string EquationCurveEvidence = "docs/spikes/10-equation-curve-qualification.md";
     private const string CaptureEvidence = "docs/spikes/phaseE-study-capture.md";
     private const string PackageEvidence = "docs/spikes/phaseE-packaged-writes.md";
     private const string PackagePortsEvidence = "docs/spikes/phaseE-package-ports.md";
@@ -130,12 +129,12 @@ public static class StepRevisionQualification
                     "c_01M8V4G6YA4JWEKYW0834HC6AA", "c_01M8V4GRRXAPRWVQ605WTM3ZTG", "c_01M8V4H2Q384G6RHS3YB1MG82X")], []),
             // U4 records evidence independently for each equation-curve capability.
             [AgentWritePlan.FirstSaveSetEquationCurves] = new(false,
-                [Evidence(Sp5, SplineSaveEvidence + "#verified-2024-sp5-rerun", "c_01M9038QS6GS15G228HAMH4HCX"),
-                 Evidence(Sp0, SplineSaveEvidence + "#verified-2026-sp0-run", "c_01M9045KAJ4HSD4EGTVCJBCG3F")], []),
+                [Evidence(Sp5, EquationCurveEvidence + "#verified-2024-sp5-rerun", "c_01M9038QS6GS15G228HAMH4HCX"),
+                 Evidence(Sp0, EquationCurveEvidence + "#verified-2026-sp0-run", "c_01M9045KAJ4HSD4EGTVCJBCG3F")], []),
             [AgentWritePlan.LiveAssemblyEditEquationCurves] = new(false,
-                [Evidence(Sp5, R1Evidence + "#fresh-3250-public-qualification-and-turn-retry",
+                [Evidence(Sp5, EquationCurveEvidence + "#fresh-3250-public-qualification-and-turn-retry",
                     "c_01M91ZG9VYZ2QHNGPBYBJN4WMD", "c_01M91ZJNEXPEN9DD1BA0PBEVM3"),
-                 Evidence(Sp0, R1Evidence + "#fresh-3400-public-qualification",
+                 Evidence(Sp0, EquationCurveEvidence + "#fresh-3400-public-qualification",
                     "c_01M91XQX46Z7KK2KP6QQQWZZBQ", "c_01M91XS4YNWNY54HVQEMJTQ08S")], []),
             [AgentWritePlan.CreatePart] = new(true,
                 [Evidence(Sp0, AgentEvidence),

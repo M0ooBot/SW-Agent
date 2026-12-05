@@ -205,7 +205,7 @@ internal sealed partial class SeededAssemblyFixture : IDisposable
         const string sp0Blank = @"C:\Users\M0obo\AppData\Local\SwAgentData-e3assemblycreatea8a95fac2e\backups\c_01M8V6FE9CCGCDA6GBFN7FZZN4\checkpoint-e19c97a809d74e9aa7e077277a1e5f64\checkpoint-e19c97a809d74e9aa7e077277a1e5f64.sldasm";
         return revision switch
         {
-            // See docs/spikes/10-saved-assembly-qualification.md for the native receipts.
+            // Native receipts: https://github.com/M0ooBot/SW-Agent/blob/c50f1060645313ab95bb77fbf8a07ae85292c46e/docs/spikes/10-saved-assembly-qualification.md.
             StepRevisionQualification.SolidWorks2024Sp5 =>
             [
                 new(sp5Blank, "U2Drive.sldasm", "63615E2030DFFAA6F800F41998E32F8D002529BFF804AF1235D7FC2D22B6584A"),
