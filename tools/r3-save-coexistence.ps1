@@ -1,7 +1,7 @@
 # Opt-in SP0 qualification with one previously running SP5 session.
 # Supply -Foreign32Generation '<PID>@<UTC start ticks>' to launch-save-set.ps1.
 # Process inventory is an OS snapshot checked before launch and handoff, every four
-# seconds while driving, and at teardown. The bridge's singleton PID/birth allowlist
+# seconds while driving, during guarded private startup, and at teardown. The bridge's singleton PID/birth allowlist
 # is independent of those checks. No CAD document, COM object, or foreign window
 # content is read here. Job membership uses a query-only process handle.
 
@@ -83,29 +83,136 @@ function New-R3ExternalPin([string]$Revision, [string]$Generation, [int]$Session
     [pscustomobject]$identity
 }
 
-function Read-R3Process([int]$ProcessId, [switch]$Foreign) {
+function Read-R3ThreadDesktops([int]$ProcessId) {
+    $process = Get-Process -Id $ProcessId -ErrorAction Stop
+    try {
+        $process.Threads | ForEach-Object {
+            [R3IsolationProbe]::ThreadDesktop([uint32]$_.Id)
+        } | Where-Object { $_ } | Sort-Object -CaseSensitive -Unique
+    } finally { $process.Dispose() }
+}
+
+function Read-R3ProcessBirth([int]$ProcessId) {
+    $process = Get-Process -Id $ProcessId -ErrorAction Stop
+    try { [string]$process.StartTime.ToUniversalTime().Ticks } finally { $process.Dispose() }
+}
+
+function Read-R3PrivateThreadDesktops([int[]]$ProcessIds, [int]$TimeoutMilliseconds = 8000) {
+    # A process born on the private desktop can read thread desktop names that
+    # GetThreadDesktop refuses from the launcher on Default, even for the same HWND.
+    $outputPath = Join-Path "$case\t" ("r3-desktops-" + [guid]::NewGuid().ToString('N') + '.json')
+    $shell = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+    $outputLiteral = $outputPath.Replace("'", "''")
+    $probeCode = @"
+`$ErrorActionPreference='Stop'
+function Initialize-R3IsolationProbe { ${function:Initialize-R3IsolationProbe}
+}
+function Read-R3ProcessBirth { ${function:Read-R3ProcessBirth}
+}
+function Read-R3ThreadDesktops { ${function:Read-R3ThreadDesktops}
+}
+try {
+    Initialize-R3IsolationProbe
+    `$rows=@(foreach(`$processId in @($($ProcessIds -join ','))) {
+        `$birth=Read-R3ProcessBirth `$processId
+        `$names=@(Read-R3ThreadDesktops `$processId)
+        if ((Read-R3ProcessBirth `$processId) -cne `$birth) { throw 'Process generation changed in private observation.' }
+        @{Pid=`$processId;Ticks=`$birth;Desktops=`$names}
+    })
+    `$result=@{Processes=`$rows}
+} catch {
+    `$result=@{Failure=`$_.Exception.Message}
+}
+ConvertTo-Json -InputObject `$result -Depth 5 | Set-Content -LiteralPath '$outputLiteral' -Encoding UTF8
+"@
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($probeCode))
+    $observer = OwnedStart $shell ('"'+$shell+'" -NoProfile -NonInteractive -EncodedCommand '+$encoded)
+    try {
+        if (!$observer.process.WaitForExit($TimeoutMilliseconds)) {
+            throw 'The job-owned private desktop observer timed out.'
+        }
+        if ($observer.process.ExitCode -ne 0 -or !(Test-Path -LiteralPath $outputPath -PathType Leaf)) {
+            throw "The job-owned private desktop observer failed (exit $($observer.process.ExitCode))."
+        }
+        $result = Get-Content -Raw -LiteralPath $outputPath | ConvertFrom-Json
+        if ($result.Failure) { throw "Private desktop observation failed: $($result.Failure)" }
+        $rows = @($result.Processes)
+        if ($rows.Count -ne $ProcessIds.Count -or (Compare-Object $ProcessIds $rows.Pid)) {
+            throw 'The private desktop observer returned an unexpected process inventory.'
+        }
+        $rows
+    } finally {
+        $observer.process.Dispose()
+        if (Test-Path -LiteralPath $outputPath) { Remove-Item -LiteralPath $outputPath }
+    }
+}
+
+function Read-R3Process([int]$ProcessId, [switch]$Foreign, $ExpectedPrivate, [switch]$StartupPending,
+    $PrivateObservation, [int]$ObserverTimeoutMilliseconds = 8000) {
     $before = [SwAgent.Win32.Processes.ProcessScan]::Read($ProcessId)
     $process = Get-Process -Id $ProcessId -ErrorAction Stop
     try {
         $session = $process.SessionId
-        $names = @($process.Threads | ForEach-Object {
-            [R3IsolationProbe]::ThreadDesktop([uint32]$_.Id)
-        } | Where-Object { $_ } | Sort-Object -Unique)
-        if (!$before.Start -or !$before.ExePath -or !$before.ExeVersion -or $names.Count -ne 1 -or
-            ($Foreign -and ($names[0] -cne 'Default' -or ![R3IsolationProbe]::HasDefaultWindow([uint32]$ProcessId)))) {
-            throw "Cannot attest the exact process desktop and image for PID $ProcessId."
+        $names = @(Read-R3ThreadDesktops $ProcessId)
+        $hasDefaultWindow = [R3IsolationProbe]::HasDefaultWindow([uint32]$ProcessId)
+        if ($ExpectedPrivate -and (!$StartupPending -or $PrivateObservation)) {
+            if (!$PrivateObservation) {
+                $PrivateObservation = Read-R3PrivateThreadDesktops @($ProcessId) $ObserverTimeoutMilliseconds
+            }
+            if ($PrivateObservation.Pid -ne $ProcessId -or $PrivateObservation.Ticks -cne [string]$before.Start.UtcTicks) {
+                throw "The private desktop observer attested a different process generation for PID $ProcessId."
+            }
+            $names = @($names + @($PrivateObservation.Desktops) | Where-Object { $_ } |
+                Sort-Object -CaseSensitive -Unique)
         }
         $after = [SwAgent.Win32.Processes.ProcessScan]::Read($ProcessId)
         if (![object]::Equals($before,$after)) { throw "Process generation changed during attestation: PID $ProcessId." }
-        [pscustomobject]@{Pid=$ProcessId;Ticks=[string]$before.Start.UtcTicks;Image=$before.ExePath
+
+        $missing = @(
+            if (!$before.Start) { 'birth time' }
+            if (!$before.ExePath) { 'image path' }
+            if (!$before.ExeVersion) { 'image version' }
+        )
+        $wrongDesktop = $names.Count -gt 1 -or ($names.Count -eq 1 -and
+            (($Foreign -and $names[0] -cne 'Default') -or
+            ($ExpectedPrivate -and $names[0] -cne $ExpectedPrivate.Desktop))) -or
+            ($ExpectedPrivate -and $hasDefaultWindow)
+        if ($missing -or $wrongDesktop) {
+            $identityEvidence = if ($missing) { "missing $($missing -join ', ')" } else { 'available' }
+            $desktopEvidence = if ($wrongDesktop) {
+                "unexpected (named threads='$($names -join ', ')', Default window=$hasDefaultWindow)"
+            } elseif (!$names) { 'missing' } else { "observed ($($names[0]))" }
+            throw "Cannot attest PID ${ProcessId}: identity $identityEvidence; desktop evidence $desktopEvidence."
+        }
+
+        $identity = [pscustomobject]@{Pid=$ProcessId;Ticks=[string]$before.Start.UtcTicks;Image=$before.ExePath
             Version=$before.ExeVersion;Session=$session;Desktop=$names[0]}
+        if ($ExpectedPrivate) {
+            $mismatch = @(
+                if ($identity.Ticks -cne $ExpectedPrivate.Ticks) { 'birth time' }
+                if ($identity.Image -ine $ExpectedPrivate.Image) { 'image path' }
+                if ($ExpectedPrivate.Version -and $identity.Version -cne $ExpectedPrivate.Version) { 'image version' }
+                if ($identity.Session -ne $ExpectedPrivate.Session) { 'session' }
+            )
+            if ($mismatch) { throw "Private identity differed for PID ${ProcessId}: $($mismatch -join ', ')." }
+        }
+        if ($Foreign -and !$hasDefaultWindow) {
+            throw "No Default desktop window for the pinned foreign PID $ProcessId."
+        }
+        if (!$names -and !$StartupPending) { throw "No thread desktop evidence for PID $ProcessId." }
+        $identity
     } finally { $process.Dispose() }
 }
 
-function Read-R3CadSet($External) {
+function Read-R3CadSet($External, $PrivateExpected, $PrivateObservation) {
     @(Get-Process SLDWORKS -ErrorAction SilentlyContinue | ForEach-Object {
-        try { Read-R3Process $_.Id -Foreign:($_.Id -eq $External.Pid) }
-        finally { $_.Dispose() }
+        try {
+            if ($PrivateExpected -and $_.Id -eq $PrivateExpected.Pid) {
+                Read-R3Process $_.Id -ExpectedPrivate $PrivateExpected -PrivateObservation $PrivateObservation
+            } else {
+                Read-R3Process $_.Id -Foreign:($_.Id -eq $External.Pid)
+            }
+        } finally { $_.Dispose() }
     })
 }
 
@@ -117,11 +224,62 @@ function Test-R3JobMember([int]$ProcessId){
     $job.UseLaunchHandle[bool]($probe)
 }
 
+function Read-R3StartupCohort($External, $PrivateExpected, $PrivateObservation) {
+    $processes = @(Get-Process SLDWORKS -ErrorAction SilentlyContinue)
+    try {
+        if ($processes.Count -ne 2 -or $External.Pid -notin $processes.Id -or
+            $PrivateExpected.Pid -notin $processes.Id) {
+            throw 'Unexpected SOLIDWORKS process inventory during private startup.'
+        }
+        Assert-R3IdentitySet @($External) @(Read-R3Process $External.Pid -Foreign)
+        Read-R3Process $PrivateExpected.Pid -ExpectedPrivate $PrivateExpected -StartupPending -PrivateObservation $PrivateObservation
+    } finally {
+        foreach ($process in $processes) { $process.Dispose() }
+    }
+}
+
+function Assert-R3StartupContainment($Cad, $External, $Desktop, [string]$InputBefore) {
+    if ([SwAgent.Win32.Windows.PrivateDesktop]::InputName() -cne $InputBefore -or
+        $Desktop.Name -ceq $InputBefore) { throw 'The input desktop changed during private startup.' }
+    if ($Cad.process.HasExited) { throw "Private CAD exited during startup ($($Cad.process.ExitCode))." }
+    if (!(Test-R3JobMember $Cad.pid) -or (Test-R3JobMember $External.Pid)) {
+        throw 'The private or foreign job membership differed during private startup.'
+    }
+    if ((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory -lt 3GB/1KB) {
+        throw 'Free memory became tight during private startup.'
+    }
+}
+
+function Wait-R3PrivateDesktop($Cad, $External, $PrivateExpected, $Desktop, [string]$InputBefore,
+    [int]$TimeoutMilliseconds = 30000) {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        Assert-R3StartupContainment $Cad $External $Desktop $InputBefore
+        $identity = Read-R3StartupCohort $External $PrivateExpected
+        $hasPrivateWindow = @($Desktop.Windows() | Where-Object Pid -eq $PrivateExpected.Pid).Count -gt 0
+        $remaining = $TimeoutMilliseconds - $clock.ElapsedMilliseconds
+        if ($hasPrivateWindow -and $remaining -gt 0) {
+            # Allow missing thread evidence only during startup. Conflicting names
+            # immediately fail in either observation context.
+            $observation = Read-R3PrivateThreadDesktops @($PrivateExpected.Pid) ([int][Math]::Min(8000, $remaining))
+            Assert-R3StartupContainment $Cad $External $Desktop $InputBefore
+            $identity = Read-R3StartupCohort $External $PrivateExpected $observation
+            $hasPrivateWindow = @($Desktop.Windows() | Where-Object Pid -eq $PrivateExpected.Pid).Count -gt 0
+            if ($identity.Desktop -and $hasPrivateWindow -and $clock.ElapsedMilliseconds -le $TimeoutMilliseconds) {
+                Assert-R3IdentitySet @($PrivateExpected) @($identity)
+                return [ordered]@{elapsedMilliseconds=$clock.ElapsedMilliseconds;privateCad=$identity}
+            }
+        }
+        $remaining = $TimeoutMilliseconds - $clock.ElapsedMilliseconds
+        if ($remaining -gt 0) { Start-Sleep -Milliseconds ([Math]::Min(250, $remaining)) }
+    } while ($clock.ElapsedMilliseconds -lt $TimeoutMilliseconds)
+    $threadState = if ($identity.Desktop) { 'observed' } else { 'missing' }
+    throw "Private desktop evidence timed out for PID $($PrivateExpected.Pid): named thread desktop $threadState, private top-level window observed=$hasPrivateWindow."
+}
+
 function Confirm-R3PrivateCohort($Request){
-    Assert-R3IdentitySet @($external,$privateExpected) @(Read-R3CadSet $external)
-    if (!(Test-R3JobMember $cad.pid) -or (Test-R3JobMember $external.Pid) -or
-        [string]::IsNullOrEmpty($Request.workerGeneration) -or @($Request.processes).Count -ne 3) {
-        throw 'The private job or worker generation could not be verified.'
+    if ([string]::IsNullOrEmpty($Request.workerGeneration) -or @($Request.processes).Count -ne 3) {
+        throw 'The private worker generation could not be verified.'
     }
     $bridge=@($Request.processes | Where-Object Image -ceq "$case\bin\SwAgent.Bridge.exe")
     $worker=@($Request.processes | Where-Object Image -ceq "$case\bin\worker\SwAgent.Host.exe")
@@ -133,21 +291,27 @@ function Confirm-R3PrivateCohort($Request){
     }
     $parent=(Get-CimInstance Win32_Process -Filter "ProcessId=$($worker[0].Pid)").ParentProcessId
     if($parent -ne $bridge[0].Pid){throw 'The attested worker does not belong to the exact private bridge.'}
-    foreach($member in @($bridge[0],$worker[0])){
-        $actual=Read-R3Process $member.Pid
-        if($actual.Ticks -cne $member.Ticks -or $actual.Image -ine $member.Image -or
-           $actual.Session -ne $external.Session -or $actual.Desktop -cne $desktop.Name -or
-           !(Test-R3JobMember $member.Pid)){
-            throw 'A bridge or worker escaped the verified private generation, desktop or job.'
-        }
+    $members = @($cad.pid,$bridge[0].Pid,$worker[0].Pid)
+    foreach ($memberId in $members) {
+        if (!(Test-R3JobMember $memberId)) { throw "Process $memberId is outside the private job." }
     }
+    $observed = @(Read-R3PrivateThreadDesktops $members)
+    foreach ($member in @($bridge[0],$worker[0])) {
+        $expected = [pscustomobject]@{Ticks=$member.Ticks;Image=$member.Image;Session=$external.Session;Desktop=$desktop.Name}
+        $null = Read-R3Process $member.Pid -ExpectedPrivate $expected -PrivateObservation ($observed | Where-Object Pid -eq $member.Pid)
+        if (!(Test-R3JobMember $member.Pid)) { throw "Process $($member.Pid) is outside the private job." }
+    }
+    $current = @(Read-R3CadSet $external $privateExpected ($observed | Where-Object Pid -eq $cad.pid))
+    Assert-R3IdentitySet @($external,$privateExpected) $current
+    Assert-R3StartupContainment $cad $external $desktop $before
+    $current
 }
 
 function Read-R3Handoff {
     $path=Join-Path $case 'coexistence-request.json'
     if (!(Test-Path -LiteralPath $path)) { return }
     $request=Get-Content -Raw -LiteralPath $path | ConvertFrom-Json
-    Confirm-R3PrivateCohort $request
+    $null = Confirm-R3PrivateCohort $request
     $approvedPath=Join-Path $case 'coexistence-verified.json'
     [ordered]@{workerGeneration=$request.workerGeneration;processes=$request.processes;external=$external
         privateCad=$privateExpected;privateJobVerified=$true} |

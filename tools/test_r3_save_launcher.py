@@ -34,6 +34,7 @@ try {
     $env:USERPROFILE
     if(Get-Process SLDWORKS -ErrorAction SilentlyContinue){throw 'The sole CAD slot changed before launch'}
     $manifest | ConvertTo-Json -Depth 4 | Set-Content
+    $control=OwnedStart $sh $command
     $clock=[Diagnostics.Stopwatch]::StartNew()
         if($tick.Elapsed.TotalSeconds -gt 4){
             if($other){
@@ -58,6 +59,10 @@ try {
                         launch.index("Initialize-R3IsolationProbe"))
         self.assertLess(launch.index("$proof.cadSlotEmptyBefore=$first.Count -eq 0"),
                         launch.index("Assert-R3IdentitySet @($external) $first"))
+        self.assertLess(launch.index("$privateExpected=[pscustomobject]"),
+                        launch.index("Wait-R3PrivateDesktop"))
+        self.assertLess(launch.index("Wait-R3PrivateDesktop"),
+                        launch.index("$control=OwnedStart"))
         self.assertIn("Assert-R3IdentitySet @($external,$privateExpected) $current", launch)
         self.assertIn('if not external:\n                initial = tool("sw_query"', control)
         self.assertLess(control.index('authorized["privateJobVerified"]'),

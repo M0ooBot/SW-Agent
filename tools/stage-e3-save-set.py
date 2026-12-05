@@ -136,28 +136,32 @@ if($PSBoundParameters.ContainsKey('Foreign32Generation')){
     } elseif(Get-Process SLDWORKS -ErrorAction SilentlyContinue){
         throw 'The sole CAD slot changed before launch'
     }""")
-    launcher = replace_once(launcher, "    $manifest | ConvertTo-Json -Depth 4 | Set-Content",
-        "    if($external){$manifest.externalCad=$external}\n    $manifest | ConvertTo-Json -Depth 4 | Set-Content")
-    launcher = replace_once(launcher, "    $clock=[Diagnostics.Stopwatch]::StartNew()", r"""    if($external){
+    launcher = replace_once(launcher, "    $manifest | ConvertTo-Json -Depth 4 | Set-Content", r"""    if($external){
+        $manifest.externalCad=$external
         $privateExpected=[pscustomobject]@{Pid=$cad.pid;Ticks=$cad.ticks;Image=$target;Version='34.0.0.5070'
             Session=$external.Session;Desktop=$desktop.Name}
     }
-    $clock=[Diagnostics.Stopwatch]::StartNew()""")
+    $manifest | ConvertTo-Json -Depth 4 | Set-Content""")
+    launcher = replace_once(launcher, "    $control=OwnedStart", r"""    if($external){
+        $proof.privateStartup=Wait-R3PrivateDesktop $cad $external $privateExpected $desktop $before
+    }
+    $control=OwnedStart""")
     launcher = replace_once(launcher, "        if($tick.Elapsed.TotalSeconds -gt 4){", r"""        if($external){
             if([SwAgent.Win32.Windows.PrivateDesktop]::InputName() -cne $before){throw 'The input desktop changed.'}
             if(!$privateValidation){$privateValidation=Read-R3Handoff}
         }
         if($tick.Elapsed.TotalSeconds -gt 4){""")
     launcher = replace_once(launcher, "            if($other){", r"""            if($external){
-                $current=@(Read-R3CadSet $external)
-                Assert-R3IdentitySet @($external,$privateExpected) $current
                 if($privateValidation -and !$control.process.HasExited -and !(Test-Path -LiteralPath (Join-Path $case 'coexistence-driver-finished'))){
-                    Confirm-R3PrivateCohort $privateValidation
+                    $current=@(Confirm-R3PrivateCohort $privateValidation)
+                } else {
+                    $current=@(Read-R3CadSet $external $privateExpected)
+                    Assert-R3IdentitySet @($external,$privateExpected) $current
                 }
                 $proof.externalDuring=$current | Where-Object Pid -eq $external.Pid
             } elseif($other){""")
     launcher = replace_once(launcher, "    $proof.exit=$control.process.ExitCode", r"""    if($external){
-        $current=@(Read-R3CadSet $external)
+        $current=@(Read-R3CadSet $external $privateExpected)
         Assert-R3IdentitySet @($external,$privateExpected) $current
         $proof.externalDuring=$current | Where-Object Pid -eq $external.Pid
         if(!$privateValidation){throw 'No private worker generation was authorized.'}
