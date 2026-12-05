@@ -164,6 +164,38 @@ def test_assembly_only_approval_binds_two_existing_children_and_their_file_ident
         driver["verify_assembly_only_plan"](approval, prepared, files)
 
 
+def test_assembly_only_readback_verifies_saved_children_and_rejects_any_other_document():
+    reader = run_path(str(Path(__file__).with_name("e3-gear-spline-save-set.py")))["read_member_inventory"]
+    fixture = {
+        f"document:{title}": dict(ok=True, documentRef=f"document:{title}", title=title,
+                                  path=f"C:/scratch/{title}", dirty=False, type=kind,
+                                  configuration="Default", visible=True)
+        for title, kind in (("Gearbox.sldasm", 2), ("Layout.sldprt", 1), ("Spur.sldprt", 1))
+    }
+    assembly, first_child, second_child = fixture
+    children = [{"document": dict(fixture[ref]), "destination": fixture[ref]["path"]}
+                for ref in (first_child, second_child)]
+    inventory = [dict(Title=doc["title"], Path=doc["path"], Dirty=doc["dirty"]) for doc in fixture.values()]
+
+    def client(tool, **arguments):
+        if tool == "sw_describe_document":
+            return fixture[arguments["target"]]
+        assert tool == "sw_query" and arguments == {"code": "OpenDocuments()"}
+        return {"ok": True, "value": inventory}
+
+    args = (client, [assembly], [fixture[assembly]["path"]], 1)
+    assert reader(*args, saved_children=children)["documents"] == list(fixture.values())
+    with pytest.raises(RuntimeError, match="exact remaining fixtures"):
+        reader(*args)
+    inventory.append(dict(Title="Foreign", Path="C:/scratch/Foreign.sldprt", Dirty=False))
+    with pytest.raises(RuntimeError, match="exact remaining fixtures"):
+        reader(*args, saved_children=children)
+    inventory.pop()
+    fixture[second_child]["documentRef"] = "document:substitution"
+    with pytest.raises(RuntimeError, match="previously saved assembly child"):
+        reader(*args, saved_children=children)
+
+
 def test_cooperative_save_set_stop_rejects_native_worker_termination():
     import pytest
 

@@ -412,7 +412,7 @@ def standalone_symmetry_evidence(file):
     return {"nativeCoincidence": geometry, "reopenedBooleanProofObserved": True}
 
 
-def read_member_inventory(client, refs, paths, saved_count, removed=()):
+def read_member_inventory(client, refs, paths, saved_count, removed=(), *, saved_children=()):
     described = []
     for index, target in enumerate(refs):
         doc = normalize_result(client("sw_describe_document", target=target))
@@ -422,6 +422,15 @@ def read_member_inventory(client, refs, paths, saved_count, removed=()):
         require(doc.get("ok") and doc["documentRef"] == target and
                 doc["path"].casefold() == (paths[index].casefold() if index < saved_count else "") and
                 doc["dirty"] == (index >= saved_count), f"Unexpected live state for fixture {target}.")
+        described.append(doc)
+    for child in saved_children:
+        saved = child["document"]
+        target = saved["documentRef"]
+        doc = normalize_result(client("sw_describe_document", target=target))
+        require(doc.get("ok") and doc["documentRef"] == target and
+                doc["path"].casefold() == child["destination"].casefold() and doc["dirty"] is False and
+                all(doc[key] == saved[key] for key in ("title", "type", "configuration", "visible")),
+                f"Unexpected live state for previously saved assembly child {target}.")
         described.append(doc)
     inventory = normalize_result(client("sw_query", code="OpenDocuments()"))
     require(inventory.get("ok"), "Could not read the complete disposable document inventory.")
@@ -1064,7 +1073,7 @@ def first_save(args, driver, client, app, status, folder, refs, names, expected_
             attachment = fixed_save_set_attachment(args, client("sw_status"))
             require(attachment == args.fixed_attachment, "Release input changed the private bridge or worker generation.")
             write(args.evidence / "save-set-release-attachment.json", attachment)
-        inventory = read_member_inventory(client, refs, paths, count)
+        inventory = read_member_inventory(client, refs, paths, count, saved_children=child_files)
         write(args.evidence / "save-set-inventory.json", inventory)
         if staged_save:
             write(args.evidence / "owned-stage-headroom.json", guard["stage_headroom"](
