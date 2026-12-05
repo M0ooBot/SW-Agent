@@ -398,10 +398,10 @@ def qualify(args, evidence):
                     "The complete receipt is outside the private results directory.")
             return read_json(path)
 
-        def read_native_file(label, path, role):
+        def read_native_file(label, path, role, change, digest):
             deadline = monotonic() + 40
             result = owner("test_job", what="phaseEFixture", timeoutSeconds=30, deadline=deadline,
-                args=dict(action="readOwnedStopNativeFile", role=role,
+                args=dict(action="readOwnedStopNativeFile", role=role, changeId=change, sha256=digest,
                           pid=args.pid, ticks=str(args.utc_start_ticks), path=str(path)))
             while result.get("pending") and monotonic() < deadline:
                 result = owner("sw_change", id=result["id"], waitSeconds=5, deadline=deadline)
@@ -742,12 +742,14 @@ def qualify(args, evidence):
                     [row["previousDocumentRef"] for row in rows] == refs and
                     [row["status"] for row in rows] == ["saved", "not-saved"] and rows[0]["verified"] and
                     rows[0]["nativeSha256"].casefold() == rows[0]["nativeFile"]["sha256"].casefold() and
-                    read_native_file("savedMemberBeforeCleanup", paths[0], "publication") == rows[0]["nativeFile"] and
+                    read_native_file("savedMemberBeforeCleanup", paths[0], "publication",
+                                     result["changeId"], rows[0]["nativeSha256"]) == rows[0]["nativeFile"] and
                     not paths[1].exists(), result)
             closed = cleanup("cleanupRemainingSetMember", owner, second)
             remaining = evidence["inventoryAfterSetCleanup"] = inventory()
             require(closed.get("ok") and matches_saved_set_survivor(remaining, paths[0], rows[0],
-                    read_native_file("savedMemberAfterCleanup", paths[0], "publication")), closed)
+                    read_native_file("savedMemberAfterCleanup", paths[0], "publication",
+                                     result["changeId"], rows[0]["nativeSha256"])), closed)
             return
 
         mode, action = {
@@ -895,7 +897,8 @@ def qualify(args, evidence):
             checkpoint_required=args.case != "cleanup_release_during_backup")
         checkpoint = evidence["validatedInterruption"].get("checkpoint")
         if checkpoint:
-            native = read_native_file("retainedCheckpointWorkerReadback", checkpoint["copyPath"], "checkpoint")
+            native = read_native_file("retainedCheckpointWorkerReadback", checkpoint["copyPath"], "checkpoint",
+                                      outcome["changeId"], checkpoint["sha256"])
             require(native["length"] > 0 and native["sha256"].casefold() == checkpoint["sha256"].casefold(),
                     "The checked worker fingerprint did not match the claimed retained checkpoint hash.")
         if action == "Release":
