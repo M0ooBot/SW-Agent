@@ -13,6 +13,10 @@ namespace SwAgent.Bridge.Tray;
 
 internal sealed class ReleaseInputNotification : Window
 {
+    private const string HoldInstructions = "To release input, click Release input or switch to SolidWorks and press Esc twice.";
+    private const string StoppingInstructions = "Stopping… Waiting for the current operation to finish cancelling. If it is still running after the stop wait, SW-Agent will stop its worker automatically.";
+    private const string DialogInstructions = "Stopping… Waiting for the SolidWorks dialog to close. If the operation is still running after the stop wait, SW-Agent will stop its worker automatically.";
+
     private readonly Func<Task<bool>> _release;
     private readonly Button _button;
     private readonly Button _stopButton;
@@ -51,7 +55,7 @@ internal sealed class ReleaseInputNotification : Window
         var panel = new StackPanel { Margin = new Thickness(16), Orientation = Orientation.Vertical };
         _instructions = new TextBlock
         {
-            Text = "Click SolidWorks, then press Esc twice, or click Release input.",
+            Text = HoldInstructions,
             TextWrapping = TextWrapping.Wrap,
         };
         AutomationProperties.SetLiveSetting(_instructions, AutomationLiveSetting.Polite);
@@ -107,19 +111,23 @@ internal sealed class ReleaseInputNotification : Window
         Top = work.Bottom - ActualHeight - 16;
     }
 
-    internal void UpdateStopping(bool stopping, bool canForceStop)
+    internal void UpdateStopping(bool stopping, bool canForceStop, bool waitingForDialog = false)
     {
         _canForceStop = canForceStop;
         _forceButton.IsEnabled = canForceStop && !_forceRequestPending;
+        var instructions = stopping
+            ? (waitingForDialog ? DialogInstructions : StoppingInstructions)
+            : HoldInstructions;
+        if (_instructions.Text != instructions)
+        {
+            _instructions.Text = instructions;
+            UIElementAutomationPeer.FromElement(_instructions)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
+        }
         if (stopping == _stopping)
             return;
         var hadKeyboardFocus = IsKeyboardFocusWithin;
         _stopping = stopping;
         var holdControls = stopping ? Visibility.Collapsed : Visibility.Visible;
-        _instructions.Text = stopping
-            ? "Stopping…"
-            : "Click SolidWorks, then press Esc twice, or click Release input.";
-        UIElementAutomationPeer.FromElement(_instructions)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
         _countdown.Visibility = holdControls;
         _button.Visibility = holdControls;
         _stopButton.Visibility = holdControls;

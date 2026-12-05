@@ -563,7 +563,7 @@ internal sealed partial class TrayIcon : IDisposable
         {
             if (snapshot.HoldOffDeadline is { } currentDeadline)
                 _releaseNotification?.UpdateClock(currentDeadline, snapshot.HoldOffPausedRemaining, snapshot.HoldOffStage);
-            _releaseNotification?.UpdateStopping(pending, snapshot.CanForceStop);
+            _releaseNotification?.UpdateStopping(pending, snapshot.CanForceStop, snapshot.KillWaitsFor is not null);
             return;
         }
         _notificationJob = job;
@@ -577,7 +577,7 @@ internal sealed partial class TrayIcon : IDisposable
             () => ConfirmForceStopAsync(active.JobId, active.Generation));
         _releaseNotification = notification;
         notification.UpdateClock(deadline, snapshot.HoldOffPausedRemaining, snapshot.HoldOffStage);
-        notification.UpdateStopping(pending, snapshot.CanForceStop);
+        notification.UpdateStopping(pending, snapshot.CanForceStop, snapshot.KillWaitsFor is not null);
         notification.Closed += (_, _) =>
         {
             if (ReferenceEquals(_releaseNotification, notification))
