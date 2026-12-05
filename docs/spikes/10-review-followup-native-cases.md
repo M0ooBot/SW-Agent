@@ -39,3 +39,49 @@ was empty and the input desktop was still `Default`.
 | `save-proofs/owned-checkpoint-1.json` | `af6024257d1e8f70b34bfbc468006ae1f60baf683d4db22a1186bde7e78057b5` |
 | `save-proofs/summary.json` | `0a50aa11019a0f6f7346eb1b5dc124bfb1c7cc7c864867a8622a7d99bd725610` |
 | `isolation.json` | `9097c8b83b0d5d4a9747ec97226d3de7f04688e178008ff05c6d8cff4b9ec48c` |
+
+## R2 live edit and retained gear on SOLIDWORKS 2024 SP5
+
+The ordinary `set_refuse_act` fixture passed on 32.5.0 with the same
+`f617a99` Debug build. Its archive is
+`C:\SwAgentBuild\spec10-reviewed-native-f617a99\e3savesetc6987a15e8e24d`.
+
+The native Gear Generator plan built a 25-tooth spur. Public reads
+before the approved save and after cleanup found the same one-body
+gear, exact live document reference, and sketch `U2 Acceptance Equation`,
+feature ID 66, segment ID `[1, 2]`. The retained sketch's X expression
+changed from `10*t` to `t*10`. The Y expression, range, and other
+captured fields matched. The retained document was visible, dirty and
+untitled, and was the only document left open after cleanup.
+
+Save-set change `c_01M92X6DBZK5JMPW5Y043MD93K` stopped in the backup
+prepass at the changed member. The direct and owner receipts matched.
+The durable ledger ended at `done` with outcome `failed` and the
+receipt recorded `actDispatched: false` and
+`requestedWriteCompleted: false`. All three destinations were marked
+`not-saved` in both the public result and durable progress. The
+unchanged first member's verified recovery checkpoint was retained.
+
+Cleanup changes `c_01M92X7N4YRBN7EKJB7CERAW74` and
+`c_01M92X86C0GV7G1TAKJ41EN38F` independently verified closure of the
+unchanged Part1 and Part3. Cleanup change `c_01M92X7ZAH30QTCPQZP8JYV1Z8`
+refused Part2 at preflight, named the sketch and reported that its
+equation text differed. The public result told the operator that the
+part “was left open for you to save or close.” All three cleanup
+responses matched their owner replays and terminal ledgers. The
+launcher exited 0 and confirmed scoped retirement, an empty CAD slot
+and the input desktop still on `Default`.
+
+| Record relative to the run archive | SHA-256 |
+| --- | --- |
+| `save-proofs/retained-gear-native-plan.json` | `6f9910b0a84e04a8425820f491ac1087132e2762ed8a26de328a6ce9eb60d49c` |
+| `save-proofs/retained-gear-before.json` | `3cfeaf731e4e5d7d89bcff071de67db85aa0891659019e9caedd55d0b6a72910` |
+| `save-proofs/retained-gear-after.json` | `9934cc618f0b9d3f1165b87e88679cf4f067dda185bbd40bdf4ac882a9339157` |
+| `save-proofs/save-set-owner-receipt.json` | `734194c053d42284e4aa4a9be55f333dea78f7fe6a509c5c98d86c4e1f7a0ccc` |
+| `save-proofs/save-set-terminal-ledger.json` | `27a73fda0baf117ae9ccb4bd0b509a431c8e5dee4b5a753077a5d0a5734f4c10` |
+| `save-proofs/save-set-durable-progress.json` | `3cc6a72abb607911055a1ad668548c2f0796301466bb48c1c359d5021664981c` |
+| `save-proofs/cleanup-1-receipt.json` | `177ad5829460869de9adb6177becb5c06b3e850b758940dc39cd697a1f49763e` |
+| `save-proofs/cleanup-2-changed-retained.json` | `5ecc4fe4d1d748d11b517eb4fe321a4dbe0d9e44d98ed699356b2640cfb05e61` |
+| `save-proofs/cleanup-3-receipt.json` | `dcaac73d271d68a6569fb44fc9b919848f5ffd2d2a8c6aefb535ad7789f96efb` |
+| `save-proofs/save-set-post-cleanup-inventory.json` | `f651c3ab5194f041d3b3b43d3189b1d9f9af54c65e7cd77314a9022c720db3f7` |
+| `isolation.json` | `6e4e012e2efaca202cc952731ed4dfaa522e61664f59063b96385cbb31efface` |
