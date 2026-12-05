@@ -462,3 +462,38 @@ repeats check every measured guard against half its acknowledged allowance.
 
 Cleanup retains its separate 16× multiplier pending the four-heavy SP5
 cleanup measurement.
+
+### Normal save-set timing at 14×
+
+The 20/35-tooth bevel sets used the same sealed Windows Debug build
+`74ecca3256d85451ba851f6a57df20cef765c19f` and ordinary compute deadlines.
+The replay used the final ownership capture for each member, summing
+`readContent` and `captureGeometry` for the exact artifact. For every
+guard, the acknowledged allowance matched
+`min(600_000, ceil(14 × scopeCostMs + 30_000))`. A member guard used its
+own capture cost. A job-wide guard used the sum of both member costs.
+The source archive, receipt hashes and retirement records are indexed in
+the [native qualification report](10-r3-native-qualification.md#normal-bevel-save-sets).
+
+| SOLIDWORKS | Cohort | Guard rows | Worker preflight / act (s) | Queued to done (s) | Highest-use guard | Active / allowance (s) | Peak use |
+| --- | --- | ---: | ---: | ---: | --- | ---: | ---: |
+| 2024 SP5, first | `e3savesetf0f04a3582194f` | 38 | 34.620 / 540.367 | 576.926 | 20-tooth capture | 110.590 / 246.550 | 44.8549% |
+| 2024 SP5, second | `e3saveset2b53aa85a24447` | 38 | 38.577 / 561.845 | 602.389 | 35-tooth capture | 120.430 / 251.014 | 47.9774% |
+| 2024 SP5, third | `e3saveset0f8adb3c0f7f4c` | 38 | 35.207 / 537.705 | 574.819 | 35-tooth capture | 117.038 / 262.956 | 44.5085% |
+| 2026 SP0 | `e3savesetb0f2d54fe0b441` | 38 | 17.302 / 337.279 | 356.499 | 35-tooth verify | 81.016 / 137.679 | 58.8439% |
+
+The second SP5 run exceeded the 45% sizing target from the measurement
+samples and passed the normal qualification threshold of half the
+acknowledged allowance. Its 35-tooth capture had 5.077 s to half the
+allowance and was the longest active guard in the SP5 repeats. The
+602.389 s queued-to-done interval includes preflight, review and act.
+The enclosing act prepass diagnostic in that run recorded 277.109 s
+across both member captures and validations.
+
+SP0 saved and verified both parts in the owner receipt and terminal ledger.
+The 35-tooth verify guard exceeded half its allowance by 12.176 s and the
+fixture failed the normal headroom check. The smallest multiplier that
+would put every observed SP0 guard at or below half its calculated
+allowance is 18× for this sample. The retired private cohort left the CAD
+slot empty and the input desktop at `Default`. Across all four cohorts,
+the longest guarded active compute was 120.430 s.
