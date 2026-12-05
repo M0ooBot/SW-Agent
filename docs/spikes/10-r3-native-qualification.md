@@ -149,5 +149,8 @@ The series restarted on the same 20× sealed build after the interruption.
 | Order after restart | Cohort | Public change | Preflight / act worker elapsed | Longest stage compute | Peak allowance fraction | Minimum multiplier |
 | --- | --- | --- | ---: | ---: | ---: | ---: |
 | First | `e3saveset6e7eaad0785443` | `c_01M92PQWX1RBSXJN11NQM6BS5B` | 36.734 s / 547.344 s | 116.134195 s | 31.4797% | 12 |
+| Second | `e3savesetbb467fb4635843` | `c_01M92QJAS1S7N9QS2TAZCK2DKN` | 34.282 s / 534.591 s | 114.433958 s | 32.3173% | 13 |
 
 For the first restart archive, `save-proofs/owned-stage-proof.json` SHA-256 is `56ca15f1611b8322ea948f4c8117581071f201f8cc70b6a7f83556fcf43376fe`, `save-proofs/owned-stage-headroom.json` is `3160df2bd3836dd42c2112eb4af0c08e89936bb87fd9cebbd4cf885806e743eb`, `save-proofs/save-set-owner-receipt.json` is `c33dec9ba4a75b133fc31d6f39d79debd2c1a5eb01005c548509bf7a511fc6c2` and `isolation.json` is `fa3f4bc292f01bb33bd5ab10d9491b43c33309136d1d33896abab9a7c47c3b31`.
+
+For the second restart archive, `save-proofs/owned-stage-proof.json` SHA-256 is `7f9fd5529a16d99658b4e7e8ce585787da64dffed410a8c0e3720a71492cee86`, `save-proofs/owned-stage-headroom.json` is `9da2ef52925faacf7579ed960ac6a92bd87152af4e49ef4882848586601baca5`, `save-proofs/save-set-owner-receipt.json` is `e0e777ee82b201f90e09704d1bb81f2895347fd63a928ac81b177d56d0a53c70` and `isolation.json` is `5561ab9e169b8c454832b2dccef198d2d052bfdfa9bca1afd0575ca8d90e91f4`.
