@@ -63,7 +63,7 @@ internal sealed partial class SeededAssemblyFixture : IDisposable
         if (!(populated || Regex.IsMatch(instance, @"\Ae3seededassembly[a-f0-9]{14}\z")) ||
             (action is not (CloseAction or ObserveFrameAction) && action != (populated ? PreparePopulatedAction : PrepareAction) &&
                 !(turn && action is (TurnAction or RebuildStudyAction)) &&
-                !(populated && !turn && action == PrepareSplineEditAction)) ||
+                !(populated && !turn && action is (PrepareSplineEditAction or VerifySplineEditAction))) ||
             args.EnumerateObject().Count() != 4 ||
             !Guid.TryParseExact(args.GetProperty("lease").GetString(), "N", out var lease) || lease == Guid.Empty)
             throw new IOException("The seeded assembly action requires its matching dedicated fixture instance.");
@@ -84,6 +84,7 @@ internal sealed partial class SeededAssemblyFixture : IDisposable
             PrepareAction => Prepare(app, authority, holding, cancel),
             PreparePopulatedAction => PreparePopulated(app, authority, holding, cancel),
             PrepareSplineEditAction => PreparePopulated(app, authority, holding, cancel, includeGearMate: false),
+            VerifySplineEditAction => VerifySplineEdit(app, authority, holding, cancel),
             TurnAction or RebuildStudyAction => Turn(app, authority, holding, remaining, action == RebuildStudyAction, cancel),
             CloseAction => Close(app, authority, holding, cancel),
             ObserveFrameAction => ObserveFrame(app, authority, holding, cancel),

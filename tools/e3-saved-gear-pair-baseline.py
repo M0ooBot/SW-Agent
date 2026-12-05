@@ -31,6 +31,7 @@ MARKER = "historical-saved-pair-unexpected-user-callback"
 PROTECTED_SPLINE_REFUSAL = "Sketch 'Tooth Space Sketch' includes a spline segment whose live geometry cannot be verified."
 POPULATED_PREPARE = "preparePopulatedSeededAssembly"
 SPLINE_EDIT_PREPARE = "prepareSplineEditSeededAssembly"
+SPLINE_EDIT_VERIFY = "verifySplineEditSeededAssembly"
 POPULATION_PROGRESS = "population-progress.jsonl"
 
 
@@ -276,6 +277,8 @@ def seeded_expectations(args, bridge_pid, shim_pid):
         runner_argv.extend(("--qualified-population", str(qualification)))
     if getattr(args, "rebuild_only_study", False):
         runner_argv.append("--rebuild-only-study")
+    if getattr(args, "spline_edit", False):
+        runner_argv.append("--spline-edit")
     return {
         "shimPid": shim_pid,
         "roles": {
@@ -745,7 +748,7 @@ def qualify_seeded(args, report, tool, fixture, verify_staged_generation, verify
             if spline_edit:
                 verify_staged_generation("populated")
                 report["preserveLiveForOperator"] = True
-                edit_spline_assembly(tool, report, prepared, verify_empty_final_generation)
+                edit_spline_assembly(tool, fixture, report, prepared, verify_empty_final_generation)
                 return True
             if turn:
                 prior_progress = verify_qualified_population(args, prepared)
@@ -849,7 +852,7 @@ def qualify_seeded(args, report, tool, fixture, verify_staged_generation, verify
                 report["cleanupFailure"] = str(error)
                 if not primary_failed:
                     raise
-        elif populated and (not turn or not report.get('preserveLiveForOperator')):
+        elif populated and not report.get('splineAssemblyEditVerified') and (not turn or not report.get('preserveLiveForOperator')):
             try:
                 verify_empty_final_generation()
             except Exception as error:
@@ -873,7 +876,7 @@ ctx.SetResult("gear-mate-added");
 """
 
 
-def edit_spline_assembly(tool, report, prepared, verify_inventory):
+def edit_spline_assembly(tool, fixture, report, prepared, verify_inventory):
     paths = {row["path"]: row["name"] for row in prepared["population"]["occurrences"]}
     names = [paths[path] for path in prepared["declaredInputs"][1:]]
     require(all(re.fullmatch(r"[A-Za-z0-9_-]+", name) for name in names), "Unexpected fixture occurrence name.")
@@ -902,7 +905,7 @@ def edit_spline_assembly(tool, report, prepared, verify_inventory):
             not any(added["removed"].values()) and not added["changed"]["mates"] and
             not added["dirtyComponents"] and not added["unprotected"], added)
     mate = mates[0]
-    require(mate["nativeType"] == 10 and {endpoint["component"] for endpoint in mate["endpoints"]} == set(names)
+    require(mate["nativeType"] == 10 and [endpoint["component"] for endpoint in mate["endpoints"]] == names
             and not mate["error"] and not mate["warning"] and not mate["suppressed"], mate)
     ratio = json.loads(mate["definition"])
     require(ratio == {"GearRatioNumerator": 60, "GearRatioDenominator": 20, "Reverse": False}, mate)
@@ -917,6 +920,17 @@ ctx.SetResult("full-depth-rebuild-returned");
             and not restored["unprotected"] and restored["nativeRebuildSamples"] >= 1, restored)
 
     dirty = {prepared["assembly"]} | {path for path, name in paths.items() if name in restored["dirtyComponents"]}
+    proof = fixture(SPLINE_EDIT_VERIFY)
+    require(proof.get("diskVerified") is True and proof.get("verified") is True and
+            all(proof[key] == prepared[key] for key in ("assembly", "scratch", "originals")) and
+            set(proof["postPublicPartMeasurements"]) == set(prepared["declaredInputs"]) and
+            all(row["exactContentMatches"] is True and row["rawRangeInventoryMatches"] is True
+                for row in proof["postPublicPartMeasurements"].values()), proof)
+    observed_mate = proof["postPublicGearMate"]
+    require(all(observed_mate[key] == mate[key] for key in
+                ("name", "nativeType", "alignment", "definition", "error", "warning", "suppressed")) and
+            [endpoint["component"] for endpoint in observed_mate["endpoints"]] == names and
+            all(endpoint["portableEntity"] for endpoint in observed_mate["endpoints"]), observed_mate)
     verify_inventory(retained=prepared, dirty_paths=dirty)
     report["splineAssemblyEditVerified"] = True
 

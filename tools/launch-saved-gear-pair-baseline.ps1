@@ -11,6 +11,7 @@ param(
     [switch]$SeededTurn,
     [switch]$RebuildOnlyStudy,
     [switch]$SplineAssemblyEdit,
+    [switch]$RetireVerifiedScratch,
     [string]$QualifiedPopulationEvidence
 )
 Set-StrictMode -Version Latest
@@ -145,6 +146,7 @@ foreach ($leaf in 'SwAgent.Bridge.exe','SwAgent.Shim.exe','SwAgent.Win32.dll','S
 Require (@($SeededAssembly, $PopulatedAssembly, $SeededTurn).Where({ $_.IsPresent }).Count -le 1) 'Select one seeded assembly cohort.'
 Require (!$RebuildOnlyStudy -or ($SeededTurn -and !$ProbeOnly)) 'The rebuild-only study requires a native seeded-turn cohort.'
 Require (!$SplineAssemblyEdit -or ($PopulatedAssembly -and !$ProbeOnly)) 'The spline edit requires a populated native cohort.'
+Require (!$RetireVerifiedScratch -or (!$ProbeOnly -and !$RebuildOnlyStudy -and ($SplineAssemblyEdit -or $SeededTurn))) 'Retirement requires a qualifying public edit or driven turn.'
 $seededCohort = $SeededAssembly -or $PopulatedAssembly -or $SeededTurn
 $prefix = if ($SeededTurn) { 'e3seededturn' }
     elseif ($PopulatedAssembly) { 'e3populatedasm' }
@@ -259,7 +261,7 @@ $knownEmpty = $false
 $scratchOnlyAuthority = $false
 $runnerReport = Join-Path $evidence 'baseline.json'
 $proof = [ordered]@{
-    passed=$false; splineAssemblyEdit=$SplineAssemblyEdit.IsPresent; verifiedSplineAssemblyEditRetained=$false; instance=$instance; revision=$Revision; qualifiedPopulationSha256=$priorPopulationHash; seededTurn=$SeededTurn.IsPresent; rebuildOnlyStudy=$RebuildOnlyStudy.IsPresent; rebuildStudyVerified=$false; rebuildStudyPairedJournalVerified=$false; postDriftOsContinuityVerified=$null; rebuildStudyPostNativeChecks=$null; seededAssembly=$SeededAssembly.IsPresent; populatedAssembly=$PopulatedAssembly.IsPresent; launcherPid=$PID; fileVersion=$av.version; cadImageSha256=(Hash $target)
+    passed=$false; splineAssemblyEdit=$SplineAssemblyEdit.IsPresent; verifiedSplineAssemblyEditRetained=$false; retireVerifiedScratch=$RetireVerifiedScratch.IsPresent; scratchRetirement=$null; instance=$instance; revision=$Revision; qualifiedPopulationSha256=$priorPopulationHash; seededTurn=$SeededTurn.IsPresent; rebuildOnlyStudy=$RebuildOnlyStudy.IsPresent; rebuildStudyVerified=$false; rebuildStudyPairedJournalVerified=$false; postDriftOsContinuityVerified=$null; rebuildStudyPostNativeChecks=$null; seededAssembly=$SeededAssembly.IsPresent; populatedAssembly=$PopulatedAssembly.IsPresent; launcherPid=$PID; fileVersion=$av.version; cadImageSha256=(Hash $target)
     pythonSha256=(Hash $python); launcherSha256=(Hash $PSCommandPath); inputBefore=$inputBefore; runnerCliExit=$cliExit
     inputAfter=$null; desktop=$desktop.StartupName; cadSlotEmptyBefore=$true; cadSlotEmptyAfter=$false
     turnTimingPlan=$turnTimingPlan; baselineSha256=$null; turnAuthorityRevoked=$false; partialTurnJournal=$null; verifiedTurnRetained=$false; observedRawRangeDrift=$false; runnerRequestedRetention=$false; ownedProcessesGone=$false; cad=$null; bridge=$null; runner=$null; probe=$null; probeOnly=$ProbeOnly.IsPresent
@@ -534,6 +536,42 @@ try {
         $proof.verifiedTurnRetained = $retainedTurn
         $proof.verifiedSplineAssemblyEditRetained = $retainedSplineEdit
         $studyValidated = $RebuildOnlyStudy.IsPresent
+        if ($RetireVerifiedScratch -and ($retainedTurn -or $retainedSplineEdit)) {
+            $preparationKey = if ($SplineAssemblyEdit) { 'prepareSplineEditSeededAssembly' } else { 'preparePopulatedSeededAssembly' }
+            $prepared = $result[$preparationKey]['value']
+            Require ($prepared['verified'] -eq $true) 'The disposable fixture preparation receipt did not verify.'
+            $scratchRoot = "$case-output"
+            $paths = @($prepared['originals'] | ForEach-Object { Canonical $_['path'] })
+            $paths += @($prepared['scratch'] | ForEach-Object { Canonical $_['path'] })
+            $paths += Canonical (Join-Path $scratchRoot 'U2Drive.sldasm')
+            $paths += Canonical $prepared['population']['blankBackup']['path']
+            if ($retainedTurn) {
+                # Backup paths are fixed by the Debug fixture, which verified independent disk copies.
+                $paths += @('Populated.sldasm','Layout.sldprt','P.sldprt','W.sldprt' | ForEach-Object {
+                    Canonical (Join-Path $scratchRoot "turn-backup\$_")
+                })
+            }
+            Require (@($paths | Select-Object -Unique).Count -eq $paths.Count -and
+                $paths.Count -eq $(if ($retainedTurn) { 14 } else { 10 })) 'The retirement disk pin inventory is incomplete.'
+            $watch = [SwAgent.Win32.Files.FileWriteObservation]::Arm([string[]]$paths)
+            try {
+                $watch.CaptureBaseline()
+                MonitorPrivate
+                $proof.scratchRetirement = [ordered]@{
+                    cad=$proof.cad; preflight=$true; diskPaths=$paths; diskVerified=$false; cadExited=$false
+                }
+                Write-Proof
+                # The held process handle belongs to the attested disposable CAD generation.
+                $cad.Kill()
+                Require ($cad.WaitForExit(12000)) 'The verified disposable CAD did not retire.'
+                $proof.scratchRetirement.cadExited = $true
+                $findings = @($watch.Verify())
+                Require ($findings.Count -eq 0) "The retirement disk observation found changes: $($findings | ConvertTo-Json -Compress)"
+                $proof.scratchRetirement.diskVerified = $true
+            } finally {
+                $watch.Dispose()
+            }
+        }
     } else {
         $knownEmpty = $true
     }
@@ -648,6 +686,10 @@ try {
                 $proof.rebuildStudyVerified = $studyValidated -and !$proof.failure -and
                     ($proof.cleanTeardownVerified -or ($proof.preserveForOperator -and $proof.turnAuthorityRevoked))
             }
+            if ($proof.scratchRetirement -and (!$proof.scratchRetirement.diskVerified -or
+                !$proof.ownedProcessesGone -or !$proof.cadSlotEmptyAfter -or $proof.inputAfter -cne $proof.inputBefore)) {
+                $proof.failure = 'The scoped disposable retirement did not verify.'
+            }
             $proof.passed = !$RebuildOnlyStudy -and !$proof.failure -and $proof.cleanTeardownVerified
             if (!$proof.passed -and !$proof.verifiedTurnRetained -and !$proof.verifiedSplineAssemblyEditRetained -and !$proof.rebuildStudyVerified -and !$proof.failure) { $proof.failure = 'Private teardown did not verify.' }
             Write-Proof
@@ -656,6 +698,6 @@ try {
         }
     }
 }
-if ($proof.passed -or $proof.verifiedTurnRetained -or $proof.verifiedSplineAssemblyEditRetained -or $proof.rebuildStudyVerified) { exit 0 }
+if (!$proof.failure -and ($proof.passed -or $proof.verifiedTurnRetained -or $proof.verifiedSplineAssemblyEditRetained -or $proof.rebuildStudyVerified)) { exit 0 }
 Write-Warning $proof.failure
 exit 1

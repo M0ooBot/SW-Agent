@@ -415,13 +415,13 @@ internal static partial class AgentAcceptanceFixture
 
     internal static AgentAssemblySnapshot ReadPopulatedU2Assembly(ModelDoc2 candidate,
         IEnumerable<string> children, string revision, CancellationToken cancel, PopulationProgress? progress = null,
-        string? phase = null, bool includeGearMate = true)
+        string? phase = null, bool includeGearMate = true, bool requireCleanParts = true)
     {
         var state = AgentAssemblySnapshot.Read(candidate, cancel, progress: progress, gearReadPhase: phase);
         var expectedPaths = children.ToHashSet(PathIdentity.Comparer);
         if (state.Components.Length != 3 ||
             !expectedPaths.SetEquals(state.Components.Select(item => item.Path)) ||
-            state.Components.Any(item => item.Virtual || item.DocumentDirty != false ||
+            state.Components.Any(item => item.Virtual || (requireCleanParts && item.DocumentDirty != false) ||
                 item.Fixed != PathIdentity.Comparer.Equals(Path.GetFileName(item.Path), U2AssemblyInputs[0])) ||
             state.Mates.Length != (includeGearMate ? 5 : 4) || state.Mates.Any(item => item.Suppressed || item.Error != 0 || item.Warning))
             throw new IOException("The assembly did not contain the exact resolved three occurrences and expected healthy mates.");

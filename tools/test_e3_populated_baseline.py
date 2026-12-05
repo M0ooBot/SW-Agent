@@ -87,6 +87,39 @@ class PopulatedBaselineTests(unittest.TestCase):
                 expectations(population, 65200, 8324)
             population.qualified_population = None
             self.assertEqual("--disposable", expectations(population, 65200, 8324)["roles"]["runner"][3][-1])
+            population.spline_edit = True
+            self.assertEqual(["--disposable", "--spline-edit"],
+                             expectations(population, 65200, 8324)["roles"]["runner"][3][-2:])
+
+    def test_spline_edit_keeps_its_verified_retained_inventory(self):
+        qualify = baseline["qualify_seeded"]
+        args = SimpleNamespace(instance="e3populatedasm" + "a" * 14, revision="32.5.0", pid=4, ticks=5,
+                               spline_edit=True)
+        scratch = PureWindowsPath(r"C:\SwAgentSpikes") / (args.instance + "-output")
+        paths = [str(scratch / leaf) for leaf in ("Layout.sldprt", "P.sldprt", "W.sldprt")]
+        prepared = {"verified": True, "assembly": str(scratch / "Populated.sldasm"), "declaredInputs": paths,
+                    "blankOccurrences": 0, "blankMates": 0, "revision": args.revision,
+                    "population": {"cleanReopenVerified": True,
+                                   "save": {"returned": True, "errors": 0, "warnings": 0},
+                                   "occurrences": [None] * 3, "mates": [None] * 4,
+                                   "closedDependencies": {"stored": paths, "searched": paths},
+                                   "strictPartReads": {path: {"verified": i == 0} for i, path in enumerate(paths)}}}
+        report = {}
+        sampled = []
+        def fixture(action):
+            self.assertEqual(action, baseline["SPLINE_EDIT_PREPARE"])
+            return prepared
+        def check_inventory(**kwargs):
+            sampled.append(kwargs)
+            report["inventoryAfter"] = "verified-retained-inventory"
+        def edit(tool, fixture, report, prepared, inventory):
+            inventory(retained=prepared)
+            report["splineAssemblyEditVerified"] = True
+        with patch.dict(qualify.__globals__, {"Path": PureWindowsPath, "edit_spline_assembly": edit,
+                                              "record_population_progress": lambda *args: None}):
+            self.assertTrue(qualify(args, report, None, fixture, lambda _case: None, check_inventory))
+        self.assertEqual(sampled, [{"retained": prepared}])
+        self.assertNotIn("finalGenerationFailure", report)
 
     def test_worker_selection_refuses_other_shapes(self):
         verify = baseline["verify_worker_selection"]

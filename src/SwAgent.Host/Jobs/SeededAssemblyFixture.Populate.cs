@@ -14,6 +14,7 @@ internal sealed partial class SeededAssemblyFixture
 {
     internal const string PreparePopulatedAction = "preparePopulatedSeededAssembly";
     internal const string PrepareSplineEditAction = "prepareSplineEditSeededAssembly";
+    internal const string VerifySplineEditAction = "verifySplineEditSeededAssembly";
     private const string PopulatedLeaf = "Populated.sldasm";
     private Dictionary<string, PartContent>? _populatedParts;
     private sealed record PartContent(string Exact, LivePartStructure.FixtureRawRange[] Ranges);
@@ -414,6 +415,44 @@ internal sealed partial class SeededAssemblyFixture
                 mate.Endpoints.Select(endpoint => endpoint.Component).ToHashSet(StringComparer.Ordinal).SetEquals([first, second])) == 1;
 
             static bool At(double actual, double expected) => Math.Abs(actual - expected) <= 1e-7;
+        }
+    }
+
+    private static JsonObject VerifySplineEdit(ISldWorks app, Authority authority, Func<bool> holding, CancellationToken cancel)
+    {
+        if (_prepared is not { _populatedParts: { } parts } fixture || fixture._authority != authority ||
+            fixture._population?["gearMateReadbackProvenance"] is not null)
+            throw new IOException("The public edit proof requires its exact prepared spline fixture.");
+        RequireFixture();
+        var rows = new JsonObject();
+        _ = fixture.ReadProtectedParts(app, "afterPublicSplineEdit", rows, parts, RequireFixture, cancel,
+            verifyHealth: false, includeExact: true, requireRawRangeEquality: false);
+        RequireFixture();
+        var findings = (fixture._observer ?? throw new IOException("The scratch file observer was lost.")).Verify(cancel)
+            .Concat((fixture._publishedObserver ?? throw new IOException("The published file observer was lost.")).Verify(cancel))
+            .ToArray();
+        if (findings.Length != 0)
+            throw new IOException("Public edit wrote to the seeded fixture: " + JsonSerializer.Serialize(findings, JsonSerializerOptions.Web));
+        using var reads = new AssemblyReads();
+        var parent = reads.Keep(app.GetOpenDocumentByName(fixture._copies[0].Path) as ModelDoc2);
+        if (parent is not AssemblyDoc || fixture._ui.Identify(parent) != fixture._copies[0].Live!.Document)
+            throw new IOException("The public edit proof did not bind its exact native assembly.");
+        var graph = AgentAcceptanceFixture.ReadPopulatedU2Assembly(parent, parts.Keys, fixture._revision,
+            cancel, requireCleanParts: false);
+        RequireFixture();
+        var proof = fixture.Report();
+        proof["postPublicGearMate"] = JsonSerializer.SerializeToNode(
+            graph.Mates.Single(mate => mate.NativeType == (int)swMateType_e.swMateGEAR), JsonSerializerOptions.Web);
+        proof["postPublicPartMeasurements"] = rows;
+        proof["diskVerified"] = true;
+        return proof;
+
+        void RequireFixture()
+        {
+            RequireHold(holding, cancel);
+            fixture.RequireInventory(app, fixture.Loaded());
+            if (fixture._ui.Active(app) != fixture._copies[0].Live!.Document)
+                throw new IOException("The same private assembly is no longer active.");
         }
     }
 
