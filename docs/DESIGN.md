@@ -1735,7 +1735,7 @@ stage:
 | Other guarded write acts, including single first save, live edits, STEP export and assembly-edit cleanup | Stop the worker and recover (§12.10). | Confirm, then stop the worker and recover. |
 | Other running worker jobs, including queries and preflight | Stop the worker using the existing recovery rules. | Unavailable. |
 
-The [96 and 144 DPI render evidence](reviews/assets/spec10-owned-stop/) shows the input-held notification, stopping notification, and Force stop confirmation on their WPF client backgrounds. The WinForms menu images show the off-screen job-command group. The 144 DPI menu image is a scaled rendering from the test machine's native DPI.
+The desktop acceptance driver opens the registered Explorer tray menu, invokes the stop controls through Windows UI Automation, and records the window DPI and screen bounds for each native capture. The companion evidence PR records the hold notification, tray menu, stopping state, and Force stop confirmation. [Native capture evidence](https://github.com/M0ooBot/SW-Agent/pull/44)
 
 While cooperative stop is pending, the input notification says **Stopping…** and offers
 **Force stop**. The tray menu offers **Force stop** during guarded write acts. The confirmation
