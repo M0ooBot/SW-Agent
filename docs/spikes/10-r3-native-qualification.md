@@ -66,3 +66,15 @@ One private 2026 bevel run was authorized while a separate 2024 session was open
 | `manifest.json` | `d0ef75c074863b05bc02d1c19d8df107b8d173c1168dc2ba8f7dde532e6ca4a` |
 
 The second startup cohort `e3saveseta12a7d5a1b954c` used sealed Debug commit `0a235955836b13873cbcffd57459490e3a068e38`. It verified the private CAD process’s path, version, start, session and named private desktop after 1,996 ms. The launcher then rejected a desktop comparison in its nested observer before the fixture handoff. The controller connected to the private bridge but did not enter fixture setup or dispatch a save. The private processes retired, the foreign generation matched before and after, and the real input desktop remained `Default`. Its archive is under `C:\SwAgentBuild\spec10-m20-coexist-native-0a23595`. The `isolation.json` SHA-256 is `39c370ad2d6389c2be143d5542704b3efa29691344bfef456e85cd29b14b6d10`, and `cad-presentation.jsonl` is `2c01e2993daeb8b03855c4b1b087cfeabd7815175ef9cfe059195c85665a6006`.
+
+The third startup cohort `e3savesetf46c3db1788e44` used sealed Debug commit `ddda0d4e92fc1821caa85c7001cea29bb06cef14`. After 2,158 ms the launcher verified its own process and passed the subsequent coexistence checks. At 06:33:29.942 UTC, a visible SolidWorks-owned dialog appeared over the splash window on the private desktop. The worker repeatedly found the exact 34.0.0 process in startup and could not attach within the controller’s 90-second startup limit. The controller recorded no completed stages and did not dispatch fixture work. The launcher verified retirement of all owned processes, the same external 32.5.0 generation before, during and after, and input desktop `Default` throughout. The dialog text is unknown. This attempt produced no save measurement or live capability readback.
+
+| Artifact for `e3savesetf46c3db1788e44` | SHA-256 |
+| --- | --- |
+| `isolation.json` | `0ac0565ae7e41f9015a50221545e3aa02d5dadcc7e29e83934a06fa44bab874e` |
+| `proofs-summary.json` | `bd0eba3833500e2efce2b2e64cb6ba2942e1462f30f36ca7bbc8545a1a2ee7ef` |
+| `cad-presentation.jsonl` | `86a5c26d940a2ab5f3c00e64d68af1f2d229305fc95d49e10065397b7c87979d` |
+| Private `controller.log` | `48e27a58b671838f5c5efdadba32f85ec568b8a3713db0a0956f586641857dd6` |
+| Private `worker-2026-12-05.log` | `60b7a0e090c4868a05f66deb386e498b9a1c3a20cf790c6c7be9784e21aeb56c` |
+
+The launcher evidence is under `C:\SwAgentBuild\spec10-m20-native-ddda0d4\e3savesetf46c3db1788e44`. The private controller and worker logs are under `C:\SwAgentSpikes\e3savesetf46c3db1788e44`.
