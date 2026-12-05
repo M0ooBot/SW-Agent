@@ -454,9 +454,9 @@ Acceptance:
 - Fresh Claude Code and Codex sessions, in WSL and on Windows, given the #43 and #12 tasks in Auto, finish them through SW-Agent with no direct-COM advisory logged.
 - In Guarded, the same agents report the `ruleId` and ask the user, instead of falling back to raw COM.
 
-## 13. Open questions
+## 13. Decisions (2026-12-05)
 
-1. **Names.** Guarded, Ask and Auto, or something else?
-2. **Auto expiry.** Should Auto revert to Guarded after a time or at logoff, or stay until changed? This spec says it stays.
-3. **Ask for unrestricted snippets.** One question per snippet is noisy in long sessions. Session allowances (§8.3) cover it. Is that enough?
-4. **Sequencing with PR #42.** S4 touches `AgentWritePreflight.cs`, `WriteAdmission*.cs`, `AgentDocuments*.cs` and the save-set act, which #42 also changes. S1 to S3 touch them lightly. Start S1 to S3 from `main` now, and S4 after #42 merges.
+1. **Names:** Guarded, Ask and Auto.
+2. **Auto expiry:** none. Auto stays on until the user changes it.
+3. **Ask for unrestricted snippets:** one question per snippet, with session allowances (§8.3) to stop repeats.
+4. **Sequencing with PR #42:** S0 to S3 start from `main` now. S4 starts after #42 merges.
