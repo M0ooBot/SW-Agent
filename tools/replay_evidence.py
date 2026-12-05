@@ -1,6 +1,7 @@
 """Independent owner receipt checks for the pinned Session A replay."""
 import json
 import re
+from stat import FILE_ATTRIBUTE_REPARSE_POINT, S_ISDIR, S_ISREG
 
 
 def require(condition, message):
@@ -10,6 +11,13 @@ def require(condition, message):
 
 def load(path):
     return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
+def require_native_metadata(path, kind):
+    observed = path.lstat()
+    require(kind(observed.st_mode) and not getattr(observed, "st_file_attributes", 0) & FILE_ATTRIBUTE_REPARSE_POINT,
+            f"The declared Session A path is redirected or has the wrong type: {path}")
+    return observed
 
 
 def path_key(value):
@@ -236,7 +244,8 @@ def verify(case, data, folder, reviews, report, manifest, observed_ticks, tool, 
         (case, "first-save parts", ("Layout.sldprt", "P.sldprt", "W.sldprt")),
         (case / "assembly-review", "first-save assembly", ("Session-A.sldasm",)),
     ]
-    for change, (directory, stage, names) in zip(reviews, plans):
+    require_native_metadata(folder, S_ISDIR)
+    for change, (directory, stage, names) in zip(reviews, plans, strict=True):
         stage_change, terminal, durable = records[stage]
         require(stage_change == change, "The tray reviewed a different change from the driver.")
         approved = load(directory / "pre-approval.json")["approval"]
@@ -251,17 +260,31 @@ def verify(case, data, folder, reviews, report, manifest, observed_ticks, tool, 
                 f"The owner, approval, and driver receipts disagree for {stage}.")
         if stage == "first-save assembly":
             require(refs == [assembly], "The second review did not bind the driver assembly.")
+        progress = load(data / "backups" / change / "agent-first-save-set.json")
+        write(directory / "durable-worker-save-progress.json", progress)
+        progress_rows = progress["files"]
+        require(progress["changeId"] == change and progress["planHash"] == terminal["planHash"] and
+                len(progress_rows) == len(files) and all(
+                    all(first[key] == final[key] for key in ("previousDocumentRef", "destination", "nativeFile",
+                                                            "checkpointCopy", "verified"))
+                    for first, final in zip(progress_rows, files, strict=True)),
+                f"The worker publication and terminal receipt chose different file identities for {stage}.")
         descriptions = [tool("sw_describe_document", target=ref) for ref in refs]
         write(directory / "retained-document-readback.json", descriptions)
         for row, doc, ref, name in zip(files, descriptions, refs, names):
             destination = folder / name
             native_hash = row.get("nativeSha256") or ""
+            native = row["nativeFile"]
+            observed = require_native_metadata(destination, S_ISREG)
             require(row.get("status") == "saved" and row.get("verified") is True and
                     re.fullmatch(r"[a-fA-F0-9]{64}", native_hash) and row.get("savedVerificationCopy") and
+                    native["length"] == observed.st_size > 0 and native["sha256"].casefold() == native_hash.casefold() and
+                    set(native["identity"]) == {"volume", "low", "high"} and
+                    all(type(value) is int and value >= 0 for value in native["identity"].values()) and
                     row["previousDocumentRef"] == doc["documentRef"] == ref and
                     row["document"]["documentRef"] == ref and doc.get("visible") is True and
                     path_key(row["destination"]) == path_key(row["document"]["path"]) ==
-                    path_key(doc["path"]) == path_key(destination) and destination.is_file(),
+                    path_key(doc["path"]) == path_key(destination),
                     f"The worker did not verify native file and document identity for {name}.")
     health = tool("sw_query", code="Health().Where(d => d.Problems.Count > 0).ToArray()")
     write(case / "retained-health.json", health)

@@ -47,7 +47,9 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
-def use_visible_control_start(launcher):
+def use_visible_control_start(launcher, *, visible_condition=None):
+    if visible_condition is None:
+        visible_condition = "$Revision -ceq '34.0.0' -and !$ProbeOnly -and $Suite -cne 'edit_with_style_spline_component'"
     launcher = replace_once(launcher,
         "function OwnedStart([string]$image,[string]$command){",
         "function OwnedStart([string]$image,[string]$command,[switch]$ShowWindow){")
@@ -71,8 +73,8 @@ def use_visible_control_start(launcher):
         $start.Resume()""")
     launcher = replace_once(launcher,
         """    $cad=OwnedStart $target ('"'+$target+'"')""",
-        """    $visibleControlStart=$Revision -ceq '34.0.0' -and !$ProbeOnly -and $Suite -cne 'edit_with_style_spline_component'
-    $cad=OwnedStart $target ('"'+$target+'"') -ShowWindow:$visibleControlStart""")
+        f"    $visibleControlStart={visible_condition}\n" +
+        """    $cad=OwnedStart $target ('"'+$target+'"') -ShowWindow:$visibleControlStart""")
     launcher = replace_once(launcher, "normalCompute=$true;revision=$Revision;",
         "normalCompute=$true;normalShowRequested=$visibleControlStart;revision=$Revision;")
     launcher = replace_once(launcher, "    $last=''", "    $last=''\n    $lastCadWindows=''")

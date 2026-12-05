@@ -73,7 +73,9 @@ def stage(candidate, archive, commit, gear, python, build_manifest, build_manife
     require(len(inputs) >= 7, "The native baseline bundle manifest and six DLL pins are required.")
     for path in paths:
         inputs[shared.windows_path(path)] = digest(path)
-    launcher = read(BASELINE / "launch-session-a.ps1")
+    launcher = replace(read(BASELINE / "launch-session-a.ps1"), "cadImage=$target;normalCompute=$true}",
+                       "cadImage=$target;normalCompute=$true;revision=$Revision;}")
+    launcher = shared.use_visible_control_start(launcher, visible_condition="$Revision -ceq '34.0.0'")
     launcher = replace(launcher, "param([Parameter(Mandatory)][switch]$MergeConfirmed)",
         "param([Parameter(Mandatory)][switch]$GatesConfirmed,\n"
         "      [Parameter(Mandatory)][ValidateSet('32.5.0','34.0.0')][string]$Revision,\n"
@@ -110,7 +112,6 @@ if((Get-Item -LiteralPath $target).VersionInfo.FileVersion -cne $versions[$Revis
     launcher = replace(launcher, r'''"$root\dev"''', "$binding.bundle")
     launcher = replace(launcher, r'''"$root\stage.log"''', r'''"$root\replay-inputs.json","$root\build-manifest.json"''')
     launcher = replace(launcher, r'    $env:HOME="$case\p"' + "\n", "")
-    launcher = replace(launcher, "cadImage=$target;normalCompute=$true", "cadImage=$target;normalCompute=$true;revision=$Revision")
     launcher = replace(launcher, r"""$python='C:\Users\M0obo\anaconda3\python.exe'""", "$python=$binding.python")
     launcher = launcher.replace("-lt 15)", "-lt 45)").replace("exceeded 15 minutes", "exceeded 45 minutes")
     launcher = replace(launcher, "Session A baseline did not match exact expected refusal.",

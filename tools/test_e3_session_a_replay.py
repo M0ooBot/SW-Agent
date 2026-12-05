@@ -71,6 +71,10 @@ class SessionAReplayTests(unittest.TestCase):
             self.assertEqual(launcher.count(br"$case\stage-receipts"), 2)
             self.assertNotIn(b"\x07", launcher)
             self.assertIn(b"$ExpectedBuildManifestSha256", launcher)
+            self.assertIn(b"$visibleControlStart=$Revision -ceq '34.0.0'", launcher)
+            self.assertIn(b"Suspend", launcher)
+            self.assertIn(b"CreateVisible", launcher)
+            self.assertIn(b"normalShowRequested=$visibleControlStart;revision=$Revision", launcher)
 
     def test_authentic_sp0_save_owner_receipt_and_durable_plan(self):
         archive = ARCHIVES / "spec10-save-set-run-4369c35339d7/e3saveseta06ee643090c45"
