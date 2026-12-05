@@ -1,0 +1,68 @@
+name: F7 desktop capability probe
+
+on:
+  push:
+    branches: [codex/spec10-owned-stop-ci-probe]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - name: Measure Explorer, input desktop, and native DPI
+        shell: powershell
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms
+          Add-Type -TypeDefinition @"
+          using System;
+          using System.Runtime.InteropServices;
+
+          public static class DesktopProbe
+          {
+              [DllImport("user32.dll", SetLastError = true)]
+              public static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access);
+              [DllImport("user32.dll")]
+              public static extern bool CloseDesktop(IntPtr desktop);
+              [DllImport("user32.dll")]
+              public static extern IntPtr FindWindow(string name, string title);
+              [DllImport("user32.dll")]
+              public static extern uint GetDpiForWindow(IntPtr window);
+              [DllImport("user32.dll")]
+              public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+          }
+          "@
+          $desktop = [DesktopProbe]::OpenInputDesktop(0, $false, 1)
+          $desktopError = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+          $taskbar = [DesktopProbe]::FindWindow('Shell_TrayWnd', $null)
+          $prior = [DesktopProbe]::SetThreadDpiAwarenessContext([IntPtr](-4))
+          $report = [ordered]@{
+            os = [Environment]::OSVersion.VersionString
+            imageVersion = $env:ImageVersion
+            session = [Diagnostics.Process]::GetCurrentProcess().SessionId
+            userInteractive = [Environment]::UserInteractive
+            explorer = @(Get-Process explorer -ErrorAction SilentlyContinue | Select-Object Id, SessionId)
+            taskbar = $taskbar.ToInt64()
+            inputDesktop = $desktop -ne [IntPtr]::Zero
+            inputDesktopError = if ($desktop -eq [IntPtr]::Zero) { $desktopError }
+            pmv2 = $prior -ne [IntPtr]::Zero
+            screens = @([System.Windows.Forms.Screen]::AllScreens | ForEach-Object { $_.Bounds.ToString() })
+            measuredDpi = $null
+          }
+          if ($desktop -ne [IntPtr]::Zero) { [void][DesktopProbe]::CloseDesktop($desktop) }
+          if ($report.inputDesktop -and $report.taskbar -and $report.pmv2) {
+            $probe = [System.Windows.Forms.Form]::new()
+            try {
+              $probe.Text = 'F7 native desktop probe'
+              $probe.Show()
+              $report.measuredDpi = [DesktopProbe]::GetDpiForWindow($probe.Handle)
+            } finally { $probe.Dispose() }
+          }
+          $report | ConvertTo-Json -Depth 4 | Tee-Object -FilePath desktop-capability.json
+      - uses: actions/upload-artifact@v6
+        with:
+          name: f7-desktop-capability
+          path: desktop-capability.json
