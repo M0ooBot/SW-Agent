@@ -91,7 +91,11 @@ def qualify_heavy_cleanup(args, driver, client, app, pq, live_state, fixture_fol
         sources.append(dict(documentRef=ref, label=label, artifactRef=actual.artifact_ref, changeId=actual.change_id))
     write(args.evidence / "heavy-source-references.json", sources)
     template_path = fixture_folder / "r3-heavy-templates"
-    setup = normalize(client("test_job", what="phaseEFixture", timeoutSeconds=600, deadline=monotonic() + 660,
+    # This Debug query prepares and verifies all four templates under one continuous input hold.
+    # Public cleanup has its own per-stage timing and deadline checks below.
+    preparation_timeout = 900
+    setup = normalize(client("test_job", what="phaseEFixture", timeoutSeconds=preparation_timeout,
+                             deadline=monotonic() + preparation_timeout + 60,
                              args=dict(action="prepareR3HeavyTemplates", pid=args.pid,
                                        started=status["solidWorks"]["started"], path=str(template_path),
                                        feature=json.dumps(sources, separators=(",", ":")))))
