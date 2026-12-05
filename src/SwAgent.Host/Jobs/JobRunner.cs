@@ -2147,13 +2147,12 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                     services.Send(new RunStartedMessage(run.JobId));
                 using var measurements = new KitMeasurements();
                 using var faults = ComErrors.CountServerFaults(NoteServerFault); // faults caught anywhere in the job's STA work
-                if (run.CaptureOwnershipInventory && services.WorkerGeneration is { } generation &&
-                    services.Connection.Instance is { App: ISldWorks app } instance)
+                if (run.OwnedStagePlan is null && run.CaptureOwnershipInventory &&
+                    services.Connection.Instance is { } instance)
                 {
                     try
                     {
-                        CleanupTimingJournal.RecordOwnershipInventory(services.DataRoot.ResultsDir, run.JobId,
-                            new(generation, AgentDocuments.OwnershipInventory(app)));
+                        CaptureOwnershipInventory(run);
                     }
                     catch (Exception error) when (error is IOException or UnauthorizedAccessException or COMException)
                     {
@@ -2171,6 +2170,14 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         {
             return Outcome.Failed(new JobError(ErrorCode.SwNotRunning, "The worker is shutting down."), 0);
         }
+    }
+
+    private void CaptureOwnershipInventory(RunMessage run)
+    {
+        if (run.CaptureOwnershipInventory && services.WorkerGeneration is { } generation &&
+            services.Connection.Instance is { App: ISldWorks app })
+            CleanupTimingJournal.RecordOwnershipInventory(services.DataRoot.ResultsDir, run.JobId,
+                new(generation, AgentDocuments.OwnershipInventory(app)));
     }
 
     private void ReportLost(Outcome outcome)

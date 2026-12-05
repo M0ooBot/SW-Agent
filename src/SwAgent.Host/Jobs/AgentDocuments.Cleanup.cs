@@ -15,15 +15,16 @@ namespace SwAgent.Host.Jobs;
 internal static partial class AgentDocuments
 {
     internal static AgentCleanupPlan InspectCleanup(ISldWorks app, AgentCleanupRequest request, StageTiming? timing,
-        CleanupStageBudget? budget, CancellationToken cancel) =>
+        CleanupStageBudget? budget, CancellationToken cancel, OwnedStageGuard? stages = null) =>
         InspectCleanup(app, request, timing, comparePartGeometry: false, budget, isHolding: null,
-            wasInputReleased: null, interruption: null, cancel);
+            wasInputReleased: null, interruption: null, stages, cancel);
 
     private static AgentCleanupPlan InspectCleanup(ISldWorks app, AgentCleanupRequest request, StageTiming? timing,
         bool comparePartGeometry, CleanupStageBudget? budget, Func<bool>? isHolding, Func<bool>? wasInputReleased,
-        CleanupInterruptionEvidence? interruption, CancellationToken cancel)
+        CleanupInterruptionEvidence? interruption, OwnedStageGuard? stages, CancellationToken cancel)
     {
         using var elapsed = timing?.Measure("inspectCleanup");
+        var recheck = interruption is not null;
         var inventory = timing.Time("initialInventory", () => Inventory(app));
         var candidates = request.ArtifactRefs.Select(reference =>
             (Reference: reference, Witness: _registry?.Artifacts.GetValueOrDefault(reference)))
@@ -33,6 +34,7 @@ internal static partial class AgentDocuments
         using var identities = new UiDocumentScope();
         foreach (var (reference, witness) in candidates)
         {
+            stages?.Start(recheck ? "recheckMember" : "inspectMember", reference);
             var artifactTiming = timing?.At(reference);
             using var inspected = artifactTiming?.Measure("inspectArtifact");
             cancel.ThrowIfCancellationRequested();
@@ -57,12 +59,14 @@ internal static partial class AgentDocuments
         }
         if (approved.Count == 0)
             throw new IOException(string.Join(" ", retained.Select(item => $"'{item.Title ?? item.ArtifactRef}': {item.Reason}")));
+        stages?.Start(recheck ? "finishRecheck" : "finishInspection");
         if (!inventory.ToHashSet().SetEquals(timing.Time("finalInventory", () => Inventory(app))))
             throw new IOException("The open document inventory changed during cleanup inspection. The artifacts were retained.");
+        var captureCosts = candidates.Select(item => item.Witness is { } witness &&
+            witness.Artifact.ChangeId == request.PriorChangeId ? (double?)witness.CaptureMilliseconds : null).ToArray();
         return new(request, approved[0], approved.Count > 1 ? approved.Skip(1).ToArray() : null,
             retained.Count == 0 ? null : [.. retained],
-            CaptureMilliseconds: candidates.Sum(item => item.Witness is { } witness &&
-                witness.Artifact.ChangeId == request.PriorChangeId ? witness.CaptureMilliseconds : 0));
+            CaptureMilliseconds: captureCosts.Any(cost => cost is null) ? null : captureCosts.Sum());
     }
 
     internal static AgentDocumentArtifact RequireOwnedArtifact(AgentCleanupRequest request, AgentDocumentArtifact? artifact,
@@ -138,13 +142,13 @@ internal static partial class AgentDocuments
     internal static JsonObject Cleanup(ISldWorks app, AgentCleanupActRequest request, DataRoot data,
         Func<bool> isHolding, Action<ChangeBoundary> boundary, HiddenDoc<ModelDoc2> hidden, CancellationToken cancel,
         Action<JobFinding>? report = null, StageTiming? timing = null, CleanupStageBudget? budget = null,
-        CleanupTimingJournal? ownershipJournal = null, Func<bool>? wasInputReleased = null)
+        CleanupTimingJournal? ownershipJournal = null, Func<bool>? wasInputReleased = null, OwnedStageGuard? stages = null)
     {
         var interruption = new CleanupInterruptionEvidence(request.Plan.OrderedArtifacts());
         try
         {
             return RunCleanup(app, request, data, isHolding, boundary, hidden, report, timing, budget,
-                ownershipJournal, interruption, wasInputReleased, cancel);
+                ownershipJournal, interruption, wasInputReleased, stages, cancel);
         }
         catch (Exception error) when (error is CleanupStageInterrupted { InputWasReleased: true } ||
             error is OperationCanceledException && cancel.IsCancellationRequested)
@@ -160,16 +164,17 @@ internal static partial class AgentDocuments
         Func<bool> isHolding, Action<ChangeBoundary> boundary, HiddenDoc<ModelDoc2> hidden,
         Action<JobFinding>? report, StageTiming? timing, CleanupStageBudget? budget,
         CleanupTimingJournal? ownershipJournal, CleanupInterruptionEvidence interruption, Func<bool>? wasInputReleased,
-        CancellationToken cancel)
+        OwnedStageGuard? stages, CancellationToken cancel)
     {
         using var elapsed = timing?.Measure("cleanup");
+        StartStage("recheck");
         RequireHold("cleanup");
         var ownershipInventory = OwnershipInventory(app);
         interruption.ObserveOpen(ownershipInventory.Select(artifact => artifact.Document));
         ownershipJournal?.RefreshOwnershipInventory(ownershipInventory);
         RequireHold("recheck.inspectCleanup");
         var current = InspectCleanup(app, request.Plan.Request, timing?.At("recheck"), comparePartGeometry: true, budget,
-            isHolding, wasInputReleased, interruption, cancel);
+            isHolding, wasInputReleased, interruption, stages, cancel);
         if (!current.OrderedArtifacts().SequenceEqual(request.Plan.OrderedArtifacts()) ||
             !(current.RetainedArtifacts ?? []).SequenceEqual(request.Plan.RetainedArtifacts ?? []))
             throw new IOException("Cleanup ownership changed after approval. The artifacts were retained.");
@@ -239,6 +244,7 @@ internal static partial class AgentDocuments
         {
             var artifactTiming = timing?.At(artifact.ArtifactRef).At("backup");
             using var backedUp = artifactTiming?.Measure("backupArtifact");
+            StartStage("backup", artifact.ArtifactRef);
             RequireHold("backup.backupArtifact");
             var witness = _registry!.Artifacts[artifact.ArtifactRef];
             var requireBudget = interruption.TrackBudget(budget?.For(artifact, witness.CaptureContentMilliseconds, isHolding, wasInputReleased));
@@ -248,9 +254,9 @@ internal static partial class AgentDocuments
             try
             {
                 var checkpoint = assembly
-                    ? CaptureAssemblyCleanupCheckpoint(app, artifact.Document, hidden, isHolding, witness,
+                    ? CaptureAssemblyCleanupCheckpoint(app, artifact.Document, hidden, HoldForBackup, witness,
                         artifactTiming, requireBudget, staging, cancel)
-                    : CaptureCheckpoint(app, artifact.Document, backupRoot, hidden, isHolding, witness.WithCheckpointCopy, cancel,
+                    : CaptureCheckpoint(app, artifact.Document, backupRoot, hidden, HoldForBackup, witness.WithCheckpointCopy, cancel,
                         ownedArtifact: true, timing: artifactTiming, requireBudget: requireBudget, staging: staging);
                 checkpoints.Add(checkpoint);
             }
@@ -268,6 +274,12 @@ internal static partial class AgentDocuments
                     "The private native copy and manifest were not verified. " + error.Message));
                 throw;
             }
+
+            bool HoldForBackup()
+            {
+                RequireHold(artifactTiming?.LastStartedCallSite ?? "backup");
+                return true;
+            }
         }
 
         HashSet<AgentDocumentState> expectedInventory;
@@ -275,6 +287,7 @@ internal static partial class AgentDocuments
         using var ui = new UiDocumentScope();
         try
         {
+            StartStage("writeManifest");
             if (VerifyCompletedCheckpoints().Length != checkpoints.Count)
                 throw new IOException("A private checkpoint could not be verified before publishing the cleanup manifest.");
             AtomicFile.Write(Path.Combine(backupRoot, "cleanup.json"), JsonSerializer.SerializeToUtf8Bytes(new
@@ -289,11 +302,13 @@ internal static partial class AgentDocuments
             interruption.ObserveOpen(expectedInventory);
             using (timing?.Measure("actingBoundary"))
             {
+                StartStage("actingBoundary");
                 RequireHold("actingBoundary");
                 boundary(ChangeBoundary.Acting);
             }
             for (var index = 0; index < scope.Length; index++)
                 CloseArtifact(index);
+            StartStage("verifyingBoundary");
             timing.Time("verifyingBoundary", () => boundary(ChangeBoundary.Verifying));
         }
         catch (CleanupBudgetStop stop)
@@ -330,6 +345,7 @@ internal static partial class AgentDocuments
             var artifact = scope[index];
             var artifactTiming = timing?.At(artifact.ArtifactRef).At("beforeClose");
             using var checkedClose = artifactTiming?.Measure("closeArtifact");
+            StartStage("close", artifact.ArtifactRef);
             RequireHold("beforeClose.closeArtifact");
             var document = artifact.Document;
             var checkpoint = checkpoints[index];
@@ -445,6 +461,19 @@ internal static partial class AgentDocuments
                     throw;
                 retainedInputs.Add(expected.Path);
                 report?.Invoke(new("componentInputRetained", expected.Path, error.Message));
+            }
+        }
+
+        void StartStage(string stage, string? memberRef = null)
+        {
+            try
+            {
+                stages?.Start(stage, memberRef);
+            }
+            catch (Exception error) when (error is CleanupStageInterrupted { InputWasReleased: true } or OperationCanceledException)
+            {
+                interruption.RecordCheckedStage(stage);
+                throw;
             }
         }
 

@@ -21,7 +21,7 @@ internal static class AgentFirstSaveSet
 
     internal static AgentWritePlan Inspect(AgentWriteRequest request, AttachedInstance instance, DataRoot data,
         string revision, string? changeId, AgentFirstSaveSetScope? recheck,
-        Action<AgentFirstSaveSetTarget?>? observingMember, StageTiming? timing, CancellationToken cancel)
+        Action<AgentFirstSaveSetTarget?>? observingMember, StageTiming? timing, CancellationToken cancel, OwnedStageGuard? stages = null)
     {
         const string route = AgentWritePlan.FirstSaveSet;
         if (StepRevisionQualification.Refusal(revision, route) is { } refusal)
@@ -56,6 +56,7 @@ internal static class AgentFirstSaveSet
 
         for (var index = 0; index < names.Length; index++)
         {
+            stages?.Start("inspectMember", OwnedStagePlan.TargetRef(index));
             var target = request.Targets[index];
             var name = names[index];
             var approved = recheck?.Targets[index];
@@ -125,13 +126,17 @@ internal static class AgentFirstSaveSet
                 evidence["observation"] = AgentDocuments.RequireMeasurement(app, live, request).ToJson();
         }
 
+        // Keep the recorded approval evidence stable during act recheck. Each phase's
+        // stage allowance is independently priced by the bridge from its capture index.
+        var captureCosts = targets.Select(target => AgentDocuments.ArtifactCaptureMilliseconds(target.ArtifactRef)).ToArray();
         var scope = new AgentFirstSaveSetScope(folder, identity, outputTree, targets,
-            targets.Sum(target => AgentDocuments.ArtifactCaptureMilliseconds(target.ArtifactRef) ?? 0));
+            captureCosts.Any(cost => cost is null) ? null : captureCosts.Sum());
         evidence["saveSet"] = scope.ToJson();
         var assembly = targets.SingleOrDefault(target => target.Document.Type == 2);
         observingMember?.Invoke(assembly);
         if (assembly is not null)
         {
+            stages?.Start("inspectAssembly", OwnedStagePlan.TargetRef(Array.IndexOf(targets, assembly)));
             using var live = AgentDocuments.Resolve(app, assembly.Document.DocumentRef);
             var components = ReadComponents(app, (AssemblyDoc)live.Model, scope, dataRoot, cancel);
             evidence["assemblyComponents"] = JsonSerializer.SerializeToNode(components, AgentWritePreflight.Wire);
@@ -139,12 +144,15 @@ internal static class AgentFirstSaveSet
                 AgentAssemblySnapshot.Read(live.Model, cancel), AgentWritePreflight.Wire);
         }
 
-        foreach (var target in targets)
+        for (var index = 0; index < targets.Length; index++)
         {
+            stages?.Start("inspectDestination", OwnedStagePlan.TargetRef(index));
+            var target = targets[index];
             observingMember?.Invoke(target);
             RequireDestinationClosed(target.Destination, instance, assembly?.Document, cancel);
         }
         observingMember?.Invoke(null);
+        stages?.Start("writeManifest");
 
         WritePreflight.RequireBackupCapability(data, output.Identity, checked(outputTree.Sum(item => item.Length ?? 0) +
             targets.Sum(target => scope.Existing(target)?.Length ?? 0)));
