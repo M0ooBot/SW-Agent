@@ -22,6 +22,10 @@ public sealed record OwnedStagePlan(IReadOnlyList<OwnedStageAllowance> Stages)
     [JsonIgnore]
     public int InitialAllowanceMs => Stages[0].AllowanceMs;
 
+    /// <summary>The number of starts the worker has available across all planned stages.</summary>
+    [JsonIgnore]
+    public long StageStarts => Stages.Sum(stage => (long)stage.Starts);
+
     /// <summary>The sum of all available starts. The active stage governs the effective deadline.</summary>
     [JsonIgnore]
     public long ComputeMs => Stages.Sum(stage => (long)stage.AllowanceMs * stage.Starts);

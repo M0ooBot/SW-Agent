@@ -13,16 +13,40 @@ public sealed class CleanupTimingJournal : IDisposable
 {
     private const int MaximumRows = 32_768;
     private const int MaximumFileBytes = 8 * 1024 * 1024;
+    private const int MaximumGuardRowBytes = 1024;
     private readonly FileStream? _stream;
+    private readonly FileStream? _guardStream;
+    private readonly long _guardRowLimit;
+    private long _guardRows;
+    private bool _guardFailed;
     private readonly string _ownershipPath;
     private TimeSpan _rowWriteTime;
     private int _rows;
     private bool _failed;
 
     /// <summary>Opens a timing journal whose completed rows survive termination of the worker.</summary>
-    public CleanupTimingJournal(string resultsDirectory, JobId job, long computeDeadlineMs, bool staged = false)
+    public CleanupTimingJournal(string resultsDirectory, JobId job, long computeDeadlineMs, bool staged = false, long? maxGuardStages = null)
     {
         _ownershipPath = OwnershipPath(resultsDirectory, job);
+        if (staged && maxGuardStages is > 0 and <= int.MaxValue)
+        {
+            _guardRowLimit = 3 * maxGuardStages.Value;
+            try
+            {
+                Directory.CreateDirectory(resultsDirectory);
+                _guardStream = new FileStream(GuardPath(resultsDirectory, job), FileMode.CreateNew,
+                    FileAccess.Write, FileShare.Read | FileShare.Delete);
+                WriteRow(_guardStream, Encode(new JsonObject
+                {
+                    ["computeAllowanceTotalMs"] = computeDeadlineMs,
+                    ["guardStageLimit"] = maxGuardStages.Value,
+                }));
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                _guardFailed = true;
+            }
+        }
         try
         {
             Directory.CreateDirectory(resultsDirectory);
@@ -55,12 +79,12 @@ public sealed class CleanupTimingJournal : IDisposable
         var row = new JsonObject { ["guardStageStart"] = sequence, ["stage"] = stage };
         if (memberRef is not null)
             row["memberRef"] = memberRef;
-        return Append(row);
+        return AppendGuard(row);
     }
 
     /// <summary>Records the allowance from the bridge's acknowledgement.</summary>
     public void RecordGuardStageAllowance(long sequence, int allowanceMs) =>
-        Append(new JsonObject { ["guardStageAllowance"] = sequence, ["allowanceMs"] = allowanceMs });
+        AppendGuard(new JsonObject { ["guardStageAllowance"] = sequence, ["allowanceMs"] = allowanceMs });
 
     /// <summary>Records the completed interval without inventing timings for a killed stage.</summary>
     public void RecordGuardStageEnd(long sequence, double elapsedMs, double? computeMilliseconds = null)
@@ -68,7 +92,7 @@ public sealed class CleanupTimingJournal : IDisposable
         var row = new JsonObject { ["guardStageEnd"] = sequence, ["milliseconds"] = elapsedMs };
         if (computeMilliseconds is { } compute)
             row["computeMilliseconds"] = compute;
-        Append(row);
+        AppendGuard(row);
     }
 
     /// <summary>Records the authoritative capture cost and identity installed in the worker's ownership registry.</summary>
@@ -158,24 +182,53 @@ public sealed class CleanupTimingJournal : IDisposable
         return !_failed;
     }
 
+    private bool AppendGuard(JsonObject row)
+    {
+        if (_guardStream is null || _guardFailed || _guardRows == _guardRowLimit)
+            return false;
+        var json = Encode(row);
+        if (json.Length >= MaximumGuardRowBytes)
+            return false;
+        try
+        {
+            WriteRow(_guardStream, json);
+            _guardRows++;
+            return true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            _guardFailed = true;
+            return false;
+        }
+    }
+
+    private static byte[] Encode(JsonObject row) => Encoding.UTF8.GetBytes(row.ToJsonString());
+
     private void Write(JsonObject row)
     {
-        var json = Encoding.UTF8.GetBytes(row.ToJsonString());
+        var json = Encode(row);
         if (_stream!.Position + json.Length + 1 > MaximumFileBytes)
         {
             _failed = true;
             return;
         }
 
-        _stream.Write(json);
-        _stream.WriteByte((byte)'\n');
+        WriteRow(_stream, json);
+    }
+
+    private static void WriteRow(FileStream stream, byte[] json)
+    {
+        stream.Write(json);
+        stream.WriteByte((byte)'\n');
         // The bridge reads the timing after the worker exits, including after a process kill.
-        _stream.Flush();
+        stream.Flush();
     }
 
     /// <inheritdoc/>
     public void Dispose()
     {
+        try { _guardStream?.Dispose(); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
         if (_stream is null)
             return;
         try
@@ -193,6 +246,48 @@ public sealed class CleanupTimingJournal : IDisposable
 
     /// <summary>Reads all complete rows, preserving timings recorded before an interrupted final write.</summary>
     public static JsonObject? Read(string resultsDirectory, JobId job, out string[] verifiedClosedArtifacts)
+    {
+        var diagnostics = ReadDiagnostics(resultsDirectory, job, out verifiedClosedArtifacts);
+        if (ReadGuard(resultsDirectory, job) is not { } guard)
+            return diagnostics;
+        diagnostics ??= new JsonObject { ["entries"] = new JsonArray(), ["complete"] = false };
+        diagnostics["computeAllowanceTotalMs"] = guard.TotalMs;
+        diagnostics["guardStages"] = guard.Stages;
+        return diagnostics;
+    }
+
+    private static (long TotalMs, JsonArray Stages)? ReadGuard(string directory, JobId job)
+    {
+        try
+        {
+            using var stream = new FileStream(GuardPath(directory, job), FileMode.Open, FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete);
+            using var reader = new StreamReader(stream);
+            using var first = ReadRow(reader);
+            if (first?.RootElement is not { } header || PropertyCount(header) != 2 ||
+                !header.TryGetProperty("computeAllowanceTotalMs", out var allowance) || allowance.ValueKind != JsonValueKind.Number ||
+                !allowance.TryGetInt64(out var totalMs) || totalMs <= 0 ||
+                !header.TryGetProperty("guardStageLimit", out var limitValue) || limitValue.ValueKind != JsonValueKind.Number ||
+                !limitValue.TryGetInt32(out var limit) || limit <= 0 ||
+                stream.Length > (3L * limit + 1) * MaximumGuardRowBytes)
+                return null;
+
+            var stages = new JsonArray();
+            for (var index = 0L; index < 3L * limit; index++)
+            {
+                using var document = ReadRow(reader);
+                if (document?.RootElement is not { } row || !AddGuardStageRow(row, PropertyCount(row), stages, limit))
+                    break;
+            }
+            return (totalMs, stages);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    private static JsonObject? ReadDiagnostics(string resultsDirectory, JobId job, out string[] verifiedClosedArtifacts)
     {
         verifiedClosedArtifacts = [];
         try
@@ -304,10 +399,10 @@ public sealed class CleanupTimingJournal : IDisposable
         }
     }
 
-    private static bool AddGuardStageRow(JsonElement row, int count, JsonArray stages)
+    private static bool AddGuardStageRow(JsonElement row, int count, JsonArray stages, int limit = int.MaxValue)
     {
         if (count is 2 or 3 && GuardSequence(row, "guardStageStart", out var start) &&
-            start == stages.Count + 1 && ReadText(row, "stage") is { } name)
+            stages.Count < limit && start == stages.Count + 1 && ReadText(row, "stage") is { } name)
         {
             var member = ReadText(row, "memberRef");
             if ((count == 3 && member is null) || !Ipc.OwnedStagePlan.ValidKey(member, name))
@@ -384,6 +479,8 @@ public sealed class CleanupTimingJournal : IDisposable
 
     // Use the existing result retention policy, with a suffix that cannot collide with a job result.
     private static string OwnershipPath(string directory, JobId job) => Path.Combine(directory, job.Value + "-owned-inventory.json");
+
+    private static string GuardPath(string directory, JobId job) => Path.Combine(directory, job.Value + "-owned-guard.json");
 
     private static string JournalPath(string directory, JobId job) => Path.Combine(directory, job.Value + "-cleanup-timings.json");
 }
