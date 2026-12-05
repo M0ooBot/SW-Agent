@@ -480,3 +480,31 @@ scoped teardown census returned to an empty CAD slot with input on
 | `owned-stop-verdict.json` | `993e76d2b254c57ed9b5ef7ddedcf73df23f14f93fc3b5bec289954ed4faee29` |
 | `teardown-processes.json` | `3d63aabd3c4a5a24511bb5f1f5f72a1e1ef6117cea25bbb4ef8b6e7b3a25a0b5` |
 | `operator-status.json` | `5f5400b9af14551adb30917cb3b11b9eefa47de9507d17221d340d615918833e` |
+
+## F4 save-set preflight Stop escalation on SOLIDWORKS 2024 SP5
+
+The `set_preflight_stop` timeout-mode case passed on 32.5.0 and
+`a47c13a`. The archive is `C:\SwAgentBuild\u37e40dc02`, with the
+operator receipt in
+`C:\SwAgentBuild\spec10-keeper-operator-a47c13a-14d473a4\run-7e40dc02`.
+
+The actual tray **Stop now** action sent cooperative cancellation for
+save-set change `c_01M93494ANSY9W66YCYT2GRMN9` at preflight
+`inspectMember`, sequence 2, target 1. The timeout path terminated
+the worker and returned `cancelled` after 30.409 s. The direct and
+owner receipts agreed that SolidWorks stayed running, input was free
+at termination and no act was dispatched. The replacement worker
+attached to the same CAD generation.
+
+The journal inventory matched all three original owned part references.
+The receipt reported each as ownership proof lost, left to the user and
+`open-state-unconfirmed`. It instructed the user to check whether the
+documents were still open and manage any survivors. The driver and
+keeper exited 0 and teardown showed an empty CAD slot with the input
+desktop on `Default`.
+
+| Record | SHA-256 |
+| --- | --- |
+| `owned-stop-verdict.json` | `f74f9a9571f5eeb133d23d0f2c12160f5f23c2bc03f356a9c16a78ec83a7af55` |
+| `teardown-processes.json` | `3d63aabd3c4a5a24511bb5f1f5f72a1e1ef6117cea25bbb4ef8b6e7b3a25a0b5` |
+| `operator-status.json` | `ad926d9df25bf8ac82449a070c98a110520f8399bd4af77d2848c1bd0e9389a3` |
