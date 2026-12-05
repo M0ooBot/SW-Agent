@@ -14,7 +14,7 @@ namespace SwAgent.Host.Jobs;
 
 internal static partial class AgentAcceptanceFixture
 {
-    private sealed record U2Preparation(string DocumentRef, Dictionary<string, string> ChildSha256);
+    private sealed record U2Preparation(string DocumentRef, Dictionary<string, string> ChildSha256, bool OmitGearMate = false);
 
     private static JsonObject PopulateU2Assembly(ISldWorks app, HiddenDoc<ModelDoc2> hidden, string fixtureInstance,
         string path, string blankHash, string manifest, FrameInputHold hold, CancellationToken cancel)
@@ -48,6 +48,7 @@ internal static partial class AgentAcceptanceFixture
         RequireHold();
         using var work = output.CreateChild("p-" + Guid.NewGuid().ToString("N")[..8]);
         using var blankBackup = Copy(leaf, "Blank.sldasm", original);
+        using var progress = new PopulationProgress(Path.Combine(work.Path, PopulationProgress.Leaf));
         var stages = new JsonArray();
         var receipt = new JsonObject
         {
@@ -57,6 +58,7 @@ internal static partial class AgentAcceptanceFixture
             ["blankBackupIdentity"] = JsonSerializer.SerializeToNode(blankBackup.State.Identity, JsonSerializerOptions.Web),
             ["blankSha256"] = blankBackup.State.Sha256,
             ["stages"] = stages,
+            ["populationProgress"] = Path.Combine(work.Path, PopulationProgress.Leaf),
         };
         var receiptPath = Path.Combine(work.Path, "preparation.json");
         receipt["receiptPath"] = receiptPath;
@@ -86,9 +88,9 @@ internal static partial class AgentAcceptanceFixture
                 if (label == "placed fixture occurrences" && error is null)
                 {
                     Record(stage);
-                    stage = "apply axis, axial position and external gear mates";
+                    stage = "apply fixture mates";
                 }
-            }, cancel);
+            }, cancel, progress, includeGearMate: !request.OmitGearMate);
             Record(stage);
 
             stage = "save exact disposable assembly";
@@ -116,7 +118,8 @@ internal static partial class AgentAcceptanceFixture
             using var check = Copy(leaf, "Check.sldasm", saved);
             RequireHold();
             var persisted = hidden.With(Path.Combine(work.Path, "Check.sldasm"), candidate =>
-                ReadPopulatedU2Assembly(candidate, children.Keys, app.RevisionNumber(), cancel), cancel, allowedOpenWarnings: 0);
+                ReadPopulatedU2Assembly(candidate, children.Keys, app.RevisionNumber(), cancel, includeGearMate: !request.OmitGearMate),
+                cancel, allowedOpenWarnings: 0);
             if (!populated.EquivalentCopy(persisted, 1e-7))
                 throw new IOException("The persisted fixture differs from the live assembly: " + populated.DescribeCopyDifference(persisted, 1e-7));
             ActivateAssembly();
@@ -126,6 +129,7 @@ internal static partial class AgentAcceptanceFixture
             VerifyChildren();
             receipt["persistedOccurrences"] = JsonSerializer.SerializeToNode(persisted.Components, JsonSerializerOptions.Web);
             receipt["persistedMates"] = JsonSerializer.SerializeToNode(persisted.Mates, JsonSerializerOptions.Web);
+            progress.VerifyAndClose(stage, RequireActive);
             receipt["verified"] = true;
             Record(stage);
         }
@@ -287,7 +291,7 @@ internal static partial class AgentAcceptanceFixture
             return model.ForceRebuild3(true) ? true :
                 throw new IOException("SolidWorks did not solve the fixture assembly.");
         });
-        return ReadPopulatedU2Assembly(model, children, app.RevisionNumber(), cancel, progress, "afterTopOnlyRebuild", includeGearMate);
+        return ReadPopulatedU2Assembly(model, children, app.RevisionNumber(), cancel, includeGearMate);
 
         T RunObserved<T>(string stage, string boundary, Func<T> mutate)
         {
@@ -349,20 +353,6 @@ internal static partial class AgentAcceptanceFixture
             Select(second, true);
             requireAuthority();
             const int alignment = (int)swMateAlign_e.swMateAlignCLOSEST;
-            if (kind == swMateType_e.swMateGEAR)
-                progress?.Record("gearMate/constructor", "arguments", JsonSerializer.SerializeToNode(new
-                {
-                    nativeType = (int)kind, alignment, flip, distance, distanceUpper = distance, distanceLower = distance,
-                    numerator, denominator, numeratorBits = DoubleBits(numerator), denominatorBits = DoubleBits(denominator),
-                    angle = 0.0, angleUpper = 0.0, angleLower = 0.0,
-                    forPositioningOnly = false, lockRotation = false, widthMateOption = 0,
-                    endpoints = new[] { first, second }.Select(endpoint => new
-                    {
-                        owner = endpoint.Component.Name2, configuration = endpoint.Component.ReferencedConfiguration,
-                        selectionName = endpoint.Name, selectionType = endpoint.Type,
-                    }).ToArray(),
-                }, JsonSerializerOptions.Web)!.AsObject());
-
             void AddMate()
             {
                 var mate = reads.Keep(assembly.AddMate5((int)kind, alignment, flip, distance, distance,
@@ -414,14 +404,13 @@ internal static partial class AgentAcceptanceFixture
     }
 
     internal static AgentAssemblySnapshot ReadPopulatedU2Assembly(ModelDoc2 candidate,
-        IEnumerable<string> children, string revision, CancellationToken cancel, PopulationProgress? progress = null,
-        string? phase = null, bool includeGearMate = true, bool requireCleanParts = true)
+        IEnumerable<string> children, string revision, CancellationToken cancel, bool includeGearMate = true)
     {
-        var state = AgentAssemblySnapshot.Read(candidate, cancel, progress: progress, gearReadPhase: phase);
+        var state = AgentAssemblySnapshot.Read(candidate, cancel);
         var expectedPaths = children.ToHashSet(PathIdentity.Comparer);
         if (state.Components.Length != 3 ||
             !expectedPaths.SetEquals(state.Components.Select(item => item.Path)) ||
-            state.Components.Any(item => item.Virtual || (requireCleanParts && item.DocumentDirty != false) ||
+            state.Components.Any(item => item.Virtual || item.DocumentDirty != false ||
                 item.Fixed != PathIdentity.Comparer.Equals(Path.GetFileName(item.Path), U2AssemblyInputs[0])) ||
             state.Mates.Length != (includeGearMate ? 5 : 4) || state.Mates.Any(item => item.Suppressed || item.Error != 0 || item.Warning))
             throw new IOException("The assembly did not contain the exact resolved three occurrences and expected healthy mates.");
@@ -451,54 +440,6 @@ internal static partial class AgentAcceptanceFixture
         return state;
     }
 
-    internal static void JournalGearMate(PopulationProgress progress, string? phase, string configuration, string name,
-        GearMateFeatureData gear, Mate2 mate, AssemblyMateEndpoint[] endpoints,
-        IReadOnlyList<AssemblyOccurrence> components, AssemblyReads reads)
-    {
-        var numerator = gear.GearRatioNumerator;
-        var denominator = gear.GearRatioDenominator;
-        var reverse = gear.Reverse;
-        var owners = endpoints.Select(endpoint =>
-            components.SingleOrDefault(component => component.Name == endpoint.Component)).ToArray();
-        progress.Record($"gearMate/{phase}", "readback", JsonSerializer.SerializeToNode(new
-        {
-            name, nativeType = mate.Type, alignment = mate.Alignment, configuration, reverse,
-            numerator = ObservedValue(numerator), denominator = ObservedValue(denominator),
-            numeratorBits = DoubleBits(numerator), denominatorBits = DoubleBits(denominator),
-            endpoints = endpoints.Select((endpoint, index) => new
-            {
-                endpoint.Component, endpoint.Type, endpoint.PortableEntity,
-                identity = owners[index]?.Identity, configuration = owners[index]?.Configuration,
-                path = owners[index]?.Path,
-            }).ToArray(),
-        }, JsonSerializerOptions.Web)!.AsObject());
-
-        if (endpoints.Length != 2 || !owners.Select(owner => Path.GetFileName(owner?.Path) ?? "")
-            .ToHashSet(PathIdentity.Comparer).SetEquals(["P.sldprt", "W.sldprt"]))
-            return;
-
-        try
-        {
-            var directions = new[] { GearDirection(mate, 0, reads), GearDirection(mate, 1, reads) };
-            var signs = directions.Select(SignAlongFixtureAxis).ToArray();
-            // This pinned external pair has two planned +Z axes. Rule H compares Reverse
-            // with the requested sense corrected by the signs of both native directions.
-            bool? externalSenseMatches = signs.Contains(0) ? null : reverse == (signs[0] != signs[1]);
-            progress.Record($"gearMate/{phase}", "directions", JsonSerializer.SerializeToNode(new
-            {
-                expectedDirections = new[] { new double[] { 0, 0, 1 }, new double[] { 0, 0, 1 } },
-                nativeDirections = directions.Select(direction => direction?.Select(ObservedValue).ToArray()).ToArray(),
-                nativeDirectionBits = directions.Select(direction => direction?.Select(DoubleBits).ToArray()).ToArray(),
-                signs, externalSenseMatches,
-            }, JsonSerializerOptions.Web)!.AsObject());
-        }
-        catch (System.Runtime.InteropServices.COMException error)
-        {
-            progress.Record($"gearMate/{phase}", "directionsUnavailable", new JsonObject { ["error"] = error.Message });
-        }
-
-    }
-
     private static double[]? GearDirection(Mate2 mate, int index, AssemblyReads reads) =>
         reads.Keep(mate.MateEntity(index))?.EntityParams is double[] { Length: >= 6 } values ? values[3..6] : null;
 
@@ -513,10 +454,5 @@ internal static partial class AgentAcceptanceFixture
         return Math.Abs(along) >= .99 ? Math.Sign(along) : 0;
     }
 
-    private static object ObservedValue(double value) =>
-        double.IsFinite(value) ? value : value.ToString(System.Globalization.CultureInfo.InvariantCulture);
-
-    private static string DoubleBits(double value) =>
-        BitConverter.DoubleToInt64Bits(value).ToString("X16", System.Globalization.CultureInfo.InvariantCulture);
 }
 #endif

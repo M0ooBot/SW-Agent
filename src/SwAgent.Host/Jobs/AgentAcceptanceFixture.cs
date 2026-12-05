@@ -59,6 +59,8 @@ internal static partial class AgentAcceptanceFixture
                 withHold(path, hold => ObserveU2StyleAssembly(app, fixtureInstance, path, hold, cancel)),
             "measureProtectedAssembly" when feature is { Length: > 0 } && sha256 is { Length: 64 } && sha256.All(char.IsAsciiHexDigit) =>
                 withHold(path, hold => MeasureProtectedAssembly(app, fixtureInstance, path, sha256, feature, hold, cancel)),
+            "observeProtectedAssembly" when feature is { Length: > 0 } && sha256 is { Length: 64 } && sha256.All(char.IsAsciiHexDigit) =>
+                withHold(path, hold => MeasureProtectedAssembly(app, fixtureInstance, path, sha256, feature, hold, cancel, observeOnly: true)),
             "closeSaveSetPart" when feature is null && sha256 is { Length: 64 } && sha256.All(char.IsAsciiHexDigit) =>
                 withHold(path, hold => CloseSaveSetPart(app, fixtureInstance, path, sha256, hold)),
             "measureOwnedSplineSave" when feature is { Length: > 0 } && sha256 is null =>

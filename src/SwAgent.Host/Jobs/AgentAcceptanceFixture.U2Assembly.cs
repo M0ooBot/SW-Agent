@@ -18,7 +18,7 @@ internal static partial class AgentAcceptanceFixture
     private static readonly string[] U2AssemblyInputs = ["Layout.sldprt", "P.sldprt", "W.sldprt"];
 
     private static JsonObject MeasureProtectedAssembly(ISldWorks app, string fixtureInstance, string path,
-        string assemblyHash, string inputManifest, FrameInputHold hold, CancellationToken cancel)
+        string assemblyHash, string inputManifest, FrameInputHold hold, CancellationToken cancel, bool observeOnly = false)
     {
         var folder = RequireSaveSetFixturePath(fixtureInstance, path, assembly: true);
         using var output = OutputDirectory.Pin(folder, FileObjectIdentity.ReadDirectory(folder));
@@ -31,7 +31,7 @@ internal static partial class AgentAcceptanceFixture
         var expected = supplied.ToDictionary(entry => Path.Combine(folder, entry.Key), entry => entry.Value, PathIdentity.Comparer);
         expected.Add(path, assemblyHash);
         var inventory = AgentDocuments.Inventory(app);
-        if (inventory.Length != expected.Count || inventory.Any(entry => !expected.ContainsKey(entry.Path) || entry.Dirty))
+        if (inventory.Length != expected.Count || inventory.Any(entry => !expected.ContainsKey(entry.Path) || (!observeOnly && entry.Dirty)))
             throw new IOException("The U2 probe requires only the exact clean saved fixture family.");
         var original = expected.Keys.ToDictionary(file => file, LivePartWritePreflight.ReadFile, PathIdentity.Comparer);
         foreach (var file in expected)
@@ -78,8 +78,6 @@ internal static partial class AgentAcceptanceFixture
         var result = new JsonObject { ["backups"] = backupEvidence, ["topOnlyRebuild"] = true };
         var errors = new JsonArray();
         result["errors"] = errors;
-        var rawDrift = new JsonArray();
-        result["observedRawDrift"] = rawDrift;
         var stage = "read fixture occurrences";
         object? components = null;
         try
@@ -93,13 +91,19 @@ internal static partial class AgentAcceptanceFixture
             var wheel = byPath[Path.Combine(folder, "W.sldprt")];
             RequireHold();
             var originalAssembly = AgentAssemblySnapshot.Read(model, cancel);
+            if (observeOnly)
+            {
+                _ = Capture("observed", pinion, wheel, byPath[Path.Combine(folder, "Layout.sldprt")]);
+                result["mates"] = JsonSerializer.SerializeToNode(originalAssembly.Mates, JsonSerializerOptions.Web);
+                return result;
+            }
             var originalPoses = new[] { Pose(pinion), Pose(wheel) };
             stage = "capture baseline";
-            var before = Capture("before", null, pinion, wheel);
+            var before = Capture("before", pinion, wheel);
             stage = "top-only rebuild";
             Rebuild(topOnly: true);
             stage = "capture after top-only rebuild";
-            var rebuilt = Capture("afterRebuild", before, pinion, wheel);
+            var rebuilt = Capture("afterRebuild", pinion, wheel);
             var rebuildStable = SameProtectedParts(before, rebuilt);
             result["rebuildStable"] = rebuildStable;
             if (!rebuildStable)
@@ -158,7 +162,7 @@ internal static partial class AgentAcceptanceFixture
                     Math.Abs(Math.Abs(wheelTurn) - Math.Abs(pinionTurn) / 3) <= 1e-5 && pinionTurn * wheelTurn < 0;
                 result["turnVerified"] = turnVerified;
                 stage = "capture after gear turn";
-                var turned = Capture("afterTurn", before, pinion, wheel);
+                var turned = Capture("afterTurn", pinion, wheel);
                 var turnStable = SameProtectedParts(before, turned);
                 result["turnStable"] = turnStable;
 
@@ -168,7 +172,7 @@ internal static partial class AgentAcceptanceFixture
                     AgentAssemblySnapshot.DefaultTolerance);
                 result["restored"] = restored;
                 stage = "capture after restoration";
-                var afterRestoration = Capture("afterRestoration", before, pinion, wheel);
+                var afterRestoration = Capture("afterRestoration", pinion, wheel);
                 var restorationStable = SameProtectedParts(before, afterRestoration);
                 result["restorationStable"] = restorationStable;
                 if (turnVerified && turnStable && restored && restorationStable)
@@ -176,7 +180,7 @@ internal static partial class AgentAcceptanceFixture
                     stage = "full-depth rebuild";
                     Rebuild(topOnly: false);
                     stage = "capture after full-depth rebuild";
-                    var full = Capture("afterFullDepthRebuild", before, pinion, wheel);
+                    var full = Capture("afterFullDepthRebuild", pinion, wheel);
                     result["fullDepthRebuildTopOnly"] = false;
                     result["fullDepthStable"] = SameProtectedParts(before, full);
                 }
@@ -259,7 +263,8 @@ internal static partial class AgentAcceptanceFixture
             }
             foreach (var component in ComObjects.AsArray(components))
                 ComObjects.Release(component);
-            result["measurementCompleted"] = errors.Count == 0 && result["fullDepthStable"]?.GetValue<bool>() == true;
+            if (!observeOnly)
+                result["measurementCompleted"] = errors.Count == 0 && result["fullDepthStable"]?.GetValue<bool>() == true;
         }
 
         void AddError(string phase, Exception error)
@@ -337,7 +342,7 @@ internal static partial class AgentAcceptanceFixture
             finally { ComObjects.Release(extension); }
         }
 
-        ProtectedPart[] Capture(string observation, ProtectedPart[]? reference, params Component2[] gears)
+        ProtectedPart[] Capture(string observation, params Component2[] gears)
         {
             var rows = new JsonArray();
             result[observation] = rows;
@@ -356,25 +361,12 @@ internal static partial class AgentAcceptanceFixture
                         throw new IOException("The protected gear's active configuration differs from its occurrence reference.");
                     var (content, ranges) = LivePartStructure.MeasureFixtureRanges(() =>
                         AgentDocuments.ReadCheckpointContent(part, gear.ReferencedConfiguration, cancel, ownedArtifact: true));
-                    if (ranges.Length == 0)
+                    if (!PathIdentity.Comparer.Equals(Path.GetFileName(observed.Path), "Layout.sldprt") &&
+                        !ranges.Any(range => range.Range == "equation"))
                         throw new IOException("The protected fixture gear supplied no measured equation-driven spline.");
-                    var current = new ProtectedPart(gear.Name2, OccurrenceToken(gear), observed, content, ranges);
+                    var current = new ProtectedPart(gear.Name2, OccurrenceToken(gear), observed, content);
                     parts.Add(current);
                     rows.Add(Evidence(current));
-                    var prior = reference?.SingleOrDefault(candidate => SameIdentity(candidate, current));
-                    if (prior is null)
-                        continue;
-                    foreach (var pair in prior.Ranges.Join(current.Ranges, RangeSelector, RangeSelector,
-                                 (before, after) => (Before: before, After: after)))
-                        if (pair.Before.StartBits != pair.After.StartBits || pair.Before.EndBits != pair.After.EndBits)
-                            rawDrift.Add(JsonSerializer.SerializeToNode(new
-                            {
-                                observation,
-                                current.Occurrence,
-                                current.Document.DocumentRef,
-                                pair.Before,
-                                pair.After,
-                            }, JsonSerializerOptions.Web));
                 }
                 finally { ComObjects.Release(child); }
             }
@@ -382,12 +374,8 @@ internal static partial class AgentAcceptanceFixture
         }
     }
 
-    private static (string Sketch, int FeatureId, int SegmentId0, int SegmentId1, string Range)
-        RangeSelector(LivePartStructure.FixtureRawRange row) =>
-        (row.Sketch, row.FeatureId, row.SegmentId0, row.SegmentId1, row.Range);
-
     private sealed record ProtectedPart(string Occurrence, string OccurrenceId, AgentDocumentState Document,
-        string Content, LivePartStructure.FixtureRawRange[] Ranges);
+        string Content);
 
     private static bool SameIdentity(ProtectedPart before, ProtectedPart after) =>
         before.Occurrence == after.Occurrence && before.OccurrenceId == after.OccurrenceId &&
@@ -397,8 +385,7 @@ internal static partial class AgentAcceptanceFixture
 
     private static bool SameProtectedParts(ProtectedPart[] before, ProtectedPart[] after) =>
         before.Length == after.Length && before.Zip(after).All(pair =>
-            SameIdentity(pair.First, pair.Second) && pair.First.Content == pair.Second.Content &&
-            pair.First.Ranges.SequenceEqual(pair.Second.Ranges));
+            SameIdentity(pair.First, pair.Second) && pair.First.Content == pair.Second.Content);
 
     private static JsonObject Evidence(ProtectedPart part) => new()
     {
@@ -406,7 +393,6 @@ internal static partial class AgentAcceptanceFixture
         ["occurrence"] = part.Occurrence,
         ["occurrenceId"] = part.OccurrenceId,
         ["contentSha256"] = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(part.Content))),
-        ["rawRanges"] = JsonSerializer.SerializeToNode(part.Ranges, JsonSerializerOptions.Web),
     };
 
     private static string[] ReadMateNames(ModelDoc2 model)

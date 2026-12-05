@@ -20,6 +20,7 @@ RUNNER = "e3-gear-spline-save-set.py"
 STYLE_RUNNER = "e3-u2-assembly.py"
 DEFAULT_SAVE_STAGE_MULTIPLE = 14
 STYLE_CASE = "edit_with_style_spline_component"
+ASSEMBLY_CASES = ("edit_rebuild_stable", "edit_with_spline_components")
 SOURCE_FILES = (
     RUNNER, STYLE_RUNNER, "approve-dev-write.ps1", "e2-dev-write-approval.py", "e2-holdoff-probe.py",
     "e3-live-service-proof.py", "e3-service-grants.py", "invoke-dev-owned-stop.ps1",
@@ -211,6 +212,10 @@ def stage(candidate, archive, commit, manifest_sha256, save_stage_multiple=DEFAU
     sources = ["tools/" + leaf for leaf in SOURCE_FILES] + [
         "src/SwAgent.Host/Jobs/AgentAcceptanceFixture.cs",
         "src/SwAgent.Host/Jobs/AgentAcceptanceFixture.U2StyleAssembly.cs",
+        "src/SwAgent.Host/Jobs/AgentAcceptanceFixture.U2Assembly.cs",
+        "src/SwAgent.Host/Jobs/AgentAcceptanceFixture.U2Populate.cs",
+        "src/SwAgent.Host/Jobs/PopulationProgress.cs",
+        "src/SwAgent.Host/Jobs/LivePartStructure.Debug.cs",
         "src/SwAgent.Host/Jobs/AgentAcceptanceFixture.R3HeavyTemplates.cs",
         "src/SwAgent.Host/Jobs/AgentWriteAct.R3HeavyCleanupFixture.cs",
         "src/SwAgent.Bridge/Jobs/WriteAdmission.Agent.cs",
@@ -223,7 +228,7 @@ def stage(candidate, archive, commit, manifest_sha256, save_stage_multiple=DEFAU
                 f"The Windows mirror's {relative} differs from the reviewed commit.")
         hashes[relative] = sha256(actual).hexdigest()
     runner = run_path(str(candidate / "tools" / RUNNER))
-    modes = (*runner["PROOF_CASES"], *runner["PREFLIGHT_CASES"], STYLE_CASE)
+    modes = (*runner["PROOF_CASES"], *runner["PREFLIGHT_CASES"], *ASSEMBLY_CASES, STYLE_CASE)
 
     launcher = use_visible_control_start(read(BASELINE / "launch-u2-proofs.ps1"))
     config = "[Parameter(Mandatory)][string]$CandidateRoot, [ValidateSet(" + ",".join(
@@ -247,6 +252,47 @@ $actualBinaries=@(Get-ChildItem -LiteralPath $source -Recurse -File | Where-Obje
 if (Compare-Object -ReferenceObject $sealedBinaries -DifferenceObject $actualBinaries) { throw 'The sealed Windows build binary inventory changed.' }
 $Driver=Join-Path $root 'proofs-control.py'
 $Seed=$null""")
+    launcher = replace_once(launcher, r"""Copy-Item -Path "$source\*" -Destination "$case\bin" -Recurse""",
+        r"""Copy-Item -Path "$source\*" -Destination "$case\bin" -Recurse
+if (!$ProbeOnly -and $Suite -in @("edit_rebuild_stable", "edit_with_spline_components")) {
+    $seedRoots = @{
+        "32.5.0" = "C:\SwAgentSpikes\e3saveset0984c795bcbb4e-output"
+        "34.0.0" = "C:\SwAgentSpikes\e3saveset1c48444cab9442-output"
+    }
+    $seedHashes = @{
+        "32.5.0" = @{
+            "Layout.sldprt" = "BCC5C4AB83F7C4AF5E85C6CF14AACA8AC9DCC4AFD2A87CCCA83F9875A0CA281D"
+            "P.sldprt" = "0E20866A0E1D941C28BBD7506D71E2D08AA02B32708716F5C02B007E4E685B0F"
+            "W.sldprt" = "B8F096B7B53AD999C64112943D457EFECE86D226517C04BA9AE00E646DB1EA2C"
+        }
+        "34.0.0" = @{
+            "Layout.sldprt" = "04F92507D8C1703B05C9DBA1625579B48F11EA14F1A001092E18AE3E1E43FE24"
+            "P.sldprt" = "78BE9DB59C59C049961D416839DF13CC5619E4B67FA1FEA67F2FEE46BF0D9E08"
+            "W.sldprt" = "9920002B25D1C1D6270CF139189A00198E58D89A19172A6728EC85F808490262"
+        }
+    }
+    $seedRoot = $seedRoots[$Revision]
+    if ((Get-Item -LiteralPath $seedRoot).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        throw "The verified gear seed folder is redirected."
+    }
+    $output = New-Item -ItemType Directory -Path "C:\SwAgentSpikes\$instance-output"
+    $members = foreach ($leaf in @("Layout.sldprt", "P.sldprt", "W.sldprt")) {
+        $original = Get-Item -LiteralPath (Join-Path $seedRoot $leaf)
+        $expected = $seedHashes[$Revision][$leaf]
+        if (($original.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            (Get-FileHash -LiteralPath $original.FullName).Hash -cne $expected) {
+            throw "The verified gear seed changed: $leaf"
+        }
+        $copy = Join-Path $output.FullName $leaf
+        [IO.File]::Copy($original.FullName, $copy, $false)
+        $actual = (Get-FileHash -LiteralPath $copy).Hash
+        if ($actual -cne $expected -or (Get-FileHash -LiteralPath $original.FullName).Hash -cne $expected) {
+            throw "The checked private gear seed differs: $leaf"
+        }
+        @{ source = $original.FullName; privateCopy = $copy; sha256 = $actual }
+    }
+    @($members) | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath "$archive\protected-gear-inputs.json"
+}""")
     launcher = replace_once(launcher, r"""'gear-generator-m2-dev'="$root\dev" """.rstrip(),
                             r"""'gear-generator-m2-dev'='C:\SwAgentBuild\spec10-u2-baseline\dev'""")
     launcher = replace_once(launcher, r"""$sourceFile="C:\SwAgentBuild\spec10-u2\$relative" """.rstrip(),
@@ -380,7 +426,7 @@ HELPER = run_path(str(TOOLS / "e2-holdoff-probe.py"))""", "")
         (archive / name).write_bytes((BASELINE / name).read_bytes())
     plan = json.loads(read(BASELINE / "proofs-plan-baseline.json"))
     for mode in modes:
-        if mode == STYLE_CASE:
+        if mode in (*ASSEMBLY_CASES, STYLE_CASE):
             continue
         case_plan = deepcopy(plan)
         case_plan[0]["arguments"][-2] = mode
@@ -392,9 +438,11 @@ HELPER = run_path(str(TOOLS / "e2-holdoff-probe.py"))""", "")
     require(len(style_plan) == 1 and style_plan[0]["file"] == STYLE_RUNNER and
             style_plan[0]["arguments"][-2:] == ["--phase", "both"],
             "Unrecognized prepared assembly plan.")
-    style_plan[0]["arguments"][-1] = STYLE_CASE
-    style_plan[0]["timeoutSeconds"] = 540
-    (archive / f"proofs-plan-{STYLE_CASE}.json").write_text(json.dumps(style_plan, indent=2) + "\n", encoding="utf-8")
+    for mode in (*ASSEMBLY_CASES, STYLE_CASE):
+        case_plan = deepcopy(style_plan)
+        case_plan[0]["arguments"][-1] = mode
+        case_plan[0]["timeoutSeconds"] = 540 if mode == STYLE_CASE else 1500
+        (archive / f"proofs-plan-{mode}.json").write_text(json.dumps(case_plan, indent=2) + "\n", encoding="utf-8")
     print(windows_path(archive / "launch-save-set.ps1"))
 
 

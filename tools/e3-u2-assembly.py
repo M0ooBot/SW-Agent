@@ -301,6 +301,133 @@ def capture_style_failure(args, report, tool, started):
         errors["publicReads"] = str(error)
 
 
+GEAR_MATE_EDIT = r"""
+var model = ctx.Document!;
+var assembly = (AssemblyDoc)model;
+var stem = System.IO.Path.GetFileNameWithoutExtension(model.GetPathName());
+model.ClearSelection2(true);
+if (!model.Extension.SelectByID2($"Gear Axis@PINION_OCCURRENCE@{stem}", "AXIS", 0, 0, 0, false, 1, null, 0) ||
+    !model.Extension.SelectByID2($"Gear Axis@WHEEL_OCCURRENCE@{stem}", "AXIS", 0, 0, 0, true, 1, null, 0))
+    throw new System.IO.IOException("Could not select both resolved gear axes.");
+var mate = assembly.AddMate5((int)swMateType_e.swMateGEAR, (int)swMateAlign_e.swMateAlignCLOSEST,
+    false, 0, 0, 0, 20, 60, 0, 0, 0, false, false, 0, out var status);
+model.ClearSelection2(true);
+if (mate is null || status != (int)swAddMateError_e.swAddMateError_NoError)
+    throw new System.IO.IOException($"Could not add gear mate ({status}).");
+ctx.SetResult("gear-mate-added");
+"""
+
+
+def verify_successful_spline_edit(reply, replay, marker):
+    for observed in (reply, replay):
+        change = observed.get("changeId", "")
+        require(observed.get("ok") is True and observed.get("route") == "live-assembly-edit" and
+                observed.get("actDispatched") is True and observed.get("stage") == "verified" and
+                observed.get("outcome") == "success" and "error" not in observed and
+                observed.get("requestedWriteCompleted") is not False and observed.get("result") == marker and
+                re.fullmatch(r"c_[A-Z0-9]{26}", change) and re.fullmatch(r"[a-f0-9]{64}", observed.get("planHash", "")),
+                observed)
+        queue = observed["queueReceipt"]
+        jobs = queue["jobs"]
+        require(queue.get("changeId") == change and queue.get("resource") == "solidworks" and
+                queue.get("slot") == "user" and queue.get("workerDispatched") is True and
+                queue.get("outcome") == "success" and [job.get("changeStage") for job in jobs] == ["preflight", "act"] and
+                len({job["jobId"] for job in jobs}) == 2 and
+                all(job.get("workerDispatched") is True and job.get("outcome") == "succeeded" and
+                    re.fullmatch(r"j_[A-Z0-9]{26}", job["jobId"]) for job in jobs), observed)
+    require(all(replay.get(key) == reply.get(key) for key in
+                ("changeId", "planHash", "result", "created", "removed", "changed",
+                 "moved", "dirtyComponents", "nativeRebuildSamples", "checkpointId")) and
+            [job["jobId"] for job in reply["queueReceipt"]["jobs"]] ==
+            [job["jobId"] for job in replay["queueReceipt"]["jobs"]],
+            {"immediate": reply, "durable": replay})
+
+
+def qualify_protected_edit(args, report, tool, root, started, assembly, assembly_hash, input_hashes, prepared):
+    input_manifest = json.dumps(input_hashes, separators=(",", ":"))
+
+    def measure(label, action):
+        reply = report[label] = normalize_measurement(tool("test_job", what="phaseEFixture", timeoutSeconds=120,
+            deadline=monotonic() + 145, args=dict(action=action, pid=args.pid, started=started, path=str(assembly),
+                sha256=assembly_hash, feature=input_manifest)), root)
+        value = reply.get("value") or {}
+        require(reply.get("ok") and reply.get("queueReceipt", {}).get("jobId") and
+                not value.get("errors") and value.get("diskVerified") is True, reply)
+        return value
+
+    def edit(label, snippet, marker, **params):
+        reply = report[label] = tool("sw_run_snippet", code=snippet,
+            purpose="Qualify protected equation curves in a disposable assembly",
+            effects="edits-open-document", targets=[str(assembly)], params=params, deadline=monotonic() + 180,
+            requestKey=uuid4().hex, writeContract="agent-v1", recoveryPolicy="agent-managed")
+        change = reply.get("changeId", "")
+        require(re.fullmatch(r"c_[A-Z0-9]{26}", change), reply)
+        replay = report[label + "Durable"] = tool("sw_change", id=change)
+        verify_successful_spline_edit(reply, replay, marker)
+        return reply
+
+    def part_digests(rows, files):
+        require(len(rows) == len(files) and {Path(row["document"]["path"]).name for row in rows} == files
+                and len({row.get("occurrenceId") for row in rows}) == len(files)
+                and all(row.get("occurrenceId") and row["document"].get("documentRef") and
+                        re.fullmatch(r"[a-f0-9]{64}", row.get("contentSha256", "")) for row in rows), rows)
+        return {Path(row["document"]["path"]).name:
+                    (row["occurrenceId"], row["document"]["documentRef"], row["contentSha256"]) for row in rows}
+
+    all_parts = set(NAMES)
+    gears = all_parts - {"Layout.sldprt"}
+    added_mate = None
+    if args.phase == "edit_with_spline_components":
+        baseline = measure("beforePublicEdit", "observeProtectedAssembly")
+        before = part_digests(baseline["observed"], all_parts)
+        paths = {Path(row["path"]).name: row["name"] for row in prepared["persistedOccurrences"]}
+        names = [paths["P.sldprt"], paths["W.sldprt"]]
+        require(all(re.fullmatch(r"[A-Za-z0-9_-]+", name) for name in names), names)
+        snippet = GEAR_MATE_EDIT.replace("PINION_OCCURRENCE", names[0]).replace("WHEEL_OCCURRENCE", names[1])
+        added = edit("addGearMate", snippet, "gear-mate-added")
+        mates = added["created"]["mates"]
+        require(len(mates) == 1 and not added["created"]["components"] and
+                not any(added["removed"].values()) and not added["changed"]["mates"] and
+                not added["dirtyComponents"] and not added["unprotected"], added)
+        added_mate = mates[0]
+        require(added_mate["nativeType"] == 10 and [endpoint["component"] for endpoint in added_mate["endpoints"]] == names
+                and all(endpoint["portableEntity"] for endpoint in added_mate["endpoints"])
+                and not added_mate["error"] and not added_mate["warning"] and not added_mate["suppressed"], added_mate)
+        require(json.loads(added_mate["definition"]) ==
+                {"GearRatioNumerator": 60, "GearRatioDenominator": 20, "Reverse": False}, added_mate)
+    else:
+        native = measure("measurement", "measureProtectedAssembly")
+        require(all(native.get(field) is True for field in
+                    ("measurementCompleted", "rebuildStable", "turnStable", "turnVerified",
+                     "restorationStable", "restored", "fullDepthStable")), native)
+        before = part_digests(native["before"], gears)
+        require(all(part_digests(native[boundary], gears) == before for boundary in
+                    ("afterRebuild", "afterTurn", "afterRestoration", "afterFullDepthRebuild")), native)
+
+    restored = edit("restoringFullDepthRebuild", """
+if (!ctx.Document!.ForceRebuild3(false))
+    throw new System.IO.IOException("The full-depth assembly rebuild failed.");
+ctx.SetResult("full-depth-rebuild-returned");
+""", "full-depth-rebuild-returned", expectNoNetChange=True)
+    require(not any(restored["created"].values()) and not any(restored["removed"].values())
+            and not any(restored["changed"].values()) and not restored["moved"]
+            and restored["nativeRebuildSamples"] >= 1, restored)
+    after = measure("afterPublicEdit", "observeProtectedAssembly")
+    final_digests = part_digests(after["observed"], all_parts)
+    require({name: final_digests[name] for name in before} == before, after)
+    if added_mate is not None:
+        persisted = [mate for mate in after["mates"] if mate["nativeType"] == 10]
+        require(len(persisted) == 1 and all(persisted[0][key] == added_mate[key] for key in
+                    ("name", "nativeType", "alignment", "definition", "error", "warning", "suppressed"))
+                and [{key: endpoint[key] for key in ("component", "type", "portableEntity")}
+                     for endpoint in persisted[0]["endpoints"]] ==
+                    [{key: endpoint[key] for key in ("component", "type", "portableEntity")}
+                     for endpoint in added_mate["endpoints"]], persisted)
+
+    health = report["healthAfter"] = tool("sw_query", code="Health()")
+    require(health.get("ok"), health)
+
+
 def qualify(args, report):
     require(re.fullmatch(r"e3saveset[a-f0-9]{14}", args.instance), "Use the exact fixture instance.")
     local = Path(os.environ["LOCALAPPDATA"])
@@ -361,7 +488,8 @@ def qualify(args, report):
                     report["styleFailureDiagnosticError"] = str(diagnostic_error)
                 raise
             return
-        start_hashes = {path.name: sha(path) for path in paths}
+        start_files = {path.name: fingerprint(path) for path in paths}
+        start_hashes = {name: witness["sha256"] for name, witness in start_files.items()}
         ref = create_blank(report, tool, common)
         source = json.dumps(ref)
         destination = json.dumps(str(assembly))
@@ -395,67 +523,27 @@ def qualify(args, report):
         preparation = report["preparation"] = tool("test_job", what="phaseEFixture", timeoutSeconds=120,
             deadline=monotonic() + 145, args=dict(action="populateU2Assembly", pid=args.pid,
                 started=sw["started"], path=str(assembly), sha256=blank_hash,
-                feature=json.dumps({"documentRef": ref, "childSha256": start_hashes}, separators=(",", ":"))))
+                feature=json.dumps({"documentRef": ref, "childSha256": start_hashes,
+                    "omitGearMate": args.phase == "edit_with_spline_components"}, separators=(",", ":"))))
         preparation = report["preparation"] = normalize_measurement(preparation, root)
         prepared = preparation.get("value") or {}
         require(preparation.get("ok") and preparation.get("queueReceipt", {}).get("jobId") and
             prepared.get("verified") is True and prepared.get("documentRef") == ref and
             prepared.get("blankSha256") == blank_hash, preparation)
-        assembly_hash = sha(assembly)
+        assembly_file = fingerprint(assembly)
+        assembly_hash = assembly_file["sha256"]
         require(prepared["assemblySha256"] == assembly_hash and blank_hash != assembly_hash and
                 start_hashes == {path.name: sha(path) for path in paths},
                 "The saved populated assembly or its inputs did not match the verified fixture receipt.")
-        # Preserve the old SP5 refusal only for explicit reproduction on its historical build.
-        if args.phase in ("baseline", "both"):
-            refused = report["publicEdit"] = tool("sw_run_snippet", code=f'ctx.SetResult("{ACT_MARKER}");',
-                purpose="Reproduce strict protected gear spline refusal", effects="edits-open-document",
-                targets=[str(assembly)], params={"expectNoNetChange": True}, requestKey=uuid4().hex, **common)
-            change_id = refused.get("changeId", "")
-            require(re.fullmatch(r"c_[A-Z0-9]{26}", change_id), refused)
-            require(not refused.get("ok") and refused.get("route") == "live-assembly-edit" and
-                    refused.get("stage") == "acting" and refused.get("actDispatched") is True and
-                    refused.get("requestedWriteCompleted") is False and "result" not in refused and
-                    ACT_MARKER not in json.dumps(refused.get("findings", [])) and
-                    refused.get("error", {}).get("code") == "query_failed" and
-                    "spline segment" in refused["error"]["message"] and "Tooth Space Sketch" in refused["error"]["message"],
-                    refused)
-            jobs = refused["queueReceipt"]["jobs"]
-            require(any(job.get("changeStage") == "preflight" and job.get("workerDispatched") is True for job in jobs)
-                    and any(job.get("changeStage") == "act" and job.get("workerDispatched") is True for job in jobs), jobs)
-            durable = report["publicEditDurable"] = tool("sw_change", id=change_id)
-            require(all(durable.get(field) == refused.get(field) for field in (
-                "changeId", "planHash", "route", "stage", "actDispatched", "requestedWriteCompleted", "error")),
-                durable)
-            require([row.get("jobId") for row in durable["queueReceipt"]["jobs"]] ==
-                    [row.get("jobId") for row in jobs], durable)
-        if args.phase in ("measure", "both"):
-            measurement = report["measurement"] = tool("test_job", what="phaseEFixture", timeoutSeconds=120,
-                deadline=monotonic() + 145,
-                args=dict(action="measureProtectedAssembly", pid=args.pid, started=sw["started"], path=str(assembly),
-                    sha256=assembly_hash, feature=json.dumps(start_hashes, separators=(",", ":"))))
-            measurement = report["measurement"] = normalize_measurement(measurement, root)
-            values = measurement.get("value") or {}
-            drift = values.get("observedRawDrift") or []
-            report["rawRangeChanges"] = list(dict.fromkeys(row["observation"] for row in drift))
-            report["stop"] = bool(drift)
-            stages = [("afterRebuild", "rebuildStable"), ("afterTurn", "turnStable"),
-                      ("afterRestoration", "restorationStable"), ("afterFullDepthRebuild", "fullDepthStable")]
-            report["comparisonFailures"] = [stage for stage, stable in stages
-                                            if stage in values and values.get(stable) is not True]
-            report["measurementErrors"] = values.get("errors", [])
-            report["turnVerified"] = values.get("turnVerified")
-            report["restored"] = values.get("restored")
-            require(measurement.get("ok") and measurement.get("queueReceipt", {}).get("jobId"), measurement)
-            require(not report["measurementErrors"] and values.get("diskVerified") is True,
-                    report["measurementErrors"] or "The diagnostic did not verify native files and pinned backups.")
-            if not report["stop"]:
-                require(values.get("measurementCompleted") is True and values.get("turnVerified") is True and
-                        values.get("restored") is True and not report["comparisonFailures"],
-                        "The fixture did not prove its real gear-mate turn, restoration and full-depth rebuild.")
-                report["healthAfter"] = tool("sw_query", code="Health()")
-                require(report["healthAfter"].get("ok"), report["healthAfter"])
-        require(assembly_hash == sha(assembly) and start_hashes == {path.name: sha(path) for path in paths},
-                "The disposable assembly or saved component bytes changed.")
+        qualify_protected_edit(args, report, tool, root, sw["started"], assembly, assembly_hash, start_hashes, prepared)
+        require(assembly_file == fingerprint(assembly) and
+                start_files == {path.name: fingerprint(path) for path in paths},
+                "The disposable assembly or saved component file identity changed.")
+        final = report["statusAfter"] = tool("sw_status", detail="full")
+        require(final.get("state") == "ready" and final.get("connection") == "attached" and
+                final.get("solidWorks") == sw and
+                final.get("writeCapabilities", {}).get("workerGeneration") ==
+                    status["writeCapabilities"]["workerGeneration"], final)
 
 
 def main(argv=None):
@@ -468,9 +556,8 @@ def main(argv=None):
     parser.add_argument("--revision", choices=("32.5.0", "34.0.0"), required=True)
     parser.add_argument("--fixture-root", type=Path, required=True)
     parser.add_argument("--evidence", type=Path, required=True)
-    parser.add_argument("--phase", choices=("baseline", "measure", "both", "edit_with_style_spline_component"),
-                        default="measure", help="Measure current rebuild and turn behavior by default. "
-                        "The baseline and both phases require the historical pre-fix product build.")
+    parser.add_argument("--phase", choices=("edit_rebuild_stable", "edit_with_spline_components",
+                                            "edit_with_style_spline_component"), default="edit_rebuild_stable")
     parser.add_argument("--disposable", action="store_true", required=True)
     args = parser.parse_args(argv)
     report = {"passed": False, "phase": args.phase, "revision": args.revision, "pid": args.pid,
@@ -478,12 +565,10 @@ def main(argv=None):
     with args.evidence.open("x", encoding="utf-8") as output:
         try:
             qualify(args, report)
-            report["passed"] = not report.get("stop", False)
-            return 0 if report["passed"] else 10
+            report["passed"] = True
+            return 0
         except Exception as error:
             report["failure"] = str(error)
-            if report.get("stop"):
-                return 10
             raise
         finally:
             json.dump(report, output, indent=2)

@@ -54,10 +54,6 @@ internal sealed record JobRunnerServices(
     public QueryCache? Queries { get; init; }
 
     internal SlotId Slot { get; init; } = SlotId.User;
-#if DEBUG
-    internal Func<InstanceSelection>? SavedPairSelection { get; init; }
-    internal int? SavedPairPinnedPid { get; init; }
-#endif
     internal string? AgentWriteGeneration { get; init; }
     internal string? WorkerGeneration { get; init; }
 
@@ -1313,48 +1309,6 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                 {
                     var native = OwnedStopNativeReadback.Run(services.DataRoot, new(instance.Pid, instance.Started), fixtureArgs);
                     return new Outcome(native, null, clock.ElapsedMilliseconds, 0, null);
-                }
-                if (action is (SeededAssemblyFixture.TurnAction or SeededAssemblyFixture.RebuildStudyAction) &&
-                    run.Deadlines.ComputeMs is < 120_000 or > SeededAssemblyFixture.MaxTurnComputeMs)
-                    return Outcome.Failed(new JobError(ErrorCode.InvalidArgument,
-                        "The seeded turn requires a bounded Debug diagnostic compute deadline."), clock.ElapsedMilliseconds);
-                var seeded = action is SeededAssemblyFixture.PrepareAction or SeededAssemblyFixture.PreparePopulatedAction or
-                    SeededAssemblyFixture.PrepareSplineEditAction or SeededAssemblyFixture.VerifySplineEditAction or
-                    SeededAssemblyFixture.CloseAction or SeededAssemblyFixture.ObserveFrameAction or SeededAssemblyFixture.TurnAction or SeededAssemblyFixture.RebuildStudyAction;
-                if (seeded || action is SavedGearPairFixture.PrepareAction or SavedGearPairFixture.CloseAction)
-                {
-                    var app = (ISldWorks)instance.App;
-                    var authority = seeded ? SeededAssemblyFixture.RequireAuthority(app, fixtureInstance, fixtureArgs) : null;
-                    var generation = authority?.Generation ?? SavedGearPairFixture.RequireGeneration(app, fixtureInstance, fixtureArgs);
-                    try
-                    {
-                        var exact = new InstanceRef(generation.Pid, generation.Started);
-                        bool Pinned() => services.SavedPairPinnedPid == generation.Pid &&
-                            services.SavedPairSelection?.Invoke() is { } selection &&
-                            selection.AllowedOnly is { Count: 1 } allowed && allowed.Contains(exact) &&
-                            selection.Admits(generation.Pid, generation.Started);
-                        if (instance.Pid != generation.Pid || instance.Started != generation.Started || !Pinned())
-                            return Outcome.Failed(new JobError(ErrorCode.InvalidArgument,
-                                "The fixture requires --sw-pid and a singleton --test-allow for the same exact generation."),
-                                clock.ElapsedMilliseconds);
-                        var label = seeded ? "Disposable seeded assembly and declared inputs" : "Disposable historical gear pair";
-                        var evidence = LiveStepInputHold.Run(app, instance.Pid, label, run,
-                            TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs) - clock.Elapsed, services.Send, _ => { },
-                            hold =>
-                            {
-                                bool Holding() => Pinned() && hold.IsHolding && !services.ReleaseInput.IsCancellationRequested;
-                                return authority is not null ? SeededAssemblyFixture.Run(app, authority, action, Holding,
-                                        () => TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs) - clock.Elapsed, cancel) :
-                                    SavedGearPairFixture.Run(app, fixtureInstance, fixtureArgs, Holding, cancel);
-                            },
-                            services.ReleaseInput, cancel);
-                        return new Outcome(evidence, null, clock.ElapsedMilliseconds, 0, null);
-                    }
-                    finally
-                    {
-                        if (authority is not null && action == SeededAssemblyFixture.CloseAction)
-                            SeededAssemblyFixture.Release(authority);
-                    }
                 }
                 if (fixtureAction.GetString() is ReleasedBevelFixture.EditAction or ReleasedBevelFixture.ObserveAction)
                 {

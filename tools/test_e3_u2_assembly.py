@@ -142,8 +142,8 @@ class StyleRefusalTests(unittest.TestCase):
 class AssemblyRunnerPhaseTests(unittest.TestCase):
     def test_current_measurement_is_default_and_explicit_modes_remain_available(self):
         main = RUNNER["main"]
-        for supplied, expected in (([], "measure"), (["--phase", "baseline"], "baseline"),
-                                   (["--phase", "both"], "both"),
+        for supplied, expected in (([], "edit_rebuild_stable"),
+                                   (["--phase", "edit_with_spline_components"], "edit_with_spline_components"),
                                    (["--phase", "edit_with_style_spline_component"], "edit_with_style_spline_component")):
             with self.subTest(phase=expected), TemporaryDirectory() as folder:
                 evidence = Path(folder) / "evidence.json"

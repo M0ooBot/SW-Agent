@@ -446,16 +446,6 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
         return _result;
     }
 
-#if DEBUG
-    private void TraceFixtureCreation(string stage)
-    {
-        if (_plan.Route == AgentWritePlan.CreateAssembly &&
-            _plan.Request.Purpose.StartsWith("U2 assembly ", StringComparison.Ordinal) &&
-            Path.GetFileName(data.Root).StartsWith("SwAgentData-e3saveset", StringComparison.Ordinal))
-            checkpointPhase?.Invoke("U2 assembly fixture: " + stage);
-    }
-#endif
-
     internal JsonNode? ExecuteInMemoryEdit(Runtime runtime, ModelDoc2 model, ScriptParams parameters,
         UiDocumentScope ui, UiDocument target, bool requireCreatedPart = false)
     {
