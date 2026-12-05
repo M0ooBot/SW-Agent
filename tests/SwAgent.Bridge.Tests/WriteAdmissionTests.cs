@@ -1392,6 +1392,13 @@ public sealed class WriteAdmissionTests
         Assert.Equal(600_000, Allowance(foreign, "preflight", "setup"));
         Assert.False(foreign["actDispatched"]!.GetValue<bool>());
 
+        var unmeasured = await Create(owner, measured: false);
+        var unknownCleanup = await Submit(owner, "sw_cleanup_change",
+            new { changeId = unmeasured.ChangeId, artifactRefs = new[] { unmeasured.ArtifactRef } });
+        Assert.True(unknownCleanup["actDispatched"]!.GetValue<bool>());
+        Assert.Equal(600_000, Allowance(unknownCleanup, "preflight", "inspectMember", unmeasured.ArtifactRef));
+        Assert.Equal(600_000, Allowance(unknownCleanup, "act", "backup", unmeasured.ArtifactRef));
+
         var generation = bridge.Host.Supervisor.Snapshot().WorkerGeneration;
         var third = await Create(owner);
         var closedBeforeWorkerLoss = await Create(owner);
@@ -1453,9 +1460,12 @@ public sealed class WriteAdmissionTests
         Assert.Equal(600_000, Allowance(staleSave, "preflight", "setup"));
         Assert.False(staleSave["actDispatched"]!.GetValue<bool>());
 
-        async Task<AgentDocumentArtifact> Create(BridgeUnderTest.Client client)
+        async Task<AgentDocumentArtifact> Create(BridgeUnderTest.Client client, bool measured = true)
         {
-            var created = await Submit(client, "sw_run_snippet", AgentCreate("ctx.SetResult(1);"));
+            var request = JsonSerializer.SerializeToNode(AgentCreate("ctx.SetResult(1);"))!.AsObject();
+            if (!measured)
+                request["params"] = new JsonObject { ["simulateUnmeasuredCapture"] = true };
+            var created = await Submit(client, "sw_run_snippet", request);
             Assert.Equal("success", created["outcome"]!.GetValue<string>());
             return Assert.Single(created["artifacts"]!.AsArray())!.Deserialize<AgentDocumentArtifact>(JsonSerializerOptions.Web)!;
         }
