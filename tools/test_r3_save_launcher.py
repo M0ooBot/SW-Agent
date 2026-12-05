@@ -61,8 +61,7 @@ try {
         compile(control, "<controller fixture>", "exec")
         self.assertIn("elseif(Get-Process SLDWORKS -ErrorAction SilentlyContinue)", launch)
         self.assertIn("if($external){Complete-R3Coexistence}", launch)
-        self.assertLess(launch.index("$proof.cadSlotEmptyBefore=$null"),
-                        launch.index("Initialize-R3IsolationProbe"))
+        self.assertIn("if($external -or $CaptureStartupModal){Initialize-R3IsolationProbe}", launch)
         self.assertLess(launch.index("$proof.cadSlotEmptyBefore=$first.Count -eq 0"),
                         launch.index("Assert-R3IdentitySet @($external) $first"))
         self.assertLess(launch.index("$privateExpected=[pscustomobject]"),
@@ -70,9 +69,11 @@ try {
         self.assertLess(launch.index("Wait-R3PrivateDesktop"),
                         launch.index("$control=OwnedStart"))
         self.assertIn("Assert-R3IdentitySet @($external,$privateExpected) $current", launch)
-        self.assertIn("if($external -and !$privateValidation -and $startupModalSample.ElapsedMilliseconds", launch)
+        self.assertIn("if(($external -or $CaptureStartupModal) -and !$privateValidation -and $startupModalSample.ElapsedMilliseconds", launch)
         self.assertIn("Read-R3StartupModalEvidence $cad $privateExpected $desktop $before", launch)
         self.assertIn("cad-startup-modals.jsonl", launch)
+        self.assertIn("[switch]$CaptureStartupModal", launch)
+        self.assertIn("cad-startup-modal-$($modal.hwnd).bmp", launch)
         self.assertIn('if not external:\n                initial = tool("sw_query"', control)
         self.assertLess(control.index('authorized["privateJobVerified"]'),
                         control.rindex('initial = tool("sw_query"'))

@@ -112,7 +112,7 @@ def use_visible_control_start(launcher, *, visible_condition=None):
 
 
 def use_pinned_external_cad(launcher, controller):
-    launcher = replace_once(launcher, "[switch]$ProbeOnly\n)", "[switch]$ProbeOnly, [string]$Foreign32Generation\n)")
+    launcher = replace_once(launcher, "[switch]$ProbeOnly\n)", "[switch]$ProbeOnly, [string]$Foreign32Generation, [switch]$CaptureStartupModal\n)")
     launcher = replace_once(launcher,
         "if(Get-Process SLDWORKS -ErrorAction SilentlyContinue){throw 'A fresh sole CAD slot is required'}",
         r"""$external=$null
@@ -125,14 +125,16 @@ if($PSBoundParameters.ContainsKey('Foreign32Generation')){
     throw 'A fresh sole CAD slot is required'
 }""")
     launcher = replace_once(launcher, "$Seed=$null", r"""$Seed=$null
-if($PSBoundParameters.ContainsKey('Foreign32Generation')){
+if($CaptureStartupModal -or $PSBoundParameters.ContainsKey('Foreign32Generation')){
     . (Join-Path $CandidateRoot 'tools\r3-save-coexistence.ps1')
+}
+if($PSBoundParameters.ContainsKey('Foreign32Generation')){
     $external=New-R3ExternalPin $Revision $Foreign32Generation ([Diagnostics.Process]::GetCurrentProcess().SessionId)
 }""")
     launcher = replace_once(launcher, "try {\n    $env:USERPROFILE", r"""try {
+    if($external -or $CaptureStartupModal){Initialize-R3IsolationProbe}
     if($external){
         $proof.cadSlotEmptyBefore=$null
-        Initialize-R3IsolationProbe
         if($before -cne 'Default'){throw 'SP0 coexistence requires the Default input desktop.'}
         $first=@(Read-R3CadSet $external)
         $proof.cadSlotEmptyBefore=$first.Count -eq 0
@@ -151,8 +153,11 @@ if($PSBoundParameters.ContainsKey('Foreign32Generation')){
     }""")
     launcher = replace_once(launcher, "    $manifest | ConvertTo-Json -Depth 4 | Set-Content", r"""    if($external){
         $manifest.externalCad=$external
-        $privateExpected=[pscustomobject]@{Pid=$cad.pid;Ticks=$cad.ticks;Image=$target;Version='34.0.0.5070'
-            Session=$external.Session;Desktop=$desktop.Name}
+    }
+    if($external -or $CaptureStartupModal){
+        $expectedVersion=([Version]$targets[$Revision][1]).ToString()
+        $privateExpected=[pscustomobject]@{Pid=$cad.pid;Ticks=$cad.ticks;Image=$target;Version=$expectedVersion
+            Session=[Diagnostics.Process]::GetCurrentProcess().SessionId;Desktop=$desktop.Name}
     }
     $manifest | ConvertTo-Json -Depth 4 | Set-Content""")
     launcher = replace_once(launcher, "    $control=OwnedStart", r"""    if($external){
@@ -175,10 +180,19 @@ if($PSBoundParameters.ContainsKey('Foreign32Generation')){
             } elseif($other){""")
     launcher = replace_once(launcher, "    $lastCadWindows=''", """    $lastCadWindows=''
     $lastStartupModals=''
-    $startupModalSample=[Diagnostics.Stopwatch]::StartNew()""")
-    launcher = replace_once(launcher, "        $snapshot=$desktop.Windows()", r"""        if($external -and !$privateValidation -and $startupModalSample.ElapsedMilliseconds -ge 1000){
+    $startupModalSample=[Diagnostics.Stopwatch]::StartNew()
+    $capturedWindows=$null
+    if($CaptureStartupModal){$capturedWindows=[Collections.Generic.HashSet[long]]::new()}""")
+    launcher = replace_once(launcher, "        $snapshot=$desktop.Windows()", r"""        if(($external -or $CaptureStartupModal) -and !$privateValidation -and $startupModalSample.ElapsedMilliseconds -ge 1000){
             $startupModalSample.Restart()
-            $modals=@(Read-R3StartupModalEvidence $cad $privateExpected $desktop $before)
+            $modals=@(Read-R3StartupModalEvidence $cad $privateExpected $desktop $before $capturedWindows)
+            foreach($modal in $modals){
+                if($modal.bitmap){
+                    $bitmapName="cad-startup-modal-$($modal.hwnd).bmp"
+                    [IO.File]::WriteAllBytes((Join-Path $archive $bitmapName),$modal.bitmap)
+                }
+                $modal.Remove('bitmap')
+            }
             $modalState=ConvertTo-Json -InputObject $modals -Depth 5 -Compress
             if($modals.Count -gt 0 -and $modalState -cne $lastStartupModals){
                 [ordered]@{observedUtc=[DateTimeOffset]::UtcNow.ToString('O');pid=$cad.pid;startedTicks=$cad.ticks;

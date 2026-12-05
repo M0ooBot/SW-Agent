@@ -1,7 +1,8 @@
 param(
     [Parameter(Mandatory)][string]$BinaryPath,
     [Parameter(Mandatory)][string]$Launcher,
-    [string]$Helper=(Join-Path $PSScriptRoot 'r3-save-coexistence.ps1')
+    [string]$Helper=(Join-Path $PSScriptRoot 'r3-save-coexistence.ps1'),
+    [string]$FixtureBitmap
 )
 $ErrorActionPreference='Stop'
 . $Helper
@@ -85,12 +86,21 @@ try {
     } catch {
         if ($_.Exception.Message -notlike 'Cannot attest*desktop evidence unexpected*') { throw }
     }
+    $images=[Collections.Generic.HashSet[long]]::new()
     $modalClock=[Diagnostics.Stopwatch]::StartNew()
     do {
-        $modal=@(Read-R3StartupModalEvidence $child $private $desktop $before)
+        $modal=@(Read-R3StartupModalEvidence $child $private $desktop $before $images)
         if ($modal) { break }
         Start-Sleep -Milliseconds 100
     } while ($modalClock.ElapsedMilliseconds -lt 5000)
+    $imageData=$modal[0].bitmap
+    if (!$imageData -or $imageData.Length -le 54 -or $imageData[0] -ne 66 -or $imageData[1] -ne 77) {
+        throw 'Failed to render the precise private fixture modal.'
+    }
+    $pixels=($imageData | Select-Object -Skip 54 | Sort-Object -Unique)
+    if ($pixels.Count -lt 4) { throw 'The private modal bitmap did not contain rendered pixels.' }
+    if ($FixtureBitmap) { [IO.File]::WriteAllBytes($FixtureBitmap,$imageData) }
+    $modal[0].Remove('bitmap')
     $archivedModal=ConvertTo-Json -InputObject $modal -Depth 6 -Compress | ConvertFrom-Json
     $controls=@($archivedModal | ForEach-Object { $_.controls })
     if (!($controls | Where-Object { $_.ClassName -ceq 'Static' -and $_.Text -ceq 'R3 disposable modal body' }) -or

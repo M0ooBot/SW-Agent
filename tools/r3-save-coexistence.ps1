@@ -11,6 +11,8 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.IO;
+using System.Threading;
 using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
@@ -102,6 +104,118 @@ public static class R3IsolationProbe {
             IsWindowVisible(modal) ? controls.ToArray() : null;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Rect { public int Left, Top, Right, Bottom; }
+
+    [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr window, out Rect bounds);
+    [DllImport("user32.dll")] private static extern bool PrintWindow(IntPtr window, IntPtr dc, uint flags);
+    [DllImport("user32.dll")] private static extern bool SetThreadDesktop(IntPtr desktop);
+    [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BitmapInfo {
+        public uint Size;
+        public int Width, Height;
+        public ushort Planes, BitCount;
+        public uint Compression, SizeImage;
+        public int XPelsPerMeter, YPelsPerMeter;
+        public uint ClrUsed, ClrImportant;
+    }
+    [DllImport("gdi32.dll")] private static extern IntPtr CreateCompatibleDC(IntPtr dc);
+    [DllImport("gdi32.dll")] private static extern IntPtr CreateDIBSection(IntPtr dc, ref BitmapInfo info,
+        uint usage, out IntPtr pixels, IntPtr section, uint offset);
+    [DllImport("gdi32.dll")] private static extern IntPtr SelectObject(IntPtr dc, IntPtr obj);
+    [DllImport("gdi32.dll")] private static extern bool DeleteDC(IntPtr dc);
+    [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr obj);
+
+    private static bool ExactModal(IntPtr modal, IntPtr owner, uint pid, IntPtr desktop) {
+        uint modalPid, ownerPid;
+        uint modalThread=GetWindowThreadProcessId(modal,out modalPid);
+        uint ownerThread=GetWindowThreadProcessId(owner,out ownerPid);
+        var name=new StringBuilder(64);
+        return modalThread!=0 && ownerThread!=0 && modalPid==pid && ownerPid==pid &&
+            GetAncestor(modal,2)==modal && GetWindow(modal,4)==owner && IsWindowVisible(modal) &&
+            GetClassName(modal,name,name.Capacity)>0 && name.ToString()=="#32770" &&
+            FoundOnDesktop(modal,owner,desktop);
+    }
+
+    private static bool FoundOnDesktop(IntPtr modal, IntPtr owner, IntPtr desktop) {
+        bool foundModal=false, foundOwner=false;
+        return EnumDesktopWindows(desktop,(window,state) => {
+            if (window==modal) foundModal=true;
+            if (window==owner) foundOwner=true;
+            return true;
+        },IntPtr.Zero) && foundModal && foundOwner;
+    }
+
+    private static byte[] RenderModal(IntPtr modal, IntPtr owner, uint pid, string desktop) {
+        var original=GetThreadDesktop(GetCurrentThreadId());
+        var target=OpenDesktop(desktop,0,false,0x0041); // Read and enumerate only.
+        if (target==IntPtr.Zero) return null;
+        try {
+            if (!SetThreadDesktop(target) || !ExactModal(modal,owner,pid,target)) return null;
+            Rect bounds;
+            if (!GetWindowRect(modal,out bounds)) return null;
+            int width=bounds.Right-bounds.Left, height=bounds.Bottom-bounds.Top;
+            if (width<=0 || width>2048 || height<=0 || height>1600) return null;
+            return RenderBitmap(modal,owner,pid,target,width,height);
+        } finally {
+            SetThreadDesktop(original);
+            CloseDesktop(target);
+        }
+    }
+
+    private static byte[] RenderBitmap(IntPtr modal, IntPtr owner, uint pid, IntPtr desktop, int width, int height) {
+        var dc=CreateCompatibleDC(IntPtr.Zero);
+        if (dc==IntPtr.Zero) return null;
+        int rowBytes=(width*3+3)&~3;
+        var info=new BitmapInfo { Size=40, Width=width, Height=height, Planes=1, BitCount=24,
+            SizeImage=(uint)(rowBytes*height) };
+        IntPtr pixels;
+        var bitmap=CreateDIBSection(dc,ref info,0,out pixels,IntPtr.Zero,0);
+        try {
+            if (bitmap==IntPtr.Zero || pixels==IntPtr.Zero) return null;
+            var original=SelectObject(dc,bitmap);
+            if (original==IntPtr.Zero) return null;
+            try {
+                if (!ExactModal(modal,owner,pid,desktop) || !PrintWindow(modal,dc,0) ||
+                    !ExactModal(modal,owner,pid,desktop)) return null;
+                const int pixelOffset=54;
+                var result=new byte[pixelOffset+(int)info.SizeImage];
+                using (var writer=new BinaryWriter(new MemoryStream(result))) {
+                    writer.Write((ushort)0x4d42); // BMP file signature.
+                    writer.Write(result.Length);
+                    writer.Write(0);
+                    writer.Write(pixelOffset);
+                    writer.Write(info.Size);
+                    writer.Write(width);
+                    writer.Write(height);
+                    writer.Write(info.Planes);
+                    writer.Write(info.BitCount);
+                    writer.Write(info.Compression);
+                    writer.Write(info.SizeImage);
+                }
+                Marshal.Copy(pixels,result,pixelOffset,(int)info.SizeImage);
+                return result;
+            } finally { SelectObject(dc,original); }
+        } finally {
+            if (bitmap!=IntPtr.Zero) DeleteObject(bitmap);
+            DeleteDC(dc);
+        }
+    }
+
+    public static byte[] CaptureModal(IntPtr modal, IntPtr owner, uint pid, string desktop) {
+        byte[] image=null;
+        // PrintWindow is synchronous and the recipient can stall. Only this background
+        // thread owns the graphics resources. Late answers are never archived.
+        var capture=new Thread(() => {
+            try { image=RenderModal(modal,owner,pid,desktop); }
+            catch (Exception) { } // Best effort. Keep the independently captured modal metadata.
+        }) { IsBackground=true };
+        capture.Start();
+        return capture.Join(600) ? image : null;
+    }
+
     public static bool InJob(int pid, SafeHandle job) {
         // PROCESS_QUERY_LIMITED_INFORMATION only, including for the foreign process.
         using(var process=OpenProcess(0x1000,false,pid)) {
@@ -179,9 +293,11 @@ try {
 }
 ConvertTo-Json -InputObject `$result -Depth 5 | Set-Content -LiteralPath '$outputLiteral' -Encoding UTF8
 "@
-    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($probeCode))
-    $observer = OwnedStart $shell ('"'+$shell+'" -NoProfile -NonInteractive -EncodedCommand '+$encoded)
+    $probePath=[IO.Path]::ChangeExtension($outputPath,'.ps1')
+    $observer=$null
     try {
+        Set-Content -LiteralPath $probePath -Value $probeCode -Encoding utf8BOM
+        $observer=OwnedStart $shell ('"'+$shell+'" -NoProfile -NonInteractive -File "'+$probePath+'"')
         if (!$observer.process.WaitForExit($TimeoutMilliseconds)) {
             throw 'The job-owned private desktop observer timed out.'
         }
@@ -196,7 +312,8 @@ ConvertTo-Json -InputObject `$result -Depth 5 | Set-Content -LiteralPath '$outpu
         }
         $rows
     } finally {
-        $observer.process.Dispose()
+        if ($observer) { $observer.process.Dispose() }
+        Remove-Item -LiteralPath $probePath -ErrorAction SilentlyContinue
         if (Test-Path -LiteralPath $outputPath) { Remove-Item -LiteralPath $outputPath }
     }
 }
@@ -292,7 +409,7 @@ function Read-R3StartupCohort($External, $PrivateExpected, $PrivateObservation) 
     }
 }
 
-function Read-R3StartupModalEvidence($Cad, $PrivateExpected, $Desktop, [string]$InputBefore) {
+function Read-R3StartupModalEvidence($Cad, $PrivateExpected, $Desktop, [string]$InputBefore, [Collections.Generic.HashSet[long]]$CaptureAttempted) {
     if ($Cad.process.HasExited -or [SwAgent.Win32.Windows.PrivateDesktop]::InputName() -cne $InputBefore -or
         $Desktop.Name -ceq $InputBefore -or $Desktop.Name -cne $PrivateExpected.Desktop -or
         !(Test-R3JobMember $PrivateExpected.Pid)) { return }
@@ -308,10 +425,15 @@ function Read-R3StartupModalEvidence($Cad, $PrivateExpected, $Desktop, [string]$
     $evidence = @(foreach ($modal in $modals) {
         $controls = [R3IsolationProbe]::ImmediateModalControls($modal.Hwnd,$modal.Owner,[uint32]$PrivateExpected.Pid)
         if ($null -ne $controls) {
-            [ordered]@{hwnd=$modal.Hwnd.ToInt64();owner=$modal.Owner.ToInt64();controls=$controls}
+            $bitmap=$null
+            if ($null -ne $CaptureAttempted -and $CaptureAttempted.Count -lt 2 -and $CaptureAttempted.Add($modal.Hwnd.ToInt64())) {
+                $bitmap=[R3IsolationProbe]::CaptureModal($modal.Hwnd,$modal.Owner,[uint32]$PrivateExpected.Pid,$Desktop.Name)
+            }
+            [ordered]@{hwnd=$modal.Hwnd.ToInt64();owner=$modal.Owner.ToInt64();controls=$controls;bitmap=$bitmap}
         }
     })
-    if (!$Cad.process.HasExited -and [SwAgent.Win32.Windows.PrivateDesktop]::InputName() -ceq $InputBefore -and
+    if (!$Cad.process.HasExited -and (Test-R3JobMember $PrivateExpected.Pid) -and
+        [SwAgent.Win32.Windows.PrivateDesktop]::InputName() -ceq $InputBefore -and
         [object]::Equals($identity,[SwAgent.Win32.Processes.ProcessScan]::Read($PrivateExpected.Pid))) {
         $evidence
     }
