@@ -641,3 +641,40 @@ slot and input on `Default`.
 | `operator-status.json` | `ccd32b8cff8599cc1dcdb446c8e0fe4d8d4b1a7cc474085378404d4cddea4bca` |
 | `teardown-processes.json` | `3d63aabd3c4a5a24511bb5f1f5f72a1e1ef6117cea25bbb4ef8b6e7b3a25a0b5` |
 | Interrupted change ledger in the private data root | `6bc6930cf3fc19b4936cf727a3857a475ed5d6736996831c76a6851849a36bfa` |
+
+## F3 notification and tray Force stop during cleanup on SOLIDWORKS 2024 SP5
+
+Both Force controls passed on 32.5.0 and `418dde6`. The notification
+path invoked **Stop now** and then **Force stop** from the WPF hold
+notification. The tray path invoked its **Force stop** menu item
+directly. Both used the WPF confirmation that warns of losing the
+worker's ownership records and tells the operator to check SolidWorks.
+
+| Control | Run under `C:\SwAgentBuild` | Change | Initial control to receipt (s) | Input held at termination | Receipt disposition |
+| --- | --- | --- | ---: | --- | --- |
+| WPF notification | `u31904c227` | `c_01M93633E90M8669BVTCRNFCH5` | 0.443 | No | `open-state-unconfirmed` |
+| Tray Force | `u3be98f334` | `c_01M9367PS6W4JB1J3MMW91274R` | 0.445 | Yes | `left-open` |
+
+Both direct and owner receipts reported `partial` at close guard
+sequence 8 and agreed with their terminal ledgers. Each act inventory
+accounted for both original 14-tooth shifted spur parts. Both
+receipts reported ownership proof lost and assigned the parts to
+the user. With input held at termination, the direct tray case also
+confirmed that the untitled parts were left open.
+
+Both replacement workers attached to the original CAD process
+generation, observed the two surviving dirty, untitled parts with
+matching feature counts and bounds, and refused cleanup under the old
+ownership references before dispatching an act. Each driver and
+keeper exited 0 and scoped teardown showed an empty CAD slot and
+input on `Default`.
+
+The operator records are in `run-1904c227` and `run-be98f334` under
+`C:\SwAgentBuild\spec10-keeper-operator-418dde6-0d028000`.
+
+| Record | Notification SHA-256 | Tray SHA-256 |
+| --- | --- | --- |
+| `owned-stop-verdict.json` | `b3a0225deb190e1fd0fe4504e1d4811259c259147ed06cc4ece1d3dd5da100ab` | `86aab994d037ac383d28b82032e616748c9885657a81b6110647fb61af912b5a` |
+| `operator-status.json` | `010353c60bb9b0a2f201d026a909e0c2615f443cccaeaf96050e92c184be33a6` | `a576fce9b47de4f002b4b7035457cf8a3eef539f089d228a246b1cd5e2834130` |
+| `teardown-processes.json` | `3d63aabd3c4a5a24511bb5f1f5f72a1e1ef6117cea25bbb4ef8b6e7b3a25a0b5` | `3d63aabd3c4a5a24511bb5f1f5f72a1e1ef6117cea25bbb4ef8b6e7b3a25a0b5` |
+| Interrupted change ledger in private data root | `855278655a975fcaa9b3159a60953a9c4b7e7f6a15e5cd75cc5eb0c583aa80f3` | `8f4ff46cc82c22e7e3b41b26de0ff7acb121e5ed822e5df3ece1791eae594854` |
