@@ -119,6 +119,28 @@ def test_save_set_receipt_rejects_mismatched_digests_and_unexpected_native_outpu
 
 
 
+def test_native_output_metadata_rejects_directory_and_leaf_redirection(tmp_path):
+    import stat
+    from types import SimpleNamespace
+
+    import pytest
+
+    metadata = run_path(str(Path(__file__).with_name("e3-gear-spline-save-set.py")))["direct_native_metadata"]
+    direct_dir = tmp_path / "real"
+    direct_dir.mkdir()
+    direct_leaf = direct_dir / "native.sldprt"
+    direct_leaf.touch()
+    assert metadata(direct_dir, stat.S_ISDIR) is not None
+    assert metadata(direct_leaf, stat.S_ISREG) is not None
+    assert metadata(direct_dir / "absent.sldprt", stat.S_ISREG) is None
+    for mode, kind in ((stat.S_IFDIR, stat.S_ISDIR), (stat.S_IFREG, stat.S_ISREG)):
+        for attributes, entry_mode in ((stat.FILE_ATTRIBUTE_REPARSE_POINT, mode), (0, stat.S_IFLNK)):
+            observed = SimpleNamespace(st_mode=entry_mode, st_file_attributes=attributes)
+            redirect = SimpleNamespace(lstat=lambda: observed)
+            with pytest.raises(RuntimeError, match="redirected"):
+                metadata(redirect, kind)
+
+
 def test_symmetric_body_requires_reopened_native_boolean_proof():
     proves = run_path(str(Path(__file__).with_name("e3-gear-spline-save-set.py")))["reopened_boolean_proof"]
     stages = ("storedMinusCurrent", "currentMinusStored", "storedIntersectCurrent")

@@ -17,6 +17,7 @@ from pathlib import Path
 import re
 from runpy import run_path
 from secrets import token_hex
+from stat import FILE_ATTRIBUTE_REPARSE_POINT, S_ISDIR, S_ISREG
 from subprocess import run
 import sys
 from time import monotonic, sleep
@@ -226,14 +227,27 @@ def compare_noncopy(value, expected_ref):
             "extraCurves": [after_ranges[key] for key in sorted(extra)], "endpointChanges": changed}
 
 
+def direct_native_metadata(path, kind):
+    try:
+        metadata = path.lstat()
+    except FileNotFoundError:
+        return None
+    require(not getattr(metadata, "st_file_attributes", 0) & FILE_ATTRIBUTE_REPARSE_POINT and
+            kind(metadata.st_mode), f"The native output path is redirected or has the wrong type: {path}")
+    return metadata
+
+
 def assert_save_set_files(outcome, refs, paths, saved_count):
+    require(direct_native_metadata(paths[0].parent, S_ISDIR) is not None,
+            "The exact native output directory is missing.")
     rows = outcome["files"]
     require([row["previousDocumentRef"] for row in rows] == refs and
             [row["destination"].casefold() for row in rows] == [str(path).casefold() for path in paths],
             "The receipt did not account for every ordered fixture member.")
     for index, (row, path) in enumerate(zip(rows, paths, strict=True)):
         saved = index < saved_count
-        require(row["status"] == ("saved" if saved else "not-saved") and path.is_file() == saved,
+        metadata = direct_native_metadata(path, S_ISREG)
+        require(row["status"] == ("saved" if saved else "not-saved") and (metadata is not None) == saved,
                 f"The receipt and output disagree for {path}.")
         if not saved:
             require(row.get("verified") is not True and row.get("nativeSha256") is None and row.get("nativeFile") is None,
@@ -243,7 +257,7 @@ def assert_save_set_files(outcome, refs, paths, saved_count):
             require(row.get("verified") is True and
                     re.fullmatch(r"[a-fA-F0-9]{64}", row["nativeSha256"]) and
                     row["nativeSha256"].casefold() == native["sha256"].casefold() and
-                    native["length"] == path.stat().st_size > 0 and
+                    native["length"] == metadata.st_size > 0 and
                     set(native["identity"]) == {"volume", "low", "high"} and
                     all(type(value) is int and value >= 0 for value in native["identity"].values()) and
                     row["document"]["documentRef"] == refs[index] and
