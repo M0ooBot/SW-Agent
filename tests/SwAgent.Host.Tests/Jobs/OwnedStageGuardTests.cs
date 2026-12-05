@@ -90,7 +90,7 @@ public sealed class OwnedStageGuardTests : IDisposable
 
         int? allowanceAtMarker = null;
         string? stageAtMarker = null;
-        var timing = new StageTiming(started: (_, stage) =>
+        var timing = new StageTiming(started: (sequence, stage) =>
         {
             stageAtMarker = stage;
             allowanceAtMarker = CleanupTimingJournal.Read(_root.FullName, job, out _)?["guardStages"]?[0]?["allowanceMs"]?.GetValue<int>();
