@@ -364,3 +364,43 @@ stopped before the save-set preflight and contributed zero calibration stages.
 | `spec10-r3-native-calibration-86d3b84\e3savesete3a9c717b23d48` | `save-proofs/summary.json` | `9ca1886e4cd67d8f378cb98b415d181b48558dc520f2be44625fdacf30de0d60` |
 | `spec10-r3-native-calibration-86d3b84-visible\e3savesetf25c4b3e84a94f` | `isolation.json` | `7cf480b0be77b657982d168fb15b7fbb45be70745f3e4b6251c79ac1b26e8001` |
 | `spec10-r3-native-calibration-86d3b84-visible\e3saveset66108146290842` | `isolation.json` | `5400de70e0be2f985bf81799eec3f2bc0613f45fefeaf3fd9e5927bca34f85ad` |
+
+### SP0 post-R1 bevel measurement
+
+The 20/35-tooth set on SOLIDWORKS 2026 SP0 (34.0.0) verified on Windows Debug
+build `53f9343950c0aad3db8b82a7222b02dfef1d14e0` under the 600 s per-stage
+measurement override. The build manifest SHA-256 is
+`2c3e7cdbf3c5ad6aaea5b12a5245003d5f654ce558cbf5a64aade73569b40d23`.
+Save-set pricing, guards and the native save path matched the SP5 build.
+Both member saves in `c_01M9239NZ3M86T1SDQBBA4J54S` verified their exact
+live document references and recorded four rebased curves per checkpoint
+and reopened copy. The owner readback agreed with the direct receipt apart
+from queue metadata. The run finished with two healthy saved documents and
+retired its private SOLIDWORKS generation. The input desktop stayed `Default`.
+
+| Phase | Worker (s) | Bridge execution (s) | Guard wall sum (s) | Guard active sum (s) |
+| --- | ---: | ---: | ---: | ---: |
+| Preflight | 18.044 | 18.096 | 18.094 | 18.100 |
+| Act | 293.868 | 293.874 | 293.873 | 293.869 |
+
+The ledger recorded 316.074 s from queued to done, including tray review.
+The independent replay matched all 38 stage rows to their exact phase jobs
+and the two final capture witnesses.
+
+| Guard scope | Capture cost (s) | Longest stage | Raw wall (s) | Active compute (s) | Floor for scope |
+| --- | ---: | --- | ---: | ---: | ---: |
+| Bevel 20 | 9.620 | Act capture | 61.691 | 61.691 | 10× |
+| Bevel 35 | 7.870 | Act capture | 58.687 | 58.686 | 12× |
+| Job-wide | 17.490 | Workspace setup | 9.525 | 9.525 | 1× |
+
+The diagnostic parent prepass took 140.130 s across both members' capture
+and validation. The job-wide `prepass` guard used 0.0056 s active.
+`restoreAndVerifyArchive` took 0.051 s active, with the workspace checks
+before and after restoration using 2.891 s and 2.935 s active.
+
+The 35-tooth capture determines the 12× floor for SP0 because its
+originating capture cost was lower. Its 124.438 s allowance at 12× leaves
+3.533 s of headroom before half the allowance. Across the two measured
+bevel pairs, the minimum is 13×, with at least 7.468 s on SP0 and 8.397 s
+on SP5 before half the calculated allowances. Both samples fit the
+600 s per-stage ceiling with the required headroom.
