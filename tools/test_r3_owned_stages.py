@@ -69,6 +69,14 @@ class OwnedStageTests(unittest.TestCase):
             self.assertEqual(archive(root, evidence, "c_fixture", [str(native_path)], ["doc:1"]), [receipt])
             with self.assertRaisesRegex(ValueError, "approved native member"):
                 archive(root, evidence, "c_fixture", [str(native_path)], ["doc:2"])
+            (evidence / "owned-checkpoint-1.json").unlink()
+            raw = json.dumps({"artifactRef": "artifact:1", **receipt})
+            (checkpoint / "checkpoint.json").write_text(raw)
+            with self.assertRaisesRegex(ValueError, "exact originating artifact"):
+                archive(root, evidence, "c_fixture", [str(native_path)], ["doc:1"], artifact_refs=["artifact:2"])
+            self.assertEqual(archive(root, evidence, "c_fixture", [str(native_path)], ["doc:1"],
+                                     artifact_refs=["artifact:1"]), [receipt])
+            self.assertEqual((evidence / "owned-checkpoint-1.json").read_text(), raw)
 
     def test_successful_save_set_requires_each_workspace_repeat(self):
         costs = {"preflight": {"target:1": 10_000, "target:2": 10_000},

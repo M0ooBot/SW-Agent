@@ -154,7 +154,7 @@ def qualify_heavy_cleanup(args, driver, client, app, pq, live_state, fixture_fol
     verify_closed_group(direct, replay, ledger, artifacts)
     archived = timing["archive_checkpoint_receipts"](
         root, args.evidence, change, [row["copyPath"] for row in direct["checkpoints"]],
-        [row["document"]["documentRef"] for row in artifacts])
+        [row["document"]["documentRef"] for row in artifacts], artifact_refs=refs)
     require(archived == direct["checkpoints"],
             "The worker's pinned checkpoint manifests do not match the accepted cleanup receipts.")
     post = client("sw_query", code="OpenDocuments().ToArray()")

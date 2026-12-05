@@ -113,11 +113,13 @@ def stage_headroom(rows, *, measurement, multiple):
             "peakAllowanceFraction": utilization}
 
 
-def archive_checkpoint_receipts(data_root, evidence, change, copy_paths, document_refs):
+def archive_checkpoint_receipts(data_root, evidence, change, copy_paths, document_refs, *, artifact_refs=None):
     backup_root = (data_root / "backups" / change).resolve(strict=True)
     receipt_paths = []
     receipts = []
-    for index, (copy, ref) in enumerate(zip(copy_paths, document_refs, strict=True), 1):
+    if artifact_refs is None:
+        artifact_refs = [None] * len(document_refs)
+    for index, (copy, ref, artifact) in enumerate(zip(copy_paths, document_refs, artifact_refs, strict=True), 1):
         native_copy = Path(copy)
         path = native_copy.parent / "checkpoint.json"
         resolved = path.resolve(strict=True)
@@ -125,6 +127,8 @@ def archive_checkpoint_receipts(data_root, evidence, change, copy_paths, documen
                 and resolved == path, "The native checkpoint manifest is redirected or duplicated.")
         data = path.read_bytes()
         receipt = json.loads(data)
+        require(receipt.pop("artifactRef", None) == artifact,
+                "The durable checkpoint manifest does not bind the exact originating artifact.")
         require(Path(receipt["copyPath"]) == native_copy and receipt["document"]["documentRef"] == ref
                 and re.fullmatch("[a-fA-F0-9]{64}", receipt["sha256"])
                 and re.fullmatch("[a-fA-F0-9]{64}", receipt["liveContentSha256"])
