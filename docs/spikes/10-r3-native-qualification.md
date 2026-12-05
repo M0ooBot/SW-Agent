@@ -398,3 +398,39 @@ reported `true`.
 | `status.json` | `0c8d8375d9c2ab16a5e49e642d102ba12aa157d279c0407dabf1bdc2812a8bce` |
 | `initial-inventory.json` | `03c2d9df1eeec542cfd19bff95687ef1c02e72c38a98cfa186796b222cbc2cdf` |
 | `save-proofs/initial-status.json` | `1360faedd4bb94890d70794380cc4a2fb74e861f77a30753b95240318d26681c` |
+
+### 34.0.0 final-build normal bevel save at 20×
+
+The same cohort `e3saveset4bf3e74bbde142` passed the ordinary
+`r3_set_bevel_pair` fixture. One plan-bound tray approval authorized
+`c_01M948HF663GJJJBA3A01P1SNQ`. The pending plan, approval,
+direct and owner receipts, durable progress and terminal ledger agreed
+on plan SHA-256 `824ef165321ffad3b9c78770ff0e9129f2398f92b04f3969fa7719e65324ae51`.
+The receipts matched apart from queue metadata and reported both the
+20- and 35-tooth bevel parts as saved and verified. Each retained its
+live document reference. Both checkpoint manifests record the native
+reopen, with four equation curves rebased per part. The native
+verification of both saved parts matched feature, sketch and body
+evidence with their reopened copies. The worker's durable file identity
+and SHA-256 matched each public file row.
+
+Independent offline replay matched all 38 raw guard starts,
+acknowledged allowances and ends against the jobs and originating
+capture costs under the ordinary 20× policy. Preflight took 15.646 s
+of worker time and act took 247.039 s. The 35-tooth capture had the
+highest use at 51.069522 s out of 163.944 s (31.1506%). The longest
+guard was the 20-tooth capture at 51.629939 s. The launcher exited 0,
+retired all owned processes, and verified an empty CAD slot before and
+after with input on `Default`.
+
+| Record relative to the run archive | SHA-256 |
+| --- | --- |
+| `save-proofs/save-set-approval.json` | `9e95d20598034768980c6bad6e49855b6f436e8242ef12b5df9fa806303f29a0` |
+| `save-proofs/save-set-owner-receipt.json` | `ccff425e07e260a55c7219ff677794bc90c60059c2f320c277465e33f61b438d` |
+| `save-proofs/save-set-terminal-ledger.json` | `5f635acbcfa341ba77b0e9f25cff3d1233e354b09daff17cbd0f3c585021fddd` |
+| `save-proofs/save-set-durable-progress.json` | `25a2e3b75422c4eea066468e2318adf804f89d9dcb38f06592409616b525cd41` |
+| `save-proofs/owned-checkpoint-1.json` | `c19b4144cc240e3d0afff91c20e47bba5eccd4e5654bd854fee19726e950971d` |
+| `save-proofs/owned-checkpoint-2.json` | `2861da136f63b5f665122dfa20e061a256242555a8c816a9893d7fcac081f077` |
+| `save-proofs/owned-stage-proof.json` | `8f2421ddca37f7dd6ab6d2943125a6317d790052e31171c0f2dec91eb45ad650` |
+| `save-proofs/owned-stage-headroom.json` | `1f84a3c813059c3fa083156d90fdc3e8c2ce2fe6afb2f33450c20483bb44debc` |
+| `isolation.json` | `9e12cb53778ae22c4bcbd592cee800e6332165165b17936567c4bdead892570b` |
