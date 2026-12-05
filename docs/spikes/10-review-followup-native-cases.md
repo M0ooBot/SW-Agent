@@ -451,3 +451,32 @@ on `Default`.
 | `teardown-processes.json` | `3d63aabd3c4a5a24511bb5f1f5f72a1e1ef6117cea25bbb4ef8b6e7b3a25a0b5` |
 | `operator-status.json` | `fee19526d20f4f588d8bc14d21f6e730542decf793788675bbcf05ee875e0d4f` |
 | Retry change ledger in the private data root | `4b8320757093e0e9aad868ebffeca8f99d65bc39a9a524d8785f222d5f265e75` |
+
+## F4 cleanup preflight Stop escalation on SOLIDWORKS 2024 SP5
+
+The `cleanup_preflight_stop` timeout-mode case passed on 32.5.0 and
+`a47c13a`. The archive is `C:\SwAgentBuild\u3fa4a3fa5`, with the
+operator receipt in
+`C:\SwAgentBuild\spec10-keeper-operator-a47c13a-14d473a4\run-fa4a3fa5`.
+
+The tray's **Stop now** command sent cooperative cancellation for
+cleanup `c_01M933VR47NKRN18TB5X4XVJA2` at preflight
+`inspectMember`, guard sequence 2. The timeout path terminated the
+worker and returned the cancelled receipt 30.396 s after invocation.
+The receipt and owner replay agreed that SolidWorks stayed running,
+input was free at termination, and no act was dispatched. The new
+worker attached to the same CAD process generation.
+
+The archived preflight inventory held the two exact original
+untitled bevel artifacts. The terminal receipt reconciled both as
+ownership proof lost, left to the user and `open-state-unconfirmed`.
+It instructed the user to check whether each document was still open
+and manage any survivors. The driver and keeper exited 0 and the
+scoped teardown census returned to an empty CAD slot with input on
+`Default`.
+
+| Record | SHA-256 |
+| --- | --- |
+| `owned-stop-verdict.json` | `993e76d2b254c57ed9b5ef7ddedcf73df23f14f93fc3b5bec289954ed4faee29` |
+| `teardown-processes.json` | `3d63aabd3c4a5a24511bb5f1f5f72a1e1ef6117cea25bbb4ef8b6e7b3a25a0b5` |
+| `operator-status.json` | `5f5400b9af14551adb30917cb3b11b9eefa47de9507d17221d340d615918833e` |
