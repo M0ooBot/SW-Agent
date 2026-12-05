@@ -4,7 +4,7 @@ import unittest
 
 
 class SaveLauncherTests(unittest.TestCase):
-    def test_visible_sp0_save_suites_have_no_case_allowlist(self):
+    def test_visible_sp5_and_sp0_save_suites_have_no_case_allowlist(self):
         configure = run_path(str(Path(__file__).with_name("stage-e3-save-set.py")))["use_visible_control_start"]
         source = """
 function OwnedStart([string]$image,[string]$command){
@@ -18,7 +18,7 @@ normalCompute=$true;revision=$Revision;
         $windows=@($desktop.Windows() | Where-Object Visible
 """
         launcher = configure(source)
-        self.assertIn("$visibleControlStart=$Revision -ceq '34.0.0' -and !$ProbeOnly "
+        self.assertIn("$visibleControlStart=$Revision -cin @('32.5.0','34.0.0') -and !$ProbeOnly "
                       "-and $Suite -cne 'edit_with_style_spline_component'", launcher)
         self.assertIn("-ShowWindow:$visibleControlStart", launcher)
         self.assertIn("CreateVisible($image,$command,$script:case,$script:desktop.StartupName,$handle)", launcher)

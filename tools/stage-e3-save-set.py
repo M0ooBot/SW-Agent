@@ -48,9 +48,14 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
+# A ready COM connection can precede a visible SOLIDWORKS frame on either revision.
+VISIBLE_NATIVE_REVISIONS = "$Revision -cin @('32.5.0','34.0.0')"
+
+
 def use_visible_control_start(launcher, *, visible_condition=None):
     if visible_condition is None:
-        visible_condition = "$Revision -ceq '34.0.0' -and !$ProbeOnly -and $Suite -cne 'edit_with_style_spline_component'"
+        visible_condition = (f"{VISIBLE_NATIVE_REVISIONS} -and !$ProbeOnly "
+                             "-and $Suite -cne 'edit_with_style_spline_component'")
     launcher = replace_once(launcher,
         "function OwnedStart([string]$image,[string]$command){",
         "function OwnedStart([string]$image,[string]$command,[switch]$ShowWindow){")

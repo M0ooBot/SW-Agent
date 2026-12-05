@@ -75,7 +75,7 @@ def stage(candidate, archive, commit, gear, python, build_manifest, build_manife
         inputs[shared.windows_path(path)] = digest(path)
     launcher = replace(read(BASELINE / "launch-session-a.ps1"), "cadImage=$target;normalCompute=$true}",
                        "cadImage=$target;normalCompute=$true;revision=$Revision;}")
-    launcher = shared.use_visible_control_start(launcher, visible_condition="$Revision -ceq '34.0.0'")
+    launcher = shared.use_visible_control_start(launcher, visible_condition=shared.VISIBLE_NATIVE_REVISIONS)
     launcher = replace(launcher, "param([Parameter(Mandatory)][switch]$MergeConfirmed)",
         "param([Parameter(Mandatory)][switch]$GatesConfirmed,\n"
         "      [Parameter(Mandatory)][ValidateSet('32.5.0','34.0.0')][string]$Revision,\n"

@@ -71,7 +71,7 @@ class SessionAReplayTests(unittest.TestCase):
             self.assertEqual(launcher.count(br"$case\stage-receipts"), 2)
             self.assertNotIn(b"\x07", launcher)
             self.assertIn(b"$ExpectedBuildManifestSha256", launcher)
-            self.assertIn(b"$visibleControlStart=$Revision -ceq '34.0.0'", launcher)
+            self.assertIn(b"$visibleControlStart=$Revision -cin @('32.5.0','34.0.0')", launcher)
             self.assertIn(b"Suspend", launcher)
             self.assertIn(b"CreateVisible", launcher)
             self.assertIn(b"normalShowRequested=$visibleControlStart;revision=$Revision", launcher)
