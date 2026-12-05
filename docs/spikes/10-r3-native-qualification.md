@@ -30,7 +30,10 @@ The normal cohorts use the reviewed 14× save allowance and real approval for bo
 | --- | --- | --- | ---: | ---: | ---: | ---: |
 | 32.5.0, first | `e3savesetf0f04a3582194f` | `c_01M925GA3W0Y8RGR6T05H3HRYC` | 34.620 s / 540.367 s | 112.699828 s | 44.8549% | 13 |
 | 32.5.0, second | `e3saveset2b53aa85a24447` | `c_01M926D6JZ4QQZEQ2KJ6B3T3AZ` | 38.577 s / 561.845 s | 120.429922 s | 47.9774% | 14 |
+| 32.5.0, third | `e3saveset0f8adb3c0f7f4c` | `c_01M9278FPQXB1FGBR386TSA3SV` | 35.207 s / 537.705 s | 117.037680 s | 44.5085% | 13 |
 
 The first archive's `save-proofs/owned-stage-proof.json` SHA-256 is `69238bcf71803e3d3685af3d0d7b8b3f4b756d41f307a55af2ca4261852bb59f`, `save-proofs/owned-stage-headroom.json` is `d78f6dae8986f1055cc70da484b891b22d96ae338e813e3ee34391d865325881`, `save-proofs/save-set-owner-receipt.json` is `c2efd0e6b2f5cc59fac34dd5736d7cd8f17c57d5938af522dbc55e712d0fc5eb` and `isolation.json` is `db3b663661f827795bfe835d77a392d4bf24225ac6fcafb8ebf67af9077740a0`.
 
 The second archive’s `save-proofs/owned-stage-proof.json` SHA-256 is `f11679f7005d85f5f0d4b791c470b9671483756e52e2fa7b80de5b8105114208`, `save-proofs/owned-stage-headroom.json` is `fd3603ee2304c697623da881854076fd71c4e96bb7015ea7569c8fa77bbe9ff0`, `save-proofs/save-set-owner-receipt.json` is `c03a5660a216b9c5b47a40e350ee372a5f18f80c059c691eeffcc2253cd1604e` and `isolation.json` is `67a80290bc6b783c24f47a924525d69236379a19e2589958542ea5297787cd37`.
+
+The third archive’s `save-proofs/owned-stage-proof.json` SHA-256 is `fbfada053ee2a525a26627a9202d6784ebc0776c083f63e7451e445c3ddd3c4c`, `save-proofs/owned-stage-headroom.json` is `0ea696a62a0f16e0df7d9c33401c1817e1304919cf5ef2ecce4be179729b8a6f`, `save-proofs/save-set-owner-receipt.json` is `ccded0594ec1e361a1bbef894441a8811d4e641383fa9708f9e271d84d6c7aed` and `isolation.json` is `aa9f2f78c5b334cb942776c2925c6417e14467b0d5f6be6d48c8cc2ef4f19f53`.
