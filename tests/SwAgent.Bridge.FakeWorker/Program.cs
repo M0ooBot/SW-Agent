@@ -1096,6 +1096,8 @@ internal static class Program
                 return WithWorkerLog(Value(run, new { stage, changeId = interrupted.ChangeId,
                     destination = Path.Combine(interrupted.OutputFolder, interrupted.FileName),
                     detail = stage == "conflict" ? "The destination is open in SolidWorks." : null }));
+            case "test_owned_stop_hold":
+                return HoldOff(run, cancel);
             case "test_sleep":
                 var seconds = run.Payload.TryGetProperty("seconds", out var s) ? s.GetInt32() : 180;
                 Sleep(seconds * 1000, cancel);
@@ -1721,6 +1723,11 @@ internal static class Program
             _releaseInput = release;
         try
         {
+            if (run.OwnedStagePlan is not null)
+            {
+                Send(new StageMessage(run.JobId, null, "setup", 1));
+                Send(new StageMessage(run.JobId, null, "saveMember", 2));
+            }
             Send(new HoldOffStateMessage(run.JobId, "on", 20) { ObservedAt = DateTimeOffset.UtcNow });
             BridgeJobClock? clock;
             lock (Gate)
