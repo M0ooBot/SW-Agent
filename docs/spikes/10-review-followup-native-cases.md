@@ -258,3 +258,36 @@ confirmed an empty CAD slot and the input desktop on `Default`.
 | `e3saveset0d10660d983942` | `a731fce3aac029b726e1b1ce4b6db0ab19d823d7a3b5e2dd0d8ca7e76cd27863` | `7600447e081efdbdcde5ed4cd6a7f3082123083d29a63b953fa6d154c851525e` |
 | `e3savesetfd84dd3e5c8949` | `3e6b5dee874555e4ce7131dc3017cb2833195737ab086ad16b12ae37357841c5` | `3a85cb5a029a995b3630c0d027376c7a637131419d46d48c47be3189a1886e44` |
 | `e3saveset1c17d94cdc1b40` | `65297eebf28dbd6e3b8ba33006dd94f113c3f35952cd81e4affe62bf725e54e6` | `e6d172c1e85959ae3c5a7d155c453bfb9a0a45da165a0e43d77106c6e0c4bb82` |
+
+## F5 release input during backup on SOLIDWORKS 2024 SP5
+
+The private `cleanup_release_during_backup` case passed on 32.5.0
+with sealed Debug build `464af19fd5726cadec7b316b44a8e26bf8b5bbd7`.
+The archive is `C:\SwAgentBuild\u398ac983c`.
+
+The actual WPF notification offered **Release input** or two Esc
+presses in SolidWorks and showed 254 s remaining for backup. The
+operator control invoked Release for approved cleanup
+`c_01M930SEJZN5FCDJ2SY9S61KP1`. The result reported `user_busy`
+with “SolidWorks input was released. Remaining artifacts were kept.”
+The receipt recorded guard sequence 5 at `backup`, with an
+acknowledged allowance of 268.632 s and the interrupted call
+`backup.saveCopy`. It recorded the artifact as `not-closed` with
+no verified checkpoint or live-open readback in that receipt. The
+independent before and after inventory showed the same visible,
+dirty, untitled 35-tooth bevel part. The durable ledger ended
+`failed` about 84 ms after Release, and the owner replay matched.
+
+A new tray approval authorized retry
+`c_01M930V05VSMHWYAR7DQWT1VRQ`. The retry verified a new recovery
+checkpoint and closed the same exact artifact and live document
+reference. Its direct and owner receipts matched the successful
+terminal ledger. The keeper exited 0 with an empty CAD slot and
+the input desktop still `Default`.
+
+| Record relative to the run archive | SHA-256 |
+| --- | --- |
+| `owned-stop-verdict.json` | `022f9ed82f61726718c3c9e7c7b8a5578adff9007a7a14b81b8301f12e8db0ee` |
+| `teardown-processes.json` | `3d63aabd3c4a5a24511bb5f1f5f72a1e1ef6117cea25bbb4ef8b6e7b3a25a0b5` |
+| Interrupted change ledger in the private data root | `84fe22c61abbe69d818eaa12f99a9ea7f998cf81c07ac6b7f65a7c92a06f1989` |
+| Retry change ledger in the private data root | `9ee47fe218f955c91e67f960317659d570e3e2d530242bfe288dd4cd51c004ee` |
