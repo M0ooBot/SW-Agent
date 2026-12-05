@@ -201,6 +201,22 @@ class OwnedStageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Stop for review"):
             STAGES["minimum_multiple"]([base | {"computeMilliseconds": 300_001}])
 
+    def test_file_backed_incomplete_capture_uses_ceiling_but_complete_zero_is_measured(self):
+        target = {"originatingChangeId": "c_origin", "artifactRef": "artifact:one",
+                  "document": {"documentRef": "document:one"}}
+        artifact = {"artifactRef": "artifact:one", "changeId": "c_origin", "document": target["document"]}
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "native-creation-owner.json"
+            for complete, observed_ms, expected in ((False, 50_000, None), (True, 0, 0)):
+                owner = {"changeId": "c_origin", "ok": True, "artifacts": [artifact],
+                         "artifactCaptureTimings": {"act": {"complete": complete,
+                             "ownedCaptures": {"artifact:one": {"artifact": artifact, "milliseconds": observed_ms}}}}}
+                path.write_text(json.dumps(owner), encoding="utf-8")
+                loaded, digest = STAGES["archive"](path)
+                self.assertEqual(len(digest), 64)
+                self.assertEqual(STAGES["settings_from_origins"]([target], {"c_origin": loaded}),
+                                 {"preflight": {"target:1": expected}, "act": {"document:one": expected}})
+
     def test_capture_cost_binds_real_receipt_map_shape(self):
         target = {"originatingChangeId": "c_origin", "artifactRef": "artifact:one",
                   "document": {"documentRef": "document:one"}}
@@ -208,7 +224,7 @@ class OwnedStageTests(unittest.TestCase):
                                 "document": {"documentRef": "document:one"}},
                    "milliseconds": 8_273.355}
         owner = {"ok": True, "changeId": "c_origin", "artifacts": [deepcopy(capture["artifact"])],
-                 "artifactCaptureTimings": {"act": {"ownedCaptures": {"artifact:one": capture}}}}
+                 "artifactCaptureTimings": {"act": {"complete": True, "ownedCaptures": {"artifact:one": capture}}}}
         changes = {"c_origin": owner}
         self.assertEqual(STAGES["settings_from_origins"]([target], changes),
                          {"preflight": {"target:1": 8_273.355}, "act": {"document:one": 8_273.355}})

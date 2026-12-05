@@ -108,7 +108,8 @@ def settings_from_origins(targets, origins):
         origin = target["originatingChangeId"]
         artifact = target["artifactRef"]
         owner = origins[origin]
-        ownership = owner.get("artifactCaptureTimings", {}).get("act", {}).get("ownedCaptures", {})
+        capture_phase = owner.get("artifactCaptureTimings", {}).get("act", {})
+        ownership = capture_phase.get("ownedCaptures", {}) if capture_phase.get("complete") is True else {}
         require(owner.get("ok") is True and owner["changeId"] == origin and
                 any(row["artifactRef"] == artifact and row["changeId"] == origin and
                     row["document"]["documentRef"] == target["document"]["documentRef"] for row in owner["artifacts"]),
