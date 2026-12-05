@@ -69,8 +69,7 @@ def use_visible_control_start(launcher):
         $start.Resume()""")
     launcher = replace_once(launcher,
         """    $cad=OwnedStart $target ('"'+$target+'"')""",
-        """    $visibleControlStart=$Revision -ceq '34.0.0' -and $Suite -in @(
-        'set_release_input','set_worker_killed','set_preflight_decline','set_preflight_expiry')
+        """    $visibleControlStart=$Revision -ceq '34.0.0' -and !$ProbeOnly -and $Suite -cne 'edit_with_style_spline_component'
     $cad=OwnedStart $target ('"'+$target+'"') -ShowWindow:$visibleControlStart""")
     launcher = replace_once(launcher, "normalCompute=$true;revision=$Revision;",
         "normalCompute=$true;normalShowRequested=$visibleControlStart;revision=$Revision;")
