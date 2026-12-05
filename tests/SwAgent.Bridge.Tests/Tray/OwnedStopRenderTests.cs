@@ -49,7 +49,7 @@ public sealed class OwnedStopRenderTests
                 notice.UpdateStopping(stopping: true, canForceStop: true);
                 var instructions = panel.Children.OfType<TextBlock>().First();
                 Assert.Contains("Waiting for the operation to cancel.", instructions.Text, StringComparison.Ordinal);
-                Assert.Contains("SW-Agent will stop its worker automatically.", instructions.Text, StringComparison.Ordinal);
+                Assert.Contains("SW-Agent will stop its worker automatically if the operation is still running after the stop wait.", instructions.Text, StringComparison.Ordinal);
                 notice.UpdateStopping(stopping: true, canForceStop: true, waitingForDialog: true);
                 Assert.Contains("Waiting for the SolidWorks dialog to close.", instructions.Text, StringComparison.Ordinal);
                 Assert.Equal(Visibility.Collapsed, release.Visibility);
