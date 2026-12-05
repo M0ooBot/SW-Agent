@@ -124,7 +124,7 @@ internal static class Program
                     AgentWriteRequest.Capability, AgentDocumentTools.Capability, AgentWriteRequest.StatePreconditionCapability,
                     AgentWriteRequest.CreatedPartPreferencesCapability, AgentWriteRequest.CreatedPartBatchCapability,
                     AgentWritePlan.LiveAssemblyEdit, AgentWritePlan.CreateAssemblyCapability, AgentWritePlan.FirstSaveSet,
-                    AgentWritePlan.FirstSaveSetEquationCurves,
+                    AgentWritePlan.FirstSaveSetEquationCurves, AgentWritePlan.LiveAssemblyEditEquationCurves,
                     WriteCapabilities.PackageStepDryRun, WriteCapabilities.PackagedStepExport, WriteCapabilities.PackagedStepImport, WriteCapabilities.PackagedNativeClosedPart,
                     WriteCapabilities.PackagedNativeFeature,
                     WriteCapabilities.ClosedStepPreferences, WriteCapabilities.NativeClosedPart,
