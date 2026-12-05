@@ -371,6 +371,20 @@ def seeded_continuity_changes(before, current):
     return [key for key in keys if key not in before or key not in current or before[key] != current[key]]
 
 
+def verify_retained_live_inventory(retained, observed, dirty_paths=None):
+    parent = retained["assembly"].casefold()
+    expected = {entry["path"].casefold(): entry["live"] for entry in retained["scratch"]}
+    dirty = {parent} if dirty_paths is None else {path.casefold() for path in dirty_paths}
+    actual = {row["Path"].casefold(): row for row in observed}
+    require(len(observed) == len(actual) == len(retained["scratch"]) == len(expected) and
+            set(actual) == set(expected) and parent in expected and dirty <= set(expected) and
+            all(row["Dirty"] is (path in dirty) and row["IsActive"] is (path == parent) and
+                row["Visible"] is expected[path]["visible"] and
+                row["ActiveConfiguration"] == expected[path]["configuration"]
+                for path, row in actual.items()),
+            "The retained live inventory differs from the exact populated family and expected save flags.")
+
+
 def qualify(args, report):
     seeded = re.fullmatch(r"e3(?:seededassembly|populatedasm|seededturn)[a-f0-9]{14}", args.instance) is not None
     require(seeded or re.fullmatch(r"e3savedpair[a-f0-9]{14}", args.instance), "Use a dedicated fixture instance.")
@@ -503,18 +517,7 @@ def qualify(args, report):
             if retained is None:
                 require(final["value"] == [], final)
                 return
-            parent = retained["assembly"]
-            expected = {entry["path"]: entry["live"] for entry in retained["scratch"]}
-            observed = final["value"]
-            if dirty_paths is None:
-                dirty_paths = {parent}
-            require(len(observed) == len(expected) and {row["Path"] for row in observed} == set(expected) and
-                    all(row["Dirty"] is (row["Path"] in dirty_paths) and
-                        row["IsActive"] is (row["Path"] == parent) and
-                        row["Visible"] is expected[row["Path"]]["visible"] and
-                        row["ActiveConfiguration"] == expected[row["Path"]]["configuration"]
-                        for row in observed),
-                    "The retained live inventory differs from the exact populated family and dirty parent.")
+            verify_retained_live_inventory(retained, final["value"], dirty_paths)
             report["retainedTurnInventoryVerified"] = True
 
         def verify_staged_generation(case=None):

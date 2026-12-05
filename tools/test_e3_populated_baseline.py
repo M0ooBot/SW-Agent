@@ -121,6 +121,24 @@ class PopulatedBaselineTests(unittest.TestCase):
         self.assertEqual(sampled, [{"retained": prepared}])
         self.assertNotIn("finalGenerationFailure", report)
 
+    def test_retained_inventory_binds_native_path_case_and_exact_dirty_state(self):
+        verify = baseline["verify_retained_live_inventory"]
+        parent = r"C:\SwAgentSpikes\scratch\Populated.sldasm"
+        child = r"C:\SwAgentSpikes\scratch\W.sldprt"
+        live = {"configuration": "Default", "visible": True}
+        prepared = {"assembly": parent, "scratch": [{"path": path, "live": live} for path in (parent, child)]}
+        observed = [{"Path": path, "ActiveConfiguration": "Default", "Dirty": True, "Visible": True,
+                     "IsActive": index == 0} for index, path in enumerate((parent.upper(), child))]
+        verify(prepared, observed, {parent, child})
+        for unrelated in ({parent}, {parent, child, r"C:\real\Other.sldprt"}):
+            with self.subTest(unrelated=unrelated), self.assertRaises(RuntimeError):
+                verify(prepared, observed, unrelated)
+        for wrong in ([observed[0], dict(observed[1], Path=r"C:\real\W.sldprt")],
+                      [dict(observed[0], IsActive=False), dict(observed[1], IsActive=True)],
+                      [observed[0], dict(observed[0], Path=parent)], observed + [observed[0]]):
+            with self.assertRaises(RuntimeError):
+                verify(prepared, wrong, {parent, child})
+
     def test_worker_selection_refuses_other_shapes(self):
         verify = baseline["verify_worker_selection"]
         cad = {"pid": 52000, "start": "2026-12-04T19:23:13.198523+00:00"}
