@@ -224,3 +224,16 @@ The diagnostic-only `003db38` cohort `e3savesete5e2292958b542` reproduced the sa
 | `isolation.json` | `679f51ad580f42dd65895069b3f1c1193145b13ab0ca4505445c8304df4ffcd6` |
 | `verified-process-lineage.ndjson` | `ceebf57fbdd8aca8366dc2d0734dff95c70db3179ede7038595b067ddaea11d9` |
 | `assembly-ownership-trace.log` | `dcd7cee552e88e65086e5bc3a6a5cab1411ba297e49541db2ec12379b29f99d7` |
+
+### 32.5.0 verified four native templates and grouped ownership check failure
+
+The corrected Crown55 input used a 111.32° shaft angle. Cohort `e3saveset4bd77ef08d814a` on `00727feb` verified all four native templates, with tooth counts 20, 35, 40 and 55, equation-driven spline counts 4, 4, 0 and 0, and arc counts 6, 6, 4 and 4. The private setup worker `j_01M92VZ5CZ3FFXCWW8MS6DGZTA` succeeded in 625.395 s, within its 900 s fixture allowance. This setup time is separate from the production cleanup guard.
+
+The next worker `j_01M92WJ8HFGYKFDE4TTDX3HCSM` created four distinct visible untitled parts matching the verified native templates, all under origin `c_01M92WJ8E2G2PRT41D1FY2772S`. Its partial public receipt lists all four retained artifacts, recorded cleanup proof and completed originating capture measurements of 16.1332, 16.6564, 17.4490 and 17.8902 s. The final file observation still reported a nonempty finding after all four template identity checks, so the grouped creation ended `verify_failed`. The receipt does not identify the file observation finding kind. Owned cleanup was not submitted. The launcher verified that its own processes retired, the CAD slot was empty, and the input desktop remained `Default`.
+
+| Artifact under `C:\SwAgentBuild\spec10-real-crown-native-00727fe\e3saveset4bd77ef08d814a` | SHA-256 |
+| --- | --- |
+| `isolation.json` | `e5b9c0a1947c1c06f9326afa68bbc14c60c25fab98db4a8f46541b2e94c53ad9` |
+| `save-proofs/heavy-template-preparation.json` | `842866e016ab3307b2d01f39be990181e14d4ffd1f7e2b3bd90371b0b0e480e3` |
+| `save-proofs/heavy-native-template-manifest.json` | `e61044c53fc0b3046a986cd08d46ff274c720759bf5aec60ac9f80fabee69397` |
+| `save-proofs/heavy-group-creation.json` | `56c411dfdbd96b5d66b0bab07b2d37499754f0f270b017f0a51ff435c125ab69` |
