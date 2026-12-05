@@ -230,6 +230,12 @@ internal sealed partial class WriteAdmission
 #if DEBUG
         if (plan.AdditionalArtifacts is null && plan.RetainedArtifacts is null)
             review = review with { TestCreatedDocument = new(document.Type == 2 ? "assembly" : "part", request.PriorChangeId, plan.Artifact.ArtifactRef) };
+        else if (plan is { AdditionalArtifacts.Length: 3, RetainedArtifacts: null } &&
+            plan.OrderedArtifacts().All(item => item.Document.Type == 1) &&
+            Endpoints.TryParseInstance(Environment.GetEnvironmentVariable("SW_AGENT_TEST_R3_HEAVY") ?? "", out var fixture) &&
+            fixture.Pid == running.Instance.Pid && fixture.Start == running.Instance.Start)
+            review = review with { TestCreatedDocument = new("part", request.PriorChangeId,
+                string.Join(',', plan.OrderedArtifacts().Select(item => item.ArtifactRef))) };
 #endif
         running.CleanupPlan = plan;
         return new(AgentDocumentTools.CleanupAct, act.ToPayload(), nonce, act.PlanHash, review);

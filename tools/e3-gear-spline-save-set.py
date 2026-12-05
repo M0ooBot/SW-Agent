@@ -28,10 +28,11 @@ ACT_REFUSALS = ("set_refuse_act", "set_refuse_dimension", "set_refuse_relation",
 STOP_CASES = ("set_release_input", "set_worker_killed")
 R3_SAVE_CASES = ("calibrate_set_bevel_pair", "calibrate_set_spline_parts", "r3_set_bevel_pair")
 R3_BEVEL_CASES = ("calibrate_set_bevel_pair", "r3_set_bevel_pair")
+R3_CLEANUP_CASES = ("calibrate_cleanup_many_heavy", "cleanup_many_heavy")
 R3_STAGE_WAIT_SECONDS = 1_800
 REVIEW_CASES = ("set_preflight_decline", "set_preflight_expiry")
 PROOF_CASES = ("set_spline_parts", "set_symmetric_body", "set_bevel_pair", "set_partial_reported",
-               *R3_SAVE_CASES, *ACT_REFUSALS, *STOP_CASES, *REVIEW_CASES)
+               *R3_SAVE_CASES, *R3_CLEANUP_CASES, *ACT_REFUSALS, *STOP_CASES, *REVIEW_CASES)
 PREFLIGHT_CASES = ("set_refuse_two_bodies", "set_refuse_style_spline", "set_refuse_3d_spline")
 EQUATION_FIXTURE = """
 var doc = ctx.Document!;
@@ -557,6 +558,8 @@ def staged_timeout_seconds(mode):
     setup_and_readback = 3 * OWNED_PHASE_WAIT_SECONDS + 180
     if mode in (*R3_SAVE_CASES, "set_bevel_pair"):
         return setup_and_readback + 2 * R3_STAGE_WAIT_SECONDS + 40
+    if mode in R3_CLEANUP_CASES:
+        return setup_and_readback + 2 * R3_STAGE_WAIT_SECONDS + 2 * OWNED_PHASE_WAIT_SECONDS + 40
     if mode in REVIEW_CASES:
         return setup_and_readback + OWNED_PHASE_WAIT_SECONDS + REVIEW_EXPIRY_SECONDS + OBSERVATION_MARGIN_SECONDS
     if mode in PREFLIGHT_CASES:
@@ -1053,6 +1056,9 @@ def qualify(args):
                 refs = [layout(), gear("Spur", "spur_involute"), gear("Helical", "helical")]
                 names = ["Layout.sldprt", "Spur.sldprt", "Helical.sldprt"]
                 first_save(args, driver, client, app, status, fixture_folder, refs, names, expected_refusal=True)
+            elif args.mode in R3_CLEANUP_CASES:
+                fixture = run_path(str(TOOLS / "e3-r3-heavy-cleanup.py"))
+                fixture["qualify_heavy_cleanup"](args, driver, client, app, pq, live_state, fixture_folder, status)
             elif args.mode in PROOF_CASES:
                 if args.mode in ("set_spline_parts", "calibrate_set_spline_parts"):
                     refs = [layout(), gear("Spur", "spur_involute"), gear("Helical", "helical")]

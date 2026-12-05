@@ -20,7 +20,7 @@ STYLE_CASE = "edit_with_style_spline_component"
 SOURCE_FILES = (
     RUNNER, STYLE_RUNNER, "approve-dev-write.ps1", "e2-dev-write-approval.py", "e2-holdoff-probe.py",
     "e3-live-service-proof.py", "e3-service-grants.py", "invoke-dev-owned-stop.ps1",
-    "save-set-process-proof.ps1", "e3-verify-owned-stages.py",
+    "save-set-process-proof.ps1", "e3-verify-owned-stages.py", "e3-r3-heavy-cleanup.py",
 )
 
 
@@ -105,6 +105,9 @@ def stage(candidate, archive, commit, save_stage_multiple=16):
     sources = ["tools/" + leaf for leaf in SOURCE_FILES] + [
         "src/SwAgent.Host/Jobs/AgentAcceptanceFixture.cs",
         "src/SwAgent.Host/Jobs/AgentAcceptanceFixture.U2StyleAssembly.cs",
+        "src/SwAgent.Host/Jobs/AgentAcceptanceFixture.R3HeavyTemplates.cs",
+        "src/SwAgent.Host/Jobs/AgentWriteAct.R3HeavyCleanupFixture.cs",
+        "src/SwAgent.Bridge/Jobs/WriteAdmission.Agent.cs",
     ]
     for relative in sources:
         expected = run(["git", "-C", str(repo), "show", f"{commit}:{relative}"],
@@ -211,6 +214,9 @@ HELPER = run_path(str(TOOLS / "e2-holdoff-probe.py"))""", "")
     if measurement:
         guard["SWAGENT_MEASURE_GEAR_CLEANUP"] = "1"
     guard.pop("SW_AGENT_TEST_SAVE_SET_CONTROL", None)
+    guard.pop("SW_AGENT_TEST_R3_HEAVY", None)
+    if manifest["suite"] in {"calibrate_cleanup_many_heavy", "cleanup_many_heavy"}:
+        guard["SW_AGENT_TEST_R3_HEAVY"] = f"{manifest['cadPid']}@{manifest['cadTicks']}"
     stop_mode = {"set_release_input": "pause-release", "set_worker_killed": "pause-force"}.get(manifest["suite"])
     if stop_mode:
         guard["SW_AGENT_TEST_SAVE_SET_CONTROL"] = stop_mode""".lstrip("\n"))
