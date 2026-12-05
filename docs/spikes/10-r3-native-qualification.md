@@ -106,3 +106,19 @@ The live `sw_status` response reported `ready` for the exact 32.5.0 generation a
 | `windows.jsonl` | `49fe1f34ff7c47830eaafb28873ef8047b026937838db75dce991f6c99f9fcac` |
 | `save-proofs/service.jsonl` | `f5d8994809f05a0247b7db4e9d9dea272c103cf9b9a530451153df3cf7c1d34c` |
 | `save-proofs/initial-status.json` | `6db5e730b0b2fd9d42bb0eb82ccf92440d999bf0c94854f1ce9970fd4070f169` |
+
+### 34.0.0 exclusive 20× startup failure
+
+Exclusive cohort `e3savesetac3c209d88124a` used sealed Debug commit `31c0cdfc3466c61360ca096ece4703d0e3e99779` from an empty CAD slot. The requested visible private launch again showed a SolidWorks-owned “SOLIDWORKS Design” dialog over the splash while the worker observed the exact 34.0.0 process still starting. The worker timed out before attachment and the controller dispatched no fixture work. The performance log again recorded the prior SOLIDWORKS Simulation add-in crash marker and ended after loading `SwLoaderSw.dll`. The two earlier exclusive SP0 comparison cohorts `e3savesetb0f2d54fe0b441` and `e3savesetb310590ad30f41` proceeded from that point through `cosworks.dll` and other add-in loads. The exclusive failure establishes that the symptom also occurs without any foreign CAD instance. The startup hypothesis remains pending actual dialog text or equivalent native evidence.
+
+The launcher exited 1, verified retirement of all owned processes and returned to an empty slot with input on `Default`. This attempt contributes no live SP0 capability readback or save measurements.
+
+| Artifact for `e3savesetac3c209d88124a` | SHA-256 |
+| --- | --- |
+| `isolation.json` | `01954121fe1d7188fb629ae0e4c19639a99e88f1aa87199928cd61b8b069c6d8` |
+| `cad-presentation.jsonl` | `55cd9a351c75b3b4ad12943ae533bd61316b2f87295d41c5bce4a71c53924207` |
+| `proofs-summary.json` | `05fa637e497e155795eb6ea0a351fb552e6cb42954aa340b68a424f568b1cb9b` |
+| Private `controller.log` | `27c5975cf1b400f8435d0090438711a7519363603e41e9d18673eecb44cc06dc` |
+| Private `SolidWorksPerformance.log` | `9c3595fccfdc9e8fa0dfb1b3ec4d160ce40c4b6154efd16b6f86904d5d92e279` |
+
+The launcher evidence is under `C:\SwAgentBuild\spec10-m20-native-31c0cdf\e3savesetac3c209d88124a`. The private controller and performance logs are under `C:\SwAgentSpikes\e3savesetac3c209d88124a`.
