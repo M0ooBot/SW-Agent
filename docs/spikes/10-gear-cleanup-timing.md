@@ -324,10 +324,11 @@ previous 600 s job ceiling by 49.720 s on the bridge clock.
 
 Capture cost sums `readContent` and `captureGeometry` from the final
 ownership witness for the exact artifact. Each member stage uses its own
-cost and each job-wide stage uses the sum of member costs. With the
-30,000 ms overhead, this sample gives a minimum save-set multiplier of
-13× by `max(1, ceil((2 × activeMs − 30_000) / scopeCostMs))` across the
-sampled stages. Every guarded stage finished within 300 s of active
+cost and each job-wide stage uses the sum of member costs. The fitted
+multiplier is the smallest positive integer M for which
+`2 × activeMs <= ceil(min(600_000, M × scopeCostMs + 30_000))` holds for
+every sampled stage. This sample gives a minimum save-set multiplier of
+13×. Every guarded stage finished within 300 s of active
 compute. The 20-tooth capture set the minimum and had 8.397 s left before
 half of its calculated 295.615 s allowance at 13×. The measurement run
 itself acknowledged 600 s for every stage.
