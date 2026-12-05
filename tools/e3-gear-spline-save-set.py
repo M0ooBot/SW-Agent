@@ -1008,7 +1008,8 @@ def first_save(args, driver, client, app, status, folder, refs, names, expected_
         staged_bevel = proof_case == "set_bevel_pair" and "guardStages" in outcome["artifactCaptureTimings"]["act"]
         if proof_case == "set_bevel_pair" and not staged_bevel:
             write(args.evidence / "bevel-deadline-proof.json", assert_bevel_timings(outcome, terminal))
-        if proof_case in R3_SAVE_CASES or staged_bevel:
+        staged_save = proof_case in R3_SAVE_CASES or staged_bevel
+        if staged_save:
             guard = run_path(str(TOOLS / "e3-verify-owned-stages.py"))
             origins = {}
             for index, target in enumerate(prepared, 1):
@@ -1036,8 +1037,6 @@ def first_save(args, driver, client, app, status, folder, refs, names, expected_
                         "measurementOverride": measured, "builtSaveMultiple": args.save_stage_multiple,
                         "captureCosts": costs, "timings": timings, "stageRows": rows, "journals": raw}
             write(args.evidence / "owned-stage-proof.json", evidence)
-            write(args.evidence / "owned-stage-headroom.json", guard["stage_headroom"](
-                rows, measurement=measured, multiple=args.save_stage_multiple))
             guard["archive_checkpoint_receipts"](
                 root, args.evidence, change, [row["checkpointCopy"] for row in outcome["files"]], refs)
         if proof_case == "set_worker_killed":
@@ -1067,6 +1066,9 @@ def first_save(args, driver, client, app, status, folder, refs, names, expected_
             write(args.evidence / "save-set-release-attachment.json", attachment)
         inventory = read_member_inventory(client, refs, paths, count)
         write(args.evidence / "save-set-inventory.json", inventory)
+        if staged_save:
+            write(args.evidence / "owned-stage-headroom.json", guard["stage_headroom"](
+                rows, measurement=measured, multiple=args.save_stage_multiple))
         if proof_case == "set_symmetric_body":
             write(args.evidence / "symmetric-body-proof.json", standalone_symmetry_evidence(outcome["files"][0]))
         if count < len(refs):
