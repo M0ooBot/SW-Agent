@@ -398,7 +398,7 @@ internal sealed partial class SeededAssemblyFixture : IDisposable
             throw new IOException("The verified SolidWorks working directory could not be restored.");
     }
 
-    private LiveModel Sample(ModelDoc2 model)
+    private LiveModel Sample(ModelDoc2 model, bool allowDirty = false)
     {
         using var reads = new AssemblyReads();
         var extension = reads.Keep(model.Extension);
@@ -406,7 +406,7 @@ internal sealed partial class SeededAssemblyFixture : IDisposable
         var sketch = reads.Keep(model.GetActiveSketch2());
         if (extension is null || extension.NeedsRebuild2 != (int)swModelRebuildStatus_e.swModelRebuildStatus_FullyRebuilt ||
             extension.GetWhatsWrongCount() != 0 || extension.ListExternalFileReferencesCount() != 0 ||
-            sketch is not null || model.GetSaveFlag() || string.IsNullOrEmpty(configuration?.Name))
+            sketch is not null || (!allowDirty && model.GetSaveFlag()) || string.IsNullOrEmpty(configuration?.Name))
             throw new IOException($"The scratch model '{model.GetPathName()}' is not a clean rebuilt document with a configuration.");
         return new(_ui.Identify(model), configuration.Name, model.GetUpdateStamp(), model.Visible, model.IsOpenedReadOnly());
     }

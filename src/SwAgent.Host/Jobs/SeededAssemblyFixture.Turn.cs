@@ -366,24 +366,31 @@ internal sealed partial class SeededAssemblyFixture
             }, requireCleanParts: false);
             var recursiveGraph = HealthyGraph("fullDepthRebuild");
             RequireGraph(recursiveGraph, 0, 0);
-            if (recursiveGraph.Components.Any(occurrence => occurrence.DocumentDirty != false))
-                throw new IOException("Recursive rebuild left protected children dirty. The exact private state was retained.");
-            Observe("fullDepthFinal");
+            if (recursiveGraph.Components.Any(occurrence => occurrence.DocumentDirty is null))
+                throw new IOException("A protected child could not report its save flag after the recursive rebuild.");
+            var dirtyChildren = recursiveGraph.Components.Where(occurrence => occurrence.DocumentDirty == true)
+                .Select(occurrence => occurrence.Path).Order(Paths).ToArray();
+            // A recursive rebuild can set child save flags even when the protected Exact content and poses match.
+            Observe("fullDepthFinal", requireCleanParts: false);
             VerifyDiskObservation();
             RequireActive();
-            var nativeInventory = FinalInventory(requireCleanChildren: true);
+            var nativeInventory = FinalInventory(dirtyChildren.ToHashSet(Paths));
             var parentDirty = model.GetSaveFlag();
-            if (!parentDirty) RefreshCleanSession(model);
+            var retainScratch = parentDirty || dirtyChildren.Length != 0;
+            if (!retainScratch) RefreshCleanSession(model);
             receipt["verified"] = true;
             receipt["diskVerified"] = true;
             receipt["parentDirty"] = parentDirty;
-            receipt["preserveLiveForOperator"] = parentDirty;
+            receipt["dirtyChildren"] = JsonSerializer.SerializeToNode(dirtyChildren, JsonSerializerOptions.Web);
+            receipt["preserveLiveForOperator"] = retainScratch;
             Persist();
-            Log("terminal", new { disposition = parentDirty ? "restored-dirty-parent" : "restored-clean-parent",
-                qualifiedPopulationSha256 = qualification, parentDirty, nativeInventoryCount = nativeInventory.Count });
-            _turnVerified = !parentDirty;
+            var disposition = dirtyChildren.Length != 0 ? "restored-dirty-scratch" :
+                parentDirty ? "restored-dirty-parent" : "restored-clean-parent";
+            Log("terminal", new { disposition, qualifiedPopulationSha256 = qualification, parentDirty,
+                dirtyChildren, nativeInventoryCount = nativeInventory.Count });
+            _turnVerified = !retainScratch;
 
-            JsonArray FinalInventory(bool requireCleanChildren)
+            JsonArray FinalInventory(IReadOnlySet<string>? expectedDirtyChildren)
             {
                 RequireActive();
                 var rows = _copies.Select(copy =>
@@ -393,8 +400,15 @@ internal sealed partial class SeededAssemblyFixture
                         throw new IOException("The final native inventory did not bind the same scratch document.");
                     var config = reads.Keep(document.GetActiveConfiguration() as Configuration);
                     if (config is null || config.Name != copy.Live.Configuration || document.Visible != copy.Live.Visible ||
-                        document.IsOpenedReadOnly() != copy.Live.ReadOnly || (requireCleanChildren && copy != parent && document.GetSaveFlag()))
+                        document.IsOpenedReadOnly() != copy.Live.ReadOnly)
                         throw new IOException("The final native inventory differs from the exact restored scratch family.");
+                    if (copy != parent && expectedDirtyChildren is not null)
+                    {
+                        var expectedDirty = expectedDirtyChildren.Contains(copy.Path);
+                        _ = Sample(document, allowDirty: expectedDirty);
+                        if (document.GetSaveFlag() != expectedDirty)
+                            throw new IOException("A protected child's save flag changed after the recursive graph observation.");
+                    }
                     return new
                     {
                         copy.Path, copy.Live.Document, configuration = config.Name,
@@ -431,7 +445,7 @@ internal sealed partial class SeededAssemblyFixture
                 if (!before.Compare(document, after, TurnTolerance).IsEmpty)
                     throw new IOException("The standalone rebuild changed assembly graph or poses.");
                 VerifyDiskObservation();
-                var inventory = FinalInventory(requireCleanChildren: false);
+                var inventory = FinalInventory(expectedDirtyChildren: null);
                 var dirty = inventory.Any(row => row!["dirty"]!.GetValue<bool>());
                 if (!dirty) RefreshCleanSession(document);
                 receipt["diskVerified"] = true;
@@ -797,7 +811,7 @@ internal sealed partial class SeededAssemblyFixture
         void Native(string boundary, Action mutate, bool requireCleanParts = true)
         {
             stage = boundary;
-            Observe(boundary + "Before", requireCleanParts);
+            Observe(boundary + "Before");
             var observationsLeft = observationCount - observedBoundaries;
             var millisecondsPerObservation = Math.Max(1000, 1.5 * slowestObservation.TotalMilliseconds);
             var minimumRemaining = TimeSpan.FromMilliseconds(observationsLeft * millisecondsPerObservation + 15_000);

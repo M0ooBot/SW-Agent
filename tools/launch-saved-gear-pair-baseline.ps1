@@ -496,7 +496,7 @@ try {
         }
         $retainedTurn = $SeededTurn -and !$RebuildOnlyStudy -and $result['turnJournal']['verified'] -eq $true -and
             $result['retainedTurnInventoryVerified'] -eq $true -and
-            $result['turnDisposition'] -ceq 'verified-motion-and-restoration-retained-dirty-parent' -and
+            $result['turnDisposition'] -ceq 'verified-motion-and-restoration-retained-dirty-scratch' -and
             $result['preserveLiveForOperator'] -eq $true -and $proof.runnerClosureVerified -eq $false
         $retainedSplineEdit = $SplineAssemblyEdit -and $generationsVerified -and
             $result['splineAssemblyEditVerified'] -eq $true -and $result['retainedTurnInventoryVerified'] -eq $true -and

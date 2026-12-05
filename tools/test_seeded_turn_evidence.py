@@ -249,6 +249,36 @@ class TurnEvidenceTests(unittest.TestCase):
                 self.assertEqual(self.verify(rows, settings)["disposition"],
                                  "restored-dirty-parent" if dirty else "restored-clean-parent")
 
+    def test_full_depth_save_flags_require_exact_graph_inventory_and_terminal_agreement(self):
+        rows, settings = fixture(True)
+        dirty = "scratch/W.sldprt"
+        settings["dirty_children"] = [dirty]
+        graph = next(row["data"]["graph"] for row in rows
+                     if row["kind"] == "assembly" and row["data"]["boundary"] == "fullDepthRebuild")
+        next(child for child in graph["components"] if child["path"] == dirty)["documentDirty"] = True
+        next(row for row in rows[-3]["data"] if row["path"] == dirty)["dirty"] = True
+        rows[-2]["data"]["dirtyChildren"] = [dirty]
+        rows[-1]["data"].update(disposition="restored-dirty-scratch", dirtyChildren=[dirty])
+        self.assertEqual(self.verify(rows, settings)["disposition"], "restored-dirty-scratch")
+        for tamper in ("earlier", "terminal", "final-inventory", "pose", "external-path"):
+            altered, candidate = deepcopy(rows), deepcopy(settings)
+            if tamper == "earlier":
+                earlier = next(row["data"]["graph"] for row in altered
+                               if row["kind"] == "assembly" and row["data"]["boundary"] == "solveAfterRemoval")
+                next(child for child in earlier["components"] if child["path"] == dirty)["documentDirty"] = True
+            elif tamper == "terminal":
+                altered[-1]["data"]["dirtyChildren"] = []
+            elif tamper == "final-inventory":
+                next(row for row in altered[-3]["data"] if row["path"] == dirty)["dirty"] = False
+            elif tamper == "pose":
+                after = next(row["data"]["graph"] for row in altered
+                             if row["kind"] == "assembly" and row["data"]["boundary"] == "fullDepthRebuild")
+                next(child for child in after["components"] if child["path"] == dirty)["transform"][9] = 10
+            else:
+                candidate["dirty_children"] = ["original/W.sldprt"]
+            with self.subTest(tamper=tamper), self.assertRaises(ValueError):
+                self.verify(altered, candidate)
+
     def timings(self, values, elapsed=90_000):
         return {"lastRecord": {"elapsedMs": elapsed, "stage": VERIFY["POPULATION_PREPARE"], "state": "returned"},
                 "protectedBoundaryMs": dict(zip(VERIFY["POPULATION_BOUNDARIES"], values))}

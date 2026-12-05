@@ -18,7 +18,7 @@ TURN_FRAME_SECONDS = 30
 TURN_CLOSE_SECONDS = 90
 FIXTURE_REPLY_SECONDS = 20
 TURN_OBSERVER_GRACE_SECONDS = 10
-# A turn runs in a new cohort; the preceding strict edit is already sealed in its own launcher receipt.
+# A turn runs in a new cohort; the preceding population proof is sealed in its own launcher receipt.
 TURN_COHORT_SECONDS = (POPULATE_SECONDS + FIXTURE_REPLY_SECONDS + TURN_MAX_SECONDS + FIXTURE_REPLY_SECONDS +
                        TURN_OBSERVER_GRACE_SECONDS +
                        4 * (TURN_FRAME_SECONDS + FIXTURE_REPLY_SECONDS + TURN_OBSERVER_GRACE_SECONDS) + TURN_CLOSE_SECONDS +
@@ -287,7 +287,7 @@ def validate_rebuild_study(journal, *, instance, revision, pid, ticks, qualifica
             "pairedBoundaries": list(phases), "rawDifferences": drift, "nativeFinalInventory": final_inventory}
 
 
-def validate_journal(journal, *, instance, revision, pid, ticks, qualification, prepared, parent_dirty, canonical_exact=False):
+def validate_journal(journal, *, instance, revision, pid, ticks, qualification, prepared, parent_dirty, canonical_exact=False, dirty_children=None):
     data = Path(journal).read_bytes()
     require(len(data) <= 128 * 1024 * 1024 and data.endswith(b"\n"), "Incomplete or oversized turn journal.")
     records = [json.loads(line, parse_int=lambda token: -0.0 if token == "-0" else int(token)) for line in data.splitlines()]
@@ -297,13 +297,21 @@ def validate_journal(journal, *, instance, revision, pid, ticks, qualification, 
         "revision": revision, "instance": instance, "parent": prepared["assembly"],
         "qualifiedPopulationSha256": qualification, "cadPid": pid, "cadStartTicks": str(ticks),
     }, "Turn journal belongs to another generation or qualification.")
-    expected_disposition = "restored-dirty-parent" if parent_dirty else "restored-clean-parent"
-    require(records[-1]["data"] == {
-        "disposition": expected_disposition, "qualifiedPopulationSha256": qualification,
-        "parentDirty": parent_dirty, "nativeInventoryCount": 4,
-    }, "The journal does not attest the reported terminal disposition.")
     expected_parts = prepared["population"]["partMeasurements"]["beforePublicEdit"]
     require({leaf(path) for path in expected_parts} == GEARS, "The protected part inventory differs.")
+    require(dirty_children is None or (type(dirty_children) is list and
+            all(isinstance(path, str) for path in dirty_children)), "Invalid protected scratch save-flag evidence.")
+    qualified_dirty = set() if dirty_children is None else set(dirty_children)
+    require(dirty_children is None or (len(dirty_children) == len(qualified_dirty) and qualified_dirty <= set(expected_parts)),
+            "Save flags must name only distinct protected scratch parts.")
+    dirty_leaves = {leaf(path) for path in qualified_dirty}
+    expected_disposition = ("restored-dirty-scratch" if qualified_dirty else
+                            "restored-dirty-parent" if parent_dirty else "restored-clean-parent")
+    terminal = {"disposition": expected_disposition, "qualifiedPopulationSha256": qualification,
+                "parentDirty": parent_dirty, "nativeInventoryCount": 4}
+    if dirty_children is not None:
+        terminal["dirtyChildren"] = dirty_children
+    require(records[-1]["data"] == terminal, "The journal does not attest the reported terminal disposition.")
     expected_inventory = {row["path"]: row["live"] for row in prepared["scratch"]}
     require(len(expected_inventory) == 4 and set(expected_parts) == set(expected_inventory) - {prepared["assembly"]},
             "The expected inventory does not bind the scratch document identities.")
@@ -401,7 +409,7 @@ def validate_journal(journal, *, instance, revision, pid, ticks, qualification, 
             "The receipt does not contain the complete ordered native mutation and graph evidence.")
     require(status is not None and status["verified"] is True and status["diskVerified"] is True and
             status["turnAndRestorationVerified"] is True and status["parentDirty"] is parent_dirty and
-            status["qualifiedPopulationSha256"] == qualification and
+            status["qualifiedPopulationSha256"] == qualification and status.get("dirtyChildren") == dirty_children and
             bool(status.get("observedRawRangeDrift")) == raw_drift,
             "The terminal journal does not attest successful disk, restoration and raw evidence.")
     require(tuple(reserves) == MUTATIONS, "A claimed native mutation has no timing reservation.")
@@ -423,9 +431,10 @@ def validate_journal(journal, *, instance, revision, pid, ticks, qualification, 
             for i in range(0, 9, 3):
                 pose[i], pose[i + 1] = (cosine * pose[i] - sine * pose[i + 1],
                                           sine * pose[i] + cosine * pose[i + 1])
+            dirty_after_depth = boundary == "fullDepthRebuild" and actual["file"] in dirty_leaves
             require(len(actual["transform"]) == len(pose) == 16 and
                     all(math.isclose(a, b, abs_tol=1e-7, rel_tol=0) for a, b in zip(pose, actual["transform"])) and
-                    original | {"transform": actual["transform"]} == actual,
+                    original | {"transform": actual["transform"], "documentDirty": dirty_after_depth} == actual,
                     "Native transform, occurrence state, or child dirtiness differs.")
     require(final_inventory is not None and len(final_inventory) == len(expected_inventory) and
             {row["path"] for row in final_inventory} == set(expected_inventory), "Final native inventory is incomplete.")
@@ -433,7 +442,7 @@ def validate_journal(journal, *, instance, revision, pid, ticks, qualification, 
         original = expected_inventory[row["path"]]
         is_parent = row["path"] == prepared["assembly"]
         require(all(row[field] == original[field] for field in ("document", "configuration", "visible", "readOnly")) and
-                row["active"] is is_parent and row["dirty"] is (is_parent and parent_dirty),
+                row["active"] is is_parent and row["dirty"] is (parent_dirty if is_parent else row["path"] in qualified_dirty),
                 "A native document identity or final state differs.")
     require(len(drive_records) >= 4, "The exact drive identities were not attested before set, restore and removal.")
     drive = drive_records[0]
