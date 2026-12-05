@@ -1,4 +1,5 @@
 #if DEBUG
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
@@ -105,8 +106,11 @@ internal sealed partial class AgentWriteAct
             RequireTemplate(template, pin);
         var findings = observation.Verify(cancel);
         foreach (var finding in findings)
+        {
+            var nativeError = finding.NativeError?.ToString(CultureInfo.InvariantCulture) ?? "none";
             report(new("r3HeavyTemplateObservation", finding.Path,
-                $"{finding.Kind}: {finding.Evidence} (native error: {finding.NativeError?.ToString() ?? "none"})."));
+                $"{finding.Kind}: {finding.Evidence} (native error: {nativeError})."));
+        }
         if (findings.Count != 0)
             throw new IOException("The continuous observation of the pinned heavy cleanup templates failed during ownership creation.");
         var memberOrder = group.Templates.Select(template => template.Label);
