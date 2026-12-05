@@ -132,3 +132,14 @@ The normal cohorts use the reviewed 20× save allowance and real tray approval f
 | First | `e3saveset2c2efc07f87d4b` | `c_01M92N11884G6YDJ2HEWZS57B0` | 37.893 s / 561.749 s | 119.325759 s | 32.7052% | 13 |
 
 For the first archive, `save-proofs/owned-stage-proof.json` SHA-256 is `1fe13eebaefa7710a1920b043f700ce935f0ee26dca406ec3424171c8d326b86`, `save-proofs/owned-stage-headroom.json` is `342be29393c88143245056aa86ff057ef77a284f2ecee001f9f5c2a87f9ad867`, `save-proofs/save-set-owner-receipt.json` is `2512535421d4bc0eb037f07153d4feb9351b8e1de2c6d0c0a2c1ed94b63d12c0` and `isolation.json` is `e0596f189de38af2ab39edf71c9116c54526a2a7c14f25ac5b8d2a135563a7f3`.
+
+The next exclusive cohort `e3saveset17fb99ddfe2e49` was interrupted when an additional 32.5.0 process (PID 43732, UTC start ticks `639320574641186238`) appeared during the second member’s native `verify` stage. The private CAD was PID 69252 with UTC start ticks `639320567372278555`. The launcher left the additional generation alone, recorded `Another CAD generation appeared during the disposable run` and exited 1. Its immediate teardown verdict failed. A subsequent OS census found the exact private CAD, bridge and worker processes gone and no SolidWorks process remaining. Available OS application crash and process-creation events in the interval did not establish the source of the additional generation.
+
+The durable ledger for `c_01M92NXQDRDJKQ9WYQ2JMGJE1Y` was still `acting`, with no terminal outcome. Act worker `j_01M92NYXKTAHTXRVFSS4BTPC7C` durably completed the second member’s `save` stage and started `verify`, but that stage has no recorded end. The attempt contributes no completed native qualification and restarts the three-consecutive-run requirement.
+
+| Artifact for `e3saveset17fb99ddfe2e49` | SHA-256 |
+| --- | --- |
+| `isolation.json` | `f4ed30ec4ce5521d248b88300e78f11a1370c9bdbeee84a955dbac178db978ad` |
+| `desktop-processes.json` | `495850965428461d7c176efb26bcf29d6e416b114ab40a548d7df2c9e5553cde` |
+| Private act guard journal | `074bcc8158773b60d3b86b9189877f8322fa958a3cd8918acd0f680c7cb3cbb9` |
+| Private change ledger | `1102c6e70012829a687db53cbdd97a504dc04ab6b40ce8a6b84427cb473a594a` |
