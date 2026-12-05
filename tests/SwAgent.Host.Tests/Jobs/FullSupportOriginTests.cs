@@ -527,6 +527,31 @@ public sealed class FullSupportOriginTests
         Assert.Equal(0, exact.Rebased);
     }
 
+    [Theory]
+    [InlineData("readLiveCopyBaselineContent")]
+    [InlineData("fullSupportIdentity.readLiveContent")]
+    public void A_live_reread_mismatch_identifies_the_live_part(string changeAt)
+    {
+        var liveSketch = Sketch;
+        var live = PartWithSketch(EquationCurve(LiveCurve(), HelicalEnds), sketchName: () => liveSketch);
+        var copy = PartWithSketch(EquationCurve(CopyCurve(), HelicalEnds));
+        var expected = new AgentDocumentState("owned", "", "Gear.sldprt", "Default", true, 1,
+            (int)swDocumentTypes_e.swDocPART, true);
+        var baseline = AgentDocuments.ReadCheckpointContent(live, "Default", CancellationToken.None, ownedArtifact: true);
+        var timing = new StageTiming(started: (_, stage) =>
+        {
+            if (stage == changeAt)
+                liveSketch = "Changed live sketch";
+        });
+
+        var error = Assert.Throws<AgentDocuments.CheckpointLiveMismatch>(() => AgentDocuments.CompareCheckpointCopy(live, copy, expected, 0,
+            null, baseline, ownedArtifact: true, CancellationToken.None, timing));
+
+        Assert.StartsWith("The live document 'Gear.sldprt'", error.Message, StringComparison.Ordinal);
+        Assert.Contains("sketch", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("reopened", error.Message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void A_checkpoint_copy_must_match_on_its_first_canonical_read()
     {
@@ -725,7 +750,7 @@ public sealed class FullSupportOriginTests
 
     public interface IPartModel : ModelDoc2, PartDoc;
 
-    private static ModelDoc2 PartWithSketch(SketchSegment segment, bool tilted = false)
+    private static ModelDoc2 PartWithSketch(SketchSegment segment, bool tilted = false, Func<string>? sketchName = null)
     {
         // A tangent relation on the curve, so the relation row reads the same curve again.
         var relation = StandIn.Create<SketchRelation>(("GetRelationType", _ => (int)swConstraintType_e.swConstraintType_TANGENT),
@@ -740,7 +765,7 @@ public sealed class FullSupportOriginTests
             ("GetSketchPoints2", _ => null), ("GetSketchSegments", _ => new object[] { segment }),
             ("GetSketchBlockInstances", _ => null), ("GetSketchTextSegments", _ => null),
             ("get_RelationManager", _ => manager));
-        var feature = StandIn.Create<Feature>(("get_Name", _ => Sketch), ("GetTypeName2", _ => "ProfileFeature"),
+        var feature = StandIn.Create<Feature>(("get_Name", _ => sketchName?.Invoke() ?? Sketch), ("GetTypeName2", _ => "ProfileFeature"),
             ("IsSuppressed2", _ => Unsuppressed.ToArray()), ("GetSpecificFeature2", _ => sketch), ("GetFirstSubFeature", _ => null),
             ("GetNextFeature", _ => null), ("GetFirstDisplayDimension", _ => null));
         var configuration = StandIn.Create<Configuration>(("get_Name", _ => "Default"));

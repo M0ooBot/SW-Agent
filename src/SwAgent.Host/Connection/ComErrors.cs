@@ -57,16 +57,21 @@ internal static class ComErrors
     }
 
     /// <summary>
-    /// Whether an exception means SolidWorks is gone: a <see cref="COMException"/> with a disconnect
-    /// HRESULT. A released wrapper (<see cref="InvalidComObjectException"/>) is a bug in the worker,
-    /// not a lost SolidWorks; the process watch reports a real exit.
+    /// Whether an exception contains a <see cref="COMException"/> with a disconnect HRESULT.
+    /// A released wrapper (<see cref="InvalidComObjectException"/>) is a worker bug.
+    /// The process watch independently reports when SolidWorks exits.
     /// </summary>
     /// <param name="exception">The exception.</param>
     /// <returns>True for a disconnect HRESULT.</returns>
     public static bool IsDisconnect(Exception exception)
     {
         NoteServerFault(exception);
-        return exception is COMException com && IsDisconnect(com.HResult);
+        for (var current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is COMException com && IsDisconnect(com.HResult))
+                return true;
+        }
+        return false;
     }
 
     /// <summary>
