@@ -10,6 +10,7 @@ param(
     [switch]$PopulatedAssembly,
     [switch]$SeededTurn,
     [switch]$RebuildOnlyStudy,
+    [switch]$SplineAssemblyEdit,
     [string]$QualifiedPopulationEvidence
 )
 Set-StrictMode -Version Latest
@@ -143,6 +144,7 @@ foreach ($leaf in 'SwAgent.Bridge.exe','SwAgent.Shim.exe','SwAgent.Win32.dll','S
 
 Require (@($SeededAssembly, $PopulatedAssembly, $SeededTurn).Where({ $_.IsPresent }).Count -le 1) 'Select one seeded assembly cohort.'
 Require (!$RebuildOnlyStudy -or ($SeededTurn -and !$ProbeOnly)) 'The rebuild-only study requires a native seeded-turn cohort.'
+Require (!$SplineAssemblyEdit -or ($PopulatedAssembly -and !$ProbeOnly)) 'The spline edit requires a populated native cohort.'
 $seededCohort = $SeededAssembly -or $PopulatedAssembly -or $SeededTurn
 $prefix = if ($SeededTurn) { 'e3seededturn' }
     elseif ($PopulatedAssembly) { 'e3populatedasm' }
@@ -257,7 +259,7 @@ $knownEmpty = $false
 $scratchOnlyAuthority = $false
 $runnerReport = Join-Path $evidence 'baseline.json'
 $proof = [ordered]@{
-    passed=$false; instance=$instance; revision=$Revision; qualifiedPopulationSha256=$priorPopulationHash; seededTurn=$SeededTurn.IsPresent; rebuildOnlyStudy=$RebuildOnlyStudy.IsPresent; rebuildStudyVerified=$false; rebuildStudyPairedJournalVerified=$false; postDriftOsContinuityVerified=$null; rebuildStudyPostNativeChecks=$null; seededAssembly=$SeededAssembly.IsPresent; populatedAssembly=$PopulatedAssembly.IsPresent; launcherPid=$PID; fileVersion=$av.version; cadImageSha256=(Hash $target)
+    passed=$false; splineAssemblyEdit=$SplineAssemblyEdit.IsPresent; verifiedSplineAssemblyEditRetained=$false; instance=$instance; revision=$Revision; qualifiedPopulationSha256=$priorPopulationHash; seededTurn=$SeededTurn.IsPresent; rebuildOnlyStudy=$RebuildOnlyStudy.IsPresent; rebuildStudyVerified=$false; rebuildStudyPairedJournalVerified=$false; postDriftOsContinuityVerified=$null; rebuildStudyPostNativeChecks=$null; seededAssembly=$SeededAssembly.IsPresent; populatedAssembly=$PopulatedAssembly.IsPresent; launcherPid=$PID; fileVersion=$av.version; cadImageSha256=(Hash $target)
     pythonSha256=(Hash $python); launcherSha256=(Hash $PSCommandPath); inputBefore=$inputBefore; runnerCliExit=$cliExit
     inputAfter=$null; desktop=$desktop.StartupName; cadSlotEmptyBefore=$true; cadSlotEmptyAfter=$false
     turnTimingPlan=$turnTimingPlan; baselineSha256=$null; turnAuthorityRevoked=$false; partialTurnJournal=$null; verifiedTurnRetained=$false; observedRawRangeDrift=$false; runnerRequestedRetention=$false; ownedProcessesGone=$false; cad=$null; bridge=$null; runner=$null; probe=$null; probeOnly=$ProbeOnly.IsPresent
@@ -397,6 +399,7 @@ try {
             '--revision',$Revision,'--evidence',$runnerReport,'--disposable')
         if ($SeededTurn) { $proof.runnerArgv += @('--qualified-population', $priorPopulation.path) }
         if ($RebuildOnlyStudy) { $proof.runnerArgv += '--rebuild-only-study' }
+        if ($SplineAssemblyEdit) { $proof.runnerArgv += '--spline-edit' }
         $runnerStart = OwnedStart $python $proof.runnerArgv -BeforeResume {
             param($identity)
             # Keep the empty readiness authority until the suspended runner is
@@ -490,6 +493,9 @@ try {
             $result['retainedTurnInventoryVerified'] -eq $true -and
             $result['turnDisposition'] -ceq 'verified-motion-and-restoration-retained-dirty-parent' -and
             $result['preserveLiveForOperator'] -eq $true -and $proof.runnerClosureVerified -eq $false
+        $retainedSplineEdit = $SplineAssemblyEdit -and $generationsVerified -and
+            $result['splineAssemblyEditVerified'] -eq $true -and $result['retainedTurnInventoryVerified'] -eq $true -and
+            $result['preserveLiveForOperator'] -eq $true -and $proof.runnerClosureVerified -eq $false
         if ($RebuildOnlyStudy) {
             $study = $result['rebuildStudyJournal']
             Require ($study -is [System.Collections.IDictionary] -and $study['verified'] -eq $true -and
@@ -518,7 +524,7 @@ try {
             Require ($result['turnJournal']['verified'] -eq $true -and
                 $result['turnJournal']['sha256'] -ceq (Hash "$case-output\seeded-turn.ndjson")) 'The sealed terminal turn journal did not verify.'
         }
-        Require ($RebuildOnlyStudy -or (($knownEmpty -or $retainedTurn) -and $proof.runnerExit -eq 0 -and
+        Require ($RebuildOnlyStudy -or (($knownEmpty -or $retainedTurn -or $retainedSplineEdit) -and $proof.runnerExit -eq 0 -and
             $result['passed'] -is [bool] -and $result['passed'])) 'Neither clean closure nor the exact retained turn disposition verified.'
         foreach ($file in $sealed) {
             Require ((Hash $file.path) -ceq $file.sha256) "A sealed executable or runner changed: $($file.path)"
@@ -526,6 +532,7 @@ try {
         Require ((Hash $target) -ceq $proof.cadImageSha256 -and (Hash $python) -ceq $proof.pythonSha256) 'A bound executable changed.'
         $proof.baselineSha256 = Hash $runnerReport
         $proof.verifiedTurnRetained = $retainedTurn
+        $proof.verifiedSplineAssemblyEditRetained = $retainedSplineEdit
         $studyValidated = $RebuildOnlyStudy.IsPresent
     } else {
         $knownEmpty = $true
@@ -599,6 +606,8 @@ try {
                 Write-Warning "Seeded turn diagnostics retained the private CAD. Review baseline.json and the seeded-turn.ndjson receipt in the scratch output."
             } elseif ($proof.observedRawRangeDrift) {
                 Write-Warning 'Native raw range drift was observed. The private CAD remains live for operator review of baseline.json and the retained scratch files.'
+            } elseif ($proof.verifiedSplineAssemblyEditRetained) {
+                Write-Warning 'Verified public spline assembly edits retained the exact scratch family without saving. Review baseline.json before operator retirement.'
             } elseif ($proof.runnerRequestedRetention) {
                 Write-Warning 'The populated fixture did not verify. The private CAD remains live for operator review of baseline.json and population-progress.jsonl.'
             } else {
@@ -640,13 +649,13 @@ try {
                     ($proof.cleanTeardownVerified -or ($proof.preserveForOperator -and $proof.turnAuthorityRevoked))
             }
             $proof.passed = !$RebuildOnlyStudy -and !$proof.failure -and $proof.cleanTeardownVerified
-            if (!$proof.passed -and !$proof.verifiedTurnRetained -and !$proof.rebuildStudyVerified -and !$proof.failure) { $proof.failure = 'Private teardown did not verify.' }
+            if (!$proof.passed -and !$proof.verifiedTurnRetained -and !$proof.verifiedSplineAssemblyEditRetained -and !$proof.rebuildStudyVerified -and !$proof.failure) { $proof.failure = 'Private teardown did not verify.' }
             Write-Proof
             foreach ($process in $owned) { $process.Dispose() }
             $desktop.Dispose()
         }
     }
 }
-if ($proof.passed -or $proof.verifiedTurnRetained -or $proof.rebuildStudyVerified) { exit 0 }
+if ($proof.passed -or $proof.verifiedTurnRetained -or $proof.verifiedSplineAssemblyEditRetained -or $proof.rebuildStudyVerified) { exit 0 }
 Write-Warning $proof.failure
 exit 1

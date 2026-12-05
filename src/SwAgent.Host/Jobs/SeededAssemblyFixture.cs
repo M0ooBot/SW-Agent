@@ -62,7 +62,8 @@ internal sealed partial class SeededAssemblyFixture : IDisposable
         var action = args.GetProperty("action").GetString();
         if (!(populated || Regex.IsMatch(instance, @"\Ae3seededassembly[a-f0-9]{14}\z")) ||
             (action is not (CloseAction or ObserveFrameAction) && action != (populated ? PreparePopulatedAction : PrepareAction) &&
-                !(turn && action is (TurnAction or RebuildStudyAction))) ||
+                !(turn && action is (TurnAction or RebuildStudyAction)) &&
+                !(populated && !turn && action == PrepareSplineEditAction)) ||
             args.EnumerateObject().Count() != 4 ||
             !Guid.TryParseExact(args.GetProperty("lease").GetString(), "N", out var lease) || lease == Guid.Empty)
             throw new IOException("The seeded assembly action requires its matching dedicated fixture instance.");
@@ -82,6 +83,7 @@ internal sealed partial class SeededAssemblyFixture : IDisposable
         {
             PrepareAction => Prepare(app, authority, holding, cancel),
             PreparePopulatedAction => PreparePopulated(app, authority, holding, cancel),
+            PrepareSplineEditAction => PreparePopulated(app, authority, holding, cancel, includeGearMate: false),
             TurnAction or RebuildStudyAction => Turn(app, authority, holding, remaining, action == RebuildStudyAction, cancel),
             CloseAction => Close(app, authority, holding, cancel),
             ObserveFrameAction => ObserveFrame(app, authority, holding, cancel),
@@ -110,7 +112,7 @@ internal sealed partial class SeededAssemblyFixture : IDisposable
     }
 
     private static JsonObject PreparePopulated(ISldWorks app, Authority authority, Func<bool> holding,
-        CancellationToken cancel)
+        CancellationToken cancel, bool includeGearMate = true)
     {
         var path = Path.Combine(@"C:\SwAgentSpikes", authority.Instance, "evidence");
         using var worker = System.Diagnostics.Process.GetCurrentProcess();
@@ -123,13 +125,14 @@ internal sealed partial class SeededAssemblyFixture : IDisposable
             WorkerStartTicks = worker.StartTime.ToUniversalTime().Ticks.ToString(CultureInfo.InvariantCulture),
         }, JsonSerializerOptions.Web)!.AsObject();
         var progressPath = Path.Combine(path, PopulationProgress.Leaf);
+        var action = includeGearMate ? PreparePopulatedAction : PrepareSplineEditAction;
         try
         {
             using var directory = OutputDirectory.Pin(path, FileObjectIdentity.ReadDirectory(path));
             using var progress = new PopulationProgress(progressPath);
-            progress.Record(PreparePopulatedAction, "authority", generation);
-            progress.Record(PreparePopulatedAction, "started");
-            var result = Prepare(app, authority, holding, cancel, progress);
+            progress.Record(action, "authority", generation);
+            progress.Record(action, "started");
+            var result = Prepare(app, authority, holding, cancel, progress, includeGearMate);
             if (result["verified"]?.GetValue<bool>() == true)
                 return result;
             return DescribeRetained(result);
@@ -137,7 +140,7 @@ internal sealed partial class SeededAssemblyFixture : IDisposable
         catch (Exception error) when (error is IOException or InvalidOperationException or UnauthorizedAccessException or
             System.Runtime.InteropServices.COMException or System.ComponentModel.Win32Exception)
         {
-            return DescribeRetained(RetainedPopulation(error, PreparePopulatedAction));
+            return DescribeRetained(RetainedPopulation(error, action));
         }
 
         JsonObject DescribeRetained(JsonObject retained)
@@ -149,7 +152,7 @@ internal sealed partial class SeededAssemblyFixture : IDisposable
     }
 
     private static JsonObject Prepare(ISldWorks app, Authority authority, Func<bool> holding,
-        CancellationToken cancel, PopulationProgress? progress = null)
+        CancellationToken cancel, PopulationProgress? progress = null, bool includeGearMate = true)
     {
         if (_prepared is not null)
             throw new IOException("The private worker already has a seeded fixture.");
@@ -164,7 +167,7 @@ internal sealed partial class SeededAssemblyFixture : IDisposable
             if (progress is not null && fixture.IsTurnFixture)
                 fixture.PrepareClosedTurnChildBackups(app, holding, progress, cancel);
             fixture.OpenCopies(app, holding, progress, cancel);
-            if (progress is not null && fixture.Populate(app, holding, progress, cancel) is { } failure)
+            if (progress is not null && fixture.Populate(app, holding, progress, cancel, includeGearMate) is { } failure)
                 return failure;
             fixture._session = ClosedStepAct.CaptureSession(app, fixture._ui, cancel);
             if (fixture._observer is null)
@@ -174,7 +177,7 @@ internal sealed partial class SeededAssemblyFixture : IDisposable
             }
             var receipt = fixture.Report();
             if (progress is not null)
-                progress.VerifyAndClose(PreparePopulatedAction, () =>
+                progress.VerifyAndClose(includeGearMate ? PreparePopulatedAction : PrepareSplineEditAction, () =>
                 {
                     RequireHold(holding, cancel);
                     fixture.RequireFiles();

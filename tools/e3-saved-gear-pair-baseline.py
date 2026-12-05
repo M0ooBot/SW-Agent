@@ -30,6 +30,7 @@ TURN_EVIDENCE = run_path(str(TOOLS / "seeded-turn-evidence.py"))
 MARKER = "historical-saved-pair-unexpected-user-callback"
 PROTECTED_SPLINE_REFUSAL = "Sketch 'Tooth Space Sketch' includes a spline segment whose live geometry cannot be verified."
 POPULATED_PREPARE = "preparePopulatedSeededAssembly"
+SPLINE_EDIT_PREPARE = "prepareSplineEditSeededAssembly"
 POPULATION_PROGRESS = "population-progress.jsonl"
 
 
@@ -49,14 +50,19 @@ def main():
     parser.add_argument("--evidence", type=Path, required=True)
     parser.add_argument("--qualified-population", type=Path)
     parser.add_argument("--rebuild-only-study", action="store_true")
+    parser.add_argument("--spline-edit", action="store_true")
     parser.add_argument("--disposable", action="store_true", required=True)
     args = parser.parse_args()
+    require(not args.spline_edit or args.instance.startswith("e3populatedasm"),
+            "The spline edit requires a dedicated populated assembly cohort.")
     qualification = turn_qualification_path(args)
     if qualification is not None:
         require(qualification.is_file() and str(qualification.resolve(strict=True)) == str(qualification),
                 "The sealed prior populated receipt must be the canonical private file.")
         scope = ("Debug-only standalone full-depth rebuild study" if args.rebuild_only_study else
                  "Debug-only native seeded 20/60 turn diagnostic")
+    elif args.spline_edit:
+        scope = "public assembly gear-mate edit and restoring full-depth rebuild"
     elif args.instance.startswith("e3populatedasm"):
         scope = "saved populated assembly with resolved 20/60 parts and five mates"
     elif args.instance.startswith("e3seededassembly"):
@@ -587,7 +593,7 @@ def fixture_compute_seconds(action, *, turn=False, turn_seconds=None):
     # The earlier U2 population and measurement jobs each allowed 120 seconds.
     # This single held job also opens four copies, measures around the native
     # boundaries, and saves, closes and reopens the parent.
-    return 300 if action == POPULATED_PREPARE else 90
+    return 300 if action in (POPULATED_PREPARE, SPLINE_EDIT_PREPARE) else 90
 
 
 PUBLISHED_OBSERVATION = (
@@ -631,7 +637,7 @@ def verify_published_observation(prepared, observations):
     return [row["stage"] for row in observations]
 
 
-def record_population_progress(path, report, prepared, instance, cad_pid, cad_ticks):
+def record_population_progress(path, report, prepared, instance, cad_pid, cad_ticks, action=POPULATED_PREPARE):
     summary = report["populationProgress"] = {"path": str(path), "records": 0}
     starts = {}
     durations = {}
@@ -646,7 +652,7 @@ def record_population_progress(path, report, prepared, instance, cad_pid, cad_ti
                 row = json.loads(line)
                 if summary["records"] == 0:
                     proof = report["processProofBefore"]
-                    require(row["stage"] == POPULATED_PREPARE and row["state"] == "authority" and
+                    require(row["stage"] == action and row["state"] == "authority" and
                             row["detail"] == {"instance": instance, "cadPid": cad_pid,
                                               "cadStartTicks": str(cad_ticks), "workerPid": proof["worker"]["pid"],
                                               "workerStartTicks": proof["worker"]["startTicks"]},
@@ -673,7 +679,7 @@ def record_population_progress(path, report, prepared, instance, cad_pid, cad_ti
                     report["preserveLiveForOperator"] = True
         require(summary["records"] > 0, "The population progress journal is empty.")
         if prepared is not None and prepared.get("verified") is True:
-            require(not summary.get("partialTail") and summary["lastRecord"]["stage"] == POPULATED_PREPARE and
+            require(not summary.get("partialTail") and summary["lastRecord"]["stage"] == action and
                     summary["lastRecord"]["state"] == "returned", "The successful population journal is incomplete.")
             require(not starts and tuple(durations) == TURN_EVIDENCE["POPULATION_BOUNDARIES"],
                     "The successful population journal omitted an expected protected boundary pair; rerun population.")
@@ -702,19 +708,21 @@ def verify_seeded_closure(report, prepared, closed, populated, verify_empty_fina
 def qualify_seeded(args, report, tool, fixture, verify_staged_generation, verify_empty_final_generation):
     turn = args.instance.startswith("e3seededturn")
     populated = turn or args.instance.startswith("e3populatedasm")
+    spline_edit = getattr(args, "spline_edit", False)
+    prepare_action = SPLINE_EDIT_PREPARE if spline_edit else POPULATED_PREPARE
     prepared = None
     primary_failed = False
     turn_attempted = False
     try:
         try:
-            prepared = fixture(POPULATED_PREPARE if populated else "prepareSeededAssembly")
+            prepared = fixture(prepare_action if populated else "prepareSeededAssembly")
         finally:
             if populated:
                 if prepared is None or prepared.get("verified") is not True:
                     report["preserveLiveForOperator"] = True
                     report["populationDisposition"] = "retained-unverified"
                 progress_path = Path(r"C:\SwAgentSpikes") / args.instance / "evidence" / POPULATION_PROGRESS
-                record_population_progress(progress_path, report, prepared, args.instance, args.pid, args.ticks)
+                record_population_progress(progress_path, report, prepared, args.instance, args.pid, args.ticks, prepare_action)
         require(prepared.get("verified") is True, prepared)
         root = Path(r"C:\SwAgentSpikes") / (args.instance + "-output")
         assembly = str(root / ("Populated.sldasm" if populated else "U2Drive.sldasm"))
@@ -729,11 +737,16 @@ def qualify_seeded(args, report, tool, fixture, verify_staged_generation, verify
             protected = [layout, pinion, wheel]
             require(population.get("cleanReopenVerified") is True and
                     population.get("save") == {"returned": True, "errors": 0, "warnings": 0} and
-                    len(population.get("occurrences", [])) == 3 and len(population.get("mates", [])) == 5 and
+                    len(population.get("occurrences", [])) == 3 and len(population.get("mates", [])) == (4 if spline_edit else 5) and
                     all(set(population.get("closedDependencies", {}).get(mode, [])) == set(protected)
                         for mode in ("stored", "searched")) and
                     set(sources) == set(protected) and sources[layout].get("verified") is True and
                     any(sources[gear].get("verified") is False for gear in (pinion, wheel)), prepared)
+            if spline_edit:
+                verify_staged_generation("populated")
+                report["preserveLiveForOperator"] = True
+                edit_spline_assembly(tool, report, prepared, verify_empty_final_generation)
+                return True
             if turn:
                 prior_progress = verify_qualified_population(args, prepared)
                 try:
@@ -842,6 +855,71 @@ def qualify_seeded(args, report, tool, fixture, verify_staged_generation, verify
             except Exception as error:
                 report["finalGenerationFailure"] = str(error)
     return True
+
+GEAR_MATE_EDIT = r"""
+var model = ctx.Document!;
+var assembly = (AssemblyDoc)model;
+var stem = System.IO.Path.GetFileNameWithoutExtension(model.GetPathName());
+model.ClearSelection2(true);
+if (!model.Extension.SelectByID2($"Gear Axis@PINION_OCCURRENCE@{stem}", "AXIS", 0, 0, 0, false, 1, null, 0) ||
+    !model.Extension.SelectByID2($"Gear Axis@WHEEL_OCCURRENCE@{stem}", "AXIS", 0, 0, 0, true, 1, null, 0))
+    throw new System.IO.IOException("Could not select both resolved gear axes.");
+var mate = assembly.AddMate5((int)swMateType_e.swMateGEAR, (int)swMateAlign_e.swMateAlignCLOSEST,
+    false, 0, 0, 0, 20, 60, 0, 0, 0, false, false, 0, out var status);
+model.ClearSelection2(true);
+if (mate is null || status != (int)swAddMateError_e.swAddMateError_NoError)
+    throw new System.IO.IOException($"Could not add gear mate ({status}).");
+ctx.SetResult("gear-mate-added");
+"""
+
+
+def edit_spline_assembly(tool, report, prepared, verify_inventory):
+    paths = {row["path"]: row["name"] for row in prepared["population"]["occurrences"]}
+    names = [paths[path] for path in prepared["declaredInputs"][1:]]
+    require(all(re.fullmatch(r"[A-Za-z0-9_-]+", name) for name in names), "Unexpected fixture occurrence name.")
+    code = GEAR_MATE_EDIT.replace("PINION_OCCURRENCE", names[0]).replace("WHEEL_OCCURRENCE", names[1])
+
+    def edit(label, snippet, marker, **params):
+        reply = report[label] = tool(
+            "sw_run_snippet", code=snippet, purpose="Qualify protected equation curves in a disposable assembly",
+            effects="edits-open-document", targets=[prepared["assembly"]], params=params,
+            requestKey=uuid4().hex, writeContract="agent-v1", recoveryPolicy="agent-managed")
+        change = reply.get("changeId", "")
+        require(re.fullmatch(r"c_[A-Z0-9]{26}", change), reply)
+        replay = report[label + "Durable"] = tool("sw_change", id=change)
+        require(reply.get("ok") is True and reply.get("route") == "live-assembly-edit" and
+                reply.get("actDispatched") is True and reply.get("requestedWriteCompleted") is True and
+                reply.get("result") == marker and re.fullmatch(r"[a-f0-9]{64}", reply.get("planHash", "")) and
+                all(replay.get(key) == reply.get(key) for key in
+                    ("ok", "route", "changeId", "planHash", "result", "created", "removed", "changed",
+                     "moved", "dirtyComponents", "nativeRebuildSamples", "requestedWriteCompleted")),
+                {"immediate": reply, "durable": replay})
+        return reply
+
+    added = edit("addGearMate", code, "gear-mate-added")
+    mates = added["created"]["mates"]
+    require(len(mates) == 1 and not added["created"]["components"] and
+            not any(added["removed"].values()) and not added["changed"]["mates"] and
+            not added["dirtyComponents"] and not added["unprotected"], added)
+    mate = mates[0]
+    require(mate["nativeType"] == 10 and {endpoint["component"] for endpoint in mate["endpoints"]} == set(names)
+            and not mate["error"] and not mate["warning"] and not mate["suppressed"], mate)
+    ratio = json.loads(mate["definition"])
+    require(ratio == {"GearRatioNumerator": 60, "GearRatioDenominator": 20, "Reverse": False}, mate)
+
+    restored = edit("restoringFullDepthRebuild", """
+if (!ctx.Document!.ForceRebuild3(false))
+    throw new System.IO.IOException("The full-depth assembly rebuild failed.");
+ctx.SetResult("full-depth-rebuild-returned");
+""", "full-depth-rebuild-returned", expectNoNetChange=True)
+    require(not any(restored["created"].values()) and not any(restored["removed"].values())
+            and not any(restored["changed"].values()) and not restored["moved"]
+            and not restored["unprotected"] and restored["nativeRebuildSamples"] >= 1, restored)
+
+    dirty = {prepared["assembly"]} | {path for path, name in paths.items() if name in restored["dirtyComponents"]}
+    verify_inventory(retained=prepared, dirty_paths=dirty)
+    report["splineAssemblyEditVerified"] = True
+
 
 def validate_populated_refusal(case, prepared, reply):
     assembly = prepared["assembly"]
