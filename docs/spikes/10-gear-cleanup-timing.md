@@ -497,3 +497,31 @@ would put every observed SP0 guard at or below half its calculated
 allowance is 18× for this sample. The retired private cohort left the CAD
 slot empty and the input desktop at `Default`. Across all four cohorts,
 the longest guarded active compute was 120.430 s.
+
+### Save-set multiplier after the normal runs
+
+Repricing all 328 completed guards joined the 176 post-R1 measurements
+with the 152 ordinary guards, including the SP0 headroom failure. The
+calculation retains the 600,000 ms stage ceiling, the 30,000 ms fixed
+allowance and the same member or job-wide capture costs. The same two
+guards had the highest use on their respective revisions from 14×
+through 20×.
+
+| SOLIDWORKS | Binding guard | Capture cost (ms) | Active (ms) | Raw wall (ms) |
+| --- | --- | ---: | ---: | ---: |
+| 2024 SP5, second | Act 7, 35-tooth capture | 15786.6832 | 120429.9219 | 120430.2354 |
+| 2026 SP0 | Act 25, 35-tooth verify | 7691.295 | 81015.6367 | 81015.8229 |
+
+| Save multiplier | SP5 allowance (ms) | SP5 peak | SP0 allowance (ms) | SP0 peak |
+| ---: | ---: | ---: | ---: | ---: |
+| 17× | 298374 | 40.3621% | 160753 | 50.3976% |
+| 18× | 314161 | 38.3338% | 168444 | 48.0965% |
+| 19× | 329947 | 36.4998% | 176135 | 45.9963% |
+| 20× | 345734 | 34.8331% | 183826 | 44.0719% |
+
+18× is the smallest multiplier that puts every observed guard at or
+below 50%. The 45% sizing target selects 20×, the smallest multiplier
+that satisfies the target across all 328 guards. Qualification at 20×
+requires a new streak of three consecutive SP5 bevel sets and an SP0
+bevel set under ordinary deadlines, with every guard using at most half
+its acknowledged allowance.
