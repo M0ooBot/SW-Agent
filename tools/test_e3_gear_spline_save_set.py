@@ -11,6 +11,14 @@ compare = run_path(str(Path(__file__).with_name("e3-gear-spline-save-set.py")))[
 REF = "document:fixture"
 
 
+def test_save_set_runner_and_stager_defaults_match_the_calibrated_multiplier():
+    tools = Path(__file__).parent
+    runner = run_path(str(tools / "e3-gear-spline-save-set.py"))
+    stager = run_path(str(tools / "stage-e3-save-set.py"))
+    assert runner["DEFAULT_SAVE_STAGE_MULTIPLE"] == 14
+    assert stager["stage"].__defaults__ == (14,)
+
+
 def test_stop_fixture_accepts_fixed_startup_attachment_without_sending_pin(tmp_path, monkeypatch):
     attachment = run_path(str(Path(__file__).with_name("e3-gear-spline-save-set.py")))["fixed_save_set_attachment"]
     args = SimpleNamespace(pid=56816, ticks=639319790885472060, revision="32.5.0", app=tmp_path / "bin",

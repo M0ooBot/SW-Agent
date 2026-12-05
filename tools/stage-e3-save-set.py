@@ -18,6 +18,7 @@ from subprocess import run
 BASELINE = Path("/mnt/c/SwAgentBuild/spec10-u2-baseline")
 RUNNER = "e3-gear-spline-save-set.py"
 STYLE_RUNNER = "e3-u2-assembly.py"
+DEFAULT_SAVE_STAGE_MULTIPLE = 14
 STYLE_CASE = "edit_with_style_spline_component"
 SOURCE_FILES = (
     RUNNER, STYLE_RUNNER, "approve-dev-write.ps1", "e2-dev-write-approval.py", "e2-holdoff-probe.py",
@@ -307,7 +308,6 @@ $controllerLimit=[int]( @($plan)[0].timeoutSeconds ) + 180""")
 """)
     controller = read(BASELINE / "proofs-control.py")
     controller = replace_once(controller, r"""TOOLS = Path(r"C:\SwAgentBuild\spec10-u2\tools")
-DEFAULT_SAVE_STAGE_MULTIPLE = 14
 HELPER = run_path(str(TOOLS / "e2-holdoff-probe.py"))""", "")
     controller = replace_once(controller, "    manifest = load(manifest_path)", """    manifest = load(manifest_path)
     tools = Path(manifest["candidateRoot"]) / "tools"
