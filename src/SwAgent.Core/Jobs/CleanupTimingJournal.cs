@@ -111,12 +111,12 @@ public sealed class CleanupTimingJournal : IDisposable
         AppendGuard(row);
     }
 
-    /// <summary>Records the authoritative capture cost and identity installed in the worker's ownership registry.</summary>
-    public void RecordOwnedCapture(Ipc.AgentDocumentArtifact artifact, double milliseconds) =>
+    /// <summary>Records the latest ownership capture, including when its cost could not be measured.</summary>
+    public void RecordOwnedCapture(Ipc.AgentDocumentArtifact artifact, double? milliseconds) =>
         Append(new JsonObject
         {
             ["ownedCapture"] = JsonSerializer.SerializeToNode(artifact, Ipc.IpcJsonContext.Default.AgentDocumentArtifact),
-            ["captureMilliseconds"] = milliseconds,
+            ["captureMilliseconds"] = milliseconds is { } measured ? JsonValue.Create(measured) : null,
         });
 
     /// <summary>Appends an exact artifact reference after the worker has verified its native close.</summary>
@@ -487,11 +487,11 @@ public sealed class CleanupTimingJournal : IDisposable
                 }
                 else if (count == 2 && row.TryGetProperty("ownedCapture", out var capture) && capture.ValueKind == JsonValueKind.Object &&
                     ReadText(capture, "artifactRef") is { } capturedRef && Ipc.AgentCleanupRequest.ValidArtifactRefs([capturedRef]) &&
-                    ReadDuration(row, "captureMilliseconds", out var captureMs))
+                    ReadCaptureCost(row, out var captureMs))
                     captures[capturedRef] = new JsonObject
                     {
                         ["artifact"] = JsonNode.Parse(capture.GetRawText()),
-                        ["milliseconds"] = captureMs,
+                        ["milliseconds"] = captureMs is { } measured ? JsonValue.Create(measured) : null,
                     };
                 else if (count == 1 && ReadText(row, "verifiedClosedArtifactRef") is { } reference &&
                     Ipc.AgentCleanupRequest.ValidArtifactRefs([reference]))
@@ -586,6 +586,19 @@ public sealed class CleanupTimingJournal : IDisposable
         sequence = 0;
         return row.TryGetProperty("sequence", out var value) && value.ValueKind == JsonValueKind.Number &&
             value.TryGetInt32(out sequence) && sequence > 0;
+    }
+
+    private static bool ReadCaptureCost(JsonElement row, out double? cost)
+    {
+        cost = null;
+        if (!row.TryGetProperty("captureMilliseconds", out var value))
+            return false;
+        if (value.ValueKind == JsonValueKind.Null)
+            return true;
+        if (!ReadDuration(row, "captureMilliseconds", out var milliseconds))
+            return false;
+        cost = milliseconds;
+        return true;
     }
 
     private static bool ReadDuration(JsonElement row, string name, out double milliseconds)

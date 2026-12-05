@@ -1112,17 +1112,20 @@ internal static class Program
         var artifact = new AgentDocumentArtifact("artifact:" + Guid.NewGuid().ToString("N"), act.ChangeId, document);
         if (_agentWriteMode == "owned-budget")
         {
-            var unmeasured = act.Plan.Request.Params["simulateUnmeasuredCapture"]?.GetValue<bool>() == true;
-            double? milliseconds = unmeasured ? null : 4_000d + 1_000 * BudgetArtifacts.Count;
+            var refresh = act.Plan.Request.Params["simulateCaptureRefresh"]?.GetValue<string>();
+            double? milliseconds = refresh switch
+            {
+                "unmeasured" or "truncated" => null,
+                "zero" => 0,
+                _ => 4_000d + 1_000 * BudgetArtifacts.Count,
+            };
             BudgetArtifacts.Add(document.DocumentRef, (artifact, milliseconds));
             using var capture = BudgetJournal(run);
-            if (milliseconds is { } measured)
-            {
-                capture.RecordOwnedCapture(artifact, 125);
-                capture.RecordOwnedCapture(artifact, measured);
-            }
-            else
-                capture.Record("track", 12);
+            capture.RecordOwnedCapture(artifact, 125);
+            capture.Record("track", 12);
+            if (refresh == "truncated")
+                capture.Record(new string('x', 8 * 1024 * 1024), 1);
+            capture.RecordOwnedCapture(artifact, milliseconds);
         }
         return Value(run, new JsonObject
         {
