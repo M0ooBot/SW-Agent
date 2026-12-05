@@ -54,6 +54,13 @@ class OwnedStageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Stop for review"):
             STAGES["stage_headroom"]([row], measurement=True, multiple=16)
 
+    def test_minimum_multiple_uses_exact_rounded_product_allowance(self):
+        row = dict(phase="act", stage="backup", captureCostMs=10_000.03125, allowanceMs=190_001,
+                   milliseconds=100_000, computeMilliseconds=95_000.5)
+        self.assertEqual(STAGES["stage_headroom"]([row], measurement=False, multiple=16)["minimumMultiple"], 16)
+        row["computeMilliseconds"] += 0.00001
+        self.assertEqual(STAGES["minimum_multiple"]([row]), 17)
+
     def test_checkpoint_receipt_archives_worker_attestation_without_opening_model(self):
         with TemporaryDirectory() as temp:
             root = Path(temp).resolve()

@@ -45,6 +45,10 @@ def stage_plan(route, phase, members):
             {(member, stage): 1 for member in members for stage in per_member}), optional
 
 
+def planned_allowance(cost, multiple):
+    return CEILING_MS if cost is None else min(CEILING_MS, ceil(multiple * cost + OVERHEAD_MS))
+
+
 def verify_owned_stages(phases, member_costs, *, route, multiple, measurement=False):
     """Return disjoint elapsed stages in native order, validating the recorded allowances."""
     observed = []
@@ -62,7 +66,7 @@ def verify_owned_stages(phases, member_costs, *, route, multiple, measurement=Fa
         plan, optional = stage_plan(route, phase, costs)
         def allowance(member):
             cost = scope_cost if member is None else costs[member]
-            return CEILING_MS if measurement or cost is None else min(CEILING_MS, ceil(multiple * cost + OVERHEAD_MS))
+            return CEILING_MS if measurement else planned_allowance(cost, multiple)
         expected_total = sum(allowance(member) * starts for (member, _), starts in plan.items())
         require(journal.get("computeAllowanceTotalMs") == expected_total, f"{phase} planned total allowance differs.")
         seen = Counter()
@@ -95,10 +99,20 @@ def minimum_multiple(rows):
         require(elapsed <= CEILING_MS / 2,
                 f"{row['phase']} {row['stage']} measured {elapsed:g} ms. Stop for review before raising the 600-second ceiling.")
         cost = row["captureCostMs"]
-        if cost == 0:
-            require(2 * elapsed <= OVERHEAD_MS, "A stage with zero measured cost already uses over half its allowance.")
-        elif cost is not None:
-            required = max(required, ceil((2 * elapsed - OVERHEAD_MS) / cost))
+        target = 2 * elapsed
+        if target <= planned_allowance(cost, required):
+            continue
+        require(cost != 0, "A stage with zero measured cost already uses over half its allowance.")
+        lower = required
+        upper = 2_147_483_647
+        require(target <= planned_allowance(cost, upper), "No supported stage multiplier provides 50% headroom.")
+        while upper - lower > 1:
+            middle = (lower + upper) // 2
+            if target <= planned_allowance(cost, middle):
+                upper = middle
+            else:
+                lower = middle
+        required = upper
     return required
 
 
