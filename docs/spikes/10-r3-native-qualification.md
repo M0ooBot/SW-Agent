@@ -170,3 +170,16 @@ Exclusive cohort `e3savesete26c1e4def4142` used the reviewed Debug build `e17d86
 | `cad-startup-modals.jsonl` | `d26593db09f402ae8bab948e0ade17e13669e2cc09e9ed40fdeba847b9451691` |
 | `proofs-summary.json` | `3831bc23f732ce20617ec28102c720a903fac069747f4d74aa9d7ede615eff9d` |
 | `isolation.json` | `32cb799e1240c072822660173e0ae2e38eff8e1a02620921db1e8a9905173ce9` |
+
+### 32.5.0 four-heavy fixture template preparation refusal
+
+Exclusive cohort `e3savesetbd190592b28548` used the reviewed Debug build `e17d864`. All four real source builds and their live document readbacks completed. Their public change IDs were `c_01M92S37JAJ1MARZ08ZAQ36G3M` (bevel 20), `c_01M92S6B4M7919WCV2FPY7TKJQ` (bevel 35), `c_01M92S9RDF0M6S6MVYVGPBP6B0` (crown 40) and `c_01M92SC4CZD9V5GVHS76JRR0RW` (crown 55). Private template preparation worker `j_01M92SGD66AV7B1XSB3Y6C3BF2` then returned `query_failed` after 40.335 s because the exact source inventory changed.
+
+The private frame changed from `Part1 *` to `Bevel20.prtdot *` 569 ms after activating the first source. The private output directory held only the first native template at refusal, with no verified template manifest. The evidence narrows the failure to the first template conversion and does not prove which native document fields changed. No grouped ownership or cleanup action ran. The launcher exited 1, verified private retirement and returned to an empty slot with input on `Default`.
+
+| Artifact under `C:\SwAgentBuild\spec10-m20-native-e17d864\e3savesetbd190592b28548` | SHA-256 |
+| --- | --- |
+| `isolation.json` | `2b47d91bee07eee86d46f9cef2e5a7967e47446634d613be6ab155a0c68ee7fc` |
+| `save-proofs/heavy-template-preparation.json` | `27f007890d191a0e6cb84e81ec66fcc7d2050b03eba98fb27295d7264bdeac5a` |
+| `save-proofs/heavy-source-references.json` | `f5806f6d6bd836147f14d6b4e853a3379c6a44b8a9dabc22abac047bfc10db8c` |
+| `save-proofs/initial-status.json` | `e30fe13bdc0c4cc4886250de87c8be557a57bd84d39d1ebc8652d76d25a0106d` |
