@@ -7,10 +7,6 @@ namespace SwAgent.Bridge.Jobs;
 
 internal sealed partial class WriteAdmission
 {
-    private const int OwnedBudgetCeilingMs = 600_000;
-    private const int OwnedBudgetOverheadMs = 30_000;
-    private const int LegacyOwnedGuardMs = 120_000;
-    private const int OwnedCaptureMultiple = 16;
     private const int MaxIndexedCaptures = 2_048;
 
     // These records can become stale when a model closes. They only select a time allowance.
@@ -19,26 +15,6 @@ internal sealed partial class WriteAdmission
         new(StringComparer.Ordinal);
     private readonly Queue<string> _ownedCaptureOrder = new();
     private (string? Worker, InstanceRef Instance)? _ownedCaptureGeneration;
-
-    internal static int OwnedDocumentBudget(IEnumerable<double?> captureCosts, bool measureOwnedDocuments, bool firstSaveSet = false)
-    {
-        if (measureOwnedDocuments)
-            return 600_000;
-        var sum = 0d;
-        var missing = false;
-        foreach (var cost in captureCosts)
-        {
-            if (cost is { } milliseconds && double.IsFinite(milliseconds) && milliseconds >= 0)
-                sum += milliseconds;
-            else
-                missing = true;
-        }
-        if (missing && firstSaveSet)
-            return OwnedBudgetCeilingMs;
-        var budget = Math.Clamp(OwnedCaptureMultiple * sum + OwnedBudgetOverheadMs,
-            missing ? LegacyOwnedGuardMs : OwnedBudgetOverheadMs, OwnedBudgetCeilingMs);
-        return (int)Math.Ceiling(budget);
-    }
 
     private void RememberOwnedCaptures(RunningWrite running)
     {
@@ -160,26 +136,135 @@ internal sealed partial class WriteAdmission
         };
     }
 
-    private int CleanupBudget(AgentCleanupRequest request, string? generation, bool measure)
+    private OwnedStagePlan CleanupStages(AgentCleanupRequest request, string? generation, bool measure,
+        AgentCleanupPlan? approved = null)
     {
         UseCaptureGeneration(generation, request.Instance);
-        return OwnedDocumentBudget(request.ArtifactRefs.Select(reference =>
+        var members = request.ArtifactRefs.Select(reference => new OwnedStageMember(reference,
             _ownedCaptures.TryGetValue(reference, out var capture) && capture.Artifact.ChangeId == request.PriorChangeId
-                ? (double?)capture.Ms : null), measure);
+                ? capture.Ms : null)).ToArray();
+        return CleanupStagePlan(members, measure, approved?.OrderedArtifacts().Select(artifact => artifact.ArtifactRef).ToArray());
     }
 
-    private int FirstSaveSetBudget(AgentWriteRequest request, string? generation, bool measure)
+    internal static OwnedStagePlan CleanupStagePlan(OwnedStageMember[] members, bool measure, string[]? approved)
+    {
+        var builder = new OwnedStageBuilder(members, measure, saveSet: false);
+        if (approved is null)
+        {
+            builder.AddMembers(members, "inspectMember");
+            builder.Add("finishInspection");
+        }
+        else
+        {
+            var approvedRefs = approved.ToHashSet(StringComparer.Ordinal);
+            var candidates = members.Where(member => approvedRefs.Contains(member.Reference)).ToArray();
+            builder.Add("recheck");
+            builder.AddMembers(members, "recheckMember");
+            builder.Add("finishRecheck");
+            builder.AddMembers(candidates, "backup");
+            builder.Add("writeManifest");
+            builder.Add("actingBoundary");
+            builder.AddMembers(candidates, "close");
+            builder.Add("verifyingBoundary");
+        }
+        return builder.Build();
+    }
+
+    private OwnedStagePlan FirstSaveSetStages(AgentWriteRequest request, string? generation, bool measure,
+        AgentFirstSaveSetScope? scope = null)
     {
         UseCaptureGeneration(generation, request.Instance);
+        if (scope is not null)
+        {
+            var members = scope.Targets.Select(target => new OwnedStageMember(target.Document.DocumentRef,
+                _ownedCaptures.TryGetValue(target.ArtifactRef, out var capture) && capture.Owner == request.OwnerSessionId &&
+                    capture.Artifact.Document.DocumentRef == target.Document.DocumentRef &&
+                    capture.Artifact.ChangeId == target.OriginatingChangeId
+                    ? capture.Ms : null, target.Document.Type == 2)).ToArray();
+            return SaveSetStagePlan(members, measure, act: true);
+        }
+
         var eligible = _ownedCaptures.Values.Where(capture => capture.Owner == request.OwnerSessionId)
             .ToDictionary(capture => capture.Artifact.Document.DocumentRef, capture => capture.Ms, StringComparer.Ordinal);
-        // A title can move to another live document. Only an exact worker reference prices
-        // preflight; after it resolves titles the worker reports the actual current cost.
-        return FirstSaveSetPreflightBudget(request.Targets, eligible, measure);
+        return FirstSaveSetPreflightStages(request.Targets, eligible, measure);
     }
 
-    internal static int FirstSaveSetPreflightBudget(IEnumerable<string> targets, IReadOnlyDictionary<string, double> costs,
-        bool measure) => OwnedDocumentBudget(targets.Select(target =>
-            target.StartsWith("document:", StringComparison.Ordinal) && costs.TryGetValue(target, out var ms)
-                ? (double?)ms : null), measure, firstSaveSet: true);
+    internal static OwnedStagePlan FirstSaveSetPreflightStages(string[] targets, IReadOnlyDictionary<string, double> costs,
+        bool measure)
+    {
+        // A title can move to another live document. Only an exact worker reference can price preflight.
+        var members = targets.Select((target, index) => new OwnedStageMember(OwnedStagePlan.TargetRef(index),
+            target.StartsWith("document:", StringComparison.Ordinal) && costs.TryGetValue(target, out var cost)
+                ? cost : null)).ToArray();
+        return SaveSetStagePlan(members, measure, act: false);
+    }
+
+    internal static OwnedStagePlan SaveSetStagePlan(OwnedStageMember[] members, bool measure, bool act)
+    {
+        var builder = new OwnedStageBuilder(members, measure, saveSet: true);
+        if (!act)
+        {
+            builder.AddMembers(members, "inspectMember", "inspectAssembly", "inspectDestination");
+            builder.Add("writeManifest");
+        }
+        else
+        {
+            builder.Add("recheck");
+            builder.Add("workspaceSetup");
+            builder.Add("prepass");
+            builder.AddMembers(members.Where(member => !member.IsAssembly), "capture", "validate");
+            builder.Add("workspaceBeforeAct");
+            builder.Add("actingBoundary");
+            builder.Add("snippet");
+            builder.Add("workspaceBeforeResolve", members.Length);
+            builder.AddMembers(members, "prepareMember");
+            builder.Add("workspaceBeforeSave", members.Length);
+            builder.AddMembers(members, "checkBeforeSave", "save", "verify");
+            builder.Add("workspaceAfterSave", members.Length);
+            builder.Add("snippetAfterMember", members.Length);
+            builder.Add("verifyingBoundary");
+            builder.Add("workspaceBeforeRestore");
+            builder.Add("restoreAndVerifyArchive");
+            builder.Add("workspaceAfterRestore");
+            builder.Add("writeManifest");
+            builder.Add("failureAudit");
+        }
+        return builder.Build();
+    }
+
+    internal sealed record OwnedStageMember(string Reference, double? CaptureMs, bool IsAssembly = false);
+
+    private sealed class OwnedStageBuilder
+    {
+        private readonly bool _measure;
+        private readonly bool _saveSet;
+        private readonly int _wideAllowance;
+        private readonly List<OwnedStageAllowance> _stages = [];
+
+        internal OwnedStageBuilder(OwnedStageMember[] members, bool measure, bool saveSet)
+        {
+            _measure = measure;
+            _saveSet = saveSet;
+            _wideAllowance = OwnedStagePlan.Price(members.Select(member => member.CaptureMs), measure, saveSet);
+            Add("setup");
+        }
+
+        internal void Add(string stage, int starts = 1)
+        {
+            if (starts > 0)
+                _stages.Add(new(null, stage, _wideAllowance, starts));
+        }
+
+        internal void AddMembers(IEnumerable<OwnedStageMember> members, params string[] stages)
+        {
+            foreach (var member in members)
+            {
+                var allowance = OwnedStagePlan.Price([member.CaptureMs], _measure, _saveSet);
+                foreach (var stage in stages)
+                    _stages.Add(new(member.Reference, stage, allowance));
+            }
+        }
+
+        internal OwnedStagePlan Build() => new(_stages.ToArray());
+    }
 }

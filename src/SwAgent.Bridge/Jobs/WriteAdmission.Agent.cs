@@ -182,14 +182,14 @@ internal sealed partial class WriteAdmission
         }
     }
 
-    internal static JobDeadlines WritePreflightDeadlines(bool pairedOrCapture, int? ownedBudget)
+    internal static JobDeadlines WritePreflightDeadlines(bool pairedOrCapture, long? ownedBudget)
     {
         var computeMs = ownedBudget ?? (pairedOrCapture ? 60_000 : ToolDispatcher.ReadToolDeadlines.ComputeMs);
         return ToolDispatcher.ReadToolDeadlines with { ComputeMs = computeMs, FollowBridgeClock = ownedBudget is not null };
     }
 
     internal static JobDeadlines WriteActDeadlines(AgentCleanupPlan? cleanup, bool capture, bool serviceOpenStepSp11,
-        int? timeoutMinutes, int? ownedBudget)
+        int? timeoutMinutes, long? ownedBudget)
     {
         // Study capture retains its 120 s. Live assembly edit cleanup has no Track capture
         // and retains its 60 s deadline (measured 24 s before deletion was permitted).

@@ -34,6 +34,72 @@ public sealed class JobSchedulerTests : IDisposable
         ResultMessage.Success(id, JsonDocument.Parse("""{"summary":"2 features","columns":["name"],"rows":[["a"],["b"]],"total":2}""").RootElement.Clone(), new JobTiming(0, 10, 1, 12));
 
     [Fact]
+    public void Owned_stages_only_renew_for_the_next_planned_start_and_stop_renewing_after_cancellation()
+    {
+        var time = new FakeTimeProvider();
+        using var scheduler = Scheduler(time: time);
+        var plan = new OwnedStagePlan([
+            new(null, "setup", 1000),
+            new(null, "snippet", 600, Starts: 2),
+            new("document:fixture", "save", 700),
+            new("document:fixture", "verify", 900),
+        ]);
+        var job = scheduler.Submit(Request(deadlines: new(plan.ComputeMs, 600_000) { FollowBridgeClock = true }) with
+        {
+            OwnedStagePlan = plan,
+        });
+        Assert.Equal(0, job.OwnedStage!.Sequence);
+        var dispatch = time.GetUtcNow();
+
+        _port.Stage(new(job.Id, null, "snippet", 1));
+        time.Advance(TimeSpan.FromMilliseconds(400));
+        _port.Stage(new(job.Id, null, "setup", 1));
+        var setup = _port.Clocks.Last();
+        Assert.Equal(1, setup.StageSeq);
+        Assert.Equal(dispatch.AddMilliseconds(1000), setup.EffectiveDeadline);
+
+        time.Advance(TimeSpan.FromMilliseconds(400));
+        _port.Stage(new(job.Id, "document:foreign", "save", 2));
+        _port.Stage(new(job.Id, "document:fixture", "save", 3));
+        Assert.Equal(1, job.OwnedStage!.Sequence);
+        _port.Stage(new(job.Id, "document:fixture", "save", 2));
+        var save = _port.Clocks.Last();
+        Assert.Equal(700, save.StageAllowanceMs);
+        Assert.Equal(time.GetUtcNow().AddMilliseconds(700), save.EffectiveDeadline);
+
+        _port.Stage(new(job.Id, null, "snippet", 3));
+        _port.Stage(new(job.Id, null, "snippet", 3));
+        _port.Stage(new(job.Id, null, "snippet", 4));
+        _port.Stage(new(job.Id, null, "snippet", 5));
+        _port.Stage(new(job.Id, "document:fixture", "save", 5));
+        Assert.Equal(4, job.OwnedStage!.Sequence);
+        Assert.Equal(4, _port.Clocks.Last().StageSeq);
+
+        scheduler.Cancel(job.Id, "s1");
+        _port.Stage(new(job.Id, "document:fixture", "verify", 5));
+        Assert.Equal(4, job.OwnedStage!.Sequence);
+        Assert.Contains(job.Id, _port.Cancelled);
+        Assert.True(_log.Has("job.stageRefused"));
+    }
+
+    [Fact]
+    public void A_late_stage_message_cannot_hide_a_stage_deadline()
+    {
+        var time = new FakeTimeProvider();
+        using var scheduler = Scheduler(time: time);
+        var plan = new OwnedStagePlan([new(null, "setup", 100), new(null, "snippet", 600)]);
+        var job = scheduler.Submit(Request(deadlines: new(plan.ComputeMs, 600_000) { FollowBridgeClock = true }) with
+        {
+            OwnedStagePlan = plan,
+        });
+        _port.Stage(new(job.Id, null, "setup", 1));
+        time.Advance(TimeSpan.FromMilliseconds(120));
+        _port.Stage(new(job.Id, null, "snippet", 2));
+        Assert.Equal(1, job.OwnedStage!.Sequence);
+        Assert.Contains(_port.Deadlines, deadline => deadline.Id == job.Id && deadline.What.Contains("setup", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task A_worker_that_dies_while_verifying_preserves_findings_and_withholds_value()
     {
         using var scheduler = Scheduler();

@@ -75,6 +75,9 @@ internal interface IWorkerPort
     /// <summary>Raised for each <c>phase</c> message.</summary>
     event Action<PhaseMessage>? PhaseReceived;
 
+    /// <summary>A worker is entering a planned owned document stage.</summary>
+    event Action<StageMessage>? StageReceived;
+
     event Action<RunStartedMessage>? RunStarted;
 
     /// <summary>Raised for each <c>result</c> message.</summary>

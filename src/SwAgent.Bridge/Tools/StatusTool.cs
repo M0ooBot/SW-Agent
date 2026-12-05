@@ -121,6 +121,13 @@ internal static class StatusTool
                 ["stage"] = running.Stage.ToWire(),
                 ["since"] = Time(running.DispatchedAt ?? running.CreatedAt),
             };
+            if (running.OwnedStage is { } stage)
+            {
+                var guard = new JsonObject { ["stage"] = stage.Name, ["allowanceMs"] = stage.AllowanceMs };
+                if (stage.MemberRef is { } member)
+                    guard["memberRef"] = member;
+                runningFields["hangGuard"] = guard;
+            }
             if (running.Request.Service is { } service)
                 runningFields["service"] = service.ToJson();
             fields.Add(("running", runningFields));
