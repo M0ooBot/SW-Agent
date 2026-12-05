@@ -16,6 +16,76 @@ internal static partial class AgentAcceptanceFixture
 {
     private sealed record U2Preparation(string DocumentRef, Dictionary<string, string> ChildSha256, bool OmitGearMate = false);
 
+    private static JsonObject StageU2AssemblyInputs(ISldWorks app, string instance, string path,
+        FrameInputHold hold, CancellationToken cancel)
+    {
+        var folder = RequireU2FixtureDestination(instance, path, "U2Drive.sldasm");
+        const string scratch = @"C:\SwAgentSpikes";
+        var (root, hashes) = app.RevisionNumber() switch
+        {
+            StepRevisionQualification.SolidWorks2024Sp5 => (
+                Path.Combine(scratch, "e3saveset0984c795bcbb4e-output"),
+                new[]
+                {
+                    "BCC5C4AB83F7C4AF5E85C6CF14AACA8AC9DCC4AFD2A87CCCA83F9875A0CA281D",
+                    "0E20866A0E1D941C28BBD7506D71E2D08AA02B32708716F5C02B007E4E685B0F",
+                    "B8F096B7B53AD999C64112943D457EFECE86D226517C04BA9AE00E646DB1EA2C",
+                }),
+            StepRevisionQualification.SolidWorks2026Sp0 => (
+                Path.Combine(scratch, "e3saveset1c48444cab9442-output"),
+                new[]
+                {
+                    "04F92507D8C1703B05C9DBA1625579B48F11EA14F1A001092E18AE3E1E43FE24",
+                    "78BE9DB59C59C049961D416839DF13CC5619E4B67FA1FEA67F2FEE46BF0D9E08",
+                    "9920002B25D1C1D6270CF139189A00198E58D89A19172A6728EC85F808490262",
+                }),
+            _ => throw new IOException("No U2 protected gear fixture is qualified for this revision."),
+        };
+        RequireAuthority();
+        using var seeds = OutputDirectory.Pin(root, FileObjectIdentity.ReadDirectory(root));
+        using var parent = OutputDirectory.Pin(scratch, FileObjectIdentity.ReadDirectory(scratch));
+        using var output = parent.CreateChild(Path.GetFileName(folder));
+        var files = new Dictionary<string, WriteFileState>(StringComparer.Ordinal);
+        var workingDirectory = app.GetCurrentWorkingDirectory();
+        foreach (var (leaf, expected) in U2AssemblyInputs.Zip(hashes))
+        {
+            RequireAuthority();
+            using var source = seeds.OpenForBackup(leaf);
+            if (!StringComparer.OrdinalIgnoreCase.Equals(source.State.Sha256, expected))
+                throw new IOException($"The verified U2 seed '{leaf}' changed.");
+            var destination = Path.Combine(folder, leaf);
+            output.RequireCurrent();
+            source.CopyBackup(destination);
+            using var copy = output.OpenForBackup(leaf);
+            if (copy.State.Sha256 != source.State.Sha256 || copy.State.Length != source.State.Length ||
+                copy.State.Identity == source.State.Identity)
+                throw new IOException($"The private U2 copy of '{leaf}' failed verification.");
+            foreach (var search in new[] { false, true })
+            {
+                RequireAuthority();
+                if (app.GetDocumentDependencies2(destination, false, search, false) is not (null or object[] { Length: 0 }))
+                    throw new IOException($"The private U2 copy of '{leaf}' has native dependencies (search={search}).");
+            }
+            if (source.ReadCurrentState() != source.State || copy.ReadCurrentState() != copy.State)
+                throw new IOException($"The U2 original or private copy '{leaf}' changed while it was being staged.");
+            files.Add(leaf, LivePartWritePreflight.ReadFile(destination));
+        }
+        RequireAuthority();
+        output.RequireCurrent();
+        if (files.Any(item => LivePartWritePreflight.ReadFile(Path.Combine(folder, item.Key)) != item.Value))
+            throw new IOException("A checked private U2 copy changed before its receipt.");
+        AgentAssemblyCreate.RestoreWorkingDirectory(app, workingDirectory);
+        RequireAuthority();
+        return (JsonObject)JsonSerializer.SerializeToNode(new { verified = true, files }, JsonSerializerOptions.Web)!;
+
+        void RequireAuthority()
+        {
+            cancel.ThrowIfCancellationRequested();
+            if (!hold.IsHolding || AgentDocuments.Inventory(app).Length != 0)
+                throw new IOException("The U2 native seeds require held input and an empty disposable CAD generation.");
+        }
+    }
+
     private static JsonObject PopulateU2Assembly(ISldWorks app, HiddenDoc<ModelDoc2> hidden, string fixtureInstance,
         string path, string blankHash, string manifest, FrameInputHold hold, CancellationToken cancel)
     {
@@ -112,6 +182,7 @@ internal static partial class AgentAcceptanceFixture
             if (after.DocumentRef != request.DocumentRef || !PathIdentity.Comparer.Equals(after.Path, path))
                 throw new IOException("The populated save did not keep its exact owned live document.");
             receipt["assemblySha256"] = saved.Sha256;
+            receipt["assemblyFile"] = JsonSerializer.SerializeToNode(saved, JsonSerializerOptions.Web);
             Record(stage);
 
             stage = "independently reopen identical native bytes";
@@ -404,13 +475,14 @@ internal static partial class AgentAcceptanceFixture
     }
 
     internal static AgentAssemblySnapshot ReadPopulatedU2Assembly(ModelDoc2 candidate,
-        IEnumerable<string> children, string revision, CancellationToken cancel, bool includeGearMate = true)
+        IEnumerable<string> children, string revision, CancellationToken cancel, bool includeGearMate = true,
+        bool requireCleanParts = true)
     {
         var state = AgentAssemblySnapshot.Read(candidate, cancel);
         var expectedPaths = children.ToHashSet(PathIdentity.Comparer);
         if (state.Components.Length != 3 ||
             !expectedPaths.SetEquals(state.Components.Select(item => item.Path)) ||
-            state.Components.Any(item => item.Virtual || item.DocumentDirty != false ||
+            state.Components.Any(item => item.Virtual || (requireCleanParts && item.DocumentDirty != false) ||
                 item.Fixed != PathIdentity.Comparer.Equals(Path.GetFileName(item.Path), U2AssemblyInputs[0])) ||
             state.Mates.Length != (includeGearMate ? 5 : 4) || state.Mates.Any(item => item.Suppressed || item.Error != 0 || item.Warning))
             throw new IOException("The assembly did not contain the exact resolved three occurrences and expected healthy mates.");

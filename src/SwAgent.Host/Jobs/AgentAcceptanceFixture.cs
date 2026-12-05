@@ -49,6 +49,8 @@ internal static partial class AgentAcceptanceFixture
                 InspectCoordinate(app, hidden, path, feature, cancel),
             "reopenSavedAssembly" when feature is { Length: > 0 } && sha256 is { Length: 64 } && sha256.All(char.IsAsciiHexDigit) =>
                 withHold(path, hold => ReopenSavedAssembly(app, hidden, fixtureInstance, path, sha256, feature, hold, cancel)),
+            "stageU2AssemblyInputs" when feature is null && sha256 is null =>
+                withHold(path, hold => StageU2AssemblyInputs(app, fixtureInstance, path, hold, cancel)),
             "populateU2Assembly" when feature is { Length: > 0 } && sha256 is { Length: 64 } && sha256.All(char.IsAsciiHexDigit) =>
                 withHold(path, hold => PopulateU2Assembly(app, hidden, fixtureInstance, path, sha256, feature, hold, cancel)),
             "prepareR3HeavyTemplates" when feature is { Length: > 0 } && sha256 is null =>

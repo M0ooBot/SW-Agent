@@ -75,7 +75,12 @@ internal static partial class AgentAcceptanceFixture
                 backup.State.Sha256,
             });
         }
-        var result = new JsonObject { ["backups"] = backupEvidence, ["topOnlyRebuild"] = true };
+        var result = new JsonObject
+        {
+            ["backups"] = backupEvidence,
+            ["files"] = JsonSerializer.SerializeToNode(
+                original.ToDictionary(item => Path.GetFileName(item.Key), item => item.Value), JsonSerializerOptions.Web),
+        };
         var errors = new JsonArray();
         result["errors"] = errors;
         var stage = "read fixture occurrences";
@@ -94,7 +99,9 @@ internal static partial class AgentAcceptanceFixture
             if (observeOnly)
             {
                 _ = Capture("observed", pinion, wheel, byPath[Path.Combine(folder, "Layout.sldprt")]);
-                result["mates"] = JsonSerializer.SerializeToNode(originalAssembly.Mates, JsonSerializerOptions.Web);
+                var checkedAssembly = ReadPopulatedU2Assembly(model, byPath.Keys, app.RevisionNumber(), cancel,
+                    includeGearMate: originalAssembly.Mates.Length == 5, requireCleanParts: false);
+                result["mates"] = JsonSerializer.SerializeToNode(checkedAssembly.Mates, JsonSerializerOptions.Web);
                 return result;
             }
             var originalPoses = new[] { Pose(pinion), Pose(wheel) };
@@ -182,7 +189,9 @@ internal static partial class AgentAcceptanceFixture
                     stage = "capture after full-depth rebuild";
                     var full = Capture("afterFullDepthRebuild", pinion, wheel);
                     result["fullDepthRebuildTopOnly"] = false;
-                    result["fullDepthStable"] = SameProtectedParts(before, full);
+                    result["fullDepthStable"] = SameProtectedParts(before, full) &&
+                        originalAssembly.EquivalentCopy(AgentAssemblySnapshot.Read(model, cancel),
+                            AgentAssemblySnapshot.DefaultTolerance);
                 }
             }
             catch (Exception error)

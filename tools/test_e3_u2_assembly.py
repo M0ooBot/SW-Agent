@@ -158,7 +158,7 @@ class AssemblyRunnerPhaseTests(unittest.TestCase):
 class StyleInventoryVerificationTests(unittest.TestCase):
     def setUp(self):
         self.before = {"nativeStyleGeometrySha256": "a" * 64, "reopened": True, "backup": {}}
-        self.after = {"nativeStyleGeometrySha256": "a" * 64}
+        self.after = {"nativeStyleGeometrySha256": "a" * 64, "backup": {}}
         self.files = {"part": {"sha256": "b" * 64, "writeNs": 1}}
         self.report = {"fileWitnessAfter": deepcopy(self.files), "healthAfter": {"ok": True, "value": []}}
 

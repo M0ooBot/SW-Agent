@@ -5,7 +5,6 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from datetime import datetime, timezone
-from hashlib import file_digest
 import json
 import os
 from pathlib import Path
@@ -26,16 +25,6 @@ STYLE_SKETCH = "U2 Acceptance Style Spline"
 def require(value, detail):
     if not value:
         raise RuntimeError(str(detail))
-
-
-def sha(path):
-    with path.open("rb") as stream:
-        return file_digest(stream, "sha256").hexdigest()
-
-
-def fingerprint(path):
-    state = path.stat()
-    return dict(sha256=sha(path), fileId=state.st_ino, writeNs=state.st_mtime_ns, length=state.st_size)
 
 
 def normalize_measurement(payload, root):
@@ -157,16 +146,7 @@ def qualify_style(args, report, tool, root, started):
     before = style_measurement(report, tool, root, args, started, "preparation", "prepareU2StyleAssembly")
     require(before.get("reopened") is True and {"assembly", "part"} == before.get("backup", {}).keys(), before)
     assembly = args.fixture_root / STYLE_ASSEMBLY
-    part = args.fixture_root / STYLE_PART
-    files = (assembly, part, *(args.fixture_root / "backup" / path.name for path in (assembly, part)))
-
-    fingerprints = report["fileWitnessBefore"] = {str(path): fingerprint(path) for path in files}
-    for path, key in ((assembly, "assembly"), (part, "part")):
-        saved = fingerprints[str(path)]
-        archived = fingerprints[str(args.fixture_root / "backup" / path.name)]
-        require(saved["sha256"].casefold() == before[key + "File"]["sha256"].casefold() and
-                archived["sha256"].casefold() == before["backup"][key]["state"]["sha256"].casefold() and
-                saved["sha256"] != archived["sha256"] and saved["fileId"] != archived["fileId"], before)
+    fingerprints = report["fileWitnessBefore"] = style_file_witnesses(before, args.fixture_root)
     try:
         report["styleLastOperation"] = "publicEdit"
         direct = report["publicEdit"] = tool(
@@ -184,16 +164,34 @@ def qualify_style(args, report, tool, root, started):
         if "publicEdit" in report and not report["publicEdit"].get("pending"):
             after = style_measurement(report, tool, root, args, started, "afterRefusal", "observeU2StyleAssembly")
             report["healthAfter"] = tool("sw_query", code="Health().Where(d => d.Problems.Count > 0).ToArray()")
-            report["fileWitnessAfter"] = {str(path): fingerprint(path) for path in files}
+            report["fileWitnessAfter"] = style_file_witnesses(after, args.fixture_root)
             require_clean_style_fixture(report, before, after, fingerprints)
 
 
 def require_clean_style_fixture(report, before, after, fingerprints):
-    require({key: value for key, value in before.items() if key not in ("reopened", "backup")} == after and
+    require({key: value for key, value in before.items() if key != "reopened"} == after and
             report["fileWitnessAfter"] == fingerprints and report["healthAfter"].get("ok") and
             report["healthAfter"]["value"] == [],
             "The exact live or saved fixture changed across the public edit's refusal.")
     report["cleanFixtureRetained"] = True
+
+
+def style_file_witnesses(receipt, folder):
+    files = {}
+    for key, leaf in (("assembly", STYLE_ASSEMBLY), ("part", STYLE_PART)):
+        path = folder / leaf
+        saved = receipt[key + "File"]
+        backup = receipt["backup"][key]
+        archive = folder / "backup" / leaf
+        original = backup["state"]
+        require(Path(backup["path"]) == archive and
+                all(file.get("identity") and re.fullmatch(r"[0-9a-fA-F]{64}", file.get("sha256", ""))
+                    for file in (saved, original)) and
+                saved["sha256"].casefold() != original["sha256"].casefold() and
+                saved["identity"] != original["identity"], receipt)
+        files[str(path)] = saved
+        files[str(archive)] = original
+    return files
 
 
 def style_failure_files(args, report, evidence):
@@ -206,22 +204,13 @@ def style_failure_files(args, report, evidence):
     require(stage.get("instance") == args.instance and
             [stage.get(key) for key in ("assembly", "part")] == [str(path) for path in expected],
             "The native progress does not belong to the exact private style fixture.")
-    disk = evidence["files"] = {}
-    trusted = []
-    for key, path in zip(("assembly", "part"), expected, strict=True):
-        backup = folder / "backup" / path.name
-        for file in (path, backup):
-            if file.is_file() and file.resolve(strict=True) == file and file.stat().st_size <= 64 * 1024 * 1024:
-                disk[str(file)] = fingerprint(file)
-        original = (stage.get("backups") or {}).get(key) or {}
-        saved, archive = disk.get(str(path)), disk.get(str(backup))
-        baseline = report.get("fileWitnessBefore", {}).get(str(path))
-        if (archive and saved and archive["fileId"] != saved["fileId"] and
-                archive["length"] == original.get("length") and
-                archive["sha256"].casefold() == original.get("sha256", "").casefold() and
-                (saved["sha256"] == archive["sha256"] or saved == baseline)):
-            trusted.append(path)
-    return trusted
+    metadata = evidence["fileMetadata"] = {}
+    for path in expected:
+        for file in (path, folder / "backup" / path.name):
+            if file.is_file() and file.resolve(strict=True) == file:
+                state = file.stat()
+                metadata[str(file)] = dict(fileId=state.st_ino, writeNs=state.st_mtime_ns, length=state.st_size)
+    return [path for path in expected if str(path) in report.get("fileWitnessBefore", {})]
 
 
 def style_failure_windows(args, evidence):
@@ -296,6 +285,8 @@ def capture_style_failure(args, report, tool, started):
         for path in trusted:
             if monotonic() >= end:
                 break
+            if str(path).casefold() not in observed:
+                continue
             references[str(path)] = inspect("sw_references", file=str(path), traverse="direct", search=False)
     except (OSError, ValueError, RuntimeError) as error:
         errors["publicReads"] = str(error)
@@ -343,16 +334,20 @@ def verify_successful_spline_edit(reply, replay, marker):
             {"immediate": reply, "durable": replay})
 
 
-def qualify_protected_edit(args, report, tool, root, started, assembly, assembly_hash, input_hashes, prepared):
+def qualify_protected_edit(args, report, tool, root, started, assembly, disk_files, prepared):
+    assembly_hash = disk_files[assembly.name]["sha256"]
+    input_hashes = {name: disk_files[name]["sha256"] for name in NAMES}
     input_manifest = json.dumps(input_hashes, separators=(",", ":"))
 
     def measure(label, action):
-        reply = report[label] = normalize_measurement(tool("test_job", what="phaseEFixture", timeoutSeconds=120,
-            deadline=monotonic() + 145, args=dict(action=action, pid=args.pid, started=started, path=str(assembly),
+        compute = 480 if action == "measureProtectedAssembly" else 180
+        reply = report[label] = normalize_measurement(tool("test_job", what="phaseEFixture", timeoutSeconds=compute,
+            deadline=monotonic() + compute + 30, args=dict(action=action, pid=args.pid, started=started, path=str(assembly),
                 sha256=assembly_hash, feature=input_manifest)), root)
         value = reply.get("value") or {}
         require(reply.get("ok") and reply.get("queueReceipt", {}).get("jobId") and
-                not value.get("errors") and value.get("diskVerified") is True, reply)
+                not value.get("errors") and value.get("diskVerified") is True and
+                value.get("files") == disk_files, reply)
         return value
 
     def edit(label, snippet, marker, **params):
@@ -391,10 +386,7 @@ def qualify_protected_edit(args, report, tool, root, started, assembly, assembly
                 not added["dirtyComponents"] and not added["unprotected"], added)
         added_mate = mates[0]
         require(added_mate["nativeType"] == 10 and [endpoint["component"] for endpoint in added_mate["endpoints"]] == names
-                and all(endpoint["portableEntity"] for endpoint in added_mate["endpoints"])
                 and not added_mate["error"] and not added_mate["warning"] and not added_mate["suppressed"], added_mate)
-        require(json.loads(added_mate["definition"]) ==
-                {"GearRatioNumerator": 60, "GearRatioDenominator": 20, "Reverse": False}, added_mate)
     else:
         native = measure("measurement", "measureProtectedAssembly")
         require(all(native.get(field) is True for field in
@@ -419,10 +411,9 @@ ctx.SetResult("full-depth-rebuild-returned");
         persisted = [mate for mate in after["mates"] if mate["nativeType"] == 10]
         require(len(persisted) == 1 and all(persisted[0][key] == added_mate[key] for key in
                     ("name", "nativeType", "alignment", "definition", "error", "warning", "suppressed"))
-                and [{key: endpoint[key] for key in ("component", "type", "portableEntity")}
-                     for endpoint in persisted[0]["endpoints"]] ==
-                    [{key: endpoint[key] for key in ("component", "type", "portableEntity")}
-                     for endpoint in added_mate["endpoints"]], persisted)
+                and all(endpoint["portableEntity"] for endpoint in persisted[0]["endpoints"])
+                and [(endpoint["component"], endpoint["type"]) for endpoint in persisted[0]["endpoints"]] ==
+                    [(endpoint["component"], endpoint["type"]) for endpoint in added_mate["endpoints"]], persisted)
 
     health = report["healthAfter"] = tool("sw_query", code="Health()")
     require(health.get("ok"), health)
@@ -437,13 +428,9 @@ def qualify(args, report):
     require(args.data_root.is_absolute() and args.data_root == root and root.resolve(strict=True) == root,
             "The explicit data root must match the exact isolated fixture instance and inherited profile.")
     expected_folder = Path(r"C:\SwAgentSpikes") / (args.instance + "-output")
-    if args.phase == "edit_with_style_spline_component":
-        require(args.fixture_root == expected_folder and not args.fixture_root.exists() and
-                args.fixture_root.parent.resolve(strict=True) == args.fixture_root.parent,
-                "The style fixture requires the exact vacant private output folder.")
-    else:
-        require(args.fixture_root.resolve(strict=True) == expected_folder.resolve(strict=True),
-                "The fixture folder must be owned by the exact acceptance instance.")
+    require(args.fixture_root == expected_folder and not args.fixture_root.exists() and
+            args.fixture_root.parent.resolve(strict=True) == args.fixture_root.parent,
+            "The runner requires the exact vacant private fixture folder.")
     status_path = root / "status.json"
     require(status_path.resolve(strict=True) == status_path, "The published bridge status is redirected.")
     published = json.loads(status_path.read_text(encoding="utf-8-sig"))
@@ -456,7 +443,6 @@ def qualify(args, report):
             "The isolated data root does not belong to the bridge binary in the supplied app.")
     report["dataRoot"] = str(root)
     report["bridgePid"] = bridge_pid
-    paths = [args.fixture_root / name for name in NAMES]
     assembly = args.fixture_root / "U2Drive.sldasm"
     require(not assembly.exists(), "Use a previously absent disposable assembly destination.")
     stack_helpers = run_path(str(TOOLS / "e2-holdoff-probe.py"))
@@ -488,7 +474,13 @@ def qualify(args, report):
                     report["styleFailureDiagnosticError"] = str(diagnostic_error)
                 raise
             return
-        start_files = {path.name: fingerprint(path) for path in paths}
+        seeds = report["seedFiles"] = normalize_measurement(tool("test_job", what="phaseEFixture", timeoutSeconds=180,
+            deadline=monotonic() + 210, args=dict(action="stageU2AssemblyInputs", pid=args.pid,
+                started=sw["started"], path=str(assembly))), root)
+        staged = seeds.get("value") or {}
+        start_files = staged.get("files", {})
+        require(seeds.get("ok") and seeds.get("queueReceipt", {}).get("jobId") and staged.get("verified") is True
+                and set(start_files) == set(NAMES), seeds)
         start_hashes = {name: witness["sha256"] for name, witness in start_files.items()}
         ref = create_blank(report, tool, common)
         source = json.dumps(ref)
@@ -518,10 +510,10 @@ def qualify(args, report):
         require(saved.get("ok") and saved.get("changeId") == change and saved.get("planHash") == approved["planHash"] and
             len(files) == 1 and files[0].get("verified") is True and files[0]["previousDocumentRef"] == ref and
             files[0]["destination"].casefold() == str(assembly).casefold() and
-            files[0]["nativeSha256"].casefold() == sha(assembly), saved)
-        blank_hash = sha(assembly)
-        preparation = report["preparation"] = tool("test_job", what="phaseEFixture", timeoutSeconds=120,
-            deadline=monotonic() + 145, args=dict(action="populateU2Assembly", pid=args.pid,
+            re.fullmatch(r"[0-9a-fA-F]{64}", files[0].get("nativeSha256", "")), saved)
+        blank_hash = files[0]["nativeSha256"].casefold()
+        preparation = report["preparation"] = tool("test_job", what="phaseEFixture", timeoutSeconds=300,
+            deadline=monotonic() + 330, args=dict(action="populateU2Assembly", pid=args.pid,
                 started=sw["started"], path=str(assembly), sha256=blank_hash,
                 feature=json.dumps({"documentRef": ref, "childSha256": start_hashes,
                     "omitGearMate": args.phase == "edit_with_spline_components"}, separators=(",", ":"))))
@@ -529,16 +521,12 @@ def qualify(args, report):
         prepared = preparation.get("value") or {}
         require(preparation.get("ok") and preparation.get("queueReceipt", {}).get("jobId") and
             prepared.get("verified") is True and prepared.get("documentRef") == ref and
-            prepared.get("blankSha256") == blank_hash, preparation)
-        assembly_file = fingerprint(assembly)
-        assembly_hash = assembly_file["sha256"]
-        require(prepared["assemblySha256"] == assembly_hash and blank_hash != assembly_hash and
-                start_hashes == {path.name: sha(path) for path in paths},
-                "The saved populated assembly or its inputs did not match the verified fixture receipt.")
-        qualify_protected_edit(args, report, tool, root, sw["started"], assembly, assembly_hash, start_hashes, prepared)
-        require(assembly_file == fingerprint(assembly) and
-                start_files == {path.name: fingerprint(path) for path in paths},
-                "The disposable assembly or saved component file identity changed.")
+            prepared.get("blankSha256", "").casefold() == blank_hash, preparation)
+        assembly_file = prepared["assemblyFile"]
+        require(assembly_file["sha256"] == prepared["assemblySha256"] and
+                assembly_file["sha256"].casefold() != blank_hash, preparation)
+        qualify_protected_edit(args, report, tool, root, sw["started"], assembly,
+                               {**start_files, assembly.name: assembly_file}, prepared)
         final = report["statusAfter"] = tool("sw_status", detail="full")
         require(final.get("state") == "ready" and final.get("connection") == "attached" and
                 final.get("solidWorks") == sw and

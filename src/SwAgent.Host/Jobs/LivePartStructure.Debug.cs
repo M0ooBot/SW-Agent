@@ -6,7 +6,6 @@ namespace SwAgent.Host.Jobs;
 internal sealed partial record LivePartStructure
 {
     [ThreadStatic] private static List<FixtureRawRange>? _fixtureRanges;
-    [ThreadStatic] private static Action<FixtureRawRange>? _observeFixtureRange;
     [ThreadStatic] private static int? _fixtureSketchId;
     [ThreadStatic] private static List<FixtureSketchProfile>? _fixtureSketchProfiles;
 
@@ -49,7 +48,6 @@ internal sealed partial record LivePartStructure
         var observed = new FixtureRawRange(sketch, featureId, id[0], id[1], range,
             BitConverter.DoubleToInt64Bits(start), BitConverter.DoubleToInt64Bits(end));
         ranges.Add(observed);
-        _observeFixtureRange?.Invoke(observed);
     }
 
     internal sealed record FixtureRawRange(string Sketch, int FeatureId, int SegmentId0, int SegmentId1, string Range,
@@ -59,14 +57,12 @@ internal sealed partial record LivePartStructure
         public double End => BitConverter.Int64BitsToDouble(EndBits);
     }
 
-    internal static (string Content, FixtureRawRange[] Ranges) MeasureFixtureRanges(Func<string> capture,
-        Action<FixtureRawRange[]>? retainObservedRanges = null, Action<FixtureRawRange>? observeRange = null)
+    internal static (string Content, FixtureRawRange[] Ranges) MeasureFixtureRanges(Func<string> capture)
     {
         if (_fixtureRanges is not null)
             throw new InvalidOperationException("A fixture is already measuring curve ranges on this worker STA.");
         var ranges = new List<FixtureRawRange>();
         _fixtureRanges = ranges;
-        _observeFixtureRange = observeRange;
         try
         {
             var content = capture();
@@ -76,12 +72,7 @@ internal sealed partial record LivePartStructure
                 .ThenBy(row => row.SegmentId0).ThenBy(row => row.SegmentId1).ThenBy(row => row.Range, StringComparer.Ordinal);
             return (content, [.. distinct]);
         }
-        finally
-        {
-            _fixtureRanges = null;
-            _observeFixtureRange = null;
-            retainObservedRanges?.Invoke([.. ranges.Distinct()]);
-        }
+        finally { _fixtureRanges = null; }
     }
 }
 #endif

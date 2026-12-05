@@ -105,7 +105,7 @@ def use_pinned_external_cad(launcher, controller):
         r"""$external=$null
 $privateValidation=$null
 if($PSBoundParameters.ContainsKey('Foreign32Generation')){
-    if($ProbeOnly -or $Suite -in 'edit_with_style_spline_component','set_worker_killed'){
+    if($ProbeOnly -or $Suite -in 'edit_with_style_spline_component','edit_with_spline_components','edit_rebuild_stable','set_worker_killed'){
         throw 'The explicit SP0 coexistence option is only for save-set and cleanup qualification suites.'
     }
 } elseif(Get-Process SLDWORKS -ErrorAction SilentlyContinue){
@@ -252,47 +252,6 @@ $actualBinaries=@(Get-ChildItem -LiteralPath $source -Recurse -File | Where-Obje
 if (Compare-Object -ReferenceObject $sealedBinaries -DifferenceObject $actualBinaries) { throw 'The sealed Windows build binary inventory changed.' }
 $Driver=Join-Path $root 'proofs-control.py'
 $Seed=$null""")
-    launcher = replace_once(launcher, r"""Copy-Item -Path "$source\*" -Destination "$case\bin" -Recurse""",
-        r"""Copy-Item -Path "$source\*" -Destination "$case\bin" -Recurse
-if (!$ProbeOnly -and $Suite -in @("edit_rebuild_stable", "edit_with_spline_components")) {
-    $seedRoots = @{
-        "32.5.0" = "C:\SwAgentSpikes\e3saveset0984c795bcbb4e-output"
-        "34.0.0" = "C:\SwAgentSpikes\e3saveset1c48444cab9442-output"
-    }
-    $seedHashes = @{
-        "32.5.0" = @{
-            "Layout.sldprt" = "BCC5C4AB83F7C4AF5E85C6CF14AACA8AC9DCC4AFD2A87CCCA83F9875A0CA281D"
-            "P.sldprt" = "0E20866A0E1D941C28BBD7506D71E2D08AA02B32708716F5C02B007E4E685B0F"
-            "W.sldprt" = "B8F096B7B53AD999C64112943D457EFECE86D226517C04BA9AE00E646DB1EA2C"
-        }
-        "34.0.0" = @{
-            "Layout.sldprt" = "04F92507D8C1703B05C9DBA1625579B48F11EA14F1A001092E18AE3E1E43FE24"
-            "P.sldprt" = "78BE9DB59C59C049961D416839DF13CC5619E4B67FA1FEA67F2FEE46BF0D9E08"
-            "W.sldprt" = "9920002B25D1C1D6270CF139189A00198E58D89A19172A6728EC85F808490262"
-        }
-    }
-    $seedRoot = $seedRoots[$Revision]
-    if ((Get-Item -LiteralPath $seedRoot).Attributes -band [IO.FileAttributes]::ReparsePoint) {
-        throw "The verified gear seed folder is redirected."
-    }
-    $output = New-Item -ItemType Directory -Path "C:\SwAgentSpikes\$instance-output"
-    $members = foreach ($leaf in @("Layout.sldprt", "P.sldprt", "W.sldprt")) {
-        $original = Get-Item -LiteralPath (Join-Path $seedRoot $leaf)
-        $expected = $seedHashes[$Revision][$leaf]
-        if (($original.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-            (Get-FileHash -LiteralPath $original.FullName).Hash -cne $expected) {
-            throw "The verified gear seed changed: $leaf"
-        }
-        $copy = Join-Path $output.FullName $leaf
-        [IO.File]::Copy($original.FullName, $copy, $false)
-        $actual = (Get-FileHash -LiteralPath $copy).Hash
-        if ($actual -cne $expected -or (Get-FileHash -LiteralPath $original.FullName).Hash -cne $expected) {
-            throw "The checked private gear seed differs: $leaf"
-        }
-        @{ source = $original.FullName; privateCopy = $copy; sha256 = $actual }
-    }
-    @($members) | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath "$archive\protected-gear-inputs.json"
-}""")
     launcher = replace_once(launcher, r"""'gear-generator-m2-dev'="$root\dev" """.rstrip(),
                             r"""'gear-generator-m2-dev'='C:\SwAgentBuild\spec10-u2-baseline\dev'""")
     launcher = replace_once(launcher, r"""$sourceFile="C:\SwAgentBuild\spec10-u2\$relative" """.rstrip(),

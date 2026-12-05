@@ -27,7 +27,7 @@ internal static partial class AgentAcceptanceFixture
     private static JsonObject PrepareU2StyleAssembly(ISldWorks app, string instance, string path,
         int pid, DateTimeOffset started, FrameInputHold hold, CancellationToken cancel)
     {
-        var folder = RequireStyleFixturePath(instance, path);
+        var folder = RequireU2FixtureDestination(instance, path, StyleAssembly);
         using var parent = OutputDirectory.Pin(@"C:\SwAgentSpikes", FileObjectIdentity.ReadDirectory(@"C:\SwAgentSpikes"));
         using var ui = new UiDocumentScope();
         RequireHold();
@@ -35,7 +35,7 @@ internal static partial class AgentAcceptanceFixture
             throw new IOException("Prepare the style assembly in an empty disposable session.");
 
         // These same-revision originals are the empty assembly and saved layout
-        // qualified by the seeded assembly harness. Only their private copies are opened.
+        // qualified by the archived seeded assembly harness. Only their private copies are opened.
         var (assemblySeed, partSeed) = app.RevisionNumber() switch
         {
             StepRevisionQualification.SolidWorks2024Sp5 => (
@@ -238,11 +238,6 @@ internal static partial class AgentAcceptanceFixture
             throw new IOException("The private style fixture working directory changed during verification.");
         Record("verified-clean-reopen");
         proof["reopened"] = true;
-        proof["backup"] = JsonSerializer.SerializeToNode(new
-        {
-            assembly = new { path = Path.Combine(backup.Path, StyleAssembly), state = assemblyBackup.State },
-            part = new { path = Path.Combine(backup.Path, StylePart), state = partBackup.State },
-        }, JsonSerializerOptions.Web);
         return proof;
 
         void RequireHold()
@@ -635,7 +630,7 @@ internal static partial class AgentAcceptanceFixture
     private static JsonObject ObserveU2StyleAssembly(ISldWorks app, string instance, string path,
         FrameInputHold hold, CancellationToken cancel)
     {
-        var folder = RequireStyleFixturePath(instance, path);
+        var folder = RequireU2FixtureDestination(instance, path, StyleAssembly);
         var partPath = Path.Combine(folder, StylePart);
         using var output = OutputDirectory.Pin(folder, FileObjectIdentity.ReadDirectory(folder));
         using var ui = new UiDocumentScope();
@@ -660,8 +655,17 @@ internal static partial class AgentAcceptanceFixture
         cancel.ThrowIfCancellationRequested();
         if (!hold.IsHolding)
             throw new IOException("The style fixture observation lost input authority.");
+        var backupPath = Path.Combine(folder, "backup");
+        using var backup = OutputDirectory.Pin(backupPath, FileObjectIdentity.ReadDirectory(backupPath));
+        using var assemblyBackup = backup.OpenForBackup(StyleAssembly);
+        using var partBackup = backup.OpenForBackup(StylePart);
         return (JsonObject)JsonSerializer.SerializeToNode(new
         {
+            backup = new
+            {
+                assembly = new { path = Path.Combine(backupPath, StyleAssembly), state = assemblyBackup.State },
+                part = new { path = Path.Combine(backupPath, StylePart), state = partBackup.State },
+            },
             assembly = assembly.State, part = part.State, sketch = style.Name, isStyleSpline = true,
             styleFeatureId = style.FeatureId, styleSegmentId = style.SegmentId, style.NativeStyleGeometrySha256,
             style.ControlPolygonSha256, style.ControlPolygonEdges,
@@ -852,14 +856,14 @@ internal static partial class AgentAcceptanceFixture
         a.Zip(b).All(pair => double.IsFinite(pair.First) && double.IsFinite(pair.Second) &&
             Math.Abs(pair.First - pair.Second) <= 1e-10);
 
-    private static string RequireStyleFixturePath(string instance, string path)
+    private static string RequireU2FixtureDestination(string instance, string path, string expectedLeaf)
     {
         const string prefix = "e3saveset";
         if (instance.Length != prefix.Length + 14 || !instance.StartsWith(prefix, StringComparison.Ordinal) ||
             !instance[prefix.Length..].All(char.IsAsciiHexDigit))
             throw new IOException("Use an exact disposable U2 acceptance instance for the style fixture.");
         var folder = Path.Combine(@"C:\SwAgentSpikes", instance + "-output");
-        if (!PathIdentity.Comparer.Equals(path, Path.Combine(folder, StyleAssembly)))
+        if (!PathIdentity.Comparer.Equals(path, Path.Combine(folder, expectedLeaf)))
             throw new IOException("Use the exact private style assembly destination.");
         return folder;
     }
