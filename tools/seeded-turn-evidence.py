@@ -287,7 +287,7 @@ def validate_rebuild_study(journal, *, instance, revision, pid, ticks, qualifica
             "pairedBoundaries": list(phases), "rawDifferences": drift, "nativeFinalInventory": final_inventory}
 
 
-def validate_journal(journal, *, instance, revision, pid, ticks, qualification, prepared, parent_dirty):
+def validate_journal(journal, *, instance, revision, pid, ticks, qualification, prepared, parent_dirty, canonical_exact=False):
     data = Path(journal).read_bytes()
     require(len(data) <= 128 * 1024 * 1024 and data.endswith(b"\n"), "Incomplete or oversized turn journal.")
     records = [json.loads(line, parse_int=lambda token: -0.0 if token == "-0" else int(token)) for line in data.splitlines()]
@@ -320,6 +320,7 @@ def validate_journal(journal, *, instance, revision, pid, ticks, qualification, 
     drive_records = []
     reserves = []
     status = None
+    raw_drift = False
     boundary_names = {boundary for kind, boundary in expected_sequence if kind == "partBoundary"}
     for record in records[1:-1]:
         kind, item = record["kind"], record["data"]
@@ -346,12 +347,27 @@ def validate_journal(journal, *, instance, revision, pid, ticks, qualification, 
                 expected = expected_parts[path]
                 observed = [(raw_key(raw), raw_bits(raw, with_numbers=True)) for raw in row["rawRanges"]]
                 before = [(raw_key(raw), raw_bits(raw)) for raw in expected["rawRanges"]]
+                before_by_key = dict(before)
+                observed_by_key = dict(observed)
+                witnesses = ranges.get((boundary, path), ())
                 require(part_rows.get((boundary, path)) == row and row["document"] == expected["document"] and
-                        row["configuration"] == expected["configuration"] and not row.get("rawRangeDifferences") and
+                        row["configuration"] == expected["configuration"] and
                         row["exactContentMatches"] is True and row["rawRangeInventoryMatches"] is True and
                         sha256(row["exactContent"].encode()).hexdigest() == expected["exactContentSha256"].lower() and
-                        observed == before and set(ranges.get((boundary, path), ())) == set(before),
+                        len(before) == len(before_by_key) and len(observed) == len(observed_by_key) and
+                        list(observed_by_key) == list(before_by_key) and
+                        len(witnesses) == len(observed_by_key) and dict(witnesses) == observed_by_key,
                         "The independent Exact or raw range evidence is incomplete or changed.")
+                differences = row.get("rawRangeDifferences", [])
+                raw_drift |= bool(differences)
+                changed_keys = {key for key, bits in observed if before_by_key[key] != bits}
+                require(len(differences) == len(changed_keys) and
+                        {raw_key(pair["before"]) for pair in differences} == changed_keys and
+                        all(raw_key(pair["before"]) == raw_key(pair["after"]) and
+                            raw_bits(pair["before"]) == before_by_key[raw_key(pair["before"])] and
+                            raw_bits(pair["after"]) == observed_by_key[raw_key(pair["after"])] for pair in differences) and
+                        (canonical_exact or not differences),
+                        "Raw endpoint drift was unrecorded or inconsistent with its paired witnesses.")
                 require(leaf(path) == "Layout.sldprt" or before, "A gear has no native raw ranges.")
         elif kind == "assembly":
             require(item["boundary"] not in graphs, "Duplicate native assembly graph.")
@@ -385,7 +401,8 @@ def validate_journal(journal, *, instance, revision, pid, ticks, qualification, 
             "The receipt does not contain the complete ordered native mutation and graph evidence.")
     require(status is not None and status["verified"] is True and status["diskVerified"] is True and
             status["turnAndRestorationVerified"] is True and status["parentDirty"] is parent_dirty and
-            status["qualifiedPopulationSha256"] == qualification and not status.get("observedRawRangeDrift"),
+            status["qualifiedPopulationSha256"] == qualification and
+            bool(status.get("observedRawRangeDrift")) == raw_drift,
             "The terminal journal does not attest successful disk, restoration and raw evidence.")
     require(tuple(reserves) == MUTATIONS, "A claimed native mutation has no timing reservation.")
     baseline = graph_view(graphs["baseline"])

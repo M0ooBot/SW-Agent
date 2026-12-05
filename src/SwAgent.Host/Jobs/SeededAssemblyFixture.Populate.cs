@@ -443,7 +443,8 @@ internal sealed partial class SeededAssemblyFixture
     private Dictionary<string, PartContent> ReadProtectedParts(ISldWorks app, string boundary, JsonObject rows,
         Dictionary<string, PartContent>? reference, Action requireAuthority, CancellationToken cancel,
         bool preparing = false, bool verifyHealth = true, PopulationProgress? progress = null, bool includeExact = false,
-        Action<string, JsonObject>? recordRange = null, Action<string, JsonObject>? recordPart = null)
+        Action<string, JsonObject>? recordRange = null, Action<string, JsonObject>? recordPart = null,
+        bool requireRawRangeEquality = true)
     {
         var current = new Dictionary<string, PartContent>(Paths);
         var readFailures = new List<string>();
@@ -538,12 +539,14 @@ internal sealed partial class SeededAssemblyFixture
             observed.Add((child, model));
         }
 
-        if (HasObservedRawDrift(rows))
+        if (requireRawRangeEquality && HasObservedRawDrift(rows))
             throw new RawRangeDriftException($"Native raw range drift was observed at '{boundary}'.");
         if (readFailures.Count != 0)
             throw new IOException($"Exact protected inputs could not be read at '{boundary}': {string.Join(", ", readFailures)}.");
         if (reference is not null && current.Any(item =>
-                !reference[item.Key].Ranges.SequenceEqual(item.Value.Ranges) || reference[item.Key].Exact != item.Value.Exact))
+                !reference[item.Key].Ranges.Select(RangeKey).SequenceEqual(item.Value.Ranges.Select(RangeKey)) ||
+                (requireRawRangeEquality && !reference[item.Key].Ranges.SequenceEqual(item.Value.Ranges)) ||
+                reference[item.Key].Exact != item.Value.Exact))
             throw new IOException($"The exact protected input content or native range inventory changed at '{boundary}'.");
 
         // Sample health only after observing both gears. Incorporation can advance a clean

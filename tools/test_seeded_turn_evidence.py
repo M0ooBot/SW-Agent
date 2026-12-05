@@ -15,11 +15,12 @@ FILES = ["Layout.sldprt", "P.sldprt", "W.sldprt"]
 PARENT = "scratch/Populated.sldasm"
 
 
-def fixture(parent_dirty):
+def fixture(parent_dirty, multiple_ranges=False):
     configuration = "Default"
     exact = "exact"
     raw = {"sketch": "Tooth Space Sketch", "featureId": 3, "segmentId0": 1, "segmentId1": 2,
            "range": "native", "startBits": "0000000000000000", "endBits": "3FF0000000000000"}
+    raw_ranges = [raw, dict(raw, range="equation")] if multiple_ranges else [raw]
     occurrence = [{"name": name, "path": "scratch/" + name, "configuration": configuration,
                    "suppression": 2, "fixed": name == FILES[0], "virtual": False,
                    "transform": IDENTITY.copy(), "documentDirty": False} for name in FILES]
@@ -35,7 +36,7 @@ def fixture(parent_dirty):
             for i, path in enumerate([PARENT, *[row["path"] for row in occurrence]])]
     parts = {row["path"]: {"document": row["live"]["document"], "configuration": configuration,
                            "exactContentSha256": sha256(exact.encode()).hexdigest(),
-                           "rawRanges": [] if row["path"].endswith(FILES[0]) else [raw]}
+                           "rawRanges": [] if row["path"].endswith(FILES[0]) else raw_ranges.copy()}
              for row in live[1:]}
     preparation = {"assembly": PARENT, "scratch": live, "originals": [],
                    "population": {"context": context, "occurrences": occurrence, "mates": mates,
@@ -102,6 +103,16 @@ class TurnEvidenceTests(unittest.TestCase):
             path = Path(temp) / "seeded-turn.ndjson"
             path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
             return VERIFY["validate_journal"](path, **settings)
+
+    def test_range_witnesses_can_stream_in_a_different_order_but_must_be_unique(self):
+        rows, settings = fixture(False, multiple_ranges=True)
+        index = next(i for i, row in enumerate(rows) if row["kind"] == "range")
+        self.assertEqual(rows[index]["data"]["path"], rows[index + 1]["data"]["path"])
+        rows[index], rows[index + 1] = rows[index + 1], rows[index]
+        self.assertTrue(self.verify(rows, settings)["verified"])
+        rows.insert(index + 1, deepcopy(rows[index]))
+        with self.assertRaisesRegex(ValueError, "Exact or raw range evidence"):
+            self.verify(rows, settings)
 
     def study(self, *, drift=False, dirty=False):
         rows, settings = fixture(dirty)

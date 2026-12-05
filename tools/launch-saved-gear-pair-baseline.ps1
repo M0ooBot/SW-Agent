@@ -486,7 +486,7 @@ try {
                     (Test-SeededRunnerContinuity $result['processProofBefore'] $result[$phase])) "The runner evidence did not verify $phase."
             }
         }
-        $retainedTurn = $SeededTurn -and !$proof.observedRawRangeDrift -and
+        $retainedTurn = $SeededTurn -and !$RebuildOnlyStudy -and $result['turnJournal']['verified'] -eq $true -and
             $result['retainedTurnInventoryVerified'] -eq $true -and
             $result['turnDisposition'] -ceq 'verified-motion-and-restoration-retained-dirty-parent' -and
             $result['preserveLiveForOperator'] -eq $true -and $proof.runnerClosureVerified -eq $false
