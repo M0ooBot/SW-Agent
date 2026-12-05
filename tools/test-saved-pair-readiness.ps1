@@ -98,3 +98,29 @@ foreach ($invalidCount in $null, $false, '0', 0.0, @()) {
 $attached['openDocuments'] = 1
 ExpectRefusal { Test-SavedPairPublishedReady $attached $bridge $cad $revision } 'nonempty'
 'Archived readiness schema and generation checks passed.'
+
+# Regression from the verified dirty 34.0.0 public edit disposition.
+$retirement = @{
+    retireVerifiedScratch=$true; failure=$null; verifiedTurnRetained=$false; verifiedSplineAssemblyEditRetained=$true
+    scratchRetirement=@{preflight=$true; cadExited=$true; diskVerified=$true}
+    teardownErrors=@(); ownedProcessesGone=$true; cadSlotEmptyAfter=$true; inputBefore='Default'; inputAfter='Default'
+    cleanTeardownVerified=$false; emptyFinalInventoryVerified=$false
+}
+if (!(Test-SavedPairRetirementVerified $retirement)) { throw 'Verified scratch disposal was rejected.' }
+foreach ($field in 'retireVerifiedScratch','verifiedSplineAssemblyEditRetained','ownedProcessesGone','cadSlotEmptyAfter') {
+    $unverified = $retirement.Clone()
+    $unverified[$field] = $false
+    if (Test-SavedPairRetirementVerified $unverified) { throw "Scratch disposal accepted absent $field." }
+}
+foreach ($field in 'preflight','cadExited','diskVerified') {
+    $unverified = $retirement.Clone()
+    $unverified.scratchRetirement = $retirement.scratchRetirement.Clone()
+    $unverified.scratchRetirement[$field] = $false
+    if (Test-SavedPairRetirementVerified $unverified) { throw "Scratch disposal accepted absent $field." }
+}
+foreach ($field in 'failure','teardownErrors','inputAfter') {
+    $unverified = $retirement.Clone()
+    $unverified[$field] = 'unexpected'
+    if (Test-SavedPairRetirementVerified $unverified) { throw "Scratch disposal accepted unexpected $field." }
+}
+'Archived retirement disposition checks passed.'

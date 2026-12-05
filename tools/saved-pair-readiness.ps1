@@ -53,3 +53,14 @@ function Test-SavedPairPublishedReady([System.Collections.IDictionary]$Status, $
     return $solidWorks['health'] -is [string] -and $solidWorks['health'] -ceq 'ok' -and
         $solidWorks['notResponding'] -is [bool] -and !$solidWorks['notResponding']
 }
+
+# Opt-in disposal verifies retirement of the exact dirty scratch generation without claiming clean closure.
+function Test-SavedPairRetirementVerified([System.Collections.IDictionary]$Proof) {
+    $retirement = $Proof['scratchRetirement']
+    return $Proof['retireVerifiedScratch'] -eq $true -and !$Proof['failure'] -and
+        ($Proof['verifiedTurnRetained'] -eq $true -or $Proof['verifiedSplineAssemblyEditRetained'] -eq $true) -and
+        $retirement -is [System.Collections.IDictionary] -and $retirement['preflight'] -eq $true -and
+        $retirement['cadExited'] -eq $true -and $retirement['diskVerified'] -eq $true -and
+        $Proof['teardownErrors'] -is [array] -and $Proof['teardownErrors'].Count -eq 0 -and $Proof['ownedProcessesGone'] -eq $true -and
+        $Proof['cadSlotEmptyAfter'] -eq $true -and $Proof['inputAfter'] -ceq $Proof['inputBefore']
+}

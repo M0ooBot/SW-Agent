@@ -261,7 +261,7 @@ $knownEmpty = $false
 $scratchOnlyAuthority = $false
 $runnerReport = Join-Path $evidence 'baseline.json'
 $proof = [ordered]@{
-    passed=$false; splineAssemblyEdit=$SplineAssemblyEdit.IsPresent; verifiedSplineAssemblyEditRetained=$false; retireVerifiedScratch=$RetireVerifiedScratch.IsPresent; scratchRetirement=$null; instance=$instance; revision=$Revision; qualifiedPopulationSha256=$priorPopulationHash; seededTurn=$SeededTurn.IsPresent; rebuildOnlyStudy=$RebuildOnlyStudy.IsPresent; rebuildStudyVerified=$false; rebuildStudyPairedJournalVerified=$false; postDriftOsContinuityVerified=$null; rebuildStudyPostNativeChecks=$null; seededAssembly=$SeededAssembly.IsPresent; populatedAssembly=$PopulatedAssembly.IsPresent; launcherPid=$PID; fileVersion=$av.version; cadImageSha256=(Hash $target)
+    passed=$false; splineAssemblyEdit=$SplineAssemblyEdit.IsPresent; verifiedSplineAssemblyEditRetained=$false; retireVerifiedScratch=$RetireVerifiedScratch.IsPresent; verifiedScratchRetired=$false; scratchRetirement=$null; instance=$instance; revision=$Revision; qualifiedPopulationSha256=$priorPopulationHash; seededTurn=$SeededTurn.IsPresent; rebuildOnlyStudy=$RebuildOnlyStudy.IsPresent; rebuildStudyVerified=$false; rebuildStudyPairedJournalVerified=$false; postDriftOsContinuityVerified=$null; rebuildStudyPostNativeChecks=$null; seededAssembly=$SeededAssembly.IsPresent; populatedAssembly=$PopulatedAssembly.IsPresent; launcherPid=$PID; fileVersion=$av.version; cadImageSha256=(Hash $target)
     pythonSha256=(Hash $python); launcherSha256=(Hash $PSCommandPath); inputBefore=$inputBefore; runnerCliExit=$cliExit
     inputAfter=$null; desktop=$desktop.StartupName; cadSlotEmptyBefore=$true; cadSlotEmptyAfter=$false
     turnTimingPlan=$turnTimingPlan; baselineSha256=$null; turnAuthorityRevoked=$false; partialTurnJournal=$null; verifiedTurnRetained=$false; observedRawRangeDrift=$false; runnerRequestedRetention=$false; ownedProcessesGone=$false; cad=$null; bridge=$null; runner=$null; probe=$null; probeOnly=$ProbeOnly.IsPresent
@@ -689,11 +689,12 @@ try {
                 $proof.rebuildStudyVerified = $studyValidated -and !$proof.failure -and
                     ($proof.cleanTeardownVerified -or ($proof.preserveForOperator -and $proof.turnAuthorityRevoked))
             }
-            if ($proof.scratchRetirement -and ($proof.teardownErrors.Count -ne 0 -or !$proof.scratchRetirement.diskVerified -or
-                !$proof.ownedProcessesGone -or !$proof.cadSlotEmptyAfter -or $proof.inputAfter -cne $proof.inputBefore)) {
+            $proof.verifiedScratchRetired = Test-SavedPairRetirementVerified $proof
+            if ($proof.scratchRetirement -and !$proof.verifiedScratchRetired -and !$proof.failure) {
                 $proof.failure = 'The scoped disposable retirement did not verify.'
             }
-            $proof.passed = !$RebuildOnlyStudy -and !$proof.failure -and $proof.cleanTeardownVerified
+            $proof.passed = !$RebuildOnlyStudy -and !$proof.failure -and
+                ($proof.cleanTeardownVerified -or $proof.verifiedScratchRetired)
             if (!$proof.passed -and !$proof.verifiedTurnRetained -and !$proof.verifiedSplineAssemblyEditRetained -and !$proof.rebuildStudyVerified -and !$proof.failure) { $proof.failure = 'Private teardown did not verify.' }
             Write-Proof
             foreach ($process in $owned) { $process.Dispose() }
