@@ -78,9 +78,11 @@ internal sealed class ReadSessionNotices : IDisposable
         Func<string, string, bool>? preparedNativeProperty = null)
     {
         var key = string.IsNullOrEmpty(identity.Path) ? "doc:" + identity.Title : identity.Path;
-        switch (model)
+        // Select the event interface for the native document type before probing the COM object.
+        var kind = (swDocumentTypes_e)model.GetType();
+        switch (kind)
         {
-            case DPartDocEvents_Event events:
+            case swDocumentTypes_e.swDocPART when model is DPartDocEvents_Event events:
                 Add(() => events.ModifyNotify += Modified, () => events.ModifyNotify -= Modified);
                 Add(() => events.DimensionChangeNotify += DimensionChanged, () => events.DimensionChangeNotify -= DimensionChanged);
                 Add(() => events.ActiveConfigChangePostNotify += ConfigurationChanged, () => events.ActiveConfigChangePostNotify -= ConfigurationChanged);
@@ -96,7 +98,7 @@ internal sealed class ReadSessionNotices : IDisposable
                 Add(() => events.NewSelectionNotify += Changed, () => events.NewSelectionNotify -= Changed);
                 Add(() => events.DestroyNotify2 += Destroyed, () => events.DestroyNotify2 -= Destroyed);
                 break;
-            case DAssemblyDocEvents_Event events:
+            case swDocumentTypes_e.swDocASSEMBLY when model is DAssemblyDocEvents_Event events:
                 Add(() => events.ModifyNotify += Modified, () => events.ModifyNotify -= Modified);
                 Add(() => events.DimensionChangeNotify += DimensionChanged, () => events.DimensionChangeNotify -= DimensionChanged);
                 Add(() => events.ActiveConfigChangePostNotify += ConfigurationChanged, () => events.ActiveConfigChangePostNotify -= ConfigurationChanged);
@@ -113,7 +115,7 @@ internal sealed class ReadSessionNotices : IDisposable
                 Add(() => events.DestroyNotify2 += Destroyed, () => events.DestroyNotify2 -= Destroyed);
                 Add(() => events.ComponentConfigurationChangeNotify += ComponentConfigurationChanged, () => events.ComponentConfigurationChangeNotify -= ComponentConfigurationChanged);
                 break;
-            case DDrawingDocEvents_Event events:
+            case swDocumentTypes_e.swDocDRAWING when model is DDrawingDocEvents_Event events:
                 Add(() => events.ModifyNotify += Modified, () => events.ModifyNotify -= Modified);
                 Add(() => events.DimensionChangeNotify += DimensionChanged, () => events.DimensionChangeNotify -= DimensionChanged);
                 Add(() => events.ActiveConfigChangePostNotify += ConfigurationChanged, () => events.ActiveConfigChangePostNotify -= ConfigurationChanged);
@@ -133,7 +135,7 @@ internal sealed class ReadSessionNotices : IDisposable
                 throw new InvalidOperationException($"Event observation is unavailable for '{identity.Title}'.");
         }
 
-        if (trackPartUi && model is PartDoc part)
+        if (trackPartUi && kind == swDocumentTypes_e.swDocPART && model is PartDoc part)
         {
             var observer = new PartUiObservation(app, part);
             _detach.Add(observer.Dispose);
