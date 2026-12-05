@@ -59,11 +59,11 @@ internal sealed partial class AgentWriteAct
                     () => hold.IsHolding, request.OwnerSessionId, cancel);
                 var artifact = AgentDocuments.CapturedArtifact(ownedReference) ??
                     throw new IOException("No normal originating ownership record was installed for the created part.");
+                var artifactRef = artifact.ArtifactRef;
+                report(new("artifactRetained", artifactRef, document.DocumentRef));
                 created.Add(artifact);
                 RecordOwnership(artifact);
-                var artifactRef = artifact.ArtifactRef;
                 var refusal = AgentDocuments.CleanupProofRefusal(artifactRef);
-                report(new("artifactRetained", artifactRef, document.DocumentRef));
                 report(AgentDocuments.CleanupProofFinding(artifactRef, refusal, document.Stamp));
                 foreach (var entry in AgentDocuments.ArtifactCaptureTiming(artifactRef))
                     captureJournal.Record($"{artifactRef}.capture[1].{entry.CallSite}", entry.Milliseconds);
