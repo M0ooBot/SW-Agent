@@ -1,8 +1,8 @@
 # Owned stop desktop evidence
 
-The 96 DPI sequence shows the live staged hold, full notification-area menu, cooperative stop wait, and Force stop confirmation. The approval driver opened the registered Explorer icon and invoked the three fixture buttons through Windows UI Automation. The capture manifest records the native DPI, window handle, and physical crop for each PNG. The separate result receipt records the bridge's cancellation result and termination of the disposable worker.
+The native 96 and 144 DPI sequences show the live staged hold, full notification-area menu, cooperative stop wait, and Force stop confirmation. The approval driver opened the registered Explorer icon and invoked the three fixture buttons through Windows UI Automation. The capture manifest records the native DPI, window handle, and physical crop for each PNG. The separate result receipt records the bridge's cancellation result and termination of the disposable worker.
 
-The 144 DPI native capture is pending. The earlier WPF client renders and off-screen menu remain with the historical review. [Historical review assets](../../reviews/assets/spec10-owned-stop/)
+The 96 DPI run used the Windows development desktop. The 144 DPI run used a disposable Windows Server 2025 runner at 1920 × 1080. The hosted display receipt records the transition from 96 to 144 DPI and the workflow source revision. [Hosted capture run](https://github.com/M0ooBot/SW-Agent/actions/runs/47478205145)
 
 ## Reproduce
 
