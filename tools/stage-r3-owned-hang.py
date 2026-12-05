@@ -84,12 +84,18 @@ $sealedBinaries=@($binding['files'].Keys | Where-Object { $_ -match '\.(exe|dll)
 $actualBinaries=@(Get-ChildItem -LiteralPath $Build -Recurse -File | Where-Object { $_.Extension -in '.dll','.exe' } | ForEach-Object { $_.FullName })
 if (Compare-Object -ReferenceObject $sealedBinaries -DifferenceObject $actualBinaries) { throw 'The sealed watchdog build binary inventory changed.' }
 """)
+            owned_start = "function OwnedStart([string]$image,[string]$argLine){"
+            cad_start = "$cad=OwnedStart $target $cadCommand"
+            require(text.count(owned_start) == 1 and text.count(cad_start) == 1,
+                    "The frozen keeper's CAD launch changed.")
+            text = text.replace(owned_start, owned_start[:-2] + ",[switch]$ShowWindow){")
+            text = text.replace(cad_start, cad_start + " -ShowWindow")
             normal = "[SwAgent.Win32.Processes.SuspendedDesktopProcess]::Create($image, $argLine, $root, $desktop.StartupName, $handle)"
             require(text.count(normal) == 1, "The frozen keeper's desktop process launch changed.")
             simulated = "'cleanup_stop_timeout','cleanup_force_stop','cleanup_force_stop_tray')"
             require(text.count(simulated) == 1, "The frozen keeper's measure selector changed.")
             text = text.replace(simulated, simulated[:-1] + ",'cleanup_preflight_stop','set_preflight_stop')")
-            text = text.replace(normal, r"""if($image -ieq $target){
+            text = text.replace(normal, r"""if($ShowWindow -and $image -ieq $target){
             [SwAgent.Win32.Processes.SuspendedDesktopProcess]::CreateVisible($image, $argLine, $root, $desktop.StartupName, $handle)
         } else {
             [SwAgent.Win32.Processes.SuspendedDesktopProcess]::Create($image, $argLine, $root, $desktop.StartupName, $handle)
