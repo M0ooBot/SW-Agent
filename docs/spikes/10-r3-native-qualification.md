@@ -203,3 +203,14 @@ The independent retry `e3saveset30b392ecc04f43` verified input save `c_01M92SYT6
 | `verified-process-lineage.ndjson` | `6d960da535b2fd05daaebd635bd878324ee7f1b32626cc29fd9fca1e4fdc38be` |
 | `native-crash-event.json` | `3bf21a1e5965ee46cb3efd8470db5c6c0083dc367442faaff7f840d9a9f44891` |
 | `windows.jsonl` | `885b928e6f0d30a68d18786a95383805d012b14c57b88b327d6532a478a65a82` |
+
+The corrected clone-first fixture on `256f8d96c4` verified both bevel templates and the Crown40 template in cohort `e3savesetd5dffd72212740`. The private frames show Crown40 converted on its disposable copy, a fresh `Part7` allocated from its template, and the exact source `Part3` restored after `Part7` retired at 10:14:05.324 UTC. The first read of the next source, Crown55, failed 21.970 s later. Worker `j_01M92TMV6N0JH4PMK113Y0FJ3N` returned `query_failed` after 540.678 s of private development fixture work. The readback reported four equation-driven spline segments and six arcs while the fixture required zero equation-driven segments and at least four arcs. No Crown55 conversion was allocated. The raw error lacks the recovery disposition that the worker appends to any failure while verifying a reopened template. Independently, inspection of the pinned Gear Generator inputs showed that the 55:20 pair at the reused 120° shaft angle asks for an internal bevel, so the runner’s Crown55 designation was incorrect.
+
+The launcher verified process retirement, an empty CAD slot and unchanged input desktop. This failure occurred before the grouped creation and public owned cleanup. It provides no production cleanup timing.
+
+| Artifact under `C:\SwAgentBuild\spec10-heavy-copy-native-256f8d9\e3savesetd5dffd72212740` | SHA-256 |
+| --- | --- |
+| `isolation.json` | `ac937fbed5a4e67f09d3f412d2fd5367e77a2d9c40e9a90c6ee9129810f57346` |
+| `cad-presentation.jsonl` | `5a9c0df2ff71987aa35d89bfcbbeaea2d2c278a29a86439ad495cd5b7cc708d4` |
+| `save-proofs/heavy-template-preparation.json` | `c0eacbb3da6bef74e9867456a2ab955a66ef97da3ca5543cec6cfd8ddc1b2a01` |
+| `save-proofs/heavy-source-references.json` | `2934069c5c53166fca2ba237e6bfc6c8e10f4414043441bf8941b915969080a9` |
