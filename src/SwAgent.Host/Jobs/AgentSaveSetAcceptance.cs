@@ -30,6 +30,12 @@ internal static class AgentSaveSetAcceptance
         return pin == FormattableString.Invariant($"{generation.Pid}@{generation.Started.UtcTicks}");
     }
 
+    internal static bool MatchesGearDriftPin(string instance, FixtureGeneration generation) =>
+        instance.StartsWith(InstancePrefix, StringComparison.Ordinal) && instance.Length == InstancePrefix.Length + 14 &&
+        instance[InstancePrefix.Length..].All(char.IsAsciiHexDigitLower) &&
+        Environment.GetEnvironmentVariable("SW_AGENT_TEST_SAVE_SET_DRIFT") ==
+            FormattableString.Invariant($"{generation.Pid}@{generation.Started.UtcTicks}");
+
     internal static void BeforePrepass(DataRoot data, AgentWriteActRequest request, ISldWorks app,
         AgentFirstSaveSetTarget[] order, Func<bool> holding, CancellationToken cancel) =>
         Apply(data, request, app, order, "prepass", 1, holding, requireHolding: null, cancel);
@@ -68,7 +74,7 @@ internal static class AgentSaveSetAcceptance
         var started = fields.RequiredString("started");
         var targetRef = fields.RequiredString("documentRef");
         fields.RejectUnknown();
-        if (mode is not ("prepass" or "beforeSaveAs") || mutation is not ("equation" or "dimension" or "relation" or "substitute" or "pause-release" or "pause-stop" or "pause-force") ||
+        if (mode is not ("prepass" or "beforeSaveAs") || mutation is not ("equation" or "gear-equation" or "dimension" or "relation" or "substitute" or "pause-release" or "pause-stop" or "pause-force") ||
             planHash != request.PlanHash || nonce != request.Nonce ||
             !DateTimeOffset.TryParse(started, System.Globalization.CultureInfo.InvariantCulture,
                 System.Globalization.DateTimeStyles.RoundtripKind, out var parsedStart) ||
@@ -136,6 +142,8 @@ internal static class AgentSaveSetAcceptance
             requireHolding!.Invoke();
             throw new IOException("The expected acceptance control did not interrupt the set.");
         }
+        if (mutation == "gear-equation" && !MatchesGearDriftPin(instance, FixtureGeneration.Read(app)))
+            throw new IOException("The real gear drift requires its explicitly pinned disposable generation.");
         var active = app.ActiveDoc;
         try
         {

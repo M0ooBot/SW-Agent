@@ -127,6 +127,26 @@ def test_save_set_receipt_rejects_mismatched_digests_and_unexpected_native_outpu
 
 
 
+def test_real_gear_drift_oracle_requires_same_tooth_model_and_precise_handoff():
+    import pytest
+
+    runner = run_path(str(Path(__file__).with_name("e3-gear-spline-save-set.py")))
+    original = {"plan": {"kind": "spur", "ops": [{"op": "NewPart"}, {"op": "Rebuild"}]}}
+    augmented = json.loads(runner["pinned_spur_with_equation_probe"](original))
+    assert [row["op"] for row in augmented["plan"]["ops"]] == [
+        "NewPart", "OpenSketch", "EquationCurve", "CloseSketch", "Rebuild"]
+    title, reference = "Part1", "artifact:fixture"
+    reason = f"'{title}' ({reference}) was left open for you to save or close. Sketch 'U2 Acceptance Equation': equation text differs"
+    handoff = runner["require_retained_handoff"]
+    assert handoff({"error": {"message": reason}}, title, reference,
+                   sketch="U2 Acceptance Equation", field="equation text differs") == reason
+    assert handoff({"retainedArtifacts": [{"title": title, "artifactRef": reference, "reason": reason}]},
+                   title, reference, sketch="U2 Acceptance Equation", field="equation text differs") == reason
+    with pytest.raises(RuntimeError, match="exact native sketch"):
+        handoff({"error": {"message": reason}}, title, reference,
+                sketch="Different Sketch", field="equation text differs")
+
+
 def test_assembly_only_approval_binds_two_existing_children_and_their_file_identities():
     import pytest
 

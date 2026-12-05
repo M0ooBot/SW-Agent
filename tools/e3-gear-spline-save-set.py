@@ -28,6 +28,8 @@ DEFAULT_SAVE_STAGE_MULTIPLE = 14
 FIRST_SAVE = "first-native-save-set"
 SPLINE_REFUSAL = "includes a spline segment whose live geometry cannot be verified"
 ACT_REFUSALS = ("set_refuse_act", "set_refuse_dimension", "set_refuse_relation", "set_refuse_substituted")
+GEAR_DRIFT_CASES = ("set_refuse_act", "set_partial_reported")
+EQUATION_SKETCH = "U2 Acceptance Equation"
 SAVE_SET_CONTROLS = {
     "set_release_input": ("pause-release", ("Release",)),
     "set_stop_now": ("pause-stop", ("Stop",)),
@@ -305,7 +307,22 @@ def read_origin_cleanup_proof(args, client, target, label):
             "The originating change did not prove ownership and record cleanup evidence for this exact artifact.")
 
 
-def check_mutation_cleanup(args, client, prepared, saved_count, changed_index=None, excluded=()):
+def require_retained_handoff(receipt, title, artifact_ref, *, sketch=None, field=None):
+    prefix = f"'{title}' ({artifact_ref}) was left open for you to save or close."
+    rows = receipt.get("retainedArtifacts") or []
+    if rows:
+        matches = [row["reason"] for row in rows if row["artifactRef"] == artifact_ref and row["title"] == title]
+        require(len(matches) == 1, "The cleanup receipt did not retain the exact changed native artifact.")
+        diagnostic = matches[0]
+    else:
+        diagnostic = receipt.get("error", {}).get("message", "")
+    require(prefix in diagnostic and (sketch is None or f"Sketch '{sketch}'" in diagnostic) and
+            (field is None or field in diagnostic),
+            "The changed artifact did not carry its exact native sketch, field and user handoff.")
+    return diagnostic
+
+
+def check_mutation_cleanup(args, client, prepared, saved_count, changed_index=None, excluded=(), *, real_gear=False):
     pending_probe = run_path(str(TOOLS / "e2-dev-write-approval.py"))["read_pending"]
     closed = []
     for index, item in enumerate(prepared):
@@ -327,6 +344,9 @@ def check_mutation_cleanup(args, client, prepared, saved_count, changed_index=No
             terminal = read(args.data_root / "changes" / (result["changeId"] + ".json"))
             write(args.evidence / f"cleanup-{index + 1}-terminal-ledger.json", terminal)
             assert_preflight_refusal(replay, terminal, "sw_cleanup_change")
+            if real_gear:
+                require_retained_handoff(result, item["document"]["title"], artifact,
+                                         sketch=EQUATION_SKETCH, field="equation text differs")
             detail = result.get("error", {}).get("message", "")
             require((item["document"]["title"] in detail or ref in detail or artifact in detail) and
                     any(text in detail.lower() for text in ("change notice", "reported a change", "live state changed", "mismatch", "differs")),
@@ -357,7 +377,8 @@ def check_mutation_cleanup(args, client, prepared, saved_count, changed_index=No
               read(args.data_root / "changes" / (change + ".json")))
         require(result.get("ok") and result.get("outcome") == "success" and result["changeId"] == change and
                 result["planHash"] == approved["planHash"] and
-                [row["artifactRef"] for row in result["artifacts"]] == [artifact],
+                [row["artifactRef"] for row in result["artifacts"]] == [artifact] and
+                result["artifacts"][0]["disposition"] == "closed",
                 "Approved cleanup did not close the unchanged owned artifact.")
         closed.append(index)
     return closed
@@ -770,7 +791,8 @@ def assert_mutation_refusal(receipt, progress, expected_doc, stage, mutation):
     diagnostic = {
         "substitute": ("title",),
         "dimension": ("dimensions", "value differs"),
-        "equation": ("U2 Acceptance Equation", "equation text"),
+        "equation": (EQUATION_SKETCH, "equation text"),
+        "gear-equation": (EQUATION_SKETCH, "equation text"),
     }
     if mutation == "relation":
         relation_difference = (
@@ -787,6 +809,43 @@ def assert_mutation_refusal(receipt, progress, expected_doc, stage, mutation):
     require(all(value in detail for value in diagnostic) and
             all(value in (public_detail or error_text) for value in diagnostic),
             "The terminal and durable receipts did not prove the expected member difference.")
+
+
+def pinned_spur_with_equation_probe(job):
+    # Keep the original native tooth sketch and its equation-linked ranges. The
+    # disposable auxiliary sketch changes text without driving any gear feature.
+    operations = job["plan"]["ops"]
+    require(job["plan"]["kind"] == "spur" and operations[-1] == {"op": "Rebuild"},
+            "The pinned spur plan changed before adding the isolated probe.")
+    operations[-1:-1] = [
+        {"op": "OpenSketch", "id": "r2_retention_equation", "plane": 1},
+        {"op": "EquationCurve", "id": "r2_retention_probe", "x": "10*t", "y": "10*t*t", "t1": "0", "t2": "1",
+         "start": [0, 0], "end": [10, 10]},
+        {"op": "CloseSketch", "id": "r2_retention_equation", "name": EQUATION_SKETCH},
+    ]
+    return json.dumps(job, ensure_ascii=True)
+
+
+def observe_drift_gear(args, client, status, ref, moment):
+    response = normalize_result(client("test_job", what="phaseEFixture", timeoutSeconds=60, deadline=monotonic() + 80,
+        args=dict(action="observeSaveSetGearDrift", pid=args.pid, started=status["solidWorks"]["started"], path=ref)))
+    write(args.evidence / f"retained-gear-{moment}.json", response)
+    value = response.get("value") or {}
+    require(response.get("ok") is True and value["document"]["documentRef"] == ref and value["document"]["path"] == "" and
+            value["document"]["dirty"] is True and value["toothCount"] == 25 and value["bodyCount"] == 1 and
+            value["sketch"] == EQUATION_SKETCH and len(value["segmentId"]) == 2,
+            "The change did not retain the same unsaved native gear and probe sketch.")
+    return value
+
+
+def require_retained_gear(before, after):
+    require(before["equation"]["x"] == "10*t" and after["equation"]["x"] == "t*10" and
+            {key: value for key, value in before["equation"].items() if key != "x"} ==
+            {key: value for key, value in after["equation"].items() if key != "x"} and
+            all(before[key] == after[key] for key in ("bodyCount", "toothCount", "sketch", "featureId", "segmentId")) and
+            all(before["document"][key] == after["document"][key] for key in
+                ("documentRef", "title", "path", "configuration", "type", "visible", "dirty")),
+            "The deliberate drift did not retain the exact gear and isolate its changed equation expression.")
 
 
 def assert_worker_save_progress(progress, outcome):
@@ -819,6 +878,9 @@ def first_save(args, driver, client, app, status, folder, refs, names, expected_
     paths = [str(folder / leaf) for leaf in names]
     request = save_set_request(folder, refs, names)
     key = app["new_request_key"]()
+    drift_index = 1 if proof_case == "set_refuse_act" else 2
+    drift = (observe_drift_gear(args, client, status, refs[drift_index], "before")
+             if proof_case in GEAR_DRIFT_CASES else None)
     if proof_case == "set_worker_killed":
         status = client("sw_status")
         require(status["solidWorks"]["pid"] == args.pid and
@@ -866,7 +928,8 @@ def first_save(args, driver, client, app, status, folder, refs, names, expected_
             stage, changed_index = ("prepass", 1) if proof_case in ACT_REFUSALS else ("beforeSaveAs", 2)
             mutation = {"set_refuse_dimension": "dimension", "set_refuse_relation": "relation",
                         "set_refuse_substituted": "substitute", "set_release_input": "pause-release",
-                        "set_stop_now": "pause-stop", "set_worker_killed": "pause-force"}.get(proof_case, "equation")
+                        "set_stop_now": "pause-stop", "set_worker_killed": "pause-force"}.get(proof_case,
+                            "gear-equation" if proof_case in GEAR_DRIFT_CASES else "equation")
             arm = root / "save-set-acceptance"
             arm.mkdir(exist_ok=True)
             marker = arm / (change + ".json")
@@ -995,6 +1058,7 @@ def first_save(args, driver, client, app, status, folder, refs, names, expected_
             write(args.evidence / "save-set-stop-attachment.json", attachment)
         if proof_case == "set_release_input":
             require(outcome.get("outcome") == "partial" and outcome.get("requestedWriteCompleted") is False and
+                    outcome.get("error", {}).get("code") == "user_busy" and
                     outcome.get("stoppedAt") == dict(documentRef=refs[2], stage="beforeSaveAs") and
                     outcome.get("stopReason") == "input-released",
                     "The receipt did not attest that real input release stopped the set between members.")
@@ -1013,12 +1077,15 @@ def first_save(args, driver, client, app, status, folder, refs, names, expected_
                         "The approved title did not resolve to the distinct disposable decoy.")
             changed = changed_index if proof_case not in (*STOP_CASES, "set_refuse_substituted") else None
             excluded = (1, 2) if proof_case == "set_refuse_substituted" else ()
-            removed = check_mutation_cleanup(args, client, prepared, count, changed, excluded)
+            removed = check_mutation_cleanup(args, client, prepared, count, changed, excluded, real_gear=drift is not None)
             require(removed == [index for index in range(count, len(refs)) if index != changed and index not in excluded],
                     "The cleanup did not account for every unaffected unsaved member.")
             write(args.evidence / "save-set-post-cleanup-inventory.json",
                   read_member_inventory(client, refs, paths, count, removed))
             assert_save_set_files(outcome, refs, list(map(Path, paths)), count)
+            if drift is not None:
+                after = observe_drift_gear(args, client, status, refs[drift_index], "after")
+                require_retained_gear(drift, after)
             if proof_case == "set_stop_now":
                 attachment = fixed_save_set_attachment(args, client("sw_status"))
                 require(attachment == args.fixed_attachment, "Cleanup after Stop now changed the disposable worker generation.")
@@ -1161,6 +1228,12 @@ def qualify(args):
                 job = pq["job_for"](pinned, app["new_request_key"]())
                 return driver.part(live_state, label, json.dumps(job, ensure_ascii=True))
 
+            def retention_gear():
+                source = pq["job_for"](pq["load_fixture"]("spur_involute"), app["new_request_key"]())
+                job = pinned_spur_with_equation_probe(source)
+                write(args.evidence / "retained-gear-native-plan.json", json.loads(job))
+                return driver.part(live_state, "Changed gear", job)
+
             def create_fixture(code, label):
                 receipt = normalize_result(client("sw_run_snippet", code=code,
                     purpose=f"Create the disposable {label} fixture",
@@ -1228,9 +1301,14 @@ def qualify(args):
                                         app["parts"].part_build_job(spec, app["new_request_key"]()))
                             for spec in designs]
                     names = ["Bevel-20.sldprt", "Bevel-35.sldprt"]
+                elif args.mode == "set_refuse_act":
+                    refs = [layout(), retention_gear(), gear("Helical", "helical")]
+                    names = ["Layout.sldprt", "ChangedGear.sldprt", "Helical.sldprt"]
+                elif args.mode == "set_partial_reported":
+                    refs = [layout(), gear("Spur", "spur_involute"), retention_gear()]
+                    names = ["Layout.sldprt", "Spur.sldprt", "ChangedGear.sldprt"]
                 elif args.mode in ACT_REFUSALS:
-                    code, label = {"set_refuse_act": (EQUATION_FIXTURE, "equation"),
-                                   "set_refuse_dimension": (DIMENSION_FIXTURE, "dimension"),
+                    code, label = {"set_refuse_dimension": (DIMENSION_FIXTURE, "dimension"),
                                    "set_refuse_relation": (RELATION_FIXTURE, "relation"),
                                    "set_refuse_substituted": (EQUATION_FIXTURE, "substitution")}[args.mode]
                     refs = [layout(), create_fixture(code, label), gear("Helical", "helical")]
