@@ -253,7 +253,7 @@ internal static partial class AgentAcceptanceFixture
 
     internal static AgentAssemblySnapshot PlaceU2Assembly(ISldWorks app, ModelDoc2 model, string path,
         IEnumerable<string> children, Action requireAuthority, Action<string, Exception?> checkpoint, CancellationToken cancel,
-        PopulationProgress? progress = null)
+        PopulationProgress? progress = null, bool includeGearMate = true)
     {
         if (model is not AssemblyDoc assembly)
             throw new IOException("The approved U2 fixture parent is not an assembly.");
@@ -274,9 +274,10 @@ internal static partial class AgentAcceptanceFixture
             var plane = FirstPlane(layout);
             Mate("pinionOffset", swMateType_e.swMateDISTANCE, Origin(pinion), Plane(layout, plane), .005, true);
             Mate("wheelOffset", swMateType_e.swMateDISTANCE, Origin(wheel), Plane(layout, plane), .005, true);
-            Mate("gearRatio", swMateType_e.swMateGEAR, Axis(pinion, "Gear Axis"), Axis(wheel, "Gear Axis"),
-                flip: U2GearMateEvidence.RequestedFlip, numerator: U2GearMateEvidence.RequestedNumerator,
-                denominator: U2GearMateEvidence.RequestedDenominator);
+            if (includeGearMate)
+                Mate("gearRatio", swMateType_e.swMateGEAR, Axis(pinion, "Gear Axis"), Axis(wheel, "Gear Axis"),
+                    flip: U2GearMateEvidence.RequestedFlip, numerator: U2GearMateEvidence.RequestedNumerator,
+                    denominator: U2GearMateEvidence.RequestedDenominator);
             Clear();
             return true;
         });
@@ -286,7 +287,7 @@ internal static partial class AgentAcceptanceFixture
             return model.ForceRebuild3(true) ? true :
                 throw new IOException("SolidWorks did not solve the fixture assembly.");
         });
-        return ReadPopulatedU2Assembly(model, children, app.RevisionNumber(), cancel, progress, "afterTopOnlyRebuild");
+        return ReadPopulatedU2Assembly(model, children, app.RevisionNumber(), cancel, progress, "afterTopOnlyRebuild", includeGearMate);
 
         T RunObserved<T>(string stage, string boundary, Func<T> mutate)
         {
@@ -414,17 +415,21 @@ internal static partial class AgentAcceptanceFixture
 
     internal static AgentAssemblySnapshot ReadPopulatedU2Assembly(ModelDoc2 candidate,
         IEnumerable<string> children, string revision, CancellationToken cancel, PopulationProgress? progress = null,
-        string? phase = null)
+        string? phase = null, bool includeGearMate = true, bool requireCleanParts = true)
     {
         var state = AgentAssemblySnapshot.Read(candidate, cancel, progress: progress, gearReadPhase: phase);
         var expectedPaths = children.ToHashSet(PathIdentity.Comparer);
         if (state.Components.Length != 3 ||
             !expectedPaths.SetEquals(state.Components.Select(item => item.Path)) ||
-            state.Components.Any(item => item.Virtual || item.DocumentDirty != false ||
+            state.Components.Any(item => item.Virtual || (requireCleanParts && item.DocumentDirty != false) ||
                 item.Fixed != PathIdentity.Comparer.Equals(Path.GetFileName(item.Path), U2AssemblyInputs[0])) ||
-            state.Mates.Length != 5 || state.Mates.Any(item => item.Suppressed || item.Error != 0 || item.Warning) ||
-            state.Mates.SingleOrDefault(item => item.NativeType == (int)swMateType_e.swMateGEAR) is not { Definition: { } definition } mate)
-            throw new IOException("The assembly did not contain the exact resolved three occurrences and five healthy mates.");
+            state.Mates.Length != (includeGearMate ? 5 : 4) || state.Mates.Any(item => item.Suppressed || item.Error != 0 || item.Warning))
+            throw new IOException("The assembly did not contain the exact resolved three occurrences and expected healthy mates.");
+        var gearMates = state.Mates.Where(item => item.NativeType == (int)swMateType_e.swMateGEAR).ToArray();
+        if (!includeGearMate && gearMates.Length == 0)
+            return state;
+        if (!includeGearMate || gearMates is not [{ Definition: { } definition } mate])
+            throw new IOException("The assembly did not contain the expected gear mate inventory.");
         using var gear = JsonDocument.Parse(definition);
         var numerator = gear.RootElement.GetProperty("GearRatioNumerator").GetDouble();
         var denominator = gear.RootElement.GetProperty("GearRatioDenominator").GetDouble();

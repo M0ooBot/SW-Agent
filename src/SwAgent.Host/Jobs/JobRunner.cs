@@ -1308,6 +1308,7 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                     return Outcome.Failed(new JobError(ErrorCode.InvalidArgument,
                         "The seeded turn requires a bounded Debug diagnostic compute deadline."), clock.ElapsedMilliseconds);
                 var seeded = action is SeededAssemblyFixture.PrepareAction or SeededAssemblyFixture.PreparePopulatedAction or
+                    SeededAssemblyFixture.PrepareSplineEditAction or SeededAssemblyFixture.VerifySplineEditAction or
                     SeededAssemblyFixture.CloseAction or SeededAssemblyFixture.ObserveFrameAction or SeededAssemblyFixture.TurnAction or SeededAssemblyFixture.RebuildStudyAction;
                 if (seeded || action is SavedGearPairFixture.PrepareAction or SavedGearPairFixture.CloseAction)
                 {

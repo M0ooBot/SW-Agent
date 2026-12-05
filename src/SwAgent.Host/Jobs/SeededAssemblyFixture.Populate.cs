@@ -13,12 +13,14 @@ namespace SwAgent.Host.Jobs;
 internal sealed partial class SeededAssemblyFixture
 {
     internal const string PreparePopulatedAction = "preparePopulatedSeededAssembly";
+    internal const string PrepareSplineEditAction = "prepareSplineEditSeededAssembly";
+    internal const string VerifySplineEditAction = "verifySplineEditSeededAssembly";
     private const string PopulatedLeaf = "Populated.sldasm";
     private Dictionary<string, PartContent>? _populatedParts;
     private sealed record PartContent(string Exact, LivePartStructure.FixtureRawRange[] Ranges);
     private sealed class RawRangeDriftException(string message) : IOException(message);
 
-    private JsonObject? Populate(ISldWorks app, Func<bool> holding, PopulationProgress progress, CancellationToken cancel)
+    private JsonObject? Populate(ISldWorks app, Func<bool> holding, PopulationProgress progress, bool includeGearMate, CancellationToken cancel)
     {
         var output = _scratch!;
         var blank = _copies[0];
@@ -73,7 +75,7 @@ internal sealed partial class SeededAssemblyFixture
                     if (nativeError is null)
                         RequireActive();
                     stage = "place checked U2 fixture occurrences";
-                }, cancel, progress);
+                }, cancel, progress, includeGearMate);
             progress.Run("verifyPlacedGraph", () => VerifyResolvedGraph(parent, placed));
 
             stage = "save populated assembly to an absent sibling";
@@ -132,7 +134,7 @@ internal sealed partial class SeededAssemblyFixture
                 throw new IOException("The populated scratch destination changed before it could be pinned.");
             RequireActive();
             _publishedObserver = ArmPublished("afterSave");
-            var afterSave = AgentAcceptanceFixture.ReadPopulatedU2Assembly(parent, childPaths, _revision, cancel, progress, "afterSave");
+            var afterSave = AgentAcceptanceFixture.ReadPopulatedU2Assembly(parent, childPaths, _revision, cancel, progress, "afterSave", includeGearMate);
             RequireSameAssembly(placed, afterSave, progress, "afterTopOnlyRebuild", "afterSave");
             VerifyPublished("afterSaveGraph", ("readHandle", _publishedObserver));
             RestoreVerifiedWorkingDirectory(workingDirectory, app.GetCurrentWorkingDirectory, app.SetCurrentWorkingDirectory, RequireActive);
@@ -216,13 +218,13 @@ internal sealed partial class SeededAssemblyFixture
             }
             var reopened = reads.Keep(app.GetOpenDocumentByName(destination) as ModelDoc2) ??
                 throw new IOException("The saved populated scratch parent did not reopen.");
-            var persisted = AgentAcceptanceFixture.ReadPopulatedU2Assembly(reopened, childPaths, _revision, cancel, progress, "afterReopen");
+            var persisted = AgentAcceptanceFixture.ReadPopulatedU2Assembly(reopened, childPaths, _revision, cancel, progress, "afterReopen", includeGearMate);
             VerifyResolvedGraph(reopened, persisted);
             RequireSameAssembly(afterSave, persisted, progress, "afterSave", "afterReopen");
             _parentFingerprint = persisted.Fingerprint();
             receipt["occurrences"] = JsonSerializer.SerializeToNode(persisted.Components, JsonSerializerOptions.Web);
             receipt["mates"] = JsonSerializer.SerializeToNode(persisted.Mates, JsonSerializerOptions.Web);
-            if (U2GearMateEvidence.ForRevision(_revision) is { } observation)
+            if (includeGearMate && U2GearMateEvidence.ForRevision(_revision) is { } observation)
                 receipt["gearMateReadbackProvenance"] = JsonSerializer.SerializeToNode(new
                 {
                     revision = _revision,
@@ -405,7 +407,7 @@ internal sealed partial class SeededAssemblyFixture
             var wheel = names["W.sldprt"];
             if (!OneMate(swMateType_e.swMateCOINCIDENT, layout, pinion) || !OneMate(swMateType_e.swMateCOINCIDENT, layout, wheel) ||
                 !OneMate(swMateType_e.swMateDISTANCE, layout, pinion) || !OneMate(swMateType_e.swMateDISTANCE, layout, wheel) ||
-                !OneMate(swMateType_e.swMateGEAR, pinion, wheel))
+                OneMate(swMateType_e.swMateGEAR, pinion, wheel) != includeGearMate)
                 throw new IOException("The populated scratch assembly did not contain the expected mate graph.");
 
             bool OneMate(swMateType_e type, string first, string second) => snapshot.Mates.Count(mate =>
@@ -413,6 +415,44 @@ internal sealed partial class SeededAssemblyFixture
                 mate.Endpoints.Select(endpoint => endpoint.Component).ToHashSet(StringComparer.Ordinal).SetEquals([first, second])) == 1;
 
             static bool At(double actual, double expected) => Math.Abs(actual - expected) <= 1e-7;
+        }
+    }
+
+    private static JsonObject VerifySplineEdit(ISldWorks app, Authority authority, Func<bool> holding, CancellationToken cancel)
+    {
+        if (_prepared is not { _populatedParts: { } parts } fixture || fixture._authority != authority ||
+            fixture._population?["gearMateReadbackProvenance"] is not null)
+            throw new IOException("The public edit proof requires its exact prepared spline fixture.");
+        RequireFixture();
+        var rows = new JsonObject();
+        _ = fixture.ReadProtectedParts(app, "afterPublicSplineEdit", rows, parts, RequireFixture, cancel,
+            verifyHealth: false, includeExact: true, requireRawRangeEquality: false);
+        RequireFixture();
+        var findings = (fixture._observer ?? throw new IOException("The scratch file observer was lost.")).Verify(cancel)
+            .Concat((fixture._publishedObserver ?? throw new IOException("The published file observer was lost.")).Verify(cancel))
+            .ToArray();
+        if (findings.Length != 0)
+            throw new IOException("Public edit wrote to the seeded fixture: " + JsonSerializer.Serialize(findings, JsonSerializerOptions.Web));
+        using var reads = new AssemblyReads();
+        var parent = reads.Keep(app.GetOpenDocumentByName(fixture._copies[0].Path) as ModelDoc2);
+        if (parent is not AssemblyDoc || fixture._ui.Identify(parent) != fixture._copies[0].Live!.Document)
+            throw new IOException("The public edit proof did not bind its exact native assembly.");
+        var graph = AgentAcceptanceFixture.ReadPopulatedU2Assembly(parent, parts.Keys, fixture._revision,
+            cancel, requireCleanParts: false);
+        RequireFixture();
+        var proof = fixture.Report();
+        proof["postPublicGearMate"] = JsonSerializer.SerializeToNode(
+            graph.Mates.Single(mate => mate.NativeType == (int)swMateType_e.swMateGEAR), JsonSerializerOptions.Web);
+        proof["postPublicPartMeasurements"] = rows;
+        proof["diskVerified"] = true;
+        return proof;
+
+        void RequireFixture()
+        {
+            RequireHold(holding, cancel);
+            fixture.RequireInventory(app, fixture.Loaded());
+            if (fixture._ui.Active(app) != fixture._copies[0].Live!.Document)
+                throw new IOException("The same private assembly is no longer active.");
         }
     }
 
