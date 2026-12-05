@@ -1,0 +1,123 @@
+from copy import deepcopy
+from math import ceil
+import json
+from pathlib import Path
+from runpy import run_path
+import unittest
+
+STAGES = run_path(str(Path(__file__).with_name("e3-verify-owned-stages.py")))
+
+
+def synthesize(route, costs, measurement=False):
+    output = {}
+    for phase, prices in costs.items():
+        planned, optional = STAGES["stage_plan"](route, phase, prices)
+        rows = []
+        total = 0
+        for (member, stage), repetitions in planned.items():
+            cost = prices[member] if member is not None else (
+                sum(prices.values()) if None not in prices.values() else None)
+            allowance = 600_000 if measurement or cost is None else min(600_000, ceil(16 * cost + 30_000))
+            total += allowance * repetitions
+            if (member, stage) in optional:
+                continue
+            for _ in range(repetitions):
+                rows.append(dict(sequence=len(rows) + 1, stage=stage, memberRef=member,
+                                 allowanceMs=allowance, milliseconds=900, computeMilliseconds=800))
+        output[phase] = {"complete": True, "computeAllowanceTotalMs": total, "guardStages": rows}
+    return output
+
+
+class OwnedStageTests(unittest.TestCase):
+    def test_measurement_and_default_plan_prices(self):
+        costs = {"preflight": {"target:1": 12_501, "target:2": 25_505},
+                 "act": {"document:one": 12_501, "document:two": 25_505}}
+        verify = STAGES["verify_owned_stages"]
+        default = synthesize("save-set", costs)
+        measured = synthesize("save-set", costs, measurement=True)
+        normal = verify(default, costs, route="save-set", multiple=16)
+        strict_measurement = verify(measured, costs, route="save-set", multiple=16, measurement=True)
+        self.assertEqual({row["allowanceMs"] for row in normal}, {230_016, 438_080, 600_000})
+        self.assertEqual({row["allowanceMs"] for row in strict_measurement}, {600_000})
+        self.assertEqual(sum(row["stage"] == "workspaceBeforeResolve" for row in normal), 2)
+        with self.assertRaisesRegex(ValueError, "total allowance"):
+            verify(measured, costs, route="save-set", multiple=16)
+
+    def test_unknown_cost_uses_ceiling_for_member_and_job_but_not_other_members(self):
+        costs = {"preflight": {"artifact:known": 10_000, "artifact:unknown": None},
+                 "act": {"artifact:known": 10_000, "artifact:unknown": None}}
+        results = STAGES["verify_owned_stages"](synthesize("cleanup", costs), costs, route="cleanup", multiple=16)
+        self.assertEqual({row["allowanceMs"] for row in results if row["memberRef"] == "artifact:known"}, {190_000})
+        self.assertEqual({row["allowanceMs"] for row in results if row["memberRef"] != "artifact:known"}, {600_000})
+
+    def test_rejects_incomplete_or_wrong_stage(self):
+        costs = {phase: {"artifact:one": 10_000} for phase in ("preflight", "act")}
+        receipted = synthesize("cleanup", costs)
+        for fault in ("sequence", "scope", "stage", "allowance", "unfinished", "missing", "repeat", "total"):
+            sample = deepcopy(receipted)
+            rows = sample["act"]["guardStages"]
+            if fault == "sequence":
+                rows[1]["sequence"] += 1
+            elif fault == "scope":
+                rows[1]["memberRef"] = "artifact:other"
+            elif fault == "stage":
+                rows[1]["stage"] = "unrecognized"
+            elif fault == "allowance":
+                rows[1]["allowanceMs"] -= 1
+            elif fault == "unfinished":
+                rows[1].pop("milliseconds")
+            elif fault == "missing":
+                del rows[-1]
+            elif fault == "repeat":
+                rows.append(dict(rows[1], sequence=len(rows) + 1))
+            else:
+                sample["act"]["computeAllowanceTotalMs"] -= 1
+            with self.subTest(fault=fault), self.assertRaises(ValueError):
+                STAGES["verify_owned_stages"](sample, costs, route="cleanup", multiple=16)
+
+    def test_raw_stage_journal_preserves_the_single_unfinished_hang(self):
+        raw = [
+            {"computeAllowanceTotalMs": 900_000},
+            {"guardStageStart": 1, "stage": "setup"},
+            {"guardStageAllowance": 1, "allowanceMs": 300_000},
+            {"startedCallSite": "initialInventory", "sequence": 1},
+            {"sequence": 1, "callSite": "initialInventory", "milliseconds": 20},
+            {"guardStageEnd": 1, "milliseconds": 25, "computeMilliseconds": 20},
+            {"guardStageStart": 2, "stage": "backup", "memberRef": "artifact:one"},
+            {"guardStageAllowance": 2, "allowanceMs": 600_000},
+        ]
+        def replay(rows):
+            body = "".join(json.dumps(row) + "\n" for row in rows).encode()
+            return STAGES["replay_raw_stages"](body)
+        parsed = replay(raw)
+        self.assertFalse(parsed["complete"])
+        self.assertEqual(parsed["guardStages"][-1],
+                         {"sequence": 2, "stage": "backup", "memberRef": "artifact:one", "allowanceMs": 600_000})
+        with self.assertRaisesRegex(ValueError, "overlap"):
+            replay(raw + [{"guardStageStart": 3, "stage": "close"}])
+        with self.assertRaisesRegex(ValueError, "allowance"):
+            replay(raw + [{"guardStageAllowance": 2, "allowanceMs": 700_000}])
+
+    def test_stage_calibration_uses_measured_compute_and_stops_above_half_cap(self):
+        base = {"phase": "act", "stage": "capture", "milliseconds": 150_006, "computeMilliseconds": 150_001,
+                "captureCostMs": 15_000}
+        self.assertEqual(STAGES["minimum_multiple"]([base]), 19)
+        with self.assertRaisesRegex(ValueError, "Stop for review"):
+            STAGES["minimum_multiple"]([base | {"computeMilliseconds": 300_001}])
+
+    def test_capture_cost_binds_real_receipt_map_shape(self):
+        target = {"originatingChangeId": "c_origin", "artifactRef": "artifact:one",
+                  "document": {"documentRef": "document:one"}}
+        capture = {"artifact": {"changeId": "c_origin", "artifactRef": "artifact:one",
+                                "document": {"documentRef": "document:one"}},
+                   "milliseconds": 8_273.355}
+        changes = {"c_origin": {"artifactCaptureTimings": {"act": {"ownedCaptures": {"artifact:one": capture}}}}}
+        self.assertEqual(STAGES["settings_from_origins"]([target], changes),
+                         {"preflight": {"target:1": 8_273.355}, "act": {"document:one": 8_273.355}})
+        capture["artifact"]["changeId"] = "different-origin"
+        with self.assertRaises(ValueError):
+            STAGES["settings_from_origins"]([target], changes)
+
+
+if __name__ == "__main__":
+    unittest.main()

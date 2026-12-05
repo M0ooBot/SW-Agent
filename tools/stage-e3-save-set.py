@@ -19,7 +19,7 @@ STYLE_CASE = "edit_with_style_spline_component"
 SOURCE_FILES = (
     RUNNER, STYLE_RUNNER, "approve-dev-write.ps1", "e2-dev-write-approval.py", "e2-holdoff-probe.py",
     "e3-live-service-proof.py", "e3-service-grants.py", "invoke-dev-owned-stop.ps1",
-    "save-set-process-proof.ps1",
+    "save-set-process-proof.ps1", "e3-verify-owned-stages.py",
 )
 
 
@@ -201,6 +201,8 @@ HELPER = run_path(str(TOOLS / "e2-holdoff-probe.py"))""", "")
     controller = controller.replace("HELPER[", "helper[").replace("driver = TOOLS /", "driver = tools /")
     controller = replace_once(controller, '    guard.pop("SWAGENT_MEASURE_GEAR_CLEANUP", None)', """
     guard.pop("SWAGENT_MEASURE_GEAR_CLEANUP", None)
+    if manifest["suite"].startswith("calibrate_"):
+        guard["SWAGENT_MEASURE_GEAR_CLEANUP"] = "1"
     guard.pop("SW_AGENT_TEST_SAVE_SET_CONTROL", None)
     stop_mode = {"set_release_input": "pause-release", "set_worker_killed": "pause-force"}.get(manifest["suite"])
     if stop_mode:
