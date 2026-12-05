@@ -1,15 +1,16 @@
 #if DEBUG
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
+using SwAgent.Core;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Paths;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
+using SwAgent.Internal;
 using SwAgent.Win32.Files;
 
 namespace SwAgent.Host.Jobs;
@@ -18,24 +19,77 @@ internal static partial class AgentAcceptanceFixture
 {
     private static R3TemplateGroup? _r3Group;
 
-    internal sealed record R3Template(string Path, FileFingerprint File, string Configuration, string ContentSha256, string Label);
-    internal sealed record R3TemplateGroup(string Instance, InstanceRef Generation, string Lease, R3Template[] Templates);
+    internal sealed record R3Template(string Path, FileFingerprint File, string Configuration, string ContentSha256,
+        string Label, int Teeth, int EquationDrivenCurves, int Arcs, int RebasedCurves, string SourceContentSha256);
+    internal sealed record R3TemplateGroup(string Instance, InstanceRef Generation, string Lease, R3Template[] Templates,
+        FileObjectIdentity DirectoryIdentity);
+    internal const string R3HeavyPurpose = "R3 private heavy cleanup fixture";
+    [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
     private sealed record R3Source(string DocumentRef, string Label);
 
-    private static readonly string[] R3HeavyLabels = ["Bevel20", "Bevel35", "Crown40", "Crown55"];
+    private sealed record R3Design(string Label, int Teeth, int EquationDrivenCurves, int MinimumArcs);
 
-    internal static R3TemplateGroup OpenR3TemplateGroup(string instance, InstanceRef generation, string lease)
+    // The pinned Gear Generator recipes use equation-driven sections for cone bevels
+    // and arcs for crowns. Both families use the native Count@Teeth dimension.
+    private static readonly R3Design[] R3HeavyDesigns =
+        [new("Bevel20", 20, 4, 0), new("Bevel35", 35, 4, 0), new("Crown40", 40, 0, 4), new("Crown55", 55, 0, 4)];
+
+    internal static string? R3HeavyLease(AgentWriteRequest request) =>
+        request.Purpose == R3HeavyPurpose
+            ? request.Params["r3HeavyLease"]?.GetValue<string>() ??
+                throw new IOException("The private heavy cleanup fixture requires its prepared lease.")
+            : null;
+
+    internal static R3TemplateGroup InspectR3TemplateGroup(DataRoot data, AttachedInstance attached, string lease)
     {
+        var generation = new InstanceRef(attached.Pid, attached.Started);
+        if (data.Instance is not { } instance)
+            throw new IOException("The private heavy cleanup fixture requires an isolated worker.");
         RequireR3TemplateAuthority(instance, generation);
         if (_r3Group is not { } group || instance != group.Instance || generation != group.Generation || lease != group.Lease)
             throw new IOException("The private heavy cleanup create did not bind its prepared templates.");
+        return group;
+    }
+
+    internal static R3TemplateGroup ConsumeR3TemplateGroup(DataRoot data, AttachedInstance attached, string lease)
+    {
+        var group = InspectR3TemplateGroup(data, attached, lease);
         _r3Group = null;
         return group;
     }
 
-    internal static string R3ExactHash(ModelDoc2 model, string configuration, CancellationToken cancel) =>
-        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(
-            AgentDocuments.ReadCheckpointContent(model, configuration, cancel, ownedArtifact: true))));
+    internal static OutputDirectory PinR3Templates(R3TemplateGroup group) =>
+        OutputDirectory.Pin(Path.GetDirectoryName(group.Templates[0].Path)!, group.DirectoryIdentity);
+
+    internal static void RequireR3Template(OutputDirectory directory, R3Template template)
+    {
+        directory.RequireCurrent();
+        var leaf = Path.GetFileName(template.Path);
+        if (!PathIdentity.Comparer.Equals(template.Path, Path.Combine(directory.Path, leaf)) ||
+            directory.Find(leaf) != template.File.Identity || FileFingerprint.Read(template.Path) != template.File ||
+            directory.Find("~$" + leaf) is not null)
+            throw new IOException("The approved private heavy template identity, bytes or lock state changed.");
+    }
+
+    internal static (string Content, int Arcs) ReadR3Content(ModelDoc2 model, AgentDocumentState document,
+        int expectedTeeth, int expectedCurves, int minimumArcs, CancellationToken cancel)
+    {
+        AgentDocuments.RequireCheckpointPart(model, document);
+        var teeth = ReleasedBevelFixture.ReadPatternCount(model);
+        if (teeth != expectedTeeth)
+            throw new IOException(FormattableString.Invariant($"The native tooth pattern reports {teeth}, expected {expectedTeeth}."));
+
+        var content = AgentDocuments.ReadCheckpointContent(model, document.Configuration!, cancel, ownedArtifact: true);
+        using var json = JsonDocument.Parse(content);
+        var sketches = json.RootElement.GetProperty("Structure").GetProperty("Sketches").EnumerateArray();
+        var exactCurves = sketches.Count(row => row.GetString() is { } text && text.StartsWith("spline|", StringComparison.Ordinal) &&
+            text.Contains("|equation|", StringComparison.Ordinal));
+        var arcs = sketches.Count(row => row.GetString()?.StartsWith("arc|", StringComparison.Ordinal) == true);
+        if (exactCurves != expectedCurves || arcs < minimumArcs)
+            throw new IOException($"The native tooth profiles reported {exactCurves} equation-driven splines and {arcs} arcs. " +
+                $"The pinned recipe requires {expectedCurves} equation-driven splines and at least {minimumArcs} arcs.");
+        return (content, arcs);
+    }
 
     private static void RequireR3TemplateAuthority(string instance, InstanceRef generation)
     {
@@ -55,7 +109,10 @@ internal static partial class AgentAcceptanceFixture
             _r3Group is not null)
             throw new IOException("Use the vacant private R3 template directory.");
         var sources = JsonSerializer.Deserialize<R3Source[]>(input, JsonSerializerOptions.Web);
-        if (sources is not { Length: 4 } || !sources.Select(source => source.Label).SequenceEqual(R3HeavyLabels) ||
+        if (sources is not { Length: 4 } ||
+            sources.Any(source => source?.DocumentRef is not { Length: 41 } reference ||
+                !reference.StartsWith("document:", StringComparison.Ordinal) || !Guid.TryParseExact(reference.AsSpan(9), "N", out _)) ||
+            !sources.Select(source => source.Label).SequenceEqual(R3HeavyDesigns.Select(design => design.Label)) ||
             sources.Select(source => source.DocumentRef).Distinct(StringComparer.Ordinal).Count() != sources.Length)
             throw new IOException("Supply the exact four heavy gear source references in fixture order.");
         var initial = AgentDocuments.Inventory(app);
@@ -72,17 +129,20 @@ internal static partial class AgentAcceptanceFixture
         using var reads = new AssemblyReads();
         var templates = new List<R3Template>();
         var originals = initial.ToHashSet();
-        foreach (var source in sources)
+        for (var index = 0; index < sources.Length; index++)
         {
+            var source = sources[index];
+            var design = R3HeavyDesigns[index];
+            RequireHold();
             RequireInventory(originals);
             using var live = AgentDocuments.Resolve(app, source.DocumentRef);
             var expected = live.State;
             if (!originals.Contains(expected) || live.Model is not PartDoc part || AgentDocuments.BodyCount(part) != 1)
                 throw new IOException("The intended heavy source is no longer an unchanged single solid part.");
-            AgentDocuments.RequireCheckpointPart(live.Model, expected);
+            var sourceEvidence = ReadR3Content(live.Model, expected, design.Teeth, design.EquationDrivenCurves, design.MinimumArcs, cancel);
             using var geometry = LiveStepGeometry.Capture(part);
             var configuration = expected.Configuration!;
-            var hash = R3ExactHash(live.Model, configuration, cancel);
+            var hash = AgentDocuments.ContentHash(sourceEvidence.Content);
             var nativeSource = ui.Identify(live.Model);
             var activationError = 0;
             _ = reads.Keep(app.ActivateDoc3(expected.Title, false,
@@ -107,50 +167,101 @@ internal static partial class AgentAcceptanceFixture
             using var template = output.OpenForBackup(leaf);
             var file = FileFingerprint.Read(target);
             if (template.State.Identity != file.Identity || template.State.Sha256 != file.Sha256 || file.Length <= 0 ||
-                R3ExactHash(live.Model, configuration, cancel) != hash)
+                AgentDocuments.ReadCheckpointContent(live.Model, configuration, cancel, ownedArtifact: true) != sourceEvidence.Content)
                 throw new IOException("The native template copy or its unchanged source could not be pinned.");
             RequireInventory(originals);
 
             // Verify the backup using the same documented native template allocation the grouped origin will use.
             RequireHold();
-            if (reads.Keep(app.NewDocument(target, 0, 0, 0) as ModelDoc2) is not { } model || model is not PartDoc copy)
-                throw new IOException("The pinned native part template did not create a new part.");
-            var actual = AgentDocuments.Observe(app, model);
-            if (actual is not { Path.Length: 0, Visible: true } || actual.Configuration != configuration ||
-                originals.Any(item => item.DocumentRef == actual.DocumentRef) ||
-                R3ExactHash(model, configuration, cancel) != hash || !geometry.Matches(copy, allowBooleanProof: true))
-                throw new IOException("The new native template instance did not match the exact heavy source and solid geometry.");
-            RequireInventory(originals.Append(actual));
-            AgentDocuments.RequireUniqueCloseAlias(AgentDocuments.Inventory(app), actual);
-            RequireHold();
-            app.QuitDoc(actual.Title);
-            RequireInventory(originals);
-            if (FileFingerprint.Read(target) != file)
-                throw new IOException("The verified template changed while native allocation was tested.");
-            templates.Add(new(target, file, configuration, hash, source.Label));
+            var candidate = app.NewDocument(target, 0, 0, 0);
+            try
+            {
+                if (candidate is not ModelDoc2 model || model is not PartDoc)
+                    throw new IOException("The pinned native part template did not create a new part.");
+                var actual = AgentDocuments.Observe(app, model);
+                if (actual is not { Path.Length: 0, Visible: true, Type: 1 } || actual.Configuration != configuration ||
+                    originals.Any(item => item.DocumentRef == actual.DocumentRef))
+                    throw new IOException("The template verification did not allocate a distinct visible untitled part.");
+                RequireInventory(originals.Append(actual));
+                var comparison = AgentDocuments.CompareCheckpointCopy(live.Model, model, expected, 1, geometry,
+                    sourceEvidence.Content, ownedArtifact: true, cancel);
+                if (comparison.Mismatches.Length != 0)
+                    throw new IOException(AgentDocuments.CopyMismatchMessage(comparison.Mismatches));
+                var actualEvidence = ReadR3Content(model, actual, design.Teeth, design.EquationDrivenCurves, design.MinimumArcs, cancel);
+                if (template.ReadCurrentState() != template.State || AgentDocuments.Observe(app, model) != actual)
+                    throw new IOException("Template bytes or the verification part changed during copy comparison.");
+                CloseVerified(model, actual, originals.Append(actual), originals);
+                if (FileFingerprint.Read(target) != file)
+                    throw new IOException("The verified template changed while native allocation was tested.");
+                templates.Add(new(target, file, configuration, AgentDocuments.ContentHash(actualEvidence.Content),
+                    source.Label, design.Teeth, design.EquationDrivenCurves, actualEvidence.Arcs, comparison.Rebased, hash));
+            }
+            finally { ComObjects.Release(candidate); }
         }
 
-        // Every source has a separately verified native backup when the disposable originals are discarded.
-        foreach (var source in sources)
+        // Flush the proof before retiring any source, and keep every verified backup pinned
+        // until the last source has been observed absent.
+        var backups = new List<OutputDirectory.OutputFile>();
+        try
         {
-            RequireInventory(originals);
-            var expected = originals.Single(item => item.DocumentRef == source.DocumentRef);
-            var template = templates.Single(item => item.Label == source.Label);
-            if (FileFingerprint.Read(template.Path) != template.File)
-                throw new IOException("The verified source backup changed before disposal.");
-            AgentDocuments.RequireUniqueCloseAlias(AgentDocuments.Inventory(app), expected);
+            foreach (var template in templates)
+            {
+                var pinnedBackup = output.OpenForBackup(Path.GetFileName(template.Path));
+                backups.Add(pinnedBackup);
+                RequireR3Template(output, template);
+                if (pinnedBackup.State.Identity != template.File.Identity || pinnedBackup.State.Sha256 != template.File.Sha256)
+                    throw new IOException("The verified native backup changed before all sources could be retired.");
+            }
+
+            var manifest = Path.Combine(output.Path, "verified-templates.json");
+            AtomicFile.Write(manifest, JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                instance = fixtureInstance,
+                generation,
+                sources = initial,
+                templates,
+            }, JsonSerializerOptions.Web), flushToDisk: true, overwrite: false);
+            for (var index = 0; index < sources.Length; index++)
+            {
+                RequireInventory(originals);
+                var expected = originals.Single(item => item.DocumentRef == sources[index].DocumentRef);
+                var backup = backups[index];
+                if (backup.ReadCurrentState() != backup.State)
+                    throw new IOException("The verified source backup changed before disposal.");
+                using var sourceDocument = AgentDocuments.Resolve(app, expected.DocumentRef);
+                CloseVerified(sourceDocument.Model, expected, originals, originals.Where(item => item != expected));
+                originals.Remove(expected);
+            }
+
             RequireHold();
-            app.QuitDoc(expected.Title);
-            originals.Remove(expected);
-            RequireInventory(originals);
+            var group = new R3TemplateGroup(fixtureInstance, generation, Guid.NewGuid().ToString("N"), [.. templates], output.Identity);
+            _r3Group = group;
+            var result = JsonSerializer.SerializeToNode(group, JsonSerializerOptions.Web)!.AsObject();
+            result["manifest"] = manifest;
+            return result;
         }
-        var group = new R3TemplateGroup(fixtureInstance, generation, Guid.NewGuid().ToString("N"), [.. templates]);
-        _r3Group = group;
-        return JsonSerializer.SerializeToNode(group, JsonSerializerOptions.Web)!.AsObject();
+        finally
+        {
+            foreach (var backup in backups)
+                backup.Dispose();
+        }
+
+        void CloseVerified(ModelDoc2 model, AgentDocumentState exact, IEnumerable<AgentDocumentState> before,
+            IEnumerable<AgentDocumentState> after)
+        {
+            RequireHold();
+            RequireInventory(before);
+            AgentDocuments.RequireNoIncomingReferences(app, model, ui, [], cancel);
+            AgentDocuments.RequireUniqueCloseAlias(AgentDocuments.Inventory(app), exact);
+            if (AgentDocuments.Observe(app, model) != exact)
+                throw new IOException("The exact disposable document changed immediately before retirement.");
+            RequireHold();
+            app.QuitDoc(exact.Title);
+            RequireInventory(after);
+        }
 
         void RequireInventory(IEnumerable<AgentDocumentState> expected)
         {
-            RequireHold();
             var actual = AgentDocuments.Inventory(app);
             if (actual.Length != app.GetDocumentCount() || !actual.ToHashSet().SetEquals(expected))
                 throw new IOException("The exact isolated R3 template source inventory changed.");
