@@ -19,7 +19,7 @@ internal sealed partial class SeededAssemblyFixture
     private sealed record PartContent(string Exact, LivePartStructure.FixtureRawRange[] Ranges);
     private sealed class RawRangeDriftException(string message) : IOException(message);
 
-    private JsonObject? Populate(ISldWorks app, Func<bool> holding, PopulationProgress progress, CancellationToken cancel, bool includeGearMate)
+    private JsonObject? Populate(ISldWorks app, Func<bool> holding, PopulationProgress progress, bool includeGearMate, CancellationToken cancel)
     {
         var output = _scratch!;
         var blank = _copies[0];

@@ -167,7 +167,7 @@ internal sealed partial class SeededAssemblyFixture : IDisposable
             if (progress is not null && fixture.IsTurnFixture)
                 fixture.PrepareClosedTurnChildBackups(app, holding, progress, cancel);
             fixture.OpenCopies(app, holding, progress, cancel);
-            if (progress is not null && fixture.Populate(app, holding, progress, cancel, includeGearMate) is { } failure)
+            if (progress is not null && fixture.Populate(app, holding, progress, includeGearMate, cancel) is { } failure)
                 return failure;
             fixture._session = ClosedStepAct.CaptureSession(app, fixture._ui, cancel);
             if (fixture._observer is null)
