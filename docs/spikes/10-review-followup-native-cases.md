@@ -122,3 +122,94 @@ and the input desktop still on `Default`.
 | `save-proofs/cleanup-3-receipt.json` | `dcaac73d271d68a6569fb44fc9b919848f5ffd2d2a8c6aefb535ad7789f96efb` |
 | `save-proofs/save-set-post-cleanup-inventory.json` | `f651c3ab5194f041d3b3b43d3189b1d9f9af54c65e7cd77314a9022c720db3f7` |
 | `isolation.json` | `6e4e012e2efaca202cc952731ed4dfaa522e61664f59063b96385cbb31efface` |
+
+## F3 cooperative Stop on SOLIDWORKS 2024 SP5
+
+Cohort `e3saveset35382b0adb4e4e` passed on sealed Debug build
+`464af19fd5726cadec7b316b44a8e26bf8b5bbd7` under ordinary deadlines.
+The archive is under `C:\SwAgentBuild\spec10-verified-members-native-464af19`.
+
+The WPF input-hold notification recorded Stop for approved change
+`c_01M92ZQXZXQ81YJ105VGK312WJ` with 186 s shown remaining in the guard.
+The act job returned `cancelled` and the ledger reached `done` 0.049 s
+after invocation. The terminal interruption field was empty and the exact
+bridge, CAD and worker process identities matched before Stop, after
+Stop and after cleanup. This was a cooperative stop. The direct and
+owner receipts agreed on `partial`; Layout and Spur had verified native
+saves and the third member stopped before `SaveAs`.
+
+A subsequent normal approved cleanup,
+`c_01M92ZWBZA1Y79X4W5D36HX42F`, closed the exact retained untitled
+Part3 and verified closure. Both saved parts remained healthy in the
+final live inventory. The launcher exited 0 and scoped retirement
+left the CAD slot empty and the input desktop on `Default`.
+
+| Record relative to the run archive | SHA-256 |
+| --- | --- |
+| `save-proofs/save-set-control-Stop.json` | `e1d5e43a6c6a884b6279715ebd61ae17e622bf02e1fb6a3e8089deeddb78b305` |
+| `save-proofs/save-set-owner-receipt.json` | `c07836a3a13781afe328f8589c271769cda8bf205935b54e0550c6eea4190868` |
+| `save-proofs/save-set-terminal-ledger.json` | `72a93e6b848c8bfb8c55f8e0fe0b5959c712a86ac3878ce883c27e35a1266a43` |
+| `save-proofs/save-set-post-stop-cleanup-attachment.json` | `7fec22f198a193bbe7066f7cc48aeaa861f7d7e827cd135caaa3bf1c98ca47df` |
+| `save-proofs/cleanup-3-receipt.json` | `3f56e4571afdc8c5d12cefc9f64efc5fd39c98926edb81aa717d3388edbcef0e` |
+| `isolation.json` | `f33e082d5c03407dad63933c9df9c9adcf1193c08484eee98b11a6f6d7a103c2` |
+
+## F3 standalone symmetric body on SOLIDWORKS 2024 SP5
+
+Cohort `e3savesetae01b03d490b42` passed under ordinary deadlines on the
+same `464af19` build and archive root. Approved change
+`c_01M92ZYHV659ZP8C7S226CHWC8` saved one `Symmetric-25.sldprt` and
+verified the exact live remap and native reopen. The native coincidence
+result was `OtherTransform`. Its finite transform, in the recorded
+component order, was:
+
+```text
+[0.06279052641466185, 0.9980267279950822, 0,
+ -0.9980267279950822, 0.06279052641466185, 0,
+ 0, 0, 1,
+ 0, 0, 0, 1, 0, 0, 0]
+```
+
+The rotation block is approximately 86.4° about Z in the recorded
+ordering, with zero translation and unit scale. The reopened geometry
+proof completed both directed differences and the stored/current
+intersection. The verified receipt records matching part features,
+sketches and body evidence. The independently replayed owner result
+and terminal ledger agreed on success. The saved part appeared healthy
+in the final inventory and scoped retirement exited 0 with an empty
+CAD slot and input on `Default`.
+
+| Record relative to the run archive | SHA-256 |
+| --- | --- |
+| `save-proofs/symmetric-body-proof.json` | `08459a25769cb684f254b1cd6df71d4846284295068c4a499e499db64a1bace1` |
+| `save-proofs/save-set-owner-receipt.json` | `424f5e84c13248496c2ab3ecca1cfc24078856b88f4d5b5755f90669ccac4995` |
+| `save-proofs/save-set-terminal-ledger.json` | `e0b185500e4912fdfe128d02812899289299e1d145df2233922911674579a5ba` |
+| `isolation.json` | `4ff9100c0bde58bc991d55cc1461ef7994638d393b65bf778e556183098fae1b` |
+
+## Partial-report trial on SOLIDWORKS 2024 SP5
+
+Cohort `e3saveset045bf589e77847` used the same `464af19` build and
+archive root. The product returned `partial` at `acting` for approved
+change `c_01M92ZEMWF1BYDJXRA2JQTYF3W`. Both Layout and Spur had verified
+native saves. The third member, a 25-tooth one-body Part3, was recorded
+as `not-saved` with no native output identity. The durable result
+stopped `beforeSaveAs` for the exact third document reference.
+
+The before-read recorded `U2 Acceptance Equation`, feature 66,
+segment `[1, 2]`, with X expression `10*t`. The approval-bound
+`gear-equation` hook was configured to change that X expression to
+`t*10`. The durable refusal identified the sketch and reported an
+equation text difference. The fixture's exact member-and-title
+assertion stopped the trial before a post-mutation read or cleanup
+could independently confirm the edited part. The result supplies
+partial evidence. The launcher exited 1 and confirmed scoped
+retirement with an empty CAD slot and input on `Default`.
+
+| Record relative to the run archive | SHA-256 |
+| --- | --- |
+| `save-proofs/retained-gear-before.json` | `69978f43cb3d20dd5ae868db3abc593370c9bb3f91c2447ef04a01e9f957a997` |
+| `save-proofs/save-set-mutation-arm.json` | `676ebf8afb85ac465b482d1786cf47f06aaaa9f08950d556bf88fd43780a3337` |
+| `save-proofs/save-set-owner-receipt.json` | `93d5fa73dd54fd0a717a5f0bd55ad7a6cf1772c5494a52a5b42924900f889ae9` |
+| `save-proofs/save-set-durable-progress.json` | `087a657084dab2f442aa9eec95de78e4ad9113ce375060b0f703e5aa2643ac44` |
+| `save-proofs/save-set-terminal-ledger.json` | `2e1772855296fcd02e039bf46a3d2d0cfc7667ae09b50c4dbece467e1136631c` |
+| `save-proofs/summary.json` | `bbbf1e9a6b9c3149fd04d65f3cafbf9a8bbe62f9147741593a5d2a7fb001ca25` |
+| `isolation.json` | `8d87a6fd38e753b220c60fc7689f31df80159c483dd2fd76b17f35e527954dcb` |
