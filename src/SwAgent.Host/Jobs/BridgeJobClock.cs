@@ -9,6 +9,10 @@ internal sealed class BridgeJobClock(JobId jobId, long budgetMs, TimeProvider ti
 {
     private sealed record Sample(long Revision, long Received, TimeSpan Remaining, TimeSpan Lease, bool Paused, long StageSeq = 0, int StageAllowanceMs = 0);
 
+    // The watchdog samples every 500 ms and the scheduler adjudicates every 250 ms.
+    // Leave another scheduler interval for the pipe without suspending the deadline.
+    internal static readonly TimeSpan RefreshWindow = TimeSpan.FromSeconds(1);
+
     private readonly object _update = new();
 
     internal readonly record struct Reading(TimeSpan Remaining, bool Paused, bool LeaseExpired, long StageSeq, int StageAllowanceMs);
@@ -62,18 +66,25 @@ internal sealed class BridgeJobClock(JobId jobId, long budgetMs, TimeProvider ti
         }
     }
 
-    internal Reading WaitForStage(long sequence, Func<bool>? isHolding, CancellationToken cancel, CancellationToken release)
+    internal Reading WaitForStage(long sequence, Func<bool>? isHolding, CancellationToken cancel, CancellationToken release) =>
+        WaitForStage(sequence, JobClockMessage.Lease, requireUnpaused: false, isHolding, cancel, release);
+
+    internal Reading WaitForStageResume(long sequence, Func<bool>? isHolding, CancellationToken cancel, CancellationToken release) =>
+        WaitForStage(sequence, RefreshWindow, requireUnpaused: true, isHolding, cancel, release);
+
+    private Reading WaitForStage(long sequence, TimeSpan timeout, bool requireUnpaused, Func<bool>? isHolding,
+        CancellationToken cancel, CancellationToken release)
     {
-        // Wait for the matching acknowledgement, even if an older sample still has ample budget.
-        // The bridge owns deadline expiry. This wait only bounds a missing acknowledgement.
+        // Ignore old samples even if they still have ample budget. The bridge owns deadline expiry.
         var started = Stopwatch.GetTimestamp();
         lock (_update)
         {
             while (true)
             {
                 var current = Read();
-                var left = JobClockMessage.Lease - Stopwatch.GetElapsedTime(started);
-                if (left <= TimeSpan.Zero || current.LeaseExpired || current.StageSeq >= sequence ||
+                var left = timeout - Stopwatch.GetElapsedTime(started);
+                var arrived = current.StageSeq > sequence || current.StageSeq == sequence && (!requireUnpaused || !current.Paused);
+                if (left <= TimeSpan.Zero || current.LeaseExpired || arrived ||
                     cancel.IsCancellationRequested || release.IsCancellationRequested || isHolding?.Invoke() == false)
                     return current;
                 // Esc Esc changes local hold state without an IPC clock update.

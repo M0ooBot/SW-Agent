@@ -29,7 +29,8 @@ internal sealed class OwnedStageGuard(JobId jobId, BridgeJobClock clock, Cleanup
         if (!journal.RecordGuardStageStart(sequence, memberRef, stage))
             throw Unavailable("The owned-document stage could not be recorded.");
         send(new StageMessage(jobId, memberRef, stage, sequence));
-        var current = clock.WaitForStage(sequence, _hold is null ? null : () => _hold.IsHolding, cancel, release);
+        Func<bool>? isHolding = _hold is null ? null : () => _hold.IsHolding;
+        var current = clock.WaitForStage(sequence, isHolding, cancel, release);
         if (current.StageSeq == sequence && current.StageAllowanceMs > 0)
         {
             _started = started;
@@ -40,9 +41,18 @@ internal sealed class OwnedStageGuard(JobId jobId, BridgeJobClock clock, Cleanup
         RequireAvailable();
         if (current.StageSeq != sequence || current.StageAllowanceMs <= 0)
             throw Unavailable("The bridge did not acknowledge the owned-document stage.");
+        // SolidWorks can return from a modal call before the next bridge sample sees the dialog close.
+        current = clock.Read();
+        if (current.Paused)
+        {
+            current = clock.WaitForStageResume(sequence, isHolding, cancel, release);
+            RequireAvailable();
+        }
+        if (current.StageSeq != sequence)
+            throw Unavailable("The bridge clock moved away from the acknowledged owned-document stage.");
         if (current.Paused)
             throw new CleanupStageInterrupted(ErrorCode.UserBusy, "SolidWorks input is blocked by a dialog.");
-        if (clock.Remaining <= TimeSpan.Zero)
+        if (current.Remaining <= TimeSpan.Zero)
             throw new CleanupStageInterrupted(ErrorCode.Timeout, "The owned-document stage allowance elapsed before work began.");
 #if DEBUG
         AfterStart?.Invoke(stage, memberRef, sequence, current.StageAllowanceMs);

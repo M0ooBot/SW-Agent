@@ -65,6 +65,11 @@ internal sealed partial class AgentWriteAct
             captureJournal?.RefreshOwnershipInventory(AgentDocuments.OwnershipInventory(_app));
             Recheck(scope, target => SetStage(target, "recheck"));
             RequireHolding();
+            if (ownedStages is not null)
+            {
+                Stage(null, "workspaceSetup");
+                ownedStages.Start("workspaceSetup");
+            }
         }
         catch (Exception failure)
         {
@@ -73,7 +78,6 @@ internal sealed partial class AgentWriteAct
             throw;
         }
 
-        ownedStages?.Start("workspaceSetup");
         using var ui = new UiDocumentScope();
         var setup = timingJournal.At("setup");
         var session = setup.Time("captureSession", () => ClosedStepAct.CaptureSession(_app, ui, cancel,
