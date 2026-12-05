@@ -334,3 +334,22 @@ on `Default`. [Final-build guard timing](10-gear-cleanup-timing.md#final-build-s
 | `save-proofs/owned-stage-headroom.json` | `be01dc55da412ea3b1a93212c9a8fcd6fcd733c75f523f78e083269eabe52de2` |
 | `save-proofs/heavy-cleanup-final-inventory.json` | `4b7837298a1c5b322e9413d8974231f41d14e0d1629e8e2de05c0dc3a988c080` |
 | `isolation.json` | `ba443e62628506eef1caff04cad7d703d7c2b20880cf6b2bdba2ec3513a2d82f` |
+
+### 34.0.0 approved Simulation startup continuation attempt
+
+Exclusive cohort `e3saveset39fe665f86b64b` used the ordinary bevel
+configuration with the reviewed continuation helper at commit
+`4687b302f57e36f477803a2ff47397fb26e1a1dd`. The archive is
+`C:\SwAgentBuild\spec10-native-simulation-opt-4687b30\e3saveset39fe665f86b64b`.
+
+The helper stopped before invoking the affirmative command link. Its action
+record reports `attempted: false` and `result: refused` because the exact
+link changed before the action. The controller recorded zero fixture stages.
+The launcher exited 1, verified retirement of its own processes, and
+recorded an empty CAD slot before and after with input on `Default`.
+
+| Record relative to the run archive | SHA-256 |
+| --- | --- |
+| `cad-simulation-startup-action.json` | `3a71cf1253e1bf8eb07f192c34a5cd6a9efb7714ebf33bb0991ed83f4ffca7b0` |
+| `proofs-summary.json` | `21dc0d968841e809b3cd56bfa3fe4d2acb6a2cea680986b9d869ae6e2912202b` |
+| `isolation.json` | `11ffd19d7204a0287790964928acfb57ff96e58862757a8ef6cffba7a433e62f` |
