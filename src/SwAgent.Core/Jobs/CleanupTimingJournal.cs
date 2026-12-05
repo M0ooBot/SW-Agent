@@ -399,10 +399,10 @@ public sealed class CleanupTimingJournal : IDisposable
         }
     }
 
-    private static bool AddGuardStageRow(JsonElement row, int count, JsonArray stages, int limit = int.MaxValue)
+    private static bool AddGuardStageRow(JsonElement row, int count, JsonArray stages, int stageLimit = int.MaxValue)
     {
         if (count is 2 or 3 && GuardSequence(row, "guardStageStart", out var start) &&
-            stages.Count < limit && start == stages.Count + 1 && ReadText(row, "stage") is { } name)
+            stages.Count < stageLimit && start == stages.Count + 1 && ReadText(row, "stage") is { } name)
         {
             var member = ReadText(row, "memberRef");
             if ((count == 3 && member is null) || !Ipc.OwnedStagePlan.ValidKey(member, name))
