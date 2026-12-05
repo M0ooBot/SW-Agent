@@ -801,3 +801,31 @@ and reconciliation unqualified.
 | Private change ledger | `bba61298d77bc1316e1b365f1cee642f478f10eed063f9438be4ae3f8bb5d6df` |
 | Private full result linked from ledger | `0cf2e78f63e88887d5eb1bfd76048e7f95bb342ab31c46bcf42f7fd153c3560d` |
 | Fixture `isolation.json` | `529a9ebdd3eac8f5df9608b6a6dc6855fae7655fc1b0155802719ce54eef370a` |
+
+## Final-build F3 Release input verified on SOLIDWORKS 2026 SP0
+
+The ordinary `set_release_input` retry `e3savesetcba65ed79afa48`
+passed on the same sealed `418dde6` build under
+`C:\SwAgentBuild\spec10-final-418dde6-simulation-native\shared`.
+
+The actual WPF hold notification invoked Release input for approved
+change `c_01M949JNJE4YJ3WZ0XGVZXX4DF`, act job
+`j_01M949JXGQN8KDXSJ3WYSRBCTT`. Direct and owner receipts agreed
+on `partial`, with Layout and Spur saved and verified. The result
+reported `user_busy` and `stopReason: input-released` before the
+third member's `SaveAs`. The live attachment readback retained the
+same bridge, CAD and worker generation.
+
+Approved follow-up cleanup `c_01M949N4Z404TV6HT8BR7VT3P1` verified
+closure of the unsaved member. Direct cleanup and replay matched.
+The launcher exited 0 with owned processes retired, the CAD slot
+empty and input on `Default`.
+
+| Record relative to the run archive | SHA-256 |
+| --- | --- |
+| `save-proofs/save-set-control-Release.json` | `c73f636cb2bba1b4c61ad8c6250cf2f39b9fee304514ce1b930a7ed405626cf8` |
+| `save-proofs/save-set-owner-receipt.json` | `ce128dec920d17ecde9f483940ba66e4c40d7ede504724fbf7f64e7c553cc6f3` |
+| `save-proofs/save-set-terminal-ledger.json` | `df9543ab57ecf1f61c8792ae7a5da98d5c64048df05078af35625ab196f7b9cd` |
+| `save-proofs/save-set-release-attachment.json` | `078d4be63707a9604bc4f62fe66911b29076badb1a7223bdf9a9009ca9456c35` |
+| `save-proofs/cleanup-3-receipt.json` | `f695d0e8bfddab5323ca0b1bf343bae7aea278745ed4f1f43386eeacc1dcc3c3` |
+| `isolation.json` | `18f27e4c8c9bba73c2e90af77a9c2d98bfddbe832097d30d8cdfb9f264b8df76` |
