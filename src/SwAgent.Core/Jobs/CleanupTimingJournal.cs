@@ -20,7 +20,7 @@ public sealed class CleanupTimingJournal : IDisposable
     private bool _failed;
 
     /// <summary>Opens a timing journal whose completed rows survive termination of the worker.</summary>
-    public CleanupTimingJournal(string resultsDirectory, JobId job, int computeDeadlineMs)
+    public CleanupTimingJournal(string resultsDirectory, JobId job, int computeDeadlineMs, bool staged = false)
     {
         _ownershipPath = OwnershipPath(resultsDirectory, job);
         try
@@ -28,7 +28,7 @@ public sealed class CleanupTimingJournal : IDisposable
             Directory.CreateDirectory(resultsDirectory);
             _stream = new FileStream(JournalPath(resultsDirectory, job), FileMode.CreateNew,
                 FileAccess.Write, FileShare.Read | FileShare.Delete);
-            Write(new JsonObject { ["computeDeadlineMs"] = computeDeadlineMs });
+            Write(new JsonObject { [staged ? "computeAllowanceTotalMs" : "computeDeadlineMs"] = computeDeadlineMs });
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
@@ -48,6 +48,23 @@ public sealed class CleanupTimingJournal : IDisposable
     /// <summary>Appends a uniquely paired start without inventing a duration for an interrupted native call.</summary>
     public void RecordStart(int sequence, string callSite) =>
         Append(new JsonObject { ["sequence"] = sequence, ["startedCallSite"] = callSite });
+
+    /// <summary>Flushes the guard stage start before it is announced to the bridge.</summary>
+    public bool RecordGuardStageStart(long sequence, string? memberRef, string stage)
+    {
+        var row = new JsonObject { ["guardStageStart"] = sequence, ["stage"] = stage };
+        if (memberRef is not null)
+            row["memberRef"] = memberRef;
+        return Append(row);
+    }
+
+    /// <summary>Records the allowance from the bridge's acknowledgement.</summary>
+    public void RecordGuardStageAllowance(long sequence, int allowanceMs) =>
+        Append(new JsonObject { ["guardStageAllowance"] = sequence, ["allowanceMs"] = allowanceMs });
+
+    /// <summary>Records the completed interval without inventing timings for a killed stage.</summary>
+    public void RecordGuardStageEnd(long sequence, double elapsedMs) =>
+        Append(new JsonObject { ["guardStageEnd"] = sequence, ["milliseconds"] = elapsedMs });
 
     /// <summary>Records the authoritative capture cost and identity installed in the worker's ownership registry.</summary>
     public void RecordOwnedCapture(Ipc.AgentDocumentArtifact artifact, double milliseconds) =>
@@ -113,14 +130,14 @@ public sealed class CleanupTimingJournal : IDisposable
     /// <summary>Records an exact live path remap verified after native save.</summary>
     public void RecordOwnedSave(string documentRef) => Append(new JsonObject { ["savedOwnedDocument"] = documentRef });
 
-    private void Append(JsonObject row)
+    private bool Append(JsonObject row)
     {
         if (_failed || _stream is null)
-            return;
+            return false;
         if (_rows == MaximumRows)
         {
             _failed = true;
-            return;
+            return false;
         }
         var started = Stopwatch.GetTimestamp();
         try
@@ -133,6 +150,7 @@ public sealed class CleanupTimingJournal : IDisposable
             _failed = true;
         }
         finally { _rowWriteTime += Stopwatch.GetElapsedTime(started); }
+        return !_failed;
     }
 
     private void Write(JsonObject row)
@@ -180,8 +198,10 @@ public sealed class CleanupTimingJournal : IDisposable
                 return null;
             using var reader = new StreamReader(stream);
             using var first = ReadRow(reader);
-            if (first?.RootElement is not { } header || PropertyCount(header) != 1 ||
-                !header.TryGetProperty("computeDeadlineMs", out var deadline) || deadline.ValueKind != JsonValueKind.Number ||
+            if (first?.RootElement is not { } header || PropertyCount(header) != 1)
+                return null;
+            var staged = header.TryGetProperty("computeAllowanceTotalMs", out var deadline);
+            if ((!staged && !header.TryGetProperty("computeDeadlineMs", out deadline)) || deadline.ValueKind != JsonValueKind.Number ||
                 !deadline.TryGetInt32(out var computeDeadlineMs) || computeDeadlineMs <= 0)
                 return null;
 
@@ -193,7 +213,15 @@ public sealed class CleanupTimingJournal : IDisposable
             var active = new SortedDictionary<int, string>();
             var latestStart = 0;
             var verified = new HashSet<string>(StringComparer.Ordinal);
-            var result = new JsonObject { ["computeDeadlineMs"] = computeDeadlineMs, ["entries"] = entries, ["complete"] = false };
+            var result = new JsonObject
+            {
+                [staged ? "computeAllowanceTotalMs" : "computeDeadlineMs"] = computeDeadlineMs,
+                ["entries"] = entries,
+                ["complete"] = false,
+            };
+            var guardStages = new JsonArray();
+            if (staged)
+                result["guardStages"] = guardStages;
             for (var index = 0; index <= MaximumRows; ++index)
             {
                 using var document = ReadRow(reader);
@@ -226,6 +254,10 @@ public sealed class CleanupTimingJournal : IDisposable
                 {
                     latestStart = sequence;
                     active.Add(sequence, started);
+                }
+                else if (staged && AddGuardStageRow(row, count, guardStages))
+                {
+                    continue;
                 }
                 else if (count == 2 && row.TryGetProperty("ownedCapture", out var capture) && capture.ValueKind == JsonValueKind.Object &&
                     ReadText(capture, "artifactRef") is { } capturedRef && Ipc.AgentCleanupRequest.ValidArtifactRefs([capturedRef]) &&
@@ -265,6 +297,45 @@ public sealed class CleanupTimingJournal : IDisposable
         {
             return null;
         }
+    }
+
+    private static bool AddGuardStageRow(JsonElement row, int count, JsonArray stages)
+    {
+        if (count is 2 or 3 && GuardSequence(row, "guardStageStart", out var start) &&
+            start == stages.Count + 1 && ReadText(row, "stage") is { } name)
+        {
+            var member = ReadText(row, "memberRef");
+            if ((count == 3 && member is null) || !Ipc.OwnedStagePlan.ValidKey(member, name))
+                return false;
+            var entry = new JsonObject { ["sequence"] = start, ["stage"] = name };
+            if (member is not null)
+                entry["memberRef"] = member;
+            stages.Add(entry);
+            return true;
+        }
+        if (count == 2 && GuardSequence(row, "guardStageAllowance", out var acknowledge) &&
+            acknowledge <= stages.Count && row.TryGetProperty("allowanceMs", out var allowance) &&
+            allowance.ValueKind == JsonValueKind.Number && allowance.TryGetInt32(out var limit) && limit is > 0 and <= Ipc.OwnedStagePlan.CeilingMs &&
+            stages[acknowledge - 1] is JsonObject acknowledged && !acknowledged.ContainsKey("allowanceMs"))
+        {
+            acknowledged["allowanceMs"] = limit;
+            return true;
+        }
+        if (count == 2 && GuardSequence(row, "guardStageEnd", out var end) && end <= stages.Count &&
+            ReadDuration(row, "milliseconds", out var elapsed) && stages[end - 1] is JsonObject ended &&
+            ended.ContainsKey("allowanceMs") && !ended.ContainsKey("milliseconds"))
+        {
+            ended["milliseconds"] = elapsed;
+            return true;
+        }
+        return false;
+    }
+
+    private static bool GuardSequence(JsonElement row, string property, out int sequence)
+    {
+        sequence = 0;
+        return row.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.Number &&
+            value.TryGetInt32(out sequence) && sequence > 0;
     }
 
     private static int PropertyCount(JsonElement row) =>
