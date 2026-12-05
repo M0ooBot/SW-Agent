@@ -334,3 +334,38 @@ with exit 0, an empty CAD slot and input still on `Default`.
 | `save-proofs/cleanup-3-changed-retained.json` | `45321a0c70a354a65911603d40de6a75e0d8c3bcb2e16708fab22162ec1f7904` |
 | `save-proofs/save-set-post-cleanup-inventory.json` | `f091f19412e02e88ba3be2907388a0109ea66ab5c7b7b79dd2a354e59ad2dc01` |
 | `isolation.json` | `c0b338faaaa87e30bb740eb0d8ec52ff8ba6ebc6a3380d7f196e99cc9cc41afa` |
+
+## F10 corrected native and public rebuild pair on SOLIDWORKS 2024 SP5
+
+Both ordinary cohorts passed on 32.5.0 with sealed Debug build
+`a47c13aa769ba4a2383ec1e9b5baec00538d4c36`. The offline
+`verify-rebuild-pair` command returned `passed: true`, binding
+different private CAD generations to the same revision, build seal,
+acceptance runner and Layout, P and W seed hashes. The archive root
+is `C:\SwAgentBuild\spec10-r2-f10-native-a47c13a`.
+
+- Native cohort `e3savesetd6ce6c96f72340` measured job
+  `j_01M931F735AHPZBAP4H7NXX0GX`. It verified the stable rebuild and
+  drive axes, the 30° pinion and −10° wheel turn, restoration, and
+  the full-depth rebuild. Layout-1, P-1 and W-1 retained the same live
+  document references, occurrence identities and content hashes across
+  all five captured boundaries. The full-depth rebuild marked the three
+  children dirty and the saved-family witnesses still verified.
+- Public cohort `e3savesetd494b49ad75b4b` started from independently
+  prepared clean inputs. Public edit `c_01M931N9256C7A8PGNGEWS7J2C`
+  verified the 60:20 gear mate and public restore
+  `c_01M931QP3YXJMSNFCXGK325T83` verified one native full-depth rebuild
+  sample. Both direct results matched their owner readbacks. Layout-1,
+  P-1 and W-1 preserved the exact live references, occurrence identities
+  and content hashes. The full-depth rebuild marked the three children
+  dirty, and saved file identities and hashes matched. The final live
+  read found the gear mate unsuppressed and error-free at 60:20.
+
+Both launchers exited 0 and confirmed scoped retirement with an
+empty CAD slot and input still on `Default`. The paired receipts
+satisfy the current SP5 F10 acceptance case.
+
+| Cohort | `assembly-proofs.json` SHA-256 | `isolation.json` SHA-256 |
+| --- | --- | --- |
+| `e3savesetd6ce6c96f72340` | `e9e77ee739d91bbce7a3f98b1380e438d6a18b99328fa5a0bd2ca5e16c7b9442` | `b9876bf2f1f7bbe1e72d2f0420cf0b5f1f45300e508d5ad76c49d047544c6b7a` |
+| `e3savesetd494b49ad75b4b` | `7c114c479cd2e2782f8c4657b00ce84c8e9c6b66286127fa471c247adda8e3ce` | `9bb5082c98d17642024bafc64c66c7493f9168416a16b284714dc6630d6c1782` |
