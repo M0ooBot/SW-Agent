@@ -709,3 +709,38 @@ processes and input on `Default`.
 | `save-proofs/save-set-post-stop-cleanup-attachment.json` | `a91487247043748c25186a49f80ec8c241e7a6ea516b5a9b44c3e8df7e73c609` |
 | `save-proofs/cleanup-3-receipt.json` | `b1cebcec95111f3f8bcc728772c59574b49c57bb0882f464b9e399702c6c1ba7` |
 | `isolation.json` | `5234ab67fe35f0d4de91bae70bd595d2bf8ca674963be7116a0de55063bfde9f` |
+
+## Final-build F3 assembly-only save and independent reopen on SOLIDWORKS 2026 SP0
+
+The ordinary `set_assembly_only` cohort `e3savesete8560b08dbf94f`
+passed on sealed Debug build `418dde6d857dbe8ff0751211c4a9d0cf532f881f`.
+The archive is under
+`C:\SwAgentBuild\spec10-final-418dde6-simulation-native\shared`.
+
+Approved input save `c_01M9490WXJMNXV5Q0BDBAXFJR9` verified Layout
+and Spur. Public change `c_01M9492WVZX66FH1HZ2E35M729` then verified
+an untitled assembly. A separate plan-bound tray approval authorized
+`c_01M94935Z3C93R7MPFYPFN8DPH` for `Gearbox.sldasm` alone. The
+direct result matched the owner readback apart from queue metadata.
+The terminal ledger recorded success and the verified saved assembly
+retained the live document reference of its creation and checkpoint.
+
+Independent reopen job `j_01M9493NNBWTHBQ3MM23RHGZ0D` started with an
+empty native inventory. The reopened assembly hash
+`96B82F7CEB8271F3742A1DDDACA745A8611CCEEFEADC4D36B3EEDBFFCEFD2ADF`
+matched the one-member save receipt. Both resolved child paths and
+hashes matched the saved inputs. Final native inventory and health
+queries returned zero documents. The launcher exited 0 and verified
+owned process retirement, an empty CAD slot and input on `Default`.
+
+| Record relative to the run archive | SHA-256 |
+| --- | --- |
+| `save-proofs/part-save/save-set-owner-receipt.json` | `88529b4aebe7882ad002df40f9905d5fb081e9d7c3d33e7199de038b79591994` |
+| `save-proofs/assembly-creation.json` | `8ff70f55f0c2d61b5dcb3e1eb8c9d5217bc24eb05da2824d9ef851416dc1fdd3` |
+| `save-proofs/save-set-approval.json` | `58068eda2d8077054caef31d0cc1528a951d11dde0f15a04d2ee2c62ddf46e31` |
+| `save-proofs/save-set-owner-receipt.json` | `ce13228c9e378010f5f5c9294409cf7969534e56eca25e2fea744ace46f98ac7` |
+| `save-proofs/save-set-terminal-ledger.json` | `492ac0de6f72c59c862127859a466cffff373e4553aafb1f96cc005b723c3cf8` |
+| `save-proofs/owned-checkpoint-1.json` | `410844e625dac48595fcf51f64a6c7f11a758ac0da262d6949b81024f11d2007` |
+| `save-proofs/assembly-independent-native-reopen.json` | `121dcc7ff1cc07912b8f5185d546ff032714b12949b2150ddeac58c4c105a48b` |
+| `save-proofs/summary.json` | `873b8c0c4c64638e5dc923b4743b686dc44deb1c0f5c26beddf5b5d7d334fb92` |
+| `isolation.json` | `9b59f8be382fd0447b248c2159ff0cfb68d415b9a213ef736ce558dfd909dd46` |
