@@ -508,3 +508,38 @@ desktop on `Default`.
 | `owned-stop-verdict.json` | `f74f9a9571f5eeb133d23d0f2c12160f5f23c2bc03f356a9c16a78ec83a7af55` |
 | `teardown-processes.json` | `3d63aabd3c4a5a24511bb5f1f5f72a1e1ef6117cea25bbb4ef8b6e7b3a25a0b5` |
 | `operator-status.json` | `ad926d9df25bf8ac82449a070c98a110520f8399bd4af77d2848c1bd0e9389a3` |
+
+## F4 explicit Force stop during preflight on SOLIDWORKS 2024 SP5
+
+Both force-mode cases passed on 32.5.0 and `a47c13a`. The operator
+first invoked tray **Stop now**, then **Force stop**, and confirmed
+the WPF dialog. The dialog warned that Force stop ends the worker
+and loses its ownership records. It told the user to check SolidWorks
+and close any unsaved parts and assemblies left open.
+
+| Route | Run under `C:\SwAgentBuild` | Change | Stop to receipt (s) | Owned artifacts reconciled |
+| --- | --- | --- | ---: | ---: |
+| Cleanup | `u3abd28b19` | `c_01M934HYTQY620ZNAWEPGVEKTV` | 0.642 | 2 |
+| Save set | `u39fc1b612` | `c_01M934Y9GPX0XVWQHTTPBT6WQX` | 0.632 | 3 |
+
+Both cancelled receipts matched their owner replays and located the
+stop at preflight `setup`, sequence 1. The terminal ledgers recorded
+no approval or act job. In both cases input was free at worker
+termination and the replacement worker attached to the same
+SolidWorks process generation. Reconciliation used the stopped
+worker's generation inventory. The exact artifact, origin and
+title tuples matched all original parts, and each was reported as
+ownership proof lost, left to the user and `open-state-unconfirmed`.
+Both drivers and keepers exited 0, with scoped teardown returning to
+an empty CAD slot and the input desktop on `Default`.
+
+| Run | `owned-stop-verdict.json` SHA-256 | Corresponding `operator-status.json` SHA-256 |
+| --- | --- | --- |
+| `u3abd28b19` | `1be9b48e437e091ca606625336ef623c8abb4aa101e59c0f9ddc6adc1571bb1f` | `e00b421acced56cda6922a1e17f9b01f8ed6b49be2e6f5d63b1c6632b1fd355f` |
+| `u39fc1b612` | `fd7420018456f4af9d36f638e58b02411dcecea906ebb2bc7ad676a9a065f086` | `11d2eb5f015ca0a4f9ab7ff387eca6808fc786e5b0a1a2a186b0d00397dac9e0` |
+
+The operator receipts are in
+`C:\SwAgentBuild\spec10-keeper-operator-a47c13a-14d473a4\run-abd28b19`
+and `run-9fc1b612` under the same operator root. Both
+`teardown-processes.json` receipts have SHA-256
+`3d63aabd3c4a5a24511bb5f1f5f72a1e1ef6117cea25bbb4ef8b6e7b3a25a0b5`.
