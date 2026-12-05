@@ -467,15 +467,15 @@ public sealed class ExtensionInstallTests
             var receipt = Assert.IsType<JsonObject>(job.Result["receipt"]);
             Assert.True(receipt["ok"]!.GetValue<bool>(), receipt.ToJsonString());
             var id = receipt["id"]!.GetValue<string>();
-            JsonObject? outcome = null;
-            var jobFile = Path.Combine(bridge.DataRoot.ClientJobsDir, id + ".json");
-            await FakeWorkers.Until(() =>
+            var wait = Stopwatch.StartNew();
+            var (outcome, isError) = await first.CallAsync("sw_change", new { id, waitSeconds = 5 });
+            while (!isError && outcome["pending"] is not null && wait.Elapsed < TimeSpan.FromSeconds(15))
             {
-                using var stream = new FileStream(jobFile, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-                outcome = JsonNode.Parse(stream)?["outcome"] as JsonObject;
-                return outcome is not null;
-            }, TimeSpan.FromSeconds(10), "the API 1 worker job result");
-            Assert.True(outcome!["ok"]!.GetValue<bool>(), outcome.ToJsonString() + "\n" + string.Join('\n', bridge.Log.Lines));
+                await Task.Delay(25, cancel);
+                (outcome, isError) = await first.CallAsync("sw_change", new { id, waitSeconds = 5 });
+            }
+            Assert.True(!isError && outcome["pending"] is null, outcome.ToJsonString() + "\n" + string.Join('\n', bridge.Log.Lines));
+            Assert.True(outcome["ok"]?.GetValue<bool>(), outcome.ToJsonString());
             Assert.Equal("1.0.0", outcome["extension"]?["version"]?.GetValue<string>());
             Assert.Equal("revision", outcome["extension"]?["entry"]?.GetValue<string>());
             Assert.Contains(bridge.Log.Lines, line => line.StartsWith($"job.dispatched {id} ", StringComparison.Ordinal));

@@ -36,8 +36,8 @@ public static partial class AtomicFile
         Write(path, bytes, flushToDisk, overwrite, allowSharedReplacement: false);
 
     /// <summary>Writes atomically even when a Windows reader holds the destination open with delete sharing.</summary>
-    internal static void WriteAllowingSharedReplacement(string path, ReadOnlySpan<byte> bytes) =>
-        Write(path, bytes, flushToDisk: false, overwrite: true, allowSharedReplacement: true);
+    internal static void WriteAllowingSharedReplacement(string path, ReadOnlySpan<byte> bytes, bool flushToDisk = false) =>
+        Write(path, bytes, flushToDisk, overwrite: true, allowSharedReplacement: true);
 
     private static void Write(string path, ReadOnlySpan<byte> bytes, bool flushToDisk, bool overwrite, bool allowSharedReplacement)
     {
