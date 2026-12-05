@@ -288,3 +288,9 @@ The raw evidence is under `C:\SwAgentBuild\spec10-u3b3-retry`, in each run's `sp
 | --- | --- | --- | --- |
 | `retry-32.5.0-545dbac0` | `6400a09dda232282b8a6d732ce37a5aff27bbed92826a5ebbd1315fb44aa90eb` | `25a06220bf0e0437ee32d7a237a61c312502e8607801f021539673ccd71b4420` | `56eaeef4e70019ad3678abc3de058a5b0a7a6046c6b37e7115ef08d9f60ff2ac` |
 | `retry-34.0.0-266c067e` | `6df016e554d0a248174f8134b44a594a970604827f4728e694af9ed116ca8ca0` | `49f83f8af324bfeb8c43d3232ccced7f3199200c365c551e23eeabf503b71b96` | `da8cf6e0e6c335781a18a59e37ed7a43c869fb735fde61be24ab7175a15e6176` |
+
+## R3 per-stage calibration after R1
+
+### Historical SP5 bevel comparison
+
+With the earlier job-wide guard, the 20/35-tooth bevel set on 32.5.0 reached the 600 s act ceiling during final verification. Both native members had been individually saved and verified, but the owner receipt for `c_01M90BXPWJGDTK4TBFA2VWQS6X` reported `partial`, `verify_incomplete` and `requestedWriteCompleted: false`. The bridge recorded 600.255 s for act job `j_01M90BZ5WPB70BNW54V3AJKHP3`. The worker was killed and did not return an act duration. A separate run under the same job-wide ceiling completed in 569.735 s on the bridge clock and 569.643 s on the worker clock. Its 277.088 s prepass included both members' checkpoint capture and validation. These historical measurements predate post-R1 stage calibration. [Historical save-set evidence](10-save-set-qualification.md#2024-sp5-bevel-pair-reached-the-final-verification-deadline)
