@@ -773,7 +773,8 @@ internal sealed partial class SeededAssemblyFixture
                     preparing: true, verifyHealth: requireCleanParts, includeExact: true,
                     recordRange: (path, range) => Log("range", new { boundary, path, document = rows[path]!["document"],
                         configuration = rows[path]!["configuration"], range }),
-                    recordPart: (path, part) => Log("part", new { boundary, path, part }));
+                    recordPart: (path, part) => Log("part", new { boundary, path, part }),
+                    requireRawRangeEquality: rebuildOnly);
             }
             catch (Exception error) when (error is IOException or InvalidOperationException or COMException or OperationCanceledException)
             {

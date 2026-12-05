@@ -781,10 +781,9 @@ def qualify_seeded(args, report, tool, fixture, verify_staged_generation, verify
                 report["turnJournal"] = TURN_EVIDENCE["validate_journal"](
                     root / "seeded-turn.ndjson", instance=args.instance, revision=args.revision,
                     pid=args.pid, ticks=args.ticks, qualification=qualification, prepared=prepared,
-                    parent_dirty=measurement["parentDirty"])
+                    parent_dirty=measurement["parentDirty"], canonical_exact=True)
                 if measurement.get("preserveLiveForOperator") is True:
-                    require(measurement.get("parentDirty") is True and
-                            measurement.get("observedRawRangeDrift") is not True, measurement)
+                    require(measurement.get("parentDirty") is True, measurement)
                     verify_empty_final_generation(retained=prepared)
                     report["turnDisposition"] = "verified-motion-and-restoration-retained-dirty-parent"
                 else:
