@@ -194,3 +194,12 @@ Exclusive `set_assembly_only` cohort `e3saveset92d11bb64ce94c` on `e17d864` veri
 | `desktop-processes.json` | `efb5a8203666b07cdcd2efb4191820d56c861b8f35cad2fe9f391b7ea6401cd5` |
 | `save-proofs/part-save/save-set-owner-receipt.json` | `8e379a904cec85a8049568a12d131fc41a17311118f93d323875909b19c88aa9` |
 | `native-startup-crash-events.json` | `857d1e8c2d44edc3d5852e1579e7349ece8cd9b53a5b1d8ed62f4a07989ef8bb` |
+
+The independent retry `e3saveset30b392ecc04f43` verified input save `c_01M92SYT6CN95VR2R39RWK7JN4` and observed the exact private main window display `Assem1`. Assembly creation act worker `j_01M92T32E0NNT4P28F4XAAW2QE` started at 09:55:44.230 UTC and recorded no terminal outcome. A process-only observer captured additional SolidWorks PID 45444, born at 09:55:49.738729 UTC, with the exact private SolidWorks PID 51532 as its parent. Windows Application Error record 231037 recorded `c0000005` for the exact parent at 09:55:49.890 UTC. This retry establishes that the additional process came from the private SolidWorks generation in this attempt. The role of that child and the cause of the native exception remain unverified. Both processes were absent by 09:55:55.189 UTC. No assembly-only save ran.
+
+| Artifact under `C:\SwAgentBuild\spec10-m20-native-e17d864\e3saveset30b392ecc04f43` | SHA-256 |
+| --- | --- |
+| `isolation.json` | `83f8d03c39329d471cb1c391a716dc62b0b450722d32d8907cb9685f003659b5` |
+| `verified-process-lineage.ndjson` | `6d960da535b2fd05daaebd635bd878324ee7f1b32626cc29fd9fca1e4fdc38be` |
+| `native-crash-event.json` | `3bf21a1e5965ee46cb3efd8470db5c6c0083dc367442faaff7f840d9a9f44891` |
+| `windows.jsonl` | `885b928e6f0d30a68d18786a95383805d012b14c57b88b327d6532a478a65a82` |
