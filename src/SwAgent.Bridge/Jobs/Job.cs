@@ -113,7 +113,16 @@ internal sealed record JobRequest(string SessionId, string Tool, JobKind Kind, J
     DurableJobAttribution? Durable = null, JobOrigin? Origin = null, TrayStopMode StopMode = TrayStopMode.Legacy,
     bool CaptureOwnershipInventory = false, OwnedStagePlan? OwnedStagePlan = null);
 
-internal sealed record ActiveOwnedStage(string? MemberRef, string Name, long Sequence, int AllowanceMs);
+internal sealed record ActiveOwnedStage(string? MemberRef, string Name, long Sequence, int AllowanceMs)
+{
+    internal JsonObject ToJson()
+    {
+        var fields = new JsonObject { ["stage"] = Name, ["sequence"] = Sequence, ["allowanceMs"] = AllowanceMs };
+        if (MemberRef is not null)
+            fields["memberRef"] = MemberRef;
+        return fields;
+    }
+}
 
 /// <summary>
 /// Who reads a job's result. The 20,000-character result cap (DESIGN.md §10.1) is a presentation limit for what a client sees;
@@ -259,7 +268,7 @@ internal sealed class Job
             QueueJobReceipt.Elapsed(CreatedAt, queuedUntil),
             receipt.Dispatched == true ? receipt.Timing?.TotalMs ?? QueueJobReceipt.Elapsed(queuedUntil, end) : null,
             receipt.Timing?.RunMs, receipt.Outcome is not null ? receipt.Dispatched : receipt.Dispatched ?? false,
-            pending ? "pending" : receipt.Outcome ?? "pending", BlockedBy);
+            pending ? "pending" : receipt.Outcome ?? "pending", BlockedBy, OwnedStage);
     }
 
     internal WorkerEnd? EndedWorker { get; set; }

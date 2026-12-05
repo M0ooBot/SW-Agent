@@ -83,6 +83,26 @@ public sealed class JobSchedulerTests : IDisposable
     }
 
     [Fact]
+    public void A_terminal_worker_loss_records_the_dispatch_guard_before_any_acknowledgement()
+    {
+        var time = new FakeTimeProvider();
+        using var scheduler = Scheduler(time: time);
+        var plan = new OwnedStagePlan([new(null, "setup", 1000)]);
+        var job = scheduler.Submit(Request(deadlines: new(plan.ComputeMs, 600_000) { FollowBridgeClock = true }) with
+        {
+            OwnedStagePlan = plan,
+        });
+
+        _port.End(new WorkerEnd(WorkerEndKind.DeadlineKill, -1, "setup deadline"));
+        _port.Stage(new(job.Id, null, "setup", 1));
+
+        var receipt = job.Receipt(SlotId.User, "preflight", time.GetUtcNow());
+        Assert.Equal("setup", receipt.HangGuard!.Name);
+        Assert.Equal(0, receipt.HangGuard.Sequence);
+        Assert.Equal(1000, receipt.HangGuard.AllowanceMs);
+    }
+
+    [Fact]
     public void A_late_stage_message_cannot_hide_a_stage_deadline()
     {
         var time = new FakeTimeProvider();

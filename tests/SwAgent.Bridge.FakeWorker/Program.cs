@@ -1140,7 +1140,7 @@ internal static class Program
 
     private static CleanupTimingJournal BudgetJournal(RunMessage run) =>
         new(new DataRoot(Path.GetDirectoryName(_agentBackups!)!).ResultsDir, run.JobId, run.Deadlines.ComputeMs,
-            staged: run.OwnedStagePlan is not null);
+            staged: run.OwnedStagePlan is not null, maxGuardStages: run.OwnedStagePlan?.StageStarts);
 
     private static void GuardStage(RunMessage run, CleanupTimingJournal journal, string? member, string stage, long sequence,
         CancellationToken cancel, bool complete = true)
@@ -1220,6 +1220,9 @@ internal static class Program
         };
         AtomicFile.Write(Path.Combine(root, "agent-first-save-set.json"), JsonSerializer.SerializeToUtf8Bytes(progress),
             flushToDisk: true);
+        var unexpectedMember = targets[2].Document.DocumentRef;
+        if (journal.RecordGuardStageStart(4, unexpectedMember, "unexpected"))
+            Send(new StageMessage(run.JobId, unexpectedMember, "unexpected", 4));
         Environment.Exit(9);
     }
 

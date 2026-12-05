@@ -1405,11 +1405,18 @@ public sealed class WriteAdmissionTests
         Assert.True(interrupted["workerTerminated"]!.GetValue<bool>());
         Assert.Null(interrupted["inputHeldAtKill"]);
         Assert.Equal("saveAs", interrupted["stoppedAt"]!["stage"]!.GetValue<string>());
-        var killedStage = interrupted["artifactCaptureTimings"]!["act"]!["guardStages"]!.AsArray().Last()!;
+        var actTiming = interrupted["artifactCaptureTimings"]!["act"]!;
+        var killedStage = actTiming["activeGuardStage"]!;
         Assert.Equal("save", killedStage["stage"]!.GetValue<string>());
         Assert.Equal(second.Document.DocumentRef, killedStage["memberRef"]!.GetValue<string>());
         Assert.Equal(OwnedStagePlan.Price([5_000d], false, true), killedStage["allowanceMs"]!.GetValue<int>());
-        Assert.Null(killedStage["milliseconds"]);
+        Assert.Equal(3L, killedStage["sequence"]!.GetValue<long>());
+        var attemptedStage = actTiming["guardStages"]!.AsArray().Last()!;
+        Assert.Equal("unexpected", attemptedStage["stage"]!.GetValue<string>());
+        Assert.Null(attemptedStage["allowanceMs"]);
+        var queueJob = Assert.Single(interrupted["queueReceipt"]!["jobs"]!.AsArray(),
+            item => item!["changeStage"]!.GetValue<string>() == "act")!;
+        Assert.True(JsonNode.DeepEquals(killedStage, queueJob["hangGuard"]));
         var fileRows = interrupted["files"]!.AsArray();
         Assert.Equal(["saved", "unverified", "not-saved"], fileRows.Select(row => row!["status"]!.GetValue<string>()));
         Assert.True(fileRows[0]!["verified"]!.GetValue<bool>());

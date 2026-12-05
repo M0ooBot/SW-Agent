@@ -497,6 +497,8 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
                 !JobId.TryParse(job.JobId, out var id) ||
                 CleanupTimingJournal.Read(resultsDirectory, id, out var observedClosed) is not { } timing)
                 continue;
+            if (job.HangGuard is { } stage)
+                timing["activeGuardStage"] = stage.ToJson();
             timings[job.ChangeStage] = timing;
             if (job.ChangeStage == "act")
             {

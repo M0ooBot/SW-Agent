@@ -65,6 +65,38 @@ public sealed class CleanupTimingJournalTests : IDisposable
         Assert.Single(timing["entries"]!.AsArray());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Mandatory_guard_rows_survive_optional_diagnostics_reaching_their_limit(bool byteLimit)
+    {
+        var job = JobId.New();
+        using (var journal = new CleanupTimingJournal(_directory, job, 600_000L, staged: true, maxGuardStages: 2))
+        {
+            Assert.True(journal.RecordGuardStageStart(1, null, "setup"));
+            journal.RecordGuardStageAllowance(1, 1000);
+            if (byteLimit)
+                journal.Record(new string('x', 8 * 1024 * 1024), 1);
+            else
+                for (var index = 0; index <= 32_768; index++)
+                    journal.Record("diagnostic", 1);
+
+            journal.RecordGuardStageEnd(1, 12, computeMilliseconds: 8);
+            Assert.True(journal.RecordGuardStageStart(2, "document:fixture", "capture"));
+            journal.RecordGuardStageAllowance(2, 1000);
+        }
+
+        var timing = CleanupTimingJournal.Read(_directory, job, out _)!;
+        Assert.False(timing["complete"]!.GetValue<bool>());
+        Assert.Equal(600_000L, timing["computeAllowanceTotalMs"]!.GetValue<long>());
+        var stages = timing["guardStages"]!.AsArray();
+        Assert.Equal(2, stages.Count);
+        Assert.Equal(12d, stages[0]!["milliseconds"]!.GetValue<double>());
+        Assert.Equal(8d, stages[0]!["computeMilliseconds"]!.GetValue<double>());
+        Assert.Equal(1000, stages[1]!["allowanceMs"]!.GetValue<int>());
+        Assert.Null(stages[1]!["milliseconds"]);
+    }
+
     public void Dispose() => Directory.Delete(_directory, recursive: true);
 
     private string PathFor(JobId job) => Path.Combine(_directory, job.Value + "-cleanup-timings.json");
