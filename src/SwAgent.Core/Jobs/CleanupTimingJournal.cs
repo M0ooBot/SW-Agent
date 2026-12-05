@@ -63,8 +63,13 @@ public sealed class CleanupTimingJournal : IDisposable
         Append(new JsonObject { ["guardStageAllowance"] = sequence, ["allowanceMs"] = allowanceMs });
 
     /// <summary>Records the completed interval without inventing timings for a killed stage.</summary>
-    public void RecordGuardStageEnd(long sequence, double elapsedMs) =>
-        Append(new JsonObject { ["guardStageEnd"] = sequence, ["milliseconds"] = elapsedMs });
+    public void RecordGuardStageEnd(long sequence, double elapsedMs, double? computeMilliseconds = null)
+    {
+        var row = new JsonObject { ["guardStageEnd"] = sequence, ["milliseconds"] = elapsedMs };
+        if (computeMilliseconds is { } compute)
+            row["computeMilliseconds"] = compute;
+        Append(row);
+    }
 
     /// <summary>Records the authoritative capture cost and identity installed in the worker's ownership registry.</summary>
     public void RecordOwnedCapture(Ipc.AgentDocumentArtifact artifact, double milliseconds) =>
@@ -321,10 +326,16 @@ public sealed class CleanupTimingJournal : IDisposable
             acknowledged["allowanceMs"] = limit;
             return true;
         }
-        if (count == 2 && GuardSequence(row, "guardStageEnd", out var end) && end <= stages.Count &&
+        if (count is 2 or 3 && GuardSequence(row, "guardStageEnd", out var end) && end <= stages.Count &&
             ReadDuration(row, "milliseconds", out var elapsed) && stages[end - 1] is JsonObject ended &&
             ended.ContainsKey("allowanceMs") && !ended.ContainsKey("milliseconds"))
         {
+            if (count == 3)
+            {
+                if (!ReadDuration(row, "computeMilliseconds", out var compute))
+                    return false;
+                ended["computeMilliseconds"] = compute;
+            }
             ended["milliseconds"] = elapsed;
             return true;
         }
