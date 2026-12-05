@@ -538,14 +538,21 @@ retirement evidence. [Native qualification at 20×](10-r3-native-qualification.m
 | --- | --- | ---: | ---: | ---: | --- | ---: | ---: |
 | 2024 SP5, before interruption | `e3saveset2c2efc07f87d4b` | 38 | 37.893 / 561.749 | 601.581 | 20-tooth capture | 119.326 / 364.853 | 32.7052% |
 | 2024 SP5, restarted streak 1 | `e3saveset6e7eaad0785443` | 38 | 36.734 / 547.344 | 586.051 | 20-tooth capture | 116.134 / 368.918 | 31.4797% |
+| 2024 SP5, restarted streak 2 | `e3savesetbb467fb4635843` | 38 | 34.282 / 534.591 | 570.707 | 35-tooth capture | 114.434 / 354.095 | 32.3173% |
+| 2024 SP5, restarted streak 3 | `e3saveset19cad0d9cf7b4e` | 38 | 35.745 / 536.579 | 574.245 | 35-tooth capture | 113.898 / 355.842 | 32.0079% |
 
-Both completed cohorts used sealed Debug build `106ed46b7af0f10eac9ddd09ca67d16417a6b81a`.
+All completed cohorts used sealed Debug build `106ed46b7af0f10eac9ddd09ca67d16417a6b81a`.
 Each verified both saves and retired with the CAD slot empty.
 
-Between the two completed cohorts, a second CAD generation interrupted
+After the first completed cohort, a second CAD generation interrupted
 `e3saveset17fb99ddfe2e49`. Its guard journal records the start of the
 second member's verify at act sequence 25 with a 385.831 s allowance.
 The guard has no end record or elapsed time. The ledger remained at
 `acting` with no terminal outcome. The earlier successful cohort remains
 a timing measurement. The consecutive qualification count starts over
 with `e3saveset6e7eaad0785443`.
+
+In the restarted streak, all 114 guards across three consecutive SP5
+runs used less than half their acknowledged allowance. The highest
+fraction was 32.3173% in the second run. The longest guard used
+116.134 s active in the first run.
