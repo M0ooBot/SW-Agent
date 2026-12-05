@@ -46,3 +46,18 @@ After the launcher revoked turn authority, scoped retirement verified the exact 
 | `evidence/launcher.json` | `689b1aa3b702a3e73745b8cc2e9db9384a8daff0b9eb8fd690777db1c41aa183` |
 | `evidence/scoped-retirement.json` | `b7fa799eef9cc21e18d223b4449c60cb6b7eca8888ec6a4813f8ff7cb6f26473` |
 | `e3seededturn3c110071c6b944-output/seeded-turn.ndjson` | `8dd5d84064cbc2802e8e2a666903a315553f1a80db328e48ce0d7540a4064333` |
+
+## 32.5.0 public gear mate and restoring rebuild
+
+The `f2312e7c28` cohort `e3populatedasm13eefa55dcb14e` recorded successful immediate and durable receipts for the gear-mate edit `c_01M91X7ANJ8R2A4XDAXV94S9XQ` and the separate `expectNoNetChange` full-depth rebuild `c_01M91X9MNX7MZ0NNT3ZV8DP2RX`. The second change recorded one native rebuild sample, zero assembly deltas and moves, and three dirty child save flags. The independent post-edit worker verified Exact part rows, the original and scratch disk state, and the healthy gear mate's ordered native endpoints and ratio.
+
+SolidWorks reported the active assembly path with uppercase `.SLDASM`; the original retained-inventory check used a case-sensitive comparison. The runner's recorded exit remains 1. The independent adjudication replayed both public receipts and the recorded native Exact/disk proof through the corrected `47c2f7f` oracle. It verified the retained inventory with all four scratch documents dirty and only the parent active. A fresh sealed passing launcher run is still required for the runner acceptance.
+
+The scoped retirement re-attested the held process and visible private window. Twelve source, scratch, and checkpoint paths stayed under write observation through the retirement without a save. All owned processes exited and the CAD slot was empty.
+
+| Evidence under `C:\SwAgentSpikes\e3populatedasm13eefa55dcb14e\evidence` | SHA-256 |
+| --- | --- |
+| `baseline.json` | `708745ea5819570ef88673644dfb695d51f6f988d6cdd639c0f609ddeef0daa6` |
+| `launcher.json` | `fd46b50ee50c04603ad9d18347691822115b661c311d0be3da06283634fb6955` |
+| `retained-inventory-adjudication-47c2f7f.json` | `76d4767e05f447230d47f4fc0cd002ef9583a604a8945d4d0820f85772eb5848` |
+| `scoped-retirement.json` | `95eb555c18da63c497a02704efd8db4e19624b7cc85e5a0ccc5d0cea2fee617e` |
