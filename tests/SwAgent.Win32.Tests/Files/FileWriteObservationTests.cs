@@ -31,6 +31,29 @@ public sealed partial class FileWriteObservationTests : IDisposable
 
 #if DEBUG
     [Fact]
+    public void Pinned_fixture_group_accepts_read_reopens_and_does_not_allow_writers()
+    {
+        var first = NewFile("first.txt");
+        var second = NewFile("second.txt", "BBBB");
+        var cancel = TestContext.Current.CancellationToken;
+        using var directory = OutputDirectory.Pin(_directory, FileObjectIdentity.ReadDirectory(_directory));
+        using var firstPin = directory.OpenForBackup("first.txt");
+        using var secondPin = directory.OpenForBackup("second.txt");
+        using var observation = FileWriteObservation.ArmForPinnedFixtureReopen([first, second], cancel);
+        observation.CaptureBaseline(cancel);
+
+        Assert.Equal("AAAA", File.ReadAllText(first));
+        Assert.Equal("BBBB", File.ReadAllText(second));
+        using (var read = new FileStream(first, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            Assert.Equal(65, read.ReadByte());
+        Assert.Throws<IOException>(() => { using var writer = OpenWriter(first); });
+        Assert.Throws<IOException>(() => { using var writer = OpenWriter(second); });
+        Assert.Equal(firstPin.State, firstPin.ReadCurrentState());
+        Assert.Equal(secondPin.State, secondPin.ReadCurrentState());
+        Assert.Empty(observation.Verify(cancel));
+    }
+
+    [Fact]
     public void Pinned_fixture_handoff_overlaps_both_read_handle_observers_across_a_writable_reopen()
     {
         var path = NewFile("fixture.txt");

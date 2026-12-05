@@ -19,18 +19,37 @@ internal sealed partial class AgentWriteAct
             throw new IOException("The R3 heavy fixture requires an empty pinned Debug create-part cohort.");
         var group = AgentAcceptanceFixture.ConsumeR3TemplateGroup(data, instance, lease);
         using var directory = AgentAcceptanceFixture.PinR3Templates(group);
+        var pins = new List<OutputDirectory.OutputFile>();
+        try
+        {
+            foreach (var template in group.Templates)
+                pins.Add(directory.OpenForBackup(Path.GetFileName(template.Path)));
+            return CreateR3HeavyCleanupFromPinnedTemplates(work, group, directory, pins);
+        }
+        finally
+        {
+            foreach (var pin in pins)
+                pin.Dispose();
+        }
+    }
+
+    private JsonObject CreateR3HeavyCleanupFromPinnedTemplates(OutputDirectory work,
+        AgentAcceptanceFixture.R3TemplateGroup group, OutputDirectory directory, List<OutputDirectory.OutputFile> pins)
+    {
         var paths = group.Templates.Select(template => template.Path).ToArray();
-        using var observation = FileWriteObservation.Arm(paths, cancel);
+        // NewDocument intentionally reopens each template. All four deny-write/delete handles
+        // stay pinned while the data-only witness observes those reopens and fences completion.
+        using var observation = FileWriteObservation.ArmForPinnedFixtureReopen(paths, cancel);
         observation.CaptureBaseline(cancel);
-        foreach (var template in group.Templates)
-            RequireTemplate(template);
+        foreach (var (template, pin) in group.Templates.Zip(pins))
+            RequireTemplate(template, pin);
         var created = new List<AgentDocumentArtifact>();
+        var journal = captureJournal ?? throw new IOException("No originating ownership journal was installed.");
         Start();
-        foreach (var template in group.Templates)
+        foreach (var (template, pinned) in group.Templates.Zip(pins))
         {
             RequireInventory();
-            using var pinned = directory.OpenForBackup(Path.GetFileName(template.Path));
-            AgentAcceptanceFixture.RequireR3Template(directory, template, pinned.State);
+            RequireTemplate(template, pinned);
             RequireHolding();
             object? candidate = null;
             AgentDocumentState? observed = null;
@@ -66,11 +85,11 @@ internal sealed partial class AgentWriteAct
                 var refusal = AgentDocuments.CleanupProofRefusal(artifactRef);
                 report(AgentDocuments.CleanupProofFinding(artifactRef, refusal, document.Stamp));
                 foreach (var entry in AgentDocuments.ArtifactCaptureTiming(artifactRef))
-                    captureJournal.Record($"{artifactRef}.capture[1].{entry.CallSite}", entry.Milliseconds);
+                    journal.Record($"{artifactRef}.capture[1].{entry.CallSite}", entry.Milliseconds);
                 if (refusal is not null || AgentDocuments.ArtifactCaptureMilliseconds(artifactRef) is not { } milliseconds)
                     throw new IOException(refusal ?? "No measured cleanup witness was installed.");
-                captureJournal.RecordOwnedCapture(artifact, milliseconds);
-                RequireTemplate(template);
+                journal.RecordOwnedCapture(artifact, milliseconds);
+                RequireTemplate(template, pinned);
                 RequireInventory();
             }
             catch (Exception error) when (ownedReference is null)
@@ -82,10 +101,14 @@ internal sealed partial class AgentWriteAct
         }
         Verify();
         RequireInventory();
-        foreach (var template in group.Templates)
-            RequireTemplate(template);
-        if (observation.Verify(cancel).Count != 0)
-            throw new IOException("A template backing the heavy cleanup fixture changed during ownership creation.");
+        foreach (var (template, pin) in group.Templates.Zip(pins))
+            RequireTemplate(template, pin);
+        var findings = observation.Verify(cancel);
+        foreach (var finding in findings)
+            report(new("r3HeavyTemplateObservation", finding.Path,
+                $"{finding.Kind}: {finding.Evidence} (native error: {finding.NativeError?.ToString() ?? "none"})."));
+        if (findings.Count != 0)
+            throw new IOException("The continuous observation of the pinned heavy cleanup templates failed during ownership creation.");
         var memberOrder = group.Templates.Select(template => template.Label);
         return new JsonObject
         {
@@ -152,8 +175,8 @@ internal sealed partial class AgentWriteAct
                 throw new IOException("The live heavy fixture inventory escaped its exact owned scratch scope.");
         }
 
-        void RequireTemplate(AgentAcceptanceFixture.R3Template template) =>
-            AgentAcceptanceFixture.RequireR3Template(directory, template);
+        void RequireTemplate(AgentAcceptanceFixture.R3Template template, OutputDirectory.OutputFile pin) =>
+            AgentAcceptanceFixture.RequireR3Template(directory, template, pin.ReadCurrentState());
     }
 }
 #endif

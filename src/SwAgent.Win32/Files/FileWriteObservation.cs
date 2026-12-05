@@ -61,7 +61,13 @@ public sealed class FileWriteObservation : IDisposable
     /// Establish this witness before retiring the original observation and verify it after rearming
     /// the normal witness. The caller must deny replacement independently throughout the handoff.</summary>
     public static FileWriteObservation ArmForPinnedFixtureReopen(string path, CancellationToken cancellationToken = default) =>
-        Arm([path], [], static () => new FileOplockPort(), CacheRead, cancellationToken);
+        ArmForPinnedFixtureReopen([path], cancellationToken);
+
+    /// <summary>Observe writes through intentional native reopens. The caller must independently
+    /// pin all fixtures against replacement for the full observation interval.</summary>
+    public static FileWriteObservation ArmForPinnedFixtureReopen(IEnumerable<string> paths,
+        CancellationToken cancellationToken = default) =>
+        Arm(paths, [], static () => new FileOplockPort(), CacheRead, cancellationToken);
 #endif
 
     /// <summary>Observe directory enumeration changes, including transient entries, with one NTFS RH oplock per directory.</summary>
