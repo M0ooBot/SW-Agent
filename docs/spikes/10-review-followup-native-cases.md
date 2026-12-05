@@ -580,3 +580,34 @@ CAD slot and the input desktop on `Default`.
 | `teardown-processes.json` | `3d63aabd3c4a5a24511bb5f1f5f72a1e1ef6117cea25bbb4ef8b6e7b3a25a0b5` |
 | Interrupted change ledger in the private data root | `4b43aff9ebf1a577c0f491193961e42697a2bb62db12ab0aba35bb245c9e6887` |
 | Refused retry ledger in the private data root | `4762558f387eb27cf737b80e9a33d5df3b24058cf5a98af0ab301472eeb940a9` |
+
+## F3 cooperative cleanup Stop before close on SOLIDWORKS 2024 SP5
+
+The `cleanup_stop_now` control passed on 32.5.0 and `418dde6`.
+The run is under `C:\SwAgentBuild\u31490d35a`, with operator status in
+`spec10-keeper-operator-418dde6-0d028000\run-1490d35a` under the
+same build root.
+
+The WPF hold notification's **Stop now** control interrupted
+approved change `c_01M935HP7DNRH9CKYSWZVCGZNY` at close guard
+sequence 8, `beforeClose.closeArtifact`. The cooperative result
+returned `partial` and `not-closed`; the ledger reached `done`
+0.024 s after Stop without a forced interruption. The before and
+after inventories matched for the visible, dirty, untitled
+35-tooth bevel. The retained checkpoint matched the worker's
+readback SHA-256
+(`EF7C3A4448230B0CB5E8324ED161AF451E81A39B0F6513A166B342D437B516F2`).
+
+A fresh tray approval authorized `c_01M935NWDTGRZTRZD4J8T2VR8P`.
+The retry verified closure of the same exact artifact and live
+document reference. Both direct receipts matched their owner
+replays and terminal ledgers. The driver and keeper exited 0 with
+an empty CAD slot and input on `Default`.
+
+| Record | SHA-256 |
+| --- | --- |
+| `owned-stop-verdict.json` | `867689bd61953822a8596232769a84244e9c0ef490d9847e25da991f114a5376` |
+| `operator-status.json` | `afec70efe0809c2612cf098f7e87ebddb83435a2b1660999d846637e268d1112` |
+| `teardown-processes.json` | `3d63aabd3c4a5a24511bb5f1f5f72a1e1ef6117cea25bbb4ef8b6e7b3a25a0b5` |
+| Interrupted change ledger in the private data root | `6f366397a0292a6ac43a1022dab5314d9d9f193accba59c6aa44920418d4885b` |
+| Approved retry ledger in the private data root | `ef3b9b8408ab0eb1a475ec94d1865e2d06b1d26c828bd23ce9cef2126fc4352d` |
