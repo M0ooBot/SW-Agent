@@ -82,6 +82,80 @@ jobs:
               [DllImport("user32.dll")]
               public static extern bool DestroyWindow(IntPtr window);
 
+              [StructLayout(LayoutKind.Explicit, Size = 72)]
+              private struct ActivePath
+              {
+                  // DISPLAYCONFIG_PATH_INFO begins with sourceInfo: LUID then source id.
+                  [FieldOffset(0)] public uint AdapterLow;
+                  [FieldOffset(4)] public int AdapterHigh;
+                  [FieldOffset(8)] public uint Source;
+              }
+              [StructLayout(LayoutKind.Explicit, Size = 64)]
+              private struct ModeInfo { [FieldOffset(0)] public int Kind; }
+              [StructLayout(LayoutKind.Sequential)]
+              private struct ScaleHeader
+              {
+                  public int Type, Size;
+                  public uint AdapterLow;
+                  public int AdapterHigh;
+                  public uint Source;
+              }
+              [StructLayout(LayoutKind.Sequential)]
+              private struct GetScale
+              {
+                  public ScaleHeader Header;
+                  public int Min, Current, Max;
+              }
+              [StructLayout(LayoutKind.Sequential)]
+              private struct SetScale
+              {
+                  public ScaleHeader Header;
+                  public int Relative;
+              }
+              [DllImport("user32.dll")]
+              private static extern int GetDisplayConfigBufferSizes(uint flags, out uint pathCount, out uint modeCount);
+              [DllImport("user32.dll")]
+              private static extern int QueryDisplayConfig(uint flags, ref uint pathCount, [Out] ActivePath[] paths,
+                  ref uint modeCount, [Out] ModeInfo[] modes, IntPtr topologyId);
+              [DllImport("user32.dll")]
+              private static extern int DisplayConfigGetDeviceInfo(ref GetScale request);
+              [DllImport("user32.dll")]
+              private static extern int DisplayConfigSetDeviceInfo(ref SetScale request);
+              [DllImport("user32.dll")]
+              public static extern int GetSystemMetrics(int index);
+
+              private static void Check(string operation, int status)
+              {
+                  if (status != 0)
+                      throw new InvalidOperationException(operation + " returned Win32 error " + status);
+              }
+
+              // The Scale page may be unavailable on this disposable server image. The sender is
+              // limited to the runner's single active path, and this private display API is a probe.
+              public static void Select150Percent()
+              {
+                  const uint active = 2;
+                  uint paths, modes;
+                  Check("GetDisplayConfigBufferSizes", GetDisplayConfigBufferSizes(active, out paths, out modes));
+                  var pathData = new ActivePath[paths];
+                  Check("QueryDisplayConfig", QueryDisplayConfig(active, ref paths, pathData,
+                      ref modes, new ModeInfo[modes], IntPtr.Zero));
+                  if (paths != 1)
+                      throw new InvalidOperationException("Expected exactly one active hosted display.");
+                  var display = pathData[0];
+                  var get = new GetScale { Header = new ScaleHeader { Type = -3, Size = 32,
+                      AdapterLow = display.AdapterLow, AdapterHigh = display.AdapterHigh, Source = display.Source } };
+                  Check("DisplayConfigGetDeviceInfo", DisplayConfigGetDeviceInfo(ref get));
+                  // 150% is the third preset after 100% and 125%; Min is relative to the recommended scale.
+                  int relative = get.Min + 2;
+                  if (relative > get.Max)
+                      throw new InvalidOperationException("150 percent is outside the advertised display range.");
+                  var set = new SetScale { Header = get.Header, Relative = relative };
+                  set.Header.Type = -4;
+                  set.Header.Size = 24;
+                  Check("DisplayConfigSetDeviceInfo", DisplayConfigSetDeviceInfo(ref set));
+              }
+
               public static uint Sample()
               {
                   var previous = SetThreadDpiAwarenessContext(new IntPtr(-4));
@@ -105,7 +179,15 @@ jobs:
             $Root.FindFirst([Windows.Automation.TreeScope]::Descendants, $Condition)
           }
 
-          $report = [ordered]@{ before = [ScaleProbe]::Sample(); after = $null; reason = $null; choices = @() }
+          $report = [ordered]@{
+            before = [ScaleProbe]::Sample()
+            after = $null
+            reason = $null
+            fallback = $null
+            remoteSession = [ScaleProbe]::GetSystemMetrics(0x1000) -ne 0
+            sessionName = $env:SESSIONNAME
+            choices = @()
+          }
           try {
             Start-Process 'ms-settings:display'
             $desktop = [Windows.Automation.AutomationElement]::RootElement
@@ -147,6 +229,18 @@ jobs:
             if ($report.after -ne 144) { throw 'The Windows native DPI did not change to 144.' }
           } catch {
             $report.reason = $_.Exception.Message
+            try {
+              [ScaleProbe]::Select150Percent()
+              $clock.Restart()
+              do {
+                $report.after = [ScaleProbe]::Sample()
+                if ($report.after -eq 144) { break }
+                Start-Sleep -Milliseconds 250
+              } while ($clock.Elapsed.TotalSeconds -lt 10)
+              if ($report.after -ne 144) { throw 'The native display command did not produce 144 DPI.' }
+            } catch {
+              $report.fallback = $_.Exception.Message
+            }
           } finally {
             $report | ConvertTo-Json -Depth 4 | Tee-Object -FilePath desktop-scale.json
           }
