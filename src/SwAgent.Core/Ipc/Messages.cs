@@ -222,7 +222,8 @@ public sealed record JobDeadlines(long ComputeMs, int OpenMs)
 }
 
 /// <summary>Worker → bridge: a planned stage is about to begin.</summary>
-public sealed record StageMessage(JobId JobId, string? MemberRef, string Stage, long Seq) : IpcMessage
+public sealed record StageMessage(JobId JobId,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? MemberRef, string Stage, long Seq) : IpcMessage
 {
     /// <inheritdoc/>
     public override void Validate()

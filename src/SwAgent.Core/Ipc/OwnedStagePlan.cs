@@ -4,7 +4,8 @@ using System.Text.Json.Serialization;
 namespace SwAgent.Core.Ipc;
 
 /// <summary>A worker stage that has a finite number of permitted starts.</summary>
-public sealed record OwnedStageAllowance(string? MemberRef, string Stage, int AllowanceMs, int Starts = 1);
+public sealed record OwnedStageAllowance(
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? MemberRef, string Stage, int AllowanceMs, int Starts = 1);
 
 /// <summary>Bridge-priced hang guards for one owned document preflight or act.</summary>
 public sealed record OwnedStagePlan(IReadOnlyList<OwnedStageAllowance> Stages)
