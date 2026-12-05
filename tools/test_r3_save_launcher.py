@@ -54,6 +54,10 @@ try {
         compile(control, "<controller fixture>", "exec")
         self.assertIn("elseif(Get-Process SLDWORKS -ErrorAction SilentlyContinue)", launch)
         self.assertIn("if($external){Complete-R3Coexistence}", launch)
+        self.assertLess(launch.index("$proof.cadSlotEmptyBefore=$null"),
+                        launch.index("Initialize-R3IsolationProbe"))
+        self.assertLess(launch.index("$proof.cadSlotEmptyBefore=$first.Count -eq 0"),
+                        launch.index("Assert-R3IdentitySet @($external) $first"))
         self.assertIn("Assert-R3IdentitySet @($external,$privateExpected) $current", launch)
         self.assertIn('if not external:\n                initial = tool("sw_query"', control)
         self.assertLess(control.index('authorized["privateJobVerified"]'),

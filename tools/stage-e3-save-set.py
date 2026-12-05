@@ -114,11 +114,12 @@ if($PSBoundParameters.ContainsKey('Foreign32Generation')){
 }""")
     launcher = replace_once(launcher, "try {\n    $env:USERPROFILE", r"""try {
     if($external){
+        $proof.cadSlotEmptyBefore=$null
         Initialize-R3IsolationProbe
         if($before -cne 'Default'){throw 'SP0 coexistence requires the Default input desktop.'}
         $first=@(Read-R3CadSet $external)
+        $proof.cadSlotEmptyBefore=$first.Count -eq 0
         Assert-R3IdentitySet @($external) $first
-        $proof.cadSlotEmptyBefore=$false
         $proof.externalBefore=$first[0]
         $proof.externalCadSamplingSeconds=4
     }
