@@ -18,12 +18,13 @@ public sealed class OwnedStageGuardTests : IDisposable
         var job = JobId.New();
         var clock = new BridgeJobClock(job, 30_000, time);
         using var journal = new CleanupTimingJournal(_root.FullName, job, 90_000, staged: true);
+        var cancel = TestContext.Current.CancellationToken;
         var requested = new TaskCompletionSource<StageMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
         using var guard = new OwnedStageGuard(job, clock, journal,
-            message => requested.SetResult(Assert.IsType<StageMessage>(message)), default, default);
+            message => requested.SetResult(Assert.IsType<StageMessage>(message)), cancel, default);
 
-        var task = Task.Run(() => guard.Start("backup", "artifact:test"));
-        var stage = await requested.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var task = Task.Run(() => guard.Start("backup", "artifact:test"), cancel);
+        var stage = await requested.Task.WaitAsync(TimeSpan.FromSeconds(5), cancel);
         Assert.Equal(new StageMessage(job, "artifact:test", "backup", 1), stage);
         var rows = CleanupTimingJournal.Read(_root.FullName, job, out _)!["guardStages"]!.AsArray();
         Assert.Equal("backup", Assert.Single(rows)!["stage"]!.GetValue<string>());
@@ -37,7 +38,7 @@ public sealed class OwnedStageGuardTests : IDisposable
             StageSeq = 1,
             StageAllowanceMs = 60_000,
         });
-        await task.WaitAsync(TimeSpan.FromSeconds(5));
+        await task.WaitAsync(TimeSpan.FromSeconds(5), cancel);
         time.Advance(TimeSpan.FromSeconds(2));
         clock.Apply(new JobClockMessage(job, 3, time.GetUtcNow(), now.AddSeconds(30), Paused: false));
         guard.Dispose();
