@@ -1101,7 +1101,9 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                 var preflightDeadlines = WritePreflightDeadlines(paired is not null || capture is not null, ownedPreflightStages?.ComputeMs);
                 var job = SubmitChangeJob(admitted.Id, "preflight", new JobRequest(session.SessionId, preflightTool, JobKind.Tool,
                     preflight, session.Caller, preflightDeadlines, JobResultReader.Bridge, Service: service?.Attribution, Durable: new(admitted.Id, admitted.Tool),
-                    Origin: new(session.DisplayClient, session.Caller.Kind), OwnedStagePlan: ownedPreflightStages));
+                    Origin: new(session.DisplayClient, session.Caller.Kind),
+                    StopMode: ownedPreflightStages is not null ? TrayStopMode.OwnedDocumentAct : TrayStopMode.Legacy,
+                    OwnedStagePlan: ownedPreflightStages));
                 var running = new RunningWrite(admitted.Id, job, session, instance, export, previous, package,
                     packagedExport, provenance, request.Original, supervisor.WorkerGeneration)
                 { Service = service, ServiceOpenStep = serviceOpenStep, LivePart = livePart, Paired = paired, CreatedPart = createdPart, FirstSave = firstSave, Split = split,
@@ -1155,6 +1157,16 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
             var check = await JobResultAsync(running.Job).ConfigureAwait(false);
             if (running.CheckpointRef is { } checkpoint)
                 return FinishCheckpoint(running, checkpoint, check);
+            if (running.Job.Request.OwnedStagePlan is not null)
+            {
+                check = ClassifyOwnedStop(running.Job, WithOwnedWorkerExit(running, check));
+                if (Flag(check.ToJson(), "workerTerminated"))
+                {
+                    var durable = changes.Find(running.Id) ?? throw new IOException("The admitted change record disappeared.");
+                    ReconcileLostOwnership(running, durable, check, preflightEnded: true);
+                    return Finish(running, ChangeStage.Preflight, check);
+                }
+            }
             if (running.Cancellation.IsCancellationRequested)
                 return Finish(running, ChangeStage.Preflight, Cancelled());
             if (!check.Ok)
@@ -2085,14 +2097,9 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
     {
         var durableChange = changes.Find(running.Id) ?? throw new IOException("The approved change record disappeared.");
         var stage = durableChange.Stage;
-        if (running.AgentPlan?.Route == AgentWritePlan.FirstSaveSet &&
-            running.Job.EndedWorker is { Kind: WorkerEndKind.Exited, WorkerGeneration: { } generation } ended &&
-            generation == running.WorkerGeneration)
-        {
-            // A spontaneous exit is proof that ownership was lost, but says nothing about the input hold.
-            result = result.WithField("workerTerminated", JsonValue.Create(true)!)
-                .WithField("solidWorksExited", JsonValue.Create(ended.SolidWorksExited)!);
-        }
+        if (running.AgentPlan?.Route == AgentWritePlan.FirstSaveSet)
+            result = WithOwnedWorkerExit(running, result);
+        result = ClassifyOwnedStop(running.Job, result);
         if (Flag(result.ToJson(), "workerTerminated"))
             ReconcileLostOwnership(running, durableChange, result);
         if (running.Agent is not null || running.Cleanup is not null)

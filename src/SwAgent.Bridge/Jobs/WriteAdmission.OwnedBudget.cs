@@ -1,4 +1,6 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
+using SwAgent.Core.Errors;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Jobs;
 using SwAgent.Bridge.Tools;
@@ -64,14 +66,69 @@ internal sealed partial class WriteAdmission
         _ownedCaptureGeneration = (generation, instance);
     }
 
-    private void ReconcileLostOwnership(RunningWrite running, ChangeRecord change, ToolResult report)
+    private static ToolResult ClassifyOwnedStop(Job job, ToolResult result)
+    {
+        if (result.Ok || job.Request.OwnedStagePlan is null)
+            return result;
+        var body = result.ToJson();
+        var findings = (body["findings"] as JsonArray)?.OfType<JsonObject>() ?? [];
+        var budget = findings.FirstOrDefault(row => ReceiptText(row, "kind") == "cleanupBudgetStop");
+        var reason = budget is not null ? "budget" : result.Error switch
+        {
+            ErrorCode.Cancelled => "cancelled",
+            ErrorCode.Timeout => "timeout",
+            ErrorCode.UserBusy when findings.Any(row => ReceiptText(row, "kind") == "ownedInputReleased") => "input-released",
+            ErrorCode.UserBusy => "user-busy",
+            _ => null,
+        };
+        if (reason is null)
+            return result;
+
+        body["stopReason"] = reason;
+        if (budget is not null && ReceiptText(budget, "detail") is { } detail)
+        {
+            try
+            {
+                if (JsonNode.Parse(detail) is JsonObject evidence && ReceiptText(evidence, "stage") is { } stage)
+                    body["stoppedAt"] = new JsonObject
+                    {
+                        ["stage"] = stage,
+                        ["documentRef"] = ReceiptText(evidence, "documentRef"),
+                        ["artifactRef"] = ReceiptText(budget, "path"),
+                    };
+            }
+            catch (JsonException) { } // The accepted guard stage is still available if the worker finding was clipped.
+        }
+        if (body["stoppedAt"] is null && job.OwnedStage is { } owned)
+            body["stoppedAt"] = owned.ToJson();
+        return ToolResult.FromPersisted(body, result.Error);
+    }
+
+    private static ToolResult WithOwnedWorkerExit(RunningWrite running, ToolResult result)
+    {
+        if (running.Job.EndedWorker is not { Kind: WorkerEndKind.Exited, WorkerGeneration: { } generation } ended ||
+            generation != running.WorkerGeneration)
+            return result;
+        // A spontaneous exit is proof that ownership was lost, but says nothing about the input hold.
+        return result.WithField("workerTerminated", JsonValue.Create(true)!)
+            .WithField("solidWorksExited", JsonValue.Create(ended.SolidWorksExited)!);
+    }
+
+    private void ReconcileLostOwnership(RunningWrite running, ChangeRecord change, ToolResult report, bool preflightEnded = false)
     {
         var actEvidence = changes.ReadOwnedDocumentJournal(running.Job.Id, out var closed);
         var preflight = change.QueueJobs?.FirstOrDefault(job => job.ChangeStage == "preflight");
         var (inventory, current) = SelectOwnershipInventory(running.Job.EndedWorkerGeneration,
-            changes.ReadOwnershipInventory(running.Job.Id),
+            preflightEnded ? null : changes.ReadOwnershipInventory(running.Job.Id),
             preflight is not null && JobId.TryParse(preflight.JobId, out var preflightId)
                 ? changes.ReadOwnershipInventory(preflightId) : null);
+        string? inventorySource = null;
+        if (inventory is null && running.Job.EndedWorkerGeneration is { } generation &&
+            generation == running.WorkerGeneration && changes.ReadGenerationOwnershipInventory(generation, running.Instance) is { } fallback)
+        {
+            inventory = fallback.Artifacts;
+            inventorySource = "generation";
+        }
 
         static IEnumerable<string> References(JsonNode? value) => value is JsonArray array
             ? array.OfType<JsonValue>().Select(item => item.GetValue<string>()) : [];
@@ -88,7 +145,8 @@ internal sealed partial class WriteAdmission
         var proofReadable = running.Job.Request.OwnedStagePlan is null || Flag(actEvidence, "ownershipProofReadable");
         var reconciliation = DescribeLostOwnership(inventory, current, closed, saved, mutating, Flag(end, "solidWorksExited"),
             openStateProtected: proofReadable && running.Job.Request.StopMode == TrayStopMode.OwnedDocumentAct &&
-                running.Job.EndedWorker is { Kind: WorkerEndKind.StoppedFromTray or WorkerEndKind.DeadlineKill, InputHeldAtKill: true });
+                running.Job.EndedWorker is { Kind: WorkerEndKind.StoppedFromTray or WorkerEndKind.DeadlineKill, InputHeldAtKill: true },
+            inventorySource: inventorySource);
         changes.RecordOwnershipReconciliation(change.Id, change.Stage, reconciliation);
     }
 
@@ -104,7 +162,7 @@ internal sealed partial class WriteAdmission
 
     internal static JsonObject DescribeLostOwnership(AgentDocumentArtifact[]? inventory, bool current,
         IReadOnlyCollection<string> closed, IReadOnlySet<string> saved, IReadOnlySet<string> mutating, bool solidWorksExited,
-        bool openStateProtected = true)
+        bool openStateProtected = true, string? inventorySource = null)
     {
         var closedReferences = closed.ToHashSet(StringComparer.Ordinal);
         var missing = new JsonArray();
@@ -139,7 +197,7 @@ internal sealed partial class WriteAdmission
         }
         return new JsonObject
         {
-            ["inventorySource"] = current ? "act" : inventory is not null ? "preflight" : "unavailable",
+            ["inventorySource"] = inventorySource ?? (current ? "act" : inventory is not null ? "preflight" : "unavailable"),
             ["ownershipProofLost"] = missing,
         };
     }

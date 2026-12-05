@@ -487,6 +487,9 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
     internal OwnedDocumentInventory? ReadOwnershipInventory(JobId job) =>
         resultsDirectory is null ? null : CleanupTimingJournal.ReadOwnershipInventory(resultsDirectory, job);
 
+    internal OwnedDocumentInventory? ReadGenerationOwnershipInventory(string generation, InstanceRef instance) =>
+        resultsDirectory is null ? null : CleanupTimingJournal.ReadGenerationOwnershipInventory(resultsDirectory, generation, instance);
+
     internal JsonObject? ReadOwnedDocumentJournal(JobId job, out string[] closed)
     {
         closed = [];

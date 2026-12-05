@@ -149,7 +149,11 @@ internal sealed partial class JobRunner
                 return Outcome.Failed(new JobError(ErrorCode.PreflightFailed, stop.Message), total.ElapsedMilliseconds);
             }
             if (error is CleanupStageInterrupted interrupted && !lost)
+            {
+                if (run.Tool == AgentDocumentTools.CleanupPreflight && interrupted.InputWasReleased)
+                    findings.Add(new JobFinding("ownedInputReleased", "", interrupted.Message));
                 return Outcome.Failed(interrupted.Error, total.ElapsedMilliseconds);
+            }
             var failure = JobErrors.ClassifyKnown(error, cancel.IsCancellationRequested, lost) ??
                 new JobError(error is ArgumentException or JsonException ? ErrorCode.InvalidArgument : ErrorCode.PreflightFailed, error.Message);
             return Outcome.Failed(failure, total.ElapsedMilliseconds, lost ? instance : null);
@@ -162,7 +166,18 @@ internal sealed partial class JobRunner
             return null;
         if (services.BridgeClock is not { } clock || journal is null)
             throw new InvalidOperationException("A staged owned-document job requires a bridge clock and timing journal.");
-        return new OwnedStageGuard(run.JobId, clock, journal, services.Send, cancel, services.ReleaseInput);
+        var stages = new OwnedStageGuard(run.JobId, clock, journal, services.Send, cancel, services.ReleaseInput);
+#if DEBUG
+        if (run.Tool is AgentDocumentTools.CleanupPreflight or AgentWriteRequest.Tool &&
+            services.Connection.Instance is { } instance)
+        {
+            var attached = new InstanceRef(instance.Pid, instance.Started);
+            stages.AfterStart = (stage, member, sequence, allowance) => OwnedStopAcceptance.ReachPreflightStage(
+                services.DataRoot, attached, run.Tool == AgentDocumentTools.CleanupPreflight,
+                run.JobId, stage, member, sequence, allowance, cancel);
+        }
+#endif
+        return stages;
     }
 
     private void StartOwnedSetup(RunMessage run, OwnedStageGuard? stages, Stopwatch total)

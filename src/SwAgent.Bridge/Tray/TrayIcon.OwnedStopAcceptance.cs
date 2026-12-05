@@ -39,20 +39,24 @@ internal sealed partial class TrayIcon
 
         async Task<TestCommandOutcome> RunControlAsync(string action, string change, JobId job, CancellationToken cancel)
         {
+            var folder = Path.Combine(_host.DataRootPath, "owned-stop-acceptance");
             if (!IsCurrent(change, job) ||
-                !File.Exists(Path.Combine(_host.DataRootPath, "owned-stop-acceptance", change + ".entered")))
+                !(File.Exists(Path.Combine(folder, change + ".entered")) || File.Exists(Path.Combine(folder, job.Value + ".entered"))))
                 return TestCommandOutcome.Fail("The exact isolated job is no longer at its armed control.");
             if (action == "ReleaseStatus")
                 return _releaseNotification is null ? TestCommandOutcome.Ok() : TestCommandOutcome.Fail("The notification is still visible.");
-            if (action == "ForceTray")
+            if (action is "StopTray" or "ForceTray")
             {
+                var stop = action == "StopTray";
+                var item = stop ? _stopNow : _forceStop;
+                var label = stop ? "Stop now" : "Force stop";
                 if (_icon.ContextMenuStrip is not { } menu)
                     return TestCommandOutcome.Fail("The actual tray menu is unavailable.");
                 menu.Show(System.Drawing.Point.Empty);
-                if (!_forceStop.Available || !_forceStop.Enabled || _jobMenu.ActionTarget?.JobId != job)
+                if (!item.Available || !item.Enabled || _jobMenu.ActionTarget?.JobId != job)
                 {
                     menu.Close();
-                    return TestCommandOutcome.Fail("Force stop is not available for the exact displayed tray job.");
+                    return TestCommandOutcome.Fail($"{label} is not available for the exact displayed tray job.");
                 }
                 var completion = new TaskCompletionSource<TestCommandOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
                 _ = _dispatcher.InvokeAsync(() =>
@@ -60,19 +64,21 @@ internal sealed partial class TrayIcon
                     try
                     {
                         if (cancel.IsCancellationRequested || !IsCurrent(change, job) ||
-                            !_forceStop.Available || !_forceStop.Enabled || _jobMenu.ActionTarget?.JobId != job)
+                            !item.Available || !item.Enabled || _jobMenu.ActionTarget?.JobId != job)
                         {
-                            completion.SetResult(TestCommandOutcome.Fail("The exact tray job changed before invoking Force stop."));
+                            completion.SetResult(TestCommandOutcome.Fail($"The exact tray job changed before invoking {label}."));
                             return;
                         }
-                        completion.SetResult(Report(action, change, job, "actual tray Force stop menu item"));
-                        _forceStop.PerformClick();
+                        completion.SetResult(Report(action, change, job, $"actual tray {label} menu item"));
+                        item.PerformClick();
                     }
                     finally { menu.Close(); }
                 });
                 return await completion.Task.WaitAsync(cancel).ConfigureAwait(true);
             }
-            return await InvokeStopControlAsync(action, change, job, () => IsCurrent(change, job), cancel).ConfigureAwait(true);
+            bool IsCurrentControl() => IsCurrent(change, job) && (action != "ConfirmForce" ||
+                _forceConfirmationJob == (job, _host.Supervisor.Snapshot().WorkerGeneration));
+            return await InvokeStopControlAsync(action, change, job, IsCurrentControl, cancel).ConfigureAwait(true);
         }
         bool IsCurrent(string change, JobId job)
         {

@@ -921,6 +921,20 @@ internal static class Program
                 if (_agentWriteMode == "scope-drift")
                     return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed,
                         "live-edit: The live scope changed after approval."), JobTiming.Zero);
+                if (_agentWriteMode == "owned-budget" && agentAct.Plan.Route == AgentWritePlan.FirstSaveSet &&
+                    agentAct.Plan.Request.Params["simulateBackupStop"]?.GetValue<string>() is { } reason)
+                {
+                    using var receipt = BudgetJournal(run);
+                    GuardStage(run, receipt, null, "setup", 1, cancel);
+                    GuardStage(run, receipt, null, "workspaceSetup", 2, cancel);
+                    return ResultMessage.Failure(run.JobId,
+                        new JobError(ErrorCode.UserBusy, "SolidWorks cannot continue the first save."), JobTiming.Zero) with
+                    {
+                        Findings = reason == "input-released"
+                            ? [new JobFinding("ownedInputReleased", "", "The user released SolidWorks input.")]
+                            : null,
+                    };
+                }
                 var agentBoundary = new WriteBoundaryIdentity(run.JobId, agentAct.ChangeId, agentAct.OwnerSessionId,
                     agentAct.Plan.Request.Instance, Guid.ParseExact(agentAct.Nonce, "N"), agentAct.PlanHash);
                 var agentTransition = new WriteBoundaryRequest(agentBoundary, _workerGeneration!, Guid.NewGuid(),
@@ -983,6 +997,14 @@ internal static class Program
                 {
                     GuardStage(run, cleanupBudgetJournal, null, "setup", 1, cancel);
                     GuardStage(run, cleanupBudgetJournal, cleanupAct.Plan.Artifact.ArtifactRef, "backup", 2, cancel);
+                    if (cleanupAct.Plan.Artifact.Document.Title == "Cleanup backup budget")
+                        return ResultMessage.Failure(run.JobId,
+                            new JobError(ErrorCode.VerifyIncomplete, "The cleanup budget stopped before capturing a backup."), JobTiming.Zero) with
+                        {
+                            Findings = [new JobFinding("cleanupBudgetStop", cleanupAct.Plan.Artifact.ArtifactRef,
+                                JsonSerializer.Serialize(new { stage = "readReopenedContent",
+                                    documentRef = cleanupAct.Plan.Artifact.Document.DocumentRef }))],
+                        };
                 }
                 var cleanupBoundary = new WriteBoundaryIdentity(run.JobId, cleanupAct.ChangeId, cleanupAct.OwnerSessionId,
                     cleanupAct.Plan.Instance, Guid.ParseExact(cleanupAct.Nonce, "N"), cleanupAct.PlanHash);
@@ -1108,7 +1130,8 @@ internal static class Program
     // ("large-result" returns a value far over the 20,000-character result cap; "large-result-wrong" also names another plan).
     private static ResultMessage FakeAgentCreatedReceipt(RunMessage run, AgentWriteActRequest act)
     {
-        var document = new AgentDocumentState("document:" + Guid.NewGuid().ToString("N"), "", "Part1", "Default", true, 1, 1, true);
+        var title = act.Plan.Request.Params["fixtureTitle"]?.GetValue<string>() ?? "Part1";
+        var document = new AgentDocumentState("document:" + Guid.NewGuid().ToString("N"), "", title, "Default", true, 1, 1, true);
         var artifact = new AgentDocumentArtifact("artifact:" + Guid.NewGuid().ToString("N"), act.ChangeId, document);
         if (_agentWriteMode == "owned-budget")
         {
@@ -1120,6 +1143,9 @@ internal static class Program
                 _ => 4_000d + 1_000 * BudgetArtifacts.Count,
             };
             BudgetArtifacts.Add(document.DocumentRef, (artifact, milliseconds));
+            CleanupTimingJournal.RecordGenerationOwnershipInventory(
+                new DataRoot(Path.GetDirectoryName(_agentBackups!)!).ResultsDir,
+                new(_workerGeneration!, [.. BudgetArtifacts.Values.Select(value => value.Artifact)], act.Plan.Request.Instance));
             using var capture = BudgetJournal(run);
             capture.RecordOwnedCapture(artifact, 125);
             capture.Record("track", 12);
@@ -1175,14 +1201,26 @@ internal static class Program
         throw new IOException($"No bridge acknowledgement for fixture stage {stage} #{sequence}.");
     }
 
+    private static void RecordBudgetOwnership(RunMessage run, InstanceRef instance)
+    {
+        var data = new DataRoot(Path.GetDirectoryName(_agentBackups!)!);
+        CleanupTimingJournal.RecordOwnershipInventory(data.ResultsDir, run.JobId,
+            new(_workerGeneration!, [.. BudgetArtifacts.Values.Select(value => value.Artifact)], instance));
+    }
+
     private static ResultMessage FakeBudgetCleanupPreflight(RunMessage run, CancellationToken cancel)
     {
         using var receipt = BudgetJournal(run);
         var request = AgentCleanupRequest.Parse(run.Payload);
-        GuardStage(run, receipt, null, "setup", 1, cancel);
-        GuardStage(run, receipt, request.ArtifactRefs.Single(), "inspectMember", 2, cancel);
         var match = BudgetArtifacts.Values.SingleOrDefault(value =>
             value.Artifact.ArtifactRef == request.ArtifactRefs.Single() && value.Artifact.ChangeId == request.PriorChangeId);
+        if (match.Artifact?.Document.Title == "Pause setup")
+            Sleep(60_000, cancel);
+        GuardStage(run, receipt, null, "setup", 1, cancel);
+        RecordBudgetOwnership(run, request.Instance);
+        GuardStage(run, receipt, request.ArtifactRefs.Single(), "inspectMember", 2, cancel);
+        if (match.Artifact?.Document.Title == "Pause inspect")
+            Sleep(60_000, cancel);
         if (match.Artifact is null)
             return ResultMessage.Failure(run.JobId,
                 new JobError(ErrorCode.PreflightFailed, "The current worker has no matching owned artifact."), JobTiming.Zero);
@@ -1251,15 +1289,22 @@ internal static class Program
     private static ResultMessage FakeBudgetSavePreflight(RunMessage run, AgentWriteRequest request, CancellationToken cancel)
     {
         using var receipt = BudgetJournal(run);
+        var pause = request.Params["simulatePreflightPause"]?.GetValue<string>();
+        var hasOwnedTarget = request.Targets.Any(BudgetArtifacts.ContainsKey);
+        if (pause == "setup" && hasOwnedTarget)
+            Sleep(60_000, cancel);
         var leaves = AgentFirstSaveSetScope.FileNames(request);
         var folder = request.OutputFolder!;
         var targets = new List<AgentFirstSaveSetTarget>();
         double? milliseconds = 0d;
         GuardStage(run, receipt, null, "setup", 1, cancel);
+        RecordBudgetOwnership(run, request.Instance);
         var index = 0;
         foreach (var (target, leaf) in request.Targets.Zip(leaves))
         {
             GuardStage(run, receipt, OwnedStagePlan.TargetRef(index), "inspectMember", index + 2, cancel);
+            if (pause == "inspect" && hasOwnedTarget)
+                Sleep(60_000, cancel);
             index++;
             if (!BudgetArtifacts.TryGetValue(target, out var capture))
                 return ResultMessage.Failure(run.JobId,

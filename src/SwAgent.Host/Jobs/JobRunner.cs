@@ -2147,23 +2147,37 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                     services.Send(new RunStartedMessage(run.JobId));
                 using var measurements = new KitMeasurements();
                 using var faults = ComErrors.CountServerFaults(NoteServerFault); // faults caught anywhere in the job's STA work
-                if (run.OwnedStagePlan is null && run.CaptureOwnershipInventory &&
-                    services.Connection.Instance is { } instance)
+                var attached = services.Connection.Instance;
+                if (services.WorkerGeneration is { } generation && attached is not null)
                 {
-                    try
-                    {
-                        CaptureOwnershipInventory(run);
-                    }
-                    catch (Exception error) when (error is IOException or UnauthorizedAccessException or COMException)
-                    {
-                        var lost = Lost(instance, error);
-                        return Outcome.Failed(lost ? new JobError(ErrorCode.SwLost, NoSolidWorks) :
-                            new JobError(ErrorCode.PreflightFailed, "SW-Agent could not record the ownership inventory before running the guarded write stage."),
-                            0, lost ? instance : null);
-                    }
+                    var identity = new InstanceRef(attached.Pid, attached.Started);
+                    AgentDocuments.SetOwnershipPublisher(artifacts =>
+                        CleanupTimingJournal.RecordGenerationOwnershipInventory(services.DataRoot.ResultsDir, new(generation, artifacts, identity)));
                 }
-                var outcome = execute();
-                return outcome with { SlowMember = measurements.SlowMember, SlowMemberMs = measurements.SlowMemberMs };
+                try
+                {
+                    if (run.OwnedStagePlan is null && run.CaptureOwnershipInventory &&
+                        services.Connection.Instance is { } instance)
+                    {
+                        try
+                        {
+                            CaptureOwnershipInventory(run);
+                        }
+                        catch (Exception error) when (error is IOException or UnauthorizedAccessException or COMException)
+                        {
+                            var lost = Lost(instance, error);
+                            return Outcome.Failed(lost ? new JobError(ErrorCode.SwLost, NoSolidWorks) :
+                                new JobError(ErrorCode.PreflightFailed, "SW-Agent could not record the ownership inventory before running the guarded write stage."),
+                                0, lost ? instance : null);
+                        }
+                    }
+                    var outcome = execute();
+                    return outcome with { SlowMember = measurements.SlowMember, SlowMemberMs = measurements.SlowMemberMs };
+                }
+                finally
+                {
+                    AgentDocuments.SetOwnershipPublisher(null);
+                }
             }).ConfigureAwait(false);
         }
         catch (ObjectDisposedException)

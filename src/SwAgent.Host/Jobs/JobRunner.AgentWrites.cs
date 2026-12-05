@@ -124,7 +124,11 @@ internal sealed partial class JobRunner
                 findings.Add(new JobFinding("agentWritePreflight", string.Join(", ", request.Targets),
                     $"SolidWorks {instance.Revision}, {request.Effect}: {error.Message} Approval cannot proceed."));
             if (error is CleanupStageInterrupted interrupted && !lost)
+            {
+                if (run.OwnedStagePlan is not null && interrupted.InputWasReleased)
+                    findings.Add(new JobFinding("ownedInputReleased", "", interrupted.Message));
                 return Outcome.Failed(interrupted.Error, clock.ElapsedMilliseconds);
+            }
             var problem = lost || cancel.IsCancellationRequested ? JobErrors.Classify(error, cancel.IsCancellationRequested, lost) :
                 new JobError(error is WritePreflight.BusyException ? ErrorCode.UserBusy : ErrorCode.PreflightFailed, error.Message);
             return Outcome.Failed(problem, clock.ElapsedMilliseconds, lost ? instance : null);
