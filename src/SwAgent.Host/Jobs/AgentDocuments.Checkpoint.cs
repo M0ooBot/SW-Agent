@@ -20,12 +20,13 @@ internal static partial class AgentDocuments
         CaptureCheckpoint(app, expected, checkpointRoot, hidden, null, null, cancel);
 
     internal static AgentDocumentCheckpoint CaptureCheckpoint(ISldWorks app, AgentDocumentState expected,
-        string checkpointRoot, HiddenDoc<ModelDoc2> hidden, Func<bool>? isHolding, Action<string, Action>? saveCopy,
+        string checkpointRoot, HiddenDoc<ModelDoc2> hidden, Action<string>? requireHold, Action<string, Action>? saveCopy,
         CancellationToken cancel, bool ownedArtifact = false, StageTiming? timing = null,
         CleanupStageGuard? requireBudget = null, OwnedCleanupCheckpoint? staging = null,
         FirstSavePartProof? saveSetProof = null)
     {
         using var elapsed = timing?.Measure("captureCheckpoint");
+        RequireHold("captureCheckpoint");
 
         // Owned cleanup and first-save sets compare Equation Driven Curves, can prove the solid through native
         // Booleans, and recognize an unchanged reopened curve's zero-origin full clamped knot support.
@@ -36,13 +37,17 @@ internal static partial class AgentDocuments
         var initialDisk = expected.Path.Length == 0 ? null : LivePartWritePreflight.ReadFile(expected.Path);
         var initialInventory = Inventory(app);
         var initialActive = ActiveReference(app);
-        var baseline = CleanupStageBudget.ReadContent(timing, requireBudget, "readBaselineContent",
+        var baseline = CleanupStageBudget.ReadContent(timing, Guard, "readBaselineContent",
             () => ReadCheckpointContent(document.Model, expected.Configuration!, cancel, ownedArtifact));
         var kind = BodyCount((PartDoc)document.Model);
         var baselineHash = ContentHash(baseline);
         saveSetProof?.RequireApproved(document.State, kind, baseline, baselineHash);
         using var baselineGeometry = new CheckpointGeometry(kind == 0 ? null :
-            timing.Time("captureBaselineGeometry", () => LiveStepGeometry.Capture((PartDoc)document.Model)));
+            timing.Time("captureBaselineGeometry", () =>
+            {
+                RequireHold("captureBaselineGeometry");
+                return LiveStepGeometry.Capture((PartDoc)document.Model);
+            }));
         var geometry = baselineGeometry.Value;
 
         var id = staging?.Id ?? "checkpoint-" + Guid.NewGuid().ToString("N");
@@ -52,43 +57,52 @@ internal static partial class AgentDocuments
         var path = staging?.CopyPath ?? Path.Combine(directory, id + ".sldprt");
         if (Path.Exists(path))
             throw new IOException("The private native checkpoint destination is occupied.");
-        RequireHold();
+        RequireHold("saveCopy");
         if (saveCopy is null)
             SaveCopy();
         else
             saveCopy(path, SaveCopy);
 
+        RequireHold("sealSavedCopy");
         var captured = staging?.SealSavedCopy() ?? FlushAndReadCopy();
         if (captured.Length == 0)
             throw new IOException("SolidWorks produced an empty native checkpoint.");
-        RequireHold();
+        RequireHold("withHiddenCopy");
         var rebased = 0;
         using (timing?.Measure("withHiddenCopy"))
         {
             _ = hidden.With(path, copy =>
             {
+                RequireHold("reopen");
                 var comparison = CompareCheckpointCopy(document.Model, copy, expected, kind, geometry, baseline, ownedArtifact,
-                    cancel, timing?.At("compareCopy"), requireBudget);
+                    cancel, timing?.At("compareCopy"), Guard);
+                RequireHold("compareCopy");
                 if (comparison.Mismatches.Length != 0)
                     throw new IOException(CopyMismatchMessage(comparison.Mismatches));
                 rebased = comparison.Rebased;
                 return true;
             }, cancel, allowedOpenWarnings: 0, timing: timing?.At("hiddenCopy"),
-                beforeOpen: timing is null && requireBudget is null ? null : RequireReopenBudget);
+                beforeOpen: () => Guard("reopen", CleanupNativeOperation.Reopen));
         }
 
-        if (Observe(app, document.Model) != expected ||
-            CleanupStageBudget.ReadContent(timing, requireBudget, "readFinalLiveContent",
-                () => ReadCheckpointContent(document.Model, expected.Configuration!, cancel, ownedArtifact)) != baseline ||
-            geometry?.Matches((PartDoc)document.Model, allowBooleanProof: ownedArtifact,
-                timing: timing?.At("finalLiveGeometry"), requireBudget: requireBudget) == false ||
+        RequireHold("readFinalLiveContent");
+        if (Observe(app, document.Model) != expected)
+            throw new IOException($"The live document '{expected.Title}' changed during native capture verification.");
+        var finalContent = CleanupStageBudget.ReadContent(timing, Guard, "readFinalLiveContent",
+            () => ReadCheckpointContent(document.Model, expected.Configuration!, cancel, ownedArtifact));
+        RequireHold("readFinalLiveContent");
+        if (finalContent != baseline)
+            throw new IOException(LiveMismatchMessage(expected.Title,
+                ["content mismatch: " + FirstContentDifference(baseline, finalContent, includeSketchName: true)]));
+        if (geometry?.Matches((PartDoc)document.Model, allowBooleanProof: ownedArtifact,
+                timing: timing?.At("finalLiveGeometry"), requireBudget: Guard) == false ||
             (initialDisk is not null && LivePartWritePreflight.ReadFile(expected.Path) != initialDisk) ||
             ActiveReference(app) != initialActive ||
             !initialInventory.ToHashSet().SetEquals(Inventory(app)) ||
             (staging is null && LivePartWritePreflight.ReadFile(path) != captured))
             throw new IOException("The checkpoint or SolidWorks state changed during native capture verification.");
 
-        RequireHold();
+        RequireHold("publishCheckpoint");
         var checkpoint = new AgentDocumentCheckpoint(id, expected, ManualRecovery, path, captured.Sha256,
             baselineHash, initialDisk,
             [
@@ -118,17 +132,16 @@ internal static partial class AgentDocuments
             return LivePartWritePreflight.ReadFile(path);
         }
 
-        void RequireHold()
+        void RequireHold(string stage)
         {
+            requireHold?.Invoke(stage);
             cancel.ThrowIfCancellationRequested();
-            if (isHolding?.Invoke() == false)
-                throw new IOException("SolidWorks input was released during native checkpoint capture.");
         }
 
-        void RequireReopenBudget()
+        void Guard(string stage, CleanupNativeOperation operation)
         {
-            RequireHold();
-            requireBudget?.Invoke("reopen", CleanupNativeOperation.Reopen);
+            RequireHold(stage);
+            requireBudget?.Invoke(stage, operation);
         }
 
         void SaveCopy()
@@ -140,10 +153,10 @@ internal static partial class AgentDocuments
                 int errors = 0, warnings = 0;
                 const swSaveAsOptions_e options = swSaveAsOptions_e.swSaveAsOptions_Copy | swSaveAsOptions_e.swSaveAsOptions_Silent;
                 // The timing start can write to disk. Recheck the hold before dispatching the save.
-                if (timing is not null)
-                    RequireHold();
-                requireBudget?.Invoke("saveCopy", CleanupNativeOperation.Save);
-                if (!extension.SaveAs3(path, 0, (int)options, null, null, ref errors, ref warnings) || errors != 0 || warnings != 0)
+                Guard("saveCopy", CleanupNativeOperation.Save);
+                var saved = extension.SaveAs3(path, 0, (int)options, null, null, ref errors, ref warnings);
+                RequireHold("saveCopy");
+                if (!saved || errors != 0 || warnings != 0)
                     throw new IOException($"SolidWorks could not capture the private native checkpoint ({errors}/{warnings}).");
             }
             finally { ComObjects.Release(extension); }
@@ -301,12 +314,18 @@ internal static partial class AgentDocuments
     /// (<see cref="LivePartStructure.FullSupportOrigin"/>); it is zero unless the copy matched.</summary>
     internal readonly record struct CopyComparison(string[] Mismatches, int Rebased);
 
-    internal static string CopyMismatchMessage(IReadOnlyList<string> mismatches)
+    internal static string CopyMismatchMessage(IReadOnlyList<string> mismatches) =>
+        MismatchMessage(CopyMismatchPrefix, mismatches);
+
+    internal static string LiveMismatchMessage(string title, IReadOnlyList<string> mismatches) =>
+        MismatchMessage($"The live document '{title}' does not match the observed live feature, sketch and body evidence", mismatches);
+
+    private static string MismatchMessage(string prefix, IReadOnlyList<string> mismatches)
     {
         var detail = string.Join("; ", mismatches);
         if (detail.Length > MaxDetailLength)
             detail = detail[..MaxDetailLength] + " ...";
-        return $"{CopyMismatchPrefix}: {detail}.";
+        return $"{prefix}: {detail}.";
     }
 
     internal static CopyComparison CompareCheckpointCopy(ModelDoc2 live, ModelDoc2 copy, AgentDocumentState expected, int kind,

@@ -111,6 +111,51 @@ public sealed class CheckpointCopyDiagnosticsTests
     }
 
     [Fact]
+    public void Cleanup_retains_the_exact_changed_gear_with_the_sketch_and_field()
+    {
+        const string change = "c_00000000000000000000000001";
+        var original = new AgentDocumentState("document:gear", "", "Bevel", "Default", true, 20, 1, true);
+        var artifact = new AgentDocumentArtifact("artifact:gear", change, original);
+        var sibling = original with { DocumentRef = "document:sibling", Title = "Spur" };
+        var siblingArtifact = new AgentDocumentArtifact("artifact:sibling", change, sibling);
+        var request = new AgentCleanupRequest(new InstanceRef(123, DateTimeOffset.UnixEpoch), change,
+            [artifact.ArtifactRef, siblingArtifact.ArtifactRef]);
+        var edited = original with { Stamp = 21 };
+        AgentDocumentState[] inventory = [edited, sibling];
+        var content = new Part().Content();
+        var modified = new Part(Sketches: SketchRows(Spline(Involute with { X = "2 * t" }, Cubic, Knots))).Content();
+
+        var retained = Assert.Throws<IOException>(() => AgentDocuments.RequireOwnedArtifact(request, artifact, inventory,
+            artifact.ArtifactRef, observed =>
+            {
+                Assert.Equal(edited, observed);
+                return AgentDocuments.FirstContentDifference(content, modified, includeSketchName: true);
+            }));
+
+        Assert.StartsWith("'Bevel' (artifact:gear) was left open for you to save or close.", retained.Message, StringComparison.Ordinal);
+        Assert.Contains(Sketch, retained.Message, StringComparison.Ordinal);
+        Assert.Contains("equation text differs", retained.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("2 * t", retained.Message, StringComparison.Ordinal);
+        Assert.Equal(siblingArtifact, AgentDocuments.RequireOwnedArtifact(request, siblingArtifact, inventory, siblingArtifact.ArtifactRef));
+    }
+
+    [Fact]
+    public void Save_set_approved_content_refusal_names_the_live_document()
+    {
+        var live = new AgentDocumentState("document:gear", "", "Bevel", "Default", true, 20, 1, true);
+        var sample = new Part().Content();
+        var target = new AgentFirstSaveSetTarget("doc:Bevel", @"C:\Bevel.sldprt", live,
+            "artifact:gear", "c_00000000000000000000000001", new AgentFirstSaveSetPartEvidence(AgentDocuments.ContentHash(sample), 0));
+        using var proof = new FirstSavePartProof(target, sample);
+
+        var changed = sample.Replace("Extrusion", "Cut", StringComparison.Ordinal);
+        var refusal = Assert.Throws<IOException>(() => proof.RequireApproved(live, 0, changed, AgentDocuments.ContentHash(changed)));
+
+        Assert.StartsWith("The live document 'Bevel'", refusal.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("reopened", refusal.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void A_native_parameter_change_is_named_by_sketch_row_kind_and_field_with_only_its_size()
     {
         var reparameterized = new Part(Sketches: SketchRows(Spline(Involute, Cubic with { End = 1.0313 },

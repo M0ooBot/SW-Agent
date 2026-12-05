@@ -1,6 +1,4 @@
 using System.Runtime.InteropServices;
-using System.Text.Json;
-using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Paths;
@@ -218,40 +216,6 @@ internal static partial class AgentDocuments
         ReadNoticeKind.Opened => "an open",
         _ => "an unclassified notice",
     };
-
-    /// <summary>The parts of checkpoint content that differ, by name only and never by value.</summary>
-    internal static string[] ContentDifferences(string expected, string actual)
-    {
-        JsonObject? before, after;
-        try
-        {
-            before = JsonNode.Parse(expected) as JsonObject;
-            after = JsonNode.Parse(actual) as JsonObject;
-        }
-        catch (JsonException)
-        {
-            return ["unreadable content"];
-        }
-        if (before is null || after is null)
-            return ["unreadable content"];
-        var differences = new List<string>();
-        Compare(before["Features"], after["Features"], "feature inventory");
-        Compare(before["Properties"], after["Properties"], "custom properties");
-        Compare(before["Dimensions"], after["Dimensions"], "dimensions");
-        var recorded = before["Structure"] as JsonObject;
-        var current = after["Structure"] as JsonObject;
-        Compare(recorded?["Features"], current?["Features"], "feature tree");
-        Compare(recorded?["Sketches"], current?["Sketches"], "sketch geometry and relations");
-        if (differences.Count == 0 && expected != actual)
-            differences.Add("content layout");
-        return [.. differences];
-
-        void Compare(JsonNode? left, JsonNode? right, string name)
-        {
-            if (!JsonNode.DeepEquals(left, right))
-                differences.Add(name);
-        }
-    }
 
     internal static bool IsOriginatingDocument(string reference) => _registry?.Artifacts.Values.Any(witness =>
         witness.Artifact.Document.DocumentRef == reference) == true;
@@ -496,13 +460,17 @@ internal static partial class AgentDocuments
             if (CleanupProofRefusal is { } refusal)
                 throw Retained($"no originating proof was recorded. {refusal}");
             if (MutationRefusal() is { } before)
-                throw Retained(before + " after its originating proof.");
+                throw Retained(WithPartContentDetail(before + " after its originating proof."));
             if (Mismatch() is { } mismatch)
                 throw Retained(mismatch);
             if (MutationRefusal() is { } during)
                 throw Retained(during + " during the comparison.");
 
-            // Body count, then native solid, then document content: the refusal names the first comparison that failed.
+            string WithPartContentDetail(string reason) =>
+                model is PartDoc && DescribeChangedPartContent(model, timing, requireBudget, cancel) is { } detail
+                    ? reason + " " + detail : reason;
+
+            // Read structural evidence before geometry so a changed sketch can be identified even if the part's solid changed.
             string? Mismatch()
             {
                 switch (model)
@@ -512,18 +480,14 @@ internal static partial class AgentDocuments
                             () => AgentAssemblyReferences.Content(model, cancel)) == _content ? null
                             : "its assembly references differ from the originating proof.";
                     case PartDoc part:
-                        if (timing.Time("bodyCount", () => BodyCount(part)) is var bodies && bodies != _bodyCount)
-                            return $"body count mismatch: {bodies} bodies where the originating proof recorded {_bodyCount}.";
-                        if (comparePartGeometry && NativeGeometry(part) is { } geometry)
-                            return geometry;
-                        var content = CleanupStageBudget.ReadContent(timing, requireBudget, "readPartContent",
-                            () => ReadCheckpointContent(model, artifact.Document.Configuration!, cancel, ownedArtifact: true));
+                        var content = ReadPartContent(model, timing, requireBudget, cancel);
                         if (content != _content)
-                            return "document structural content mismatch in " +
-                                string.Join(", ", ContentDifferences(_content!, content)) + ".";
+                            return PartContentDifference(content);
                         if (checkpointContentSha256 is not null && ContentHash(content) != checkpointContentSha256)
                             return "its content no longer matches the verified checkpoint.";
-                        return null;
+                        if (timing.Time("bodyCount", () => BodyCount(part)) is var bodies && bodies != _bodyCount)
+                            return $"body count mismatch: {bodies} bodies where the originating proof recorded {_bodyCount}.";
+                        return comparePartGeometry ? NativeGeometry(part) : null;
                     default:
                         return "the document type has no supported comparison.";
                 }
@@ -545,6 +509,30 @@ internal static partial class AgentDocuments
             }
         }
 
+        internal string? DescribeChangedPartContent(ModelDoc2 model, StageTiming? timing,
+            CleanupStageGuard? requireBudget, CancellationToken cancel)
+        {
+            if (_content is null)
+                return null;
+            try
+            {
+                var content = ReadPartContent(model, timing, requireBudget, cancel);
+                return content == _content ? null : PartContentDifference(content);
+            }
+            catch (Exception error) when (error is IOException or InvalidOperationException)
+            {
+                return "The changed sketch and feature fields could not be identified. " + error.Message;
+            }
+        }
+
+        private string ReadPartContent(ModelDoc2 model, StageTiming? timing,
+            CleanupStageGuard? requireBudget, CancellationToken cancel) =>
+            CleanupStageBudget.ReadContent(timing, requireBudget, "readPartContent",
+                () => ReadCheckpointContent(model, artifact.Document.Configuration!, cancel, ownedArtifact: true));
+
+        private string PartContentDifference(string content) =>
+            "Document structural content mismatch in " + FirstContentDifference(_content!, content, includeSketchName: true) + ".";
+
         // This reads the in-memory record, so the final guard itself cannot dispatch a CAD query.
         internal void RequireNoMutationBeforeClose()
         {
@@ -552,8 +540,8 @@ internal static partial class AgentDocuments
                 throw Retained(mutation + " before close.");
         }
 
-        private IOException Retained(string reason) => new(
-            $"Artifact '{artifact.ArtifactRef}' lacks uninterrupted proof of unchanged originating content and was retained: {reason}");
+        private IOException Retained(string reason) => new(CleanupRetainedMessage(artifact, artifact.Document.Title,
+            $"The worker could not verify unchanged originating content. {reason}"));
 
         internal void WithCheckpointCopy(string path, Action save)
         {

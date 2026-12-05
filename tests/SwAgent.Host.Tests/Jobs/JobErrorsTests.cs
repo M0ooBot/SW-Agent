@@ -116,6 +116,32 @@ public sealed class JobErrorsTests
         Assert.Contains("active sketch", error.Message, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Save_set_gate_preserves_transient_native_busy(bool wrapped)
+    {
+        var native = ComError(ComErrors.ServerCallRetryLater);
+        var error = wrapped ? (Exception)new IOException("Native inspection failed.", native) : native;
+        var known = JobErrors.ClassifyKnown(error, cancelRequested: false, connectionLost: false);
+
+        Assert.Equal(ErrorCode.SwRejected, known?.Code);
+        Assert.False(AgentWriteAct.IsSaveSetGateRefusal(error, known, cancelled: false, holding: true));
+    }
+
+    [Fact]
+    public void Save_set_gate_refuses_evidence_mismatch_and_preserves_input_release()
+    {
+        var mismatch = new IOException("The approved content changed.");
+        var released = CleanupStageInterrupted.InputReleased();
+        var known = JobErrors.ClassifyKnown(released, cancelRequested: false, connectionLost: false);
+
+        Assert.True(AgentWriteAct.IsSaveSetGateRefusal(mismatch,
+            JobErrors.ClassifyKnown(mismatch, cancelRequested: false, connectionLost: false), cancelled: false, holding: true));
+        Assert.Equal(ErrorCode.UserBusy, known?.Code);
+        Assert.False(AgentWriteAct.IsSaveSetGateRefusal(released, known, cancelled: false, holding: false));
+    }
+
     [Fact]
     public void Anything_else_is_query_failed_with_the_type_and_message()
     {

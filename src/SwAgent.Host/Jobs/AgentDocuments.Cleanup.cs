@@ -40,12 +40,9 @@ internal static partial class AgentDocuments
             cancel.ThrowIfCancellationRequested();
             try
             {
-                var artifact = RequireOwnedArtifact(request, witness?.Artifact, inventory, reference);
+                var artifact = RequireOwnedArtifact(request, witness?.Artifact, inventory, reference, DescribeChangedPart);
                 using var live = Resolve(app, artifact.Document.DocumentRef);
-                var owned = witness!;
-                var guard = budget?.For(artifact, owned.CaptureContentMilliseconds, isHolding, wasInputReleased);
-                owned.RequireUnchanged(live.Model, cancel, artifactTiming, comparePartGeometry,
-                    requireBudget: interruption?.TrackBudget(guard) ?? guard);
+                witness!.RequireUnchanged(live.Model, cancel, artifactTiming, comparePartGeometry, requireBudget: BudgetForWitness());
                 artifactTiming.Time("inspectIncomingReferences", () =>
                     RequireNoIncomingReferences(app, live.Model, identities, approved.Select(item => item.Document.DocumentRef), cancel));
                 if (live.State != artifact.Document || Observe(app, live.Model) != artifact.Document)
@@ -55,6 +52,28 @@ internal static partial class AgentDocuments
             catch (IOException error) when (candidates.Length > 1)
             {
                 retained.Add(new(reference, witness?.Artifact.Document.Title, error.Message));
+            }
+
+            CleanupStageGuard? BudgetForWitness()
+            {
+                var guard = budget?.For(witness!.Artifact, witness.CaptureContentMilliseconds, isHolding, wasInputReleased);
+                return interruption?.TrackBudget(guard) ?? guard;
+            }
+
+            string? DescribeChangedPart(AgentDocumentState observed)
+            {
+                // Only diagnose the same open, untitled part in the original configuration. Drift
+                // remains a hard refusal, even when the extra diagnostic finds equal content.
+                var original = witness!.Artifact.Document;
+                if (observed is not { Type: (int)swDocumentTypes_e.swDocPART, Visible: true, Path.Length: 0 } ||
+                    observed.Type != original.Type || observed.Configuration != original.Configuration)
+                    return null;
+
+                using var live = Resolve(app, observed.DocumentRef);
+                if (live.State != observed || live.Model is not PartDoc)
+                    return null;
+                var detail = witness.DescribeChangedPartContent(live.Model, artifactTiming, BudgetForWitness(), cancel);
+                return Observe(app, live.Model) == observed ? detail : null;
             }
         }
         if (approved.Count == 0)
@@ -70,19 +89,28 @@ internal static partial class AgentDocuments
     }
 
     internal static AgentDocumentArtifact RequireOwnedArtifact(AgentCleanupRequest request, AgentDocumentArtifact? artifact,
-        AgentDocumentState[] inventory, string? reference = null)
+        AgentDocumentState[] inventory, string? reference = null, Func<AgentDocumentState, string?>? describeChange = null)
     {
         var artifactRef = reference ?? request.ArtifactRefs.Single();
         if (artifact is null || artifact.ArtifactRef != artifactRef || artifact.ChangeId != request.PriorChangeId)
             throw new IOException($"Artifact '{artifactRef}' has stale or ambiguous ownership evidence and was retained.");
         if (!inventory.Contains(artifact.Document))
+        {
+            if (inventory.SingleOrDefault(item => item.DocumentRef == artifact.Document.DocumentRef) is
+                { Visible: true, Path.Length: 0 } observed)
+                throw new IOException(CleanupRetainedMessage(artifact, observed.Title, describeChange?.Invoke(observed) ??
+                    "Its live state changed after the originating change."));
             throw new IOException($"Artifact '{artifactRef}' was retained because its live state changed after the originating change.");
+        }
         if (artifact.Document is not { Visible: true, Path.Length: 0,
             Type: (int)swDocumentTypes_e.swDocPART or (int)swDocumentTypes_e.swDocASSEMBLY })
             throw new IOException("Cleanup can close only an unchanged, visible owned untitled part or assembly. The artifact was retained.");
         RequireUniqueCloseAlias(inventory, artifact.Document);
         return artifact;
     }
+
+    internal static string CleanupRetainedMessage(AgentDocumentArtifact artifact, string title, string reason) =>
+        $"'{title}' ({artifact.ArtifactRef}) was left open for you to save or close. {reason}";
 
     internal static void RequireUniqueCloseAlias(AgentDocumentState[] inventory, AgentDocumentState document)
     {
@@ -247,10 +275,11 @@ internal static partial class AgentDocuments
             StartStage("backup", artifact.ArtifactRef);
             RequireHold("backup.backupArtifact");
             var witness = _registry!.Artifacts[artifact.ArtifactRef];
-            var requireBudget = interruption.TrackBudget(budget?.For(artifact, witness.CaptureContentMilliseconds, isHolding, wasInputReleased));
+            var requireBudget = interruption.TrackBudget(budget?.For(artifact, witness.CaptureContentMilliseconds, isHolding, wasInputReleased), "backup");
             var assembly = artifact.Document.Type == (int)swDocumentTypes_e.swDocASSEMBLY;
             var staging = new OwnedCleanupCheckpoint(backupDirectory, artifact.ArtifactRef, assembly);
             pinnedCheckpoints.Items.Add(staging);
+            var checkedStage = "backup.captureCheckpoint";
             try
             {
                 var checkpoint = assembly
@@ -270,15 +299,17 @@ internal static partial class AgentDocuments
             }
             catch (Exception error)
             {
+                if (error is OperationCanceledException && cancel.IsCancellationRequested)
+                    interruption.RecordCheckedStage(checkedStage);
                 ReportIncomplete(new(artifact.ArtifactRef, staging.DirectoryPath,
                     "The private native copy and manifest were not verified. " + error.Message));
                 throw;
             }
 
-            bool HoldForBackup()
+            void HoldForBackup(string stage)
             {
-                RequireHold(artifactTiming?.LastStartedCallSite ?? "backup");
-                return true;
+                checkedStage = "backup." + stage;
+                RequireHold(checkedStage);
             }
         }
 
@@ -288,6 +319,7 @@ internal static partial class AgentDocuments
         try
         {
             StartStage("writeManifest");
+            RequireHold("writeManifest");
             if (VerifyCompletedCheckpoints().Length != checkpoints.Count)
                 throw new IOException("A private checkpoint could not be verified before publishing the cleanup manifest.");
             AtomicFile.Write(Path.Combine(backupRoot, "cleanup.json"), JsonSerializer.SerializeToUtf8Bytes(new

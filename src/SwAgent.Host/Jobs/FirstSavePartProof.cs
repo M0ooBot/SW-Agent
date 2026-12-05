@@ -28,7 +28,7 @@ internal sealed class FirstSavePartProof(AgentFirstSaveSetTarget target, string 
         if (hash != expected.ContentSha256)
             mismatches.Add("content mismatch: " + AgentDocuments.FirstContentDifference(approvedContent, content, includeSketchName: true));
         if (mismatches.Count != 0)
-            throw new IOException(AgentDocuments.CopyMismatchMessage(mismatches));
+            throw new IOException(AgentDocuments.LiveMismatchMessage(live.Title, mismatches));
     }
 
     internal void Retain(AgentDocumentCheckpoint checkpoint, string content, LiveStepGeometry? geometry, int bodyCount,
@@ -41,7 +41,7 @@ internal sealed class FirstSavePartProof(AgentFirstSaveSetTarget target, string 
         CheckpointRebasedCurves = rebased;
     }
 
-    internal void RefuseChangedContent(string content) => throw new IOException(AgentDocuments.CopyMismatchMessage(
+    internal void RefuseChangedContent(string content) => throw new IOException(AgentDocuments.LiveMismatchMessage(target.Document.Title,
         ["content mismatch: " + AgentDocuments.FirstContentDifference(_content!, content, includeSketchName: true)]));
 
     internal string[] LiveMismatches(ModelDoc2 model, StageTiming timing, CancellationToken cancel)

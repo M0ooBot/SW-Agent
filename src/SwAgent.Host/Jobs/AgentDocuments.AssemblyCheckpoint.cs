@@ -10,17 +10,18 @@ namespace SwAgent.Host.Jobs;
 internal static partial class AgentDocuments
 {
     private static AgentDocumentCheckpoint CaptureAssemblyCleanupCheckpoint(ISldWorks app, AgentDocumentState expected,
-        HiddenDoc<ModelDoc2> hidden, Func<bool> isHolding, OwnedArtifact witness, StageTiming? timing,
+        HiddenDoc<ModelDoc2> hidden, Action<string> requireHold, OwnedArtifact witness, StageTiming? timing,
         CleanupStageGuard? requireBudget, OwnedCleanupCheckpoint staging, CancellationToken cancel)
     {
         using var elapsed = timing?.Measure("captureCheckpoint");
+        RequireHold("captureCheckpoint");
         using var document = Resolve(app, expected.DocumentRef);
         if (document.State != expected || document.Model is not AssemblyDoc assembly || expected.Path.Length != 0 ||
             ComObjects.AsStrings(document.Model.GetConfigurationNames()) is not [var configuration] ||
             configuration != expected.Configuration)
             throw new IOException("The assembly cleanup checkpoint requires the exact owned untitled assembly with one configuration.");
 
-        var references = CleanupStageBudget.ReadContent(timing, requireBudget, "readAssemblyReferences",
+        var references = CleanupStageBudget.ReadContent(timing, Guard, "readAssemblyReferences",
             () => AgentAssemblyReferences.Read(assembly, identities: null, cancel));
         if (references.Any(item => item.Virtual || !AgentAssemblyReferences.IsSavedReference(item.Path)))
             throw new IOException("The assembly has a component reference that cannot be captured without a native save prompt.");
@@ -28,11 +29,11 @@ internal static partial class AgentDocuments
             .ToDictionary(path => path, LivePartWritePreflight.ReadFile, PathIdentity.Comparer);
         var initial = Inventory(app).ToHashSet();
         var active = ActiveReference(app);
-        var baseline = CleanupStageBudget.ReadContent(timing, requireBudget, "readBaselineContent", () => AgentAssemblyReferences.Content(document.Model, cancel));
+        var baseline = CleanupStageBudget.ReadContent(timing, Guard, "readBaselineContent", () => AgentAssemblyReferences.Content(document.Model, cancel));
         var path = staging.CopyPath;
         if (Path.Exists(path))
             throw new IOException("The private native checkpoint destination is occupied.");
-        RequireHold();
+        RequireHold("saveCopy");
         witness.WithCheckpointCopy(path, () =>
         {
             using var saveElapsed = timing?.Measure("saveCopy");
@@ -42,39 +43,46 @@ internal static partial class AgentDocuments
                 int errors = 0, warnings = 0;
                 const swSaveAsOptions_e options = swSaveAsOptions_e.swSaveAsOptions_Copy | swSaveAsOptions_e.swSaveAsOptions_Silent;
                 // The timing start can write to disk. Recheck the hold before dispatching the save.
-                if (timing is not null)
-                    RequireHold();
-                requireBudget?.Invoke("saveCopy", CleanupNativeOperation.Save);
-                if (!extension.SaveAs3(path, 0, (int)options, null, null, ref errors, ref warnings) || errors != 0 || warnings != 0)
+                Guard("saveCopy", CleanupNativeOperation.Save);
+                var saved = extension.SaveAs3(path, 0, (int)options, null, null, ref errors, ref warnings);
+                RequireHold("saveCopy");
+                if (!saved || errors != 0 || warnings != 0)
                     throw new IOException($"SolidWorks could not capture the private assembly checkpoint ({errors}/{warnings}).");
             }
             finally { ComObjects.Release(extension); }
         });
+        RequireHold("sealSavedCopy");
         var captured = staging.SealSavedCopy();
         if (captured.Length == 0)
             throw new IOException("SolidWorks produced an empty assembly checkpoint.");
-        RequireHold();
+        RequireHold("withHiddenCopy");
         using (timing?.Measure("withHiddenCopy"))
         {
             _ = hidden.With(path, copy =>
             {
-                if (CleanupStageBudget.ReadContent(timing, requireBudget, "readReopenedContent", () => AgentAssemblyReferences.Content(copy, cancel)) != baseline)
+                RequireHold("reopen");
+                var reopened = CleanupStageBudget.ReadContent(timing, Guard, "readReopenedContent",
+                    () => AgentAssemblyReferences.Content(copy, cancel));
+                RequireHold("readReopenedContent");
+                if (reopened != baseline)
                     throw new IOException("The reopened assembly copy does not match the owned document's feature, equation and occurrence evidence.");
                 return true;
             }, cancel, allowedOpenWarnings: 0, retainedDependencies: savedFiles.Keys.ToHashSet(PathIdentity.Comparer),
                 allowVisibleRetainedDependencies: true, timing: timing?.At("hiddenCopy"),
-                beforeOpen: () =>
-                {
-                    RequireHold();
-                    requireBudget?.Invoke("reopen", CleanupNativeOperation.Reopen);
-                });
+                beforeOpen: () => Guard("reopen", CleanupNativeOperation.Reopen));
         }
-        if (Observe(app, document.Model) != expected ||
-            CleanupStageBudget.ReadContent(timing, requireBudget, "readFinalLiveContent", () => AgentAssemblyReferences.Content(document.Model, cancel)) != baseline ||
-            ActiveReference(app) != active || !initial.SetEquals(Inventory(app)) ||
+        RequireHold("readFinalLiveContent");
+        if (Observe(app, document.Model) != expected)
+            throw new IOException($"The live document '{expected.Title}' changed during native assembly capture verification.");
+        var finalContent = CleanupStageBudget.ReadContent(timing, Guard, "readFinalLiveContent",
+            () => AgentAssemblyReferences.Content(document.Model, cancel));
+        RequireHold("readFinalLiveContent");
+        if (finalContent != baseline)
+            throw new IOException($"The live document '{expected.Title}' no longer matches its feature, equation and occurrence evidence.");
+        if (ActiveReference(app) != active || !initial.SetEquals(Inventory(app)) ||
             savedFiles.Any(item => LivePartWritePreflight.ReadFile(item.Key) != item.Value))
             throw new IOException("The assembly copy or the open SolidWorks session changed during checkpoint verification.");
-        RequireHold();
+        RequireHold("publishCheckpoint");
         var checkpoint = new AgentDocumentCheckpoint(staging.Id, expected, ManualRecovery, path, captured.Sha256, ContentHash(baseline), null,
         [
             "native assembly copy reopened in the same SolidWorks session",
@@ -85,11 +93,16 @@ internal static partial class AgentDocuments
         staging.Publish(checkpoint);
         return checkpoint;
 
-        void RequireHold()
+        void RequireHold(string stage)
         {
+            requireHold(stage);
             cancel.ThrowIfCancellationRequested();
-            if (!isHolding())
-                throw new IOException("SolidWorks input was released during assembly checkpoint capture.");
+        }
+
+        void Guard(string stage, CleanupNativeOperation operation)
+        {
+            RequireHold(stage);
+            requireBudget?.Invoke(stage, operation);
         }
     }
 

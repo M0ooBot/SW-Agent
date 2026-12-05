@@ -45,6 +45,17 @@ internal static class ComErrors
     /// <returns>True for RPC_E_CALL_REJECTED and RPC_E_SERVERCALL_RETRYLATER.</returns>
     public static bool IsRejected(int hr) => hr is CallRejected or ServerCallRetryLater;
 
+    /// <summary>Recognizes a busy COM server even when a caller annotated the failed native operation.</summary>
+    internal static int? RejectedHResult(Exception exception)
+    {
+        for (var current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is COMException com && IsRejected(com.HResult))
+                return com.HResult;
+        }
+        return null;
+    }
+
     /// <summary>
     /// Whether an exception means SolidWorks is gone: a <see cref="COMException"/> with a disconnect
     /// HRESULT. A released wrapper (<see cref="InvalidComObjectException"/>) is a bug in the worker,

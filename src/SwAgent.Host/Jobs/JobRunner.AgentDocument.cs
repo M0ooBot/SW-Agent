@@ -91,7 +91,7 @@ internal sealed partial class JobRunner
                                         services.DataRoot, () => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested, boundary,
                                         CreateAgentCheckpointReader(process, findings.Add), cancel,
                                         finding => RecordCleanupFinding(findings, finding, journal), timing, budget, journal,
-                                        () => services.ReleaseInput.IsCancellationRequested || hold.Reason is "release-input" or "esc-esc", stages);
+                                        () => services.ReleaseInput.IsCancellationRequested || hold.WasReleasedByUser, stages);
                             }, services.ReleaseInput, cancel, services.BridgeClock);
                     }
                     catch (OperationCanceledException) when (!cleanupEntered && cancel.IsCancellationRequested &&
@@ -137,7 +137,9 @@ internal sealed partial class JobRunner
             var checkpoint = LiveStepInputHold.Run(app, instance.Pid, document.State.Title, run,
                 TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs) - total.Elapsed, services.Send, findings.Add,
                 hold => AgentDocuments.CaptureCheckpoint(app, document.State, Path.Combine(services.DataRoot.BackupsDir, "checkpoints"),
-                    CreateAgentCheckpointReader(instance), () => hold.IsHolding, null, cancel), services.ReleaseInput, cancel);
+                    CreateAgentCheckpointReader(instance), _ => CleanupStageBudget.RequireAvailable(null,
+                        () => hold.IsHolding, () => services.ReleaseInput.IsCancellationRequested || hold.WasReleasedByUser, cancel),
+                    null, cancel), services.ReleaseInput, cancel);
             return new Outcome(JsonSerializer.SerializeToNode(checkpoint, JsonSerializerOptions.Web), null, total.ElapsedMilliseconds, 0, null);
         }
         catch (Exception error)
