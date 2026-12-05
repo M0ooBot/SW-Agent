@@ -19,7 +19,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
     CallerContext caller, HiddenDoc<ModelDoc2> hidden, WorkerJournal journal, FrameInputHold hold,
     Action<ChangeBoundary> boundary, Func<IKitRuntime, ModelDoc2?, ScriptParams, JsonNode?> execute,
     Action<JobFinding> report, CancellationToken cancel, Action<string>? checkpointPhase = null,
-    CleanupTimingJournal? captureJournal = null)
+    CleanupTimingJournal? captureJournal = null, OwnedStageGuard? ownedStages = null)
 {
     private readonly ISldWorks _app = (ISldWorks)instance.App;
     private readonly AgentWritePlan _plan = request.Plan;
@@ -40,6 +40,10 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
         using var work = ClosedStepAct.NewBackupDirectory(data, request.ChangeId);
         if (_plan.Route == AgentWritePlan.LiveAssemblyEdit)
             return Complete(work, EditAssembly(work));
+#if DEBUG
+        if (_plan.Route == AgentWritePlan.CreatePart && AgentAcceptanceFixture.R3HeavyLease(_plan.Request) is { } heavyLease)
+            return Complete(work, CreateR3HeavyCleanupFixture(work, heavyLease));
+#endif
         using var live = _plan.Document is null ? null :
             AgentDocuments.Resolve(_app, _plan.Document["documentRef"]!.GetValue<string>());
         using var ui = new UiDocumentScope();
@@ -350,9 +354,8 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
                     var callSite = FormattableString.Invariant($"{reference}.capture[{ownershipCaptures}].{entry.CallSite}");
                     captureJournal.Record(callSite, entry.Milliseconds);
                 }
-                if (AgentDocuments.CapturedArtifact(reference) is { } artifact &&
-                    AgentDocuments.ArtifactCaptureMilliseconds(reference) is { } milliseconds)
-                    captureJournal.RecordOwnedCapture(artifact, milliseconds);
+                if (AgentDocuments.CapturedArtifact(reference) is { } artifact)
+                    captureJournal.RecordOwnedCapture(artifact, AgentDocuments.ArtifactCaptureMilliseconds(reference));
             }
         }
 

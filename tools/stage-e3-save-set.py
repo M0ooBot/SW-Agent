@@ -4,6 +4,7 @@ Run in WSL after mirroring and building the reviewed integrated commit. This
 program reads Git and files, and never launches CAD or a bridge.
 """
 from argparse import ArgumentParser
+from copy import deepcopy
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -19,7 +20,7 @@ STYLE_CASE = "edit_with_style_spline_component"
 SOURCE_FILES = (
     RUNNER, STYLE_RUNNER, "approve-dev-write.ps1", "e2-dev-write-approval.py", "e2-holdoff-probe.py",
     "e3-live-service-proof.py", "e3-service-grants.py", "invoke-dev-owned-stop.ps1",
-    "save-set-process-proof.ps1",
+    "save-set-process-proof.ps1", "e3-verify-owned-stages.py", "e3-r3-heavy-cleanup.py",
 )
 
 
@@ -91,7 +92,8 @@ def use_visible_control_start(launcher):
     return launcher
 
 
-def stage(candidate, archive, commit):
+def stage(candidate, archive, commit, save_stage_multiple=16):
+    require(type(save_stage_multiple) is int and save_stage_multiple > 0, "Use the positive built save-set multiplier.")
     require(re.fullmatch("[0-9a-f]{40}", commit), "Use the full Git ID of the reviewed integrated commit.")
     build = Path("/mnt/c/SwAgentBuild").resolve(strict=True)
     candidate = candidate.resolve(strict=True)
@@ -103,6 +105,9 @@ def stage(candidate, archive, commit):
     sources = ["tools/" + leaf for leaf in SOURCE_FILES] + [
         "src/SwAgent.Host/Jobs/AgentAcceptanceFixture.cs",
         "src/SwAgent.Host/Jobs/AgentAcceptanceFixture.U2StyleAssembly.cs",
+        "src/SwAgent.Host/Jobs/AgentAcceptanceFixture.R3HeavyTemplates.cs",
+        "src/SwAgent.Host/Jobs/AgentWriteAct.R3HeavyCleanupFixture.cs",
+        "src/SwAgent.Bridge/Jobs/WriteAdmission.Agent.cs",
     ]
     for relative in sources:
         expected = run(["git", "-C", str(repo), "show", f"{commit}:{relative}"],
@@ -144,8 +149,10 @@ $Seed=$null""")
     'src\SwAgent.Host\Jobs\AgentFirstSaveSet.cs','src\SwAgent.Host\Jobs\FirstSavePartProof.cs',""")
     launcher = replace_once(launcher, "[ordered]@{base='901e7ad';fixtures=$sourceHashes}",
                             "[ordered]@{commit=$binding.commit;tools=$binding.files;fixtures=$sourceHashes}")
-    launcher = replace_once(launcher, "normalCompute=$true;revision=$Revision;build=$source}",
-                            "normalCompute=$true;revision=$Revision;build=$source;candidateRoot=$CandidateRoot}")
+    launcher = replace_once(launcher,
+        "normalCompute=$true;normalShowRequested=$visibleControlStart;revision=$Revision;build=$source}",
+        "normalCompute=(!$Suite.StartsWith('calibrate_'));measureOwnedStages=$Suite.StartsWith('calibrate_');" +
+        "normalShowRequested=$visibleControlStart;revision=$Revision;build=$source;candidateRoot=$CandidateRoot}")
     launcher = replace_once(launcher, '$root=$PSScriptRoot', """$root=$PSScriptRoot
 $plan=Get-Content -Raw -LiteralPath (Join-Path $root "proofs-plan-$Suite.json") | ConvertFrom-Json
 $controllerLimit=[int]( @($plan)[0].timeoutSeconds ) + 180""")
@@ -201,7 +208,15 @@ HELPER = run_path(str(TOOLS / "e2-holdoff-probe.py"))""", "")
     controller = controller.replace("HELPER[", "helper[").replace("driver = TOOLS /", "driver = tools /")
     controller = replace_once(controller, '    guard.pop("SWAGENT_MEASURE_GEAR_CLEANUP", None)', """
     guard.pop("SWAGENT_MEASURE_GEAR_CLEANUP", None)
+    measurement = manifest["suite"].startswith("calibrate_")
+    require(manifest["measureOwnedStages"] is measurement and manifest["normalCompute"] is not measurement,
+            "The launcher did not bind the owned stage measurement setting.")
+    if measurement:
+        guard["SWAGENT_MEASURE_GEAR_CLEANUP"] = "1"
     guard.pop("SW_AGENT_TEST_SAVE_SET_CONTROL", None)
+    guard.pop("SW_AGENT_TEST_R3_HEAVY", None)
+    if manifest["suite"] in {"calibrate_cleanup_many_heavy", "cleanup_many_heavy"}:
+        guard["SW_AGENT_TEST_R3_HEAVY"] = f"{manifest['cadPid']}@{manifest['cadTicks']}"
     stop_mode = {"set_release_input": "pause-release", "set_worker_killed": "pause-force"}.get(manifest["suite"])
     if stop_mode:
         guard["SW_AGENT_TEST_SAVE_SET_CONTROL"] = stop_mode""".lstrip("\n"))
@@ -249,9 +264,12 @@ HELPER = run_path(str(TOOLS / "e2-holdoff-probe.py"))""", "")
     for mode in modes:
         if mode == STYLE_CASE:
             continue
-        plan[0]["arguments"][-2] = mode
-        plan[0]["timeoutSeconds"] = runner["staged_timeout_seconds"](mode)
-        (archive / f"proofs-plan-{mode}.json").write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
+        case_plan = deepcopy(plan)
+        case_plan[0]["arguments"][-2] = mode
+        case_plan[0]["timeoutSeconds"] = runner["staged_timeout_seconds"](mode)
+        if mode in (*runner["R3_SAVE_CASES"], "set_bevel_pair"):
+            case_plan[0]["arguments"].extend(("--save-stage-multiple", str(save_stage_multiple)))
+        (archive / f"proofs-plan-{mode}.json").write_text(json.dumps(case_plan, indent=2) + "\n", encoding="utf-8")
     style_plan = json.loads(read(BASELINE / "proofs-plan-prepared.json"))
     require(len(style_plan) == 1 and style_plan[0]["file"] == STYLE_RUNNER and
             style_plan[0]["arguments"][-2:] == ["--phase", "both"],
@@ -267,5 +285,6 @@ if __name__ == "__main__":
     parser.add_argument("--candidate", type=Path, required=True, help="Built Windows mirror under /mnt/c/SwAgentBuild")
     parser.add_argument("--archive", type=Path, required=True, help="New direct child of /mnt/c/SwAgentBuild")
     parser.add_argument("--commit", required=True, help="The exact integrated Git commit as a full 40-hex ID")
+    parser.add_argument("--save-stage-multiple", type=int, default=16)
     args = parser.parse_args()
-    stage(args.candidate, args.archive, args.commit)
+    stage(args.candidate, args.archive, args.commit, args.save_stage_multiple)

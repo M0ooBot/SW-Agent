@@ -75,6 +75,7 @@ internal sealed class JobScheduler : IDisposable
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _port.AvailabilityChanged += Pump;
         _port.PhaseReceived += OnPhase;
+        _port.StageReceived += OnOwnedStage;
         _port.RunStarted += OnRunStarted;
         _port.ResultReceived += OnResult;
         _port.WorkerEnded += OnWorkerEnded;
@@ -297,6 +298,7 @@ internal sealed class JobScheduler : IDisposable
         _deadlineTimer.Dispose();
         _port.AvailabilityChanged -= Pump;
         _port.PhaseReceived -= OnPhase;
+        _port.StageReceived -= OnOwnedStage;
         _port.RunStarted -= OnRunStarted;
         _port.ResultReceived -= OnResult;
         _port.WorkerEnded -= OnWorkerEnded;
@@ -473,6 +475,25 @@ internal sealed class JobScheduler : IDisposable
             RaiseChanged();
         else
             _log.Event("job.strayPhase", $"{message.JobId} {message.Phase}: not the running job");
+    }
+
+    private void OnOwnedStage(StageMessage message)
+    {
+        JobClockMessage? clock = null;
+        lock (_gate)
+        {
+            var now = _time.GetUtcNow();
+            if (!_disposed && _running is { } job && job.Id == message.JobId && job.TryEnterOwnedStage(message, now))
+                clock = job.ClockSnapshot(now);
+        }
+
+        if (clock is not null)
+        {
+            _port.UpdateJobClock(clock);
+            RaiseChanged();
+        }
+        else
+            _log.Event("job.stageRefused", $"{message.JobId} {message.Stage} #{message.Seq}: stage start refused");
     }
 
     private void OnRunStarted(RunStartedMessage message)

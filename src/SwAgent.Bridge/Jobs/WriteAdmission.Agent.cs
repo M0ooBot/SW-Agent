@@ -182,14 +182,14 @@ internal sealed partial class WriteAdmission
         }
     }
 
-    internal static JobDeadlines WritePreflightDeadlines(bool pairedOrCapture, int? ownedBudget)
+    internal static JobDeadlines WritePreflightDeadlines(bool pairedOrCapture, long? ownedBudget)
     {
         var computeMs = ownedBudget ?? (pairedOrCapture ? 60_000 : ToolDispatcher.ReadToolDeadlines.ComputeMs);
         return ToolDispatcher.ReadToolDeadlines with { ComputeMs = computeMs, FollowBridgeClock = ownedBudget is not null };
     }
 
     internal static JobDeadlines WriteActDeadlines(AgentCleanupPlan? cleanup, bool capture, bool serviceOpenStepSp11,
-        int? timeoutMinutes, int? ownedBudget)
+        int? timeoutMinutes, long? ownedBudget)
     {
         // Study capture retains its 120 s. Live assembly edit cleanup has no Track capture
         // and retains its 60 s deadline (measured 24 s before deletion was permitted).
@@ -230,6 +230,12 @@ internal sealed partial class WriteAdmission
 #if DEBUG
         if (plan.AdditionalArtifacts is null && plan.RetainedArtifacts is null)
             review = review with { TestCreatedDocument = new(document.Type == 2 ? "assembly" : "part", request.PriorChangeId, plan.Artifact.ArtifactRef) };
+        else if (plan is { AdditionalArtifacts.Length: 3, RetainedArtifacts: null } &&
+            plan.OrderedArtifacts().All(item => item.Document.Type == 1) &&
+            Endpoints.TryParseInstance(Environment.GetEnvironmentVariable("SW_AGENT_TEST_R3_HEAVY") ?? "", out var fixture) &&
+            fixture.Pid == running.Instance.Pid && fixture.Start == running.Instance.Start)
+            review = review with { TestCreatedDocument = new("part", request.PriorChangeId,
+                string.Join(',', plan.OrderedArtifacts().Select(item => item.ArtifactRef))) };
 #endif
         running.CleanupPlan = plan;
         return new(AgentDocumentTools.CleanupAct, act.ToPayload(), nonce, act.PlanHash, review);

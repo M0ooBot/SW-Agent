@@ -469,9 +469,20 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
         return record with { QueueJobs = [.. jobs.Values] };
     }
 
-    internal JsonObject? ReadOwnedCaptures(JobId act) =>
-        resultsDirectory is null ? null :
-            CleanupTimingJournal.Read(resultsDirectory, act, out _)?["ownedCaptures"] as JsonObject;
+    internal JsonObject? ReadOwnedCaptures(JobId act)
+    {
+        if (resultsDirectory is null ||
+            CleanupTimingJournal.Read(resultsDirectory, act, out _) is not { } timing ||
+            timing["ownedCaptures"] is not JsonObject captures)
+            return null;
+
+        // A truncated journal can retain an older measurement and omit its refresh.
+        if (timing["complete"]?.GetValue<bool>() != true)
+            foreach (var (_, row) in captures)
+                if (row is JsonObject capture)
+                    capture["milliseconds"] = null;
+        return captures;
+    }
 
     internal OwnedDocumentInventory? ReadOwnershipInventory(JobId job) =>
         resultsDirectory is null ? null : CleanupTimingJournal.ReadOwnershipInventory(resultsDirectory, job);
@@ -497,6 +508,8 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
                 !JobId.TryParse(job.JobId, out var id) ||
                 CleanupTimingJournal.Read(resultsDirectory, id, out var observedClosed) is not { } timing)
                 continue;
+            if (job.HangGuard is { } stage)
+                timing["activeGuardStage"] = stage.ToJson();
             timings[job.ChangeStage] = timing;
             if (job.ChangeStage == "act")
             {

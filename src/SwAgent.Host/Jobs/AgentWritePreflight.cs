@@ -18,7 +18,7 @@ internal static class AgentWritePreflight
 
     internal static AgentWritePlan Inspect(AgentWriteRequest request, AttachedInstance instance, DataRoot data,
         CancellationToken cancel, string? saveSetChangeId = null, AgentFirstSaveSetScope? recheckSet = null,
-        Action<AgentFirstSaveSetTarget?>? observingSetMember = null, StageTiming? saveSetTiming = null)
+        Action<AgentFirstSaveSetTarget?>? observingSetMember = null, StageTiming? saveSetTiming = null, OwnedStageGuard? saveSetStages = null)
     {
         var app = (ISldWorks)instance.App;
         if (request.Instance != new InstanceRef(instance.Pid, instance.Started))
@@ -44,6 +44,19 @@ internal static class AgentWritePreflight
                 throw Block(route, "The isolated creation route requires a new part, no prior targets, and no file effects.");
             RequireRevision(route);
             RequireManualRecovery(route);
+#if DEBUG
+            if (AgentAcceptanceFixture.R3HeavyLease(request) is { } heavyLease)
+            {
+                var group = AgentAcceptanceFixture.InspectR3TemplateGroup(data, instance, heavyLease);
+                if (AgentDocuments.Inventory(app).Length != 0 || app.GetDocumentCount() != 0)
+                    throw Block(route, "The private heavy cleanup fixture requires an empty pinned CAD cohort.");
+                using var directory = AgentAcceptanceFixture.PinR3Templates(group);
+                foreach (var staged in group.Templates)
+                    AgentAcceptanceFixture.RequireR3Template(directory, staged);
+                evidence["r3HeavyTemplates"] = JsonSerializer.SerializeToNode(group.Templates, Wire);
+                return new(request, route, revision, false, "retain-artifacts", null, null, null, evidence);
+            }
+#endif
             var template = Template(app);
             evidence["template"] = template;
             evidence["templateState"] = JsonSerializer.SerializeToNode(LivePartWritePreflight.ReadFile(template), Wire);
@@ -54,7 +67,7 @@ internal static class AgentWritePreflight
         {
             RequireRevision(AgentWritePlan.FirstSaveSet);
             RequireManualRecovery(AgentWritePlan.FirstSaveSet);
-            return AgentFirstSaveSet.Inspect(request, instance, data, revision, saveSetChangeId, recheckSet, observingSetMember, saveSetTiming, cancel);
+            return AgentFirstSaveSet.Inspect(request, instance, data, revision, saveSetChangeId, recheckSet, observingSetMember, saveSetTiming, cancel, saveSetStages);
         }
 
         if (request.Targets is not [var target, ..])

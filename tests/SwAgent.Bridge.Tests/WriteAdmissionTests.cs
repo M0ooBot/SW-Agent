@@ -1252,7 +1252,7 @@ public sealed class WriteAdmissionTests
             new(refs[0], prior, new("document", "", "Fixture", null, true, 1, 1, true)));
         var assemblyEdit = owned with { AssemblyEditEvidence = new JsonObject() };
 
-        var ownedBudget = WriteAdmission.OwnedDocumentBudget([4_000d, 6_000d], measure);
+        var ownedBudget = OwnedStagePlan.Price([4_000d, 6_000d], measure, saveSet: false);
         Assert.Equal(expectedOwnedBudget, ownedBudget);
         Assert.Equal(new JobDeadlines(ownedBudget, 600_000) { FollowBridgeClock = true },
             WriteAdmission.WritePreflightDeadlines(false, ownedBudget));
@@ -1275,28 +1275,65 @@ public sealed class WriteAdmissionTests
     }
 
     [Fact]
-    public void Owned_budget_rounds_up_saturates_and_tolerates_legacy_capture_gaps()
+    public void Owned_stage_allowances_round_up_saturate_and_use_the_ceiling_for_unmeasured_members()
     {
-        Assert.Equal(30_000, WriteAdmission.OwnedDocumentBudget([0d], false));
-        Assert.Equal(30_017, WriteAdmission.OwnedDocumentBudget([1.05], false));
-        Assert.Equal(600_000, WriteAdmission.OwnedDocumentBudget([double.MaxValue, double.MaxValue], false));
-        Assert.Equal(120_000, WriteAdmission.OwnedDocumentBudget([null], false));
-        Assert.Equal(190_000, WriteAdmission.OwnedDocumentBudget([10_000d, null], false));
-        Assert.Equal(600_000, WriteAdmission.OwnedDocumentBudget([10_000d, null], false, firstSaveSet: true));
+        Assert.Equal(30_000, OwnedStagePlan.Price([0d], false, false));
+        Assert.Equal(30_017, OwnedStagePlan.Price([1.05], false, false));
+        Assert.Equal(600_000, OwnedStagePlan.Price([double.MaxValue, double.MaxValue], false, false));
+        Assert.Equal(600_000, OwnedStagePlan.Price([null], false, false));
+        Assert.Equal(600_000, OwnedStagePlan.Price([10_000d, null], false, false));
+        Assert.Equal(600_000, OwnedStagePlan.Price([10_000d, null], false, true));
     }
 
     [Fact]
-    public void First_save_set_preflight_prices_exact_refs_and_tolerates_stale_title_aliases()
+    public void First_save_set_preflight_prices_exact_refs_and_uses_the_ceiling_for_title_aliases()
     {
-        var costs = new Dictionary<string, double>
+        var costs = new Dictionary<string, double?>
         {
             ["document:first"] = 3_000,
             ["document:second"] = 4_000,
             ["doc:Former Title"] = 100,
+            ["document:unmeasured"] = null,
+            ["document:zero"] = 0,
         };
-        Assert.Equal(142_000, WriteAdmission.FirstSaveSetPreflightBudget(["document:first", "document:second"], costs, false));
-        Assert.Equal(600_000, WriteAdmission.FirstSaveSetPreflightBudget(["document:first", "doc:Former Title"], costs, false));
-        Assert.Equal(600_000, WriteAdmission.FirstSaveSetPreflightBudget(["doc:New Title"], costs, false));
+        var exact = WriteAdmission.FirstSaveSetPreflightStages(["document:first", "document:second"], costs, false);
+        var alias = WriteAdmission.FirstSaveSetPreflightStages(["document:first", "doc:Former Title"], costs, false);
+
+        Assert.Equal(OwnedStagePlan.Price([3_000d, 4_000d], false, true), exact.InitialAllowanceMs);
+        Assert.Equal(600_000, WriteAdmission.FirstSaveSetPreflightStages(["document:unmeasured"], costs, false).InitialAllowanceMs);
+        Assert.Equal(30_000, WriteAdmission.FirstSaveSetPreflightStages(["document:zero"], costs, false).InitialAllowanceMs);
+        Assert.Equal(600_000, alias.InitialAllowanceMs);
+        Assert.Contains(alias.Stages, stage => stage is { MemberRef: "target:2", Stage: "inspectMember", AllowanceMs: 600_000 });
+        Assert.Contains(alias.Stages, stage => stage.MemberRef == "target:1" && stage.Stage == "inspectMember" &&
+            stage.AllowanceMs == OwnedStagePlan.Price([3_000d], false, true));
+    }
+
+    [Fact]
+    public void Stage_plans_cover_full_cleanup_and_large_save_sets_without_overflow()
+    {
+        var artifacts = Enumerable.Range(0, 32).Select(_ => "artifact:" + Guid.NewGuid().ToString("N")).ToArray();
+        var cleanup = WriteAdmission.CleanupStagePlan(artifacts.Select(reference => new WriteAdmission.OwnedStageMember(reference, null)).ToArray(),
+            measure: false, approved: artifacts);
+        Assert.Equal(32, cleanup.Stages.Count(stage => stage.Stage == "backup"));
+        Assert.Equal(32, cleanup.Stages.Count(stage => stage.Stage == "close"));
+        Assert.Equal(32, cleanup.Stages.Count(stage => stage.Stage == "recheckMember"));
+        Assert.All(cleanup.Stages, stage => Assert.Equal(600_000, stage.AllowanceMs));
+
+        var documents = Enumerable.Range(0, 400)
+            .Select(_ => new WriteAdmission.OwnedStageMember("document:" + Guid.NewGuid().ToString("N"), null)).ToArray();
+        var save = WriteAdmission.SaveSetStagePlan(documents, measure: false, act: true);
+        Assert.Equal(documents.Length, save.Stages.Count(stage => stage.Stage == "save"));
+        Assert.Equal(documents.Length, save.Stages.Single(stage => stage.Stage == "snippetAfterMember").Starts);
+        Assert.True(save.ComputeMs > int.MaxValue);
+
+        var payload = JsonSerializer.SerializeToElement(new { });
+        foreach (var plan in new[] { cleanup, save })
+        {
+            var frame = new RunMessage(JobId.New(), JobKind.Tool, payload, SwAgent.Core.Paths.CallerInfo.Windows,
+                new(plan.ComputeMs, 600_000) { FollowBridgeClock = true }, AgentWriteActRequest.Tool)
+            { OwnedStagePlan = plan };
+            frame.Validate();
+        }
     }
 
     [Fact]
@@ -1333,11 +1370,14 @@ public sealed class WriteAdmissionTests
 
         var saved = await Submit(owner, "sw_run_snippet", save);
         Assert.Equal("verify_incomplete", Code(saved));
-        Assert.Equal(174_000, ComputeMs(saved, "preflight"));
-        Assert.Equal(174_000, ComputeMs(saved, "act"));
         var timing = saved["artifactCaptureTimings"]!;
-        Assert.Equal(174_000, timing["preflight"]!["computeDeadlineMs"]!.GetValue<int>());
-        Assert.Equal(174_000, timing["act"]!["computeDeadlineMs"]!.GetValue<int>());
+        Assert.Equal(OwnedStagePlan.Price([4_000d, 5_000d], false, true), Allowance(saved, "preflight", "setup"));
+        Assert.Equal(OwnedStagePlan.Price([4_000d, 5_000d], false, true), Allowance(saved, "act", "setup"));
+        Assert.Equal(OwnedStagePlan.Price([4_000d], false, true), Allowance(saved, "preflight", "inspectMember", "target:1"));
+        Assert.Equal(OwnedStagePlan.Price([5_000d], false, true), Allowance(saved, "act", "save", second.Document.DocumentRef));
+        Assert.Null(timing["preflight"]!["computeDeadlineMs"]);
+        Assert.Null(timing["act"]!["computeDeadlineMs"]);
+        Assert.True(timing["act"]!["computeAllowanceTotalMs"]!.GetValue<long>() > 600_000);
         Assert.Contains(timing["preflight"]!["entries"]!.AsArray(),
             item => item!["callSite"]!.GetValue<string>() == first.Document.DocumentRef + ".readContent");
         Assert.Contains(timing["act"]!["entries"]!.AsArray(),
@@ -1348,32 +1388,78 @@ public sealed class WriteAdmissionTests
         // Cleanup permits another session to ask for approval and still uses the exact originating cost.
         var closed = await Submit(other, "sw_cleanup_change", cleanup);
         Assert.Equal("verify_incomplete", Code(closed));
-        Assert.Equal(94_000, ComputeMs(closed, "preflight"));
-        Assert.Equal(94_000, ComputeMs(closed, "act"));
+        Assert.Equal(94_000, Allowance(closed, "preflight", "inspectMember", first.ArtifactRef));
+        Assert.Equal(94_000, Allowance(closed, "act", "backup", first.ArtifactRef));
 
         // This caller cannot borrow the original session's first-save budget or approval.
         var foreign = await Submit(other, "sw_run_snippet", save);
-        Assert.Equal(600_000, ComputeMs(foreign, "preflight"));
+        Assert.Equal(600_000, Allowance(foreign, "preflight", "setup"));
         Assert.False(foreign["actDispatched"]!.GetValue<bool>());
+
+        var unmeasured = await Create(owner, captureRefresh: "unmeasured");
+        var unknownCleanup = await Submit(owner, "sw_cleanup_change",
+            new { changeId = unmeasured.ChangeId, artifactRefs = new[] { unmeasured.ArtifactRef } });
+        Assert.True(unknownCleanup["actDispatched"]!.GetValue<bool>());
+        Assert.Equal(600_000, Allowance(unknownCleanup, "preflight", "inspectMember", unmeasured.ArtifactRef));
+        Assert.Equal(600_000, Allowance(unknownCleanup, "act", "backup", unmeasured.ArtifactRef));
+
+        var truncated = await Create(owner, captureRefresh: "truncated");
+        var truncatedCleanup = await Submit(owner, "sw_cleanup_change",
+            new { changeId = truncated.ChangeId, artifactRefs = new[] { truncated.ArtifactRef } });
+        Assert.True(truncatedCleanup["actDispatched"]!.GetValue<bool>());
+        Assert.Equal(600_000, Allowance(truncatedCleanup, "preflight", "inspectMember", truncated.ArtifactRef));
+        Assert.Equal(600_000, Allowance(truncatedCleanup, "act", "backup", truncated.ArtifactRef));
+
+        var zero = await Create(owner, captureRefresh: "zero");
+        var zeroCleanup = await Submit(owner, "sw_cleanup_change",
+            new { changeId = zero.ChangeId, artifactRefs = new[] { zero.ArtifactRef } });
+        Assert.True(zeroCleanup["actDispatched"]!.GetValue<bool>());
+        Assert.Equal(30_000, Allowance(zeroCleanup, "preflight", "inspectMember", zero.ArtifactRef));
+        Assert.Equal(30_000, Allowance(zeroCleanup, "act", "backup", zero.ArtifactRef));
 
         var generation = bridge.Host.Supervisor.Snapshot().WorkerGeneration;
         var third = await Create(owner);
+        var closedBeforeWorkerLoss = await Create(owner);
         var interrupted = await Submit(owner, "sw_run_snippet", new
         {
             save.code, save.purpose, save.effects, save.outputFolder, save.timeoutMinutes, save.writeContract, save.recoveryPolicy,
             targets = new[] { first.Document.DocumentRef, second.Document.DocumentRef, third.Document.DocumentRef },
-            @params = new { fileNames = save.@params.fileNames.Append("Third.sldprt").ToArray(), simulateWorkerExit = true },
+            @params = new { fileNames = save.@params.fileNames.Append("Third.sldprt").ToArray(), simulateWorkerExit = true,
+                simulateClosedArtifactRef = closedBeforeWorkerLoss.ArtifactRef },
         });
         Assert.Equal("query_failed", Code(interrupted));
         Assert.Equal("partial", interrupted["outcome"]!.GetValue<string>());
         Assert.True(interrupted["workerTerminated"]!.GetValue<bool>());
         Assert.Null(interrupted["inputHeldAtKill"]);
         Assert.Equal("saveAs", interrupted["stoppedAt"]!["stage"]!.GetValue<string>());
+        var actTiming = interrupted["artifactCaptureTimings"]!["act"]!;
+        Assert.Empty(actTiming["entries"]!.AsArray());
+        Assert.True(actTiming["ownershipProofReadable"]!.GetValue<bool>());
+        Assert.Contains(actTiming["savedOwnedDocuments"]!.AsArray(),
+            row => row!.GetValue<string>() == first.Document.DocumentRef);
+        Assert.Contains(actTiming["mutatingOwnedDocuments"]!.AsArray(),
+            row => row!.GetValue<string>() == second.Document.DocumentRef);
+        var killedStage = actTiming["activeGuardStage"]!;
+        Assert.Equal("save", killedStage["stage"]!.GetValue<string>());
+        Assert.Equal(second.Document.DocumentRef, killedStage["memberRef"]!.GetValue<string>());
+        Assert.Equal(OwnedStagePlan.Price([5_000d], false, true), killedStage["allowanceMs"]!.GetValue<int>());
+        Assert.Equal(3L, killedStage["sequence"]!.GetValue<long>());
+        var attemptedStage = actTiming["guardStages"]!.AsArray().Last()!;
+        Assert.Equal("unexpected", attemptedStage["stage"]!.GetValue<string>());
+        Assert.Null(attemptedStage["allowanceMs"]);
+        var queueJob = Assert.Single(interrupted["queueReceipt"]!["jobs"]!.AsArray(),
+            item => item!["changeStage"]!.GetValue<string>() == "act")!;
+        Assert.True(JsonNode.DeepEquals(killedStage, queueJob["hangGuard"]));
+        Assert.True(JobId.TryParse(queueJob["jobId"]!.GetValue<string>(), out var interruptedJobId));
+        var rawProof = CleanupTimingJournal.Read(bridge.DataRoot.ResultsDir, interruptedJobId, out var verifiedClosed)!;
+        Assert.Equal(closedBeforeWorkerLoss.ArtifactRef, Assert.Single(verifiedClosed));
+        Assert.Equal(second.ArtifactRef, Assert.Single(rawProof["cleanupInterruptedArtifacts"]!.AsArray())!["artifactRef"]!.GetValue<string>());
         var fileRows = interrupted["files"]!.AsArray();
         Assert.Equal(["saved", "unverified", "not-saved"], fileRows.Select(row => row!["status"]!.GetValue<string>()));
         Assert.True(fileRows[0]!["verified"]!.GetValue<bool>());
         var lost = interrupted["ownedArtifactReconciliation"]!["ownershipProofLost"]!.AsArray();
         Assert.DoesNotContain(lost, row => row!["artifactRef"]!.GetValue<string>() == first.ArtifactRef);
+        Assert.DoesNotContain(lost, row => row!["artifactRef"]!.GetValue<string>() == closedBeforeWorkerLoss.ArtifactRef);
         var attempted = Assert.Single(lost, row => row!["artifactRef"]!.GetValue<string>() == second.ArtifactRef)!;
         Assert.Equal("mutation-unconfirmed", attempted["agentDisposition"]!.GetValue<string>());
         var untouched = Assert.Single(lost, row => row!["artifactRef"]!.GetValue<string>() == third.ArtifactRef)!;
@@ -1385,27 +1471,32 @@ public sealed class WriteAdmissionTests
 
         var staleCleanup = await Submit(owner, "sw_cleanup_change", cleanup);
         Assert.Equal("preflight_failed", Code(staleCleanup));
-        Assert.Equal(120_000, ComputeMs(staleCleanup, "preflight"));
+        Assert.Equal(600_000, Allowance(staleCleanup, "preflight", "inspectMember", first.ArtifactRef));
         Assert.False(staleCleanup["actDispatched"]!.GetValue<bool>());
         var staleSave = await Submit(owner, "sw_run_snippet", save);
         Assert.Equal("preflight_failed", Code(staleSave));
-        Assert.Equal(600_000, ComputeMs(staleSave, "preflight"));
+        Assert.Equal(600_000, Allowance(staleSave, "preflight", "setup"));
         Assert.False(staleSave["actDispatched"]!.GetValue<bool>());
 
-        async Task<AgentDocumentArtifact> Create(BridgeUnderTest.Client client)
+        async Task<AgentDocumentArtifact> Create(BridgeUnderTest.Client client, string? captureRefresh = null)
         {
-            var created = await Submit(client, "sw_run_snippet", AgentCreate("ctx.SetResult(1);"));
+            var request = JsonSerializer.SerializeToNode(AgentCreate("ctx.SetResult(1);"))!.AsObject();
+            if (captureRefresh is not null)
+                request["params"] = new JsonObject { ["simulateCaptureRefresh"] = captureRefresh };
+            var created = await Submit(client, "sw_run_snippet", request);
             Assert.Equal("success", created["outcome"]!.GetValue<string>());
             return Assert.Single(created["artifacts"]!.AsArray())!.Deserialize<AgentDocumentArtifact>(JsonSerializerOptions.Web)!;
         }
 
-        int ComputeMs(JsonObject report, string stage)
+        int Allowance(JsonObject report, string changeStage, string stage, string? member = null)
         {
             var job = Assert.Single(report["queueReceipt"]!["jobs"]!.AsArray(),
-                job => job!["changeStage"]!.GetValue<string>() == stage);
+                job => job!["changeStage"]!.GetValue<string>() == changeStage);
             Assert.True(JobId.TryParse(job!["jobId"]!.GetValue<string>(), out var id));
-            return CleanupTimingJournal.Read(bridge.DataRoot.ResultsDir, id, out _)!
-                ["computeDeadlineMs"]!.GetValue<int>();
+            var timing = CleanupTimingJournal.Read(bridge.DataRoot.ResultsDir, id, out _)!;
+            return Assert.Single(timing["guardStages"]!.AsArray(), row =>
+                row!["stage"]!.GetValue<string>() == stage && row["memberRef"]?.GetValue<string>() == member)!
+                ["allowanceMs"]!.GetValue<int>();
         }
 
         static async Task<JsonObject> Submit(BridgeUnderTest.Client client, string tool, object request)
@@ -1416,7 +1507,7 @@ public sealed class WriteAdmissionTests
     }
 
     [Theory]
-    [InlineData("cleanup-wrong", "owned-untitled-part-close", 120_000)]
+    [InlineData("cleanup-wrong", "owned-untitled-part-close", 600_000)]
     [InlineData("assembly-cleanup-wrong", "live-assembly-edit-cleanup", 60_000)]
     public async Task Cleanup_dispatches_with_its_route_budget_and_rejects_incomplete_evidence(
         string mode, string route, int computeMs)

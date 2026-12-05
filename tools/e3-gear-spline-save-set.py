@@ -26,9 +26,13 @@ FIRST_SAVE = "first-native-save-set"
 SPLINE_REFUSAL = "includes a spline segment whose live geometry cannot be verified"
 ACT_REFUSALS = ("set_refuse_act", "set_refuse_dimension", "set_refuse_relation", "set_refuse_substituted")
 STOP_CASES = ("set_release_input", "set_worker_killed")
+R3_SAVE_CASES = ("calibrate_set_bevel_pair", "calibrate_set_spline_parts", "r3_set_bevel_pair")
+R3_BEVEL_CASES = ("calibrate_set_bevel_pair", "r3_set_bevel_pair")
+R3_CLEANUP_CASES = ("calibrate_cleanup_many_heavy", "cleanup_many_heavy")
+R3_STAGE_WAIT_SECONDS = 1_800
 REVIEW_CASES = ("set_preflight_decline", "set_preflight_expiry")
 PROOF_CASES = ("set_spline_parts", "set_symmetric_body", "set_bevel_pair", "set_partial_reported",
-               *ACT_REFUSALS, *STOP_CASES, *REVIEW_CASES)
+               *R3_SAVE_CASES, *R3_CLEANUP_CASES, *ACT_REFUSALS, *STOP_CASES, *REVIEW_CASES)
 PREFLIGHT_CASES = ("set_refuse_two_bodies", "set_refuse_style_spline", "set_refuse_3d_spline")
 EQUATION_FIXTURE = """
 var doc = ctx.Document!;
@@ -552,6 +556,10 @@ OWNED_PHASE_WAIT_SECONDS = OWNED_COMPUTE_SECONDS + OBSERVATION_MARGIN_SECONDS
 
 def staged_timeout_seconds(mode):
     setup_and_readback = 3 * OWNED_PHASE_WAIT_SECONDS + 180
+    if mode in (*R3_SAVE_CASES, "set_bevel_pair"):
+        return setup_and_readback + 2 * R3_STAGE_WAIT_SECONDS + 40
+    if mode in R3_CLEANUP_CASES:
+        return setup_and_readback + 2 * R3_STAGE_WAIT_SECONDS + 2 * OWNED_PHASE_WAIT_SECONDS + 40
     if mode in REVIEW_CASES:
         return setup_and_readback + OWNED_PHASE_WAIT_SECONDS + REVIEW_EXPIRY_SECONDS + OBSERVATION_MARGIN_SECONDS
     if mode in PREFLIGHT_CASES:
@@ -738,7 +746,8 @@ def first_save(args, driver, client, app, status, folder, refs, names, expected_
     require(status_identity(exact)[:3] == status_identity(status)[:3],
             "The SolidWorks identity changed before submitting the save set.")
     status = exact
-    preflight_deadline = monotonic() + (OWNED_PHASE_WAIT_SECONDS if proof_case else 30)
+    phase_wait = R3_STAGE_WAIT_SECONDS if proof_case in (*R3_SAVE_CASES, "set_bevel_pair") else OWNED_PHASE_WAIT_SECONDS
+    preflight_deadline = monotonic() + (phase_wait if proof_case else 30)
     write_stage(args, "save-set-preflight", computeCeilingSeconds=OWNED_COMPUTE_SECONDS,
                 transportSlackSeconds=OBSERVATION_MARGIN_SECONDS)
     initial = driver.transport.submit_operation("runSnippet", request, request_key=key)
@@ -794,7 +803,7 @@ def first_save(args, driver, client, app, status, folder, refs, names, expected_
             decision = json.loads(approved.stdout)
             write(args.evidence / "save-set-approval.json", decision)
             require(decision["planHash"] == approval["planHash"], "The confirmation changed the save-set plan.")
-            act_deadline = monotonic() + (OWNED_PHASE_WAIT_SECONDS if proof_case else 260)
+            act_deadline = monotonic() + (phase_wait if proof_case else 260)
             write_stage(args, "save-set-act", jobId=initial.job_id, changeId=change, computeCeilingSeconds=OWNED_COMPUTE_SECONDS,
                         transportSlackSeconds=OBSERVATION_MARGIN_SECONDS)
             if proof_case in STOP_CASES:
@@ -838,8 +847,37 @@ def first_save(args, driver, client, app, status, folder, refs, names, expected_
             assert_mutation_refusal(outcome, progress, prepared[changed_index]["document"], stage, mutation)
         count = 0 if proof_case in ACT_REFUSALS else 2 if proof_case in (*STOP_CASES, "set_partial_reported") else len(refs)
         assert_save_set_files(outcome, refs, list(map(Path, paths)), count)
-        if proof_case == "set_bevel_pair":
+        staged_bevel = proof_case == "set_bevel_pair" and "guardStages" in outcome["artifactCaptureTimings"]["act"]
+        if proof_case == "set_bevel_pair" and not staged_bevel:
             write(args.evidence / "bevel-deadline-proof.json", assert_bevel_timings(outcome, terminal))
+        if proof_case in R3_SAVE_CASES or staged_bevel:
+            guard = run_path(str(TOOLS / "e3-verify-owned-stages.py"))
+            origins = {}
+            for index, target in enumerate(prepared, 1):
+                origin = target["originatingChangeId"]
+                if origin not in origins:
+                    origins[origin] = normalize_result(client("sw_change", id=origin, waitSeconds=0))
+                    write(args.evidence / f"owned-origin-{index}.json", origins[origin])
+            costs = guard["settings_from_origins"](prepared, origins)
+            measured = proof_case.startswith("calibrate_")
+            require((os.environ.get("SWAGENT_MEASURE_GEAR_CLEANUP") == "1") is measured,
+                    "The launcher measurement setting did not match its explicit acceptance mode.")
+            timings = outcome["artifactCaptureTimings"]
+            for phase in ("preflight", "act"):
+                bind = [row for row in terminal["queueJobs"] if row["changeStage"] == phase]
+                require(len(bind) == 1 and bind[0]["workerDispatched"] is True and
+                        bind[0]["outcome"] == "succeeded",
+                        f"Missing successful terminal {phase} job binding.")
+            raw = guard["archive_stage_journals"](root, args.evidence, terminal["queueJobs"], timings)
+            rows = guard["verify_owned_stages"](timings, costs, route="save-set", multiple=args.save_stage_multiple,
+                                                  measurement=measured)
+            evidence = {"revision": args.revision, "changeId": change, "mode": proof_case, "route": "save-set",
+                        "measurementOverride": measured, "builtSaveMultiple": args.save_stage_multiple,
+                        "captureCosts": costs, "timings": timings, "stageRows": rows, "journals": raw}
+            write(args.evidence / "owned-stage-proof.json", evidence)
+            if measured:
+                write(args.evidence / "owned-stage-calibration.json",
+                      {"minimumMultiple": guard["minimum_multiple"](rows)})
         if proof_case == "set_worker_killed":
             lost = outcome["ownedArtifactReconciliation"]["ownershipProofLost"]
             require(outcome.get("outcome") == "partial" and outcome.get("requestedWriteCompleted") is False and
@@ -1018,14 +1056,17 @@ def qualify(args):
                 refs = [layout(), gear("Spur", "spur_involute"), gear("Helical", "helical")]
                 names = ["Layout.sldprt", "Spur.sldprt", "Helical.sldprt"]
                 first_save(args, driver, client, app, status, fixture_folder, refs, names, expected_refusal=True)
+            elif args.mode in R3_CLEANUP_CASES:
+                fixture = run_path(str(TOOLS / "e3-r3-heavy-cleanup.py"))
+                fixture["qualify_heavy_cleanup"](args, driver, client, app, pq, live_state, fixture_folder, status)
             elif args.mode in PROOF_CASES:
-                if args.mode == "set_spline_parts":
+                if args.mode in ("set_spline_parts", "calibrate_set_spline_parts"):
                     refs = [layout(), gear("Spur", "spur_involute"), gear("Helical", "helical")]
                     names = ["Layout.sldprt", "Spur.sldprt", "Helical.sldprt"]
                 elif args.mode == "set_symmetric_body":
                     refs = [gear("Symmetric", "spur_involute")]
                     names = ["Symmetric-25.sldprt"]
-                elif args.mode == "set_bevel_pair":
+                elif args.mode == "set_bevel_pair" or args.mode in R3_BEVEL_CASES:
                     nominal = pq["load_fixture"]("bevel").spec
                     designs = [replace(nominal, teeth="20", mate_teeth="35"),
                                replace(nominal, teeth="35", mate_teeth="20")]
@@ -1110,6 +1151,8 @@ if __name__ == "__main__":
     parser.add_argument("--revision", choices=("32.5.0", "34.0.0"), required=True)
     parser.add_argument("--gear", type=Path, required=True, help="The exact LF archive of Gear Generator 8a2558d")
     parser.add_argument("--evidence", type=Path, required=True, help="New directory under the private cohort")
+    parser.add_argument("--save-stage-multiple", type=int, default=16,
+                        help="Expect the built stage policy's save-set multiplier in normal R3 mode.")
     parser.add_argument("--disposable", action="store_true", required=True)
     args = parser.parse_args()
     require(os.name == "nt" and args.pid > 0 and args.ticks > 0 and

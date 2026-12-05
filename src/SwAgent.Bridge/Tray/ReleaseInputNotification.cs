@@ -28,6 +28,7 @@ internal sealed class ReleaseInputNotification : Window
     private readonly TextBlock _countdown;
     private DateTimeOffset _deadline;
     private TimeSpan? _pausedRemaining;
+    private string? _stage;
 
     internal ReleaseInputNotification(string title, DateTimeOffset deadline, Func<Task<bool>> release, Func<Task<string?>> stop,
         Func<Task<string?>>? force = null)
@@ -55,7 +56,7 @@ internal sealed class ReleaseInputNotification : Window
         };
         AutomationProperties.SetLiveSetting(_instructions, AutomationLiveSetting.Polite);
         panel.Children.Add(_instructions);
-        _countdown = new TextBlock { Margin = new Thickness(0, 8, 0, 12) };
+        _countdown = new TextBlock { Margin = new Thickness(0, 8, 0, 12), TextWrapping = TextWrapping.Wrap };
         panel.Children.Add(_countdown);
         _button = new Button
         {
@@ -136,19 +137,29 @@ internal sealed class ReleaseInputNotification : Window
         }
     }
 
-    internal void UpdateClock(DateTimeOffset deadline, TimeSpan? pausedRemaining)
+    internal void UpdateClock(DateTimeOffset deadline, TimeSpan? pausedRemaining, string? stage = null)
     {
         _deadline = deadline;
         _pausedRemaining = pausedRemaining;
+        _stage = stage;
         UpdateCountdown();
     }
 
     private void UpdateCountdown()
     {
         var remaining = _pausedRemaining ?? _deadline - DateTimeOffset.UtcNow;
-        _countdown.Text = string.Format(CultureInfo.CurrentCulture, _pausedRemaining is null
-            ? "Input hold time remaining: {0} s"
-            : "Input hold paused. Time remaining: {0} s", Math.Max(0, Math.Ceiling(remaining.TotalSeconds)));
+        var seconds = Math.Max(0, Math.Ceiling(remaining.TotalSeconds));
+        if (_stage is { } stage)
+        {
+            var label = Jobs.OwnedStageDisplay.Label(stage);
+            _countdown.Text = _pausedRemaining is null
+                ? string.Create(CultureInfo.CurrentCulture, $"{seconds:0} s to finish {label}. SW-Agent stops its worker at zero.")
+                : string.Create(CultureInfo.CurrentCulture, $"The deadline for {label} is paused with {seconds:0} s remaining.");
+        }
+        else
+            _countdown.Text = _pausedRemaining is null
+                ? string.Create(CultureInfo.CurrentCulture, $"Input hold time remaining: {seconds:0} s")
+                : string.Create(CultureInfo.CurrentCulture, $"Input hold paused. Time remaining: {seconds:0} s");
     }
 
     internal void Dismiss()

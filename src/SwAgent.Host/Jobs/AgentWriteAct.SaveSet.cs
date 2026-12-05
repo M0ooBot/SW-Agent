@@ -58,12 +58,18 @@ internal sealed partial class AgentWriteAct
 
         try
         {
+            ownedStages?.Start("recheck");
             Stage(null, "recheck");
             using var rechecking = timingJournal.Measure("recheck");
             RequireHolding();
             captureJournal?.RefreshOwnershipInventory(AgentDocuments.OwnershipInventory(_app));
             Recheck(scope, target => SetStage(target, "recheck"));
             RequireHolding();
+            if (ownedStages is not null)
+            {
+                Stage(null, "workspaceSetup");
+                ownedStages.Start("workspaceSetup");
+            }
         }
         catch (Exception failure)
         {
@@ -101,7 +107,9 @@ internal sealed partial class AgentWriteAct
             for (var index = 0; index < order.Length; index++)
                 targetWork.Add(order[index].Destination, work.CreateChild((index + 1).ToString(CultureInfo.InvariantCulture)));
 
+            ownedStages?.Start("prepass");
             timingJournal.Time("prepass", Prepass);
+            ownedStages?.Start("workspaceBeforeAct");
             foreach (var target in order)
             {
                 var path = target.Destination;
@@ -122,6 +130,7 @@ internal sealed partial class AgentWriteAct
             }
             timingJournal.Time("treeBeforeStart", RequireTree);
             Stage(order[0], "beforeSaveAs");
+            ownedStages?.Start("actingBoundary");
             Start();
             runtime.SaveOwned = (reference, path) =>
             {
@@ -132,18 +141,24 @@ internal sealed partial class AgentWriteAct
                     throw;
                 }
             };
+            ownedStages?.Start("snippet");
             _result["result"] = execute(runtime, null, Parameters(_plan));
+            ownedStages?.Start("verifyingBoundary");
             Verify();
             if (runtime.Denied || next != order.Length)
                 throw new IOException("The snippet did not complete every guarded native first save in the approved set.");
+            ownedStages?.Start("workspaceBeforeRestore");
             var final = timingJournal.At("finalVerification");
             final.Time("treeBeforeRestore", RequireTree);
             RequireIntegrity(final.At("integrityBeforeRestore"));
+            ownedStages?.Start("restoreAndVerifyArchive");
             final.Time("restoreActive", RestoreActive);
             final.Time("verifyArchive", () => siblings.VerifyArchive(cancel));
+            ownedStages?.Start("workspaceAfterRestore");
             RequireIntegrity(final.At("integrityAfterRestore"));
             final.Time("treeAfterRestore", RequireTree);
             RequireHolding();
+            ownedStages?.Start("writeManifest");
             stoppedAt = null;
             SaveProgress();
             return new JsonObject
@@ -162,10 +177,14 @@ internal sealed partial class AgentWriteAct
         {
             stopReason ??= StopReason(failure is SaveSetRefusedException);
             ClosedStepAct.InspectFailedWrite(work.Path, SaveProgress, report);
-            ClosedStepAct.InspectFailedWrite(output.Path, AuditFailedTree, report);
-            ClosedStepAct.InspectFailedWrite(output.Path, () => RequireIntegrity(timingJournal.At("failedIntegrity")), report);
-            if (hold.IsHolding)
-                ClosedStepAct.InspectFailedWrite("(active document)", RestoreActive, report);
+            if (ownedStages is null)
+                AuditFailure();
+            else if (ownedStages.CanAuditFailure)
+                ClosedStepAct.InspectFailedWrite(output.Path, () =>
+                {
+                    ownedStages.Start("failureAudit");
+                    AuditFailure();
+                }, report);
             throw;
         }
         finally
@@ -181,6 +200,14 @@ internal sealed partial class AgentWriteAct
                 observation.Dispose();
             foreach (var pin in pins)
                 pin.Dispose();
+        }
+
+        void AuditFailure()
+        {
+            ClosedStepAct.InspectFailedWrite(output.Path, AuditFailedTree, report);
+            ClosedStepAct.InspectFailedWrite(output.Path, () => RequireIntegrity(timingJournal.At("failedIntegrity")), report);
+            if (hold.IsHolding)
+                ClosedStepAct.InspectFailedWrite("(active document)", RestoreActive, report);
         }
 
         void Prepass()
@@ -215,6 +242,7 @@ internal sealed partial class AgentWriteAct
         void VerifyPart(AgentFirstSaveSetTarget target, Dictionary<string, string> content)
         {
             var docRef = target.Document.DocumentRef;
+            ownedStages?.Start("capture", docRef);
             Stage(target, "prepass");
             RequireHolding();
             var timing = timings[docRef];
@@ -230,6 +258,7 @@ internal sealed partial class AgentWriteAct
             files[target.Destination]["checkpointCopy"] = checkpoint.CopyPath;
             files[target.Destination]["checkpointRebasedCurves"] = proof.CheckpointRebasedCurves;
             report(new("checkpointRetained", checkpoint.CopyPath, "The native copy was reopened and compared to the approved live source."));
+            ownedStages?.Start("validate", docRef);
             AgentDocuments.ValidateCheckpoint(_app, checkpoint, ownedArtifact: true, cancel, timing, saveSetProof: proof);
             SaveProgress();
         }
@@ -240,6 +269,7 @@ internal sealed partial class AgentWriteAct
             if (runtime.Denied || next >= order.Length || order[next] is not { } target || target.Document.DocumentRef != documentRef ||
                 !PathIdentity.Comparer.Equals(target.Destination, destination.WindowsPath))
                 throw runtime.Reject("FirstSaveOwned requires the next approved document reference and its exact native path. Save parts in target order before the assembly.");
+            ownedStages?.Start("workspaceBeforeResolve");
             Stage(target, "beforeSaveAs");
 #if DEBUG
             AgentSaveSetAcceptance.BeforeMember(data, request, _app, order, next, () => hold.IsHolding, cancel);
@@ -248,6 +278,7 @@ internal sealed partial class AgentWriteAct
             using var member = timing.Measure("saveMember");
             timing.Time("treeBeforeResolve", RequireTree);
             RequireIntegrity(timing.At("integrityBeforeResolve"));
+            ownedStages?.Start("prepareMember", documentRef);
             using var live = AgentDocuments.Resolve(_app, documentRef);
             var owned = AgentDocuments.RequireFirstSaveOwner(_app, documentRef, request.OwnerSessionId);
             if (owned.ArtifactRef != target.ArtifactRef || owned.ChangeId != target.OriginatingChangeId ||
@@ -293,15 +324,20 @@ internal sealed partial class AgentWriteAct
                     _ = AgentFirstSaveSet.ReadComponents(_app, (AssemblyDoc)parent.Model, scope, privateRoot, cancel);
                 AgentFirstSaveSet.RequireDestinationClosed(path, instance, parent?.State, cancel);
             }
+            ownedStages?.Start("workspaceBeforeSave");
             timing.Time("treeBeforeSave", RequireTree);
             RequireIntegrity(timing.At("integrityBeforeSave"));
+            ownedStages?.Start("checkBeforeSave", documentRef);
             if (proof is not null)
                 RequirePartMatches(live.Model, "beforeSaveAs", live.State != target.Document);
             else if (!AssemblyMatches(live.Model))
                 throw new IOException("The checked native assembly changed before SaveAs.");
             if (AgentDocuments.Observe(_app, live.Model) != live.State)
                 throw new IOException($"Save-set member {documentRef} changed during the check before SaveAs.");
+            ownedStages?.Start("save", documentRef);
             Stage(target, "saveAs");
+            RequireHolding();
+            captureJournal?.RecordOwnershipMutation(documentRef);
             RequireHolding();
             file["status"] = "unverified";
             SaveProgress();
@@ -326,7 +362,6 @@ internal sealed partial class AgentWriteAct
             reservation.Dispose();
             pins.Add(output.PinForInPlaceEdit(leaf, reservationIdentity));
             report(new("artifactRetained", path, "The owned first-save reservation was published."));
-            captureJournal?.RecordOwnershipMutation(documentRef);
             Action? publishSaveTiming = null;
             try
             {
@@ -354,6 +389,7 @@ internal sealed partial class AgentWriteAct
             }
             finally { publishSaveTiming?.Invoke(); }
 
+            ownedStages?.Start("verify", documentRef);
             Stage(target, "reopenedCopy");
             using var observed = AgentDocuments.Resolve(_app, documentRef);
             var verifyingCopy = Path.Combine(memberWork.Path, "reopened" + extension);
@@ -382,6 +418,7 @@ internal sealed partial class AgentWriteAct
             file["verification"] = proof is null ? "Assembly features, occurrences, mates, transforms, equations and saved part paths matched the reopened native file. The source-session check uses the already loaded parts."
                 : "Part features, sketches and body evidence matched the reopened native file.";
 
+            ownedStages?.Start("workspaceAfterSave");
             var newTree = ReadCheckedTree();
             if (!OutsideSelected(expectedTree).SequenceEqual(OutsideSelected(newTree)) ||
                 newTree.SingleOrDefault(item => PathIdentity.Comparer.Equals(item.RelativePath, leaf))?.Sha256 != saved.Sha256)
@@ -397,6 +434,7 @@ internal sealed partial class AgentWriteAct
             else
                 SaveProgress();
             next++;
+            ownedStages?.Start("snippetAfterMember");
 #if DEBUG
             if (next < order.Length)
                 OwnedStopAcceptance.Reach(data, new(instance.Pid, instance.Started), request.ChangeId, "betweenSaveSetMembers", cancel);
