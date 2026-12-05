@@ -40,6 +40,43 @@ was empty and the input desktop was still `Default`.
 | `save-proofs/summary.json` | `0a50aa11019a0f6f7346eb1b5dc124bfb1c7cc7c864867a8622a7d99bd725610` |
 | `isolation.json` | `9097c8b83b0d5d4a9747ec97226d3de7f04688e178008ff05c6d8cff4b9ec48c` |
 
+## F3 assembly-only save and independent reopen on SOLIDWORKS 2024 SP5
+
+The ordinary `set_assembly_only` rerun passed on 32.5.0 with sealed
+Debug build `464af19fd5726cadec7b316b44a8e26bf8b5bbd7`. The archive is
+`C:\SwAgentBuild\spec10-verified-members-native-464af19\e3savesete09fa64e559748`.
+
+The approved input save `c_01M92Z5CG69JJ6Z41VN50DSNZS` verified both
+Layout and Spur. Public creation change `c_01M92Z9BGCF9V8D7P81XHYPXDZ`
+then verified their untitled assembly. A separate tray approval bound the
+one-member save `c_01M92Z9PN36R55AABA7HFRKH7S` to `Gearbox.sldasm`.
+The direct response and owner readback agreed apart from queue metadata,
+and the terminal ledger recorded success. The saved assembly kept the
+exact live document reference recorded in creation and in its verified
+checkpoint.
+
+Independent reopen job `j_01M92ZAN7W78BW8KVYM1ZNG99C` started with an
+empty native inventory. The reopened assembly SHA-256 matched the
+original save receipt
+(`9A7A2DDDA0CA0885DA13EF4233B771E3D37455816993FE6EB282DEDE91B4EE76`).
+The resolved Layout and Spur paths and each child SHA-256 matched the
+input save receipt. The final inventory and health queries returned
+zero documents. The launcher exited 0 and confirmed its private
+processes had retired, the CAD slot was empty and the input desktop
+remained `Default`.
+
+| Record relative to the run archive | SHA-256 |
+| --- | --- |
+| `save-proofs/part-save/save-set-owner-receipt.json` | `a0b62865ea6fbf74b8703907072a0256e2ca83fa2b228c7a8b9610a6d832a0a7` |
+| `save-proofs/assembly-creation.json` | `c46e73b6c9a6962310f81f0288bb707b7a317c771510e3007d30b536e29bf6fa` |
+| `save-proofs/save-set-approval.json` | `463b52e680e5510b2da92082d833591e3637af02916783a48c328baf342e5f58` |
+| `save-proofs/save-set-owner-receipt.json` | `3d878b89985053570850379a9f3845b1681b8177fc44b4704772aa4890ea4ad5` |
+| `save-proofs/save-set-terminal-ledger.json` | `8dbaf9672fcf80b677bc5b9734202e49b1039c5c3f852e0d2eed6d7a83287b46` |
+| `save-proofs/owned-checkpoint-1.json` | `94c416c3f569bbae1e1254ecdb24509274fdd627cc1d117ada209193d06c9d20` |
+| `save-proofs/assembly-independent-native-reopen.json` | `9f3e8bec2c2d1d9c8a17ce9cf567a73e185cfc159b1efd1f026cd082661d22b4` |
+| `save-proofs/summary.json` | `79ff88a4c846179f0be7a5efb879743d40ff5208d99d63024a07eb8f5c0610ae` |
+| `isolation.json` | `8e527128225dac0219162f63cc91a5b52e83b0276be21a0a19a27cb674667d41` |
+
 ## R2 live edit and retained gear on SOLIDWORKS 2024 SP5
 
 The ordinary `set_refuse_act` fixture passed on 32.5.0 with the same
