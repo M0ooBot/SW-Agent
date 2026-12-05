@@ -774,3 +774,30 @@ qualification pending.
 | Private full result linked from ledger | `d85cfb623619e639dabeba35d1184c01346c37387924334b66195410b618f634` |
 | Private `agent-first-save-set.json` durable progress | `6435985556c52f3a33860d5126b095e409a2a6d464f3cc8579cac1c14ddb4bd3` |
 | Fixture `isolation.json` | `fe9f35e49d9731e09c3c4c3cdad51e403478848ee2956cbb7c5212280918f461` |
+
+## Final-build F3 Force stop trial on SOLIDWORKS 2026 SP0
+
+The `set_worker_killed` cohort `e3saveset490ac9cb474c4c` used sealed
+Debug build `418dde6d857dbe8ff0751211c4a9d0cf532f881f`. The archive is
+under `C:\SwAgentBuild\spec10-final-418dde6-simulation-native\shared`.
+
+The WPF hold notification invoked Stop during approved change
+`c_01M949CAD47ET25FBKEJ13590E`. The durable ledger reached `done`
+0.065 s later, with no interruption record. The full result reports
+`cancelled` at the third member's `beforeSaveAs` boundary. Layout and
+Spur were saved and verified. The third member was `not-saved`. The
+fixture then reported that its Force stop notification action could
+no longer verify the exact armed job. It recorded the Stop invocation
+and no Force invocation. The launcher exited 1 with clean scoped
+retirement, an empty CAD slot and input on `Default`. The trial
+supplies a cooperative Stop result and leaves forced worker loss
+and reconciliation unqualified.
+
+| Record | SHA-256 |
+| --- | --- |
+| Fixture `save-proofs/save-set-mutation-arm.json` | `db9eee68d5fae771d242f864d2b03062f2a518097f041a19530eaff58c11a20b` |
+| Fixture `save-proofs/save-set-control-Stop.json` | `7021ee85d7df7eff3b13af316300472fc6cef20acdb1075b68a8a3ef81f16559` |
+| Fixture `save-proofs/summary.json` | `7b074cf0c921032c55ff33682ec226779a34394bddc5fa0873ff47f0b2b02909` |
+| Private change ledger | `bba61298d77bc1316e1b365f1cee642f478f10eed063f9438be4ae3f8bb5d6df` |
+| Private full result linked from ledger | `0cf2e78f63e88887d5eb1bfd76048e7f95bb342ab31c46bcf42f7fd153c3560d` |
+| Fixture `isolation.json` | `529a9ebdd3eac8f5df9608b6a6dc6855fae7655fc1b0155802719ce54eef370a` |
