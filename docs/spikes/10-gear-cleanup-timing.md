@@ -423,3 +423,42 @@ The diagnostic parent prepass took 61.429 s raw wall. The job-wide
 `prepass` and `restoreAndVerifyArchive` guards took 0.006 s and 0.051 s
 active. The archive contains all 50 guard rows, the direct and owner
 receipts, checked checkpoints and the clean isolation result.
+
+### SP5 post-R1 spline save-set measurement
+
+The same Layout, Spur and Helical fixture verified on SOLIDWORKS 2024
+SP5 under the 600 s per-stage measurement override on sealed `53f9343`.
+Change `c_01M923ZX8ABJV9CCGRZWZFMD7M` verified all three saves and exact live remaps.
+Worker preflight and act took 17.626 s and 279.204 s. The bridge measured
+279.208 s for the act, and the ledger recorded 298.758 s from queued to done.
+
+The final originating capture costs were 0.552 s for Layout, 6.423 s for
+Spur and 8.094 s for Helical. Helical checkpoint capture was the longest
+guard at 55.873 s active and 55.873 s raw wall. Both gear checkpoint
+captures required 11×. Spur used 47.581 s active with 2.744 s to half
+its 100.650 s allowance at 11×. The diagnostic prepass took 124.257 s
+raw wall across all three members. The guarded prepass and restoration
+used 0.005 s and 0.113 s active. All 50 raw guard rows, the native
+receipts and clean teardown are indexed in the portable data.
+
+### Save-set multiplier selection
+
+The observed floor across 176 guards in the four measurements is 13×.
+The production sizing target of at most 45% measured utilization gives
+14×. Each row shows the stage with the highest utilization in that
+fixture, using the rounded allowance at each multiplier.
+
+| Fixture | Highest-utilization stage | 13× | 14× | 15× | 16× |
+| --- | --- | ---: | ---: | ---: | ---: |
+| SP5 bevel | 20-tooth checkpoint capture | 47.16% | 44.11% | 41.43% | 39.06% |
+| SP0 bevel | 35-tooth checkpoint capture | 44.36% | 41.87% | 39.64% | 37.64% |
+| SP0 spline | Helical checkpoint capture | 32.28% | 30.74% | 29.34% | 28.06% |
+| SP5 spline | Spur checkpoint capture | 41.92% | 39.68% | 37.66% | 35.84% |
+
+The highest-use stage at 14× used 139.411 s of its 316.047 s allowance.
+The smallest absolute margin to half at 14× was 11.403 s on the SP0
+35-tooth capture, which used 58.686 s of 140.178 s. Normal deadline
+repeats check every measured guard against half its acknowledged allowance.
+
+Cleanup retains its separate 16× multiplier pending the four-heavy SP5
+cleanup measurement.
