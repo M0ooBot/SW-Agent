@@ -127,6 +127,20 @@ def test_save_set_receipt_rejects_mismatched_digests_and_unexpected_native_outpu
 
 
 
+def test_cooperative_save_set_stop_rejects_native_worker_termination():
+    import pytest
+
+    runner = run_path(str(Path(__file__).with_name("e3-gear-spline-save-set.py")))
+    assert runner["SAVE_SET_CONTROLS"]["set_stop_now"] == ("pause-stop", ("Stop",))
+    result = dict(ok=False, outcome="partial", requestedWriteCompleted=False, workerTerminated=False,
+                  error={"code": "cancelled"}, stopReason="cancelled",
+                  stoppedAt={"documentRef": "document:last", "stage": "beforeSaveAs"})
+    runner["assert_cooperative_save_stop"](result, "document:last")
+    result["workerTerminated"] = True
+    with pytest.raises(RuntimeError, match="cooperatively stop"):
+        runner["assert_cooperative_save_stop"](result, "document:last")
+
+
 def test_native_output_metadata_rejects_directory_and_leaf_redirection(tmp_path):
     import stat
     from types import SimpleNamespace

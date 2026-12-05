@@ -9,6 +9,14 @@ namespace SwAgent.Bridge.Tests.Tray;
 
 public sealed class SaveSetStopAcceptanceTests
 {
+    [Theory]
+    [InlineData("Stop", true)]
+    [InlineData("Release", false)]
+    [InlineData("ForceNotification", false)]
+    [InlineData("ConfirmForce", false)]
+    public void CooperativeStopFixtureExcludesReleaseAndForce(string action, bool allowed) =>
+        Assert.Equal(allowed, TrayIcon.AllowsSaveSetAcceptanceAction("pause-stop", action));
+
     [Fact]
     public void Fixed_process_attachment_does_not_require_a_runtime_pin()
     {

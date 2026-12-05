@@ -53,7 +53,7 @@ internal static class AgentSaveSetAcceptance
         var started = fields.RequiredString("started");
         var targetRef = fields.RequiredString("documentRef");
         fields.RejectUnknown();
-        if (mode is not ("prepass" or "beforeSaveAs") || mutation is not ("equation" or "dimension" or "relation" or "substitute" or "pause-release" or "pause-force") ||
+        if (mode is not ("prepass" or "beforeSaveAs") || mutation is not ("equation" or "dimension" or "relation" or "substitute" or "pause-release" or "pause-stop" or "pause-force") ||
             planHash != request.PlanHash || nonce != request.Nonce ||
             !DateTimeOffset.TryParse(started, System.Globalization.CultureInfo.InvariantCulture,
                 System.Globalization.DateTimeStyles.RoundtripKind, out var parsedStart) ||
@@ -105,7 +105,7 @@ internal static class AgentSaveSetAcceptance
                 holding, cancel);
             return;
         }
-        if (mutation is "pause-release" or "pause-force")
+        if (mutation is "pause-release" or "pause-stop" or "pause-force")
         {
             // Publish a bounded rendezvous only after two verified saves. The force probe simulates
             // an in-flight native call with no COM work so the real tray can exercise worker loss.
@@ -113,7 +113,7 @@ internal static class AgentSaveSetAcceptance
             var until = System.Diagnostics.Stopwatch.StartNew();
             while (holding() && until.Elapsed < TimeSpan.FromSeconds(45))
             {
-                if (mutation == "pause-release")
+                if (mutation != "pause-force")
                     cancel.ThrowIfCancellationRequested();
                 Thread.Sleep(25);
             }

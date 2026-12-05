@@ -27,7 +27,12 @@ DEFAULT_SAVE_STAGE_MULTIPLE = 14
 FIRST_SAVE = "first-native-save-set"
 SPLINE_REFUSAL = "includes a spline segment whose live geometry cannot be verified"
 ACT_REFUSALS = ("set_refuse_act", "set_refuse_dimension", "set_refuse_relation", "set_refuse_substituted")
-STOP_CASES = ("set_release_input", "set_worker_killed")
+SAVE_SET_CONTROLS = {
+    "set_release_input": ("pause-release", ("Release",)),
+    "set_stop_now": ("pause-stop", ("Stop",)),
+    "set_worker_killed": ("pause-force", ("Stop", "ForceNotification", "ConfirmForce")),
+}
+STOP_CASES = tuple(SAVE_SET_CONTROLS)
 R3_SAVE_CASES = ("calibrate_set_bevel_pair", "calibrate_set_spline_parts", "r3_set_bevel_pair")
 R3_BEVEL_CASES = ("calibrate_set_bevel_pair", "r3_set_bevel_pair")
 R3_CLEANUP_CASES = ("calibrate_cleanup_many_heavy", "cleanup_many_heavy")
@@ -458,7 +463,7 @@ def control_save_set(args, change, entered, approved, proof_case, until):
         sleep(.05)
     else:
         raise TimeoutError("The approved act did not reach the between-members control point.")
-    actions = ("Release",) if proof_case == "set_release_input" else ("Stop", "ForceNotification", "ConfirmForce")
+    actions = SAVE_SET_CONTROLS[proof_case][1]
     for action in actions:
         command = f"save-set-control {action} {change} {jobs[0]} {original['workerGeneration']}"
         deadline = min(until, monotonic() + 12)
@@ -477,6 +482,14 @@ def control_save_set(args, change, entered, approved, proof_case, until):
         require(worker == original["worker"], "The tray control switched worker generations.")
         write(args.evidence / f"save-set-control-{action}.json", evidence)
     return original["worker"]
+
+
+def assert_cooperative_save_stop(outcome, target):
+    require(outcome.get("ok") is False and outcome.get("outcome") == "partial" and
+            outcome.get("requestedWriteCompleted") is False and outcome.get("workerTerminated") is not True and
+            outcome.get("error", {}).get("code") == "cancelled" and outcome.get("stopReason") == "cancelled" and
+            outcome.get("stoppedAt") == dict(documentRef=target, stage="beforeSaveAs"),
+            "The WPF Stop now did not cooperatively stop the exact unsaved member.")
 
 
 def sample_owned_fixture(args, client, status, ref):
@@ -798,7 +811,7 @@ def first_save(args, driver, client, app, status, folder, refs, names, expected_
             stage, changed_index = ("prepass", 1) if proof_case in ACT_REFUSALS else ("beforeSaveAs", 2)
             mutation = {"set_refuse_dimension": "dimension", "set_refuse_relation": "relation",
                         "set_refuse_substituted": "substitute", "set_release_input": "pause-release",
-                        "set_worker_killed": "pause-force"}.get(proof_case, "equation")
+                        "set_stop_now": "pause-stop", "set_worker_killed": "pause-force"}.get(proof_case, "equation")
             arm = root / "save-set-acceptance"
             arm.mkdir(exist_ok=True)
             marker = arm / (change + ".json")
@@ -917,6 +930,11 @@ def first_save(args, driver, client, app, status, folder, refs, names, expected_
             verify_lost_owner(args, client, app, folder, status, prepared[2], paths[2], original_worker, origin_geometry, decision)
             assert_save_set_files(outcome, refs, list(map(Path, paths)), count)
             return outcome
+        if proof_case == "set_stop_now":
+            assert_cooperative_save_stop(outcome, refs[2])
+            attachment = fixed_save_set_attachment(args, client("sw_status"))
+            require(attachment == args.fixed_attachment, "Stop now changed the disposable worker generation.")
+            write(args.evidence / "save-set-stop-attachment.json", attachment)
         if proof_case == "set_release_input":
             require(outcome.get("outcome") == "partial" and outcome.get("requestedWriteCompleted") is False and
                     outcome.get("stoppedAt") == dict(documentRef=refs[2], stage="beforeSaveAs") and
@@ -945,6 +963,10 @@ def first_save(args, driver, client, app, status, folder, refs, names, expected_
             write(args.evidence / "save-set-post-cleanup-inventory.json",
                   read_member_inventory(client, refs, paths, count, removed))
             assert_save_set_files(outcome, refs, list(map(Path, paths)), count)
+            if proof_case == "set_stop_now":
+                attachment = fixed_save_set_attachment(args, client("sw_status"))
+                require(attachment == args.fixed_attachment, "Cleanup after Stop now changed the disposable worker generation.")
+                write(args.evidence / "save-set-post-stop-cleanup-attachment.json", attachment)
             return outcome
     rows = outcome["files"]
     require([row["previousDocumentRef"] for row in rows] == refs and

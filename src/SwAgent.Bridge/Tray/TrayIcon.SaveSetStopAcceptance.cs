@@ -19,7 +19,7 @@ internal sealed partial class TrayIcon
         var mode = Environment.GetEnvironmentVariable("SW_AGENT_TEST_SAVE_SET_CONTROL");
         if (_host.TestCommands is not { } commands || _instance is not { Length: 23 } name ||
             !name.StartsWith("e3saveset", StringComparison.Ordinal) || !name[9..].All(char.IsAsciiHexDigitLower) ||
-            mode is not ("pause-release" or "pause-force"))
+            mode is not ("pause-release" or "pause-stop" or "pause-force"))
             return;
         var fixture = Path.Combine(@"C:\SwAgentSpikes", name);
         var bin = Path.Combine(fixture, "bin");
@@ -50,7 +50,7 @@ internal sealed partial class TrayIcon
             if (args is not [var action, var change, var jobText, var generation] || !JobId.TryParse(jobText, out var job) ||
                 change.Length != 28 || !change.StartsWith("c_", StringComparison.Ordinal) ||
                 !change[2..].All(char.IsAsciiLetterOrDigit) ||
-                (mode == "pause-release" ? action != "Release" : action is not ("Stop" or "ForceNotification" or "ConfirmForce")))
+                !AllowsSaveSetAcceptanceAction(mode, action))
                 return TestCommandOutcome.Fail("The armed action, exact change, act job and worker generation are required.");
             return await _dispatcher.InvokeAsync(async () =>
             {
@@ -93,6 +93,14 @@ internal sealed partial class TrayIcon
                     Path.Combine(data, "save-set-acceptance", change + ".entered"));
         }
     }
+
+    internal static bool AllowsSaveSetAcceptanceAction(string mode, string action) => mode switch
+    {
+        "pause-release" => action == "Release",
+        "pause-stop" => action == "Stop",
+        "pause-force" => action is "Stop" or "ForceNotification" or "ConfirmForce",
+        _ => false,
+    };
 
     internal static bool MatchesSaveSetAttachment(SupervisorSnapshot snapshot, InstanceRef target, string generation) =>
         snapshot.WorkerGeneration == generation && snapshot.Attached == target &&

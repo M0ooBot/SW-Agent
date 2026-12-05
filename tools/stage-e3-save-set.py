@@ -324,7 +324,8 @@ HELPER = run_path(str(TOOLS / "e2-holdoff-probe.py"))""", "")
     guard.pop("SW_AGENT_TEST_R3_HEAVY", None)
     if manifest["suite"] in {"calibrate_cleanup_many_heavy", "cleanup_many_heavy"}:
         guard["SW_AGENT_TEST_R3_HEAVY"] = f"{manifest['cadPid']}@{manifest['cadTicks']}"
-    stop_mode = {"set_release_input": "pause-release", "set_worker_killed": "pause-force"}.get(manifest["suite"])
+    stop_mode = {"set_release_input": "pause-release", "set_stop_now": "pause-stop",
+                 "set_worker_killed": "pause-force"}.get(manifest["suite"])
     if stop_mode:
         guard["SW_AGENT_TEST_SAVE_SET_CONTROL"] = stop_mode""".lstrip("\n"))
     controller = replace_once(controller, "from subprocess import PIPE, Popen, run",
