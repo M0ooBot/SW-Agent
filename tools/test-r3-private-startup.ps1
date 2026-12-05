@@ -30,7 +30,7 @@ if ($ownedStart.Count -ne 1) { throw 'Expected one generated OwnedStart function
 try {
     New-Item -ItemType Directory -Path (Join-Path $case 't') | Out-Null
     $image="$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
-    $code='Start-Sleep -Seconds 3; Add-Type -AssemblyName System.Windows.Forms; [Windows.Forms.Application]::Run([Windows.Forms.Form]::new())'
+    $code='Start-Sleep -Seconds 3; Add-Type -AssemblyName System.Windows.Forms; $owner=[Windows.Forms.Form]::new(); $owner.Show(); [Windows.Forms.MessageBox]::Show($owner,"R3 disposable modal body","R3 fixture alert") | Out-Null; [Windows.Forms.Application]::Run($owner)'
     $encoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($code))
     $child=OwnedStart $image ('"'+$image+'" -NoProfile -Sta -EncodedCommand '+$encoded)
     $facts=[SwAgent.Win32.Processes.ProcessScan]::Read($child.pid)
@@ -85,7 +85,24 @@ try {
     } catch {
         if ($_.Exception.Message -notlike 'Cannot attest*desktop evidence unexpected*') { throw }
     }
-    Write-Output 'R3 native delayed private GUI, bounded startup, nested polling and desktop refusal verified.'
+    $modalClock=[Diagnostics.Stopwatch]::StartNew()
+    do {
+        $modal=@(Read-R3StartupModalEvidence $child $private $desktop $before)
+        if ($modal) { break }
+        Start-Sleep -Milliseconds 100
+    } while ($modalClock.ElapsedMilliseconds -lt 5000)
+    $archivedModal=ConvertTo-Json -InputObject $modal -Depth 6 -Compress | ConvertFrom-Json
+    $controls=@($archivedModal | ForEach-Object { $_.controls })
+    if (!($controls | Where-Object { $_.ClassName -ceq 'Static' -and $_.Text -ceq 'R3 disposable modal body' }) -or
+        !($controls | Where-Object { $_.ClassName -ceq 'Button' -and $_.Text -ceq 'OK' })) {
+        throw 'Failed to read the startup modal text from the exact private fixture.'
+    }
+    $other=$private.PSObject.Copy()
+    $other.Ticks='0'
+    if (Read-R3StartupModalEvidence $child $other $desktop $before) {
+        throw 'The diagnostic accepted a different process generation.'
+    }
+    Write-Output 'R3 native delayed private GUI, bounded startup, nested polling, desktop refusal and modal diagnostics verified.'
 } finally {
     $job.Dispose()
     if ($child) {

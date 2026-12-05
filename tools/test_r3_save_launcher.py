@@ -40,8 +40,10 @@ try {
     $manifest | ConvertTo-Json -Depth 4 | Set-Content
     $control=OwnedStart $sh $command
     $clock=[Diagnostics.Stopwatch]::StartNew()
+    $lastCadWindows=''
         if($tick.Elapsed.TotalSeconds -gt 4){
             if($other){
+        $snapshot=$desktop.Windows()
     $proof.exit=$control.process.ExitCode
     $proof.ownedProcessesGone=$proof.cadSlotEmptyAfter -and !$procs
 """
@@ -68,6 +70,9 @@ try {
         self.assertLess(launch.index("Wait-R3PrivateDesktop"),
                         launch.index("$control=OwnedStart"))
         self.assertIn("Assert-R3IdentitySet @($external,$privateExpected) $current", launch)
+        self.assertIn("if($external -and !$privateValidation -and $startupModalSample.ElapsedMilliseconds", launch)
+        self.assertIn("Read-R3StartupModalEvidence $cad $privateExpected $desktop $before", launch)
+        self.assertIn("cad-startup-modals.jsonl", launch)
         self.assertIn('if not external:\n                initial = tool("sw_query"', control)
         self.assertLess(control.index('authorized["privateJobVerified"]'),
                         control.rindex('initial = tool("sw_query"'))

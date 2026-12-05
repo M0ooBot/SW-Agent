@@ -8,7 +8,9 @@
 function Initialize-R3IsolationProbe {
     Add-Type @"
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
@@ -46,6 +48,58 @@ public static class R3IsolationProbe {
             },IntPtr.Zero)) throw new Win32Exception();
             return found;
         } finally { CloseDesktop(desktop); }
+    }
+
+    [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr window, uint command);
+    [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr window, uint flags);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr window, StringBuilder name, int length);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+    private static extern IntPtr SendMessageTimeout(IntPtr window, uint message, UIntPtr size, StringBuilder output,
+        uint flags, uint timeout, out UIntPtr copied);
+
+    public sealed class ModalControl {
+        public readonly string ClassName;
+        public readonly string Text;
+        public ModalControl(string className, string text) { ClassName=className; Text=text; }
+    }
+
+    private static bool OwnedBy(IntPtr window, uint pid) {
+        uint owner;
+        return GetWindowThreadProcessId(window,out owner)!=0 && owner==pid;
+    }
+
+    public static ModalControl[] ImmediateModalControls(IntPtr modal, IntPtr owner, uint pid) {
+        var controls = new List<ModalControl>();
+        var name = new StringBuilder(64);
+        if (!OwnedBy(modal,pid) || !OwnedBy(owner,pid) || GetWindow(modal,4)!=owner ||
+            !IsWindowVisible(modal) || GetClassName(modal,name,name.Capacity)==0 || name.ToString()!="#32770")
+            return null;
+
+        var clock = Stopwatch.StartNew();
+        var child = GetWindow(modal,5); // GW_CHILD
+        var text = new StringBuilder(1024);
+        for (int scanned=0; child!=IntPtr.Zero && scanned<64 && clock.ElapsedMilliseconds<250;
+            ++scanned, child=GetWindow(child,2)) { // GW_HWNDNEXT
+            if (!OwnedBy(child,pid) || GetAncestor(child,1)!=modal || !IsWindowVisible(child))
+                continue;
+            name.Clear();
+            if (GetClassName(child,name,name.Capacity)==0) continue;
+            var className = name.ToString();
+            if (className!="Static" && className!="Button") continue;
+            if (!OwnedBy(modal,pid) || GetWindow(modal,4)!=owner ||
+                !OwnedBy(child,pid) || GetAncestor(child,1)!=modal) break;
+            var remaining = 250-clock.ElapsedMilliseconds;
+            if (remaining<=0) break;
+            text.Clear();
+            UIntPtr copied;
+            var result = SendMessageTimeout(child,0x000D,new UIntPtr((uint)text.Capacity),text,0x22,
+                (uint)Math.Min(remaining,40),out copied); // WM_GETTEXT, ABORTIFHUNG | ERRORONEXIT
+            if (OwnedBy(child,pid) && GetAncestor(child,1)==modal)
+                controls.Add(new ModalControl(className,result==IntPtr.Zero ? null : text.ToString()));
+        }
+        return OwnedBy(modal,pid) && GetWindow(modal,4)==owner && OwnedBy(owner,pid) &&
+            IsWindowVisible(modal) ? controls.ToArray() : null;
     }
 
     public static bool InJob(int pid, SafeHandle job) {
@@ -235,6 +289,31 @@ function Read-R3StartupCohort($External, $PrivateExpected, $PrivateObservation) 
         Read-R3Process $PrivateExpected.Pid -ExpectedPrivate $PrivateExpected -StartupPending -PrivateObservation $PrivateObservation
     } finally {
         foreach ($process in $processes) { $process.Dispose() }
+    }
+}
+
+function Read-R3StartupModalEvidence($Cad, $PrivateExpected, $Desktop, [string]$InputBefore) {
+    if ($Cad.process.HasExited -or [SwAgent.Win32.Windows.PrivateDesktop]::InputName() -cne $InputBefore -or
+        $Desktop.Name -ceq $InputBefore -or $Desktop.Name -cne $PrivateExpected.Desktop -or
+        !(Test-R3JobMember $PrivateExpected.Pid)) { return }
+
+    $identity = [SwAgent.Win32.Processes.ProcessScan]::Read($PrivateExpected.Pid)
+    if ($identity.Pid -ne $Cad.pid -or [string]$identity.Start.UtcTicks -cne $PrivateExpected.Ticks -or
+        $identity.ExePath -ine $PrivateExpected.Image -or $identity.ExeVersion -cne $PrivateExpected.Version -or
+        $Cad.process.SessionId -ne $PrivateExpected.Session) { return }
+
+    $modals = @($Desktop.Windows() | Where-Object {
+        $_.Pid -eq $PrivateExpected.Pid -and $_.Visible -and $_.ClassName -ceq '#32770' -and $_.Owner -ne [IntPtr]::Zero
+    } | Select-Object -First 2)
+    $evidence = @(foreach ($modal in $modals) {
+        $controls = [R3IsolationProbe]::ImmediateModalControls($modal.Hwnd,$modal.Owner,[uint32]$PrivateExpected.Pid)
+        if ($null -ne $controls) {
+            [ordered]@{hwnd=$modal.Hwnd.ToInt64();owner=$modal.Owner.ToInt64();controls=$controls}
+        }
+    })
+    if (!$Cad.process.HasExited -and [SwAgent.Win32.Windows.PrivateDesktop]::InputName() -ceq $InputBefore -and
+        [object]::Equals($identity,[SwAgent.Win32.Processes.ProcessScan]::Read($PrivateExpected.Pid))) {
+        $evidence
     }
 }
 

@@ -168,6 +168,21 @@ if($PSBoundParameters.ContainsKey('Foreign32Generation')){
                 }
                 $proof.externalDuring=$current | Where-Object Pid -eq $external.Pid
             } elseif($other){""")
+    launcher = replace_once(launcher, "    $lastCadWindows=''", """    $lastCadWindows=''
+    $lastStartupModals=''
+    $startupModalSample=[Diagnostics.Stopwatch]::StartNew()""")
+    launcher = replace_once(launcher, "        $snapshot=$desktop.Windows()", r"""        if($external -and !$privateValidation -and $startupModalSample.ElapsedMilliseconds -ge 1000){
+            $startupModalSample.Restart()
+            $modals=@(Read-R3StartupModalEvidence $cad $privateExpected $desktop $before)
+            $modalState=ConvertTo-Json -InputObject $modals -Depth 5 -Compress
+            if($modals.Count -gt 0 -and $modalState -cne $lastStartupModals){
+                [ordered]@{observedUtc=[DateTimeOffset]::UtcNow.ToString('O');pid=$cad.pid;startedTicks=$cad.ticks;
+                    desktop=$desktop.StartupName;modals=$modals} |
+                    ConvertTo-Json -Depth 6 -Compress | Add-Content -LiteralPath "$archive\cad-startup-modals.jsonl"
+            }
+            $lastStartupModals=$modalState
+        }
+        $snapshot=$desktop.Windows()""")
     launcher = replace_once(launcher, "    $proof.exit=$control.process.ExitCode", r"""    if($external){
         $current=@(Read-R3CadSet $external $privateExpected)
         Assert-R3IdentitySet @($external,$privateExpected) $current
