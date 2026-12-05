@@ -31,7 +31,25 @@ public sealed class KnowledgeCommandsTests
                 StartDelay = TimeSpan.FromHours(1), // no scheduled check during the test
             },
         });
-        await FakeWorkers.Until(() => bridge.Knowledge.PackageVersion == "2.0.0", TimeSpan.FromSeconds(30), "the pinned install at start");
+        // The lookup package switches before the updater publishes the status read by the pipe.
+        var updater = bridge.Host.Knowledge;
+        var installed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void ObserveInstall()
+        {
+            if (updater.Status is { Current: "2.0.0", Installing: null })
+                installed.TrySetResult();
+        }
+
+        updater.Changed += ObserveInstall;
+        try
+        {
+            ObserveInstall();
+            await installed.Task.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+        }
+        finally
+        {
+            updater.Changed -= ObserveInstall;
+        }
         Assert.Equal("Knowledge 2.0.0", Message(await bridge.CommandAsync("knowledge-status")));
 
         feed.Latest = FeedRelease.Of(KnowledgeRig.Release("2.1.0", changeScript: true));
