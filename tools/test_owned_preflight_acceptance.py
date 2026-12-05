@@ -38,7 +38,8 @@ class OwnedPreflightAcceptanceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "without claiming later open state"):
             verify(killed, LEDGER, dict(MARKER, stage="setup"), [ARTIFACT], "force", "pid/worker")
         killed["ownedArtifactReconciliation"]["inventorySource"] = "generation"
-        self.assertIsNone(verify(killed, LEDGER, dict(MARKER, stage="setup"), [ARTIFACT], "force", "pid/worker"))
+        self.assertEqual(verify(killed, LEDGER, dict(MARKER, stage="setup"), [ARTIFACT], "force", "pid/worker"),
+                         "pid/worker")
 
     def test_release_during_backup_does_not_invent_completed_recovery_copy(self):
         verify = STOP["verify_interrupted_cleanup"]
