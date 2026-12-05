@@ -3,6 +3,7 @@ from math import ceil
 import json
 from pathlib import Path
 from runpy import run_path
+from tempfile import TemporaryDirectory
 import unittest
 
 STAGES = run_path(str(Path(__file__).with_name("e3-verify-owned-stages.py")))
@@ -43,6 +44,19 @@ class OwnedStageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "total allowance"):
             verify(measured, costs, route="save-set", multiple=16)
 
+    def test_successful_save_set_requires_each_workspace_repeat(self):
+        costs = {"preflight": {"target:1": 10_000, "target:2": 10_000},
+                 "act": {"document:one": 10_000, "document:two": 10_000}}
+        for name in ("workspaceBeforeResolve", "workspaceBeforeSave", "workspaceAfterSave", "snippetAfterMember"):
+            sample = synthesize("save-set", costs)
+            rows = sample["act"]["guardStages"]
+            omitted = next(i for i, row in enumerate(rows) if row["stage"] == name)
+            del rows[omitted]
+            for i, row in enumerate(rows, 1):
+                row["sequence"] = i
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "required repeat"):
+                STAGES["verify_owned_stages"](sample, costs, route="save-set", multiple=16)
+
     def test_unknown_cost_uses_ceiling_for_member_and_job_but_not_other_members(self):
         costs = {"preflight": {"artifact:known": 10_000, "artifact:unknown": None},
                  "act": {"artifact:known": 10_000, "artifact:unknown": None}}
@@ -74,6 +88,51 @@ class OwnedStageTests(unittest.TestCase):
                 sample["act"]["computeAllowanceTotalMs"] -= 1
             with self.subTest(fault=fault), self.assertRaises(ValueError):
                 STAGES["verify_owned_stages"](sample, costs, route="cleanup", multiple=16)
+
+    def test_split_guard_and_proof_streams_archive_original_files(self):
+        rows = [{"sequence": 1, "stage": "setup", "allowanceMs": 50_000,
+                 "milliseconds": 30_000, "computeMilliseconds": 30_002}]
+        phases = {phase: {"computeAllowanceTotalMs": 150_000, "guardStages": rows,
+                          "ownershipProofReadable": True, "complete": True}
+                  for phase in ("preflight", "act")}
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            directory = root / "results"
+            directory.mkdir()
+            out = root / "evidence"
+            out.mkdir()
+            jobs = []
+            for phase, suffix in (("preflight", "A"), ("act", "B")):
+                job = "j_" + suffix * 26
+                jobs.append(dict(jobId=job, changeStage=phase, workerDispatched=True, workerRunMs=30_010,
+                                 outcome="succeeded"))
+                fixtures = {
+                    "cleanup-timings": [{"computeAllowanceTotalMs": 150_000}, {"complete": True, "journalWriteMs": 0}],
+                    "owned-guard": [{"computeAllowanceTotalMs": 150_000, "guardStageLimit": 3},
+                                    {"guardStageStart": 1, "stage": "setup"},
+                                    {"guardStageAllowance": 1, "allowanceMs": 50_000},
+                                    {"guardStageEnd": 1, "milliseconds": 30_000, "computeMilliseconds": 30_002}],
+                    "owned-proof": [{"proofRowLimit": 9}],
+                    "owned-inventory": [{"workerGeneration": "owned-generation", "artifacts": []}],
+                }
+                for kind, fixture in fixtures.items():
+                    (directory / f"{job}-{kind}.json").write_text(
+                        "".join(json.dumps(row) + "\n" for row in fixture), encoding="utf-8")
+            files = STAGES["archive_stage_journals"](root, out, jobs, phases)
+            self.assertEqual(files["act"]["guardStageLimit"], 3)
+            self.assertEqual(set(files["act"]["files"]), {"diagnostics", "guard", "proof", "inventory"})
+            for section in files.values():
+                for archived in section["files"].values():
+                    self.assertTrue((out / archived["path"]).is_file())
+
+    def test_setup_compute_may_include_lead(self):
+        costs = {phase: {"artifact:one": 10_000} for phase in ("preflight", "act")}
+        measured = synthesize("cleanup", costs)
+        measured["act"]["guardStages"][0]["computeMilliseconds"] = 1_500
+        STAGES["verify_owned_stages"](measured, costs, route="cleanup", multiple=16)
+        measured["act"]["guardStages"][1]["computeMilliseconds"] = 1_500
+        with self.assertRaisesRegex(ValueError, "elapsed time"):
+            STAGES["verify_owned_stages"](measured, costs, route="cleanup", multiple=16)
 
     def test_raw_stage_journal_preserves_the_single_unfinished_hang(self):
         raw = [
@@ -111,12 +170,17 @@ class OwnedStageTests(unittest.TestCase):
         capture = {"artifact": {"changeId": "c_origin", "artifactRef": "artifact:one",
                                 "document": {"documentRef": "document:one"}},
                    "milliseconds": 8_273.355}
-        changes = {"c_origin": {"artifactCaptureTimings": {"act": {"ownedCaptures": {"artifact:one": capture}}}}}
+        owner = {"ok": True, "changeId": "c_origin", "artifacts": [deepcopy(capture["artifact"])],
+                 "artifactCaptureTimings": {"act": {"ownedCaptures": {"artifact:one": capture}}}}
+        changes = {"c_origin": owner}
         self.assertEqual(STAGES["settings_from_origins"]([target], changes),
                          {"preflight": {"target:1": 8_273.355}, "act": {"document:one": 8_273.355}})
         capture["artifact"]["changeId"] = "different-origin"
         with self.assertRaises(ValueError):
             STAGES["settings_from_origins"]([target], changes)
+        owner.pop("artifactCaptureTimings")
+        self.assertEqual(STAGES["settings_from_origins"]([target], changes),
+                         {"preflight": {"target:1": None}, "act": {"document:one": None}})
 
 
 if __name__ == "__main__":

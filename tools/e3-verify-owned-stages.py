@@ -53,8 +53,9 @@ def verify_owned_stages(phases, member_costs, *, route, multiple, measurement=Fa
     for phase, costs in member_costs.items():
         journal = phases[phase]
         stages = journal.get("guardStages")
-        require(journal.get("complete") is True and isinstance(stages, list) and stages,
-                f"{phase} lacks complete owned stage evidence.")
+        split = "ownershipProofReadable" in journal
+        require((journal.get("ownershipProofReadable") is True if split else journal.get("complete") is True) and
+                isinstance(stages, list) and stages, f"{phase} lacks trustworthy owned stage evidence.")
         require(costs and all(cost is None or type(cost) in (int, float) and isfinite(cost) and cost >= 0
                               for cost in costs.values()), f"Invalid capture cost in {phase}.")
         scope_cost = sum(costs.values()) if all(value is not None for value in costs.values()) else None
@@ -69,7 +70,7 @@ def verify_owned_stages(phases, member_costs, *, route, multiple, measurement=Fa
             member = row.get("memberRef")
             stage = row.get("stage")
             elapsed = row.get("milliseconds")
-            compute = row.get("computeMilliseconds", elapsed)
+            compute = row.get("computeMilliseconds") if split else row.get("computeMilliseconds", elapsed)
             allowed = row.get("allowanceMs")
             key = member, stage
             require(row.get("sequence") == index and key in plan and seen[key] < plan[key],
@@ -78,12 +79,12 @@ def verify_owned_stages(phases, member_costs, *, route, multiple, measurement=Fa
             cost = scope_cost if member is None else costs[member]
             require(type(allowed) is int and allowed == allowance(member) and type(elapsed) in (int, float) and
                     isfinite(elapsed) and type(compute) in (int, float) and isfinite(compute) and
-                    0 <= compute <= min(elapsed, allowed),
+                    0 <= compute <= allowed and (stage == "setup" or compute <= elapsed),
                     f"{phase} {stage} ({member}) elapsed time or allowance did not verify.")
             observed.append({"phase": phase, **row, "captureCostMs": cost})
-        # Some successful builds use fewer than every provisioned repeat, but cover each applicable boundary.
-        require(set(plan) - optional <= set(seen) and stages[0].get("stage") == "setup" and
-                stages[0].get("memberRef") is None, f"{phase} stage rows omitted a protected boundary.")
+        expected = Counter({key: starts for key, starts in plan.items() if key not in optional})
+        require(seen == expected and stages[0].get("stage") == "setup" and stages[0].get("memberRef") is None,
+                f"{phase} stage rows omitted a protected boundary or required repeat.")
     return observed
 
 
@@ -106,12 +107,18 @@ def settings_from_origins(targets, origins):
     for i, target in enumerate(targets, 1):
         origin = target["originatingChangeId"]
         artifact = target["artifactRef"]
-        ownership = origins[origin]["artifactCaptureTimings"]["act"]["ownedCaptures"]
-        captured = ownership[artifact]
-        require(captured["artifact"]["changeId"] == origin and captured["artifact"]["artifactRef"] == artifact
-                and captured["artifact"]["document"]["documentRef"] == target["document"]["documentRef"],
-                "The saved member lacks its exact originating capture cost.")
-        cost = captured["milliseconds"]
+        owner = origins[origin]
+        ownership = owner.get("artifactCaptureTimings", {}).get("act", {}).get("ownedCaptures", {})
+        require(owner.get("ok") is True and owner["changeId"] == origin and
+                any(row["artifactRef"] == artifact and row["changeId"] == origin and
+                    row["document"]["documentRef"] == target["document"]["documentRef"] for row in owner["artifacts"]),
+                "The saved member does not bind its exact originating artifact.")
+        captured = ownership.get(artifact)
+        if captured is not None:
+            require(captured["artifact"]["changeId"] == origin and captured["artifact"]["artifactRef"] == artifact
+                    and captured["artifact"]["document"]["documentRef"] == target["document"]["documentRef"],
+                    "The observed capture belongs to a different originating artifact.")
+        cost = captured["milliseconds"] if captured is not None else None
         result["preflight"][f"target:{i}"] = cost
         result["act"][target["document"]["documentRef"]] = cost
     return result
@@ -123,7 +130,10 @@ def replay_raw_stages(data):
     require(lines and len(data) <= 8 * 1024 * 1024 and all(line.endswith(b"\n") for line in lines),
             "The raw stage journal is oversized or has a partial row.")
     header = json.loads(lines[0])
-    require(set(header) == {"computeAllowanceTotalMs"} and type(header["computeAllowanceTotalMs"]) is int,
+    split = "guardStageLimit" in header
+    require(set(header) == ({"computeAllowanceTotalMs", "guardStageLimit"} if split else {"computeAllowanceTotalMs"}) and
+            type(header["computeAllowanceTotalMs"]) is int and header["computeAllowanceTotalMs"] > 0 and
+            (not split or type(header["guardStageLimit"]) is int and header["guardStageLimit"] > 0),
             "The raw journal does not carry a staged allowance plan.")
     stages = []
     complete = False
@@ -149,31 +159,79 @@ def replay_raw_stages(data):
             stages[-1]["milliseconds"] = row["milliseconds"]
             if "computeMilliseconds" in row:
                 stages[-1]["computeMilliseconds"] = row["computeMilliseconds"]
+        elif split:
+            raise ValueError("Unexpected row in the dedicated raw guard stream.")
         elif "complete" in row:
             require(row["complete"] is True, "The raw stage journal has an invalid terminal marker.")
             complete = True
+    if split:
+        require(len(stages) <= header["guardStageLimit"], "The dedicated guard stream exceeded its plan bound.")
+        return {**header, "guardStages": stages}
     return {**header, "complete": complete, "guardStages": stages}
 
 
+def replay_owned_proof(data):
+    lines = data.splitlines(keepends=True)
+    require(lines and all(line.endswith(b"\n") for line in lines), "The raw ownership proof has a partial row.")
+    header = json.loads(lines[0])
+    require(set(header) == {"proofRowLimit"} and type(header["proofRowLimit"]) is int and
+            0 < header["proofRowLimit"] and len(lines) - 1 <= header["proofRowLimit"],
+            "The raw ownership proof has an invalid row bound.")
+    events = [json.loads(line) for line in lines[1:]]
+    expected = {"verifiedClosedArtifactRef", "mutatingOwnedDocument", "savedOwnedDocument", "cleanupInterrupted"}
+    require(all(isinstance(row, dict) and len(row) == 1 and row.keys() <= expected for row in events),
+            "The raw ownership proof contains an unknown row.")
+    return events
+
+
 def archive_stage_journals(data_root, evidence, queue_jobs, phases):
-    raw = {}
+    result = {}
     for phase in ("preflight", "act"):
         bind = [row for row in queue_jobs if row["changeStage"] == phase]
         require(len(bind) == 1 and bind[0]["workerDispatched"] is True and
                 re.fullmatch(r"j_[A-Z0-9]{26}", bind[0]["jobId"]), f"Missing exact {phase} worker job.")
         job = bind[0]["jobId"]
-        path = data_root / "results" / f"{job}-cleanup-timings.json"
-        require(path.resolve(strict=True) == path, "The raw timing journal is redirected.")
-        data = path.read_bytes()
-        replayed = replay_raw_stages(data)
-        require(replayed == {key: phases[phase][key] for key in replayed},
+        directory = data_root / "results"
+        record = phases[phase]
+        files = {}
+        def copy_stream(kind, suffix):
+            path = directory / f"{job}-{suffix}.json"
+            require(path.resolve(strict=True) == path, "The raw timing or ownership journal is redirected.")
+            data = path.read_bytes()
+            destination = evidence / f"{phase}-{path.name}"
+            with destination.open("xb") as target:
+                target.write(data)
+            files[kind] = {"sha256": sha256(data).hexdigest(), "path": destination.name}
+            return data
+
+        diagnostics = copy_stream("diagnostics", "cleanup-timings")
+        if "ownershipProofReadable" in record:
+            guard = replay_raw_stages(copy_stream("guard", "owned-guard"))
+            events = replay_owned_proof(copy_stream("proof", "owned-proof"))
+            inventory = json.loads(copy_stream("inventory", "owned-inventory"))
+            require(record["ownershipProofReadable"] is True and isinstance(inventory["artifacts"], list) and
+                    inventory.get("workerGeneration"), "The raw ownership scope was not present and readable.")
+            require(guard["guardStageLimit"] * 3 == json.loads(
+                (evidence / files["proof"]["path"]).read_bytes().splitlines()[0])["proofRowLimit"],
+                    "Guard and ownership proof bounds differ.")
+            for key, raw_key in (("mutatingOwnedDocuments", "mutatingOwnedDocument"),
+                                 ("savedOwnedDocuments", "savedOwnedDocument")):
+                require(record.get(key, []) == [row[raw_key] for row in events if raw_key in row],
+                        f"Raw ownership events differ from public {key}.")
+            require(json.loads(diagnostics.splitlines()[0])["computeAllowanceTotalMs"] == guard["computeAllowanceTotalMs"],
+                    "Guard and optional diagnostic plan allowances differ.")
+            replayed = {key: guard[key] for key in ("computeAllowanceTotalMs", "guardStages")}
+            result[phase] = {"guardStageLimit": guard["guardStageLimit"],
+                             "closedArtifacts": [row["verifiedClosedArtifactRef"] for row in events
+                                                 if "verifiedClosedArtifactRef" in row]}
+        else:
+            replayed = replay_raw_stages(diagnostics)
+            result[phase] = {}
+        require(replayed == {key: record[key] for key in replayed},
                 f"Raw {phase} journal and public timing receipt differ.")
-        destination = evidence / f"{phase}-{path.name}"
-        with destination.open("xb") as target:
-            target.write(data)
-        raw[phase] = {"jobId": job, "sha256": sha256(data).hexdigest(), "path": destination.name,
-                      "workerRunMs": bind[0]["workerRunMs"], "outcome": bind[0]["outcome"]}
-    return raw
+        result[phase].update(jobId=job, files=files, workerRunMs=bind[0]["workerRunMs"], outcome=bind[0]["outcome"])
+    require(result["preflight"]["jobId"] != result["act"]["jobId"], "The raw phase jobs must be distinct.")
+    return result
 
 
 def archive(path):

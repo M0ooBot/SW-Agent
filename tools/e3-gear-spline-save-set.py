@@ -863,12 +863,13 @@ def first_save(args, driver, client, app, status, folder, refs, names, expected_
             for phase in ("preflight", "act"):
                 bind = [row for row in terminal["queueJobs"] if row["changeStage"] == phase]
                 require(len(bind) == 1 and bind[0]["workerDispatched"] is True and
-                        bind[0]["outcome"] == "succeeded" and timings[phase]["complete"] is True,
+                        bind[0]["outcome"] == "succeeded",
                         f"Missing successful terminal {phase} job binding.")
+            raw = guard["archive_stage_journals"](root, args.evidence, terminal["queueJobs"], timings)
             rows = guard["verify_owned_stages"](timings, costs, route="save-set", multiple=args.save_stage_multiple,
                                                   measurement=measured)
-            raw = guard["archive_stage_journals"](root, args.evidence, terminal["queueJobs"], timings)
             evidence = {"revision": args.revision, "changeId": change, "mode": proof_case, "route": "save-set",
+                        "measurementOverride": measured, "builtSaveMultiple": args.save_stage_multiple,
                         "captureCosts": costs, "timings": timings, "stageRows": rows, "journals": raw}
             write(args.evidence / "owned-stage-proof.json", evidence)
             if measured:
