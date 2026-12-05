@@ -79,13 +79,15 @@ internal static partial class AgentAcceptanceFixture
         AgentDocuments.RequireCheckpointPart(model, document);
         var teeth = ReleasedBevelFixture.ReadPatternCount(model);
         if (teeth != expectedTeeth)
-            throw new IOException(FormattableString.Invariant($"The native tooth pattern reports {teeth}, expected {expectedTeeth}."));
+            throw new IOException(FormattableString.Invariant(
+                $"The native tooth pattern of '{document.Title}' ({document.DocumentRef}) reports {teeth}, expected {expectedTeeth}."));
 
         var (content, profiles) = LivePartStructure.MeasureFixtureSketchProfiles(() =>
             AgentDocuments.ReadCheckpointContent(model, document.Configuration!, cancel, ownedArtifact: true));
         var (exactCurves, arcs) = CountR3SketchProfiles(profiles);
         if (exactCurves != expectedCurves || arcs < minimumArcs)
-            throw new IOException($"The native tooth profiles reported {exactCurves} equation-driven splines and {arcs} arcs. " +
+            throw new IOException($"The native {teeth}-tooth profiles of '{document.Title}' ({document.DocumentRef}) " +
+                $"reported {exactCurves} equation-driven splines and {arcs} arcs. " +
                 $"The pinned recipe requires {expectedCurves} equation-driven splines and at least {minimumArcs} arcs.");
         return (content, arcs);
     }

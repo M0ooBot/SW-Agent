@@ -56,7 +56,22 @@ def verify_closed_group(direct, replay, ledger, artifacts):
             "Cleanup did not retain four separate verified native backups.")
 
 
+def heavy_designs(load_fixture, crown_shaft_angle):
+    bevel = load_fixture("bevel").spec
+    crown = load_fixture("crown").spec
+    crown_mate = int(crown.mate_teeth)
+    crowns = []
+    for teeth in (40, 55):
+        angle = crown_shaft_angle(teeth, crown_mate)
+        require(angle is not None, f"A {teeth}:{crown_mate} tooth pair cannot make the required crown gear.")
+        crowns.append(replace(crown, teeth=str(teeth), shaft_angle=format(angle, ".15g")))
+    return (replace(bevel, teeth="20", mate_teeth="35"),
+            replace(bevel, teeth="35", mate_teeth="20"), *crowns)
+
+
 def qualify_heavy_cleanup(args, driver, client, app, pq, live_state, fixture_folder, status):
+    from gear_generator.gears.bevel import crown_shaft_angle
+
     expected_pin = f"{args.pid}@{args.ticks}"
     require(os.environ.get("SW_AGENT_TEST_R3_HEAVY") == expected_pin and re.fullmatch(r"e3saveset[a-f0-9]{14}", args.instance),
             "The isolated launcher did not pin this heavy-template generation.")
@@ -67,12 +82,7 @@ def qualify_heavy_cleanup(args, driver, client, app, pq, live_state, fixture_fol
     normalize = helper["normalize_result"]
     timing = run_path(str(TOOLS / "e3-verify-owned-stages.py"))
     approval = run_path(str(TOOLS / "e2-dev-write-approval.py"))
-    nominal_bevel = pq["load_fixture"]("bevel").spec
-    nominal_crown = pq["load_fixture"]("crown").spec
-    variants = (replace(nominal_bevel, teeth="20", mate_teeth="35"),
-                replace(nominal_bevel, teeth="35", mate_teeth="20"),
-                replace(nominal_crown, teeth="40"),
-                replace(nominal_crown, teeth="55"))
+    variants = heavy_designs(pq["load_fixture"], crown_shaft_angle)
     sources = []
     for label, design in zip(GROUP, variants, strict=True):
         job = app["parts"].part_build_job(design, app["new_request_key"]())

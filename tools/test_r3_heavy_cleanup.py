@@ -1,6 +1,9 @@
 from copy import deepcopy
+from dataclasses import dataclass
+from math import acos, atan2, cos, degrees, radians, sin
 from pathlib import Path
 from runpy import run_path
+from types import SimpleNamespace
 import unittest
 
 VERIFY = run_path(str(Path(__file__).with_name("e3-r3-heavy-cleanup.py")))
@@ -24,6 +27,25 @@ def receipt():
 
 
 class HeavyCleanupTests(unittest.TestCase):
+    def test_both_crown_designs_use_their_own_90_degree_pitch_cone(self):
+        @dataclass
+        class Spec:
+            teeth: str
+            mate_teeth: str
+            shaft_angle: str
+
+        fixtures = {"bevel": Spec("20", "40", "90"), "crown": Spec("40", "20", "120")}
+        designs = VERIFY["heavy_designs"](lambda kind: SimpleNamespace(spec=fixtures[kind]),
+                                         lambda teeth, mate: degrees(acos(-mate / teeth)))
+        self.assertEqual([(item.teeth, item.mate_teeth) for item in designs],
+                         [("20", "35"), ("35", "20"), ("40", "20"), ("55", "20")])
+        self.assertEqual(designs[2], fixtures["crown"])
+        for item in designs[2:]:
+            with self.subTest(teeth=item.teeth):
+                shaft = radians(float(item.shaft_angle))
+                pitch = degrees(atan2(sin(shaft), int(item.mate_teeth) / int(item.teeth) + cos(shaft)))
+                self.assertAlmostEqual(pitch, 90)
+
     def test_normal_review_binds_order_and_one_origin(self):
         artifacts, ledger, _ = receipt()
         plan = ledger["approval"]["plan"]
