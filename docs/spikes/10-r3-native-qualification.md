@@ -183,3 +183,13 @@ The private frame changed from `Part1 *` to `Bevel20.prtdot *` 569 ms after acti
 | `save-proofs/heavy-template-preparation.json` | `27f007890d191a0e6cb84e81ec66fcc7d2050b03eba98fb27295d7264bdeac5a` |
 | `save-proofs/heavy-source-references.json` | `f5806f6d6bd836147f14d6b4e853a3379c6a44b8a9dabc22abac047bfc10db8c` |
 | `save-proofs/initial-status.json` | `e30fe13bdc0c4cc4886250de87c8be557a57bd84d39d1ebc8652d76d25a0106d` |
+
+### 32.5.0 assembly-only setup interrupted by a transient CAD process
+
+Exclusive `set_assembly_only` cohort `e3saveset92d11bb64ce94c` on `e17d864` verified its standalone input save (`c_01M92SN7NQAPQCG6D6MZN5DV8C`, queue success and public stage `verified`). During assembly creation, the launcher saw an additional SolidWorks PID 46024. It disappeared before the launcher could read its birth and image. The launcher rejected the cohort with an immediate teardown verification failure. The exact private CAD, bridge and worker and the additional PID were gone in a subsequent OS census. Input remained on `Default`. This is an interrupted setup and supplies no assembly-only save qualification.
+
+| Artifact under `C:\SwAgentBuild\spec10-m20-native-e17d864\e3saveset92d11bb64ce94c` | SHA-256 |
+| --- | --- |
+| `isolation.json` | `25118802d35adb61c300d9126e2b3cc14009ab42304ce11f185e82583db7a6f1` |
+| `desktop-processes.json` | `efb5a8203666b07cdcd2efb4191820d56c861b8f35cad2fe9f391b7ea6401cd5` |
+| `save-proofs/part-save/save-set-owner-receipt.json` | `8e379a904cec85a8049568a12d131fc41a17311118f93d323875909b19c88aa9` |
