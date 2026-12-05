@@ -353,3 +353,19 @@ recorded an empty CAD slot before and after with input on `Default`.
 | `cad-simulation-startup-action.json` | `3a71cf1253e1bf8eb07f192c34a5cd6a9efb7714ebf33bb0991ed83f4ffca7b0` |
 | `proofs-summary.json` | `21dc0d968841e809b3cd56bfa3fe4d2acb6a2cea680986b9d869ae6e2912202b` |
 | `isolation.json` | `11ffd19d7204a0287790964928acfb57ff96e58862757a8ef6cffba7a433e62f` |
+
+The next exclusive cohort `e3saveset435769e6820b43` used the final
+`418dde6` build with a separate UI Automation startup helper. Its archive is
+`C:\SwAgentBuild\spec10-final-418dde6-simulation-uia\shared\e3saveset435769e6820b43`.
+The helper again recorded `attempted: false` and `result: refused` because
+the exact affirmative command link did not support UI Automation
+`InvokePattern`. Startup stopped before the fixture controller ran. The
+isolation record confirms retirement of all owned processes, an empty CAD
+slot before and after, and input on `Default`.
+
+| Record relative to the run archive | SHA-256 |
+| --- | --- |
+| `build-sha256.json` | `ade4ad2f8ae6db764a05ee99fb2fd6240c611ac7846b25ad19f9bd6f0424613b` |
+| `vendor-startup-sha256.json` | `282f7adf9b1b5d671883f35c8936ecee2e126aba688e2367fef248bcf0755120` |
+| `cad-simulation-startup-action.json` | `f386f0a001e40fdd5fde658bb64f2df11c6713f42ed2ef82aca8e38d45922807` |
+| `isolation.json` | `f0e7a0de7fd2ae4b9879dc6621f4e2938af24d23d0d7ec22cf7614f1e1447bac` |
