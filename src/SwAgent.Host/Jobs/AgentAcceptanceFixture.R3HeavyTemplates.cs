@@ -81,16 +81,31 @@ internal static partial class AgentAcceptanceFixture
         if (teeth != expectedTeeth)
             throw new IOException(FormattableString.Invariant($"The native tooth pattern reports {teeth}, expected {expectedTeeth}."));
 
-        var content = AgentDocuments.ReadCheckpointContent(model, document.Configuration!, cancel, ownedArtifact: true);
-        using var json = JsonDocument.Parse(content);
-        var sketches = json.RootElement.GetProperty("Structure").GetProperty("Sketches").EnumerateArray();
-        var exactCurves = sketches.Count(row => row.GetString() is { } text && text.StartsWith("spline|", StringComparison.Ordinal) &&
-            text.Contains("|equation|", StringComparison.Ordinal));
-        var arcs = sketches.Count(row => row.GetString()?.StartsWith("arc|", StringComparison.Ordinal) == true);
+        var (content, profiles) = LivePartStructure.MeasureFixtureSketchProfiles(() =>
+            AgentDocuments.ReadCheckpointContent(model, document.Configuration!, cancel, ownedArtifact: true));
+        var (exactCurves, arcs) = CountR3SketchProfiles(profiles);
         if (exactCurves != expectedCurves || arcs < minimumArcs)
             throw new IOException($"The native tooth profiles reported {exactCurves} equation-driven splines and {arcs} arcs. " +
                 $"The pinned recipe requires {expectedCurves} equation-driven splines and at least {minimumArcs} arcs.");
         return (content, arcs);
+    }
+
+    internal static (int EquationDrivenCurves, int Arcs) CountR3SketchProfiles(
+        IEnumerable<LivePartStructure.FixtureSketchProfile> profiles)
+    {
+        // Absorbed sketches can appear at two levels in the native traversal. Their feature ID
+        // identifies the sketch within this document. Keep every segment occurrence within it.
+        var equations = 0;
+        var arcs = 0;
+        foreach (var visits in profiles.GroupBy(profile => profile.FeatureId))
+        {
+            var profile = visits.First();
+            if (visits.Any(visit => visit != profile))
+                throw new IOException($"The native sketch '{profile.Name}' reported inconsistent profile counts across visits.");
+            equations += profile.EquationDrivenCurves;
+            arcs += profile.Arcs;
+        }
+        return (equations, arcs);
     }
 
     private static void RequireR3TemplateAuthority(string instance, InstanceRef generation)
