@@ -278,3 +278,30 @@ All 24 guard rows passed the half-allowance check at 16×.
 | `save-proofs/owned-stage-headroom.json` | `eaf4568ba4e4c50318b861ff3209251d4da30c93982fdb48246c7c0599b17b86` |
 | `save-proofs/heavy-cleanup-final-inventory.json` | `fa8c6d83e387d1a38a5bb2b030e3f10c4dd0156993c7f676f08a5a82b2d4c398` |
 | `isolation.json` | `a3a48efe18534f53e802494c166f6d3e47b0b54ef5844ba660b04893b2f60af3` |
+
+### 34.0.0 final-build exclusive startup attempt
+
+Exclusive cohort `e3saveseta6d74c5e165548` used the ordinary 20× save
+configuration on sealed Debug build
+`418dde6d857dbe8ff0751211c4a9d0cf532f881f`. The build-manifest
+SHA-256 is
+`3b1d6c6bccd84def6c824eca7bfbfb9963ee87feb3e37564e10e84ad8dead500`.
+The archive is
+`C:\SwAgentBuild\spec10-final-native-418dde6\e3saveseta6d74c5e165548`.
+
+The startup bitmap shows the installed SOLIDWORKS Simulation add-in
+prompt over the splash of the pinned 34.0.0 process. It offers to
+continue loading Simulation or disable it, matching the earlier
+exclusive startup capture. The attempt left the prompt unanswered.
+The launcher reached its startup boundary before the fixture driver
+ran, and the fixture summary has zero stages. This attempt supplies
+startup evidence. The launcher exited 1 and verified that its own
+processes retired, the CAD slot was empty before and after, and the
+input desktop stayed on `Default`.
+
+| Record relative to the run archive | SHA-256 |
+| --- | --- |
+| `cad-startup-modal-9522182.bmp` | `190c5b46dc1437a694e302e118b85cb6f02df1aa39372ecc1b440c24ef4ed666` |
+| `cad-startup-modals.jsonl` | `c5a80ca75104e489c88729351a3da3f7b6174975867de19f3348243d615db200` |
+| `proofs-summary.json` | `14c85aab0580e4861eb63238cb2c8d7c62f02bbeeb41096570c4ad7bc7cad217` |
+| `isolation.json` | `239240484883a48310e48d7975f10769a7500f70cdcea8635f2cb722770ce3fc` |
