@@ -536,7 +536,10 @@ code; do not write a second test. This changes how live reads are made:
   content hashes and plan evidence all carry the canonical row.
 - **Remove the "the live reading is never rewritten" invariant** (`:358`, `:564-566`). `rebasedCurves` still counts only
   the reopened copy.
-- **Stop and ask** if a gear's sketch plane is not model space: `FullSupportOrigin` leaves such sketches raw (`:486-487`).
+- **Tilted sketch planes.** Keep the reported range raw in live Exact rows when the sketch's model-to-sketch
+  transform is nonidentity. This includes the bevel's heel and toe sections. For a reopened owned copy, retain
+  the existing zero-origin rule with its endpoint checks and the independent native length and 33-sample proof
+  (user ruling, 2026-12-04).
 - **Calibrate after R1.** The extra calls add read time, so R3's calibration is measured after R1 lands. Every other field is compared exactly as now: equation text, sketch end points,
 control points, knots. A range that does not span the full support is compared raw, so a real trim is still caught. When
 `k0 = 0` the two forms are the same value. This is exact equality on a canonical value, not a tolerance. Exact equality
@@ -729,3 +732,5 @@ Before Gear Generator's M3 meets a real user assembly, a later spec takes up:
 10. Full-support equation-curve ranges compare as one canonical value; exact equality stays enforced otherwise (R1;
     2026-12-04).
 11. The hang guard runs per stage and restarts at each stage boundary; no fixed job ceiling (R3; 2026-12-04).
+12. Tilted sketch planes keep their raw live ranges. A reopened owned copy retains the existing checked-copy
+    rule (R1; 2026-12-04).
