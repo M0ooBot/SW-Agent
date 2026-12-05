@@ -556,3 +556,36 @@ In the restarted streak, all 114 guards across three consecutive SP5
 runs used less than half their acknowledged allowance. The highest
 fraction was 32.3173% in the second run. The longest guard used
 116.134 s active in the first run.
+
+### Normal four-heavy cleanup timing at 16×
+
+SOLIDWORKS 2024 SP5 cohort `e3savesetc45a05c789f749` completed one
+approved cleanup of four template-derived native gears under ordinary
+deadlines. Replay matched all 24 raw guard rows to their phase jobs and
+final originating captures. For each guard, the acknowledged allowance
+matched `min(600_000, ceil(16 × scopeCostMs + 30_000))` using the member
+cost or the sum for a job-wide stage. [Native cleanup receipts](10-r3-native-qualification.md#3250-normal-four-heavy-cleanup-at-16)
+
+| Phase | Completed guards | Worker (s) | Bridge execution (s) | Guard active sum (s) | Guard wall sum (s) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Preflight | 6 | 72.826 | 72.826 | 72.831 | 72.825 |
+| Act | 18 | 502.782 | 502.948 | 502.946 | 502.948 |
+
+The 577.751 s from queued to done includes the tray approval. The
+600 s ceiling applies per guard. Template preparation took 590.787 s
+of worker time and grouped creation took 148.533 s in its act, both
+before the production cleanup request.
+
+| Member | Final capture cost (s) | Member allowance (s) | Backup active (s) | Close and verification active (s) | Peak use |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Bevel, 20 teeth | 15.454 | 277.268 | 118.712 | 19.428 | 42.8150% |
+| Bevel, 35 teeth | 16.384 | 292.149 | 115.187 | 18.244 | 39.4274% |
+| Crown, 40 teeth | 16.787 | 298.585 | 56.770 | 17.547 | 19.0131% |
+| Crown, 55 teeth | 17.553 | 310.854 | 60.517 | 18.792 | 19.4681% |
+
+The 20-tooth backup guard was both the longest and the highest-use
+guard, at 118712.4147 ms active and 118712.5928 ms raw wall. It had
+19.922 s to half of its 277.268 s allowance. Every observed guard
+finished within 300 s of active compute and used less than half its
+allowance. The observed 50% floor for this sample was 14×. The ordinary
+SP5 result confirms the existing 16× cleanup setting on this fixture.

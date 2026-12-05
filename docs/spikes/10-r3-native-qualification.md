@@ -237,3 +237,44 @@ The next worker `j_01M92WJ8HFGYKFDE4TTDX3HCSM` created four distinct visible unt
 | `save-proofs/heavy-template-preparation.json` | `842866e016ab3307b2d01f39be990181e14d4ffd1f7e2b3bd90371b0b0e480e3` |
 | `save-proofs/heavy-native-template-manifest.json` | `e61044c53fc0b3046a986cd08d46ff274c720759bf5aec60ac9f80fabee69397` |
 | `save-proofs/heavy-group-creation.json` | `56c411dfdbd96b5d66b0bab07b2d37499754f0f270b017f0a51ff435c125ab69` |
+
+### 32.5.0 normal four-heavy cleanup at 16×
+
+Cohort `e3savesetc45a05c789f749` passed on sealed Debug build
+`464af19fd5726cadec7b316b44a8e26bf8b5bbd7`. Its build-manifest
+SHA-256 is
+`87dc58caeb69a9c9465aacc30e48596e814eb83d26e817e85cce4f15d821e24f`.
+The archive is
+`C:\SwAgentBuild\spec10-verified-members-native-464af19\e3savesetc45a05c789f749`.
+
+Four verified native templates carried the source gear content for
+Bevel20, Bevel35, Crown40 and Crown55. Grouped creation change
+`c_01M92Y9TFNH6626M25WEM912F0` verified four distinct untitled
+parts with the matching template content hashes. The tooth counts
+were 20, 35, 40 and 55, equation-driven spline counts were 4, 4, 0
+and 0, and arc counts were 6, 6, 4 and 4.
+
+One plan-bound tray approval authorized all four exact artifacts in
+cleanup change `c_01M92YEBS10GJPNMTBCE3P5MAT`. The direct and owner
+receipts agree at `verified`, and the durable ledger records success
+at `done`. Each member has one distinct checked recovery checkpoint
+with the same live content hash recorded for its template, one
+completed close guard, and one closed disposition. Final inventory
+and health returned zero documents, and scoped retirement exited 0
+with the CAD slot empty and the input desktop still `Default`.
+All 24 guard rows passed the half-allowance check at 16×.
+[Four-heavy cleanup timing](10-gear-cleanup-timing.md#normal-four-heavy-cleanup-timing-at-16)
+
+| Record relative to the run archive | SHA-256 |
+| --- | --- |
+| `save-proofs/heavy-source-references.json` | `1942db597bcdc46cf77a4f47fbadb9eb5adb4034a7f66a080db5896763f669e3` |
+| `save-proofs/heavy-template-preparation.json` | `6e719dc5b39e48cf05a7af927a44f96d180149ce34eccef234f9c0c138c918f6` |
+| `save-proofs/heavy-native-template-manifest.json` | `52053fe47950262142106bc630fb44a1cc3c67c283eccd27cf2e4d578501cf4d` |
+| `save-proofs/heavy-group-creation.json` | `4dc0547422532df0d58ebd413c51ec1c95948d1693ffd0ad1ba44f8ac7624964` |
+| `save-proofs/heavy-cleanup-approval.json` | `4ac3e843dd3aa20d46464e14802aeef2e882fe917885a84513a2e29b547fc88a` |
+| `save-proofs/heavy-cleanup-direct.json` and `save-proofs/heavy-cleanup-replay.json` | `499adbac88afe7cab257578a4887ed69a3826e488362841bf6fb34b383e8d0c7` |
+| `save-proofs/heavy-cleanup-ledger.json` | `d974fd649f4a44914049fb8854d7a0073ae9b293e194b6a8ad909648c7ce2e01` |
+| `save-proofs/owned-stage-proof.json` | `90f693f1c78c6bd799ea74882edff8c2a0ea9046b0e177b55b89d75c606496a5` |
+| `save-proofs/owned-stage-headroom.json` | `eaf4568ba4e4c50318b861ff3209251d4da30c93982fdb48246c7c0599b17b86` |
+| `save-proofs/heavy-cleanup-final-inventory.json` | `fa8c6d83e387d1a38a5bb2b030e3f10c4dd0156993c7f676f08a5a82b2d4c398` |
+| `isolation.json` | `a3a48efe18534f53e802494c166f6d3e47b0b54ef5844ba660b04893b2f60af3` |
