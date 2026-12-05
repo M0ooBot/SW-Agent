@@ -1,0 +1,293 @@
+# SPEC/10 review follow-up native cases
+
+## Assembly-only save on SOLIDWORKS 2024 SP5
+
+The ordinary, uninstrumented `set_assembly_only` fixture ran on 32.5.0
+with Debug build `f617a99c316580d3d18a2df65d69e3d9d5c037dc`. The
+build-manifest SHA-256 is
+`8147f4901fc7baa5a2ab9e6a22662d60f6761b4832a10b213fc8cbe106577d46`.
+The run archive is
+`C:\SwAgentBuild\spec10-reviewed-native-f617a99\e3saveset447885e0de304c`.
+
+The first approved save, `c_01M92WVNNS3M1CG6DKNK0C7D0B`, saved and
+verified Layout and Spur. The public creation change
+`c_01M92WZJH66PXSHJ1BTT762C7S` verified an isolated, dirty, untitled
+assembly with these saved inputs. A separate tray approval authorized
+only the assembly save, `c_01M92WZXMF1Z6ST1ZJF3CCDQCD`. The direct
+response and owner readback agree apart from queue metadata. They
+report `success` at `verified` for one member, `Gearbox.sldasm`, and
+the durable ledger records `done`. The assembly retained its exact live
+document reference. The product verified its checkpoint and reopened
+native copy. The source-session verification used the already loaded
+parts. Worker preflight and act took 1.791 s and 26.506 s, respectively.
+
+The fixture result is **partial evidence**. After the verified product
+save, the fixture's live inventory readback differed from the expected
+remaining fixtures and stopped before dispatching the independent
+reopen. The fixture wrote no independent reopen receipt. The launcher
+exited 1, then confirmed its private processes were gone, the CAD slot
+was empty and the input desktop was still `Default`.
+
+| Record relative to the run archive | SHA-256 |
+| --- | --- |
+| `save-proofs/part-save/save-set-owner-receipt.json` | `66bc37f228c0790614064538cda7bc04c698190dbb6b95cc74569232b0ed9943` |
+| `save-proofs/assembly-creation.json` | `ef1454731e13bc5158b1dbec0c2ff7f7155696fe9234f9fed620e77572933bad` |
+| `save-proofs/save-set-approval.json` | `2e259366495cff4e3070a8130e28d549fd1e191aecb490e32c23d1565ce82884` |
+| `save-proofs/save-set-direct-receipt.json` | `3d37454f97d5442b8a00de2de0677de8217655bbbf24eb2997330c429a1a718d` |
+| `save-proofs/save-set-owner-receipt.json` | `4340e4629fa2283570c1b155588755a6dc269670e35508d06000a0b929491331` |
+| `save-proofs/save-set-terminal-ledger.json` | `f95f24be95d00d9be375dd3e3d7dcfe3ac47c0685180dcef4dfaa13c4ec95a90` |
+| `save-proofs/owned-checkpoint-1.json` | `af6024257d1e8f70b34bfbc468006ae1f60baf683d4db22a1186bde7e78057b5` |
+| `save-proofs/summary.json` | `0a50aa11019a0f6f7346eb1b5dc124bfb1c7cc7c864867a8622a7d99bd725610` |
+| `isolation.json` | `9097c8b83b0d5d4a9747ec97226d3de7f04688e178008ff05c6d8cff4b9ec48c` |
+
+## F3 assembly-only save and independent reopen on SOLIDWORKS 2024 SP5
+
+The ordinary `set_assembly_only` rerun passed on 32.5.0 with sealed
+Debug build `464af19fd5726cadec7b316b44a8e26bf8b5bbd7`. The archive is
+`C:\SwAgentBuild\spec10-verified-members-native-464af19\e3savesete09fa64e559748`.
+
+The approved input save `c_01M92Z5CG69JJ6Z41VN50DSNZS` verified both
+Layout and Spur. Public creation change `c_01M92Z9BGCF9V8D7P81XHYPXDZ`
+then verified their untitled assembly. A separate tray approval bound the
+one-member save `c_01M92Z9PN36R55AABA7HFRKH7S` to `Gearbox.sldasm`.
+The direct response and owner readback agreed apart from queue metadata,
+and the terminal ledger recorded success. The saved assembly kept the
+exact live document reference recorded in creation and in its verified
+checkpoint.
+
+Independent reopen job `j_01M92ZAN7W78BW8KVYM1ZNG99C` started with an
+empty native inventory. The reopened assembly SHA-256 matched the
+original save receipt
+(`9A7A2DDDA0CA0885DA13EF4233B771E3D37455816993FE6EB282DEDE91B4EE76`).
+The resolved Layout and Spur paths and each child SHA-256 matched the
+input save receipt. The final inventory and health queries returned
+zero documents. The launcher exited 0 and confirmed its private
+processes had retired, the CAD slot was empty and the input desktop
+remained `Default`.
+
+| Record relative to the run archive | SHA-256 |
+| --- | --- |
+| `save-proofs/part-save/save-set-owner-receipt.json` | `a0b62865ea6fbf74b8703907072a0256e2ca83fa2b228c7a8b9610a6d832a0a7` |
+| `save-proofs/assembly-creation.json` | `c46e73b6c9a6962310f81f0288bb707b7a317c771510e3007d30b536e29bf6fa` |
+| `save-proofs/save-set-approval.json` | `463b52e680e5510b2da92082d833591e3637af02916783a48c328baf342e5f58` |
+| `save-proofs/save-set-owner-receipt.json` | `3d878b89985053570850379a9f3845b1681b8177fc44b4704772aa4890ea4ad5` |
+| `save-proofs/save-set-terminal-ledger.json` | `8dbaf9672fcf80b677bc5b9734202e49b1039c5c3f852e0d2eed6d7a83287b46` |
+| `save-proofs/owned-checkpoint-1.json` | `94c416c3f569bbae1e1254ecdb24509274fdd627cc1d117ada209193d06c9d20` |
+| `save-proofs/assembly-independent-native-reopen.json` | `9f3e8bec2c2d1d9c8a17ce9cf567a73e185cfc159b1efd1f026cd082661d22b4` |
+| `save-proofs/summary.json` | `79ff88a4c846179f0be7a5efb879743d40ff5208d99d63024a07eb8f5c0610ae` |
+| `isolation.json` | `8e527128225dac0219162f63cc91a5b52e83b0276be21a0a19a27cb674667d41` |
+
+## R2 live edit and retained gear on SOLIDWORKS 2024 SP5
+
+The ordinary `set_refuse_act` fixture passed on 32.5.0 with the same
+`f617a99` Debug build. Its archive is
+`C:\SwAgentBuild\spec10-reviewed-native-f617a99\e3savesetc6987a15e8e24d`.
+
+The native Gear Generator plan built a 25-tooth spur. Public reads
+before the approved save and after cleanup found the same one-body
+gear, exact live document reference, and sketch `U2 Acceptance Equation`,
+feature ID 66, segment ID `[1, 2]`. The retained sketch's X expression
+changed from `10*t` to `t*10`. The Y expression, range, and other
+captured fields matched. The retained document was visible, dirty and
+untitled, and was the only document left open after cleanup.
+
+Save-set change `c_01M92X6DBZK5JMPW5Y043MD93K` stopped in the backup
+prepass at the changed member. The direct and owner receipts matched.
+The durable ledger ended at `done` with outcome `failed` and the
+receipt recorded `actDispatched: false` and
+`requestedWriteCompleted: false`. All three destinations were marked
+`not-saved` in both the public result and durable progress. The
+unchanged first member's verified recovery checkpoint was retained.
+
+Cleanup changes `c_01M92X7N4YRBN7EKJB7CERAW74` and
+`c_01M92X86C0GV7G1TAKJ41EN38F` independently verified closure of the
+unchanged Part1 and Part3. Cleanup change `c_01M92X7ZAH30QTCPQZP8JYV1Z8`
+refused Part2 at preflight, named the sketch and reported that its
+equation text differed. The public result told the operator that the
+part “was left open for you to save or close.” All three cleanup
+responses matched their owner replays and terminal ledgers. The
+launcher exited 0 and confirmed scoped retirement, an empty CAD slot
+and the input desktop still on `Default`.
+
+| Record relative to the run archive | SHA-256 |
+| --- | --- |
+| `save-proofs/retained-gear-native-plan.json` | `6f9910b0a84e04a8425820f491ac1087132e2762ed8a26de328a6ce9eb60d49c` |
+| `save-proofs/retained-gear-before.json` | `3cfeaf731e4e5d7d89bcff071de67db85aa0891659019e9caedd55d0b6a72910` |
+| `save-proofs/retained-gear-after.json` | `9934cc618f0b9d3f1165b87e88679cf4f067dda185bbd40bdf4ac882a9339157` |
+| `save-proofs/save-set-owner-receipt.json` | `734194c053d42284e4aa4a9be55f333dea78f7fe6a509c5c98d86c4e1f7a0ccc` |
+| `save-proofs/save-set-terminal-ledger.json` | `27a73fda0baf117ae9ccb4bd0b509a431c8e5dee4b5a753077a5d0a5734f4c10` |
+| `save-proofs/save-set-durable-progress.json` | `3cc6a72abb607911055a1ad668548c2f0796301466bb48c1c359d5021664981c` |
+| `save-proofs/cleanup-1-receipt.json` | `177ad5829460869de9adb6177becb5c06b3e850b758940dc39cd697a1f49763e` |
+| `save-proofs/cleanup-2-changed-retained.json` | `5ecc4fe4d1d748d11b517eb4fe321a4dbe0d9e44d98ed699356b2640cfb05e61` |
+| `save-proofs/cleanup-3-receipt.json` | `dcaac73d271d68a6569fb44fc9b919848f5ffd2d2a8c6aefb535ad7789f96efb` |
+| `save-proofs/save-set-post-cleanup-inventory.json` | `f651c3ab5194f041d3b3b43d3189b1d9f9af54c65e7cd77314a9022c720db3f7` |
+| `isolation.json` | `6e4e012e2efaca202cc952731ed4dfaa522e61664f59063b96385cbb31efface` |
+
+## F3 cooperative Stop on SOLIDWORKS 2024 SP5
+
+Cohort `e3saveset35382b0adb4e4e` passed on sealed Debug build
+`464af19fd5726cadec7b316b44a8e26bf8b5bbd7` under ordinary deadlines.
+The archive is under `C:\SwAgentBuild\spec10-verified-members-native-464af19`.
+
+The WPF input-hold notification recorded Stop for approved change
+`c_01M92ZQXZXQ81YJ105VGK312WJ` with 186 s shown remaining in the guard.
+The act job returned `cancelled` and the ledger reached `done` 0.049 s
+after invocation. The terminal interruption field was empty and the exact
+bridge, CAD and worker process identities matched before Stop, after
+Stop and after cleanup. This was a cooperative stop. The direct and
+owner receipts agreed on `partial`; Layout and Spur had verified native
+saves and the third member stopped before `SaveAs`.
+
+A subsequent normal approved cleanup,
+`c_01M92ZWBZA1Y79X4W5D36HX42F`, closed the exact retained untitled
+Part3 and verified closure. Both saved parts remained healthy in the
+final live inventory. The launcher exited 0 and scoped retirement
+left the CAD slot empty and the input desktop on `Default`.
+
+| Record relative to the run archive | SHA-256 |
+| --- | --- |
+| `save-proofs/save-set-control-Stop.json` | `e1d5e43a6c6a884b6279715ebd61ae17e622bf02e1fb6a3e8089deeddb78b305` |
+| `save-proofs/save-set-owner-receipt.json` | `c07836a3a13781afe328f8589c271769cda8bf205935b54e0550c6eea4190868` |
+| `save-proofs/save-set-terminal-ledger.json` | `72a93e6b848c8bfb8c55f8e0fe0b5959c712a86ac3878ce883c27e35a1266a43` |
+| `save-proofs/save-set-post-stop-cleanup-attachment.json` | `7fec22f198a193bbe7066f7cc48aeaa861f7d7e827cd135caaa3bf1c98ca47df` |
+| `save-proofs/cleanup-3-receipt.json` | `3f56e4571afdc8c5d12cefc9f64efc5fd39c98926edb81aa717d3388edbcef0e` |
+| `isolation.json` | `f33e082d5c03407dad63933c9df9c9adcf1193c08484eee98b11a6f6d7a103c2` |
+
+## F3 standalone symmetric body on SOLIDWORKS 2024 SP5
+
+Cohort `e3savesetae01b03d490b42` passed under ordinary deadlines on the
+same `464af19` build and archive root. Approved change
+`c_01M92ZYHV659ZP8C7S226CHWC8` saved one `Symmetric-25.sldprt` and
+verified the exact live remap and native reopen. The native coincidence
+result was `OtherTransform`. Its finite transform, in the recorded
+component order, was:
+
+```text
+[0.06279052641466185, 0.9980267279950822, 0,
+ -0.9980267279950822, 0.06279052641466185, 0,
+ 0, 0, 1,
+ 0, 0, 0, 1, 0, 0, 0]
+```
+
+The rotation block is approximately 86.4° about Z in the recorded
+ordering, with zero translation and unit scale. The reopened geometry
+proof completed both directed differences and the stored/current
+intersection. The verified receipt records matching part features,
+sketches and body evidence. The independently replayed owner result
+and terminal ledger agreed on success. The saved part appeared healthy
+in the final inventory and scoped retirement exited 0 with an empty
+CAD slot and input on `Default`.
+
+| Record relative to the run archive | SHA-256 |
+| --- | --- |
+| `save-proofs/symmetric-body-proof.json` | `08459a25769cb684f254b1cd6df71d4846284295068c4a499e499db64a1bace1` |
+| `save-proofs/save-set-owner-receipt.json` | `424f5e84c13248496c2ab3ecca1cfc24078856b88f4d5b5755f90669ccac4995` |
+| `save-proofs/save-set-terminal-ledger.json` | `e0b185500e4912fdfe128d02812899289299e1d145df2233922911674579a5ba` |
+| `isolation.json` | `4ff9100c0bde58bc991d55cc1461ef7994638d393b65bf778e556183098fae1b` |
+
+## Partial-report trial on SOLIDWORKS 2024 SP5
+
+Cohort `e3saveset045bf589e77847` used the same `464af19` build and
+archive root. The product returned `partial` at `acting` for approved
+change `c_01M92ZEMWF1BYDJXRA2JQTYF3W`. Both Layout and Spur had verified
+native saves. The third member, a 25-tooth one-body Part3, was recorded
+as `not-saved` with no native output identity. The durable result
+stopped `beforeSaveAs` for the exact third document reference.
+
+The before-read recorded `U2 Acceptance Equation`, feature 66,
+segment `[1, 2]`, with X expression `10*t`. The approval-bound
+`gear-equation` hook was configured to change that X expression to
+`t*10`. The durable refusal identified the sketch and reported an
+equation text difference. The fixture's exact member-and-title
+assertion stopped the trial before a post-mutation read or cleanup
+could independently confirm the edited part. The result supplies
+partial evidence. The launcher exited 1 and confirmed scoped
+retirement with an empty CAD slot and input on `Default`.
+
+| Record relative to the run archive | SHA-256 |
+| --- | --- |
+| `save-proofs/retained-gear-before.json` | `69978f43cb3d20dd5ae868db3abc593370c9bb3f91c2447ef04a01e9f957a997` |
+| `save-proofs/save-set-mutation-arm.json` | `676ebf8afb85ac465b482d1786cf47f06aaaa9f08950d556bf88fd43780a3337` |
+| `save-proofs/save-set-owner-receipt.json` | `93d5fa73dd54fd0a717a5f0bd55ad7a6cf1772c5494a52a5b42924900f889ae9` |
+| `save-proofs/save-set-durable-progress.json` | `087a657084dab2f442aa9eec95de78e4ad9113ce375060b0f703e5aa2643ac44` |
+| `save-proofs/save-set-terminal-ledger.json` | `2e1772855296fcd02e039bf46a3d2d0cfc7667ae09b50c4dbece467e1136631c` |
+| `save-proofs/summary.json` | `bbbf1e9a6b9c3149fd04d65f3cafbf9a8bbe62f9147741593a5d2a7fb001ca25` |
+| `isolation.json` | `8d87a6fd38e753b220c60fc7689f31df80159c483dd2fd76b17f35e527954dcb` |
+
+## F10 assembly edit and rebuild on SOLIDWORKS 2024 SP5
+
+These ordinary runs used 32.5.0 and sealed Debug build
+`464af19fd5726cadec7b316b44a8e26bf8b5bbd7`. The cohorts are under
+`C:\SwAgentBuild\spec10-verified-members-native-464af19`.
+
+- `e3saveset0d10660d983942` passed `edit_with_spline_components`.
+  Public change `c_01M930BNFH7X74H52C1BQF6FNQ` created the 60:20
+  gear mate between P-1 and W-1 from clean inputs. The separate
+  public full-depth rebuild `c_01M930E6NKG7CHV5JH9M61FN6E` verified
+  one native rebuild sample. Both public receipts matched durable
+  readbacks. The final native query found the mate unsuppressed and
+  error-free at 60:20. Live child content hashes and saved file
+  identities and hashes matched their before records. The full-depth
+  rebuild recorded all three child occurrences as dirty afterward.
+- `e3savesetfd84dd3e5c8949` passed the style-spline refusal case.
+  Public change `c_01M930K2RMVR2S9PT5X22V0NE2` refused the backup
+  check before dispatching the edit. The receipt named
+  `U2StyleSpline.sldprt` and sketch `U2 Acceptance Style Spline`,
+  and explained the equation-driven spline prerequisite. The owner
+  readback matched the direct result. Before and after reads matched
+  both live document identities and stamps, the occurrence and
+  transform, native style-spline geometry and control polygon hashes,
+  and the identities and hashes of the assembly, part and both backups.
+- `e3saveset1c17d94cdc1b40` stopped in `edit_rebuild_stable`.
+  The native measurement verified rebuild stability, the 30° pinion
+  turn and −10° wheel turn, restoration, and full-depth stability.
+  Full-depth measurement marked both measured child gears dirty.
+  The fixture reused that live state for the subsequent public
+  restoring rebuild. Change `c_01M9306N5J092AFS634QFZR4S5` returned
+  `partial` at verification because the edit changed protected
+  `Layout.sldprt`. Its durable receipt matched and the checkpoint
+  was retained. This run supplies native measurement evidence and
+  does not qualify the paired public restore.
+
+The passing edit and refusal runs exited 0. The combined
+measurement and restore trial exited 1. All three scoped retirements
+confirmed an empty CAD slot and the input desktop on `Default`.
+
+| Cohort | `assembly-proofs.json` SHA-256 | `isolation.json` SHA-256 |
+| --- | --- | --- |
+| `e3saveset0d10660d983942` | `a731fce3aac029b726e1b1ce4b6db0ab19d823d7a3b5e2dd0d8ca7e76cd27863` | `7600447e081efdbdcde5ed4cd6a7f3082123083d29a63b953fa6d154c851525e` |
+| `e3savesetfd84dd3e5c8949` | `3e6b5dee874555e4ce7131dc3017cb2833195737ab086ad16b12ae37357841c5` | `3a85cb5a029a995b3630c0d027376c7a637131419d46d48c47be3189a1886e44` |
+| `e3saveset1c17d94cdc1b40` | `65297eebf28dbd6e3b8ba33006dd94f113c3f35952cd81e4affe62bf725e54e6` | `e6d172c1e85959ae3c5a7d155c453bfb9a0a45da165a0e43d77106c6e0c4bb82` |
+
+## F5 release input during backup on SOLIDWORKS 2024 SP5
+
+The private `cleanup_release_during_backup` case passed on 32.5.0
+with sealed Debug build `464af19fd5726cadec7b316b44a8e26bf8b5bbd7`.
+The archive is `C:\SwAgentBuild\u398ac983c`.
+
+The actual WPF notification offered **Release input** or two Esc
+presses in SolidWorks and showed 254 s remaining for backup. The
+operator control invoked Release for approved cleanup
+`c_01M930SEJZN5FCDJ2SY9S61KP1`. The result reported `user_busy`
+with “SolidWorks input was released. Remaining artifacts were kept.”
+The receipt recorded guard sequence 5 at `backup`, with an
+acknowledged allowance of 268.632 s and the interrupted call
+`backup.saveCopy`. It recorded the artifact as `not-closed` with
+no verified checkpoint or live-open readback in that receipt. The
+independent before and after inventory showed the same visible,
+dirty, untitled 35-tooth bevel part. The durable ledger ended
+`failed` about 84 ms after Release, and the owner replay matched.
+
+A new tray approval authorized retry
+`c_01M930V05VSMHWYAR7DQWT1VRQ`. The retry verified a new recovery
+checkpoint and closed the same exact artifact and live document
+reference. Its direct and owner receipts matched the successful
+terminal ledger. The keeper exited 0 with an empty CAD slot and
+the input desktop still `Default`.
+
+| Record relative to the run archive | SHA-256 |
+| --- | --- |
+| `owned-stop-verdict.json` | `022f9ed82f61726718c3c9e7c7b8a5578adff9007a7a14b81b8301f12e8db0ee` |
+| `teardown-processes.json` | `3d63aabd3c4a5a24511bb5f1f5f72a1e1ef6117cea25bbb4ef8b6e7b3a25a0b5` |
+| Interrupted change ledger in the private data root | `84fe22c61abbe69d818eaa12f99a9ea7f998cf81c07ac6b7f65a7c92a06f1989` |
+| Retry change ledger in the private data root | `9ee47fe218f955c91e67f960317659d570e3e2d530242bfe288dd4cd51c004ee` |

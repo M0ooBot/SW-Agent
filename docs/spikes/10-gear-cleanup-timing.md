@@ -288,3 +288,304 @@ The raw evidence is under `C:\SwAgentBuild\spec10-u3b3-retry`, in each run's `sp
 | --- | --- | --- | --- |
 | `retry-32.5.0-545dbac0` | `6400a09dda232282b8a6d732ce37a5aff27bbed92826a5ebbd1315fb44aa90eb` | `25a06220bf0e0437ee32d7a237a61c312502e8607801f021539673ccd71b4420` | `56eaeef4e70019ad3678abc3de058a5b0a7a6046c6b37e7115ef08d9f60ff2ac` |
 | `retry-34.0.0-266c067e` | `6df016e554d0a248174f8134b44a594a970604827f4728e694af9ed116ca8ca0` | `49f83f8af324bfeb8c43d3232ccced7f3199200c365c551e23eeabf503b71b96` | `da8cf6e0e6c335781a18a59e37ed7a43c869fb735fde61be24ab7175a15e6176` |
+
+## R3 per-stage calibration after R1
+
+### Historical SP5 bevel comparison
+
+With the earlier job-wide guard, the 20/35-tooth bevel set on 32.5.0 reached the 600 s act ceiling during final verification. Both native members had been individually saved and verified, but the owner receipt for `c_01M90BXPWJGDTK4TBFA2VWQS6X` reported `partial`, `verify_incomplete` and `requestedWriteCompleted: false`. The bridge recorded 600.255 s for act job `j_01M90BZ5WPB70BNW54V3AJKHP3`. The worker was killed and did not return an act duration. A separate run under the same job-wide ceiling completed in 569.735 s on the bridge clock and 569.643 s on the worker clock. Its 277.088 s prepass included both members' checkpoint capture and validation. These historical measurements predate post-R1 stage calibration. [Historical save-set evidence](10-save-set-qualification.md#2024-sp5-bevel-pair-reached-the-final-verification-deadline)
+
+### Post-R1 save-set measurement
+
+The 20/35-tooth bevel run on SOLIDWORKS 2024 SP5 (32.5.0) used Windows Debug
+build `0cc61fbd7bc9de4dabf6f5827db67263b0266923` and the 600 s per-stage
+measurement override. The build manifest SHA-256 is
+`095a753d64b4b16d1ad06de0fc38fc16dec60e1f4fa87d912f6b7cf7bf9a5e2d`.
+The durable product result for `c_01M920PDJVZG4F94EB2FH19EAT` reports
+`success` at `verified`. Both native saves verified their exact live
+document remaps and recorded four rebased curves in each checkpoint and
+reopened copy. The archive binds the tray approval, exact originating
+artifacts, worker generation and phase jobs to 38 completed guard rows.
+The fixture client was suspended to prevent its obsolete file-hashing
+post-check. The worker completed and wrote the native product result and
+terminal ledger. A separate owner readback confirmed the verified result,
+final inventory and checkpoint record. This run supplies measurement evidence.
+
+| Phase | Worker (s) | Bridge execution (s) | Guard wall sum (s) | Guard active sum (s) |
+| --- | ---: | ---: | ---: | ---: |
+| Preflight | 44.058 | 44.112 | 44.111 | 44.119 |
+| Act | 649.716 | 649.720 | 649.716 | 649.712 |
+
+The ledger recorded 695.734 s from queued to done, including tray review.
+Guard wall time records elapsed time. Guard active compute comes from the
+bridge clock and excludes its dialog pauses. Setup includes a lead sample
+and can show a small difference between the clocks. The act surpassed the
+previous 600 s job ceiling by 49.720 s on the bridge clock.
+
+Capture cost sums `readContent` and `captureGeometry` from the final
+ownership witness for the exact artifact. Each member stage uses its own
+cost and each job-wide stage uses the sum of member costs. The fitted
+multiplier is the smallest positive integer M for which
+`2 × activeMs <= ceil(min(600_000, M × scopeCostMs + 30_000))` holds for
+every sampled stage. This sample gives a minimum save-set multiplier of
+13×. Every guarded stage finished within 300 s of active
+compute. The 20-tooth capture set the minimum and had 8.397 s left before
+half of its calculated 295.615 s allowance at 13×. The measurement run
+itself acknowledged 600 s for every stage.
+
+| Guard scope | Capture cost (s) | Longest stage | Raw wall (s) | Active compute (s) | Floor for scope |
+| --- | ---: | --- | ---: | ---: | ---: |
+| Bevel 20 | 20.432 | Act capture | 139.411 | 139.411 | 13× |
+| Bevel 35 | 20.197 | Act capture | 135.470 | 135.470 | 12× |
+| Job-wide | 40.629 | Workspace check after second save | 6.585 | 6.585 | 1× |
+
+The enclosing diagnostic prepass took 317.309 s and spans both members'
+capture and validation guards. The job-wide `prepass` guard itself took
+0.0065 s active. The job-wide `restoreAndVerifyArchive` guard took
+0.1084 s active. The workspace checks before and after restoration took
+6.451 s and 6.396 s active.
+
+The [R3 calibration data](10-r3-owned-stage-calibration.json) lists every
+guard row, the original capture components, raw archive locators and
+receipt and journal hashes.
+
+### SP0 setup attempts
+
+The first SP0 attempt with sealed Debug build `86d3b84` stopped in fixture
+creation because SolidWorks did not establish a visible, untitled part.
+A second attempt started SolidWorks visibly on the unswitched private
+desktop and reached Part1. The isolation monitor aborted fixture setup
+when an external SolidWorks process appeared. A third attempt ended during
+SolidWorks startup when another external process appeared. All three attempts
+stopped before the save-set preflight and contributed zero calibration stages.
+
+| Archive under `C:\SwAgentBuild` | Record | SHA-256 |
+| --- | --- | --- |
+| `spec10-r3-native-calibration-86d3b84\e3savesete3a9c717b23d48` | `save-proofs/summary.json` | `9ca1886e4cd67d8f378cb98b415d181b48558dc520f2be44625fdacf30de0d60` |
+| `spec10-r3-native-calibration-86d3b84-visible\e3savesetf25c4b3e84a94f` | `isolation.json` | `7cf480b0be77b657982d168fb15b7fbb45be70745f3e4b6251c79ac1b26e8001` |
+| `spec10-r3-native-calibration-86d3b84-visible\e3saveset66108146290842` | `isolation.json` | `5400de70e0be2f985bf81799eec3f2bc0613f45fefeaf3fd9e5927bca34f85ad` |
+
+### SP0 post-R1 bevel measurement
+
+The 20/35-tooth set on SOLIDWORKS 2026 SP0 (34.0.0) verified on Windows Debug
+build `53f9343950c0aad3db8b82a7222b02dfef1d14e0` under the 600 s per-stage
+measurement override. The build manifest SHA-256 is
+`2c3e7cdbf3c5ad6aaea5b12a5245003d5f654ce558cbf5a64aade73569b40d23`.
+Save-set pricing, guards and the native save path matched the SP5 build.
+Both member saves in `c_01M9239NZ3M86T1SDQBBA4J54S` verified their exact
+live document references and recorded four rebased curves per checkpoint
+and reopened copy. The owner readback agreed with the direct receipt apart
+from queue metadata. The run finished with two healthy saved documents and
+retired its private SOLIDWORKS generation. The input desktop stayed `Default`.
+
+| Phase | Worker (s) | Bridge execution (s) | Guard wall sum (s) | Guard active sum (s) |
+| --- | ---: | ---: | ---: | ---: |
+| Preflight | 18.044 | 18.096 | 18.094 | 18.100 |
+| Act | 293.868 | 293.874 | 293.873 | 293.869 |
+
+The ledger recorded 316.074 s from queued to done, including tray review.
+The independent replay matched all 38 stage rows to their exact phase jobs
+and the two final capture witnesses.
+
+| Guard scope | Capture cost (s) | Longest stage | Raw wall (s) | Active compute (s) | Floor for scope |
+| --- | ---: | --- | ---: | ---: | ---: |
+| Bevel 20 | 9.620 | Act capture | 61.691 | 61.691 | 10× |
+| Bevel 35 | 7.870 | Act capture | 58.687 | 58.686 | 12× |
+| Job-wide | 17.490 | Workspace setup | 9.525 | 9.525 | 1× |
+
+The diagnostic parent prepass took 140.130 s across both members' capture
+and validation. The job-wide `prepass` guard used 0.0056 s active.
+`restoreAndVerifyArchive` took 0.051 s active, with the workspace checks
+before and after restoration using 2.891 s and 2.935 s active.
+
+The 35-tooth capture determines the 12× floor for SP0 because its
+originating capture cost was lower. Its 124.438 s allowance at 12× leaves
+3.533 s of headroom before half the allowance. Across the two measured
+bevel pairs, the minimum is 13×, with at least 7.468 s on SP0 and 8.397 s
+on SP5 before half the calculated allowances. Both samples fit the
+600 s per-stage ceiling with the required headroom.
+
+### SP0 post-R1 spline save-set measurement
+
+The Layout, Spur and Helical set verified on SOLIDWORKS 2026 SP0 under the
+600 s per-stage measurement override on the same sealed `53f9343` build.
+Change `c_01M923Q0GAT6VWG1RW1CBVZ4RY` saved all three members and retained their exact
+live identities. The worker took 9.624 s in preflight and 136.653 s in act.
+The bridge measured 136.656 s for the act and the ledger recorded
+148.219 s from queued to done.
+
+The final originating capture costs were 0.283 s for Layout, 3.597 s for
+Spur and 4.309 s for Helical. The longest guard and the multiplier-binding
+stage were both Helical checkpoint capture at 27.766 s active
+(27.767 s raw wall). It requires 6×, with 0.161 s of headroom before
+half its calculated allowance. At 13× that stage has 15.242 s of headroom.
+The diagnostic parent prepass took 61.429 s raw wall. The job-wide
+`prepass` and `restoreAndVerifyArchive` guards took 0.006 s and 0.051 s
+active. The archive contains all 50 guard rows, the direct and owner
+receipts, checked checkpoints and the clean isolation result.
+
+### SP5 post-R1 spline save-set measurement
+
+The same Layout, Spur and Helical fixture verified on SOLIDWORKS 2024
+SP5 under the 600 s per-stage measurement override on sealed `53f9343`.
+Change `c_01M923ZX8ABJV9CCGRZWZFMD7M` verified all three saves and exact live remaps.
+Worker preflight and act took 17.626 s and 279.204 s. The bridge measured
+279.208 s for the act, and the ledger recorded 298.758 s from queued to done.
+
+The final originating capture costs were 0.552 s for Layout, 6.423 s for
+Spur and 8.094 s for Helical. Helical checkpoint capture was the longest
+guard at 55.873 s active and 55.873 s raw wall. Both gear checkpoint
+captures required 11×. Spur used 47.581 s active with 2.744 s to half
+its 100.650 s allowance at 11×. The diagnostic prepass took 124.257 s
+raw wall across all three members. The guarded prepass and restoration
+used 0.005 s and 0.113 s active. All 50 raw guard rows, the native
+receipts and clean teardown are indexed in the portable data.
+
+### Save-set multiplier selection
+
+The observed floor across 176 guards in the four measurements is 13×.
+The production sizing target of at most 45% measured utilization gives
+14×. Each row shows the stage with the highest utilization in that
+fixture, using the rounded allowance at each multiplier.
+
+| Fixture | Highest-utilization stage | 13× | 14× | 15× | 16× |
+| --- | --- | ---: | ---: | ---: | ---: |
+| SP5 bevel | 20-tooth checkpoint capture | 47.16% | 44.11% | 41.43% | 39.06% |
+| SP0 bevel | 35-tooth checkpoint capture | 44.36% | 41.87% | 39.64% | 37.64% |
+| SP0 spline | Helical checkpoint capture | 32.28% | 30.74% | 29.34% | 28.06% |
+| SP5 spline | Spur checkpoint capture | 41.92% | 39.68% | 37.66% | 35.84% |
+
+The highest-use stage at 14× used 139.411 s of its 316.047 s allowance.
+The smallest absolute margin to half at 14× was 11.403 s on the SP0
+35-tooth capture, which used 58.686 s of 140.178 s. Normal deadline
+repeats check every measured guard against half its acknowledged allowance.
+
+Cleanup retains its separate 16× multiplier pending the four-heavy SP5
+cleanup measurement.
+
+### Normal save-set timing at 14×
+
+The 20/35-tooth bevel sets used the same sealed Windows Debug build
+`74ecca3256d85451ba851f6a57df20cef765c19f` and ordinary compute deadlines.
+The replay used the final ownership capture for each member, summing
+`readContent` and `captureGeometry` for the exact artifact. For every
+guard, the acknowledged allowance matched
+`min(600_000, ceil(14 × scopeCostMs + 30_000))`. A member guard used its
+own capture cost. A job-wide guard used the sum of both member costs.
+The source archive, receipt hashes and retirement records are indexed in
+the [native qualification report](10-r3-native-qualification.md#normal-bevel-save-sets).
+
+| SOLIDWORKS | Cohort | Guard rows | Worker preflight / act (s) | Queued to done (s) | Highest-use guard | Active / allowance (s) | Peak use |
+| --- | --- | ---: | ---: | ---: | --- | ---: | ---: |
+| 2024 SP5, first | `e3savesetf0f04a3582194f` | 38 | 34.620 / 540.367 | 576.926 | 20-tooth capture | 110.590 / 246.550 | 44.8549% |
+| 2024 SP5, second | `e3saveset2b53aa85a24447` | 38 | 38.577 / 561.845 | 602.389 | 35-tooth capture | 120.430 / 251.014 | 47.9774% |
+| 2024 SP5, third | `e3saveset0f8adb3c0f7f4c` | 38 | 35.207 / 537.705 | 574.819 | 35-tooth capture | 117.038 / 262.956 | 44.5085% |
+| 2026 SP0 | `e3savesetb0f2d54fe0b441` | 38 | 17.302 / 337.279 | 356.499 | 35-tooth verify | 81.016 / 137.679 | 58.8439% |
+
+The second SP5 run exceeded the 45% sizing target from the measurement
+samples and passed the normal qualification threshold of half the
+acknowledged allowance. Its 35-tooth capture had 5.077 s to half the
+allowance and was the longest active guard in the SP5 repeats. The
+602.389 s queued-to-done interval includes preflight, review and act.
+The enclosing act prepass diagnostic in that run recorded 277.109 s
+across both member captures and validations.
+
+SP0 saved and verified both parts in the owner receipt and terminal ledger.
+The 35-tooth verify guard exceeded half its allowance by 12.176 s and the
+fixture failed the normal headroom check. The smallest multiplier that
+would put every observed SP0 guard at or below half its calculated
+allowance is 18× for this sample. The retired private cohort left the CAD
+slot empty and the input desktop at `Default`. Across all four cohorts,
+the longest guarded active compute was 120.430 s.
+
+### Save-set multiplier after the normal runs
+
+Repricing all 328 completed guards joined the 176 post-R1 measurements
+with the 152 ordinary guards, including the SP0 headroom failure. The
+calculation retains the 600,000 ms stage ceiling, the 30,000 ms fixed
+allowance and the same member or job-wide capture costs. The same two
+guards had the highest use on their respective revisions from 14×
+through 20×.
+
+| SOLIDWORKS | Binding guard | Capture cost (ms) | Active (ms) | Raw wall (ms) |
+| --- | --- | ---: | ---: | ---: |
+| 2024 SP5, second | Act 7, 35-tooth capture | 15786.6832 | 120429.9219 | 120430.2354 |
+| 2026 SP0 | Act 25, 35-tooth verify | 7691.295 | 81015.6367 | 81015.8229 |
+
+| Save multiplier | SP5 allowance (ms) | SP5 peak | SP0 allowance (ms) | SP0 peak |
+| ---: | ---: | ---: | ---: | ---: |
+| 17× | 298374 | 40.3621% | 160753 | 50.3976% |
+| 18× | 314161 | 38.3338% | 168444 | 48.0965% |
+| 19× | 329947 | 36.4998% | 176135 | 45.9963% |
+| 20× | 345734 | 34.8331% | 183826 | 44.0719% |
+
+18× is the smallest multiplier that puts every observed guard at or
+below 50%. The 45% sizing target selects 20×, the smallest multiplier
+that satisfies the target across all 328 guards. Qualification at 20×
+requires a new streak of three consecutive SP5 bevel sets and an SP0
+bevel set under ordinary deadlines, with every guard using at most half
+its acknowledged allowance.
+
+### Normal save-set timing at 20×
+
+The ordinary bevel runs use `min(600_000, ceil(20 × scopeCostMs + 30_000))`
+for each guard. Replay checks the exact originating captures, phase jobs,
+worker generation and the allowance acknowledged in each journal. The
+qualification report indexes the sealed binaries, native receipts and
+retirement evidence. [Native qualification at 20×](10-r3-native-qualification.md#3250-consecutive-normal-bevel-saves-at-20)
+
+| SOLIDWORKS | Cohort | Guard rows | Worker preflight / act (s) | Queued to done (s) | Highest-use guard | Active / allowance (s) | Peak use |
+| --- | --- | ---: | ---: | ---: | --- | ---: | ---: |
+| 2024 SP5, before interruption | `e3saveset2c2efc07f87d4b` | 38 | 37.893 / 561.749 | 601.581 | 20-tooth capture | 119.326 / 364.853 | 32.7052% |
+| 2024 SP5, restarted streak 1 | `e3saveset6e7eaad0785443` | 38 | 36.734 / 547.344 | 586.051 | 20-tooth capture | 116.134 / 368.918 | 31.4797% |
+| 2024 SP5, restarted streak 2 | `e3savesetbb467fb4635843` | 38 | 34.282 / 534.591 | 570.707 | 35-tooth capture | 114.434 / 354.095 | 32.3173% |
+| 2024 SP5, restarted streak 3 | `e3saveset19cad0d9cf7b4e` | 38 | 35.745 / 536.579 | 574.245 | 35-tooth capture | 113.898 / 355.842 | 32.0079% |
+
+All completed cohorts used sealed Debug build `106ed46b7af0f10eac9ddd09ca67d16417a6b81a`.
+Each verified both saves and retired with the CAD slot empty.
+
+After the first completed cohort, a second CAD generation interrupted
+`e3saveset17fb99ddfe2e49`. Its guard journal records the start of the
+second member's verify at act sequence 25 with a 385.831 s allowance.
+The guard has no end record or elapsed time. The ledger remained at
+`acting` with no terminal outcome. The earlier successful cohort remains
+a timing measurement. The consecutive qualification count starts over
+with `e3saveset6e7eaad0785443`.
+
+In the restarted streak, all 114 guards across three consecutive SP5
+runs used less than half their acknowledged allowance. The highest
+fraction was 32.3173% in the second run. The longest guard used
+116.134 s active in the first run.
+
+### Normal four-heavy cleanup timing at 16×
+
+SOLIDWORKS 2024 SP5 cohort `e3savesetc45a05c789f749` completed one
+approved cleanup of four template-derived native gears under ordinary
+deadlines. Replay matched all 24 raw guard rows to their phase jobs and
+final originating captures. For each guard, the acknowledged allowance
+matched `min(600_000, ceil(16 × scopeCostMs + 30_000))` using the member
+cost or the sum for a job-wide stage. [Native cleanup receipts](10-r3-native-qualification.md#3250-normal-four-heavy-cleanup-at-16)
+
+| Phase | Completed guards | Worker (s) | Bridge execution (s) | Guard active sum (s) | Guard wall sum (s) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Preflight | 6 | 72.826 | 72.826 | 72.831 | 72.825 |
+| Act | 18 | 502.782 | 502.948 | 502.946 | 502.948 |
+
+The 577.751 s from queued to done includes the tray approval. The
+600 s ceiling applies per guard. Template preparation took 590.787 s
+of worker time and grouped creation took 148.533 s in its act, both
+before the production cleanup request.
+
+| Member | Final capture cost (s) | Member allowance (s) | Backup active (s) | Close and verification active (s) | Peak use |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Bevel, 20 teeth | 15.454 | 277.268 | 118.712 | 19.428 | 42.8150% |
+| Bevel, 35 teeth | 16.384 | 292.149 | 115.187 | 18.244 | 39.4274% |
+| Crown, 40 teeth | 16.787 | 298.585 | 56.770 | 17.547 | 19.0131% |
+| Crown, 55 teeth | 17.553 | 310.854 | 60.517 | 18.792 | 19.4681% |
+
+The 20-tooth backup guard was both the longest and the highest-use
+guard, at 118712.4147 ms active and 118712.5928 ms raw wall. It had
+19.922 s to half of its 277.268 s allowance. Every observed guard
+finished within 300 s of active compute and used less than half its
+allowance. The observed 50% floor for this sample was 14×. The ordinary
+SP5 result confirms the existing 16× cleanup setting on this fixture.
