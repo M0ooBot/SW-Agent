@@ -54,3 +54,13 @@ Independent offline readback verified the split timing journals against the actu
 ### 32.5.0 corrected four-heavy setup interrupted by memory admission
 
 Cohort `e3saveset45cceaaf52f34c` used sealed Debug candidate `3dfa23692ffc2bebcdf3820a4bb268bef50454a8` under `C:\SwAgentBuild\spec10-remaining-native-3dfa236`. The first source creation `c_01M928FCQFS7XQK7G29BEA0STW` succeeded. While the second source creation `c_01M928KNJ66M25QX6M5J5SPHMN` was verifying, the launcher observed available memory below its existing 3 GiB runtime limit and retired the exact private cohort. Its slot and process checks passed, and the input desktop remained `Default`. Template validation and owned cleanup had not started, so this attempt carries no cleanup stage measurements. `isolation.json` SHA-256 is `d24766e1462d0141598796bb3eaf0d499cb0c39448a1cf89a0b22d88c9354e0f`.
+
+### 34.0.0 coexistence startup attempt on 20×
+
+One private 2026 bevel run was authorized while a separate 2024 session was open. Cohort `e3saveset7f1ec311e5e543` used sealed Debug candidate `8340d9fcef996b66d452d8a24ff621a2ab032c49`. The launcher bound the pre-existing 32.5.0 PID and exact start time to the `Default` desktop. Its own 34.0.0 PID had a splash window on the unswitched private desktop. During startup the process verifier could not attest the private PID’s complete thread-desktop and image observation, so the launcher stopped before the fixture handoff or native save setup. The pre-existing 2024 identity, version, process birth and `Default` desktop matched before and after. All owned processes retired. This attempt supplies isolation evidence and no save or calibration sample.
+
+| Artifact under `C:\SwAgentBuild\spec10-m20-native-8340d9f\e3saveset7f1ec311e5e543` | SHA-256 |
+| --- | --- |
+| `isolation.json` | `52efc718f795c329b0ec3d3ccb93af191872b77255e6ddb10eefae5dea57dc` |
+| `cad-presentation.jsonl` | `1213c9135c1bf695443cd86d2a4fef07ad084e2e0bce4f86f2149f068d5a3cea` |
+| `manifest.json` | `d0ef75c074863b05bc02d1c19d8df107b8d173c1168dc2ba8f7dde532e6ca4a` |
