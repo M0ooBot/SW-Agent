@@ -348,3 +348,17 @@ capture and validation guards. The job-wide `prepass` guard itself took
 The [R3 calibration data](10-r3-owned-stage-calibration.json) lists every
 guard row, the original capture components, raw archive locators and
 receipt and journal hashes.
+
+### SP0 setup attempts
+
+The first SP0 attempt with sealed Debug build `86d3b84` stopped in fixture
+creation because SolidWorks did not establish a visible, untitled part.
+A second attempt started SolidWorks visibly on the unswitched private
+desktop and reached Part1. The isolation monitor aborted fixture setup
+when an external SolidWorks process appeared. Both attempts stopped
+before the save-set preflight and contributed zero calibration stages.
+
+| Archive under `C:\SwAgentBuild` | Record | SHA-256 |
+| --- | --- | --- |
+| `spec10-r3-native-calibration-86d3b84\e3savesete3a9c717b23d48` | `save-proofs/summary.json` | `9ca1886e4cd67d8f378cb98b415d181b48558dc520f2be44625fdacf30de0d60` |
+| `spec10-r3-native-calibration-86d3b84-visible\e3savesetf25c4b3e84a94f` | `isolation.json` | `7cf480b0be77b657982d168fb15b7fbb45be70745f3e4b6251c79ac1b26e8001` |
