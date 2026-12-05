@@ -152,9 +152,13 @@ def verify_hang_guard(timing, act, durable_act, marker, observed_ms, artifact, c
     rows = timing["guardStages"]
     stage = {key: marker[key] for key in ("stage", "sequence", "allowanceMs", "memberRef")}
     maximum = min(600_000, ceil(16 * captured["milliseconds"] + 30_000))
+    # The durable QueueJobReceipt serializer carries the ActiveOwnedStage record's Name property.
+    persisted_guard = durable_act.get("hangGuard")
+    if persisted_guard is not None and set(persisted_guard) == {"name", "sequence", "allowanceMs", "memberRef"}:
+        persisted_guard = {("stage" if key == "name" else key): value for key, value in persisted_guard.items()}
     if not rows or timing["complete"] is not False or timing.get("activeGuardStage") != stage or rows[-1] != stage or (
             marker["jobId"] != act["jobId"] or act["jobId"] != durable_act["jobId"] or
-            act.get("hangGuard") != stage or durable_act.get("hangGuard") != stage or
+            act.get("hangGuard") != stage or persisted_guard != stage or
             captured["artifact"] != artifact or stage["memberRef"] != artifact["artifactRef"] or
             stage["stage"] != "backup" or stage["allowanceMs"] != maximum or
             any("milliseconds" not in row for row in rows[:-1]) or not isfinite(observed_ms) or
@@ -603,7 +607,9 @@ def qualify(args, evidence):
             require(outcome["error"]["code"] == ("timeout" if action is None else "cancelled"), outcome)
             if args.case == "stage_hang_killed":
                 origin = full_result(owner("sw_change", id=first["changeId"]))
-                origin_timing = origin["artifactCaptureTimings"]["act"]["ownedCaptures"][ref]
+                origin_capture = origin["artifactCaptureTimings"]["act"]
+                require(origin_capture.get("complete") is True, "The watchdog fixture lacked a complete real origin capture.")
+                origin_timing = origin_capture["ownedCaptures"][ref]
                 guard = run_path(str(TOOLS / "e3-verify-owned-stages.py"))
                 evidence["validatedHangGuard"] = verify_hang_guard(
                     timings, act, durable_act, evidence["hangMarker"], evidence["hangObservedMs"], first, origin_timing)

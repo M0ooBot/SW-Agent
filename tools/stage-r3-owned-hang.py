@@ -13,6 +13,7 @@ BASELINE = BUILD / "spec10-u3b4-final" / "harness"
 REQUIRED = (
     "e3-owned-stop.py", "e3-verify-owned-stages.py", "e2-holdoff-probe.py", "e3-assembly-save-set.py",
     "e3-service-grants.py", "e3-live-service-proof.py", "approve-dev-write.ps1",
+    "e3-gear-spline-save-set.py",
 )
 
 
@@ -53,13 +54,30 @@ def stage(candidate, archive, commit):
             selector = "'cleanup_kill_reported','set_stop_now')][string]$Case)"
             require(text.count(selector) == 1, "The frozen keeper's case list changed.")
             text = text.replace(selector, "'cleanup_kill_reported','set_stop_now','stage_hang_killed')][string]$Case)")
+            anchor = r"$root=$PSScriptRoot"
+            require(text.count(anchor) == 1, "The frozen keeper root binding changed.")
+            text = text.replace(anchor, anchor + r"""
+if ($Case -cne 'stage_hang_killed') { throw 'This keeper is sealed only for the R3 watchdog acceptance.' }
+$binding = Get-Content -LiteralPath (Join-Path (Split-Path $root -Parent) 'keeper-inputs.json') -Raw | ConvertFrom-Json -AsHashtable
+if ([IO.Path]::GetFullPath($Build) -ine $binding['debugSmokeBin']) { throw 'Use the sealed Debug Smoke build.' }
+foreach ($map in @($binding['files'], $binding['generated'])) {
+    foreach ($entry in $map.GetEnumerator()) {
+        if ((Get-FileHash -LiteralPath $entry.Key).Hash -ine $entry.Value) {
+            throw "A pinned watchdog input changed: $($entry.Key)"
+        }
+    }
+}""")
         if leaf == "run.py":
             original = 'TOOLS = ROOT.parent.parent / "spec10-u3b" / "tools"'
             require(text.count(original) == 1, "The frozen keeper's helper path changed.")
             text = text.replace(original, 'TOOLS = Path(' + repr(windows(candidate / "tools")) + ')')
         (harness / leaf).write_text(text, encoding="utf-8")
     records = {windows(Path(path)): digest for path, digest in inputs.items()}
-    (archive / "keeper-inputs.json").write_text(json.dumps(dict(commit=commit, files=records), indent=2) + "\n", encoding="utf-8")
+    generated = {windows(path): sha256(path.read_bytes()).hexdigest() for path in harness.iterdir()}
+    bin_path = candidate / "src" / "SwAgent.Smoke" / "bin" / "Debug" / "net10.0-windows" / "win-x64"
+    (archive / "keeper-inputs.json").write_text(json.dumps(
+        dict(commit=commit, files=records, generated=generated, debugSmokeBin=windows(bin_path)), indent=2) + "\n",
+        encoding="utf-8")
     print(windows(harness / "launch.ps1"))
 
 

@@ -201,7 +201,9 @@ class OwnedStageTests(unittest.TestCase):
         timing = {"complete": False, "activeGuardStage": marker,
                   "guardStages": [{"stage": "setup", "sequence": 1, "milliseconds": 13}, marker]}
         captured = {"artifact": artifact, "milliseconds": 10_000}
-        self.assertEqual(stop["verify_hang_guard"](timing, guard, guard, marker | {"jobId": "j_act"},
+        persisted = {"jobId": "j_act", "hangGuard": {("name" if key == "stage" else key): value
+                                                     for key, value in marker.items()}}
+        self.assertEqual(stop["verify_hang_guard"](timing, guard, persisted, marker | {"jobId": "j_act"},
                                                    190_020, artifact, captured), marker)
         with self.assertRaisesRegex(ValueError, "priced stage allowance"):
             stop["verify_hang_guard"](timing, guard, guard, marker | {"jobId": "j_act"}, 45_000, artifact, captured)
