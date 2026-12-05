@@ -6,6 +6,8 @@ program reads Git and files, and never launches CAD or a bridge.
 from argparse import ArgumentParser
 from copy import deepcopy
 from hashlib import sha256
+
+from r3_build_seal import verify_build_seal
 import json
 from pathlib import Path
 import re
@@ -92,7 +94,7 @@ def use_visible_control_start(launcher):
     return launcher
 
 
-def stage(candidate, archive, commit, save_stage_multiple=16):
+def stage(candidate, archive, commit, manifest_sha256, save_stage_multiple=16):
     require(type(save_stage_multiple) is int and save_stage_multiple > 0, "Use the positive built save-set multiplier.")
     require(re.fullmatch("[0-9a-f]{40}", commit), "Use the full Git ID of the reviewed integrated commit.")
     build = Path("/mnt/c/SwAgentBuild").resolve(strict=True)
@@ -101,7 +103,7 @@ def stage(candidate, archive, commit, save_stage_multiple=16):
     require(archive.parent.resolve(strict=True) == build and not archive.exists(),
             "Use a fresh direct C:\\SwAgentBuild evidence staging directory.")
     repo = Path(__file__).resolve().parent.parent
-    hashes = {}
+    hashes = verify_build_seal(candidate, commit, manifest_sha256)
     sources = ["tools/" + leaf for leaf in SOURCE_FILES] + [
         "src/SwAgent.Host/Jobs/AgentAcceptanceFixture.cs",
         "src/SwAgent.Host/Jobs/AgentAcceptanceFixture.U2StyleAssembly.cs",
@@ -132,10 +134,13 @@ $binding=Get-Content -Raw -LiteralPath (Join-Path $root 'candidate-source.json')
 if ($CandidateRoot -cne $binding.candidateRoot) { throw 'The staged candidate root did not match.' }
 foreach ($entry in $binding.files.PSObject.Properties) {
     if ((Get-FileHash -LiteralPath (Join-Path $CandidateRoot $entry.Name)).Hash -ine $entry.Value) {
-        throw "The staged candidate source changed: $($entry.Name)"
+        throw "The staged candidate source or the sealed Windows build changed: $($entry.Name)"
     }
 }
 $source=Join-Path $CandidateRoot 'src\SwAgent.Smoke\bin\Debug\net10.0-windows\win-x64'
+$sealedBinaries=@($binding.files.PSObject.Properties.Name | Where-Object { $_ -match '\.(exe|dll)$' })
+$actualBinaries=@(Get-ChildItem -LiteralPath $source -Recurse -File | Where-Object { $_.Extension -in '.dll','.exe' } | ForEach-Object { $_.FullName.Substring($CandidateRoot.TrimEnd('\').Length+1).Replace('\','/') })
+if (Compare-Object -ReferenceObject $sealedBinaries -DifferenceObject $actualBinaries) { throw 'The sealed Windows build binary inventory changed.' }
 $Driver=Join-Path $root 'proofs-control.py'
 $Seed=$null""")
     launcher = replace_once(launcher, r"""'gear-generator-m2-dev'="$root\dev" """.rstrip(),
@@ -285,6 +290,7 @@ if __name__ == "__main__":
     parser.add_argument("--candidate", type=Path, required=True, help="Built Windows mirror under /mnt/c/SwAgentBuild")
     parser.add_argument("--archive", type=Path, required=True, help="New direct child of /mnt/c/SwAgentBuild")
     parser.add_argument("--commit", required=True, help="The exact integrated Git commit as a full 40-hex ID")
+    parser.add_argument("--manifest-sha256", required=True, help="Independently supplied SHA-256 of build-manifest.json")
     parser.add_argument("--save-stage-multiple", type=int, default=16)
     args = parser.parse_args()
-    stage(args.candidate, args.archive, args.commit, args.save_stage_multiple)
+    stage(args.candidate, args.archive, args.commit, args.manifest_sha256, args.save_stage_multiple)
