@@ -93,3 +93,16 @@ The controller again timed out before it could attach or dispatch fixture work. 
 | Private `SolidWorksPerformance.log` | `fdb941ed3c09ae38a84d0a0fa3f445fee862e0ab13b54a15be68e3d0da6ef104` |
 
 The launcher evidence is under `C:\SwAgentBuild\spec10-m20-native-31c0cdf\e3saveseta142f8b0ab3343`. The private controller and performance logs are under `C:\SwAgentSpikes\e3saveseta142f8b0ab3343`.
+
+### 32.5.0 exclusive 20× fixture startup failure
+
+The first exclusive 20× attempt `e3saveset2561c24d318b4f` used sealed Debug commit `31c0cdfc3466c61360ca096ece4703d0e3e99779`. The public tool reached the exact private 32.5.0 process. The Gear Generator creation for the 20-tooth bevel gear (`c_01M92MHD5CY3JNAHB33F38GFA1`, worker `j_01M92MHDB2DPERGQ7ETKCQ54DQ`) returned `query_failed` because SolidWorks did not establish a new visible, untitled part. The private window record shows the splash and welcome screen but never a visible main frame or part window. The worker did not enter the save route. Private processes retired with an empty CAD slot, and input stayed on `Default`.
+
+The live `sw_status` response reported `ready` for the exact 32.5.0 generation and verified isolated part, isolated assembly, live assembly edit and first-save-set capabilities. Both live assembly edit and first-save-set advertised equation curve support. This readback establishes advertised capabilities and supplies no passing save attempt.
+
+| Artifact under `C:\SwAgentBuild\spec10-m20-native-31c0cdf\e3saveset2561c24d318b4f` | SHA-256 |
+| --- | --- |
+| `isolation.json` | `8b43796cd8a776cfc9b9f257aca69c9e7e7eb75652735f1373e4327e32c5ec90` |
+| `windows.jsonl` | `49fe1f34ff7c47830eaafb28873ef8047b026937838db75dce991f6c99f9fcac` |
+| `save-proofs/service.jsonl` | `f5d8994809f05a0247b7db4e9d9dea272c103cf9b9a530451153df3cf7c1d34c` |
+| `save-proofs/initial-status.json` | `6db5e730b0b2fd9d42bb0eb82ccf92440d999bf0c94854f1ce9970fd4070f169` |
