@@ -1,0 +1,33 @@
+# R3 native qualification
+
+The normal Windows Debug candidate was `74ecca3256d85451ba851f6a57df20cef765c19f`. Its pinned build-manifest SHA-256 was `5663ee83a9b0809093335068f085d3618b928124ed46727c4e7cc93d57810e6e`. The default save stage multiplier was 14. Cleanup retained 16. The ordinary controls below left the measurement override disabled.
+
+## Owned backup stage timeout on 2024 SP5
+
+The sealed keeper `C:\SwAgentBuild\u3d928ab17` ran on SOLIDWORKS 32.5.0. Its real tray approval bound cleanup change `c_01M925340YCZAGRGT9AA6WAK82` to the unchanged, untitled 14-tooth shifted spur. The two still-untitled gear artifacts came from separate originating changes `c_01M9250HZRJ02HQWEYWPVMCVHY` and `c_01M9251S27BCRBZFD716T5RADA`. Preflight job `j_01M92534172KDEMEAB6A170TDD` completed in 7.126 s.
+
+Act job `j_01M9253CRA99K890VB2P0HF6V8` started the fifth stage, `backup`, for `artifact:25bd9d01ed664cdaa564e8796941cd0c`. The acknowledged stage allowance was 127,543 ms. The app observed the timeout receipt 127,959.625 ms after the marker. The watcher stopped the original worker and left SOLIDWORKS running. The owner receipt and durable replay both reported `timeout`, both lost artifacts, `inputHeldAtKill: false`, and `open-state-unconfirmed`. The raw preflight and act inventories held the exact same document and origin tuples and worker generation. The act stream recorded no closures or checkpoint completion. The replacement worker observed both untitled parts and refused the old ownership references before write dispatch.
+
+The scoped retirement preflight observed the two dirty disposable parts, an idle worker and no native recovery copies. The keeper retired that exact cohort without saving, verified all its processes exited, and left the CAD slot empty and the input desktop `Default`.
+
+| Artifact under `C:\SwAgentBuild\u3d928ab17` | SHA-256 |
+| --- | --- |
+| `stage-hang-verdict.json` | `9ce96a5b492378ed8a4789d0c329eb8103ab75e51c9c0caf0f88426f45e25dde` |
+| `stop-acceptance/act-j_01M9253CRA99K890VB2P0HF6V8-owned-guard.json` | `1c818f3af5e262c6111c1e1d4f8ac9be085fd8686bcc2c1f6aa9dbb98a57c642` |
+| `watchdog-retirement-preflight.json` | `61e2f208cfd17f15847e11fbc71193262ada82f75f3a1a9d7d5c54ef4630bca8` |
+| `watchdog-retirement-final.json` | `ecb5dbc9069fcd0abcd16c48897be21bb0182a7534519173c5536e942cc592b3` |
+| `teardown-processes.json` | `3d63aabd3c4a5a24511bb5f1f5f72a1e1ef6117cea25bbb4ef8b6e7b3a25a0b5` |
+
+## Four-heavy template setup attempt on 2024 SP5
+
+The private cohort `e3saveset2115adbfa0fd4c` created all four genuine 20- and 35-tooth bevel and 40- and 55-tooth crown sources. The first template preparation job `j_01M924XAVHZ0V2CKPXX6E2553B` stopped in source verification because the fixture counted eight serialized equation-curve rows against its expected four distinct curves. The launcher exited 1 and verified the disposable generation retired and the CAD slot was empty. This attempt supplies source setup and failure evidence only. Its archive is under `C:\SwAgentBuild\spec10-r3-native-normal-74ecca3`.
+
+## Normal bevel save sets
+
+The normal cohorts use the reviewed 14× save allowance and real approval for both native bevel parts in one set. The evidence verifies that each worker checkpoint was archived, the native save matched durable worker file identity and Exact reopen verification, the final live inventory was healthy, and the private generation retired with an empty CAD slot. Each cohort is under `C:\SwAgentBuild\spec10-r3-native-normal-74ecca3`.
+
+| Revision and order | Cohort | Public change | Preflight / act worker elapsed | Longest stage compute | Peak allowance fraction | Measured minimum multiplier |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 32.5.0, first | `e3savesetf0f04a3582194f` | `c_01M925GA3W0Y8RGR6T05H3HRYC` | 34.620 s / 540.367 s | 112.699828 s | 44.8549% | 13 |
+
+The first archive's `save-proofs/owned-stage-proof.json` SHA-256 is `69238bcf71803e3d3685af3d0d7b8b3f4b756d41f307a55af2ca4261852bb59f`, `save-proofs/owned-stage-headroom.json` is `d78f6dae8986f1055cc70da484b891b22d96ae338e813e3ee34391d865325881`, `save-proofs/save-set-owner-receipt.json` is `c2efd0e6b2f5cc59fac34dd5736d7cd8f17c57d5938af522dbc55e712d0fc5eb` and `isolation.json` is `db3b663661f827795bfe835d77a392d4bf24225ac6fcafb8ebf67af9077740a0`.
