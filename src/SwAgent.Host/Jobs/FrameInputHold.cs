@@ -5,9 +5,16 @@ using static SwAgent.Host.Jobs.FrameInputNative;
 
 namespace SwAgent.Host.Jobs;
 
+/// <summary>The input lease observed at guarded write boundaries.</summary>
+internal interface IWriteInputHold
+{
+    bool IsHolding { get; }
+    bool WasReleasedByUser { get; }
+}
+
 /// <summary>A bounded mouse shield and keyboard-only hook on their own Windows message thread.</summary>
 internal sealed partial class FrameInputHold(int pid, nint frame, TimeSpan duration, Action<int, string?> stateChanged,
-    BridgeJobClock? bridgeClock = null, Action<int>? observeHold = null) : IDisposable
+    BridgeJobClock? bridgeClock = null, Action<int>? observeHold = null) : IDisposable, IWriteInputHold
 {
     private const uint ReleaseMessage = WM_APP + 1;
     private static readonly TimeSpan TeardownTimeout = TimeSpan.FromSeconds(2);
@@ -28,8 +35,13 @@ internal sealed partial class FrameInputHold(int pid, nint frame, TimeSpan durat
     internal string? RemovalError { get; private set; }
     internal string? Failure { get; private set; }
     internal string Reason => Volatile.Read(ref _reason) ?? "unavailable";
-    internal bool IsHolding => _ready.Task.IsCompletedSuccessfully && Volatile.Read(ref _reason) is null &&
+    public bool WasReleasedByUser => Reason is "release-input" or "esc-esc";
+    public bool IsHolding => _ready.Task.IsCompletedSuccessfully && Volatile.Read(ref _reason) is null &&
         bridgeClock?.LeaseExpired != true;
+
+#if DEBUG
+    internal bool MatchesHeldFrame(nint expected, int owner) => expected == frame && owner == pid && IsHolding && OwnsFrame();
+#endif
 
     // The bridge adjudicates deadline expiry, including a dialog on the deadline boundary.
     // A disconnected or stalled bridge cannot keep the input controls installed indefinitely.

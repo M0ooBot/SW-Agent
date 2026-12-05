@@ -50,7 +50,7 @@ internal sealed class LiveStepGeometry : IDisposable
             visible = ComObjects.AsArray(part.GetBodies2((int)swBodyType_e.swSolidBody, true));
             sheets = ComObjects.AsArray(part.GetBodies2((int)swBodyType_e.swSheetBody, false));
             if (bodies is not [Body2 body] || visible.Length != 1 || sheets.Length != 0)
-                throw new IOException("Open STEP export requires exactly one visible solid and no sheet bodies " +
+                throw new IOException("The native geometry proof requires one solid body, which must be visible, and no sheet bodies " +
                     $"(found {bodies.Length} solid, {visible.Length} visible, {sheets.Length} sheet).");
             var name = compareName ? body.Name : null;
             if (compareName && string.IsNullOrWhiteSpace(name))
@@ -77,7 +77,8 @@ internal sealed class LiveStepGeometry : IDisposable
     /// <summary>Whether the part's solid is the captured material region in the same coordinates. Only the owned
     /// artifact cleanup proof and its checkpoint set <paramref name="allowBooleanProof"/>.</summary>
     /// <exception cref="IOException">The solid could not be captured or the native comparison was unavailable.</exception>
-    internal bool Matches(PartDoc part, bool allowBooleanProof, StageTiming? timing = null, CleanupStageGuard? requireBudget = null)
+    internal bool Matches(PartDoc part, bool allowBooleanProof, StageTiming? timing = null, CleanupStageGuard? requireBudget = null,
+        Action<CoincidenceObservation>? observeCoincidence = null)
     {
         using var elapsed = timing?.Measure("matchGeometry");
         using var current = timing.Time("captureCurrentGeometry", () => Capture(part, compareName: OriginalName is not null));
@@ -87,7 +88,7 @@ internal sealed class LiveStepGeometry : IDisposable
             () =>
             {
                 requireBudget?.Invoke("coincidence", CleanupNativeOperation.Coincidence);
-                return ReadCoincidence(_body, current._body, requireFiniteArray: allowBooleanProof);
+                return ReadCoincidence(_body, current._body, requireFiniteArray: allowBooleanProof, observeCoincidence);
             });
         if (coincidence == Coincidence.Identity)
             return true;
@@ -132,19 +133,28 @@ internal sealed class LiveStepGeometry : IDisposable
         Malformed,
     }
 
-    private static Coincidence ReadCoincidence(Body2 stored, Body2 current, bool requireFiniteArray)
+    internal sealed record CoincidenceObservation(string Classification, double[]? Transform);
+
+    private static Coincidence ReadCoincidence(Body2 stored, Body2 current, bool requireFiniteArray,
+        Action<CoincidenceObservation>? observe)
     {
         MathTransform? transform = null;
         try
         {
             if (!stored.GetCoincidenceTransform2(current, out transform))
-                return transform is null ? Coincidence.NotCoincident : Coincidence.Malformed;
+                return Observe(transform is null ? Coincidence.NotCoincident : Coincidence.Malformed);
             if (transform?.ArrayData is not double[] { Length: 16 } data ||
                 (requireFiniteArray && !data.All(double.IsFinite)))
-                return Coincidence.Malformed;
-            return IsIdentity(data) ? Coincidence.Identity : Coincidence.OtherTransform;
+                return Observe(Coincidence.Malformed);
+            return Observe(IsIdentity(data) ? Coincidence.Identity : Coincidence.OtherTransform, data);
         }
         finally { ComObjects.Release(transform); }
+
+        Coincidence Observe(Coincidence result, double[]? data = null)
+        {
+            observe?.Invoke(new(result.ToString(), data));
+            return result;
+        }
     }
 
     private static bool SameTopology(Body2 expected, Body2 actual) =>

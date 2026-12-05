@@ -1,0 +1,217 @@
+"""Stage a private replay of the unmodified Gear Generator Session A driver.
+
+Run from WSL. This staging command never launches a bridge, CAD, or a desktop.
+"""
+from argparse import ArgumentParser
+from hashlib import sha256
+import json
+import re
+from pathlib import Path
+from subprocess import run
+
+from importlib.util import module_from_spec, spec_from_file_location
+
+TOOLS = Path(__file__).resolve().parent
+spec = spec_from_file_location("save_set_stage", TOOLS / "stage-e3-save-set.py")
+shared = module_from_spec(spec)
+spec.loader.exec_module(shared)
+BASELINE = shared.BASELINE
+BUILD = BASELINE.parent.resolve()
+DRIVER_SHA = "bf38fb7d70ec8d11ddf92d24dd984d627ae7187507f924ecec8f3da462ea3ecd"
+replace = shared.replace_once
+require = shared.require
+read = shared.read
+
+
+def digest(path):
+    return sha256(path.read_bytes()).hexdigest()
+
+
+def app_manifest(app, manifest, expected, commit):
+    require(re.fullmatch(r"[a-fA-F0-9]{64}", expected) and digest(manifest) == expected.lower(),
+            "Build manifest SHA-256 does not match the independently supplied pin.")
+    build = json.loads(read(manifest))
+    require(build["commit"] == commit, "The independently built app targets a different commit.")
+    files = {}
+    for path in sorted(app.rglob("*")):
+        require(not path.is_symlink(), f"Redirected application input: {path}")
+        if path.is_file():
+            files[path.relative_to(app).as_posix()] = digest(path)
+    require(files == build["files"], "App file inventory differs from the independent build manifest.")
+    return files
+
+
+def stage(candidate, archive, commit, gear, python, build_manifest, build_manifest_sha256):
+    candidate = candidate.resolve(strict=True)
+    gear = gear.resolve(strict=True)
+    python = python.resolve(strict=True)
+    require(candidate.parent == BUILD and archive.parent.resolve(strict=True) == BUILD and not archive.exists(),
+            "Use a private Windows candidate mirror and a fresh sibling archive.")
+    require(gear.is_relative_to(BUILD) and python.name.casefold() == "python.exe",
+            "Use a private Windows Gear source mirror and Windows Python.")
+    require(re.fullmatch(r"[a-f0-9]{40}", commit), "Use the full reviewed candidate Git commit.")
+    actual = run(["git", "-C", str(TOOLS.parent), "rev-parse", commit], check=True,
+                 capture_output=True, text=True).stdout.strip()
+    require(actual == commit and len(commit) == 40, "Use the full reviewed candidate Git commit.")
+    driver = gear / "probe/csharp/m2_session_a.py"
+    require(digest(driver) == DRIVER_SHA, "The driver differs from Gear Generator 8a2558d.")
+    app = candidate / "src/SwAgent.Smoke/bin/Debug/net10.0-windows/win-x64"
+    paths = [python, *sorted((gear / "src/gear_generator").rglob("*.py")),
+             *sorted((gear / "probe/csharp").glob("*.py"))]
+    paths += [app / leaf for leaf in app_manifest(app, build_manifest, build_manifest_sha256, commit)]
+    require(all((app / leaf).is_file() for leaf in ("SwAgent.Bridge.exe", "SwAgent.Shim.exe",
+            "worker/SwAgent.Host.exe")), "Build the reviewed Windows Debug cohort first.")
+    for name in ("e2-holdoff-probe.py", "approve-dev-write.ps1"):
+        path = candidate / "tools" / name
+        expected = run(["git", "-C", str(TOOLS.parent), "show", f"{commit}:tools/{name}"],
+                       check=True, capture_output=True).stdout
+        require(path.read_bytes().replace(b"\r\n", b"\n") == expected.replace(b"\r\n", b"\n"),
+                f"Candidate helper differs from the reviewed source: {name}")
+        paths.append(path)
+    inputs = {row["Path"]: row["Hash"] for row in json.loads(read(BASELINE / "input-sha256.json"))
+              if "\\dev\\" in row["Path"].casefold()}
+    require(len(inputs) >= 7, "The native baseline bundle manifest and six DLL pins are required.")
+    for path in paths:
+        inputs[shared.windows_path(path)] = digest(path)
+    launcher = replace(read(BASELINE / "launch-session-a.ps1"), "cadImage=$target;normalCompute=$true}",
+                       "cadImage=$target;normalCompute=$true;revision=$Revision;}")
+    launcher = shared.use_visible_control_start(launcher, visible_condition=shared.VISIBLE_NATIVE_REVISIONS)
+    launcher = replace(launcher, "param([Parameter(Mandatory)][switch]$MergeConfirmed)",
+        "param([Parameter(Mandatory)][switch]$GatesConfirmed,\n"
+        "      [Parameter(Mandatory)][ValidateSet('32.5.0','34.0.0')][string]$Revision,\n"
+        "      [Parameter(Mandatory)][ValidatePattern('^[a-fA-F0-9]{64}$')][string]$ExpectedBuildManifestSha256)")
+    launcher = replace(launcher, "if(!$MergeConfirmed){throw 'Wait for the coordinator to confirm #27 merged'}",
+        "if(!$GatesConfirmed){throw 'Confirm the U2.10 gates for both revisions before replay.'}")
+    launcher = replace(launcher, r"""$gear='C:\SwAgentBuild\spec10-u1-evidence\m1-sp0-prep\source'
+$source='C:\SwAgentBuild\spec10-u3a\src\SwAgent.Smoke\bin\Debug\net10.0-windows\win-x64'
+$target='C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS (2)\SLDWORKS.exe'
+if((Get-Item -LiteralPath $target).VersionInfo.FileVersion -ne '32.5.0.0048'){throw 'Unexpected SP5 image'}""",
+        r"""$binding=Get-Content -Raw -LiteralPath (Join-Path $root 'replay-inputs.json') | ConvertFrom-Json
+$source=$binding.app
+$buildManifest=Join-Path $root 'build-manifest.json'
+if($binding.buildManifestSha256 -ine $ExpectedBuildManifestSha256 -or
+   (Get-FileHash -LiteralPath $buildManifest).Hash -ine $ExpectedBuildManifestSha256){throw 'Independent build manifest changed.'}
+$build=Get-Content -Raw -LiteralPath $buildManifest | ConvertFrom-Json
+if($build.commit -cne $binding.commit){throw 'Independent build manifest commit changed.'}
+function VerifyApp([string]$directory){
+    $files=@(Get-ChildItem -LiteralPath $directory -File -Recurse -Force)
+    $expected=@($build.files.PSObject.Properties)
+    if($files.Count -ne $expected.Count){throw 'Application inventory changed.'}
+    foreach($entry in $expected){
+        $file=Get-Item -LiteralPath (Join-Path $directory $entry.Name)
+        if(($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+           (Get-FileHash -LiteralPath $file.FullName).Hash -ine $entry.Value){throw "Application drift: $($entry.Name)"}
+    }
+}
+VerifyApp $source
+$versions=@{'32.5.0'=@('SOLIDWORKS (2)','32.5.0.0048');'34.0.0'=@('SOLIDWORKS (3)','34.0.0.5070')}
+$target=Join-Path ('C:\Program Files\SOLIDWORKS Corp\'+$versions[$Revision][0]) 'SLDWORKS.exe'
+if((Get-Item -LiteralPath $target).VersionInfo.FileVersion -cne $versions[$Revision][1]){throw 'Unexpected SolidWorks image'}""")
+    copy_app = r'Copy-Item -Path "$source\*" -Destination "$case\bin" -Recurse'
+    launcher = replace(launcher, copy_app, copy_app + "\n" + r'VerifyApp "$case\bin"')
+    launcher = replace(launcher, r'''"$root\dev"''', "$binding.bundle")
+    launcher = replace(launcher, r'''"$root\stage.log"''', r'''"$root\replay-inputs.json","$root\build-manifest.json"''')
+    launcher = replace(launcher, r'    $env:HOME="$case\p"' + "\n", "")
+    launcher = replace(launcher, r"""$python='C:\Users\M0obo\anaconda3\python.exe'""", "$python=$binding.python")
+    launcher = launcher.replace("-lt 15)", "-lt 45)").replace("exceeded 15 minutes", "exceeded 45 minutes")
+    launcher = replace(launcher, "Session A baseline did not match exact expected refusal.",
+                       "Session A did not complete both reviewed saves.")
+    launcher = replace(launcher, '''    $proof | ConvertTo-Json''',
+        r'''    if(Test-Path -LiteralPath "$case\assembly-review"){
+        Copy-Item -LiteralPath "$case\assembly-review" -Destination $archive -Recurse
+    }
+    if(Test-Path -LiteralPath "$case\stage-receipts"){
+        Copy-Item -LiteralPath "$case\stage-receipts" -Destination $archive -Recurse
+    }
+    $proof | ConvertTo-Json''')
+    controller = read(BASELINE / "session-a-control.py")
+    first = controller.index("MIRROR = ")
+    last = controller.index("SECRET_KEYS = ", first)
+    controller = controller[:first] + controller[last:]
+    controller = replace(controller, '    m = load(manifest)', '''    m = load(manifest)
+    binding = load(ROOT / "replay-inputs.json")
+    tools = Path(binding["tools"])
+    driver = Path(binding["driver"])
+    approve = tools / "approve-dev-write.ps1"
+    helper = run_path(str(tools / "e2-holdoff-probe.py"))
+    assembly_review = case / "assembly-review"
+    assembly_review.mkdir()
+    reviews = []''')
+    controller = replace(controller, '''    report = {"reproduced": False, "revision": "32.5.0", "source": "a26c39e", "gearRevision": "8a2558daf2c869eec87fa159926f3ada30a1d8c8"}''',
+        '''    report = {"passed": False, "revision": m["revision"], "source": binding["commit"],
+              "gearRevision": "8a2558daf2c869eec87fa159926f3ada30a1d8c8", "reviews": reviews}''')
+    controller = replace(controller, "from concurrent.futures import ThreadPoolExecutor\n", "")
+    controller = replace(controller, "    targets = [folder / name for name in names]\n", "")
+    controller = controller.replace('== "32.5.0"', '== m["revision"]').replace("U2 Session A baseline approval", "U2 Session A approval")
+    controller = controller.replace("str(DRIVER)", "str(driver)").replace("str(APPROVE)", "str(approve)")
+    controller = controller.replace('minutes=15', 'minutes=45').replace('"--wait", "180"', '"--wait", "900"')
+    controller = replace(controller, '''                        and capabilities["qualification"]["state"] == "verified", f"Unexpected {name} capabilities.")
+            require(status["writeCapabilities"]["isolatedAssemblyCreation"]["qualification"]["state"] == "verified",
+                    "Expected revision-qualified isolated assembly creation.")''',
+        '''                        , f"Unexpected {name} capabilities.")
+            from hashlib import sha256
+            require(sha256(driver.read_bytes()).hexdigest() == binding["driverSha256"], "Pinned driver changed.")''')
+    start = controller.index('                                if "changeId" in report:')
+    end = controller.index('                                path = data / "changes"', start)
+    controller = controller[:start] + '''                                require(len(reviews) < 2, "Unexpected third approval.")
+                                change = match[1]
+                                require(change not in reviews, "Duplicate approval.")
+                                report_path = case if not reviews else assembly_review
+                                review_names = names if not reviews else ["Session-A.sldasm"]
+                                review_targets = [folder / name for name in review_names]
+''' + controller[end:]
+    controller = controller.replace('{"fileNames": names, "overwrite": False}', '{"fileNames": review_names, "overwrite": False}')
+    controller = controller.replace('len(planned) == 3 and len(set(request["targets"])) == 3',
+                                    'len(planned) == len(review_names) == len(set(request["targets"]))')
+    controller = controller.replace("zip(planned, targets)", "zip(planned, review_targets)")
+    controller = controller.replace("any(target.exists() for target in targets)", "any(target.exists() for target in review_targets)")
+    controller = controller.replace('case / "pre-approval.json", ledger', 'report_path / "pre-approval.json", ledger')
+    controller = controller.replace("str(targets[0])", "str(review_targets[0])")
+    controller = controller.replace('write(case / "approval.json", approval)',
+                                    'write(report_path / "approval.json", approval)\n                                reviews.append(change)')
+    start = controller.index('            require("changeId" in report')
+    end = controller.index("        except Exception as error:", start)
+    controller = controller[:start] + '''            from replay_evidence import verify
+            verify(case, data, folder, reviews, report, m, observed_ticks, tool, write)
+            final_flags = read_flags()
+            write(case / "final-flags.json", final_flags)
+            require(flags["value"] == final_flags.get("value"), "Worker settings changed during the replay.")
+            require(pin_status()["writeCapabilities"]["workerGeneration"] ==
+                    status["writeCapabilities"]["workerGeneration"], "Worker generation changed during the replay.")
+            report["passed"] = True
+''' + controller[end:]
+    controller = replace(controller, '            report["controllerError"] = safe(str(error))',
+        '''            report["controllerError"] = safe(str(error))
+            from replay_evidence import archive_failure
+            try:
+                archive_failure(case, data, tool, write)
+            except Exception as capture_error:
+                report["receiptCaptureError"] = safe(str(capture_error))
+'''.rstrip())
+    archive.mkdir()
+    binding = dict(commit=commit, app=shared.windows_path(app), tools=shared.windows_path(candidate / "tools"),
+                   driver=shared.windows_path(driver), driverSha256=DRIVER_SHA, python=shared.windows_path(python),
+                   bundle=shared.windows_path(BASELINE / "dev"), buildManifestSha256=build_manifest_sha256.lower())
+    (archive / "build-manifest.json").write_bytes(build_manifest.read_bytes())
+    (archive / "replay-inputs.json").write_text(json.dumps(binding, indent=2), encoding="utf-8")
+    (archive / "input-sha256.json").write_text(json.dumps(
+        [{"Path": path, "Hash": value} for path, value in inputs.items()], indent=2), encoding="utf-8")
+    require(all(ord(char) >= 32 or char in "\n\r\t" for char in launcher),
+            "Generated launcher contains a control character.")
+    for leaf in ("assembly-review", "stage-receipts"):
+        require(launcher.count("$case\\" + leaf) == 2, f"Missing literal archive path for {leaf}.")
+    (archive / "launch-session-a.ps1").write_text(launcher, encoding="utf-8")
+    (archive / "session-a-control.py").write_text(controller, encoding="utf-8")
+    for source in (BASELINE / "verify-desktop.ps1", TOOLS / "replay_evidence.py"):
+        (archive / source.name).write_bytes(source.read_bytes())
+    print(shared.windows_path(archive / "launch-session-a.ps1"))
+
+
+if __name__ == "__main__":
+    parser = ArgumentParser(description=__doc__)
+    for argument in ("candidate", "archive", "gear", "python"):
+        parser.add_argument(f"--{argument}", type=Path, required=True)
+    parser.add_argument("--commit", required=True)
+    parser.add_argument("--build-manifest", type=Path, required=True)
+    parser.add_argument("--build-manifest-sha256", required=True)
+    stage(**vars(parser.parse_args()))

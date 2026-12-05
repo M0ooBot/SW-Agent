@@ -553,7 +553,7 @@ internal sealed partial class AgentWriteAct
         }
     }
 
-    private static void SaveAs(ModelDoc2 model, string destination, bool copy)
+    private static void SaveAs(ModelDoc2 model, string destination, bool copy, Action? beforeSave = null)
     {
         var options = swSaveAsOptions_e.swSaveAsOptions_Silent;
         if (copy)
@@ -563,6 +563,7 @@ internal sealed partial class AgentWriteAct
         {
             var errors = 0;
             var warnings = 0;
+            beforeSave?.Invoke();
             if (!extension.SaveAs3(destination, (int)swSaveAsVersion_e.swSaveAsCurrentVersion,
                     (int)options, null, null, ref errors, ref warnings) || errors != 0 || warnings != 0)
                 throw new IOException($"SolidWorks reported a native save failure (errors {errors}, warnings {warnings}).");

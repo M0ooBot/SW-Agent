@@ -19,6 +19,7 @@ namespace SwAgent.Core.Ipc;
 [JsonDerivedType(typeof(RunMessage), "run")]
 [JsonDerivedType(typeof(CancelMessage), "cancel")]
 [JsonDerivedType(typeof(JobClockMessage), "job.clock")]
+[JsonDerivedType(typeof(StageMessage), "job.stage")]
 [JsonDerivedType(typeof(HoldOffEndMessage), "holdoff.end")]
 [JsonDerivedType(typeof(HoldOffStateMessage), "holdoff.state")]
 [JsonDerivedType(typeof(PhaseMessage), "phase")]
@@ -181,6 +182,9 @@ public sealed record RunMessage(
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool CaptureOwnershipInventory { get; init; }
 
+    /// <summary>The finite stage inventory for an owned document operation.</summary>
+    public OwnedStagePlan? OwnedStagePlan { get; init; }
+
     /// <inheritdoc/>
     public override void Validate()
     {
@@ -190,6 +194,14 @@ public sealed record RunMessage(
         Wire.Require(Caller is not null, "run: caller is missing.");
         Wire.Caller(Caller!, "run.caller");
         Wire.Require(Deadlines is not null && Deadlines.ComputeMs > 0 && Deadlines.OpenMs > 0, "run: deadlines must be positive.");
+        if (OwnedStagePlan is { } plan)
+        {
+            plan.Validate();
+            Wire.Require(Kind == JobKind.Tool && Deadlines!.FollowBridgeClock && Deadlines.ComputeMs == plan.ComputeMs,
+                "run: an owned stage plan requires a tool job following the bridge clock and its exact total allowance.");
+        }
+        else
+            Wire.Require(Deadlines!.ComputeMs <= int.MaxValue, "run: an unstaged compute deadline is out of range.");
         if (Kind == JobKind.Tool)
             Wire.Require(!string.IsNullOrWhiteSpace(Tool), "run: a tool job names its tool.");
         else
@@ -202,11 +214,23 @@ public sealed record RunMessage(
 /// <summary>A job's deadlines (SPEC/01 §5.3).</summary>
 /// <param name="ComputeMs">Compute time allowed, excluding document opens.</param>
 /// <param name="OpenMs">Time allowed per document open.</param>
-public sealed record JobDeadlines(int ComputeMs, int OpenMs)
+public sealed record JobDeadlines(long ComputeMs, int OpenMs)
 {
     /// <summary>Use the bridge clock for cooperative budget checks and the input hold.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool FollowBridgeClock { get; init; }
+}
+
+/// <summary>Worker → bridge: a planned stage is about to begin.</summary>
+public sealed record StageMessage(JobId JobId,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? MemberRef, string Stage, long Seq) : IpcMessage
+{
+    /// <inheritdoc/>
+    public override void Validate()
+    {
+        Wire.Assigned(JobId, "job.stage");
+        Wire.Require(OwnedStagePlan.ValidKey(MemberRef, Stage) && Seq > 0, "job.stage: invalid stage, member, or sequence.");
+    }
 }
 
 /// <summary>Bridge → worker: an authoritative deadline and lease renewal for an opted-in job.</summary>
@@ -216,12 +240,27 @@ public sealed record JobClockMessage(JobId JobId, long Revision, DateTimeOffset 
     /// <summary>How long a worker may hold input without a fresh sample from the bridge.</summary>
     public static readonly TimeSpan Lease = TimeSpan.FromSeconds(10);
 
+    /// <summary>The most recent stage start accepted by the bridge. Zero before the first start.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public long StageSeq { get; init; }
+
+    /// <summary>The bridge's allowance for the current stage. Zero for an unstaged job.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public int StageAllowanceMs { get; init; }
+
+    /// <summary>The active stage, for the bridge's input-hold countdown.</summary>
+    public string? StageName { get; init; }
+
     /// <inheritdoc/>
     public override void Validate()
     {
         Wire.Assigned(JobId, "job.clock");
         Wire.Require(Revision > 0 && SampledAt != default && EffectiveDeadline != default,
             "job.clock: a positive revision, sample time and deadline are required.");
+        Wire.Require(StageSeq >= 0 && StageAllowanceMs is >= 0 and <= OwnedStagePlan.CeilingMs &&
+            (StageSeq == 0 || StageAllowanceMs > 0) &&
+            (StageName is null || StageAllowanceMs > 0 && OwnedStagePlan.ValidKey(null, StageName)),
+            "job.clock: invalid stage allowance or sequence.");
     }
 }
 

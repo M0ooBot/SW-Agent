@@ -16,10 +16,10 @@ using SwAgent.Win32.Files;
 namespace SwAgent.Host.Jobs;
 
 internal sealed partial class AgentWriteAct(AgentWriteActRequest request, AttachedInstance instance, DataRoot data,
-    CallerContext caller, HiddenDoc<ModelDoc2> hidden, WorkerJournal journal, FrameInputHold hold,
+    CallerContext caller, HiddenDoc<ModelDoc2> hidden, WorkerJournal journal, IWriteInputHold hold,
     Action<ChangeBoundary> boundary, Func<IKitRuntime, ModelDoc2?, ScriptParams, JsonNode?> execute,
     Action<JobFinding> report, CancellationToken cancel, Action<string>? checkpointPhase = null,
-    CleanupTimingJournal? captureJournal = null)
+    CleanupTimingJournal? captureJournal = null, OwnedStageGuard? ownedStages = null)
 {
     private readonly ISldWorks _app = (ISldWorks)instance.App;
     private readonly AgentWritePlan _plan = request.Plan;
@@ -30,15 +30,20 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
 
     internal JsonObject Run()
     {
-        RequireHolding();
         if (_plan.Route == AgentWritePlan.FirstSaveSet)
-            captureJournal?.RefreshOwnershipInventory(AgentDocuments.OwnershipInventory(_app));
+        {
+            using var setWork = ClosedStepAct.NewBackupDirectory(data, request.ChangeId);
+            return Complete(setWork, FirstSaveSet(setWork));
+        }
+        RequireHolding();
         Recheck();
         using var work = ClosedStepAct.NewBackupDirectory(data, request.ChangeId);
         if (_plan.Route == AgentWritePlan.LiveAssemblyEdit)
             return Complete(work, EditAssembly(work));
-        if (_plan.Route == AgentWritePlan.FirstSaveSet)
-            return Complete(work, FirstSaveSet(work));
+#if DEBUG
+        if (_plan.Route == AgentWritePlan.CreatePart && AgentAcceptanceFixture.R3HeavyLease(_plan.Request) is { } heavyLease)
+            return Complete(work, CreateR3HeavyCleanupFixture(work, heavyLease));
+#endif
         using var live = _plan.Document is null ? null :
             AgentDocuments.Resolve(_app, _plan.Document["documentRef"]!.GetValue<string>());
         using var ui = new UiDocumentScope();
@@ -68,7 +73,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
             _result["diskBackup"] = liveDiskBackup.Backup;
         }
         var checkpoint = live is null ? null : AgentDocuments.CaptureCheckpoint(_app, live.State, work.Path, hidden,
-            () => hold.IsHolding, saveCopy: null, cancel);
+            _ => RequireHolding(), saveCopy: null, cancel);
         if (checkpoint is not null)
         {
             _result["checkpointId"] = checkpoint.CheckpointId;
@@ -168,7 +173,13 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
                 if (createAssembly && approvedInputs!.Count != assemblyInputs.Length)
                     throw new IOException("The exact approved component inputs are unavailable.");
                 RequireHolding();
+#if DEBUG
+                TraceFixtureCreation("NewDocument enter");
+#endif
                 var candidate = _app.NewDocument(template, 0, 0, 0);
+#if DEBUG
+                TraceFixtureCreation("NewDocument return");
+#endif
                 try
                 {
                     if (candidate is not ModelDoc2 model || model.GetType() != type || !model.Visible ||
@@ -177,6 +188,9 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
                     targetIdentity = created.Identity;
                     if (createAssembly)
                         retainedAssembly = created;
+#if DEBUG
+                    TraceFixtureCreation("allocated visible assembly identified");
+#endif
                     var initial = AgentDocuments.Observe(_app, model);
                     if (createAssembly && !AgentAssemblyCreate.HasSingleConfiguration(model, initial.Configuration))
                     {
@@ -213,7 +227,13 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
                         report(new("unsupportedTemplateClosed", initial.Title, "Closed the untouched allocation before executing a snippet."));
                         throw new IOException("The default assembly template has an unsupported configuration inventory. The untouched assembly was closed before the snippet ran.");
                     }
+#if DEBUG
+                    TraceFixtureCreation("capture ownership enter");
+#endif
                     var artifact = AgentDocuments.Own(_app, request.ChangeId, initial, () => hold.IsHolding, request.OwnerSessionId, RecordOwnership, cancel);
+#if DEBUG
+                    TraceFixtureCreation("capture ownership return");
+#endif
                     retainedArtifact = artifact;
                     ReportRetained(artifact, initial);
                     try
@@ -227,6 +247,9 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
                             FileWriteObservation.Arm(openedInputs.Select(input => input.Path), cancel))
                         {
                             monitoredInputs?.CaptureBaseline(cancel);
+#if DEBUG
+                            TraceFixtureCreation("snippet enter");
+#endif
                             try { _result["result"] = ExecuteInMemoryEdit(runtime, model, parameters, ui, created, requireCreatedPart: !createAssembly); }
                             finally
                             {
@@ -234,7 +257,13 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
                                     LiveEditDiskVerification.RequireUnchanged([], monitoredInputs.Verify(CancellationToken.None), report);
                             }
                         }
+#if DEBUG
+                        TraceFixtureCreation("snippet return, verify enter");
+#endif
                         Verify();
+#if DEBUG
+                        TraceFixtureCreation("verify return");
+#endif
                         if (runtime.Denied)
                             throw new IOException("The snippet attempted a Kit operation outside the isolated creation scope.");
                         RequireBystanders();
@@ -325,9 +354,8 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
                     var callSite = FormattableString.Invariant($"{reference}.capture[{ownershipCaptures}].{entry.CallSite}");
                     captureJournal.Record(callSite, entry.Milliseconds);
                 }
-                if (AgentDocuments.CapturedArtifact(reference) is { } artifact &&
-                    AgentDocuments.ArtifactCaptureMilliseconds(reference) is { } milliseconds)
-                    captureJournal.RecordOwnedCapture(artifact, milliseconds);
+                if (AgentDocuments.CapturedArtifact(reference) is { } artifact)
+                    captureJournal.RecordOwnedCapture(artifact, AgentDocuments.ArtifactCaptureMilliseconds(reference));
             }
         }
 
@@ -418,7 +446,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
         return _result;
     }
 
-    private JsonNode? ExecuteInMemoryEdit(Runtime runtime, ModelDoc2 model, ScriptParams parameters,
+    internal JsonNode? ExecuteInMemoryEdit(Runtime runtime, ModelDoc2 model, ScriptParams parameters,
         UiDocumentScope ui, UiDocument target, bool requireCreatedPart = false)
     {
         const int inputDimensionToggle = (int)swUserPreferenceToggle_e.swInputDimValOnCreate;
@@ -532,19 +560,16 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
         RequireHolding();
     }
 
-    private void Recheck()
+    private void Recheck(AgentFirstSaveSetScope? set = null, Action<AgentFirstSaveSetTarget?>? observingMember = null)
     {
-        var observed = AgentWritePreflight.Inspect(_plan.Request, instance, data, cancel);
+        var observed = AgentWritePreflight.Inspect(_plan.Request, instance, data, cancel, recheckSet: set,
+            observingSetMember: observingMember);
         if (!JsonNode.DeepEquals(observed.ToJson(), _plan.ToJson()))
             throw new IOException("The approved scope changed after preflight. Submit a fresh request and obtain applicable approval again.");
     }
 
-    private void RequireHolding()
-    {
-        cancel.ThrowIfCancellationRequested();
-        if (!hold.IsHolding)
-            throw new IOException("SolidWorks input was released. The worker retained the observed artifacts for inspection.");
-    }
+    private void RequireHolding() =>
+        CleanupStageBudget.RequireAvailable(null, () => hold.IsHolding, () => hold.WasReleasedByUser, cancel);
 
     private static ScriptParams Parameters(AgentWritePlan plan)
     {

@@ -20,6 +20,40 @@ public sealed class AgentFirstSaveSetTests
         Assert.Equal(plan.ComputeHash(), AgentWritePlan.Parse(plan.ToJson()).ComputeHash());
     }
 
+    [Fact]
+    public void New_approvals_bind_each_part_hash_and_body_count_but_old_receipts_remain_readable()
+    {
+        var plan = Plan(Request(new JsonArray("Assembly.sldasm", "Part.sldprt")));
+        var originalHash = plan.ComputeHash();
+        var oldScope = AgentFirstSaveSetScope.Read(plan);
+        Assert.Throws<ArgumentException>(() => AgentFirstSaveSetScope.Read(plan, requirePartEvidence: true));
+
+        var proof = new AgentFirstSaveSetPartEvidence(new string('a', 64), 0);
+        var newPart = oldScope.Targets[1] with { PartEvidence = proof };
+        var scope = oldScope with { Targets = [oldScope.Targets[0], newPart] };
+        plan.Evidence["saveSet"] = scope.ToJson();
+        Assert.NotEqual(originalHash, plan.ComputeHash());
+        var approvedHash = plan.ComputeHash();
+        Assert.Equal(proof, AgentFirstSaveSetScope.Read(AgentWritePlan.Parse(plan.ToJson()), requirePartEvidence: true)
+            .Targets[1].PartEvidence);
+
+        var differentBody = newPart with { PartEvidence = proof with { BodyCount = 1 } };
+        plan.Evidence["saveSet"] = (scope with { Targets = [scope.Targets[0], differentBody] }).ToJson();
+        Assert.NotEqual(approvedHash, plan.ComputeHash());
+
+        var invalidPart = newPart with { PartEvidence = proof with { BodyCount = 2 } };
+        plan.Evidence["saveSet"] = (scope with { Targets = [scope.Targets[0], invalidPart] }).ToJson();
+        Assert.Throws<ArgumentException>(() => AgentFirstSaveSetScope.Read(plan, requirePartEvidence: true));
+    }
+
+    [Fact]
+    public void Private_content_is_keyed_by_a_valid_change_identifier()
+    {
+        var expected = Path.Combine(Folder, "save-set-preflight", Origin);
+        Assert.Equal(expected, AgentFirstSaveSetScope.PreflightDirectory(Folder, Origin));
+        Assert.Throws<ArgumentException>(() => AgentFirstSaveSetScope.PreflightDirectory(Folder, "../other"));
+    }
+
     [Theory]
     [InlineData("[]")]
     [InlineData("""["part.sldprt"]""")]

@@ -599,11 +599,16 @@ public sealed class ExtensionRoutingTests
         var notice = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         router.Notice += message => notice.TrySetResult(message);
         var history = Path.Combine(temp.Path, "extensions", "faults.json");
+        const FileShare share = FileShare.Read | FileShare.Delete;
         for (var failure = 1; failure <= 5; failure++)
         {
+            // Keep the previous snapshot open across an actual crash to exercise Windows replacement semantics.
+            using var reader = failure == 2 ? new FileStream(history, FileMode.Open, FileAccess.Read, share) : null;
             var stopped = await CallToCompletionAsync(router, "echo_crash", Empty);
             Assert.Equal(ErrorCode.ExtensionUnavailable, stopped.Error);
-            await FakeWorkers.Until(() => FrontendLosses() >= failure, TimeSpan.FromSeconds(5), "recorded front-end failure");
+            await FakeWorkers.Until(() => FrontendLosses() == failure, TimeSpan.FromSeconds(5), $"recorded front-end failure {failure}");
+            if (reader is not null)
+                Assert.Equal(failure - 1, FrontendLossesIn(reader));
             clock.Advance(TimeSpan.FromSeconds(31));
         }
         Assert.Contains("five front-end failures", await notice.Task.WaitAsync(TimeSpan.FromSeconds(5), Ct), StringComparison.Ordinal);
@@ -614,15 +619,20 @@ public sealed class ExtensionRoutingTests
         {
             try
             {
-                using var stream = new FileStream(history, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                using var document = JsonDocument.Parse(stream);
-                return document.RootElement.GetProperty("echo").GetProperty("frontendLosses").GetArrayLength();
+                using var stream = new FileStream(history, FileMode.Open, FileAccess.Read, share);
+                return FrontendLossesIn(stream);
             }
             catch (IOException)
             {
                 // The producer atomically replaces this file. Retry while it is absent or briefly unavailable.
                 return 0;
             }
+        }
+
+        static int FrontendLossesIn(Stream stream)
+        {
+            using var document = JsonDocument.Parse(stream);
+            return document.RootElement.GetProperty("echo").GetProperty("frontendLosses").GetArrayLength();
         }
     }
 
