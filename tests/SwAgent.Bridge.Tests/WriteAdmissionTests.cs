@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Microsoft.Extensions.Time.Testing;
 using SwAgent.Bridge.Jobs;
 using SwAgent.Bridge.Slots;
 using SwAgent.Bridge.Tests.Support;
@@ -1342,6 +1343,165 @@ public sealed class WriteAdmissionTests
                 new(plan.ComputeMs, 600_000) { FollowBridgeClock = true }, AgentWriteActRequest.Tool)
             { OwnedStagePlan = plan };
             frame.Validate();
+        }
+    }
+
+    [Theory]
+    [InlineData(false, "cooperative")]
+    [InlineData(true, "cooperative")]
+    [InlineData(false, "force")]
+    [InlineData(true, "force")]
+    [InlineData(false, "stop-timeout")]
+    [InlineData(true, "stage-deadline")]
+    public async Task Owned_preflight_stop_preserves_the_worker_or_reconciles_the_whole_generation(bool saveSet, string stop)
+    {
+        using var attached = System.Diagnostics.Process.GetCurrentProcess();
+        var attachedStart = new DateTimeOffset(attached.StartTime.ToUniversalTime(), TimeSpan.Zero).ToString("O");
+        var time = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var afterSnapshot = stop is "stop-timeout" or "stage-deadline";
+        var args = new List<string> { "--fake-attached", attached.Id.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            "--fake-attached-started", attachedStart, "--fake-agent-write", "owned-budget", "--fake-revision", "32.5.0" };
+        if (afterSnapshot)
+            args.Add("--fake-ignore-cancel");
+        await using var bridge = await Ready(Setup() with
+        {
+            WorkerArgs = args,
+            Time = time,
+            Supervisor = options => options with { StopJobWait = TimeSpan.FromSeconds(1) },
+            WriteApprovalPresenter = new FixedApproval(true),
+            KillEnabled = true,
+        }, attached.Id);
+        await using var owner = await bridge.ConnectAsync();
+        await using var other = await bridge.ConnectAsync();
+        var first = await Create(owner, afterSnapshot ? "Pause inspect" : "Pause setup");
+        var bystander = await Create(other, "Another owner's part");
+        var cleanup = new { changeId = first.ChangeId, artifactRefs = new[] { first.ArtifactRef } };
+        var save = new
+        {
+            code = "ctx.SetResult(1);", purpose = "Stop the first-save preflight.", effects = "writes-new-files",
+            targets = new[] { first.Document.DocumentRef }, outputFolder = Path.Combine(bridge.DataRoot.Root, "preflight"),
+            timeoutMinutes = 1, writeContract = "agent-v1", recoveryPolicy = "agent-managed",
+            @params = new { fileNames = new[] { "First.sldprt" }, simulatePreflightPause = afterSnapshot ? "inspect" : "setup" },
+        };
+
+        var generation = bridge.Host.Supervisor.Snapshot().WorkerGeneration!;
+        var submitted = saveSet ? owner.CallAsync("sw_run_snippet", save) : owner.CallAsync("sw_cleanup_change", cleanup);
+        await FakeWorkers.Until(() => bridge.Host.Supervisor.Snapshot().RunningJob is not null,
+            TimeSpan.FromSeconds(5), "the owned preflight");
+        var job = bridge.Host.Supervisor.Snapshot().RunningJob!.Value;
+        for (var step = 0; step < 8 && !submitted.IsCompleted; step++)
+        {
+            time.Advance(TimeSpan.FromMilliseconds(250));
+            await Task.WhenAny(submitted, Task.Delay(100, TestContext.Current.CancellationToken));
+        }
+        var (pending, _) = await submitted.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        var id = pending["id"]!.GetValue<string>();
+        var supervisor = bridge.Host.Supervisor;
+        if (afterSnapshot)
+            await FakeWorkers.Until(() => CleanupTimingJournal.Read(bridge.DataRoot.ResultsDir, job, out _)?
+                ["guardStages"]?.AsArray().Any(row => row?["stage"]?.GetValue<string>() == "inspectMember" &&
+                    row["allowanceMs"] is not null) == true, TimeSpan.FromSeconds(5), "the acknowledged inspection stage");
+        if (stop == "stage-deadline")
+            time.Advance(TimeSpan.FromMinutes(11));
+        else
+        {
+            var stopping = stop == "force" ? supervisor.ForceStopAsync(job, generation) : supervisor.StopNowAsync(job, generation);
+            if (stop == "stop-timeout")
+            {
+                await FakeWorkers.Until(() => supervisor.Snapshot().StopNowPending,
+                    TimeSpan.FromSeconds(5), "the cooperative stop wait");
+                for (var step = 0; step < 8 && !stopping.IsCompleted; step++)
+                {
+                    time.Advance(TimeSpan.FromSeconds(1));
+                    await Task.WhenAny(stopping, Task.Delay(200, TestContext.Current.CancellationToken));
+                }
+            }
+            Assert.Null(await stopping.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
+        }
+        var receipt = await PollFinal(owner, id);
+        Assert.Equal(stop == "stage-deadline" ? "timeout" : "cancelled", Code(receipt));
+        Assert.Equal("preflight", receipt["stage"]!.GetValue<string>());
+        Assert.False(receipt["actDispatched"]!.GetValue<bool>());
+        if (stop != "cooperative")
+        {
+            Assert.True(receipt["workerTerminated"]!.GetValue<bool>());
+            var reconciliation = receipt["ownedArtifactReconciliation"]!;
+            Assert.Equal(afterSnapshot ? "preflight" : "generation", reconciliation["inventorySource"]!.GetValue<string>());
+            var lost = reconciliation["ownershipProofLost"]!.AsArray();
+            Assert.Equal(new[] { first.ArtifactRef, bystander.ArtifactRef }.Order(),
+                lost.Select(row => row!["artifactRef"]!.GetValue<string>()).Order());
+            Assert.All(lost, row => Assert.Equal("open-state-unconfirmed", row!["disposition"]!.GetValue<string>()));
+            await FakeWorkers.Until(() => bridge.Host.Supervisor.Snapshot() is { State: BridgeState.Ready } state &&
+                state.Attached?.Pid == attached.Id && state.WorkerGeneration != generation,
+                TimeSpan.FromSeconds(10), "the replacement worker");
+            var (retry, _) = await owner.CallAsync("sw_cleanup_change", cleanup);
+            if (retry["pending"] is not null)
+                retry = await PollFinal(owner, retry["id"]!.GetValue<string>());
+            Assert.Equal("preflight_failed", Code(retry));
+        }
+        else
+        {
+            Assert.Null(receipt["workerTerminated"]);
+            Assert.Null(receipt["ownedArtifactReconciliation"]);
+            Assert.Equal(generation, bridge.Host.Supervisor.Snapshot().WorkerGeneration);
+        }
+
+        async Task<AgentDocumentArtifact> Create(BridgeUnderTest.Client client, string title)
+        {
+            var request = JsonSerializer.SerializeToNode(AgentCreate("ctx.SetResult(1);"))!.AsObject();
+            request["params"] = new JsonObject { ["fixtureTitle"] = title };
+            var (created, _) = await client.CallAsync("sw_run_snippet", request);
+            if (created["pending"] is not null)
+                created = await PollFinal(client, created["id"]!.GetValue<string>());
+            Assert.Equal("success", created["outcome"]!.GetValue<string>());
+            return Assert.Single(created["artifacts"]!.AsArray())!.Deserialize<AgentDocumentArtifact>(JsonSerializerOptions.Web)!;
+        }
+    }
+
+    [Theory]
+    [InlineData("budget", "verify_incomplete", "readReopenedContent")]
+    [InlineData("input-released", "user_busy", "workspaceSetup")]
+    [InlineData("user-busy", "user_busy", "workspaceSetup")]
+    public async Task Approved_owned_stop_preserves_its_backup_stage_before_acting(string reason, string error, string stoppedAt)
+    {
+        using var attached = System.Diagnostics.Process.GetCurrentProcess();
+        var attachedStart = new DateTimeOffset(attached.StartTime.ToUniversalTime(), TimeSpan.Zero).ToString("O");
+        await using var bridge = await Ready(Setup() with
+        {
+            WorkerArgs = ["--fake-attached", attached.Id.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                "--fake-attached-started", attachedStart, "--fake-agent-write", "owned-budget", "--fake-revision", "32.5.0"],
+            WriteApprovalPresenter = new FixedApproval(true),
+        }, attached.Id);
+        await using var client = await bridge.ConnectAsync();
+        var create = JsonSerializer.SerializeToNode(AgentCreate("ctx.SetResult(1);"))!.AsObject();
+        create["params"] = new JsonObject { ["fixtureTitle"] = "Cleanup backup budget" };
+        var created = await Submit("sw_run_snippet", create);
+        var artifact = Assert.Single(created["artifacts"]!.AsArray())!.Deserialize<AgentDocumentArtifact>(JsonSerializerOptions.Web)!;
+        var fileNames = new[] { "First.sldprt" };
+        var receipt = reason == "budget"
+            ? await Submit("sw_cleanup_change", new { changeId = artifact.ChangeId, artifactRefs = new[] { artifact.ArtifactRef } })
+            : await Submit("sw_run_snippet", new
+            {
+                code = "ctx.SetResult(1);", purpose = "Approve an owned set and stop at setup.", effects = "writes-new-files",
+                targets = new[] { artifact.Document.DocumentRef },
+                outputFolder = Path.Combine(bridge.DataRoot.Root, "save-set-backup"),
+                timeoutMinutes = 1, writeContract = "agent-v1", recoveryPolicy = "agent-managed",
+                @params = new { fileNames, simulateBackupStop = reason },
+            });
+        Assert.Equal(error, Code(receipt));
+        Assert.Equal("backup", receipt["stage"]!.GetValue<string>());
+        Assert.Equal(stoppedAt, receipt["stoppedAt"]!["stage"]!.GetValue<string>());
+        Assert.Equal(reason, receipt["stopReason"]!.GetValue<string>());
+        Assert.False(receipt["actDispatched"]!.GetValue<bool>());
+        Assert.False(receipt["requestedWriteCompleted"]!.GetValue<bool>());
+        Assert.NotNull(bridge.Host.Changes.Find(receipt["changeId"]!.GetValue<string>())!.Approval);
+        Assert.Contains(receipt["queueReceipt"]!["jobs"]!.AsArray(),
+            row => row!["changeStage"]!.GetValue<string>() == "act" && row["workerDispatched"]!.GetValue<bool>());
+
+        async Task<JsonObject> Submit(string tool, object request)
+        {
+            var (result, _) = await client.CallAsync(tool, request);
+            return result["pending"] is null ? result : await PollFinal(client, result["id"]!.GetValue<string>());
         }
     }
 

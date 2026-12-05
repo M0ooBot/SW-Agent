@@ -222,7 +222,8 @@ internal static class JobResults
         {
             return ToolResult.Failure(ErrorCode.Timeout,
                 $"{Capitalised(expiredPriorPhase ?? job.DeadlineWhat ?? "the call ran past its deadline")}: SW-Agent stopped the worker and is starting a new one, " +
-                "which restores SolidWorks first. Check sw_status before retrying; a query that loops needs fixing.");
+                "which restores SolidWorks first. Check sw_status before retrying." +
+                (job.Request.OwnedStagePlan is null ? " A query that loops needs fixing." : ""));
         }
         if (end.Kind == WorkerEndKind.StoppedFromTray)
         {

@@ -24,6 +24,11 @@ internal static partial class AgentDocuments
     internal const string ManualRecovery = "manual-recovery-from-checked-copy";
 
     [ThreadStatic] private static Registry? _registry;
+    [ThreadStatic] private static Action<AgentDocumentArtifact[]>? _publishOwnership;
+
+    // Installed for each job on the same STA as the registry. The callback only writes the private spool.
+    internal static void SetOwnershipPublisher(Action<AgentDocumentArtifact[]>? publish) => _publishOwnership = publish;
+
 
     internal static AgentDocument Resolve(ISldWorks app, string target)
     {
@@ -125,6 +130,8 @@ internal static partial class AgentDocuments
             cancel.ThrowIfCancellationRequested();
             if (isHolding?.Invoke() == false)
                 throw new IOException("SolidWorks input was released before recording artifact ownership.");
+            var registry = _registry!;
+            PublishOwnership(registry, [.. registry.LastOpenArtifacts.Where(item => item.ArtifactRef != artifact.ArtifactRef), artifact]);
             artifacts[artifact.ArtifactRef] = witness;
         }
         catch
@@ -350,7 +357,42 @@ internal static partial class AgentDocuments
                 artifact.Dispose();
             }
         }
-        return [.. found];
+        try
+        {
+            if (registry.Artifacts.Count != 0 || registry.LastOpenArtifacts.Length != 0)
+            {
+                var observed = found.ToDictionary(item => item.State.DocumentRef, item => item.State, StringComparer.Ordinal);
+                var prior = registry.LastOpenArtifacts.ToDictionary(item => item.ArtifactRef, StringComparer.Ordinal);
+                var retained = new List<AgentDocumentArtifact>(registry.Artifacts.Count);
+                foreach (var witness in registry.Artifacts.Values)
+                {
+                    var artifact = witness.Artifact;
+                    if (observed.TryGetValue(artifact.Document.DocumentRef, out var state))
+                    {
+                        if (state.Path.Length == 0)
+                            retained.Add(artifact with { Document = artifact.Document with { Title = state.Title } });
+                    }
+                    else if (prior.TryGetValue(artifact.ArtifactRef, out var lastOpen))
+                        retained.Add(lastOpen);
+                }
+                PublishOwnership(registry, [.. retained]);
+            }
+            return [.. found];
+        }
+        catch
+        {
+            foreach (var item in found)
+                ComObjects.Release(item.Model);
+            throw;
+        }
+    }
+
+    private static void PublishOwnership(Registry registry, AgentDocumentArtifact[] artifacts)
+    {
+        if (registry.LastOpenArtifacts.SequenceEqual(artifacts))
+            return;
+        _publishOwnership?.Invoke(artifacts);
+        registry.LastOpenArtifacts = artifacts;
     }
 
     private static Registry Attach(ISldWorks app)
@@ -381,6 +423,7 @@ internal static partial class AgentDocuments
             static pointer => Marshal.AddRef(pointer), static pointer => Marshal.Release(pointer));
         internal Dictionary<string, MeasurementWitness> Measurements { get; } = new(StringComparer.Ordinal);
         internal Dictionary<string, OwnedArtifact> Artifacts { get; } = new(StringComparer.Ordinal);
+        internal AgentDocumentArtifact[] LastOpenArtifacts { get; set; } = [];
     }
 
     private sealed class OwnedArtifact(AgentDocumentArtifact artifact, string? ownerSessionId) : IDisposable

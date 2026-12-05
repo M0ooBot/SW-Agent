@@ -110,7 +110,13 @@ internal sealed partial class WriteAdmission
         AddSaveSetStop(body, running.Id, plan, plan.ComputeHash(), result.Ok);
         if (stage is ChangeStage.Acting or ChangeStage.Verifying)
             body["outputObservation"] = AgentFirstSaveSetScope.OutputObservation;
-        return FinishScopedAct(running, stage, ToolResult.FromPersisted(body, result.Error));
+        var error = result.Error;
+        if (error == ErrorCode.QueryFailed && ReceiptText(body, "stopReason") == "input-released")
+        {
+            error = ErrorCode.UserBusy;
+            body["error"]!["code"] = ErrorCode.UserBusy.ToWire();
+        }
+        return FinishScopedAct(running, stage, ToolResult.FromPersisted(body, error));
     }
 
     private JsonArray FirstSaveSetProgress(string id, AgentWritePlan plan, string hash, bool dispatched)
@@ -171,14 +177,14 @@ internal sealed partial class WriteAdmission
             return;
         var progress = ReadSaveSetProgress(changeId, planHash);
         if (progress?["stoppedAt"] is JsonObject stage && ReceiptText(stage, "stage") is { } name &&
-            name is "recheck" or "prepass" or "beforeSaveAs" or "saveAs" or "reopenedCopy" or "afterSaveAs" &&
-            (name == "recheck" && stage["documentRef"] is null ||
+            name is "recheck" or "workspaceSetup" or "prepass" or "beforeSaveAs" or "saveAs" or "reopenedCopy" or "afterSaveAs" &&
+            (name is "recheck" or "workspaceSetup" && stage["documentRef"] is null ||
              AgentFirstSaveSetScope.Read(plan).Targets.Any(target => target.Document.DocumentRef == ReceiptText(stage, "documentRef"))))
             body["stoppedAt"] = stage.DeepClone();
         if (progress is not null && ReceiptText(progress, "difference") is { } difference)
             body["difference"] = difference;
         if (progress is not null && ReceiptText(progress, "stopReason") is { } reason &&
-            reason is "cancelled" or "input-released" or "set-refused" or "failed")
+            (reason is "cancelled" or "input-released" or "set-refused" || reason == "failed" && body["stopReason"] is null))
             body["stopReason"] = reason;
     }
 

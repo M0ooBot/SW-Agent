@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -6,7 +7,9 @@ using System.Text.Json.Nodes;
 namespace SwAgent.Core.Jobs;
 
 /// <summary>The complete untitled ownership inventory from one exact worker generation.</summary>
-public sealed record OwnedDocumentInventory(string WorkerGeneration, Ipc.AgentDocumentArtifact[] Artifacts);
+public sealed record OwnedDocumentInventory(string WorkerGeneration, Ipc.AgentDocumentArtifact[] Artifacts,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    Ipc.InstanceRef? Instance = null);
 
 /// <summary>Records completed diagnostic timing rows during owned document capture and cleanup.</summary>
 public sealed class CleanupTimingJournal : IDisposable
@@ -153,6 +156,15 @@ public sealed class CleanupTimingJournal : IDisposable
     /// <summary>Returns a complete, atomic snapshot or null if the worker never finished recording one.</summary>
     public static OwnedDocumentInventory? ReadOwnershipInventory(string resultsDirectory, JobId job) =>
         ReadOwnershipInventory(OwnershipPath(resultsDirectory, job));
+
+    /// <summary>Publishes the last observed inventory independently of any one job's setup.</summary>
+    public static void RecordGenerationOwnershipInventory(string resultsDirectory, OwnedDocumentInventory inventory) =>
+        WriteOwnershipInventory(GenerationOwnershipPath(resultsDirectory, inventory.WorkerGeneration), inventory);
+
+    /// <summary>Reads fallback evidence bound to the exact worker and SolidWorks attachment.</summary>
+    public static OwnedDocumentInventory? ReadGenerationOwnershipInventory(string resultsDirectory, string generation, Ipc.InstanceRef instance) =>
+        ReadOwnershipInventory(GenerationOwnershipPath(resultsDirectory, generation)) is { } inventory &&
+        inventory.WorkerGeneration == generation && inventory.Instance == instance ? inventory : null;
 
     private static OwnedDocumentInventory? ReadOwnershipInventory(string path)
     {
@@ -618,6 +630,9 @@ public sealed class CleanupTimingJournal : IDisposable
 
     // Use the existing result retention policy, with a suffix that cannot collide with a job result.
     private static string OwnershipPath(string directory, JobId job) => Path.Combine(directory, job.Value + "-owned-inventory.json");
+
+    private static string GenerationOwnershipPath(string directory, string generation) =>
+        Path.Combine(directory, Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(generation))) + "-owned-generation.json");
 
     private static string ProofPath(string directory, JobId job) => Path.Combine(directory, job.Value + "-owned-proof.json");
 
