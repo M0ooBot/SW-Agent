@@ -12,7 +12,7 @@ DEBUG_SMOKE = "src/SwAgent.Smoke/bin/Debug/net10.0-windows/win-x64"
 def verify_build_seal(candidate, commit, manifest_sha256):
     manifest = candidate / "build-manifest.json"
     raw = manifest.read_bytes()
-    if not re.fullmatch("[a-f0-9]{64}", manifest_sha256) or sha256(raw).hexdigest() != manifest_sha256:
+    if not re.fullmatch("[a-fA-F0-9]{64}", manifest_sha256) or sha256(raw).digest() != bytes.fromhex(manifest_sha256):
         raise ValueError("The Windows build manifest did not match the independently supplied SHA-256.")
     content = json.loads(raw)
     if content["commit"] != commit or not isinstance(content["files"], dict):

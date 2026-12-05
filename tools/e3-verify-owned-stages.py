@@ -102,6 +102,41 @@ def minimum_multiple(rows):
     return required
 
 
+def stage_headroom(rows, *, measurement, multiple):
+    required = minimum_multiple(rows)
+    slowest = max(rows, key=lambda row: row.get("computeMilliseconds", row["milliseconds"]))
+    most_used = max(rows, key=lambda row: row.get("computeMilliseconds", row["milliseconds"]) / row["allowanceMs"])
+    utilization = most_used.get("computeMilliseconds", most_used["milliseconds"]) / most_used["allowanceMs"]
+    require(measurement or (multiple >= required and utilization <= 0.5),
+            f"Normal stage allowance lacks 50% headroom (minimum multiple {required}, peak fraction {utilization:.4f}).")
+    return {"minimumMultiple": required, "slowestStage": slowest, "mostUsedStage": most_used,
+            "peakAllowanceFraction": utilization}
+
+
+def archive_checkpoint_receipts(data_root, evidence, change, copy_paths, document_refs):
+    backup_root = (data_root / "backups" / change).resolve(strict=True)
+    receipt_paths = []
+    receipts = []
+    for index, (copy, ref) in enumerate(zip(copy_paths, document_refs, strict=True), 1):
+        native_copy = Path(copy)
+        path = native_copy.parent / "checkpoint.json"
+        resolved = path.resolve(strict=True)
+        require(resolved.is_relative_to(backup_root) and resolved not in receipt_paths
+                and resolved == path, "The native checkpoint manifest is redirected or duplicated.")
+        data = path.read_bytes()
+        receipt = json.loads(data)
+        require(Path(receipt["copyPath"]) == native_copy and receipt["document"]["documentRef"] == ref
+                and re.fullmatch("[a-fA-F0-9]{64}", receipt["sha256"])
+                and re.fullmatch("[a-fA-F0-9]{64}", receipt["liveContentSha256"])
+                and receipt["verifiedChecks"], "The worker's verified checkpoint does not bind the approved native member.")
+        destination = evidence / f"owned-checkpoint-{index}.json"
+        with destination.open("xb") as target:
+            target.write(data)
+        receipt_paths.append(resolved)
+        receipts.append(receipt)
+    return receipts
+
+
 def settings_from_origins(targets, origins):
     result = {"preflight": {}, "act": {}}
     for i, target in enumerate(targets, 1):

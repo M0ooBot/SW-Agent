@@ -875,9 +875,10 @@ def first_save(args, driver, client, app, status, folder, refs, names, expected_
                         "measurementOverride": measured, "builtSaveMultiple": args.save_stage_multiple,
                         "captureCosts": costs, "timings": timings, "stageRows": rows, "journals": raw}
             write(args.evidence / "owned-stage-proof.json", evidence)
-            if measured:
-                write(args.evidence / "owned-stage-calibration.json",
-                      {"minimumMultiple": guard["minimum_multiple"](rows)})
+            write(args.evidence / "owned-stage-headroom.json", guard["stage_headroom"](
+                rows, measurement=measured, multiple=args.save_stage_multiple))
+            guard["archive_checkpoint_receipts"](
+                root, args.evidence, change, [row["checkpointCopy"] for row in outcome["files"]], refs)
         if proof_case == "set_worker_killed":
             lost = outcome["ownedArtifactReconciliation"]["ownershipProofLost"]
             require(outcome.get("outcome") == "partial" and outcome.get("requestedWriteCompleted") is False and
