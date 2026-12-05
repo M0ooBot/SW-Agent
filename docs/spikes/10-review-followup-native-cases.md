@@ -213,3 +213,48 @@ retirement with an empty CAD slot and input on `Default`.
 | `save-proofs/save-set-terminal-ledger.json` | `2e1772855296fcd02e039bf46a3d2d0cfc7667ae09b50c4dbece467e1136631c` |
 | `save-proofs/summary.json` | `bbbf1e9a6b9c3149fd04d65f3cafbf9a8bbe62f9147741593a5d2a7fb001ca25` |
 | `isolation.json` | `8d87a6fd38e753b220c60fc7689f31df80159c483dd2fd76b17f35e527954dcb` |
+
+## F10 assembly edit and rebuild on SOLIDWORKS 2024 SP5
+
+These ordinary runs used 32.5.0 and sealed Debug build
+`464af19fd5726cadec7b316b44a8e26bf8b5bbd7`. The cohorts are under
+`C:\SwAgentBuild\spec10-verified-members-native-464af19`.
+
+- `e3saveset0d10660d983942` passed `edit_with_spline_components`.
+  Public change `c_01M930BNFH7X74H52C1BQF6FNQ` created the 60:20
+  gear mate between P-1 and W-1 from clean inputs. The separate
+  public full-depth rebuild `c_01M930E6NKG7CHV5JH9M61FN6E` verified
+  one native rebuild sample. Both public receipts matched durable
+  readbacks. The final native query found the mate unsuppressed and
+  error-free at 60:20. Live child content hashes and saved file
+  identities and hashes matched their before records. The full-depth
+  rebuild recorded all three child occurrences as dirty afterward.
+- `e3savesetfd84dd3e5c8949` passed the style-spline refusal case.
+  Public change `c_01M930K2RMVR2S9PT5X22V0NE2` refused the backup
+  check before dispatching the edit. The receipt named
+  `U2StyleSpline.sldprt` and sketch `U2 Acceptance Style Spline`,
+  and explained the equation-driven spline prerequisite. The owner
+  readback matched the direct result. Before and after reads matched
+  both live document identities and stamps, the occurrence and
+  transform, native style-spline geometry and control polygon hashes,
+  and the identities and hashes of the assembly, part and both backups.
+- `e3saveset1c17d94cdc1b40` stopped in `edit_rebuild_stable`.
+  The native measurement verified rebuild stability, the 30° pinion
+  turn and −10° wheel turn, restoration, and full-depth stability.
+  Full-depth measurement marked both measured child gears dirty.
+  The fixture reused that live state for the subsequent public
+  restoring rebuild. Change `c_01M9306N5J092AFS634QFZR4S5` returned
+  `partial` at verification because the edit changed protected
+  `Layout.sldprt`. Its durable receipt matched and the checkpoint
+  was retained. This run supplies native measurement evidence and
+  does not qualify the paired public restore.
+
+The passing edit and refusal runs exited 0. The combined
+measurement and restore trial exited 1. All three scoped retirements
+confirmed an empty CAD slot and the input desktop on `Default`.
+
+| Cohort | `assembly-proofs.json` SHA-256 | `isolation.json` SHA-256 |
+| --- | --- | --- |
+| `e3saveset0d10660d983942` | `a731fce3aac029b726e1b1ce4b6db0ab19d823d7a3b5e2dd0d8ca7e76cd27863` | `7600447e081efdbdcde5ed4cd6a7f3082123083d29a63b953fa6d154c851525e` |
+| `e3savesetfd84dd3e5c8949` | `3e6b5dee874555e4ce7131dc3017cb2833195737ab086ad16b12ae37357841c5` | `3a85cb5a029a995b3630c0d027376c7a637131419d46d48c47be3189a1886e44` |
+| `e3saveset1c17d94cdc1b40` | `65297eebf28dbd6e3b8ba33006dd94f113c3f35952cd81e4affe62bf725e54e6` | `e6d172c1e85959ae3c5a7d155c453bfb9a0a45da165a0e43d77106c6e0c4bb82` |
