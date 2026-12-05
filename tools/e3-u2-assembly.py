@@ -189,17 +189,17 @@ def style_file_witnesses(receipt, folder):
                     for file in (saved, original)) and
                 saved["sha256"].casefold() != original["sha256"].casefold() and
                 saved["identity"] != original["identity"], receipt)
-        files[str(path)] = saved
-        files[str(archive)] = original
+        files[str(path)] = {**saved, "writeNs": path.stat().st_mtime_ns}
+        files[str(archive)] = {**original, "writeNs": archive.stat().st_mtime_ns}
     return files
 
 
-def style_failure_files(args, report, evidence):
+def style_failure_files(args, evidence):
     folder = args.fixture_root
     progress = folder / "style-progress.json"
     expected = (folder / STYLE_ASSEMBLY, folder / STYLE_PART)
     if not progress.is_file() or progress.resolve(strict=True) != progress or progress.stat().st_size > 32_768:
-        return []
+        return
     stage = evidence["nativeProgress"] = json.loads(progress.read_text(encoding="utf-8-sig"))
     require(stage.get("instance") == args.instance and
             [stage.get(key) for key in ("assembly", "part")] == [str(path) for path in expected],
@@ -210,7 +210,6 @@ def style_failure_files(args, report, evidence):
             if file.is_file() and file.resolve(strict=True) == file:
                 state = file.stat()
                 metadata[str(file)] = dict(fileId=state.st_ino, writeNs=state.st_mtime_ns, length=state.st_size)
-    return [path for path in expected if str(path) in report.get("fileWitnessBefore", {})]
 
 
 def style_failure_windows(args, evidence):
@@ -241,9 +240,8 @@ def capture_style_failure(args, report, tool, started):
     evidence["jobId"] = terminal.get("queueReceipt", {}).get("jobId")
     evidence["changeId"] = terminal.get("changeId")
     errors = evidence["observationErrors"] = {}
-    trusted = []
     try:
-        trusted = style_failure_files(args, report, evidence)
+        style_failure_files(args, evidence)
     except (OSError, ValueError, RuntimeError) as error:
         errors["files"] = str(error)
     try:
@@ -281,13 +279,6 @@ def capture_style_failure(args, report, tool, started):
             evidence["nativeReadsSkipped"] = "The exact private open-document inventory could not be verified."
             return
         evidence["health"] = inspect("sw_query", code="Health().ToArray()", timeoutSeconds=3)
-        references = evidence["references"] = {}
-        for path in trusted:
-            if monotonic() >= end:
-                break
-            if str(path).casefold() not in observed:
-                continue
-            references[str(path)] = inspect("sw_references", file=str(path), traverse="direct", search=False)
     except (OSError, ValueError, RuntimeError) as error:
         errors["publicReads"] = str(error)
 

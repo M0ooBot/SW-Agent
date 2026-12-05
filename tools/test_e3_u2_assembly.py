@@ -231,20 +231,17 @@ class StyleRetainedFailureTests(unittest.TestCase):
 
     def capture(self):
         capture = RUNNER["capture_style_failure"]
-        with patch.dict(capture.__globals__, {"style_failure_files": lambda *args: [self.part],
+        with patch.dict(capture.__globals__, {"style_failure_files": lambda *args: None,
                 "style_failure_windows": lambda *args: None}):
             capture(self.args, self.report, self.inspect, "same-birth")
         return self.report["styleFailureEvidence"]
 
-    def test_exact_idle_failure_records_dirty_part_and_direct_dependency_read(self):
+    def test_exact_idle_failure_records_dirty_part_without_reopening_unverified_files(self):
         evidence = self.capture()
         self.assertEqual(self.inventory, evidence["inventory"]["value"])
         self.assertEqual("j_" + "A" * 26, evidence["jobId"])
-        name, arguments = self.calls[-1]
-        self.assertEqual("sw_references", name)
-        self.assertEqual(str(self.part), arguments["file"])
-        self.assertEqual("direct", arguments["traverse"])
-        self.assertIs(arguments["search"], False)
+        self.assertEqual(["sw_status", "sw_query", "sw_query"], [name for name, _ in self.calls])
+        self.assertNotIn("references", evidence)
 
     def test_unknown_document_blocks_health_and_dependency_reads(self):
         self.inventory.append({"Path": "/outside/unknown", "Dirty": True})
