@@ -83,7 +83,13 @@ public static partial class AtomicFile
         var nameOffset = Marshal.OffsetOf<RenameInfo>(nameof(RenameInfo.FileName)).ToInt32();
         var nameSize = checked(name.Length * sizeof(char));
         var buffer = new byte[checked(nameOffset + nameSize + sizeof(char))];
-        var info = new RenameInfo { Flags = ReplaceIfExists | PosixSemantics, FileNameLength = (uint)nameSize };
+        var info = new RenameInfo
+        {
+            Flags = ReplaceIfExists | PosixSemantics,
+            RootDirectory = 0,
+            FileNameLength = (uint)nameSize,
+            FileName = 0,
+        };
         MemoryMarshal.Write(buffer, in info);
         name.AsSpan().CopyTo(MemoryMarshal.Cast<byte, char>(buffer.AsSpan(nameOffset)));
         fixed (byte* data = buffer)
