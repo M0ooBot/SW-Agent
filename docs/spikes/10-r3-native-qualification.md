@@ -50,3 +50,7 @@ Independent offline readback verified the split timing journals against the actu
 | `save-proofs/independently-verified-headroom-failure.json` | `2c3e07e2594e291265aa1a6fb3e89f0e22877c0031d0710392e496f0e2b398da` |
 | `save-proofs/save-set-owner-receipt.json` | `605b00103a8b40222876ecb6e060b4664a35858ad9dc10fa57ea44a882d17d54` |
 | `isolation.json` | `31156a817702c88e07bc276556ee6dad4e1200772be5bb930f67608e745a5c75` |
+
+### 32.5.0 corrected four-heavy setup interrupted by memory admission
+
+Cohort `e3saveset45cceaaf52f34c` used sealed Debug candidate `3dfa23692ffc2bebcdf3820a4bb268bef50454a8` under `C:\SwAgentBuild\spec10-remaining-native-3dfa236`. The first source creation `c_01M928FCQFS7XQK7G29BEA0STW` succeeded. While the second source creation `c_01M928KNJ66M25QX6M5J5SPHMN` was verifying, the launcher observed available memory below its existing 3 GiB runtime limit and retired the exact private cohort. Its slot and process checks passed, and the input desktop remained `Default`. Template validation and owned cleanup had not started, so this attempt carries no cleanup stage measurements. `isolation.json` SHA-256 is `d24766e1462d0141598796bb3eaf0d499cb0c39448a1cf89a0b22d88c9354e0f`.
