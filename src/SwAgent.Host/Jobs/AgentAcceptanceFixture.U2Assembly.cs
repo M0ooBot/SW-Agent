@@ -94,11 +94,12 @@ internal static partial class AgentAcceptanceFixture
                 throw new IOException("The loaded U2 assembly does not contain exactly the three saved fixture occurrences.");
             var pinion = byPath[Path.Combine(folder, "P.sldprt")];
             var wheel = byPath[Path.Combine(folder, "W.sldprt")];
+            var layout = byPath[Path.Combine(folder, "Layout.sldprt")];
             RequireHold();
             var originalAssembly = AgentAssemblySnapshot.Read(model, cancel);
             if (observeOnly)
             {
-                _ = Capture("observed", pinion, wheel, byPath[Path.Combine(folder, "Layout.sldprt")]);
+                _ = Capture("observed", pinion, wheel, layout);
                 var checkedAssembly = ReadPopulatedU2Assembly(model, byPath.Keys, app.RevisionNumber(), cancel,
                     includeGearMate: originalAssembly.Mates.Length == 5, requireCleanParts: false);
                 result["mates"] = JsonSerializer.SerializeToNode(checkedAssembly.Mates, JsonSerializerOptions.Web);
@@ -106,11 +107,11 @@ internal static partial class AgentAcceptanceFixture
             }
             var originalPoses = new[] { Pose(pinion), Pose(wheel) };
             stage = "capture baseline";
-            var before = Capture("before", pinion, wheel);
+            var before = Capture("before", pinion, wheel, layout);
             stage = "top-only rebuild";
             Rebuild(topOnly: true);
             stage = "capture after top-only rebuild";
-            var rebuilt = Capture("afterRebuild", pinion, wheel);
+            var rebuilt = Capture("afterRebuild", pinion, wheel, layout);
             var rebuildStable = SameProtectedParts(before, rebuilt);
             result["rebuildStable"] = rebuildStable;
             if (!rebuildStable)
@@ -169,7 +170,7 @@ internal static partial class AgentAcceptanceFixture
                     Math.Abs(Math.Abs(wheelTurn) - Math.Abs(pinionTurn) / 3) <= 1e-5 && pinionTurn * wheelTurn < 0;
                 result["turnVerified"] = turnVerified;
                 stage = "capture after gear turn";
-                var turned = Capture("afterTurn", pinion, wheel);
+                var turned = Capture("afterTurn", pinion, wheel, layout);
                 var turnStable = SameProtectedParts(before, turned);
                 result["turnStable"] = turnStable;
 
@@ -179,7 +180,7 @@ internal static partial class AgentAcceptanceFixture
                     AgentAssemblySnapshot.DefaultTolerance);
                 result["restored"] = restored;
                 stage = "capture after restoration";
-                var afterRestoration = Capture("afterRestoration", pinion, wheel);
+                var afterRestoration = Capture("afterRestoration", pinion, wheel, layout);
                 var restorationStable = SameProtectedParts(before, afterRestoration);
                 result["restorationStable"] = restorationStable;
                 if (turnVerified && turnStable && restored && restorationStable)
@@ -187,7 +188,7 @@ internal static partial class AgentAcceptanceFixture
                     stage = "full-depth rebuild";
                     Rebuild(topOnly: false);
                     stage = "capture after full-depth rebuild";
-                    var full = Capture("afterFullDepthRebuild", pinion, wheel);
+                    var full = Capture("afterFullDepthRebuild", pinion, wheel, layout);
                     result["fullDepthRebuildTopOnly"] = false;
                     result["fullDepthStable"] = SameProtectedParts(before, full) &&
                         originalAssembly.EquivalentCopy(AgentAssemblySnapshot.Read(model, cancel),

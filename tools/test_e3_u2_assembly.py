@@ -14,6 +14,69 @@ CHANGE = "c_" + "A" * 26
 TITLE = "U2StyleSpline.SLDPRT"
 
 
+class RebuildQualificationTests(unittest.TestCase):
+    def test_native_measurement_does_not_rebuild_the_dirty_fixture_through_the_public_route(self):
+        args = SimpleNamespace(phase="edit_rebuild_stable", pid=42)
+        files = {name: {"sha256": "a" * 64} for name in (*RUNNER["NAMES"], "U2Drive.sldasm")}
+        before = [{"occurrenceId": f"occurrence-{index}", "contentSha256": "b" * 64,
+                   "document": {"path": f"/fixture/{name}", "documentRef": f"document-{index}",
+                                "dirty": False, "stamp": 138}}
+                  for index, name in enumerate(RUNNER["NAMES"])]
+        dirty = deepcopy(before)
+        for row in dirty:
+            row["document"].update(dirty=True, stamp=158)
+        fields = ("measurementCompleted", "rebuildStable", "turnStable", "turnVerified",
+                  "restorationStable", "restored", "fullDepthStable")
+        value = dict.fromkeys(fields, True)
+        value.update(errors=[], files=files, diskVerified=True, before=before, afterRebuild=before,
+                     afterTurn=before, afterRestoration=before, afterFullDepthRebuild=dirty)
+
+        def tool(name, **kwargs):
+            self.assertEqual("test_job", name)
+            self.assertEqual("measureProtectedAssembly", kwargs["args"]["action"])
+            return {"ok": True, "value": value, "queueReceipt": {"jobId": "j_" + "B" * 26}}
+
+        report = {}
+        RUNNER["qualify_protected_edit"](args, report, tool, Path("/private"), "fixture-start",
+                                        Path("/fixture/U2Drive.sldasm"), files, {})
+        self.assertEqual("edit_with_spline_components", report["requiredCompanion"])
+        self.assertNotIn("restoringFullDepthRebuild", report)
+
+    def test_pair_requires_same_revision_build_and_seed_receipts(self):
+        phases = ("edit_rebuild_stable", "edit_with_spline_components")
+        with TemporaryDirectory() as root:
+            folders = [Path(root) / f"e3saveset{index:014x}" for index in (1, 2)]
+            for index, (phase, folder) in enumerate(zip(phases, folders), 1):
+                folder.mkdir()
+                verified_seeds = {name: {"sha256": "d" * 64} for name in RUNNER["NAMES"]}
+                document = {
+                    "manifest": {"suite": phase, "instance": folder.name, "revision": "32.5.0",
+                                 "cadPid": index, "cadTicks": str(index)},
+                    "assembly-proofs": {"phase": phase, "passed": True, "instance": folder.name, "revision": "32.5.0",
+                                        "pid": index, "ticks": str(index),
+                                        "seedFiles": {"ok": True, "value": {"verified": True, "files": verified_seeds}},
+                                        "requiredCompanion": phases[1],
+                                        "measurement": {"queueReceipt": {"jobId": "j_" + "B" * 26}},
+                                        "restoringFullDepthRebuild": {"ok": True, "changeId": CHANGE},
+                                        "restoringFullDepthRebuildDurable": {"changeId": CHANGE}},
+                    "source-sha256": {"commit": "a" * 40, "tools": {"build-manifest.json": "b" * 64,
+                                                                  "tools/e3-u2-assembly.py": "c" * 64}},
+                    "isolation": {"exit": 0, "cadSlotEmptyBefore": True, "cadSlotEmptyAfter": True,
+                                  "ownedProcessesGone": True, "inputBefore": "Default", "inputAfter": "Default"},
+                    "proofs-summary": {"instance": folder.name, "revision": "32.5.0",
+                                       "stages": [{"exit": 0, "driver": "e3-u2-assembly.py", "sha256": "c" * 64}]},
+                }
+                for filename, value in document.items():
+                    (folder / f"{filename}.json").write_text(json.dumps(value), encoding="utf-8")
+            verify = RUNNER["verify_rebuild_pair"]
+            self.assertEqual(CHANGE, verify(*folders)["publicRebuildChangeId"])
+            evidence = folders[1] / "assembly-proofs.json"
+            document["assembly-proofs"]["seedFiles"]["value"]["files"]["Layout.sldprt"]["sha256"] = "e" * 64
+            evidence.write_text(json.dumps(document["assembly-proofs"]), encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "identical build, revision and seed hashes"):
+                verify(*folders)
+
+
 class StyleRefusalTests(unittest.TestCase):
     def setUp(self):
         jobs = [

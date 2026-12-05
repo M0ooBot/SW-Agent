@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 from runpy import run_path
 from subprocess import run
+import sys
 from time import monotonic
 from uuid import uuid4
 
@@ -361,53 +362,51 @@ def qualify_protected_edit(args, report, tool, root, started, assembly, disk_fil
                     (row["occurrenceId"], row["document"]["documentRef"], row["contentSha256"]) for row in rows}
 
     all_parts = set(NAMES)
-    gears = all_parts - {"Layout.sldprt"}
-    added_mate = None
-    if args.phase == "edit_with_spline_components":
-        baseline = measure("beforePublicEdit", "observeProtectedAssembly")
-        before = part_digests(baseline["observed"], all_parts)
-        paths = {Path(row["path"]).name: row["name"] for row in prepared["persistedOccurrences"]}
-        names = [paths["P.sldprt"], paths["W.sldprt"]]
-        require(all(re.fullmatch(r"[A-Za-z0-9_-]+", name) for name in names), names)
-        snippet = GEAR_MATE_EDIT.replace("PINION_OCCURRENCE", names[0]).replace("WHEEL_OCCURRENCE", names[1])
-        added = edit("addGearMate", snippet, "gear-mate-added")
-        mates = added["created"]["mates"]
-        require(len(mates) == 1 and not added["created"]["components"] and
-                not any(added["removed"].values()) and not added["changed"]["mates"] and
-                not added["dirtyComponents"] and not added["unprotected"], added)
-        added_mate = mates[0]
-        require(added_mate["nativeType"] == 10 and [endpoint["component"] for endpoint in added_mate["endpoints"]] == names
-                and not added_mate["error"] and not added_mate["warning"] and not added_mate["suppressed"], added_mate)
-    else:
+    if args.phase == "edit_rebuild_stable":
         native = measure("measurement", "measureProtectedAssembly")
         require(all(native.get(field) is True for field in
                     ("measurementCompleted", "rebuildStable", "turnStable", "turnVerified",
                      "restorationStable", "restored", "fullDepthStable")), native)
-        before = part_digests(native["before"], gears)
-        require(all(part_digests(native[boundary], gears) == before for boundary in
+        before = part_digests(native["before"], all_parts)
+        require(all(part_digests(native[boundary], all_parts) == before for boundary in
                     ("afterRebuild", "afterTurn", "afterRestoration", "afterFullDepthRebuild")), native)
+        # The first native full-depth rebuild may dirty protected components. The
+        # public phase uses its own clean fixture so it tests that first rebuild.
+        report["requiredCompanion"] = "edit_with_spline_components"
+        return
+
+    baseline = measure("beforePublicEdit", "observeProtectedAssembly")
+    before = part_digests(baseline["observed"], all_parts)
+    require(all(row["document"]["dirty"] is False for row in baseline["observed"]), baseline)
+    paths = {Path(row["path"]).name: row["name"] for row in prepared["persistedOccurrences"]}
+    names = [paths["P.sldprt"], paths["W.sldprt"]]
+    require(all(re.fullmatch(r"[A-Za-z0-9_-]+", name) for name in names), names)
+    snippet = GEAR_MATE_EDIT.replace("PINION_OCCURRENCE", names[0]).replace("WHEEL_OCCURRENCE", names[1])
+    added = edit("addGearMate", snippet, "gear-mate-added")
+    mates = added["created"]["mates"]
+    require(len(mates) == 1 and not added["created"]["components"] and
+            not any(added["removed"].values()) and not added["changed"]["mates"] and
+            not added["dirtyComponents"] and not added["unprotected"], added)
+    added_mate = mates[0]
+    require(added_mate["nativeType"] == 10 and [endpoint["component"] for endpoint in added_mate["endpoints"]] == names
+            and not added_mate["error"] and not added_mate["warning"] and not added_mate["suppressed"], added_mate)
 
     restored = edit("restoringFullDepthRebuild", """
 if (!ctx.Document!.ForceRebuild3(false))
     throw new System.IO.IOException("The full-depth assembly rebuild failed.");
 ctx.SetResult("full-depth-rebuild-returned");
 """, "full-depth-rebuild-returned", expectNoNetChange=True)
-    require(not any(restored["created"].values()) and not any(restored["removed"].values())
+    require(not restored["unprotected"] and not any(restored["created"].values()) and not any(restored["removed"].values())
             and not any(restored["changed"].values()) and not restored["moved"]
             and restored["nativeRebuildSamples"] >= 1, restored)
     after = measure("afterPublicEdit", "observeProtectedAssembly")
-    final_digests = part_digests(after["observed"], all_parts)
-    require({name: final_digests[name] for name in before} == before, after)
-    if added_mate is not None:
-        persisted = [mate for mate in after["mates"] if mate["nativeType"] == 10]
-        require(len(persisted) == 1 and all(persisted[0][key] == added_mate[key] for key in
-                    ("name", "nativeType", "alignment", "definition", "error", "warning", "suppressed"))
-                and all(endpoint["portableEntity"] for endpoint in persisted[0]["endpoints"])
-                and [(endpoint["component"], endpoint["type"]) for endpoint in persisted[0]["endpoints"]] ==
-                    [(endpoint["component"], endpoint["type"]) for endpoint in added_mate["endpoints"]], persisted)
-
-    health = report["healthAfter"] = tool("sw_query", code="Health()")
-    require(health.get("ok"), health)
+    require(part_digests(after["observed"], all_parts) == before, after)
+    persisted = [mate for mate in after["mates"] if mate["nativeType"] == 10]
+    require(len(persisted) == 1 and all(persisted[0][key] == added_mate[key] for key in
+                ("name", "nativeType", "alignment", "definition", "error", "warning", "suppressed"))
+            and all(endpoint["portableEntity"] for endpoint in persisted[0]["endpoints"])
+            and [(endpoint["component"], endpoint["type"]) for endpoint in persisted[0]["endpoints"]] ==
+                [(endpoint["component"], endpoint["type"]) for endpoint in added_mate["endpoints"]], persisted)
 
 
 def qualify(args, report):
@@ -518,6 +517,8 @@ def qualify(args, report):
                 assembly_file["sha256"].casefold() != blank_hash, preparation)
         qualify_protected_edit(args, report, tool, root, sw["started"], assembly,
                                {**start_files, assembly.name: assembly_file}, prepared)
+        health = report["healthAfter"] = tool("sw_query", code="Health()")
+        require(health.get("ok"), health)
         final = report["statusAfter"] = tool("sw_status", detail="full")
         require(final.get("state") == "ready" and final.get("connection") == "attached" and
                 final.get("solidWorks") == sw and
@@ -525,7 +526,66 @@ def qualify(args, report):
                     status["writeCapabilities"]["workerGeneration"], final)
 
 
+def verify_rebuild_pair(native_folder, public_folder):
+    def read(folder, phase):
+        def load(name):
+            return json.loads((folder / name).read_text(encoding="utf-8-sig"))
+
+        manifest = load("manifest.json")
+        proof = load("assembly-proofs.json")
+        source = load("source-sha256.json")
+        isolation = load("isolation.json")
+        summary = load("proofs-summary.json")
+        require(manifest["suite"] == proof["phase"] == phase and proof["passed"] is True and
+                manifest["instance"] == proof["instance"] == summary["instance"] == folder.name and
+                manifest["revision"] == proof["revision"] == summary["revision"] and
+                manifest["cadPid"] == proof["pid"] and str(manifest["cadTicks"]) == proof["ticks"],
+                f"{folder} does not bind a successful {phase} receipt to its exact CAD generation.")
+        require(isolation["exit"] == 0 and isolation["cadSlotEmptyBefore"] is True and
+                isolation["cadSlotEmptyAfter"] is True and isolation["ownedProcessesGone"] is True and
+                isolation["inputBefore"] == isolation["inputAfter"],
+                f"{folder} did not verify exclusive launch and teardown.")
+        steps = summary["stages"]
+        require(len(steps) == 1 and steps[0]["driver"] == "e3-u2-assembly.py" and steps[0]["exit"] == 0 and
+                steps[0]["sha256"].casefold() == source["tools"]["tools/e3-u2-assembly.py"].casefold(),
+                f"{folder} does not verify the sealed acceptance runner.")
+        seal = source["tools"]["build-manifest.json"]
+        require(re.fullmatch(r"[0-9a-f]{40}", source["commit"]) and re.fullmatch(r"[0-9a-f]{64}", seal),
+                f"{folder} has an invalid candidate build seal.")
+        seeds = proof["seedFiles"]["value"]
+        require(proof["seedFiles"]["ok"] is True and seeds["verified"] is True and
+                set(seeds["files"]) == set(NAMES), f"{folder} has no verified fixture seeds.")
+        hashes = {name: file["sha256"].casefold() for name, file in seeds["files"].items()}
+        require(all(re.fullmatch(r"[0-9a-f]{64}", digest) for digest in hashes.values()),
+                f"{folder} has an invalid seed digest.")
+        return proof, (source["commit"], seal, proof["revision"], hashes)
+
+    native, native_provenance = read(native_folder, "edit_rebuild_stable")
+    public, public_provenance = read(public_folder, "edit_with_spline_components")
+    require(native["instance"] != public["instance"] and (native["pid"], native["ticks"]) != (public["pid"], public["ticks"])
+            and native_provenance == public_provenance, "The rebuild proofs require different CAD generations and identical build, revision and seed hashes.")
+    native_job = native["measurement"]["queueReceipt"]["jobId"]
+    public_change = public["restoringFullDepthRebuild"]["changeId"]
+    require(native.get("requiredCompanion") == public["phase"] and
+            re.fullmatch(r"j_[A-Z0-9]{26}", native_job) and re.fullmatch(r"c_[A-Z0-9]{26}", public_change) and
+            public["restoringFullDepthRebuild"]["ok"] is True and
+            public["restoringFullDepthRebuildDurable"]["changeId"] == public_change,
+            "The pair does not contain separate native and durable public rebuild proofs.")
+    commit, seal, revision, hashes = native_provenance
+    return {"passed": True, "revision": revision, "commit": commit, "buildManifestSha256": seal,
+            "seedSha256": hashes, "measurementInstance": native["instance"], "measurementJobId": native_job,
+            "publicEditInstance": public["instance"], "publicRebuildChangeId": public_change}
+
+
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["verify-rebuild-pair"]:
+        parser = argparse.ArgumentParser(description="Verify the native measurement and clean public rebuild receipts for one revision.")
+        parser.add_argument("native_receipts", type=Path)
+        parser.add_argument("public_receipts", type=Path)
+        args = parser.parse_args(argv[1:])
+        print(json.dumps(verify_rebuild_pair(args.native_receipts, args.public_receipts), indent=2))
+        return 0
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app", type=Path, required=True)
     parser.add_argument("--instance", required=True)
