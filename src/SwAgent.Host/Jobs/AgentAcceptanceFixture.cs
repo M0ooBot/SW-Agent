@@ -41,6 +41,7 @@ internal static partial class AgentAcceptanceFixture
             "importReference" when feature is null && sha256 is null =>
                 withHold(path, hold => ImportReference(app, state.Journal, path, hold, cancel)),
             "sampleOpen" when feature is null && sha256 is null => SampleOpen(app, path),
+            "observeSaveSetGearDrift" when feature is null && sha256 is null => ObserveSaveSetGearDrift(app, fixtureInstance, path),
             "showFixture" when feature is null && sha256 is null =>
                 withHold(path, hold => ShowFixture(app, path, hold)),
             "inspectLoft" when !string.IsNullOrWhiteSpace(feature) && sha256 is null => InspectLoft(app, hidden, path, feature, cancel),

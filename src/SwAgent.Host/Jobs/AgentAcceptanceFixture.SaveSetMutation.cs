@@ -1,4 +1,6 @@
 #if DEBUG
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SwAgent.Core.Ipc;
@@ -12,6 +14,8 @@ internal static partial class AgentAcceptanceFixture
     private const string SketchName = "U2 Acceptance Equation";
     private const string InitialExpression = "0.01*t";
     private const string ChangedExpression = "t*0.01";
+    private const string InitialGearExpression = "10*t";
+    private const string ChangedGearExpression = "t*10";
 
     internal static void SubstituteSaveSetTitle(ISldWorks app, ModelDoc2 original, AgentDocumentState expectedOriginal,
         ModelDoc2 decoy, AgentDocumentState expectedDecoy, Func<bool> holding, CancellationToken cancel)
@@ -65,7 +69,12 @@ internal static partial class AgentAcceptanceFixture
                 SuppressSaveSetRelation(model, part, holding, cancel);
                 break;
             case "equation":
-                ChangeSaveSetEquation(part, holding, cancel);
+                ChangeSaveSetEquation(part, holding, cancel, InitialExpression, ChangedExpression);
+                break;
+            case "gear-equation":
+                if (AgentDocuments.BodyCount(part) != 1 || ReleasedBevelFixture.ReadPatternCount(model) != 25)
+                    throw new IOException("The changed fixture is not the disposable single-solid 25-tooth gear.");
+                ChangeSaveSetEquation(part, holding, cancel, InitialGearExpression, ChangedGearExpression);
                 break;
             default:
                 throw new IOException("Unsupported disposable mutation.");
@@ -204,7 +213,46 @@ internal static partial class AgentAcceptanceFixture
         }
     }
 
-    private static void ChangeSaveSetEquation(PartDoc part, Func<bool> holding, CancellationToken cancel)
+    private static JsonObject ObserveSaveSetGearDrift(ISldWorks app, string instance, string documentRef)
+    {
+        if (!AgentSaveSetAcceptance.MatchesGearDriftPin(instance, FixtureGeneration.Read(app)))
+            throw new IOException("Use the exact private gear drift generation.");
+        using var live = AgentDocuments.Resolve(app, documentRef);
+        if (live.Model is not PartDoc part || live.State is not { Dirty: true, Visible: true, Path.Length: 0 } ||
+            !AgentDocuments.IsOriginatingDocument(documentRef) || AgentDocuments.BodyCount(part) != 1 ||
+            ReleasedBevelFixture.ReadPatternCount(live.Model) != 25)
+            throw new IOException("The exact owned dirty 25-tooth fixture and solid could not be independently observed.");
+        var feature = part.FeatureByName(SketchName);
+        object? specific = null;
+        object?[] segments = [];
+        try
+        {
+            if (feature is not Feature named || (specific = named.GetSpecificFeature2()) is not Sketch sketch || sketch.Is3D())
+                throw new IOException("The disposable gear's independent 2D equation sketch was not found.");
+            segments = ComObjects.AsArray(sketch.GetSketchSegments());
+            if (segments is not [SketchSpline spline] || segments[0] is not SketchSegment entity ||
+                entity.GetID() is not int[] { Length: 2 } segmentId || spline.IsStyleSpline ||
+                !spline.GetEquationParameters2(out var x, out var y, out var z, out var start, out var end,
+                    out var angular, out var rotation, out var dx, out var dy, out var lockStart, out var lockEnd) ||
+                x is not (InitialGearExpression or ChangedGearExpression))
+                throw new IOException("The independently observed gear probe is not the exact equation-driven segment.");
+            return JsonSerializer.SerializeToNode(new
+            {
+                document = live.State, toothCount = 25, bodyCount = 1, sketch = named.Name, featureId = named.GetID(), segmentId,
+                equation = new { x, y, z, start, end, angular, rotation, dx, dy, lockStart, lockEnd },
+            }, JsonSerializerOptions.Web)!.AsObject();
+        }
+        finally
+        {
+            foreach (var segment in segments)
+                ComObjects.Release(segment);
+            ComObjects.Release(specific);
+            ComObjects.Release(feature);
+        }
+    }
+
+    private static void ChangeSaveSetEquation(PartDoc part, Func<bool> holding, CancellationToken cancel,
+        string initialExpression, string changedExpression)
     {
         var feature = part.FeatureByName(SketchName);
         object? specific = null;
@@ -218,13 +266,13 @@ internal static partial class AgentAcceptanceFixture
             if (segments is not [SketchSpline spline] || spline.IsStyleSpline ||
                 !spline.GetEquationParameters2(out var x, out var y, out var z, out _, out _,
                     out var angle, out var rotation, out var dx, out var dy, out var lockStart, out var lockEnd) ||
-                x != InitialExpression)
+                x != initialExpression)
                 throw new IOException("The disposable equation sketch does not match the seeded expression.");
             cancel.ThrowIfCancellationRequested();
             if (!holding() ||
-                !spline.SetEquationParameters2(ChangedExpression, y, z, 0, 1, angle, rotation, dx, dy, lockStart, lockEnd) ||
+                !spline.SetEquationParameters2(changedExpression, y, z, 0, 1, angle, rotation, dx, dy, lockStart, lockEnd) ||
                 !spline.GetEquationParameters2(out var actual, out _, out _, out _, out _, out _, out _, out _, out _, out _, out _) ||
-                actual != ChangedExpression)
+                actual != changedExpression)
                 throw new IOException("The disposable equation edit could not be verified.");
         }
         finally

@@ -853,8 +853,11 @@ def qualify(args, evidence):
             stage.removeprefix(ref + "."), controlled=mode == "cooperative",
             checkpoint_required=args.case != "cleanup_release_during_backup")
         if action == "Release":
+            phase = "backup" if args.case == "cleanup_release_during_backup" else "acting"
             require("input was released" in outcome["error"]["message"].casefold() and
-                    outcome["stage"] == "acting" and outcome["error"]["code"] == "user_busy", outcome)
+                    outcome["stage"] == phase and outcome["error"]["code"] == "user_busy" and
+                    (phase != "backup" or (outcome["actDispatched"] is False and
+                                           outcome["requestedWriteCompleted"] is False)), outcome)
         else:
             require(outcome["error"]["code"] == "cancelled", outcome)
         if args.post_release_edit:
@@ -912,13 +915,8 @@ def qualify(args, evidence):
                     any(detail in diagnostic for detail in ("state changed", "reported a change", "content mismatch")) and
                     not refused.get("verifiedClosedArtifacts") and inventory() == edited_inventory and
                     worker() == original_worker, refused)
-            retention = refused.get("retainedArtifacts") or []
-            require(len(retention) == 1 and retention[0]["artifactRef"] == ref and
-                    document["title"] in retention[0]["reason"] and "left open" in retention[0]["reason"].casefold() and
-                    "save or close" in retention[0]["reason"].casefold() and
-                    "sketch" in retention[0]["reason"].casefold() and
-                    "equation" in retention[0]["reason"].casefold(),
-                    "The native changed-gear refusal did not give the user the precise retained-document handoff.")
+            run_path(str(TOOLS / "e3-gear-spline-save-set.py"))["require_retained_handoff"](
+                refused, document["title"], ref)
             retry_ledger = read_json(root / "changes" / (retry_id + ".json"))
             require(retry_ledger["id"] == retry_id and retry_ledger.get("approval") is None and
                     all(row["stage"] not in ("confirming", "acting", "verifying") for row in retry_ledger["stages"]) and
