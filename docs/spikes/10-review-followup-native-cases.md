@@ -678,3 +678,34 @@ The operator records are in `run-1904c227` and `run-be98f334` under
 | `operator-status.json` | `010353c60bb9b0a2f201d026a909e0c2615f443cccaeaf96050e92c184be33a6` | `a576fce9b47de4f002b4b7035457cf8a3eef539f089d228a246b1cd5e2834130` |
 | `teardown-processes.json` | `3d63aabd3c4a5a24511bb5f1f5f72a1e1ef6117cea25bbb4ef8b6e7b3a25a0b5` | `3d63aabd3c4a5a24511bb5f1f5f72a1e1ef6117cea25bbb4ef8b6e7b3a25a0b5` |
 | Interrupted change ledger in private data root | `855278655a975fcaa9b3159a60953a9c4b7e7f6a15e5cd75cc5eb0c583aa80f3` | `8f4ff46cc82c22e7e3b41b26de0ff7acb121e5ed822e5df3ece1791eae594854` |
+
+## Final-build F3 cooperative save-set Stop on SOLIDWORKS 2026 SP0
+
+The ordinary `set_stop_now` cohort `e3saveset4f7a06873e964f` passed
+on sealed Debug build `418dde6d857dbe8ff0751211c4a9d0cf532f881f`.
+The archive is under
+`C:\SwAgentBuild\spec10-final-418dde6-simulation-native\shared`.
+
+The WPF hold notification invoked Stop during approved change
+`c_01M948W8WCZYD76YGN5E4SFGHQ`. Act job
+`j_01M948WFN5CXXHSJSAPW2KCAXG` returned `cancelled` and the ledger
+reached `done` 0.054 s after invocation. The ledger recorded no forced
+interruption. The direct and owner receipts agreed on `partial` with
+Layout and Spur saved and verified, and the exact retained third
+member stopped at `beforeSaveAs` with `stopReason: cancelled`.
+
+Approved cleanup `c_01M948YFCRK5JCY03QZ5P8VG09` verified closure of
+the retained part. The before, after-Stop and after-cleanup
+attachments matched the same private CAD, bridge and worker
+generation. The two verified parts remained in the final inventory.
+The launcher exited 0 and verified an empty CAD slot, retired owned
+processes and input on `Default`.
+
+| Record relative to the run archive | SHA-256 |
+| --- | --- |
+| `save-proofs/save-set-control-Stop.json` | `9a64fc7f53d38ad7b94199b3a96c2258979f222cd474ab061a2845f84ab16dca` |
+| `save-proofs/save-set-owner-receipt.json` | `a8e03a8ab3397eb5b5c82baff5b247aec721fac4193000483b90f713e9df1d5e` |
+| `save-proofs/save-set-terminal-ledger.json` | `a8cace397cd7dc95da4e98d564043dc2d9aedfa2e23676b01c2dc4b69621f256` |
+| `save-proofs/save-set-post-stop-cleanup-attachment.json` | `a91487247043748c25186a49f80ec8c241e7a6ea516b5a9b44c3e8df7e73c609` |
+| `save-proofs/cleanup-3-receipt.json` | `b1cebcec95111f3f8bcc728772c59574b49c57bb0882f464b9e399702c6c1ba7` |
+| `isolation.json` | `5234ab67fe35f0d4de91bae70bd595d2bf8ca674963be7116a0de55063bfde9f` |
