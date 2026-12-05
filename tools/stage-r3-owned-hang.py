@@ -1,0 +1,72 @@
+"""Stage the pinned private owned-stop keeper for the R3 watchdog acceptance case."""
+
+import argparse
+from hashlib import sha256
+import json
+from pathlib import Path
+import re
+from subprocess import run
+
+
+BUILD = Path("/mnt/c/SwAgentBuild")
+BASELINE = BUILD / "spec10-u3b4-final" / "harness"
+REQUIRED = (
+    "e3-owned-stop.py", "e3-verify-owned-stages.py", "e2-holdoff-probe.py", "e3-assembly-save-set.py",
+    "e3-service-grants.py", "e3-live-service-proof.py", "approve-dev-write.ps1",
+)
+
+
+def require(condition, reason):
+    if not condition:
+        raise ValueError(reason)
+
+
+def windows(path):
+    return run(["wslpath", "-w", str(path)], check=True, capture_output=True, text=True).stdout.strip()
+
+
+def stage(candidate, archive, commit):
+    require(re.fullmatch(r"[a-f0-9]{40}", commit), "Supply the exact integrated commit.")
+    build = BUILD.resolve(strict=True)
+    candidate = candidate.resolve(strict=True)
+    require(candidate.parent == build and archive.parent.resolve(strict=True) == build and not archive.exists(),
+            "Use a sealed candidate and a vacant staging directory directly under C:\\SwAgentBuild.")
+    repo = Path(__file__).resolve().parent.parent
+    inputs = {}
+    for leaf in (*REQUIRED, Path(__file__).name):
+        relative = "tools/" + leaf
+        expected = run(["git", "-C", str(repo), "show", f"{commit}:{relative}"], check=True, capture_output=True).stdout
+        path = candidate / relative
+        actual = path.read_bytes()
+        require(actual.replace(b"\r\n", b"\n") == expected.replace(b"\r\n", b"\n"),
+                f"Candidate differs from the reviewed source in {relative}.")
+        inputs[str(path)] = sha256(actual).hexdigest()
+
+    harness = archive / "harness"
+    harness.mkdir(parents=True)
+    for leaf in ("launch.ps1", "private-child.ps1", "verify-desktop.ps1", "run.py"):
+        path = BASELINE / leaf
+        raw = path.read_bytes()
+        text = raw.decode("utf-8-sig").replace("\r\n", "\n")
+        inputs[str(path)] = sha256(raw).hexdigest()
+        if leaf == "launch.ps1":
+            selector = "'cleanup_kill_reported','set_stop_now')][string]$Case)"
+            require(text.count(selector) == 1, "The frozen keeper's case list changed.")
+            text = text.replace(selector, "'cleanup_kill_reported','set_stop_now','stage_hang_killed')][string]$Case)")
+        if leaf == "run.py":
+            original = 'TOOLS = ROOT.parent.parent / "spec10-u3b" / "tools"'
+            require(text.count(original) == 1, "The frozen keeper's helper path changed.")
+            text = text.replace(original, 'TOOLS = Path(' + repr(windows(candidate / "tools")) + ')')
+        (harness / leaf).write_text(text, encoding="utf-8")
+    records = {windows(Path(path)): digest for path, digest in inputs.items()}
+    (archive / "keeper-inputs.json").write_text(json.dumps(dict(commit=commit, files=records), indent=2) + "\n", encoding="utf-8")
+    print(windows(harness / "launch.ps1"))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--candidate", required=True, type=Path)
+    parser.add_argument("--archive", required=True, type=Path)
+    parser.add_argument("--commit", required=True)
+    args = parser.parse_args()
+    stage(args.candidate, args.archive, args.commit)
