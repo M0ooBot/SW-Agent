@@ -8,7 +8,9 @@ class SaveLauncherTests(unittest.TestCase):
         configure = run_path(str(Path(__file__).with_name("stage-e3-save-set.py")))["use_visible_control_start"]
         source = """
 function OwnedStart([string]$image,[string]$command){
+    if([SwAgent.Win32.Windows.PrivateDesktop]::InputName() -ne $before -or $desktop.Name -eq $before)
 [SwAgent.Win32.Processes.SuspendedDesktopProcess]::Create($image,$command,$case,$desktop.StartupName,$handle)
+    $start=$job.UseLaunchHandle[SwAgent.Win32.Processes.SuspendedDesktopProcess]($factory)
         $start.Resume()
     $cad=OwnedStart $target ('"'+$target+'"')
 normalCompute=$true;revision=$Revision;
@@ -19,8 +21,10 @@ normalCompute=$true;revision=$Revision;
         self.assertIn("$visibleControlStart=$Revision -ceq '34.0.0' -and !$ProbeOnly "
                       "-and $Suite -cne 'edit_with_style_spline_component'", launcher)
         self.assertIn("-ShowWindow:$visibleControlStart", launcher)
-        self.assertIn("CreateVisible($image,$command,$case,$desktop.StartupName,$handle)", launcher)
-        self.assertIn("InputName() -cne $before", launcher)
+        self.assertIn("CreateVisible($image,$command,$script:case,$script:desktop.StartupName,$handle)", launcher)
+        self.assertIn("InputName() -ne $script:before -or $script:desktop.Name -eq $script:before", launcher)
+        self.assertIn("InputName() -cne $script:before", launcher)
+        self.assertIn("$start=$script:job.UseLaunchHandle", launcher)
         self.assertLess(launcher.index("The visible launch did not bind"), launcher.index("$start.Resume()"))
         self.assertIn("normalShowRequested=$visibleControlStart", launcher)
 

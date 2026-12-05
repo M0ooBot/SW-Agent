@@ -54,12 +54,20 @@ def use_visible_control_start(launcher, *, visible_condition=None):
     launcher = replace_once(launcher,
         "function OwnedStart([string]$image,[string]$command){",
         "function OwnedStart([string]$image,[string]$command,[switch]$ShowWindow){")
+    # OwnedStart can be called through nested attestation functions. Always
+    # use the launcher script's desktop, directory and job.
+    launcher = replace_once(launcher,
+        "    if([SwAgent.Win32.Windows.PrivateDesktop]::InputName() -ne $before -or $desktop.Name -eq $before)",
+        "    if([SwAgent.Win32.Windows.PrivateDesktop]::InputName() -ne $script:before -or $script:desktop.Name -eq $script:before)")
+    launcher = replace_once(launcher,
+        "$start=$job.UseLaunchHandle[SwAgent.Win32.Processes.SuspendedDesktopProcess]($factory)",
+        "$start=$script:job.UseLaunchHandle[SwAgent.Win32.Processes.SuspendedDesktopProcess]($factory)")
     launcher = replace_once(launcher,
         "[SwAgent.Win32.Processes.SuspendedDesktopProcess]::Create($image,$command,$case,$desktop.StartupName,$handle)",
         r"""if($ShowWindow){
-            [SwAgent.Win32.Processes.SuspendedDesktopProcess]::CreateVisible($image,$command,$case,$desktop.StartupName,$handle)
+            [SwAgent.Win32.Processes.SuspendedDesktopProcess]::CreateVisible($image,$command,$script:case,$script:desktop.StartupName,$handle)
         } else {
-            [SwAgent.Win32.Processes.SuspendedDesktopProcess]::Create($image,$command,$case,$desktop.StartupName,$handle)
+            [SwAgent.Win32.Processes.SuspendedDesktopProcess]::Create($image,$command,$script:case,$script:desktop.StartupName,$handle)
         }""")
     launcher = replace_once(launcher,
         "        $start.Resume()",
@@ -67,7 +75,7 @@ def use_visible_control_start(launcher, *, visible_condition=None):
             $live=[SwAgent.Win32.Processes.ProcessScan]::Read($proc.Id)
             if($live.Pid -ne $proc.Id -or [string]$live.Start.UtcTicks -cne $ticks -or
                ![string]::Equals($live.ExePath,$image,[StringComparison]::OrdinalIgnoreCase) -or $proc.HasExited -or
-               [SwAgent.Win32.Windows.PrivateDesktop]::InputName() -cne $before -or $desktop.Name -ceq $before){
+               [SwAgent.Win32.Windows.PrivateDesktop]::InputName() -cne $script:before -or $script:desktop.Name -ceq $script:before){
                 throw 'The visible launch did not bind the expected process generation, image and private desktop before resume.'
             }
         }

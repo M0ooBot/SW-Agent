@@ -100,7 +100,7 @@ function Read-R3ProcessBirth([int]$ProcessId) {
 function Read-R3PrivateThreadDesktops([int[]]$ProcessIds, [int]$TimeoutMilliseconds = 8000) {
     # A process born on the private desktop can read thread desktop names that
     # GetThreadDesktop refuses from the launcher on Default, even for the same HWND.
-    $outputPath = Join-Path "$case\t" ("r3-desktops-" + [guid]::NewGuid().ToString('N') + '.json')
+    $outputPath = Join-Path "$script:case\t" ("r3-desktops-" + [guid]::NewGuid().ToString('N') + '.json')
     $shell = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
     $outputLiteral = $outputPath.Replace("'", "''")
     $probeCode = @"
@@ -149,7 +149,7 @@ ConvertTo-Json -InputObject `$result -Depth 5 | Set-Content -LiteralPath '$outpu
 
 function Read-R3Process([int]$ProcessId, [switch]$Foreign, $ExpectedPrivate, [switch]$StartupPending,
     $PrivateObservation, [int]$ObserverTimeoutMilliseconds = 8000) {
-    $before = [SwAgent.Win32.Processes.ProcessScan]::Read($ProcessId)
+    $identityBefore = [SwAgent.Win32.Processes.ProcessScan]::Read($ProcessId)
     $process = Get-Process -Id $ProcessId -ErrorAction Stop
     try {
         $session = $process.SessionId
@@ -159,19 +159,19 @@ function Read-R3Process([int]$ProcessId, [switch]$Foreign, $ExpectedPrivate, [sw
             if (!$PrivateObservation) {
                 $PrivateObservation = Read-R3PrivateThreadDesktops @($ProcessId) $ObserverTimeoutMilliseconds
             }
-            if ($PrivateObservation.Pid -ne $ProcessId -or $PrivateObservation.Ticks -cne [string]$before.Start.UtcTicks) {
+            if ($PrivateObservation.Pid -ne $ProcessId -or $PrivateObservation.Ticks -cne [string]$identityBefore.Start.UtcTicks) {
                 throw "The private desktop observer attested a different process generation for PID $ProcessId."
             }
             $names = @($names + @($PrivateObservation.Desktops) | Where-Object { $_ } |
                 Sort-Object -CaseSensitive -Unique)
         }
-        $after = [SwAgent.Win32.Processes.ProcessScan]::Read($ProcessId)
-        if (![object]::Equals($before,$after)) { throw "Process generation changed during attestation: PID $ProcessId." }
+        $identityAfter = [SwAgent.Win32.Processes.ProcessScan]::Read($ProcessId)
+        if (![object]::Equals($identityBefore,$identityAfter)) { throw "Process generation changed during attestation: PID $ProcessId." }
 
         $missing = @(
-            if (!$before.Start) { 'birth time' }
-            if (!$before.ExePath) { 'image path' }
-            if (!$before.ExeVersion) { 'image version' }
+            if (!$identityBefore.Start) { 'birth time' }
+            if (!$identityBefore.ExePath) { 'image path' }
+            if (!$identityBefore.ExeVersion) { 'image version' }
         )
         $wrongDesktop = $names.Count -gt 1 -or ($names.Count -eq 1 -and
             (($Foreign -and $names[0] -cne 'Default') -or
@@ -185,8 +185,8 @@ function Read-R3Process([int]$ProcessId, [switch]$Foreign, $ExpectedPrivate, [sw
             throw "Cannot attest PID ${ProcessId}: identity $identityEvidence; desktop evidence $desktopEvidence."
         }
 
-        $identity = [pscustomobject]@{Pid=$ProcessId;Ticks=[string]$before.Start.UtcTicks;Image=$before.ExePath
-            Version=$before.ExeVersion;Session=$session;Desktop=$names[0]}
+        $identity = [pscustomobject]@{Pid=$ProcessId;Ticks=[string]$identityBefore.Start.UtcTicks;Image=$identityBefore.ExePath
+            Version=$identityBefore.ExeVersion;Session=$session;Desktop=$names[0]}
         if ($ExpectedPrivate) {
             $mismatch = @(
                 if ($identity.Ticks -cne $ExpectedPrivate.Ticks) { 'birth time' }
@@ -221,7 +221,7 @@ function Test-R3JobMember([int]$ProcessId){
         param($handle)
         [R3IsolationProbe]::InJob($ProcessId,$handle)
     }
-    $job.UseLaunchHandle[bool]($probe)
+    $script:job.UseLaunchHandle[bool]($probe)
 }
 
 function Read-R3StartupCohort($External, $PrivateExpected, $PrivateObservation) {

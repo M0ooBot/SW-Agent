@@ -1,5 +1,6 @@
 param(
     [Parameter(Mandatory)][string]$BinaryPath,
+    [Parameter(Mandatory)][string]$Launcher,
     [string]$Helper=(Join-Path $PSScriptRoot 'r3-save-coexistence.ps1')
 )
 $ErrorActionPreference='Stop'
@@ -8,25 +9,23 @@ foreach ($file in 'SwAgent.Win32.dll','SwAgent.Core.dll') {
     [Reflection.Assembly]::LoadFrom((Join-Path $BinaryPath $file)) | Out-Null
 }
 Initialize-R3IsolationProbe
-$inputBefore=[SwAgent.Win32.Windows.PrivateDesktop]::InputName()
+$before=[SwAgent.Win32.Windows.PrivateDesktop]::InputName()
 $desktop=[SwAgent.Win32.Windows.PrivateDesktop]::Create()
 $job=[SwAgent.Core.Processes.KillOnCloseJob]::new()
 $case=Join-Path $env:TEMP ('r3-startup-test-' + [guid]::NewGuid().ToString('N'))
 $child=$null
 
-function OwnedStart([string]$image,[string]$command) {
-    $factory=[Func[System.Runtime.InteropServices.SafeHandle,SwAgent.Win32.Processes.SuspendedDesktopProcess]]{
-        param($handle)
-        [SwAgent.Win32.Processes.SuspendedDesktopProcess]::Create(
-            $image,$command,$case,$desktop.StartupName,$handle)
-    }
-    $launch=$job.UseLaunchHandle[SwAgent.Win32.Processes.SuspendedDesktopProcess]($factory)
-    try {
-        $process=$launch.Process
-        $launch.Resume()
-        @{process=$process;pid=$process.Id}
-    } finally { $launch.Dispose() }
-}
+# Reuse only the actual generated function. Never execute top-level launcher code.
+$parseErrors=$null
+$syntax=[System.Management.Automation.Language.Parser]::ParseFile(
+    (Resolve-Path -LiteralPath $Launcher).Path,[ref]$null,[ref]$parseErrors)
+if ($parseErrors) { throw ($parseErrors | Out-String) }
+$ownedStart=$syntax.FindAll({
+    param($node)
+    $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'OwnedStart'
+}, $true)
+if ($ownedStart.Count -ne 1) { throw 'Expected one generated OwnedStart function.' }
+. ([scriptblock]::Create($ownedStart[0].Extent.Text))
 
 try {
     New-Item -ItemType Directory -Path (Join-Path $case 't') | Out-Null
@@ -45,13 +44,35 @@ try {
     }
     $external=@{Pid=$PID}
     try {
-        Wait-R3PrivateDesktop $child $external $private $desktop $inputBefore 500
+        Wait-R3PrivateDesktop $child $external $private $desktop $before 500
         throw 'The startup guard accepted a process before it created a GUI.'
     } catch {
         if ($_.Exception.Message -notlike 'Private desktop evidence timed out*') { throw }
     }
-    $result=Wait-R3PrivateDesktop $child $external $private $desktop $inputBefore 12000
+    $result=Wait-R3PrivateDesktop $child $external $private $desktop $before 12000
     if ($result.privateCad.Desktop -cne $desktop.Name) { throw 'The observer did not attest the private GUI.' }
+    # Exercise the launcher polling path after startup, with an observer launched
+    # from inside the strict process attestation rather than supplied by startup.
+    function Assert-StrictPoll($Expected) {
+        # Nested callers may use these local names without redefining the launcher scope.
+        $before='Unrelated input'
+        $desktop=$null
+        $job=$null
+        $case=$null
+        $current=Read-R3Process $Expected.Pid -ExpectedPrivate $Expected
+        Assert-R3IdentitySet @($Expected) @($current)
+    }
+    Assert-StrictPoll $private
+    $originalInput=$before
+    try {
+        $before='Wrong launcher input'
+        try {
+            Assert-StrictPoll $private
+            throw 'The launch guard accepted a different input desktop.'
+        } catch {
+            if ($_.Exception.Message -cne 'Private desktop proof changed.') { throw }
+        }
+    } finally { $before=$originalInput }
     $observation=Read-R3PrivateThreadDesktops @($child.pid)
     if ($observation.Desktops.Count -ne 1 -or $observation.Desktops[0] -cne $desktop.Name) {
         throw 'The private observer did not read the exact expected thread desktop.'
@@ -64,7 +85,7 @@ try {
     } catch {
         if ($_.Exception.Message -notlike 'Cannot attest*desktop evidence unexpected*') { throw }
     }
-    Write-Output 'R3 native delayed private GUI, strict desktop conflict and bounded startup verified.'
+    Write-Output 'R3 native delayed private GUI, bounded startup, nested polling and desktop refusal verified.'
 } finally {
     $job.Dispose()
     if ($child) {
