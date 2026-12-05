@@ -200,6 +200,8 @@ public sealed record RunMessage(
             Wire.Require(Kind == JobKind.Tool && Deadlines!.FollowBridgeClock && Deadlines.ComputeMs == plan.ComputeMs,
                 "run: an owned stage plan requires a tool job following the bridge clock and its exact total allowance.");
         }
+        else
+            Wire.Require(Deadlines!.ComputeMs <= int.MaxValue, "run: an unstaged compute deadline is out of range.");
         if (Kind == JobKind.Tool)
             Wire.Require(!string.IsNullOrWhiteSpace(Tool), "run: a tool job names its tool.");
         else
@@ -212,7 +214,7 @@ public sealed record RunMessage(
 /// <summary>A job's deadlines (SPEC/01 §5.3).</summary>
 /// <param name="ComputeMs">Compute time allowed, excluding document opens.</param>
 /// <param name="OpenMs">Time allowed per document open.</param>
-public sealed record JobDeadlines(int ComputeMs, int OpenMs)
+public sealed record JobDeadlines(long ComputeMs, int OpenMs)
 {
     /// <summary>Use the bridge clock for cooperative budget checks and the input hold.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
@@ -245,6 +247,9 @@ public sealed record JobClockMessage(JobId JobId, long Revision, DateTimeOffset 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public int StageAllowanceMs { get; init; }
 
+    /// <summary>The active stage, for the bridge's input-hold countdown.</summary>
+    public string? StageName { get; init; }
+
     /// <inheritdoc/>
     public override void Validate()
     {
@@ -252,7 +257,9 @@ public sealed record JobClockMessage(JobId JobId, long Revision, DateTimeOffset 
         Wire.Require(Revision > 0 && SampledAt != default && EffectiveDeadline != default,
             "job.clock: a positive revision, sample time and deadline are required.");
         Wire.Require(StageSeq >= 0 && StageAllowanceMs is >= 0 and <= OwnedStagePlan.CeilingMs &&
-            (StageSeq == 0 || StageAllowanceMs > 0), "job.clock: invalid stage allowance or sequence.");
+            (StageSeq == 0 || StageAllowanceMs > 0) &&
+            (StageName is null || StageAllowanceMs > 0 && OwnedStagePlan.ValidKey(null, StageName)),
+            "job.clock: invalid stage allowance or sequence.");
     }
 }
 

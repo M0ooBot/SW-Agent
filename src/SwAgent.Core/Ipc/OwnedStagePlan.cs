@@ -13,7 +13,6 @@ public sealed record OwnedStagePlan(IReadOnlyList<OwnedStageAllowance> Stages)
     public const int CeilingMs = 600_000;
 
     private const int OverheadMs = 30_000;
-    private const int MaximumStarts = 512;
     private const int CleanupMultiple = 16;
     // Provisional until the post-R1 native save-set measurements establish a separate multiple.
     private const int SaveSetMultiple = 16;
@@ -24,7 +23,7 @@ public sealed record OwnedStagePlan(IReadOnlyList<OwnedStageAllowance> Stages)
 
     /// <summary>The sum of all available starts. The active stage governs the effective deadline.</summary>
     [JsonIgnore]
-    public int ComputeMs => Stages.Sum(stage => stage.AllowanceMs * stage.Starts);
+    public long ComputeMs => Stages.Sum(stage => (long)stage.AllowanceMs * stage.Starts);
 
     /// <summary>The preflight identity of a save-set selector in request order, before resolving it.</summary>
     public static string TargetRef(int index) => "target:" + (index + 1).ToString(CultureInfo.InvariantCulture);
@@ -53,18 +52,19 @@ public sealed record OwnedStagePlan(IReadOnlyList<OwnedStageAllowance> Stages)
 
     internal void Validate()
     {
-        Wire.Require(Stages is { Count: > 0 and <= MaximumStarts }, "run: invalid owned stage inventory.");
+        Wire.Require(Stages is { Count: > 0 }, "run: invalid owned stage inventory.");
         Wire.Require(Stages[0] is { MemberRef: null, Stage: "setup", Starts: 1 }, "run: an owned stage plan must start with setup.");
         var keys = new HashSet<(string?, string)>();
-        var starts = 0;
+        var total = 0L;
         foreach (var stage in Stages)
         {
             Wire.Require(stage is not null && ValidKey(stage.MemberRef, stage.Stage) &&
-                stage.AllowanceMs is > 0 and <= CeilingMs && stage.Starts is > 0 and <= MaximumStarts,
+                stage.AllowanceMs is > 0 and <= CeilingMs && stage.Starts > 0,
                 "run: invalid owned stage allowance.");
             Wire.Require(keys.Add((stage!.MemberRef, stage.Stage)), "run: duplicate owned stage entry.");
-            starts += stage.Starts;
-            Wire.Require(starts <= MaximumStarts, "run: too many owned stage starts.");
+            var allowance = (long)stage.AllowanceMs * stage.Starts;
+            Wire.Require(allowance <= long.MaxValue - total, "run: owned stage allowances exceed the supported range.");
+            total += allowance;
         }
     }
 }

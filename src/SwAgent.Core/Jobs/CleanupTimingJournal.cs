@@ -20,7 +20,7 @@ public sealed class CleanupTimingJournal : IDisposable
     private bool _failed;
 
     /// <summary>Opens a timing journal whose completed rows survive termination of the worker.</summary>
-    public CleanupTimingJournal(string resultsDirectory, JobId job, int computeDeadlineMs, bool staged = false)
+    public CleanupTimingJournal(string resultsDirectory, JobId job, long computeDeadlineMs, bool staged = false)
     {
         _ownershipPath = OwnershipPath(resultsDirectory, job);
         try
@@ -202,7 +202,7 @@ public sealed class CleanupTimingJournal : IDisposable
                 return null;
             var staged = header.TryGetProperty("computeAllowanceTotalMs", out var deadline);
             if ((!staged && !header.TryGetProperty("computeDeadlineMs", out deadline)) || deadline.ValueKind != JsonValueKind.Number ||
-                !deadline.TryGetInt32(out var computeDeadlineMs) || computeDeadlineMs <= 0)
+                !deadline.TryGetInt64(out var computeDeadlineMs) || computeDeadlineMs <= 0)
                 return null;
 
             var entries = new JsonArray();
