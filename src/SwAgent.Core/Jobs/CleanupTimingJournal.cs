@@ -14,8 +14,13 @@ public sealed class CleanupTimingJournal : IDisposable
     private const int MaximumRows = 32_768;
     private const int MaximumFileBytes = 8 * 1024 * 1024;
     private const int MaximumGuardRowBytes = 1024;
+    private const int MaximumProofRowBytes = 64 * 1024;
     private readonly FileStream? _stream;
     private readonly FileStream? _guardStream;
+    private readonly FileStream? _proofStream;
+    private readonly bool _requiresProof;
+    private long _proofRows;
+    private bool _proofFailed;
     private readonly long _guardRowLimit;
     private long _guardRows;
     private bool _guardFailed;
@@ -28,6 +33,7 @@ public sealed class CleanupTimingJournal : IDisposable
     public CleanupTimingJournal(string resultsDirectory, JobId job, long computeDeadlineMs, bool staged = false, long? maxGuardStages = null)
     {
         _ownershipPath = OwnershipPath(resultsDirectory, job);
+        _requiresProof = staged;
         if (staged && maxGuardStages is > 0 and <= int.MaxValue)
         {
             _guardRowLimit = 3 * maxGuardStages.Value;
@@ -45,6 +51,16 @@ public sealed class CleanupTimingJournal : IDisposable
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
                 _guardFailed = true;
+            }
+            try
+            {
+                _proofStream = new FileStream(ProofPath(resultsDirectory, job), FileMode.CreateNew,
+                    FileAccess.Write, FileShare.Read | FileShare.Delete);
+                WriteRow(_proofStream, Encode(new JsonObject { ["proofRowLimit"] = _guardRowLimit }), durable: true);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                _proofFailed = true;
             }
         }
         try
@@ -104,11 +120,11 @@ public sealed class CleanupTimingJournal : IDisposable
         });
 
     /// <summary>Appends an exact artifact reference after the worker has verified its native close.</summary>
-    public void RecordVerifiedClose(string artifactRef) => Append(new JsonObject { ["verifiedClosedArtifactRef"] = artifactRef });
+    public void RecordVerifiedClose(string artifactRef) => AppendProof(new JsonObject { ["verifiedClosedArtifactRef"] = artifactRef });
 
     /// <summary>Appends the artifact's complete structured interruption evidence.</summary>
     public void RecordCleanupInterruption(JsonObject evidence) =>
-        Append(new JsonObject { ["cleanupInterrupted"] = evidence });
+        AppendProof(new JsonObject { ["cleanupInterrupted"] = evidence });
 
     /// <summary>Records every currently untitled owned artifact before any native mutation.</summary>
     public void RefreshOwnershipInventory(Ipc.AgentDocumentArtifact[] artifacts)
@@ -154,10 +170,14 @@ public sealed class CleanupTimingJournal : IDisposable
     }
 
     /// <summary>Marks the window in which a native close or first save may have taken effect.</summary>
-    public void RecordOwnershipMutation(string documentRef) => Append(new JsonObject { ["mutatingOwnedDocument"] = documentRef });
+    public void RecordOwnershipMutation(string documentRef)
+    {
+        if (!AppendProof(new JsonObject { ["mutatingOwnedDocument"] = documentRef }) && _requiresProof)
+            throw new IOException("The worker could not durably record the pending ownership mutation.");
+    }
 
     /// <summary>Records an exact live path remap verified after native save.</summary>
-    public void RecordOwnedSave(string documentRef) => Append(new JsonObject { ["savedOwnedDocument"] = documentRef });
+    public void RecordOwnedSave(string documentRef) => AppendProof(new JsonObject { ["savedOwnedDocument"] = documentRef });
 
     private bool Append(JsonObject row)
     {
@@ -180,6 +200,28 @@ public sealed class CleanupTimingJournal : IDisposable
         }
         finally { _rowWriteTime += Stopwatch.GetElapsedTime(started); }
         return !_failed;
+    }
+
+    private bool AppendProof(JsonObject row)
+    {
+        if (!_requiresProof)
+            return Append(row);
+        if (_proofStream is null || _proofFailed || _proofRows == _guardRowLimit)
+            return false;
+        var json = Encode(row);
+        if (json.Length >= MaximumProofRowBytes)
+            return false;
+        try
+        {
+            WriteRow(_proofStream, json, durable: true);
+            _proofRows++;
+            return true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            _proofFailed = true;
+            return false;
+        }
     }
 
     private bool AppendGuard(JsonObject row)
@@ -216,17 +258,19 @@ public sealed class CleanupTimingJournal : IDisposable
         WriteRow(_stream, json);
     }
 
-    private static void WriteRow(FileStream stream, byte[] json)
+    private static void WriteRow(FileStream stream, byte[] json, bool durable = false)
     {
         stream.Write(json);
         stream.WriteByte((byte)'\n');
         // The bridge reads the timing after the worker exits, including after a process kill.
-        stream.Flush();
+        stream.Flush(flushToDisk: durable);
     }
 
     /// <inheritdoc/>
     public void Dispose()
     {
+        try { _proofStream?.Dispose(); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
         try { _guardStream?.Dispose(); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
         if (_stream is null)
@@ -248,12 +292,94 @@ public sealed class CleanupTimingJournal : IDisposable
     public static JsonObject? Read(string resultsDirectory, JobId job, out string[] verifiedClosedArtifacts)
     {
         var diagnostics = ReadDiagnostics(resultsDirectory, job, out verifiedClosedArtifacts);
-        if (ReadGuard(resultsDirectory, job) is not { } guard)
+        var guard = ReadGuard(resultsDirectory, job);
+        var proof = ReadProof(resultsDirectory, job);
+        if (guard is null && proof is null)
             return diagnostics;
         diagnostics ??= new JsonObject { ["entries"] = new JsonArray(), ["complete"] = false };
-        diagnostics["computeAllowanceTotalMs"] = guard.TotalMs;
-        diagnostics["guardStages"] = guard.Stages;
+        if (guard is { } guardTiming)
+        {
+            diagnostics["computeAllowanceTotalMs"] = guardTiming.TotalMs;
+            diagnostics["guardStages"] = guardTiming.Stages;
+        }
+        if (proof is { } durable)
+        {
+            verifiedClosedArtifacts = [.. verifiedClosedArtifacts.Concat(durable.Closed).Distinct(StringComparer.Ordinal)];
+            MergeEvidence("cleanupInterruptedArtifacts", durable.Interruptions);
+            MergeEvidence("mutatingOwnedDocuments", durable.Mutating);
+            MergeEvidence("savedOwnedDocuments", durable.Saved);
+        }
+        diagnostics["ownershipProofReadable"] = proof is { Readable: true };
         return diagnostics;
+
+        void MergeEvidence(string field, JsonArray rows)
+        {
+            if (rows.Count == 0)
+                return;
+            if (diagnostics[field] is not JsonArray existing)
+                diagnostics[field] = rows;
+            else
+                foreach (var row in rows)
+                    existing.Add(row?.DeepClone());
+        }
+    }
+
+    private sealed class OwnershipProof
+    {
+        internal bool Readable { get; set; }
+        internal HashSet<string> Closed { get; } = new(StringComparer.Ordinal);
+        internal JsonArray Interruptions { get; } = [];
+        internal JsonArray Mutating { get; } = [];
+        internal JsonArray Saved { get; } = [];
+    }
+
+    private static OwnershipProof? ReadProof(string directory, JobId job)
+    {
+        try
+        {
+            using var stream = new FileStream(ProofPath(directory, job), FileMode.Open, FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete);
+            using var reader = new StreamReader(stream);
+            using var first = ReadRow(reader);
+            if (first?.RootElement is not { } header || PropertyCount(header) != 1 ||
+                !header.TryGetProperty("proofRowLimit", out var value) || value.ValueKind != JsonValueKind.Number ||
+                !value.TryGetInt64(out var limit) || limit is <= 0 or > 3L * int.MaxValue ||
+                stream.Length > (limit + 1) * MaximumProofRowBytes)
+                return null;
+
+            var proof = new OwnershipProof();
+            for (var index = 0L; !reader.EndOfStream; index++)
+            {
+                if (index == limit)
+                    return proof;
+                using var document = ReadRow(reader, MaximumProofRowBytes);
+                if (document?.RootElement is not { } row || !ReadProofRow(row, proof))
+                    return proof;
+            }
+            proof.Readable = true;
+            return proof;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    private static bool ReadProofRow(JsonElement row, OwnershipProof proof)
+    {
+        if (PropertyCount(row) != 1)
+            return false;
+        if (ReadText(row, "verifiedClosedArtifactRef") is { } reference && Ipc.AgentCleanupRequest.ValidArtifactRefs([reference]))
+            proof.Closed.Add(reference);
+        else if (row.TryGetProperty("cleanupInterrupted", out var interruption) && interruption.ValueKind == JsonValueKind.Object)
+            proof.Interruptions.Add(JsonNode.Parse(interruption.GetRawText()));
+        else if (ReadText(row, "mutatingOwnedDocument") is { } mutation)
+            proof.Mutating.Add((JsonNode?)JsonValue.Create(mutation));
+        else if (ReadText(row, "savedOwnedDocument") is { } save)
+            proof.Saved.Add((JsonNode?)JsonValue.Create(save));
+        else
+            return false;
+        return true;
     }
 
     private static (long TotalMs, JsonArray Stages)? ReadGuard(string directory, JobId job)
@@ -469,9 +595,9 @@ public sealed class CleanupTimingJournal : IDisposable
             duration.TryGetDouble(out milliseconds) && double.IsFinite(milliseconds) && milliseconds >= 0;
     }
 
-    private static JsonDocument? ReadRow(StreamReader reader)
+    private static JsonDocument? ReadRow(StreamReader reader, int maxLength = 4096)
     {
-        if (reader.ReadLine() is not { Length: > 0 and <= 4096 } line)
+        if (reader.ReadLine() is not { Length: > 0 } line || line.Length > maxLength)
             return null;
         try { return JsonDocument.Parse(line); }
         catch (JsonException) { return null; }
@@ -479,6 +605,8 @@ public sealed class CleanupTimingJournal : IDisposable
 
     // Use the existing result retention policy, with a suffix that cannot collide with a job result.
     private static string OwnershipPath(string directory, JobId job) => Path.Combine(directory, job.Value + "-owned-inventory.json");
+
+    private static string ProofPath(string directory, JobId job) => Path.Combine(directory, job.Value + "-owned-proof.json");
 
     private static string GuardPath(string directory, JobId job) => Path.Combine(directory, job.Value + "-owned-guard.json");
 

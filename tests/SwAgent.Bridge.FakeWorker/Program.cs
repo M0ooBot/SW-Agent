@@ -1209,8 +1209,21 @@ internal static class Program
         files[0]["checkpointCopy"] = Path.Combine(root, "1", "checkpoint", "copy.sldprt");
         files[0]["savedVerificationCopy"] = Path.Combine(root, "1", "reopened.sldprt");
         files[1]["status"] = "unverified";
+        journal.Record(new string('x', 8 * 1024 * 1024), 1);
+        journal.RecordOwnershipMutation(saved.Document.DocumentRef);
         journal.RecordOwnedSave(saved.Document.DocumentRef);
         journal.RecordOwnershipMutation(targets[1].Document.DocumentRef);
+        if (act.Plan.Request.Params["simulateClosedArtifactRef"]?.GetValue<string>() is { } closedRef)
+        {
+            var closedArtifact = BudgetArtifacts.Values.Single(value => value.Artifact.ArtifactRef == closedRef).Artifact;
+            journal.RecordOwnershipMutation(closedArtifact.Document.DocumentRef);
+            journal.RecordVerifiedClose(closedRef);
+        }
+        journal.RecordCleanupInterruption(new JsonObject
+        {
+            ["artifactRef"] = targets[1].ArtifactRef,
+            ["stage"] = "save",
+        });
         var progress = new JsonObject
         {
             ["changeId"] = act.ChangeId,

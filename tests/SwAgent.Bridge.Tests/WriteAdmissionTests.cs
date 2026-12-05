@@ -1394,11 +1394,13 @@ public sealed class WriteAdmissionTests
 
         var generation = bridge.Host.Supervisor.Snapshot().WorkerGeneration;
         var third = await Create(owner);
+        var closedBeforeWorkerLoss = await Create(owner);
         var interrupted = await Submit(owner, "sw_run_snippet", new
         {
             save.code, save.purpose, save.effects, save.outputFolder, save.timeoutMinutes, save.writeContract, save.recoveryPolicy,
             targets = new[] { first.Document.DocumentRef, second.Document.DocumentRef, third.Document.DocumentRef },
-            @params = new { fileNames = save.@params.fileNames.Append("Third.sldprt").ToArray(), simulateWorkerExit = true },
+            @params = new { fileNames = save.@params.fileNames.Append("Third.sldprt").ToArray(), simulateWorkerExit = true,
+                simulateClosedArtifactRef = closedBeforeWorkerLoss.ArtifactRef },
         });
         Assert.Equal("query_failed", Code(interrupted));
         Assert.Equal("partial", interrupted["outcome"]!.GetValue<string>());
@@ -1406,6 +1408,12 @@ public sealed class WriteAdmissionTests
         Assert.Null(interrupted["inputHeldAtKill"]);
         Assert.Equal("saveAs", interrupted["stoppedAt"]!["stage"]!.GetValue<string>());
         var actTiming = interrupted["artifactCaptureTimings"]!["act"]!;
+        Assert.Empty(actTiming["entries"]!.AsArray());
+        Assert.True(actTiming["ownershipProofReadable"]!.GetValue<bool>());
+        Assert.Contains(actTiming["savedOwnedDocuments"]!.AsArray(),
+            row => row!.GetValue<string>() == first.Document.DocumentRef);
+        Assert.Contains(actTiming["mutatingOwnedDocuments"]!.AsArray(),
+            row => row!.GetValue<string>() == second.Document.DocumentRef);
         var killedStage = actTiming["activeGuardStage"]!;
         Assert.Equal("save", killedStage["stage"]!.GetValue<string>());
         Assert.Equal(second.Document.DocumentRef, killedStage["memberRef"]!.GetValue<string>());
@@ -1417,11 +1425,16 @@ public sealed class WriteAdmissionTests
         var queueJob = Assert.Single(interrupted["queueReceipt"]!["jobs"]!.AsArray(),
             item => item!["changeStage"]!.GetValue<string>() == "act")!;
         Assert.True(JsonNode.DeepEquals(killedStage, queueJob["hangGuard"]));
+        Assert.True(JobId.TryParse(queueJob["jobId"]!.GetValue<string>(), out var interruptedJobId));
+        var rawProof = CleanupTimingJournal.Read(bridge.DataRoot.ResultsDir, interruptedJobId, out var verifiedClosed)!;
+        Assert.Equal(closedBeforeWorkerLoss.ArtifactRef, Assert.Single(verifiedClosed));
+        Assert.Equal(second.ArtifactRef, Assert.Single(rawProof["cleanupInterruptedArtifacts"]!.AsArray())!["artifactRef"]!.GetValue<string>());
         var fileRows = interrupted["files"]!.AsArray();
         Assert.Equal(["saved", "unverified", "not-saved"], fileRows.Select(row => row!["status"]!.GetValue<string>()));
         Assert.True(fileRows[0]!["verified"]!.GetValue<bool>());
         var lost = interrupted["ownedArtifactReconciliation"]!["ownershipProofLost"]!.AsArray();
         Assert.DoesNotContain(lost, row => row!["artifactRef"]!.GetValue<string>() == first.ArtifactRef);
+        Assert.DoesNotContain(lost, row => row!["artifactRef"]!.GetValue<string>() == closedBeforeWorkerLoss.ArtifactRef);
         var attempted = Assert.Single(lost, row => row!["artifactRef"]!.GetValue<string>() == second.ArtifactRef)!;
         Assert.Equal("mutation-unconfirmed", attempted["agentDisposition"]!.GetValue<string>());
         var untouched = Assert.Single(lost, row => row!["artifactRef"]!.GetValue<string>() == third.ArtifactRef)!;

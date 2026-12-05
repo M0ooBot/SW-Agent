@@ -303,6 +303,8 @@ internal sealed partial class AgentWriteAct
                 throw new IOException($"Save-set member {documentRef} changed during the check before SaveAs.");
             Stage(target, "saveAs");
             RequireHolding();
+            captureJournal?.RecordOwnershipMutation(documentRef);
+            RequireHolding();
             file["status"] = "unverified";
             SaveProgress();
             publishingLeaf = leaf;
@@ -326,7 +328,6 @@ internal sealed partial class AgentWriteAct
             reservation.Dispose();
             pins.Add(output.PinForInPlaceEdit(leaf, reservationIdentity));
             report(new("artifactRetained", path, "The owned first-save reservation was published."));
-            captureJournal?.RecordOwnershipMutation(documentRef);
             Action? publishSaveTiming = null;
             try
             {

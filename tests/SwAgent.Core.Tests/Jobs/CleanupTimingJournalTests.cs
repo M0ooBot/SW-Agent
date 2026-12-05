@@ -97,6 +97,43 @@ public sealed class CleanupTimingJournalTests : IDisposable
         Assert.Null(stages[1]!["milliseconds"]);
     }
 
+    [Fact]
+    public void A_mutation_cannot_start_when_its_proof_file_cannot_be_opened()
+    {
+        var job = JobId.New();
+        Directory.CreateDirectory(ProofPath(job));
+        using (var journal = new CleanupTimingJournal(_directory, job, 600_000, staged: true, maxGuardStages: 3))
+        {
+            Assert.True(journal.RecordGuardStageStart(1, null, "setup"));
+            Assert.Throws<IOException>(() => journal.RecordOwnershipMutation("document:owned"));
+        }
+
+        var timing = CleanupTimingJournal.Read(_directory, job, out var closed)!;
+        Assert.False(timing["ownershipProofReadable"]!.GetValue<bool>());
+        Assert.Null(timing["mutatingOwnedDocuments"]);
+        Assert.Empty(closed);
+    }
+
+    [Fact]
+    public void An_unreadable_proof_tail_preserves_prior_verified_outcomes_but_disallows_open_dispositions()
+    {
+        var job = JobId.New();
+        var artifact = "artifact:" + Guid.NewGuid().ToString("N");
+        using (var journal = new CleanupTimingJournal(_directory, job, 600_000, staged: true, maxGuardStages: 3))
+        {
+            journal.RecordOwnershipMutation("document:closed");
+            journal.RecordVerifiedClose(artifact);
+        }
+        File.AppendAllText(ProofPath(job), "{\"mutatingOwnedDocument\":");
+
+        var timing = CleanupTimingJournal.Read(_directory, job, out var closed)!;
+        Assert.False(timing["ownershipProofReadable"]!.GetValue<bool>());
+        Assert.Equal(artifact, Assert.Single(closed));
+        Assert.Equal("document:closed", Assert.Single(timing["mutatingOwnedDocuments"]!.AsArray())!.GetValue<string>());
+    }
+
+    private string ProofPath(JobId job) => Path.Combine(_directory, job.Value + "-owned-proof.json");
+
     public void Dispose() => Directory.Delete(_directory, recursive: true);
 
     private string PathFor(JobId job) => Path.Combine(_directory, job.Value + "-cleanup-timings.json");
