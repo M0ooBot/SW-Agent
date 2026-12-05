@@ -83,3 +83,11 @@ The original launcher recorded `verifiedTurnRetained: true`, `runnerExit: 0`, `p
 | `evidence/baseline.json` | `2f238f1a130a7ffb6b7a68de2e77f495144fdc96fef3e9278b1d2e6a2c937776` |
 | `evidence/launcher.json` | `36744ef0e5c8713ecfb6b28fb36a7509d726d8f01edd2c6250c83f2409510c75` |
 | `e3seededturn5d63a7074f9943-output/seeded-turn.ndjson` | `8201a4a1651e0367aa441fb1549e1db0b18e86e77ed209cccc8035eb70d70221` |
+
+## Fresh 32.5.0 public qualification and turn retry
+
+The clean `47c2f7f1d8` staging-only population `e3populatedasm2c5724c3aa8444` took 184.242 seconds in native job `j_01M91YM7RBHQXP0TANS6RXY8AN`. The launcher verified clean closure and the empty CAD slot. Its baseline SHA-256 is `b778c6191bb8ebb98a0db82c4e8f1c20d2e226c3ceeb38c68e8b92a69039c999`.
+
+The first paired attempt `e3seededturn3361abb4634440` measured 32.079 seconds at its final setup boundary. The corresponding diagnostic estimate of 1,215 seconds exceeded the 1,200-second turn limit. The runner refused before native turn dispatch and verified clean closure and retirement. This was the turn diagnostic's timing admission. Its baseline SHA-256 is `275d1e59b7e1ffb3499298d7d7b65f09620a640105d3bdb8c000626aa836e082`, and its launcher SHA-256 is `da78c296c1faec53e9067fc02b4dab63a33e69462b55242d995827bd40ea635e`.
+
+A fresh private public cohort `e3populatedasm1df498eb951641` passed with gear-mate change `c_01M91ZG9VYZ2QHNGPBYBJN4WMD` and restoring full-depth change `c_01M91ZJNEXPEN9DD1BA0PBEVM3`. The restoring change verified one native rebuild sample. The final public and native checks verified the mate, protected Exact content, precise save flags and disk state. The launcher reported `verifiedSplineAssemblyEditRetained: true` and runner exit 0, verified scoped retirement without saving and stable disk observation, and left the CAD slot empty. Its original fields `passed` and `cleanTeardownVerified` remained false under the archived clean-closure-only launcher semantics. Evidence under `C:\SwAgentSpikes\e3populatedasm1df498eb951641\evidence` has baseline SHA-256 `4c7f3c7d07c81456e81fde0f0b88d4c0ec3d346a949740954cc5ff2ec9556b0c` and launcher SHA-256 `c238dedb518198c7b8cf5e334a4834532cacc2a11a85c51f82bc5d9e7575065c`.
