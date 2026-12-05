@@ -157,9 +157,7 @@ def verify_preflight_stop(receipt, ledger, marker, artifacts, mode, worker_gener
             any(row.get("agentDisposition") != "left-to-user" or
                 row.get("disposition") != "open-state-unconfirmed" for row in rows)):
         raise ValueError("Hard preflight stop did not reconcile all exact artifacts without claiming later open state.")
-    if source == "preflight":
-        return worker_generation
-    return None
+    return worker_generation
 
 
 def verify_hang_marker(marker, cad_pid, cad_start_ticks, worker_pid, change):
@@ -606,13 +604,22 @@ def qualify(args, evidence):
                     ledger = evidence["preflightLedger"] = read_json(changes / (change + ".json"))
                     inventory_generation = verify_preflight_stop(replay, ledger, marker, artifacts, mode, prior_generation)
                     if inventory_generation:
-                        native_inventory = root / "results" / (job + "-owned-inventory.json")
-                        inventory_raw = evidence["preflightRawInventory"] = read_json(native_inventory)
+                        if stage == "setup":
+                            digest = sha256(inventory_generation.encode("utf-8")).hexdigest().upper()
+                            leaf = digest + "-owned-generation.json"
+                        else:
+                            leaf = job + "-owned-inventory.json"
+                        inventory_raw = evidence["preflightRawInventory"] = read_json(root / "results" / leaf)
                         by_ref = {row["artifactRef"]: row for row in inventory_raw["artifacts"]}
                         require(inventory_raw["workerGeneration"] == inventory_generation and
                                 len(by_ref) == len(inventory_raw["artifacts"]) == len(artifacts) and
                                 by_ref == {item["artifactRef"]: item for item in artifacts},
-                                "The raw preflight inventory did not bind all original ownership tuples.")
+                                "The raw preflight fallback inventory did not bind every original ownership tuple.")
+                        if stage == "setup":
+                            old_cad = inventory_raw["instance"]
+                            ticks = run_path(str(TOOLS / "e3-gear-spline-save-set.py"))["utc_start_ticks"]
+                            require(old_cad["pid"] == args.pid and ticks(old_cad["start"]) == args.utc_start_ticks,
+                                    "The raw fallback inventory did not bind the exact old CAD generation.")
                     seconds = (datetime.now().astimezone() - datetime.fromisoformat(pressed["invokedAt"])).total_seconds()
                     evidence["preflightSecondsAfterStop"] = seconds
                     require(mode != "timeout" or 29 <= seconds <= 50, "Stop now did not wait for its cooperative timeout.")
@@ -629,6 +636,23 @@ def qualify(args, evidence):
                         "sw_describe_document", target=artifact["document"]["documentRef"])
                     require(result.get("ok") and not result["path"] and result["dirty"],
                             "The original owned document reference stopped resolving.")
+                if is_save:
+                    paths = [target / name for name in fields["params"]["fileNames"]]
+                    retry = execute("preflightApprovedRetry", owner, tool_name,
+                                    dict(fields, requestKey=uuid4().hex), str(paths[0]))
+                    require(retry.get("ok") and retry["stage"] == "verified",
+                            "The original owner could not exercise the retained first-save proofs.")
+                    runner["assert_save_set_files"](retry, save_members, paths, len(save_members))
+                else:
+                    retry = cleanup("preflightApprovedRetry", owner, artifacts[0])
+                    require(retry.get("ok") and retry["stage"] == "verified" and
+                            [(row["artifactRef"], row["disposition"]) for row in retry["artifacts"]] ==
+                            [(artifacts[0]["artifactRef"], "closed")],
+                            "The original owner could not exercise retained cleanup proof for the exact part.")
+                require(worker() == original_worker, "Successful ownership retry changed worker generation.")
+                surviving = other("sw_describe_document", target=artifacts[-1]["document"]["documentRef"])
+                require(surviving.get("ok") and not surviving["path"] and surviving["dirty"],
+                        "The separate owner bystander was not preserved by the approved retry.")
             else:
                 attachment = evidence["attachmentAfter"] = ready(monotonic() + 80)
                 restarted = evidence["workerAfter"] = worker()
