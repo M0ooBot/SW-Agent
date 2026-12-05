@@ -525,3 +525,19 @@ that satisfies the target across all 328 guards. Qualification at 20×
 requires a new streak of three consecutive SP5 bevel sets and an SP0
 bevel set under ordinary deadlines, with every guard using at most half
 its acknowledged allowance.
+
+### Normal save-set timing at 20×
+
+The ordinary bevel runs use `min(600_000, ceil(20 × scopeCostMs + 30_000))`
+for each guard. Replay checks the exact originating captures, phase jobs,
+worker generation and the allowance acknowledged in each journal. The
+qualification report indexes the sealed binaries, native receipts and
+retirement evidence. [Native qualification at 20×](10-r3-native-qualification.md#3250-consecutive-normal-bevel-saves-at-20)
+
+| SOLIDWORKS | Cohort | Guard rows | Worker preflight / act (s) | Queued to done (s) | Highest-use guard | Active / allowance (s) | Peak use |
+| --- | --- | ---: | ---: | ---: | --- | ---: | ---: |
+| 2024 SP5, first | `e3saveset2c2efc07f87d4b` | 38 | 37.893 / 561.749 | 601.581 | 20-tooth capture | 119.326 / 364.853 | 32.7052% |
+
+The first SP5 run used sealed Debug build `106ed46b7af0f10eac9ddd09ca67d16417a6b81a`.
+Both saves verified, all 38 guards used less than half their allowance
+and the private cohort retired with the CAD slot empty.
