@@ -759,8 +759,8 @@ The original durable ledger reached `done` with `partial` and
 `query_failed`. Its full result and progress record show Layout saved
 and verified, with Spur and Retained marked `not-saved`. The product
 stopped before Spur's `SaveAs` because the required unchanged-output
-observation was lost. The result records two Windows oplock breaks
-on the output directory and leaves the writer unidentified. The fixture
+observation was lost. The result repeats the Windows oplock-break finding
+for the output directory and leaves the writer unidentified. The fixture
 reported that the set completed before its authorized stop point.
 The launcher exited 1 and confirmed owned process retirement, an empty
 CAD slot and input on `Default`. This trial leaves Release input
