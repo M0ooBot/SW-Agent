@@ -611,3 +611,33 @@ an empty CAD slot and input on `Default`.
 | `teardown-processes.json` | `3d63aabd3c4a5a24511bb5f1f5f72a1e1ef6117cea25bbb4ef8b6e7b3a25a0b5` |
 | Interrupted change ledger in the private data root | `6f366397a0292a6ac43a1022dab5314d9d9f193accba59c6aa44920418d4885b` |
 | Approved retry ledger in the private data root | `ef3b9b8408ab0eb1a475ec94d1865e2d06b1d26c828bd23ce9cef2126fc4352d` |
+
+## F3 cleanup Stop escalation on SOLIDWORKS 2024 SP5
+
+The `cleanup_stop_timeout` control passed on 32.5.0 and `418dde6`.
+The run is under `C:\SwAgentBuild\u3a395c576`, with operator status in
+`spec10-keeper-operator-418dde6-0d028000\run-a395c576` under the
+same build root.
+
+The WPF hold notification's **Stop now** sent a cooperative cancellation
+for cleanup `c_01M935XM84J2H1JB4QDM1ZCN11` at close guard sequence 8.
+The timeout path terminated the original worker and returned the
+`partial` receipt after 30.384 s. Input was free at termination
+and the replacement worker attached to the same SolidWorks generation.
+The direct result, owner replay and terminal ledger agreed.
+
+The act inventory bound both original 14-tooth shifted spur parts
+to their respective creation changes. The terminal receipt reported
+ownership proof lost for both and left their open state unconfirmed.
+The replacement worker observed both dirty, untitled parts with
+matching feature counts, bounds, configuration and stamps. It
+returned fresh document references and refused both old ownership
+requests in preflight. Driver and keeper exited 0 with an empty CAD
+slot and input on `Default`.
+
+| Record | SHA-256 |
+| --- | --- |
+| `owned-stop-verdict.json` | `ef5a43f7114a264d01afb3226c034b719fb0d47ded9e43e38db9b0d8f21fff2f` |
+| `operator-status.json` | `ccd32b8cff8599cc1dcdb446c8e0fe4d8d4b1a7cc474085378404d4cddea4bca` |
+| `teardown-processes.json` | `3d63aabd3c4a5a24511bb5f1f5f72a1e1ef6117cea25bbb4ef8b6e7b3a25a0b5` |
+| Interrupted change ledger in the private data root | `6bc6930cf3fc19b4936cf727a3857a475ed5d6736996831c76a6851849a36bfa` |
