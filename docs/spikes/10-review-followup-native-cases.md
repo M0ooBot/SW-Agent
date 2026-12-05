@@ -744,3 +744,33 @@ owned process retirement, an empty CAD slot and input on `Default`.
 | `save-proofs/assembly-independent-native-reopen.json` | `121dcc7ff1cc07912b8f5185d546ff032714b12949b2150ddeac58c4c105a48b` |
 | `save-proofs/summary.json` | `873b8c0c4c64638e5dc923b4743b686dc44deb1c0f5c26beddf5b5d7d334fb92` |
 | `isolation.json` | `9b59f8be382fd0447b248c2159ff0cfb68d415b9a213ef736ce558dfd909dd46` |
+
+## Final-build F3 Release input trial on SOLIDWORKS 2026 SP0
+
+Cohort `e3saveset18f0245432b145` ran on the same sealed `418dde6`
+build under
+`C:\SwAgentBuild\spec10-final-418dde6-simulation-native\shared`.
+The reviewed change `c_01M9496C0205K2JMGPFGTMD4TF` reached act with
+the Release input test marker armed at `beforeSaveAs` for the third
+part. The fixture stopped before the notification action and wrote
+no control receipt.
+
+The original durable ledger reached `done` with `partial` and
+`query_failed`. Its full result and progress record show Layout saved
+and verified, with Spur and Retained marked `not-saved`. The product
+stopped before Spur's `SaveAs` because the required unchanged-output
+observation was lost. The result records two Windows oplock breaks
+on the output directory and leaves the writer unidentified. The fixture
+reported that the set completed before its authorized stop point.
+The launcher exited 1 and confirmed owned process retirement, an empty
+CAD slot and input on `Default`. This trial leaves Release input
+qualification pending.
+
+| Record | SHA-256 |
+| --- | --- |
+| Fixture `save-proofs/save-set-mutation-arm.json` | `894359320668744cf39eb8e54ccfabc0c8b17fba3c83674d614606e916fa42f5` |
+| Fixture `save-proofs/summary.json` | `aea7219b62ec16286cf35fef40a5d5124770785ec4977273584e0f884dd74305` |
+| Private change ledger | `bc8dd7754928816cab158746db9a6f0490c221f4d9f0b67c0e9eb230895cc544` |
+| Private full result linked from ledger | `d85cfb623619e639dabeba35d1184c01346c37387924334b66195410b618f634` |
+| Private `agent-first-save-set.json` durable progress | `6435985556c52f3a33860d5126b095e409a2a6d464f3cc8579cac1c14ddb4bd3` |
+| Fixture `isolation.json` | `fe9f35e49d9731e09c3c4c3cdad51e403478848ee2956cbb7c5212280918f461` |
