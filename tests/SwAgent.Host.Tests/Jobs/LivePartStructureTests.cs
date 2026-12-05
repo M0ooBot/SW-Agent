@@ -150,13 +150,13 @@ public sealed class LivePartStructureTests
     private const string EquationText = "\"Base Radius\" * cos ( t )";
 
     private static ISplineSegment EquationCurve(Func<object?[], object?>? parameters = null, Func<object?[], object?>? curve = null,
-        bool style = false, object? controls = null) => StandIn.Create<ISplineSegment>(
+        bool style = false, object? controls = null, string equationX = EquationText) => StandIn.Create<ISplineSegment>(
         ("get_ConstructionGeometry", _ => false),
         ("GetType", _ => (int)swSketchSegments_e.swSketchSPLINE),
         ("get_IsStyleSpline", _ => style),
         ("GetEquationParameters2", parameters ?? (args =>
         {
-            (args[0], args[1], args[2]) = (EquationText, Involute.Y, Involute.Z);
+            (args[0], args[1], args[2]) = (equationX, Involute.Y, Involute.Z);
             (args[3], args[4], args[5], args[6]) = (Involute.RangeStart, Involute.RangeEnd, Involute.AngleRange, Involute.Rotation);
             (args[7], args[8], args[9], args[10]) = (Involute.XOffset, Involute.YOffset, Involute.LockStart, Involute.LockEnd);
             return true;
@@ -177,6 +177,7 @@ public sealed class LivePartStructureTests
             (args[0], args[1], args[2], args[3]) = (shape.Start, shape.End, shape.Closed, shape.Periodic);
             return true;
         }),
+        ("Evaluate2", args => (double)args[0]! == shape.Start ? Controls[..3] : Controls[^3..]),
         ("GetBCurveParams5", _ => StandIn.Create<SplineParamData>(
             ("get_Dimension", _ => shape.Dimension), ("get_Order", _ => shape.Order), ("get_Periodic", _ => shape.PeriodicData),
             ("get_ControlPointsCount", _ => shape.ControlPoints), ("get_KnotPointsCount", _ => shape.Knots),
@@ -220,14 +221,58 @@ public sealed class LivePartStructureTests
     }
 
     [Fact]
-    public void Protected_assembly_part_content_compares_the_live_native_range_exactly()
+    public void Protected_assembly_part_content_keeps_zero_knot_support_and_refuses_a_moved_trim()
     {
         var stable = EquationCurve();
         var shifted = EquationCurve(curve: _ => NativeCurve(Controls, Cubic with { Start = 0.125 }, Knots));
 
         var baseline = ReadProtectedPart(stable);
         Assert.Equal(baseline, ReadProtectedPart(stable));
-        Assert.NotEqual(baseline, ReadProtectedPart(shifted));
+        var observed = ReadProtectedPart(shifted);
+        Assert.NotEqual(baseline, observed);
+        var difference = AgentDocuments.FirstContentDifference(baseline, observed, includeSketchName: true);
+        Assert.Contains(Sketch, difference, StringComparison.Ordinal);
+        Assert.Contains("native start", difference, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Protected_assembly_part_content_canonicalizes_full_support_and_keeps_knots_and_equations_exact()
+    {
+        // The wheel's reported native parameter bits in all four archived rebuild runs.
+        var first = BitConverter.Int64BitsToDouble(0x3FAD274E07856C96);
+        var last = BitConverter.Int64BitsToDouble(0x3FED41AD8A1990EC);
+        var span = BitConverter.Int64BitsToDouble(0x3FEB6F38A9A13A23);
+        var knots = new[] { first, first, first, first, last, last, last, last };
+        var zeroOrigin = Cubic with { End = span };
+        var absolute = Cubic with { Start = first, End = last };
+        var baseline = ReadProtectedPart(EquationCurve(curve: _ => NativeCurve(Controls, zeroOrigin, knots)));
+
+        string Observe(double[] vector, string equation = EquationText) =>
+            ReadProtectedPart(EquationCurve(curve: _ => NativeCurve(Controls, absolute, vector), equationX: equation));
+
+        Assert.Equal(baseline, Observe(knots));
+        var movedKnots = knots.Select(knot => knot == last ? Math.BitIncrement(knot) : knot).ToArray();
+        Assert.Contains("native knots differs",
+            AgentDocuments.FirstContentDifference(baseline, Observe(movedKnots), includeSketchName: true), StringComparison.Ordinal);
+        Assert.Contains("equation text differs",
+            AgentDocuments.FirstContentDifference(baseline, Observe(knots, EquationText + " + 1"), includeSketchName: true),
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Protected_assembly_part_content_uses_knot_bits_across_a_row_rounding_boundary()
+    {
+        const double first = 0.125;
+        const double last = 0.5000000000005;
+        var roundedAcross = Math.BitDecrement(last);
+        var knots = new[] { first, first, first, first, last, last, last, last };
+        var absolute = Cubic with { Start = first, End = last };
+        var nearAbsolute = absolute with { End = roundedAcross };
+        Assert.NotEqual(LivePartStructure.BSpline(absolute, Controls, knots, Sketch),
+            LivePartStructure.BSpline(nearAbsolute, Controls, knots, Sketch));
+
+        Assert.Equal(ReadProtectedPart(EquationCurve(curve: _ => NativeCurve(Controls, absolute, knots))),
+            ReadProtectedPart(EquationCurve(curve: _ => NativeCurve(Controls, nearAbsolute, knots))));
     }
 
     [Theory]

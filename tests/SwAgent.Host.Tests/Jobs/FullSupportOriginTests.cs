@@ -6,9 +6,7 @@ using Xunit;
 
 namespace SwAgent.Host.Tests.Jobs;
 
-/// <summary>The owned checkpoint copy's exact identity: only a reopened copy's zero-origin reading of an unchanged
-/// curve's full clamped knot support is rebased, and the copy must then equal the live part exactly, native length and
-/// sampled points included.</summary>
+/// <summary>Canonical full-support ranges and the reopened copy's additional native length and sample proof.</summary>
 public sealed class FullSupportOriginTests
 {
     private const string Sketch = "Tooth Space Sketch";
@@ -72,8 +70,9 @@ public sealed class FullSupportOriginTests
         double[]? knots = null, IReadOnlyList<double[]?>? ends = null, double[]? atStart = null, double[]? atEnd = null)
     {
         controls ??= HelicalControls;
-        return LivePartStructure.FullSupportOrigin(shape, controls, knots ?? HelicalKnots, ends ?? HelicalEnds,
+        var support = LivePartStructure.FullSupportOrigin(shape, controls, knots ?? HelicalKnots, ends ?? HelicalEnds,
             atStart ?? Head(controls), atEnd ?? Tail(controls));
+        return support is { } range ? (range.First, range.Last) : null;
     }
 
     // ---- The measured reading --------------------------------------------------------------------------------------
@@ -101,8 +100,7 @@ public sealed class FullSupportOriginTests
             Assert.NotEqual(live, LivePartStructure.BSpline(CopyShape, controls, HelicalKnots, Sketch));
             Assert.Equal(live, LivePartStructure.BSpline(CopyShape with { Start = range!.Value.First, End = range.Value.Last },
                 controls, HelicalKnots, Sketch));
-            // The live reading is already the absolute support and is never rewritten.
-            Assert.Null(Recognize(LiveShape, controls, ends: ends));
+            Assert.Equal((First, Last), Recognize(LiveShape, controls, ends: ends));
         }
     }
 
@@ -310,14 +308,14 @@ public sealed class FullSupportOriginTests
     [Fact]
     public void A_whole_copy_read_with_evidence_matches_the_live_part_exactly_with_equal_traces()
     {
-        Assert.False(Read(LiveCurve()).SameAs(Read(CopyCurve())));
+        Assert.True(Read(LiveCurve()).SameAs(Read(CopyCurve())));
 
         var live = new LivePartStructure.NativeCurveEvidence(copy: false);
         var copy = new LivePartStructure.NativeCurveEvidence(copy: true);
         var liveRead = Read(LiveCurve(), live);
         Assert.True(liveRead.SameAs(Read(LiveCurve())));
         Assert.True(liveRead.SameAs(Read(CopyCurve(), copy)));
-        Assert.True(Read(CopyCurve()).SameAs(copy.RawStructure!));
+        Assert.False(liveRead.SameAs(copy.RawStructure!));
         Assert.Equal(0, live.Rebased);
         // The spline row and the relation that embeds it read the same curve: one rebased curve.
         Assert.Equal(1, copy.Rebased);
@@ -325,12 +323,30 @@ public sealed class FullSupportOriginTests
     }
 
     [Fact]
-    public void The_live_reading_is_never_rebased_even_from_a_zero_origin()
+    public void A_copy_first_read_captures_raw_rows_and_counts_rebasing_without_collecting_the_trace()
+    {
+        var copy = new LivePartStructure.NativeCurveEvidence(copy: true, collectTrace: false);
+        var evaluations = new List<double>();
+        var observed = Read(CopyCurve(evaluate: parameter =>
+        {
+            evaluations.Add(parameter);
+            return Evaluate(HelicalKnots, HelicalControls, 5, parameter + First);
+        }, length: 0), copy);
+
+        // The segment and its relation each evaluate the two reported endpoints.
+        Assert.Equal([0, CopyEnd, 0, CopyEnd], evaluations);
+        Assert.True(observed.SameAs(Read(LiveCurve())));
+        Assert.False(observed.SameAs(copy.RawStructure!));
+        Assert.Equal(1, copy.Rebased);
+    }
+
+    [Fact]
+    public void The_live_zero_origin_reading_is_canonical_but_only_the_copy_can_count_rebasing()
     {
         var live = new LivePartStructure.NativeCurveEvidence(copy: false);
         var structure = Read(CopyCurve(), live);
         Assert.Equal(0, live.Rebased);
-        Assert.False(structure.SameAs(Read(LiveCurve())));
+        Assert.True(structure.SameAs(Read(LiveCurve())));
     }
 
     [Fact]
@@ -416,8 +432,9 @@ public sealed class FullSupportOriginTests
         Assert.Contains("could not be evaluated", error.Message, StringComparison.Ordinal);
         Assert.Contains("native length", Assert.Throws<IOException>(() =>
             Read(CopyCurve(length: 0), new(copy: true))).Message, StringComparison.Ordinal);
-        // Without evidence, the trace is never read: the stand-in's evaluator would refuse.
-        Assert.NotNull(Read(CopyCurve(evaluate: _ => [double.NaN, 0, 0])));
+        // Exact reads still evaluate the ends when no full trace was requested.
+        Assert.Contains("could not be evaluated", Assert.Throws<IOException>(() =>
+            Read(CopyCurve(evaluate: _ => [double.NaN, 0, 0]))).Message, StringComparison.Ordinal);
     }
 
     // ---- The comparison verdict ------------------------------------------------------------------------------------

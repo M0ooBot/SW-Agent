@@ -333,34 +333,32 @@ internal static partial class AgentDocuments
         var rebased = 0;
         try
         {
-            var actual = CleanupStageBudget.ReadContent(timing, requireBudget, "readReopenedContent", () => ReadCheckpointContent(copy, configuration, cancel, ownedArtifact));
-            if (actual != baseline)
+            var evidence = ownedArtifact ? new LivePartStructure.NativeCurveEvidence(copy: true, collectTrace: false) : null;
+            string? rawCopy = null;
+            var actual = CleanupStageBudget.ReadContent(timing, requireBudget, "readReopenedContent", () =>
+                ReadCheckpointContent(copy, configuration, ownedArtifact ? SplineRecord.Exact : SplineRecord.Refused,
+                    evidence, out rawCopy, cancel));
+            if (evidence is { Rebased: > 0 })
             {
-                string? detail = "content mismatch: " + FirstContentDifference(baseline, actual);
-                // A reopened copy may report an unchanged Equation Driven Curve's full clamped knot
-                // support from a zero origin. Only that reading is rebased.
-                if (ownedArtifact)
+                // Canonical content can match even when the reopened curve reports a different origin. Keep the native
+                // trace proof required for that case and check that the copy was stable across both reads.
+                try
                 {
-                    (string? Mismatch, int Rebased) identity;
-                    try
-                    {
-                        identity = FullSupportIdentity(live, copy, expected.Configuration!, configuration, baseline, actual,
-                            timing?.At("fullSupportIdentity"), requireBudget, cancel);
-                    }
-                    catch (IOException)
-                    {
-                        identity = ("the native curve evidence could not be read", 0);
-                    }
+                    var identity = FullSupportIdentity(live, copy, expected.Configuration!, configuration, baseline, rawCopy!,
+                        timing?.At("fullSupportIdentity"), requireBudget, cancel);
                     if (identity.Mismatch is null)
-                    {
                         rebased = identity.Rebased;
-                        detail = null;
-                    }
                     else
-                        detail += "; " + identity.Mismatch;
+                        mismatches.Add(identity.Mismatch);
                 }
-                if (detail is not null)
-                    mismatches.Add(detail);
+                catch (IOException)
+                {
+                    mismatches.Add("the native curve evidence could not be read");
+                }
+            }
+            else if (actual != baseline)
+            {
+                mismatches.Add("content mismatch: " + FirstContentDifference(baseline, actual));
             }
         }
         catch (IOException)
@@ -370,9 +368,8 @@ internal static partial class AgentDocuments
         return new([.. mismatches], mismatches.Count == 0 ? rebased : 0);
     }
 
-    /// <summary>The exact identity of a checkpoint's reopened copy whose raw Exact content differed. Both parts are read
-    /// again with each Equation Driven Curve's native trace; only the copy's zero-origin full-support readings are recorded
-    /// at the absolute knot support (<see cref="LivePartStructure.FullSupportOrigin"/>).</summary>
+    /// <summary>Checks a reopened copy with zero-origin full-support readings. Both parts are read again with each
+    /// curve's native trace, and the copy's first raw content binds the second read.</summary>
     internal static (string? Mismatch, int Rebased) FullSupportIdentity(ModelDoc2 live, ModelDoc2 copy,
         string liveConfiguration, string copyConfiguration, string baseline, string firstCopy, StageTiming? timing,
         CleanupStageGuard? requireBudget, CancellationToken cancel)

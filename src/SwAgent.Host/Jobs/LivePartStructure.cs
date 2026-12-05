@@ -16,7 +16,7 @@ internal enum SplineRecord
     /// <summary>Every spline is refused without calling a spline API.</summary>
     Refused,
 
-    /// <summary>The definition and the exact native B-spline, including its raw parameter values.</summary>
+    /// <summary>The definition and the exact native B-spline, with a canonical range when it spans its whole clamped knot support.</summary>
     Exact,
 }
 
@@ -159,12 +159,12 @@ internal sealed record LivePartStructure(string[] Features, string[] Sketches)
 
         void AddRows(GeometryRow[] rows)
         {
-            sketches.AddRange(rows.Select(row => row.Rebased ?? row.Raw).Order(StringComparer.Ordinal));
+            sketches.AddRange(rows.Select(row => row.Canonical ?? row.Raw).Order(StringComparer.Ordinal));
             rawSketches?.AddRange(rows.Select(row => row.Raw).Order(StringComparer.Ordinal));
         }
     }
 
-    private readonly record struct GeometryRow(string Raw, string? Rebased = null);
+    private readonly record struct GeometryRow(string Raw, string? Canonical = null);
 
     private static GeometryRow[] ReadRelations(Sketch sketch, bool is3D, string name, SplineRecord splines,
         NativeCurveEvidence? evidence, CancellationToken cancel)
@@ -207,15 +207,15 @@ internal sealed record LivePartStructure(string[] Features, string[] Sketches)
                         $"{EntityName(relation, index)} geometry outside the supported sketch."),
                 })];
                 return new(prefix + string.Join(";", rows.Select(row => row.Raw)),
-                    rows.Any(row => row.Rebased is not null)
-                        ? prefix + string.Join(";", rows.Select(row => row.Rebased ?? row.Raw))
+                    rows.Any(row => row.Canonical is not null)
+                        ? prefix + string.Join(";", rows.Select(row => row.Canonical ?? row.Raw))
                         : null);
 
                 GeometryRow PrefixSegment(SketchSegment segment)
                 {
                     var entityPrefix = "segment|" + Id(segment.GetID(), type, name) + "|";
                     var row = SegmentRow(segment, is3D, name, splines, evidence);
-                    return new(entityPrefix + row.Raw, row.Rebased is null ? null : entityPrefix + row.Rebased);
+                    return new(entityPrefix + row.Raw, row.Canonical is null ? null : entityPrefix + row.Canonical);
                 }
             }
             finally { ReleaseItems(entities); }
@@ -243,8 +243,11 @@ internal sealed record LivePartStructure(string[] Features, string[] Sketches)
         ? FormattableString.Invariant($"{pair[0]}|{pair[1]}")
         : throw new IOException($"An entity of a {RelationName(relation)} relation in sketch '{sketch}' has no stable local identifier.");
 
-    internal static string Segment(object? value, bool is3D, string sketch, SplineRecord splines,
-        NativeCurveEvidence? evidence = null) => SegmentRow(value, is3D, sketch, splines, evidence).Raw;
+    internal static string Segment(object? value, bool is3D, string sketch, SplineRecord splines)
+    {
+        var row = SegmentRow(value, is3D, sketch, splines, evidence: null);
+        return row.Canonical ?? row.Raw;
+    }
 
     private static GeometryRow SegmentRow(object? value, bool is3D, string sketch, SplineRecord splines,
         NativeCurveEvidence? evidence)
@@ -316,7 +319,7 @@ internal sealed record LivePartStructure(string[] Features, string[] Sketches)
             stage = "the native curve";
             curve = segment.GetCurve();
             var native = NativeCurve(curve, sketch, segment, evidence, coordinates);
-            return new(SplineRow(native.Raw), native.Rebased is null ? null : SplineRow(native.Rebased));
+            return new(SplineRow(native.Raw), native.Canonical is null ? null : SplineRow(native.Canonical));
 
             string SplineRow(string nativeCurve) => EquationSpline(construction,
                 new(x, y, z, start, end, angleRange, rotation, xOffset, yOffset, lockStart, lockEnd),
@@ -352,18 +355,16 @@ internal sealed record LivePartStructure(string[] Features, string[] Sketches)
             BSplineShape shape = new(curve.Identity(), start, end, closed, periodic, data.Dimension, data.Order, data.Periodic,
                 data.ControlPointsCount, data.KnotPointsCount);
             var raw = BSpline(shape, controls, knots, sketch);
-            if (evidence is null)
-                return new(raw);
-            var trace = Trace(curve, start, end, sketch);
-            // The live reading is never rewritten; only the reopened copy's zero-origin full-support reading is.
-            var support = evidence.Copy
-                ? FullSupportOrigin(shape, controls, knots, sketchEnds, trace.Samples[0], trace.Samples[^1])
-                : null;
-            string? rebased = support is { } range
+            var trace = evidence is { CollectTrace: true } ? Trace(curve, start, end, sketch) : null;
+            var atStart = trace?.Samples[0] ?? Evaluate(curve, start, sketch);
+            var atEnd = trace?.Samples[^1] ?? Evaluate(curve, end, sketch);
+            var support = FullSupportOrigin(shape, controls, knots, sketchEnds, atStart, atEnd);
+            string? canonical = support is { } range
                 ? BSpline(shape with { Start = range.First, End = range.Last }, controls, knots, sketch)
                 : null;
-            evidence.Record(sketch, rebased ?? raw, trace, rebased: rebased is not null);
-            return new(raw, rebased);
+            evidence?.Record(sketch, canonical ?? raw, trace,
+                rebased: support is { ZeroOrigin: true });
+            return new(raw, canonical);
         }
         finally { ComObjects.Release(data); }
     }
@@ -380,15 +381,18 @@ internal sealed record LivePartStructure(string[] Features, string[] Sketches)
         for (var index = 0; index < TraceSamples; index++)
         {
             var parameter = index == TraceSamples - 1 ? end : start + (end - start) * index / (TraceSamples - 1);
-            samples[index] = curve.Evaluate2(parameter, 0) is double[] { Length: >= 3 } point &&
-                double.IsFinite(point[0]) && double.IsFinite(point[1]) && double.IsFinite(point[2])
-                ? [point[0], point[1], point[2]]
-                : throw new IOException($"The native curve of an equation-driven spline in sketch '{sketch}' could not be evaluated.");
+            samples[index] = Evaluate(curve, parameter, sketch);
         }
         if (!double.IsFinite(length) || !(length > 0))
             throw new IOException($"The native length of an equation-driven spline in sketch '{sketch}' could not be read.");
         return new(length, samples);
     }
+
+    private static double[] Evaluate(Curve curve, double parameter, string sketch) =>
+        curve.Evaluate2(parameter, 0) is double[] { Length: >= 3 } point &&
+            double.IsFinite(point[0]) && double.IsFinite(point[1]) && double.IsFinite(point[2])
+            ? [point[0], point[1], point[2]]
+            : throw new IOException($"The native curve of an equation-driven spline in sketch '{sketch}' could not be evaluated.");
 
     /// <summary>A refused COM call or an unexpected late-bound result, as opposed to a lost SolidWorks or a programming
     /// error. A disconnect keeps propagating so the worker sees it; RPC_E_SERVERFAULT is still counted for the job.</summary>
@@ -461,11 +465,10 @@ internal sealed record LivePartStructure(string[] Features, string[] Sketches)
         }
     }
 
-    /// <summary>For the owned checkpoint's reopened copy only. SolidWorks can report the native parameter range of an
-    /// unchanged Equation Driven Curve that spans its whole clamped knot support as <c>[first knot, last knot]</c> in the
-    /// live part and as <c>[0, last knot - first knot]</c> in the reopened copy, with every control point and knot
-    /// unchanged. This returns <c>(first knot, last knot)</c> only for exactly that zero-origin reading of the full
-    /// support; otherwise null, and the raw range stays in the row.</summary>
+    internal readonly record struct FullSupportRange(double First, double Last, bool ZeroOrigin);
+
+    /// <summary>Uses the actual knot values for an Equation Driven Curve spanning its whole clamped knot support.
+    /// SolidWorks reports that range in either absolute or zero-origin form. Other ranges stay raw.</summary>
     /// <remarks>
     /// Every condition must hold. Values are compared at the row's declared precision (<see cref="Number"/>) unless
     /// stated otherwise:
@@ -474,19 +477,18 @@ internal sealed record LivePartStructure(string[] Features, string[] Sketches)
     /// <item>finite, nondecreasing knots whose first and last <c>order</c> knots are bitwise equal and whose next knot in
     /// from each end differs (an exact clamped multiplicity);</item>
     /// <item>a first knot that is not zero, so the absolute and the zero-origin forms differ;</item>
-    /// <item>a start of zero and an end of <c>last knot - first knot</c>;</item>
+    /// <item>a range of <c>[first knot, last knot]</c> or <c>[0, last knot - first knot]</c>;</item>
     /// <item>exactly two sketch end points, in order, on the first and last control points;</item>
     /// <item>the curve evaluated at its own reported start and end on the same first and last control points, so both
     /// ends of the reported range are the ends of the full clamped curve.</item>
     /// </list>
-    /// A partial trim, a shifted or reversed range of the same span, an absolute range or any other origin stays raw and
-    /// is refused by the row comparison. The rebased row still carries the curve type, closure, counts and the hash of
-    /// every control point and knot, beside the equation definition and the end points: all must equal the live row
-    /// exactly. Its native length and sampled points must also equal the live part's (<see cref="NativeCurveEvidence"/>).
+    /// A partial trim, a shifted or reversed range of the same span, or any other origin stays raw. The canonical row
+    /// preserves the curve type, closure, counts, exact hashes of the control points and knots, equation definition and
+    /// sketch end points. For a reopened copy requiring rebasing, native length and sampled points must also match.
     /// The sketch end points are compared with model-space control points directly, so a sketch whose plane does not
     /// coincide with model space stays raw.
     /// </remarks>
-    internal static (double First, double Last)? FullSupportOrigin(BSplineShape shape, object? controls, object? knots,
+    internal static FullSupportRange? FullSupportOrigin(BSplineShape shape, object? controls, object? knots,
         IReadOnlyList<double[]?> sketchEnds, double[]? atStart, double[]? atEnd)
     {
         if (shape.Closed || shape.Periodic || shape.PeriodicData != 0 || shape.Dimension != 3 || shape.Order < 2 ||
@@ -511,13 +513,19 @@ internal sealed record LivePartStructure(string[] Features, string[] Sketches)
         }
         if (vector[shape.Order] == first || vector[^(shape.Order + 1)] == last)
             return null;
-        if (!Same(shape.Start, 0) || !Same(shape.End, last - first))
+        var absolute = AtKnot(shape.Start, first) && AtKnot(shape.End, last);
+        var zeroOrigin = !absolute && Same(shape.Start, 0) && Same(shape.End, last - first);
+        if (!absolute && !zeroOrigin)
             return null;
         if (sketchEnds is not [var from, var to] ||
             !On(from, points.AsSpan(0, 3)) || !On(to, points.AsSpan(points.Length - 3, 3)) ||
             !On(atStart, points.AsSpan(0, 3)) || !On(atEnd, points.AsSpan(points.Length - 3, 3)))
             return null;
-        return (first, last);
+        return new(first, last, zeroOrigin);
+
+        // Absolute end parameters can land one ULP across a row rounding boundary.
+        static bool AtKnot(double parameter, double knot) =>
+            Same(parameter, knot) || parameter == Math.BitDecrement(knot) || parameter == Math.BitIncrement(knot);
 
         static bool On(double[]? point, ReadOnlySpan<double> control) =>
             point is { Length: 3 } && double.IsFinite(point[0]) && double.IsFinite(point[1]) && double.IsFinite(point[2]) &&
@@ -555,31 +563,34 @@ internal sealed record LivePartStructure(string[] Features, string[] Sketches)
     /// <summary>What the owned checkpoint's reopened copy comparison reads beside the exact rows: the native trace of each
     /// Equation Driven Curve, keyed by sketch and native row, and for the copy the curves whose zero-origin full-support
     /// reading <see cref="FullSupportOrigin"/> recorded at the absolute support.</summary>
-    internal sealed class NativeCurveEvidence(bool copy)
+    internal sealed class NativeCurveEvidence(bool copy, bool collectTrace = true)
     {
         private readonly Dictionary<string, NativeTrace> _traces = new(StringComparer.Ordinal);
         private readonly HashSet<string> _rebased = new(StringComparer.Ordinal);
         private bool _unstable;
 
-        /// <summary>True for the reopened copy, whose zero-origin full-support readings are rebased. The live part's
-        /// readings never are.</summary>
+        /// <summary>Only the reopened copy tracks its raw content and rebasing count.</summary>
         internal bool Copy { get; } = copy;
+
+        internal bool CollectTrace { get; } = collectTrace;
 
         internal LivePartStructure? RawStructure { get; set; }
 
         /// <summary>The number of distinct curves whose copy reading was rebased.</summary>
         internal int Rebased => _rebased.Count;
 
-        internal void Record(string sketch, string row, NativeTrace trace, bool rebased)
+        internal void Record(string sketch, string row, NativeTrace? trace, bool rebased)
         {
             var key = sketch + "\n" + row;
-            // A curve is read again for each relation that refers to it; every reading must trace the same curve.
+            if (Copy && rebased)
+                _rebased.Add(key);
+            if (trace is null)
+                return;
+            // Relations can refer to the same curve. Every reading must trace the same curve.
             if (_traces.TryGetValue(key, out var earlier))
                 _unstable |= TraceDifference(earlier, trace) is not null;
             else
                 _traces.Add(key, trace);
-            if (rebased)
-                _rebased.Add(key);
         }
 
         /// <summary>Null when both reads hold the same curves with the same native length and points; otherwise the
