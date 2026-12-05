@@ -543,3 +543,40 @@ The operator receipts are in
 and `run-9fc1b612` under the same operator root. Both
 `teardown-processes.json` receipts have SHA-256
 `3d63aabd3c4a5a24511bb5f1f5f72a1e1ef6117cea25bbb4ef8b6e7b3a25a0b5`.
+
+## F3 corrected release before close on SOLIDWORKS 2024 SP5
+
+The corrected `cleanup_release_input` control passed on 32.5.0 and
+`418dde6`. The run is under `C:\SwAgentBuild\u38c37cd93`, with
+operator status in `spec10-keeper-operator-418dde6-0d028000\run-8c37cd93`
+under the same build root. The earlier `a47c13a` receipt identified
+only the generic close stage. This run recorded the exact
+`beforeClose.closeArtifact` boundary.
+
+The actual WPF **Release input** control interrupted approved
+cleanup `c_01M9357SABYJJ0YT91KR0CFMMD` at close guard sequence 8.
+The terminal result was `partial` and reported `not-closed` with
+“SolidWorks input was released. Remaining artifacts were kept.”
+The retained recovery checkpoint SHA-256 matched the worker
+readback and both post-edit observations
+(`6E138C7490B13A24672273CB218BE19667C3F58DA816849B968EE9ADC5893853`).
+
+The user-equivalent edit after Release changed the same dirty,
+untitled Part1's `No. of Teeth` equation and native pattern from
+35 to 20. The exact live reference stayed the same as its stamp
+advanced from 168 to 192. The retry
+`c_01M935D04JW2W5F03ZSCETRKV0` refused changed content at
+preflight before approval or act dispatch. Its receipt told the
+operator the part “was left open for you to save or close.” The
+same healthy 20-tooth part and pinned checkpoint were verified
+after the refusal. Both direct receipts matched their owner replays
+and terminal ledgers. The driver and keeper exited 0 with an empty
+CAD slot and the input desktop on `Default`.
+
+| Record | SHA-256 |
+| --- | --- |
+| `owned-stop-verdict.json` | `f8e84d747bf9b319818a9c05a02ee36290bfa5e9d2aa3cdc79bbf16d689ffdb8` |
+| `operator-status.json` | `1eab2b5ff4fbbad0fb90ab7b06fd9213b2ac5e12293335ec139e0c9b48dd7b59` |
+| `teardown-processes.json` | `3d63aabd3c4a5a24511bb5f1f5f72a1e1ef6117cea25bbb4ef8b6e7b3a25a0b5` |
+| Interrupted change ledger in the private data root | `4b43aff9ebf1a577c0f491193961e42697a2bb62db12ab0aba35bb245c9e6887` |
+| Refused retry ledger in the private data root | `4762558f387eb27cf737b80e9a33d5df3b24058cf5a98af0ab301472eeb940a9` |
