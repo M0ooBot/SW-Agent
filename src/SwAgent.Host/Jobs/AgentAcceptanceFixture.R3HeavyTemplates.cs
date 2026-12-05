@@ -140,6 +140,7 @@ internal static partial class AgentAcceptanceFixture
             initial.Any(item => item is not { Path.Length: 0, Visible: true, Dirty: true, Type: 1, Configuration: { Length: > 0 } }))
             throw new IOException("The private CAD inventory must contain only the four exact owned untitled gear sources.");
 
+        RequireInventory(initial, "before binding ownership");
         var originalByReference = initial.ToDictionary(document => document.DocumentRef, StringComparer.Ordinal);
         var originOwner = sources.Select(source => AgentDocuments.R3FixtureSource(
             new AgentDocumentArtifact(source.ArtifactRef, source.ChangeId, originalByReference[source.DocumentRef])).Owner)
@@ -151,7 +152,6 @@ internal static partial class AgentAcceptanceFixture
         using var pinned = OutputDirectory.Pin(parent, FileObjectIdentity.ReadDirectory(parent));
         using var output = pinned.CreateChild("r3-heavy-templates");
         using var ui = new UiDocumentScope();
-        using var reads = new AssemblyReads();
         var templates = new List<R3Template>();
         var originals = initial.ToHashSet();
         for (var index = 0; index < sources.Length; index++)
@@ -159,7 +159,7 @@ internal static partial class AgentAcceptanceFixture
             var source = sources[index];
             var design = R3HeavyDesigns[index];
             RequireHold();
-            RequireInventory(originals);
+            RequireInventory(originals, $"before preparing {source.Label}");
             using var live = AgentDocuments.Resolve(app, source.DocumentRef);
             var expected = live.State;
             if (!originals.Contains(expected) || live.Model is not PartDoc part || AgentDocuments.BodyCount(part) != 1)
@@ -170,37 +170,14 @@ internal static partial class AgentAcceptanceFixture
             using var geometry = LiveStepGeometry.Capture(part);
             var configuration = expected.Configuration!;
             var hash = AgentDocuments.ContentHash(sourceEvidence.Content);
-            var nativeSource = ui.Identify(live.Model);
-            var activationError = 0;
-            _ = reads.Keep(app.ActivateDoc3(expected.Title, false,
-                (int)swRebuildOnActivation_e.swDontRebuildActiveDoc, ref activationError));
-            if (activationError != 0 || ui.Active(app) != nativeSource)
-                throw new IOException("The exact fixture source could not be activated without rebuilding.");
-            RequireInventory(originals);
             var leaf = source.Label + ".prtdot";
             var target = Path.Combine(output.Path, leaf);
-            if (output.Find(leaf) is not null || output.Find("~$" + leaf) is not null)
-                throw new IOException("The private part-template target or lock path already exists.");
-            live.Model.ClearSelection2(true);
-            var errors = 0;
-            var warnings = 0;
-            var extension = reads.Keep(live.Model.Extension);
-            const int options = (int)(swSaveAsOptions_e.swSaveAsOptions_Silent | swSaveAsOptions_e.swSaveAsOptions_Copy);
-            RequireHold();
-            witness.SaveCopy(target, () =>
-            {
-                RequireHold();
-                if (!extension.SaveAs3(target, (int)swSaveAsVersion_e.swSaveAsCurrentVersion, options,
-                    null, null, ref errors, ref warnings) || errors != 0 || warnings != 0)
-                    throw new IOException($"The disposable {source.Label} native template copy failed ({errors}/{warnings}).");
-            });
-            output.RequireCurrent();
+            var file = WriteTemplate(live.Model, expected, witness.SaveCopy, geometry, sourceEvidence.Content, source.Label, leaf, target);
             using var template = output.OpenForBackup(leaf);
-            var file = FileFingerprint.Read(target);
             if (template.State.Identity != file.Identity || template.State.Sha256 != file.Sha256 || file.Length <= 0 ||
                 AgentDocuments.ReadCheckpointContent(live.Model, configuration, cancel, ownedArtifact: true) != sourceEvidence.Content)
                 throw new IOException("The native template copy or its unchanged source could not be pinned.");
-            RequireInventory(originals);
+            RequireInventory(originals, $"after converting {source.Label}");
 
             // Verify the backup using the same documented native template allocation the grouped origin will use.
             RequireHold();
@@ -213,7 +190,7 @@ internal static partial class AgentAcceptanceFixture
                 if (actual is not { Path.Length: 0, Visible: true, Type: 1 } || actual.Configuration != configuration ||
                     originals.Any(item => item.DocumentRef == actual.DocumentRef))
                     throw new IOException("The template verification did not allocate a distinct visible untitled part.");
-                RequireInventory(originals.Append(actual));
+                RequireInventory(originals.Append(actual), $"after instantiating {source.Label}");
                 var comparison = AgentDocuments.CompareCheckpointCopy(live.Model, model, expected, 1, geometry,
                     sourceEvidence.Content, ownedArtifact: true, cancel);
                 if (comparison.Mismatches.Length != 0)
@@ -255,7 +232,7 @@ internal static partial class AgentAcceptanceFixture
             }, JsonSerializerOptions.Web), flushToDisk: true, overwrite: false);
             for (var index = 0; index < sources.Length; index++)
             {
-                RequireInventory(originals);
+                RequireInventory(originals, $"before retiring {sources[index].Label}");
                 var source = sources[index];
                 var expected = originalByReference[source.DocumentRef];
                 if (AgentDocuments.R3FixtureSource(new(source.ArtifactRef, source.ChangeId, expected)).Owner != originOwner[0])
@@ -281,25 +258,135 @@ internal static partial class AgentAcceptanceFixture
                 backup.Dispose();
         }
 
+        FileFingerprint WriteTemplate(ModelDoc2 source, AgentDocumentState expected, Action<string, Action> saveSourceCopy,
+            LiveStepGeometry geometry, string content, string label, string templateLeaf, string target)
+        {
+            // SolidWorks 2024 SP5 changes the source title when SaveAs3 targets .prtdot, even with Copy.
+            // Convert a separately opened, verified .sldprt instead of allowing that transition on the source.
+            var copyLeaf = label + "-conversion.sldprt";
+            var copyPath = Path.Combine(output.Path, copyLeaf);
+            Activate(source, expected);
+            RequireInventory(originals, $"before saving the {label} conversion copy");
+            RequireVacant(copyLeaf);
+            RequireVacant(templateLeaf);
+            saveSourceCopy(copyPath, () => SaveNative(source, copyPath,
+                swSaveAsOptions_e.swSaveAsOptions_Silent | swSaveAsOptions_e.swSaveAsOptions_Copy));
+            RequireInventory(originals, $"after saving the {label} conversion copy");
+            var copyFile = FileFingerprint.Read(copyPath);
+            FileFingerprint templateFile;
+            using (var copyPin = output.PinAgainstReplacement(copyLeaf, out var copyIdentity))
+            {
+                if (copyIdentity != copyFile.Identity || copyFile.Length <= 0)
+                    throw new IOException($"The private {label} conversion copy could not be pinned.");
+                RequireHold();
+                var errors = 0;
+                var warnings = 0;
+                var opened = app.OpenDoc6(copyPath, (int)swDocumentTypes_e.swDocPART,
+                    (int)swOpenDocOptions_e.swOpenDocOptions_Silent, expected.Configuration!, ref errors, ref warnings);
+                try
+                {
+                    if (opened is not ModelDoc2 copy || copy is not PartDoc || errors != 0 || warnings != 0)
+                        throw new IOException($"SolidWorks could not open the private {label} conversion copy ({errors}/{warnings}).");
+                    var state = AgentDocuments.Observe(app, copy);
+                    if (state is not { Type: 1, Visible: true } || state.Configuration != expected.Configuration ||
+                        !PathIdentity.Comparer.Equals(state.Path, copyPath) ||
+                        originals.Any(item => item.DocumentRef == state.DocumentRef))
+                        throw new IOException($"The {label} conversion did not open a distinct private native part.");
+                    RequireInventory(originals.Append(state), $"after opening the {label} conversion copy");
+                    var comparison = AgentDocuments.CompareCheckpointCopy(source, copy, expected, 1, geometry, content,
+                        ownedArtifact: true, cancel);
+                    if (comparison.Mismatches.Length != 0)
+                        throw new IOException(AgentDocuments.CopyMismatchMessage(comparison.Mismatches));
+                    Activate(copy, state);
+                    RequireInventory(originals.Append(state), $"before converting the {label} native template");
+                    if (FileFingerprint.Read(copyPath) != copyFile)
+                        throw new IOException($"The private {label} conversion copy changed before conversion.");
+                    RequireVacant(templateLeaf);
+                    SaveNative(copy, target, swSaveAsOptions_e.swSaveAsOptions_Silent);
+                    output.RequireCurrent();
+                    templateFile = FileFingerprint.Read(target);
+                    if (templateFile.Length <= 0 || templateFile.Identity == copyIdentity)
+                        throw new IOException($"The private {label} template was not saved as a distinct nonempty file.");
+                    var converted = AgentDocuments.Observe(app, copy);
+                    if (converted.DocumentRef != state.DocumentRef || converted.Type != state.Type ||
+                        converted.Configuration != state.Configuration || converted.Visible != state.Visible ||
+                        (!PathIdentity.Comparer.Equals(converted.Path, target) &&
+                            !PathIdentity.Comparer.Equals(converted.Path, copyPath)))
+                        throw new IOException($"SolidWorks did not preserve the private {label} conversion document identity. " +
+                            $"Before conversion: {state}. After conversion: {converted}.");
+                    CloseVerified(copy, converted, originals.Append(converted), originals);
+                }
+                finally { ComObjects.Release(opened); }
+            }
+            if (FileFingerprint.Read(copyPath) != copyFile || output.Find("~$" + copyLeaf) is not null)
+                throw new IOException($"The private {label} conversion input changed while producing the template.");
+            output.DeleteChildFile(copyLeaf, copyFile.Identity);
+            return templateFile;
+        }
+
+        void Activate(ModelDoc2 model, AgentDocumentState expected)
+        {
+            RequireHold();
+            var identity = ui.Identify(model);
+            var error = 0;
+            var activated = app.ActivateDoc3(expected.Title, false,
+                (int)swRebuildOnActivation_e.swDontRebuildActiveDoc, ref error);
+            try
+            {
+                if (error != 0 || ui.Active(app) != identity)
+                    throw new IOException($"The exact fixture document '{expected.Title}' could not be activated without rebuilding.");
+            }
+            finally { ComObjects.Release(activated); }
+        }
+
+        void SaveNative(ModelDoc2 model, string target, swSaveAsOptions_e options)
+        {
+            RequireHold();
+            model.ClearSelection2(true);
+            var errors = 0;
+            var warnings = 0;
+            var extension = model.Extension;
+            try
+            {
+                RequireHold();
+                if (!extension.SaveAs3(target, (int)swSaveAsVersion_e.swSaveAsCurrentVersion, (int)options,
+                    null, null, ref errors, ref warnings) || errors != 0 || warnings != 0)
+                    throw new IOException($"The private native save to '{target}' failed ({errors}/{warnings}).");
+            }
+            finally { ComObjects.Release(extension); }
+        }
+
+        void RequireVacant(string leaf)
+        {
+            if (output.Find(leaf) is not null || output.Find("~$" + leaf) is not null)
+                throw new IOException($"The private target or lock path for '{leaf}' already exists.");
+        }
+
         void CloseVerified(ModelDoc2 model, AgentDocumentState exact, IEnumerable<AgentDocumentState> before,
             IEnumerable<AgentDocumentState> after)
         {
             RequireHold();
-            RequireInventory(before);
+            RequireInventory(before, $"before closing '{exact.Title}'");
             AgentDocuments.RequireNoIncomingReferences(app, model, ui, [], cancel);
             AgentDocuments.RequireUniqueCloseAlias(AgentDocuments.Inventory(app), exact);
             if (AgentDocuments.Observe(app, model) != exact)
                 throw new IOException("The exact disposable document changed immediately before retirement.");
             RequireHold();
             app.QuitDoc(exact.Title);
-            RequireInventory(after);
+            RequireInventory(after, $"after closing '{exact.Title}'");
         }
 
-        void RequireInventory(IEnumerable<AgentDocumentState> expected)
+        void RequireInventory(IEnumerable<AgentDocumentState> expected, string stage)
         {
             var actual = AgentDocuments.Inventory(app);
-            if (actual.Length != app.GetDocumentCount() || !actual.ToHashSet().SetEquals(expected))
-                throw new IOException("The exact isolated R3 template source inventory changed.");
+            var count = app.GetDocumentCount();
+            var wanted = expected.ToHashSet();
+            var observed = actual.ToHashSet();
+            if (actual.Length != count || actual.Length != wanted.Count || !observed.SetEquals(wanted))
+                throw new IOException($"The exact isolated R3 template source inventory changed {stage}. " +
+                    $"Native count: {count}; observed count: {actual.Length}; expected count: {wanted.Count}. " +
+                    $"Expected states absent: {string.Join("; ", wanted.Except(observed))}. " +
+                    $"Unexpected states observed: {string.Join("; ", observed.Except(wanted))}.");
         }
 
         void RequireHold()
