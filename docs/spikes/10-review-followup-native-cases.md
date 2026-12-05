@@ -869,3 +869,26 @@ retired its processes and verified an empty CAD slot and input on
 | `save-proofs/save-set-worker-geometry-after.json` | `35dbabbfb1a83d5f63cee38e5bc4878acee45ab3dae90d400599109d46ef1a48` |
 | `save-proofs/save-set-worker-loss-readback.json` | `be516b9cd4eeec89c547a93aded8c865b405fa6e3078170ed51b61df0affe643` |
 | `isolation.json` | `38d8a7ffa60cda01b8d557a45f96ab9896c760edf67c8084d3057b16736b3225` |
+
+## Final-build F3 standalone symmetric body on SOLIDWORKS 2026 SP0
+
+The ordinary `set_symmetric_body` cohort `e3saveset7e81865b4f8140`
+passed on sealed Debug build `4a1d9ea13f6ae33fa5102624a5a955e522981f3d`.
+The archive is under `C:\SwAgentBuild\spec10-final-native-4a1d9ea`.
+Approved change `c_01M94A0PA56BBQXZ0W5XZCXNC4` saved and verified
+`Symmetric-25.sldprt` with its exact live remap.
+
+The native coincidence classification was `OtherTransform`.
+The captured transform had a nonidentity rotation, nonzero
+translation and unit scale. The reopened native verification
+completed both directed differences and the intersection. The
+owner readback agreed with the direct receipt and terminal ledger.
+The launcher exited 0 with all owned processes retired, an empty
+CAD slot and input on `Default`.
+
+| Record relative to the run archive | SHA-256 |
+| --- | --- |
+| `save-proofs/symmetric-body-proof.json` | `fdb05c8f73a21d59fabac659d5e2adc4ff704d2e594d7a608bff90a6da7a67a3` |
+| `save-proofs/save-set-owner-receipt.json` | `54968c582462a75fb8a10bb8b4c6b4252e6e9986eae8e77183f8c32255c0cc05` |
+| `save-proofs/save-set-terminal-ledger.json` | `70a251cac07bbe713ccbb056d42b3ddfed0904798a7c1329108ae47b97b95681` |
+| `isolation.json` | `afcf292a0cf8819dad33c86d75fefef344fcf34bba2cf19eb19a3b2f03546739` |
