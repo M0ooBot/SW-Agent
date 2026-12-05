@@ -16,7 +16,7 @@ using SwAgent.Win32.Files;
 namespace SwAgent.Host.Jobs;
 
 internal sealed partial class AgentWriteAct(AgentWriteActRequest request, AttachedInstance instance, DataRoot data,
-    CallerContext caller, HiddenDoc<ModelDoc2> hidden, WorkerJournal journal, FrameInputHold hold,
+    CallerContext caller, HiddenDoc<ModelDoc2> hidden, WorkerJournal journal, IWriteInputHold hold,
     Action<ChangeBoundary> boundary, Func<IKitRuntime, ModelDoc2?, ScriptParams, JsonNode?> execute,
     Action<JobFinding> report, CancellationToken cancel, Action<string>? checkpointPhase = null,
     CleanupTimingJournal? captureJournal = null, OwnedStageGuard? ownedStages = null)
@@ -456,7 +456,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
     }
 #endif
 
-    private JsonNode? ExecuteInMemoryEdit(Runtime runtime, ModelDoc2 model, ScriptParams parameters,
+    internal JsonNode? ExecuteInMemoryEdit(Runtime runtime, ModelDoc2 model, ScriptParams parameters,
         UiDocumentScope ui, UiDocument target, bool requireCreatedPart = false)
     {
         const int inputDimensionToggle = (int)swUserPreferenceToggle_e.swInputDimValOnCreate;

@@ -66,11 +66,13 @@ internal static class AgentFirstSaveSet
             if (approved is not null && state.DocumentRef != approved.Document.DocumentRef)
                 throw AgentWritePreflight.Block(route,
                     $"Save-set member {approved.Document.DocumentRef} ('{approved.Document.Title}') no longer resolves to its exact live document.");
-            if (state is not { Visible: true, Path.Length: 0, Configuration.Length: > 0 } ||
+            if (state is not { Visible: true, Path.Length: 0, Configuration: { Length: > 0 } configuration } ||
                 live.Model.IsOpenedReadOnly() || request.ActiveConfiguration is { } expected && state.Configuration != expected)
                 throw AgentWritePreflight.Block(route, $"'{target}' must be a visible, writable, untitled document in the approved configuration.");
             var owned = AgentDocuments.RequireFirstSaveOwner(app, state.DocumentRef, request.OwnerSessionId);
             AgentDocuments.RequireUniqueCloseAlias(liveInventory, state);
+            if (approved is not null)
+                state = RecheckState(state, approved.Document);
 
             AgentFirstSaveSetPartEvidence? partEvidence = null;
             if (live.Model is PartDoc part && ClosedStepPlan.IsPartLeaf(name))
@@ -83,7 +85,7 @@ internal static class AgentFirstSaveSet
                         using var inspected = member?.Measure("inspectPart");
                         AgentDocuments.RequireCheckpointPart(live.Model, state);
                         var baseline = member.Time("readContent",
-                            () => AgentDocuments.ReadCheckpointContent(live.Model, state.Configuration, cancel, ownedArtifact: true));
+                            () => AgentDocuments.ReadCheckpointContent(live.Model, configuration, cancel, ownedArtifact: true));
                         var count = member.Time("bodyCount", () => AgentDocuments.BodyCount(part));
                         using var geometry = count == 0 ? null : member.Time("captureGeometry", () => LiveStepGeometry.Capture(part));
                         partEvidence = new(AgentDocuments.ContentHash(baseline), count);
@@ -98,7 +100,6 @@ internal static class AgentFirstSaveSet
                 {
                     // Compare the actual stamp and dirty flag in the pre-pass alongside the Exact content.
                     partEvidence = approved.PartEvidence;
-                    state = state with { Dirty = approved.Document.Dirty, Stamp = approved.Document.Stamp };
                     if (state != approved.Document)
                         throw AgentWritePreflight.Block(route,
                             $"Save-set member {state.DocumentRef} ('{approved.Document.Title}') changed identity or configuration.");
@@ -192,6 +193,9 @@ internal static class AgentFirstSaveSet
             throw AgentWritePreflight.Block(AgentWritePlan.FirstSaveSet,
                 "The file and directory coverage changed before the output tree could be hashed.");
     }
+
+    internal static AgentDocumentState RecheckState(AgentDocumentState observed, AgentDocumentState approved) =>
+        observed.Type == 1 ? observed with { Dirty = approved.Dirty, Stamp = approved.Stamp } : observed;
 
     internal static void RequireDestinationClosed(string path, AttachedInstance instance,
         AgentDocumentState? inspectedAssembly, CancellationToken cancel)

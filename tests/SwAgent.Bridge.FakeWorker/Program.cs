@@ -938,6 +938,9 @@ internal static class Program
                             : null,
                     };
                 }
+                if (_agentWriteMode == "owned-budget" && agentAct.Plan.Route == AgentWritePlan.FirstSaveSet &&
+                    agentAct.Plan.Request.Params["simulatePrepassRefusal"]?.GetValue<bool>() == true)
+                    return RefuseBudgetSaveSet(run, agentAct, cancel);
                 var agentBoundary = new WriteBoundaryIdentity(run.JobId, agentAct.ChangeId, agentAct.OwnerSessionId,
                     agentAct.Plan.Request.Instance, Guid.ParseExact(agentAct.Nonce, "N"), agentAct.PlanHash);
                 var agentTransition = new WriteBoundaryRequest(agentBoundary, _workerGeneration!, Guid.NewGuid(),
@@ -972,6 +975,8 @@ internal static class Program
                         GuardStage(run, receipt, target, "save", ++sequence, cancel);
                         receipt.Record(target + ".saveAs", 1);
                     }
+                    if (agentAct.Plan.Request.Params["simulatePrivateContent"]?.GetValue<bool>() == true)
+                        return CompleteBudgetSaveSet(run, agentAct);
                     return Value(run, new { stage = "verified", changeId = agentAct.ChangeId, planHash = agentAct.PlanHash,
                         route = agentAct.Plan.Route, recoveryGuarantee = agentAct.Plan.RecoveryGuarantee });
                 }
@@ -1289,6 +1294,59 @@ internal static class Program
         Environment.Exit(9);
     }
 
+    private static ResultMessage RefuseBudgetSaveSet(RunMessage run, AgentWriteActRequest act, CancellationToken cancel)
+    {
+        var scope = AgentFirstSaveSetScope.Read(act.Plan, requirePartEvidence: true);
+        using var journal = BudgetJournal(run);
+        GuardStage(run, journal, null, "setup", 1, cancel);
+        GuardStage(run, journal, null, "prepass", 2, cancel);
+        var member = scope.Targets[1];
+        var difference = $"Save-set member {member.Document.DocumentRef} ('{member.Document.Title}'): equation text differs.";
+        var root = Directory.CreateDirectory(Path.Combine(_agentBackups!, act.ChangeId)).FullName;
+        var files = scope.Targets.Select(target => new
+        {
+            destination = target.Destination, previousDocumentRef = target.Document.DocumentRef, status = "not-saved",
+        });
+        AtomicFile.Write(Path.Combine(root, "agent-first-save-set.json"), JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            changeId = act.ChangeId, planHash = act.PlanHash, files, difference,
+            stoppedAt = new { stage = "prepass", documentRef = member.Document.DocumentRef }, stopReason = "set-refused",
+        }));
+        return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.SetRefused, difference), JobTiming.Zero);
+    }
+
+    private static ResultMessage CompleteBudgetSaveSet(RunMessage run, AgentWriteActRequest act)
+    {
+        var scope = AgentFirstSaveSetScope.Read(act.Plan, requirePartEvidence: true);
+        var root = Directory.CreateDirectory(Path.Combine(_agentBackups!, act.ChangeId)).FullName;
+        var hash = new string('b', 64);
+        var files = new JsonArray([.. scope.Targets.Select((target, index) =>
+        {
+            var member = Path.Combine(root, (index + 1).ToString(CultureInfo.InvariantCulture));
+            return new JsonObject
+            {
+                ["destination"] = target.Destination,
+                ["previousDocumentRef"] = target.Document.DocumentRef,
+                ["status"] = "saved",
+                ["verified"] = true,
+                ["document"] = JsonSerializer.SerializeToNode(target.Document with
+                    { Path = target.Destination, Dirty = false }, JsonSerializerOptions.Web),
+                ["nativeSha256"] = hash,
+                ["nativeFile"] = JsonSerializer.SerializeToNode(new WriteFileState(new(1, 2, 3), 10, hash), JsonSerializerOptions.Web),
+                ["checkpointCopy"] = Path.Combine(member, "checkpoint", "copy.sldprt"),
+                ["savedVerificationCopy"] = Path.Combine(member, "reopened.sldprt"),
+            };
+        })]);
+        AtomicFile.Write(Path.Combine(root, "agent-first-save-set.json"), JsonSerializer.SerializeToUtf8Bytes(
+            new { changeId = act.ChangeId, planHash = act.PlanHash, files }));
+        return Value(run, new
+        {
+            stage = "verified", changeId = act.ChangeId, planHash = act.PlanHash, route = act.Plan.Route,
+            recoveryGuarantee = act.Plan.RecoveryGuarantee, files,
+            verification = new { bystandersPreserved = true, savedPathsAndLiveRemapsVerified = true },
+        });
+    }
+
     private static ResultMessage FakeBudgetSavePreflight(RunMessage run, AgentWriteRequest request, CancellationToken cancel)
     {
         using var receipt = BudgetJournal(run);
@@ -1318,7 +1376,24 @@ internal static class Program
             milliseconds += capture.Milliseconds;
         }
 
-        var scope = new AgentFirstSaveSetScope(folder, new(1, 2, 3), [], [.. targets], milliseconds);
+        if (request.Params["simulatePrivateContent"]?.GetValue<bool>() == true)
+        {
+            var changeId = run.Payload.GetProperty(AgentFirstSaveSetScope.PreflightChangeField).GetString()!;
+            var directory = Directory.CreateDirectory(AgentFirstSaveSetScope.PreflightDirectory(
+                Path.GetDirectoryName(_agentBackups!)!, changeId)).FullName;
+            File.WriteAllText(Path.Combine(directory, AgentFirstSaveSetScope.PreflightContentName),
+                JsonSerializer.Serialize(targets.ToDictionary(target => target.Document.DocumentRef, _ => "private Exact content",
+                    StringComparer.Ordinal)));
+        }
+
+        WriteOutputEntry[] output = [];
+        if (request.Params["simulatePrepassRefusal"]?.GetValue<bool>() == true)
+        {
+            output = [.. targets.Where(target => File.Exists(target.Destination)).Select((target, item) =>
+                new WriteOutputEntry(Path.GetFileName(target.Destination), new(1, 2, (ulong)item + 10), false,
+                    new FileInfo(target.Destination).Length, File.GetLastWriteTimeUtc(target.Destination), new string('a', 64)))];
+        }
+        var scope = new AgentFirstSaveSetScope(folder, new(1, 2, 3), output, [.. targets], milliseconds);
         var plan = new AgentWritePlan(request, AgentWritePlan.FirstSaveSet, _revision, true,
             "manual-checked-copy", null, null, null, new JsonObject { ["saveSet"] = scope.ToJson() });
         return Value(run, new { agentWritePlan = plan.ToJson() });

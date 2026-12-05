@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Text.Json;
 using System.Runtime.InteropServices;
 using SwAgent.Core.Errors;
+using SwAgent.Core.Ipc;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Jobs;
@@ -140,6 +141,21 @@ public sealed class JobErrorsTests
             JobErrors.ClassifyKnown(mismatch, cancelRequested: false, connectionLost: false), cancelled: false, holding: true));
         Assert.Equal(ErrorCode.UserBusy, known?.Code);
         Assert.False(AgentWriteAct.IsSaveSetGateRefusal(released, known, cancelled: false, holding: false));
+    }
+
+    [Theory]
+    [InlineData(false, false, ErrorCode.SetRefused)]
+    [InlineData(true, false, ErrorCode.Cancelled)]
+    [InlineData(false, true, ErrorCode.SwLost)]
+    public void Controlled_write_maps_set_refusal_and_preserves_cancellation_or_loss(bool cancelled, bool lost, ErrorCode expected)
+    {
+        Exception failure = cancelled ? new OperationCanceledException() : new SaveSetRefusedException("The approved curve changed.");
+        var error = JobRunner.ClassifyControlledWriteFailure(failure, cancelled, lost, entered: null,
+            AgentWriteActRequest.Tool, classifySaveSetFailure: true);
+
+        Assert.Equal(expected, error.Code);
+        if (expected == ErrorCode.SetRefused)
+            Assert.Equal(failure.Message, error.Message);
     }
 
     [Fact]

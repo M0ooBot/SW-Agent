@@ -1006,27 +1006,32 @@ internal sealed partial class JobRunner(JobRunnerServices services)
             services.Log.Event("write.failed", $"{identity.ChangeId}: {VerifiedReadFindings.Diagnosis(error)}");
             if (error is StaleMeasurementException stale)
                 findings.Add(stale.Finding("(write target)"));
-            var diagnosis = error switch
-            {
-                CleanupStageInterrupted interrupted when !lost => interrupted.Error,
-                ExtensionExecutionException extension when !lost && !cancel.IsCancellationRequested =>
-                    new JobError(ErrorCode.ExtensionFailed, extension.Message, extension.Result),
-                WritePreflight.BusyException when !lost && !cancel.IsCancellationRequested =>
-                    new JobError(ErrorCode.UserBusy, error.Message),
-                SaveSetRefusedException refusal when !lost && !cancel.IsCancellationRequested =>
-                    new JobError(ErrorCode.SetRefused, refusal.Message),
-                _ when classifySaveSetFailure && JobErrors.ClassifyKnown(error, cancel.IsCancellationRequested, lost) is { } known => known,
-                LiveEditDiskVerification.ChangedException or AssemblyVerificationException when !lost && entered is not null =>
-                    new JobError(ErrorCode.VerifyFailed, error.Message),
-                _ when !lost && entered == ChangeBoundary.Verifying && run.Tool == PackageDryRunActRequest.Tool &&
-                    error is not OperationCanceledException => new JobError(ErrorCode.VerifyFailed, error.Message),
-                _ when lost || cancel.IsCancellationRequested || entered == ChangeBoundary.Acting =>
-                    JobErrors.Classify(error, cancel.IsCancellationRequested, lost),
-                _ => new JobError(entered == ChangeBoundary.Verifying ? ErrorCode.VerifyFailed : ErrorCode.PreflightFailed, error.Message),
-            };
+            var diagnosis = ClassifyControlledWriteFailure(error, cancel.IsCancellationRequested, lost,
+                entered, run.Tool, classifySaveSetFailure);
             return Outcome.Failed(diagnosis, clock.ElapsedMilliseconds, lost ? instance : null);
         }
     }
+
+    internal static JobError ClassifyControlledWriteFailure(Exception error, bool cancelled, bool lost,
+        ChangeBoundary? entered, string? tool, bool classifySaveSetFailure) =>
+        error switch
+        {
+            CleanupStageInterrupted interrupted when !lost => interrupted.Error,
+            ExtensionExecutionException extension when !lost && !cancelled =>
+                new JobError(ErrorCode.ExtensionFailed, extension.Message, extension.Result),
+            WritePreflight.BusyException when !lost && !cancelled =>
+                new JobError(ErrorCode.UserBusy, error.Message),
+            SaveSetRefusedException refusal when !lost && !cancelled =>
+                new JobError(ErrorCode.SetRefused, refusal.Message),
+            _ when classifySaveSetFailure && JobErrors.ClassifyKnown(error, cancelled, lost) is { } known => known,
+            LiveEditDiskVerification.ChangedException or AssemblyVerificationException when !lost && entered is not null =>
+                new JobError(ErrorCode.VerifyFailed, error.Message),
+            _ when !lost && entered == ChangeBoundary.Verifying && tool == PackageDryRunActRequest.Tool &&
+                error is not OperationCanceledException => new JobError(ErrorCode.VerifyFailed, error.Message),
+            _ when lost || cancelled || entered == ChangeBoundary.Acting =>
+                JobErrors.Classify(error, cancelled, lost),
+            _ => new JobError(entered == ChangeBoundary.Verifying ? ErrorCode.VerifyFailed : ErrorCode.PreflightFailed, error.Message),
+        };
 
     private bool CanFirstSave(FirstSaveWriteScope scope) =>
         services.FirstSaveWrites && (!scope.Edit.Overwrite || services.FirstSaveOverwrites) &&

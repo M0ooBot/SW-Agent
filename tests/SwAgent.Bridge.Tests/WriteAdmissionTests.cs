@@ -10,6 +10,7 @@ using SwAgent.Core.Ipc;
 using SwAgent.Core;
 using SwAgent.Core.Jobs;
 using SwAgent.Core.Paths;
+using SwAgent.Win32.Files;
 using Xunit;
 
 namespace SwAgent.Bridge.Tests;
@@ -1778,6 +1779,127 @@ public sealed class WriteAdmissionTests
         Assert.True(error);
         Assert.Equal("invalid_argument", Code(result));
         Assert.Empty(bridge.Host.Changes.Recent(10));
+    }
+
+    [Theory]
+    [InlineData("decline")]
+    [InlineData("expire")]
+    [InlineData("complete")]
+    public async Task Save_set_removes_private_part_content_on_every_terminal_path(string ending)
+    {
+        var presenter = new SaveSetContentApproval(ending);
+        var setup = AgentSetup("owned-budget");
+        await using var bridge = await Ready(setup with
+        {
+            WorkerArgs = [.. setup.WorkerArgs, "--fake-revision", "34.0.0"],
+            WriteApprovalPresenter = presenter,
+            WriteApprovalTimeout = TimeSpan.FromMilliseconds(600),
+        });
+        presenter.Root = bridge.DataRoot.Root;
+        await using var client = await bridge.ConnectAsync();
+        var (origin, _) = await client.CallAsync("sw_run_snippet", AgentCreate("ctx.SetResult(1);"));
+        if (origin["pending"] is not null)
+            origin = await PollFinal(client, origin["id"]!.GetValue<string>());
+        var artifact = Assert.Single(origin["artifacts"]!.AsArray())!.Deserialize<AgentDocumentArtifact>(JsonSerializerOptions.Web)!;
+        var (result, _) = await client.CallAsync("sw_run_snippet", new
+        {
+            code = "ctx.SetResult(1);", purpose = "Exercise the save-set preflight lifecycle.", effects = "writes-new-files",
+            targets = new[] { artifact.Document.DocumentRef }, outputFolder = Path.Combine(bridge.DataRoot.Root, "output"),
+            timeoutMinutes = 1, writeContract = "agent-v1", recoveryPolicy = "agent-managed",
+            @params = new { fileNames = PrivateContentDestinations, simulatePrivateContent = true },
+        });
+        if (result["pending"] is not null)
+            result = await PollFinal(client, result["id"]!.GetValue<string>());
+
+        Assert.NotNull(presenter.PrivateContent);
+        Assert.Contains("private Exact content", presenter.PrivateContent, StringComparison.Ordinal);
+        if (ending == "complete")
+            Assert.Equal("success", result["outcome"]!.GetValue<string>());
+        else
+        {
+            Assert.Equal("not_confirmed", Code(result));
+            Assert.Contains(ending == "expire" ? "expired" : "declined",
+                result["error"]!["message"]!.GetValue<string>(), StringComparison.Ordinal);
+        }
+        var privateDirectory = AgentFirstSaveSetScope.PreflightDirectory(bridge.DataRoot.Root, result["changeId"]!.GetValue<string>());
+        Assert.False(Directory.Exists(privateDirectory));
+        Assert.DoesNotContain("private Exact content", result.ToJsonString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Save_set_prepass_refusal_keeps_occupied_and_new_destinations_untouched()
+    {
+        var presenter = new FixedApproval(true);
+        var setup = AgentSetup("owned-budget");
+        await using var bridge = await Ready(setup with
+        {
+            WorkerArgs = [.. setup.WorkerArgs, "--fake-revision", "34.0.0"],
+            WriteApprovalPresenter = presenter,
+        });
+        await using var client = await bridge.ConnectAsync();
+        var targets = new string[3];
+        for (var index = 0; index < targets.Length; index++)
+        {
+            var created = await Submit(AgentCreate("ctx.SetResult(1);"));
+            targets[index] = Assert.Single(created["artifacts"]!.AsArray())!["document"]!["documentRef"]!.GetValue<string>();
+        }
+
+        var output = Directory.CreateDirectory(Path.Combine(bridge.DataRoot.Root, "prepass-destinations")).FullName;
+        string[] names = ["First.sldprt", "Second.sldprt", "Third.sldprt"];
+        var firstPath = Path.Combine(output, names[0]);
+        var thirdPath = Path.Combine(output, names[2]);
+        File.WriteAllText(firstPath, "Existing first fixture");
+        File.WriteAllText(thirdPath, "Existing third fixture");
+        using var observation = FileWriteObservation.ArmTree([firstPath, thirdPath], [output], TestContext.Current.CancellationToken);
+        observation.CaptureBaseline(TestContext.Current.CancellationToken);
+        var result = await Submit(new
+        {
+            code = "ctx.SetResult(1);", purpose = "Report a refusal before any approved save.", effects = "writes-new-files",
+            targets, outputFolder = output, timeoutMinutes = 1, writeContract = "agent-v1", recoveryPolicy = "agent-managed",
+            @params = new { fileNames = names, overwrite = true, simulatePrepassRefusal = true },
+        });
+
+        Assert.True(Code(result) == "set_refused", result.ToJsonString());
+        Assert.NotNull(presenter.Review);
+        Assert.Equal("backup", result["stage"]!.GetValue<string>());
+        Assert.False(result["actDispatched"]!.GetValue<bool>());
+        Assert.False(result["requestedWriteCompleted"]!.GetValue<bool>());
+        Assert.Equal("prepass", result["stoppedAt"]!["stage"]!.GetValue<string>());
+        Assert.Equal(targets[1], result["stoppedAt"]!["documentRef"]!.GetValue<string>());
+        Assert.Equal(names.Select(name => Path.Combine(output, name)), result["files"]!.AsArray()
+            .Select(row => row!["destination"]!.GetValue<string>()));
+        Assert.All(result["files"]!.AsArray(), row =>
+        {
+            Assert.Equal("not-saved", row!["status"]!.GetValue<string>());
+            Assert.Null(row["previousDestinationBackup"]);
+        });
+        Assert.Empty(observation.Verify(TestContext.Current.CancellationToken));
+        Assert.Equal("Existing first fixture", File.ReadAllText(firstPath));
+        Assert.Equal("Existing third fixture", File.ReadAllText(thirdPath));
+        Assert.False(File.Exists(Path.Combine(output, names[1])));
+
+        async Task<JsonObject> Submit(object request)
+        {
+            var (result, _) = await client.CallAsync("sw_run_snippet", request);
+            return result["pending"] is null ? result : await PollFinal(client, result["id"]!.GetValue<string>());
+        }
+    }
+
+    private static readonly string[] PrivateContentDestinations = ["First.sldprt"];
+
+    private sealed class SaveSetContentApproval(string ending) : IWriteApprovalPresenter
+    {
+        public string Root { get; set; } = null!;
+        public string? PrivateContent { get; private set; }
+
+        public async Task<bool> PresentAsync(WriteApproval approval, CancellationToken cancellationToken)
+        {
+            var directory = AgentFirstSaveSetScope.PreflightDirectory(Root, approval.ChangeId);
+            PrivateContent = File.ReadAllText(Path.Combine(directory, AgentFirstSaveSetScope.PreflightContentName));
+            if (ending == "expire")
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+            return ending == "complete";
+        }
     }
 
     private sealed class UnansweredApproval(bool fails) : IWriteApprovalPresenter
