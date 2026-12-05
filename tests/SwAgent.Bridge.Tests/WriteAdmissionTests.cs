@@ -1288,16 +1288,20 @@ public sealed class WriteAdmissionTests
     [Fact]
     public void First_save_set_preflight_prices_exact_refs_and_uses_the_ceiling_for_title_aliases()
     {
-        var costs = new Dictionary<string, double>
+        var costs = new Dictionary<string, double?>
         {
             ["document:first"] = 3_000,
             ["document:second"] = 4_000,
             ["doc:Former Title"] = 100,
+            ["document:unmeasured"] = null,
+            ["document:zero"] = 0,
         };
         var exact = WriteAdmission.FirstSaveSetPreflightStages(["document:first", "document:second"], costs, false);
         var alias = WriteAdmission.FirstSaveSetPreflightStages(["document:first", "doc:Former Title"], costs, false);
 
         Assert.Equal(OwnedStagePlan.Price([3_000d, 4_000d], false, true), exact.InitialAllowanceMs);
+        Assert.Equal(600_000, WriteAdmission.FirstSaveSetPreflightStages(["document:unmeasured"], costs, false).InitialAllowanceMs);
+        Assert.Equal(30_000, WriteAdmission.FirstSaveSetPreflightStages(["document:zero"], costs, false).InitialAllowanceMs);
         Assert.Equal(600_000, alias.InitialAllowanceMs);
         Assert.Contains(alias.Stages, stage => stage is { MemberRef: "target:2", Stage: "inspectMember", AllowanceMs: 600_000 });
         Assert.Contains(alias.Stages, stage => stage.MemberRef == "target:1" && stage.Stage == "inspectMember" &&
@@ -1392,6 +1396,27 @@ public sealed class WriteAdmissionTests
         Assert.Equal(600_000, Allowance(foreign, "preflight", "setup"));
         Assert.False(foreign["actDispatched"]!.GetValue<bool>());
 
+        var unmeasured = await Create(owner, captureRefresh: "unmeasured");
+        var unknownCleanup = await Submit(owner, "sw_cleanup_change",
+            new { changeId = unmeasured.ChangeId, artifactRefs = new[] { unmeasured.ArtifactRef } });
+        Assert.True(unknownCleanup["actDispatched"]!.GetValue<bool>());
+        Assert.Equal(600_000, Allowance(unknownCleanup, "preflight", "inspectMember", unmeasured.ArtifactRef));
+        Assert.Equal(600_000, Allowance(unknownCleanup, "act", "backup", unmeasured.ArtifactRef));
+
+        var truncated = await Create(owner, captureRefresh: "truncated");
+        var truncatedCleanup = await Submit(owner, "sw_cleanup_change",
+            new { changeId = truncated.ChangeId, artifactRefs = new[] { truncated.ArtifactRef } });
+        Assert.True(truncatedCleanup["actDispatched"]!.GetValue<bool>());
+        Assert.Equal(600_000, Allowance(truncatedCleanup, "preflight", "inspectMember", truncated.ArtifactRef));
+        Assert.Equal(600_000, Allowance(truncatedCleanup, "act", "backup", truncated.ArtifactRef));
+
+        var zero = await Create(owner, captureRefresh: "zero");
+        var zeroCleanup = await Submit(owner, "sw_cleanup_change",
+            new { changeId = zero.ChangeId, artifactRefs = new[] { zero.ArtifactRef } });
+        Assert.True(zeroCleanup["actDispatched"]!.GetValue<bool>());
+        Assert.Equal(30_000, Allowance(zeroCleanup, "preflight", "inspectMember", zero.ArtifactRef));
+        Assert.Equal(30_000, Allowance(zeroCleanup, "act", "backup", zero.ArtifactRef));
+
         var generation = bridge.Host.Supervisor.Snapshot().WorkerGeneration;
         var third = await Create(owner);
         var closedBeforeWorkerLoss = await Create(owner);
@@ -1453,9 +1478,12 @@ public sealed class WriteAdmissionTests
         Assert.Equal(600_000, Allowance(staleSave, "preflight", "setup"));
         Assert.False(staleSave["actDispatched"]!.GetValue<bool>());
 
-        async Task<AgentDocumentArtifact> Create(BridgeUnderTest.Client client)
+        async Task<AgentDocumentArtifact> Create(BridgeUnderTest.Client client, string? captureRefresh = null)
         {
-            var created = await Submit(client, "sw_run_snippet", AgentCreate("ctx.SetResult(1);"));
+            var request = JsonSerializer.SerializeToNode(AgentCreate("ctx.SetResult(1);"))!.AsObject();
+            if (captureRefresh is not null)
+                request["params"] = new JsonObject { ["simulateCaptureRefresh"] = captureRefresh };
+            var created = await Submit(client, "sw_run_snippet", request);
             Assert.Equal("success", created["outcome"]!.GetValue<string>());
             return Assert.Single(created["artifacts"]!.AsArray())!.Deserialize<AgentDocumentArtifact>(JsonSerializerOptions.Web)!;
         }

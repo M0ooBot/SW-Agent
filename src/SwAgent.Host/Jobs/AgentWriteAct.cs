@@ -350,9 +350,8 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
                     var callSite = FormattableString.Invariant($"{reference}.capture[{ownershipCaptures}].{entry.CallSite}");
                     captureJournal.Record(callSite, entry.Milliseconds);
                 }
-                if (AgentDocuments.CapturedArtifact(reference) is { } artifact &&
-                    AgentDocuments.ArtifactCaptureMilliseconds(reference) is { } milliseconds)
-                    captureJournal.RecordOwnedCapture(artifact, milliseconds);
+                if (AgentDocuments.CapturedArtifact(reference) is { } artifact)
+                    captureJournal.RecordOwnedCapture(artifact, AgentDocuments.ArtifactCaptureMilliseconds(reference));
             }
         }
 

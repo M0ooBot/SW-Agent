@@ -11,7 +11,7 @@ internal sealed partial class WriteAdmission
 
     // These records can become stale when a model closes. They only select a time allowance.
     // The worker independently resolves and authorizes every member during preflight and act.
-    private readonly Dictionary<string, (AgentDocumentArtifact Artifact, string Owner, double Ms)> _ownedCaptures =
+    private readonly Dictionary<string, (AgentDocumentArtifact Artifact, string Owner, double? Ms)> _ownedCaptures =
         new(StringComparer.Ordinal);
     private readonly Queue<string> _ownedCaptureOrder = new();
     private (string? Worker, InstanceRef Instance)? _ownedCaptureGeneration;
@@ -33,9 +33,16 @@ internal sealed partial class WriteAdmission
                     ParseEvidence<AgentDocumentArtifact>(row["artifact"]) is not { Document: { } state } artifact ||
                     artifact.ArtifactRef != reference || artifact.ChangeId != running.Id ||
                     state.Path != "" || string.IsNullOrEmpty(state.DocumentRef) ||
-                    row["milliseconds"] is not JsonValue duration || !duration.TryGetValue<double>(out var ms) ||
-                    !double.IsFinite(ms) || ms < 0)
+                    !row.TryGetPropertyValue("milliseconds", out var cost))
                     continue;
+                double? ms = null;
+                if (cost is not null)
+                {
+                    if (cost is not JsonValue duration || !duration.TryGetValue<double>(out var measured) ||
+                        !double.IsFinite(measured) || measured < 0)
+                        continue;
+                    ms = measured;
+                }
                 if (!_ownedCaptures.ContainsKey(reference))
                 {
                     if (_ownedCaptureOrder.Count == MaxIndexedCaptures)
@@ -190,7 +197,7 @@ internal sealed partial class WriteAdmission
         return FirstSaveSetPreflightStages(request.Targets, eligible, measure);
     }
 
-    internal static OwnedStagePlan FirstSaveSetPreflightStages(string[] targets, IReadOnlyDictionary<string, double> costs,
+    internal static OwnedStagePlan FirstSaveSetPreflightStages(string[] targets, IReadOnlyDictionary<string, double?> costs,
         bool measure)
     {
         // A title can move to another live document. Only an exact worker reference can price preflight.

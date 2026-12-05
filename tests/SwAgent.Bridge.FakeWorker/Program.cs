@@ -130,7 +130,7 @@ internal static class Program
     private static TaskCompletionSource<WriteBoundaryAck>? _boundaryReply;
     private static string? _agentWriteMode;
     private static string? _agentBackups;
-    private static readonly Dictionary<string, (AgentDocumentArtifact Artifact, double Milliseconds)> BudgetArtifacts =
+    private static readonly Dictionary<string, (AgentDocumentArtifact Artifact, double? Milliseconds)> BudgetArtifacts =
         new(StringComparer.Ordinal);
     private static bool _qualifiedPartWrite;
     private static long _privateBytes;
@@ -1112,10 +1112,19 @@ internal static class Program
         var artifact = new AgentDocumentArtifact("artifact:" + Guid.NewGuid().ToString("N"), act.ChangeId, document);
         if (_agentWriteMode == "owned-budget")
         {
-            var milliseconds = 4_000d + 1_000 * BudgetArtifacts.Count;
+            var refresh = act.Plan.Request.Params["simulateCaptureRefresh"]?.GetValue<string>();
+            double? milliseconds = refresh switch
+            {
+                "unmeasured" or "truncated" => null,
+                "zero" => 0,
+                _ => 4_000d + 1_000 * BudgetArtifacts.Count,
+            };
             BudgetArtifacts.Add(document.DocumentRef, (artifact, milliseconds));
             using var capture = BudgetJournal(run);
             capture.RecordOwnedCapture(artifact, 125);
+            capture.Record("track", 12);
+            if (refresh == "truncated")
+                capture.Record(new string('x', 8 * 1024 * 1024), 1);
             capture.RecordOwnedCapture(artifact, milliseconds);
         }
         return Value(run, new JsonObject
@@ -1245,7 +1254,7 @@ internal static class Program
         var leaves = AgentFirstSaveSetScope.FileNames(request);
         var folder = request.OutputFolder!;
         var targets = new List<AgentFirstSaveSetTarget>();
-        var milliseconds = 0d;
+        double? milliseconds = 0d;
         GuardStage(run, receipt, null, "setup", 1, cancel);
         var index = 0;
         foreach (var (target, leaf) in request.Targets.Zip(leaves))

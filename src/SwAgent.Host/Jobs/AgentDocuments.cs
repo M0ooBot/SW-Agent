@@ -162,6 +162,16 @@ internal static partial class AgentDocuments
     internal static StageTiming.Entry[] ArtifactCaptureTiming(string artifactRef) =>
         _registry?.Artifacts.GetValueOrDefault(artifactRef)?.CaptureTiming ?? [];
 
+    // A trace may end before either native measurement if the originating proof was refused.
+    internal static double? MeasuredCaptureMilliseconds(IEnumerable<StageTiming.Entry> captureTiming)
+    {
+        double? total = null;
+        foreach (var sample in captureTiming)
+            if (sample.CallSite is "readContent" or "captureGeometry")
+                total = (total ?? 0) + sample.Milliseconds;
+        return total;
+    }
+
     internal static double? ArtifactCaptureMilliseconds(string artifactRef) =>
         _registry?.Artifacts.GetValueOrDefault(artifactRef)?.CaptureMilliseconds;
 
@@ -402,9 +412,7 @@ internal static partial class AgentDocuments
 
         internal AgentDocumentArtifact Artifact => artifact;
         internal StageTiming.Entry[] CaptureTiming => _captureTiming.Snapshot();
-        internal double CaptureMilliseconds => CaptureTiming
-            .Where(entry => entry.CallSite is "readContent" or "captureGeometry")
-            .Sum(entry => entry.Milliseconds);
+        internal double? CaptureMilliseconds => MeasuredCaptureMilliseconds(CaptureTiming);
         internal double CaptureContentMilliseconds => CaptureTiming
             .Where(entry => entry.CallSite == "readContent").Sum(entry => entry.Milliseconds);
         internal string? OwnerSessionId => ownerSessionId;

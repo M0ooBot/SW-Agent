@@ -66,6 +66,30 @@ public sealed class CleanupTimingJournalTests : IDisposable
     }
 
     [Theory]
+    [InlineData(null)]
+    [InlineData(0d)]
+    public void An_origin_capture_refresh_supersedes_the_measured_row(double? latestCost)
+    {
+        var job = JobId.New();
+        var reference = "artifact:" + Guid.NewGuid().ToString("N");
+        var artifact = new AgentDocumentArtifact(reference, "c_" + job.Value[2..],
+            new("document:" + Guid.NewGuid().ToString("N"), "", "Fixture", "Default", true, 1, 1, true));
+        using (var journal = new CleanupTimingJournal(_directory, job, 30_000))
+        {
+            journal.Record("first.readContent", 2);
+            journal.RecordOwnedCapture(artifact, 2);
+            journal.Record("refresh.track", 5);
+            journal.RecordOwnedCapture(artifact with { Document = artifact.Document with { Stamp = 2 } }, latestCost);
+        }
+
+        var timing = CleanupTimingJournal.Read(_directory, job, out _)!;
+        var capture = timing["ownedCaptures"]![reference]!.AsObject();
+        Assert.Equal(2, capture["artifact"]!["document"]!["stamp"]!.GetValue<int>());
+        Assert.True(capture.ContainsKey("milliseconds"));
+        Assert.Equal(latestCost, capture["milliseconds"]?.GetValue<double>());
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void Mandatory_guard_rows_survive_optional_diagnostics_reaching_their_limit(bool byteLimit)
