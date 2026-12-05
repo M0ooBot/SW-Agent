@@ -419,6 +419,249 @@
         ["act",31,"workspaceAfterRestore",null,2935.5533,2935.3559,600000,17489.8393,1,117004.1441],
         ["act",32,"writeManifest",null,13.3296,13.1647,600000,17489.8393,1,119926.3353]
       ]
+    },
+    {
+      "candidateCommit": "53f9343950c0aad3db8b82a7222b02dfef1d14e0",
+      "buildManifestSha256": "2c3e7cdbf3c5ad6aaea5b12a5245003d5f654ce558cbf5a64aade73569b40d23",
+      "archiveRoot": "C:\\SwAgentBuild\\spec10-r3-native-calibration-53f9343",
+      "cadProcess": {
+        "pid": 67948,
+        "startTicks": "639320377823869670"
+      },
+      "productOutcome": {
+        "stage": "verified",
+        "outcome": "success",
+        "bystandersPreserved": true,
+        "savedPathsAndLiveRemapsVerified": true
+      },
+      "revision": "34.0.0",
+      "fixture": "calibrate_set_spline_parts",
+      "changeId": "c_01M923Q0GAT6VWG1RW1CBVZ4RY",
+      "planHash": "d588e0645e98c4353f710621bbde7255e7fa392f28bd136d632bfc734947ba36",
+      "workerGeneration": "SwAgent-worker-0e20a87e1c1240558e79b3b26e9f1ae9",
+      "archive": "e3savesetb310590ad30f41/save-proofs",
+      "nativeReceiptEvidence": [
+        {
+          "member": "Layout.sldprt",
+          "status": "saved",
+          "verified": true,
+          "nativeSha256": "4925a7d6dc46e3e1a2586f5f93e2f9c39fb873f1b490ea75f81b70ab427d0eba",
+          "checkpointRebasedCurves": 0,
+          "reopenedRebasedCurves": 0
+        },
+        {
+          "member": "Spur.sldprt",
+          "status": "saved",
+          "verified": true,
+          "nativeSha256": "6603f6edf55320988b5ef60656e7b8b2d68807e27577a96f93abc9b150ab1e95",
+          "checkpointRebasedCurves": 2,
+          "reopenedRebasedCurves": 2
+        },
+        {
+          "member": "Helical.sldprt",
+          "status": "saved",
+          "verified": true,
+          "nativeSha256": "fb48a4db0cfc7626ab965a4e759f3202a10d1764ddf732cc43a8ab4f39930e03",
+          "checkpointRebasedCurves": 2,
+          "reopenedRebasedCurves": 2
+        }
+      ],
+      "measurementOverride": true,
+      "builtSaveMultiple": 16,
+      "phaseJobs": {
+        "preflight": {
+          "jobId": "j_01M923Q0GW5KPKTCARVE1SWP9S",
+          "workerRunMs": 9624,
+          "bridgeExecutionMs": 9687,
+          "queueWaitMs": 6,
+          "streams": {
+            "diagnostics": {
+              "sha256": "18820a1c1a92a76aea2ede8136f9e4b5b63348e420e8fcf8767ea8e9ccc396d8",
+              "path": "preflight-j_01M923Q0GW5KPKTCARVE1SWP9S-cleanup-timings.json"
+            },
+            "guard": {
+              "sha256": "bd90baf13e603a1134166bc1d360b01b4bffd5864522848fdea1d103228c0b57",
+              "path": "preflight-j_01M923Q0GW5KPKTCARVE1SWP9S-owned-guard.json"
+            },
+            "proof": {
+              "sha256": "1592ec39c996c5c1e8e40d06bc072d8bbf6dedc85d9d28a9b8a5b7a71fba6799",
+              "path": "preflight-j_01M923Q0GW5KPKTCARVE1SWP9S-owned-proof.json"
+            },
+            "inventory": {
+              "sha256": "bc32ef933af0daf9b3ee8ce25b260d1d71272e4392b7e1761b55b316773ed940",
+              "path": "preflight-j_01M923Q0GW5KPKTCARVE1SWP9S-owned-inventory.json"
+            }
+          },
+          "plannedAllowanceMs": 6600000
+        },
+        "act": {
+          "jobId": "j_01M923QBS64M3SQAFG2P1R7FNY",
+          "workerRunMs": 136653,
+          "bridgeExecutionMs": 136656,
+          "queueWaitMs": 7,
+          "streams": {
+            "diagnostics": {
+              "sha256": "9a9540c1f6bc44f62c922cb9a3d077e6d8aceec52c14d30d7505ace90b5ddc26",
+              "path": "act-j_01M923QBS64M3SQAFG2P1R7FNY-cleanup-timings.json"
+            },
+            "guard": {
+              "sha256": "ffb50d809e2d56bd8fe8e754a7ae4cfcad2beb2430ca553eebc208714f8be3a4",
+              "path": "act-j_01M923QBS64M3SQAFG2P1R7FNY-owned-guard.json"
+            },
+            "proof": {
+              "sha256": "fb5f599d7bde843c632676cce5a04a3a577977ed232f28acd910f6904c8d9cda",
+              "path": "act-j_01M923QBS64M3SQAFG2P1R7FNY-owned-proof.json"
+            },
+            "inventory": {
+              "sha256": "bc32ef933af0daf9b3ee8ce25b260d1d71272e4392b7e1761b55b316773ed940",
+              "path": "act-j_01M923QBS64M3SQAFG2P1R7FNY-owned-inventory.json"
+            }
+          },
+          "plannedAllowanceMs": 25800000
+        }
+      },
+      "ledgerWallMs": 148219.033,
+      "origins": [
+        {
+          "member": "Layout.sldprt",
+          "changeId": "c_01M923MS6DA65EYYXKQGGJ6TXA",
+          "artifactRef": "artifact:6ea5a3a393b248708b689d2ba8953fb7",
+          "documentRef": "document:44dc133b39f5497abdb2df1b9916f717",
+          "captureCostMs": 283.3514,
+          "receipt": "owned-origin-1.json",
+          "sha256": "69924f9d6c6122cbf86bc2ce17837000ebea2683430a2b8b5e649d5136d3a8cd",
+          "rawJournal": "../independent-calibration/owned-origin-1-j_01M923MSCN3AZ9EG8X5V5VXZ5S-cleanup-timings.json",
+          "rawJournalSha256": "101ca457f4142e7cae3b81a59d6fa343c447e1209f748e9362aaa4ca8efb0377",
+          "readContentMs": 283.3514,
+          "captureGeometryMs": null
+        },
+        {
+          "member": "Spur.sldprt",
+          "changeId": "c_01M923N8GT2DFY753D7V4DJCWV",
+          "artifactRef": "artifact:e0929269d9a64dc4b0f8062395a4042d",
+          "documentRef": "document:8ee2920de99047adb5336bbd77fe6a19",
+          "captureCostMs": 3597.3372,
+          "receipt": "owned-origin-2.json",
+          "sha256": "132fac4862406ed86e9f4b95b016d0544bbb164a21baf92842f7b63f005a13e0",
+          "rawJournal": "../independent-calibration/owned-origin-2-j_01M923N8JXY1CEH0YZ002Q7ZKS-cleanup-timings.json",
+          "rawJournalSha256": "9a8955a361da73e469fda0d1b249f0c78c6afe789e173497fcad41fbe3ea107b",
+          "readContentMs": 3579.7358,
+          "captureGeometryMs": 17.6014
+        },
+        {
+          "member": "Helical.sldprt",
+          "changeId": "c_01M923NZMAFT6CYQ8614KG86F5",
+          "artifactRef": "artifact:bef42ff9d5534f0ebe4275746a2c7694",
+          "documentRef": "document:2658d75012d04a4c8ca64819dcfd0cd1",
+          "captureCostMs": 4308.902999999999,
+          "receipt": "owned-origin-3.json",
+          "sha256": "e7faefc2882550a0e305fb8b1ec2afd637e93e04a1b984f52040fe2b0321b20e",
+          "rawJournal": "../independent-calibration/owned-origin-3-j_01M923NZPTV7M9V905X72KJ2G2-cleanup-timings.json",
+          "rawJournalSha256": "b2c8ffbf06f411f2db97f0f6ffb49577d1a4314c2f0c939b47d5fff06485ba5a",
+          "readContentMs": 4290.2984,
+          "captureGeometryMs": 18.6046
+        }
+      ],
+      "minimumMultiple": 6,
+      "archiveSha256": {
+        "owned-stage-proof.json": "aef833baef4f6377835a8c82d3fabb50b28e4914717f13a8e535fadb04c285f2",
+        "save-set-owner-receipt.json": "7a098a721c4ff88ee1975cdaadf3179f9b984d47a3a9ba955a4b2ace036f37e3",
+        "save-set-direct-receipt.json": "21cd2a78859d7c8aa0b2d0accdb7c64872762b2469dbec53633422b33383d008",
+        "save-set-terminal-ledger.json": "1f60dd31e8069233abbd20fd9be28472f0ac797fb59774eb5e694fceae3dbf18",
+        "save-set-pending-plan.json": "8fd0d47771eb0add4d69147d705dda87e8a909b13974d7f28503adf9ea7227b9",
+        "save-set-approval.json": "5dd289e1f5c2135a138462de55f04d07d558142a1aeeb0c8c0bc3f92c038c292",
+        "../build-sha256.json": "9eddf64c111d97779f3d4f86a1bae7ab0956fcac7a5a3d129ee68e8619736f4b",
+        "../source-sha256.json": "7ae9b94236e3668aab85cfde1dc12144ff1e63d43a5c4d1a1c78c4cf8a625c0d",
+        "../input-sha256.json": "2c26f8922e778ca96a01a2efb27887080c67b2428c9d8df10b1c1330ac01d8e1",
+        "../manifest.json": "ae4063aba997e2d6bfd491d23d1e613c0527c9d8552765ea519cb8b814557493",
+        "../isolation.json": "058c0188713c45b69b67f82d10839545a7472d2ec65312d4496145daa6179ece",
+        "owned-stage-headroom.json": "0f9fc75204beeb8abbc45bd18a9f92847b83670bfebbe512544303935b4a8516",
+        "save-set-inventory.json": "775fa3091065f0d288ede1b16f8ccfdcb8c581da3106d4a53cd2d3d3d724c8a6",
+        "owned-checkpoint-1.json": "a604c25aba51d1ad83e479bd35e16226bf84cbf191b100aafbc31655662a518a",
+        "owned-checkpoint-2.json": "e2a4daee510ae91639ef38013c7ab110b8eb92e8a351c04c0bf0a34bf81dd393",
+        "owned-checkpoint-3.json": "091b7da53f85391627de584ded6737a453912646d634a4b840600b99c2451f7f",
+        "../../candidate-source.json": "4174596455b31c60213b58816e69fea573c7d34529c2f9e7662021ff8e254e52",
+        "../../generator-provenance.json": "6f552e0a80fa6836ad47d394612124824d17c710bcbcd858a84b2211764930bb"
+      },
+      "overlappingDiagnostics": [
+        {
+          "callSite": "prepass",
+          "milliseconds": 61429.4591,
+          "sequence": 10
+        },
+        {
+          "callSite": "finalVerification.integrityBeforeRestore.total",
+          "milliseconds": 1521.9916,
+          "sequence": 273
+        },
+        {
+          "callSite": "finalVerification.restoreActive",
+          "milliseconds": 50.2009,
+          "sequence": 286
+        },
+        {
+          "callSite": "finalVerification.verifyArchive",
+          "milliseconds": 0.7639,
+          "sequence": 287
+        },
+        {
+          "callSite": "finalVerification.integrityAfterRestore.total",
+          "milliseconds": 1598.2974,
+          "sequence": 288
+        }
+      ],
+      "stages": [
+        ["preflight",1,"setup",null,215.9034,224.4318,600000,8189.5916,1,39344.5682],
+        ["preflight",2,"inspectMember","target:1",601.745,601.5298,600000,283.3514,1,15248.9702],
+        ["preflight",3,"inspectMember","target:2",3793.3113,3793.0892,600000,3597.3372,1,21999.4108],
+        ["preflight",4,"inspectMember","target:3",4497.0503,4496.8412,600000,4308.903,1,23430.1588],
+        ["preflight",5,"inspectDestination","target:1",185.7664,185.6148,600000,283.3514,1,15664.8852],
+        ["preflight",6,"inspectDestination","target:2",146.2671,146.0793,600000,3597.3372,1,25646.4207],
+        ["preflight",7,"inspectDestination","target:3",188.3964,188.187,600000,4308.903,1,27738.813],
+        ["preflight",8,"writeManifest",null,57.3919,57.1044,600000,8189.5916,1,39511.8956],
+        ["act",1,"setup",null,73.8207,75.2602,600000,8189.5916,1,39493.7398],
+        ["act",2,"recheck",null,815.3752,815.1859,600000,8189.5916,1,38753.8141],
+        ["act",3,"workspaceSetup",null,1566.9638,1566.7434,600000,8189.5916,1,38002.2566],
+        ["act",4,"prepass",null,6.1822,5.97,600000,8189.5916,1,39563.03],
+        ["act",5,"capture","document:44dc133b39f5497abdb2df1b9916f717",2327.4055,2327.2438,600000,283.3514,1,13523.2562],
+        ["act",6,"validate","document:44dc133b39f5497abdb2df1b9916f717",489.9904,489.7466,600000,283.3514,1,15360.7534],
+        ["act",7,"capture","document:8ee2920de99047adb5336bbd77fe6a19",23616.0847,23615.8943,600000,3597.3372,5,2176.6057],
+        ["act",8,"validate","document:8ee2920de99047adb5336bbd77fe6a19",3325.5136,3325.2883,600000,3597.3372,1,22467.2117],
+        ["act",9,"capture","document:2658d75012d04a4c8ca64819dcfd0cd1",27766.5965,27766.3117,600000,4308.903,6,160.6883],
+        ["act",10,"validate","document:2658d75012d04a4c8ca64819dcfd0cd1",3898.0636,3897.817,600000,4308.903,1,24029.183],
+        ["act",11,"workspaceBeforeAct",null,4.7095,4.5157,600000,8189.5916,1,39564.4843],
+        ["act",12,"actingBoundary",null,2.8921,2.7231,600000,8189.5916,1,39566.2769],
+        ["act",13,"snippet",null,3.3839,3.3152,600000,8189.5916,1,39565.6848],
+        ["act",14,"workspaceBeforeResolve",null,1503.1632,1503.0469,600000,8189.5916,1,38065.9531],
+        ["act",15,"prepareMember","document:44dc133b39f5497abdb2df1b9916f717",532.212,531.9748,600000,283.3514,1,15318.5252],
+        ["act",16,"workspaceBeforeSave",null,1603.4097,1603.195,600000,8189.5916,1,37965.805],
+        ["act",17,"checkBeforeSave","document:44dc133b39f5497abdb2df1b9916f717",484.8641,484.6847,600000,283.3514,1,15365.8153],
+        ["act",18,"save","document:44dc133b39f5497abdb2df1b9916f717",495.3761,495.1651,600000,283.3514,1,15355.3349],
+        ["act",19,"verify","document:44dc133b39f5497abdb2df1b9916f717",1313.6998,1313.5247,600000,283.3514,1,14536.9753],
+        ["act",20,"workspaceAfterSave",null,1602.6732,1602.4712,600000,8189.5916,1,37966.5288],
+        ["act",21,"snippetAfterMember",null,1.1921,0.9923,600000,8189.5916,1,39568.0077],
+        ["act",22,"workspaceBeforeResolve",null,1550.5811,1550.4472,600000,8189.5916,1,38018.5528],
+        ["act",23,"prepareMember","document:8ee2920de99047adb5336bbd77fe6a19",618.2098,618.0485,600000,3597.3372,1,25174.4515],
+        ["act",24,"workspaceBeforeSave",null,1529.9519,1529.7452,600000,8189.5916,1,38039.2548],
+        ["act",25,"checkBeforeSave","document:8ee2920de99047adb5336bbd77fe6a19",3772.8004,3772.6098,600000,3597.3372,1,22019.8902],
+        ["act",26,"save","document:8ee2920de99047adb5336bbd77fe6a19",512.7487,512.4745,600000,3597.3372,1,25280.0255],
+        ["act",27,"verify","document:8ee2920de99047adb5336bbd77fe6a19",19013.4132,19013.2396,600000,3597.3372,3,6779.2604],
+        ["act",28,"workspaceAfterSave",null,1548.939,1548.7256,600000,8189.5916,1,38020.2744],
+        ["act",29,"snippetAfterMember",null,0.3883,0.1973,600000,8189.5916,1,39568.8027],
+        ["act",30,"workspaceBeforeResolve",null,1534.4833,1534.3974,600000,8189.5916,1,38034.6026],
+        ["act",31,"prepareMember","document:2658d75012d04a4c8ca64819dcfd0cd1",626.8246,626.6226,600000,4308.903,1,27300.3774],
+        ["act",32,"workspaceBeforeSave",null,1601.5148,1601.2775,600000,8189.5916,1,37967.7225],
+        ["act",33,"checkBeforeSave","document:2658d75012d04a4c8ca64819dcfd0cd1",4680.2829,4680.0514,600000,4308.903,1,23246.9486],
+        ["act",34,"save","document:2658d75012d04a4c8ca64819dcfd0cd1",536.2815,536.0992,600000,4308.903,1,27390.9008],
+        ["act",35,"verify","document:2658d75012d04a4c8ca64819dcfd0cd1",22846.6331,22846.4679,600000,4308.903,4,5080.5321],
+        ["act",36,"workspaceAfterSave",null,1641.0519,1640.8471,600000,8189.5916,1,37928.1529],
+        ["act",37,"snippetAfterMember",null,0.5235,0.321,600000,8189.5916,1,39568.679],
+        ["act",38,"verifyingBoundary",null,2.9928,2.8637,600000,8189.5916,1,39566.1363],
+        ["act",39,"workspaceBeforeRestore",null,1527.9192,1527.7225,600000,8189.5916,1,38041.2775],
+        ["act",40,"restoreAndVerifyArchive",null,51.4455,51.2496,600000,8189.5916,1,39517.7504],
+        ["act",41,"workspaceAfterRestore",null,1604.0485,1603.8233,600000,8189.5916,1,37965.1767],
+        ["act",42,"writeManifest",null,20.1783,20.0136,600000,8189.5916,1,39548.9864]
+      ]
     }
   ]
 }

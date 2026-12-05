@@ -404,3 +404,22 @@ originating capture cost was lower. Its 124.438 s allowance at 12× leaves
 bevel pairs, the minimum is 13×, with at least 7.468 s on SP0 and 8.397 s
 on SP5 before half the calculated allowances. Both samples fit the
 600 s per-stage ceiling with the required headroom.
+
+### SP0 post-R1 spline save-set measurement
+
+The Layout, Spur and Helical set verified on SOLIDWORKS 2026 SP0 under the
+600 s per-stage measurement override on the same sealed `53f9343` build.
+Change `c_01M923Q0GAT6VWG1RW1CBVZ4RY` saved all three members and retained their exact
+live identities. The worker took 9.624 s in preflight and 136.653 s in act.
+The bridge measured 136.656 s for the act and the ledger recorded
+148.219 s from queued to done.
+
+The final originating capture costs were 0.283 s for Layout, 3.597 s for
+Spur and 4.309 s for Helical. The longest guard and the multiplier-binding
+stage were both Helical checkpoint capture at 27.766 s active
+(27.767 s raw wall). It requires 6×, with 0.161 s of headroom before
+half its calculated allowance. At 13× that stage has 15.242 s of headroom.
+The diagnostic parent prepass took 61.429 s raw wall. The job-wide
+`prepass` and `restoreAndVerifyArchive` guards took 0.006 s and 0.051 s
+active. The archive contains all 50 guard rows, the direct and owner
+receipts, checked checkpoints and the clean isolation result.
