@@ -422,3 +422,32 @@ A native rerun is pending.
 | `owned-stop-verdict.json` | `1995a63445b0c3047d982be09adf02c998de37723f330ad867c288fe8602608b` |
 | `teardown-processes.json` | `3d63aabd3c4a5a24511bb5f1f5f72a1e1ef6117cea25bbb4ef8b6e7b3a25a0b5` |
 | `run-baf95147/operator-status.json` | `400dfe07b1f5401f10ca52b036b3ceae526255b4da5e015f41c8af040c940d57` |
+
+## F4 cooperative save-set preflight Stop on SOLIDWORKS 2024 SP5
+
+The `set_preflight_stop` case passed on 32.5.0 and `a47c13a`.
+The archive is `C:\SwAgentBuild\u3c509a0ff`, with the operator receipt
+in `C:\SwAgentBuild\spec10-keeper-operator-a47c13a-14d473a4\run-c509a0ff`.
+
+The actual tray **Stop now** action cancelled save-set change
+`c_01M9331S9FVGYCFBTTM5EPGSHT` during preflight
+`inspectMember`, sequence 2, target 1. The bridge logged the
+cooperative cancel for the exact job and the terminal receipt
+arrived 0.066 s after invocation. The owner replay matched. The
+ledger recorded `cancelled` before any approval, act or forced
+interruption. Post-stop queries found the three original visible,
+dirty, untitled documents at their exact references.
+
+A fresh tray approval authorized retry
+`c_01M9331V4B3VG9XKJ7RS48VW2W`. It verified `First.sldprt` and
+`Second.sldprt` and their exact live remaps from Part1 and Part2.
+The direct and owner results matched the successful terminal ledger.
+The driver and keeper exited 0 with an empty CAD slot and input still
+on `Default`.
+
+| Record | SHA-256 |
+| --- | --- |
+| `owned-stop-verdict.json` | `ca53145852c6c1cc94d8f12fd1f546ff6bfffc1fc5f5cb4506cff083417c3963` |
+| `teardown-processes.json` | `3d63aabd3c4a5a24511bb5f1f5f72a1e1ef6117cea25bbb4ef8b6e7b3a25a0b5` |
+| `operator-status.json` | `fee19526d20f4f588d8bc14d21f6e730542decf793788675bbcf05ee875e0d4f` |
+| Retry change ledger in the private data root | `4b8320757093e0e9aad868ebffeca8f99d65bc39a9a524d8785f222d5f265e75` |
