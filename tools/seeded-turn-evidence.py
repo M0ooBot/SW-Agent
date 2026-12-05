@@ -355,7 +355,8 @@ def validate_journal(journal, *, instance, revision, pid, ticks, qualification, 
                         row["exactContentMatches"] is True and row["rawRangeInventoryMatches"] is True and
                         sha256(row["exactContent"].encode()).hexdigest() == expected["exactContentSha256"].lower() and
                         len(before) == len(before_by_key) and len(observed) == len(observed_by_key) and
-                        list(observed_by_key) == list(before_by_key) and list(witnesses) == observed,
+                        list(observed_by_key) == list(before_by_key) and
+                        len(witnesses) == len(observed_by_key) and dict(witnesses) == observed_by_key,
                         "The independent Exact or raw range evidence is incomplete or changed.")
                 differences = row.get("rawRangeDifferences", [])
                 raw_drift |= bool(differences)
