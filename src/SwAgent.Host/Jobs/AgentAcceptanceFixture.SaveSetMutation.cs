@@ -69,12 +69,12 @@ internal static partial class AgentAcceptanceFixture
                 SuppressSaveSetRelation(model, part, holding, cancel);
                 break;
             case "equation":
-                ChangeSaveSetEquation(part, holding, cancel, InitialExpression, ChangedExpression);
+                ChangeSaveSetEquation(part, holding, InitialExpression, ChangedExpression, cancel);
                 break;
             case "gear-equation":
                 if (AgentDocuments.BodyCount(part) != 1 || ReleasedBevelFixture.ReadPatternCount(model) != 25)
                     throw new IOException("The changed fixture is not the disposable single-solid 25-tooth gear.");
-                ChangeSaveSetEquation(part, holding, cancel, InitialGearExpression, ChangedGearExpression);
+                ChangeSaveSetEquation(part, holding, InitialGearExpression, ChangedGearExpression, cancel);
                 break;
             default:
                 throw new IOException("Unsupported disposable mutation.");
@@ -251,8 +251,8 @@ internal static partial class AgentAcceptanceFixture
         }
     }
 
-    private static void ChangeSaveSetEquation(PartDoc part, Func<bool> holding, CancellationToken cancel,
-        string initialExpression, string changedExpression)
+    private static void ChangeSaveSetEquation(PartDoc part, Func<bool> holding, string initialExpression,
+        string changedExpression, CancellationToken cancel)
     {
         var feature = part.FeatureByName(SketchName);
         object? specific = null;

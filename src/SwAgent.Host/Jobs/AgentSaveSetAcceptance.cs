@@ -17,7 +17,7 @@ internal static class AgentSaveSetAcceptance
 
     internal static bool MeasureReopenedSymmetry(DataRoot data, ISldWorks app, AgentFirstSaveSetTarget[] order)
     {
-        if (Environment.GetEnvironmentVariable("SW_AGENT_TEST_SAVE_SET_SYMMETRY") is not { } pin ||
+        if (System.Environment.GetEnvironmentVariable("SW_AGENT_TEST_SAVE_SET_SYMMETRY") is not { } pin ||
             data.Instance is not { Length: 23 } instance || !instance.StartsWith(InstancePrefix, StringComparison.Ordinal) ||
             !instance[InstancePrefix.Length..].All(char.IsAsciiHexDigitLower) ||
             order is not [{ Document.Type: (int)swDocumentTypes_e.swDocPART } target] ||
@@ -33,7 +33,7 @@ internal static class AgentSaveSetAcceptance
     internal static bool MatchesGearDriftPin(string instance, FixtureGeneration generation) =>
         instance.StartsWith(InstancePrefix, StringComparison.Ordinal) && instance.Length == InstancePrefix.Length + 14 &&
         instance[InstancePrefix.Length..].All(char.IsAsciiHexDigitLower) &&
-        Environment.GetEnvironmentVariable("SW_AGENT_TEST_SAVE_SET_DRIFT") ==
+        System.Environment.GetEnvironmentVariable("SW_AGENT_TEST_SAVE_SET_DRIFT") ==
             FormattableString.Invariant($"{generation.Pid}@{generation.Started.UtcTicks}");
 
     internal static void BeforePrepass(DataRoot data, AgentWriteActRequest request, ISldWorks app,
