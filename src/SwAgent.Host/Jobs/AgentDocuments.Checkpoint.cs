@@ -238,14 +238,18 @@ internal static partial class AgentDocuments
     private static string ReadCheckpointContent(ModelDoc2 model, string configuration, SplineRecord splines,
         CancellationToken cancel) => ReadCheckpointContent(model, configuration, splines, null, out _, cancel);
 
+    internal readonly record struct CheckpointContentVariants(string? Raw, string? TiltedCopy);
+
     private static string ReadCheckpointContent(ModelDoc2 model, string configuration, SplineRecord splines,
-        LivePartStructure.NativeCurveEvidence? evidence, out string? raw, CancellationToken cancel)
+        LivePartStructure.NativeCurveEvidence? evidence, out CheckpointContentVariants variants, CancellationToken cancel)
     {
         var content = ReadModelContent.Capture(model, configuration, cancel);
         var structure = LivePartStructure.Capture(model, cancel, compareRelations: true, splines: splines, evidence: evidence);
         var dimensions = content.Dimensions.Select(row => row with { Name = WithoutDocument(row.Name) })
             .OrderBy(row => row.Name, StringComparer.Ordinal).ThenBy(row => row.Value).ToArray();
-        raw = evidence?.RawStructure is { } rawStructure ? Serialize(rawStructure) : null;
+        variants = new(
+            evidence is { HasCurves: true, RawStructure: { } rawStructure } ? Serialize(rawStructure) : null,
+            evidence?.TiltedCopyStructure is { } tiltedCopy ? Serialize(tiltedCopy) : null);
         return Serialize(structure);
 
         string Serialize(LivePartStructure captured) => JsonSerializer.Serialize(new
@@ -258,11 +262,14 @@ internal static partial class AgentDocuments
     }
 
     internal static string ReadAssemblyPartContent(ModelDoc2 model, string configuration, string partName, SplineRecord splines,
-        CancellationToken cancel)
+        CancellationToken cancel) => ReadAssemblyPartContent(model, configuration, partName, splines, evidence: null, out _, cancel);
+
+    internal static string ReadAssemblyPartContent(ModelDoc2 model, string configuration, string partName, SplineRecord splines,
+        LivePartStructure.NativeCurveEvidence? evidence, out CheckpointContentVariants variants, CancellationToken cancel)
     {
         try
         {
-            return ReadCheckpointContent(model, configuration, splines, cancel);
+            return ReadCheckpointContent(model, configuration, splines, evidence, out variants, cancel);
         }
         catch (IOException error)
         {
@@ -334,31 +341,35 @@ internal static partial class AgentDocuments
         try
         {
             var evidence = ownedArtifact ? new LivePartStructure.NativeCurveEvidence(copy: true, collectTrace: false) : null;
-            string? rawCopy = null;
+            CheckpointContentVariants copyVariants = default;
             var actual = CleanupStageBudget.ReadContent(timing, requireBudget, "readReopenedContent", () =>
                 ReadCheckpointContent(copy, configuration, ownedArtifact ? SplineRecord.Exact : SplineRecord.Refused,
-                    evidence, out rawCopy, cancel));
-            if (evidence is { Rebased: > 0 })
+                    evidence, out copyVariants, cancel));
+            var firstMatch = MatchReopenedContent(baseline, actual, copyVariants);
+            if (firstMatch.Mismatch is { } mismatch)
             {
-                // Canonical content can match even when the reopened curve reports a different origin. Keep the native
-                // trace proof required for that case and check that the copy was stable across both reads.
-                try
+                mismatches.Add(mismatch);
+            }
+            else if (copyVariants.Raw is { } rawCopy)
+            {
+                var liveEvidence = new LivePartStructure.NativeCurveEvidence(copy: false, collectTrace: false);
+                CheckpointContentVariants liveVariants = default;
+                var liveContent = CleanupStageBudget.ReadContent(timing, requireBudget, "readLiveCopyBaselineContent", () =>
+                    ReadCheckpointContent(live, expected.Configuration!, SplineRecord.Exact, liveEvidence, out liveVariants, cancel));
+                if (liveContent != baseline)
+                    mismatches.Add("the live part read differently when read again: " + FirstContentDifference(baseline, liveContent));
+                else if (liveVariants.Raw is not { } rawLive)
+                    mismatches.Add("the raw native curve readings were unavailable");
+                else if (rawLive != rawCopy || firstMatch.UseTiltedCopy)
                 {
-                    var identity = FullSupportIdentity(live, copy, expected.Configuration!, configuration, baseline, rawCopy!,
-                        timing?.At("fullSupportIdentity"), requireBudget, cancel);
+                    // Either side can report a different raw origin. Check native traces and bind both first raw reads.
+                    var identity = FullSupportIdentity(live, copy, expected.Configuration!, configuration, baseline,
+                        rawLive, rawCopy, firstMatch.UseTiltedCopy, timing?.At("fullSupportIdentity"), requireBudget, cancel);
                     if (identity.Mismatch is null)
                         rebased = identity.Rebased;
                     else
                         mismatches.Add(identity.Mismatch);
                 }
-                catch (IOException)
-                {
-                    mismatches.Add("the native curve evidence could not be read");
-                }
-            }
-            else if (actual != baseline)
-            {
-                mismatches.Add("content mismatch: " + FirstContentDifference(baseline, actual));
             }
         }
         catch (IOException)
@@ -368,45 +379,52 @@ internal static partial class AgentDocuments
         return new([.. mismatches], mismatches.Count == 0 ? rebased : 0);
     }
 
-    /// <summary>Checks a reopened copy with zero-origin full-support readings. Both parts are read again with each
-    /// curve's native trace, and the copy's first raw content binds the second read.</summary>
-    internal static (string? Mismatch, int Rebased) FullSupportIdentity(ModelDoc2 live, ModelDoc2 copy,
-        string liveConfiguration, string copyConfiguration, string baseline, string firstCopy, StageTiming? timing,
-        CleanupStageGuard? requireBudget, CancellationToken cancel)
+    internal static (string? Mismatch, bool UseTiltedCopy) MatchReopenedContent(string baseline, string copyContent,
+        CheckpointContentVariants copyVariants)
     {
-        var liveEvidence = new LivePartStructure.NativeCurveEvidence(copy: false);
-        var copyEvidence = new LivePartStructure.NativeCurveEvidence(copy: true);
-        var liveContent = CleanupStageBudget.ReadContent(timing, requireBudget, "readLiveContent",
-            () => ReadCheckpointContent(live, liveConfiguration, SplineRecord.Exact, liveEvidence, out _, cancel));
-        string copyContent;
-        string? rawCopy;
-        using (timing?.Measure("readReopenedContent"))
-        {
-            requireBudget?.Invoke("readReopenedContent", CleanupNativeOperation.Content);
-            copyContent = ReadCheckpointContent(copy, copyConfiguration, SplineRecord.Exact, copyEvidence, out rawCopy, cancel);
-        }
-        return FullSupportVerdict(baseline, liveContent, liveEvidence, firstCopy, rawCopy, copyContent, copyEvidence);
+        if (copyContent == baseline)
+            return (null, false);
+        if (copyVariants.TiltedCopy == baseline)
+            return (null, true);
+        return ("content mismatch: " + FirstContentDifference(baseline, copyContent, includeSketchName: true), false);
     }
 
-    /// <summary>Accepts the copy only when the live part reads its baseline again, at least one copy curve was rebased,
-    /// the copy's raw content from the trace capture matches the initial raw capture, the rebased copy content equals the
-    /// baseline exactly and every curve's native length and sampled points are equal.
-    /// Otherwise names the first condition that failed, with the first difference and only its size.</summary>
-    internal static (string? Mismatch, int Rebased) FullSupportVerdict(string baseline, string liveContent,
-        LivePartStructure.NativeCurveEvidence live, string firstCopy, string? rawCopy, string copyContent,
-        LivePartStructure.NativeCurveEvidence copy)
+    /// <summary>Checks a reopened copy whose canonical or tilted-copy candidate matched despite different raw ranges.
+    /// Both parts are read again with their native traces, and the first raw reads bind the second reads.</summary>
+    internal static (string? Mismatch, int Rebased) FullSupportIdentity(ModelDoc2 live, ModelDoc2 copy,
+        string liveConfiguration, string copyConfiguration, string baseline, string firstRawLive, string firstRawCopy,
+        bool useTiltedCopy, StageTiming? timing, CleanupStageGuard? requireBudget, CancellationToken cancel)
     {
-        const string rebased = "with the copy's zero-origin full-support native ranges at their absolute knot support";
+        var liveEvidence = new LivePartStructure.NativeCurveEvidence(copy: false);
+        var copyEvidence = new LivePartStructure.NativeCurveEvidence(copy: true, useTiltedCopyRule: useTiltedCopy);
+        CheckpointContentVariants liveVariants = default, copyVariants = default;
+        var liveContent = CleanupStageBudget.ReadContent(timing, requireBudget, "readLiveContent",
+            () => ReadCheckpointContent(live, liveConfiguration, SplineRecord.Exact, liveEvidence, out liveVariants, cancel));
+        var copyContent = CleanupStageBudget.ReadContent(timing, requireBudget, "readReopenedContent",
+            () => ReadCheckpointContent(copy, copyConfiguration, SplineRecord.Exact, copyEvidence, out copyVariants, cancel));
+        return FullSupportVerdict(baseline, liveContent, liveEvidence, firstRawLive, liveVariants.Raw, firstRawCopy,
+            copyVariants.Raw, useTiltedCopy ? copyVariants.TiltedCopy : copyContent, copyEvidence);
+    }
+
+    /// <summary>Accepts differing raw reads only when both remain stable, the canonical contents equal the baseline
+    /// and the native length and points match. Counts only the reopened copy's rebased zero-origin ranges.</summary>
+    internal static (string? Mismatch, int Rebased) FullSupportVerdict(string baseline, string liveContent,
+        LivePartStructure.NativeCurveEvidence live, string firstRawLive, string? rawLive,
+        string firstRawCopy, string? rawCopy, string? copyContent, LivePartStructure.NativeCurveEvidence copy)
+    {
+        const string canonical = "with the native ranges at their canonical full clamped knot support";
         if (liveContent != baseline)
             return ("the live part read differently when read again: " + FirstContentDifference(baseline, liveContent), 0);
-        if (firstCopy != rawCopy)
+        if (firstRawLive != rawLive)
+            return ("the live part reported different native ranges when read again", 0);
+        if (firstRawCopy != rawCopy)
             return ("the reopened copy read differently when read again", 0);
-        if (copy.Rebased == 0)
-            return ("no native range in the copy was a zero-origin reading of a full clamped knot support", 0);
+        if (copyContent is null)
+            return ("the reopened copy no longer reported the verified full-support range", 0);
         if (copyContent != baseline)
-            return ($"{rebased}: {FirstContentDifference(baseline, copyContent)}", 0);
+            return ($"{canonical}: {FirstContentDifference(baseline, copyContent)}", 0);
         if (LivePartStructure.NativeCurveEvidence.Difference(live, copy) is { } trace)
-            return ($"{rebased}, native curve trace: {trace}", 0);
+            return ($"{canonical}, native curve trace: {trace}", 0);
         return (null, copy.Rebased);
     }
 
@@ -414,8 +432,8 @@ internal static partial class AgentDocuments
     internal static string[] FullSupportObservation(int curves) => curves == 0 ? [] :
     [
         FormattableString.Invariant($"the copy reported the native parameter range of {curves} Equation Driven Curve(s) as ") +
-        "[0, last knot - first knot] of the full clamped knot support; each matched the live curve at [first knot, last " +
-        "knot] with its equation definition and sketch end points on the first and last control points, bitwise equal " +
+        "[0, last knot - first knot] of the full clamped knot support; each matched the live curve at the canonical " +
+        "range [first knot, last knot] with matching equation definition and sketch end points, bitwise equal " +
         FormattableString.Invariant($"control points and knots, and the native length and {LivePartStructure.TraceSamples} ") +
         "evaluated points across each side's own range equal at 12 decimals",
     ];

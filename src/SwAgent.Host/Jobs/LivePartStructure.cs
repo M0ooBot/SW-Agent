@@ -38,10 +38,13 @@ internal sealed record LivePartStructure(string[] Features, string[] Sketches)
             throw new InvalidOperationException("Only an exact Equation Driven Curve capture reads native curve evidence.");
         var features = new List<string>();
         var sketches = new List<string>();
-        var rawSketches = evidence is { Copy: true } ? new List<string>() : null;
+        var rawSketches = evidence is not null ? new List<string>() : null;
+        var tiltedCopySketches = evidence is { ReopenedCopy: true } ? new List<string>() : null;
         Walk(model.FirstFeature(), nesting: 0);
         if (rawSketches is not null)
             evidence!.RawStructure = new([.. features], [.. rawSketches]);
+        if (tiltedCopySketches is not null && evidence!.HasTiltedCopyRebase)
+            evidence.TiltedCopyStructure = new([.. features], [.. tiltedCopySketches]);
         return new([.. features], [.. sketches]);
 
         void Walk(object? current, int nesting)
@@ -64,7 +67,7 @@ internal sealed record LivePartStructure(string[] Features, string[] Sketches)
                         throw new IOException($"The live replay profile cannot verify suppressed feature '{feature.Name}'.");
                     if (type is "ProfileFeature" or "3DProfileFeature")
                         ReadSketch(feature, type == "3DProfileFeature", sketches, cancel, requireUnconstrained, compareRelations,
-                            splines, evidence, rawSketches);
+                            splines, evidence, rawSketches, tiltedCopySketches);
                     Walk(feature.GetFirstSubFeature(), nesting + 1);
                     next = nesting == 0 ? feature.GetNextFeature() : feature.GetNextSubFeature();
                 }
@@ -84,7 +87,7 @@ internal sealed record LivePartStructure(string[] Features, string[] Sketches)
 
     internal static void ReadSketch(Feature feature, bool is3D, List<string> sketches, CancellationToken cancel,
         bool requireUnconstrained = false, bool compareRelations = true, SplineRecord splines = SplineRecord.Refused,
-        NativeCurveEvidence? evidence = null, List<string>? rawSketches = null)
+        NativeCurveEvidence? evidence = null, List<string>? rawSketches = null, List<string>? tiltedCopySketches = null)
     {
         var details = feature.GetSpecificFeature2();
 #if DEBUG
@@ -109,6 +112,7 @@ internal sealed record LivePartStructure(string[] Features, string[] Sketches)
                 finally { ComObjects.Release(relations); }
             }
             Add($"sketch|{feature.Name}");
+            var modelSpace = false;
             if (!is3D)
             {
                 var transform = sketch.ModelToSketchTransform;
@@ -117,6 +121,7 @@ internal sealed record LivePartStructure(string[] Features, string[] Sketches)
                     if (transform?.ArrayData is not double[] { Length: 16 } coordinates)
                         throw new IOException($"The plane of sketch '{feature.Name}' cannot be verified.");
                     Add("plane|" + string.Join("|", coordinates.Select(Number)));
+                    modelSpace = coordinates is [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
                 }
                 finally { ComObjects.Release(transform); }
             }
@@ -131,9 +136,9 @@ internal sealed record LivePartStructure(string[] Features, string[] Sketches)
                 foreach (var point in ComObjects.AsArray(points).Select(Point).Order(StringComparer.Ordinal))
                     Add(point);
                 AddRows(ComObjects.AsArray(segments)
-                    .Select(segment => SegmentRow(segment, is3D, feature.Name, splines, evidence)).ToArray());
+                    .Select(segment => SegmentRow(segment, is3D, modelSpace, feature.Name, splines, evidence)).ToArray());
                 if (compareRelations)
-                    AddRows(ReadRelations(sketch, is3D, feature.Name, splines, evidence, cancel));
+                    AddRows(ReadRelations(sketch, is3D, modelSpace, feature.Name, splines, evidence, cancel));
             }
             finally
             {
@@ -155,18 +160,24 @@ internal sealed record LivePartStructure(string[] Features, string[] Sketches)
         {
             sketches.Add(row);
             rawSketches?.Add(row);
+            tiltedCopySketches?.Add(row);
         }
 
         void AddRows(GeometryRow[] rows)
         {
-            sketches.AddRange(rows.Select(row => row.Canonical ?? row.Raw).Order(StringComparer.Ordinal));
+            sketches.AddRange(rows.Select(row => row.CanonicalRow).Order(StringComparer.Ordinal));
             rawSketches?.AddRange(rows.Select(row => row.Raw).Order(StringComparer.Ordinal));
+            tiltedCopySketches?.AddRange(rows.Select(row => row.TiltedCopyRow).Order(StringComparer.Ordinal));
         }
     }
 
-    private readonly record struct GeometryRow(string Raw, string? Canonical = null);
+    internal readonly record struct GeometryRow(string Raw, string? Canonical = null, string? TiltedCopy = null)
+    {
+        internal string CanonicalRow => Canonical ?? Raw;
+        internal string TiltedCopyRow => TiltedCopy ?? CanonicalRow;
+    }
 
-    private static GeometryRow[] ReadRelations(Sketch sketch, bool is3D, string name, SplineRecord splines,
+    private static GeometryRow[] ReadRelations(Sketch sketch, bool is3D, bool modelSpace, string name, SplineRecord splines,
         NativeCurveEvidence? evidence, CancellationToken cancel)
     {
         var manager = sketch.RelationManager;
@@ -207,15 +218,15 @@ internal sealed record LivePartStructure(string[] Features, string[] Sketches)
                         $"{EntityName(relation, index)} geometry outside the supported sketch."),
                 })];
                 return new(prefix + string.Join(";", rows.Select(row => row.Raw)),
-                    rows.Any(row => row.Canonical is not null)
-                        ? prefix + string.Join(";", rows.Select(row => row.Canonical ?? row.Raw))
-                        : null);
+                    rows.Any(row => row.Canonical is not null) ? prefix + string.Join(";", rows.Select(row => row.CanonicalRow)) : null,
+                    rows.Any(row => row.TiltedCopy is not null) ? prefix + string.Join(";", rows.Select(row => row.TiltedCopyRow)) : null);
 
                 GeometryRow PrefixSegment(SketchSegment segment)
                 {
                     var entityPrefix = "segment|" + Id(segment.GetID(), type, name) + "|";
-                    var row = SegmentRow(segment, is3D, name, splines, evidence);
-                    return new(entityPrefix + row.Raw, row.Canonical is null ? null : entityPrefix + row.Canonical);
+                    var row = SegmentRow(segment, is3D, modelSpace, name, splines, evidence);
+                    return new(entityPrefix + row.Raw, row.Canonical is null ? null : entityPrefix + row.Canonical,
+                        row.TiltedCopy is null ? null : entityPrefix + row.TiltedCopy);
                 }
             }
             finally { ReleaseItems(entities); }
@@ -245,11 +256,11 @@ internal sealed record LivePartStructure(string[] Features, string[] Sketches)
 
     internal static string Segment(object? value, bool is3D, string sketch, SplineRecord splines)
     {
-        var row = SegmentRow(value, is3D, sketch, splines, evidence: null);
-        return row.Canonical ?? row.Raw;
+        var row = SegmentRow(value, is3D, modelSpace: true, sketch, splines, evidence: null);
+        return row.CanonicalRow;
     }
 
-    private static GeometryRow SegmentRow(object? value, bool is3D, string sketch, SplineRecord splines,
+    private static GeometryRow SegmentRow(object? value, bool is3D, bool modelSpace, string sketch, SplineRecord splines,
         NativeCurveEvidence? evidence)
     {
         if (value is not SketchSegment segment)
@@ -264,7 +275,7 @@ internal sealed record LivePartStructure(string[] Features, string[] Sketches)
                     $"{ReadPoint(arc.GetStartPoint2())}|{ReadPoint(arc.GetEndPoint2())}"),
             // Routes that did not opt in never call the spline APIs: they refuse every spline as before.
             SketchSpline spline when splines != SplineRecord.Refused && !is3D =>
-                Spline(spline, segment, construction, sketch, evidence),
+                Spline(spline, segment, construction, modelSpace, sketch, evidence),
             _ => throw new IOException($"Sketch '{sketch}' includes {SegmentName(segment, is3D)} segment whose live geometry " +
                 "cannot be verified."),
         };
@@ -295,7 +306,7 @@ internal sealed record LivePartStructure(string[] Features, string[] Sketches)
     /// and end locks, compared together with the exact native B-spline SolidWorks solved from them.</summary>
     /// <remarks>Every value is read through typed interop or checked by type before use. A COM, cast or array marshaling
     /// failure becomes an <see cref="IOException"/> naming only the sketch and the stage, never equation text or values.</remarks>
-    private static GeometryRow Spline(SketchSpline spline, SketchSegment segment, bool construction, string sketch,
+    private static GeometryRow Spline(SketchSpline spline, SketchSegment segment, bool construction, bool modelSpace, string sketch,
         NativeCurveEvidence? evidence)
     {
         object? points = null, curve = null;
@@ -318,8 +329,9 @@ internal sealed record LivePartStructure(string[] Features, string[] Sketches)
             var handles = spline.GetSplineHandleCount();
             stage = "the native curve";
             curve = segment.GetCurve();
-            var native = NativeCurve(curve, sketch, segment, evidence, coordinates);
-            return new(SplineRow(native.Raw), native.Canonical is null ? null : SplineRow(native.Canonical));
+            var native = NativeCurve(curve, sketch, segment, modelSpace, evidence, coordinates);
+            return new(SplineRow(native.Raw), native.Canonical is null ? null : SplineRow(native.Canonical),
+                native.TiltedCopy is null ? null : SplineRow(native.TiltedCopy));
 
             string SplineRow(string nativeCurve) => EquationSpline(construction,
                 new(x, y, z, start, end, angleRange, rotation, xOffset, yOffset, lockStart, lockEnd),
@@ -337,8 +349,8 @@ internal sealed record LivePartStructure(string[] Features, string[] Sketches)
         }
     }
 
-    private static GeometryRow NativeCurve(object? value, string sketch, SketchSegment segment, NativeCurveEvidence? evidence,
-        IReadOnlyList<double[]?> sketchEnds)
+    private static GeometryRow NativeCurve(object? value, string sketch, SketchSegment segment, bool modelSpace,
+        NativeCurveEvidence? evidence, IReadOnlyList<double[]?> sketchEnds)
     {
         if (value is not Curve curve || !curve.GetEndParams(out var start, out var end, out var closed, out var periodic))
             throw new IOException($"The native curve of an equation-driven spline in sketch '{sketch}' could not be read.");
@@ -358,13 +370,14 @@ internal sealed record LivePartStructure(string[] Features, string[] Sketches)
             var trace = evidence is { CollectTrace: true } ? Trace(curve, start, end, sketch) : null;
             var atStart = trace?.Samples[0] ?? Evaluate(curve, start, sketch);
             var atEnd = trace?.Samples[^1] ?? Evaluate(curve, end, sketch);
-            var support = FullSupportOrigin(shape, controls, knots, sketchEnds, atStart, atEnd);
-            string? canonical = support is { } range
+            var support = FullSupportOrigin(shape, controls, knots, sketchEnds, atStart, atEnd, modelSpace,
+                reopenedCopy: evidence is { ReopenedCopy: true });
+            var resolved = support is { } range
                 ? BSpline(shape with { Start = range.First, End = range.Last }, controls, knots, sketch)
                 : null;
-            evidence?.Record(sketch, canonical ?? raw, trace,
-                rebased: support is { ZeroOrigin: true });
-            return new(raw, canonical);
+            var row = new GeometryRow(raw, modelSpace ? resolved : null, modelSpace ? null : resolved);
+            evidence?.Record(sketch, row, trace, zeroOrigin: support is { ZeroOrigin: true });
+            return row;
         }
         finally { ComObjects.Release(data); }
     }
@@ -473,6 +486,8 @@ internal sealed record LivePartStructure(string[] Features, string[] Sketches)
     /// Every condition must hold. Values are compared at the row's declared precision (<see cref="Number"/>) unless
     /// stated otherwise:
     /// <list type="bullet">
+    /// <item>the identity model-to-sketch transform for live canonicalization. The reopened-copy proof also permits
+    /// its existing zero-origin candidate on other planes, subject to the same endpoint checks and full trace;</item>
     /// <item>an open, non-periodic, non-rational curve with three coordinates per control point and consistent counts;</item>
     /// <item>finite, nondecreasing knots whose first and last <c>order</c> knots are bitwise equal and whose next knot in
     /// from each end differs (an exact clamped multiplicity);</item>
@@ -485,13 +500,14 @@ internal sealed record LivePartStructure(string[] Features, string[] Sketches)
     /// A partial trim, a shifted or reversed range of the same span, or any other origin stays raw. The canonical row
     /// preserves the curve type, closure, counts, exact hashes of the control points and knots, equation definition and
     /// sketch end points. For a reopened copy requiring rebasing, native length and sampled points must also match.
-    /// The sketch end points are compared with model-space control points directly, so a sketch whose plane does not
-    /// coincide with model space stays raw.
+    /// Sketch endpoints are compared directly with model-space control points. The separate tilted-copy candidate
+    /// never enters live content or an approved content hash.
     /// </remarks>
     internal static FullSupportRange? FullSupportOrigin(BSplineShape shape, object? controls, object? knots,
-        IReadOnlyList<double[]?> sketchEnds, double[]? atStart, double[]? atEnd)
+        IReadOnlyList<double[]?> sketchEnds, double[]? atStart, double[]? atEnd, bool modelSpace = true,
+        bool reopenedCopy = false)
     {
-        if (shape.Closed || shape.Periodic || shape.PeriodicData != 0 || shape.Dimension != 3 || shape.Order < 2 ||
+        if ((!modelSpace && !reopenedCopy) || shape.Closed || shape.Periodic || shape.PeriodicData != 0 || shape.Dimension != 3 || shape.Order < 2 ||
             shape.ControlPoints < shape.Order || shape.Knots != shape.ControlPoints + shape.Order ||
             controls is not double[] points || points.Length != shape.ControlPoints * 3 || !points.All(double.IsFinite) ||
             knots is not double[] vector || vector.Length != shape.Knots || !vector.All(double.IsFinite) ||
@@ -513,7 +529,7 @@ internal sealed record LivePartStructure(string[] Features, string[] Sketches)
         }
         if (vector[shape.Order] == first || vector[^(shape.Order + 1)] == last)
             return null;
-        var absolute = AtKnot(shape.Start, first) && AtKnot(shape.End, last);
+        var absolute = modelSpace && AtKnot(shape.Start, first) && AtKnot(shape.End, last);
         var zeroOrigin = !absolute && Same(shape.Start, 0) && Same(shape.End, last - first);
         if (!absolute && !zeroOrigin)
             return null;
@@ -563,26 +579,33 @@ internal sealed record LivePartStructure(string[] Features, string[] Sketches)
     /// <summary>What the owned checkpoint's reopened copy comparison reads beside the exact rows: the native trace of each
     /// Equation Driven Curve, keyed by sketch and native row, and for the copy the curves whose zero-origin full-support
     /// reading <see cref="FullSupportOrigin"/> recorded at the absolute support.</summary>
-    internal sealed class NativeCurveEvidence(bool copy, bool collectTrace = true)
+    internal sealed class NativeCurveEvidence(bool copy, bool collectTrace = true, bool useTiltedCopyRule = false)
     {
         private readonly Dictionary<string, NativeTrace> _traces = new(StringComparer.Ordinal);
         private readonly HashSet<string> _rebased = new(StringComparer.Ordinal);
         private bool _unstable;
 
-        /// <summary>Only the reopened copy tracks its raw content and rebasing count.</summary>
-        internal bool Copy { get; } = copy;
-
+        internal bool ReopenedCopy { get; } = copy;
         internal bool CollectTrace { get; } = collectTrace;
+        internal bool HasTiltedCopyRebase { get; private set; }
+
+        internal bool HasCurves { get; private set; }
 
         internal LivePartStructure? RawStructure { get; set; }
+        internal LivePartStructure? TiltedCopyStructure { get; set; }
 
         /// <summary>The number of distinct curves whose copy reading was rebased.</summary>
         internal int Rebased => _rebased.Count;
 
-        internal void Record(string sketch, string row, NativeTrace? trace, bool rebased)
+        internal void Record(string sketch, GeometryRow row, NativeTrace? trace, bool zeroOrigin)
         {
-            var key = sketch + "\n" + row;
-            if (Copy && rebased)
+            HasCurves = true;
+            HasTiltedCopyRebase |= row.TiltedCopy is not null;
+            var rebased = ReopenedCopy && zeroOrigin && (row.Canonical is not null || useTiltedCopyRule);
+            if (trace is null && !rebased)
+                return;
+            var key = sketch + "\n" + (useTiltedCopyRule ? row.TiltedCopyRow : row.CanonicalRow);
+            if (rebased)
                 _rebased.Add(key);
             if (trace is null)
                 return;

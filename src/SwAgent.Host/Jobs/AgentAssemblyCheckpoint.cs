@@ -65,7 +65,8 @@ internal static class AgentAssemblyCheckpoint
             var state = AgentAssemblySnapshot.Read(model, cancel);
             var nativeFeatures = Features(model, cancel);
             var copyOwner = Path.GetFileNameWithoutExtension(model.GetPathName());
-            using var embeddedCopy = AssemblyVirtualCheckpoint.ReadParts(model, state, embeddedIdentities, retainGeometry: false, splines, cancel);
+            using var embeddedCopy = AssemblyVirtualCheckpoint.ReadParts(model, state, embeddedIdentities, retainGeometry: false, splines,
+                cancel, reopenedCopy: true);
             var normalized = AssemblyVirtualCheckpoint.NormalizeCopy(baseline, state, sourceOwner, copyOwner, virtualRoot,
                 embeddedSource.Parts, embeddedCopy.Parts, splines == SplineRecord.Exact ? VerifyReopenedContent : null);
             AssemblyVirtualCheckpoint.VerifyChildren(embeddedSource, embeddedCopy, normalized.ReferenceNames,
@@ -87,6 +88,8 @@ internal static class AgentAssemblyCheckpoint
             {
                 var sourceChild = embeddedSource.Children[original.Name];
                 var copyChild = embeddedCopy.Children[reopened.Name];
+                var sourceContent = embeddedSource.Parts[original.Name];
+                var copyContent = embeddedCopy.Parts[reopened.Name];
                 if (sourceChild.Identity == copyChild.Identity)
                     throw new IOException($"The reopened embedded part '{reopened.Name}' shares its source model identity.");
                 var sourcePart = (ModelDoc2)sourceChild.Part;
@@ -94,9 +97,16 @@ internal static class AgentAssemblyCheckpoint
                 string? mismatch;
                 try
                 {
-                    (mismatch, _) = AgentDocuments.FullSupportIdentity(sourcePart, copyPart, original.Configuration,
-                        reopened.Configuration, embeddedSource.Parts[original.Name].NativeContent,
-                        embeddedCopy.Parts[reopened.Name].NativeContent, timing: null, requireBudget: null, cancel);
+                    var firstMatch = AgentDocuments.MatchReopenedContent(sourceContent.NativeContent, copyContent.NativeContent,
+                        copyContent.Variants);
+                    if (firstMatch.Mismatch is not null)
+                        mismatch = firstMatch.Mismatch;
+                    else if (sourceContent.Variants.Raw is not { } rawSource || copyContent.Variants.Raw is not { } rawCopy)
+                        mismatch = "the raw native curve readings were unavailable";
+                    else
+                        (mismatch, _) = AgentDocuments.FullSupportIdentity(sourcePart, copyPart, original.Configuration,
+                            reopened.Configuration, sourceContent.NativeContent, rawSource, rawCopy, firstMatch.UseTiltedCopy,
+                            timing: null, requireBudget: null, cancel);
                 }
                 catch (IOException error)
                 {
@@ -127,7 +137,8 @@ internal static class AgentAssemblyCheckpoint
             throw new IOException("The live assembly structure changed during checkpoint capture: " + DescribeSourceDifference(sourceDifference));
         using var embeddedAfter = AssemblyVirtualCheckpoint.ReadParts(live.Model, sourceAfter, embeddedIdentities, retainGeometry: false, splines, cancel);
         if (embeddedAfter.Parts.Count != embeddedSource.Parts.Count ||
-            embeddedSource.Parts.Any(item => !embeddedAfter.Parts.TryGetValue(item.Key, out var verified) || item.Value != verified))
+            embeddedSource.Parts.Any(item => !embeddedAfter.Parts.TryGetValue(item.Key, out var verified) ||
+                item.Value.NativeContent != verified.NativeContent || item.Value.BodyCount != verified.BodyCount))
             throw new IOException("The live embedded part content changed during checkpoint capture.");
         var embeddedNames = embeddedSource.Parts.Keys.ToDictionary(name => name, StringComparer.Ordinal);
         AssemblyVirtualCheckpoint.VerifyChildren(embeddedSource, embeddedAfter, embeddedNames,

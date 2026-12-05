@@ -613,8 +613,10 @@ public sealed class AgentAssemblyEditTests
         Assert.Equal(features[2], rewritten[2]);
     }
 
-    [Fact]
-    public void A_reopened_virtual_part_with_different_raw_content_requires_an_explicit_comparison()
+    [Theory]
+    [InlineData("canonical")]
+    [InlineData("different")]
+    public void A_reopened_virtual_part_with_different_raw_content_requires_an_explicit_comparison(string copyContent)
     {
         const string root = @"C:\temp\swx123\VC~~";
         var original = new AssemblyOccurrence("token", "Member^Drive-1", Path.Combine(root, "Drive", "Member^Drive.sldprt"),
@@ -622,8 +624,14 @@ public sealed class AgentAssemblyEditTests
         var reopened = original with { Name = "Member^Checkpoint-1", Path = Path.Combine(root, "789", "Member^Checkpoint.sldprt") };
         var baseline = new AgentAssemblySnapshot("Default", [original], [], []);
         var copy = baseline with { Components = [reopened] };
-        var sourceParts = new Dictionary<string, AssemblyVirtualCheckpoint.PartContent> { [original.Name] = new("original", 1) };
-        var copyParts = new Dictionary<string, AssemblyVirtualCheckpoint.PartContent> { [reopened.Name] = new("different", 1) };
+        var sourceParts = new Dictionary<string, AssemblyVirtualCheckpoint.PartContent>
+        {
+            [original.Name] = new("canonical", 1, new("first raw read", null)),
+        };
+        var copyParts = new Dictionary<string, AssemblyVirtualCheckpoint.PartContent>
+        {
+            [reopened.Name] = new(copyContent, 1, new("second raw read", null)),
+        };
         var compared = 0;
 
         Assert.Throws<IOException>(() => AssemblyVirtualCheckpoint.NormalizeCopy(

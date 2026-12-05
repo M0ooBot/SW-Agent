@@ -395,8 +395,6 @@ internal sealed partial class AgentWriteAct
                 var state = observed.State;
                 if (dirtyLoadedParts.Contains(identity) && !previous.State.Dirty && state.Dirty)
                     state = state with { Dirty = false, Stamp = previous.State.Stamp };
-                if (observed.Visible != previous.Visible || !previous.State.SameAs(state))
-                    throw new IOException($"The live assembly edit changed the protected document '{doc.Title}'.");
                 if (protectedContent.TryGetValue(identity, out var contents))
                 {
                     var actualContent = ReadProtectedPart(bystander);
@@ -406,7 +404,8 @@ internal sealed partial class AgentWriteAct
                         throw new IOException($"The live assembly edit changed the protected document '{doc.Title}': {contentDifference}.");
                     }
                 }
-                if (!previous.Selection.Matches(ui, observed.Selection, bystander.Model))
+                if (observed.Visible != previous.Visible || !previous.State.SameAs(state) ||
+                    !previous.Selection.Matches(ui, observed.Selection, bystander.Model))
                     throw new IOException($"The live assembly edit changed the protected document '{doc.Title}'.");
             }
         }
