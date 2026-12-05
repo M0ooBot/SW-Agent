@@ -89,7 +89,7 @@ if (Compare-Object -ReferenceObject $sealedBinaries -DifferenceObject $actualBin
             simulated = "'cleanup_stop_timeout','cleanup_force_stop','cleanup_force_stop_tray')"
             require(text.count(simulated) == 1, "The frozen keeper's measure selector changed.")
             text = text.replace(simulated, simulated[:-1] + ",'cleanup_preflight_stop','set_preflight_stop')")
-            text = text.replace(normal, r"""if($Revision -ceq '34.0.0' -and $image -ieq $target){
+            text = text.replace(normal, r"""if($image -ieq $target){
             [SwAgent.Win32.Processes.SuspendedDesktopProcess]::CreateVisible($image, $argLine, $root, $desktop.StartupName, $handle)
         } else {
             [SwAgent.Win32.Processes.SuspendedDesktopProcess]::Create($image, $argLine, $root, $desktop.StartupName, $handle)
