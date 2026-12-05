@@ -21,6 +21,9 @@ internal sealed partial class AgentWriteAct
         known is null && !cancelled && holding && failure is not StaleMeasurementException &&
         failure is IOException or JsonException or UnauthorizedAccessException or COMException or Win32Exception;
 
+    internal static string SaveSetMemberFailureMessage(AgentFirstSaveSetTarget target, string detail) =>
+        $"Save-set member {target.Document.DocumentRef} ('{target.Document.Title}'): {detail}";
+
     private JsonObject FirstSaveSet(OutputDirectory work)
     {
         var scope = AgentFirstSaveSetScope.Read(_plan, requirePartEvidence: true);
@@ -333,7 +336,7 @@ internal sealed partial class AgentWriteAct
             RequireIntegrity(timing.At("integrityBeforeSave"));
             ownedStages?.Start("checkBeforeSave", documentRef);
             if (proof is not null)
-                RequirePartMatches(live.Model, "beforeSaveAs", live.State != target.Document);
+                RequirePartMatches(live, "beforeSaveAs", live.State != target.Document);
             else if (!AssemblyMatches(live.Model))
                 throw new IOException("The checked native assembly changed before SaveAs.");
             if (AgentDocuments.Observe(_app, live.Model) != live.State)
@@ -411,7 +414,7 @@ internal sealed partial class AgentWriteAct
                     timing: timing.At("reopen"), beforeOpen: RequireHolding));
             Stage(target, "afterSaveAs");
             if (proof is not null)
-                RequirePartMatches(live.Model, "afterSaveAs");
+                RequirePartMatches(observed, "afterSaveAs");
             if (!reopenedMatches || proof is null && !AssemblyMatches(live.Model) ||
                 LivePartWritePreflight.ReadFile(verifyingCopy) != verified || LivePartWritePreflight.ReadFile(path) != saved ||
                 observed.State != states[documentRef])
@@ -505,14 +508,14 @@ internal sealed partial class AgentWriteAct
                 return true;
             }
 
-            void RequirePartMatches(ModelDoc2 model, string site, bool stateChanged = false)
+            void RequirePartMatches(AgentDocument document, string site, bool stateChanged = false)
             {
-                var differences = timing.Time(site, () => proof!.LiveMismatches(model, timing.At(site), cancel));
+                var differences = timing.Time(site, () => proof!.LiveMismatches(document.Model, timing.At(site), cancel));
                 var mismatches = stateChanged ? ["the live document state changed after the pre-pass", .. differences] : differences;
                 if (mismatches.Length == 0)
                     return;
-                difference = AgentDocuments.LiveMismatchMessage(target.Document.Title, mismatches);
-                throw new IOException($"Save-set member {documentRef}: {difference}");
+                difference = AgentDocuments.LiveMismatchMessage(document.State.Title, mismatches);
+                throw new IOException(SaveSetMemberFailureMessage(target, difference));
             }
 
             void RequireMatch(string[] differences)
@@ -520,7 +523,7 @@ internal sealed partial class AgentWriteAct
                 if (differences.Length == 0)
                     return;
                 difference = AgentDocuments.CopyMismatchMessage(differences);
-                throw new IOException($"Save-set member {documentRef} ('{target.Document.Title}'): {difference}");
+                throw new IOException(SaveSetMemberFailureMessage(target, difference));
             }
 
         }
@@ -730,8 +733,7 @@ internal sealed partial class AgentWriteAct
         {
             var reference = stoppedAt?["documentRef"]?.GetValue<string>();
             var target = order.SingleOrDefault(member => member.Document.DocumentRef == reference);
-            return target is null ? failure.Message :
-                $"Save-set member {reference} ('{target.Document.Title}'): {failure.Message}";
+            return target is null ? failure.Message : SaveSetMemberFailureMessage(target, failure.Message);
         }
 
         string StopReason(bool refused) => cancel.IsCancellationRequested ? "cancelled" :

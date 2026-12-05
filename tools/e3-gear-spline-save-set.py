@@ -805,7 +805,8 @@ def assert_mutation_refusal(receipt, progress, expected_doc, stage, mutation):
     }
     if mutation == "relation":
         relation_difference = (
-            r"The reopened native checkpoint does not match the observed live feature, sketch and body evidence: "
+            rf"The live document '{re.escape(expected_doc['title'])}' does not match the observed live feature, "
+            r"sketch and body evidence: "
             r"(?:live state changed \(stamp [0-9]+ to [0-9]+, dirty (?:True|False) to (?:True|False)\); )?"
             r"content mismatch: sketch geometry and relations: Sketch 'U2 Acceptance Relation', "
             r"sketch row [1-9][0-9]* \(position [0-9]+\) "

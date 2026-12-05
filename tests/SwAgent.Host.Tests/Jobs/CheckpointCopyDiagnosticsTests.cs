@@ -153,6 +153,8 @@ public sealed class CheckpointCopyDiagnosticsTests
 
         Assert.StartsWith("The live document 'Bevel'", refusal.Message, StringComparison.Ordinal);
         Assert.DoesNotContain("reopened", refusal.Message, StringComparison.Ordinal);
+        var publicMessage = AgentWriteAct.SaveSetMemberFailureMessage(target, refusal.Message);
+        Assert.StartsWith("Save-set member document:gear ('Bevel'): The live document 'Bevel'", publicMessage, StringComparison.Ordinal);
     }
 
     [Fact]

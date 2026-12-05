@@ -459,7 +459,7 @@ def test_sparse_mutation_details_use_exact_durable_member_and_reject_conflicts()
     check = run_path(str(Path(__file__).with_name("e3-gear-spline-save-set.py")))["assert_mutation_refusal"]
     for mutation, detail in (
         ("dimension", "dimensions: value differs"),
-        ("relation", "The reopened native checkpoint does not match the observed live feature, sketch and body evidence: "
+        ("relation", "The live document 'Part2' does not match the observed live feature, sketch and body evidence: "
                      "live state changed (stamp 104 to 106, dirty True to True); "
                      "content mismatch: sketch geometry and relations: Sketch 'U2 Acceptance Relation', "
                      "sketch row 5 (position 5) (relation (horizontal)): relation suppression differs."),
@@ -481,7 +481,7 @@ def test_relation_refusal_rejects_pending_rebuild_and_nonstructural_details():
 
     check = run_path(str(Path(__file__).with_name("e3-gear-spline-save-set.py")))["assert_mutation_refusal"]
     changed = dict(documentRef=REF, title="Part2")
-    mismatch = "The reopened native checkpoint does not match the observed live feature, sketch and body evidence: "
+    mismatch = "The live document 'Part2' does not match the observed live feature, sketch and body evidence: "
     for detail in (
         "The native checkpoint needs a fully rebuilt part without diagnostics or external references: it needs a rebuild.",
         "live state changed (stamp 104 to 106, dirty True to True)",
@@ -517,13 +517,20 @@ def test_partial_mutation_requires_complete_public_stopped_at_and_difference(tmp
 
     runner = run_path(str(Path(__file__).with_name("e3-gear-spline-save-set.py")))
     check = runner["assert_mutation_refusal"]
-    detail = "Sketch 'U2 Acceptance Equation': equation text differs."
+    detail = ("The live document 'Part3' does not match the observed live feature, sketch and body evidence: "
+              "content mismatch: sketch geometry and relations: Sketch 'U2 Acceptance Equation', "
+              "sketch row 4 (position 98) (spline): equation text differs.")
     progress = dict(changeId="c_fixture", planHash="fixture hash",
                     files=[dict(status="saved", verified=True), dict(status="saved", verified=True), dict(status="not-saved")],
                     stoppedAt={"stage": "beforeSaveAs", "documentRef": REF}, difference=detail, stopReason="failed")
     receipt = {**progress, "ok": False, "error": {"message": f"Save-set member {REF} ('Part3'): {detail}"}}
     changed = dict(documentRef=REF, title="Part3")
-    check(receipt, progress, changed, "beforeSaveAs", "equation")
+    check(receipt, progress, changed, "beforeSaveAs", "gear-equation")
+    # The former product diagnostic named the reference and live document separately,
+    # leaving the member label inconsistent with the pre-pass gate.
+    unnamed = {**receipt, "error": {"message": f"IOException: Save-set member {REF}: {detail}"}}
+    with TestCase().assertRaisesRegex(RuntimeError, "exact changed member and title"):
+        check(unnamed, progress, changed, "beforeSaveAs", "gear-equation")
     spill = tmp_path / "partial-full-result.json"
     spill.write_text(json.dumps(receipt), encoding="utf-8")
     replay = runner["normalize_result"](dict(truncated=True, fullResultPath=str(spill)))
