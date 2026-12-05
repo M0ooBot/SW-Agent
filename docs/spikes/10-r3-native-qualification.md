@@ -122,3 +122,13 @@ The launcher exited 1, verified retirement of all owned processes and returned t
 | Private `SolidWorksPerformance.log` | `9c3595fccfdc9e8fa0dfb1b3ec4d160ce40c4b6154efd16b6f86904d5d92e279` |
 
 The launcher evidence is under `C:\SwAgentBuild\spec10-m20-native-31c0cdf\e3savesetac3c209d88124a`. The private controller and performance logs are under `C:\SwAgentSpikes\e3savesetac3c209d88124a`.
+
+### 32.5.0 consecutive normal bevel saves at 20×
+
+The normal cohorts use the reviewed 20× save allowance and real tray approval for two bevel parts in one set. Sealed Debug commit `106ed46b7af0f10eac9ddd09ca67d16417a6b81a` uses visible startup on the private desktop. The launcher verifies that the input desktop stays on `Default` and that its own processes retire with an empty CAD slot. The proof also checks both native checkpoints, durable worker file identity, the native save and Exact geometry reopened from disk. Archives are under `C:\SwAgentBuild\spec10-m20-native-106ed46`.
+
+| Order | Cohort | Public change | Preflight / act worker elapsed | Longest stage compute | Peak allowance fraction | Minimum multiplier |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| First | `e3saveset2c2efc07f87d4b` | `c_01M92N11884G6YDJ2HEWZS57B0` | 37.893 s / 561.749 s | 119.325759 s | 32.7052% | 13 |
+
+For the first archive, `save-proofs/owned-stage-proof.json` SHA-256 is `1fe13eebaefa7710a1920b043f700ce935f0ee26dca406ec3424171c8d326b86`, `save-proofs/owned-stage-headroom.json` is `342be29393c88143245056aa86ff057ef77a284f2ecee001f9f5c2a87f9ad867`, `save-proofs/save-set-owner-receipt.json` is `2512535421d4bc0eb037f07153d4feb9351b8e1de2c6d0c0a2c1ed94b63d12c0` and `isolation.json` is `e0596f189de38af2ab39edf71c9116c54526a2a7c14f25ac5b8d2a135563a7f3`.
