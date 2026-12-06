@@ -17,13 +17,16 @@ internal partial class AutoModeWindow : Window
     /// <summary>The introduction: what Auto does in this build.</summary>
     internal static string IntroductionText => SafetyModePolicy.AutoSkips.Count == 0
         ? "This version records Auto on every change while it is on, but skips no checks yet. The tray icon shows a yellow triangle while Auto is on."
-        : "Auto lets agent work go ahead without some of SW-Agent's checks. Every skipped check is recorded on the change, and the tray icon shows a yellow triangle while Auto is on.";
+        : "Auto lets agent work go ahead without some of SW-Agent's checks. Every skipped check is recorded, on the change or on the observed read, and the tray icon shows a yellow triangle while Auto is on.";
 
     /// <summary>The list's heading: what Auto skips now, or what later updates add while it skips nothing.</summary>
     internal static string SkipsHeadingText => SafetyModePolicy.AutoSkips.Count == 0 ? "What later updates add to Auto" : "What Auto skips";
 
     /// <summary>The list under it.</summary>
     internal static IReadOnlyList<string> SkipsText => SafetyModePolicy.AutoSkips.Count == 0 ? SafetyModePolicy.AutoLater : SafetyModePolicy.AutoSkips;
+
+    /// <summary>What later updates add, listed after what Auto skips now; empty while Auto skips nothing (the first list holds it then).</summary>
+    internal static IReadOnlyList<string> LaterText => SafetyModePolicy.AutoSkips.Count == 0 ? [] : SafetyModePolicy.AutoLater;
 
     /// <summary>The hard floor (SPEC/11 §3), for the user.</summary>
     internal static readonly string[] FloorText =
@@ -45,6 +48,8 @@ internal partial class AutoModeWindow : Window
         Introduction.Text = IntroductionText;
         SkipsHeading.Text = SkipsHeadingText;
         Skips.ItemsSource = SkipsText;
+        Later.ItemsSource = LaterText;
+        LaterHeading.Visibility = Later.Visibility = LaterText.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
         Floor.ItemsSource = FloorText;
         _arming = new DispatcherTimer(DispatcherPriority.Normal, Dispatcher) { Interval = WriteApprovalWindow.ArmDelay };
         _arming.Tick += (_, _) =>

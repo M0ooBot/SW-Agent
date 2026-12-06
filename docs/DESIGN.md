@@ -1232,7 +1232,7 @@ part, and carrying its optional state precondition into a subsequent write.
 
 | Tool | Returns |
 |---|---|
-| `sw_status(detail = "summary" \| "full")` | From the bridge cache (§8.4), instantly, with `asOf`: connection state, SolidWorks version and revision, pinned instance, elevation diagnosis; active document (path, type, configuration, selection count, sketch being edited); open-document count; current write (`changeId`, stage, session, agent, since); caller kind and distro; bridge, protocol, `Kit` and package versions; `health` (§7.3): `ok`, `warning` or `restart_recommended` with the timestamped warnings behind it; `safetyMode` (SPEC/11 §5.1): `mode`, `since`, the classes it `relaxes` in this build, the `floor` and `floorAsk` rule ids, `unrestrictedSnippets`, `observedReads` and `allowances`; `writeCapabilities.safetyMode` names the mode its `approvalPolicy` values apply in. `full` adds the open documents: path or title, type, active configuration, dirty, visible, opener. |
+| `sw_status(detail = "summary" \| "full")` | From the bridge cache (§8.4), instantly, with `asOf`: connection state, SolidWorks version and revision, pinned instance, elevation diagnosis; active document (path, type, configuration, selection count, sketch being edited); open-document count; current write (`changeId`, stage, session, agent, since); caller kind and distro; bridge, protocol, `Kit` and package versions; `health` (§7.3): `ok`, `warning` or `restart_recommended` with the timestamped warnings behind it; `safetyMode` (SPEC/11 §5.1): `mode`, `since`, the classes it `relaxes` in this build and the `relaxedPaths` it runs (`observed-read` in Auto from S3), the `floor` and `floorAsk` rule ids, `unrestrictedSnippets`, `observedReads` and `allowances`; `writeCapabilities.safetyMode` names the mode its `approvalPolicy` values apply in. `full` adds the open documents: path or title, type, active configuration, dirty, visible, opener. |
 | `sw_feature_tree(file, filter?, detail)` | Features as name / type / suppressed / error, capped. A thin wrapper over `Kit.Read`. |
 | `sw_references(file, traverse = "direct" \| "all", search = false)` | Live `GetDocumentDependencies2` result for one file; `search` applies SolidWorks' search rules. A thin wrapper over `Kit.Read`. |
 | `sw_query(code, timeoutSeconds?)` | The read-only query tool (§11.1). |
@@ -1406,6 +1406,24 @@ targets (§12.1, §15).
 - **Rules for script authors** stay as in SW-Macro-Database `CONTRIBUTING.md`: only `ctx.Sw`, never
   close what the script did not open, restore preferences in `finally`, report every file, honour
   `DryRun` and `Cancel`.
+
+- **Observed reads (SPEC/11 §6.1, stage S3; amended 2026-12-06).** A read-only snippet may ask for
+  `verification: "observed"` or `"auto"` (default `auto` where the mode allows observed reads, `verified` elsewhere).
+  Only Auto runs observed reads (`mode.observed-read`); Guarded and Ask refuse them, and a worker without the
+  `observed-read-v1` capability gets verified reads only. `auto` is decided on the worker before anything runs: observed
+  for an assembly or drawing target, a closed or invisible target, or a part a visible assembly holds; verified otherwise.
+  An observed read skips the verified read scope (`ReadScope`), document events (#51) and disk observation. It snapshots
+  the open documents (path, title, visibility, dirty flag, update stamp, configuration, file stamp and, for an assembly, its
+  lightweight count), the active document, selections, the `DocumentVisible` defaults and the working directory before
+  and after the script, and reports every difference as a finding. A closed target is opened hidden with what is already
+  loaded retained (it still lists its dependencies); an invisible one is read under the hidden-open claim; a target or
+  dependency held lightweight by any open assembly is refused before any open (`scope.read-lightweight`,
+  `preflight_failed`, every mode: opening it resolves the component, S0d). The after snapshot, the comparison and the
+  restore of the visibility defaults and working directory run whatever ended the script, cancellation and the deadline
+  included. A save during the read withholds the value (`floor.read-saved`, `verify_failed`). An observed read takes no
+  write slot and writes no change record; the bridge keeps the last 200 in `observed-reads.json`, listed by
+  `sw_changes_list includeReads`. A call queued behind a read the worker reported as observed waits for it, at most to
+  the read's own deadline plus 30 s, instead of answering `sw_busy`.
 
 ### 11.3 `Kit`
 

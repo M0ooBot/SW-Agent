@@ -93,6 +93,9 @@ internal sealed class FakePort : IWorkerPort
     public void Phase(JobId id, JobPhase phase, JobError? callbackError = null) =>
         PhaseReceived?.Invoke(new PhaseMessage(id, phase, callbackError));
 
+    /// <summary>The worker's report that a read-only snippet runs as an observed read (SPEC/11 §6.1).</summary>
+    public void Observed(JobId id) => PhaseReceived?.Invoke(new PhaseMessage(id, JobPhase.Preflighting) { Observed = true });
+
     public void Start(JobId id) => RunStarted?.Invoke(new(id));
 
     public void Result(ResultMessage result) => ResultReceived?.Invoke(result);

@@ -66,6 +66,12 @@ internal sealed class FakeHiddenDocHost(List<string> events) : IHiddenDocHost<Fa
     /// <summary>What each file depends on, as GetDocumentDependencies2 would list it.</summary>
     public Dictionary<string, List<string>> Deps { get; } = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>Files an open assembly holds lightweight, with that assembly.</summary>
+    public Dictionary<string, string> Lightweight { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    public (string Path, string Holder)? LightweightHolder(IReadOnlyCollection<string> paths) =>
+        paths.FirstOrDefault(Lightweight.ContainsKey) is { } file ? (file, Lightweight[file]) : null;
+
     /// <summary>What reading dependencies throws, if anything.</summary>
     public Exception? DependenciesThrow { get; set; }
 

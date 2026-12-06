@@ -122,6 +122,7 @@ internal sealed class BridgeHost : IAsyncDisposable
         _monitorFlags = new MonitorFlags(monitorSettings);
         Changes = new ChangeHistory(_dataRoot.ChangesDir, config.Time, cut, _dataRoot.ResultsDir);
         StudyChanges = new ChangeHistory(_dataRoot.StudyChangesDir, config.Time, cut);
+        ObservedReads = new ObservedReadHistory(_dataRoot.ObservedReadsPath, _log, config.Time);
         _serviceLedger = new ClientJobLedger(_dataRoot.ClientJobsDir, _log, Changes, StudyChanges, config.Time)
         { UpdateAdmission = _updateAdmission };
         StudyVariants = new StudyVariantAdmission(StudyChanges, Changes, _serviceLedger, config.StudyExecutor ?? (Study is { } lifecycle ? lifecycle.RunAsync : null),
@@ -177,6 +178,7 @@ internal sealed class BridgeHost : IAsyncDisposable
         {
             Changes = Changes,
             ServiceJobs = _serviceLedger,
+            ObservedReads = ObservedReads,
             StudyChanges = StudyChanges,
             StudyStatus = () => StudyVariants.Status,
             Writes = Writes,
@@ -264,6 +266,9 @@ internal sealed class BridgeHost : IAsyncDisposable
     public SafetyModeSetting SafetyMode { get; }
 
     public ChangeHistory Changes { get; }
+
+    /// <summary>The recent observed reads (SPEC/11 §6.1 item 6).</summary>
+    public ObservedReadHistory ObservedReads { get; }
 
     internal ChangeHistory StudyChanges { get; }
     internal StudyVariantAdmission StudyVariants { get; }

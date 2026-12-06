@@ -153,6 +153,8 @@ internal sealed class QueryEmitter
 
         if (isScript && ScriptSynchronous.FindDispatch(bound, compilation, cancellationToken) is { } dispatch)
             return EmitOutcome.Failed(QueryError.Shape([dispatch], contract));
+        if (isScript && ScriptEventInterfaces.Find(bound, cancellationToken) is { Count: > 0 } eventInterfaces)
+            return EmitOutcome.Failed(QueryError.Script(eventInterfaces, ScriptEventInterfaces.Hint));
 
         using var image = new MemoryStream();
         using var symbols = new MemoryStream();

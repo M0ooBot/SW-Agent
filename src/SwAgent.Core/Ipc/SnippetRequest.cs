@@ -9,6 +9,12 @@ public sealed record SnippetRequest(string Code, string Purpose, IReadOnlyList<s
     /// <summary>The public tool name.</summary>
     public const string Tool = "sw_run_snippet";
 
+    /// <summary>
+    /// How the read is observed (SPEC/11 §6.1 item 1): the request's <c>verification</c>, verified when omitted. The bridge decides
+    /// it from the user's safety mode before the job is sent, and forwards only <c>observed</c> or, in Auto, <c>auto</c>.
+    /// </summary>
+    public ReadVerification Verification { get; init; } = ReadVerification.Verified;
+
     /// <summary>Validate the read-only contract and bind primitive parameters.</summary>
     public static SnippetRequest Parse(JsonElement payload, CallerInfo caller)
     {
@@ -26,10 +32,17 @@ public sealed record SnippetRequest(string Code, string Purpose, IReadOnlyList<s
         foreach (var name in names)
             ValidateTarget(name, caller);
 
+        var verification = ReadVerification.Verified;
         foreach (var field in fields.Keys)
         {
             if (field is "code" or "purpose" or "effects" or "targets" or "params")
                 continue;
+            if (field == ReadVerifications.Field)
+            {
+                verification = ReadVerifications.Parse(fields[field].ValueKind == JsonValueKind.String ? fields[field].GetString() : null) ??
+                    throw Invalid("verification must be verified, observed or auto.");
+                continue;
+            }
             if (field == "activeConfiguration" &&
                 (fields[field].ValueKind == JsonValueKind.Null || RequiredText(field, 7) == "restore"))
                 continue;
@@ -39,7 +52,7 @@ public sealed record SnippetRequest(string Code, string Purpose, IReadOnlyList<s
         }
 
         var parameters = ParseParameters(fields.GetValueOrDefault("params"));
-        return new(code, purpose, names, parameters);
+        return new(code, purpose, names, parameters) { Verification = verification };
 
         string RequiredText(string name, int limit) => Text(fields.GetValueOrDefault(name), name, limit);
     }

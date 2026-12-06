@@ -56,6 +56,9 @@ internal sealed record DispatcherServices(
     public ChangeHistory? Changes { get; init; }
     public ChangeHistory? StudyChanges { get; init; }
     public ClientJobLedger? ServiceJobs { get; init; }
+
+    /// <summary>The recent observed reads (SPEC/11 §6.1 item 6); null where the host keeps none.</summary>
+    public ObservedReadHistory? ObservedReads { get; init; }
     public Func<HeldWrite?>? StudyStatus { get; init; }
 
     public WriteAdmission? Writes { get; init; }
@@ -129,7 +132,7 @@ internal sealed class ToolDispatcher(DispatcherServices services)
             answer = answer with { Result = QueueHolder.ForViewer(answer.Result, session.SessionId) };
             // Every refusal an agent sees carries its rule and what the mode policy makes of it (SPEC/11 §2.2).
             // A change read back through sw_change is worded for the mode it was admitted with, not the mode now.
-            answer = answer with { Result = SafetyRefusals.Annotate(answer.Result, answer.FrozenMode ?? services.SafetyModes.Current) };
+            answer = answer with { Result = SafetyRefusals.Annotate(answer.Result, answer.FrozenMode ?? services.SafetyModes.Current, answer.JobTool ?? request.Name) };
             // Each tool caps its answer, naming the file for the whole result by its job or change. Every answer passes this cap as
             // well, so a path that forgets its own can never send a client more (issue #18).
             answer = answer with { Result = services.Cut.Apply(answer.Result, answer.Job?.WholeResultName ?? answer.ChangeId ?? JobId.New().Value, session.Caller) };
@@ -186,7 +189,7 @@ internal sealed class ToolDispatcher(DispatcherServices services)
         var answer = await AnswerAsync(session, request, null, CancellationToken.None, args, extension).ConfigureAwait(false);
         var id = session.ServiceDispatch!.JobId.Value;
         // Service clients keep Guarded behaviour in every mode (SPEC/11 §5.2 item 6).
-        var result = SafetyRefusals.Annotate(QueueHolder.ForViewer(answer.Result, session.SessionId), SafetyMode.Guarded);
+        var result = SafetyRefusals.Annotate(QueueHolder.ForViewer(answer.Result, session.SessionId), SafetyMode.Guarded, tool: null);
         return services.Cut.Apply(result, id, session.Caller);
     }
 
@@ -268,6 +271,9 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                 }
                 return await RunJobAsync(slot, session, request.Name, JobKind.Query, queryPayload, new JobDeadlines(timeout * 1000, ReadToolDeadlines.OpenMs), JobResultReader.Client, progress, cancellationToken).ConfigureAwait(false);
             case SnippetRequest.Tool:
+                if (args.Has(ReadVerifications.Field) && args.String("effects") != "read-only")
+                    return new(ToolResult.Failure(ErrorCode.InvalidArgument,
+                        "verification applies to read-only snippets only. Omit it for a write."));
                 var negotiated = args.String("writeContract") == AgentWriteArguments.Contract;
                 string[] negotiation = [.. NegotiationArguments.Where(args.Has)];
                 if (negotiation.Length > 0)
@@ -338,10 +344,21 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                 try { snippet = SnippetRequest.Parse(payload, session.Caller); }
                 catch (ArgumentException ex) { return new(ToolResult.Failure(ErrorCode.InvalidArgument, ex.Message)); }
                 var minutes = args.Int("timeoutMinutes", 10);
+                // SPEC/11 §6.1: the verification is decided here, up front, under the mode the read is admitted with. Extensions and
+                // service clients keep Guarded behaviour (§5.2 item 6).
+                var readMode = SafetyModePolicy.Effective(services.SafetyModes.Current, extension is not null || session.ServiceDispatch is not null);
+                var verification = ObservedReads.Decide(args.Has(ReadVerifications.Field) ? snippet.Verification : null, readMode,
+                    WriteCapabilityStatus.Supports(services.Slots.User.Supervisor.Snapshot(), ReadVerifications.ObservedReadCapability));
+                if (verification.Refusal is { } observedRefusal)
+                    return new(observedRefusal, FrozenMode: readMode);
+                payload = ObservedReads.Payload(payload, verification.Verification);
                 if (extension is not null)
                     payload = JsonSerializer.SerializeToElement(new { verifiedSnippet = payload, extension }, JsonSerializerOptions.Web);
-                return await RunJobAsync(services.Slots.User, session, request.Name, JobKind.Snippet, payload,
+                var read = await RunJobAsync(services.Slots.User, session, request.Name, JobKind.Snippet, payload,
                     new JobDeadlines(minutes * 60_000, ReadToolDeadlines.OpenMs), JobResultReader.Client, progress, cancellationToken, snippet.Targets).ConfigureAwait(false);
+                if (verification.Verification != ReadVerification.Verified && read.Job is { } readJob)
+                    services.ObservedReads?.Track(readJob, session, snippet, readMode, verification.Verification == ReadVerification.Observed);
+                return read with { FrozenMode = readMode };
             case AgentWriteArguments.DescribeTool:
                 var documentSlot = services.Slots.User;
                 var snapshot = documentSlot.Supervisor.Snapshot();
@@ -467,7 +484,7 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                 return await RunJobAsync(testSlot, session, request.Name, JobKind.Test, args.ToPayload("timeoutSeconds", ToolCatalog.SlotArgument),
                     new JobDeadlines(testTimeout * 1000, ReadToolDeadlines.OpenMs), JobResultReader.Client, progress, cancellationToken).ConfigureAwait(false);
             case "sw_changes_list":
-                return await OffThread(() => ReadHistory(() => ListChanges(session, args.Int("limit", 10))), session, cancellationToken).ConfigureAwait(false);
+                return await OffThread(() => ReadHistory(() => ListChanges(session, args.Int("limit", 10), args.Bool("includeReads", false))), session, cancellationToken).ConfigureAwait(false);
             case WriteAdmission.UndoTool:
             {
                 if (args.String("route") == "undo")
@@ -587,7 +604,7 @@ internal sealed class ToolDispatcher(DispatcherServices services)
         }
     }
 
-    private ToolResult ListChanges(AgentSession session, int limit)
+    private ToolResult ListChanges(AgentSession session, int limit, bool includeReads)
     {
         var writes = (services.Changes?.Recent(limit) ?? []).Concat(services.StudyChanges?.Recent(limit) ?? [])
             .Select(change => new ChangeListRow(change.Started,
@@ -602,13 +619,29 @@ internal sealed class ToolDispatcher(DispatcherServices services)
             services.Log.Event("extensions.readHistoryUnavailable", error.GetType().Name);
             reads = [];
         }
-        var changes = writes.Concat(reads.Select(ExtensionReadRow)).OrderByDescending(row => row.Started).Take(limit).ToArray();
+        // Observed reads are jobs, not changes (SPEC/11 §6.1 item 6): listed only when asked for, from their own history.
+        var observed = includeReads ? (services.ObservedReads?.Recent(limit) ?? []).Select(ObservedReadRow) : [];
+        var changes = writes.Concat(reads.Select(ExtensionReadRow)).Concat(observed).OrderByDescending(row => row.Started).Take(limit).ToArray();
         var extensions = changes.Any(row => row.Extension is not null);
         // mode and waivers (SPEC/11 §9 item 3) are null for a change recorded before safety modes and for an extension read.
         string[] columns = ["id", "owner", "tool", "summary", "started", "stage", "outcome", "undoAvailable", "interruption", "mode", "waivers"];
-        return ToolResult.List($"Found {changes.Length} recent changes.",
-            extensions ? [.. columns, "extension"] : columns,
-            changes.Select(row => extensions ? [.. row.Fields, row.Extension] : row.Fields));
+        if (extensions)
+            columns = [.. columns, "extension"];
+        if (includeReads)
+            columns = [.. columns, "read"];
+        var noun = includeReads ? "changes and observed reads" : "changes";
+        return ToolResult.List($"Found {changes.Length} recent {noun}.", columns,
+            changes.Select(row => Cells(row, extensions, includeReads)));
+
+        static JsonNode?[] Cells(ChangeListRow row, bool extension, bool read)
+        {
+            var cells = new List<JsonNode?>(row.Fields);
+            if (extension)
+                cells.Add(row.Extension);
+            if (read)
+                cells.Add(row.Read);
+            return [.. cells];
+        }
     }
 
     private static ChangeListRow ExtensionReadRow(ClientJobReceipt receipt)
@@ -623,7 +656,18 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                 receipt.Stage.ToWire(), outcome, false, null, null, null], read.Describe());
     }
 
-    private sealed record ChangeListRow(DateTimeOffset Started, JsonNode?[] Fields, JsonObject? Extension);
+    private static ChangeListRow ObservedReadRow(ObservedReadRecord read) => new(read.Started,
+        [read.Id, new ChangeOwner(read.SessionId, read.Client).ToJson(), SnippetRequest.Tool, read.Purpose, read.Started,
+            "done", read.Outcome, false, null, read.Mode, read.Waivers], null)
+    {
+        Read = read.Describe(),
+    };
+
+    private sealed record ChangeListRow(DateTimeOffset Started, JsonNode?[] Fields, JsonObject? Extension)
+    {
+        /// <summary>An observed read's own details (the <c>read</c> column); null for a change and an extension read.</summary>
+        public JsonObject? Read { get; init; }
+    }
 
     private static JsonObject? ChangeInterruption(ChangeRecord change)
     {

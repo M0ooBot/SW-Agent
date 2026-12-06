@@ -138,6 +138,15 @@
             "minimum": 1,
             "maximum": 120,
             "default": 10
+          },
+          "verification": {
+            "description": "Read-only snippets only. verified: the verified read. observed: before-and-after snapshots instead, when sw_status.safetyMode.observedReads is available. auto: observed for assemblies, drawings, closed files and parts an open assembly loads when available, else verified.",
+            "type": "string",
+            "enum": [
+              "verified",
+              "observed",
+              "auto"
+            ]
           }
         },
         "required": [
@@ -324,6 +333,11 @@
             "default": 10,
             "minimum": 1,
             "maximum": 100
+          },
+          "includeReads": {
+            "type": "boolean",
+            "description": "Also list recent observed reads (read-only snippets run without verification).",
+            "default": false
           }
         }
       },

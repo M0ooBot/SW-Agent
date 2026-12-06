@@ -64,6 +64,14 @@ internal interface IScopedKitRuntime : IKitRuntime
     IReadOnlyList<RefInfo> References(SwPath path, Traverse traverse, bool search);
 }
 
+/// <summary>
+/// A full-API job without a verified scope: an observed read (SPEC/11 §6.1). Its Kit calls see the whole session, as a plain
+/// query does, and <c>Kit.Read.Health</c> is available; documents are read in place or opened hidden without resolving anything.
+/// </summary>
+internal interface ISessionKitRuntime : IScopedKitRuntime
+{
+}
+
 /// <summary>Limits an observed query to the measured active configuration.</summary>
 internal interface IObservedKitRuntime : IScopedKitRuntime
 {

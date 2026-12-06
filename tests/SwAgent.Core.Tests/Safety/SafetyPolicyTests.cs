@@ -82,11 +82,14 @@ public sealed class SafetyPolicyTests
     }
 
     [Fact]
-    public void No_registered_S1_rule_is_overridable_yet()
+    public void A_registered_rule_is_overridable_exactly_when_a_stage_built_its_relaxed_path()
     {
-        // S1 seeds the registry without relaxed paths: no mode lets a refusal through until a later stage adds its path.
+        // S1 seeded the registry without relaxed paths; S3 adds the observed read for the read path (SPEC/11 §4.1, §6.1).
         foreach (var rule in SafetyRules.All)
-            Assert.False(SafetyPolicy.Overridable(rule), rule.Id);
+            Assert.Equal(rule.RelaxedPath == SafetyRules.ObservedReadPath, SafetyPolicy.Overridable(rule));
+        var observed = SafetyRules.Find(SafetyRules.ModeObservedRead);
+        Assert.Equal((SafetyDecision.Refuse, SafetyDecision.Ask, SafetyDecision.Warn),
+            (SafetyPolicy.Decide(observed, SafetyMode.Guarded), SafetyPolicy.Decide(observed, SafetyMode.Ask), SafetyPolicy.Decide(observed, SafetyMode.Auto)));
     }
 
     [Fact]

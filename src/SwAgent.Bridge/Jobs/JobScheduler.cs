@@ -16,6 +16,12 @@ internal sealed record SchedulerOptions(TimeSpan QueueWait, TimeSpan Retention, 
 {
     /// <summary>The spec's values: 5 s, 1 hour, checked every 250 ms.</summary>
     public static SchedulerOptions Default { get; } = new(TimeSpan.FromSeconds(5), TimeSpan.FromHours(1), TimeSpan.FromMilliseconds(250));
+
+    /// <summary>
+    /// How long past a running observed read's own deadline a call queued behind it keeps waiting (SPEC/11 §6.1 item 6): the bridge's
+    /// deadline stop and worker kill end the read within it, so a hung read never holds the queue for longer.
+    /// </summary>
+    public TimeSpan ObservedReadMargin { get; init; } = TimeSpan.FromSeconds(30);
 }
 
 /// <summary>The scheduler's queue at one moment (for <c>sw_status</c>).</summary>
@@ -430,6 +436,16 @@ internal sealed class JobScheduler : IDisposable
             if (!_waiting.Contains(job))
                 return;
             var now = _time.GetUtcNow();
+            if (_running is { RunsObserved: true, IsDone: false, DispatchedAt: { } dispatched } observed &&
+                _port.Availability is not { Dialog: not null } &&
+                now < dispatched + TimeSpan.FromMilliseconds(observed.Request.Deadlines.ComputeMs) + _options.ObservedReadMargin)
+            {
+                // SPEC/11 §6.1 item 6: an observed read blocks no write. What queues behind it waits for it to end, at most until the
+                // read's own deadline plus a margin, instead of answering sw_busy.
+                _log.Event("job.waitsForObservedRead", $"{job.Id} {job.Request.Tool}: queued behind observed read {observed.Id}");
+                StartQueueWait(job);
+                return;
+            }
             var (what, since, holder) = Blocker(job, now);
             _waiting.Remove(job);
             busy = _port.Availability is { Dialog: not null } held ? Refusal(held) : Busy(what, since);
@@ -466,6 +482,8 @@ internal sealed class JobScheduler : IDisposable
             {
                 var running = _running!;
                 var now = _time.GetUtcNow();
+                if (message.Observed && running.Request.Kind == JobKind.Snippet)
+                    running.MarkObserved();
                 running.EnterPhase(message.Phase, now, message.CallbackError);
             }
         }

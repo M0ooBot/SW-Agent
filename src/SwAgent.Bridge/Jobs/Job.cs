@@ -323,6 +323,15 @@ internal sealed class Job
         SetStage(JobStage.Queued);
     }
 
+    /// <summary>
+    /// Whether the worker reported that this read runs as an observed read (SPEC/11 §6.1): it holds no write slot and blocks no
+    /// write, so a call queued behind it waits for it (<see cref="JobScheduler"/>). Set only from the worker's phase, never from the
+    /// request: an <c>auto</c> read the worker resolved to verified keeps the queue's usual <c>sw_busy</c>.
+    /// </summary>
+    internal bool RunsObserved { get; private set; }
+
+    internal void MarkObserved() => RunsObserved = true;
+
     internal void EnterPhase(JobPhase phase, DateTimeOffset now, JobError? callbackError = null)
     {
         if (IsHeld)
