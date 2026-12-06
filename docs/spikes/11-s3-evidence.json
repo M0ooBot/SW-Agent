@@ -1,14 +1,14 @@
 {
   "2024": {
-    "run": "20261206-004543-spike11-s3-2024",
+    "run": "20261206-023508-spike11-s3-2024",
     "solidWorks": {
-      "pid": 2884,
+      "pid": 44904,
       "revision": "32.5.0",
-      "started": "2026-12-06T05:45:43.5268705+00:00"
+      "started": "2026-12-06T07:35:08.3461152+00:00"
     },
-    "documentsOpen": 74,
+    "documentsOpen": 76,
     "documentsAddedAtEnd": [
-      "Part4|True|False"
+      "Part7|True|False"
     ],
     "documentsMissingAtEnd": [],
     "checks": [
@@ -28,6 +28,40 @@
       "PASS auto.lightweight-after: still lightweight after the refused target",
       "PASS auto.audit: SolidWorks alive, no crash record",
       "PASS auto.audit: every mate read with GetComponents and GetMates (#26)",
+      "PASS auto.retained: SolidWorks alive, no crash record",
+      "PASS auto.retained: a closed assembly whose part is open is read observed (retainLoadedDependencies)",
+      "PASS auto.retained: the open documents, visibility and save state are unchanged",
+      "PASS auto.lightweight-dependency: SolidWorks alive, no crash record",
+      "PASS auto.lightweight-dependency: a closed assembly using a part held lightweight elsewhere is refused before any open",
+      "PASS auto.lightweight-dependency-after: SolidWorks alive, no crash record",
+      "PASS auto.lightweight-dependency: lw-top keeps every lightweight component",
+      "PASS auto.lightweight-dependency: the open documents, visibility and save state are unchanged",
+      "PASS auto.invisible: SolidWorks alive, no crash record",
+      "PASS auto.invisible: an invisible part is read under the hidden-open claim",
+      "PASS auto.invisible: the open documents, visibility and save state are unchanged",
+      "PASS auto.drawing: SolidWorks alive, no crash record",
+      "PASS auto.drawing: a closed drawing is opened hidden and read observed",
+      "PASS auto.drawing: the open documents, visibility and save state are unchanged",
+      "PASS auto.verified-fallback: SolidWorks alive, no crash record",
+      "PASS auto.verified-fallback: an open visible part no assembly holds falls back to the verified read (#52 merged)",
+      "PASS prefs.before: SolidWorks alive, no crash record",
+      "PASS prefs.change: SolidWorks alive, no crash record",
+      "PASS prefs.change: the script's DocumentVisible and working directory changes are reported and restored",
+      "PASS prefs.after: SolidWorks alive, no crash record",
+      "PASS prefs.after: the preferences are as they were",
+      "PASS auto.save: SolidWorks alive, no crash record",
+      "PASS auto.save: a save during the read withholds the value",
+      "PASS cancel.mid-read: SolidWorks alive, no crash record",
+      "PASS cancel.mid-read: the read ended cancelled",
+      "PASS cancel.mid-read.after: SolidWorks alive, no crash record",
+      "PASS cancel.mid-read: the preferences were restored",
+      "PASS cancel.mid-read: the restore is reported",
+      "PASS deadline.mid-read: SolidWorks alive, no crash record",
+      "PASS deadline.mid-read: the read ended timeout",
+      "PASS deadline.mid-read.after: SolidWorks alive, no crash record",
+      "PASS deadline.mid-read: the preferences were restored",
+      "PASS deadline.mid-read: the script was stopped by the worker, not killed",
+      "PASS review cases: the open documents, visibility and save state are unchanged",
       "PASS write_during_read: the observed read holds no write slot",
       "PASS write_during_read: the write is admitted while the read runs",
       "PASS write_during_read: the write finished and the read returned observed",
@@ -46,501 +80,352 @@
       "PASS ask.observed: SolidWorks alive, no crash record",
       "PASS ask.observed: refused as mode.observed-read",
       "PASS end: the open documents, their visibility and save state are as they were (but a retained created part)",
-      "PASS end: health is not restart_recommended"
+      "PASS end: health is not restart_recommended",
+      "PASS guarded.lightweight: the verified read leaves SolidWorks running (#52)"
     ],
-    "statusDuringRead": {
-      "queue": [
-        {
-          "slot": "user",
-          "resource": "solidworks",
-          "running": {
-            "jobId": "j_01M94YEJ1TZKY2NPWJZVMJ34CE",
-            "tool": "sw_run_snippet",
-            "stage": "acting",
-            "session": "s-395fa0609d77",
-            "agent": "S11ObservedReadAcceptance",
-            "caller": "windows",
-            "since": "2026-12-06T05:50:23.8028411+00:00",
-            "elapsedMs": 3994,
-            "yours": false
-          },
-          "waiting": [],
-          "waitingCount": 0
-        }
-      ],
-      "writeChange": null,
-      "running": {
-        "id": "j_01M94YEJ1TZKY2NPWJZVMJ34CE",
-        "tool": "sw_run_snippet",
-        "stage": "acting",
-        "since": "2026-12-06T05:50:23.8028411+00:00"
-      }
-    },
-    "cleanup": {
-      "code": "preflight_failed",
-      "message": "'Part4' was retained because 'm3-gearbox-imported.SLDPRT' could depend on it: external reference 'gearbox' has an unreadable path."
-    },
+    "failures": [],
+    "crashEventsWholeRun": 0,
     "cases": {
       "auto.virtual-top": {
-        "seconds": 10.517,
+        "seconds": 9.773,
         "ok": true,
         "verification": "observed",
-        "waivers": [
-          "mode.observed-read"
-        ],
+        "error": null,
         "findings": [],
-        "value": {
-          "document": "top.SLDASM",
-          "virtualComponents": [
-            {
-              "name": "m4-1/m4-structure-1/Copy of frame-7b25fb4f3b6e41e7b048567aaf29d19d^m4-structure-1",
-              "children": 0,
-              "bodies": 1,
-              "faces": 6
-            },
-            {
-              "name": "m1-1/m1-structure-1/Copy of frame-9096743d815a47528ff2f3b52692330d^m1-structure-1",
-              "children": 0,
-              "bodies": 1,
-              "faces": 6
-            },
-            {
-              "name": "m6-1/Copy of m6-structure^m6-1",
-              "children": 2,
-              "bodies": 0,
-              "faces": 0
-            },
-            {
-              "name": "m6-1/Copy of m6-structure^m6-1/Copy of m6-bracket^Copy of m6-structure_m6-1",
-              "children": 0,
-              "bodies": 1,
-              "faces": 6
-            },
-            {
-              "name": "m6-1/Copy of m6-structure^m6-1/Copy of frame-101611b3df12480bba5236b9b4b99f91^Copy of m6-structure_m6-1",
-              "children": 0,
-              "bodies": 1,
-              "faces": 6
-            },
-            {
-              "name": "m2-1/m2-structure-1/Copy of frame-d1abe7109a2d49169dc68fe2c07386ad^m2-structure-1",
-              "children": 0,
-              "bodies": 1,
-              "faces": 6
-            },
-            {
-              "name": "m2-1/Copy of belt-4834dd37f5e148318ce35daddd0a5e1c^m2-1",
-              "children": 0,
-              "bodies": 1,
-              "faces": 6
-            },
-            {
-              "name": "m8-1/m8-structure-1/Copy of frame-855ce76525704ac3b743cdc8b69a387c^m8-structure-1",
-              "children": 0,
-              "bodies": 1,
-              "faces": 6
-            },
-            {
-              "name": "m5-1/Copy of belt-0d219264ca424c72bff6ba30e43ad92a^m5-1",
-              "children": 0,
-              "bodies": 1,
-              "faces": 6
-            },
-            {
-              "name": "m5-1/m5-structure-1/Copy of frame-60cbd03c25634c5a92abe8386acc52f4^m5-structure-1",
-              "children": 0,
-              "bodies": 1,
-              "faces": 6
-            }
-          ]
-        },
-        "crashEvents": 0,
-        "solidWorksAlive": true
+        "solidWorksAlive": true,
+        "crashEvents": 0
       },
       "auto.virtual-m6": {
-        "seconds": 9.233,
+        "seconds": 8.41,
         "ok": true,
         "verification": "observed",
-        "waivers": [
-          "mode.observed-read"
-        ],
+        "error": null,
         "findings": [],
-        "value": {
-          "document": "m6.SLDASM",
-          "virtualComponents": [
-            {
-              "name": "Copy of m6-structure^m6-1",
-              "children": 2,
-              "bodies": 0,
-              "faces": 0
-            },
-            {
-              "name": "Copy of m6-structure^m6-1/Copy of m6-bracket^Copy of m6-structure_m6-1",
-              "children": 0,
-              "bodies": 1,
-              "faces": 6
-            },
-            {
-              "name": "Copy of m6-structure^m6-1/Copy of frame-101611b3df12480bba5236b9b4b99f91^Copy of m6-structure_m6-1",
-              "children": 0,
-              "bodies": 1,
-              "faces": 6
-            }
-          ]
-        },
-        "crashEvents": 0,
-        "solidWorksAlive": true
+        "solidWorksAlive": true,
+        "crashEvents": 0
       },
       "auto.lightweight": {
-        "seconds": 6.826,
+        "seconds": 8.94,
         "ok": true,
         "verification": "observed",
-        "waivers": [
-          "mode.observed-read"
-        ],
+        "error": null,
         "findings": [],
-        "value": {
-          "lightweightBefore": 4,
-          "lightweightAfter": 4,
-          "components": [
-            {
-              "name": "lw-a-1",
-              "suppression": 1,
-              "suppressionAfter": 1,
-              "bodies": 1,
-              "faces": [
-                200,
-                200,
-                300,
-                300,
-                600,
-                600
-              ]
-            },
-            {
-              "name": "lw-b-1",
-              "suppression": 1,
-              "suppressionAfter": 1,
-              "bodies": 1,
-              "faces": [
-                201.1,
-                201.1,
-                2010.6
-              ]
-            },
-            {
-              "name": "lw-sub-1",
-              "suppression": 1,
-              "suppressionAfter": 1,
-              "bodies": 0,
-              "faces": []
-            },
-            {
-              "name": "lw-sub-1/lw-c-1",
-              "suppression": 1,
-              "suppressionAfter": 1,
-              "bodies": 1,
-              "faces": [
-                25,
-                25,
-                250,
-                250,
-                250,
-                250
-              ]
-            }
-          ],
-          "mates": []
-        },
-        "crashEvents": 0,
-        "solidWorksAlive": true
+        "solidWorksAlive": true,
+        "crashEvents": 0
       },
       "auto.lightweight-file": {
-        "seconds": 5.615,
+        "seconds": 7.735,
         "ok": false,
         "verification": "observed",
         "error": {
-          "code": "sw_busy",
+          "code": "preflight_failed",
           "ruleId": "scope.read-lightweight",
-          "ruleClass": "scope",
-          "overridable": true,
-          "message": "'C:\\SwAgentSpikes\\spec11-s3\\fixtures\\20261206-004543-spike11-s3-2024\\s3-lightweight\\lw-a.SLDPRT' is loaded lightweight in 'C:\\SwAgentSpikes\\spec11-s3\\fixtures\\20261206-004543-spike11-s3-2024\\s3-lightweight\\lw-top.SLDASM'. A query cannot read its loaded model in place."
+          "overridable": false,
+          "reason": "no-relaxed-path",
+          "message": "'C:\\SwAgentSpikes\\spec11-s3\\fixtures\\20261206-023508-spike11-s3-2024\\s3-lightweight\\lw-a.SLDPRT' is loaded lightweight in 'C:\\SwAgentSpikes\\spec11-s3\\fixtures\\20261206-023508-spike11-s3-2024\\s3-lightweight\\lw-top.SLDASM'. Opening its file would resolve that component and change the assembly, so SW-Agent does not read it that way.",
+          "nextStep": "Target the assembly that holds the lightweight component instead, and read the component in place through IComponent2 (GetBodies3, GetBox, Transform2) and its mates' MateEntity; never open its file, which resolves it."
         },
-        "waivers": [
-          "mode.observed-read"
-        ],
         "findings": [],
-        "crashEvents": 0,
-        "solidWorksAlive": true
+        "solidWorksAlive": true,
+        "crashEvents": 0
       },
       "auto.lightweight-after": {
-        "seconds": 6.694,
+        "seconds": 8.568,
         "ok": true,
         "verification": "observed",
-        "waivers": [
-          "mode.observed-read"
-        ],
+        "error": null,
         "findings": [],
-        "value": {
-          "lightweightBefore": 4,
-          "lightweightAfter": 4,
-          "components": [
-            {
-              "name": "lw-a-1",
-              "suppression": 1,
-              "suppressionAfter": 1,
-              "bodies": 1,
-              "faces": [
-                200,
-                200,
-                300,
-                300,
-                600,
-                600
-              ]
-            },
-            {
-              "name": "lw-b-1",
-              "suppression": 1,
-              "suppressionAfter": 1,
-              "bodies": 1,
-              "faces": [
-                201.1,
-                201.1,
-                2010.6
-              ]
-            },
-            {
-              "name": "lw-sub-1",
-              "suppression": 1,
-              "suppressionAfter": 1,
-              "bodies": 0,
-              "faces": []
-            },
-            {
-              "name": "lw-sub-1/lw-c-1",
-              "suppression": 1,
-              "suppressionAfter": 1,
-              "bodies": 1,
-              "faces": [
-                25,
-                25,
-                250,
-                250,
-                250,
-                250
-              ]
-            }
-          ],
-          "mates": []
-        },
-        "crashEvents": 0,
-        "solidWorksAlive": true
+        "solidWorksAlive": true,
+        "crashEvents": 0
       },
       "auto.audit": {
-        "seconds": 9.795,
+        "seconds": 12.761,
         "ok": true,
         "verification": "observed",
-        "waivers": [
-          "mode.observed-read"
-        ],
+        "error": null,
         "findings": [],
-        "value": {
-          "components": 119,
-          "componentsWithMates": 87,
-          "mateReferences": 223,
-          "entities": 446,
-          "byType": {
-            "0": 143,
-            "1": 32,
-            "5": 32,
-            "10": 16
-          }
+        "solidWorksAlive": true,
+        "crashEvents": 0
+      },
+      "auto.retained": {
+        "seconds": 33.329,
+        "ok": true,
+        "verification": "observed",
+        "error": null,
+        "findings": [],
+        "value": 17,
+        "solidWorksAlive": true,
+        "crashEvents": 0
+      },
+      "auto.lightweight-dependency": {
+        "seconds": 10.412,
+        "ok": false,
+        "verification": "observed",
+        "error": {
+          "code": "preflight_failed",
+          "ruleId": "scope.read-lightweight",
+          "overridable": false,
+          "reason": "no-relaxed-path",
+          "message": "'C:\\SwAgentSpikes\\spec11-s3\\fixtures\\20261206-023508-spike11-s3-2024\\s3-lightweight\\lw-other.SLDASM' depends on 'C:\\SwAgentSpikes\\spec11-s3\\fixtures\\20261206-023508-spike11-s3-2024\\s3-lightweight\\lw-a.SLDPRT', which is loaded lightweight in 'C:\\SwAgentSpikes\\spec11-s3\\fixtures\\20261206-023508-spike11-s3-2024\\s3-lightweight\\lw-top.SLDASM'. Opening 'C:\\SwAgentSpikes\\spec11-s3\\fixtures\\20261206-023508-spike11-s3-2024\\s3-lightweight\\lw-other.SLDASM' would resolve that component and change the assembly, so SW-Agent does not open it.",
+          "nextStep": "Target the assembly that holds the lightweight component instead, and read the component in place through IComponent2 (GetBodies3, GetBox, Transform2) and its mates' MateEntity; never open its file, which resolves it."
         },
-        "crashEvents": 0,
-        "solidWorksAlive": true
+        "findings": [],
+        "solidWorksAlive": true,
+        "crashEvents": 0
+      },
+      "auto.lightweight-dependency-after": {
+        "seconds": 8.505,
+        "ok": true,
+        "verification": "observed",
+        "error": null,
+        "findings": [],
+        "solidWorksAlive": true,
+        "crashEvents": 0
+      },
+      "auto.invisible": {
+        "seconds": 7.915,
+        "ok": true,
+        "verification": "observed",
+        "error": null,
+        "findings": [],
+        "value": 19,
+        "solidWorksAlive": true,
+        "crashEvents": 0
+      },
+      "auto.drawing": {
+        "seconds": 37.711,
+        "ok": true,
+        "verification": "observed",
+        "error": null,
+        "findings": [],
+        "solidWorksAlive": true,
+        "crashEvents": 0
+      },
+      "auto.verified-fallback": {
+        "seconds": 35.624,
+        "ok": true,
+        "verification": "verified",
+        "error": null,
+        "findings": [],
+        "value": 19,
+        "solidWorksAlive": true,
+        "crashEvents": 0
+      },
+      "prefs.before": {
+        "seconds": 7.936,
+        "ok": true,
+        "verification": "observed",
+        "error": null,
+        "findings": [],
+        "solidWorksAlive": true,
+        "crashEvents": 0
+      },
+      "prefs.change": {
+        "seconds": 11.443,
+        "ok": true,
+        "verification": "observed",
+        "error": null,
+        "findings": [
+          "preferenceChanged: The part DocumentVisible default changed during the read and was restored.",
+          "preferenceChanged: The SolidWorks working directory changed during the read and was restored."
+        ],
+        "solidWorksAlive": true,
+        "crashEvents": 0
+      },
+      "prefs.after": {
+        "seconds": 14.689,
+        "ok": true,
+        "verification": "observed",
+        "error": null,
+        "findings": [],
+        "solidWorksAlive": true,
+        "crashEvents": 0
+      },
+      "auto.save": {
+        "seconds": 11.451,
+        "ok": false,
+        "verification": "observed",
+        "error": {
+          "code": "verify_failed",
+          "ruleId": "floor.read-saved",
+          "overridable": false,
+          "reason": "floor",
+          "message": "SolidWorks saved a document during the observed read, so its value is withheld. See the solidWorksSave findings for what was saved."
+        },
+        "findings": [
+          "solidWorksSave: The document's saved file was written during the read."
+        ],
+        "solidWorksAlive": true,
+        "crashEvents": 0
+      },
+      "cancel.mid-read": {
+        "seconds": null,
+        "ok": false,
+        "verification": "observed",
+        "error": {
+          "code": "cancelled",
+          "message": "The job was cancelled."
+        },
+        "findings": [
+          "preferenceChanged: The part DocumentVisible default changed during the read and was restored.",
+          "preferenceChanged: The SolidWorks working directory changed during the read and was restored."
+        ],
+        "solidWorksAlive": true,
+        "crashEvents": 0
+      },
+      "cancel.mid-read.after": {
+        "seconds": 8.35,
+        "ok": true,
+        "verification": "observed",
+        "error": null,
+        "findings": [],
+        "solidWorksAlive": true,
+        "crashEvents": 0
+      },
+      "deadline.mid-read": {
+        "seconds": null,
+        "ok": false,
+        "verification": "observed",
+        "error": {
+          "code": "timeout",
+          "message": "The observed read reached its deadline. SW-Agent stopped the script, compared the open documents and restored the session's preferences; see the findings."
+        },
+        "findings": [
+          "preferenceChanged: The part DocumentVisible default changed during the read and was restored.",
+          "preferenceChanged: The SolidWorks working directory changed during the read and was restored."
+        ],
+        "solidWorksAlive": true,
+        "crashEvents": 0
+      },
+      "deadline.mid-read.after": {
+        "seconds": 8.18,
+        "ok": true,
+        "verification": "observed",
+        "error": null,
+        "findings": [],
+        "solidWorksAlive": true,
+        "crashEvents": 0
       },
       "write_during_read": {
-        "write": {
-          "ok": true,
-          "changeId": "c_01M94YEPDCZW5MDM6E1BQS259P",
-          "route": "isolated-part-creation"
+        "seconds": null,
+        "ok": true,
+        "verification": {
+          "bystandersPreserved": true,
+          "noNativeSave": true
         },
-        "read": {
-          "ok": true,
-          "verification": "observed",
-          "value": {
-            "components": 119,
-            "componentsWithMates": 87,
-            "mateReferences": 223,
-            "entities": 446,
-            "byType": {
-              "0": 143,
-              "1": 32,
-              "5": 32,
-              "10": 16
-            }
-          }
-        },
-        "crashEvents": 0,
-        "solidWorksAlive": true
+        "error": null,
+        "findings": [
+          "artifactRetained: document:ac29ef2209724fa9a464e57ab87bc390 Part7 (stamp 102, dirty False)",
+          "artifactCleanupProofRecorded: The originating proof was recorded at stamp 102. Cleanup still recaptures and compares the checkpoint.",
+          "artifactRetained: document:ac29ef2209724fa9a464e57ab87bc390 Part7 (stamp 102, dirty False)",
+          "artifactCleanupProofRecorded: The originating proof was recorded at stamp 102. Cleanup still recaptures and compares the checkpoint.",
+          "inputHoldOff: The input hold ended with the operation."
+        ],
+        "solidWorksAlive": true,
+        "crashEvents": 0
       },
       "guarded.virtual-top": {
-        "seconds": 3.36,
+        "seconds": 2.924,
         "ok": false,
+        "verification": "verified",
         "error": {
           "code": "preflight_failed",
           "ruleId": "proof.read-embedded-ownership",
-          "ruleClass": "proof",
           "overridable": true,
-          "message": "Embedded component 'm4-1/m4-structure-1/Copy of frame-7b25fb4f3b6e41e7b048567aaf29d19d^m4-structure-1' has unavailable ownership evidence."
+          "message": "Embedded component 'm2-1/m2-structure-1/Copy of frame-1157537f75b64e72ac83b5b381bdc721^m2-structure-1' has unavailable ownership evidence.",
+          "nextStep": "An observed read (sw_run_snippet, effects \"read-only\", verification \"observed\") runs this read without verification when the user's safety mode is Auto. Report the ruleId and ask the user whether to switch the mode in the SW-Agent tray."
         },
         "findings": [
-          "preflight"
+          "preflight: Embedded component 'm2-1/m2-structure-1/Copy of frame-1157537f75b64e72ac83b5b381bdc721^m2-structure-1' has unavailable ownership evidence."
         ],
-        "crashEvents": 0,
-        "solidWorksAlive": true
+        "solidWorksAlive": true,
+        "crashEvents": 0
       },
       "guarded.virtual-m6": {
-        "seconds": 1.563,
+        "seconds": 2.15,
         "ok": false,
+        "verification": "verified",
         "error": {
           "code": "preflight_failed",
           "ruleId": "proof.read-embedded-dependency",
-          "ruleClass": "proof",
           "overridable": true,
-          "message": "The embedded dependency 'Copy of m6-structure^m6' of 'C:\\SwAgentSpikes\\spec11\\fixtures\\20261205-220239-spike11-s0a-2024\\s0a\\project\\m6\\m6.SLDASM' could not be independently identified."
+          "message": "The embedded dependency 'Copy of m6-structure^m6' of 'C:\\SwAgentSpikes\\spec11-s3\\fixtures\\20261206-021649-spike11-s3-2024\\s0a\\project\\m6\\m6.SLDASM' could not be independently identified.",
+          "nextStep": "An observed read (sw_run_snippet, effects \"read-only\", verification \"observed\") runs this read without verification when the user's safety mode is Auto. Report the ruleId and ask the user whether to switch the mode in the SW-Agent tray."
         },
         "findings": [
-          "preflight"
+          "preflight: The embedded dependency 'Copy of m6-structure^m6' of 'C:\\SwAgentSpikes\\spec11-s3\\fixtures\\20261206-021649-spike11-s3-2024\\s0a\\project\\m6\\m6.SLDASM' could not be independently identified."
         ],
-        "crashEvents": 0,
-        "solidWorksAlive": true
+        "solidWorksAlive": true,
+        "crashEvents": 0
       },
       "guarded.audit": {
-        "seconds": 3.112,
+        "seconds": 2.764,
         "ok": false,
+        "verification": "verified",
         "error": {
           "code": "preflight_failed",
           "ruleId": "proof.read-embedded-ownership",
-          "ruleClass": "proof",
           "overridable": true,
-          "message": "Embedded component 'm4-1/m4-structure-1/Copy of frame-7b25fb4f3b6e41e7b048567aaf29d19d^m4-structure-1' has unavailable ownership evidence."
+          "message": "Embedded component 'm2-1/m2-structure-1/Copy of frame-1157537f75b64e72ac83b5b381bdc721^m2-structure-1' has unavailable ownership evidence.",
+          "nextStep": "An observed read (sw_run_snippet, effects \"read-only\", verification \"observed\") runs this read without verification when the user's safety mode is Auto. Report the ruleId and ask the user whether to switch the mode in the SW-Agent tray."
         },
         "findings": [
-          "preflight"
+          "preflight: Embedded component 'm2-1/m2-structure-1/Copy of frame-1157537f75b64e72ac83b5b381bdc721^m2-structure-1' has unavailable ownership evidence."
         ],
-        "crashEvents": 0,
-        "solidWorksAlive": true
+        "solidWorksAlive": true,
+        "crashEvents": 0
       },
       "guarded.observed": {
-        "seconds": 0.002,
+        "seconds": 0.005,
         "ok": false,
+        "verification": null,
         "error": {
           "code": "preflight_failed",
           "ruleId": "mode.observed-read",
-          "ruleClass": "proof",
           "overridable": true,
-          "message": "sw_run_snippet: observed reads run only when the user's safety mode allows them. No read was started."
+          "message": "sw_run_snippet: observed reads run only when the user's safety mode allows them. No read was started.",
+          "nextStep": "An observed read (sw_run_snippet, effects \"read-only\", verification \"observed\") runs this read without verification when the user's safety mode is Auto. Report the ruleId and ask the user whether to switch the mode in the SW-Agent tray."
         },
         "findings": [],
-        "crashEvents": 0,
-        "solidWorksAlive": true
+        "solidWorksAlive": true,
+        "crashEvents": 0
       },
       "ask.observed": {
-        "seconds": 0.002,
+        "seconds": 0.004,
         "ok": false,
+        "verification": null,
         "error": {
           "code": "preflight_failed",
           "ruleId": "mode.observed-read",
-          "ruleClass": "proof",
           "overridable": true,
-          "message": "sw_run_snippet: an observed read needs the user's approval in Ask mode, and this SW-Agent version cannot ask for it yet. No read was started."
+          "message": "sw_run_snippet: an observed read needs the user's approval in Ask mode, and this SW-Agent version cannot ask for it yet. No read was started.",
+          "nextStep": "An observed read (sw_run_snippet, effects \"read-only\", verification \"observed\") runs this read without verification. Ask mode cannot ask for one in the tray yet: report the ruleId and ask the user whether to switch the safety mode to Auto."
         },
         "findings": [],
-        "crashEvents": 0,
-        "solidWorksAlive": true
+        "solidWorksAlive": true,
+        "crashEvents": 0
       },
       "guarded.lightweight": {
+        "seconds": null,
         "ok": true,
         "verification": "verified",
+        "error": null,
         "findings": [],
-        "value": {
-          "lightweightBefore": 4,
-          "lightweightAfter": 4,
-          "components": [
-            {
-              "name": "lw-a-1",
-              "suppression": 1,
-              "suppressionAfter": 1,
-              "bodies": 1,
-              "faces": [
-                200,
-                200,
-                300,
-                300,
-                600,
-                600
-              ]
-            },
-            {
-              "name": "lw-b-1",
-              "suppression": 1,
-              "suppressionAfter": 1,
-              "bodies": 1,
-              "faces": [
-                201.1,
-                201.1,
-                2010.6
-              ]
-            },
-            {
-              "name": "lw-sub-1",
-              "suppression": 1,
-              "suppressionAfter": 1,
-              "bodies": 0,
-              "faces": []
-            },
-            {
-              "name": "lw-sub-1/lw-c-1",
-              "suppression": 1,
-              "suppressionAfter": 1,
-              "bodies": 1,
-              "faces": [
-                25,
-                25,
-                250,
-                250,
-                250,
-                250
-              ]
-            }
-          ],
-          "mates": []
-        },
-        "crashEvents": 1,
         "solidWorksAlive": true,
-        "informational": true
+        "crashEvents": 0
       }
-    },
-    "crashEventsWholeRun": [
-      {
-        "time": "2026-12-06T05:59:23.5720305Z",
-        "id": 1000,
-        "message": "Faulting application name: SLDWORKS.exe, version: 32.5.0.48, time stamp: 0x6706bcbc | Faulting module name: unknown, version: 0.0.0.0, time stamp: 0x00000000 | Exception code: 0xc0000005 | Fault offset: 0x0000000000000000 | Faulting process id: 0xB44 | Faulting application start time: 0x1DD854508A54261 | Faulting application path: C:\\Program Files\\SOLIDWORKS Corp\\SOLIDWORKS (2)\\SLDWORKS.exe | Faulting module path: unknown"
-      }
-    ]
+    }
   },
   "2026": {
-    "run": "20261206-003231-spike11-s3-2026",
+    "run": "20261206-014617-spike11-s3-2026",
     "solidWorks": {
-      "pid": 11832,
+      "pid": 46000,
       "revision": "34.1.1",
-      "started": "2026-12-06T05:32:32.0315282+00:00"
+      "started": "2026-12-06T06:46:17.1354247+00:00"
     },
-    "documentsOpen": 74,
+    "documentsOpen": 76,
     "documentsAddedAtEnd": [
-      "Part4|True|False"
+      "Part66|True|False"
     ],
     "documentsMissingAtEnd": [],
     "checks": [
@@ -560,10 +445,43 @@
       "PASS auto.lightweight-after: still lightweight after the refused target",
       "PASS auto.audit: SolidWorks alive, no crash record",
       "PASS auto.audit: every mate read with GetComponents and GetMates (#26)",
+      "PASS auto.retained: SolidWorks alive, no crash record",
+      "PASS auto.retained: a closed assembly whose part is open is read observed (retainLoadedDependencies)",
+      "PASS auto.retained: the open documents, visibility and save state are unchanged",
+      "PASS auto.lightweight-dependency: SolidWorks alive, no crash record",
+      "PASS auto.lightweight-dependency: a closed assembly using a part held lightweight elsewhere is refused before any open",
+      "PASS auto.lightweight-dependency-after: SolidWorks alive, no crash record",
+      "PASS auto.lightweight-dependency: lw-top keeps every lightweight component",
+      "PASS auto.lightweight-dependency: the open documents, visibility and save state are unchanged",
+      "PASS auto.invisible: SolidWorks alive, no crash record",
+      "PASS auto.invisible: an invisible part is read under the hidden-open claim",
+      "PASS auto.invisible: the open documents, visibility and save state are unchanged",
+      "PASS auto.drawing: SolidWorks alive, no crash record",
+      "PASS auto.drawing: a closed drawing is opened hidden and read observed",
+      "PASS auto.drawing: the open documents, visibility and save state are unchanged",
+      "PASS auto.verified-fallback: SolidWorks alive, no crash record",
+      "PASS auto.verified-fallback: an open visible part no assembly holds falls back to the verified read (#52 merged)",
+      "PASS prefs.before: SolidWorks alive, no crash record",
+      "PASS prefs.change: SolidWorks alive, no crash record",
+      "PASS prefs.change: the script's DocumentVisible and working directory changes are reported and restored",
+      "PASS prefs.after: SolidWorks alive, no crash record",
+      "PASS prefs.after: the preferences are as they were",
+      "PASS auto.save: SolidWorks alive, no crash record",
+      "PASS auto.save: a save during the read withholds the value",
+      "PASS cancel.mid-read: SolidWorks alive, no crash record",
+      "PASS cancel.mid-read: the read ended cancelled",
+      "PASS cancel.mid-read.after: SolidWorks alive, no crash record",
+      "PASS cancel.mid-read: the preferences were restored",
+      "PASS cancel.mid-read: the restore is reported",
+      "PASS deadline.mid-read: SolidWorks alive, no crash record",
+      "PASS deadline.mid-read: the read ended timeout",
+      "PASS deadline.mid-read.after: SolidWorks alive, no crash record",
+      "PASS deadline.mid-read: the preferences were restored",
+      "PASS deadline.mid-read: the script was stopped by the worker, not killed",
+      "PASS review cases: the open documents, visibility and save state are unchanged",
       "PASS write_during_read: the observed read holds no write slot",
       "PASS write_during_read: the write is admitted while the read runs",
       "PASS write_during_read: the write finished and the read returned observed",
-      "FAIL write_during_read: the created part was closed",
       "PASS sw_changes_list includeReads lists the observed reads",
       "PASS guarded.virtual-top: SolidWorks alive, no crash record",
       "PASS guarded.virtual-top: refused with a classified rule",
@@ -578,499 +496,342 @@
       "PASS guarded.observed: refused as mode.observed-read, overridable",
       "PASS ask.observed: SolidWorks alive, no crash record",
       "PASS ask.observed: refused as mode.observed-read",
-      "FAIL end: the open documents, their visibility and save state are as they were",
-      "PASS end: health is not restart_recommended"
+      "PASS end: the open documents, their visibility and save state are as they were (but a retained created part)",
+      "PASS end: health is not restart_recommended",
+      "PASS guarded.lightweight: the verified read leaves SolidWorks running (#52)"
     ],
-    "statusDuringRead": {
-      "queue": [
-        {
-          "slot": "user",
-          "resource": "solidworks",
-          "running": {
-            "jobId": "j_01M94XM8JC2NJ0NJZ0AW9Q1Y9S",
-            "tool": "sw_run_snippet",
-            "stage": "preflighting",
-            "session": "s-23f30d5eeda6",
-            "agent": "S11ObservedReadAcceptance",
-            "caller": "windows",
-            "since": "2026-12-06T05:36:02.1247958+00:00",
-            "elapsedMs": 3995,
-            "yours": false
-          },
-          "waiting": [],
-          "waitingCount": 0
-        }
-      ],
-      "writeChange": null,
-      "running": {
-        "id": "j_01M94XM8JC2NJ0NJZ0AW9Q1Y9S",
-        "tool": "sw_run_snippet",
-        "stage": "preflighting",
-        "since": "2026-12-06T05:36:02.1247958+00:00"
-      }
-    },
-    "cleanup": {
-      "code": "preflight_failed",
-      "message": "'Part4' was retained because 'm1-structure.SLDASM' could depend on it: its references could not be read (The embedded dependency 'Copy of frame-6880c7dc1a8b4b97850065fda636aa79^m1-structure' of 'm1-st"
-    },
+    "failures": [],
+    "crashEventsWholeRun": 0,
     "cases": {
       "auto.virtual-top": {
-        "seconds": 8.979,
+        "seconds": 15.175,
         "ok": true,
         "verification": "observed",
-        "waivers": [
-          "mode.observed-read"
-        ],
+        "error": null,
         "findings": [],
-        "value": {
-          "document": "top.SLDASM",
-          "virtualComponents": [
-            {
-              "name": "m1-1/m1-structure-1/Copy of frame-6880c7dc1a8b4b97850065fda636aa79^m1-structure-1",
-              "children": 0,
-              "bodies": 1,
-              "faces": 6
-            },
-            {
-              "name": "m2-1/m2-structure-1/Copy of frame-75e22674e72e451cab448e50ba73f553^m2-structure-1",
-              "children": 0,
-              "bodies": 1,
-              "faces": 6
-            },
-            {
-              "name": "m2-1/Copy of belt-a60e879969e743ad954bc604f7884b37^m2-1",
-              "children": 0,
-              "bodies": 1,
-              "faces": 6
-            },
-            {
-              "name": "m6-1/Copy of m6-structure^m6-1",
-              "children": 2,
-              "bodies": 0,
-              "faces": 0
-            },
-            {
-              "name": "m6-1/Copy of m6-structure^m6-1/Copy of m6-bracket^Copy of m6-structure_m6-1",
-              "children": 0,
-              "bodies": 1,
-              "faces": 6
-            },
-            {
-              "name": "m6-1/Copy of m6-structure^m6-1/Copy of frame-78cca1fbd5004c108fc27cfee22ce60b^Copy of m6-structure_m6-1",
-              "children": 0,
-              "bodies": 1,
-              "faces": 6
-            },
-            {
-              "name": "m4-1/m4-structure-1/Copy of frame-92a4e498c82449f186168c82e42612e2^m4-structure-1",
-              "children": 0,
-              "bodies": 1,
-              "faces": 6
-            },
-            {
-              "name": "m5-1/m5-structure-1/Copy of frame-5770cd45c3dc41e9afc37b65ca4dd85a^m5-structure-1",
-              "children": 0,
-              "bodies": 1,
-              "faces": 6
-            },
-            {
-              "name": "m5-1/Copy of belt-4331e0bb5ea54d5299287351c2403979^m5-1",
-              "children": 0,
-              "bodies": 1,
-              "faces": 6
-            },
-            {
-              "name": "m8-1/m8-structure-1/Copy of frame-ca23765fbc424d4aa60470bf70b3df29^m8-structure-1",
-              "children": 0,
-              "bodies": 1,
-              "faces": 6
-            }
-          ]
-        },
-        "crashEvents": 0,
-        "solidWorksAlive": true
+        "solidWorksAlive": true,
+        "crashEvents": 0
       },
       "auto.virtual-m6": {
-        "seconds": 7.019,
+        "seconds": 8.806,
         "ok": true,
         "verification": "observed",
-        "waivers": [
-          "mode.observed-read"
-        ],
+        "error": null,
         "findings": [],
-        "value": {
-          "document": "m6.SLDASM",
-          "virtualComponents": [
-            {
-              "name": "Copy of m6-structure^m6-1",
-              "children": 2,
-              "bodies": 0,
-              "faces": 0
-            },
-            {
-              "name": "Copy of m6-structure^m6-1/Copy of m6-bracket^Copy of m6-structure_m6-1",
-              "children": 0,
-              "bodies": 1,
-              "faces": 6
-            },
-            {
-              "name": "Copy of m6-structure^m6-1/Copy of frame-78cca1fbd5004c108fc27cfee22ce60b^Copy of m6-structure_m6-1",
-              "children": 0,
-              "bodies": 1,
-              "faces": 6
-            }
-          ]
-        },
-        "crashEvents": 0,
-        "solidWorksAlive": true
+        "solidWorksAlive": true,
+        "crashEvents": 0
       },
       "auto.lightweight": {
-        "seconds": 8.483,
+        "seconds": 10.217,
         "ok": true,
         "verification": "observed",
-        "waivers": [
-          "mode.observed-read"
-        ],
+        "error": null,
         "findings": [],
-        "value": {
-          "lightweightBefore": 4,
-          "lightweightAfter": 4,
-          "components": [
-            {
-              "name": "lw-sub-1",
-              "suppression": 1,
-              "suppressionAfter": 1,
-              "bodies": 0,
-              "faces": []
-            },
-            {
-              "name": "lw-sub-1/lw-c-1",
-              "suppression": 1,
-              "suppressionAfter": 1,
-              "bodies": 1,
-              "faces": [
-                25,
-                25,
-                250,
-                250,
-                250,
-                250
-              ]
-            },
-            {
-              "name": "lw-a-1",
-              "suppression": 1,
-              "suppressionAfter": 1,
-              "bodies": 1,
-              "faces": [
-                200,
-                200,
-                300,
-                300,
-                600,
-                600
-              ]
-            },
-            {
-              "name": "lw-b-1",
-              "suppression": 1,
-              "suppressionAfter": 1,
-              "bodies": 1,
-              "faces": [
-                201.1,
-                201.1,
-                2010.6
-              ]
-            }
-          ],
-          "mates": []
-        },
-        "crashEvents": 0,
-        "solidWorksAlive": true
+        "solidWorksAlive": true,
+        "crashEvents": 0
       },
       "auto.lightweight-file": {
-        "seconds": 6.067,
+        "seconds": 8.092,
         "ok": false,
         "verification": "observed",
         "error": {
-          "code": "sw_busy",
+          "code": "preflight_failed",
           "ruleId": "scope.read-lightweight",
-          "ruleClass": "scope",
-          "overridable": true,
-          "message": "'C:\\SwAgentSpikes\\spec11-s3\\fixtures\\20261206-003231-spike11-s3-2026\\s3-lightweight\\lw-a.SLDPRT' is loaded lightweight in 'C:\\SwAgentSpikes\\spec11-s3\\fixtures\\20261206-003231-spike11-s3-2026\\s3-lightweight\\lw-top.SLDASM'. A query cannot read its loaded model in place."
+          "overridable": false,
+          "reason": "no-relaxed-path",
+          "message": "'C:\\SwAgentSpikes\\spec11-s3\\fixtures\\20261206-014617-spike11-s3-2026\\s3-lightweight\\lw-a.SLDPRT' is loaded lightweight in 'C:\\SwAgentSpikes\\spec11-s3\\fixtures\\20261206-014617-spike11-s3-2026\\s3-lightweight\\lw-top.SLDASM'. Opening its file would resolve that component and change the assembly, so SW-Agent does not read it that way.",
+          "nextStep": "Target the assembly that holds the lightweight component instead, and read the component in place through IComponent2 (GetBodies3, GetBox, Transform2) and its mates' MateEntity; never open its file, which resolves it."
         },
-        "waivers": [
-          "mode.observed-read"
-        ],
         "findings": [],
-        "crashEvents": 0,
-        "solidWorksAlive": true
+        "solidWorksAlive": true,
+        "crashEvents": 0
       },
       "auto.lightweight-after": {
-        "seconds": 11.562,
+        "seconds": 8.941,
         "ok": true,
         "verification": "observed",
-        "waivers": [
-          "mode.observed-read"
-        ],
+        "error": null,
         "findings": [],
-        "value": {
-          "lightweightBefore": 4,
-          "lightweightAfter": 4,
-          "components": [
-            {
-              "name": "lw-sub-1",
-              "suppression": 1,
-              "suppressionAfter": 1,
-              "bodies": 0,
-              "faces": []
-            },
-            {
-              "name": "lw-sub-1/lw-c-1",
-              "suppression": 1,
-              "suppressionAfter": 1,
-              "bodies": 1,
-              "faces": [
-                25,
-                25,
-                250,
-                250,
-                250,
-                250
-              ]
-            },
-            {
-              "name": "lw-a-1",
-              "suppression": 1,
-              "suppressionAfter": 1,
-              "bodies": 1,
-              "faces": [
-                200,
-                200,
-                300,
-                300,
-                600,
-                600
-              ]
-            },
-            {
-              "name": "lw-b-1",
-              "suppression": 1,
-              "suppressionAfter": 1,
-              "bodies": 1,
-              "faces": [
-                201.1,
-                201.1,
-                2010.6
-              ]
-            }
-          ],
-          "mates": []
-        },
-        "crashEvents": 0,
-        "solidWorksAlive": true
+        "solidWorksAlive": true,
+        "crashEvents": 0
       },
       "auto.audit": {
-        "seconds": 13.708,
+        "seconds": 13.619,
         "ok": true,
         "verification": "observed",
-        "waivers": [
-          "mode.observed-read"
-        ],
+        "error": null,
         "findings": [],
-        "value": {
-          "components": 119,
-          "componentsWithMates": 87,
-          "mateReferences": 223,
-          "entities": 446,
-          "byType": {
-            "0": 143,
-            "1": 32,
-            "5": 32,
-            "10": 16
-          }
+        "solidWorksAlive": true,
+        "crashEvents": 0
+      },
+      "auto.retained": {
+        "seconds": 22.637,
+        "ok": true,
+        "verification": "observed",
+        "error": null,
+        "findings": [],
+        "value": 17,
+        "solidWorksAlive": true,
+        "crashEvents": 0
+      },
+      "auto.lightweight-dependency": {
+        "seconds": 6.738,
+        "ok": false,
+        "verification": "observed",
+        "error": {
+          "code": "preflight_failed",
+          "ruleId": "scope.read-lightweight",
+          "overridable": false,
+          "reason": "no-relaxed-path",
+          "message": "'C:\\SwAgentSpikes\\spec11-s3\\fixtures\\20261206-014617-spike11-s3-2026\\s3-lightweight\\lw-other.SLDASM' depends on 'C:\\SwAgentSpikes\\spec11-s3\\fixtures\\20261206-014617-spike11-s3-2026\\s3-lightweight\\lw-a.SLDPRT', which is loaded lightweight in 'C:\\SwAgentSpikes\\spec11-s3\\fixtures\\20261206-014617-spike11-s3-2026\\s3-lightweight\\lw-top.SLDASM'. Opening 'C:\\SwAgentSpikes\\spec11-s3\\fixtures\\20261206-014617-spike11-s3-2026\\s3-lightweight\\lw-other.SLDASM' would resolve that component and change the assembly, so SW-Agent does not open it.",
+          "nextStep": "Target the assembly that holds the lightweight component instead, and read the component in place through IComponent2 (GetBodies3, GetBox, Transform2) and its mates' MateEntity; never open its file, which resolves it."
         },
-        "crashEvents": 0,
-        "solidWorksAlive": true
+        "findings": [],
+        "solidWorksAlive": true,
+        "crashEvents": 0
+      },
+      "auto.lightweight-dependency-after": {
+        "seconds": 8.5,
+        "ok": true,
+        "verification": "observed",
+        "error": null,
+        "findings": [],
+        "solidWorksAlive": true,
+        "crashEvents": 0
+      },
+      "auto.invisible": {
+        "seconds": 6.275,
+        "ok": true,
+        "verification": "observed",
+        "error": null,
+        "findings": [],
+        "value": 19,
+        "solidWorksAlive": true,
+        "crashEvents": 0
+      },
+      "auto.drawing": {
+        "seconds": 20.877,
+        "ok": true,
+        "verification": "observed",
+        "error": null,
+        "findings": [],
+        "solidWorksAlive": true,
+        "crashEvents": 0
+      },
+      "auto.verified-fallback": {
+        "seconds": 19.876,
+        "ok": true,
+        "verification": "verified",
+        "error": null,
+        "findings": [],
+        "value": 19,
+        "solidWorksAlive": true,
+        "crashEvents": 0
+      },
+      "prefs.before": {
+        "seconds": 6.718,
+        "ok": true,
+        "verification": "observed",
+        "error": null,
+        "findings": [],
+        "solidWorksAlive": true,
+        "crashEvents": 0
+      },
+      "prefs.change": {
+        "seconds": 6.237,
+        "ok": true,
+        "verification": "observed",
+        "error": null,
+        "findings": [
+          "preferenceChanged: The part DocumentVisible default changed during the read and was restored.",
+          "preferenceChanged: The SolidWorks working directory changed during the read and was restored."
+        ],
+        "solidWorksAlive": true,
+        "crashEvents": 0
+      },
+      "prefs.after": {
+        "seconds": 6.095,
+        "ok": true,
+        "verification": "observed",
+        "error": null,
+        "findings": [],
+        "solidWorksAlive": true,
+        "crashEvents": 0
+      },
+      "auto.save": {
+        "seconds": 6.217,
+        "ok": false,
+        "verification": "observed",
+        "error": {
+          "code": "verify_failed",
+          "ruleId": "floor.read-saved",
+          "overridable": false,
+          "reason": "floor",
+          "message": "SolidWorks saved a document during the observed read, so its value is withheld. See the solidWorksSave findings for what was saved."
+        },
+        "findings": [
+          "solidWorksSave: The document's saved file was written during the read."
+        ],
+        "solidWorksAlive": true,
+        "crashEvents": 0
+      },
+      "cancel.mid-read": {
+        "seconds": null,
+        "ok": false,
+        "verification": "observed",
+        "error": {
+          "code": "cancelled",
+          "message": "The job was cancelled."
+        },
+        "findings": [
+          "preferenceChanged: The part DocumentVisible default changed during the read and was restored.",
+          "preferenceChanged: The SolidWorks working directory changed during the read and was restored."
+        ],
+        "solidWorksAlive": true,
+        "crashEvents": 0
+      },
+      "cancel.mid-read.after": {
+        "seconds": 6.144,
+        "ok": true,
+        "verification": "observed",
+        "error": null,
+        "findings": [],
+        "solidWorksAlive": true,
+        "crashEvents": 0
+      },
+      "deadline.mid-read": {
+        "seconds": null,
+        "ok": false,
+        "verification": "observed",
+        "error": {
+          "code": "timeout",
+          "message": "The observed read reached its deadline. SW-Agent stopped the script, compared the open documents and restored the session's preferences; see the findings."
+        },
+        "findings": [
+          "preferenceChanged: The part DocumentVisible default changed during the read and was restored.",
+          "preferenceChanged: The SolidWorks working directory changed during the read and was restored."
+        ],
+        "solidWorksAlive": true,
+        "crashEvents": 0
+      },
+      "deadline.mid-read.after": {
+        "seconds": 6.339,
+        "ok": true,
+        "verification": "observed",
+        "error": null,
+        "findings": [],
+        "solidWorksAlive": true,
+        "crashEvents": 0
       },
       "write_during_read": {
-        "write": {
-          "ok": true,
-          "changeId": "c_01M94XMCHKRM9BDK9FP1RY3W2M",
-          "route": "isolated-part-creation"
+        "seconds": null,
+        "ok": true,
+        "verification": {
+          "bystandersPreserved": true,
+          "noNativeSave": true
         },
-        "read": {
-          "ok": true,
-          "verification": "observed",
-          "value": {
-            "components": 119,
-            "componentsWithMates": 87,
-            "mateReferences": 223,
-            "entities": 446,
-            "byType": {
-              "0": 143,
-              "1": 32,
-              "5": 32,
-              "10": 16
-            }
-          }
-        },
-        "crashEvents": 0,
-        "solidWorksAlive": true
+        "error": null,
+        "findings": [
+          "artifactRetained: document:a4694700dc8e4f87b6e7859be192252d Part66 (stamp 102, dirty False)",
+          "artifactCleanupProofRecorded: The originating proof was recorded at stamp 102. Cleanup still recaptures and compares the checkpoint.",
+          "artifactRetained: document:a4694700dc8e4f87b6e7859be192252d Part66 (stamp 102, dirty False)",
+          "artifactCleanupProofRecorded: The originating proof was recorded at stamp 102. Cleanup still recaptures and compares the checkpoint.",
+          "inputHoldOff: The input hold ended with the operation."
+        ],
+        "solidWorksAlive": true,
+        "crashEvents": 0
       },
       "guarded.virtual-top": {
-        "seconds": 1.651,
+        "seconds": 0.973,
         "ok": false,
+        "verification": "verified",
         "error": {
           "code": "preflight_failed",
           "ruleId": "proof.read-embedded-ownership",
-          "ruleClass": "proof",
           "overridable": true,
-          "message": "Embedded component 'm1-1/m1-structure-1/Copy of frame-6880c7dc1a8b4b97850065fda636aa79^m1-structure-1' has unavailable ownership evidence."
+          "message": "Embedded component 'm8-1/m8-structure-1/Copy of frame-92f36242a7a14dae89c4701991e1ea28^m8-structure-1' has unavailable ownership evidence.",
+          "nextStep": "An observed read (sw_run_snippet, effects \"read-only\", verification \"observed\") runs this read without verification when the user's safety mode is Auto. Report the ruleId and ask the user whether to switch the mode in the SW-Agent tray."
         },
         "findings": [
-          "preflight"
+          "preflight: Embedded component 'm8-1/m8-structure-1/Copy of frame-92f36242a7a14dae89c4701991e1ea28^m8-structure-1' has unavailable ownership evidence."
         ],
-        "crashEvents": 0,
-        "solidWorksAlive": true
+        "solidWorksAlive": true,
+        "crashEvents": 0
       },
       "guarded.virtual-m6": {
-        "seconds": 0.925,
+        "seconds": 0.522,
         "ok": false,
+        "verification": "verified",
         "error": {
           "code": "preflight_failed",
           "ruleId": "proof.read-embedded-dependency",
-          "ruleClass": "proof",
           "overridable": true,
-          "message": "The embedded dependency 'Copy of m6-structure^m6' of 'C:\\SwAgentSpikes\\spec11\\fixtures\\20261205-201331-spike11-s0a-2026\\s0a\\project\\m6\\m6.SLDASM' could not be independently identified."
+          "message": "The embedded dependency 'Copy of m6-structure^m6' of 'C:\\SwAgentSpikes\\spec11-s3\\fixtures\\20261206-014617-spike11-s3-2026\\s0a\\project\\m6\\m6.SLDASM' could not be independently identified.",
+          "nextStep": "An observed read (sw_run_snippet, effects \"read-only\", verification \"observed\") runs this read without verification when the user's safety mode is Auto. Report the ruleId and ask the user whether to switch the mode in the SW-Agent tray."
         },
         "findings": [
-          "preflight"
+          "preflight: The embedded dependency 'Copy of m6-structure^m6' of 'C:\\SwAgentSpikes\\spec11-s3\\fixtures\\20261206-014617-spike11-s3-2026\\s0a\\project\\m6\\m6.SLDASM' could not be independently identified."
         ],
-        "crashEvents": 0,
-        "solidWorksAlive": true
+        "solidWorksAlive": true,
+        "crashEvents": 0
       },
       "guarded.audit": {
-        "seconds": 1.531,
+        "seconds": 0.875,
         "ok": false,
+        "verification": "verified",
         "error": {
           "code": "preflight_failed",
           "ruleId": "proof.read-embedded-ownership",
-          "ruleClass": "proof",
           "overridable": true,
-          "message": "Embedded component 'm1-1/m1-structure-1/Copy of frame-6880c7dc1a8b4b97850065fda636aa79^m1-structure-1' has unavailable ownership evidence."
+          "message": "Embedded component 'm8-1/m8-structure-1/Copy of frame-92f36242a7a14dae89c4701991e1ea28^m8-structure-1' has unavailable ownership evidence.",
+          "nextStep": "An observed read (sw_run_snippet, effects \"read-only\", verification \"observed\") runs this read without verification when the user's safety mode is Auto. Report the ruleId and ask the user whether to switch the mode in the SW-Agent tray."
         },
         "findings": [
-          "preflight"
+          "preflight: Embedded component 'm8-1/m8-structure-1/Copy of frame-92f36242a7a14dae89c4701991e1ea28^m8-structure-1' has unavailable ownership evidence."
         ],
-        "crashEvents": 0,
-        "solidWorksAlive": true
+        "solidWorksAlive": true,
+        "crashEvents": 0
       },
       "guarded.observed": {
         "seconds": 0.002,
         "ok": false,
+        "verification": null,
         "error": {
           "code": "preflight_failed",
           "ruleId": "mode.observed-read",
-          "ruleClass": "proof",
           "overridable": true,
-          "message": "sw_run_snippet: observed reads run only when the user's safety mode allows them. No read was started."
+          "message": "sw_run_snippet: observed reads run only when the user's safety mode allows them. No read was started.",
+          "nextStep": "An observed read (sw_run_snippet, effects \"read-only\", verification \"observed\") runs this read without verification when the user's safety mode is Auto. Report the ruleId and ask the user whether to switch the mode in the SW-Agent tray."
         },
         "findings": [],
-        "crashEvents": 0,
-        "solidWorksAlive": true
+        "solidWorksAlive": true,
+        "crashEvents": 0
       },
       "ask.observed": {
-        "seconds": 0.003,
+        "seconds": 0.002,
         "ok": false,
+        "verification": null,
         "error": {
           "code": "preflight_failed",
           "ruleId": "mode.observed-read",
-          "ruleClass": "proof",
           "overridable": true,
-          "message": "sw_run_snippet: an observed read needs the user's approval in Ask mode, and this SW-Agent version cannot ask for it yet. No read was started."
+          "message": "sw_run_snippet: an observed read needs the user's approval in Ask mode, and this SW-Agent version cannot ask for it yet. No read was started.",
+          "nextStep": "An observed read (sw_run_snippet, effects \"read-only\", verification \"observed\") runs this read without verification. Ask mode cannot ask for one in the tray yet: report the ruleId and ask the user whether to switch the safety mode to Auto."
         },
         "findings": [],
-        "crashEvents": 0,
-        "solidWorksAlive": true
+        "solidWorksAlive": true,
+        "crashEvents": 0
       },
       "guarded.lightweight": {
+        "seconds": null,
         "ok": true,
         "verification": "verified",
+        "error": null,
         "findings": [],
-        "value": {
-          "lightweightBefore": 4,
-          "lightweightAfter": 4,
-          "components": [
-            {
-              "name": "lw-sub-1",
-              "suppression": 1,
-              "suppressionAfter": 1,
-              "bodies": 0,
-              "faces": []
-            },
-            {
-              "name": "lw-sub-1/lw-c-1",
-              "suppression": 1,
-              "suppressionAfter": 1,
-              "bodies": 1,
-              "faces": [
-                25,
-                25,
-                250,
-                250,
-                250,
-                250
-              ]
-            },
-            {
-              "name": "lw-a-1",
-              "suppression": 1,
-              "suppressionAfter": 1,
-              "bodies": 1,
-              "faces": [
-                200,
-                200,
-                300,
-                300,
-                600,
-                600
-              ]
-            },
-            {
-              "name": "lw-b-1",
-              "suppression": 1,
-              "suppressionAfter": 1,
-              "bodies": 1,
-              "faces": [
-                201.1,
-                201.1,
-                2010.6
-              ]
-            }
-          ],
-          "mates": []
-        },
-        "crashEvents": 1,
         "solidWorksAlive": true,
-        "informational": true
+        "crashEvents": 0
       }
-    },
-    "crashEventsWholeRun": [
-      {
-        "time": "2026-12-06T05:43:00.6202878Z",
-        "id": 1000,
-        "message": "Faulting application name: SLDWORKS.exe, version: 34.1.1.11, time stamp: 0x69680316 | Faulting module name: unknown, version: 0.0.0.0, time stamp: 0x00000000 | Exception code: 0xc0000005 | Fault offset: 0x0000000000000000 | Faulting process id: 0x2E38 | Faulting application start time: 0x1DD854330E0A792 | Faulting application path: C:\\Program Files\\SOLIDWORKS Corp\\SOLIDWORKS\\SLDWORKS.exe | Faulting module path: unknown"
-      }
-    ]
+    }
   },
-  "stageTimings": [
-    "j_01M94YCWW5JGRAGHA5XP50FWXW before=4957ms run=1156ms after=3911ms\r",
-    "j_01M94YD8B8CSVGS6QXF7FV71RW before=5347ms run=119ms after=3730ms\r",
-    "j_01M94YDJ9SKJ80KKG4XZATYJ89 before=3699ms run=375ms after=2569ms\r",
-    "j_01M94YDSSJR418YJVHQ9GN19NS before=3538ms run=0ms after=2033ms\r",
-    "j_01M94YE01VMQ0VA4FQNRRRAWDA before=3445ms run=546ms after=2692ms\r",
-    "j_01M94YE7M0FVY1GV5H7XJQCTQA before=3349ms run=3387ms after=2981ms\r",
-    "j_01M94YEJ1TZKY2NPWJZVMJ34CE before=3236ms run=29973ms after=4829ms"
-  ]
+  "note": "Distilled from s3-observed-read.json of each run (tools/s11-s3-observed-read.py) after the PR #53 review fixes, with origin/fix/assembly-event-crash (#52) merged."
 }
