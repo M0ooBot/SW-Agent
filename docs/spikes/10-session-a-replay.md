@@ -79,6 +79,15 @@ P and W. The driver, full owner-linked result and durable progress
 agree that all three were saved and verified with the same live
 references and native file identities.
 
+All three native identities reported volume `5963405525017535193`
+and high file ID `0`.
+
+| File | Live document reference | Low file ID | Bytes | Native SHA-256 |
+| --- | --- | ---: | ---: | --- |
+| `Layout.sldprt` | `document:bfe13ed0990e4014ae4b50628c222a2e` | 1407374888642084 | 55077 | `2a9515b31b15b9bfa1cecadd362c286ad04b6283f4455711b4eb39107b398bd2` |
+| `P.sldprt` | `document:5ae526b902a84ac68077f2d00ee94294` | 2533274795487346 | 321448 | `e6a78f3c2711715e164fea388cc9e602dd1c7fcc8f505372b6e20ddd17ba5dd6` |
+| `W.sldprt` | `document:3bcb981afda4492fb4c2fefc5a6c8d90` | 4503599632461992 | 726003 | `54dc5412aa4403c0b186e8404e7084bdb25fdac4547388d20542d8ce4a2fca8d` |
+
 The first placement stopped at `place P`, change
 `c_01M94BGF0RN6W2G7PXHKRF24XN`. The original driver emitted an
 `AddGlobal` operation in the `assembly.build` plan. Gear extension
@@ -100,3 +109,22 @@ retirement, the empty CAD slot and input on `Default`.
 | `stage-receipts/place-P/terminal-ledger.json` | `0e04d97c8469a55cd044f911ebd738004d1decaa6a74ad7bd3fab86f8277aa3b` |
 | `baseline-report.json` | `6817e6d393554eec69a38009fc048fb95720caaf66ffa4c82073f8a39eaefc77` |
 | `isolation.json` | `9bca8f10be4f4a338f69a63b8e9759ca25bd1d7b0f10edc5840e273d5efbd87f` |
+
+## Final-build SOLIDWORKS 2026 SP0 desktop preflight attempt
+
+Cohort `u2a-ba4d6ba2` used the same sealed build and staged Gear inputs.
+The archive is `C:\SwAgentBuild\spec10-session-a-qual-4a1d9ea\u2a-ba4d6ba2`.
+The public status reported the pinned PID 6756 attached at `34.0.0`.
+The independent desktop verifier rejected the process image. Its
+original allowlist used the SP5 image path while this cohort was
+pinned to the SP0 installation. The controller stopped before invoking
+the Gear driver and recorded zero tray reviews. The launcher exited 1
+and verified that all owned processes retired, the CAD slot was
+empty and the Windows input desktop stayed on `Default`.
+
+| Record relative to the run archive | SHA-256 |
+| --- | --- |
+| `manifest.json` | `cb26b40d2ddf1a14851d3e461eed9614bf859ec14ceac0809592c25ca919e4ef` |
+| `status.json` | `c2344bddacd95a94f09f5d1d17c8e8bf2dcab2cfedb8bcc68098a6348b6f956b` |
+| `baseline-report.json` | `49fa6bb7b6af198206f256c9187511a5891ee16f0d0086349ee9027feaaff811` |
+| `isolation.json` | `6ea486d1941b9cb6cb15d562a8febd1a6256cec6e4125fabd1308cfcb3a9b2a3` |
