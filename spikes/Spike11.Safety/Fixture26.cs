@@ -26,9 +26,10 @@ public static class Fixture26
     private const int StepModule = 3;
     private const int ChainModule = 7;
 
-    public static async Task Run(Probe p, int holdMinutes)
+    public static async Task Run(Probe p, int holdMinutes, string? reuse = null)
     {
-        string root = Path.Combine(p.Folder, "s0a");
+        // --reuse <earlier run's s0a folder>: skip the 20-minute module build and open the fixture an earlier run made.
+        string root = reuse ?? Path.Combine(p.Folder, "s0a");
         string project = Path.Combine(root, "project");
         string vendor = Path.Combine(root, "vendor");
         Directory.CreateDirectory(project);
@@ -39,24 +40,32 @@ public static class Fixture26
         string top = Path.Combine(project, "top.SLDASM");
         var clock = Stopwatch.StartNew();
 
-        await p.Run("s0a.step", app => BuildStep(p, app, step, imported, derived), minutes: 10);
-        var modules = new List<string>();
-        for (int i = 1; i <= Modules; i++)
+        var modules = Enumerable.Range(1, Modules).Select(m => Path.Combine(project, $"m{m}", $"m{m}.SLDASM")).ToList();
+        if (reuse is null)
         {
-            int m = i;
-            modules.Add(await p.Run($"s0a.module{m}", app => BuildModule(p, app, project, m, imported, derived), minutes: 15));
-            await p.Run("s0a.closeModule", app => Probe.CloseAllOwn(app, p.Log));
+            await p.Run("s0a.step", app => BuildStep(p, app, step, imported, derived), minutes: 10);
+            for (int i = 1; i <= Modules; i++)
+            {
+                int m = i;
+                await p.Run($"s0a.module{m}", app => BuildModule(p, app, project, m, imported, derived), minutes: 15);
+                await p.Run("s0a.closeModule", app => Probe.CloseAllOwn(app, p.Log));
+            }
         }
-        await p.Run("s0a.top", app =>
+        if (!File.Exists(top))
         {
-            var doc = p.NewAssembly(app);
-            var asm = (AssemblyDoc)doc;
-            for (int i = 0; i < modules.Count; i++)
-                Probe.Add(asm, modules[i], i * 400, 0, 0);
-            doc.EditRebuild3();
-            Probe.SaveAs(doc, top);
-            Probe.CloseAllOwn(app, p.Log);
-        }, minutes: 15);
+            await p.Run("s0a.top", app =>
+            {
+                // AddComponent5 inserts only open documents (GOTCHAS §99).
+                foreach (var module in modules) Probe.Open(app, module);
+                var doc = p.NewAssembly(app);
+                var asm = (AssemblyDoc)doc;
+                for (int i = 0; i < modules.Count; i++)
+                    Probe.Add(asm, modules[i], i * 400, 0, 0);
+                doc.EditRebuild3();
+                Probe.SaveAs(doc, top);
+                Probe.CloseAllOwn(app, p.Log);
+            }, minutes: 20);
+        }
         p.Log.Event("s0a.built", new { seconds = clock.Elapsed.TotalSeconds, top });
 
         // Open it as a user would: the top assembly, then two module windows, the top assembly active.
@@ -152,7 +161,9 @@ public static class Fixture26
     private static string BuildModule(Probe p, ISldWorks app, string project, int m, string imported, string derived)
     {
         string dir = Path.Combine(project, $"m{m}");
+        string scratch = Path.Combine(Path.GetDirectoryName(project)!, "virtual-sources");
         Directory.CreateDirectory(dir);
+        Directory.CreateDirectory(scratch);
         string N(string name) => Path.Combine(dir, $"m{m}-{name}");
         p.BoxPart(app, N("housing.SLDPRT"), 80, 60, 20);
         p.CylinderPart(app, N("shaft-1.SLDPRT"), 5, 60);
@@ -166,7 +177,7 @@ public static class Fixture26
             var s = p.NewAssembly(app);
             var sAsm = (AssemblyDoc)s;
             Probe.Add(sAsm, N("bracket.SLDPRT"), 0, 0, 0);
-            VirtualPart(p, app, s, sAsm, "frame", 120, 8, 30);
+            VirtualPart(p, app, s, sAsm, scratch, "frame", 120, 8, 30);
             s.EditRebuild3();
             structure = N("structure.SLDASM");
             Probe.SaveAs(s, structure);
@@ -226,10 +237,14 @@ public static class Fixture26
                 p.Log.Event("s0a.nestedVirtual", new { module = m, made, virtualNow = sc.IsVirtual, name = sc.Name2 });
             }
         }
-        if (BeltModules.Contains(m)) VirtualPart(p, app, doc, asm, "belt", 90, 4, 40);
+        if (BeltModules.Contains(m)) VirtualPart(p, app, doc, asm, scratch, "belt", 90, 4, 40);
         if (chain is not null) Probe.Add(asm, chain, 0, -200, 0);
         if (m == StepModule)
         {
+            // AddComponent5 inserts only open parts (GOTCHAS §99).
+            Probe.Open(app, imported);
+            Probe.Open(app, derived);
+            Probe.Activate(app, doc);
             Probe.Add(asm, imported, -150, 0, 0);
             Probe.Add(asm, derived, -150, 100, 0);
         }
@@ -240,46 +255,33 @@ public static class Fixture26
         return path;
     }
 
-    /// <summary>InsertNewVirtualPart on the assembly's Front plane, then a rectangle extruded in the new part's
-    /// edit context. Falls back to an empty virtual part when the geometry cannot be made (logged).</summary>
-    private static void VirtualPart(Probe p, ISldWorks app, ModelDoc2 doc, AssemblyDoc asm, string role, double w, double h, double depth)
+    /// <summary>A virtual part with geometry: a box part saved to a scratch folder outside the project, inserted, then
+    /// made virtual (<c>IComponent2.MakeVirtual2</c>), so the assembly embeds it. (Sketching inside a new
+    /// <c>InsertNewVirtualPart</c> component through its hidden model threw RPC_E_SERVERFAULT on 34.1.1, the hidden-part
+    /// fault SW-Macro-Database assemblies/15 describes, so the fixture does not do that.)</summary>
+    private static void VirtualPart(Probe p, ISldWorks app, ModelDoc2 doc, AssemblyDoc asm, string scratch, string role, double w, double h, double depth)
     {
-        doc.ClearSelection2(true);
-        var front = Probe.Plane(doc, 0);
-        // The plane argument must be the RefPlane object or a planar face: the IFeature returns NotAFaceOrPlane (6).
-        int status = asm.InsertNewVirtualPart(front.GetSpecificFeature2(), out Component2 component);
+        string source = Path.Combine(scratch, $"{role}-{Guid.NewGuid():N}.SLDPRT");
         string? problem = null;
+        Component2? component = null;
+        bool made = false;
         try
         {
-            if (status != 1 || component is null)
-            {
-                problem = $"InsertNewVirtualPart returned {status}";
-                return;
-            }
-            var sm = doc.SketchManager;
-            if (sm.ActiveSketch is null)
-            {
-                doc.ClearSelection2(true);
-                var plane = component.FeatureByName("Front Plane") as Feature;
-                if (plane is null || !plane.Select2(false, 0)) { problem = "could not select the virtual part's Front Plane"; return; }
-                sm.InsertSketch(true);
-            }
-            sm.AddToDB = true;
-            try { Probe.Rect(sm, 0, 0, w, h); }
-            finally { sm.AddToDB = false; }
-            var feature = doc.FeatureManager.FeatureExtrusion3(true, false, false, (int)swEndConditions_e.swEndCondBlind, 0,
-                depth * Probe.Mm, 0, false, false, false, false, 0, 0, false, false, false, false, true, true, true,
-                (int)swStartConditions_e.swStartSketchPlane, 0, false);
-            if (feature is null) problem = "the extrude in the virtual part was not made";
+            p.BoxPart(app, source, w, h, depth);
+            Probe.Activate(app, doc);
+            component = Probe.Add(asm, source, 0, 0, 0);
+            made = component.MakeVirtual2(false);
+            doc.EditRebuild3();
+            if (!made) problem = "MakeVirtual2 returned false";
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.Runtime.InteropServices.COMException)
+        {
+            problem = Probe.Describe(ex);
         }
         finally
         {
-            var manager = doc.SketchManager;
-            if (manager.ActiveSketch is not null) manager.InsertSketch(true);
-            asm.EditAssembly();
-            p.Log.Event("s0a.virtualPart", new { role, status, name = component?.Name2, isVirtual = component?.IsVirtual, problem });
+            p.Log.Event("s0a.virtualPart", new { role, source, made, name = component?.Name2, isVirtual = component?.IsVirtual, problem });
         }
-
     }
 
     private static object Mate(ModelDoc2 doc, AssemblyDoc asm, string kind, swMateType_e type, double distance, bool lockRotation,

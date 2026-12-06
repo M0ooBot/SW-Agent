@@ -14,6 +14,7 @@ internal static class ReadStageTrace
 {
     private const string Variable = "SWAGENT_READ_STAGE_TRACE";
     private static readonly object Gate = new();
+    private static readonly UTF8Encoding NoBom = new(encoderShouldEmitUTF8Identifier: false);
 
     [Conditional("DEBUG")]
     internal static void Mark(string stage, string? detail = null)
@@ -28,7 +29,7 @@ internal static class ReadStageTrace
         }.ToJsonString() + "\n";
         lock (Gate)
         {
-            try { File.AppendAllText(path, line, Encoding.UTF8); }
+            try { File.AppendAllText(path, line, NoBom); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
         }
     }

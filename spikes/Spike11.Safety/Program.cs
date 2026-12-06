@@ -6,11 +6,11 @@ using SwAgent.Spikes.Spike11;
 // SPEC/11 S0: the safety-mode spikes. One disposable SolidWorks per run, started and stopped here, beside any other
 // SolidWorks (the user's, other builders'), which it never touches. Fixtures and logs go under SWAGENT_SPIKES_ROOT
 // (C:\SwAgentSpikes\spec11 for these runs).
-//   Spike11.Safety <2024|2026> s0a [--hold-minutes N]   the #26 fixture, opened and held for a test-instance bridge
+//   Spike11.Safety <2024|2026> s0a [--hold-minutes N] [--reuse <dir>]   the #26 fixture, opened and held for a bridge
 //   Spike11.Safety <2024|2026> probes | s0b,s0c,s0d     the save-veto, hidden-export and lightweight probes
 if (args.Length < 2 || args.Contains("--help", StringComparer.Ordinal))
 {
-    Console.WriteLine("Spike11.Safety <2024|2026> <s0a | probes | s0b,s0c,s0d (any of them, comma-separated)> [--hold-minutes N]");
+    Console.WriteLine("Spike11.Safety <2024|2026> <s0a | probes | s0b,s0c,s0d (any of them, comma-separated)> [--hold-minutes N] [--reuse <earlier s0a fixture folder>]");
     return 2;
 }
 var version = SwInstalls.Parse(args[0]);
@@ -19,8 +19,16 @@ string[] steps = command == "probes" ? ["s0c", "s0d", "s0b"] : command.Split(','
 if (steps.Any(s => s is not ("s0a" or "s0b" or "s0c" or "s0d")) || (steps.Contains("s0a") && steps.Length > 1))
     throw new ArgumentException($"Unknown command {command}.");
 int holdMinutes = 120;
-if (args is [_, _, "--hold-minutes", var minutes])
-    holdMinutes = int.Parse(minutes, System.Globalization.CultureInfo.InvariantCulture);
+string? reuse = null;
+for (int i = 2; i + 1 < args.Length; i += 2)
+{
+    switch (args[i])
+    {
+        case "--hold-minutes": holdMinutes = int.Parse(args[i + 1], System.Globalization.CultureInfo.InvariantCulture); break;
+        case "--reuse": reuse = Path.GetFullPath(args[i + 1]); break;
+        default: throw new ArgumentException($"Unknown option {args[i]}.");
+    }
+}
 
 string runId = SpikePaths.NewRunId($"spike11-{command.Replace(',', '-')}-{(int)version}");
 string folder = SpikePaths.FixturesFolder(runId);
@@ -44,13 +52,15 @@ try
         timeout: TimeSpan.FromMinutes(5), registeredExecutable: RegisteredExecutable(version), gracefulOnly: true,
         ct: cancelled.Token);
     watch.Pin(session.Pid);
+    // Virtual components of this instance live as temporary copies under %TEMP%\swx<pid>\VC~~ (S0a).
+    OwnDocuments.ClaimFolder(Path.Combine(Path.GetTempPath(), $"swx{session.Pid}"));
     log.Event("session.ready", new { session.Pid, session.Revision, startTicks = OwnedInstances.Require(session.Pid).StartTimeUtcTicks });
     var probe = new Probe(session, log, watch, folder, runFolder, cancelled.Token);
     foreach (string step in steps)
     {
         switch (step)
         {
-            case "s0a": await Fixture26.Run(probe, holdMinutes); break;
+            case "s0a": await Fixture26.Run(probe, holdMinutes, reuse); break;
             case "s0b": await SaveVeto.Run(probe); break;
             case "s0c": await HiddenExport.Run(probe); break;
             case "s0d": await Lightweight.Run(probe); break;

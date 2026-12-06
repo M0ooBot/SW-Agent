@@ -125,6 +125,8 @@ def main():
     parser.add_argument("--repeat", type=int, default=3, help="extra timed runs on assemblies that pass preflight")
     args = parser.parse_args()
     ready = json.loads(args.ready.read_text(encoding="utf-8-sig"))
+    # The spike serializes the assembly rows with their C# member names (Title, Path, Visible, Dirty).
+    ready["assemblies"] = [{key[0].lower() + key[1:]: value for key, value in row.items()} for row in ready["assemblies"]]
     run_folder = args.ready.parent
     pid, ticks = ready["pid"], ready["startTicks"]
     trace = run_folder / "read-stages.jsonl"
