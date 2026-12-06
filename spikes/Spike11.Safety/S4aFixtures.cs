@@ -35,10 +35,8 @@ public static class S4aFixtures
             {
                 var doc = p.NewPart(app);
                 Probe.Extrude(doc, Probe.Plane(doc, 0), sm => Probe.Circle(sm, 0, 0, size / 2), 10 * Probe.Mm);
-                var equations = doc.GetEquationMgr();
-                Probe.Require(equations.Add2(-1, $"\"thickness\" = {size / 2}", true) >= 0, "add a global variable");
-                Probe.Require(equations.Add2(-1, "\"D1@Boss-Extrude1\" = \"thickness\"", true) >= 0, "add an equation");
                 doc.EditRebuild3();
+                AddEquation(doc, size / 2, p.Log);
                 Probe.SaveAs(doc, path);
                 size += 5;
             }
@@ -115,6 +113,28 @@ public static class S4aFixtures
             return new { active = Probe.ActiveTitle(app), docs = Probe.Docs(app) };
         });
         await Hold(p, "s4a-reparse", holdMinutes, new { part, bystander, link, real, opened });
+    }
+
+    // An equation driving the extrude depth. EquationMgr.Add2 refuses some forms on some revisions, so the forms are tried in turn
+    // and the first that adds an equation is kept; the part must end with at least one.
+    private static void AddEquation(ModelDoc2 doc, double depthMm, JsonLog log)
+    {
+        var equations = doc.GetEquationMgr();
+        string value = depthMm.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        string[] forms = [$"\"D1@Boss-Extrude1\" = {value}", $"\"D1@Boss-Extrude1\"= {value}mm", $"\"D1@Boss-Extrude1\" = {value}mm"];
+        var attempts = new List<object>();
+        foreach (var form in forms)
+        {
+            int added = equations.Add2(-1, form, true);
+            if (added < 0)
+                added = equations.Add3(-1, form, true, (int)swInConfigurationOpts_e.swAllConfiguration, null);
+            attempts.Add(new { form, added, count = equations.GetCount() });
+            if (added >= 0 && equations.GetCount() > 0)
+                break;
+        }
+        doc.EditRebuild3();
+        log.Event("s4a.equation", new { title = doc.GetTitle(), attempts, count = equations.GetCount() });
+        Probe.Require(equations.GetCount() > 0, "add an equation to " + doc.GetTitle());
     }
 
     private static async Task Hold(Probe p, string name, int holdMinutes, object fixture)
