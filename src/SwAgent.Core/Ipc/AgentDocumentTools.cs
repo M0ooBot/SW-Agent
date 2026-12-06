@@ -64,7 +64,8 @@ public sealed record AgentCleanupRequest(InstanceRef Instance,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? PriorChangeId, string[] ArtifactRefs,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AgentAssemblyLifetimeProof? AssemblyLifetime = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string[]? Waivable = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AgentDocumentArtifact[]? Inherited = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AgentDocumentArtifact[]? Inherited = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? InheritedOwnerSessionId = null)
 {
     // Waivable (SPEC/11 §5.2 item 2): the rule classes the change's frozen mode lets the worker waive; null in Guarded. It is
     // part of the cleanup plan hash through the plan's request.
@@ -72,7 +73,8 @@ public sealed record AgentCleanupRequest(InstanceRef Instance,
     // owned by the requesting session; the worker then accepts each artifact under its own change.
     // Inherited (SPEC/11 §6.6 item 2): artifacts an earlier worker generation recorded for this SolidWorks process, which a
     // recycled worker has no witness for. The worker adopts each by its untitled title and type, with no change notices, so a
-    // dirty one is closed only after the user confirms (floor-ask.discard-unsaved). Only a request that may waive proof carries them.
+    // dirty one is closed only after the user confirms (floor-ask.discard-unsaved). Only a request that may waive proof carries them,
+    // with InheritedOwnerSessionId: the requesting session, which the bridge checked owns each artifact's change.
 
     /// <summary>The most artifacts one cleanup handles.</summary>
     public const int MaxArtifacts = 32;
@@ -112,8 +114,11 @@ public sealed record AgentCleanupRequest(InstanceRef Instance,
             Inherited.Any(artifact => artifact?.Document is not { Path.Length: 0, Type: 1 or 2 } document ||
                 string.IsNullOrWhiteSpace(document.Title) || !ArtifactRefs.Contains(artifact.ArtifactRef, StringComparer.Ordinal) ||
                 !IsChangeId(artifact.ChangeId) || PriorChangeId is not null && artifact.ChangeId != PriorChangeId) ||
-            Inherited.Select(artifact => artifact.ArtifactRef).Distinct(StringComparer.Ordinal).Count() != Inherited.Length))
-            throw new ArgumentException("Inherited cleanup artifacts must be distinct requested untitled documents of a change, carried only where proof may be waived.");
+            Inherited.Select(artifact => artifact.ArtifactRef).Distinct(StringComparer.Ordinal).Count() != Inherited.Length ||
+            string.IsNullOrWhiteSpace(InheritedOwnerSessionId)))
+            throw new ArgumentException("Inherited cleanup artifacts must be distinct requested untitled documents of a change, carried only where proof may be waived, with their owner session.");
+        if (Inherited is null && InheritedOwnerSessionId is not null)
+            throw new ArgumentException("An inherited owner session comes only with inherited artifacts.");
     }
 }
 
@@ -139,10 +144,14 @@ public sealed record AgentCleanupPlan(AgentCleanupRequest Request, AgentDocument
     {
         if (Waivers is null)
             return Dispositions is null || Dispositions.All(row => row?.Copy == AgentCleanupDisposition.Checked) && DispositionsCover();
+        // A waived proof must say what each artifact gets instead: the dispositions are required, and at least one is not checked.
+        var proofWaived = Waivers.Any(waiver => waiver?.RuleId == Safety.SafetyRules.ProofCleanupUnproven);
         return Waivers.Length is > 0 and <= Safety.SafetyWaiver.MaxCount &&
             Waivers.All(waiver => waiver is not null && waiver.IsValid() && Safety.SafetyWaivers.Allows(Request.Waivable, waiver.RuleId)) &&
             Waivers.Select(waiver => waiver.RuleId).Distinct(StringComparer.Ordinal).Count() == Waivers.Length &&
-            (Dispositions is null || DispositionsCover());
+            (proofWaived
+                ? Dispositions is not null && DispositionsCover() && Dispositions.Any(row => row.Copy != AgentCleanupDisposition.Checked)
+                : Dispositions is null || DispositionsCover());
 
         bool DispositionsCover() => Dispositions!.Length == OrderedArtifacts().Count() &&
             Dispositions.Zip(OrderedArtifacts()).All(pair => pair.First is { } row && row.ArtifactRef == pair.Second.ArtifactRef &&
@@ -200,9 +209,19 @@ public sealed record AgentCleanupPlan(AgentCleanupRequest Request, AgentDocument
     /// <summary>Closing the live model always requires a separate approval.</summary>
     [SuppressMessage("Performance", "CA1822", Justification = "This is part of the serialized approval plan.")]
     public bool RequiresApproval => true;
-    /// <summary>Cleanup retains a checked native copy for manual recovery.</summary>
-    [SuppressMessage("Performance", "CA1822", Justification = "This is part of the serialized approval plan.")]
-    public string RecoveryGuarantee => "manual-recovery-from-checked-copy";
+    /// <summary>
+    /// What cleanup keeps for manual recovery: a checked native copy of each artifact, unless proof was waived (SPEC/11 §6.5), when
+    /// the guarantee names the weakest copy any artifact gets.
+    /// </summary>
+    public string RecoveryGuarantee => RecoveryLevel switch
+    {
+        null or Safety.RecoveryLevels.VerifiedCheckpoint => CheckedCopyGuarantee,
+        Safety.RecoveryLevels.UnverifiedCopy => "manual-recovery-from-unverified-copy",
+        _ => "no-recovery",
+    };
+
+    /// <summary>The guarantee of a cleanup that keeps a checked native copy of every artifact.</summary>
+    public const string CheckedCopyGuarantee = "manual-recovery-from-checked-copy";
 }
 
 /// <summary>

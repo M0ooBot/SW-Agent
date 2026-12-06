@@ -27,6 +27,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
     private readonly JsonObject _result = new();
     private readonly List<SafetyWaiver> _actWaivers = [];
     private readonly List<string> _warnings = [];
+    private long? _noticeMark;
 
     /// <summary>
     /// The open-document paths a write observes on disk and must leave unchanged: every saved open document, except the target
@@ -114,6 +115,9 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
                 throw SafetyRules.Attach(new IOException($"The referencing assembly '{parent.Title}' changed after preflight."), SafetyRules.PlumbingScopeDrift);
             parentIdentities.Add(ui.Identify(resolvedParent.Model).Identity);
         }
+        // SPEC/11 §6.6 item 2: an owned artifact's notice count before this act, so only the act's own notices are attributed to it.
+        if (_plan.Route is AgentWritePlan.LiveEdit or AgentWritePlan.LiveAssemblyEdit && _plan.Document?["documentRef"]?.GetValue<string>() is { } marked)
+            _noticeMark = AgentDocuments.NoticeMark(marked);
         var inventory = ui.Inventory(_app);
         var initialActive = ui.Active(_app);
         var session = ClosedStepAct.CaptureSession(_app, ui, cancel);
@@ -455,6 +459,8 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
                 ClosedStepAct.InspectFailedWrite("(saved files)", RequireDiskUnchanged, report);
                 throw;
             }
+            // SPEC/11 §6.4 item 4: the part's own health right after the snippet, before any parent rebuild can change what it shows.
+            var partHealthAfter = loadedPart is null ? null : LoadedPartEdit.ReadHealth(live!.Model, cancel);
             Verify();
             if (runtime.Denied)
                 throw new IOException("The snippet attempted a Kit operation outside the live edit scope.");
@@ -465,7 +471,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
                 var failed = loadedPart.RebuildParents(_app, RequireHolding);
                 foreach (var parent in failed)
                     report(new("rebuildWarning", parent, "EditRebuild3 reported a failed rebuild of the referencing assembly."));
-                var healthAfter = ReadLoadedHealth(live!, loadedPart);
+                LoadedPartEdit.Health[] healthAfter = [partHealthAfter!, .. ReadParentHealth(loadedPart)];
                 var changes = healthBefore!.Zip(healthAfter).SelectMany(pair => LoadedPartEdit.HealthChanges(pair.First, pair.Second)).ToArray();
                 if (changes.Length != 0)
                     throw new IOException("The edit left SolidWorks in a different state: " + string.Join("; ", changes) + ".");
@@ -545,7 +551,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
         // user's hand edits.
         if (_plan.Route is AgentWritePlan.LiveEdit or AgentWritePlan.LiveAssemblyEdit &&
             _plan.Document?["documentRef"]?.GetValue<string>() is { } edited)
-            AgentDocuments.AttributeAgentChanges(edited);
+            AgentDocuments.AttributeAgentChanges(_app, edited, _noticeMark, cancel);
         foreach (var property in reportBody)
             _result[property.Key] = property.Value?.DeepClone();
         if (SafetyWaivers.Merge(_actWaivers) is { } actWaivers)

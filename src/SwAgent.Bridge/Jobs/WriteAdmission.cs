@@ -1167,6 +1167,8 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                                 Waivable = waivable,
                                 Inherited = InheritedArtifacts(cleanup, supervisor.WorkerGeneration, instance, session.SessionId),
                             };
+                            if (cleanup.Inherited is not null)
+                                cleanup = cleanup with { InheritedOwnerSessionId = session.SessionId };
                             preflight = cleanup.ToPayload();
                         }
                     }

@@ -17,7 +17,8 @@ internal sealed partial class AgentWriteAct
             case null:
                 return null;
             case RecoveryLevels.UnverifiedCopy:
-                var copy = UnverifiedLiveCopy.Save(_app, state, work.Path, RequireHolding);
+                // An owned artifact's witness must not read SW-Agent's own copy save as an edit.
+                var copy = UnverifiedLiveCopy.Save(_app, state, work.Path, RequireHolding, AgentDocuments.ArtifactCopyScope(state.DocumentRef));
                 _result["unverifiedCopy"] = JsonSerializer.SerializeToNode(copy, Wire);
                 report(new("backupRetained", copy.CopyPath,
                     "An unverified native copy of the live document was saved for manual recovery. It was not compared to the live model."));
@@ -35,9 +36,12 @@ internal sealed partial class AgentWriteAct
     }
 
     // SPEC/11 §6.4 item 4: the health of the edited part, then of each referencing assembly in plan order.
-    private LoadedPartEdit.Health[] ReadLoadedHealth(AgentDocument live, LoadedPartEdit loaded)
+    private LoadedPartEdit.Health[] ReadLoadedHealth(AgentDocument live, LoadedPartEdit loaded) =>
+        [LoadedPartEdit.ReadHealth(live.Model, cancel), .. ReadParentHealth(loaded)];
+
+    private LoadedPartEdit.Health[] ReadParentHealth(LoadedPartEdit loaded)
     {
-        var rows = new List<LoadedPartEdit.Health> { LoadedPartEdit.ReadHealth(live.Model, cancel) };
+        var rows = new List<LoadedPartEdit.Health>();
         foreach (var parent in loaded.Parents)
         {
             using var document = AgentDocuments.Resolve(_app, parent.DocumentRef);

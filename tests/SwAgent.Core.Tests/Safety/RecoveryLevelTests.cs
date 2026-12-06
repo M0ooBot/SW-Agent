@@ -136,18 +136,28 @@ public sealed class RecoveryLevelTests
             (plan with { Dispositions = [plan.Dispositions![0], new(Ref(2), AgentCleanupDisposition.NoCopy, ["No copy could be saved."])] }).RecoveryLevel);
         // Waivers the request does not allow are refused.
         Assert.False((plan with { Request = request with { Waivable = null } }).HasValidWaivers());
+        // A waived proof must say what each artifact gets instead, and at least one gets less than a checked copy.
+        Assert.False((plan with { Dispositions = null }).HasValidWaivers());
+        Assert.False((plan with { Dispositions = [plan.Dispositions![0], new(Ref(2), AgentCleanupDisposition.Checked)] }).HasValidWaivers());
+        Assert.Equal("manual-recovery-from-unverified-copy", plan.RecoveryGuarantee);
+        Assert.Equal(AgentCleanupPlan.CheckedCopyGuarantee, (plan with { Waivers = null, Dispositions = null }).RecoveryGuarantee);
     }
 
     [Fact]
     public void Inherited_artifacts_need_a_waivable_request_and_must_be_requested_untitled_documents()
     {
         var inherited = Artifact(Ref(1), ChangeId, "Part7");
-        Assert.NotNull(AgentCleanupRequest.Parse(new AgentCleanupRequest(Instance, null, [Ref(1)], Waivable: Waivable, Inherited: [inherited]).ToPayload()));
-        Assert.Throws<ArgumentException>(() => AgentCleanupRequest.Parse(new AgentCleanupRequest(Instance, null, [Ref(1)], Inherited: [inherited]).ToPayload()));
-        Assert.Throws<ArgumentException>(() => AgentCleanupRequest.Parse(new AgentCleanupRequest(Instance, null, [Ref(2)], Waivable: Waivable, Inherited: [inherited]).ToPayload()));
-        Assert.Throws<ArgumentException>(() => AgentCleanupRequest.Parse(new AgentCleanupRequest(Instance, OtherChange, [Ref(1)], Waivable: Waivable, Inherited: [inherited]).ToPayload()));
+        Assert.NotNull(AgentCleanupRequest.Parse(new AgentCleanupRequest(Instance, null, [Ref(1)], Waivable: Waivable, Inherited: [inherited],
+            InheritedOwnerSessionId: "session").ToPayload()));
+        // The bridge-checked owner session comes with the inherited artifacts, and only with them.
+        Assert.Throws<ArgumentException>(() => AgentCleanupRequest.Parse(new AgentCleanupRequest(Instance, null, [Ref(1)], Waivable: Waivable, Inherited: [inherited]).ToPayload()));
+        Assert.Throws<ArgumentException>(() => AgentCleanupRequest.Parse(new AgentCleanupRequest(Instance, null, [Ref(1)], Waivable: Waivable,
+            InheritedOwnerSessionId: "session").ToPayload()));
+        Assert.Throws<ArgumentException>(() => AgentCleanupRequest.Parse(new AgentCleanupRequest(Instance, null, [Ref(1)], Inherited: [inherited], InheritedOwnerSessionId: "session").ToPayload()));
+        Assert.Throws<ArgumentException>(() => AgentCleanupRequest.Parse(new AgentCleanupRequest(Instance, null, [Ref(2)], Waivable: Waivable, Inherited: [inherited], InheritedOwnerSessionId: "session").ToPayload()));
+        Assert.Throws<ArgumentException>(() => AgentCleanupRequest.Parse(new AgentCleanupRequest(Instance, OtherChange, [Ref(1)], Waivable: Waivable, Inherited: [inherited], InheritedOwnerSessionId: "session").ToPayload()));
         var saved = inherited with { Document = inherited.Document with { Path = @"C:\parts\saved.SLDPRT" } };
-        Assert.Throws<ArgumentException>(() => AgentCleanupRequest.Parse(new AgentCleanupRequest(Instance, null, [Ref(1)], Waivable: Waivable, Inherited: [saved]).ToPayload()));
+        Assert.Throws<ArgumentException>(() => AgentCleanupRequest.Parse(new AgentCleanupRequest(Instance, null, [Ref(1)], Waivable: Waivable, Inherited: [saved], InheritedOwnerSessionId: "session").ToPayload()));
     }
 
     [Fact]

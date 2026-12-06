@@ -30,7 +30,7 @@ internal static partial class AgentDocuments
         var waivers = new WaiverCollector(request.Waivable);
         var dispositions = new List<AgentCleanupDisposition>();
         if (request.Inherited is { } inherited)
-            AdoptInherited(app, inherited, ownerSessionId: null);
+            AdoptInherited(app, inherited, request.InheritedOwnerSessionId!);
         var inventory = timing.Time("initialInventory", () => Inventory(app));
         var candidates = request.ArtifactRefs.Select(reference =>
             (Reference: reference, Witness: _registry?.Artifacts.GetValueOrDefault(reference)))
@@ -49,6 +49,7 @@ internal static partial class AgentDocuments
                 var waivable = waivers.Allows(SafetyRules.ProofCleanupUnproven);
                 AgentDocumentArtifact artifact;
                 string? unproven = null;
+                bool? mismatch = null;
                 try
                 {
                     artifact = RequireOwnedArtifact(request, witness?.Artifact, inventory, reference, waivable ? null : DescribeChangedPart);
@@ -67,17 +68,23 @@ internal static partial class AgentDocuments
                 {
                     try
                     {
-                        witness!.RequireUnchanged(live.Model, cancel, artifactTiming, comparePartGeometry, requireBudget: BudgetForWitness());
+                        witness!.RequireUnchanged(live.Model, cancel, artifactTiming, comparePartGeometry, requireBudget: BudgetForWitness(),
+                            describeChanges: !waivable);
                     }
                     catch (IOException failed) when (waivable && SafetyRules.RuleOf(failed) == SafetyRules.ProofCleanupUnproven)
                     {
                         unproven = failed.Message;
+                        if (failed.Data.Contains(OwnedArtifact.ProofMismatchKey))
+                            mismatch = true;
                     }
                 }
                 var disposition = new AgentCleanupDisposition(reference, AgentCleanupDisposition.Checked);
                 if (unproven is not null)
                 {
-                    disposition = witness!.WaivedDisposition(artifact.Document.Dirty);
+                    // SW-Agent's own edits re-captured the proof, so where nothing else explains a change, the content is compared once.
+                    if (mismatch is null && witness!.NeedsContentComparison(artifact.Document))
+                        mismatch = witness.ProofDiffers(live.Model, artifactTiming, BudgetForWitness(), cancel);
+                    disposition = witness!.WaivedDisposition(artifact.Document, mismatch == true);
                     waivers.TryWaive(SafetyRules.ProofCleanupUnproven, [artifact.Document.Title],
                         $"'{artifact.Document.Title}' is closed without saving after {(disposition.Copy == AgentCleanupDisposition.NoCopy ? "no copy" : "an unverified copy")}: {unproven}");
                 }
