@@ -458,7 +458,7 @@ internal sealed partial class WriteAdmission
             : "";
         var display = Approval(running, request.Effect,
             $"{request.Purpose} Export {targets.Count} parts to new STEP files. Nothing is undone automatically; the result lists each new file to remove by hand.{skipped}", "Export",
-            folder, request.Code, paths, folder, hash);
+            folder, request.Code, paths, folder, hash, targets.Count) with { PartsKind = "" };
         return new(AgentWriteActRequest.Tool, payload, nonce, hash, display);
     }
 

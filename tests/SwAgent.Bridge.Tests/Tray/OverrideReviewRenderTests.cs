@@ -151,6 +151,15 @@ public sealed class OverrideReviewRenderTests
     }
 
     [Fact]
+    public void A_batch_that_may_mix_loaded_and_closed_parts_is_headed_by_its_count_alone()
+    {
+        var batch = new WriteApproval("c_01JD0000000000000000000000", "Codex", "Windows", "writes-new-files", "Export.", "Export", "C:\\Work\\out", null,
+            [], "C:\\Work\\out", "C:\\Backups", Hash, PartCount: 8) { PartsKind = "" };
+        Assert.Equal("Export 8 parts", WriteApprovalWindow.Question(batch));
+        Assert.Equal("Export 8 loaded parts", WriteApprovalWindow.Question(batch with { PartsKind = null, LoadedParts = true }));
+    }
+
+    [Fact]
     public void Allowing_unrestricted_snippets_for_the_session_carries_the_plain_words_warning()
     {
         RunSta(() =>
