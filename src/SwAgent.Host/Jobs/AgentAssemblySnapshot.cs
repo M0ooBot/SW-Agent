@@ -526,7 +526,7 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
             .Select(pair => $"mate {Mate(pair.First)} -> {Mate(pair.Second)}"));
         return string.Join("; ", differences);
 
-        static string Short(string value) => value.Length <= 112 ? value : "â€¦" + value[^112..];
+        static string Short(string value) => value.Length <= 112 ? value : "…" + value[^112..];
         static string Occurrence(AssemblyOccurrence item) =>
             $"'{Short(item.Name)}' ({Short(item.Path)}, configuration '{Short(item.Configuration)}', " +
             $"suppression {item.Suppression}, loaded {item.DocumentDirty is not null}, virtual {item.Virtual})";
