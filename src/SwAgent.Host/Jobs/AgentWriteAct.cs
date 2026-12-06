@@ -115,13 +115,13 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
         }
         // SPEC/11 §6.3 item 4: the loaded-model export takes no checkpoint; it exports the loaded model itself.
         var checkpoint = live is null || IsLoadedExport ? null : AgentDocuments.CaptureCheckpoint(_app, live.State, work.Path, hidden,
-            _ => RequireHolding(), saveCopy: null, cancel);
+            _ => RequireHolding(), saveCopy: null, cancel, diskPath: Reparse?.Final);
         if (checkpoint is not null)
         {
             _result["checkpointId"] = checkpoint.CheckpointId;
             _result["checkpoint"] = JsonSerializer.SerializeToNode(checkpoint, Wire);
             report(new("checkpointRetained", checkpoint.CopyPath, checkpoint.CheckpointId));
-            AgentDocuments.ValidateCheckpoint(_app, checkpoint);
+            AgentDocuments.ValidateCheckpoint(_app, checkpoint, Reparse?.Final);
         }
         Recheck();
         ClosedStepAct.RequireSession(_app, ui, session, cancel);
@@ -609,6 +609,9 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
     }
 
     // Whether the approved plan exports a part from its loaded model (SPEC/11 §6.3 item 4).
+    // SPEC/11 §6.7 item 2: the waived reparse identity preflight recorded for a live save, read at its final path.
+    private ReparseIdentity? Reparse => _plan.Evidence["reparse"]?.Deserialize<ReparseIdentity>(Wire);
+
     private bool IsLoadedExport => _plan.Route == AgentWritePlan.Export && _plan.Evidence["loadedExport"] is JsonObject;
 
     // SPEC/11 §5.2 item 4: the recheck runs the same preflight with the same waivable set, so it must reproduce the same

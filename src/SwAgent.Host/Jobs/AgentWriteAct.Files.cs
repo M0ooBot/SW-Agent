@@ -501,7 +501,7 @@ internal sealed partial class AgentWriteAct
         var path = live.State.Path;
         // Through a waived reparse point, the file is read, pinned and observed at its final path (SPEC/11 §6.7 item 2); the
         // document keeps the path SolidWorks opened it by.
-        var reparse = _plan.Evidence["reparse"]?.Deserialize<ReparseIdentity>(Wire);
+        var reparse = Reparse;
         var diskPath = reparse?.Final ?? path;
         var leaf = Path.GetFileName(diskPath);
         var expected = _plan.Evidence["disk"]!.Deserialize<WriteFileState>(Wire)!;
