@@ -107,6 +107,9 @@ internal sealed class BridgeUnderTest : IAsyncDisposable
     private BridgeUnderTest(BridgeSetup setup)
     {
         DataRoot = setup.ExistingDataRoot ?? new DataRoot(Path.Combine(_temp.Path, "data"));
+        // A named test instance is a test instance in its data root too, as the product's --instance makes it.
+        if (setup.Instance is { } instance && DataRoot.Instance is null)
+            DataRoot = new DataRoot(DataRoot.Root, instance);
         if (setup.InstallPackage)
             TestPackages.Install(DataRoot);
         var kitXmlPath = Path.Combine(_temp.Path, "SwAgent.Kit.xml");

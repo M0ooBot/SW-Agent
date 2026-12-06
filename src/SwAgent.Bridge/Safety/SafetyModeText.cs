@@ -41,16 +41,10 @@ internal static class SafetyModeText
         _ => throw new ArgumentOutOfRangeException(nameof(mode), mode, "Not a safety mode."),
     };
 
-    /// <summary>The mode's one-line description, as the tray menu and the setup window show it.</summary>
+    /// <summary>The mode's one-line description, as the tray menu and the setup window show it (<see cref="SafetyModePolicy.Description"/>).</summary>
     /// <param name="mode">The mode.</param>
     /// <returns>The description.</returns>
-    public static string Description(SafetyMode mode) => mode switch
-    {
-        SafetyMode.Guarded => "Every safety check refuses, as it always has.",
-        SafetyMode.Ask => "Asks you in the tray before a check is skipped.",
-        SafetyMode.Auto => "Skips checks that only guard against uncertainty and records each one.",
-        _ => throw new ArgumentOutOfRangeException(nameof(mode), mode, "Not a safety mode."),
-    };
+    public static string Description(SafetyMode mode) => SafetyModePolicy.Description(mode);
 
     /// <summary>Whether moving from one mode to another makes SW-Agent stricter (Auto to Ask, Ask or Auto to Guarded).</summary>
     /// <param name="from">The mode before.</param>

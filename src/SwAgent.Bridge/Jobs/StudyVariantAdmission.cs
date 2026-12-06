@@ -32,6 +32,10 @@ internal sealed class StudyVariantAdmission(ChangeHistory changes, ChangeHistory
 
     internal UpdateAdmission? UpdateAdmission { get; set; }
 
+    // A service client runs Guarded in every mode (SPEC/11 §5.2 item 6). The user approved the study variants when the capture was
+    // confirmed in the tray, so the binding below records consent from the user.
+    private static readonly ChangePolicy StudyVariantPolicy = ChangePolicy.Admitted(SafetyMode.Guarded) with { Consent = ChangePolicy.ConsentUser };
+
     public HeldWrite? Status => changes.SlotStatus ?? _starting;
     public event Action? StatusChanged;
 
@@ -85,7 +89,7 @@ internal sealed class StudyVariantAdmission(ChangeHistory changes, ChangeHistory
             _ = StudyVariantRequest.Parse(payload);
             if (!changes.TryAdmit(owner, new ChangeInstance(instance.Pid, instance.Start), ServiceProtocol.RebuildStudyVariant,
                 "Rebuild and export the approved study variant", client.Input, out var record,
-                    ChangePolicy.Admitted(SafetyMode.Guarded), changeId, queueSlot: slot.Id)) // a service client: Guarded in every mode (SPEC/11 §5.2 item 6)
+                    StudyVariantPolicy, changeId, queueSlot: slot.Id))
                 return ToolResult.Failure(ErrorCode.WriteBusy, "An interrupted study change is still being reconciled.")
                     .WithField("busy", HeldWrite.From(record).ToJson())
                     .WithField(QueueJobReceipt.Field, QueueJobReceipt.ForRefusal(slot.Id.Value, ErrorCode.WriteBusy.ToWire(),

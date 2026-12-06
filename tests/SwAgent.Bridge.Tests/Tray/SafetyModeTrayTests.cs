@@ -39,9 +39,11 @@ public sealed class SafetyModeTrayTests
     [Fact]
     public void Each_menu_item_names_its_mode_with_a_one_line_description()
     {
-        Assert.Equal("Guarded · Every safety check refuses, as it always has.", TrayIcon.SafetyModeItemText(SafetyMode.Guarded));
-        Assert.Equal("Ask · Asks you in the tray before a check is skipped.", TrayIcon.SafetyModeItemText(SafetyMode.Ask));
-        Assert.Equal("Auto · Skips checks that only guard against uncertainty and records each one.", TrayIcon.SafetyModeItemText(SafetyMode.Auto));
+        Assert.Equal("Guarded · Every safety rule applies, as before.", TrayIcon.SafetyModeItemText(SafetyMode.Guarded));
+        // Stage S1 relaxes nothing, and the descriptions say so.
+        Assert.Equal("Ask · Recorded on each change; asking before a check is skipped comes in a later update.", TrayIcon.SafetyModeItemText(SafetyMode.Ask));
+        Assert.Equal("Auto · Recorded on each change; skipping checks comes in a later update.", TrayIcon.SafetyModeItemText(SafetyMode.Auto));
+        Assert.Equal("Changes are recorded under Auto; this version does not skip any checks yet.", SwAgent.Bridge.Safety.SafetyModePolicy.NoticeBody(SafetyMode.Auto));
     }
 
     [Theory]
@@ -66,8 +68,10 @@ public sealed class SafetyModeTrayTests
             Assert.Equal(0, image.GetPixel(0, 0).A);
         }
 
-        // Ask: a blue disc whose box corner stays clear; Auto: a yellow triangle whose top-right corner stays clear.
-        var disc = size / 2;
+        // Ask: a blue disc (7 px at 16 px) whose box corner stays clear; Auto: a yellow triangle whose top-right corner stays clear.
+        var disc = (int)Math.Round(size * 7 / 16.0, MidpointRounding.AwayFromZero);
+        if (size == 16)
+            Assert.Equal(7, disc);
         AssertColour(TrayIconImage.AskBadge, askImage.GetPixel(size - (disc / 2) - 1, size - (disc / 2) - 1));
         Assert.Equal(plainImage.GetPixel(size - 1, size - disc), askImage.GetPixel(size - 1, size - disc));
         var box = (size / 2) | 1;
@@ -100,7 +104,12 @@ public sealed class SafetyModeTrayTests
                 Assert.Equal("Turn on Auto", confirm.Content);
                 Assert.Equal(AutoModeWindow.SkipsText, ((ItemsControl)window.FindName("Skips")).ItemsSource);
                 Assert.Equal(AutoModeWindow.FloorText, ((ItemsControl)window.FindName("Floor")).ItemsSource);
-                Assert.Contains(AutoModeWindow.SkipsText, text => text.Contains("Confirmations", StringComparison.Ordinal));
+                // Stage S1 skips nothing: the window says so and lists what later updates add.
+                Assert.Empty(SwAgent.Bridge.Safety.SafetyModePolicy.AutoSkips);
+                Assert.Equal("What later updates add to Auto", ((TextBlock)window.FindName("SkipsHeading")).Text);
+                Assert.Contains("skips no checks yet", ((TextBlock)window.FindName("Introduction")).Text, StringComparison.Ordinal);
+                Assert.Contains(AutoModeWindow.SkipsText, text => text.Contains("confirmations", StringComparison.Ordinal));
+                Assert.DoesNotContain(AutoModeWindow.SkipsText, text => text.Contains("route was not tested", StringComparison.Ordinal));
                 Assert.Contains(AutoModeWindow.FloorText, text => text.Contains("unsaved changes always asks", StringComparison.Ordinal));
                 Assert.False(window.TryConfirm());
                 Assert.False(window.Confirmed);

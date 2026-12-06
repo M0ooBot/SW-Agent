@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using SwAgent.Bridge.Jobs;
 using SwAgent.Bridge.Mcp;
+using SwAgent.Bridge.Safety;
 using SwAgent.Bridge.Tests.Support;
 using SwAgent.Bridge.Tools;
 using SwAgent.Core;
@@ -689,5 +690,60 @@ public sealed class ChangeHistoryTests
         var whole = JsonNode.Parse(File.ReadAllText(Path.Combine(results, admitted.Id + ".json")))!;
         Assert.Equal(40_000, whole["result"]!.GetValue<string>().Length);
         Assert.Equal(answer.ToJsonString(), new ChangeHistory(Path.Combine(folder.Path, "changes"), TimeProvider.System).Find(admitted.Id)!.ToResult().ToJsonString());
+    }
+
+    [Theory]
+    [InlineData(SafetyMode.Auto, SafetyRefusals.VerifiedOnlyRelaxed)]
+    [InlineData(SafetyMode.Guarded, SafetyRefusals.VerifiedOnlyGuarded)]
+    public void A_finished_refusal_is_worded_for_the_mode_frozen_at_admission(SafetyMode frozen, string nextStep)
+    {
+        using var folder = new TempFolder();
+        var history = new ChangeHistory(folder.Path, TimeProvider.System);
+        Assert.True(history.TryAdmit(new ChangeOwner("owner", "agent"), new ChangeInstance(4242, DateTimeOffset.UtcNow), "sw_run_snippet", "Edit",
+            JsonSerializer.SerializeToElement(new { }), out var record, ChangePolicy.Admitted(frozen)));
+        history.Advance(record.Id, ChangeStage.Queued, ChangeStage.Preflight);
+        var refusal = SafetyRefusals.WithRule(ToolResult.Failure(ErrorCode.PreflightFailed, "No verified reversal."), SafetyRules.ContractVerifiedOnly);
+        var finished = history.Finish(record.Id, ChangeStage.Preflight, "preflight_failed", undoAvailable: false, refusal);
+        var error = finished.ToResult().ToJson()["error"]!;
+        Assert.Equal(nextStep, error["nextStep"]!.GetValue<string>());
+        Assert.Equal(SafetyModeText.ToWire(frozen), finished.ToResult().ToJson()["policy"]!["mode"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void Binding_the_plan_records_its_recovery_guarantee_and_consent()
+    {
+        using var folder = new TempFolder();
+        var history = new ChangeHistory(folder.Path, TimeProvider.System);
+        Assert.True(history.TryAdmit(new ChangeOwner("owner", "agent"), new ChangeInstance(4242, DateTimeOffset.UtcNow), "sw_run_snippet", "Edit",
+            JsonSerializer.SerializeToElement(new { }), out var record, ChangePolicy.Admitted(SafetyMode.Ask)));
+        history.Advance(record.Id, ChangeStage.Queued, ChangeStage.Preflight);
+        var bound = history.Advance(record.Id, ChangeStage.Preflight, ChangeStage.Backup,
+            approval: JsonSerializer.SerializeToElement(new { plan = new { recoveryGuarantee = "manual-checked-copy" } }));
+        Assert.Equal(new ChangePolicy("ask", ChangePolicy.ConsentNotRequired, bound.Policy!.Waivers, "manual-checked-copy", ChangePolicy.VerificationFull), bound.Policy);
+        Assert.Empty(bound.Policy.Waivers);
+    }
+
+    [Theory]
+    [InlineData("""{"mode":"unrestricted","consent":null,"waivers":[],"recoveryLevel":null,"verificationLevel":null}""")]
+    [InlineData("""{"mode":"auto","consent":null,"waivers":null,"recoveryLevel":null,"verificationLevel":null}""")]
+    public void A_record_with_an_invalid_policy_is_refused(string policy)
+    {
+        using var folder = new TempFolder();
+        var history = new ChangeHistory(folder.Path, TimeProvider.System);
+        Assert.True(history.TryAdmit(new ChangeOwner("owner", "agent"), new ChangeInstance(4242, DateTimeOffset.UtcNow), "sw_run_snippet", "Edit",
+            JsonSerializer.SerializeToElement(new { }), out var record, ChangePolicy.Admitted(SafetyMode.Auto)));
+        var path = Path.Combine(folder.Path, record.Id + ".json");
+        var node = JsonNode.Parse(File.ReadAllText(path))!;
+        node["policy"] = JsonNode.Parse(policy);
+        File.WriteAllText(path, node.ToJsonString());
+        Assert.Throws<JsonException>(() => new ChangeHistory(folder.Path, TimeProvider.System).Find(record.Id));
+    }
+
+    [Fact]
+    public void A_waiver_is_recorded_from_the_workers_waiver_with_its_class_from_the_registry()
+    {
+        var waiver = ChangeWaiver.From(new SafetyWaiver(SafetyRules.FloorAskDiscardUnsaved, [@"C:\Work\a.sldprt"], "Unsaved changes."), RuleDiscovery.Act, ChangeWaiver.DecisionAsked);
+        Assert.Equal(("floor-ask", "act", "asked"), (waiver.Class, waiver.FoundAt, waiver.Decision));
+        Assert.Throws<ArgumentOutOfRangeException>(() => ChangeWaiver.From(new SafetyWaiver("proof.x", [], "m"), RuleDiscovery.Preflight, "maybe"));
     }
 }

@@ -126,6 +126,7 @@ internal sealed partial class TrayIcon : IDisposable
         menu.Items.Add(_retry);
         menu.Items.Add(_instances);
         menu.Items.Add(_restart);
+        menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(_safetyMode);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(_knowledgeStatus);
@@ -195,9 +196,7 @@ internal sealed partial class TrayIcon : IDisposable
         Refresh();
         RefreshKnowledge();
         RefreshSafetyMode();
-        // SPEC/11 §5.1 item 3: a bridge that starts in Ask or Auto says so, with the way back.
-        if (_shownMode != SafetyMode.Guarded)
-            AnnounceSafetyMode(_shownMode);
+        AnnounceSafetyModeAtStart();
         if (_host.QuitReportAtStart is { } quitReport)
             Notify(QuitBalloon(quitReport), ToolTipIcon.Warning);
         else if (_host.BridgeElevated)
@@ -346,7 +345,7 @@ internal sealed partial class TrayIcon : IDisposable
         }
         if (_host.SetSafetyMode(mode, confirmed) is { } refused)
         {
-            Notify(Fit($"The safety mode is still {SafetyModeText.Name(_host.SafetyMode.Current)}. {refused}", 250), ToolTipIcon.Warning);
+            Notify(Fit($"The safety mode is still {SafetyModeText.Name(_host.SafetyMode.Current)}: {refused}", 250), ToolTipIcon.Warning);
             RefreshSafetyMode();
             return false;
         }
@@ -354,13 +353,34 @@ internal sealed partial class TrayIcon : IDisposable
         return true;
     }
 
-    private void AnnounceSafetyMode(SafetyMode mode) => _notifications.Show(
+    // The start-up notice: clicking its body does nothing but dismiss it; only its button changes the mode.
+    private void AnnounceSafetyMode(SafetyMode mode, bool changedOutsideTray) => _notifications.ShowActions(
         $"SW-Agent is in {SafetyModeText.Name(mode)} mode",
-        mode == SafetyMode.Auto
-            ? "Agents can skip checks that only guard against uncertainty. Every skipped check is recorded."
-            : "SW-Agent asks you here before an agent skips a safety check.",
-        "Switch to Guarded",
-        () => Task.FromResult(ChooseSafetyMode(SafetyMode.Guarded)));
+        (changedOutsideTray ? "The mode was changed outside the tray. " : "") + SafetyModePolicy.NoticeBody(mode),
+        static () => Task.FromResult(true),
+        new DesktopNoticeAction("Switch to Guarded", () => Task.FromResult(ChooseSafetyMode(SafetyMode.Guarded))));
+
+    // SPEC/11 §5.1 item 3: what the bridge found at start, said once.
+    private void AnnounceSafetyModeAtStart()
+    {
+        switch (_host.SafetyMode.StartNotice)
+        {
+            case SafetyModeStartNotice.SettingsUnreadable:
+                Notify(Fit(SettingsUnreadableNotice, 250), ToolTipIcon.Warning);
+                break;
+            case SafetyModeStartNotice.AutoNotConfirmed:
+                Notify(Fit(AutoNotConfirmedNotice, 250), ToolTipIcon.Warning);
+                break;
+        }
+        if (_shownMode != SafetyMode.Guarded)
+            AnnounceSafetyMode(_shownMode, _host.SafetyMode.StartNotice == SafetyModeStartNotice.ChangedOutsideTray);
+    }
+
+    internal const string SettingsUnreadableNotice =
+        "SW-Agent cannot read settings.json, so the safety mode is Guarded. Repair or remove the file (Open data folder).";
+
+    internal const string AutoNotConfirmedNotice =
+        "settings.json asks for Auto mode, which was not turned on in the SW-Agent tray, so SW-Agent started in Guarded. Choose Auto in the tray menu to turn it on.";
 
     /// <summary>A safety mode's tray menu item: its name and its one-line description.</summary>
     internal static string SafetyModeItemText(SafetyMode mode) => SafetyModeText.Name(mode) + " · " + SafetyModeText.Description(mode);

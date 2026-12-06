@@ -1111,6 +1111,8 @@ public sealed class ServiceClientPipeTests
         await using (var bridge = await BridgeUnderTest.StartAsync(setup))
         {
             await WaitForWriteWorker(bridge);
+            // The tray in Auto: a service client still runs Guarded (SPEC/11 §5.2 item 6).
+            Assert.Null(bridge.Host.SetSafetyMode(SafetyMode.Auto, confirmAuto: true));
             await using (var initiator = await bridge.ConnectAsync(submit.InitiatingSessionId))
             await using (var service = await ConnectAsync(bridge, registration))
             {
@@ -1155,6 +1157,8 @@ public sealed class ServiceClientPipeTests
                 Assert.Equal("cancelled", outcome.GetProperty("error").GetProperty("code").GetString());
             var history = bridge.Host.Changes.Find(change)!;
             Assert.Equal(job, history.Owner.ServiceJobId);
+            Assert.Equal("guarded", history.Policy!.Mode);
+            Assert.Equal("guarded", history.Request.GetProperty("safetyMode").GetString());
             var bound = WriteActRequest.Parse(history.Approval!.Value);
             Assert.Equal(new ServiceOpenStepProvenance(job, revision), bound.Plan.ServiceOpenStep);
             Assert.Equal(approval.PlanSha256, bound.PlanHash);

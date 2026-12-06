@@ -30,7 +30,7 @@ internal static class TrayIconImage
         return new Icon(stream, size);
     }
 
-    /// <summary>Ask's badge: a blue disc in a white ring, half the icon.</summary>
+    /// <summary>Ask's badge: a blue disc in a white ring, 7 of 16 pixels.</summary>
     internal static readonly Color AskBadge = Color.FromArgb(0x0F, 0x6C, 0xBD);
 
     /// <summary>Auto's badge: a warning-yellow triangle with a dark edge and exclamation mark.</summary>
@@ -70,8 +70,8 @@ internal static class TrayIconImage
         graphics.PixelOffsetMode = PixelOffsetMode.HighQuality; // integer coordinates are pixel edges
         if (mode == SafetyMode.Ask)
         {
-            // Half the icon: the disc's box ends on the icon's edge and starts on a whole pixel.
-            var disc = size / 2;
+            // 7 of 16 px (7 px in the 16 px tray icon): the disc's box ends on the icon's edge and starts on a whole pixel.
+            var disc = (int)Math.Round(size * 7 / 16.0, MidpointRounding.AwayFromZero);
             using var ring = new SolidBrush(Color.White);
             using var fill = new SolidBrush(AskBadge);
             graphics.FillEllipse(ring, size - disc, size - disc, disc, disc);
@@ -83,6 +83,9 @@ internal static class TrayIconImage
         // An odd width, so the apex and the exclamation mark sit on a pixel column's centre.
         var box = (size / 2) | 1;
         var left = size - box;
+        // A one-pixel light halo up and to the left separates the triangle from the icon's lines at 16 px.
+        using (var halo = new SolidBrush(Color.White))
+            graphics.FillPolygon(halo, Triangle(left - 1, size + 1, box + 2));
         using (var ink = new SolidBrush(Ink))
             graphics.FillPolygon(ink, Triangle(left, size, box));
         using (var fill = new SolidBrush(AutoBadge))

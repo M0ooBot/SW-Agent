@@ -41,6 +41,15 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
     /// <summary>The user's safety mode, frozen into each change at admission (SPEC/11 §5.2); Guarded unless the bridge sets it.</summary>
     internal ISafetyModeSource SafetyModes { get; init; } = GuardedSafetyModeSource.Instance;
 
+    // Reads the mode and admits under it; the tray's setting holds a mode change until admissions under way finish.
+    private void FreezeMode(Action<SafetyMode> admit)
+    {
+        if (SafetyModes is SafetyModeSetting setting)
+            setting.Admit(admit);
+        else
+            admit(SafetyModes.Current);
+    }
+
     public Task<ToolResult> RunAsync(AgentSession session, WritePreflightRequest request, JsonElement original,
         TimeSpan inlineWindow, CancellationToken clientCancel) =>
         RunSubmissionAsync(session, new ExportSubmission(original, request), inlineWindow, clientCancel);
@@ -1083,25 +1092,33 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                     }
                 }
                 var owner = new ChangeOwner(session.SessionId, session.DisplayClient, service?.Attribution, service?.JobId);
-                // SPEC/11 §5.2: the change runs under the mode it was admitted with; a tray change mid-job does not affect it.
-                var safetyMode = SafetyModePolicy.Effective(SafetyModes.Current, service is not null || agent?.Extension is not null);
-                var frozen = JsonSerializer.SerializeToElement(new
+                // SPEC/11 §5.2: the change runs under the mode it was admitted with; a tray change mid-job does not affect it, and no
+                // change is admitted under a mode the tray has already left (FreezeMode).
+                ChangeRecord admitted = null!;
+                var admittedOk = false;
+                FreezeMode(current =>
                 {
-                    original = request.Original,
-                    scope = agent?.Extension is null ? preflight : agent.ForPlan().ToPayload(),
-                    extension = agent?.Extension is { } invocation ? new
+                    var safetyMode = SafetyModePolicy.Effective(current, service is not null || agent?.Extension is not null);
+                    var frozen = JsonSerializer.SerializeToElement(new
                     {
-                        id = invocation.Id, version = invocation.Version, digest = invocation.Digest, entry = invocation.Entry,
-                        development = invocation.Development, jobHash = invocation.JobHash,
-                    } : null,
-                    package = provenance,
-                    code = packagedExport?.Code,
-                    agentFileRestore,
-                    revision = supervisor.Connection?.Revision,
-                    safetyMode = SafetyModeText.ToWire(safetyMode),
+                        original = request.Original,
+                        scope = agent?.Extension is null ? preflight : agent.ForPlan().ToPayload(),
+                        extension = agent?.Extension is { } invocation ? new
+                        {
+                            id = invocation.Id, version = invocation.Version, digest = invocation.Digest, entry = invocation.Entry,
+                            development = invocation.Development, jobHash = invocation.JobHash,
+                        } : null,
+                        package = provenance,
+                        code = packagedExport?.Code,
+                        agentFileRestore,
+                        revision = supervisor.Connection?.Revision,
+                        safetyMode = SafetyModeText.ToWire(safetyMode),
+                    });
+                    admittedOk = changes.TryAdmit(owner, new ChangeInstance(instance.Pid, instance.Start), publicTool,
+                        summary, frozen, out var record, ChangePolicy.Admitted(safetyMode), service?.ChangeId, binding, queueSlot: slot.Id);
+                    admitted = record;
                 });
-                if (!changes.TryAdmit(owner, new ChangeInstance(instance.Pid, instance.Start), publicTool,
-                        summary, frozen, out var admitted, ChangePolicy.Admitted(safetyMode), service?.ChangeId, binding, queueSlot: slot.Id))
+                if (!admittedOk)
                     return (null, Busy(HeldWrite.From(admitted)));
                 admittedId = admitted.Id;
                 changes.Advance(admitted.Id, ChangeStage.Queued, ChangeStage.Preflight, qualification: preflightQualification);

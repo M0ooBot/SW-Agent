@@ -1,25 +1,29 @@
 using System.Windows;
+using SwAgent.Bridge.Safety;
 using System.Windows.Threading;
 using KeyEventArgs = System.Windows.Input.KeyEventArgs;
 
 namespace SwAgent.Bridge.Tray;
 
 /// <summary>
-/// The window shown the first time the user chooses Auto (SPEC/11 §5.1 item 5): what Auto skips and the hard floor that
-/// never relaxes. Like the write confirmation (DESIGN.md §12.4) it has no default button, Enter and Space do not confirm,
+/// The window shown the first time the user chooses Auto, and again whenever a build makes Auto skip more (SPEC/11 §5.1 item
+/// 5, <see cref="SafetyModePolicy.AutoPolicyVersion"/>): what Auto skips in this build (or, while it skips nothing, what later
+/// updates add) and the hard floor that never relaxes. Like the write confirmation (DESIGN.md §12.4) it has no default button, Enter and Space do not confirm,
 /// and the confirm button arms only after <see cref="WriteApprovalWindow.ArmDelay"/>, so a click or key meant for something
 /// else cannot turn Auto on.
 /// </summary>
 internal partial class AutoModeWindow : Window
 {
-    /// <summary>What Auto skips, for the user.</summary>
-    internal static readonly string[] SkipsText =
-    [
-        "Checks that only guard against uncertainty (ownership or reference evidence SW-Agent cannot establish, content a route was not tested with) become warnings, and the work runs.",
-        "Confirmations in the tray before agent file changes are skipped.",
-        "Backups are best effort: when a verified checkpoint cannot be taken, the change runs with a weaker one, and the result says which.",
-        "Agents can run unrestricted snippets with full SolidWorks access inside SW-Agent, instead of raw COM.",
-    ];
+    /// <summary>The introduction: what Auto does in this build.</summary>
+    internal static string IntroductionText => SafetyModePolicy.AutoSkips.Count == 0
+        ? "This version records Auto on every change while it is on, but skips no checks yet. The tray icon shows a yellow triangle while Auto is on."
+        : "Auto lets agent work go ahead without some of SW-Agent's checks. Every skipped check is recorded on the change, and the tray icon shows a yellow triangle while Auto is on.";
+
+    /// <summary>The list's heading: what Auto skips now, or what later updates add while it skips nothing.</summary>
+    internal static string SkipsHeadingText => SafetyModePolicy.AutoSkips.Count == 0 ? "What later updates add to Auto" : "What Auto skips";
+
+    /// <summary>The list under it.</summary>
+    internal static IReadOnlyList<string> SkipsText => SafetyModePolicy.AutoSkips.Count == 0 ? SafetyModePolicy.AutoLater : SafetyModePolicy.AutoSkips;
 
     /// <summary>The hard floor (SPEC/11 §3), for the user.</summary>
     internal static readonly string[] FloorText =
@@ -36,6 +40,8 @@ internal partial class AutoModeWindow : Window
     public AutoModeWindow()
     {
         InitializeComponent();
+        Introduction.Text = IntroductionText;
+        SkipsHeading.Text = SkipsHeadingText;
         Skips.ItemsSource = SkipsText;
         Floor.ItemsSource = FloorText;
         _arming = new DispatcherTimer(DispatcherPriority.Normal, Dispatcher) { Interval = WriteApprovalWindow.ArmDelay };

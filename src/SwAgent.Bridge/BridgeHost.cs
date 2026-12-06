@@ -78,7 +78,7 @@ internal sealed class BridgeHost : IAsyncDisposable
         BridgeElevated = config.BridgeElevated;
         var cut = new ResultCut(_dataRoot.ResultsDir, config.Drives);
         Settings = new BridgeSettings(_dataRoot.SettingsJsonPath, _log);
-        SafetyMode = new SafetyModeSetting(Settings, _log, config.Time);
+        SafetyMode = new SafetyModeSetting(Settings, _dataRoot.SafetyModeRecordPath, _log, config.Time);
         // The tray-held setting decides everywhere; only a test host substitutes a fixed mode.
         ISafetyModeSource safetyModes = config.SafetyModeOverride ?? SafetyMode;
         _dialogReader = new DialogReader(config.DialogText, config.Time, _log);
@@ -638,6 +638,7 @@ internal sealed class BridgeHost : IAsyncDisposable
         Sessions.Dispose();
         _job?.Dispose(); // ends any worker still running
         _stop.Dispose();
+        SafetyMode.Dispose();
     }
 
 #if DEBUG
@@ -649,16 +650,19 @@ internal sealed class BridgeHost : IAsyncDisposable
             bool.TryParse(value, out var enabled)
                 ? (SetDeveloperExtensions(enabled) ? TestCommandOutcome.Ok() : TestCommandOutcome.Fail("could not write developer extension settings"))
                 : TestCommandOutcome.Fail("developer-extensions takes true or false")));
-        // SPEC/11 §5.1 item 8: no argument answers the mode the bridge holds; a mode sets it as the tray does, without the
-        // tray's first-time Auto window, which is the tray's own.
-        commands.Add("safety-mode", (args, _) => Task.FromResult(args switch
+        // SPEC/11 §5.1 item 8, test instances only: no argument answers the mode the bridge holds; a mode sets it as the tray does,
+        // without the tray's first-time Auto window, which is the tray's own.
+        if (_dataRoot.Instance is not null)
         {
-            [] => TestCommandOutcome.Answer(SafetyModeText.ToWire(SafetyMode.Current)),
-            [var value] when SafetyModeText.Parse(value) is { } mode => SetSafetyMode(mode) is { } refused
-                ? TestCommandOutcome.Fail("the safety mode was not changed: " + refused)
-                : TestCommandOutcome.Ok(),
-            _ => TestCommandOutcome.Fail("safety-mode takes guarded, ask or auto"),
-        }));
+            commands.Add("safety-mode", (args, _) => Task.FromResult(args switch
+            {
+                [] => TestCommandOutcome.Answer(SafetyModeText.ToWire(SafetyMode.Current)),
+                [var value] when SafetyModeText.Parse(value) is { } mode => SetSafetyMode(mode) is { } refused
+                    ? TestCommandOutcome.Fail("the safety mode was not changed: " + refused)
+                    : TestCommandOutcome.Ok(),
+                _ => TestCommandOutcome.Fail("safety-mode takes guarded, ask or auto"),
+            }));
+        }
         if (presenter is Tray.WriteApprovalPresenter { TestApprovalTarget: not null } approvals)
         {
             commands.Add("approve-write", (args, cancel) => DevWriteApprovalCommand.RunAsync(approvals, args, cancel));

@@ -117,8 +117,8 @@ internal sealed record ChangeWaiver(string RuleId, string Class, IReadOnlyList<s
 /// </param>
 /// <param name="Waivers">The relaxed rules.</param>
 /// <param name="RecoveryLevel">
-/// The recovery a waived backup rule left (SPEC/11 §6.5); null while no backup rule is waived, when the route's own
-/// <c>recoveryGuarantee</c> applies in full.
+/// The recovery the change has: the bound plan's <c>recoveryGuarantee</c>, until a waived backup rule records the weaker level
+/// it left (SPEC/11 §6.5, from S4). Null before the plan is bound and for a plan without a guarantee.
 /// </param>
 /// <param name="VerificationLevel"><c>full</c> once the plan is bound, or <c>reduced</c> when a waiver skipped a comparison.</param>
 internal sealed record ChangePolicy(string Mode, string? Consent, ChangeWaiver[] Waivers, string? RecoveryLevel, string? VerificationLevel)
@@ -134,10 +134,12 @@ internal sealed record ChangePolicy(string Mode, string? Consent, ChangeWaiver[]
 
     /// <summary>The policy once the exact plan is bound for backup, after a tray confirmation or without one.</summary>
     /// <param name="confirmed">Whether the user confirmed the plan in the tray.</param>
+    /// <param name="recoveryGuarantee">The plan's recovery guarantee, recorded as the recovery level unless a waived backup rule set one.</param>
     /// <returns>The policy.</returns>
-    public ChangePolicy Bound(bool confirmed) => this with
+    public ChangePolicy Bound(bool confirmed, string? recoveryGuarantee) => this with
     {
         Consent = Consent ?? (confirmed ? ConsentUser : ConsentNotRequired),
+        RecoveryLevel = RecoveryLevel ?? recoveryGuarantee,
         VerificationLevel = VerificationLevel ?? VerificationFull,
     };
 
@@ -373,7 +375,9 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
             return Write(current with
             {
                 // The plan is bound for backup here: confirmed in the tray when the change waited in confirming.
-                Policy = next == ChangeStage.Backup ? current.Policy?.Bound(confirmed: expected == ChangeStage.Confirming) : current.Policy,
+                Policy = next == ChangeStage.Backup
+                    ? current.Policy?.Bound(confirmed: expected == ChangeStage.Confirming, RecoveryGuarantee(approval ?? current.Approval))
+                    : current.Policy,
                 Approval = approval?.Clone() ?? current.Approval,
                 // Binding the exact plan replaces the provisional route disclosure. A qualified
                 // plan has no warning, even when the initially inferred route was unqualified.
@@ -502,6 +506,11 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
         catch (DirectoryNotFoundException) { return []; }
     }
 
+    // The bound plan's own recovery guarantee (agent-v1 plans carry plan.recoveryGuarantee); null for a plan without one.
+    private static string? RecoveryGuarantee(JsonElement? approval) =>
+        approval is { ValueKind: JsonValueKind.Object } bound && bound.TryGetProperty("plan", out var plan) && plan.ValueKind == JsonValueKind.Object &&
+        plan.TryGetProperty("recoveryGuarantee", out var guarantee) && guarantee.ValueKind == JsonValueKind.String ? guarantee.GetString() : null;
+
     private ChangeRecord RequireStage(string id, ChangeStage expected)
     {
         var record = Read(PathFor(id));
@@ -545,6 +554,8 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
                 (string.IsNullOrWhiteSpace(binding.CallerSid) || string.IsNullOrWhiteSpace(binding.Key) || binding.Key.Length > 128 ||
                     binding.Sha256 is not { Length: 64 } || !binding.Sha256.All(char.IsAsciiHexDigit))))
             throw new JsonException("Invalid durable request key binding.");
+        if (change.Policy is { } policy && (SafetyModeText.Parse(policy.Mode) is null || policy.Waivers is null || policy.Waivers.Any(waiver => waiver is null)))
+            throw new JsonException("Invalid safety policy in durable change record.");
         if (change.Report is { } report && (report["ok"] is not JsonValue flag ||
             !flag.TryGetValue<bool>(out var ok) || ok != (change.ReportError is null)))
             throw new JsonException("Invalid durable change report.");

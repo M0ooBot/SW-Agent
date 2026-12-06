@@ -111,52 +111,75 @@ internal sealed class BridgeSettings
         Update("the developer extensions setting", root => root["developerExtensions"] = enabled) is null;
 
     /// <summary>
+    /// The mode the bridge holds (<see cref="SafetyModeSetting"/>): every write of the file puts it back, so a pin or a switch saved
+    /// after an edit of the file never keeps the edit. Null for a host without the setting.
+    /// </summary>
+    internal Func<StoredSafetyMode>? HeldSafetyMode { get; set; }
+
+    /// <summary>
     /// The safety mode as the file holds it (SPEC/11 §5.1): <c>safetyMode</c> (<c>guarded</c>, <c>ask</c> or <c>auto</c>),
-    /// <c>safetyModeSince</c> and <c>safetyModeAutoConfirmed</c>. A missing, unknown or unreadable value is Guarded. A mode
+    /// <c>safetyModeSince</c> and <c>safetyModeAutoConfirmedVersion</c>. A missing, unknown or unreadable value is Guarded. A mode
     /// without a readable time is dated by the file's last write, so a hand edit is not passed off as an old setting.
     /// </summary>
+    /// <param name="unreadable">Whether the file is there but could not be read.</param>
+    /// <param name="written">The file's last write, when it exists.</param>
     /// <returns>What the file says; Guarded, never set, when it says nothing usable.</returns>
-    internal StoredSafetyMode ReadSafetyMode()
+    internal StoredSafetyMode ReadSafetyMode(out bool unreadable, out DateTimeOffset? written)
     {
         lock (_gate)
         {
-            var root = Read(out _);
+            var root = Read(out var missing);
+            unreadable = root is null && !missing;
+            written = null;
+            try
+            {
+                if (!missing)
+                    written = new DateTimeOffset(File.GetLastWriteTimeUtc(_path), TimeSpan.Zero);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
             if (root?["safetyMode"] is not { } value)
                 return StoredSafetyMode.Default;
-            var autoConfirmed = root["safetyModeAutoConfirmed"] is JsonValue confirmed && confirmed.TryGetValue<bool>(out var yes) && yes;
+            var version = root["safetyModeAutoConfirmedVersion"] is JsonValue confirmed && confirmed.TryGetValue<int>(out var number) && number > 0 ? number : 0;
             if (value is not JsonValue text || !text.TryGetValue<string>(out var name) || SafetyModeText.Parse(name) is not { } mode)
             {
                 _log.Event("settings.safetyModeIgnored", $"{_path}: safetyMode is not \"guarded\", \"ask\" or \"auto\"; Guarded applies");
-                return StoredSafetyMode.Default with { AutoConfirmed = autoConfirmed };
+                return StoredSafetyMode.Default with { AutoConfirmedVersion = version };
             }
             DateTimeOffset? since = root["safetyModeSince"] is JsonValue stamp && stamp.TryGetValue<string>(out var at) &&
                 DateTimeOffset.TryParse(at, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsed) ? parsed : null;
-            if (since is null)
-            {
-                try { since = new DateTimeOffset(File.GetLastWriteTimeUtc(_path), TimeSpan.Zero); }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
-            }
-            return new StoredSafetyMode(mode, since, autoConfirmed);
+            return new StoredSafetyMode(mode, since ?? written, version);
         }
     }
 
     /// <summary>Writes the safety mode, keeping the rest of the file; never over a file it cannot read.</summary>
-    /// <param name="stored">The mode, when it was set, and whether Auto's first-time window was confirmed.</param>
+    /// <param name="stored">The mode, when it was set, and which Auto window was confirmed.</param>
     /// <returns>Null when written; otherwise why not, for the user (also logged).</returns>
     internal string? SetSafetyMode(StoredSafetyMode stored)
     {
         ArgumentNullException.ThrowIfNull(stored);
-        return Update("the safety mode", root =>
-        {
-            root["safetyMode"] = SafetyModeText.ToWire(stored.Mode);
-            root["safetyModeSince"] = stored.Since?.ToString("O", CultureInfo.InvariantCulture);
-            root["safetyModeAutoConfirmed"] = stored.AutoConfirmed;
-        });
+        return Update("the safety mode", _ => { }, stored);
     }
 
-    // Reads the file, changes it and writes it back by temp file and move. A file that is there but cannot be read is
-    // never written over (what else it holds would be lost). Returns null when written, else why not (logged).
-    private string? Update(string what, Action<JsonObject> change)
+    private static void WriteSafetyMode(JsonObject root, StoredSafetyMode stored)
+    {
+        root.Remove("safetyModeAutoConfirmed"); // the earlier yes/no form
+        if (stored == StoredSafetyMode.Default)
+        {
+            // Never set: no safety fields at all, whatever an edit of the file added.
+            root.Remove("safetyMode");
+            root.Remove("safetyModeSince");
+            root.Remove("safetyModeAutoConfirmedVersion");
+            return;
+        }
+        root["safetyMode"] = SafetyModeText.ToWire(stored.Mode);
+        root["safetyModeSince"] = stored.Since?.ToString("O", CultureInfo.InvariantCulture);
+        root["safetyModeAutoConfirmedVersion"] = stored.AutoConfirmedVersion;
+    }
+
+    // Reads the file, changes it and writes it back by temp file and move, with the safety mode the bridge holds (or the one
+    // being saved). A file that is there but cannot be read is never written over (what else it holds would be lost). Returns
+    // null when written, else why not (logged).
+    private string? Update(string what, Action<JsonObject> change, StoredSafetyMode? safety = null)
     {
         lock (_gate)
         {
@@ -164,10 +187,12 @@ internal sealed class BridgeSettings
             if (root is null && !missing)
             {
                 _log.Event("settings.notWritten", $"{_path}: the file cannot be read, so it is not written over (what else it holds would be lost); {what} is not kept");
-                return "settings.json cannot be read, so SW-Agent does not write over it. Repair or remove the file (tray menu, Open data folder).";
+                return "SW-Agent cannot read settings.json, so it did not save the change. Repair or remove the file (Open data folder).";
             }
             root ??= new JsonObject();
             change(root);
+            if ((safety ?? HeldSafetyMode?.Invoke()) is { } held)
+                WriteSafetyMode(root, held);
             try
             {
                 AtomicFile.Write(_path, Encoding.UTF8.GetBytes(root.ToJsonString(Indented)));
@@ -176,7 +201,7 @@ internal sealed class BridgeSettings
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
                 _log.Event("settings.notWritten", $"{_path}: {error.Message}");
-                return $"settings.json could not be written: {error.Message}";
+                return $"SW-Agent could not write settings.json, so it did not save the change: {error.Message}";
             }
         }
     }
