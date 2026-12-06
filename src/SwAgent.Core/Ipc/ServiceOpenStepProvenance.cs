@@ -7,11 +7,11 @@ namespace SwAgent.Core.Ipc;
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record ServiceOpenStepProvenance(JobId JobId, string Revision)
 {
-    /// <summary>Checks that the operation identifies an assigned service job and an exact known revision.</summary>
+    /// <summary>Checks that the operation identifies an assigned service job and a readable SolidWorks API revision.</summary>
     public void Validate()
     {
-        // This validates recorded approval data, including service approvals issued on SP0 before qualification was centralized.
-        if (JobId == default || Revision is not ("34.0.0" or "34.1.1"))
+        // The recorded revision is the attached one at approval; the revision policy decides where the route runs.
+        if (JobId == default || StepRevisionQualification.Release(Revision) is null)
             throw new ArgumentException("The service-open STEP provenance is invalid.");
     }
 

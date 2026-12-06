@@ -406,90 +406,45 @@ public sealed class WriteAdmissionTests
     }
 
     [Theory]
-    [InlineData("closed-ok")]
-    [InlineData("closed-unchecked")]
-    public async Task An_agent_closed_edit_on_sp11_is_a_capability_refusal_naming_the_known_limit(string mode)
+    [InlineData("closed-ok", "34.1.1", "verified")]
+    [InlineData("closed-ok", "33.3.0", "unverified-revision")]
+    public async Task An_agent_closed_edit_runs_on_a_2026_service_pack_and_on_an_unverified_major(string mode, string revision, string state)
     {
-        // "closed-ok" refuses in the worker preflight as AgentWritePreflight does; "closed-unchecked" returns a closed plan
-        // and the bridge's own check of the plan refuses it. Both answer the same capability refusal before any approval.
+        // SolidWorks 2026 evidence covers every 2026 service pack, and no failure is recorded for 2026 SP1.1. The closed
+        // edit row is open, so a major without evidence runs too and discloses it.
         var presenter = new FixedApproval(true);
         var setup = AgentSetup(mode);
         await using var bridge = await Ready(setup with
         {
-            WorkerArgs = [.. setup.WorkerArgs, "--fake-revision", "34.1.1", "--fake-step-restore", "--fake-step-recover", "restored"],
+            WorkerArgs = [.. setup.WorkerArgs, "--fake-revision", revision, "--fake-step-restore", "--fake-step-recover", "restored"],
             WriteApprovalPresenter = presenter,
         });
         await using var client = await bridge.ConnectAsync();
         var (result, _) = await client.CallAsync("sw_run_snippet", new
         {
             code = "ctx.SetResult(42);", purpose = "Edit an independent closed part.", effects = "modifies-models",
-            targets = SavedTargets, writeContract = "agent-v1", recoveryPolicy = "agent-managed",
+            targets = SavedTargets, writeContract = "agent-v1", recoveryPolicy = "agent-managed", activeConfiguration = "Default",
         });
         if (result["pending"] is not null)
             result = await PollFinal(client, result["id"]!.GetValue<string>());
 
-        Assert.Equal("preflight_failed", Code(result));
-        Assert.False(result["actDispatched"]!.GetValue<bool>());
-        Assert.Null(presenter.Review);
-        var diagnostic = result["diagnostic"]!;
-        Assert.Equal("capability", diagnostic["kind"]!.GetValue<string>());
-        Assert.Equal(AgentWritePlan.ClosedEdit, diagnostic["attemptedRoute"]!.GetValue<string>());
-        Assert.Equal(AgentWritePlan.ClosedEdit, diagnostic["capability"]!.GetValue<string>());
-        Assert.Equal(("34.1.1", "2026 SP1.1"), (diagnostic["revision"]!.GetValue<string>(), diagnostic["release"]!.GetValue<string>()));
-        Assert.False(diagnostic["approvalCouldProceed"]!.GetValue<bool>());
-        var reason = diagnostic["failingPrerequisite"]!.GetValue<string>();
-        Assert.Contains("SolidWorks 2026 SP1.1 (revision 34.1.1)", reason, StringComparison.Ordinal);
-        Assert.Contains("requires service STEP provenance", reason, StringComparison.Ordinal);
-        Assert.Contains("Approval cannot make this route available", reason, StringComparison.Ordinal);
-        var next = diagnostic["nextStep"]!.GetValue<string>();
-        Assert.Contains("Ask the user to open the part", next, StringComparison.Ordinal);
-        Assert.Contains("recoveryPolicy \"agent-managed\"", next, StringComparison.Ordinal);
-        Assert.Contains("SolidWorks 2026 SP0", next, StringComparison.Ordinal);
-        Assert.Equal(SavedTargets, diagnostic["affectedScope"]!.AsArray().Select(item => item!.GetValue<string>()));
-        Assert.Equal("failed", Assert.Single(bridge.Host.Changes.Recent(10)).Outcome);
-        Assert.Null(bridge.Host.Changes.Active());
-    }
-
-    [Fact]
-    public async Task An_agent_export_on_sp11_is_refused_before_dispatch_with_the_known_limit()
-    {
-        var presenter = new FixedApproval(true);
-        var setup = AgentSetup("closed-ok");
-        await using var bridge = await Ready(setup with
-        {
-            WorkerArgs = [.. setup.WorkerArgs, "--fake-revision", "34.1.1", "--fake-step-restore", "--fake-step-recover", "restored"],
-            WriteApprovalPresenter = presenter,
-        });
-        await using var client = await bridge.ConnectAsync();
-        var (result, isError) = await client.CallAsync("sw_run_snippet", new
-        {
-            code = "ctx.SetResult(42);", purpose = "Export an independent closed part.", effects = "writes-new-files",
-            targets = SavedTargets, outputFolder = @"C:\Work\output", @params = new { fileName = "fixture.step" },
-            writeContract = "agent-v1", recoveryPolicy = "agent-managed",
-        });
-
-        Assert.True(isError);
-        Assert.Equal("preflight_failed", Code(result));
-        Assert.Null(result["pending"]);
-        Assert.Empty(bridge.Host.Changes.Recent(10)); // refused at admission: no change, no worker job
-        Assert.Null(presenter.Review);
-        var diagnostic = result["diagnostic"]!;
-        Assert.Equal(("capability", AgentWritePlan.Export, AgentWritePlan.Export),
-            (diagnostic["kind"]!.GetValue<string>(), diagnostic["attemptedRoute"]!.GetValue<string>(), diagnostic["capability"]!.GetValue<string>()));
-        Assert.Equal("2026 SP1.1", diagnostic["release"]!.GetValue<string>());
-        Assert.Contains("requires service STEP provenance", diagnostic["failingPrerequisite"]!.GetValue<string>(), StringComparison.Ordinal);
-        var next = diagnostic["nextStep"]!.GetValue<string>();
-        Assert.Contains("SolidWorks 2026 SP0 and SolidWorks 2024 SP5", next, StringComparison.Ordinal);
-        Assert.Contains("Ask the user to save the STEP from SolidWorks", next, StringComparison.Ordinal);
-        Assert.False(diagnostic["approvalCouldProceed"]!.GetValue<bool>());
+        Assert.NotNull(presenter.Review);
+        Assert.Equal("success", result["outcome"]!.GetValue<string>());
+        Assert.True(result["actDispatched"]!.GetValue<bool>());
+        // Only use outside the verified majors is disclosed.
+        if (state == "verified")
+            Assert.Null(result["qualification"]);
+        else
+            Assert.Equal(state, result["qualification"]!["state"]!.GetValue<string>());
     }
 
     [Theory]
-    [InlineData("34.1.1", "unavailable", "verified")]
-    [InlineData("32.5.0", "conditional", "unverified-revision")]
-    [InlineData("34.0.0", "conditional", "verified")]
-    public async Task Status_names_the_closed_route_limit_by_release_and_the_supported_next_step(
-        string revision, string state, string exportQualification)
+    [InlineData("34.1.1", "verified")]
+    [InlineData("32.5.0", "verified")]
+    [InlineData("34.0.0", "verified")]
+    [InlineData("33.3.0", "unverified-revision")]
+    public async Task Status_offers_the_closed_routes_on_every_attached_revision_and_discloses_the_evidence(
+        string revision, string exportQualification)
     {
         var setup = AgentSetup("closed-ok");
         await using var bridge = await Ready(setup with
@@ -499,42 +454,116 @@ public sealed class WriteAdmissionTests
         await using var client = await bridge.ConnectAsync();
         var (status, _) = await client.CallAsync("sw_status");
         var capabilities = status["writeCapabilities"]!;
-        var export = capabilities["export"]!;
-        var closedEdit = capabilities["closedNativeEdit"]!;
-        var closedSave = capabilities["nativeSave"]!["saveClosedToCurrentPath"]!;
+        foreach (var boundary in new[] { capabilities["export"]!, capabilities["closedNativeEdit"]!,
+            capabilities["nativeSave"]!["saveClosedToCurrentPath"]! })
+        {
+            Assert.Equal("conditional", boundary["state"]!.GetValue<string>());
+            Assert.Null(boundary["knownLimit"]);
+            Assert.Null(boundary["unmetPrerequisite"]);
+        }
+        Assert.Equal(exportQualification, capabilities["export"]!["qualification"]!["state"]!.GetValue<string>());
+    }
 
-        Assert.Equal(state, export["state"]!.GetValue<string>());
-        Assert.Equal(state, closedEdit["state"]!.GetValue<string>());
-        Assert.Equal(state, closedSave["state"]!.GetValue<string>());
-        if (state == "conditional")
+    private static readonly string[] LimitedClosedRows =
+    [
+        WriteCapabilities.ClosedStep, WriteCapabilities.ClosedStepRestore, WriteCapabilities.ClosedStepRecovery,
+        AgentWritePlan.Export, AgentWritePlan.ClosedEdit, StepRevisionQualification.AgentFileRestore,
+        StepRevisionQualification.AgentFileRecovery,
+    ];
+
+    private static readonly RevisionLimit TestRestoreLimit = new("34.1.1", "Test limit: the backup restore fails on this revision.",
+        "https://github.com/M0ooBot/SW-Agent/blob/main/docs/spikes/sp11-standard-routes.md");
+
+    // A recorded failure on 34.1.1 for the closed routes and their restore, in this test's bridge and in its fake worker.
+    private static IDisposable UseClosedRestoreLimit() => StepRevisionQualification.UseTableForTests(
+        StepRevisionQualification.WithKnownLimitsForTests(LimitedClosedRows.Select(row => (row, TestRestoreLimit))));
+
+    private static string[] ClosedRestoreLimitArgs() =>
+        [.. LimitedClosedRows.SelectMany(row => new[] { "--fake-known-limit", row + "@" + TestRestoreLimit.Revision })];
+
+    [Theory]
+    [InlineData("34.1.1", true)]
+    [InlineData("34.01.1", true)] // the same revision, written differently
+    [InlineData("34.1.2", false)] // a limit refuses only its exact revision
+    public async Task Status_names_a_recorded_closed_route_limit_only_on_its_exact_revision(string revision, bool limited)
+    {
+        using var table = UseClosedRestoreLimit();
+        var setup = AgentSetup("closed-ok");
+        await using var bridge = await Ready(setup with
         {
-            Assert.Null(export["knownLimit"]);
-            Assert.Null(export["unmetPrerequisite"]);
-            Assert.Equal(exportQualification, export["qualification"]!["state"]!.GetValue<string>());
-            return;
-        }
-        Assert.Equal("unavailable", export["qualification"]!["state"]!.GetValue<string>());
-        foreach (var boundary in new[] { export, closedEdit, closedSave })
+            WorkerArgs = [.. setup.WorkerArgs, "--fake-revision", revision, "--fake-step-restore", "--fake-step-recover", "restored",
+                .. ClosedRestoreLimitArgs()],
+        });
+        await using var client = await bridge.ConnectAsync();
+        var (status, _) = await client.CallAsync("sw_status");
+        var capabilities = status["writeCapabilities"]!;
+        foreach (var boundary in new[] { capabilities["export"]!, capabilities["closedNativeEdit"]!,
+            capabilities["nativeSave"]!["saveClosedToCurrentPath"]! })
         {
-            Assert.Equal("2026 SP1.1", boundary["knownLimit"]!["release"]!.GetValue<string>());
-            Assert.Equal("34.1.1", boundary["knownLimit"]!["revision"]!.GetValue<string>());
-            Assert.StartsWith("https://github.com/M0ooBot/SW-Agent/", boundary["knownLimit"]!["evidence"]!.GetValue<string>(), StringComparison.Ordinal);
+            if (!limited)
+            {
+                Assert.Equal("conditional", boundary["state"]!.GetValue<string>());
+                Assert.Null(boundary["knownLimit"]);
+                continue;
+            }
+            Assert.Equal("unavailable", boundary["state"]!.GetValue<string>());
+            var limit = boundary["knownLimit"]!;
+            Assert.Equal((revision, "2026 SP1.1", TestRestoreLimit.Reason, TestRestoreLimit.Evidence),
+                (limit["revision"]!.GetValue<string>(), limit["release"]!.GetValue<string>(), limit["reason"]!.GetValue<string>(),
+                    limit["evidence"]!.GetValue<string>()));
             var prerequisite = boundary["unmetPrerequisite"]!.GetValue<string>();
-            Assert.Contains("SolidWorks 2026 SP1.1 (revision 34.1.1): Standard backup restore requires service STEP provenance", prerequisite, StringComparison.Ordinal);
-            Assert.Contains("unavailable on this attachment", prerequisite, StringComparison.Ordinal);
+            Assert.Contains($"SolidWorks 2026 SP1.1 (revision {revision})", prerequisite, StringComparison.Ordinal);
+            Assert.Contains(TestRestoreLimit.Reason, prerequisite, StringComparison.Ordinal);
+            Assert.Contains(TestRestoreLimit.Evidence, prerequisite, StringComparison.Ordinal);
+            Assert.Equal(WriteCapabilityStatus.CapabilityNextStep, boundary["nextStep"]!.GetValue<string>());
         }
-        Assert.Contains("STEP export through SW-Agent's MCP tools is unavailable on this attachment, from closed and open parts alike",
-            export["unmetPrerequisite"]!.GetValue<string>(), StringComparison.Ordinal);
-        Assert.Contains("Ask the user to save the STEP from SolidWorks", export["nextStep"]!.GetValue<string>(), StringComparison.Ordinal);
-        Assert.Contains("SolidWorks 2026 SP0 and SolidWorks 2024 SP5", export["nextStep"]!.GetValue<string>(), StringComparison.Ordinal);
-        var editNext = closedEdit["nextStep"]!.GetValue<string>();
-        Assert.Contains("Ask the user to open the part in SolidWorks and make it the active document", editNext, StringComparison.Ordinal);
-        Assert.Contains("recoveryPolicy \"agent-managed\"", editNext, StringComparison.Ordinal);
-        Assert.Contains("These live routes are not yet verified on SolidWorks 2026 SP1.1 (verified on SolidWorks 2026 SP0).", editNext, StringComparison.Ordinal);
-        Assert.Equal(closedEdit["nextStep"]!.GetValue<string>(), closedSave["nextStep"]!.GetValue<string>());
-        // The live routes that are the next step stay available on this release.
+        // The live routes have no recorded failure and stay available.
         Assert.Equal("conditional", capabilities["liveEdit"]!["state"]!.GetValue<string>());
-        Assert.Equal("conditional", capabilities["nativeSave"]!["saveOpenToCurrentPath"]!["state"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task A_recorded_limit_refuses_an_agent_export_at_admission_and_a_closed_edit_in_the_worker()
+    {
+        using var table = UseClosedRestoreLimit();
+        var presenter = new FixedApproval(true);
+        var setup = AgentSetup("closed-ok");
+        await using var bridge = await Ready(setup with
+        {
+            WorkerArgs = [.. setup.WorkerArgs, "--fake-revision", "34.1.1", "--fake-step-restore", "--fake-step-recover", "restored",
+                .. ClosedRestoreLimitArgs()],
+            WriteApprovalPresenter = presenter,
+        });
+        await using var client = await bridge.ConnectAsync();
+
+        var (export, isError) = await client.CallAsync("sw_run_snippet", new
+        {
+            code = "ctx.SetResult(42);", purpose = "Export an independent closed part.", effects = "writes-new-files",
+            targets = SavedTargets, outputFolder = @"C:\Work\output", @params = new { fileName = "fixture.step" },
+            writeContract = "agent-v1", recoveryPolicy = "agent-managed",
+        });
+        Assert.True(isError);
+        Assert.Equal("preflight_failed", Code(export));
+        Assert.Empty(bridge.Host.Changes.Recent(10)); // refused at admission: no change, no worker job
+        var diagnostic = export["diagnostic"]!;
+        Assert.Equal(("capability", AgentWritePlan.Export, "2026 SP1.1"),
+            (diagnostic["kind"]!.GetValue<string>(), diagnostic["attemptedRoute"]!.GetValue<string>(), diagnostic["release"]!.GetValue<string>()));
+        Assert.Contains(TestRestoreLimit.Reason, diagnostic["failingPrerequisite"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.False(diagnostic["approvalCouldProceed"]!.GetValue<bool>());
+
+        var (edit, _) = await client.CallAsync("sw_run_snippet", new
+        {
+            code = "ctx.SetResult(42);", purpose = "Edit an independent closed part.", effects = "modifies-models",
+            targets = SavedTargets, writeContract = "agent-v1", recoveryPolicy = "agent-managed",
+        });
+        if (edit["pending"] is not null)
+            edit = await PollFinal(client, edit["id"]!.GetValue<string>());
+        Assert.Equal("preflight_failed", Code(edit));
+        Assert.False(edit["actDispatched"]!.GetValue<bool>());
+        var editDiagnostic = edit["diagnostic"]!;
+        Assert.Equal(("capability", AgentWritePlan.ClosedEdit), (editDiagnostic["kind"]!.GetValue<string>(),
+            editDiagnostic["attemptedRoute"]!.GetValue<string>()));
+        Assert.Contains(TestRestoreLimit.Reason, editDiagnostic["failingPrerequisite"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.Null(presenter.Review);
     }
 
     [Theory]
@@ -761,7 +790,8 @@ public sealed class WriteAdmissionTests
     [Theory]
     [InlineData("32.5.0", true, "conditional", "verified")]
     [InlineData("34.1.1", true, "conditional", "verified")]
-    [InlineData("34.0.0", true, "conditional", "unverified-revision")]
+    [InlineData("34.0.0", true, "conditional", "verified")]
+    [InlineData("33.3.0", true, "conditional", "unverified-revision")]
     [InlineData("future revision", true, "conditional", "unverified-revision")]
     [InlineData("34.1.1", false, "unavailable", "verified")]
     [InlineData(null, true, "unavailable", "unavailable")]

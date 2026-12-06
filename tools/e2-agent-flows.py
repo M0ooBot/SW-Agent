@@ -7,6 +7,9 @@ case requires a normally launched SolidWorks frame without the /b switch and
 leaves its visible scratch part open. The loft case leaves the dirty reference
 open and the verified native and STEP outputs on disk. Coordinates are exercised by
 e2-agent-coordinate.py. Open CASCADE is required for independent STEP evidence.
+The overwrite case replaces its first verified export, restores those exact bytes
+from the backup and then removes the output. --agent-v1 submits the closed STEP
+cases with writeContract agent-v1 and recoveryPolicy agent-managed.
 """
 
 import argparse
@@ -107,7 +110,9 @@ def step_geometry(path):
     integration_error = BRepGProp.VolumeProperties_s(shape, properties, 1e-8, True, False)
     BRepBndLib.AddOptimal_s(shape, box)
     volume = properties.Mass() * 1e-9
-    bounds = [coordinate * 1e-3 for coordinate in box.Get()]
+    # CornerMin/CornerMax exist in every OCP release; Bnd_Box.Get() returns a struct pybind cannot convert in OCP 7.8.
+    low, high = box.CornerMin(), box.CornerMax()
+    bounds = [coordinate * 1e-3 for coordinate in (low.X(), low.Y(), low.Z(), high.X(), high.Y(), high.Z())]
     require(isfinite(volume) and volume > 0 and all(isfinite(x) for x in bounds), "Invalid STEP geometry.")
     return dict(solidCount=1, sheetCount=0, volumeM3=volume, boundsM=bounds, integrationError=integration_error)
 
@@ -360,31 +365,57 @@ def closed_step(args, fixture, inventory, approve, output, record):
     require(len(initial) == int(bystander is not None), "Unexpected open document before closed export.")
     destination = output / "Sample.step"
     export_code = AP214_EXPORT if args.case == "closed-step-ap214" else EXPORT
-    exported = approve("export", "Create", windows(destination), scoped=False,
-                       **file_request(export_code, "Export the closed standalone acceptance part.", source, destination))
-    require(exported.get("ok") and exported.get("outcome") == "ok" and exported.get("stage") == "verified", exported)
-    verified, state = exported["verification"], exported["sourceState"]
-    backup = exported["sourceBackup"]
-    require(verified["sourceObservation"] == "continuous" and verified["sessionPreserved"]
-            and state["identity"] != backup["identity"] and state["sha256"] == backup["sha256"]
-            and state["length"] == backup["length"], "Source identity or backup observation is missing.")
-    if args.case == "closed-step-ap214":
-        with destination.open("rb") as stream:
-            header = stream.read(65536).partition(b"ENDSEC;")[0]
-        schema = re.search(rb"FILE_SCHEMA\s*\(\s*\(\s*'([^']+)'\s*\)\s*\)\s*;", header)
-        require(schema and re.fullmatch(rb"AUTOMOTIVE_DESIGN(?:\s+\{[^}]+\})?", schema[1]),
-                "The exported STEP does not declare the AP214 automotive design schema.")
-        record("fileSchema", schema[1].decode("ascii"))
-    step_hash = record("stepSha256", digest(destination))
-    require(verified["stepHashMatched"] and step_hash == exported["staged"]["sha256"].lower(), "Published STEP hash mismatch.")
-    step = record("stepGeometry", measure_step(args, destination))
-    if args.expected_volume_m3 is not None:
-        require(isclose(step["volumeM3"], args.expected_volume_m3, rel_tol=args.relative_volume_tolerance),
-                "The STEP volume does not match the expected fixture volume.")
+
+    def export(label, action):
+        request = file_request(export_code, "Export the closed standalone acceptance part.", source, destination)
+        if args.agent_v1:
+            result = approve(label, "Export", windows(destination), **agent_request(**request))
+            require_success(result)
+            require(result.get("route") == "export" and result.get("recoveryGuarantee") == "backup-restore", result)
+            return result
+        result = approve(label, action, windows(destination), scoped=False, **request)
+        require(result.get("ok") and result.get("outcome") == "ok" and result.get("stage") == "verified", result)
+        verified, state = result["verification"], result["sourceState"]
+        backup = result["sourceBackup"]
+        require(verified["sourceObservation"] == "continuous" and verified["sessionPreserved"]
+                and state["identity"] != backup["identity"] and state["sha256"] == backup["sha256"]
+                and state["length"] == backup["length"], "Source identity or backup observation is missing.")
+        require(verified["stepHashMatched"] and digest(destination) == result["staged"]["sha256"].lower(),
+                "Published STEP hash mismatch.")
+        return result
+
+    def check_step(label):
+        if args.case == "closed-step-ap214":
+            with destination.open("rb") as stream:
+                header = stream.read(65536).partition(b"ENDSEC;")[0]
+            schema = re.search(rb"FILE_SCHEMA\s*\(\s*\(\s*'([^']+)'\s*\)\s*\)\s*;", header)
+            require(schema and re.fullmatch(rb"AUTOMOTIVE_DESIGN(?:\s+\{[^}]+\})?", schema[1]),
+                    "The exported STEP does not declare the AP214 automotive design schema.")
+            record("fileSchema", schema[1].decode("ascii"))
+        step_hash = record(label + "Sha256", digest(destination))
+        step = record(label + "Geometry", measure_step(args, destination))
+        if args.expected_volume_m3 is not None:
+            require(isclose(step["volumeM3"], args.expected_volume_m3, rel_tol=args.relative_volume_tolerance),
+                    "The STEP volume does not match the expected fixture volume.")
+        return step_hash
+
+    exported = export("export", "Create")
+    step_hash = check_step("step")
+    if args.case == "closed-step-overwrite":
+        # Replace the verified output, restore its exact bytes from the backup, then remove it.
+        replaced = export("replace", "Replace")
+        require(replaced["originalBackup"]["sha256"].lower() == step_hash, "The replacement did not back up the first STEP.")
+        replacement_hash = check_step("replacementStep")
+        require(replacement_hash != step_hash, "The replacement STEP is byte-identical to the first export.")
+        reverted = approve("undoReplace", "Restore", windows(destination), "sw_undo_change", scoped=False,
+                           changeId=replaced["changeId"])
+        require(reverted.get("ok") and reverted.get("outcome") == "restored" and not reverted.get("removesDestination")
+                and digest(destination) == step_hash, reverted)
     restored = approve("undo", "Remove", windows(destination), "sw_undo_change", scoped=False,
                        changeId=exported["changeId"])
-    require(restored.get("ok") and restored.get("outcome") == "restored" and restored.get("removesDestination")
-            and restored["originalBackup"]["sha256"].lower() == step_hash and not destination.exists(), restored)
+    require(restored.get("ok") and restored.get("outcome") == "restored" and not destination.exists(), restored)
+    if not args.agent_v1:
+        require(restored.get("removesDestination") and restored["originalBackup"]["sha256"].lower() == step_hash, restored)
     require(initial == inventory("finalInventory"), "The open document inventory changed.")
     if bystander:
         after = fixture("bystanderAfter", "inspectCoordinate", bystander, feature="SPEC/06 observation only")
@@ -517,7 +548,8 @@ def main():
         return
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("case", choices=("closed-step", "closed-step-ap214", "closed-step-bystander", "guided-loft", "approval-drift"))
+    parser.add_argument("case", choices=("closed-step", "closed-step-ap214", "closed-step-bystander", "closed-step-overwrite",
+                                         "guided-loft", "approval-drift"))
     parser.add_argument("app", type=Path, help="Matching Debug Smoke bin directory as a WSL path")
     parser.add_argument("--shim-exe", type=Path, default=argparse.SUPPRESS,
                         help="Separate compatible Windows shim executable as a WSL path")
@@ -531,6 +563,8 @@ def main():
                         help="Saved input for closed-step-bystander, or the sole open disposable coordinate fixture for approval-drift")
     parser.add_argument("--wing-fixture", type=Path, help="SD7037 folder containing original STEP, sidecar, and curves/")
     parser.add_argument("--reference-target", help="Exact already-open reference path, doc:title or documentRef")
+    parser.add_argument("--agent-v1", action="store_true",
+                        help="Submit closed STEP cases with writeContract agent-v1 and recoveryPolicy agent-managed")
     parser.add_argument("--ocp-python", help="Alternate Python with cadquery-ocp, as a WSL executable path. Accepts Windows python.exe.")
     parser.add_argument("--expected-volume-m3", type=float, help="Optional independent source volume for the closed STEP fixture")
     parser.add_argument("--relative-volume-tolerance", type=float, default=.005)
@@ -552,6 +586,8 @@ def main():
         if not args.source or bool(args.bystander) != (args.case == "closed-step-bystander") or args.wing_fixture or args.reference_target:
             parser.error("Closed STEP cases require --source. Supply --bystander only in closed-step-bystander.")
         args.revision = args.revision or "32.5.0"
+    if args.agent_v1 and not args.case.startswith("closed-step"):
+        parser.error("--agent-v1 applies only to the closed STEP cases.")
     numbers = [args.relative_volume_tolerance, args.bounds_tolerance_m]
     if args.expected_volume_m3 is not None:
         numbers.append(args.expected_volume_m3)

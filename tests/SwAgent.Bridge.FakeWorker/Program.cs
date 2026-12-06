@@ -91,6 +91,8 @@ internal static class Program
     private static bool _closedStep;
     private static string? _openStepSource;
     private static string _revision = "34.0.0";
+    private static readonly List<(string Capability, RevisionLimit Limit)> _knownLimits = [];
+    private static IDisposable? _knownLimitTable;
     private static bool _duplicateBoundary;
     private static bool _wrongApproval;
     private static bool _stopAfterActing;
@@ -209,6 +211,15 @@ internal static class Program
                 case "--fake-closed-step": _closedStep = true; break;
                 case "--fake-open-step-source": _openStepSource = args[++i]; break;
                 case "--fake-revision": _revision = args[++i]; break;
+                case "--fake-known-limit":
+                    // capability@revision: decide this worker from the shipped table plus that recorded failure, as the bridge
+                    // under test does with StepRevisionQualification.UseTableForTests.
+                    var known = args[++i].Split('@', 2);
+                    _knownLimits.Add((known[0], new RevisionLimit(known[1], "Test limit: the fixture's recorded failure.",
+                        "https://github.com/M0ooBot/SW-Agent/blob/main/docs/spikes/sp11-standard-routes.md")));
+                    _knownLimitTable?.Dispose();
+                    _knownLimitTable = StepRevisionQualification.UseTableForTests(StepRevisionQualification.WithKnownLimitsForTests(_knownLimits));
+                    break;
                 case "--fake-duplicate-boundary": _duplicateBoundary = true; break;
                 case "--fake-wrong-approval": _wrongApproval = true; break;
                 case "--fake-stop-after-acting": _stopAfterActing = true; break;
@@ -887,8 +898,8 @@ internal static class Program
                     };
                 }
                 // As AgentWritePreflight.RequireRevision: the worker refuses a closed edit its revision policy excludes before
-                // it inspects any file. "closed-unchecked" skips this to exercise the bridge's own check of the returned plan.
-                if (_agentWriteMode.StartsWith("closed-", StringComparison.Ordinal) && _agentWriteMode != "closed-unchecked" &&
+                // it inspects any file.
+                if (_agentWriteMode.StartsWith("closed-", StringComparison.Ordinal) &&
                     StepRevisionQualification.Refusal(_revision, AgentWritePlan.ClosedEdit) is { } closedRefusal)
                     return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed,
                         $"{AgentWritePlan.ClosedEdit}: {closedRefusal}"), JobTiming.Zero);

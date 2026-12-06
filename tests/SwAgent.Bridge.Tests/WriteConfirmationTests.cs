@@ -209,7 +209,7 @@ public sealed class WriteConfirmationTests
 
         var id = await Start(owner);
         var approval = await presenter.Shown.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
-        Assert.Equal("This export route has been verified on SolidWorks 2026 SP0 and 2024 SP5. You are on 2025 SP3.",
+        Assert.Equal("This export route has been verified on SolidWorks 2026 and 2024. You are on 2025 SP3.",
             approval.QualificationNotice);
         var (confirming, _) = await owner.CallAsync("sw_change", new { id, waitSeconds = 0 });
         Assert.True(JsonNode.DeepEquals(expected, confirming["qualification"]));
@@ -223,17 +223,18 @@ public sealed class WriteConfirmationTests
     }
 
     [Fact]
-    public async Task A_legacy_closed_step_on_sp11_is_refused_at_admission_with_the_known_limit_and_next_step()
+    public async Task A_legacy_closed_step_on_sp11_reaches_confirmation_under_the_2026_evidence()
     {
         var presenter = new FakePresenter();
         await using var bridge = await Ready(presenter, ["--fake-revision", "34.1.1"]);
         await using var owner = await bridge.ConnectAsync();
         var (status, _) = await owner.CallAsync("sw_status");
         var export = status["writeCapabilities"]!["export"]!;
-        Assert.Equal("unavailable", export["state"]!.GetValue<string>());
-        Assert.Equal("2026 SP1.1", export["knownLimit"]!["release"]!.GetValue<string>());
+        Assert.Equal("conditional", export["state"]!.GetValue<string>());
+        Assert.Null(export["knownLimit"]);
+        Assert.Equal("verified", export["qualification"]!["state"]!.GetValue<string>());
 
-        var (refused, isError) = await owner.CallAsync("sw_run_snippet", new
+        var (submitted, isError) = await owner.CallAsync("sw_run_snippet", new
         {
             code = ClosedStepPlan.SupportedCode,
             purpose = "Export the reviewed fixture",
@@ -243,16 +244,14 @@ public sealed class WriteConfirmationTests
             @params = new { fileName = "sample.step" },
         });
 
-        Assert.True(isError);
-        Assert.Equal("preflight_failed", refused["error"]!["code"]!.GetValue<string>());
-        Assert.False(refused["actDispatched"]!.GetValue<bool>());
-        var diagnostic = refused["diagnostic"]!;
-        Assert.Equal(("capability", "closed-part-step-export", WriteCapabilities.ClosedStep),
-            (diagnostic["kind"]!.GetValue<string>(), diagnostic["attemptedRoute"]!.GetValue<string>(), diagnostic["capability"]!.GetValue<string>()));
-        Assert.Contains("requires service STEP provenance", diagnostic["failingPrerequisite"]!.GetValue<string>(), StringComparison.Ordinal);
-        Assert.Equal(export["nextStep"]!.GetValue<string>(), diagnostic["nextStep"]!.GetValue<string>());
-        Assert.False(presenter.Shown.Task.IsCompleted);
-        Assert.Empty(bridge.Host.Changes.Recent(10));
+        Assert.False(isError);
+        Assert.NotNull(submitted["pending"]);
+        await presenter.Shown.Task.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+        presenter.Response.SetResult(false);
+        var id = submitted["id"]!.GetValue<string>();
+        var final = await Poll(owner, id, terminal: true);
+        Assert.False(final["ok"]!.GetValue<bool>());
+        Assert.DoesNotContain(bridge.Host.Changes.Find(id)!.Stages, step => step.Stage is ChangeStage.Backup or ChangeStage.Acting);
     }
 
     [Theory]

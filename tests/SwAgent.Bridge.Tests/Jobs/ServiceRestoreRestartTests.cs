@@ -27,9 +27,13 @@ public sealed class ServiceRestoreRestartTests
     [InlineData("legacy restore")]
     [InlineData("different revision")]
     [InlineData("different generation")]
+    // A 2026 SP0 service change: before per-major qualification it was restored by the ordinary backup actor. It now uses
+    // the typed service profile, so recovery needs its original SolidWorks process.
+    [InlineData("sp0 matching")]
+    [InlineData("sp0 different generation")]
     public async Task Interrupted_service_restore_recovers_only_when_the_original_approval_agrees(string scenario)
     {
-        var revision = scenario == "different revision" ? "34.0.0" : Revision;
+        var revision = scenario == "different revision" || scenario.StartsWith("sp0", StringComparison.Ordinal) ? "34.0.0" : Revision;
         await using var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup
         {
             InstallPackage = false,
@@ -41,7 +45,16 @@ public sealed class ServiceRestoreRestartTests
             TimeSpan.FromSeconds(10), "the exact worker to attach");
         await using var observer = await bridge.ConnectAsync();
 
-        if (scenario == "matching")
+        if (scenario == "legacy restore")
+        {
+            // A restore whose own approval carries no service provenance recovers through the standard restore route,
+            // which 2026 SP1.1 now runs like every 2026 service pack.
+            await FakeWorkers.Until(() => bridge.Host.Changes.Find(RestoreId)?.Stage == ChangeStage.Done,
+                TimeSpan.FromSeconds(10), "the standard recovery to finish the restore");
+            Assert.Equal("restored", bridge.Host.Changes.Find(RestoreId)!.Outcome);
+            Assert.Single(bridge.Log.Lines, IsRecoveryDispatch);
+        }
+        else if (scenario is "matching" or "sp0 matching")
         {
             await FakeWorkers.Until(() => bridge.Host.Changes.Find(RestoreId)?.Stage == ChangeStage.Done,
                 TimeSpan.FromSeconds(10), "the recovery worker to finish the derived restore");
@@ -107,12 +120,13 @@ public sealed class ServiceRestoreRestartTests
 
     private static void Seed(DataRoot root, string scenario)
     {
-        var instance = scenario == "different generation" ? Instance with { Start = Instance.Start.AddDays(-1) } : Instance;
+        var instance = scenario is "different generation" or "sp0 different generation"
+            ? Instance with { Start = Instance.Start.AddDays(-1) } : Instance;
         var process = new ChangeInstance(instance.Pid, instance.Start);
         var changes = new ChangeHistory(root.ChangesDir, TimeProvider.System);
         var serviceJob = JobId.Parse("j_00000000000000000000000001");
         var sourceId = "c_" + serviceJob.Value[2..];
-        var proof = new ServiceOpenStepProvenance(serviceJob, Revision);
+        var proof = new ServiceOpenStepProvenance(serviceJob, scenario.StartsWith("sp0", StringComparison.Ordinal) ? "34.0.0" : Revision);
         var sourceOwner = new ChangeOwner("service:" + serviceJob.Value, "Sim",
             new ServiceJobAttribution("Sim", null, "study", serviceJob.Value), serviceJob);
         var priorOutput = new WriteFileState(new(1, 8, 9), 100, new string('c', 64));
