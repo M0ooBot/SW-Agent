@@ -35,6 +35,22 @@ public static class RecoveryLevels
     /// <returns>Whether it is one of <see cref="All"/>.</returns>
     public static bool IsLevel(string? level) => level is not null && All.Contains(level, StringComparer.Ordinal);
 
+    /// <summary>
+    /// The recovery level of a bound plan that declared none: its <c>recoveryGuarantee</c> when that already names a level, the
+    /// cleanup guarantees of an unverified copy or none, and otherwise the route's verified checkpoint or backup. Null when the plan
+    /// has no guarantee (the unrestricted snippet records its level when it finishes).
+    /// </summary>
+    /// <param name="guarantee">The plan's recovery guarantee, or null.</param>
+    /// <returns>The level, or null.</returns>
+    public static string? FromGuarantee(string? guarantee) => guarantee switch
+    {
+        null => null,
+        _ when IsLevel(guarantee) => guarantee,
+        "manual-recovery-from-unverified-copy" => UnverifiedCopy,
+        "no-recovery" => None,
+        _ => VerifiedCheckpoint,
+    };
+
     /// <summary>The weaker of two levels, in the order of <see cref="All"/>.</summary>
     /// <param name="first">One level.</param>
     /// <param name="second">The other level.</param>

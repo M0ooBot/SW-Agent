@@ -132,6 +132,16 @@ public sealed record AgentWritePlan(AgentWriteRequest Request, string Route, str
     // route a weaker recovery than its verified checkpoint, or fewer comparisons. Null keeps the route's usual recovery and full
     // verification, so a Guarded plan and its hash are unchanged. The bridge accepts only the declared level in the receipt.
 
+    /// <summary>The recovery guarantee of a live route that keeps its verified checkpoint.</summary>
+    public const string CheckedCopyGuarantee = "manual-checked-copy";
+
+    /// <summary>
+    /// The recovery guarantee a live route states (SPEC/11 §6.5): its declared weaker level, or <see cref="CheckedCopyGuarantee"/>
+    /// when it keeps the verified checkpoint. No plan claims a checked copy it does not take.
+    /// </summary>
+    [JsonIgnore]
+    public string LiveRecoveryGuarantee => RecoveryLevel ?? CheckedCopyGuarantee;
+
     /// <summary>The recovery level the plan keeps: the declared weaker one, or the route's verified checkpoint.</summary>
     [JsonIgnore]
     public string EffectiveRecoveryLevel => RecoveryLevel ?? SwAgent.Core.Safety.RecoveryLevels.VerifiedCheckpoint;
@@ -167,7 +177,7 @@ public sealed record AgentWritePlan(AgentWriteRequest Request, string Route, str
                 skipped.All(item => item is { Length: > 0 and <= 96 }) && skipped.Distinct(StringComparer.Ordinal).Count() == skipped.Length,
             _ => false,
         };
-        return waivedBackup && allowed && verification;
+        return waivedBackup && allowed && verification && RecoveryGuarantee == RecoveryLevel;
     }
 
     /// <summary>Whether the preflight waived <paramref name="ruleId"/> for this plan.</summary>

@@ -139,7 +139,7 @@ internal static class AgentWritePreflight
                 // The unsaved state is kept by a plain copy when there is one; a clean saved part is its disk backup.
                 var editLevel = !weakened ? null
                     : resolved.State.Dirty || resolved.State.Path.Length == 0 ? RecoveryLevels.UnverifiedCopy : RecoveryLevels.DiskBackup;
-                return new(request, AgentWritePlan.LiveEdit, revision, discardsUnsaved, "manual-checked-copy",
+                return new(request, AgentWritePlan.LiveEdit, revision, discardsUnsaved, editLevel ?? CheckedCopy,
                     resolved.State.Path, null, documentNode, evidence, waivers.ToPlan(), editLevel);
             case "modifies-models":
                 if (request.OutputFolder is not null)
@@ -166,8 +166,8 @@ internal static class AgentWritePreflight
                     WritePreflight.RequireBackupCapability(data, directory, checked(state.Length * 3));
                     evidence["outputIdentity"] = JsonSerializer.SerializeToNode(StepOutputInventory.Wire(directory), Wire);
                     // SPEC/11 §6.5: without a checkpoint, the live save keeps the backup of the file it replaces.
-                    return new(request, route, revision, true, "manual-checked-copy", path, path, documentNode, evidence, waivers.ToPlan(),
-                        weakened ? RecoveryLevels.DiskBackup : null);
+                    return new(request, route, revision, true, weakened ? RecoveryLevels.DiskBackup : CheckedCopy, path, path, documentNode,
+                        evidence, waivers.ToPlan(), weakened ? RecoveryLevels.DiskBackup : null);
                 }
                 RequireRevision(AgentWritePlan.ClosedEdit);
                 var native = new WritePreflightRequest(request.Instance, [target], Path.GetDirectoryName(target)!,
@@ -225,9 +225,9 @@ internal static class AgentWritePreflight
                     // SPEC/11 §6.5: without a checkpoint the first save starts from an unverified copy, and the copy and the saved
                     // file are compared by body count and solid only.
                     return weakened
-                        ? new(request, route, revision, true, "manual-checked-copy", null, destination, documentNode, evidence, waivers.ToPlan(),
+                        ? new(request, route, revision, true, RecoveryLevels.UnverifiedCopy, null, destination, documentNode, evidence, waivers.ToPlan(),
                             RecoveryLevels.UnverifiedCopy, RecoveryLevels.VerificationReduced, ReducedFirstSaveComparisons)
-                        : new(request, route, revision, true, "manual-checked-copy", null, destination, documentNode, evidence, waivers.ToPlan());
+                        : new(request, route, revision, true, CheckedCopy, null, destination, documentNode, evidence, waivers.ToPlan());
                 }
                 if (!ClosedStepPlan.IsStepLeaf(leaf) || resolved is not null && string.IsNullOrEmpty(resolved.State.Path))
                     throw Block(AgentWritePlan.Export, "The supported export is a STEP leaf from an independent saved native part.");
@@ -625,6 +625,12 @@ internal static class AgentWritePreflight
             return backup.TryWaive(SafetyRules.BackupCheckpointUnverifiableGeometry, [target], unverifiable.Message + " " + WeakerBackupNote);
         }
     }
+
+    /// <summary>
+    /// The recovery guarantee of a live route that keeps its verified checkpoint. A plan with a weaker level states that level as its
+    /// guarantee instead (SPEC/11 §6.5), so no plan claims a checked copy it does not take.
+    /// </summary>
+    internal const string CheckedCopy = AgentWritePlan.CheckedCopyGuarantee;
 
     private const string WeakerBackupNote = "The change keeps a weaker recovery instead of a verified checkpoint, and the result names it.";
 

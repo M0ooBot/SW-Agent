@@ -25,8 +25,8 @@ public sealed class RecoveryLevelTests
 
     private static AgentWritePlan Live(string route, string? source, SafetyWaiver[]? waivers, string? level, string? verification = null,
         string[]? skipped = null) =>
-        new(Request(waivable: Waivable), route, "34.1.1", false, "manual-checked-copy", source, null, null, new JsonObject(), waivers, level,
-            verification, skipped);
+        new(Request(waivable: Waivable), route, "34.1.1", false, level ?? AgentWritePlan.CheckedCopyGuarantee, source, null, null, new JsonObject(),
+            waivers, level, verification, skipped);
 
     [Fact]
     public void A_plan_without_a_level_keeps_the_verified_checkpoint_and_serializes_as_before()
@@ -54,6 +54,20 @@ public sealed class RecoveryLevelTests
     [InlineData(AgentWritePlan.Export, true, RecoveryLevels.DiskBackup, false)]
     public void Each_route_allows_only_its_levels(string route, bool saved, string level, bool valid) =>
         Assert.Equal(valid, Live(route, saved ? @"C:\parts\plate.SLDPRT" : null, [Preconditions], level).HasValidRecovery());
+
+    [Fact]
+    public void A_weaker_level_is_the_plans_stated_guarantee()
+    {
+        var plan = Live(AgentWritePlan.LiveEdit, @"C:\parts\plate.SLDPRT", [Preconditions], RecoveryLevels.DiskBackup);
+        Assert.Equal(RecoveryLevels.DiskBackup, plan.LiveRecoveryGuarantee);
+        // A plan that keeps only a disk backup cannot claim a checked copy.
+        Assert.False((plan with { RecoveryGuarantee = AgentWritePlan.CheckedCopyGuarantee }).HasValidRecovery());
+        Assert.Equal(RecoveryLevels.VerifiedCheckpoint, RecoveryLevels.FromGuarantee("backup-restore"));
+        Assert.Equal(RecoveryLevels.VerifiedCheckpoint, RecoveryLevels.FromGuarantee(AgentWritePlan.CheckedCopyGuarantee));
+        Assert.Equal(RecoveryLevels.UnverifiedCopy, RecoveryLevels.FromGuarantee("manual-recovery-from-unverified-copy"));
+        Assert.Equal(RecoveryLevels.None, RecoveryLevels.FromGuarantee("none"));
+        Assert.Null(RecoveryLevels.FromGuarantee(null));
+    }
 
     [Fact]
     public void A_weaker_level_needs_a_waived_backup_rule()

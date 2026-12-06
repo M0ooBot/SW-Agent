@@ -81,7 +81,7 @@ internal sealed partial class WriteAdmission
         {
             AgentWritePlan.ClosedEdit => request.Effect == "modifies-models" && plan.RequiresApproval && recovery is not null,
             AgentWritePlan.LiveEdit => request.Effect == "edits-open-document" && plan.Document is not null &&
-                plan.RecoveryGuarantee == "manual-checked-copy" && plan.RequiresApproval == discardRisk && IsLoadedPartPlan(plan),
+                plan.RecoveryGuarantee == plan.LiveRecoveryGuarantee && plan.RequiresApproval == discardRisk && IsLoadedPartPlan(plan),
             AgentWritePlan.LiveAssemblyEdit => request.NewDocument is null && request.Effect == "edits-open-document" &&
                 ParseEvidence<AgentDocumentState>(plan.Document) is { Type: 2, Visible: true } &&
                 plan.Destination is null && plan.RecoveryGuarantee == "manual-assembly-copy" &&
@@ -92,12 +92,12 @@ internal sealed partial class WriteAdmission
                 plan.RecoveryGuarantee == "retain-artifacts",
             AgentWritePlan.LiveSave => request.Effect == "modifies-models" && plan.RequiresApproval &&
                 plan.Document is not null && plan.Source is not null && plan.Destination == plan.Source &&
-                plan.RecoveryGuarantee == "manual-checked-copy",
+                plan.RecoveryGuarantee == plan.LiveRecoveryGuarantee,
             AgentWritePlan.FirstSave => request.Effect == "writes-new-files" && plan.RequiresApproval &&
-                plan.Document is not null && plan.Destination is not null && plan.RecoveryGuarantee == "manual-checked-copy",
+                plan.Document is not null && plan.Destination is not null && plan.RecoveryGuarantee == plan.LiveRecoveryGuarantee,
             AgentWritePlan.FirstSaveSet => AgentFirstSaveSetScope.IsRequested(request.Effect, request.Params) &&
                 plan.RequiresApproval && plan.Destination is null && plan.Source is null &&
-                plan.RecoveryGuarantee == "manual-checked-copy",
+                plan.RecoveryGuarantee == plan.LiveRecoveryGuarantee,
             AgentWritePlan.Export when IsExportBatch(plan) => request.Effect == "writes-new-files" && plan.RequiresApproval &&
                 recovery is null && plan.Source is null && plan.Destination is null && plan.Document is null &&
                 plan.Waives(SafetyRules.ScopeExportBatch) && StepExportBatch.IsRequested(request.Effect, request.Params),

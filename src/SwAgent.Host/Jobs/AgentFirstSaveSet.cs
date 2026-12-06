@@ -182,7 +182,8 @@ internal static class AgentFirstSaveSet
             throw AgentWritePreflight.Block(route, "The selected live documents changed during inspection.");
         RequireNoOutputWrites();
         var unverified = targets.Any(target => target.RecoveryLevel is not null);
-        var plan = new AgentWritePlan(request, route, revision, true, "manual-checked-copy", null, null,
+        var plan = new AgentWritePlan(request, route, revision, true,
+            unverified ? RecoveryLevels.UnverifiedCopy : AgentWritePlan.CheckedCopyGuarantee, null, null,
             request.ExpectedState is null ? null : (JsonObject?)JsonSerializer.SerializeToNode(targets[0].Document, AgentWritePreflight.Wire), evidence,
             waivers.ToPlan(), unverified ? RecoveryLevels.UnverifiedCopy : null, unverified ? RecoveryLevels.VerificationReduced : null,
             unverified ? ReducedMemberComparisons : null);

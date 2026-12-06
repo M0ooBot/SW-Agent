@@ -933,6 +933,7 @@ internal static class Program
                         Evidence = new JsonObject { ["disk"] = JsonSerializer.SerializeToNode(new WriteFileState(new(1, 2, 3), 4, FakeDiskSha256), JsonSerializerOptions.Web) },
                         Waivers = backupWaivers,
                         RecoveryLevel = RecoveryLevels.DiskBackup,
+                        RecoveryGuarantee = RecoveryLevels.DiskBackup,
                     };
                 }
                 if (_agentWriteMode is "live-save" or "live-save-wrong")

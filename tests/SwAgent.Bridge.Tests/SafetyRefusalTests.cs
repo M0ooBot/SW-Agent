@@ -152,7 +152,7 @@ public sealed class SafetyRefusalTests
 
         Assert.True(result["ok"]!.GetValue<bool>(), result.ToJsonString());
         Assert.Equal(0, presenter.Count);
-        Assert.Equal("""{"mode":"auto","consent":"mode-skipped","waivers":[],"recoveryLevel":"backup-restore","verificationLevel":"full"}""",
+        Assert.Equal("""{"mode":"auto","consent":"mode-skipped","waivers":[],"recoveryLevel":"verified-checkpoint","verificationLevel":"full"}""",
             result["policy"]!.ToJsonString());
         Assert.True(Assert.Single(bridge.Host.Changes.Recent(10)).UndoAvailable);
     }
