@@ -326,11 +326,13 @@ internal static class ClosedStepAct
             throw new IOException("The approved SolidWorks process generation is no longer attached.");
         var request = new WritePreflightRequest(approved, targets, outputFolder, NeutralSource: neutralSource);
         var current = WritePreflight.Inspect(request, instance, data.Root, verifyClosedDependencies, cancel);
+        // The relaxed path of proof.export-ownership is the agent-v1 export's (SPEC/11 §6.3): these rechecks have none.
         if (current["unverifiedOwnership"] is not JsonArray unresolved)
-            throw new IOException("Write ownership has not been verified for the full scope.");
+            throw SafetyRules.MarkNoRelaxedPath(SafetyRules.Attach(new IOException("Write ownership has not been verified for the full scope."),
+                SafetyRules.ProofExportOwnership));
         if (unresolved.Count > 0)
-            throw new IOException("Write ownership has not been verified for the full scope: " +
-                string.Join("; ", unresolved.Select(item => item!.GetValue<string>())));
+            throw SafetyRules.MarkNoRelaxedPath(SafetyRules.Attach(new IOException("Write ownership has not been verified for the full scope: " +
+                string.Join("; ", unresolved.Select(item => item!.GetValue<string>()))), SafetyRules.ProofExportOwnership));
         if (!PathIdentity.Comparer.Equals(current["outputFolder"]?.GetValue<string>(), outputFolder))
             throw new IOException("The approved output root changed.");
     }
