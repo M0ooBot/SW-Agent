@@ -134,6 +134,30 @@ public sealed class DialogAcknowledgerTests : IDisposable
     }
 
     [Fact]
+    public void A_press_sent_but_not_confirmed_is_never_made_again_and_the_dialog_is_left_alone()
+    {
+        _inspector.Show(Box, Pid, "SOLIDWORKS Design", KnownDialogs.ToolbarInconsistentText, Ok);
+        _inspector.UnconfirmedPress = true;
+        _inspector.StaysOpen = true;
+        var time = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(Started);
+        using var acknowledger = new DialogAcknowledger(_inspector, time, _log, closeWait: TimeSpan.FromMilliseconds(100));
+        var outcomes = new BlockingCollection<DialogAcknowledgement>();
+        acknowledger.Done += outcomes.Add;
+        Assert.Equal(AcknowledgeState.Pending, acknowledger.Consider(Seen(KnownDialogs.ToolbarInconsistentText), Pid, Started, false, false));
+        Assert.True(outcomes.TryTake(out var done, Wait));
+        Assert.False(done!.Acknowledged);
+        Assert.Contains("not confirmed", done.Reason, StringComparison.Ordinal);
+        Assert.Contains(_log.Lines, l => l.StartsWith("dialog.leftAlone ", StringComparison.Ordinal) && l.Contains("not confirmed", StringComparison.Ordinal));
+        for (var look = 0; look < 3; look++)
+        {
+            time.Advance(DialogAcknowledger.RetryAfter);
+            Assert.Equal(AcknowledgeState.LeftAlone, acknowledger.Consider(Seen(KnownDialogs.ToolbarInconsistentText), Pid, Started, false, false));
+        }
+        Assert.Single(_inspector.Presses);
+        Assert.DoesNotContain(_log.Lines, l => l.StartsWith("dialog.acknowledgeRetry ", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void A_dialog_still_open_after_the_press_counts_as_not_answered()
     {
         _inspector.Show(Box, Pid, "SOLIDWORKS Design", KnownDialogs.ToolbarInconsistentText, Ok);
