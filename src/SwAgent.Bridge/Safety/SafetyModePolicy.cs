@@ -32,7 +32,7 @@ internal static class SafetyModePolicy
     [
         "Checks that refuse only because SW-Agent cannot prove something, such as ownership or reference evidence, become recorded warnings and the work runs.",
         "Tray confirmations before agent file changes are skipped.",
-        "When a verified checkpoint cannot be taken, a change runs with a weaker backup, and the result says which.",
+        "When a verified checkpoint cannot be taken, a change can still run with a weaker backup, and the result says which one.",
         "Agents can run unrestricted snippets with full SolidWorks access inside SW-Agent instead of raw COM.",
     ];
 

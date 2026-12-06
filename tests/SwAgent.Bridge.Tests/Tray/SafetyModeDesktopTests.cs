@@ -39,7 +39,12 @@ public sealed class SafetyModeDesktopTests
         await using var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup
         {
             Instance = Instance,
-            BeforeStart = root => File.WriteAllText(root.SettingsJsonPath, """{"safetyMode": "ask", "safetyModeSince": "2026-12-05T12:00:00.0000000+00:00"}"""),
+            // Ask, saved by the tray: settings.json and the bridge's own record agree.
+            BeforeStart = root =>
+            {
+                File.WriteAllText(root.SettingsJsonPath, """{"safetyMode": "ask", "safetyModeSince": "2026-12-05T12:00:00.0000000+00:00"}""");
+                File.WriteAllText(root.SafetyModeRecordPath, """{"mode": "ask", "since": "2026-12-05T12:00:00.0000000+00:00"}""");
+            },
         });
         Assert.Equal(SafetyMode.Ask, bridge.Host.SafetyMode.Current);
         var frames = new JsonArray();
@@ -203,9 +208,30 @@ public sealed class SafetyModeDesktopTests
                 notes.Add($"{name}: no window appeared");
                 return false;
             }
-            Pump(TimeSpan.FromMilliseconds(chrome ? 300 : 1200)); // a notification slides in
-            Save(name, handle, Bounds(handle, chrome));
-            return true;
+            if (!chrome)
+            {
+                Pump(TimeSpan.FromMilliseconds(1200)); // a notification slides in
+                Save(name, handle, Bounds(handle, chrome));
+                return true;
+            }
+            // A window is captured in front of everything else, and the capture proves it: every probe point of the frame
+            // belongs to the window's own top-level window.
+            Assert.True(SetWindowPos(handle, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0040));
+            try
+            {
+                Pump(TimeSpan.FromMilliseconds(500));
+                var bounds = Bounds(handle, chrome);
+                var covered = Probes(bounds).Where(point => GetAncestor(WindowFromPoint(point), 2) != handle).ToArray();
+                Assert.True(covered.Length == 0, $"{name}: another window covers the frame at {string.Join(", ", covered.Select(p => $"({p.X},{p.Y})"))}");
+                Save(name, handle, bounds);
+                frames[^1]!["topLevelWindow"] = $"0x{handle:X}";
+                frames[^1]!["inFront"] = true;
+                return true;
+            }
+            finally
+            {
+                SetWindowPos(handle, -2, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
+            }
         }
 
         void Save(string name, nint window, Drawing.Rectangle bounds)
@@ -248,6 +274,14 @@ public sealed class SafetyModeDesktopTests
         return found;
     }
 
+    // The centre and a point inside each corner of a frame, in physical screen pixels.
+    private static NativePoint[] Probes(Drawing.Rectangle bounds) =>
+    [
+        new(bounds.Left + bounds.Width / 2, bounds.Top + bounds.Height / 2),
+        new(bounds.Left + 12, bounds.Top + 12), new(bounds.Right - 12, bounds.Top + 12),
+        new(bounds.Left + 12, bounds.Bottom - 12), new(bounds.Right - 12, bounds.Bottom - 12),
+    ];
+
     private static Drawing.Rectangle Bounds(nint window, bool chrome)
     {
         Rect rect;
@@ -279,6 +313,9 @@ public sealed class SafetyModeDesktopTests
         public Guid Item;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private readonly record struct NativePoint(int X, int Y);
+
     private delegate bool EnumWindowsProc(nint window, nint parameter);
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
@@ -304,6 +341,16 @@ public sealed class SafetyModeDesktopTests
 
     [DllImport("user32.dll")]
     private static extern uint GetDpiForWindow(nint window);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetWindowPos(nint window, nint insertAfter, int x, int y, int width, int height, uint flags);
+
+    [DllImport("user32.dll")]
+    private static extern nint WindowFromPoint(NativePoint point);
+
+    [DllImport("user32.dll")]
+    private static extern nint GetAncestor(nint window, uint flags);
 
     [DllImport("user32.dll")]
     private static extern nint SetThreadDpiAwarenessContext(nint context);

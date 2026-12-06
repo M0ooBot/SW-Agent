@@ -30,7 +30,7 @@ internal partial class AutoModeWindow : Window
     [
         "Nothing writes into SW-Agent's own data or backups.",
         "An existing file is replaced only when the agent declared it, and the original is archived first.",
-        "Documents another SolidWorks holds, and hidden documents SW-Agent did not open, are never written.",
+        "Documents another SolidWorks holds are never written, and neither are hidden documents SW-Agent did not open.",
         "Your documents outside the job are never saved or closed by it, and same-named or aliased files are never mixed up.",
         "Work that would discard your unsaved changes always asks you first.",
     ];
