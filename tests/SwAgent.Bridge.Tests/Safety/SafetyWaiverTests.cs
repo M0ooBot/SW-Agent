@@ -29,8 +29,8 @@ public sealed class SafetyWaiverTests
         Assert.Equal((Rule, "scope"), (error["ruleId"]!.GetValue<string>(), error["ruleClass"]!.GetValue<string>()));
         Assert.True(error["overridable"]!.GetValue<bool>());
         Assert.Null(error["reason"]);
-        // Ask refuses it too until the override review exists, so approval could not let it proceed.
-        Assert.False(result["diagnostic"]!["approvalCouldProceed"]!.GetValue<bool>());
+        // The request would proceed in Ask once the user allowed it (SPEC/11 §2.2 item 4).
+        Assert.True(result["diagnostic"]!["approvalCouldProceed"]!.GetValue<bool>());
         var change = Assert.Single(bridge.Host.Changes.Recent(10));
         Assert.Empty(change.Policy!.Waivers);
         Assert.Null(result["waived"]);

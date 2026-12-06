@@ -33,6 +33,70 @@ public sealed class JobSchedulerTests : IDisposable
     private static ResultMessage Rows(SwAgent.Core.Jobs.JobId id) =>
         ResultMessage.Success(id, JsonDocument.Parse("""{"summary":"2 features","columns":["name"],"rows":[["a"],["b"]],"total":2}""").RootElement.Clone(), new JobTiming(0, 10, 1, 12));
 
+    // SPEC/11 §6.1 item 6: a call queued behind a read the worker reported as observed waits for it, up to the read's own deadline plus
+    // the margin; behind any other job, an auto read the worker resolved to verified included, it answers sw_busy after the queue wait.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_call_queued_behind_an_observed_read_waits_for_it(bool observed)
+    {
+        using var scheduler = Scheduler(queueWait: TimeSpan.FromMilliseconds(200));
+        var read = scheduler.Submit(Request(tool: SnippetRequest.Tool, kind: JobKind.Snippet));
+        await FakeWorkers.Until(() => _port.Sent.Count == 1, TimeSpan.FromSeconds(5), "the read's dispatch");
+        if (observed)
+            _port.Observed(read.Id);
+        var queued = scheduler.Submit(Request(tool: AgentWriteRequest.Tool));
+        await Task.Delay(800, TestContext.Current.CancellationToken);
+        Assert.Equal(observed, read.RunsObserved);
+        Assert.Equal(!observed, queued.IsDone);
+        if (!observed)
+        {
+            Assert.Equal(ErrorCode.SwBusy, queued.Result!.Error);
+            return;
+        }
+        _port.Result(Rows(read.Id));
+        await FakeWorkers.Until(() => _port.Sent.Count == 2, TimeSpan.FromSeconds(5), "the queued call's dispatch");
+        Assert.False(queued.IsDone);
+    }
+
+    [Fact]
+    public async Task A_hung_observed_read_holds_the_queue_no_longer_than_its_deadline_and_the_margin()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        using var scheduler = new JobScheduler(_port, _log, null, new ResultCut(Path.Combine(_temp.Path, "results"), null), clock,
+            new SchedulerOptions(TimeSpan.FromSeconds(5), TimeSpan.FromHours(1), TimeSpan.FromHours(1)) { ObservedReadMargin = TimeSpan.FromSeconds(30) });
+        var read = scheduler.Submit(Request(tool: SnippetRequest.Tool, kind: JobKind.Snippet, deadlines: new JobDeadlines(60_000, 600_000)));
+        await FakeWorkers.Until(() => _port.Sent.Count == 1, TimeSpan.FromSeconds(5), "the read's dispatch");
+        _port.Observed(read.Id);
+        var queued = scheduler.Submit(Request(tool: AgentWriteRequest.Tool));
+        for (var waited = 0; waited < 85; waited += 5)
+            clock.Advance(TimeSpan.FromSeconds(5)); // 85 s: inside the read's 60 s deadline and the 30 s margin
+        Assert.False(queued.IsDone);
+        clock.Advance(TimeSpan.FromSeconds(10)); // 95 s: past both
+        await FakeWorkers.Until(() => queued.IsDone, TimeSpan.FromSeconds(5), "the queued call's refusal");
+        Assert.Equal(ErrorCode.SwBusy, queued.Result!.Error);
+        Assert.False(read.IsDone);
+        Assert.Contains(_log.Lines, line => line.Contains("job.waitsForObservedRead", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_call_waiting_behind_an_observed_read_can_be_cancelled()
+    {
+        using var scheduler = Scheduler(queueWait: TimeSpan.FromMilliseconds(200));
+        var read = scheduler.Submit(Request(tool: SnippetRequest.Tool, kind: JobKind.Snippet));
+        await FakeWorkers.Until(() => _port.Sent.Count == 1, TimeSpan.FromSeconds(5), "the read's dispatch");
+        _port.Observed(read.Id);
+        var queued = scheduler.Submit(Request(session: "s2", tool: SnippetRequest.Tool, kind: JobKind.Snippet));
+        await Task.Delay(500, TestContext.Current.CancellationToken);
+        Assert.False(queued.IsDone);
+        Assert.True(scheduler.Cancel(queued.Id, "s2").Ok);
+        Assert.True(queued.IsDone);
+        Assert.Equal(ErrorCode.Cancelled, queued.Result!.Error);
+        _port.Result(Rows(read.Id));
+        await Task.Delay(300, TestContext.Current.CancellationToken);
+        Assert.Single(_port.Sent);
+    }
+
     [Fact]
     public void Owned_stages_only_renew_for_the_next_planned_start_and_stop_renewing_after_cancellation()
     {

@@ -120,6 +120,7 @@ internal static class Program
     private static bool _packageDryRunWrites;
     private static bool _packageDryRunUnsealed;
     private static bool _packageDryRunVerifiedCancelled;
+    private static bool _observedRead;
     private static bool _verifyFailure;
     private static bool _verifyCrash;
     private static bool _stepRestore;
@@ -243,6 +244,7 @@ internal static class Program
                 case "--fake-package-dry-run-unsealed": _packageDryRun = _packageDryRunUnsealed = true; break;
                 case "--fake-package-dry-run-cancelled": _packageDryRun = _packageDryRunVerifiedCancelled = true; break;
                 case "--fake-verify-failed": _verifyFailure = true; break;
+                case "--fake-observed-read": _observedRead = true; break;
                 case "--fake-verify-crash": _verifyCrash = true; break;
                 case "--fake-step-restore": _stepRestore = true; break;
                 case "--fake-step-recover": _stepRecovery = args[++i]; break;
@@ -386,6 +388,8 @@ internal static class Program
                             AgentWritePlan.LiveAssemblyEdit, AgentWritePlan.FirstSaveSetEquationCurves, AgentWritePlan.LiveAssemblyEditEquationCurves]);
                 }
                 capabilities.Add(WriteCapabilities.DocumentWriteInspection);
+                if (_observedRead)
+                    capabilities.Add(ReadVerifications.ObservedReadCapability);
                 if (_livePartEdit)
                     capabilities.Add(LivePartWriteScope.Capability);
                 if (_loadedChildEdit)
@@ -723,7 +727,7 @@ internal static class Program
         {
             result = _notRunning
                 ? ResultMessage.Failure(run.JobId, new JobError(ErrorCode.SwNotRunning, "No SolidWorks (2024 or newer) is running."), new JobTiming(0, 0, 0, 0))
-                : run.Kind == JobKind.Query ? Query(run, cancel) : Tool(run, cancel);
+                : run.Kind == JobKind.Query ? Query(run, cancel) : run.Kind == JobKind.Snippet && Snippet(run, cancel) is { } snippet ? snippet : Tool(run, cancel);
         }
         catch (OperationCanceledException)
         {
@@ -1727,6 +1731,44 @@ internal static class Program
                     return Value(run, new { result = target.GetString(), observation = FakeObservation(FakeStateToken) });
                 return Value(run, QueryValue);
         }
+    }
+
+    // A read-only snippet (SPEC/11 §6.1): "refuse:<rule>" refuses a verified read with that rule; "sleep:<ms>" holds the job; a payload
+    // with verification "observed" (or "auto" on an assembly target) answers as an observed read, and "save" there withholds the
+    // value as a save during the read would. Anything else falls through to the generic tool answer.
+    private static ResultMessage? Snippet(RunMessage run, CancellationToken cancel)
+    {
+        if (run.Payload.TryGetProperty("verifiedSnippet", out _))
+            return null;
+        var code = run.Payload.TryGetProperty("code", out var text) ? text.GetString() ?? "" : "";
+        var verification = run.Payload.TryGetProperty(ReadVerifications.Field, out var field) ? field.GetString() : null;
+        var targets = run.Payload.TryGetProperty("targets", out var given) ? given.EnumerateArray().Select(target => target.GetString()!).ToArray() : [];
+        var observed = verification == "observed" ||
+            verification == "auto" && targets.Any(target => target.EndsWith(".SLDASM", StringComparison.OrdinalIgnoreCase));
+        if (observed) // as the worker does once it decides (SPEC/11 §6.1)
+            Send(new PhaseMessage(run.JobId, JobPhase.Preflighting) { Observed = true });
+        if (code.StartsWith("sleep:", StringComparison.Ordinal))
+            Sleep(int.Parse(code[6..].Split(';')[0], CultureInfo.InvariantCulture), cancel);
+        if (!observed)
+        {
+            if (code.StartsWith("refuse:", StringComparison.Ordinal))
+                return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed, "The fake verified read refused this read.")
+                {
+                    RuleId = code[7..],
+                }, JobTiming.Zero);
+            return verification is null && !code.StartsWith("sleep:", StringComparison.Ordinal) ? null : Value(run, new { components = 6 });
+        }
+        var waiver = new SafetyWaiver(SafetyRules.ModeObservedRead, targets, "The fake worker read without verification.");
+        if (code == "save")
+            return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.VerifyFailed, "SolidWorks saved a document during the observed read.")
+            {
+                RuleId = SafetyRules.FloorReadSaved, Waivers = [waiver],
+            }, JobTiming.Zero) with { Findings = [new("solidWorksSave", targets.FirstOrDefault() ?? "", "Saved during the read.")] };
+        return Value(run, new { components = 6 }) with
+        {
+            Waivers = [waiver],
+            Findings = [new("changedDuringJob", @"C:\Work\other.SLDPRT", "The update stamp changed during the read.")],
+        };
     }
 
     private static readonly string FakeStateToken = "state:" + new string('a', 64);

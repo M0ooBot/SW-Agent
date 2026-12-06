@@ -46,12 +46,18 @@ internal static class JobResults
         ArgumentNullException.ThrowIfNull(job);
         ArgumentNullException.ThrowIfNull(message);
         var result = FromWorkerValue(job, message, drives, notRunningReason);
+        if (IsPlainSnippet(job))
+            result = ObservedReads.WithVerification(result, message.Ok ? message.Waivers : message.Error?.Waivers);
         result = WithExtension(job, result);
         result = WithFindings(result, message.Findings ?? job.Findings, job.Request.Caller, drives);
         return message.OriginalResultCharacters is { } original ? result.WithOriginalCharacters(original) : result;
     }
 
     internal static JsonElement? Extension(Job job) => Extension(job.Request.Payload);
+
+    // A read-only sw_run_snippet of an agent's own: not a packaged script, not an extension entry (SPEC/11 §6.1 item 5).
+    private static bool IsPlainSnippet(Job job) =>
+        job.Request.Kind == JobKind.Snippet && job.Request.Tool == SnippetRequest.Tool && Extension(job) is null;
 
     internal static JsonElement? Extension(JsonElement payload) =>
         payload.ValueKind == JsonValueKind.Object &&
@@ -152,7 +158,7 @@ internal static class JobResults
             summary = Extension(job) is not null ? "The extension job finished and the read passed verification." :
                 job.Request.Tool == VerifiedScriptRequest.PackageTool ? "The packaged script finished and the read passed verification."
                 : job.Request.Kind == JobKind.Snippet
-                    ? "The snippet finished and the read passed verification."
+                    ? ObservedReads.RanObserved(message.Waivers) ? ObservedReads.ObservedSummary : "The snippet finished and the read passed verification."
                     : Describe(value, cut: message.FullResultPath is not null);
             fields.Add(("value", JsonNode.Parse(value.GetRawText())));
             if (job.Request.Kind == JobKind.Snippet && job.Request.Tool != VerifiedScriptRequest.PackageTool && Extension(job) is null)

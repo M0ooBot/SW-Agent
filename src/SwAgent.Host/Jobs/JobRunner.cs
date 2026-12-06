@@ -1784,7 +1784,8 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                 services.Send(new PhaseMessage(run.JobId, JobPhase.Running));
             var query = compiled.Query;
             outcome = await OnStaAsync(run, () => request is null ? ExecuteQuery(run, query, observeDocument, findings, cancel) :
-                ExecuteVerifiedScript(run, request, query.ExecuteScript, findings, cancel)).ConfigureAwait(false);
+                request.Verification == ReadVerification.Verified ? ExecuteVerifiedScript(run, request, query.ExecuteScript, findings, cancel) :
+                ExecuteObservedScript(run, request, query.ExecuteScript, findings, cancel)).ConfigureAwait(false);
         }
         if (isScript)
             return CompleteVerifiedRead(run, outcome, subject, compileMs, total);
@@ -1842,8 +1843,9 @@ internal sealed partial class JobRunner(JobRunnerServices services)
             return FailedOnSta(run, outcome, error, preparationMs, total.ElapsedMilliseconds);
         // The bounded JSON travels to the bridge so it can cap the final envelope and findings together.
         var timing = outcome.Timing(preparationMs, outcome.SerialiseMs, total.ElapsedMilliseconds);
-        services.Log.Event("job.done", $"{run.JobId} {subject} prepare={preparationMs}ms run={outcome.RunMs}ms total={timing.TotalMs}ms");
-        return ResultMessage.Success(run.JobId, ToElement(outcome.Value), timing);
+        services.Log.Event("job.done", $"{run.JobId} {subject} prepare={preparationMs}ms run={outcome.RunMs}ms total={timing.TotalMs}ms" +
+            (outcome.Waivers is null ? "" : " observed"));
+        return ResultMessage.Success(run.JobId, ToElement(outcome.Value), timing) with { Waivers = outcome.Waivers };
     }
 
     // The script and its verification run synchronously on the worker STA.
@@ -1927,6 +1929,90 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         {
             var row = new JobFinding(finding.Kind, finding.Identity, finding.Evidence);
             if (findings.Contains(row))
+                return;
+            findings.Add(row);
+            services.Send(new FindingMessage(run.JobId, row));
+        }
+    }
+
+    // SPEC/11 §6.1: the observed read, on the worker STA. verification "auto" (sent only in Auto mode) runs the verified read when no
+    // target needs observing. Never throws: every failure becomes the job's error, carrying the observed-read waiver.
+    private Outcome ExecuteObservedScript(RunMessage run, VerifiedScriptRequest request, Action<IKitRuntime, ScriptContext> execute,
+        List<JobFinding> findings, CancellationToken jobCancel)
+    {
+        var clock = Stopwatch.StartNew();
+        // SPEC/11 §6.1 item 4: the script is stopped before the bridge's deadline kill, so the after snapshot and the restore of the
+        // session's preferences still run when a read reaches its deadline.
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(jobCancel);
+        stop.CancelAfter(ObservedReadExecutor.StopAfter(TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs)));
+        var cancel = stop.Token;
+        var instance = services.Connection.Instance;
+        if (instance is null)
+            return Outcome.Failed(new JobError(ErrorCode.SwNotRunning, NoSolidWorks), 0);
+        services.Send(new PhaseMessage(run.JobId, JobPhase.Preflighting));
+        CallerContext caller;
+        try { caller = CallerContext.FromCallerInfo(run.Caller); }
+        catch (ArgumentException ex) { return Outcome.Failed(JobError.From(ErrorCode.InvalidArgument, ex), 0); }
+        var runtime = Runtime(run, instance, caller, findings, cancel);
+        try
+        {
+            var app = (ISldWorks)instance.App;
+            var executor = new ObservedReadExecutor(runtime,
+                () => new SldWorksHiddenDocHost(app, instance.Pid, instance.Started).ReferencedByVisibleDocuments(null, assemblyComponentsOnly: true),
+                RecordFinding);
+            if (request.Verification == ReadVerification.Auto && !executor.ShouldObserve(request.Targets))
+            {
+                services.Log.Event("script.verification", $"{run.JobId} auto: verified");
+                stop.CancelAfter(Timeout.InfiniteTimeSpan);
+                return ExecuteVerifiedScript(run, request, execute, findings, jobCancel);
+            }
+            services.Log.Event("script.verification", $"{run.JobId} {request.Verification.ToWire()}: observed");
+            services.Send(new PhaseMessage(run.JobId, JobPhase.Preflighting) { Observed = true });
+            services.Log.Event("script.purpose", $"{run.JobId} {request.Purpose}");
+            var outcome = executor.Execute(request.Targets, scoped =>
+            {
+                var parameters = new Dictionary<string, object?>(request.Parameters, StringComparer.Ordinal)
+                {
+                    [request.TargetParameter] = request.SingleTarget ? request.Targets.Single() : Array.AsReadOnly(request.Targets.ToArray()),
+                };
+                var context = new ScriptContext(app, new ScriptParams(parameters), request.DryRun, null,
+                    new ScriptJobReporter(run.JobId, services.Log, services.Send, finding => RecordFinding(new(finding.Kind, finding.Identity, finding.Evidence))),
+                    value => QueryResultWalker.CaptureScriptResult(value, caller, cancel), cancel);
+                execute(scoped, context);
+                context.TryGetResult(out var value);
+                return value;
+            }, () => services.Send(new PhaseMessage(run.JobId, JobPhase.Acting)),
+                error => services.Send(new PhaseMessage(run.JobId, JobPhase.Verifying,
+                    error is null ? null : JobErrors.ClassifyKnown(error, cancel.IsCancellationRequested, false) ??
+                        new JobError(ErrorCode.QueryFailed, VerifiedReadFindings.Diagnosis(error)))));
+            services.Log.Event("observed.stages", $"{run.JobId} before={outcome.Stages.Before}ms run={outcome.Stages.Run}ms after={outcome.Stages.After}ms");
+            if (outcome.Error is { Code: ErrorCode.Cancelled } && stop.IsCancellationRequested && !jobCancel.IsCancellationRequested)
+            {
+                return Outcome.Failed(new JobError(ErrorCode.Timeout, "The observed read reached its deadline. SW-Agent stopped the script, " +
+                    "compared the open documents and restored the session's preferences; see the findings.") { Waivers = [outcome.Waiver] }, clock.ElapsedMilliseconds);
+            }
+            if (outcome.Error is { } failure)
+                return Outcome.Failed(failure, clock.ElapsedMilliseconds);
+            services.Send(new PhaseMessage(run.JobId, JobPhase.Serialising));
+            return new(outcome.Value, null, clock.ElapsedMilliseconds, 0, null) { Waivers = [outcome.Waiver] };
+        }
+#pragma warning disable CA1031 // Errors from the job's COM connection and execution become its result.
+        catch (Exception error)
+#pragma warning restore CA1031
+        {
+            var lost = Lost(instance, error) || runtime.ReadVerificationLostConnection;
+            services.Log.Event("job.exception", $"{run.JobId} {error.GetType().FullName} {ComErrors.Hex(error.HResult)}: {VerifiedReadFindings.Diagnosis(error)}");
+            return Outcome.Failed(JobErrors.Classify(error, cancel.IsCancellationRequested, lost), clock.ElapsedMilliseconds, lost ? instance : null);
+        }
+
+        void RecordFinding(JobFinding finding)
+        {
+            var row = finding with
+            {
+                Path = SnippetWireLimits.Clip(finding.Path, SnippetWireLimits.PathLength),
+                Detail = SnippetWireLimits.Clip(finding.Detail, SnippetWireLimits.DetailLength),
+            };
+            if (findings.Contains(row) || findings.Count >= SnippetWireLimits.MaxFindings)
                 return;
             findings.Add(row);
             services.Send(new FindingMessage(run.JobId, row));
@@ -2213,6 +2299,10 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         MeasurementState? Measurement = null)
     {
         public bool ExecutionSkipped { get; init; }
+
+        /// <summary>The relaxable rules a successful job continued past (SPEC/11 §2.3): an observed read's waiver.</summary>
+        public IReadOnlyList<SafetyWaiver>? Waivers { get; init; }
+
         public string? SlowMember { get; init; }
         public long? SlowMemberMs { get; init; }
 

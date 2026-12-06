@@ -25,6 +25,8 @@
             <TextBlock x:Name="Introduction" TextWrapping="Wrap" Margin="0,0,0,10" />
             <TextBlock x:Name="SkipsHeading" FontWeight="SemiBold" Margin="0,0,0,4" />
             <ItemsControl x:Name="Skips" Margin="4,0,0,10" Focusable="False" ItemTemplate="{StaticResource BulletItem}" />
+            <TextBlock x:Name="LaterHeading" FontWeight="SemiBold" Margin="0,0,0,4" Text="What later updates add to Auto" />
+            <ItemsControl x:Name="Later" Margin="4,0,0,10" Focusable="False" ItemTemplate="{StaticResource BulletItem}" />
             <TextBlock Text="What never changes, in any mode" FontWeight="SemiBold" Margin="0,0,0,4" />
             <ItemsControl x:Name="Floor" Margin="4,0,0,14" Focusable="False" ItemTemplate="{StaticResource BulletItem}" />
             <TextBlock TextWrapping="Wrap" Margin="0,0,0,16"

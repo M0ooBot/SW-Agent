@@ -59,6 +59,8 @@ public sealed class SafetyWaiverWireTests
         Assert.False(SafetyWaivers.Allows(all, SafetyRules.FloorPathIdentity));
         Assert.False(SafetyWaivers.Allows(all, SafetyRules.ApprovalWriteConfirmation));
         Assert.False(SafetyWaivers.Allows(all, "scope.not-a-rule"));
+        // A read rule relaxes through the observed read, never as a write waiver.
+        Assert.False(SafetyWaivers.Allows(all, SafetyRules.ProofReadEmbeddedOwnership));
     }
 
     [Fact]

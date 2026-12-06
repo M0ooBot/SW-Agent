@@ -23,13 +23,14 @@ public static class SafetyWaivers
 
     /// <summary>
     /// Whether <paramref name="ruleId"/> may become a waiver under <paramref name="waivable"/>: a registered proof, scope or backup rule
-    /// with a relaxed path, whose class the set names.
+    /// with a relaxed path on the write routes, whose class the set names. A read rule relaxes through the observed read (SPEC/11
+    /// §6.1), never as a write waiver.
     /// </summary>
     /// <param name="waivable">The request's waivable set.</param>
     /// <param name="ruleId">The rule.</param>
     /// <returns>Whether the rule is waivable.</returns>
     public static bool Allows(IReadOnlyCollection<string>? waivable, string? ruleId) =>
-        waivable is { Count: > 0 } && SafetyRules.Find(ruleId) is { RelaxedPath: not null } rule &&
+        waivable is { Count: > 0 } && SafetyRules.Find(ruleId) is { RelaxedPath: not null and not SafetyRules.ObservedReadPath } rule &&
         rule.Class is SafetyRuleClass.Proof or SafetyRuleClass.Scope or SafetyRuleClass.Backup &&
         waivable.Contains(rule.Class.ToWire());
 
