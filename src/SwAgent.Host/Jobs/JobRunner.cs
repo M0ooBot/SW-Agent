@@ -1961,6 +1961,7 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                 error => services.Send(new PhaseMessage(run.JobId, JobPhase.Verifying,
                     error is null ? null : JobErrors.ClassifyKnown(error, cancel.IsCancellationRequested, false) ??
                         new JobError(ErrorCode.QueryFailed, VerifiedReadFindings.Diagnosis(error)))));
+            services.Log.Event("observed.stages", $"{run.JobId} before={outcome.Stages.Before}ms run={outcome.Stages.Run}ms after={outcome.Stages.After}ms");
             if (outcome.Error is { } failure)
                 return Outcome.Failed(failure, clock.ElapsedMilliseconds);
             services.Send(new PhaseMessage(run.JobId, JobPhase.Serialising));

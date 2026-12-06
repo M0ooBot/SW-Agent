@@ -16,7 +16,11 @@ namespace SwAgent.Host.Jobs;
 /// <param name="Value">The script's value; null on an error.</param>
 /// <param name="Error">The error, with the waiver in <see cref="JobError.Waivers"/>; null on success.</param>
 /// <param name="Waiver">The <c>mode.observed-read</c> waiver.</param>
-internal sealed record ObservedReadOutcome(JsonNode? Value, JobError? Error, SafetyWaiver Waiver);
+internal sealed record ObservedReadOutcome(JsonNode? Value, JobError? Error, SafetyWaiver Waiver)
+{
+    /// <summary>Where the time went, in milliseconds: the first snapshot, holding the targets and the script, the second snapshot.</summary>
+    public (long Before, long Run, long After) Stages { get; init; }
+}
 
 /// <summary>
 /// The observed read (SPEC/11 §6.1): a read-only snippet run without <see cref="VerifiedReadExecutor"/>. It walks no dependencies
@@ -100,6 +104,8 @@ internal sealed class ObservedReadExecutor(JobKitRuntime runtime, Func<IReadOnly
         if (Thread.CurrentThread.GetApartmentState() != ApartmentState.STA)
             throw new InvalidOperationException("An observed read runs on the worker STA.");
         var cancel = runtime.Cancel;
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        long beforeMs = 0, runMs = 0;
         var app = runtime.App; // starts the read stamp before anything is touched
         var waiver = Waiver(targets);
         List<Target> plan;
@@ -114,6 +120,7 @@ internal sealed class ObservedReadExecutor(JobKitRuntime runtime, Func<IReadOnly
             return Failed(JobErrors.ClassifyKnown(error, cancel.IsCancellationRequested, false) ?? JobError.From(ErrorCode.PreflightFailed, error));
         }
 
+        beforeMs = clock.ElapsedMilliseconds;
         var keys = plan.Select(target => target.Key).ToHashSet(PathIdentity.Comparer);
         JsonNode? value = null;
         Exception? scriptError = null;
@@ -130,6 +137,7 @@ internal sealed class ObservedReadExecutor(JobKitRuntime runtime, Func<IReadOnly
             return Failed(JobErrors.ClassifyKnown(holdError!, cancel.IsCancellationRequested, false) ?? JobError.From(ErrorCode.PreflightFailed, holdError!));
 
         onVerifying(scriptError);
+        runMs = clock.ElapsedMilliseconds - beforeMs;
         var after = ObservedSession.Capture(app, before.TargetFiles.Keys, cancel);
         var findings = ObservedSession.Compare(before, after, keys).ToList();
         findings.AddRange(RestorePreferences(app, before, after));
@@ -157,7 +165,9 @@ internal sealed class ObservedReadExecutor(JobKitRuntime runtime, Func<IReadOnly
                 RuleId = SafetyRules.FloorReadSaved,
             });
         }
-        return new(value, null, waiver);
+        return new(value, null, waiver) { Stages = Stages() };
+
+        (long, long, long) Stages() => (beforeMs, runMs, clock.ElapsedMilliseconds - beforeMs - runMs);
 
         int HoldFrom(int index)
         {
@@ -207,7 +217,7 @@ internal sealed class ObservedReadExecutor(JobKitRuntime runtime, Func<IReadOnly
             return 0;
         }
 
-        ObservedReadOutcome Failed(JobError error) => new(null, error with { Waivers = [waiver] }, waiver);
+        ObservedReadOutcome Failed(JobError error) => new(null, error with { Waivers = [waiver] }, waiver) { Stages = Stages() };
     }
 
     /// <summary>The open document with this title, or null. The caller releases it.</summary>
