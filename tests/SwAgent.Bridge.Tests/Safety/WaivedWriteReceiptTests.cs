@@ -3,6 +3,7 @@ using SwAgent.Bridge.Jobs;
 using SwAgent.Bridge.Safety;
 using SwAgent.Bridge.Tests.Support;
 using SwAgent.Bridge.Tools;
+using SwAgent.Bridge.Tray;
 using SwAgent.Core.Safety;
 using Xunit;
 using static SwAgent.Bridge.Tests.SafetyRefusalTests;
@@ -177,14 +178,55 @@ public sealed class WaivedWriteReceiptTests
             var review = Assert.Single(reviews.Reviews);
             Assert.Equal(SafetyRules.ProofCleanupUnproven, Assert.Single(review.Waivers).RuleId);
             Assert.Equal((OverrideReviewKind.Write, (string?)null), (review.Kind, review.Code));
-            // Allowed, the change goes on to its backup and act; this fake worker's act evidence is not a real close, which the
-            // bridge rejects after the review, so only the review's effect is checked here.
+            // One window: the write review, with the unsaved work at risk and both documents, is inside the override review.
+            Assert.Empty(reviews.Approvals);
+            var write = Assert.IsType<WriteApproval>(review.Write);
+            Assert.Contains(write.Paths, path => path.Role.Contains("unsaved work at risk", StringComparison.Ordinal));
+            Assert.Equal("Close 2 documents", WriteApprovalWindow.Question(write));
+            Assert.Contains(review.Targets, target => target.EndsWith("doc:Part1", StringComparison.Ordinal));
+            Assert.Contains(review.Targets, target => target.EndsWith("doc:Part2", StringComparison.Ordinal));
+            // The plan keeps unverified copies of the waived documents, and Ask does not say the checks are skipped under Auto.
+            Assert.StartsWith("Unverified copies:", review.RecoveryLevel, StringComparison.Ordinal);
+            Assert.DoesNotContain("under Auto", review.Purpose, StringComparison.Ordinal);
+            // Allowed, the change goes on to its backup and act. This fake worker has no close act for the plan, so the bridge
+            // rejects its act evidence: the result must be that rejection, not an earlier stop.
+            Assert.Equal("verify_incomplete", Code(result));
             var record = bridge.Host.Changes.Find(result["changeId"]!.GetValue<string>())!;
             Assert.Contains(record.Stages, step => step.Stage == ChangeStage.Backup);
             var policy = result["policy"]!;
             Assert.Equal(("ask", ChangePolicy.ConsentUser), (policy["mode"]!.GetValue<string>(), policy["consent"]!.GetValue<string>()));
             var waiver = Assert.Single(policy["waivers"]!.AsArray())!;
             Assert.Equal((SafetyRules.ProofCleanupUnproven, ChangeWaiver.DecisionAsked),
+                (waiver["ruleId"]!.GetValue<string>(), waiver["decision"]!.GetValue<string>()));
+        }
+    }
+
+    [Fact]
+    public async Task A_session_allowance_answers_a_waived_cleanup_but_its_write_confirmation_still_asks()
+    {
+        var reviews = new FakeReviews { Answer = OverrideAnswer.AllowForSession };
+        var (bridge, client, artifacts, origins) = await Cleanup(SafetyMode.Ask, reviews);
+        using var removeOrigins = new DeleteOnDispose(origins);
+        await using (bridge)
+        await using (client)
+        {
+            var first = await Final(client, await client.CallAsync("sw_cleanup_change", new { artifactRefs = artifacts }));
+            Assert.Equal("verify_incomplete", Code(first));
+            Assert.Single(reviews.Reviews);
+            Assert.Equal([SafetyRules.ProofCleanupUnproven], Assert.Single(bridge.Host.Allowances.Current()).RuleIds);
+
+            var second = await Final(client, await client.CallAsync("sw_cleanup_change", new { artifactRefs = artifacts }));
+
+            // No second review: the allowance answers the waiver. Closing work SW-Agent cannot attribute still asks (SPEC/11 §3).
+            Assert.Single(reviews.Reviews);
+            var confirmation = Assert.Single(reviews.Approvals);
+            Assert.Contains("session allowance", confirmation.Purpose, StringComparison.Ordinal);
+            Assert.DoesNotContain("under Auto", confirmation.Purpose, StringComparison.Ordinal);
+            Assert.Equal("verify_incomplete", Code(second));
+            var policy = second["policy"]!;
+            Assert.Equal(ChangePolicy.ConsentUser, policy["consent"]!.GetValue<string>());
+            var waiver = Assert.Single(policy["waivers"]!.AsArray())!;
+            Assert.Equal((SafetyRules.ProofCleanupUnproven, ChangeWaiver.DecisionAllowance),
                 (waiver["ruleId"]!.GetValue<string>(), waiver["decision"]!.GetValue<string>()));
         }
     }

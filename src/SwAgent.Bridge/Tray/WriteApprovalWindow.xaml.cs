@@ -54,7 +54,7 @@ internal partial class WriteApprovalWindow : Window
         else
             CodePanel.Visibility = Visibility.Collapsed;
         Scope.Text = Describe(approval);
-        ConfirmButton.Content = firstSaveSet ? "Save documents" : configurations || pairedParts || capture ? approval.Action : approval.Action + (approval.UntitledDocumentKind is { } kind
+        ConfirmButton.Content = firstSaveSet ? "Save documents" : approval.CloseDocumentCount > 1 ? approval.Action + " documents" : configurations || pairedParts || capture ? approval.Action : approval.Action + (approval.UntitledDocumentKind is { } kind
             ? $" {kind}"
             : approval.PartCount > 1
             ? " parts"
@@ -136,6 +136,8 @@ internal partial class WriteApprovalWindow : Window
             "Recover first open part" or "Restore first open part";
         return approval.FirstSaveDocumentCount > 1
             ? FormattableString.Invariant($"First save of {approval.FirstSaveDocumentCount} documents")
+            : approval.CloseDocumentCount > 1
+            ? FormattableString.Invariant($"{approval.Action} {approval.CloseDocumentCount} documents")
             : pairedParts ? approval.Action : configurations
             ? FormattableString.Invariant($"{approval.Action} ({approval.PartCount} part files)")
             : approval.PartCount > 1

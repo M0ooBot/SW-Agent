@@ -168,20 +168,19 @@ internal sealed partial class WriteAdmission
             recovery = "Best-effort copies: unsaved documents are copied and saved files backed up before it runs. Nothing is restored automatically.";
             verification = "Reduced: SW-Agent reports what the snippet saved, closed, opened or dirtied, but cannot check what it changed inside a document.";
         }
-        else if (running.Cleanup is { } cleanup)
+        else if (running.Cleanup is not null)
         {
             // A cleanup (SPEC/11 §6.6) runs no code: it closes the listed documents, each checked against its recorded proof unless
-            // a waiver below skips that check.
+            // a waiver below skips that check. PrepareCleanup always builds its write review, which names every document.
+            var cleanupWrite = write ?? throw new InvalidOperationException("A cleanup's override review needs its write review.");
+            var plan = running.CleanupPlan ?? throw new InvalidOperationException("A cleanup's override review needs its plan.");
             kind = OverrideReviewKind.Write;
-            purpose = write?.Purpose is { Length: > 0 } shown ? shown : cleanup.PriorChangeId is { } prior
-                ? $"Close the documents change {prior} created."
-                : $"Close {cleanup.ArtifactRefs.Length} documents this session's changes created.";
-            code = null;
-            if (write is not null)
-                targets.AddRange(write.Paths.Select(path => path.Role + " · " + path.Path));
-            else
-                targets.AddRange(cleanup.ArtifactRefs.Select(artifact => "Close · " + artifact));
-            recovery = "None: a closed document is not reopened.";
+            (purpose, code) = (cleanupWrite.Purpose, null);
+            targets.AddRange(cleanupWrite.Paths.Select(path => path.Role + " · " + path.Path));
+            recovery = plan.AssemblyEditEvidence is not null ? RecoveryWords("manual-assembly-copy")
+                : plan.RecoveryLevel == RecoveryLevels.None ? "None: " + CleanupRecoveryWords(plan.RecoveryLevel)
+                : (plan.RecoveryLevel == RecoveryLevels.UnverifiedCopy ? "Unverified copies: " : "Checked copies: ") +
+                    CleanupRecoveryWords(plan.RecoveryLevel) + " SW-Agent does not reopen a closed document; the copies are for manual recovery.";
             verification = "Full where SW-Agent recorded proof of a document; each waiver below names a check that is skipped.";
         }
         else
