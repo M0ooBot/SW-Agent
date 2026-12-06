@@ -57,7 +57,7 @@
     {
       "name": "sw_run_snippet",
       "title": "Run a guarded SolidWorks snippet",
-      "description": "Run synchronous C# in SolidWorks. For writes, check sw_status.writeCapabilities. For isolated native document creation, use effects edits-open-document, newDocument part or assembly, writeContract agent-v1, and recoveryPolicy agent-managed. Edit the worker-created model through ctx.Document. An assembly can declare saved native part paths in targets. Creation needs no tray approval. A retained study document is named in the result and can be removed through sw_cleanup_change. Where agent-v1 is advertised, explicitly select that contract and a recovery policy for generic scoped writes. Omitted negotiation keeps the existing verified routes, including guarded closed-part STEP export where sw_status.writeCapabilities.export is not unavailable. Use checked Kit boundaries for native save and export. When sw_status.safetyMode.unrestrictedSnippets is available and no route fits, effects unrestricted runs the C# with full ctx.Sw access in the write slot; SW-Agent copies unsaved documents first, refuses saves of other unsaved documents and overwrites of undeclared files, and reports what changed. Use it instead of raw COM. Poll sw_change(id) if pending.",
+      "description": "Run synchronous C# in SolidWorks. For writes, check sw_status.writeCapabilities. For isolated native document creation, use effects edits-open-document, newDocument part or assembly, writeContract agent-v1, and recoveryPolicy agent-managed. Edit the worker-created model through ctx.Document. An assembly can declare saved native part paths in targets. Creation needs no tray approval. A retained study document is named in the result and can be removed through sw_cleanup_change. Where agent-v1 is advertised, explicitly select that contract and a recovery policy for generic scoped writes. Omitted negotiation keeps the existing verified routes, including guarded closed-part STEP export where sw_status.writeCapabilities.export is not unavailable. Use checked Kit boundaries for native save and export. When sw_status.safetyMode.unrestrictedSnippets is available, or ask (the user is asked in the tray first), and no route fits, effects unrestricted runs the C# with full ctx.Sw access in the write slot; SW-Agent copies unsaved documents first, refuses saves of other unsaved documents and overwrites of undeclared files, and reports what changed. Use it instead of raw COM. Poll sw_change(id) if pending.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -72,7 +72,7 @@
             "maxLength": 4096
           },
           "effects": {
-            "description": "Declare the operation's effect. Live writes are inspected for admission and may be refused when a preserving route is unavailable. unrestricted gives full SolidWorks access and runs only in the user's Auto mode; ctx.Document is the first target or the active document, and Kit.Docs saves, exports, first saves and Kit.Batch work on the declared targets and outputFolder.",
+            "description": "Declare the operation's effect. Live writes are inspected for admission and may be refused when a preserving route is unavailable. unrestricted gives full SolidWorks access and runs in the user's Auto mode, or in Ask once the user allows it in the tray; ctx.Document is the first target or the active document, and Kit.Docs saves, exports, first saves and Kit.Batch work on the declared targets and outputFolder.",
             "type": "string",
             "enum": [
               "read-only",
@@ -146,7 +146,7 @@
             "default": 10
           },
           "verification": {
-            "description": "Read-only snippets only. verified: the verified read. observed: before-and-after snapshots instead, when sw_status.safetyMode.observedReads is available. auto: observed for assemblies, drawings, closed files and parts an open assembly loads when available, else verified.",
+            "description": "Read-only snippets only. verified: the verified read. observed: before-and-after snapshots instead, when sw_status.safetyMode.observedReads is available, or ask (it waits for the user's tray answer under a read id that sw_change polls). auto: observed for assemblies, drawings, closed files and parts an open assembly loads when available, else verified.",
             "type": "string",
             "enum": [
               "verified",
@@ -354,13 +354,13 @@
     {
       "name": "sw_change",
       "title": "Read change status or wait for a pending call",
-      "description": "Read a durable change by its c_ ID, including after restart, or poll a call with its j_ ID. An active change or job waits up to waitSeconds (default 45, at most 300) for a stage change or the final report. Finished job results are kept for an hour.",
+      "description": "Read a durable change by its c_ ID, including after restart, or poll a call with its j_ ID or an Ask-mode observed read with its r_ ID. An active change or job waits up to waitSeconds (default 45, at most 300) for a stage change or the final report. Finished job results are kept for an hour.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "id": {
             "type": "string",
-            "description": "The durable change ID or job ID from the pending answer.",
+            "description": "The durable change ID, job ID or read ID from the pending answer.",
             "maxLength": 64
           },
           "waitSeconds": {
@@ -402,7 +402,7 @@
         "properties": {
           "id": {
             "type": "string",
-            "description": "The job or durable change ID from the pending answer.",
+            "description": "The job, durable change or read ID from the pending answer.",
             "maxLength": 64
           }
         },

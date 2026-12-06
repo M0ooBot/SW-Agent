@@ -35,7 +35,8 @@ public sealed class SafetyRefusalTests
         (SafetyRules.ScopeLiveTargetReadOnly, "scope", "no-relaxed-path", false),
         (SafetyRules.BackupAssemblyCheckpoint, "backup", "no-relaxed-path", false),
         (SafetyRules.ApprovalWriteConfirmation, "approval", null, false),
-        (SafetyRules.ModeUnrestricted, "mode", null, false),
+        // A mode rule asks in Ask (SPEC/11 §7.1, §6.1 item 7), so the same request would proceed there with the user's answer.
+        (SafetyRules.ModeUnrestricted, "mode", null, true),
         (SafetyRules.Unclassified, "unclassified", "unclassified", false),
     ];
 

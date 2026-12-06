@@ -207,7 +207,7 @@ public static partial class SafetyRules
 
     // Mode-gated routes (SPEC/11 §6.1, §7.1). A mode.* id names a whole route that only a relaxed mode runs, rather than one
     // check; its class says how each mode treats it, and it always has the relaxed path it gates.
-    /// <summary>An observed read: a read-only snippet that runs without verified observation (SPEC/11 §6.1).</summary>
+    /// <summary>An observed read: a read-only snippet that runs without SW-Agent's verification (SPEC/11 §6.1).</summary>
     public const string ModeObservedRead = "mode.observed-read";
 
     /// <summary>The relaxed path of the read rules the observed read covers (SPEC/11 §4.1, §6.1).</summary>
@@ -370,7 +370,7 @@ public static partial class SafetyRules
             relaxedPath: ApprovalSkipPath),
 
         Rule(ModeObservedRead, SafetyRuleClass.Proof,
-            "The read runs without verified observation: SW-Agent compares the open documents before and after instead, so a change between the snapshots could go unseen.",
+            "The read runs without SW-Agent's verification: it compares the open documents before and after instead, so a change between the snapshots could go unseen.",
             ObservedReadPath, issues: [7, 23, 26]),
 
         Rule(ModeUnrestricted, SafetyRuleClass.Mode,

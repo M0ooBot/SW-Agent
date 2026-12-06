@@ -35,6 +35,8 @@ public static class SafetyRefusalReasons
     public const string Unclassified = SafetyRules.Unclassified;
     /// <summary>The user declined the change at its confirmation: a decision, which no mode overrides.</summary>
     public const string Declined = "declined";
+    /// <summary>The user moved to a stricter safety mode while the change waited for their answer (SPEC/11 §5.2 item 5): their decision too.</summary>
+    public const string Withdrawn = "withdrawn";
     /// <summary>The caller (an extension or a service client) may never use the route, in any mode.</summary>
     public const string Caller = "caller";
 }
@@ -54,8 +56,13 @@ public static class SafetyPolicy
         {
             SafetyRuleClass.FloorAsk => SafetyDecision.Ask,
             SafetyRuleClass.Approval => mode == SafetyMode.Auto && rule.RelaxedPath is not null ? SafetyDecision.Skip : SafetyDecision.Ask,
-            // Ask asks about a mode capability once the override review exists (SPEC/11 §8, stage S5); until then only Auto runs it.
-            SafetyRuleClass.Mode => mode == SafetyMode.Auto && rule.RelaxedPath is not null ? SafetyDecision.Warn : SafetyDecision.Refuse,
+            // A mode capability (the unrestricted snippet, the observed read) runs in Auto and asks in Ask (SPEC/11 §7.1, §6.1 item 7).
+            SafetyRuleClass.Mode when rule.RelaxedPath is not null => mode switch
+            {
+                SafetyMode.Ask => SafetyDecision.Ask,
+                SafetyMode.Auto => SafetyDecision.Warn,
+                _ => SafetyDecision.Refuse,
+            },
             SafetyRuleClass.Proof or SafetyRuleClass.Scope or SafetyRuleClass.Backup when rule.RelaxedPath is not null => mode switch
             {
                 SafetyMode.Ask => SafetyDecision.Ask,

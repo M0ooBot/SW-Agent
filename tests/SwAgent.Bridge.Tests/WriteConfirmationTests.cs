@@ -752,7 +752,8 @@ public sealed class WriteConfirmationTests
 
     private static async Task<JsonObject> Poll(BridgeUnderTest.Client client, string id, bool terminal)
     {
-        for (var attempt = 0; attempt < 10; attempt++)
+        // Generous: a worker that stops mid-boundary is restarted and its change recovered first, which takes longer on a loaded machine.
+        for (var attempt = 0; attempt < 30; attempt++)
         {
             var (reply, _) = await client.CallAsync("sw_change", new { id, waitSeconds = 1 });
             if (reply["pending"] is null || !terminal && reply["stage"]?.GetValue<string>() == "needs_recovery")

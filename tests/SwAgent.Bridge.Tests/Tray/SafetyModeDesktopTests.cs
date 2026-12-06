@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Windows.Threading;
+using SwAgent.Bridge.Safety;
 using SwAgent.Bridge.Tests.Support;
 using SwAgent.Bridge.Tray;
 using SwAgent.Core.Safety;
@@ -47,8 +48,7 @@ public sealed class SafetyModeDesktopTests
             },
         });
         Assert.Equal(SafetyMode.Ask, bridge.Host.SafetyMode.Current);
-        var frames = new JsonArray();
-        var notes = new JsonArray();
+        var desk = new DesktopCapture(output!, dpi);
 
         WriteApprovalRenderTests.RunSta(() =>
         {
@@ -58,37 +58,37 @@ public sealed class SafetyModeDesktopTests
             try
             {
                 // The start-up notification in Ask, and the badge.
-                CaptureNotice("notice-ask");
-                Promote(tray);
-                CaptureIcon(tray, "badge-ask");
+                desk.CaptureNotice("notice-ask");
+                desk.Promote(tray);
+                desk.CaptureIcon(tray, "badge-ask");
 
                 // The menu with the Safety mode submenu open, Ask checked.
-                CaptureMenu(tray, "menu-ask");
+                desk.CaptureMenu(tray, "menu-ask");
 
                 // Auto's first-time window: as it opens (the verb not yet armed) and armed.
                 var window = new AutoModeWindow();
                 window.Show();
                 var handle = new System.Windows.Interop.WindowInteropHelper(window).Handle;
                 Pump(TimeSpan.FromMilliseconds(400));
-                Capture("auto-window-arming", () => handle, chrome: true);
+                desk.Capture("auto-window-arming", () => handle, chrome: true);
                 Pump(WriteApprovalWindow.ArmDelay + TimeSpan.FromMilliseconds(300));
-                Capture("auto-window", () => handle, chrome: true);
+                desk.Capture("auto-window", () => handle, chrome: true);
                 Assert.True(window.TryConfirm());
 
                 // Auto, set as the window does: the badge, the menu and, after a restart of the tray, its notification.
                 Assert.Null(bridge.Host.SetSafetyMode(SafetyMode.Auto, confirmAuto: true));
                 Pump(TimeSpan.FromMilliseconds(500));
-                CaptureIcon(tray, "badge-auto");
-                CaptureMenu(tray, "menu-auto");
+                desk.CaptureIcon(tray, "badge-auto");
+                desk.CaptureMenu(tray, "menu-auto");
                 tray.Dispose();
                 Pump(TimeSpan.FromSeconds(6)); // the Ask notification times out of view
                 tray = new TrayIcon(bridge.Host, Instance, () => { }, bridge.Log);
-                CaptureNotice("notice-auto");
+                desk.CaptureNotice("notice-auto");
 
                 // The setup window's Safety mode group, Auto selected.
                 tray.OpenAgentSetup(firstRun: true);
                 Pump(TimeSpan.FromSeconds(2));
-                Capture("setup-window", () => FindWindow(null, "SW-Agent setup (" + Instance + ")"), chrome: true);
+                desk.Capture("setup-window", () => FindWindow(null, "SW-Agent setup (" + Instance + ")"), chrome: true);
                 PostMessage(FindWindow(null, "SW-Agent setup (" + Instance + ")"), 0x0010, 0, 0); // WM_CLOSE
 
                 // A change over an unreadable settings.json: refused, reported, the mode unchanged.
@@ -96,7 +96,7 @@ public sealed class SafetyModeDesktopTests
                 File.WriteAllText(bridge.DataRoot.SettingsJsonPath, "{ not json");
                 Assert.False(tray.ChooseSafetyMode(SafetyMode.Guarded));
                 Assert.Equal(SafetyMode.Auto, bridge.Host.SafetyMode.Current);
-                CaptureNotice("notice-not-saved");
+                desk.CaptureNotice("notice-not-saved");
             }
             finally
             {
@@ -104,22 +104,111 @@ public sealed class SafetyModeDesktopTests
             }
         }, TimeSpan.FromSeconds(120));
 
-        foreach (var line in bridge.Log.Lines.Where(line => line.StartsWith("tray.", StringComparison.Ordinal)))
-            notes.Add(line);
-        var manifest = new JsonObject
+        desk.WriteManifest("capture", bridge.Log.Lines);
+
+    }
+
+    /// <summary>
+    /// SPEC/11 §8 and §12 S5: Ask's override review in the real tray at the desktop's DPI: a write that also needs its confirmation
+    /// (one window, the write review inside), while its verb arms and armed; an unrestricted snippet with the session checkbox ticked
+    /// and its warning; an observed read; and the Safety mode submenu listing a session allowance with Revoke.
+    /// </summary>
+    [Fact]
+    public async Task Capture_the_override_review_in_the_real_tray()
+    {
+        var output = Environment.GetEnvironmentVariable("SWAGENT_SAFETY_MODE_CAPTURE");
+        var expected = Environment.GetEnvironmentVariable("SWAGENT_SAFETY_MODE_NATIVE_DPI");
+        Assert.SkipUnless(output is not null && expected is "96" or "144",
+            "Set SWAGENT_SAFETY_MODE_CAPTURE and SWAGENT_SAFETY_MODE_NATIVE_DPI on a dedicated interactive Windows desktop.");
+        Assert.True(Path.IsPathFullyQualified(output!));
+        Directory.CreateDirectory(output!);
+        var dpi = int.Parse(expected!, CultureInfo.InvariantCulture);
+
+        await using var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup
         {
-            ["expectedDpi"] = dpi,
-            ["session"] = Process.GetCurrentProcess().SessionId,
-            ["screens"] = new JsonArray([.. Forms.Screen.AllScreens.Select(screen => (JsonNode?)screen.Bounds.ToString())]),
-            ["frames"] = frames,
-            ["notes"] = notes,
-        };
-        File.WriteAllText(Path.Combine(output!, $"capture-{dpi}.json"), manifest.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
-        Assert.All(frames, frame => Assert.Equal(dpi, frame!["dpi"]!.GetValue<int>()));
+            Instance = Instance + "-s5",
+            BeforeStart = root =>
+            {
+                File.WriteAllText(root.SettingsJsonPath, """{"safetyMode": "ask", "safetyModeSince": "2026-12-06T12:00:00.0000000+00:00"}""");
+                File.WriteAllText(root.SafetyModeRecordPath, """{"mode": "ask", "since": "2026-12-06T12:00:00.0000000+00:00"}""");
+            },
+        });
+        var desk = new DesktopCapture(output!, dpi);
+
+        WriteApprovalRenderTests.RunSta(() =>
+        {
+            Assert.NotEqual(0, SetThreadDpiAwarenessContext(-4));
+            var tray = new TrayIcon(bridge.Host, Instance + "-s5", () => { }, bridge.Log);
+            try
+            {
+                Show(OverrideReviewRenderTests.WriteReview(), "override-write", arming: true);
+                Show(OverrideReviewRenderTests.WriteReviewWithMany(), "override-batch", arming: true);
+                Show(OverrideReviewRenderTests.UnrestrictedReview(), "override-unrestricted", forSession: true);
+                Show(OverrideReviewRenderTests.ReadReview(), "override-observed-read");
+
+                // A session allowance, as the review's checkbox grants it, listed in the Safety mode submenu with Revoke.
+                Assert.NotNull(bridge.Host.Allowances.Grant("capture-session", "Claude Code", [SafetyRules.ScopeStepEquations, SafetyRules.ProofLiveTargetReferenced],
+                    "c_01JD0000000000000000000000"));
+                desk.Promote(tray);
+                tray.FillAllowances();
+                desk.CaptureMenu(tray, "menu-allowances");
+            }
+            finally
+            {
+                tray.Dispose();
+            }
+
+            void Show(OverrideReview review, string name, bool arming = false, bool forSession = false)
+            {
+                var window = new OverrideReviewWindow(review);
+                window.Show();
+                var handle = new System.Windows.Interop.WindowInteropHelper(window).Handle;
+                Pump(TimeSpan.FromMilliseconds(400));
+                // As it opens: what is in view before any scrolling, the verb not yet armed.
+                if (arming)
+                    desk.Capture(name + "-arming", () => handle, chrome: true);
+                Pump(WriteApprovalWindow.ArmDelay + TimeSpan.FromMilliseconds(300));
+                // Read to the end, the box ticked where asked, and armed.
+                window.ScrollToEnd();
+                if (forSession)
+                    window.SetForSessionForTest(true);
+                Pump(WriteApprovalWindow.ArmDelay + TimeSpan.FromMilliseconds(300));
+                desk.Capture(name, () => handle, chrome: true);
+                window.Close();
+                Pump(TimeSpan.FromMilliseconds(300));
+            }
+        }, TimeSpan.FromSeconds(120));
+
+        desk.WriteManifest("capture-s5", bridge.Log.Lines);
+    }
+
+    // Captures windows from the screen at the desktop's DPI into one folder, and records each frame for the manifest.
+    private sealed class DesktopCapture(string output, int dpi)
+    {
+        public JsonArray Frames { get; } = [];
+
+        public JsonArray Notes { get; } = [];
+
+        // The frames, the screens and the tray's log lines, as capture-<dpi>.json; every frame must be at the expected DPI.
+        public void WriteManifest(string name, IEnumerable<string> log)
+        {
+            foreach (var line in log.Where(line => line.StartsWith("tray.", StringComparison.Ordinal)))
+                Notes.Add(line);
+            var manifest = new JsonObject
+            {
+                ["expectedDpi"] = dpi,
+                ["session"] = Process.GetCurrentProcess().SessionId,
+                ["screens"] = new JsonArray([.. Forms.Screen.AllScreens.Select(screen => (JsonNode?)screen.Bounds.ToString())]),
+                ["frames"] = Frames.DeepClone(),
+                ["notes"] = Notes.DeepClone(),
+            };
+            File.WriteAllText(Path.Combine(output, $"{name}-{dpi}.json"), manifest.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+            Assert.All(Frames, frame => Assert.Equal(dpi, frame!["dpi"]!.GetValue<int>()));
+        }
 
         // A new icon goes under the ^ on Windows 11 and Server 2025. On this dedicated desktop, turn it on for the taskbar the
         // way Settings does (Explorer's record of this executable's icon), so the badge is seen where the user sees it.
-        void Promote(TrayIcon tray)
+        public void Promote(TrayIcon tray)
         {
             if (TrayPresence.Identity(tray.NotifyIcon) is not { } identity || Environment.ProcessPath is not { } exe)
                 return;
@@ -136,19 +225,19 @@ public sealed class SafetyModeDesktopTests
                         {
                             entry.SetValue("IsPromoted", 1, Microsoft.Win32.RegistryValueKind.DWord);
                             Pump(TimeSpan.FromSeconds(2));
-                            notes.Add("the icon was turned on for the taskbar");
+                            Notes.Add("the icon was turned on for the taskbar");
                             return;
                         }
                     }
                 }
                 Pump(TimeSpan.FromMilliseconds(500));
             }
-            notes.Add("Explorer wrote no record of the icon to turn on");
+            Notes.Add("Explorer wrote no record of the icon to turn on");
         }
 
         // The notification as a banner; when the desktop shows no banner (a server image may hold them back), as Windows'
         // notification centre lists it (Windows+N), captured on the whole screen.
-        void CaptureNotice(string name)
+        public void CaptureNotice(string name)
         {
             if (Capture(name, FindToast, chrome: false))
                 return;
@@ -163,7 +252,7 @@ public sealed class SafetyModeDesktopTests
             Pump(TimeSpan.FromSeconds(1));
         }
 
-        void CaptureMenu(TrayIcon tray, string name)
+        public void CaptureMenu(TrayIcon tray, string name)
         {
             var menu = tray.NotifyIcon.ContextMenuStrip!;
             var area = Forms.Screen.PrimaryScreen!.WorkingArea;
@@ -179,18 +268,18 @@ public sealed class SafetyModeDesktopTests
             Pump(TimeSpan.FromMilliseconds(200));
         }
 
-        void CaptureIcon(TrayIcon tray, string name)
+        public void CaptureIcon(TrayIcon tray, string name)
         {
             if (TrayPresence.Identity(tray.NotifyIcon) is not { } identity ||
                 Shell_NotifyIconGetRect(new NotifyIconIdentifier { Size = Marshal.SizeOf<NotifyIconIdentifier>(), Window = identity.Window, Id = identity.Id }, out var rect) != 0)
             {
-                notes.Add($"{name}: the notification area did not report the icon's place");
+                Notes.Add($"{name}: the notification area did not report the icon's place");
                 return;
             }
             var icon = Drawing.Rectangle.FromLTRB(rect.Left, rect.Top, rect.Right, rect.Bottom);
             if (icon.Width <= 0 || icon.Height <= 0)
             {
-                notes.Add($"{name}: the icon is in the hidden-icon overflow");
+                Notes.Add($"{name}: the icon is in the hidden-icon overflow");
                 return;
             }
             // The icon and a margin of the taskbar around it.
@@ -198,7 +287,7 @@ public sealed class SafetyModeDesktopTests
             Save(name, FindWindow("Shell_TrayWnd", null), icon);
         }
 
-        bool Capture(string name, Func<nint> find, bool chrome)
+        public bool Capture(string name, Func<nint> find, bool chrome)
         {
             nint handle = 0;
             var clock = Stopwatch.StartNew();
@@ -206,7 +295,7 @@ public sealed class SafetyModeDesktopTests
                 Pump(TimeSpan.FromMilliseconds(200));
             if (handle == 0)
             {
-                notes.Add($"{name}: no window appeared");
+                Notes.Add($"{name}: no window appeared");
                 return false;
             }
             if (!chrome)
@@ -215,18 +304,25 @@ public sealed class SafetyModeDesktopTests
                 Save(name, handle, Bounds(handle, chrome));
                 return true;
             }
+            // The pointer is parked in a corner, away from the window, so no hover highlight or cursor is in the frame.
+            var screen = Forms.Screen.PrimaryScreen!.Bounds;
+            SetCursorPos(screen.Left, screen.Bottom - 1);
             // A window is captured in front of everything else, and the capture proves it: every probe point of the frame
             // belongs to the window's own top-level window.
             Assert.True(SetWindowPos(handle, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0040));
             try
             {
                 Pump(TimeSpan.FromMilliseconds(500));
-                var bounds = Bounds(handle, chrome);
+                var bounds = OwnPixels(handle, Bounds(handle, chrome));
+                // At a fractional scale DWM's frame bounds start one pixel left of the drawn frame, which shows the backdrop as a
+                // dashed column; the window's own hit-test area covers it, so OwnPixels keeps it. Drop that column there.
+                if (GetDpiForWindow(handle) % 96 != 0)
+                    bounds = Drawing.Rectangle.FromLTRB(bounds.Left + 1, bounds.Top, bounds.Right, bounds.Bottom);
                 var covered = Probes(bounds).Where(point => GetAncestor(WindowFromPoint(point), 2) != handle).ToArray();
                 Assert.True(covered.Length == 0, $"{name}: another window covers the frame at {string.Join(", ", covered.Select(p => $"({p.X},{p.Y})"))}");
                 Save(name, handle, bounds);
-                frames[^1]!["topLevelWindow"] = $"0x{handle:X}";
-                frames[^1]!["inFront"] = true;
+                Frames[^1]!["topLevelWindow"] = $"0x{handle:X}";
+                Frames[^1]!["inFront"] = true;
                 return true;
             }
             finally
@@ -235,14 +331,14 @@ public sealed class SafetyModeDesktopTests
             }
         }
 
-        void Save(string name, nint window, Drawing.Rectangle bounds)
+        public void Save(string name, nint window, Drawing.Rectangle bounds)
         {
             using var bitmap = new Drawing.Bitmap(bounds.Width, bounds.Height, Drawing.Imaging.PixelFormat.Format24bppRgb);
             using (var graphics = Drawing.Graphics.FromImage(bitmap))
                 graphics.CopyFromScreen(bounds.Location, Drawing.Point.Empty, bounds.Size);
             var file = $"{name}-{dpi}.png";
-            bitmap.Save(Path.Combine(output!, file), Drawing.Imaging.ImageFormat.Png);
-            frames.Add(new JsonObject
+            bitmap.Save(Path.Combine(output, file), Drawing.Imaging.ImageFormat.Png);
+            Frames.Add(new JsonObject
             {
                 ["state"] = name,
                 ["file"] = file,
@@ -273,6 +369,20 @@ public sealed class SafetyModeDesktopTests
             return true;
         }, 0);
         return found;
+    }
+
+    // The frame's own pixels: DWM's frame bounds can include a rounding pixel of whatever lies behind at a fractional scale, so each
+    // edge moves in (at most two pixels) until its middle belongs to the window.
+    private static Drawing.Rectangle OwnPixels(nint handle, Drawing.Rectangle bounds)
+    {
+        bool Own(int x, int y) => GetAncestor(WindowFromPoint(new NativePoint(x, y)), 2) == handle;
+        int left = bounds.Left, top = bounds.Top, right = bounds.Right - 1, bottom = bounds.Bottom - 1;
+        int midX = (left + right) / 2, midY = (top + bottom) / 2;
+        for (var i = 0; i < 2 && !Own(left, midY); i++) left++;
+        for (var i = 0; i < 2 && !Own(right, midY); i++) right--;
+        for (var i = 0; i < 2 && !Own(midX, top); i++) top++;
+        for (var i = 0; i < 2 && !Own(midX, bottom); i++) bottom--;
+        return Drawing.Rectangle.FromLTRB(left, top, right + 1, bottom + 1);
     }
 
     // The centre and a point inside each corner of a frame, in physical screen pixels.
@@ -349,6 +459,10 @@ public sealed class SafetyModeDesktopTests
 
     [DllImport("user32.dll")]
     private static extern nint WindowFromPoint(NativePoint point);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetCursorPos(int x, int y);
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]

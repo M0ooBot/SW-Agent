@@ -98,14 +98,16 @@ internal static class SafetyRefusals
             // A decline at the confirmation is the user's decision, not missing proof: no mode overrides it, and the agent must not
             // steer the user to another mode to get past it.
             var declined = IsDecline(result.Error, target);
+            // A review the user's move to a stricter mode withdrew is their decision as well: not overridable by asking for another mode.
+            var withdrawn = !declined && EndsWith(result.Error, target, WithdrawnEnding);
             // A write rule whose relaxed path exists on another route only (the loaded-model export for a hidden part, say): the
             // refusing site marked it, so a mode change would not help here.
             var siteHasNoRelaxedPath = target[NoRelaxedPathField] is JsonValue marker && marker.TryGetValue<bool>(out var marked) && marked;
             target.Remove(NoRelaxedPathField);
-            var overridable = !elsewhere && !declined && !siteHasNoRelaxedPath && SafetyPolicy.Overridable(rule);
+            var overridable = !elsewhere && !declined && !withdrawn && !siteHasNoRelaxedPath && SafetyPolicy.Overridable(rule);
             target["overridable"] = overridable;
             if (!overridable)
-                target["reason"] = declined ? SafetyRefusalReasons.Declined
+                target["reason"] = declined ? SafetyRefusalReasons.Declined : withdrawn ? SafetyRefusalReasons.Withdrawn
                     : elsewhere || siteHasNoRelaxedPath ? SafetyRefusalReasons.NoRelaxedPath : SafetyPolicy.Reason(rule);
             if (elsewhere)
                 target["relaxedVia"] = ObservedReadRequest;
@@ -132,9 +134,14 @@ internal static class SafetyRefusals
         "The user declined this change at the SW-Agent confirmation. The decline stands in every safety mode: do not submit it again, " +
         "and do not suggest changing the safety mode to get past it. Ask the user what they want instead.";
 
-    private static bool IsDecline(ErrorCode? code, JsonObject error) =>
+    /// <summary>The end of the message of a change or read whose review a stricter mode withdrew (SPEC/11 §5.2 item 5).</summary>
+    internal const string WithdrawnEnding = " review was withdrawn: the user switched SW-Agent to a stricter safety mode.";
+
+    private static bool IsDecline(ErrorCode? code, JsonObject error) => EndsWith(code, error, DeclinedEnding);
+
+    private static bool EndsWith(ErrorCode? code, JsonObject error, string ending) =>
         code == ErrorCode.NotConfirmed && error["message"] is JsonValue message && message.TryGetValue<string>(out var text) &&
-        text.EndsWith(DeclinedEnding, StringComparison.Ordinal);
+        text.EndsWith(ending, StringComparison.Ordinal);
 
     /// <summary>
     /// The rule of a capability refusal: the revision policy's rule for <paramref name="policy"/>, or, when the policy allows
@@ -182,8 +189,8 @@ internal static class SafetyRefusals
         "user's safety mode is Auto. Report the ruleId and ask the user whether to switch the mode in the SW-Agent tray.";
 
     internal const string ObservedReadAsk =
-        "An observed read (sw_run_snippet, effects \"read-only\", verification \"observed\") runs this read without verification. Ask mode " +
-        "cannot ask for one in the tray yet: report the ruleId and ask the user whether to switch the safety mode to Auto.";
+        "An observed read (sw_run_snippet, effects \"read-only\", verification \"observed\") runs this read without verification once the " +
+        "user allows it in the SW-Agent tray: submit it, tell the user to answer the tray question, and poll sw_change with the returned id.";
 
     internal const string ObservedReadAuto =
         "Run the read as sw_run_snippet with effects \"read-only\" and verification \"observed\": instead of verifying the read it compares " +
@@ -231,4 +238,4 @@ internal static class SafetyRefusals
             WriteCapabilityStatus.AgentPartCreationNextStep,
         _ => AgentV1Generic,
     };
-}
+}

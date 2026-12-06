@@ -16,12 +16,13 @@ internal static class ObservedReads
     /// <summary>What the bridge decided for one read-only snippet.</summary>
     /// <param name="Verification">What the worker is told: verified (the field is left out), observed, or auto (Auto mode only).</param>
     /// <param name="Refusal">The refusal, when the request cannot run as asked; then nothing is sent.</param>
-    internal sealed record Decision(ReadVerification Verification, ToolResult? Refusal);
+    /// <param name="Asks">Whether the observed read runs only after the user allows it in the tray (Ask mode, SPEC/11 §6.1 item 7).</param>
+    internal sealed record Decision(ReadVerification Verification, ToolResult? Refusal, bool Asks = false);
 
     /// <summary>
     /// The verification a read-only snippet runs with (SPEC/11 §6.1 item 1). Guarded runs verified only and refuses observed with
-    /// <c>mode.observed-read</c>, overridable. Ask treats auto as verified; it would ask about observed, and until that question exists
-    /// (stage S5) it refuses with the same rule and says so. Auto defaults to auto and runs observed when asked.
+    /// <c>mode.observed-read</c>, overridable. Ask treats auto as verified and asks the user before an observed read (§6.1 item 7).
+    /// Auto defaults to auto and runs observed when asked.
     /// </summary>
     /// <param name="requested">The request's <c>verification</c>, or null when it has none.</param>
     /// <param name="mode">The mode the read runs under: Guarded for extensions and service clients (SPEC/11 §5.2 item 6).</param>
@@ -39,12 +40,10 @@ internal static class ObservedReads
                 // Auto falls back to the verified read wherever an observed one cannot run; it never refuses.
                 return new(decision == SafetyDecision.Warn && workerRunsObserved ? ReadVerification.Auto : ReadVerification.Verified, null);
         }
-        if (decision != SafetyDecision.Warn)
+        if (decision is not (SafetyDecision.Warn or SafetyDecision.Ask))
         {
             return new(ReadVerification.Verified, SafetyRefusals.WithRule(ToolResult.Failure(ErrorCode.PreflightFailed,
-                decision == SafetyDecision.Ask
-                    ? "sw_run_snippet: an observed read needs the user's approval in Ask mode, and this SW-Agent version cannot ask for it yet. No read was started."
-                    : "sw_run_snippet: observed reads run only when the user's safety mode allows them. No read was started."),
+                "sw_run_snippet: observed reads run only when the user's safety mode allows them. No read was started."),
                 SafetyRules.ModeObservedRead));
         }
         if (!workerRunsObserved)
@@ -53,7 +52,7 @@ internal static class ObservedReads
                 "sw_run_snippet: the attached worker does not run observed reads. Check sw_status.writeCapabilities. No read was started."),
                 SafetyRules.PlumbingWorkerCapability));
         }
-        return new(ReadVerification.Observed, null);
+        return new(ReadVerification.Observed, null, Asks: decision == SafetyDecision.Ask);
     }
 
     /// <summary>The worker payload for a decision: the request without <c>verification</c>, or with the decided value.</summary>

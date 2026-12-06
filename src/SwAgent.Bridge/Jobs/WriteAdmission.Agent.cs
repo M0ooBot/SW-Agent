@@ -67,8 +67,8 @@ internal sealed partial class WriteAdmission
 
         if (AgentProtectionFailure(slot.Supervisor.Snapshot(), plan.Route) is { } failedProtection)
             throw new AgentCapabilityException(failedProtection);
-        // SPEC/11 §2.3, §5.2: the plan's waivers must be ones the request's waivable set allows (none in Guarded). Ask cannot ask
-        // until the override review exists (S5), so it refuses with every waiver listed; Auto records them and goes on.
+        // SPEC/11 §2.3, §5.2: the plan's waivers must be ones the request's waivable set allows (none in Guarded). Auto records them
+        // and goes on; Ask asks the user in the override review before backup (§8.2).
         if (!plan.HasValidWaivers())
             throw Refused("The worker reported waivers the change's safety mode does not allow.", SafetyRules.PlumbingPlanBinding);
         if (!plan.HasValidRecovery())
@@ -117,18 +117,20 @@ internal sealed partial class WriteAdmission
                 SafetyRefusals.CapabilityRule(running.Revision, StepRevisionQualification.AgentFileRestore)));
         if (request.RecoveryPolicy == "verified-only" && recovery is null)
             throw Refused("The declared scope has no verified backup restore route.", SafetyRules.ContractVerifiedOnly);
-        // Contract and plan checks come first: a request Ask would refuse for its waivers must not hide a contract refusal.
-        if (plan.Waivers is { Length: > 0 } waived && mode != SafetyMode.Auto)
-            throw new AskWaiverException(waived);
-
-        if (plan.Waivers is { Length: > 0 } granted)
+        // Contract and plan checks come first: a request Ask asks about must not hide a contract refusal.
+        if (plan.Waivers is { Length: > 0 } waived)
         {
             // A waiver carried up front with priorChangeId was found by the earlier change's act (SPEC/11 §2.3 item 4).
             var carriedFrom = admitted is null ? null : ChangeHistory.CarriedFrom(admitted);
-            changes.RecordWaivers(running.Id, ChangeStage.Preflight, [.. granted.Select(waiver =>
-                carriedFrom is not null && IsCarried(waiver, request.CarriedWaivers)
-                    ? ChangeWaiver.From(waiver, RuleDiscovery.Act, ChangeWaiver.DecisionAuto, carriedFrom)
-                    : ChangeWaiver.From(waiver, RuleDiscovery.Preflight, ChangeWaiver.DecisionAuto))]);
+            var found = waived.Select(waiver => new ModeWaiver(waiver,
+                carriedFrom is not null && IsCarried(waiver, request.CarriedWaivers) ? carriedFrom : null)).ToArray();
+            // Auto records the waivers now; Ask records them once the user answered the override review (SPEC/11 §8.2, §9 item 1).
+            if (mode == SafetyMode.Auto)
+                changes.RecordWaivers(running.Id, ChangeStage.Preflight, [.. found.Select(item => item.Record(ChangeWaiver.DecisionAuto))]);
+            else if (mode == SafetyMode.Ask)
+                running.AskWaivers = found;
+            else
+                throw Refused("The worker reported waivers for a change admitted in Guarded.", SafetyRules.PlumbingPlanBinding);
         }
         var hash = plan.ComputeHash();
         var nonce = Guid.NewGuid();
@@ -204,7 +206,7 @@ internal sealed partial class WriteAdmission
             ? "This edit may discard prior unsaved work after capturing its live baseline. " : "";
         var configuration = request.ActiveConfiguration is { } name ? $" Active configuration must be {name}." : "";
         var precondition = request.ExpectedState is null ? "" : " The observed document state must still match at execution.";
-        var skipped = plan.Waivers is { Length: > 0 } recorded
+        var skipped = plan.Waivers is { Length: > 0 } recorded && mode == SafetyMode.Auto
             ? " Checks skipped under Auto: " + string.Join(" ", recorded.Select(waiver => SafetyRules.Find(waiver.RuleId)?.Summary ?? waiver.RuleId))
             : "";
         var display = Approval(running, request.Effect, $"{request.Purpose}{configuration}{precondition} {riskSummary}{recoverySummary}{skipped}", action,
@@ -261,15 +263,21 @@ internal sealed partial class WriteAdmission
                 origin.Instance != new ChangeInstance(running.Instance.Pid, running.Instance.Start)))
             throw Refused("Cleanup closes only artifacts of this session's completed changes on the attached SolidWorks process.",
                 SafetyRules.FloorCloseUnowned);
-        // SPEC/11 §2.3, §6.6: the plan's waivers must be ones the request allows; Ask cannot ask yet (S5), so it refuses with each.
+        // SPEC/11 §2.3, §6.6: the plan's waivers must be ones the request allows.
         if (!plan.HasValidWaivers())
             throw Refused("The worker reported cleanup waivers the change's safety mode does not allow.", SafetyRules.PlumbingPlanBinding);
         var mode = changes.Find(running.Id)?.FrozenMode ?? SafetyMode.Guarded;
-        if (plan.Waivers is { Length: > 0 } waived && mode != SafetyMode.Auto)
-            throw new AskWaiverException(waived);
-        if (plan.Waivers is { Length: > 0 } granted)
-            changes.RecordWaivers(running.Id, ChangeStage.Preflight,
-                [.. granted.Select(waiver => ChangeWaiver.From(waiver, RuleDiscovery.Preflight, ChangeWaiver.DecisionAuto))]);
+        if (plan.Waivers is { Length: > 0 } waived)
+        {
+            // Auto records the waivers now; Ask records them once the user answered the override review (SPEC/11 §8.2, §9 item 1).
+            var found = waived.Select(waiver => new ModeWaiver(waiver, null)).ToArray();
+            if (mode == SafetyMode.Auto)
+                changes.RecordWaivers(running.Id, ChangeStage.Preflight, [.. found.Select(item => item.Record(ChangeWaiver.DecisionAuto))]);
+            else if (mode == SafetyMode.Ask)
+                running.AskWaivers = found;
+            else
+                throw Refused("The worker reported cleanup waivers for a change admitted in Guarded.", SafetyRules.PlumbingPlanBinding);
+        }
         // SPEC/11 §3, §6.6 item 2: closing a dirty artifact whose changes SW-Agent cannot attribute asks the user in every mode.
         running.RevertsUnsaved = plan.DiscardRisks.Count != 0;
 
@@ -547,10 +555,13 @@ internal sealed partial class WriteAdmission
             paths.Add(new("Source", files.Source, files.SourceState.Sha256));
             paths.Add(new("Write destination", Path.Combine(folder, leaf), null));
         }
-        var skipped = " Checks skipped under Auto: " + string.Join(" ", plan.Waivers!.Select(waiver => SafetyRules.Find(waiver.RuleId)?.Summary ?? waiver.RuleId));
+        // Ask lists the waivers in the override review around this write review; Auto names them here.
+        var skipped = running.Mode == SafetyMode.Auto
+            ? " Checks skipped under Auto: " + string.Join(" ", plan.Waivers!.Select(waiver => SafetyRules.Find(waiver.RuleId)?.Summary ?? waiver.RuleId))
+            : "";
         var display = Approval(running, request.Effect,
             $"{request.Purpose} Export {targets.Count} parts to new STEP files. Nothing is undone automatically; the result lists each new file to remove by hand.{skipped}", "Export",
-            folder, request.Code, paths, folder, hash);
+            folder, request.Code, paths, folder, hash, targets.Count) with { PartsKind = "" };
         return new(AgentWriteActRequest.Tool, payload, nonce, hash, display);
     }
 
@@ -560,24 +571,11 @@ internal sealed partial class WriteAdmission
     /// <summary>The reason of a change whose act stopped before its first write on a waivable rule (SPEC/11 §2.3 item 4).</summary>
     internal const string WaiverFoundAtAct = "waiver-found-at-act";
 
-    /// <summary>
-    /// The next step of a waivable refusal in Ask until the tray's override review exists (SPEC/11 S5): Ask cannot ask yet, so the
-    /// change is refused, and the result lists every waiver it would need.
-    /// </summary>
-    internal const string AskReviewLater =
-        "The user's safety mode is Ask. Approving these waivers in the SW-Agent tray comes in a later update; until then, report the " +
-        "ruleId and the listed waivers to the user and ask whether they want to switch to Auto, which records the waivers and runs the change.";
-
-    // A preflight that found waivers in Ask, which cannot ask yet: refused with the first waiver's rule (overridable) and every waiver.
-    private sealed class AskWaiverException(SafetyWaiver[] waivers) : ArgumentException(
-        $"This change needs {waivers.Length} safety waiver{(waivers.Length == 1 ? "" : "s")} that the user's mode asks about: " +
-        string.Join(", ", waivers.Select(waiver => waiver.RuleId)) + ". The waivers field lists each one.")
+    /// <summary>A waiver a change's mode decides, with the earlier change it was carried from (SPEC/11 §2.3 item 4), if any.</summary>
+    private sealed record ModeWaiver(SafetyWaiver Waiver, string? CarriedFrom)
     {
-        public SafetyWaiver[] Waivers { get; } = waivers;
-
-        public ToolResult ToResult() =>
-            SafetyRefusals.WithRule(ToolResult.Failure(ErrorCode.PreflightFailed, Message), Waivers[0].RuleId, AskReviewLater)
-                .WithField(SafetyRefusals.WaiversField, SafetyRefusals.ToJson(Waivers));
+        public ChangeWaiver Record(string decision) =>
+            ChangeWaiver.From(Waiver, CarriedFrom is null ? RuleDiscovery.Preflight : RuleDiscovery.Act, decision, CarriedFrom);
     }
 
     /// <summary>How long after it stopped an earlier change's act waivers can be carried with priorChangeId (SPEC/11 §2.3 item 4).</summary>

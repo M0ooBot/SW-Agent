@@ -33,6 +33,9 @@ internal sealed record StatusExtras(int Sessions, bool BridgeElevated, bool Full
 {
     /// <summary>The user's safety mode as the bridge holds it (SPEC/11 §5.1); Guarded, never set, when not given.</summary>
     public StoredSafetyMode SafetyMode { get; init; } = StoredSafetyMode.Default;
+
+    /// <summary>The calling session's allowances (SPEC/11 §8.3), as <c>safetyMode.allowances</c> lists them; none when not given.</summary>
+    public JsonArray? Allowances { get; init; }
 }
 
 /// <summary>
@@ -72,7 +75,7 @@ internal static class StatusTool
             ("connection", snapshot.Answer.Connection is { } connection ? SlotAnswer.ToWire(connection) : null),
             ("pinned", snapshot.Pinned is not null),
             ("notResponding", snapshot.NotResponding),
-            ("safetyMode", SafetyModePolicy.Status(bridge.SafetyMode)),
+            ("safetyMode", SafetyModePolicy.Status(bridge.SafetyMode, bridge.Allowances)),
             ("writeCapabilities", WriteCapabilityStatus.Answer(snapshot, bridge.SafetyMode.Mode)),
         ];
         // SPEC/02 §12.1: the dialog while ModalDialog (holding the running call or recovery) or, SPEC/11 §14, while it holds a

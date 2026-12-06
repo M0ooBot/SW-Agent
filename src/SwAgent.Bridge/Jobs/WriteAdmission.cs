@@ -41,6 +41,9 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
     /// <summary>The user's safety mode, frozen into each change at admission (SPEC/11 §5.2); Guarded unless the bridge sets it.</summary>
     internal ISafetyModeSource SafetyModes { get; init; } = GuardedSafetyModeSource.Instance;
 
+    /// <summary>Ask mode's override review and session allowances (SPEC/11 §8); without it, Ask cannot ask and refuses.</summary>
+    internal OverrideReviewGate? Reviews { get; init; }
+
     // Reads the mode and admits under it; the tray's setting holds a mode change until admissions under way finish.
     private void FreezeMode(Action<SafetyMode> admit)
     {
@@ -1138,11 +1141,14 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                 ChangeRecord admitted = null!;
                 var admittedOk = false;
                 var frozenMode = SafetyMode.Guarded;
+                var admittedTightenings = 0;
                 ToolResult? frozenRefusal = null;
                 FreezeMode(current =>
                 {
                     var safetyMode = SafetyModePolicy.Effective(current, service is not null || agent?.Extension is not null);
                     frozenMode = safetyMode;
+                    // Read under the same admission lock as the mode: a stricter mode set after this withdraws the change's review (§5.2 item 5).
+                    admittedTightenings = Reviews?.Tightenings ?? 0;
                     if (unrestricted is not null &&
                         (frozenRefusal = UnrestrictedModeRefusal(safetyMode, attachedRevision, unrestricted.Targets, unrestricted.OutputFolder)) is not null)
                         return;
@@ -1217,7 +1223,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                     Agent = agent, Cleanup = cleanup, CheckpointRef = (request as CheckpointSubmission)?.DocumentRef,
                     AgentFileRestore = agentFileRestore, Revision = supervisor.Connection?.Revision,
                     AgentTimeoutMinutes = (request as AgentSubmission)?.Arguments.TimeoutMinutes ?? unrestricted?.TimeoutMinutes,
-                    Unrestricted = unrestricted, Mode = frozenMode, DiskRestore = diskRestore };
+                    Unrestricted = unrestricted, Mode = frozenMode, DiskRestore = diskRestore, AdmittedTightenings = admittedTightenings };
                 _running = running;
                 running.Completion = CompleteAsync(running);
                 return (running, null);
@@ -1358,10 +1364,6 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                 return Finish(running, ChangeStage.Preflight, CapabilityDiagnostic(running,
                     ToolResult.Failure(ErrorCode.PreflightFailed, refused.Message), refused.Refusal));
             }
-            catch (AskWaiverException ask)
-            {
-                return Finish(running, ChangeStage.Preflight, ask.ToResult());
-            }
             catch (Exception error) when (error is ArgumentException or JsonException)
             {
                 return Finish(running, ChangeStage.Preflight,
@@ -1376,9 +1378,17 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                         "Check sw_status and submit fresh preflight on a supported attachment.", ruleId: SafetyRules.PlumbingAttachmentChanged));
             var qualification = Disclosure(running, capability);
             var expected = ChangeStage.Preflight;
-            string? consent = running.Unrestricted is not null ? ChangePolicy.ConsentModeSkipped : null;
+            string? consent = running.Unrestricted is not null && running.Mode == SafetyMode.Auto ? ChangePolicy.ConsentModeSkipped : null;
+            // SPEC/11 §8: Ask asks once for the change's waivers, in one window with its write review, unless an allowance covers them.
+            if (running.AskWaivers is { Length: > 0 } asked)
+            {
+                var reviewed = await ReviewOverridesAsync(running, prepared, asked, qualification).ConfigureAwait(false);
+                if (reviewed.Ended is { } ended)
+                    return FinishUnreviewed(running, reviewed.Stage, ended);
+                (expected, consent) = (reviewed.Stage, reviewed.Consent);
+            }
             // SPEC/11 §6.2: Auto binds the plan without showing the dialog, unless the change would discard unsaved work (floor-ask).
-            if (prepared.Display is not null && SkipsApproval(running))
+            else if (prepared.Display is not null && SkipsApproval(running))
             {
                 consent = ChangePolicy.ConsentModeSkipped;
                 log.Event("write.approvalSkipped", $"{running.Id}: Auto mode skipped the tray confirmation.");
@@ -1398,27 +1408,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                     changes.Advance(running.Id, expected, ChangeStage.Confirming, prepared.Payload, qualification: qualification);
                     expected = ChangeStage.Confirming;
                 }
-                if (qualification is not null)
-                {
-                    var title = running.AgentPlan?.Route == AgentWritePlan.Export ||
-                        running.Export is { NativeEdit: null, NeutralSource: null } ? "export route" : "route";
-                    // Evidence counts per major version, so the notice names the verified release years.
-                    var verified = string.Join(" and ", qualification.VerifiedOn.Select(StepRevisionQualification.Year).OfType<int>()
-                        .Distinct().Select(year => year.ToString(CultureInfo.InvariantCulture)));
-                    var release = qualification.Release ?? qualification.Revision;
-                    display = display with
-                    {
-                        QualificationNotice = $"This {title} has been verified on SolidWorks {verified}. You are on {release}.",
-                    };
-                }
-#if DEBUG
-                display = display with
-                {
-                    TestBinding = (prepared.Nonce, running.Instance),
-                    TestCreatedDocument = running.CreatedPart is { Kind: { } type, PriorChangeId: { } prior } createdScope
-                        ? new(type, prior, createdScope.PriorLease?.ToString("D") ?? createdScope.PriorManifestHash!) : display.TestCreatedDocument,
-                };
-#endif
+                display = ForReview(running, prepared, display, qualification);
                 if (await RequestApprovalAsync(running, display).ConfigureAwait(false) is { } dismissed)
                     return Finish(running, expected, dismissed);
             }
@@ -2227,17 +2217,26 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
             code, [.. paths], outputFolder, Path.Combine(backupsDirectory, running.Id), planHash, partCount);
     }
 
-    private async Task<ToolResult?> RequestApprovalAsync(RunningWrite running, WriteApproval review)
+    // What a confirmation's result calls the change.
+    private static string OperationName(RunningWrite running) =>
+        running.Unrestricted is not null ? "unrestricted snippet" :
+        running.Agent is not null ? "agent-directed write" :
+        running.Cleanup is not null ? "artifact cleanup" :
+        running.Capture is not null ? "native study capture" :
+        running.FirstSave is not null ? "first-save operation" :
+        running.CreatedPart is not null ? "untitled part restore" :
+        running.LoadedAssembly is not null ? "loaded assembly restore" :
+        running.LivePart is null ? "STEP change" : "live part restore";
+
+    // The tray confirmation. withdrawal, for a change a session allowance covers (SPEC/11 §8.3), closes it when the user moves to a
+    // stricter mode, and withdrawn is then its result.
+    private async Task<ToolResult?> RequestApprovalAsync(RunningWrite running, WriteApproval review,
+        OverrideReviewGate.Withdrawal? withdrawal = null, Func<ToolResult>? withdrawn = null)
     {
-        var operation = running.Agent is not null ? "agent-directed write" :
-            running.Cleanup is not null ? "artifact cleanup" :
-            running.Capture is not null ? "native study capture" :
-            running.FirstSave is not null ? "first-save operation" :
-            running.CreatedPart is not null ? "untitled part restore" :
-            running.LoadedAssembly is not null ? "loaded assembly restore" :
-            running.LivePart is null ? "STEP change" : "live part restore";
+        var operation = OperationName(running);
         using var expires = new CancellationTokenSource(approvalTimeout ?? TimeSpan.FromMinutes(10), time);
-        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(expires.Token, running.Cancellation.Token);
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(expires.Token, running.Cancellation.Token,
+            withdrawal?.Token ?? CancellationToken.None);
         try
         {
             var accepted = await presenter!.PresentAsync(review, cancellation.Token).ConfigureAwait(false);
@@ -2246,7 +2245,8 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
-            return running.Cancellation.IsCancellationRequested ? Cancelled() : Unconfirmed(ExpiredEnding);
+            return running.Cancellation.IsCancellationRequested ? Cancelled()
+                : withdrawal?.IsWithdrawn == true && withdrawn is not null ? withdrawn() : Unconfirmed(ExpiredEnding);
         }
         catch (InvalidOperationException error)
         {
@@ -3287,6 +3287,10 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
         public SafetyMode Mode { get; init; }
         /// <summary>Whether the bound plan reverts unsaved work in an open document, which every mode asks about (SPEC/11 §3, §6.2 item 4).</summary>
         public bool RevertsUnsaved { get; set; }
+        /// <summary>The waivers Ask asks about in the override review before backup (SPEC/11 §8.2); null in Guarded and Auto.</summary>
+        public ModeWaiver[]? AskWaivers { get; set; }
+        /// <summary>The override gate's count of stricter mode changes when the change was admitted (SPEC/11 §5.2 item 5).</summary>
+        public int AdmittedTightenings { get; init; }
         public string? Revision { get; init; }
         public int? AgentTimeoutMinutes { get; init; }
         public CancellationTokenSource Cancellation { get; } = new();

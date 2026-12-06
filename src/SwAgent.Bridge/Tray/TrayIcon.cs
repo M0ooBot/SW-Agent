@@ -104,6 +104,7 @@ internal sealed partial class TrayIcon : IDisposable
         _safetyMode = new ToolStripMenuItem("Safety mode");
         foreach (var mode in SafetyModeText.All)
             _safetyMode.DropDownItems.Add(new ToolStripMenuItem(SafetyModeItemText(mode), null, (_, _) => ChooseSafetyMode(mode)) { Tag = mode });
+        _safetyMode.DropDownOpening += (_, _) => FillAllowances();
         _knowledgeStatus = new ToolStripMenuItem("Knowledge…") { Enabled = false };
         _knowledgeReview = new ToolStripMenuItem("Review knowledge update…", null, (_, _) => _host.Knowledge.RequestReview()) { Visible = false };
         _knowledgeCheck = new ToolStripMenuItem("Check for knowledge updates", null, (_, _) => CheckKnowledge());
@@ -352,6 +353,37 @@ internal sealed partial class TrayIcon : IDisposable
         RefreshSafetyMode();
         return true;
     }
+
+    // SPEC/11 §8.3: after the modes, the session allowances in force, each a Revoke item.
+    internal void FillAllowances()
+    {
+        var items = _safetyMode.DropDownItems;
+        while (items.Count > SafetyModeText.All.Count)
+        {
+            var old = items[^1];
+            items.Remove(old);
+            old.Dispose();
+        }
+        var allowances = _host.Allowances.Current();
+        if (allowances.Count == 0)
+            return;
+        items.Add(new ToolStripSeparator());
+        items.Add(new ToolStripMenuItem("Session allowances (click to revoke)") { Enabled = false });
+        foreach (var allowance in allowances)
+        {
+            var id = allowance.Id;
+            items.Add(new ToolStripMenuItem(AllowanceItemText(allowance), null, (_, _) => _host.Allowances.Revoke(id))
+            {
+                ToolTipText = $"Allowed for {allowance.Client} by the review of {allowance.GrantedFor}: " + string.Join(", ", allowance.RuleIds),
+            });
+        }
+    }
+
+    /// <summary>A session allowance's Revoke item: the agent, the rules and when it ends on its own.</summary>
+    /// <param name="allowance">The allowance.</param>
+    /// <returns>The item's text.</returns>
+    internal static string AllowanceItemText(SessionAllowance allowance) =>
+        Fit($"Revoke · {allowance.Client} ({Mcp.AgentSession.SessionRef(allowance.SessionId)}) · {string.Join(", ", allowance.RuleIds)} · until {allowance.ExpiresAt.ToLocalTime().ToString("t", CultureInfo.CurrentCulture)}", 140);
 
     // The start-up notice: clicking its body does nothing but dismiss it; only its button changes the mode.
     private void AnnounceSafetyMode(SafetyMode mode, bool changedOutsideTray) => _notifications.ShowActions(

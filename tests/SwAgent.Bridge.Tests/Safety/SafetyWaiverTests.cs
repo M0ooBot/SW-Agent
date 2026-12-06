@@ -1,4 +1,6 @@
 using SwAgent.Bridge.Jobs;
+using SwAgent.Bridge.Safety;
+using SwAgent.Bridge.Tests.Support;
 using SwAgent.Bridge.Tools;
 using SwAgent.Core.Safety;
 using Xunit;
@@ -9,7 +11,7 @@ namespace SwAgent.Bridge.Tests.Safety;
 /// <summary>
 /// SPEC/11 §2.3 and §5.2 item 2, through the real bridge with a fake worker: the frozen mode decides the waivable set the worker
 /// gets; Guarded refuses a relaxable rule as before, with <c>overridable: true</c>; Auto records the worker's waiver on the change
-/// and runs it; Ask, until its override review exists (S5), refuses with every waiver listed. An act-time rule is recorded in Auto
+/// and runs it; Ask asks the user in the override review (S5, <see cref="AskModeTests"/>). An act-time rule is recorded in Auto
 /// and stops the act before its first write in Ask, and a resubmission with <c>priorChangeId</c> carries it up front.
 /// </summary>
 public sealed class SafetyWaiverTests
@@ -56,26 +58,6 @@ public sealed class SafetyWaiverTests
     }
 
     [Fact]
-    public async Task Ask_refuses_a_waiver_candidate_until_the_override_review_exists()
-    {
-        await using var bridge = await Ready(AgentSetup("waive:" + Rule, SafetyMode.Ask));
-        await using var client = await bridge.ConnectAsync();
-        var result = await Final(client, await client.CallAsync("sw_run_snippet", AgentEdit("ask-waiver")));
-
-        Assert.Equal("preflight_failed", Code(result));
-        Assert.False(result["actDispatched"]!.GetValue<bool>());
-        var error = result["error"]!;
-        Assert.Equal(Rule, error["ruleId"]!.GetValue<string>());
-        Assert.True(error["overridable"]!.GetValue<bool>());
-        Assert.Equal(WriteAdmission.AskReviewLater, error["nextStep"]!.GetValue<string>());
-        var candidate = Assert.Single(result[SafetyRefusals.WaiversField]!.AsArray())!;
-        Assert.Equal((Rule, "scope"), (candidate["ruleId"]!.GetValue<string>(), candidate["ruleClass"]!.GetValue<string>()));
-        Assert.Equal(SafetyRules.Find(Rule)!.Summary, candidate["summary"]!.GetValue<string>());
-        // Nothing was waived: the change records no waiver.
-        Assert.Empty(Assert.Single(bridge.Host.Changes.Recent(10)).Policy!.Waivers);
-    }
-
-    [Fact]
     public async Task A_refusal_without_a_relaxed_path_at_its_site_is_not_overridable()
     {
         await using var bridge = await Ready(AgentSetup("refuse-fixed:" + SafetyRules.ProofLiveTargetReferenced, SafetyMode.Auto));
@@ -107,7 +89,8 @@ public sealed class SafetyWaiverTests
     [Fact]
     public async Task Ask_stops_an_act_time_rule_before_the_first_write_and_the_resubmission_carries_it_up_front()
     {
-        await using var bridge = await Ready(AgentSetup("ok", SafetyMode.Ask));
+        var reviews = new FakeReviews { Answer = OverrideAnswer.Declined };
+        await using var bridge = await Ready(AgentSetup("ok", SafetyMode.Ask) with { WriteApprovalPresenter = reviews });
         await using var client = await bridge.ConnectAsync();
         var stopped = await Final(client, await client.CallAsync("sw_run_snippet", AgentEditMeetingAtAct("ask-act", ActRule)));
 
@@ -125,12 +108,14 @@ public sealed class SafetyWaiverTests
         Assert.DoesNotContain(record.Stages, step => step.Stage == ChangeStage.Acting);
         Assert.Empty(record.Policy!.Waivers);
 
-        // The resubmission's preflight carries the waiver into the plan, so Ask reviews it up front (and, until S5, refuses).
+        // The stop asked nothing; the resubmission's preflight carries the waiver into the plan, so Ask reviews it up front.
         var resubmitted = await Final(client, await client.CallAsync("sw_run_snippet", AgentEditMeetingAtAct("ask-act-2", ActRule, stoppedId)));
-        Assert.Equal("preflight_failed", Code(resubmitted));
-        Assert.Equal(WriteAdmission.AskReviewLater, resubmitted["error"]!["nextStep"]!.GetValue<string>());
+        Assert.Equal("not_confirmed", Code(resubmitted));
+        Assert.True(resubmitted["declined"]!.GetValue<bool>());
         Assert.Equal(ActRule, Assert.Single(resubmitted[SafetyRefusals.WaiversField]!.AsArray())!["ruleId"]!.GetValue<string>());
         Assert.False(resubmitted["actDispatched"]!.GetValue<bool>());
+        var review = Assert.Single(reviews.Reviews);
+        Assert.Equal((ActRule, stoppedId), (Assert.Single(review.Waivers).RuleId, review.Waivers[0].CarriedFrom));
     }
 
     [Fact]

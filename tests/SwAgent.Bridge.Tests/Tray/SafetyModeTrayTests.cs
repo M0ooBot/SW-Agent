@@ -41,12 +41,13 @@ public sealed class SafetyModeTrayTests
     public void Each_menu_item_names_its_mode_with_a_one_line_description()
     {
         Assert.Equal("Guarded · Every safety rule applies, as before.", TrayIcon.SafetyModeItemText(SafetyMode.Guarded));
-        // Stages S2 and S3: Ask relaxes nothing yet, and Auto says exactly what it skips.
-        Assert.Equal("Ask · Recorded on each change; asking before a check is skipped comes in a later update.", TrayIcon.SafetyModeItemText(SafetyMode.Ask));
+        // Stage S5: Ask asks in the override review; Auto says exactly what it skips.
+        Assert.Equal("Ask · Asks you in the tray before a check is skipped.", TrayIcon.SafetyModeItemText(SafetyMode.Ask));
         Assert.Equal("Auto · Skips confirmations and uncertainty-only checks, allows unrestricted snippets; records each one.", TrayIcon.SafetyModeItemText(SafetyMode.Auto));
         Assert.Equal("Agent changes run without tray confirmations, agents can run unrestricted snippets, and agents can skip checks that only guard against uncertainty, such as STEP export scope, editing a part an open assembly uses, or a read SW-Agent cannot verify. Each one is recorded.",
             SwAgent.Bridge.Safety.SafetyModePolicy.NoticeBody(SafetyMode.Auto));
-        Assert.Equal("Changes are recorded under Ask; this version does not ask about any checks yet.", SwAgent.Bridge.Safety.SafetyModePolicy.NoticeBody(SafetyMode.Ask));
+        Assert.Equal("SW-Agent asks you here before an agent skips a safety check or runs an unrestricted snippet, and records each answer.",
+            SwAgent.Bridge.Safety.SafetyModePolicy.NoticeBody(SafetyMode.Ask));
     }
 
     [Theory]
@@ -254,4 +255,4 @@ public sealed class SafetyModeTrayTests
             png.Save(stream);
         }
     }
-}
+}
