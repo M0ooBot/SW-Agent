@@ -32,10 +32,10 @@
       "file": "menu-ask-96.png",
       "dpi": 96,
       "screenBounds": [
-        167,
-        455,
-        857,
-        264
+        106,
+        449,
+        918,
+        270
       ]
     },
     {
@@ -44,10 +44,12 @@
       "dpi": 96,
       "screenBounds": [
         219,
-        95,
+        99,
         586,
-        524
-      ]
+        516
+      ],
+      "topLevelWindow": "0x10208",
+      "inFront": true
     },
     {
       "state": "auto-window",
@@ -55,10 +57,12 @@
       "dpi": 96,
       "screenBounds": [
         219,
-        95,
+        99,
         586,
-        524
-      ]
+        516
+      ],
+      "topLevelWindow": "0x10208",
+      "inFront": true
     },
     {
       "state": "badge-auto",
@@ -76,10 +80,10 @@
       "file": "menu-auto-96.png",
       "dpi": 96,
       "screenBounds": [
-        167,
-        455,
-        857,
-        264
+        106,
+        449,
+        918,
+        270
       ]
     },
     {
@@ -99,10 +103,12 @@
       "dpi": 96,
       "screenBounds": [
         214,
-        30,
+        75,
         596,
-        653
-      ]
+        563
+      ],
+      "topLevelWindow": "0x50186",
+      "inFront": true
     },
     {
       "state": "notice-not-saved-centre",
@@ -122,9 +128,9 @@
     "notice-auto: no window appeared",
     "notice-not-saved: no window appeared",
     "tray.shown \u0022SW-Agent (s11b-capture)\u0022 in the notification area, under the taskbar\u0027s ^ (hidden icons) unless turned on in Settings \u003E Personalization \u003E Taskbar \u003E Other system tray icons",
-    "tray.toast f3b7c1f4316743689e5b122500e4e9f2 SW-Agent is in Ask mode \u00B7 SW-Agent asks you here before an agent skips a safety check.",
+    "tray.toast 471fbfc5ad724dfd9b614b69ee9a8df4 SW-Agent is in Ask mode \u00B7 Changes are recorded under Ask; this version does not ask about any checks yet.",
     "tray.shown \u0022SW-Agent (s11b-capture)\u0022 in the notification area, under the taskbar\u0027s ^ (hidden icons) unless turned on in Settings \u003E Personalization \u003E Taskbar \u003E Other system tray icons",
-    "tray.toast 27f223081c7a44329367f621c98e6a64 SW-Agent is in Auto mode \u00B7 Agents can skip checks that only guard against uncertainty. Every skipped check is recorded.",
-    "tray.toast 52aa6238b86d46cd901256bebd522e97 SW-Agent warning \u00B7 The safety mode is still Auto. settings.json cannot be read, so SW-Agent does not write over it. Repair or remove the file (tray menu, Open data folder)."
+    "tray.toast 7fdd96dba0a4433ebdc9f21283fe75d5 SW-Agent is in Auto mode \u00B7 Changes are recorded under Auto; this version does not skip any checks yet.",
+    "tray.toast 61dbc5bda73d4e909b3cf3d86d14091d SW-Agent warning \u00B7 The safety mode is still Auto: SW-Agent cannot read settings.json, so it did not save the change. Repair or remove the file (Open data folder)."
   ]
 }

@@ -32,10 +32,10 @@
       "file": "menu-ask-144.png",
       "dpi": 144,
       "screenBounds": [
-        658,
-        633,
-        1262,
-        374
+        564,
+        627,
+        1356,
+        380
       ]
     },
     {
@@ -44,10 +44,12 @@
       "dpi": 144,
       "screenBounds": [
         519,
-        107,
+        113,
         882,
-        786
-      ]
+        774
+      ],
+      "topLevelWindow": "0x20276",
+      "inFront": true
     },
     {
       "state": "auto-window",
@@ -55,10 +57,12 @@
       "dpi": 144,
       "screenBounds": [
         519,
-        107,
+        113,
         882,
-        786
-      ]
+        774
+      ],
+      "topLevelWindow": "0x20276",
+      "inFront": true
     },
     {
       "state": "badge-auto",
@@ -76,10 +80,10 @@
       "file": "menu-auto-144.png",
       "dpi": 144,
       "screenBounds": [
-        658,
-        633,
-        1262,
-        374
+        564,
+        627,
+        1356,
+        380
       ]
     },
     {
@@ -99,10 +103,12 @@
       "dpi": 144,
       "screenBounds": [
         512,
-        9,
+        77,
         897,
-        981
-      ]
+        846
+      ],
+      "topLevelWindow": "0xE0012",
+      "inFront": true
     },
     {
       "state": "notice-not-saved-centre",
@@ -122,9 +128,9 @@
     "notice-auto: no window appeared",
     "notice-not-saved: no window appeared",
     "tray.shown \u0022SW-Agent (s11b-capture)\u0022 on the taskbar",
-    "tray.toast 539787c56ecb4c088986b24c85f588bf SW-Agent is in Ask mode \u00B7 SW-Agent asks you here before an agent skips a safety check.",
+    "tray.toast 3891f28bee6b47ed9066a58d99929d32 SW-Agent is in Ask mode \u00B7 Changes are recorded under Ask; this version does not ask about any checks yet.",
     "tray.shown \u0022SW-Agent (s11b-capture)\u0022 in the notification area, under the taskbar\u0027s ^ (hidden icons) unless turned on in Settings \u003E Personalization \u003E Taskbar \u003E Other system tray icons",
-    "tray.toast 56316c1925fd47b983a937ea98dc2e84 SW-Agent is in Auto mode \u00B7 Agents can skip checks that only guard against uncertainty. Every skipped check is recorded.",
-    "tray.toast eba601d0c6944997a80cb415efb446e1 SW-Agent warning \u00B7 The safety mode is still Auto. settings.json cannot be read, so SW-Agent does not write over it. Repair or remove the file (tray menu, Open data folder)."
+    "tray.toast c7352cd72d0149aca07d57f5cd6f74bf SW-Agent is in Auto mode \u00B7 Changes are recorded under Auto; this version does not skip any checks yet.",
+    "tray.toast 33a83c3101dc440794d2dbc429faa9e8 SW-Agent warning \u00B7 The safety mode is still Auto: SW-Agent cannot read settings.json, so it did not save the change. Repair or remove the file (Open data folder)."
   ]
 }
