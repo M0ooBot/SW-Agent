@@ -36,9 +36,9 @@ internal static class SolidWorksEvents
     /// <summary>The document event interface of a part, assembly or drawing, or null for anything else.</summary>
     internal static Type? DocumentInterface(object model) => model switch
     {
-        DPartDocEvents_Event => typeof(DPartDocEvents),
-        DAssemblyDocEvents_Event => typeof(DAssemblyDocEvents),
-        DDrawingDocEvents_Event => typeof(DDrawingDocEvents),
+        PartDoc => typeof(DPartDocEvents),
+        AssemblyDoc => typeof(DAssemblyDocEvents),
+        DrawingDoc => typeof(DDrawingDocEvents),
         _ => null,
     };
 
@@ -310,8 +310,8 @@ public sealed class SolidWorksEventSink : IEventDispatch, ICustomQueryInterface
 
     internal SolidWorksEventSink(Guid eventInterface) => _interface = eventInterface;
 
-    /// <summary>The handlers currently subscribed, over all DISPIDs.</summary>
-    internal int Count { get { lock (_gate) return _handlers.Values.Sum(list => list.Length); } }
+    /// <summary>The DISPIDs with at least one handler.</summary>
+    internal int[] DispIds { get { lock (_gate) return [.. _handlers.Keys.Order()]; } }
 
     internal void Add(SolidWorksEventBinding[] bindings)
     {
