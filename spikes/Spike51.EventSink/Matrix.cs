@@ -27,6 +27,26 @@ public static class Matrix
         p.Log.Event("simple.built", new { dir, top });
     }
 
+    /// <summary>A drawing of a saved box part, saved beside it, for the drawing cells.</summary>
+    public static async Task BuildDrawing(Probe p)
+    {
+        string dir = Path.Combine(p.Folder, "drawing");
+        string part = Path.Combine(dir, "drawn.SLDPRT"), drawing = Path.Combine(dir, "drawing.SLDDRW");
+        await p.Run("drawing.build", app =>
+        {
+            p.BoxPart(app, part, 30, 20, 10);
+            string template = Path.Combine(@"C:\ProgramData\SOLIDWORKS", $"SOLIDWORKS {(int)p.Session.Version}", "templates", "Drawing.DRWDOT");
+            var doc = app.NewDocument(template, (int)swDwgPaperSizes_e.swDwgPaperA4size, 0.297, 0.21) as ModelDoc2
+                      ?? throw new InvalidOperationException("NewDocument made no drawing.");
+            OwnDocuments.ClaimUntitled(app.GetProcessID(), doc.GetTitle());
+            var view = ((DrawingDoc)doc).CreateDrawViewFromModelView3(part, "*Front", 0.1, 0.1, 0);
+            Probe.Require(view is not null, "create a drawing view");
+            Probe.SaveAs(doc, drawing);
+            Probe.CloseAllOwn(app, p.Log);
+        });
+        p.Log.Event("drawing.built", new { dir, drawing });
+    }
+
     public static async Task Run(Probe p, string variant, string target, string reuse, int settleSeconds, int preDelayMs)
     {
         string[] order;
@@ -50,6 +70,13 @@ public static class Matrix
             });
             order = ["simple.SLDASM"];
             direct = top;
+        }
+        else if (target == "drawing")
+        {
+            string path = Path.Combine(reuse, "drawing.SLDDRW");
+            await p.Run("drawing.open", app => { Probe.Open(app, path); });
+            order = ["drawing.SLDDRW"];
+            direct = path;
         }
         else if (target is "simple" or "simple-built")
         {
@@ -124,7 +151,7 @@ public static class Matrix
         int set = properties.Set2("Spike51", "two");
         int deleted = properties.Delete2("Spike51");
         doc.ClearSelection2(true);
-        bool selected = Probe.Plane(doc, 0).Select2(false, 0);
+        bool selected = doc is not IDrawingDoc && Probe.Plane(doc, 0).Select2(false, 0);
         doc.ClearSelection2(true);
         return new { added, set, deleted, selected };
     }

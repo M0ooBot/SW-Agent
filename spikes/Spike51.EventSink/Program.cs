@@ -18,7 +18,7 @@ using SwAgent.Spikes.Spike51;
 //       subscribe the next assemblies (fixture26), then unsubscribe everything.
 if (args.Length < 2 || args.Contains("--help", StringComparer.Ordinal))
 {
-    Console.WriteLine("Spike51.EventSink <2024|2026> <build-simple | build-26 | matrix> [--variant V] [--target simple|fixture26] [--reuse dir] [--settle-seconds N] [--pre-delay-ms N]");
+    Console.WriteLine("Spike51.EventSink <2024|2026> <build-simple | build-26 | build-drawing | matrix> [--variant V] [--target simple|fixture26|drawing] [--reuse dir] [--settle-seconds N] [--pre-delay-ms N]");
     return 2;
 }
 var version = SwInstalls.Parse(args[0]);
@@ -38,8 +38,8 @@ for (int i = 2; i + 1 < args.Length; i += 2)
         default: throw new ArgumentException($"Unknown option {args[i]}.");
     }
 }
-if (command is not ("build-simple" or "build-26" or "matrix")) throw new ArgumentException($"Unknown command {command}.");
-if (command == "matrix" && ((reuse is null && target is not ("simple-built" or "simple-s0")) || !Variants.All.Contains(variant) || target is not ("simple" or "simple-built" or "simple-s0" or "fixture26")))
+if (command is not ("build-simple" or "build-26" or "build-drawing" or "matrix")) throw new ArgumentException($"Unknown command {command}.");
+if (command == "matrix" && ((reuse is null && target is not ("simple-built" or "simple-s0")) || !Variants.All.Contains(variant) || target is not ("simple" or "simple-built" or "simple-s0" or "fixture26" or "drawing")))
     throw new ArgumentException("matrix needs --reuse, a known --variant and --target simple|fixture26.");
 
 string runId = SpikePaths.NewRunId($"spike51-{command}-{(command == "matrix" ? variant.Replace('+', '_') + "-" + target + "-" : "")}{(int)version}");
@@ -71,6 +71,7 @@ try
     {
         case "build-simple": await Matrix.BuildSimple(probe); break;
         case "build-26": await Fixture26.Run(probe, holdMinutes: 0); break;
+        case "build-drawing": await Matrix.BuildDrawing(probe); break;
         case "matrix": await Matrix.Run(probe, variant, target, reuse ?? "", settle, preDelayMs); break;
     }
     log.Event("run.done");
