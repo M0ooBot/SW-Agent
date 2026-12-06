@@ -6,7 +6,6 @@ using SwAgent.Bridge.Timing;
 using SwAgent.Core;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Safety;
-using SwAgent.Tests.Shared;
 using Xunit;
 
 namespace SwAgent.Bridge.Tests.Pipes;
@@ -29,7 +28,7 @@ public sealed class SafetyCountTests
         var time = new FakeTimeProvider(Start);
         var observations = new BridgeObservations(time, new TimingLog(data, new MemoryLog()));
         observations.SeedSafety();
-        Assert.Equal(MonitorSafety.Empty(Today(time)), Normalised(observations.State.Safety!));
+        Assert.Equal(Normalised(MonitorSafety.Empty(Today(time))), Normalised(observations.State.Safety!));
 
         observations.RecordFinishedChange(Change("c_one", "ok", acted: true, Equations, Hidden));
         observations.RecordFinishedChange(Change("c_one", "ok", acted: true, Equations, Hidden));
