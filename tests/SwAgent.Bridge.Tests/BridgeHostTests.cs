@@ -162,8 +162,12 @@ public sealed class BridgeHostTests
 
         var (cancel, cancelError) = await owner.CallAsync("sw_cancel", new { id });
         Assert.False(cancelError, cancel.ToJsonString());
+        // A long poll also answers when the job changes stage (the cancellation reaching the worker), so it can still say pending:
+        // poll until the job ends. On a loaded machine the stop takes longer than one 10 s poll, too.
         var (final, finalError) = await owner.CallAsync("sw_change", new { id, waitSeconds = 10 });
-        Assert.True(finalError);
+        for (var poll = 0; poll < 6 && !finalError && final["pending"] is not null; poll++)
+            (final, finalError) = await owner.CallAsync("sw_change", new { id, waitSeconds = 10 });
+        Assert.True(finalError, final.ToJsonString());
         Assert.Equal("cancelled", final["error"]!["code"]!.GetValue<string>());
 
         var (unknown, _) = await owner.CallAsync("sw_change", new { id = "j_01JD0000000000000000000000" });
