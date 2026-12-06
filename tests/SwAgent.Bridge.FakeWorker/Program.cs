@@ -380,6 +380,8 @@ internal static class Program
                     capabilities.Add(AgentWriteRequest.Capability);
                     if (_agentWriteMode != "without-document-tools")
                         capabilities.Add(AgentDocumentTools.Capability);
+                    if (_agentWriteMode is "disk-backup-edit" or "disk-backup-edit-checkpoint")
+                        capabilities.Add(AgentDiskRestoreRequest.Capability);
                     if (_agentWriteMode is "observed-write" or "observed-drift")
                         capabilities.Add(AgentWriteRequest.StatePreconditionCapability);
                     if (_agentWriteMode is "in-memory-edit-features" or "live-assembly-features" or "lost-batch-intent")
@@ -918,6 +920,21 @@ internal static class Program
                 if (agent.ExpectedState is not null)
                     agentPlan.Evidence["observation"] = FakeObservation(FakeStateToken);
                 var priorHash = new string('c', 64);
+                // SPEC/11 §6.5: a live edit of a saved part whose checkpoint precondition was waived keeps only its disk backup.
+                if (_agentWriteMode is "disk-backup-edit" or "disk-backup-edit-checkpoint" or "weaker-without-waiver")
+                {
+                    var editedPath = agent.Targets.Single();
+                    agentDocument["path"] = editedPath;
+                    SafetyWaiver[]? backupWaivers = _agentWriteMode == "weaker-without-waiver" || agent.Waivable is null ? null :
+                        [new(SafetyRules.BackupCheckpointPreconditions, [editedPath], "The native checkpoint requires a visible part with one configuration.")];
+                    agentPlan = agentPlan with
+                    {
+                        Source = editedPath,
+                        Evidence = new JsonObject { ["disk"] = JsonSerializer.SerializeToNode(new WriteFileState(new(1, 2, 3), 4, FakeDiskSha256), JsonSerializerOptions.Web) },
+                        Waivers = backupWaivers,
+                        RecoveryLevel = RecoveryLevels.DiskBackup,
+                    };
+                }
                 if (_agentWriteMode is "live-save" or "live-save-wrong")
                 {
                     var liveSavePath = agent.Targets.Single();
@@ -1036,6 +1053,33 @@ internal static class Program
                         route = agentAct.Plan.Route, recoveryGuarantee = agentAct.Plan.RecoveryGuarantee });
                 }
                 return WithActWaivers(FakeAgentLiveReceipt(run, agentAct), actWaivers);
+            case AgentDiskRestoreRequest.Tool:
+            {
+                var restore = AgentDiskRestoreRequest.Parse(run.Payload);
+                return Value(run, new { diskRestorePlan = new AgentDiskRestorePlan(restore, new WriteFileState(new(1, 2, 3), 7, new string('e', 64)),
+                    new WriteFileIdentity(1, 2, 9)).ToJson() });
+            }
+            case AgentDiskRestoreActRequest.Tool:
+            {
+                var restoreAct = AgentDiskRestoreActRequest.Parse(run.Payload);
+                var restoreBoundary = new WriteBoundaryIdentity(run.JobId, restoreAct.ChangeId, restoreAct.OwnerSessionId,
+                    restoreAct.Plan.Request.Instance, Guid.ParseExact(restoreAct.Nonce, "N"), restoreAct.PlanHash);
+                var restoreTransition = new WriteBoundaryRequest(restoreBoundary, _workerGeneration!, Guid.NewGuid(),
+                    WriteBoundaryStage.Backup, WriteBoundaryStage.Acting);
+                if (!SendBoundary(restoreTransition, cancel).Committed ||
+                    !SendBoundary(restoreTransition with { Nonce = Guid.NewGuid(), Expected = WriteBoundaryStage.Acting, Next = WriteBoundaryStage.Verifying },
+                        cancel).Committed)
+                    return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed, "Restore boundary refused."), JobTiming.Zero);
+                var restoreRoot = Directory.CreateDirectory(Path.Combine(_agentBackups!, restoreAct.ChangeId)).FullName;
+                var replaced = Path.Combine(restoreRoot, "replaced-" + Path.GetFileName(restoreAct.Plan.Request.Target));
+                File.WriteAllText(replaced, "edited");
+                return Value(run, new
+                {
+                    stage = "verified", changeId = restoreAct.ChangeId, planHash = restoreAct.PlanHash, route = AgentDiskRestoreRequest.Route,
+                    restored = restoreAct.Plan.Request.Target, sha256 = restoreAct.Plan.Request.BackupSha256, replacedArchive = replaced,
+                    backupDir = restoreRoot,
+                });
+            }
             case AgentDocumentTools.Describe or AgentDocumentTools.Checkpoint when _agentWriteMode == "document-stale":
                 return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed,
                     "The document reference is stale or unavailable on this worker."), JobTiming.Zero);
@@ -1456,6 +1500,10 @@ internal static class Program
         return Value(run, new { agentWritePlan = plan.ToJson() });
     }
 
+    // The saved bytes of the fake disk-backup live edit's part, and their hash (SPEC/11 §6.5).
+    private static readonly byte[] FakeDiskBytes = [1, 2, 3, 4];
+    private static readonly string FakeDiskSha256 = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(FakeDiskBytes));
+
     private static ResultMessage FakeAgentLiveReceipt(RunMessage run, AgentWriteActRequest act)
     {
         var fields = new JsonObject
@@ -1467,6 +1515,20 @@ internal static class Program
         if (_agentWriteMode == "live-edit-wrong")
             return Value(run, fields);
         var root = Path.Combine(_agentBackups!, act.ChangeId);
+        if (act.Plan.RecoveryLevel == RecoveryLevels.DiskBackup && act.Plan.Route == AgentWritePlan.LiveEdit)
+        {
+            // SPEC/11 §6.5 disk-backup: no checkpoint; the saved file's backup in the change's folder.
+            Directory.CreateDirectory(root);
+            var backup = Path.Combine(root, "backup.SLDPRT");
+            File.WriteAllBytes(backup, FakeDiskBytes);
+            var edited = act.Plan.Document!.Deserialize<AgentDocumentState>(JsonSerializerOptions.Web)! with { Dirty = true };
+            fields["document"] = JsonSerializer.SerializeToNode(edited, JsonSerializerOptions.Web);
+            fields["diskBackup"] = backup;
+            fields["verification"] = new JsonObject { ["bystandersPreserved"] = true, ["savedFilesPreserved"] = true };
+            if (_agentWriteMode == "disk-backup-edit-checkpoint")
+                fields["checkpointId"] = "checkpoint-" + Guid.NewGuid().ToString("N");
+            return Value(run, fields);
+        }
         var prior = act.Plan.Document!.Deserialize<AgentDocumentState>(JsonSerializerOptions.Web)!;
         var firstSave = act.Plan.Route == AgentWritePlan.FirstSave;
         var assembly = act.Plan.Route == AgentWritePlan.LiveAssemblyEdit;

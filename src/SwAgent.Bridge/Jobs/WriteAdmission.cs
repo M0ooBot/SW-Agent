@@ -1484,6 +1484,9 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                 var state = slot.Supervisor.Snapshot();
                 if (running.AgentFileRestore)
                     return HasAgentFileCapability(state, running.Instance, running.WorkerGeneration, WriteCapabilities.ClosedStepRestore);
+                if (running.DiskRestore is not null)
+                    return state.Attached == running.Instance && state.WorkerGeneration == running.WorkerGeneration &&
+                        WriteCapabilityStatus.Supports(state, capability);
                 if (running.Agent is not null || running.Cleanup is not null || running.Unrestricted is not null)
                     return state.Attached == running.Instance && state.WorkerGeneration == running.WorkerGeneration &&
                         state.Connection?.Revision == running.Revision &&
