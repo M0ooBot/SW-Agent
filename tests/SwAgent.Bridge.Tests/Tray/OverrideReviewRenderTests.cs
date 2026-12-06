@@ -52,6 +52,7 @@ public sealed class OverrideReviewRenderTests
             SafetyRules.ScopeLiveTargetHidden, SafetyRules.ScopeStepEquations, SafetyRules.ScopeStepExternalReferences];
         return review with
         {
+            Write = review.Write! with { PartCount = parts.Length, PartsKind = "" },
             Targets = [.. parts.SelectMany(part => new[] { $"Source · C:\\Work\\Gearbox\\{part}.SLDPRT", $"Write destination · C:\\Work\\Out\\{part}.step" })],
             Waivers = [.. rules.Select(rule => OverrideWaiver.From(new SafetyWaiver(rule, ["C:\\Work\\Gearbox\\block.SLDPRT"],
                 string.Concat(Enumerable.Repeat("'C:\\Work\\Gearbox\\block.SLDPRT' is loaded hidden by the open assembly gearbox.SLDASM. ", 6)))))],

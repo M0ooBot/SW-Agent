@@ -27,17 +27,30 @@ This records the live acceptance of stage S5: Ask mode's override review (§8.1,
 
 Every case passed on both revisions. The evidence logs are `docs/assets/spec11-s5/live/evidence-*.jsonl`.
 
+## Review round (2026-12-06, after PR #61 review)
+
+The window was reorganised so the essentials come before the fold, and the verb arms only once the whole review has been in view
+(1.5 s and the details scrolled to their end; again after the session box is ticked for unrestricted snippets). The consent races
+were closed (an answer after a stricter mode counts for nothing; the confirmation of an allowed change follows the same withdrawal).
+Re-checked live on 2026 SP1.1 (34.1.1) on `7b41de4` with the installed `s11s5` instance:
+
+| Case | Change | Result |
+| --- | --- | --- |
+| The batch export window as it opens at the laptop's native 144 DPI (`live/recheck-batch-34.1.1-144.png`) | `c_01M96C7QZXVTPWGA8A7PQHY25V` | Heading "Export 8 parts, skipping 6 safety checks?", what it does, the six rule ids, the first six targets with Show 11 more, recovery, verification and the code in view without scrolling; the verb disabled with "Scroll to the end of the review to allow it." Declined. |
+| I1 race: Guarded set while the unrestricted review was open, then `approve-override` | `c_01M96C8CZRP86FJYYYZPGEV779` | The window had closed (the driver found no change in confirmation); `not_confirmed`, `withdrawn`, `overridable: false`, `reason: "withdrawn"`, no act, no allowance. The narrower race (an answer already given when the switch lands) is covered by the gate and bridge tests. |
+
 ## Windows
 
 - **Live**: `docs/assets/spec11-s5/live/` holds each review as `inspect-override` captured it from the live window (WPF content
   rendered at 96 and 144 DPI): the batch export with its six waivers and the write review inside, the unrestricted snippet with the
   allowance warning, and the observed read. Each capture reports `showActivated: false` and `topmost: true`; the window's own DPI was
   144 on this laptop.
-- **Native**: `docs/assets/spec11-s5/native/` holds screen captures from a disposable Windows Server 2025 runner, at native 96 DPI
-  and again at native 144 DPI after the runner's display was set to 150 percent (`hosted-display-144.json`), by
-  `SafetyModeDesktopTests.Capture_the_override_review_in_the_real_tray`: the write review while its verb arms and armed, the
-  unrestricted snippet with the session checkbox ticked, the observed read, and the Safety mode menu with a session allowance and its
-  Revoke item. Every window frame was proven in front (`capture-s5-*.json`). [Hosted capture run](https://github.com/M0ooBot/SW-Agent/actions/runs/47668777200),
+- **Native** (after the review round): `docs/assets/spec11-s5/native/` holds screen captures from a disposable Windows Server 2025
+  runner, at native 96 DPI and again at native 144 DPI after the runner's display was set to 150 percent (`hosted-display-144.json`),
+  by `SafetyModeDesktopTests.Capture_the_override_review_in_the_real_tray`: a two-part write and an eight-part batch, each as it opens
+  (`*-arming`, the top, verb not armed) and read to its end and armed; the unrestricted snippet with the session box ticked and its
+  warning; the observed read; and the Safety mode menu with a session allowance and its Revoke item (with the session reference).
+  Every window frame was proven in front (`capture-s5-*.json`); the pointer is parked first. [Hosted capture run](https://github.com/M0ooBot/SW-Agent/actions/runs/47689958746),
   workflow on the disposable branch `spec11/s5-capture`.
 
 ## Gaps stated plainly

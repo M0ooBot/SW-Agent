@@ -15,7 +15,7 @@
         866,
         655
       ],
-      "topLevelWindow": "0x40178",
+      "topLevelWindow": "0x401F0",
       "inFront": true
     },
     {
@@ -28,7 +28,33 @@
         866,
         655
       ],
-      "topLevelWindow": "0x40178",
+      "topLevelWindow": "0x401F0",
+      "inFront": true
+    },
+    {
+      "state": "override-batch-arming",
+      "file": "override-batch-arming-96.png",
+      "dpi": 96,
+      "screenBounds": [
+        79,
+        29,
+        866,
+        655
+      ],
+      "topLevelWindow": "0x501F0",
+      "inFront": true
+    },
+    {
+      "state": "override-batch",
+      "file": "override-batch-96.png",
+      "dpi": 96,
+      "screenBounds": [
+        79,
+        29,
+        866,
+        655
+      ],
+      "topLevelWindow": "0x501F0",
       "inFront": true
     },
     {
@@ -37,11 +63,11 @@
       "dpi": 96,
       "screenBounds": [
         79,
-        41,
+        47,
         866,
-        632
+        619
       ],
-      "topLevelWindow": "0x50178",
+      "topLevelWindow": "0x601F0",
       "inFront": true
     },
     {
@@ -50,11 +76,11 @@
       "dpi": 96,
       "screenBounds": [
         79,
-        64,
+        70,
         866,
-        586
+        573
       ],
-      "topLevelWindow": "0x60178",
+      "topLevelWindow": "0x701F0",
       "inFront": true
     },
     {
@@ -62,9 +88,9 @@
       "file": "menu-allowances-96.png",
       "dpi": 96,
       "screenBounds": [
-        16,
+        0,
         449,
-        1008,
+        1024,
         270
       ]
     }
@@ -72,6 +98,6 @@
   "notes": [
     "the icon was turned on for the taskbar",
     "tray.shown \u0022SW-Agent (s11b-capture-s5)\u0022 in the notification area, under the taskbar\u0027s ^ (hidden icons) unless turned on in Settings \u003E Personalization \u003E Taskbar \u003E Other system tray icons",
-    "tray.toast 0e3d18a76008473da94f2c3f51129b4e SW-Agent is in Ask mode \u00B7 SW-Agent asks you here before an agent skips a safety check or runs an unrestricted snippet, and records each answer."
+    "tray.toast 85d0b9b6a58240d7bf5ad7c793841033 SW-Agent is in Ask mode \u00B7 SW-Agent asks you here before an agent skips a safety check or runs an unrestricted snippet, and records each answer."
   ]
 }

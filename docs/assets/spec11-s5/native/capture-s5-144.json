@@ -10,12 +10,12 @@
       "file": "override-write-arming-144.png",
       "dpi": 144,
       "screenBounds": [
-        309,
+        310,
         40,
-        1302,
+        1301,
         918
       ],
-      "topLevelWindow": "0x10268",
+      "topLevelWindow": "0x1026C",
       "inFront": true
     },
     {
@@ -23,12 +23,38 @@
       "file": "override-write-144.png",
       "dpi": 144,
       "screenBounds": [
-        309,
+        310,
         40,
-        1302,
+        1301,
         918
       ],
-      "topLevelWindow": "0x10268",
+      "topLevelWindow": "0x1026C",
+      "inFront": true
+    },
+    {
+      "state": "override-batch-arming",
+      "file": "override-batch-arming-144.png",
+      "dpi": 144,
+      "screenBounds": [
+        310,
+        40,
+        1301,
+        918
+      ],
+      "topLevelWindow": "0x2026C",
+      "inFront": true
+    },
+    {
+      "state": "override-batch",
+      "file": "override-batch-144.png",
+      "dpi": 144,
+      "screenBounds": [
+        310,
+        40,
+        1301,
+        918
+      ],
+      "topLevelWindow": "0x2026C",
       "inFront": true
     },
     {
@@ -36,12 +62,12 @@
       "file": "override-unrestricted-144.png",
       "dpi": 144,
       "screenBounds": [
-        309,
+        310,
         40,
-        1302,
+        1301,
         918
       ],
-      "topLevelWindow": "0x20268",
+      "topLevelWindow": "0x3026C",
       "inFront": true
     },
     {
@@ -49,12 +75,12 @@
       "file": "override-observed-read-144.png",
       "dpi": 144,
       "screenBounds": [
-        309,
-        61,
-        1302,
-        877
+        310,
+        71,
+        1301,
+        858
       ],
-      "topLevelWindow": "0x30268",
+      "topLevelWindow": "0x4026C",
       "inFront": true
     },
     {
@@ -62,9 +88,9 @@
       "file": "menu-allowances-144.png",
       "dpi": 144,
       "screenBounds": [
-        435,
+        387,
         627,
-        1485,
+        1533,
         380
       ]
     }
@@ -72,6 +98,6 @@
   "notes": [
     "the icon was turned on for the taskbar",
     "tray.shown \u0022SW-Agent (s11b-capture-s5)\u0022 on the taskbar",
-    "tray.toast f90c80620f084db386b2791dd58c9dd9 SW-Agent is in Ask mode \u00B7 SW-Agent asks you here before an agent skips a safety check or runs an unrestricted snippet, and records each answer."
+    "tray.toast a900ef6a7c5b424ca366154c022785ae SW-Agent is in Ask mode \u00B7 SW-Agent asks you here before an agent skips a safety check or runs an unrestricted snippet, and records each answer."
   ]
 }
