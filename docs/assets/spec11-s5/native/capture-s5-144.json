@@ -1,0 +1,77 @@
+{
+  "expectedDpi": 144,
+  "session": 2,
+  "screens": [
+    "{X=0,Y=0,Width=1920,Height=1080}"
+  ],
+  "frames": [
+    {
+      "state": "override-write-arming",
+      "file": "override-write-arming-144.png",
+      "dpi": 144,
+      "screenBounds": [
+        309,
+        40,
+        1302,
+        918
+      ],
+      "topLevelWindow": "0x10268",
+      "inFront": true
+    },
+    {
+      "state": "override-write",
+      "file": "override-write-144.png",
+      "dpi": 144,
+      "screenBounds": [
+        309,
+        40,
+        1302,
+        918
+      ],
+      "topLevelWindow": "0x10268",
+      "inFront": true
+    },
+    {
+      "state": "override-unrestricted",
+      "file": "override-unrestricted-144.png",
+      "dpi": 144,
+      "screenBounds": [
+        309,
+        40,
+        1302,
+        918
+      ],
+      "topLevelWindow": "0x20268",
+      "inFront": true
+    },
+    {
+      "state": "override-observed-read",
+      "file": "override-observed-read-144.png",
+      "dpi": 144,
+      "screenBounds": [
+        309,
+        61,
+        1302,
+        877
+      ],
+      "topLevelWindow": "0x30268",
+      "inFront": true
+    },
+    {
+      "state": "menu-allowances",
+      "file": "menu-allowances-144.png",
+      "dpi": 144,
+      "screenBounds": [
+        435,
+        627,
+        1485,
+        380
+      ]
+    }
+  ],
+  "notes": [
+    "the icon was turned on for the taskbar",
+    "tray.shown \u0022SW-Agent (s11b-capture-s5)\u0022 on the taskbar",
+    "tray.toast f90c80620f084db386b2791dd58c9dd9 SW-Agent is in Ask mode \u00B7 SW-Agent asks you here before an agent skips a safety check or runs an unrestricted snippet, and records each answer."
+  ]
+}

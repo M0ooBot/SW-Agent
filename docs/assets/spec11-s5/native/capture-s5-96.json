@@ -1,0 +1,77 @@
+{
+  "expectedDpi": 96,
+  "session": 2,
+  "screens": [
+    "{X=0,Y=0,Width=1024,Height=768}"
+  ],
+  "frames": [
+    {
+      "state": "override-write-arming",
+      "file": "override-write-arming-96.png",
+      "dpi": 96,
+      "screenBounds": [
+        79,
+        29,
+        866,
+        655
+      ],
+      "topLevelWindow": "0x40178",
+      "inFront": true
+    },
+    {
+      "state": "override-write",
+      "file": "override-write-96.png",
+      "dpi": 96,
+      "screenBounds": [
+        79,
+        29,
+        866,
+        655
+      ],
+      "topLevelWindow": "0x40178",
+      "inFront": true
+    },
+    {
+      "state": "override-unrestricted",
+      "file": "override-unrestricted-96.png",
+      "dpi": 96,
+      "screenBounds": [
+        79,
+        41,
+        866,
+        632
+      ],
+      "topLevelWindow": "0x50178",
+      "inFront": true
+    },
+    {
+      "state": "override-observed-read",
+      "file": "override-observed-read-96.png",
+      "dpi": 96,
+      "screenBounds": [
+        79,
+        64,
+        866,
+        586
+      ],
+      "topLevelWindow": "0x60178",
+      "inFront": true
+    },
+    {
+      "state": "menu-allowances",
+      "file": "menu-allowances-96.png",
+      "dpi": 96,
+      "screenBounds": [
+        16,
+        449,
+        1008,
+        270
+      ]
+    }
+  ],
+  "notes": [
+    "the icon was turned on for the taskbar",
+    "tray.shown \u0022SW-Agent (s11b-capture-s5)\u0022 in the notification area, under the taskbar\u0027s ^ (hidden icons) unless turned on in Settings \u003E Personalization \u003E Taskbar \u003E Other system tray icons",
+    "tray.toast 0e3d18a76008473da94f2c3f51129b4e SW-Agent is in Ask mode \u00B7 SW-Agent asks you here before an agent skips a safety check or runs an unrestricted snippet, and records each answer."
+  ]
+}
