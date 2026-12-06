@@ -41,10 +41,11 @@ public sealed class SafetyModeTrayTests
     public void Each_menu_item_names_its_mode_with_a_one_line_description()
     {
         Assert.Equal("Guarded · Every safety rule applies, as before.", TrayIcon.SafetyModeItemText(SafetyMode.Guarded));
-        // Stage S1 relaxes nothing, and the descriptions say so.
+        // Stage S2: Ask relaxes nothing yet, and Auto says exactly what it skips.
         Assert.Equal("Ask · Recorded on each change; asking before a check is skipped comes in a later update.", TrayIcon.SafetyModeItemText(SafetyMode.Ask));
-        Assert.Equal("Auto · Recorded on each change; skipping checks comes in a later update.", TrayIcon.SafetyModeItemText(SafetyMode.Auto));
-        Assert.Equal("Changes are recorded under Auto; this version does not skip any checks yet.", SwAgent.Bridge.Safety.SafetyModePolicy.NoticeBody(SafetyMode.Auto));
+        Assert.Equal("Auto · Skips tray confirmations and allows unrestricted snippets; records each change.", TrayIcon.SafetyModeItemText(SafetyMode.Auto));
+        Assert.Equal("Agent changes run without tray confirmations, and agents can run unrestricted snippets. Every change is recorded.",
+            SwAgent.Bridge.Safety.SafetyModePolicy.NoticeBody(SafetyMode.Auto));
     }
 
     [Theory]
@@ -105,11 +106,13 @@ public sealed class SafetyModeTrayTests
                 Assert.Equal("Turn on Auto", confirm.Content);
                 Assert.Equal(AutoModeWindow.SkipsText, ((ItemsControl)window.FindName("Skips")).ItemsSource);
                 Assert.Equal(AutoModeWindow.FloorText, ((ItemsControl)window.FindName("Floor")).ItemsSource);
-                // Stage S1 skips nothing: the window says so and lists what later updates add.
-                Assert.Empty(SwAgent.Bridge.Safety.SafetyModePolicy.AutoSkips);
-                Assert.Equal("What later updates add to Auto", ((TextBlock)window.FindName("SkipsHeading")).Text);
-                Assert.Contains("skips no checks yet", ((TextBlock)window.FindName("Introduction")).Text, StringComparison.Ordinal);
+                // Stage S2 skips confirmations and runs unrestricted snippets: the window lists exactly those.
+                Assert.Equal(SwAgent.Bridge.Safety.SafetyModePolicy.AutoSkips, AutoModeWindow.SkipsText);
+                Assert.Equal("What Auto skips", ((TextBlock)window.FindName("SkipsHeading")).Text);
+                Assert.DoesNotContain("skips no checks yet", ((TextBlock)window.FindName("Introduction")).Text, StringComparison.Ordinal);
                 Assert.Contains(AutoModeWindow.SkipsText, text => text.Contains("confirmations", StringComparison.Ordinal));
+                Assert.Contains(AutoModeWindow.SkipsText, text => text.Contains("unrestricted snippets", StringComparison.Ordinal));
+                Assert.DoesNotContain(AutoModeWindow.FloorText, text => text.Contains("never saved or closed", StringComparison.Ordinal));
                 Assert.DoesNotContain(AutoModeWindow.SkipsText, text => text.Contains("route was not tested", StringComparison.Ordinal));
                 Assert.Contains(AutoModeWindow.FloorText, text => text.Contains("unsaved changes always asks", StringComparison.Ordinal));
                 Assert.False(window.TryConfirm());

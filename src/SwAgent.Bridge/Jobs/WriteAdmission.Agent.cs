@@ -343,8 +343,21 @@ internal sealed partial class WriteAdmission
         AddWriteDiagnostic(SafetyRefusals.WithRule(result, refusal.RuleId, replace: true), running.Revision, refusal.Route,
             running.Agent?.Targets ?? [], "capability", refusal.Reason, refusal.NextStep, running.Agent?.OutputFolder, refusal.Capability);
 
-    // Whether the approved plan discards unsaved work in an open document (SPEC/11 floor-ask.discard-unsaved).
-    private static bool DiscardsUnsaved(RunningWrite running) => Flag(running.AgentPlan?.Evidence, "discardUnsaved");
+    // Whether the approved plan discards unsaved work in an open document (SPEC/11 floor-ask.discard-unsaved): an agent edit with
+    // params.discardUnsaved, or a restore that reverts a document with unsaved changes (§6.2 item 4).
+    private static bool DiscardsUnsaved(RunningWrite running) => running.RevertsUnsaved || Flag(running.AgentPlan?.Evidence, "discardUnsaved");
+
+    // SPEC/11 §6.2: Auto skips a tray confirmation; floor-ask confirmations are shown in every mode. A service or extension change was
+    // frozen Guarded at admission (SafetyModePolicy.Effective), so it keeps its approvals.
+    private static bool SkipsApproval(RunningWrite running) => !DiscardsUnsaved(running) &&
+        SafetyPolicy.Decide(SafetyRules.Find(SafetyRules.ApprovalWriteConfirmation), running.Mode) == SafetyDecision.Skip;
+
+    private static ChangeRequestBinding? RequestBinding(Submission request) => request switch
+    {
+        AgentSubmission agent => agent.Binding,
+        UnrestrictedSubmission unrestricted => unrestricted.Binding,
+        _ => null,
+    };
 
     // A bridge refusal that carries its classified safety rule (SPEC/11 §2.2): the catch that reports it keeps the type.
     private static ArgumentException Refused(string message, string ruleId) => SafetyRules.Attach(new ArgumentException(message), ruleId);

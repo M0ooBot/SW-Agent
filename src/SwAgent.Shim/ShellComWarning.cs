@@ -20,7 +20,8 @@ internal sealed record HookShellCall(string Tool, string Command, string? Sessio
 /// <param name="Client">The client: <c>claude-code</c> or <c>codex</c>.</param>
 /// <param name="SessionsDirectory">The installed data root's <see cref="DataRoot.HookSessionsDir"/>, or null (an uninstalled build).</param>
 /// <param name="WslRoot">The calling WSL distro's Windows path of <c>/</c>, or null.</param>
-internal sealed record ShellHookContext(string Client, string? SessionsDirectory = null, string? WslRoot = null);
+/// <param name="SafetyMode">The user's safety mode as the installed data root's settings.json records it (<c>auto</c>, …), or null.</param>
+internal sealed record ShellHookContext(string Client, string? SessionsDirectory = null, string? WslRoot = null, string? SafetyMode = null);
 
 /// <summary>What the shell hook found in a command and the scripts it runs.</summary>
 /// <param name="ComAutomation">Whether the command (or a script it runs) binds to SolidWorks COM.</param>
@@ -65,6 +66,10 @@ internal static partial class ShellComWarning
         "SW-Agent: this command may change SW-Agent's settings.json, which holds the user's safety mode. Only the user sets the " +
         "safety mode, from the SW-Agent tray: an edit while SW-Agent runs has no effect, and the tray announces the mode SW-Agent " +
         "starts in. Read the mode in sw_status.safetyMode; if the task needs a different mode, ask the user.";
+
+    internal const string AutoText =
+        "The user's SW-Agent safety mode is Auto: sw_run_snippet with effects \"unrestricted\" does the same job with full SolidWorks " +
+        "access inside SW-Agent, with its queue, crash detection, copies of unsaved documents and a change record. Use it instead of raw COM.";
 
     internal const string ReminderText =
         "This command looks like direct SolidWorks COM automation. Use the SW-Agent tools for the user's SolidWorks session " +
@@ -156,6 +161,9 @@ internal static partial class ShellComWarning
             com = WriteWarning(findings.WriteCalls);
         else if (findings.ComAutomation && !OptedOut(call, context) && FirstInSession(context, call.SessionId))
             com = ReminderText;
+        // SPEC/11 §10 item 3: the raw-COM warning stays in every mode; in Auto it names the SW-Agent route that replaces raw COM.
+        if (com is not null && context.SafetyMode == "auto")
+            com += " " + AutoText;
         // The settings advisory (SPEC/11 §5.1 item 4) is shown every time, beside any COM text; only COM text is a direct-COM flag.
         var text = string.Join(" ", new[] { com, findings.SettingsWrite ? SettingsText : null }.OfType<string>());
         if (text.Length == 0)
@@ -363,6 +371,26 @@ internal static partial class ShellComWarning
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             // Pruning is housekeeping; the next new session tries again.
+        }
+    }
+
+    /// <summary>
+    /// The safety mode a data root's settings.json records, for the advisory's wording only: the bridge holds the mode in effect, and
+    /// a hand edit changes nothing but this text. Null when there is no data root or the file has no readable mode.
+    /// </summary>
+    internal static string? ReadSafetyMode(DataRoot? dataRoot)
+    {
+        if (dataRoot is null)
+            return null;
+        try
+        {
+            using var stream = File.OpenRead(dataRoot.SettingsJsonPath);
+            using var document = JsonDocument.Parse(stream);
+            return document.RootElement.ValueKind == JsonValueKind.Object ? OptionalString(document.RootElement, "safetyMode") : null;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return null;
         }
     }
 

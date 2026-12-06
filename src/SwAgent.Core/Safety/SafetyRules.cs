@@ -33,6 +33,12 @@ public enum SafetyRuleClass
 
     /// <summary>A tray confirmation. Asks in Guarded and Ask; skipped in Auto once the skip path exists.</summary>
     Approval,
+
+    /// <summary>
+    /// A capability only the user's mode turns on, such as the unrestricted snippet (SPEC/11 §7). Refuses in Guarded; runs, recorded,
+    /// in Auto; asks in Ask once the override review exists (SPEC/11 §8).
+    /// </summary>
+    Mode,
 }
 
 /// <summary>When a rule is found (SPEC/11 §2.3).</summary>
@@ -192,6 +198,16 @@ public static partial class SafetyRules
     /// <summary>A tray confirmation the gate shows (DESIGN §12.4).</summary>
     public const string ApprovalWriteConfirmation = "approval.write-confirmation";
 
+    // Mode capabilities (SPEC/11 §7).
+    /// <summary>An unrestricted snippet: agent C# with full SolidWorks access and best-effort copies only.</summary>
+    public const string ModeUnrestricted = "mode.unrestricted";
+
+    /// <summary>The relaxed path of <see cref="ApprovalWriteConfirmation"/>: Auto binds the plan without showing the dialog.</summary>
+    public const string ApprovalSkipPath = "SPEC/11 §6.2 approval skip";
+
+    /// <summary>The relaxed path of <see cref="ModeUnrestricted"/>.</summary>
+    public const string UnrestrictedSnippetPath = "SPEC/11 §7 unrestricted snippet";
+
     private static readonly SafetyRule[] Rows =
     [
         Rule(PlumbingWorkerCapability, SafetyRuleClass.Plumbing,
@@ -310,7 +326,12 @@ public static partial class SafetyRules
             "Cleanup after a live assembly edit handles one artifact per change, so each can be checked on its own.", issues: [20]),
 
         Rule(ApprovalWriteConfirmation, SafetyRuleClass.Approval,
-            "The user confirms this change in the SW-Agent tray before it runs, seeing its targets, effect and backup."),
+            "The user confirms this change in the SW-Agent tray before it runs, seeing its targets, effect and backup.",
+            relaxedPath: ApprovalSkipPath),
+
+        Rule(ModeUnrestricted, SafetyRuleClass.Mode,
+            "The snippet runs with full SolidWorks access. Only best-effort copies of open documents are kept, and nothing is restored automatically.",
+            relaxedPath: UnrestrictedSnippetPath, issues: [8, 12, 20]),
     ];
 
     private static readonly FrozenDictionary<string, SafetyRule> ById =

@@ -246,21 +246,28 @@ public sealed class SafetyModeSettingTests : IDisposable
         Assert.Null(SafetyModeText.Parse(name.ToUpperInvariant()));
     }
 
+    private static readonly string[] AutoRelaxes = ["approval", "mode"];
+
     [Fact]
-    public void Status_reports_the_mode_and_relaxes_nothing_before_later_stages()
+    public void Status_reports_the_mode_and_what_this_build_relaxes_in_it()
     {
         foreach (var mode in SafetyModeText.All)
         {
             var status = SafetyModePolicy.Status(new StoredSafetyMode(mode, Now, 0));
+            var auto = mode == SafetyMode.Auto;
             Assert.Equal(SafetyModeText.ToWire(mode), status["mode"]!.GetValue<string>());
             Assert.Equal(Now.ToString("O", System.Globalization.CultureInfo.InvariantCulture), status["since"]!.GetValue<string>());
-            Assert.Empty(status["relaxes"]!.AsArray());
-            Assert.Equal("unavailable", status["unrestrictedSnippets"]!.GetValue<string>());
+            // Stage S2: Auto skips confirmations and runs unrestricted snippets; Ask relaxes nothing until its review window (S5).
+            Assert.Equal(auto ? AutoRelaxes : [], status["relaxes"]!.AsArray().Select(item => item!.GetValue<string>()));
+            Assert.Equal(auto ? "available" : "unavailable", status["unrestrictedSnippets"]!.GetValue<string>());
             Assert.Equal("unavailable", status["observedReads"]!.GetValue<string>());
             Assert.Empty(status["allowances"]!.AsArray());
             Assert.Contains("floor.private-data-root", status["floor"]!.AsArray().Select(id => id!.GetValue<string>()));
             Assert.Equal(["floor-ask.discard-unsaved"], status["floorAsk"]!.AsArray().Select(id => id!.GetValue<string>()));
-            Assert.Equal("tray-confirmation", SafetyModePolicy.ApprovalPolicy("tray-confirmation", mode));
+            Assert.Equal(auto ? "mode-skipped" : "tray-confirmation", SafetyModePolicy.ApprovalPolicy("tray-confirmation", mode));
+            Assert.Equal(auto ? "mode-skipped" : "tray-confirmation-for-cleanup", SafetyModePolicy.ApprovalPolicy("tray-confirmation-for-cleanup", mode));
+            Assert.Equal("risk-based", SafetyModePolicy.ApprovalPolicy("risk-based", mode));
+            Assert.Equal("none", SafetyModePolicy.ApprovalPolicy("none", mode));
         }
         Assert.Null(SafetyModePolicy.Status(StoredSafetyMode.Default)["since"]);
     }

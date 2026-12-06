@@ -227,6 +227,9 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                     status = status.WithField("writeChange", write.ToJson());
                 if (services.StudyStatus?.Invoke() is { } studyWrite)
                     status = status.WithField("studyWriteChange", studyWrite.ToJson());
+                // SPEC/11 §7.4: a floor breach of an unrestricted snippet is shown to its session once, at its next status read.
+                if (services.Writes?.FloorBreaches.Take(session.SessionId) is { } breaches)
+                    status = status.WithField("floorBreaches", breaches);
                 if (args.String("detail") == "full" && services.ExtensionDataRoot is { } extensionRoot)
                 {
                     status = status.WithField("extensionApis", new JsonArray([.. Enumerable.Range(
@@ -268,6 +271,8 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                 }
                 return await RunJobAsync(slot, session, request.Name, JobKind.Query, queryPayload, new JobDeadlines(timeout * 1000, ReadToolDeadlines.OpenMs), JobResultReader.Client, progress, cancellationToken).ConfigureAwait(false);
             case SnippetRequest.Tool:
+                if (args.String("effects") == UnrestrictedSnippetRequest.Effect)
+                    return await RunUnrestrictedAsync(session, args, inline, extension, cancellationToken).ConfigureAwait(false);
                 var negotiated = args.String("writeContract") == AgentWriteArguments.Contract;
                 string[] negotiation = [.. NegotiationArguments.Where(args.Has)];
                 if (negotiation.Length > 0)
@@ -525,6 +530,32 @@ internal sealed class ToolDispatcher(DispatcherServices services)
             Result = WriteAdmission.AddWriteDiagnostic(answer.Result, revision, "live-document-inspection", [target],
                 "identity", message, "Identify the exact current live part by path or doc:Title and request a fresh documentRef."),
         };
+    }
+
+    // SPEC/11 §7: the unrestricted snippet. Extensions and service clients never run one (§5.2 item 6); an interactive session runs
+    // one only under a mode that allows it, which the write gate checks before admission and again under the frozen mode.
+    private async Task<Answer> RunUnrestrictedAsync(AgentSession session, ToolArguments args, TimeSpan inline,
+        ExtensionInvocation? extension, CancellationToken cancellationToken)
+    {
+        var revision = services.Slots.User.Supervisor.Snapshot().Connection?.Revision;
+        UnrestrictedArguments arguments;
+        ChangeRequestBinding? binding;
+        try
+        {
+            arguments = UnrestrictedArguments.Bind(args, session.Caller);
+            binding = arguments.BindKey(args.String("requestKey"));
+        }
+        catch (Exception error) when (error is ArgumentException or PathFormatException)
+        {
+            return new(WriteAdmission.WriteDiagnostic(revision, UnrestrictedSnippetRequest.Route, [.. args.Strings("targets") ?? []], "request",
+                error.Message, "Correct the request and resubmit.", code: ErrorCode.InvalidArgument));
+        }
+        if (extension is not null || session.ServiceDispatch is not null)
+            return new(WriteAdmission.UnrestrictedModeRefusal(SafetyMode.Guarded, revision, arguments.Targets, arguments.OutputFolder)!);
+        if (services.Writes is not { } writes)
+            return new(ToolResult.Failure(ErrorCode.PreflightFailed, "The write gate is unavailable."));
+        return WriteAnswer(await writes.RunUnrestrictedAsync(session, arguments, binding, args.ToPayload(), inline, cancellationToken)
+            .ConfigureAwait(false), session);
     }
 
     private Answer WriteAnswer(ToolResult result, AgentSession session) =>

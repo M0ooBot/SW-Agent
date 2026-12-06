@@ -32,7 +32,7 @@ internal partial class AutoModeWindow : Window
         "A file is replaced only when the agent declared it, after archiving the original.",
         "Documents another SolidWorks holds are never written.",
         "Hidden documents SW-Agent did not open are never written.",
-        "Your documents outside the job are never saved or closed by it.",
+        "Your other unsaved documents are never saved by a job. An unrestricted snippet that closes one is reported, and its unsaved state is kept in a copy.",
         "Same-named or aliased files are never mixed up.",
         "Work that would discard your unsaved changes always asks you first.",
     ];

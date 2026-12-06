@@ -35,6 +35,9 @@ internal static partial class KitReader
         });
     }
 
+    /// <summary>One document's health, for a worker job that compares it before and after its own work (SPEC/11 §6.4 item 4, §7.3).</summary>
+    internal static DocHealthInfo HealthOf(ModelDoc2 doc, CancellationToken cancel) => DocumentHealth(doc, cancel);
+
     private static DocHealthInfo DocumentHealth(ModelDoc2 doc, CancellationToken cancel)
     {
         var path = doc.GetPathName() ?? string.Empty;

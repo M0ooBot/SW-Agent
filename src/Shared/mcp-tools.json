@@ -57,7 +57,7 @@
     {
       "name": "sw_run_snippet",
       "title": "Run a guarded SolidWorks snippet",
-      "description": "Run synchronous C# in SolidWorks. For writes, check sw_status.writeCapabilities. For isolated native document creation, use effects edits-open-document, newDocument part or assembly, writeContract agent-v1, and recoveryPolicy agent-managed. Edit the worker-created model through ctx.Document. An assembly can declare saved native part paths in targets. Creation needs no tray approval. A retained study document is named in the result and can be removed through sw_cleanup_change. Where agent-v1 is advertised, explicitly select that contract and a recovery policy for generic scoped writes. Omitted negotiation keeps the existing verified routes, including guarded closed-part STEP export where sw_status.writeCapabilities.export is not unavailable. Use checked Kit boundaries for native save and export. Poll sw_change(id) if pending.",
+      "description": "Run synchronous C# in SolidWorks. For writes, check sw_status.writeCapabilities. For isolated native document creation, use effects edits-open-document, newDocument part or assembly, writeContract agent-v1, and recoveryPolicy agent-managed. Edit the worker-created model through ctx.Document. An assembly can declare saved native part paths in targets. Creation needs no tray approval. A retained study document is named in the result and can be removed through sw_cleanup_change. Where agent-v1 is advertised, explicitly select that contract and a recovery policy for generic scoped writes. Omitted negotiation keeps the existing verified routes, including guarded closed-part STEP export where sw_status.writeCapabilities.export is not unavailable. Use checked Kit boundaries for native save and export. When sw_status.safetyMode.unrestrictedSnippets is available and no route fits, effects unrestricted runs the C# with full ctx.Sw access in the write slot; SW-Agent copies unsaved documents first, refuses saves of other unsaved documents and reports what changed. Use it instead of raw COM. Poll sw_change(id) if pending.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -72,13 +72,14 @@
             "maxLength": 4096
           },
           "effects": {
-            "description": "Declare the operation's effect. Live writes are inspected for admission and may be refused when a preserving route is unavailable.",
+            "description": "Declare the operation's effect. Live writes are inspected for admission and may be refused when a preserving route is unavailable. unrestricted gives full SolidWorks access and runs only in the user's Auto mode; ctx.Document is the first target or the active document.",
             "type": "string",
             "enum": [
               "read-only",
               "edits-open-document",
               "writes-new-files",
-              "modifies-models"
+              "modifies-models",
+              "unrestricted"
             ]
           },
           "targets": {
@@ -90,7 +91,7 @@
             }
           },
           "outputFolder": {
-            "description": "Existing output folder for a guarded export. Omit for read-only snippets or native part edits.",
+            "description": "Existing output folder for a guarded export or an unrestricted snippet's new files. Omit for read-only snippets or native part edits.",
             "type": "string"
           },
           "params": {
@@ -128,7 +129,7 @@
             "maxLength": 256
           },
           "requestKey": {
-            "description": "Optional durable key for agent-v1. Resubmit the same request with this key after acknowledgement loss to recover its change ID and current result.",
+            "description": "Optional durable key for agent-v1 and unrestricted. Resubmit the same request with this key after acknowledgement loss to recover its change ID and current result.",
             "type": "string",
             "maxLength": 128
           },

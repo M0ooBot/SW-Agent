@@ -9,6 +9,11 @@ namespace SwAgent;
 /// per-file results. Use <see cref="Sw"/> for the attached instance and <see cref="Document"/>
 /// for a document supplied by the write route. <see cref="SetResult"/> returns plain data
 /// to the caller after verification.
+/// In an unrestricted snippet (<c>sw_run_snippet</c> with <c>effects: "unrestricted"</c>, Auto mode only), <see cref="Sw"/> is the
+/// full <c>ISldWorks</c> with no allowlist, <see cref="Document"/> is the first declared target (or the active document when none
+/// is declared), <see cref="Params"/> holds <c>targets</c> and <c>output</c> as resolved Windows paths, and <c>Kit.Read</c> works.
+/// SW-Agent copies every unsaved document before the snippet runs, refuses saves of unsaved documents that are not declared
+/// targets, and reports what the snippet saved, closed, opened or dirtied. Nothing is restored automatically.
 /// </summary>
 public sealed class ScriptContext
 {
@@ -41,7 +46,10 @@ public sealed class ScriptContext
         _captureResult = captureResult ?? throw new ArgumentNullException(nameof(captureResult));
     }
 
-    /// <summary>The worker's SolidWorks connection. Raw API calls need Windows paths.</summary>
+    /// <summary>
+    /// The worker's SolidWorks connection. Raw API calls need Windows paths. In an unrestricted snippet it is the whole API: open,
+    /// edit and save as needed, and declare every document the snippet saves in <c>targets</c>.
+    /// </summary>
     public ISldWorks Sw { get; }
 
     /// <summary>Parameters from the snippet's <c>params</c> object or the packaged script's declared inputs. Paths arrive as Windows paths.</summary>
@@ -52,7 +60,8 @@ public sealed class ScriptContext
 
     /// <summary>
     /// The worker-created document or the negotiated route's exact live or private part.
-    /// For isolated agent-v1 creation, this is the new part to edit. It is <see langword="null"/>
+    /// For isolated agent-v1 creation, this is the new part to edit. In an unrestricted snippet it is the first declared target
+    /// when that is open, or the active document when no target is declared. It is <see langword="null"/>
     /// when the route supplies no document.
     /// </summary>
     public ModelDoc2? Document { get; }
