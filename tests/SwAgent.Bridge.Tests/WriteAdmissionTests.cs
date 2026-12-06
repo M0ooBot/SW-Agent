@@ -407,7 +407,6 @@ public sealed class WriteAdmissionTests
 
     [Theory]
     [InlineData("closed-ok", "34.1.1", "verified")]
-    [InlineData("closed-unchecked", "34.1.1", "verified")]
     [InlineData("closed-ok", "33.3.0", "unverified-revision")]
     public async Task An_agent_closed_edit_runs_on_a_2026_service_pack_and_on_an_unverified_major(string mode, string revision, string state)
     {

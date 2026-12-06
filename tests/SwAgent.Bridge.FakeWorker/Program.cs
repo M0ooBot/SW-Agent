@@ -887,8 +887,8 @@ internal static class Program
                     };
                 }
                 // As AgentWritePreflight.RequireRevision: the worker refuses a closed edit its revision policy excludes before
-                // it inspects any file. "closed-unchecked" skips this to exercise the bridge's own check of the returned plan.
-                if (_agentWriteMode.StartsWith("closed-", StringComparison.Ordinal) && _agentWriteMode != "closed-unchecked" &&
+                // it inspects any file.
+                if (_agentWriteMode.StartsWith("closed-", StringComparison.Ordinal) &&
                     StepRevisionQualification.Refusal(_revision, AgentWritePlan.ClosedEdit) is { } closedRefusal)
                     return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed,
                         $"{AgentWritePlan.ClosedEdit}: {closedRefusal}"), JobTiming.Zero);

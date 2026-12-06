@@ -134,9 +134,11 @@ public sealed class WriteActRequestTests
         Assert.Throws<ArgumentException>(() => (service with { Revision = "34.1" }).Validate());
         Assert.Throws<ArgumentException>(() => (service with { Revision = "future revision" }).Validate());
 
+        // The standard and service routes both run on every 2026 service pack; the service route needs 2026 evidence.
         Assert.True(StepRevisionQualification.AllowsCapability(service.Revision, WriteCapabilities.ClosedStep, serviceOpenStep: true));
-        Assert.False(StepRevisionQualification.AllowsCapability(service.Revision, WriteCapabilities.ClosedStep, serviceOpenStep: false));
-        Assert.False(StepRevisionQualification.AllowsCapability("34.1.2", WriteCapabilities.ClosedStep, serviceOpenStep: true));
+        Assert.True(StepRevisionQualification.AllowsCapability(service.Revision, WriteCapabilities.ClosedStep, serviceOpenStep: false));
+        Assert.True(StepRevisionQualification.AllowsCapability("34.1.2", WriteCapabilities.ClosedStep, serviceOpenStep: true));
+        Assert.False(StepRevisionQualification.AllowsCapability("32.5.0", WriteCapabilities.ClosedStep, serviceOpenStep: true));
         Assert.True(StepRevisionQualification.AllowsCapability("34.0.0", WriteCapabilities.ClosedStep, serviceOpenStep: false));
     }
 
