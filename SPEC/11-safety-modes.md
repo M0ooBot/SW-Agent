@@ -41,6 +41,7 @@ Every refusal and approval in SW-Agent belongs to exactly one class. The class d
 | **scope** | The route does not cover this target kind or content (equations in STEP export, hidden loaded parts, several artifacts) | refuse | ask | warn |
 | **backup** | A backup or checkpoint precondition that can't be met (splines, several configurations, external references) | refuse | ask | warn, and proceed with the weaker recovery level (§6.5) |
 | **approval** | A tray confirmation the gate shows today (DESIGN §12.4) | ask | ask | skip |
+| **mode** | A route that exists only in a relaxed mode: the unrestricted snippet (`mode.unrestricted`) and the observed read (`mode.observed-read`) | refuse (overridable) | ask | run |
 
 "Ask" means one tray question per change, listing every waiver of that change (§8). "Warn" means the job runs, and the waiver is recorded and returned in the result.
 
@@ -74,6 +75,7 @@ A unit test enumerates the registry. It fails if an id is reused, a class or sum
    - `error.reason` when it is false: `floor`, `floor-ask`, `plumbing`, `contract`, `revision`, `no-relaxed-path` or `unclassified`;
    - `error.nextStep` where one exists (revision rules, `verified-only` requests);
    - the existing `diagnostic.approvalCouldProceed` (`WriteAdmission.Agent.cs:795-821`, always false today) becomes "this request would proceed in Ask mode".
+   A user's tray decline is a decision, not missing proof: it reports `overridable: false` with `reason: "declined"` and a `nextStep` saying the decline stands, so an agent never steers the user to a more permissive mode to undo their own answer.
    No new `ErrorCode` is needed. If one is ever added, append it at the end: the compile-server protocol sends codes as numbers.
 
 ### 2.3 Waiver candidates, at preflight and at act
@@ -300,7 +302,7 @@ The unrestricted snippet replaces raw COM. It runs agent C# with full `ISldWorks
 
 ### 7.2 Execution
 
-1. **Admission.** It takes the write slot: it can write, so no other write runs alongside it. It gets a change ID and a change record with `route: "unrestricted"`. Its stages are `preflight` (the inventory and copies of §7.3), `acting`, `verifying` (the after-inventory) and `done`.
+1. **Admission.** It takes the write slot: it can write, so no other write runs alongside it. It gets a change ID and a change record with `route: "unrestricted"`. Its stages are `preflight` (scope and floor checks), `backup` (the copies of §7.3, taken under the input hold right before the snippet runs), `acting`, `verifying` (the after-inventory) and `done`.
 2. **Compile.** As a script: interop referenced, the `ScriptSynchronous` checks applied (`QueryEmitter.cs:154`), no allowlist.
 3. **Context.** `ctx.Sw` is the attached `ISldWorks`. `ctx.Document` is the first target, or the active document when there are no targets. `ctx.Params`, `ctx.SetResult` and `Kit.Read` work as in other snippets. The Kit write boundaries (`Kit.Docs.Save`, `Kit.Batch` and the rest) get grants scoped to the declared targets and output folder, so the agent can still use checked saves inside an unrestricted job.
 4. **Input hold.** The `user_busy` precheck and the input hold-off run as for a document-profile write (DESIGN §8.4).
@@ -312,7 +314,7 @@ The unrestricted snippet replaces raw COM. It runs agent C# with full `ISldWorks
 2. **Disk backup.** A plain file copy into `backups\<changeId>\disk\` of the declared targets and of every open document's saved file, dirty or clean, with the usual manifest. An assembly `Save3` also saves dirty components as a side effect, so all open documents are covered, not only the targets. When the files total more than 2 GB, only the targets and the dirty documents are copied, and the result says so.
 3. **Inventory.** Before and after, as in §6.1 item 4, plus rebuild errors per document and the health check (§6.4 item 4). `DocumentVisible` defaults and the working directory are restored after the job if they changed: raw `OpenDoc` calls bypass the HiddenDoc journal.
 4. **Events.** Subscribe to save, close, open and modify notifications for every open document for the length of the job, through `SolidWorksEvents` (PR #52: one sink and one `Advise` per document and interface). Never type-test or cast a SolidWorks object against an interop `_Event` interface: that calls `FindConnectionPoint`, and asking an assembly for the part event interface crashes SolidWorks the first time in a session (#51). The result lists every document the job saved, closed, opened or dirtied, and for each saved or closed one, which live copy or disk backup holds its earlier state.
-5. **Recovery level.** `unverified-copy` when every dirty document was copied, `disk-backup` when only files were, `none` when neither. Undo isn't automatic: the result lists the copies, and the agent or the user opens one.
+5. **Recovery level.** `unverified-copy` when there were dirty documents and every one was copied, `disk-backup` when only files were copied (including when nothing was dirty), `none` when neither. Undo isn't automatic: the result lists the copies, and the agent or the user opens one.
 
 ### 7.4 The hard floor inside an unrestricted job
 
