@@ -273,3 +273,55 @@ an empty CAD slot and input on `Default`.
 | `stage-receipts/place-W/terminal-ledger.json` | `a511329f879725a0563f64d3202c461a6c25168a058e73ce48a2d9803b49f303` |
 | `baseline-report.json` | `3465ed3a9348b24dda9dac530f7e47618c125c93c3768aee60f7a3909a4138aa` |
 | `isolation.json` | `f5f59687a4bfa7c3b42ea0ca2d227ca0136d99eb940539573cc25b9f33576a3b` |
+
+## SOLIDWORKS 2024 SP5 trial after the additive equation fix
+
+Cohort `u2a-07fe0a82` used the original Gear driver and planner
+`8a2558daf2c869eec87fa159926f3ada30a1d8c8` and Gear worker
+`84892bed1ccbde13713d29f1fd1aee1d4e13ac5a`, recompiled against
+SW-Agent build `af6c6c61f34658e28504346ce73743b242676757`. The
+host manifest SHA-256 is
+`886114e12284d0ad06c5ab2eb52f3343a57adeca39303ca0f17b1bea823484e5`
+and the Gear bundle manifest SHA-256 is
+`f884735c28f651900dbdcb836c6907b61096d949b10217e59c6576e0798661ce`.
+The archive is
+`C:\SwAgentBuild\spec10-session-a-qual-af6c6c6-gear84892be\u2a-07fe0a82`.
+
+The driver verified three owned builds, first-save change
+`c_01M94HAPTB6HFWDJD4KMX2TKPX` and pinion placement
+`c_01M94HJ53QSESNPGJN4D1NCN6Y`. The plan-bound review, direct result,
+owner-linked full receipt and durable progress agreed on the three
+saved and verified native identities. All report volume
+`5963405525017535193` and high file ID `0`.
+
+| File | Live document reference | Low file ID | Bytes | Native SHA-256 |
+| --- | --- | ---: | ---: | --- |
+| `Layout.sldprt` | `document:82ae2535034f49a78ef45bbb4b15ad8a` | 5348024557643346 | 55574 | `10e033cd35a6ce9713537d0d2cf0df8c13cb05664eebb557310533e3a494dda4` |
+| `P.sldprt` | `document:612c7abbd47d459ab093b1916e227fee` | 9007199254879114 | 320858 | `b7d96acc85266176051848be334ab21fae909fd954c79f6de7e29c6f3135aa04` |
+| `W.sldprt` | `document:3f591c36b19b455bbbb20e62ead6ce32` | 3659174697379423 | 725341 | `24bf0edec8368bb54420d5e09d14d08e09a1bbccdcff515e9b1972744a419547` |
+
+Wheel placement `c_01M94HJR85S5260CZZN2Z5B5AP` still ended
+`partial` at `verifying` with `verify_failed`. The driver, owner
+and terminal ledger agree. The recorded difference includes W-1
+and both expected W mates, with `equationsChanged: true` and no
+removed, changed or moved protected components or mates. The
+receipt retained the checked assembly checkpoint and occurrence
+artifact for inspection. It supplies the aggregate equation-change
+flag. The cause within additive equation verification remains
+unresolved by this receipt.
+
+The driver stopped before mesh, turn or a second save review.
+The driver and launcher exited 1. Scoped retirement verified
+an empty CAD slot and input on `Default`.
+
+| Record | SHA-256 |
+| --- | --- |
+| `approval.json` | `8127eb44713783f19e0b41192832c41402e7b554f948945c988176695707297c` |
+| Private durable first-save progress | `f36f0930a91dd9332786c06c8011eec83fac9ecf8a95c8070721840c1322813c` |
+| `stage-receipts/first-save-parts/terminal-ledger.json` | `fc6f19f7d07bfbd55677c18a8ff35c15b8be088f990fd743faf05885b58641f1` |
+| `stage-receipts/place-P/terminal-ledger.json` | `aa23e9103f2e9792f1f4496f8049c854746072f6b023328b15b059722c4756ad` |
+| `stage-receipts/place-W/driver-stage.json` | `9a48b0799b64598831f6b4f9abf4ebb8cfc210a8b9f119caf9b335f9110e0b56` |
+| `stage-receipts/place-W/owner-sw-change.json` | `44f904cd55518ac55099b31edac03c2494bee0c2641d98225fecb717af70e9dd` |
+| `stage-receipts/place-W/terminal-ledger.json` | `156517c759b39083bc644924fb1e0fa21692e494db27e33de837d617f38994e7` |
+| `baseline-report.json` | `a596177fd67ff295907770c7761d096ab1c7c0b07c40edfae0291f995ad596af` |
+| `isolation.json` | `7639a776281bbeebc1cf3e6b10a1ac9dfc669b7c051615038e78e985f9e5492b` |
