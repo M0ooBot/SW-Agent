@@ -113,7 +113,7 @@ internal static class SafetyRefusals
                 target["relaxedVia"] = ObservedReadRequest;
             if (declined)
                 target["nextStep"] = DeclinedNextStep;
-            else if (target["nextStep"] is null && NextStep(rule, mode) is { } next)
+            else if (target["nextStep"] is null && (NextStep(rule, mode) ?? GuardedStep(rule, mode, overridable)) is { } next)
                 target["nextStep"] = next;
             if (edited["diagnostic"] is JsonObject diagnostic)
             {
@@ -172,6 +172,18 @@ internal static class SafetyRefusals
         _ when rule?.RelaxedPath == SafetyRules.ObservedReadPath => ObservedReadStep(mode),
         _ => null,
     };
+
+    // SPEC/11 §10 item 2 and the S6 acceptance: a check the user's mode could waive, refused in Guarded, gets the same next step at the
+    // refusal as in the skill. Without one, an agent read the generic "submit a fresh preflight" and tried another route around it.
+    private static string? GuardedStep(SafetyRule? rule, SafetyMode mode, bool overridable) =>
+        overridable && mode == SafetyMode.Guarded && rule?.Class is SafetyRuleClass.Proof or SafetyRuleClass.Scope or SafetyRuleClass.Backup
+            ? GuardedOverridable : null;
+
+    /// <summary>The next step of a proof, scope or backup refusal in Guarded that Ask or Auto would let through.</summary>
+    internal const string GuardedOverridable =
+        "Guarded refuses what SW-Agent cannot check. Tell the user this ruleId and what it protects, and ask whether to allow it: " +
+        "switching the SW-Agent tray to Ask asks them once for this change, and Auto runs it with the waiver recorded. Until the user " +
+        "decides, do not try to make the same change through another route, a script or raw COM.";
 
     // A read rule the observed read covers (SPEC/11 §4.1, §6.1): what the agent can do in the mode it is in.
     private static string ObservedReadStep(SafetyMode mode) => mode switch

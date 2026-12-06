@@ -32,6 +32,8 @@ public sealed class SafetyWaiverTests
         Assert.Equal((Rule, "scope"), (error["ruleId"]!.GetValue<string>(), error["ruleClass"]!.GetValue<string>()));
         Assert.True(error["overridable"]!.GetValue<bool>());
         Assert.Null(error["reason"]);
+        // The refusal tells the agent what the skill does: ask the user about the mode, never route around it (SPEC/11 S6).
+        Assert.Equal(SafetyRefusals.GuardedOverridable, error["nextStep"]!.GetValue<string>());
         // The request would proceed in Ask once the user allowed it (SPEC/11 §2.2 item 4).
         Assert.True(result["diagnostic"]!["approvalCouldProceed"]!.GetValue<bool>());
         var change = Assert.Single(bridge.Host.Changes.Recent(10));
