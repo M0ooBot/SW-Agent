@@ -81,12 +81,8 @@ public static class S4aFixtures
             loaded.EditRebuild3();
             return new { active = Probe.ActiveTitle(app), docs = Probe.Docs(app) };
         });
-        await Hold(p, "s4a", holdMinutes, new
-        {
-            holder, block, pin, derived, twin, equationParts, closedEquations,
-            parts = (string[])[block, pin, .. equationParts, derived, twin],
-            opened,
-        });
+        string[] parts = [block, pin, .. equationParts, derived, twin];
+        await Hold(p, "s4a", holdMinutes, new { holder, block, pin, derived, twin, equationParts, closedEquations, parts, opened });
     }
 
     public static async Task Reparse(Probe p, int holdMinutes)
