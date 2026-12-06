@@ -228,3 +228,48 @@ CAD slot and input on `Default`.
 | `stage-receipts/place-W/terminal-ledger.json` | `ef753296d599263a1095286c0db2280689421f9fea589c7a0489689b00ad92c7` |
 | `baseline-report.json` | `eebd35593e1d3e1ea2e2c6d3cd60aa864ea2cdd35d6958c09779aabdbb502d5a` |
 | `isolation.json` | `9df35aabb3643e4883919c203ffc0bcc77a8f5e787a6b803a3e8466cb765a44e` |
+
+## Gear worker 84892be on SOLIDWORKS 2026 SP0
+
+Cohort `u2a-44d74207` ran with the same original driver and planner,
+sealed Gear worker `84892bed` and sealed SW-Agent build `4a1d9ea`.
+The independent desktop check matched the pinned SP0 process ID, start
+ticks and image. The archive is
+`C:\SwAgentBuild\spec10-session-a-qual-4a1d9ea-gear84892be-sealed\u2a-44d74207`.
+
+The original driver verified all three owned part builds and one
+approved first save, `c_01M94G61F82QB5J0KTF0M4SZBQ`. The driver,
+owner-linked full result and durable progress agree on all three
+saved and verified native identities. All report volume
+`5963405525017535193` and high file ID `0`.
+
+| File | Live document reference | Low file ID | Bytes | Native SHA-256 |
+| --- | --- | ---: | ---: | --- |
+| `Layout.sldprt` | `document:51d5561b59844c95943156404196077b` | 2251799813804267 | 57803 | `c780430c72118fbf4fc2d19354384a27c5c1a5aaf683dfc660c25740432ae980` |
+| `P.sldprt` | `document:6aedf98d92814349bc1aa72b50d8562f` | 3659174697359714 | 349808 | `2b8f8e2c8885e63fa0207fa56e28d53f6ccc5269bd1c5fad4cc8a0bf5465a5ce` |
+| `W.sldprt` | `document:c35c655ffc8a448eac53b3655f62e712` | 2814749767228230 | 822847 | `0596cc9597fd54e23efa8f2b9f3b36cabddcfc8d4752bb28a15b12e64eedfede` |
+
+The same owning Gear service session verified P placement in
+`c_01M94GA22HZGM8RBPT34P92PNB` and reached W placement in
+`c_01M94GAH9HRQE6TMB3TJD6XT44`. Driver, owner and durable receipts
+agree that W placement ended `partial` at `verifying` with
+`verify_failed`, reproducing the SP5 result. The structured difference
+records newly created W-1, W along S2 and W on S2 Axis. It reports
+`equationsChanged: true` with no removed, changed or moved protected
+components or mates. The assembly checkpoint and occurrence artifact
+were retained for inspection. The driver and launcher exited 1 before
+the mesh, turn or assembly-save review. Scoped retirement verified
+an empty CAD slot and input on `Default`.
+
+| Record | SHA-256 |
+| --- | --- |
+| `desktop-processes.json` | `b10c54839c665c8d795c7b9db5e63e35f2ff78dd6d697165b28e802805166086` |
+| `approval.json` | `946d8130ccedd84567dd57ffc03fbc718aa3474e6f8335fc68ec077a77f385ab` |
+| Private durable first-save progress | `9d8fd3b8891719b0be4c8bac7c77914d69dcc676632444ddaa20fbe9acb67f8f` |
+| `stage-receipts/first-save-parts/terminal-ledger.json` | `51dae1d59ac9adb40cb8f5e3f1817ce9620657ca7ed59a36592a931557b94b7e` |
+| `stage-receipts/place-P/terminal-ledger.json` | `7e0ce25541f91026ed016d23473495cbbceb47f35c0104ff3ba20b728414ef84` |
+| `stage-receipts/place-W/driver-stage.json` | `d15d5c29e01c735f264602b970460e2f923141c0da9dfdd3659a376936d3c9de` |
+| `stage-receipts/place-W/owner-sw-change.json` | `47c0790489ef51581c81c6ca4e318942a358e3b8358d431dee5291b3b2c0d6db` |
+| `stage-receipts/place-W/terminal-ledger.json` | `a511329f879725a0563f64d3202c461a6c25168a058e73ce48a2d9803b49f303` |
+| `baseline-report.json` | `3465ed3a9348b24dda9dac530f7e47618c125c93c3768aee60f7a3909a4138aa` |
+| `isolation.json` | `f5f59687a4bfa7c3b42ea0ca2d227ca0136d99eb940539573cc25b9f33576a3b` |
