@@ -109,7 +109,7 @@ public sealed class WaivedWriteReceiptTests
         return ([.. map.Keys], path);
     }
 
-    private static async Task<(BridgeUnderTest Bridge, BridgeUnderTest.Client Client, string[] Artifacts, string Session)> Cleanup(
+    private static async Task<(BridgeUnderTest Bridge, BridgeUnderTest.Client Client, string[] Artifacts, string Origins)> Cleanup(
         SafetyMode mode, IWriteApprovalPresenter presenter, bool foreignSecond = false)
     {
         var session = Guid.NewGuid().ToString();
@@ -123,14 +123,15 @@ public sealed class WaivedWriteReceiptTests
         var (artifacts, written) = Origins(bridge, session, foreignSecond ? Guid.NewGuid().ToString() : session);
         File.Move(written, origins);
         var client = await bridge.ConnectAsync(session);
-        return (bridge, client, artifacts, session);
+        return (bridge, client, artifacts, origins);
     }
 
     [Fact]
     public async Task Auto_still_asks_before_a_waived_cleanup_discards_work_SW_Agent_cannot_attribute()
     {
         var presenter = new RecordingApproval(approve: false);
-        var (bridge, client, artifacts, _) = await Cleanup(SafetyMode.Auto, presenter);
+        var (bridge, client, artifacts, origins) = await Cleanup(SafetyMode.Auto, presenter);
+        using var removeOrigins = new DeleteOnDispose(origins);
         await using (bridge)
         await using (client)
         {
@@ -148,7 +149,8 @@ public sealed class WaivedWriteReceiptTests
     public async Task A_cleanup_across_changes_refuses_an_artifact_of_another_sessions_change()
     {
         var presenter = new RecordingApproval(approve: true);
-        var (bridge, client, artifacts, _) = await Cleanup(SafetyMode.Auto, presenter, foreignSecond: true);
+        var (bridge, client, artifacts, origins) = await Cleanup(SafetyMode.Auto, presenter, foreignSecond: true);
+        using var removeOrigins = new DeleteOnDispose(origins);
         await using (bridge)
         await using (client)
         {
@@ -164,7 +166,8 @@ public sealed class WaivedWriteReceiptTests
     public async Task Ask_refuses_a_waived_cleanup_with_its_waivers_listed()
     {
         var presenter = new RecordingApproval(approve: true);
-        var (bridge, client, artifacts, _) = await Cleanup(SafetyMode.Ask, presenter);
+        var (bridge, client, artifacts, origins) = await Cleanup(SafetyMode.Ask, presenter);
+        using var removeOrigins = new DeleteOnDispose(origins);
         await using (bridge)
         await using (client)
         {
@@ -175,6 +178,12 @@ public sealed class WaivedWriteReceiptTests
             Assert.True(result["error"]!["overridable"]!.GetValue<bool>());
             Assert.Empty(presenter.Reviews);
         }
+    }
+
+    // Deletes the fake worker's origins file once the bridge and its worker are gone.
+    private sealed class DeleteOnDispose(string path) : IDisposable
+    {
+        public void Dispose() => File.Delete(path);
     }
 
     private sealed class RecordingApproval(bool approve) : IWriteApprovalPresenter
