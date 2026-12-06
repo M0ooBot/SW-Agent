@@ -102,7 +102,8 @@ class Run:
         self.app = wsl(self.local + rf"\SwAgent-{self.instance}\app")
         self.data = self.local + rf"\SwAgentData-{self.instance}"
         self.shim = wsl(self.data + r"\bin\SwAgent.Shim.exe")
-        self.folder = rf"C:\SwAgentSpikes\s11s4a\acceptance\{strftime('%Y%m%d-%H%M%S')}-{args.fixture}"
+        # Beside the spikes root, which refuses folders the spikes did not make.
+        self.folder = rf"C:\SwAgentSpikes\s11s4a-acceptance\{strftime('%Y%m%d-%H%M%S')}-{args.fixture}"
         ps(f"New-Item -ItemType Directory -Force '{self.folder}' | Out-Null")
         self.evidence = open(wsl(self.folder) + "/evidence.jsonl", "a", encoding="utf-8")
         self.helper = self.folder + r"\approve-dev-write.ps1"
@@ -133,6 +134,8 @@ class Run:
         print(line[:700], flush=True)
 
     def start_bridge(self, mode):
+        # A bridge of this instance left from an earlier run is pinned to another SolidWorks: quit it first.
+        self.quit_bridge()
         # --test-approve-writes needs the visible bridge (its tray), whose real review the approval helper presses.
         self.bridge = Popen([self.app + "/SwAgent.Bridge.exe", "--instance", self.instance, "--test-commands",
                              "--test-approve-writes", "--sw-pid", str(self.pid), "--test-allow", f"{self.pid}@{self.ticks}"],
@@ -158,14 +161,17 @@ class Run:
         require(status["safetyMode"]["mode"] == mode, "The bridge did not take the mode", status["safetyMode"])
         return status
 
+    def quit_bridge(self):
+        ps("$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value; $quit = $null; "
+           f"if ([Threading.EventWaitHandle]::TryOpenExisting('Local\\SwAgent.Bridge.Quit.' + $sid + '-{self.instance}', [ref]$quit)) "
+           "{ try { [void]$quit.Set() } finally { $quit.Dispose() }; Start-Sleep -Seconds 5 }")
+
     def stop_bridge(self):
         if self.client:
             self.client.close()
             self.client = None
         if self.bridge:
-            ps("$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value; "
-               f"$quit = [Threading.EventWaitHandle]::OpenExisting('Local\\SwAgent.Bridge.Quit.' + $sid + '-{self.instance}'); "
-               "try { [void]$quit.Set() } finally { $quit.Dispose() }")
+            self.quit_bridge()
             self.bridge.wait(timeout=60)
             self.bridge = None
 
@@ -274,17 +280,18 @@ def run_export(r):
     status = r.start_bridge("guarded")
     r.results["revision"] = r.revision
 
-    # step_scope_preflight (Guarded): the closed part's equations refuse in preflight, before any review.
+    # Guarded, with the assembly open: a closed export refuses on the uninspected assembly, as before, now classified
+    # proof.export-ownership and overridable (step_scope_preflight runs in the reparse session, which has no assembly open).
     closed = fixture["closedEquations"]
-    refused = r.snippet("Guarded export of a closed part with equations", code=EXPORT_ONE, effects="writes-new-files",
+    refused = r.snippet("Guarded export of a closed part while an assembly is open", code=EXPORT_ONE, effects="writes-new-files",
                         targets=[closed], outputFolder=out + "-guarded", params=dict(fileName="closed-gear.step"))
     error = refused.get("error") or {}
-    r.results["step_scope_preflight"] = case = dict(
+    r.results["guarded_closed_with_assembly_open"] = case = dict(
         code=error.get("code"), ruleId=error.get("ruleId"), overridable=error.get("overridable"), message=error.get("message"),
-        stages=stages(r, refused["changeId"]), changeId=refused.get("changeId"), actDispatched=refused.get("actDispatched"))
-    r.record("case", name="step_scope_preflight", **case)
-    require(case["ruleId"] == "scope.step-equations" and case["overridable"] is True and case["code"] == "preflight_failed"
-            and "confirming" not in case["stages"] and case["actDispatched"] is False, "The equation refusal did not come before the review", case)
+        stages=stages(r, refused["changeId"]), changeId=refused.get("changeId"))
+    r.record("case", name="guarded_closed_with_assembly_open", **case)
+    require(case["ruleId"] == "proof.export-ownership" and case["overridable"] is True and "confirming" not in case["stages"],
+            "Guarded did not refuse the closed export as before", case)
 
     # Guarded is unchanged apart from rule fields: a part the assembly loads hidden refuses as before.
     hidden = r.snippet("Guarded export of a part the assembly loads", code=EXPORT_ONE, effects="writes-new-files",
@@ -359,6 +366,19 @@ def run_reparse(r):
     fixture = r.fixture
     r.start_bridge("guarded")
     r.results["revision"] = r.revision
+    out = rf"{r.folder}\out"
+    ps(f"New-Item -ItemType Directory -Force '{out}' | Out-Null")
+
+    # step_scope_preflight (Guarded): the closed part's equations refuse in preflight, before any review.
+    refused = r.snippet("Guarded export of a closed part with equations", code=EXPORT_ONE, effects="writes-new-files",
+                        targets=[fixture["closedEquations"]], outputFolder=out, params=dict(fileName="closed-gear.step"))
+    error = refused.get("error") or {}
+    r.results["step_scope_preflight"] = case = dict(
+        code=error.get("code"), ruleId=error.get("ruleId"), overridable=error.get("overridable"), message=error.get("message"),
+        stages=stages(r, refused["changeId"]), changeId=refused.get("changeId"), actDispatched=refused.get("actDispatched"))
+    r.record("case", name="step_scope_preflight", **case)
+    require(case["ruleId"] == "scope.step-equations" and case["overridable"] is True and case["code"] == "preflight_failed"
+            and "confirming" not in case["stages"] and case["actDispatched"] is False, "The equation refusal did not come before the review", case)
     refused = r.snippet("Guarded live save through a junction", code=SAVE, effects="modifies-models", targets=[fixture["part"]])
     error = refused.get("error") or {}
     r.results["guarded_reparse"] = case = dict(code=error.get("code"), ruleId=error.get("ruleId"), overridable=error.get("overridable"),

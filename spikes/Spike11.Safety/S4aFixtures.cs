@@ -89,10 +89,17 @@ public static class S4aFixtures
         string real = Path.Combine(root, "real");
         string link = Path.Combine(root, "linked");
         Directory.CreateDirectory(real);
+        // A closed part with equations, for the Guarded STEP scope preflight in a session without an assembly open.
+        string closedEquations = Path.Combine(root, "closed", "closed-gear.SLDPRT");
         await p.Run("s4a.reparse.build", app =>
         {
             p.BoxPart(app, Path.Combine(real, "jpart.SLDPRT"), 12, 24, 36);
             p.CylinderPart(app, Path.Combine(real, "jbystander.SLDPRT"), 8, 30);
+            var gear = p.NewPart(app);
+            Probe.Extrude(gear, Probe.Plane(gear, 0), sm => Probe.Circle(sm, 0, 0, 10), 10 * Probe.Mm);
+            gear.EditRebuild3();
+            AddEquation(gear, 12, p.Log);
+            Probe.SaveAs(gear, closedEquations);
             Probe.CloseAllOwn(app, p.Log);
         });
         var start = new ProcessStartInfo("cmd.exe") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true };
@@ -112,7 +119,7 @@ public static class S4aFixtures
             Probe.Activate(app, target);
             return new { active = Probe.ActiveTitle(app), docs = Probe.Docs(app) };
         });
-        await Hold(p, "s4a-reparse", holdMinutes, new { part, bystander, link, real, opened });
+        await Hold(p, "s4a-reparse", holdMinutes, new { part, bystander, link, real, closedEquations, opened });
     }
 
     // An equation driving the extrude depth. EquationMgr.Add2 refuses some forms on some revisions, so the forms are tried in turn
