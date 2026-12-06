@@ -84,6 +84,9 @@ internal sealed record BridgeSetup
     /// <summary>The dialog texts the reader finds; none when null.</summary>
     public FakeDialogText? DialogText { get; init; }
 
+    /// <summary>What the acknowledger reads and presses (SPEC/11 §14); one that knows no dialog when null.</summary>
+    public FakeDialogInspector? DialogInspector { get; init; }
+
     /// <summary>The Application-log reports the watchdogs read; none (and the real log never read) when null.</summary>
     public FakeAppEvents? AppEvents { get; init; }
 
@@ -162,6 +165,7 @@ internal sealed class BridgeUnderTest : IAsyncDisposable
             IsRunning = setup.IsRunning ?? ((_, _) => true),
             Windows = setup.Windows ?? new FakeWindows(),
             DialogText = setup.DialogText ?? new FakeDialogText(),
+            DialogInspector = setup.DialogInspector ?? new FakeDialogInspector(),
             AppEvents = setup.AppEvents,
             KnowledgeUpdates = setup.KnowledgeUpdates ?? new KnowledgeUpdaterOptions(KnowledgePin.Compiled, BuiltKit.Version, "0.1.0-test"),
         });

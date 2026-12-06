@@ -21,6 +21,9 @@ internal sealed record WorkerAvailability(bool Ready, bool Waitable, string What
 
     /// <summary>With <see cref="Dialog"/>: it holds recovery (row 4) rather than a job's call (row 10).</summary>
     public bool DialogHoldsRecovery { get; init; }
+
+    /// <summary>With <see cref="Dialog"/>: it holds a starting SolidWorks while nothing is attached (row 8a, SPEC/11 §14).</summary>
+    public bool DialogHoldsStart { get; init; }
 }
 
 /// <summary>Which tray stop controls a running bridge job supports.</summary>

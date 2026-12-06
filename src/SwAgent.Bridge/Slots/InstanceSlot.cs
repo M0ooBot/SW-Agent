@@ -9,11 +9,18 @@ using SwAgent.Core.Paths;
 
 namespace SwAgent.Bridge.Slots;
 
-/// <summary>What a slot's watchdog reads (SPEC/02 §5.2): the desktop, the bridge's one dialog reader, and the Application log (issue #12).</summary>
+/// <summary>
+/// What a slot's watchdog reads (SPEC/02 §5.2): the desktop, the bridge's one dialog reader, and the Application log (issue
+/// #12); and what answers known informational dialogs (SPEC/11 §14).
+/// </summary>
 /// <param name="Windows">The desktop, through Win32.</param>
 /// <param name="Reader">The dialog reader thread (shared by every slot).</param>
 /// <param name="AppEvents">The Application log's SolidWorks crash and hang reports; null to read none.</param>
-internal sealed record SlotWatching(IWindowSource Windows, DialogReader? Reader, IAppEventSource? AppEvents = null);
+/// <param name="Acknowledger">The dialog acknowledger thread (the user desktop's is shared by every slot; a study slot has its own); null to answer none.</param>
+/// <param name="OwnsAcknowledger">The slot disposes <paramref name="Acknowledger"/> with itself (a study slot's).</param>
+/// <param name="OwnedInstance">The SolidWorks SW-Agent started for this slot (the study slot's), watched from its start; null for none.</param>
+internal sealed record SlotWatching(IWindowSource Windows, DialogReader? Reader, IAppEventSource? AppEvents = null,
+    DialogAcknowledger? Acknowledger = null, bool OwnsAcknowledger = false, InstanceRef? OwnedInstance = null);
 
 /// <summary>What one slot is built from.</summary>
 /// <param name="Id">The slot.</param>
@@ -53,6 +60,9 @@ internal sealed class InstanceSlot : IAsyncDisposable
     private readonly TimeProvider _time;
     private readonly SlotWatchdog? _watchdog;
     private readonly AppEventWatch? _appEvents;
+    private readonly DialogAcknowledger? _acknowledger;
+    private readonly bool _ownsAcknowledger;
+    private readonly InstanceRef? _ownedInstance;
     private int? _recycledByThreshold; // the worker (pid) last recycled for a threshold
     private bool _recycleGaveUp; // a recycle did not bring the worker under the threshold: no more until it is under
     private InstanceRef? _pinned;
@@ -92,9 +102,16 @@ internal sealed class InstanceSlot : IAsyncDisposable
         Supervisor.Notice += Tell;
         if (watching is not null)
         {
-            // SPEC/02 §5.2: one watchdog thread per slot, watching what the supervisor says.
-            _watchdog = new SlotWatchdog(config.Id, Supervisor.WatchTarget, watching.Windows, watching.Reader, time, log);
+            // SPEC/02 §5.2: one watchdog thread per slot, watching what the supervisor says; SPEC/11 §14: and, while nothing
+            // is attached, the SolidWorks processes starting that the slot could attach to.
+            _acknowledger = watching.Acknowledger;
+            _ownsAcknowledger = watching.OwnsAcknowledger;
+            _ownedInstance = watching.OwnedInstance;
+            _watchdog = new SlotWatchdog(config.Id, Supervisor.WatchTarget, watching.Windows, watching.Reader, time, log,
+                StartingTargets, _acknowledger, (pid, start) => IsOwned(new InstanceRef(pid, start)));
             _watchdog.Changed += Supervisor.OnWatchdog;
+            _watchdog.Acknowledged += Supervisor.OnDialogAcknowledged;
+            Supervisor.InstancesReceived += WakeWatchdog;
             if (watching.AppEvents is { } appEvents)
             {
                 // Issue #12: crash and hang reports, on a thread of their own so the event log never delays the watchdog.
@@ -289,9 +306,13 @@ internal sealed class InstanceSlot : IAsyncDisposable
         if (_watchdog is not null)
         {
             Supervisor.WatchTargetChanged -= _watchdog.Wake;
+            Supervisor.InstancesReceived -= WakeWatchdog;
             _watchdog.Changed -= Supervisor.OnWatchdog;
+            _watchdog.Acknowledged -= Supervisor.OnDialogAcknowledged;
             _watchdog.Dispose();
         }
+        if (_ownsAcknowledger)
+            _acknowledger?.Dispose();
         if (_appEvents is not null)
         {
             _appEvents.Seen -= Supervisor.OnAppEvents;
@@ -426,6 +447,28 @@ internal sealed class InstanceSlot : IAsyncDisposable
             _log.Event("slot.listenerFailed", $"{ex.GetType().Name}: {ex.Message}");
         }
     }
+
+    /// <summary>
+    /// Whether the slot's acknowledger is answering this dialog, or has pressed it and it is closing (SPEC/11 §14): the
+    /// study slot waits for it rather than failing at the sight of it.
+    /// </summary>
+    /// <param name="hwnd">The dialog.</param>
+    /// <returns>True while it is.</returns>
+    public bool AcknowledgingDialog(nint hwnd) => _acknowledger?.IsHandling(hwnd) == true;
+
+    // SPEC/11 §14: what the startup watch looks at while nothing is attached: the starting processes the worker reports,
+    // and the SolidWorks SW-Agent started for this slot from its first moment (before the worker's first report).
+    private IReadOnlyList<InstanceRef> StartingTargets()
+    {
+        var reported = Supervisor.StartingTargets();
+        var own = _ownedInstance ?? Config.ReservedInstance;
+        return own is { } instance && !reported.Contains(instance) && _isRunning(instance.Pid, instance.Start) != false ? [instance, .. reported] : reported;
+    }
+
+    // A SolidWorks SW-Agent started: the study slot's own, or the disposable instance of a test slot.
+    private bool IsOwned(InstanceRef instance) => instance == _ownedInstance || instance == Config.ReservedInstance;
+
+    private void WakeWatchdog(InstancesMessage _) => _watchdog?.Wake();
 
     // Holds _gate (or runs in the constructor). Exclusions win over a pin (another slot owns that instance, SPEC/02 §3.3).
     private SelectionMessage BuildLocked()

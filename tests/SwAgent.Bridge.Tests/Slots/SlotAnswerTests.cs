@@ -40,6 +40,14 @@ public sealed class SlotAnswerTests
         ["10 before 11"] = (new(BridgeState.Ready, ConnectionState.Attached, ConnectionState.Attached, HeldDialog: Box, PastDeadline: true), "10", SlotConnection.ModalDialog, CallAnswer.ModalDialog, "a SolidWorks dialog is waiting: “SOLIDWORKS”"),
         ["11"] = (new(BridgeState.Ready, ConnectionState.Attached, ConnectionState.Attached, PastDeadline: true), "11", SlotConnection.Unresponsive, CallAnswer.Busy, "SolidWorks is not responding"),
         ["12"] = (new(BridgeState.Ready, ConnectionState.Attached, ConnectionState.Attached), "12", SlotConnection.Attached, CallAnswer.Run, "ready"),
+        ["12, a starting SolidWorks's dialog beside the attached one"] = (new(BridgeState.Ready, ConnectionState.Attached, ConnectionState.Attached, StartupDialog: Box), "12", SlotConnection.Attached, CallAnswer.Run, "ready"),
+        ["8a"] = (new(BridgeState.Ready, ConnectionState.NoSolidWorks, ConnectionState.NoSolidWorks, StartupDialog: Box), "8a", SlotConnection.WaitingOnDialog, CallAnswer.ModalDialog,
+            "SolidWorks is waiting for an answer to “SOLIDWORKS” before it can finish starting"),
+        ["8a before 7a"] = (new(BridgeState.Ready, ConnectionState.NoSolidWorks, ConnectionState.NoSolidWorks, PinWaitingFor: Pin, StartupDialog: Box), "8a", SlotConnection.WaitingOnDialog, CallAnswer.ModalDialog,
+            "SolidWorks is waiting for an answer to “SOLIDWORKS” before it can finish starting"),
+        ["8a after lost"] = (new(BridgeState.Ready, ConnectionState.Lost, ConnectionState.Lost, StartupDialog: Box), "8a", SlotConnection.WaitingOnDialog, CallAnswer.ModalDialog,
+            "SolidWorks is waiting for an answer to “SOLIDWORKS” before it can finish starting"),
+        ["7 while starting, a starting SolidWorks's dialog"] = (new(BridgeState.Starting, null, ConnectionState.NoSolidWorks, StartupDialog: Box), "7", SlotConnection.NoSolidWorks, CallAnswer.Wait, "the SolidWorks worker is starting"),
     };
 
     public static TheoryData<string> Rows() => [.. Cases.Keys];
@@ -66,7 +74,8 @@ public sealed class SlotAnswerTests
     [Fact]
     public void The_table_has_every_row()
     {
-        Assert.Equal(["1", "2", "3", "4", "5", "6", "7", "7a", "8", "9", "10", "11", "12"], Cases.Values.Select(c => c.Row).Distinct());
+        string[] rows = ["1", "2", "3", "4", "5", "6", "7", "7a", "8", "8a", "9", "10", "11", "12"];
+        Assert.Equal(rows.Order(StringComparer.Ordinal), Cases.Values.Select(c => c.Row).Distinct().Order(StringComparer.Ordinal));
     }
 
     [Fact]
@@ -95,15 +104,26 @@ public sealed class SlotAnswerTests
         var json = JobResults.ModalDialog(Box, recovery: false).ToJson();
         Assert.Equal("sw_modal_dialog", json["error"]!["code"]!.GetValue<string>());
         Assert.Equal(("SOLIDWORKS", "Rebuild errors occurred."), (json["error"]!["title"]!.GetValue<string>(), json["error"]!["text"]!.GetValue<string>()));
-        Assert.Contains("never answers", json["error"]!["message"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.Contains("answers only known informational messages, never a question", json["error"]!["message"]!.GetValue<string>(), StringComparison.Ordinal);
         var pending = JobResults.ModalDialog(Box with { Text = null }, recovery: true).ToJson();
         Assert.Null(pending["error"]!["text"]); // the reader has not read it yet
     }
 
     [Fact]
+    public void Row_8a_carries_a_starting_solidworks_dialog_to_the_scheduler_which_says_the_start_waits_for_it()
+    {
+        var starting = SlotAnswer.For(new SlotSituation(BridgeState.Ready, ConnectionState.NoSolidWorks, ConnectionState.NoSolidWorks, StartupDialog: Box)).ToAvailability(Since);
+        Assert.Equal((false, false, Box, false, true), (starting.Ready, starting.Waitable, starting.Dialog, starting.DialogHoldsRecovery, starting.DialogHoldsStart));
+        var json = JobResults.ModalDialog(Box, recovery: false, starting: true).ToJson();
+        Assert.Equal("sw_modal_dialog", json["error"]!["code"]!.GetValue<string>());
+        Assert.Contains("cannot finish starting", json["error"]!["message"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.Equal(("SOLIDWORKS", "Rebuild errors occurred."), (json["error"]!["title"]!.GetValue<string>(), json["error"]!["text"]!.GetValue<string>()));
+    }
+
+    [Fact]
     public void The_connection_wire_names_are_designs()
     {
-        Assert.Equal(["no_solidworks", "attached", "lost", "unresponsive", "modal_dialog"], Enum.GetValues<SlotConnection>().Select(SlotAnswer.ToWire));
+        Assert.Equal(["no_solidworks", "attached", "lost", "unresponsive", "modal_dialog", "waiting_on_dialog"], Enum.GetValues<SlotConnection>().Select(SlotAnswer.ToWire));
     }
 
     [Fact]

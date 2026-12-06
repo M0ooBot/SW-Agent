@@ -98,6 +98,36 @@ public sealed class DialogRuleTests
         Assert.Null(DialogRule.FindHold(minimized, Sw));
     }
 
+    [Fact]
+    public void A_starting_solidworks_box_owned_by_its_disabled_splash_is_its_startup_dialog()
+    {
+        // SolidWorks 2026's toolbar message (SPEC/11 §14): a #32770 owned by the splash, which is shown and disabled; no frame yet.
+        const nint splash = 0x40;
+        IReadOnlyList<TopWindow> windows = [W(Box, Sw, owner: splash, root: splash), W(splash, Sw, enabled: false, cls: "Afx:splash")];
+        Assert.Equal(Box, DialogRule.FindStartupDialog(windows, Sw, _ => "SOLIDWORKS Design")?.Hwnd);
+        Assert.Equal(Box, DialogRule.FindHold(windows, Sw)?.Hwnd); // the replay rule sees it too, once someone watches
+    }
+
+    [Fact]
+    public void A_shown_top_level_box_with_a_caption_is_a_startup_dialog_though_its_owner_is_not_shown()
+    {
+        // The second-session journal box: owned by the frame being made, which is not shown yet.
+        IReadOnlyList<TopWindow> windows = [W(Box, Sw, owner: Frame, root: Frame), W(Frame, Sw, visible: false, enabled: false, cls: "Afx:frame")];
+        Assert.Null(DialogRule.FindHold(windows, Sw));
+        Assert.Equal(Box, DialogRule.FindStartupDialog(windows, Sw, h => h == Box ? "SOLIDWORKS" : "")?.Hwnd);
+        Assert.Equal(Box, DialogRule.FindStartupDialog([W(Box, Sw)], Sw, _ => "SOLIDWORKS")?.Hwnd); // unowned too
+    }
+
+    [Fact]
+    public void An_untitled_hidden_or_foreign_box_or_another_class_is_no_startup_dialog()
+    {
+        Assert.Null(DialogRule.FindStartupDialog([W(Box, Sw)], Sw, _ => "")); // the untitled shell SolidWorks shows briefly
+        Assert.Null(DialogRule.FindStartupDialog([W(Box, Sw, visible: false)], Sw, _ => "SOLIDWORKS"));
+        Assert.Null(DialogRule.FindStartupDialog([W(Box, Other)], Sw, _ => "SOLIDWORKS"));
+        Assert.Null(DialogRule.FindStartupDialog([W(Box, Sw, cls: "Afx:splash")], Sw, _ => "splash"));
+        Assert.Null(DialogRule.FindStartupDialog([], Sw, _ => "SOLIDWORKS"));
+    }
+
     private static TopWindow W(nint hwnd, int pid, nint owner = 0, nint root = 0, bool visible = true, bool enabled = true, bool iconic = false, string cls = "#32770") =>
         new(hwnd, pid, owner, root == 0 ? hwnd : root, visible, enabled, iconic, cls);
 }

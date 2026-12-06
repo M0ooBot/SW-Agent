@@ -306,7 +306,7 @@ internal sealed class JobScheduler : IDisposable
 
     // What a call gets when the slot cannot take it: sw_modal_dialog while a dialog holds a call or recovery, else sw_busy.
     private static ToolResult Refusal(WorkerAvailability availability) =>
-        availability.Dialog is { } dialog ? JobResults.ModalDialog(dialog, availability.DialogHoldsRecovery) : Busy(availability.What, availability.Since);
+        availability.Dialog is { } dialog ? JobResults.ModalDialog(dialog, availability.DialogHoldsRecovery, availability.DialogHoldsStart) : Busy(availability.What, availability.Since);
 
     private static ToolResult Busy(string what, DateTimeOffset since) =>
         ToolResult.Failure(ErrorCode.SwBusy, $"SW-Agent cannot take SolidWorks calls now: {what}. Wait and retry; knowledge tools still answer.",

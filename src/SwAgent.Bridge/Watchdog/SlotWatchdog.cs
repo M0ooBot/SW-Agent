@@ -1,5 +1,6 @@
 using System.Globalization;
 using SwAgent.Core;
+using SwAgent.Core.Ipc;
 using SwAgent.Win32.Windows;
 
 namespace SwAgent.Bridge.Watchdog;
@@ -23,7 +24,11 @@ internal sealed record SeenDialog(nint Hwnd, string Title, string? Text, DateTim
 /// <param name="AsOf">When it looked.</param>
 /// <param name="Pid">The SolidWorks it looked at, or null when there was none to watch.</param>
 /// <param name="Start">That process's start time (a reused PID is another process), or null when there was none.</param>
-internal sealed record WatchdogReport(SeenDialog? Dialog, bool Hung, DateTimeOffset AsOf, int? Pid = null, DateTimeOffset? Start = null)
+/// <param name="Starting">
+/// The SolidWorks is starting, nothing is attached to it yet (SPEC/11 §14): the dialog holds its start, and is reported as
+/// <c>waiting_on_dialog</c>, never as a held call; the hung state is not read.
+/// </param>
+internal sealed record WatchdogReport(SeenDialog? Dialog, bool Hung, DateTimeOffset AsOf, int? Pid = null, DateTimeOffset? Start = null, bool Starting = false)
 {
     /// <summary>Nothing seen.</summary>
     /// <param name="at">When.</param>
@@ -34,7 +39,7 @@ internal sealed record WatchdogReport(SeenDialog? Dialog, bool Hung, DateTimeOff
     /// <param name="other">The other report.</param>
     /// <returns>True when the dialog, the hung state and the process are the same.</returns>
     public bool SameAs(WatchdogReport other) =>
-        other is not null && Dialog == other.Dialog && Hung == other.Hung && Pid == other.Pid && Start == other.Start;
+        other is not null && Dialog == other.Dialog && Hung == other.Hung && Pid == other.Pid && Start == other.Start && Starting == other.Starting;
 }
 
 /// <summary>
@@ -43,8 +48,12 @@ internal sealed record WatchdogReport(SeenDialog? Dialog, bool Hung, DateTimeOff
 /// waits for (<see cref="WatchTarget"/>), every 500 ms while a job runs or recovery holds and every 2 s otherwise: a
 /// dialog by A§5.4's rule (<see cref="DialogRule"/>, the one copy the worker's replay hold uses too), with its title read
 /// at once and its text asked of the <see cref="DialogReader"/>, which never makes it wait; and a hung main frame. It
-/// publishes what it saw (<see cref="Changed"/>) when that changes. It never activates, focuses or answers anything:
-/// the bridge never answers a SolidWorks dialog.
+/// publishes what it saw (<see cref="Changed"/>) when that changes. While nothing is attached, it watches the SolidWorks
+/// processes that are starting (SPEC/11 §14) every 500 ms: each one's startup dialog
+/// (<see cref="DialogRule.FindStartupDialog"/>: one owned by the splash, or a top-level box), reported with
+/// <see cref="WatchdogReport.Starting"/>. It never activates, focuses or answers anything itself; it hands every dialog it
+/// sees to the <see cref="DialogAcknowledger"/>, which answers only the known informational ones (<see cref="KnownDialogs"/>),
+/// and raises what that did (<see cref="Acknowledged"/>).
 /// </summary>
 internal sealed class SlotWatchdog : IDisposable
 {
@@ -60,12 +69,18 @@ internal sealed class SlotWatchdog : IDisposable
     private readonly DialogReader? _reader;
     private readonly TimeProvider _time;
     private readonly IBridgeLog _log;
+    private readonly Func<IReadOnlyList<InstanceRef>> _starting;
+    private readonly DialogAcknowledger? _acknowledger;
+    private readonly Func<int, DateTimeOffset, bool> _owned;
+    private readonly HashSet<nint> _asked = []; // dialogs handed to the acknowledger, guarded by _gate
+    private HashSet<nint> _besides = []; // startup dialogs of other processes handed to it while one is attached (the watchdog's thread)
     private readonly AutoResetEvent _wake = new(false);
     private readonly Lock _gate = new();
     private Thread? _thread;
     private volatile bool _stopping;
     private WatchdogReport _report;
     private WatchTarget? _lastTarget;
+    private bool _lastStarting;
     private string? _lastFailure;
 
     /// <summary>A watchdog; <see cref="Start"/> starts its thread (tests call <see cref="Poll"/> instead).</summary>
@@ -75,8 +90,17 @@ internal sealed class SlotWatchdog : IDisposable
     /// <param name="reader">The dialog reader, or null to report dialogs without their text.</param>
     /// <param name="time">The clock.</param>
     /// <param name="log">The bridge log.</param>
-    public SlotWatchdog(SlotId slot, Func<WatchTarget?> target, IWindowSource windows, DialogReader? reader, TimeProvider time, IBridgeLog log)
+    /// <param name="starting">The SolidWorks processes the slot may attach to that are starting, watched while nothing is attached; none when null.</param>
+    /// <param name="acknowledger">What answers known informational dialogs, or null to answer none.</param>
+    /// <param name="owned">Whether SW-Agent started a SolidWorks process (PID and start time): an owned-only entry applies to it.</param>
+    public SlotWatchdog(SlotId slot, Func<WatchTarget?> target, IWindowSource windows, DialogReader? reader, TimeProvider time, IBridgeLog log,
+        Func<IReadOnlyList<InstanceRef>>? starting = null, DialogAcknowledger? acknowledger = null, Func<int, DateTimeOffset, bool>? owned = null)
     {
+        _starting = starting ?? (() => []);
+        _acknowledger = acknowledger;
+        _owned = owned ?? ((_, _) => false);
+        if (_acknowledger is not null)
+            _acknowledger.Done += OnAcknowledged;
         _slot = slot;
         _target = target ?? throw new ArgumentNullException(nameof(target));
         _windows = windows ?? throw new ArgumentNullException(nameof(windows));
@@ -90,6 +114,9 @@ internal sealed class SlotWatchdog : IDisposable
 
     /// <summary>Raised, on the watchdog's thread, when what it sees changes (a dialog, its text, the hung state).</summary>
     public event Action<WatchdogReport>? Changed;
+
+    /// <summary>Raised, on the acknowledger's thread, with what the acknowledger did with a dialog this watchdog handed it.</summary>
+    public event Action<DialogAcknowledgement>? Acknowledged;
 
     /// <summary>What it saw last.</summary>
     public WatchdogReport Report
@@ -123,6 +150,8 @@ internal sealed class SlotWatchdog : IDisposable
         _stopping = true;
         if (_reader is not null)
             _reader.TextRead -= OnTextRead;
+        if (_acknowledger is not null)
+            _acknowledger.Done -= OnAcknowledged;
         _wake.Set();
         if (_thread is null || _thread.Join(TimeSpan.FromSeconds(2)))
             _wake.Dispose();
@@ -140,9 +169,22 @@ internal sealed class SlotWatchdog : IDisposable
             previous = _report;
             _lastTarget = target;
         }
-        var next = target is null || !_windows.IsRunning(target.Pid, target.Start) ? WatchdogReport.None(now) : Look(target, previous, now);
+        var watched = target is not null && _windows.IsRunning(target.Pid, target.Start);
+        var starting = _starting();
+        lock (_gate)
+            _lastStarting = !watched && starting.Count > 0; // every 500 ms while a start is watched for; beside an attached one, at its pace
+        var next = watched ? Look(target!, previous, now) : LookStarting(starting, previous, now) ?? WatchdogReport.None(now);
         if (previous.Dialog is { } gone && gone.Hwnd != next.Dialog?.Hwnd)
+        {
             _reader?.Forget(gone.Hwnd);
+            _acknowledger?.Forget(gone.Hwnd);
+            lock (_gate)
+                _asked.Remove(gone.Hwnd);
+        }
+        if (_acknowledger is not null && next is { Dialog: { } shown, Pid: { } pid, Start: { } start })
+            Ask(shown, pid, start, next.Starting);
+        if (_acknowledger is not null)
+            AskBesides(watched ? starting.Where(s => s.Pid != target!.Pid).ToList() : [], now);
         bool changed;
         lock (_gate)
         {
@@ -182,6 +224,58 @@ internal sealed class SlotWatchdog : IDisposable
         return new WatchdogReport(dialog, hung, now, target.Pid, target.Start);
     }
 
+    private void Ask(SeenDialog dialog, int pid, DateTimeOffset start, bool starting)
+    {
+        lock (_gate)
+            _asked.Add(dialog.Hwnd);
+        _acknowledger!.Consider(dialog, pid, start, _owned(pid, start), starting);
+    }
+
+    // SPEC/11 §14: while a SolidWorks is attached, another one starting may show a startup dialog too; a known one is
+    // answered (it is not reported: the slot's connection is the attached one's).
+    private void AskBesides(List<InstanceRef> starting, DateTimeOffset now)
+    {
+        var seen = new HashSet<nint>();
+        if (starting.Count > 0)
+        {
+            var windows = _windows.TopLevel();
+            foreach (var instance in starting)
+            {
+                if (!_windows.IsRunning(instance.Pid, instance.Start) || DialogRule.FindStartupDialog(windows, instance.Pid, _windows.Caption) is not { } box)
+                    continue;
+                var caption = _windows.Caption(box.Hwnd);
+                seen.Add(box.Hwnd);
+                Ask(new SeenDialog(box.Hwnd, caption.Length > 0 ? caption : box.ClassName, _reader?.TextFor(box.Hwnd), now), instance.Pid, instance.Start, true);
+            }
+        }
+        foreach (var gone in _besides.Where(h => !seen.Contains(h)))
+        {
+            _reader?.Forget(gone);
+            _acknowledger!.Forget(gone);
+            lock (_gate)
+                _asked.Remove(gone);
+        }
+        _besides = seen;
+    }
+
+    // SPEC/11 §14: the first starting SolidWorks that shows a startup dialog; null when none does.
+    private WatchdogReport? LookStarting(IReadOnlyList<InstanceRef> starting, WatchdogReport previous, DateTimeOffset now)
+    {
+        if (starting.Count == 0)
+            return null;
+        var windows = _windows.TopLevel();
+        foreach (var instance in starting)
+        {
+            if (!_windows.IsRunning(instance.Pid, instance.Start) || DialogRule.FindStartupDialog(windows, instance.Pid, _windows.Caption) is not { } box)
+                continue;
+            var same = previous.Pid == instance.Pid && previous.Dialog is { } seen && seen.Hwnd == box.Hwnd;
+            var caption = _windows.Caption(box.Hwnd);
+            var dialog = new SeenDialog(box.Hwnd, caption.Length > 0 ? caption : box.ClassName, _reader?.TextFor(box.Hwnd), same ? previous.Dialog!.Since : now);
+            return new WatchdogReport(dialog, false, now, instance.Pid, instance.Start, Starting: true);
+        }
+        return null;
+    }
+
     /// <summary>
     /// The SolidWorks main frame, for the hung test (SPEC/02 §5.2). While a dialog is up, the root of its owner chain
     /// when that is a shown, unowned window of the process (the frame the box is modal to; a minimized frame is its own).
@@ -213,13 +307,34 @@ internal sealed class SlotWatchdog : IDisposable
     private void LogChange(WatchdogReport previous, WatchdogReport next)
     {
         if (next.Dialog is { } dialog && previous.Dialog?.Hwnd != dialog.Hwnd)
-            _log.Event("watchdog.dialog", string.Create(CultureInfo.InvariantCulture, $"{_slot}: SolidWorks PID {next.Pid} shows “{dialog.Title}” (0x{dialog.Hwnd:X})"));
+            _log.Event(next.Starting ? "watchdog.startupDialog" : "watchdog.dialog", string.Create(CultureInfo.InvariantCulture,
+                $"{_slot}: SolidWorks PID {next.Pid} shows “{dialog.Title}” (0x{dialog.Hwnd:X}){(next.Starting ? " while it starts" : "")}"));
         else if (next.Dialog is { Text: { } text } && previous.Dialog?.Text is null)
             _log.Event("watchdog.dialogText", $"{_slot}: “{next.Dialog.Title}”: {text}");
         if (previous.Dialog is { } closed && next.Dialog?.Hwnd != closed.Hwnd)
             _log.Event("watchdog.dialogClosed", $"{_slot}: “{closed.Title}” is gone");
         if (next.Hung != previous.Hung && (next.Hung || previous.Pid == next.Pid))
             _log.Event(next.Hung ? "watchdog.hung" : "watchdog.responding", string.Create(CultureInfo.InvariantCulture, $"{_slot}: SolidWorks PID {next.Pid ?? previous.Pid}"));
+    }
+
+    private void OnAcknowledged(DialogAcknowledgement done)
+    {
+        lock (_gate)
+        {
+            if (!_asked.Contains(done.Hwnd))
+                return; // another slot's dialog
+        }
+        try
+        {
+            Acknowledged?.Invoke(done);
+        }
+#pragma warning disable CA1031 // A listener must not stop the acknowledger.
+        catch (Exception ex)
+#pragma warning restore CA1031
+        {
+            _log.Event("watchdog.listenerFailed", $"{_slot}: {ex.GetType().Name}: {ex.Message}");
+        }
+        Wake(); // a pressed dialog has closed: report it gone now
     }
 
     private void OnTextRead(nint hwnd)
@@ -251,11 +366,15 @@ internal sealed class SlotWatchdog : IDisposable
                 _lastFailure = failure;
             }
             WatchTarget? target;
+            bool starting;
             lock (_gate)
+            {
                 target = _lastTarget;
+                starting = _lastStarting;
+            }
             try
             {
-                _wake.WaitOne(target?.Fast == true ? FastInterval : SlowInterval);
+                _wake.WaitOne(target?.Fast == true || starting ? FastInterval : SlowInterval);
             }
             catch (ObjectDisposedException)
             {

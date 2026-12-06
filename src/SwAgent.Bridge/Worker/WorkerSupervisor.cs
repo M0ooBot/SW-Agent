@@ -407,6 +407,57 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// The SolidWorks processes the slot could attach to that are starting (SPEC/11 §14), for the watchdog's startup watch:
+    /// each process in the worker's last <c>instances</c> report (which holds only what the slot's choice allows) that is not
+    /// usable yet for a reason that may pass (still starting, not registered yet, an attach it refused), with its start
+    /// time. Not the attached one, not one another slot uses, one older than 2024, one closing or one the bridge cannot
+    /// reach for elevation.
+    /// </summary>
+    /// <returns>The processes.</returns>
+    public IReadOnlyList<InstanceRef> StartingTargets()
+    {
+        lock (_gate)
+        {
+            if (_instances is not { } instances)
+                return [];
+            var attached = _connection is { State: ConnectionState.Attached, SwPid: { } pid } ? pid : (int?)null;
+            return [.. instances.List
+                .Where(i => !i.Usable && i.Pid != attached && i.Start is not null && i.Reason is not (NotStarting.OtherSlot or NotStarting.TooOld or NotStarting.Closing)
+                    && i.Reason != Win32.Processes.ElevationClassifier.ElevationMismatch)
+                .Select(i => new InstanceRef(i.Pid, i.Start!.Value))];
+        }
+    }
+
+    /// <summary>
+    /// What the acknowledger did with a dialog of a watched SolidWorks (SPEC/11 §14): a known informational dialog pressed is
+    /// recorded in that SolidWorks' health history and told once in the tray; a dialog that holds a starting SolidWorks and
+    /// was left alone is told once in the tray, as the user is the one to answer it.
+    /// </summary>
+    /// <param name="done">The outcome.</param>
+    public void OnDialogAcknowledged(DialogAcknowledgement done)
+    {
+        ArgumentNullException.ThrowIfNull(done);
+        HealthWarning? recorded = null;
+        lock (_gate)
+        {
+            if (done.Acknowledged)
+                recorded = _health.RecordAcknowledged(new InstanceRef(done.Pid, done.Start), done);
+        }
+        var text = done.Text is { } said ? $": {said}" : "";
+        if (recorded is not null)
+        {
+            LogHealth(recorded);
+            Tell(string.Create(CultureInfo.InvariantCulture, $"SW-Agent clicked {done.Pressed} on: “{done.Title}”{text} (SolidWorks PID {done.Pid}, a known informational message)."));
+            RaiseChanged();
+        }
+        else if (done.Starting && !done.Reason.StartsWith("the dialog is gone", StringComparison.Ordinal))
+        {
+            Tell(string.Create(CultureInfo.InvariantCulture,
+                $"SolidWorks (PID {done.Pid}) is waiting for an answer to “{done.Title}”{text} before it can finish starting. SW-Agent answers only known informational messages: please answer it in SolidWorks."));
+        }
+    }
+
     /// <summary>The slot watchdog's findings (SPEC/02 §5.2), when they change.</summary>
     /// <param name="report">What it saw.</param>
     public void OnWatchdog(WatchdogReport report)
@@ -546,7 +597,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         {
             var state = EffectiveStateLocked();
             var answer = AnswerLocked();
-            var userDialog = _watch.Dialog is { } up && answer.Dialog is null ? up : null; // up, holding no call (SPEC/02 §5.1)
+            var userDialog = _watch is { Starting: false, Dialog: { } up } && answer.Dialog is null ? up : null; // up, holding no call (SPEC/02 §5.1)
             var activeHold = _jobInFlight is not null && _worker is not null ? _holdOffDeadline : null;
             var clock = activeHold is not null && _jobFollowsBridgeClock ? _sentClock : null;
             return new(state, _since, _problem, _notice, _worker?.Pid, _kitVersion, _connection?.State ?? _readyConnectionState, _connection, _status,
@@ -1768,8 +1819,8 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
     // Holds _gate. SPEC/02 §5.3: the dialog the watchdog sees, and whether it holds the running job's call.
     private HoldState HoldLocked(DateTimeOffset now)
     {
-        if (_watch.Dialog is not { } dialog)
-            return HoldState.None;
+        if (_watch.Starting || _watch.Dialog is not { } dialog)
+            return HoldState.None; // a starting SolidWorks's dialog holds no call (SPEC/11 §14)
         return new HoldState(dialog, _jobInFlight is { } job && HoldRule.IsHeld(job, _heartbeat, now));
     }
 
@@ -2326,7 +2377,8 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             _deadlineKill is { } killing && _jobInFlight == killing,
             _unresponsiveAfterKill,
             _leftOpenBy?.Cause ?? LeftOpenCause.Unfinished,
-            _leftOpenBy?.Dialog));
+            _leftOpenBy?.Dialog,
+            _watch.Starting ? _watch.Dialog : null));
     }
 
     // Holds _gate. The pinned instance while the worker waits for it to become usable (SPEC/02 §9.2: it does not
@@ -2607,4 +2659,17 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             return left > TimeSpan.Zero ? left : TimeSpan.Zero;
         }
     }
+}
+
+/// <summary>The worker's reasons (SPEC/02 §9.1) for a SolidWorks that is not usable and will not become usable by finishing its start.</summary>
+internal static class NotStarting
+{
+    /// <summary>Another slot uses it.</summary>
+    public const string OtherSlot = "used by another slot";
+
+    /// <summary>It is older than 2024.</summary>
+    public const string TooOld = "older than 2024";
+
+    /// <summary>It is exiting.</summary>
+    public const string Closing = "closing";
 }

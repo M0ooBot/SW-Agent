@@ -83,6 +83,27 @@ public sealed class PrivateDesktop : IDisposable
         }
     }
 
+    /// <summary>
+    /// Moves the calling thread to this desktop, so the windows it reads through UI Automation or MSAA are found there.
+    /// Only a thread that has created no window or hook yet can move (<c>SetThreadDesktop</c>); call it first on a thread
+    /// of its own.
+    /// </summary>
+    public void AttachCurrentThread()
+    {
+        var referenced = false;
+        try
+        {
+            _handle.DangerousAddRef(ref referenced);
+            if (!SetThreadDesktop(_handle.DangerousGetHandle()))
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not move the thread to the private study desktop.");
+        }
+        finally
+        {
+            if (referenced)
+                _handle.DangerousRelease();
+        }
+    }
+
     /// <inheritdoc/>
     public void Dispose() => _handle.Dispose();
 
@@ -108,6 +129,10 @@ public sealed class PrivateDesktop : IDisposable
     [DllImport("user32.dll", ExactSpelling = true, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool CloseDesktop(nint desktop);
+
+    [DllImport("user32.dll", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetThreadDesktop(nint desktop);
 
     [DllImport("user32.dll", ExactSpelling = true, SetLastError = true)]
     private static extern DesktopHandle OpenInputDesktop(uint flags, [MarshalAs(UnmanagedType.Bool)] bool inherit, uint access);

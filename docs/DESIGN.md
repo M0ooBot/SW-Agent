@@ -470,6 +470,7 @@ The worker holds one state machine; the bridge mirrors it and runs happily with 
 | `Attached` | connected and answering | results |
 | `Lost` | the attached instance exited or crashed (process watch, `RPC_E_DISCONNECTED`) | `sw_lost` once for the job in flight, then `sw_not_running` |
 | `Unresponsive` | a job is past its deadline, or recovery is waiting for SolidWorks to answer, and no dialog is detected. Never raised while the current job is within its deadline: long rebuilds and opens hang the window legitimately | `sw_busy` with `what: "SolidWorks is not responding"` (while recovery waits: "waiting for SolidWorks to respond", SPEC/02 §5.1) |
+| `WaitingOnDialog` (bridge, SPEC/11 §14) | nothing is attached, and a SolidWorks the slot could attach to shows a dialog while it starts that SW-Agent does not answer (§7.3): it cannot finish starting until someone answers | `sw_modal_dialog` with the dialog's title and text, saying SolidWorks cannot finish starting |
 | `ModalDialog` | the watchdog sees SolidWorks showing a modal dialog **while a job's call is held** (in one COM call for at least 2 s, §7.3), or during recovery (§7.4). A modal the user opened while no call is held is not this state (spike 4, P4-6): calls that need the precheck get `user_busy` (§8.4), and so does a read that needs a hidden open of a closed file (P4-5, §8.4); reads of already-open documents go on | `sw_modal_dialog` with the dialog's title and text |
 
 - From `Lost` or `NoSolidWorks` the worker attaches automatically when a usable SolidWorks appears.
@@ -511,9 +512,49 @@ task-dialog-style dialogs); it detects a main window that has
 stopped responding. Findings drive `ModalDialog` and `Unresponsive`, go to the tray as a
 notification and to the agent as the error above or as the `stage` detail of a pending job.
 
-The bridge **never answers a SolidWorks dialog** (on a file saved by an older version, "Yes"
+**Startup watch (SPEC/11 §14).** SolidWorks shows some dialogs while it starts, before it registers
+in the Running Object Table, and does not finish starting until they are answered, so nothing can
+attach to it. From the moment the slot sees a SolidWorks process it could attach to (the worker's
+`instances` report, which holds only what the slot's choice allows: one still starting, not
+registered yet, or refusing the attach; the study slot's and a test slot's own process from its
+launch) until it attaches, the watchdog also looks at that process's startup dialog every 500 ms:
+a box owned by the splash (shown and disabled while the box is up) or a shown top-level `#32770`
+with a caption whose owner is not shown yet (`DialogRule.FindStartupDialog`). While nothing is
+attached, a startup dialog SW-Agent does not answer makes the slot's connection `waiting_on_dialog`
+(§7.1, SPEC/02 §5.1 row 8a) with its title and text in `sw_status.dialog`, the tray tells the user
+once, and a SolidWorks call gets `sw_modal_dialog` at once instead of waiting for an attach that
+cannot come. A SolidWorks starting beside an attached one is watched too, for the known messages
+below only; it changes no state.
+
+The bridge **answers no SolidWorks question** (on a file saved by an older version, "Yes"
 rewrites it: GOTCHAS §22, §100), and does not kill a worker whose call a dialog is holding; the
 user is told which dialog is waiting and the call continues when they answer it.
+
+**The one exception: known informational messages (SPEC/11 §14).** A message whose only button is
+OK has no choice to get wrong. A dialog of a watched SolidWorks process (its own window, not a box
+another process shows over it) whose whole text and caption match an entry of the maintained list
+`KnownDialogs`, which shows no input (edit box, check box, list, link…), and whose enabled buttons
+are exactly the entry's, read through UI Automation at that moment, is acknowledged by the bridge's
+dialog acknowledger thread (its own MTA thread; a study slot's runs on that slot's desktop): the
+button is pressed through accessibility, UI Automation's Invoke when the button offers it, else
+MSAA's default action on the button's own window (SolidWorks 2026's task-dialog OK offers no
+Invoke), never synthesized input, focus or activation. This applies in every mode, to the user's
+SolidWorks and to the ones SW-Agent starts, before and after attach. Each acknowledgement is
+written to the health history (`acknowledged`, a record that changes no state), the bridge log
+(`dialog.acknowledged`) and shown once as a tray notification ("SW-Agent clicked OK on: …"); a
+press that does not close the dialog is tried again a second later, three times at most. A dialog
+with more than one enabled button, an input, or text not on the list is never answered on the
+user's SolidWorks, in any mode. Only in a SolidWorks SW-Agent started itself (study slot, test
+instance) may an entry name one button of several, each with its own evidence that the choice
+changes no file; there is no such entry yet (the SOLIDWORKS Simulation add-in prompt of PR #42 was
+not captured with its buttons, so it is reported as `waiting_on_dialog` and left to the user).
+The list (add an entry only with the dialog as SolidWorks showed it, its buttons and structure,
+and where it was seen):
+
+| Entry | Text | Buttons | Evidence |
+|---|---|---|---|
+| `toolbar-inconsistent` | "Toolbar information is inconsistent, default toolbar setting will be used." (caption starts "SOLIDWORKS") | OK | SolidWorks 34.1.1 startup, 2026-12-06: a task dialog owned by the splash; `docs/spikes/s0e-toolbar-dialog-34.1.1.png`. Cause: the 2026 profile's toolbar layout (`HKCU\Software\SolidWorks\SOLIDWORKS 2026\User Interface`) lists 128 bars but holds 112, the last empty, as left by a SolidWorks ended while it saved its layout at exit |
+| `second-session-journal` | "A journal file could not be created. Auto recover will not work. Another session of SOLIDWORKS may already be running on this machine." | OK | SolidWorks 34.0.0, a second session's startup, Smoke runs from 2026-11-18: a message box whose owner is not shown yet |
 
 - **Rule (spike 1 proved the heartbeat signal, §4.1):** while `ModalDialog` holds, a job's deadline
   is suspended only while the worker has been in the same outgoing COM call for at least 2 s.
@@ -549,7 +590,8 @@ user is told which dialog is waiting and the call continues when they answer it.
 - The 5 s status refresh (§8.4) pauses while `ModalDialog` holds.
 - **In the study slot (Phase E3) nobody can answer a dialog**: the SolidWorks is hidden. There a
   dialog is never waited for: what can be suppressed is suppressed, and a dialog that holds a call
-  ends the job with `sw_modal_dialog` and a recovery, never left waiting. The rules above are the
+  ends the job with `sw_modal_dialog` and a recovery, never left waiting. A known informational
+  message is acknowledged there as anywhere; the study waits up to 15 s for it to close. The rules above are the
   `user` slot's.
 - **A modal the user opened is not a held call** (spike 4, P4-6, adopted 2026-11-19). Tools >
   Options is a modal owned by the frame, with the frame disabled, which is everything the watchdog
@@ -1249,7 +1291,7 @@ The worker reports created, removed, changed, moved and returned objects. Use `p
 | `sw_lost` | SolidWorks exited during the call; for a change, the report says what was restored | check `sw_status`, re-plan |
 | `sw_busy` | the worker is occupied or SolidWorks is not responding; carries `what`, `since`, `changeId?` | wait, or do something else |
 | `sw_rejected` | SolidWorks kept refusing the call (retry-later) | retry shortly; the user may be mid-command |
-| `sw_modal_dialog` | a SolidWorks dialog is holding the call (§7.3); carries title and text. A dialog the user opened while no call is held gives `user_busy` instead, to calls that need the precheck and to reads that need a hidden open of a closed file (P4-5); reads of already-open documents go on | tell the user; do not retry until it is answered |
+| `sw_modal_dialog` | a SolidWorks dialog is holding the call (§7.3), or holds the start of a SolidWorks while nothing is attached (`waiting_on_dialog`, §7.3 startup watch); carries title and text. A dialog the user opened while no call is held gives `user_busy` instead, to calls that need the precheck and to reads that need a hidden open of a closed file (P4-5); reads of already-open documents go on | tell the user; do not retry until it is answered |
 | `user_busy` | the user is in a sketch, a command, a PropertyManager page, a dialog or a tool window such as Measure; says which (§8.4) | wait for the user |
 | `write_busy` | another change holds the write slot; carries `busy` (§12.2) | wait with `sw_change`, then re-read and re-plan |
 | `preflight_failed` | a preflight check failed; lists the checks | fix the cause |

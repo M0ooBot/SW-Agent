@@ -20,15 +20,18 @@ internal static class JobResults
     /// </summary>
     /// <param name="dialog">The dialog.</param>
     /// <param name="recovery">It holds recovery after a stopped call (row 4), not a running call (row 10).</param>
+    /// <param name="starting">It holds a starting SolidWorks while nothing is attached (row 8a, SPEC/11 §14).</param>
     /// <returns>The result.</returns>
-    public static ToolResult ModalDialog(SeenDialog dialog, bool recovery)
+    public static ToolResult ModalDialog(SeenDialog dialog, bool recovery, bool starting = false)
     {
         ArgumentNullException.ThrowIfNull(dialog);
-        var why = recovery
+        var why = starting
+            ? "SolidWorks cannot finish starting, so SW-Agent cannot attach to it, until someone answers"
+            : recovery
             ? "SW-Agent restores SolidWorks after a stopped call once it closes"
             : "SW-Agent's running call waits for the user's answer";
         return ToolResult.Failure(ErrorCode.SwModalDialog,
-            $"SolidWorks is showing a dialog, “{dialog.Title}”{(dialog.Text is { } text ? $" (“{text}”)" : "")}, and {why}. Tell the user to answer it in SolidWorks (SW-Agent never answers a SolidWorks dialog), then retry.",
+            $"SolidWorks is showing a dialog, “{dialog.Title}”{(dialog.Text is { } text ? $" (“{text}”)" : "")}, and {why}. Tell the user to answer it in SolidWorks (SW-Agent answers only known informational messages, never a question), then retry.",
             [("title", dialog.Title), ("text", dialog.Text)]);
     }
 
