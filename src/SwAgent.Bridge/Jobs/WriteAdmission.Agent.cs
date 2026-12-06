@@ -402,6 +402,8 @@ internal sealed partial class WriteAdmission
 
         var canUndo = durable.Stage == ChangeStage.Verifying && filePlan is not null &&
             HasAgentBackupManifest(running.Id, filePlan, result.Ok ? receipt : null);
+        if (filePlan is null && HasLiveDiskUndo(running, durable.Stage, result, receipt))
+            return FinishScopedAct(running, durable.Stage, result, canUndo: true);
         if (result.Ok && filePlan is not null && !canUndo)
             result = ToolResult.Failure(ErrorCode.VerifyIncomplete, "The required backup restore manifest does not verify this publication.")
                 .WithField("observation", receipt);

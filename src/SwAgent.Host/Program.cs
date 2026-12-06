@@ -121,7 +121,7 @@ internal static class Program
             WorkerGeneration = options.PipeName,
             WriteCapabilities = options.Slot == SlotId.User
                 ? [WriteCapabilities.ClosedStep, WriteCapabilities.ClosedStepRestore, WriteCapabilities.ClosedStepRecovery,
-                    AgentWriteRequest.Capability, AgentDocumentTools.Capability, AgentWriteRequest.StatePreconditionCapability,
+                    AgentWriteRequest.Capability, AgentDocumentTools.Capability, AgentDiskRestoreRequest.Capability, AgentWriteRequest.StatePreconditionCapability,
                     UnrestrictedSnippetRequest.Capability,
                     AgentWriteRequest.CreatedPartPreferencesCapability, AgentWriteRequest.CreatedPartBatchCapability,
                     AgentWritePlan.LiveAssemblyEdit, AgentWritePlan.CreateAssemblyCapability, AgentWritePlan.FirstSaveSet,

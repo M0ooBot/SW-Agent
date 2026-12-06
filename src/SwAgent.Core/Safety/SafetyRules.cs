@@ -359,9 +359,7 @@ public static partial class SafetyRules
                 "cannot attribute its changes, has no change notices, or could save no copy.",
             discoveredAt: RuleDiscovery.Act, issues: [20]),
         Rule(ScopeCleanupSingleArtifact, SafetyRuleClass.Scope,
-            "Cleanup after a live assembly edit handles one artifact per change, so each can be checked on its own.",
-            relaxedPath: "SPEC/11 §6.6 item 3: several artifacts, from one or several changes of this session, are cleaned up in one change " +
-                "with a result per artifact.", issues: [20]),
+            "Cleanup after a live assembly edit handles one artifact per change, so each can be checked on its own.", issues: [20]),
 
         Rule(ApprovalWriteConfirmation, SafetyRuleClass.Approval,
             "The user confirms this change in the SW-Agent tray before it runs, seeing its targets, effect and backup.",

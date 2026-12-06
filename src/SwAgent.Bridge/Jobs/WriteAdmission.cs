@@ -679,6 +679,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                 AgentWriteRequest? agent = null;
                 SafetyWaiver[]? carriedWaivers = null;
                 AgentCleanupRequest? cleanup = null;
+                AgentDiskRestoreRequest? diskRestore = null;
                 UnrestrictedSnippetRequest? unrestricted = null;
                 var ownedCleanupPreflight = false;
                 OwnedStagePlan? ownedPreflightStages = null;
@@ -964,7 +965,16 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                     var loadedReleaseHash = prior.UndoAvailable ? null : RetainedLoadedRelease(prior, instance);
                     if (!prior.UndoAvailable && interruptedPairSeal is null && loadedReleaseHash is null)
                         return (null, ToolResult.Failure(ErrorCode.StaleChange, "This change does not identify an eligible retained backup."));
-                    if (HasSplitApproval(prior))
+                    if (DiskRestoreScope(prior, instance) is { } disk)
+                    {
+                        // SPEC/11 §6.5: undo of a live edit kept at recovery level disk-backup, while the part is closed.
+                        if (!HasCapability(supervisor, instance, supervisor.WorkerGeneration, AgentDiskRestoreRequest.Capability))
+                            return (null, RestoreBlock(AgentDiskRestoreRequest.Capability, "The attached worker cannot restore a live edit's disk backup."));
+                        diskRestore = disk;
+                        preflight = disk.ToPayload();
+                        (preflightTool, publicTool, summary) = (AgentDiskRestoreRequest.Tool, UndoTool, "Inspect disk backup restore");
+                    }
+                    else if (HasSplitApproval(prior))
                     {
                         if (!CanConfirm() || !HasCapability(supervisor, instance, supervisor.WorkerGeneration, ConfigurationSplitInspection.WriteCapability))
                             return (null, RestoreBlock(ConfigurationSplitInspection.WriteCapability, "A confirmed configuration split restore is unavailable."));
@@ -1203,7 +1213,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                     Agent = agent, Cleanup = cleanup, CheckpointRef = (request as CheckpointSubmission)?.DocumentRef,
                     AgentFileRestore = agentFileRestore, Revision = supervisor.Connection?.Revision,
                     AgentTimeoutMinutes = (request as AgentSubmission)?.Arguments.TimeoutMinutes ?? unrestricted?.TimeoutMinutes,
-                    Unrestricted = unrestricted, Mode = frozenMode };
+                    Unrestricted = unrestricted, Mode = frozenMode, DiskRestore = diskRestore };
                 _running = running;
                 running.Completion = CompleteAsync(running);
                 return (running, null);
@@ -1281,6 +1291,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
             var capability = running.Unrestricted is not null ? UnrestrictedSnippetRequest.Capability :
                 running.Agent is not null ? AgentWriteRequest.Capability :
                 running.Cleanup is not null ? AgentDocumentTools.Capability :
+                running.DiskRestore is not null ? AgentDiskRestoreRequest.Capability :
                 running.Split is not null || running.SplitRestore is not null || running.SplitIncomplete is not null
                 ? check.ToJson()["masterOpen"]?.GetValue<bool>() == true
                     ? ConfigurationSplitInspection.OpenWriteCapability : ConfigurationSplitInspection.WriteCapability :
@@ -1324,7 +1335,8 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                     return Finish(running, ChangeStage.Preflight, check.WithField("dryRun", JsonValue.Create(false)!));
                 if (running.SplitIncomplete is { } incomplete)
                     running.SplitRestore = ReestablishSplitRestore(incomplete, observed);
-                prepared = running.Unrestricted is { } unrestricted ? PrepareUnrestricted(running, unrestricted, observed) :
+                prepared = running.DiskRestore is { } diskRestore ? PrepareDiskRestore(running, diskRestore, observed) :
+                    running.Unrestricted is { } unrestricted ? PrepareUnrestricted(running, unrestricted, observed) :
                     running.Agent is { } agent ? PrepareAgentWrite(running, agent, observed) :
                     running.Cleanup is { } cleanup ? PrepareCleanup(running, cleanup, observed) :
                     running.Capture is { } capture ? PrepareCapture(running, capture, observed) :
@@ -1541,11 +1553,12 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
             if (transition.Next == WriteBoundaryStage.Acting && running.AgentFileRestore &&
                 !HasAgentFileCapability(slot.Supervisor.Snapshot(), running.Instance, running.WorkerGeneration, WriteCapabilities.ClosedStepRestore))
                 return "The negotiated file recovery boundary is no longer available.";
-            if (transition.Next == WriteBoundaryStage.Acting && running is { Agent: not null } or { Cleanup: not null } or { Unrestricted: not null })
+            if (transition.Next == WriteBoundaryStage.Acting && running is { Agent: not null } or { Cleanup: not null } or { Unrestricted: not null } or { DiskRestore: not null })
             {
                 var state = slot.Supervisor.Snapshot();
                 var capability = running.Unrestricted is not null ? UnrestrictedSnippetRequest.Capability :
-                    running.Agent is not null ? AgentWriteRequest.Capability : AgentDocumentTools.Capability;
+                    running.Agent is not null ? AgentWriteRequest.Capability :
+                    running.DiskRestore is not null ? AgentDiskRestoreRequest.Capability : AgentDocumentTools.Capability;
                 if (state.Attached != running.Instance || state.WorkerGeneration != running.WorkerGeneration ||
                     !WriteCapabilityStatus.Supports(state, capability) ||
                     running.Agent?.ExpectedState is not null && !WriteCapabilityStatus.Supports(state, AgentWriteRequest.StatePreconditionCapability) ||
@@ -2238,6 +2251,8 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
             ReconcileLostOwnership(running, durableChange, result);
         if (running.Unrestricted is not null)
             return FinishUnrestricted(running, durableChange, result);
+        if (running.DiskRestore is not null)
+            return FinishDiskRestore(running, durableChange, result);
         if (running.Agent is not null || running.Cleanup is not null)
             return FinishNegotiatedWrite(running, durableChange, result);
         if (running.Capture is not null)
@@ -3218,6 +3233,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
         public bool AgentFileRestore { get; init; }
         public AgentWriteRequest? Agent { get; init; }
         public AgentCleanupRequest? Cleanup { get; init; }
+        public AgentDiskRestoreRequest? DiskRestore { get; init; }
         public AgentCleanupPlan? CleanupPlan { get; set; }
         public string? CheckpointRef { get; init; }
         public AgentWritePlan? AgentPlan { get; set; }

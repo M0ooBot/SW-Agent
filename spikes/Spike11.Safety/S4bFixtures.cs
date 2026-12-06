@@ -1,0 +1,119 @@
+using System.Diagnostics;
+using SolidWorks.Interop.sldworks;
+using SolidWorks.Interop.swconst;
+
+namespace SwAgent.Spikes.Spike11;
+
+/// <summary>
+/// SPEC/11 S4b acceptance fixtures, built and held open in the spike's own SolidWorks for a test-instance bridge to attach to:
+/// <list type="bullet">
+/// <item><c>s4b-loaded</c> (§6.4, #12 ask 4): an open assembly that loads two saved parts hidden, with its rollback bar left above its
+/// last feature, the way a user leaves one on purpose (#25).</item>
+/// <item><c>s4b-session</c> (§6.5, §6.6, #20, #22): an empty session for the parts the runner creates through SW-Agent, and an output
+/// folder for the first-save set.</item>
+/// </list>
+/// While it holds, the spike stands in for the user: a file <c>hand-edit-&lt;n&gt;.json</c> naming an open document's title in the
+/// run folder makes it edit that document by hand (a custom property, which sets the save flag), and it answers with
+/// <c>hand-edit-&lt;n&gt;.done</c>. The release file ends the hold; the spike then closes its own documents.
+/// </summary>
+public static class S4bFixtures
+{
+    public static async Task Loaded(Probe p, int holdMinutes)
+    {
+        string dir = Path.Combine(p.Folder, "s4b-loaded");
+        Directory.CreateDirectory(dir);
+        string plate = Path.Combine(dir, "plate.SLDPRT"), peg = Path.Combine(dir, "peg.SLDPRT");
+        string holder = Path.Combine(dir, "holder.SLDASM");
+        string planeName = "";
+        await p.Run("s4b.loaded.build", app =>
+        {
+            p.BoxPart(app, plate, 40, 30, 10);
+            p.CylinderPart(app, peg, 4, 25);
+            var a = p.NewAssembly(app);
+            var asm = (AssemblyDoc)a;
+            Probe.Add(asm, plate, 0, 0, 0);
+            Probe.Add(asm, peg, 0.08, 0, 0);
+            a.EditRebuild3();
+            // An assembly feature after the components, for the rollback bar to sit above.
+            Probe.Require(a.Extension.SelectByID2("Front Plane", "PLANE", 0, 0, 0, false, 0, null, 0), "select the assembly's front plane");
+            var plane = a.FeatureManager.InsertRefPlane((int)swRefPlaneReferenceConstraints_e.swRefPlaneReferenceConstraint_Distance, 0.02, 0, 0, 0, 0)
+                as Feature ?? throw new InvalidOperationException("No reference plane in the assembly.");
+            planeName = plane.Name;
+            a.ClearSelection2(true);
+            a.EditRebuild3();
+            Probe.SaveAs(a, holder);
+            Probe.CloseAllOwn(app, p.Log);
+        }, minutes: 10);
+
+        var opened = await p.Run("s4b.loaded.open", app =>
+        {
+            var a = Probe.Open(app, holder);
+            // The rollback bar the user left up: above the assembly's last feature.
+            var rolled = a.FeatureManager.EditRollback((int)swMoveRollbackBarTo_e.swMoveRollbackBarToBeforeFeature, planeName);
+            var last = a.FeatureByPositionReverse(0) as Feature;
+            return new { rolled, lastRolledBack = last?.IsRolledBack(), active = Probe.ActiveTitle(app), docs = Probe.Docs(app) };
+        });
+        await Hold(p, "s4b-loaded", holdMinutes, new { holder, plate, peg, planeName, opened });
+    }
+
+    public static async Task Session(Probe p, int holdMinutes)
+    {
+        string dir = Path.Combine(p.Folder, "s4b-session");
+        string output = Path.Combine(dir, "saveset");
+        Directory.CreateDirectory(output);
+        await Hold(p, "s4b-session", holdMinutes, new { output, docs = await p.Run("s4b.session.docs", app => Probe.Docs(app)) });
+    }
+
+    private static async Task Hold(Probe p, string name, int holdMinutes, object fixture)
+    {
+        string release = Path.Combine(p.RunFolder, "release");
+        string ready = Path.Combine(p.RunFolder, "ready.json");
+        var instance = OwnedInstances.Require(p.Session.Pid);
+        File.WriteAllText(ready, System.Text.Json.JsonSerializer.Serialize(new
+        {
+            pid = p.Session.Pid,
+            startTicks = instance.StartTimeUtcTicks,
+            revision = p.Session.Revision,
+            fixture,
+            release,
+            runFolder = p.RunFolder,
+        }, Probe.Indented));
+        p.Log.Event($"{name}.ready", new { ready, release, holdMinutes });
+        var deadline = DateTime.UtcNow.AddMinutes(holdMinutes);
+        using var process = Process.GetProcessById(p.Session.Pid);
+        while (!File.Exists(release) && DateTime.UtcNow < deadline)
+        {
+            p.Cancel.ThrowIfCancellationRequested();
+            if (process.HasExited)
+            {
+                p.Log.Event($"{name}.solidWorksExited", new { at = JsonLog.Now() });
+                return;
+            }
+            foreach (var request in Directory.GetFiles(p.RunFolder, "hand-edit-*.json"))
+                await HandEdit(p, request);
+            await Task.Delay(1000, p.Cancel);
+        }
+        p.Log.Event($"{name}.released", new { byFile = File.Exists(release), docs = await p.Run($"{name}.after", app => Probe.Docs(app)) });
+    }
+
+    // The user's hand edit of an open document: a custom property, which sets its save flag and raises a change notice.
+    private static async Task HandEdit(Probe p, string request)
+    {
+        string done = Path.ChangeExtension(request, ".done");
+        if (File.Exists(done))
+            return;
+        string title = File.ReadAllText(request).Trim().Trim('"');
+        var answer = await p.Run("s4b.handEdit", app =>
+        {
+            var doc = Probe.Docs(app).FirstOrDefault(row => string.Equals(row.Title, title, StringComparison.OrdinalIgnoreCase));
+            if (doc is null)
+                return new { title, edited = false, dirty = false, error = (string?)"no open document has that title" };
+            var model = (ModelDoc2)app.GetOpenDocumentByName(doc.Title);
+            var added = model.Extension.get_CustomPropertyManager("").Add3("HandEdit", (int)swCustomInfoType_e.swCustomInfoText, "by hand",
+                (int)swCustomPropertyAddOption_e.swCustomPropertyReplaceValue);
+            return new { title, edited = added == 0 || added == 1, dirty = model.GetSaveFlag(), error = (string?)null };
+        });
+        File.WriteAllText(done, System.Text.Json.JsonSerializer.Serialize(answer));
+        p.Log.Event("s4b.handEdit", answer);
+    }
+}
