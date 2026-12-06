@@ -133,7 +133,7 @@ public static class S4aFixtures
         p.Log.Event($"{name}.ready", new { ready, release, holdMinutes });
         var deadline = DateTime.UtcNow.AddMinutes(holdMinutes);
         using var process = Process.GetProcessById(p.Session.Pid);
-        while (!File.Exists(release) &amp;&amp; DateTime.UtcNow < deadline)
+        while (!File.Exists(release) && DateTime.UtcNow < deadline)
         {
             p.Cancel.ThrowIfCancellationRequested();
             if (process.HasExited)
