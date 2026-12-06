@@ -674,6 +674,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                 var serviceOpenStep = false;
                 var agentFileRestore = false;
                 AgentWriteRequest? agent = null;
+                SafetyWaiver[]? carriedWaivers = null;
                 AgentCleanupRequest? cleanup = null;
                 var ownedCleanupPreflight = false;
                 OwnedStagePlan? ownedPreflightStages = null;
@@ -700,6 +701,13 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                         Extension = negotiated.Extension,
                         OwnerSessionId = session.SessionId,
                     };
+                    if (negotiated.Arguments.PriorChangeId is { } stoppedChange)
+                    {
+                        carriedWaivers = CarriedActWaivers(stoppedChange, session);
+                        if (carriedWaivers is null)
+                            return (null, ToolResult.Failure(ErrorCode.StaleChange,
+                                $"priorChangeId must name a change of this session that stopped before its first write with reason {WaiverFoundAtAct}."));
+                    }
                     var intended = IntendedRoute(negotiated.Arguments);
                     if (MissingInMemoryEditCapability(supervisor, agent) is { } missingFeature)
                         return (null, CapabilityBlock(intended, agent.Targets, missingFeature.Reason, agent.OutputFolder,
@@ -1097,6 +1105,26 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                 FreezeMode(current =>
                 {
                     var safetyMode = SafetyModePolicy.Effective(current, service is not null || agent?.Extension is not null);
+                    // SPEC/11 §5.2 item 2: the worker gets the waivable classes the frozen mode allows, never the mode. They are in the
+                    // plan hash through the request, and outside the request key, which binds the public arguments.
+                    if (SafetyWaivers.For(safetyMode) is { } waivable)
+                    {
+                        if (agent is not null)
+                        {
+                            agent = agent with
+                            {
+                                Waivable = waivable,
+                                CarriedWaivers = carriedWaivers?.Where(waiver => SafetyWaivers.Allows(waivable, waiver.RuleId)).ToArray() is { Length: > 0 } carried
+                                    ? carried : null,
+                            };
+                            preflight = agent.ToPayload();
+                        }
+                        else if (cleanup is not null)
+                        {
+                            cleanup = cleanup with { Waivable = waivable };
+                            preflight = cleanup.ToPayload();
+                        }
+                    }
                     var frozen = JsonSerializer.SerializeToElement(new
                     {
                         original = request.Original,
@@ -1265,10 +1293,15 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                 return Finish(running, ChangeStage.Preflight, CapabilityDiagnostic(running,
                     ToolResult.Failure(ErrorCode.PreflightFailed, refused.Message), refused.Refusal));
             }
+            catch (AskWaiverException ask)
+            {
+                return Finish(running, ChangeStage.Preflight, ask.ToResult());
+            }
             catch (Exception error) when (error is ArgumentException or JsonException)
             {
                 return Finish(running, ChangeStage.Preflight,
-                    SafetyRefusals.WithRule(ToolResult.Failure(ErrorCode.PreflightFailed, error.Message), SafetyRules.RuleOf(error)));
+                    SafetyRefusals.WithRule(ToolResult.Failure(ErrorCode.PreflightFailed, error.Message), SafetyRules.RuleOf(error),
+                        noRelaxedPath: SafetyRules.HasNoRelaxedPath(error)));
             }
             if (!HasCurrentCapability())
                 return Finish(running, ChangeStage.Preflight,

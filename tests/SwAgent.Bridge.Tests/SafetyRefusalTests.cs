@@ -20,8 +20,8 @@ public sealed class SafetyRefusalTests
     private static readonly string[] SavedTargets = [@"C:\Work\fixture.SLDPRT"];
     private static readonly SafetyMode[] Modes = [SafetyMode.Guarded, SafetyMode.Ask, SafetyMode.Auto];
 
-    // One registered rule per class, as the worker reports it; the expected class and reason are the same in every mode in S1,
-    // because no relaxed path exists yet.
+    // One registered rule per class, as the worker reports it; the expected class and reason are the same in every mode. The
+    // proof, scope and backup rows have no relaxed path (SafetyWaiverTests covers the ones that have).
     private static readonly (string Rule, string Class, string Reason, bool ProceedsInAsk)[] WorkerRules =
     [
         (SafetyRules.PlumbingScopeDrift, "plumbing", "plumbing", false),
@@ -30,8 +30,8 @@ public sealed class SafetyRefusalTests
         (SafetyRules.FloorAskDiscardUnsaved, "floor-ask", "floor-ask", false),
         (SafetyRules.ContractExpectedState, "contract", "contract", false),
         (SafetyRules.RevisionUnverified, "revision", "revision", false),
-        (SafetyRules.ProofLiveTargetReferenced, "proof", "no-relaxed-path", false),
-        (SafetyRules.ScopeStepEquations, "scope", "no-relaxed-path", false),
+        (SafetyRules.ProofCleanupUnproven, "proof", "no-relaxed-path", false),
+        (SafetyRules.ScopeLiveTargetReadOnly, "scope", "no-relaxed-path", false),
         (SafetyRules.BackupCheckpointUnverifiableGeometry, "backup", "no-relaxed-path", false),
         (SafetyRules.ApprovalWriteConfirmation, "approval", "no-relaxed-path", false),
         (SafetyRules.Unclassified, "unclassified", "unclassified", false),
@@ -337,7 +337,7 @@ public sealed class SafetyRefusalTests
         Assert.Equal(SafetyRules.DataKey, SwAgent.Win32.Files.FileWriteObservation.RuleDataKey);
     }
 
-    private static BridgeSetup AgentSetup(string mode, SafetyMode safety) => new()
+    internal static BridgeSetup AgentSetup(string mode, SafetyMode safety) => new()
     {
         WorkerArgs = ["--fake-attached", "4242", "--fake-agent-write", mode],
         InlineWindow = TimeSpan.FromMilliseconds(200),
@@ -345,7 +345,7 @@ public sealed class SafetyRefusalTests
         SafetyModes = new FixedMode(safety),
     };
 
-    private static object AgentEdit(string key, string policy = "agent-managed", bool discardUnsaved = false) => new
+    internal static object AgentEdit(string key, string policy = "agent-managed", bool discardUnsaved = false) => new
     {
         code = "ctx.SetResult(Kit.Read.OpenDocuments());",
         purpose = "Test an admitted standalone live edit.",
@@ -357,13 +357,32 @@ public sealed class SafetyRefusalTests
         requestKey = key,
     };
 
+    // A live edit whose act meets a waivable rule the preflight could not probe (the fake worker's params.actRule).
+    internal static Dictionary<string, object> AgentEditMeetingAtAct(string key, string actRule, string? priorChangeId = null)
+    {
+        var arguments = new Dictionary<string, object>
+        {
+            ["code"] = "ctx.SetResult(Kit.Read.OpenDocuments());",
+            ["purpose"] = "Test an act-time waiver.",
+            ["effects"] = "edits-open-document",
+            ["targets"] = LiveTargets,
+            ["writeContract"] = "agent-v1",
+            ["recoveryPolicy"] = "agent-managed",
+            ["params"] = new { actRule },
+            ["requestKey"] = key,
+        };
+        if (priorChangeId is not null)
+            arguments["priorChangeId"] = priorChangeId;
+        return arguments;
+    }
+
     private static object ClosedEdit(string key) => new
     {
         code = "ctx.SetResult(42);", purpose = "Edit an independent closed part.", effects = "modifies-models",
         targets = SavedTargets, writeContract = "agent-v1", recoveryPolicy = "agent-managed", requestKey = key,
     };
 
-    private static async Task<BridgeUnderTest> Ready(BridgeSetup setup)
+    internal static async Task<BridgeUnderTest> Ready(BridgeSetup setup)
     {
         var bridge = await BridgeUnderTest.StartAsync(setup);
         await FakeWorkers.Until(() => bridge.Host.Supervisor.Snapshot() is { Attached.Pid: 4242, State: BridgeState.Ready },
@@ -372,7 +391,7 @@ public sealed class SafetyRefusalTests
     }
 
     // The final answer: the inline one, or the change's report once it finishes.
-    private static async Task<JsonObject> Final(BridgeUnderTest.Client client, (JsonObject Result, bool IsError) answer)
+    internal static async Task<JsonObject> Final(BridgeUnderTest.Client client, (JsonObject Result, bool IsError) answer)
     {
         var result = answer.Result;
         var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(90);
@@ -386,11 +405,13 @@ public sealed class SafetyRefusalTests
         return result;
     }
 
-    private static string Code(JsonObject result) => result["error"]!["code"]!.GetValue<string>();
+    internal static string Code(JsonObject result) => result["error"]!["code"]!.GetValue<string>();
 
-    private sealed class FixedMode(SafetyMode mode) : ISafetyModeSource
+    internal sealed class FixedMode(SafetyMode mode) : ISafetyModeSource
     {
-        public SafetyMode Current => mode;
+        public SafetyMode Mode { get; set; } = mode;
+
+        public SafetyMode Current => Mode;
     }
 
     private sealed class FixedApproval(bool approve) : IWriteApprovalPresenter

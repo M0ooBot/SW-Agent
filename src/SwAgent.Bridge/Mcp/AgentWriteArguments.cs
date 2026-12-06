@@ -13,8 +13,11 @@ internal sealed record AgentWriteArguments(string Code, string Purpose, string E
     string? OutputFolder, JsonObject Parameters, string? NewDocument, string Configuration, string RecoveryPolicy,
     int TimeoutMinutes,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ExpectedState = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Batch = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Batch = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? PriorChangeId = null)
 {
+    // PriorChangeId (SPEC/11 §2.3 item 4): the change of this session that stopped before its first write with reason
+    // waiver-found-at-act. Its act waivers are carried into this preflight, so they are reviewed up front.
     public const string Contract = "agent-v1";
     public const string DescribeTool = "sw_describe_document";
     public const string CheckpointTool = "sw_checkpoint_document";
@@ -69,8 +72,11 @@ internal sealed record AgentWriteArguments(string Code, string Purpose, string E
         AgentWriteRequest.ValidatePreferences(parameters, effect);
         bool? batch = args.Has("batch") ? args.Bool("batch", false) : null;
         AgentWriteRequest.ValidateBatch(batch, effect, create);
+        var prior = args.String("priorChangeId");
+        if (prior is not null && !WriteActRequest.IsChangeId(prior))
+            throw new ArgumentException("priorChangeId must be a change ID returned by SW-Agent.");
         return new(code, purpose, effect, targets, folder, parameters, create, configuration,
-            args.String("recoveryPolicy")!, args.Int("timeoutMinutes", 10), expectedState, batch);
+            args.String("recoveryPolicy")!, args.Int("timeoutMinutes", 10), expectedState, batch, prior);
     }
 
     public static string Target(string target, CallerInfo caller)

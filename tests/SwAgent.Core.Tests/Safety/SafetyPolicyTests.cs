@@ -82,11 +82,21 @@ public sealed class SafetyPolicyTests
     }
 
     [Fact]
-    public void No_registered_S1_rule_is_overridable_yet()
+    public void Only_the_rules_whose_relaxed_path_exists_are_overridable()
     {
-        // S1 seeds the registry without relaxed paths: no mode lets a refusal through until a later stage adds its path.
-        foreach (var rule in SafetyRules.All)
-            Assert.False(SafetyPolicy.Overridable(rule), rule.Id);
+        // A rule is overridable only once a stage adds its relaxed path. S4a adds the STEP export scope (SPEC/11 §6.3) and the
+        // disk observation and reparse paths (§6.7).
+        string[] relaxed =
+        [
+            SafetyRules.BackupCheckpointExternalReferences, SafetyRules.ProofExportOwnership, SafetyRules.ProofLiveTargetReferenced,
+            SafetyRules.ProofPathReparse, SafetyRules.ProofWriteDiskObservation, SafetyRules.ScopeExportBatch,
+            SafetyRules.ScopeExportDirtyDependency, SafetyRules.ScopeLiveTargetHidden, SafetyRules.ScopeStepEquations,
+            SafetyRules.ScopeStepExternalReferences,
+        ];
+        Assert.Equal(relaxed.Order(StringComparer.Ordinal),
+            SafetyRules.All.Where(SafetyPolicy.Overridable).Select(rule => rule.Id).Order(StringComparer.Ordinal));
+        foreach (var id in relaxed)
+            Assert.Equal(SafetyDecision.Warn, SafetyPolicy.Decide(SafetyRules.Find(id), SafetyMode.Auto));
     }
 
     [Fact]

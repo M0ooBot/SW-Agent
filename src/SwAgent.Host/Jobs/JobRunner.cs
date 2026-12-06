@@ -1014,6 +1014,8 @@ internal sealed partial class JobRunner(JobRunnerServices services)
         error switch
         {
             CleanupStageInterrupted interrupted when !lost => interrupted.Error,
+            // SPEC/11 §2.3 item 4: stopped before the first write, so the change was not confirmed rather than failed.
+            WaiverFoundAtActException stop when !lost && !cancelled && entered is null => JobError.From(ErrorCode.NotConfirmed, stop),
             ExtensionExecutionException extension when !lost && !cancelled =>
                 new JobError(ErrorCode.ExtensionFailed, extension.Message, extension.Result),
             WritePreflight.BusyException when !lost && !cancelled =>

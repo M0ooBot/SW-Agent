@@ -110,7 +110,10 @@ internal static class JobResults
                 return ToolResult.Failure(ErrorCode.SwNotRunning,
                     Worker.ElevationNotes.NotRunning, [("reason", ElevationClassifier.ElevationMismatch)]);
             }
-            var failed = SafetyRefusals.WithRule(ToolResult.Failure(error.Code, error.Message), error.RuleId);
+            var failed = SafetyRefusals.WithRule(ToolResult.Failure(error.Code, error.Message), error.RuleId,
+                noRelaxedPath: error.NoRelaxedPath == true);
+            if (error.Waivers is { Count: > 0 } waivers)
+                failed = failed.WithField(SafetyRefusals.WaiversField, SafetyRefusals.ToJson(waivers));
             return error.ExtensionResult is { } structured
                 ? failed.Edit(body => body["extensionResult"] = JsonNode.Parse(structured.GetRawText()))
                 : failed;

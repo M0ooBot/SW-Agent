@@ -16,12 +16,16 @@ internal static class ClosedPartStepExport
     }
 
     /// <summary>Exports an already identity-checked private part.</summary>
-    internal static void WriteOwned(ModelDoc2 model, string output, string configuration)
+    /// <param name="model">The private part.</param>
+    /// <param name="output">The new STEP file.</param>
+    /// <param name="configuration">The configuration that must be active.</param>
+    /// <param name="allowEquations">Whether the approved plan waived scope.step-equations (SPEC/11 §6.3 item 2).</param>
+    internal static void WriteOwned(ModelDoc2 model, string output, string configuration, bool allowEquations = false)
     {
         var extension = model.Extension;
         try
         {
-            RequireConfiguration(model, extension, configuration);
+            RequireConfiguration(model, extension, configuration, allowEquations);
             if (Path.Exists(output))
                 throw new IOException("The private STEP output must be new.");
             model.ClearSelection2(true);
@@ -34,10 +38,12 @@ internal static class ClosedPartStepExport
         finally { ComObjects.Release(extension); }
     }
 
-    internal static void RequireConfiguration(ModelDoc2 model, ModelDocExtension extension, string configuration)
+    internal static void RequireConfiguration(ModelDoc2 model, ModelDocExtension extension, string configuration, bool allowEquations = false)
     {
         if (KitReader.ActiveConfigurationOf(model, DocType.Part) != configuration)
             throw new IOException("The private part did not open in the approved configuration.");
+        if (allowEquations)
+            return;
         if (extension.HasDesignTable())
             throw SafetyRules.Attach(new IOException("Parts with design tables are outside the tested STEP scope."), SafetyRules.ScopeStepEquations);
         var equations = model.GetEquationMgr();

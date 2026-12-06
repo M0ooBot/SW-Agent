@@ -7,6 +7,7 @@ using SwAgent.Core;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Journal;
 using SwAgent.Core.Paths;
+using SwAgent.Core.Safety;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Journal;
 using SwAgent.Host.Verification;
@@ -112,15 +113,15 @@ internal sealed partial class AgentWriteAct
                         !PathIdentity.Comparer.Equals(files.Source, source.WindowsPath) ||
                         !PathIdentity.Comparer.Equals(_plan.Destination, destination.WindowsPath))
                         throw runtime.Reject("Export requires the exact approved STEP source and destination.");
-                    stage = WithActivePrivatePart(privateSource, readOnly: true, model =>
+                    stage = IsLoadedExport ? ExportLoaded(staged) : WithActivePrivatePart(privateSource, readOnly: true, model =>
                     {
                         var current = KitReader.ActiveConfigurationOf(model, DocType.Part);
                         var expected = live?.State.Configuration ?? _plan.Request.ActiveConfiguration ?? current;
                         if (expected is null)
                             throw new IOException("The export configuration could not be established.");
-                        ClosedPartStepExport.WriteOwned(model, staged, expected);
+                        ClosedPartStepExport.WriteOwned(model, staged, expected, allowEquations: _plan.Waives(SafetyRules.ScopeStepEquations));
                         return FileFingerprint.Read(staged);
-                    });
+                    }, allowDependencies: _plan.Waives(SafetyRules.ScopeStepExternalReferences));
                 };
                 _result["result"] = execute(runtime, live?.Model, parameters);
             }
@@ -198,9 +199,40 @@ internal sealed partial class AgentWriteAct
         }
     }
 
+    // SPEC/11 §6.3 item 4: exports the loaded part itself by a SaveAs3 copy to STEP, without activating it or making it visible
+    // and without a checkpoint. S0c showed the STEP translator writes the target's own body, unsaved edits included, whichever
+    // document is active, on 2024 SP5 and 2026 SP1.1 (docs/spikes/11-hidden-export.md); other formats are not qualified. The
+    // STEP must hold the part's solid body count, read back from the file, and the part and the session must be unchanged.
+    private FileFingerprint ExportLoaded(string staged)
+    {
+        RequireHolding();
+        var evidence = _plan.Evidence["loadedExport"]!;
+        var expected = _plan.Document.Deserialize<AgentDocumentState>(Wire)!;
+        using var target = AgentDocuments.Resolve(_app, evidence["documentRef"]!.GetValue<string>());
+        if (target.State != expected)
+            throw new IOException("The loaded part changed after preflight.");
+        var bodies = StepBodyCount.Solids(target.Model);
+        if (bodies != evidence["solidBodies"]!.GetValue<int>() || bodies == 0)
+            throw new IOException($"The loaded part has {bodies} visible solid bodies; preflight observed {evidence["solidBodies"]}.");
+        if (Path.Exists(staged))
+            throw new IOException("The private STEP output must be new.");
+        SaveAs(target.Model, staged, copy: true);
+        var written = StepBodyCount.Read(staged);
+        if (written != bodies)
+            throw new IOException($"The STEP file holds {written} solid bodies, but the loaded part '{expected.Path}' has {bodies}. " +
+                "The translator may have written another document.");
+        if (AgentDocuments.Observe(_app, target.Model) != expected)
+            throw new IOException("The loaded part's state changed during the export.");
+        _result["loadedExport"] = new JsonObject { ["solidBodies"] = bodies, ["stepSolidBodies"] = written };
+        if (expected.Dirty)
+            _warnings.Add($"'{expected.Path}' had unsaved changes; the STEP file includes them, and the saved part file does not.");
+        return FileFingerprint.Read(staged);
+    }
+
     // SaveAs3's neutral-format translator requires the exact private model to be active.
-    // Compare COM identity and the complete inventory before operating on or closing it.
-    private T WithActivePrivatePart<T>(string path, bool readOnly, Func<ModelDoc2, T> work)
+    // Compare COM identity and the complete inventory before operating on or closing it. allowDependencies: the plan waived
+    // scope.step-external-references (SPEC/11 §6.3 item 3), so the private copy may reference other files.
+    private T WithActivePrivatePart<T>(string path, bool readOnly, Func<ModelDoc2, T> work, bool allowDependencies = false)
     {
         RequireHolding();
         using var ui = new UiDocumentScope();
@@ -212,7 +244,10 @@ internal sealed partial class AgentWriteAct
             throw new IOException("The private part has an ambiguous activation name.");
         if (previous is not null)
             CreatedPartWrite.ResolveCloseTitle(before, previous);
-        WritePreflight.RequireClosedIndependentPart(_app, path);
+        if (!allowDependencies)
+            WritePreflight.RequireClosedIndependentPart(_app, path);
+        else
+            WritePreflight.RequireFileAvailable(path);
         var options = swOpenDocOptions_e.swOpenDocOptions_Silent;
         if (readOnly)
             options |= swOpenDocOptions_e.swOpenDocOptions_ReadOnly;
@@ -460,13 +495,19 @@ internal sealed partial class AgentWriteAct
             "including the Save3 call, the worker could not distinguish a competing in-place write from SolidWorks' own writes. " +
             "The saved bytes were independently reopened and compared to the live model.";
         var path = live.State.Path;
-        var leaf = Path.GetFileName(path);
+        // Through a waived reparse point, the file is read, pinned and observed at its final path (SPEC/11 §6.7 item 2); the
+        // document keeps the path SolidWorks opened it by.
+        var reparse = _plan.Evidence["reparse"]?.Deserialize<ReparseIdentity>(Wire);
+        var diskPath = reparse?.Final ?? path;
+        var leaf = Path.GetFileName(diskPath);
         var expected = _plan.Evidence["disk"]!.Deserialize<WriteFileState>(Wire)!;
         var parent = _plan.Evidence["outputIdentity"]!.Deserialize<WriteFileIdentity>(Wire)!;
-        using var output = OutputDirectory.Pin(Path.GetDirectoryName(path)!, ClosedStepAct.Identity(parent));
+        if (reparse is not null)
+            ReparsePaths.RequireSame(reparse);
+        using var output = OutputDirectory.Pin(Path.GetDirectoryName(diskPath)!, ClosedStepAct.Identity(parent));
         using var pin = output.PinForInPlaceEdit(leaf, ClosedStepAct.Identity(expected.Identity));
-        using var snapshot = ClosedPartSnapshot.Capture(path, ClosedStepAct.Identity(expected.Identity), work.Path, cancel);
-        if (LivePartWritePreflight.ReadFile(path) != expected ||
+        using var snapshot = ClosedPartSnapshot.Capture(diskPath, ClosedStepAct.Identity(expected.Identity), work.Path, cancel);
+        if (LivePartWritePreflight.ReadFile(diskPath) != expected ||
             !snapshot.VerifySource(cancel).IsUnchanged(snapshot.Baseline))
             throw new IOException("The live part's saved bytes changed before backup.");
         snapshot.VerifyCopies();
@@ -482,7 +523,7 @@ internal sealed partial class AgentWriteAct
         AtomicFile.Write(Path.Combine(work.Path, "agent-live-save-intent.json"),
             JsonSerializer.SerializeToUtf8Bytes(preSave, Wire), flushToDisk: true);
         using var witness = new NativeSaveWitness(_app, work.Path, "agent-live-save-observed.json", path,
-            checkpoint, report, cancel);
+            checkpoint, report, cancel, diskPath);
         try
         {
             runtime.SaveLive = source =>
@@ -497,7 +538,7 @@ internal sealed partial class AgentWriteAct
                 verifyBystanders();
                 snapshot.VerifyCopies();
                 snapshot.Dispose();
-                if (LivePartWritePreflight.ReadFile(path) != expected)
+                if (LivePartWritePreflight.ReadFile(diskPath) != expected)
                     throw new IOException("The pinned saved file changed before Save3.");
                 RequireHolding();
                 int errors = 0, warnings = 0;
@@ -516,13 +557,13 @@ internal sealed partial class AgentWriteAct
                 throw new IOException("The exact live native save did not produce a verified saved identity.");
             witness.RequireContinuous();
             var verificationPath = Path.Combine(work.Path, $"verify-{Guid.NewGuid():N}.sldprt");
-            ClosedPartSnapshot.Copy(path, verificationPath);
+            ClosedPartSnapshot.Copy(diskPath, verificationPath);
             var verifyingCopy = LivePartWritePreflight.ReadFile(verificationPath);
             var modelState = ReadContent(live.Model, cancel);
             var reopened = hidden.With(verificationPath, model => ReadContent(model, cancel), cancel, allowedOpenWarnings: 0);
             var currentState = AgentDocuments.Observe(_app, live.Model);
             verifyBystanders();
-            if (LivePartWritePreflight.ReadFile(path) != saved ||
+            if (LivePartWritePreflight.ReadFile(diskPath) != saved ||
                 verifyingCopy.Sha256 != saved.Sha256 || LivePartWritePreflight.ReadFile(verificationPath) != verifyingCopy ||
                 currentState.DocumentRef != live.State.DocumentRef || currentState.Dirty ||
                 currentState.Configuration != live.State.Configuration || !PathIdentity.Comparer.Equals(currentState.Path, path) ||
@@ -530,6 +571,13 @@ internal sealed partial class AgentWriteAct
                 !reopened.Content.SameAs(modelState.Content))
                 throw new IOException("The independently reopened native save did not match the live part or approved file.");
             witness.RequireContinuous();
+            if (reparse is not null)
+            {
+                // SPEC/11 §6.7 item 2: the same final path and the same volume serial and file ID after the act.
+                ReparsePaths.RequireSame(reparse);
+                _result["reparse"] = JsonSerializer.SerializeToNode(reparse, Wire);
+                _result["reparseIdentityVerified"] = true;
+            }
             return new JsonObject
             {
                 ["summary"] = "Saved and independently verified the native file for the approved live part.",
@@ -572,9 +620,12 @@ internal sealed partial class AgentWriteAct
     }
 
     /// <summary>Seals the save before returning control to the cooperative snippet and observes surviving effects on failure.</summary>
+    // path: the document's path, as SolidWorks and the plan name it. diskPath: where the worker reads and observes the file,
+    // which differs from path only when it goes through a waived reparse point (SPEC/11 §6.7 item 2).
     private sealed class NativeSaveWitness(ISldWorks app, string backupRoot, string receiptLeaf, string path,
-        AgentDocumentCheckpoint checkpoint, Action<JobFinding> report, CancellationToken cancel) : IDisposable
+        AgentDocumentCheckpoint checkpoint, Action<JobFinding> report, CancellationToken cancel, string? diskPath = null) : IDisposable
     {
+        private readonly string _disk = diskPath ?? path;
         private FileWriteObservation? _observation;
         private SafeFileHandle? _savedPin;
         private AgentDocumentState? _document;
@@ -583,14 +634,14 @@ internal sealed partial class AgentWriteAct
         internal WriteFileState? SealedSave { get; private set; }
 
         internal void Pin(OutputDirectory output, FileObjectIdentity identity) =>
-            _savedPin = output.PinForInPlaceEdit(Path.GetFileName(path), identity);
+            _savedPin = output.PinForInPlaceEdit(Path.GetFileName(_disk), identity);
 
         internal void Record(AgentDocument live, FileObjectIdentity expectedIdentity, string[] folders)
         {
             report(new("artifactRetained", path, $"SolidWorks returned from native save. Original live checkpoint: {checkpoint.CheckpointId}."));
-            _observation = FileWriteObservation.ArmTree([path], folders, cancel);
+            _observation = FileWriteObservation.ArmTree([_disk], folders, cancel);
             _observation.CaptureBaseline(cancel);
-            var observed = LivePartWritePreflight.ReadFile(path);
+            var observed = LivePartWritePreflight.ReadFile(_disk);
             _observedFile = observed;
             _document = AgentDocuments.Observe(app, live.Model);
             var receipt = new JsonObject
@@ -631,7 +682,7 @@ internal sealed partial class AgentWriteAct
                 if (_observedFile is not { } saved)
                     throw new IOException("The native save entered SolidWorks and did not establish a checked result. Inspect the retained destination and live checkpoint.");
                 RequireContinuous();
-                if (LivePartWritePreflight.ReadFile(path) != saved)
+                if (LivePartWritePreflight.ReadFile(_disk) != saved)
                     throw new IOException("The surviving native file differs from the checked save. It was retained.");
                 var evidence = SealedSave is not null ? "The sealed file identity and SHA-256 survived." :
                     "The observed file identity and SHA-256 survived, but the native save receipt was not sealed.";

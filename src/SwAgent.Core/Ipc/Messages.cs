@@ -444,8 +444,18 @@ public sealed record JobError(ErrorCode Code, string Message,
     /// </summary>
     public string? RuleId { get; init; }
 
-    /// <summary>Relaxable rules the job continued past before it failed (SPEC/11 §2.3); null when none.</summary>
+    /// <summary>
+    /// Relaxable rules the job continued past before it failed, or the act-time waiver that stopped it before its first write
+    /// (SPEC/11 §2.3); null when none.
+    /// </summary>
     public IReadOnlyList<SafetyWaiver>? Waivers { get; init; }
+
+    /// <summary>
+    /// True when the refusing rule has a relaxed path on other routes but none at the site that refused (SPEC/11 §2.2 item 4):
+    /// the bridge then reports the refusal as not overridable. Null otherwise.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? NoRelaxedPath { get; init; }
 
     /// <summary>A failure of <paramref name="code"/> with the refusal's message and the rule it carries.</summary>
     /// <param name="code">The code.</param>
@@ -454,7 +464,12 @@ public sealed record JobError(ErrorCode Code, string Message,
     public static JobError From(ErrorCode code, Exception refusal)
     {
         ArgumentNullException.ThrowIfNull(refusal);
-        return new(code, refusal.Message) { RuleId = SafetyRules.RuleOf(refusal) };
+        return new(code, refusal.Message)
+        {
+            RuleId = SafetyRules.RuleOf(refusal),
+            Waivers = refusal.Data[SafetyRules.WaiversKey] is SafetyWaiver[] { Length: > 0 } waivers ? waivers : null,
+            NoRelaxedPath = SafetyRules.HasNoRelaxedPath(refusal) ? true : null,
+        };
     }
 
     /// <summary>Checks the optional safety fields against the wire bounds.</summary>
@@ -463,6 +478,8 @@ public sealed record JobError(ErrorCode Code, string Message,
     internal void ValidateSafety(string what)
     {
         Wire.Require(RuleId is null || SafetyRules.IsWellFormedId(RuleId), $"{what}: ruleId is not a rule id.");
+        Wire.Require(NoRelaxedPath != false && (NoRelaxedPath is null || RuleId is not null),
+            $"{what}: noRelaxedPath needs a rule.");
         Wire.Require(Waivers is null || Waivers.Count is > 0 and <= SafetyWaiver.MaxCount && Waivers.All(waiver => waiver?.IsValid() == true),
             $"{what}: waivers are invalid.");
     }

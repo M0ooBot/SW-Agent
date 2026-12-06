@@ -127,6 +127,11 @@
             "type": "string",
             "maxLength": 256
           },
+          "priorChangeId": {
+            "description": "Optional for agent-v1: the change that stopped before its first write with reason waiver-found-at-act. Resubmit the same request with it to carry that waiver into the preflight.",
+            "type": "string",
+            "maxLength": 64
+          },
           "requestKey": {
             "description": "Optional durable key for agent-v1. Resubmit the same request with this key after acknowledgement loss to recover its change ID and current result.",
             "type": "string",

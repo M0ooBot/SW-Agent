@@ -39,8 +39,11 @@ public sealed record AgentDocumentArtifact(string ArtifactRef, string ChangeId, 
 /// <summary>Explicit cleanup scope.</summary>
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record AgentCleanupRequest(InstanceRef Instance, string PriorChangeId, string[] ArtifactRefs,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AgentAssemblyLifetimeProof? AssemblyLifetime = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AgentAssemblyLifetimeProof? AssemblyLifetime = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string[]? Waivable = null)
 {
+    // Waivable (SPEC/11 §5.2 item 2): the rule classes the change's frozen mode lets the worker waive; null in Guarded. It is
+    // part of the cleanup plan hash through the plan's request.
     /// <summary>Serializes the request for the worker.</summary>
     public JsonElement ToPayload() => JsonSerializer.SerializeToElement(this, IpcJsonContext.Default.AgentCleanupRequest);
 
@@ -70,6 +73,8 @@ public sealed record AgentCleanupRequest(InstanceRef Instance, string PriorChang
             (string.IsNullOrWhiteSpace(proof.WorkerGeneration) || !Path.IsPathFullyQualified(proof.AssemblyPath) ||
              proof.LockIdentity is null or { Volume: 0, Low: 0, High: 0 }))
             throw new ArgumentException("Cleanup requires a previous change ID and one or more distinct owned artifact references.");
+        if (!Safety.SafetyWaivers.IsValidSet(Waivable))
+            throw new ArgumentException("Invalid waivable rule classes.");
     }
 }
 

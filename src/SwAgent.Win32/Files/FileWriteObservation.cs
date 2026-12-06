@@ -216,11 +216,40 @@ public sealed class FileWriteObservation : IDisposable
     /// <summary>The <see cref="Exception.Data"/> key of a refusal's safety rule (SwAgent.Core's SafetyRules.DataKey).</summary>
     public const string RuleDataKey = "swagent.rule";
 
+    /// <summary>
+    /// The <see cref="Exception.Data"/> key (SwAgent.Core's SafetyRules.NoRelaxedPathKey) that marks this refusal as having no
+    /// relaxed path where it is thrown. Only a caller that observes the unobservable paths by hash instead (SPEC/11 §6.7 item 1)
+    /// has one, and it partitions the paths with <see cref="Unobservable"/> before arming.
+    /// </summary>
+    public const string NoRelaxedPathDataKey = "swagent.rule.no-relaxed-path";
+
     private static IOException Unavailable(string message)
     {
         var error = new IOException(message);
         error.Data[RuleDataKey] = UnavailableRule;
+        error.Data[NoRelaxedPathDataKey] = true;
         return error;
+    }
+
+    /// <summary>
+    /// Why a path cannot be observed by an oplock (the operating system, the volume, a reparse point on the way or the file
+    /// itself, a remote device), or null when the storage checks pass. Arming can still fail for a path this accepts.
+    /// </summary>
+    /// <param name="path">A canonical fully qualified Windows path.</param>
+    /// <returns>The reason, or null.</returns>
+    public static string? Unobservable(string path)
+    {
+        try
+        {
+            ValidateStorage(path, new HashSet<string>(StringComparer.OrdinalIgnoreCase), new HashSet<string>(StringComparer.Ordinal));
+            if (File.Exists(path) && File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint))
+                return "The file is a reparse point.";
+            return null;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return error.Message;
+        }
     }
 
     private static unsafe void ValidateStorage(string path, HashSet<string> volumes, HashSet<string> directories)

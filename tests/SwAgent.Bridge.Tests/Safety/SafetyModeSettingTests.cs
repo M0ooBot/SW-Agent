@@ -247,14 +247,16 @@ public sealed class SafetyModeSettingTests : IDisposable
     }
 
     [Fact]
-    public void Status_reports_the_mode_and_relaxes_nothing_before_later_stages()
+    public void Status_reports_the_mode_and_only_the_classes_it_relaxes_in_this_build()
     {
         foreach (var mode in SafetyModeText.All)
         {
             var status = SafetyModePolicy.Status(new StoredSafetyMode(mode, Now, 0));
             Assert.Equal(SafetyModeText.ToWire(mode), status["mode"]!.GetValue<string>());
             Assert.Equal(Now.ToString("O", System.Globalization.CultureInfo.InvariantCulture), status["since"]!.GetValue<string>());
-            Assert.Empty(status["relaxes"]!.AsArray());
+            // S4a: Auto waives proof, scope and backup rules with a relaxed path. Ask cannot ask until the override review (S5).
+            Assert.Equal(mode == SafetyMode.Auto ? ["proof", "scope", "backup"] : [],
+                status["relaxes"]!.AsArray().Select(value => value!.GetValue<string>()));
             Assert.Equal("unavailable", status["unrestrictedSnippets"]!.GetValue<string>());
             Assert.Equal("unavailable", status["observedReads"]!.GetValue<string>());
             Assert.Empty(status["allowances"]!.AsArray());

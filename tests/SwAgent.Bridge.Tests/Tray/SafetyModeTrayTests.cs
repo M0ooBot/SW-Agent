@@ -41,10 +41,11 @@ public sealed class SafetyModeTrayTests
     public void Each_menu_item_names_its_mode_with_a_one_line_description()
     {
         Assert.Equal("Guarded · Every safety rule applies, as before.", TrayIcon.SafetyModeItemText(SafetyMode.Guarded));
-        // Stage S1 relaxes nothing, and the descriptions say so.
+        // Ask cannot ask until the override review exists (S5); Auto skips the S4a checks, and the descriptions say so.
         Assert.Equal("Ask · Recorded on each change; asking before a check is skipped comes in a later update.", TrayIcon.SafetyModeItemText(SafetyMode.Ask));
-        Assert.Equal("Auto · Recorded on each change; skipping checks comes in a later update.", TrayIcon.SafetyModeItemText(SafetyMode.Auto));
-        Assert.Equal("Changes are recorded under Auto; this version does not skip any checks yet.", SwAgent.Bridge.Safety.SafetyModePolicy.NoticeBody(SafetyMode.Auto));
+        Assert.Equal("Auto · Skips some checks that only guard against uncertainty and records each one.", TrayIcon.SafetyModeItemText(SafetyMode.Auto));
+        Assert.Equal("Agents can skip some checks that only guard against uncertainty, such as STEP export scope. Every skipped check is recorded.",
+            SwAgent.Bridge.Safety.SafetyModePolicy.NoticeBody(SafetyMode.Auto));
     }
 
     [Theory]
@@ -105,11 +106,12 @@ public sealed class SafetyModeTrayTests
                 Assert.Equal("Turn on Auto", confirm.Content);
                 Assert.Equal(AutoModeWindow.SkipsText, ((ItemsControl)window.FindName("Skips")).ItemsSource);
                 Assert.Equal(AutoModeWindow.FloorText, ((ItemsControl)window.FindName("Floor")).ItemsSource);
-                // Stage S1 skips nothing: the window says so and lists what later updates add.
-                Assert.Empty(SwAgent.Bridge.Safety.SafetyModePolicy.AutoSkips);
-                Assert.Equal("What later updates add to Auto", ((TextBlock)window.FindName("SkipsHeading")).Text);
-                Assert.Contains("skips no checks yet", ((TextBlock)window.FindName("Introduction")).Text, StringComparison.Ordinal);
-                Assert.Contains(AutoModeWindow.SkipsText, text => text.Contains("confirmations", StringComparison.Ordinal));
+                // Stage S4a skips the STEP export scope and disk observation checks: the window lists them.
+                Assert.NotEmpty(SwAgent.Bridge.Safety.SafetyModePolicy.AutoSkips);
+                Assert.Equal("What Auto skips", ((TextBlock)window.FindName("SkipsHeading")).Text);
+                Assert.Contains("without some of SW-Agent's checks", ((TextBlock)window.FindName("Introduction")).Text, StringComparison.Ordinal);
+                Assert.Contains(AutoModeWindow.SkipsText, text => text.Contains("STEP exports", StringComparison.Ordinal));
+                Assert.Contains(AutoModeWindow.SkipsText, text => text.Contains("file ID", StringComparison.Ordinal));
                 Assert.DoesNotContain(AutoModeWindow.SkipsText, text => text.Contains("route was not tested", StringComparison.Ordinal));
                 Assert.Contains(AutoModeWindow.FloorText, text => text.Contains("unsaved changes always asks", StringComparison.Ordinal));
                 Assert.False(window.TryConfirm());

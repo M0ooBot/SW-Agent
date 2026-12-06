@@ -940,9 +940,15 @@ internal static class Program
                     agentPlan = new(agent, AgentWritePlan.ClosedEdit, _revision, true, "backup-restore",
                         nativePath, nativePath, null, new JsonObject { ["files"] = nativeInputs.ToJson() });
                 }
-                return Value(run, new { agentWritePlan = agentPlan.ToJson() });
+                var (waivedPlan, waiverRefusal) = FakeWaivers(run, agent, agentPlan);
+                if (waiverRefusal is not null)
+                    return waiverRefusal;
+                return Value(run, new { agentWritePlan = waivedPlan!.ToJson() });
             case AgentWriteActRequest.Tool when _agentWriteMode is not null:
                 var agentAct = AgentWriteActRequest.Parse(run.Payload);
+                var (actWaivers, actStop) = FakeActRule(run, agentAct);
+                if (actStop is not null)
+                    return actStop;
                 if (_agentWriteMode == "observed-drift" && agentAct.Plan.Request.ExpectedState is not null)
                     return FakeStaleState(run, agentAct.Plan.Request);
                 if (_agentWriteMode == "config-drift" && agentAct.Plan.Request.ActiveConfiguration == "Default")
@@ -1007,7 +1013,7 @@ internal static class Program
                     return Value(run, new { stage = "verified", changeId = agentAct.ChangeId, planHash = agentAct.PlanHash,
                         route = agentAct.Plan.Route, recoveryGuarantee = agentAct.Plan.RecoveryGuarantee });
                 }
-                return FakeAgentLiveReceipt(run, agentAct);
+                return WithActWaivers(FakeAgentLiveReceipt(run, agentAct), actWaivers);
             case AgentDocumentTools.Describe or AgentDocumentTools.Checkpoint when _agentWriteMode == "document-stale":
                 return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed,
                     "The document reference is stale or unavailable on this worker."), JobTiming.Zero);
@@ -1737,13 +1743,55 @@ internal static class Program
 
     private static ResultMessage? FakeRuleRefusal(RunMessage run)
     {
-        if (_agentWriteMode?.Split(':', 2) is not [var kind and ("refuse" or "refuse-once"), var rule] ||
+        if (_agentWriteMode?.Split(':', 2) is not [var kind and ("refuse" or "refuse-once" or "refuse-fixed"), var rule] ||
             kind == "refuse-once" && Interlocked.Increment(ref _ruleRefusals) > 1)
             return null;
+        // "refuse-fixed:<rule>": a refusal whose rule has no relaxed path at the refusing site (SPEC/11 §2.2 item 4).
         return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed, "live-edit: The fake worker refused this request.")
         {
             RuleId = rule == SafetyRules.Unclassified ? null : rule,
+            NoRelaxedPath = kind == "refuse-fixed" ? true : null,
         }, JobTiming.Zero);
+    }
+
+    // SPEC/11 §2.3, as AgentWritePreflight's WaiverCollector: "waive:<rule>" continues past the rule where the request's waivable
+    // set allows it and records a preflight waiver; otherwise it refuses with the rule, as a Guarded worker does. A resubmission
+    // carries an earlier change's act waivers into the plan.
+    private static (AgentWritePlan? Plan, ResultMessage? Refusal) FakeWaivers(RunMessage run, AgentWriteRequest agent, AgentWritePlan plan)
+    {
+        List<SafetyWaiver> waivers = [.. agent.CarriedWaivers ?? []];
+        if (_agentWriteMode?.Split(':', 2) is ["waive", var rule])
+        {
+            if (!SafetyWaivers.Allows(agent.Waivable, rule))
+                return (null, ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed,
+                    $"live-edit: The fake worker met {rule}.") { RuleId = rule }, JobTiming.Zero));
+            waivers.Add(new SafetyWaiver(rule, ["doc:Fixture"], $"The fixture meets {rule}; the fake worker continues down its relaxed path."));
+        }
+        return (plan with { Waivers = SafetyWaivers.Merge(waivers) }, null);
+    }
+
+    // SPEC/11 §2.3 item 4, as AgentWriteAct.WaiveAtAct: params.actRule names a waivable rule the act meets before its first
+    // write. Waived in the plan, it passes; Auto's act waivable set records an act waiver; Ask stops with not_confirmed; Guarded
+    // refuses.
+    private static (SafetyWaiver[]? ActWaivers, ResultMessage? Stop) FakeActRule(RunMessage run, AgentWriteActRequest act)
+    {
+        if (act.Plan.Request.Params["actRule"]?.GetValue<string>() is not { } rule || act.Plan.Waives(rule))
+            return (null, null);
+        var waiver = new SafetyWaiver(rule, ["doc:Fixture"], $"The act met {rule}.");
+        if (SafetyWaivers.Allows(act.ActWaivable, rule))
+            return ([waiver], null);
+        return (null, ResultMessage.Failure(run.JobId, SafetyWaivers.Allows(act.Plan.Request.Waivable, rule)
+            ? new JobError(ErrorCode.NotConfirmed, "The act stopped before its first write.") { RuleId = rule, Waivers = [waiver] }
+            : new JobError(ErrorCode.PreflightFailed, $"The act met {rule}.") { RuleId = rule }, JobTiming.Zero));
+    }
+
+    private static ResultMessage WithActWaivers(ResultMessage receipt, SafetyWaiver[]? waivers)
+    {
+        if (waivers is null || !receipt.Ok)
+            return receipt;
+        var body = JsonNode.Parse(receipt.Value!.Value.GetRawText())!.AsObject();
+        body["actWaivers"] = JsonSerializer.SerializeToNode(waivers, JsonSerializerOptions.Web);
+        return receipt with { Value = JsonSerializer.SerializeToElement(body) };
     }
 
     private static ResultMessage FakeStaleState(RunMessage run, AgentWriteRequest request)

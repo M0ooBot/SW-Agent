@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using SwAgent.Bridge.Safety;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Safety;
@@ -23,7 +24,10 @@ internal static class SafetyRefusals
     /// <param name="nextStep">What the agent can do instead, when the site knows it.</param>
     /// <param name="replace">Whether this rule replaces one the result already names.</param>
     /// <returns>The result.</returns>
-    internal static ToolResult WithRule(ToolResult result, string? ruleId, string? nextStep = null, bool replace = false)
+    /// <param name="noRelaxedPath">Whether the rule has no relaxed path at the site that refused (SPEC/11 §2.2 item 4), though it
+    /// has one elsewhere: <see cref="Annotate"/> then reports it as not overridable.</param>
+    internal static ToolResult WithRule(ToolResult result, string? ruleId, string? nextStep = null, bool replace = false,
+        bool noRelaxedPath = false)
     {
         ArgumentNullException.ThrowIfNull(result);
         if (ruleId is null || result.Ok || result.ToJson()["error"] is not JsonObject error ||
@@ -35,8 +39,34 @@ internal static class SafetyRefusals
             target["ruleId"] = ruleId;
             if (nextStep is not null)
                 target["nextStep"] = nextStep;
+            if (noRelaxedPath)
+                target[NoRelaxedPathField] = true;
+            else
+                target.Remove(NoRelaxedPathField);
         });
     }
+
+    /// <summary>The field of a failure that lists the waiver candidates or act waivers the worker reported (SPEC/11 §2.3).</summary>
+    internal const string WaiversField = "waivers";
+
+    // The marker WithRule leaves for Annotate; Annotate replaces it with overridable false and reason no-relaxed-path.
+    private const string NoRelaxedPathField = "noRelaxedPath";
+
+    /// <summary>Waivers as the result shows them: rule, class, summary, targets and the specific message.</summary>
+    /// <param name="waivers">The waivers.</param>
+    /// <returns>The array.</returns>
+    internal static JsonArray ToJson(IEnumerable<SafetyWaiver> waivers) => new([.. waivers.Select(waiver =>
+    {
+        var rule = SafetyRules.Find(waiver.RuleId);
+        return (JsonNode?)new JsonObject
+        {
+            ["ruleId"] = waiver.RuleId,
+            ["ruleClass"] = rule?.Class.ToWire() ?? SafetyRules.Unclassified,
+            ["summary"] = rule?.Summary,
+            ["targets"] = new JsonArray([.. waiver.Targets.Select(target => (JsonNode?)JsonValue.Create(target))]),
+            ["message"] = waiver.Message,
+        };
+    })]);
 
     /// <summary>
     /// Adds <c>error.ruleId</c>, <c>ruleClass</c>, <c>overridable</c>, <c>reason</c> (when not overridable) and <c>nextStep</c> (where one
@@ -61,10 +91,12 @@ internal static class SafetyRefusals
             var target = (JsonObject)edited["error"]!;
             target["ruleId"] = rule?.Id ?? SafetyRules.Unclassified;
             target["ruleClass"] = rule?.Class.ToWire() ?? SafetyRules.Unclassified;
-            var overridable = SafetyPolicy.Overridable(rule);
+            var siteHasNoRelaxedPath = target[NoRelaxedPathField] is JsonValue marker && marker.TryGetValue<bool>(out var marked) && marked;
+            target.Remove(NoRelaxedPathField);
+            var overridable = !siteHasNoRelaxedPath && SafetyPolicy.Overridable(rule);
             target["overridable"] = overridable;
             if (!overridable)
-                target["reason"] = SafetyPolicy.Reason(rule);
+                target["reason"] = siteHasNoRelaxedPath ? SafetyRefusalReasons.NoRelaxedPath : SafetyPolicy.Reason(rule);
             if (target["nextStep"] is null && NextStep(rule, mode) is { } next)
                 target["nextStep"] = next;
             if (edited["diagnostic"] is JsonObject diagnostic)
@@ -73,7 +105,10 @@ internal static class SafetyRefusals
                 // site already recorded; a relaxable rule could proceed wherever Ask would not refuse it.
                 var already = diagnostic["approvalCouldProceed"] is JsonValue flag && flag.TryGetValue<bool>(out var could) && could;
                 var confirmation = rule?.Class is SafetyRuleClass.Approval or SafetyRuleClass.FloorAsk;
-                diagnostic["approvalCouldProceed"] = already || !confirmation && SafetyPolicy.ProceedsInAsk(rule);
+                // Ask asks about a relaxable rule only once the override review exists (SPEC/11 S5); until then it refuses it too.
+                var relaxable = rule?.Class is SafetyRuleClass.Proof or SafetyRuleClass.Scope or SafetyRuleClass.Backup;
+                diagnostic["approvalCouldProceed"] = already || !confirmation && !siteHasNoRelaxedPath && SafetyPolicy.ProceedsInAsk(rule) &&
+                    (!relaxable || SafetyModePolicy.OverrideReviewAvailable);
             }
         });
     }

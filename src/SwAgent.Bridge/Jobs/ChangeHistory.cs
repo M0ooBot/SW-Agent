@@ -388,6 +388,28 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
         }
     }
 
+    /// <summary>
+    /// Records waivers on an active change's policy (SPEC/11 §9 item 1), after those it already holds: the plan's preflight
+    /// waivers when Auto binds it, the act's waivers when it reports them.
+    /// </summary>
+    /// <param name="id">The change.</param>
+    /// <param name="expected">The stage it must be at.</param>
+    /// <param name="waivers">The waivers.</param>
+    /// <returns>The updated record.</returns>
+    public ChangeRecord RecordWaivers(string id, ChangeStage expected, IReadOnlyList<ChangeWaiver> waivers)
+    {
+        ArgumentNullException.ThrowIfNull(waivers);
+        lock (_gate)
+        {
+            var current = RequireStage(id, expected);
+            if (waivers.Count == 0)
+                return current;
+            if (current.Policy is not { } policy)
+                throw new InvalidOperationException("A change without a safety policy cannot record waivers.");
+            return Write(current with { Policy = policy with { Waivers = [.. policy.Waivers, .. waivers] } });
+        }
+    }
+
     public ChangeRecord Finish(string id, ChangeStage expected, string outcome, bool undoAvailable, ToolResult report)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(outcome);

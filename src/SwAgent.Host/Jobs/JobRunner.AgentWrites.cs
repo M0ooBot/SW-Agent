@@ -106,7 +106,13 @@ internal sealed partial class JobRunner
             services.Send(new PhaseMessage(run.JobId, JobPhase.Preflighting));
             var saveSetChangeId = run.Payload.TryGetProperty(AgentFirstSaveSetScope.PreflightChangeField, out var change)
                 ? change.GetString() : null;
-            var plan = AgentWritePreflight.Inspect(request, instance, services.DataRoot, cancel, saveSetChangeId, saveSetTiming: timing, saveSetStages: stages);
+            // SPEC/11 §6.3 item 1: the closed-part STEP scope is read in preflight through a journaled hidden read-only open.
+            var hiddenState = services.StateFor(instance);
+            var stepScope = new HiddenStepScopeProbe(new HiddenDoc<ModelDoc2>(
+                new SldWorksHiddenDocHost((ISldWorks)instance.App, instance.Pid, instance.Started), hiddenState.Journal, hiddenState.Leftovers,
+                hiddenState.Unrestored, services.Log, services.Time, new HiddenDocOptions(OnFinding: findings.Add)));
+            var plan = AgentWritePreflight.Inspect(request, instance, services.DataRoot, cancel, saveSetChangeId, saveSetTiming: timing,
+                saveSetStages: stages, stepScope: stepScope);
             var result = new JsonObject { [AgentWriteActRequest.ApprovalField] = plan.ToJson() };
             var qualification = StepRevisionQualification.Describe(plan.Revision, plan.Route);
             if (qualification.State == "unverified-revision")

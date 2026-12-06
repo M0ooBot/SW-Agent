@@ -46,7 +46,7 @@ public sealed class SafetyRulesTests
     public void Every_rule_id_constant_is_registered_and_every_registered_rule_has_a_constant()
     {
         var constants = typeof(SafetyRules).GetFields(BindingFlags.Public | BindingFlags.Static)
-            .Where(field => field is { IsLiteral: true } && field.FieldType == typeof(string) && field.Name != nameof(SafetyRules.DataKey))
+            .Where(field => field is { IsLiteral: true } && field.FieldType == typeof(string) && !field.Name.EndsWith("Key", StringComparison.Ordinal))
             .Select(field => (string)field.GetRawConstantValue()!)
             .Where(SafetyRules.IsWellFormedId)
             .ToHashSet(StringComparer.Ordinal);
@@ -69,9 +69,11 @@ public sealed class SafetyRulesTests
     [Fact]
     public void Act_time_rules_say_so()
     {
-        foreach (var id in new[] { SafetyRules.BackupCheckpointUnverifiableGeometry, SafetyRules.ScopeStepEquations,
-                     SafetyRules.ScopeStepExternalReferences, SafetyRules.ProofCleanupUnproven })
+        foreach (var id in new[] { SafetyRules.BackupCheckpointUnverifiableGeometry, SafetyRules.ProofCleanupUnproven })
             Assert.Equal(RuleDiscovery.Act, SafetyRules.Find(id)!.DiscoveredAt);
+        // SPEC/11 §2.3 item 3, §6.3 item 1: the STEP scope rules are probed in preflight now, in every mode.
+        foreach (var id in new[] { SafetyRules.ScopeStepEquations, SafetyRules.ScopeStepExternalReferences })
+            Assert.Equal(RuleDiscovery.Preflight, SafetyRules.Find(id)!.DiscoveredAt);
     }
 
     [Fact]

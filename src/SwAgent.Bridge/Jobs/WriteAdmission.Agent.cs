@@ -67,6 +67,13 @@ internal sealed partial class WriteAdmission
 
         if (AgentProtectionFailure(slot.Supervisor.Snapshot(), plan.Route) is { } failedProtection)
             throw new AgentCapabilityException(failedProtection);
+        // SPEC/11 §2.3, §5.2: the plan's waivers must be ones the request's waivable set allows (none in Guarded). Ask cannot ask
+        // until the override review exists (S5), so it refuses with every waiver listed; Auto records them and goes on.
+        if (!plan.HasValidWaivers())
+            throw Refused("The worker reported waivers the change's safety mode does not allow.", SafetyRules.PlumbingPlanBinding);
+        var mode = changes.Find(running.Id)?.FrozenMode ?? SafetyMode.Guarded;
+        if (plan.Waivers is { Length: > 0 } waived && mode != SafetyMode.Auto)
+            throw new AskWaiverException(waived);
         var recovery = plan.Recovery(running.Id);
         var discardRisk = Flag(plan.Document, "dirty") && Flag(request.Params, "discardUnsaved");
         var valid = plan.Route switch
@@ -107,9 +114,14 @@ internal sealed partial class WriteAdmission
         if (request.RecoveryPolicy == "verified-only" && recovery is null)
             throw Refused("The declared scope has no verified backup restore route.", SafetyRules.ContractVerifiedOnly);
 
+        if (plan.Waivers is { Length: > 0 } granted)
+            changes.RecordWaivers(running.Id, ChangeStage.Preflight,
+                [.. granted.Select(waiver => ChangeWaiver.From(waiver, RuleDiscovery.Preflight, ChangeWaiver.DecisionAuto))]);
         var hash = plan.ComputeHash();
         var nonce = Guid.NewGuid();
-        var act = new AgentWriteActRequest(running.Id, running.Session.SessionId, nonce.ToString("N"), hash, plan, request.Extension);
+        // SPEC/11 §2.3 item 4: Auto lets the act waive a rule it meets that preflight could not probe; Ask stops before the first write.
+        var act = new AgentWriteActRequest(running.Id, running.Session.SessionId, nonce.ToString("N"), hash, plan, request.Extension,
+            ActWaivable: mode == SafetyMode.Auto ? request.Waivable : null);
         var payload = act.ToPayload();
         running.AgentPlan = plan;
         if (!plan.RequiresApproval)
@@ -166,7 +178,10 @@ internal sealed partial class WriteAdmission
             ? "This edit may discard prior unsaved work after capturing its live baseline. " : "";
         var configuration = request.ActiveConfiguration is { } name ? $" Active configuration must be {name}." : "";
         var precondition = request.ExpectedState is null ? "" : " The observed document state must still match at execution.";
-        var display = Approval(running, request.Effect, $"{request.Purpose}{configuration}{precondition} {riskSummary}{recoverySummary}", action,
+        var skipped = plan.Waivers is { Length: > 0 } recorded
+            ? " Checks skipped under Auto: " + string.Join(" ", recorded.Select(waiver => SafetyRules.Find(waiver.RuleId)?.Summary ?? waiver.RuleId))
+            : "";
+        var display = Approval(running, request.Effect, $"{request.Purpose}{configuration}{precondition} {riskSummary}{recoverySummary}{skipped}", action,
             plan.Destination ?? plan.Source ?? ReceiptText(plan.Document ?? new JsonObject(), "title") ?? "part",
             request.Extension is null ? request.Code : null, paths, outputFolder, hash);
         if (request.Extension is { } extension)
@@ -250,6 +265,26 @@ internal sealed partial class WriteAdmission
     private ToolResult FinishNegotiatedWrite(RunningWrite running, ChangeRecord durable, ToolResult result)
     {
         var receipt = result.ToJson();
+        // SPEC/11 §2.3 item 4: in Ask, the act met a waivable rule before its first write and stopped. Nothing changed; the change
+        // was not confirmed, and a resubmission with priorChangeId carries the waiver up front.
+        if (result.Error == ErrorCode.NotConfirmed && running.Agent is not null && receipt[SafetyRefusals.WaiversField] is JsonArray { Count: > 0 } &&
+            durable.Stage is ChangeStage.Backup or ChangeStage.Preflight or ChangeStage.Confirming)
+            return FinishScopedAct(running, durable.Stage, result
+                .WithField("reason", JsonValue.Create(WaiverFoundAtAct)!)
+                .Edit(body => body["error"]!["nextStep"] = $"Nothing was changed. Resubmit the same request with priorChangeId \"{running.Id}\" " +
+                    "to carry the waiver into the preflight, where the user's mode reviews it up front."), outcome: "not_confirmed");
+        // Act waivers (SPEC/11 §2.3 item 4): only Auto's act waivable set lets the act record one, for a rule its request allows.
+        if (result.Ok && receipt["actWaivers"] is { } actWaivers)
+        {
+            var reported = actWaivers.Deserialize<SafetyWaiver[]>(JsonSerializerOptions.Web);
+            if (reported is not { Length: > 0 and <= SafetyWaiver.MaxCount } || durable.FrozenMode != SafetyMode.Auto ||
+                reported.Any(waiver => waiver is null || !waiver.IsValid() || !SafetyWaivers.Allows(running.Agent?.Waivable, waiver.RuleId)))
+                result = ToolResult.Failure(ErrorCode.VerifyIncomplete, "The worker reported act waivers the change's safety mode does not allow.")
+                    .WithField("observation", receipt);
+            else
+                durable = changes.RecordWaivers(running.Id, durable.Stage,
+                    [.. reported.Select(waiver => ChangeWaiver.From(waiver, RuleDiscovery.Act, ChangeWaiver.DecisionAuto))]);
+        }
         if (result.Ok && (durable.Stage != ChangeStage.Verifying || ReceiptText(receipt, "stage") != "verified" ||
             ReceiptText(receipt, "changeId") != running.Id || ReceiptText(receipt, "planHash") != running.Boundary?.PlanSha256 ||
             running.AgentPlan is { } plan && ReceiptText(receipt, "recoveryGuarantee") != plan.RecoveryGuarantee ||
@@ -352,6 +387,51 @@ internal sealed partial class WriteAdmission
 
     // A bridge refusal that carries its classified safety rule (SPEC/11 §2.2): the catch that reports it keeps the type.
     private static ArgumentException Refused(string message, string ruleId) => SafetyRules.Attach(new ArgumentException(message), ruleId);
+
+    /// <summary>The reason of a change whose act stopped before its first write on a waivable rule (SPEC/11 §2.3 item 4).</summary>
+    internal const string WaiverFoundAtAct = "waiver-found-at-act";
+
+    /// <summary>
+    /// The next step of a waivable refusal in Ask until the tray's override review exists (SPEC/11 S5): Ask cannot ask yet, so the
+    /// change is refused, and the result lists every waiver it would need.
+    /// </summary>
+    internal const string AskReviewLater =
+        "The user's safety mode is Ask. Approving these waivers in the SW-Agent tray comes in a later update; until then, report the " +
+        "ruleId and the listed waivers to the user and ask whether they want to switch to Auto, which records the waivers and runs the change.";
+
+    // A preflight that found waivers in Ask, which cannot ask yet: refused with the first waiver's rule (overridable) and every waiver.
+    private sealed class AskWaiverException(SafetyWaiver[] waivers) : ArgumentException(
+        $"This change needs {waivers.Length} safety waiver{(waivers.Length == 1 ? "" : "s")} that the user's mode asks about: " +
+        string.Join(", ", waivers.Select(waiver => waiver.RuleId)) + ". The waivers field lists each one.")
+    {
+        public SafetyWaiver[] Waivers { get; } = waivers;
+
+        public ToolResult ToResult() =>
+            SafetyRefusals.WithRule(ToolResult.Failure(ErrorCode.PreflightFailed, Message), Waivers[0].RuleId, AskReviewLater)
+                .WithField(SafetyRefusals.WaiversField, SafetyRefusals.ToJson(Waivers));
+    }
+
+    // SPEC/11 §2.3 item 4: the act waivers of an earlier change of this session that stopped before its first write, which a
+    // resubmission with priorChangeId carries into its preflight. Null when the change is not one.
+    private SafetyWaiver[]? CarriedActWaivers(string priorChangeId, AgentSession session)
+    {
+        if (changes.Find(priorChangeId) is not { Stage: ChangeStage.Done, Outcome: "not_confirmed", Report: { } report } prior ||
+            prior.Owner.SessionId != session.SessionId || ReceiptText(report, "reason") != WaiverFoundAtAct ||
+            report[SafetyRefusals.WaiversField] is not JsonArray { Count: > 0 } listed)
+            return null;
+        var waivers = new List<SafetyWaiver>();
+        foreach (var item in listed)
+        {
+            if (item is not JsonObject waiver || ReceiptText(waiver, "ruleId") is not { } rule || ReceiptText(waiver, "message") is not { } message ||
+                waiver["targets"] is not JsonArray targets)
+                return null;
+            var candidate = new SafetyWaiver(rule, [.. targets.Select(target => target?.GetValue<string>() ?? "")], message);
+            if (!candidate.IsValid())
+                return null;
+            waivers.Add(candidate);
+        }
+        return [.. waivers];
+    }
 
     private static bool HasAgentFileCapability(SupervisorSnapshot snapshot, InstanceRef instance, string? generation, string capability) =>
         snapshot.Attached == instance && snapshot.WorkerGeneration == generation && WriteCapabilityStatus.SupportsAgentFileCapability(snapshot, capability);
