@@ -210,8 +210,10 @@ internal static partial class AgentDocuments
     /// <param name="ownerSessionId">The requesting session, which the bridge checked owns their changes.</param>
     internal static void AdoptInherited(ISldWorks app, IEnumerable<AgentDocumentArtifact> inherited, string ownerSessionId)
     {
+        // The inventory attaches the registry, which a recycled worker has not created yet.
+        var inventory = Inventory(app);
         var registry = _registry!;
-        foreach (var adopted in MatchInherited(inherited, Inventory(app), registry.Artifacts.Keys,
+        foreach (var adopted in MatchInherited(inherited, inventory, registry.Artifacts.Keys,
             registry.Artifacts.Values.Select(item => item.Artifact.Document.DocumentRef)))
             registry.Artifacts[adopted.ArtifactRef] = OwnedArtifact.Inherited(adopted, ownerSessionId);
     }

@@ -540,15 +540,18 @@ def run_session(r):
             "backup.checkpoint-unverifiable-geometry" in case["waivers"] and case["preflightWaivers"], "The set's levels were not decided in preflight", case)
 
     # auto_first_save_reduced (§6.5): one gear saved on its own; its splines leave an unverified copy and reduced verification.
+    # Its own folder: the save set's parts are open, and SolidWorks holds their files, which the first save's output inventory reads.
+    single_out = out + "\\single"
+    ps(f"New-Item -ItemType Directory -Force -Path '{single_out}' | Out-Null")
     single = create(r, "gear for a single first save", GEAR, radius=0.02)
     single_ref = describe(r, single["title"]).get("documentRef")
-    first = r.snippet("Auto: single first save of a gear", code=FIRST_SAVE, effects="writes-new-files", targets=[single_ref], outputFolder=out,
-                      params=dict(fileName="gear-single.SLDPRT", overwrite=False), approve=("Save", out), activeConfiguration="Default")
+    first = r.snippet("Auto: single first save of a gear", code=FIRST_SAVE, effects="writes-new-files", targets=[single_ref], outputFolder=single_out,
+                      params=dict(fileName="gear-single.SLDPRT", overwrite=False), approve=("Save", single_out), activeConfiguration="Default")
     r.results["auto_first_save_reduced"] = case = dict(
         ok=first.get("ok"), route=first.get("route"), waivers=waiver_rules(first), recoveryLevel=policy(first).get("recoveryLevel"),
         verificationLevel=policy(first).get("verificationLevel"), recoveryGuarantee=first.get("recoveryGuarantee"),
         skipped=(first.get("verification") or {}).get("skippedComparisons"), bodyCountAndSolid=(first.get("verification") or {}).get("bodyCountAndSolidMatched"),
-        unverifiedCopy=(first.get("unverifiedCopy") or {}).get("copyPath"), onDisk=ps(f"Test-Path -LiteralPath '{out}\\gear-single.SLDPRT'") == "True",
+        unverifiedCopy=(first.get("unverifiedCopy") or {}).get("copyPath"), onDisk=ps(f"Test-Path -LiteralPath '{single_out}\\gear-single.SLDPRT'") == "True",
         changeId=first.get("changeId"), error=first.get("error"))
     r.record("case", name="auto_first_save_reduced", **case)
     require(case["ok"] and case["onDisk"] and case["recoveryLevel"] == "unverified-copy" and case["verificationLevel"] == "reduced" and
