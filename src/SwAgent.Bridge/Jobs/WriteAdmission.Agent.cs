@@ -97,6 +97,9 @@ internal sealed partial class WriteAdmission
             AgentWritePlan.FirstSaveSet => AgentFirstSaveSetScope.IsRequested(request.Effect, request.Params) &&
                 plan.RequiresApproval && plan.Destination is null && plan.Source is null &&
                 plan.RecoveryGuarantee == "manual-checked-copy",
+            AgentWritePlan.Export when IsExportBatch(plan) => request.Effect == "writes-new-files" && plan.RequiresApproval &&
+                recovery is null && plan.Source is null && plan.Destination is null && plan.Document is null &&
+                plan.Waives(SafetyRules.ScopeExportBatch) && StepExportBatch.IsRequested(request.Effect, request.Params),
             AgentWritePlan.Export => request.Effect == "writes-new-files" && plan.RequiresApproval && recovery is not null,
             _ => false,
         };
@@ -129,6 +132,8 @@ internal sealed partial class WriteAdmission
 
         if (plan.Route == AgentWritePlan.FirstSaveSet)
             return PrepareFirstSaveSet(running, plan, payload, nonce, hash);
+        if (IsExportBatch(plan))
+            return PrepareExportBatch(running, request, plan, payload, nonce, hash);
 
         var files = plan.Evidence["files"] is { } fileEvidence ? ClosedStepInputs.Read(fileEvidence) : null;
         var outputTree = files?.OutputTree ?? plan.Evidence["outputTree"]?.Deserialize<WriteOutputEntry[]>(JsonSerializerOptions.Web);
@@ -300,7 +305,22 @@ internal sealed partial class WriteAdmission
         if (running.AgentPlan is { Route: AgentWritePlan.FirstSaveSet } saveSet)
             return FinishFirstSaveSet(running, durable.Stage, result, saveSet, receipt);
 
-        var filePlan = running.AgentPlan is { } planned && planned.Recovery(running.Id) is not null ? planned : null;
+        // SPEC/11 §6.3 item 5: a batch reports a result per target; a target that failed leaves the change partial, not failed.
+        if (result.Ok && running.AgentPlan is { } exportBatch && IsExportBatch(exportBatch))
+        {
+            var planned = exportBatch.Evidence["batch"]!["targets"]!.AsArray().OfType<JsonObject>().ToArray();
+            var folder = ReceiptText(exportBatch.Evidence["batch"]!.AsObject(), "outputFolder")!;
+            if (receipt["targets"] is not JsonArray reported || reported.Count != planned.Length ||
+                reported.Zip(planned).Any(pair => pair.First is not JsonObject item ||
+                    !PathIdentity.Comparer.Equals(ReceiptText(item, "destination"), Path.Combine(folder, ReceiptText(pair.Second, "fileName") ?? "")) ||
+                    ReceiptText(item, "outcome") is not ("exported" or "unverified" or "failed") ||
+                    ReceiptText(item, "outcome") == "exported" && !IsSha256(ReceiptText(item, "sha256"))))
+                result = ToolResult.Failure(ErrorCode.VerifyIncomplete, "The worker did not report a verified result for each target of the batch.")
+                    .WithField("observation", receipt);
+            else if (reported.Any(item => ReceiptText((JsonObject)item!, "outcome") != "exported"))
+                return FinishScopedAct(running, durable.Stage, result.WithField("partial", JsonValue.Create(true)!), outcome: "partial");
+        }
+        var filePlan = running.AgentPlan is { } recoverable && recoverable.Recovery(running.Id) is not null ? recoverable : null;
         if (durable.Stage == ChangeStage.Acting && filePlan is not null)
             return changes.Advance(running.Id, durable.Stage, ChangeStage.NeedsRecovery, interruption: result).ToResult();
 
@@ -384,6 +404,35 @@ internal sealed partial class WriteAdmission
 
     // Whether the approved plan discards unsaved work in an open document (SPEC/11 floor-ask.discard-unsaved).
     private static bool DiscardsUnsaved(RunningWrite running) => Flag(running.AgentPlan?.Evidence, "discardUnsaved");
+
+    // SPEC/11 §6.3 item 5: a STEP export batch, which the worker plans with scope.export-batch waived.
+    private static bool IsExportBatch(AgentWritePlan plan) =>
+        plan.Route == AgentWritePlan.Export && plan.Evidence["batch"] is JsonObject && plan.RecoveryGuarantee == "delete-outputs";
+
+    // One review for the whole batch: every source and the new STEP file it writes, and the waivers Auto records.
+    private PreparedWrite PrepareExportBatch(RunningWrite running, AgentWriteRequest request, AgentWritePlan plan, JsonElement payload,
+        Guid nonce, string hash)
+    {
+        var batch = plan.Evidence["batch"]!.AsObject();
+        var folder = ReceiptText(batch, "outputFolder") ?? throw Refused("The batch plan has no output folder.", SafetyRules.PlumbingPlanBinding);
+        if (batch["targets"] is not JsonArray targets || targets.Count != request.Targets.Length)
+            throw Refused("The batch plan does not cover every target.", SafetyRules.PlumbingPlanBinding);
+        List<WriteApprovalPath> paths = [];
+        foreach (var item in targets.OfType<JsonObject>())
+        {
+            var files = item["files"] is { } evidence ? ClosedStepInputs.Read(evidence) : null;
+            if (files is null || ReceiptText(item, "fileName") is not { } leaf || !PathIdentity.Comparer.Equals(files.OutputFolder, folder) ||
+                files.ExistingOutput is not null)
+                throw Refused("The batch plan's target evidence is incomplete.", SafetyRules.PlumbingPlanBinding);
+            paths.Add(new("Source", files.Source, files.SourceState.Sha256));
+            paths.Add(new("Write destination", Path.Combine(folder, leaf), null));
+        }
+        var skipped = " Checks skipped under Auto: " + string.Join(" ", plan.Waivers!.Select(waiver => SafetyRules.Find(waiver.RuleId)?.Summary ?? waiver.RuleId));
+        var display = Approval(running, request.Effect,
+            $"{request.Purpose} Export {targets.Count} parts to new STEP files. Recovery deletes the new files.{skipped}", "Export",
+            folder, request.Code, paths, folder, hash);
+        return new(AgentWriteActRequest.Tool, payload, nonce, hash, display);
+    }
 
     // A bridge refusal that carries its classified safety rule (SPEC/11 §2.2): the catch that reports it keeps the type.
     private static ArgumentException Refused(string message, string ruleId) => SafetyRules.Attach(new ArgumentException(message), ruleId);

@@ -44,7 +44,7 @@ public sealed record AgentFirstSaveSetScope(string OutputFolder, WriteFileIdenti
     /// <summary>Identify set-style requests before routing single-part saves and exports.</summary>
     public static bool IsRequested(string effect, JsonObject parameters) =>
         effect == "writes-new-files" &&
-        (parameters.ContainsKey("fileNames") ||
+        (parameters.ContainsKey("fileNames") && !StepExportBatch.IsRequested(effect, parameters) ||
          parameters["fileName"] is JsonValue value && value.TryGetValue<string>(out var leaf) && ClosedStepPlan.IsAssemblyLeaf(leaf));
 
     /// <summary>Read one distinct native filename leaf per submitted target.</summary>

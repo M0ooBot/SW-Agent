@@ -113,7 +113,8 @@ internal sealed partial class AgentWriteAct
                         !PathIdentity.Comparer.Equals(files.Source, source.WindowsPath) ||
                         !PathIdentity.Comparer.Equals(_plan.Destination, destination.WindowsPath))
                         throw runtime.Reject("Export requires the exact approved STEP source and destination.");
-                    stage = IsLoadedExport ? ExportLoaded(staged) : WithActivePrivatePart(privateSource, readOnly: true, model =>
+                    stage = IsLoadedExport ? ExportLoaded(staged, _plan.Evidence["loadedExport"]!, _plan.Document.Deserialize<AgentDocumentState>(Wire)!)
+                        : WithActivePrivatePart(privateSource, readOnly: true, model =>
                     {
                         var current = KitReader.ActiveConfigurationOf(model, DocType.Part);
                         var expected = live?.State.Configuration ?? _plan.Request.ActiveConfiguration ?? current;
@@ -137,10 +138,14 @@ internal sealed partial class AgentWriteAct
             manifest = transaction.Publish(manifest, () =>
             {
                 RequireHolding();
+                // SPEC/11 §6.3: with proof.export-ownership waived, documents whose indirect references were not inspected do not
+                // stop the publication; a document that visibly holds the destination or the closed source still does.
+                var uninspected = _plan.Waives(SafetyRules.ProofExportOwnership);
                 WritePreflight.RequireSplitOutputClosed(Path.Combine(files.OutputFolder, files.FileName), instance, cancel,
-                    observeUntitledParts: true);
+                    observeUntitledParts: true, allowUninspected: uninspected);
                 if (!native && live is null)
-                    WritePreflight.RequireSplitOutputClosed(files.Source, instance, cancel, observeUntitledParts: true);
+                    WritePreflight.RequireSplitOutputClosed(files.Source, instance, cancel, observeUntitledParts: true,
+                        allowUninspected: uninspected);
                 CheckProtected();
             }, () =>
             {
@@ -203,11 +208,9 @@ internal sealed partial class AgentWriteAct
     // and without a checkpoint. S0c showed the STEP translator writes the target's own body, unsaved edits included, whichever
     // document is active, on 2024 SP5 and 2026 SP1.1 (docs/spikes/11-hidden-export.md); other formats are not qualified. The
     // STEP must hold the part's solid body count, read back from the file, and the part and the session must be unchanged.
-    private FileFingerprint ExportLoaded(string staged)
+    private FileFingerprint ExportLoaded(string staged, JsonNode evidence, AgentDocumentState expected)
     {
         RequireHolding();
-        var evidence = _plan.Evidence["loadedExport"]!;
-        var expected = _plan.Document.Deserialize<AgentDocumentState>(Wire)!;
         using var target = AgentDocuments.Resolve(_app, evidence["documentRef"]!.GetValue<string>());
         if (target.State != expected)
             throw new IOException("The loaded part changed after preflight.");
@@ -223,7 +226,8 @@ internal sealed partial class AgentWriteAct
                 "The translator may have written another document.");
         if (AgentDocuments.Observe(_app, target.Model) != expected)
             throw new IOException("The loaded part's state changed during the export.");
-        _result["loadedExport"] = new JsonObject { ["solidBodies"] = bodies, ["stepSolidBodies"] = written };
+        if (_plan.Evidence["loadedExport"] is not null)
+            _result["loadedExport"] = new JsonObject { ["solidBodies"] = bodies, ["stepSolidBodies"] = written };
         if (expected.Dirty)
             _warnings.Add($"'{expected.Path}' had unsaved changes; the STEP file includes them, and the saved part file does not.");
         return FileFingerprint.Read(staged);

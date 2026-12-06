@@ -134,6 +134,8 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
             AgentWritePlan.LiveEdit => Edit(),
             AgentWritePlan.LiveSave => LiveSave(work, live!, checkpoint!, runtime, parameters, RequireBystanders),
             AgentWritePlan.FirstSave => FirstSave(work, live!, checkpoint!, runtime, parameters, RequireBystanders),
+            AgentWritePlan.Export when _plan.Evidence[AgentWritePreflight.BatchEvidence] is not null =>
+                FilesBatch(work, runtime, parameters, VerifyUnchangedSession),
             AgentWritePlan.ClosedEdit or AgentWritePlan.Export =>
                 Files(work, live, checkpoint, runtime, parameters, VerifyUnchangedSession),
             _ => throw new IOException("The negotiated write route is unavailable."),

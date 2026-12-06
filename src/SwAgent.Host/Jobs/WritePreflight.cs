@@ -56,14 +56,18 @@ internal static class WritePreflight
         InspectFile(request, instance, dataRoot, WriteOwnership.Capture(instance, cancel, observeUntitledParts: true),
             verifyClosedDependencies: false, recursive: true, allowNativeClosure: false, cancel, waivers: waivers, loadedSource: source);
 
+    /// <param name="allowUninspected">The plan waived proof.export-ownership (SPEC/11 §6.3): documents whose indirect references
+    /// were not inspected do not refuse; a document that holds the path still does.</param>
     internal static void RequireSplitOutputClosed(string path, AttachedInstance instance, CancellationToken cancel,
-        bool observeUntitledParts = false, OpenDocument? inspectedUntitledAssembly = null)
+        bool observeUntitledParts = false, OpenDocument? inspectedUntitledAssembly = null, bool allowUninspected = false)
     {
         var paths = new HashSet<string>(PathIdentity.Comparer) { path };
         var identities = File.Exists(path) ? new HashSet<FileObjectIdentity> { FileObjectIdentity.Read(path) } : [];
         var ownership = WriteOwnership.Capture(instance, cancel, observeUntitledParts: observeUntitledParts);
-        RequireUnambiguousOwnership(InspectOwnership(ownership, paths, identities, output: null, cancel, attachedPid: instance.Pid,
-            inspectedUntitledAssembly: inspectedUntitledAssembly));
+        var unresolved = InspectOwnership(ownership, paths, identities, output: null, cancel, attachedPid: instance.Pid,
+            inspectedUntitledAssembly: inspectedUntitledAssembly);
+        if (!allowUninspected)
+            RequireUnambiguousOwnership(unresolved);
         RequireUnchangedOwnership(ownership, instance, cancel);
     }
 
