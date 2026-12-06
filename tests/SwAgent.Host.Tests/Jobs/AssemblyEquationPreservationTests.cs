@@ -1,4 +1,6 @@
+using SolidWorks.Interop.sldworks;
 using SwAgent.Host.Jobs;
+using SwAgent.Host.Tests.Support;
 using Xunit;
 
 namespace SwAgent.Host.Tests.Jobs;
@@ -72,19 +74,71 @@ public sealed class AssemblyEquationPreservationTests
         Assert.False(Preserves(Additions with { Equations = [BaselineGlobal, BaselineLink, NewGlobal, NewLink with { Value = double.NaN }] }));
     }
 
-#if DEBUG
-    [Theory]
-    [InlineData("u2a-07fe0a82", "u2a-07fe0a82", true)]
-    [InlineData("u2a-07fe0a82", null, false)]
-    [InlineData("u2a-07fe0a82", "u2a-08fe0a82", false)]
-    [InlineData("u2a-07fe0a8Z", "u2a-07fe0a8Z", false)]
-    public void Raw_equation_evidence_requires_the_exact_disposable_profile(string instance, string? optIn, bool expected)
+    [Fact]
+    public void Native_active_rows_remain_eligible_despite_unreliable_indexed_disabled_results()
     {
-        var root = Path.Combine(@"C:\SwAgentSpikes", instance, "p", "AppData", "Local", "SwAgentData-" + instance);
-        Assert.Equal(expected, AgentWriteAct.MatchesAssemblyEquationEvidenceFixture(instance, root, optIn));
-        Assert.False(AgentWriteAct.MatchesAssemblyEquationEvidenceFixture(instance, root + "-other", optIn));
+        // Match the SP5 receipt. The COM stand-in will fail if the snapshot calls the indexed Disabled getter.
+        AssemblyEquation[] nativeRows = [BaselineGlobal with { Value = 5 }, BaselineLink with { Value = 5 }, NewGlobal, NewLink with { Value = 5 }];
+        var status = -1;
+        var manager = StandIn.Create<EquationMgr>(
+            ("GetCount", _ => nativeRows.Length),
+            ("GetDisabledEquationCount", _ => 0),
+            ("get_Equation", args => nativeRows[(int)args[0]!].Text),
+            ("get_GlobalVariable", args => nativeRows[(int)args[0]!].Global),
+            ("get_Value", args =>
+            {
+                status = (int)args[0]!;
+                return nativeRows[status].Value!.Value;
+            }),
+            ("get_Status", _ => status),
+            ("get_AutomaticRebuild", _ => true),
+            ("get_AutomaticSolveOrder", _ => true),
+            ("get_AngularEquationUnits", _ => 1),
+            ("get_FilePath", _ => ""),
+            ("get_LinkToFile", _ => false));
+
+        var (equations, settings) = AgentAssemblySnapshot.ReadEquations(manager, CancellationToken.None);
+        Assert.Equal(nativeRows, equations);
+        var before = Baseline with { Equations = nativeRows[..2], EquationSettings = settings };
+        var after = before with { Equations = equations };
+        Assert.Null(AssemblyEquationPreservation.FindBlocker(before, after, NewMateDimensions));
     }
-#endif
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(-1)]
+    public void Native_disabled_inventory_must_be_proven_empty(int disabledCount)
+    {
+        var manager = StandIn.Create<EquationMgr>(("GetCount", _ => 4),
+            ("GetDisabledEquationCount", _ => disabledCount));
+
+        var error = Assert.Throws<IOException>(() => AgentAssemblySnapshot.ReadEquations(manager, CancellationToken.None));
+        Assert.Contains("inactive equation rows", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void An_unsuccessful_native_value_read_cannot_qualify_a_new_row()
+    {
+        var manager = StandIn.Create<EquationMgr>(
+            ("GetCount", _ => 1),
+            ("GetDisabledEquationCount", _ => 0),
+            ("get_Equation", _ => NewGlobal.Text),
+            ("get_GlobalVariable", _ => true),
+            ("get_Value", _ => 5.0),
+            ("get_Status", _ => -1),
+            ("get_AutomaticRebuild", _ => true),
+            ("get_AutomaticSolveOrder", _ => true),
+            ("get_AngularEquationUnits", _ => 1),
+            ("get_FilePath", _ => ""),
+            ("get_LinkToFile", _ => false));
+
+        var (equations, settings) = AgentAssemblySnapshot.ReadEquations(manager, CancellationToken.None);
+        Assert.Null(Assert.Single(equations).Value);
+        var before = new AgentAssemblySnapshot("Default", [], [], [], EquationSettings: settings);
+        var after = before with { Equations = equations };
+        Assert.Contains("no finite value", AssemblyEquationPreservation.FindBlocker(before, after, NewMateDimensions),
+            StringComparison.Ordinal);
+    }
 
     private static bool Preserves(AgentAssemblySnapshot candidate) =>
         AssemblyEquationPreservation.FindBlocker(Baseline, candidate, NewMateDimensions) is null;

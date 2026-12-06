@@ -139,15 +139,11 @@ internal sealed partial class AgentWriteAct
             RestoreSession(after, difference);
             RequireHolding();
             VerifyDisk();
-#if DEBUG
-            if (options.PreserveExisting && difference.EquationsChanged && failure is null)
-                TraceAssemblyEquationFixture(model, baseline, after, difference.Created, target.Path);
-#endif
             if (after.VerifiedStructureBlocker() is { } blocker)
                 throw new AssemblyVerificationException(blocker);
             var equationBlocker = options.PreserveExisting && difference.EquationsChanged && failure is null
                 ? AssemblyEquationPreservation.FindBlocker(baseline, after,
-                    () => AssemblyEquationPreservation.ReadNewMateDimensions(model, after, difference.Created.Mates, observe: null, cancel))
+                    () => AssemblyEquationPreservation.ReadNewMateDimensions(model, after, difference.Created.Mates, cancel))
                 : null;
             if (equationBlocker is not null)
                 report(new("assemblyEquationPreservation", target.Path, equationBlocker));

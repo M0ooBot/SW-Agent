@@ -85,14 +85,14 @@ internal static class AssemblyEquationPreservation
         return $"{name} (global {row.Global}, disabled {row.Disabled})";
     }
 
-    internal static string EvidenceText(string text)
+    private static string EvidenceText(string text)
     {
         const int maxLength = 160;
         return text.Length <= maxLength ? text : text[..maxLength] + "...";
     }
 
     internal static IReadOnlySet<string> ReadNewMateDimensions(ModelDoc2 model, AgentAssemblySnapshot after,
-        AssemblyMate[] created, Action<string, string?>? observe, CancellationToken cancel)
+        AssemblyMate[] created, CancellationToken cancel)
     {
         using var reads = new AssemblyReads();
         var extension = reads.Keep(model.Extension);
@@ -116,7 +116,6 @@ internal static class AssemblyEquationPreservation
                 cancel.ThrowIfCancellationRequested();
                 var dimension = reads.Keep(display.GetDimension2(0));
                 var fullName = dimension?.FullName;
-                observe?.Invoke(mate.Name, fullName);
                 var first = fullName?.IndexOf('@') ?? -1;
                 var last = fullName?.LastIndexOf('@') ?? -1;
                 if (fullName is null || first <= 0 || last <= first || last == fullName.Length - 1 ||

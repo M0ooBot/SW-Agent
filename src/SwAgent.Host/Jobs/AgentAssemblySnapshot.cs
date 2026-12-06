@@ -133,18 +133,7 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
             throw new IOException("The native assembly light inventory is incomplete.");
 
         var manager = reads.Keep(model.GetEquationMgr()) ?? throw new IOException("The assembly equation manager is unavailable.");
-        int equationCount = manager.GetCount();
-        if (equationCount is < 0 or > 16_384) throw new IOException("The active equation table size is unsupported.");
-        int disabledCount = manager.GetDisabledEquationCount();
-        if (disabledCount != 0)
-            throw new IOException("The inactive equation rows cannot be fully verified on this route.");
-        var equations = new AssemblyEquation[equationCount];
-        for (var index = 0; index < equations.Length; index++)
-        {
-            cancel.ThrowIfCancellationRequested();
-            var value = manager.Value[index];
-            equations[index] = new(manager.Equation[index], manager.GlobalVariable[index], double.IsFinite(value) ? value : null, manager.Disabled[index]);
-        }
+        var (equations, equationSettings) = ReadEquations(manager, cancel);
 
         string[] configurations = ComObjects.AsStrings(model.GetConfigurationNames()).Order(StringComparer.Ordinal).ToArray();
         if (configurations.Length != model.GetConfigurationCount() || !configurations.Contains(config.Name, StringComparer.Ordinal))
@@ -154,7 +143,7 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
         RequireUniqueNames(mates.Select(mate => mate.Name), "mate");
         var snapshot = new AgentAssemblySnapshot(config.Name, components.OrderBy(item => item.Name, StringComparer.Ordinal).ToArray(),
             mates.OrderBy(item => item.Name, StringComparer.Ordinal).ToArray(), equations, features.ToArray(),
-            new(manager.AutomaticRebuild, manager.AutomaticSolveOrder, manager.AngularEquationUnits, manager.FilePath, manager.LinkToFile, disabledCount),
+            equationSettings,
             configurations, ReadModelContent.ReadProperties(model, config.Name, cancel));
         return snapshot;
 
@@ -424,6 +413,36 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
         "RefPlane", "OriginProfileFeature", "ProfileFeature", "3DProfileFeature",
     };
 
+    internal static (AssemblyEquation[] Equations, AssemblyEquationSettings Settings) ReadEquations(EquationMgr manager,
+        CancellationToken cancel)
+    {
+        int equationCount = manager.GetCount();
+        if (equationCount is < 0 or > 16_384)
+            throw new IOException("The active equation table size is unsupported.");
+
+        int disabledCount = manager.GetDisabledEquationCount();
+        if (disabledCount != 0)
+            throw new IOException("The inactive equation rows cannot be fully verified on this route.");
+        // Disabling removes the equation from the active relations table. SolidWorks 2024 SP5
+        // can return true from Disabled[index] for active rows even with zero disabled equations.
+        var equations = new AssemblyEquation[equationCount];
+        for (var index = 0; index < equations.Length; index++)
+        {
+            cancel.ThrowIfCancellationRequested();
+            var text = manager.Equation[index];
+            var global = manager.GlobalVariable[index];
+            var value = manager.Value[index];
+            var evaluated = manager.Status == index && double.IsFinite(value);
+            equations[index] = new(text, global, evaluated ? value : null);
+        }
+
+        if (manager.GetCount() != equationCount || manager.GetDisabledEquationCount() != disabledCount)
+            throw new IOException("The equation inventory changed while it was being read.");
+        var settings = new AssemblyEquationSettings(manager.AutomaticRebuild, manager.AutomaticSolveOrder,
+            manager.AngularEquationUnits, manager.FilePath, manager.LinkToFile, disabledCount);
+        return (equations, settings);
+    }
+
     internal static bool IsSupportedOrdinaryFeature(AssemblyFeature feature) => SupportedOrdinaryFeatures.Contains(feature.Type) ||
         feature.Type is "NotesAreaFtrFolder" or "AmbientLight" or "DirectionLight" && feature.StructuralDefinition is not null;
 
@@ -507,7 +526,7 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
             .Select(pair => $"mate {Mate(pair.First)} -> {Mate(pair.Second)}"));
         return string.Join("; ", differences);
 
-        static string Short(string value) => value.Length <= 112 ? value : "…" + value[^112..];
+        static string Short(string value) => value.Length <= 112 ? value : "â€¦" + value[^112..];
         static string Occurrence(AssemblyOccurrence item) =>
             $"'{Short(item.Name)}' ({Short(item.Path)}, configuration '{Short(item.Configuration)}', " +
             $"suppression {item.Suppression}, loaded {item.DocumentDirty is not null}, virtual {item.Virtual})";
