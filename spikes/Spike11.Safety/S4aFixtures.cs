@@ -158,7 +158,8 @@ public static class S4aFixtures
             p.Cancel.ThrowIfCancellationRequested();
             if (process.HasExited)
             {
-                p.Log.Event($"{name}.solidWorksExited", new { at = JsonLog.Now(), process.ExitCode });
+                // Not started through this Process object, so its exit code is not readable here.
+                p.Log.Event($"{name}.solidWorksExited", new { at = JsonLog.Now() });
                 return;
             }
             await Task.Delay(2000, p.Cancel);

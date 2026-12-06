@@ -110,6 +110,21 @@ class Run:
         self.bridge = None
         self.client = None
         self.results = {}
+        self.watching = True
+        Thread(target=self.watch_memory_box, daemon=True).start()
+
+    # This machine runs several SolidWorks sessions and builds at once; SolidWorks then raises its "critically low on memory"
+    # Yes/No box on the disposable session, which holds every call. Answering No has ended the session (exit code 1), so the
+    # runner continues the command (Yes) on its own disposable SolidWorks only, and records each answer.
+    def watch_memory_box(self):
+        while self.watching:
+            try:
+                answer = ps(MEMORY_BOX.replace("PID", str(self.pid)), timeout=60)
+                if answer:
+                    self.record("solidworks.lowMemoryBox", answer=answer)
+            except Exception:  # noqa: BLE001 - the watch reports and goes on
+                pass
+            sleep(3)
 
     def record(self, event, **fields):
         line = json.dumps(dict(ev=event, at=strftime("%H:%M:%S"), **fields), ensure_ascii=False, default=str)
@@ -118,7 +133,8 @@ class Run:
         print(line[:700], flush=True)
 
     def start_bridge(self, mode):
-        self.bridge = Popen([self.app + "/SwAgent.Bridge.exe", "--instance", self.instance, "--test-headless", "--test-commands",
+        # --test-approve-writes needs the visible bridge (its tray), whose real review the approval helper presses.
+        self.bridge = Popen([self.app + "/SwAgent.Bridge.exe", "--instance", self.instance, "--test-commands",
                              "--test-approve-writes", "--sw-pid", str(self.pid), "--test-allow", f"{self.pid}@{self.ticks}"],
                             stdin=PIPE, cwd=self.app)
         sleep(2)
@@ -182,6 +198,7 @@ class Run:
         return json.loads(Path(wsl(self.data + rf"\changes\{change_id}.json")).read_text(encoding="utf-8"))
 
     def close(self):
+        self.watching = False
         try:
             self.stop_bridge()
         except Exception as error:  # noqa: BLE001 - cleanup reports and goes on
@@ -191,6 +208,36 @@ class Run:
             self.record("fixture.released", release=self.ready["release"])
         self.evidence.close()
 
+
+MEMORY_BOX = r"""
+Add-Type -Namespace WM -Name D -MemberDefinition @'
+public delegate bool Cb(System.IntPtr h, System.IntPtr l);
+[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool EnumWindows(Cb cb, System.IntPtr l);
+[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool EnumChildWindows(System.IntPtr p, Cb cb, System.IntPtr l);
+[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr h, out uint p);
+[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool IsWindowVisible(System.IntPtr h);
+[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern System.IntPtr SendMessage(System.IntPtr h, uint m, System.IntPtr w, System.IntPtr l);
+[System.Runtime.InteropServices.DllImport("user32.dll", CharSet=System.Runtime.InteropServices.CharSet.Unicode)] public static extern int GetClassName(System.IntPtr h, System.Text.StringBuilder s, int n);
+[System.Runtime.InteropServices.DllImport("user32.dll", CharSet=System.Runtime.InteropServices.CharSet.Unicode)] public static extern int GetWindowText(System.IntPtr h, System.Text.StringBuilder s, int n);
+'@
+function Text($h) { $t = New-Object System.Text.StringBuilder 4096; [void][WM.D]::GetWindowText($h, $t, 4096); $t.ToString() }
+function Class($h) { $c = New-Object System.Text.StringBuilder 256; [void][WM.D]::GetClassName($h, $c, 256); $c.ToString() }
+$boxes = New-Object System.Collections.ArrayList
+$cb = [WM.D+Cb]{ param($h, $l)
+  $p = 0; [void][WM.D]::GetWindowThreadProcessId($h, [ref]$p)
+  if ($p -eq PID -and [WM.D]::IsWindowVisible($h) -and (Class $h) -eq '#32770') { [void]$boxes.Add($h) }
+  return $true }
+[void][WM.D]::EnumWindows($cb, [IntPtr]::Zero)
+foreach ($box in $boxes) {
+  $buttons = New-Object System.Collections.ArrayList; $texts = New-Object System.Collections.ArrayList
+  $kids = [WM.D+Cb]{ param($h, $l) if ((Class $h) -eq 'Button') { [void]$buttons.Add($h) } elseif ((Text $h).Length -gt 0) { [void]$texts.Add((Text $h)) }; return $true }
+  [void][WM.D]::EnumChildWindows($box, $kids, [IntPtr]::Zero)
+  $message = $texts -join ' '
+  $yes = @($buttons | Where-Object { (Text $_) -eq '&Yes' })
+  if ($message -match 'critically low on memory' -and $yes.Count -eq 1 -and $buttons.Count -eq 2) {
+    [void][WM.D]::SendMessage($yes[0], 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero); 'continued: ' + $message.Substring(0, [Math]::Min(120, $message.Length)) }
+}
+"""
 
 SET_MODE = r"""
 $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
