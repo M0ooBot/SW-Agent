@@ -263,6 +263,7 @@ uninstall replaces or removes whole.
 | `bin\SwAgent.Shim.exe`, `bin\SwAgent.Monitor.exe` | the shim and the monitor, fixed file names (§6.3) | replaced by rename-swap |
 | `backups\<changeId>\` | file copies + `manifest.json` of original paths | never auto-deleted; tray cleanup lists by age |
 | `changes\<changeId>.json` | change record and report (§12.7) | never auto-deleted; same cleanup |
+| `save-set-preflight\<changeId>\part-content.json` | private Exact part content collected before first-save set approval | deleted when the change ends, including decline and expiry. Bridge startup clears remnants of an interruption. |
 | `journal\<slot>.json` | write-ahead journal of SolidWorks-side state, one file per instance slot (§4.1, §7.5); Phase A's `journal.json` becomes `journal\user.json` at the first Phase B start | entries cleared when restored |
 | `results\` | full results of truncated calls (§10.1) | pruned after 7 days |
 | `logs\timing-<date>.jsonl` | timing log and flags (§13) | kept |
@@ -1304,11 +1305,17 @@ added only when a snippet pattern keeps recurring (§17).
 
 The agent-v1 assembly creation route accepts declared, saved native parts. First save can name multiple owned untitled parts in one request. The tray lists every destination, and the worker remaps each document to its verified saved path. The supported assembly workflow saves the parts first, inserts them by path, then saves the assembly in a second approval. The `isolatedAssemblyCreation` and `firstSaveSet` entries in `sw_status.writeCapabilities` report the attached worker's boundaries. [Assembly experiments and installed acceptance](spikes/09-assembly-edits.md)
 
-The agent-v1 live assembly edit route targets one open, visible and writable assembly with one observed configuration and direct part occurrences. It describes suppressed occurrences without loading them and reports an explicit load or resolve as a topology change. Declare the saved part paths the snippet will insert. Preflight verifies a reopened native assembly copy with the original external reference paths. It checks supported content and geometry for loaded embedded virtual parts and reports unavailable child evidence. Resolve every lightweight occurrence before editing. The worker refuses lightweight inputs before checkpointing. CAM can prompt during the native copy, and successful checkpointing with CAM inactive still needs qualification on both revisions. [Installed occurrence evidence](spikes/09-assembly-edits.md#installed-occurrence-state-checks) [CAM compatibility evidence](spikes/09-assembly-edits.md#lightweight-checkpoint-compatibility-with-solidworks-cam)
+For a first-save set, preflight captures each owned part's Exact content and checks that the native solid can be copied. The approval hash binds each part's content digest and body count. The full content stays in the private preflight directory while approval and execution are pending. After approval, the worker checks the planned state and Exact content, then captures and validates an owned checkpoint for every part before the snippet can save any destination. An act-time scope or proof refusal before the snippet reports `set_refused`. Each native part save compares its live source and reopened file against the verified pre-pass baseline. The live comparisons use the canonical Exact rows described below. Only reopened copies contribute to the receipt's curve rebase count. Per-member dispositions, curve rebase counts and stage timings are retained with the change. The receipt also records the worker's dispatched compute deadlines and timing journal entries under `artifactCaptureTimings.preflight` and `artifactCaptureTimings.act` when each phase ran. If that worker exits during the act, the receipt keeps the confirmed saved and verified dispositions and identifies the surviving ownership uncertainty. An external worker exit does not establish that input was held or that an untitled model remains open.
+
+The agent-v1 live assembly edit route targets one open, visible and writable assembly with one observed configuration and direct part occurrences. It describes suppressed occurrences without loading them and reports an explicit load or resolve as a topology change. Declare the saved part paths the snippet will insert. Preflight verifies a reopened native assembly copy with the original external reference paths. It checks supported content and geometry for loaded embedded virtual parts and reports unavailable child evidence. The protected-part reads cover equation-driven curves in every protected component part, including user-owned parts. The worker reads those parts in place and verifies their Exact content after the edit. Resolve every lightweight occurrence before editing. The worker refuses lightweight inputs before checkpointing. CAM can prompt during the native copy, and successful checkpointing with CAM inactive still needs qualification on both revisions. [Installed occurrence evidence](spikes/09-assembly-edits.md#installed-occurrence-state-checks) [CAM compatibility evidence](spikes/09-assembly-edits.md#lightweight-checkpoint-compatibility-with-solidworks-cam)
 
 The worker reports created, removed, changed, moved and returned objects. Use `preserveExisting` with `mayChange` to allow movement of components identified by their exact identities. Use `expectNoNetChange` for the whole edit or `Kit.Assembly.Restoring` for a temporary scope. A caught scope verification failure still fails the change. Suppressing a loaded dirty virtual part can unload it, fail verification, and leave a retained checkpoint for recovery. The tray confirms cleanup of created objects whose dependencies can be verified. It may retain objects when unresolved or virtual occurrences prevent that check. For a saved assembly, cleanup can survive worker replacement while the bridge retains the original native lock identity and verifies the same open document lifetime. [Installed live assembly evidence](spikes/09-assembly-edits.md#installed-x32-qualification)
 
-`sw_status.writeCapabilities.liveAssemblyEdit` reports the boundary. Under SPEC/08's open policy, the guarded route is available to an attached worker that advertises it. The receipt distinguishes revisions of a verified major (evidence on 32.5.0 and 34.1.1 covers every 2024 and 2026 service pack) from other attached revisions.
+A verified preserving edit may report `changed.equations: true` with an ordered `addedEquations` list of native equation text and global flags. The Gear client matches those rows to the submitted local globals and dimension links, and binds each link to a uniquely named mate created in the same receipt.
+
+`sw_status.writeCapabilities.liveAssemblyEdit` reports the boundary. Under SPEC/08's open policy, the guarded route is available to an attached worker that advertises it. The receipt distinguishes revisions of a verified major (evidence on 32.5.0, 34.0.0 and 34.1.1 covers every 2024 and 2026 service pack) from other attached revisions. The `equationCurves` fields under `liveAssemblyEdit` and `firstSaveSet` each require the corresponding worker capability and native evidence on the attached SolidWorks major version (§12, revision qualification).
+
+Each Exact read evaluates both reported endpoints of an equation-driven curve. In an identity sketch plane, the shared clamped-knot and endpoint checks establish when either reported range, `[0, kN − k0]` or `[k0, kN]`, spans the entire knot support. The Exact row then stores the knot endpoints `(k0, kN)`, so the serialized rows and content hashes compare exactly. Live Exact rows keep reported ranges for nonidentity model-to-sketch transforms, including tilted bevel sections. Trimmed and otherwise unproven ranges also stay raw. The reopened owned-copy check retains its zero-origin rebase with endpoint checks, native length and the 33-sample proof. Equation text, knots, control points and the other content fields retain exact comparison. [Native rebuild evidence](spikes/10-equation-curve-qualification.md)
 
 ### 10.5 Error codes
 
@@ -1324,6 +1331,7 @@ The worker reports created, removed, changed, moved and returned objects. Use `p
 | `user_busy` | the user is in a sketch, a command, a PropertyManager page, a dialog or a tool window such as Measure; says which (§8.4) | wait for the user |
 | `write_busy` | another change holds the write slot; carries `busy` (§12.2) | wait with `sw_change`, then re-read and re-plan |
 | `preflight_failed` | a preflight check failed; lists the checks | fix the cause |
+| `set_refused` | an approved first-save set failed its act-time scope or part proof before the snippet ran | inspect the named prerequisite and submit a fresh request if the scope changes |
 | `not_confirmed` | the user cancelled or did not answer within 10 min | do not retry unasked |
 | `cancelled` | cancelled by its owner or from the tray | — |
 | `timeout` | hard deadline passed; the worker was restarted | read the report: it says what was restored |
@@ -1808,7 +1816,7 @@ stage:
 | Other guarded write acts, including single first save, live edits, STEP export and assembly-edit cleanup | Stop the worker and recover (§12.10). | Confirm, then stop the worker and recover. |
 | Other running worker jobs, including queries and preflight | Stop the worker using the existing recovery rules. | Unavailable. |
 
-The [96 and 144 DPI render evidence](reviews/assets/spec10-owned-stop/) shows the input-held notification, stopping notification, and Force stop confirmation on their WPF client backgrounds. The WinForms menu images show the off-screen job-command group. The 144 DPI menu image is a scaled rendering from the test machine's native DPI.
+The desktop acceptance driver opens the registered Explorer tray menu, invokes the stop controls through Windows UI Automation, and records the window DPI and screen bounds for each native capture. The companion evidence PR records the hold notification, tray menu, stopping state, and Force stop confirmation. [Native capture evidence](https://github.com/M0ooBot/SW-Agent/pull/44)
 
 While cooperative stop is pending, the input notification says **Stopping…** and offers
 **Force stop**. The tray menu offers **Force stop** during guarded write acts. The confirmation
@@ -1832,7 +1840,25 @@ reports `open-state-unconfirmed` so the user can check the live document. The gu
 thread reports its hold every two seconds. A pending release or cancellation, expired hold, or stale clock
 invalidates the bridge's evidence.
 
-A script's `timeoutMinutes` and a snippet's deadline are hard deadlines on the act stage; time
+Owned cleanup and first-save sets use a hang guard for each planned stage of preflight and act.
+A member stage uses that member's originating capture cost, and a job-wide stage uses the sum for
+its members. Job-wide stages include Recheck, workspace integrity, pre-pass work, the snippet,
+manifest writes and the acting and verifying boundaries. The allowance is the rounded-up cost in
+milliseconds at 20× for save sets or 16× for cleanup, plus 30 seconds, capped at 600 seconds per
+stage. A missing capture measurement or the development measurement mode assigns the full
+600 seconds to the affected stage. `JobDeadlines.ComputeMs` accounts for every permitted start,
+including repeats, as the sum of each stage's allowance multiplied by its start count. The active
+stage controls enforcement and the job has no fixed total ceiling.
+
+After writing a stage's start to the timing journal, the worker sends the job ID, member reference
+where applicable, stage and sequence. The bridge validates the stage and its remaining starts
+against its own plan and starts the allowance from its capture records. The worker waits for the
+refreshed clock acknowledgement before the stage's budget check. The input hold and tray countdown
+follow that clock. If a stage hangs, the bridge stops the worker and reconciles owned artifacts
+from the available inventory, including when the stop happened during preflight.
+[Calibration and measured stage accounting](spikes/10-gear-cleanup-timing.md)
+
+A script's `timeoutMinutes` and a snippet's deadline on the other routes are hard deadlines on the act stage; time
 waiting for the dialog does not count. Every other gate step has its own deadline (§10.2).
 
 ### 12.10 Interrupted changes

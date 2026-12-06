@@ -69,6 +69,15 @@ public static class StepRevisionQualification
     private const string Sp0 = "34.0.0";
     private const string Sp11 = "34.1.1";
     private const string Sp5 = "32.5.0";
+
+#if DEBUG
+    /// <summary>The exact attached revision of SolidWorks 2024 SP5 for development fixtures.</summary>
+    public const string SolidWorks2024Sp5 = Sp5;
+
+    /// <summary>The exact attached revision of SolidWorks 2026 SP0 for development fixtures.</summary>
+    public const string SolidWorks2026Sp0 = Sp0;
+#endif
+
     private const string EvidenceRoot = "https://github.com/M0ooBot/SW-Agent/blob/main/";
     private const string AgentEvidence = "SPEC/06-agent-directed-writes.md#windows-qualification-results";
     private const string StepEvidence = "docs/spikes/phaseE-closed-step.md";
@@ -81,6 +90,9 @@ public static class StepRevisionQualification
     private const string SaveSetEvidence = "docs/spikes/09-assembly-edits.md#installed-multi-file-first-save";
     private const string AssemblyCreationEvidence = "docs/spikes/09-assembly-edits.md#installed-x31-assembly-creation-and-cleanup";
     private const string AssemblyEditEvidence = "docs/spikes/09-assembly-edits.md#installed-x32-qualification";
+    private const string IntegratedPartEvidence = "docs/spikes/10-extension-integration.md#part-creation-and-live-part-edits";
+    private const string IntegratedAssemblyEvidence = "docs/spikes/10-extension-integration.md#assembly-editing-and-first-saves";
+    private const string EquationCurveEvidence = "docs/spikes/10-equation-curve-qualification.md";
     private const string CaptureEvidence = "docs/spikes/phaseE-study-capture.md";
     private const string PackageEvidence = "docs/spikes/phaseE-packaged-writes.md";
     private const string PackagePortsEvidence = "docs/spikes/phaseE-package-ports.md";
@@ -160,16 +172,33 @@ public static class StepRevisionQualification
                     "c_01M8RBVE1K6AREGBXH95E46X8D", "c_01M8RAHDT7B149HK5A2M29KQ90"),
                  Evidence(Sp11, AssemblyEditEvidence, "c_01M8R9REXZCYYXDB039A9JGQJ7",
                     "c_01M8R9TK8BGXHHYVHKYVE108YF", "c_01M8RA09148QKZ6CXW8DSGDEDH",
-                    "c_01M8RF0B6E5SW5SSJKQ9N22ERT", "c_01M8RD3VW7S08ZDMKWYDB37J6Y")], []),
+                    "c_01M8RF0B6E5SW5SSJKQ9N22ERT", "c_01M8RD3VW7S08ZDMKWYDB37J6Y"),
+                 Evidence(Sp0, IntegratedAssemblyEvidence, "c_01M8V2RA6AJFJAB6T11KGSXCBZ",
+                    "c_01M8V2MVQ5F2KM5VKADDRY7ESH", "c_01M8V2RRJ8X3DNNH648SSV557B")], []),
             [AgentWritePlan.LiveSave] = AgentOpen(),
             [AgentWritePlan.FirstSave] = AgentOpen("c_01M85SGDJDK27VVWA3MBKJHA7Z"),
             [AgentWritePlan.FirstSaveSet] = new(true,
                 [Evidence(Sp5, SaveSetEvidence, "c_01M8R5YM3B5S4HKDJDXV8F8KTW", "c_01M8R5ZJMDWMN2PQ8JQK218MFR",
                     "c_01M8R609B6YQ3NPCVZYAKMTVRH", "c_01M8R60MG564Q06860PW8ZN0GV"),
                  Evidence(Sp11, SaveSetEvidence, "c_01M8R6CNHHTV1EEZP82CT9F26Y", "c_01M8R6DJB27KE2R1GW537M9F7S",
-                    "c_01M8R6E49WW1CKAWBPKFZFDBS7", "c_01M8R6EECDDSK8XFQYTMFEQD9D")], []),
+                    "c_01M8R6E49WW1CKAWBPKFZFDBS7", "c_01M8R6EECDDSK8XFQYTMFEQD9D"),
+                 Evidence(Sp0, IntegratedAssemblyEvidence, "c_01M8V4F85MJ3RV6TASHVNPXZ7X",
+                    "c_01M8V4G6YA4JWEKYW0834HC6AA", "c_01M8V4GRRXAPRWVQ605WTM3ZTG", "c_01M8V4H2Q384G6RHS3YB1MG82X")], []),
+            // U4 records evidence independently for each equation-curve capability.
+            [AgentWritePlan.FirstSaveSetEquationCurves] = new(false,
+                [Evidence(Sp5, EquationCurveEvidence + "#verified-2024-sp5-rerun", "c_01M9038QS6GS15G228HAMH4HCX"),
+                 Evidence(Sp0, EquationCurveEvidence + "#verified-2026-sp0-run", "c_01M9045KAJ4HSD4EGTVCJBCG3F")], []),
+            [AgentWritePlan.LiveAssemblyEditEquationCurves] = new(false,
+                [Evidence(Sp5, EquationCurveEvidence + "#fresh-3250-public-qualification-and-turn-retry",
+                    "c_01M91ZG9VYZ2QHNGPBYBJN4WMD", "c_01M91ZJNEXPEN9DD1BA0PBEVM3"),
+                 Evidence(Sp0, EquationCurveEvidence + "#fresh-3400-public-qualification",
+                    "c_01M91XQX46Z7KK2KP6QQQWZZBQ", "c_01M91XS4YNWNY54HVQEMJTQ08S")], []),
             [AgentWritePlan.CreatePart] = new(true,
                 [Evidence(Sp0, AgentEvidence),
+                 Evidence(Sp0, IntegratedPartEvidence, "c_01M8V0XB9QNFZYV68XMPF6M0JP", "c_01M8V0XX4RHZWCKRGFZQF4PQAB",
+                    "c_01M8V1MTKA96Z819JR1AXX4B8E", "c_01M8V1NHXK3WZ7KQG86PHSW4HS", "c_01M8V1SNRH72EWJ25M94G7Q0XS"),
+                 Evidence(Sp0, "docs/spikes/10-extension-integration.md#m1-involute-spur", "c_01M8V23V2SBM3BVA6D81Y5TTBF",
+                    "c_01M8V2588GDBY2E978FFFWPTEZ"),
                  Evidence(Sp0, X34DeadlineEvidence),
                  Evidence(Sp5, X34DeadlineEvidence),
                  Evidence(Sp5, X34CreationEvidence, "c_01M8QV228GM3817EYH8Y6FB39S", "c_01M8QV2V62R3C68CQEETYFHR0D",
@@ -180,7 +209,8 @@ public static class StepRevisionQualification
                 [Evidence(Sp5, AssemblyCreationEvidence, "c_01M8R4HMVQ2Y9GD6RS0RKE50KM",
                     "c_01M8R4J7F852GRA4ET0BQ9KHWJ", "c_01M8R4JPXZHVAG86FF6ST5M9NP"),
                  Evidence(Sp11, AssemblyCreationEvidence, "c_01M8R4SRQ4ZFS9Q70H4K1Q743T",
-                    "c_01M8R4T6ZWV8T2F66ZNFT3JXKN", "c_01M8R4VS90V6KKWYBSJ8SHST9P")], []),
+                    "c_01M8R4T6ZWV8T2F66ZNFT3JXKN", "c_01M8R4VS90V6KKWYBSJ8SHST9P"),
+                 Evidence(Sp0, IntegratedAssemblyEvidence, "c_01M8V6EA0G22FZG283T9KGCSCY", "c_01M8V6EPJ46SDX0KD40E2AF1CF")], []),
             [AgentFileRestore] = OpenFile(Evidence(Sp0, StepEvidence, "c_01M7X2W1ZAYDTQW5YCZC6XNM4B"),
                 Evidence(Sp11, Sp11StandardEvidence, "c_01M94F0V8YH3DBNGXZ6XBH00C4", "c_01M94F2E7Z9B3YS1BQ63G2N80R"),
                 Evidence(Sp5, Sp5RegressionEvidence, "c_01M94FEYJ99BR498G4XEFR0869", "c_01M94FK6FE18S8FG0P9VX38RG6")),

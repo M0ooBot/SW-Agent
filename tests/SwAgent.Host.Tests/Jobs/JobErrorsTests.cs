@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Text.Json;
 using System.Runtime.InteropServices;
 using SwAgent.Core.Errors;
+using SwAgent.Core.Ipc;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Jobs;
@@ -114,6 +115,47 @@ public sealed class JobErrorsTests
 
         Assert.Equal(ErrorCode.UserBusy, error.Code);
         Assert.Contains("active sketch", error.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Save_set_gate_preserves_transient_native_busy(bool wrapped)
+    {
+        var native = ComError(ComErrors.ServerCallRetryLater);
+        var error = wrapped ? (Exception)new IOException("Native inspection failed.", native) : native;
+        var known = JobErrors.ClassifyKnown(error, cancelRequested: false, connectionLost: false);
+
+        Assert.Equal(ErrorCode.SwRejected, known?.Code);
+        Assert.False(AgentWriteAct.IsSaveSetGateRefusal(error, known, cancelled: false, holding: true));
+    }
+
+    [Fact]
+    public void Save_set_gate_refuses_evidence_mismatch_and_preserves_input_release()
+    {
+        var mismatch = new IOException("The approved content changed.");
+        var released = CleanupStageInterrupted.InputReleased();
+        var known = JobErrors.ClassifyKnown(released, cancelRequested: false, connectionLost: false);
+
+        Assert.True(AgentWriteAct.IsSaveSetGateRefusal(mismatch,
+            JobErrors.ClassifyKnown(mismatch, cancelRequested: false, connectionLost: false), cancelled: false, holding: true));
+        Assert.Equal(ErrorCode.UserBusy, known?.Code);
+        Assert.False(AgentWriteAct.IsSaveSetGateRefusal(released, known, cancelled: false, holding: false));
+    }
+
+    [Theory]
+    [InlineData(false, false, ErrorCode.SetRefused)]
+    [InlineData(true, false, ErrorCode.Cancelled)]
+    [InlineData(false, true, ErrorCode.SwLost)]
+    public void Controlled_write_maps_set_refusal_and_preserves_cancellation_or_loss(bool cancelled, bool lost, ErrorCode expected)
+    {
+        Exception failure = cancelled ? new OperationCanceledException() : new SaveSetRefusedException("The approved curve changed.");
+        var error = JobRunner.ClassifyControlledWriteFailure(failure, cancelled, lost, entered: null,
+            AgentWriteActRequest.Tool, classifySaveSetFailure: true);
+
+        Assert.Equal(expected, error.Code);
+        if (expected == ErrorCode.SetRefused)
+            Assert.Equal(failure.Message, error.Message);
     }
 
     [Fact]

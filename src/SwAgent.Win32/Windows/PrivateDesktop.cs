@@ -67,6 +67,33 @@ public sealed class PrivateDesktop : IDisposable
         return ObjectName(input.DangerousGetHandle());
     }
 
+#if DEBUG
+    /// <summary>Verifies that the current thread and owned frame share a private non-input desktop.</summary>
+    public static string RequireOwnedFrame(nint frame, int pid)
+    {
+        var thread = GetWindowThreadProcessId(frame, out var owner);
+        if (thread == 0 || owner != (uint)pid ||
+            !string.Equals(ObjectName(GetProcessWindowStation()), Station, StringComparison.OrdinalIgnoreCase))
+            throw new IOException("The private study frame has no verified owner on the interactive window station.");
+        var name = ObjectName(GetThreadDesktop(thread));
+        if (!name.StartsWith(Prefix, StringComparison.Ordinal) ||
+            !Guid.TryParseExact(name[Prefix.Length..], "N", out _) ||
+            !string.Equals(name, ObjectName(GetThreadDesktop(GetCurrentThreadId())), StringComparison.Ordinal) ||
+            string.Equals(name, InputName(), StringComparison.OrdinalIgnoreCase))
+            throw new IOException("The worker and CAD frame do not share the same private non-input desktop.");
+        return name;
+    }
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern uint GetWindowThreadProcessId(nint window, out uint pid);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern nint GetThreadDesktop(uint thread);
+
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    private static extern uint GetCurrentThreadId();
+#endif
+
     /// <summary>Reads top-level windows on this desktop without switching to it.</summary>
     public IReadOnlyList<TopWindow> Windows()
     {

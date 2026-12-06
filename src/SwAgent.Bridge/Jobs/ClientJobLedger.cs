@@ -540,6 +540,7 @@ internal sealed class ClientJobLedger
             _job = null;
         }
 
-        private void Write(StoredJob record) => AtomicFile.Write(path, JsonSerializer.SerializeToUtf8Bytes(record, Json), flushToDisk: true);
+        private void Write(StoredJob record) =>
+            AtomicFile.WriteAllowingSharedReplacement(path, JsonSerializer.SerializeToUtf8Bytes(record, Json), flushToDisk: true);
     }
 }

@@ -33,6 +33,23 @@ public sealed class LiveStepGeometryTests
     private static readonly Cell[] LShape = [new(0, 0, 0), new(1, 0, 0), new(2, 0, 0), new(0, 1, 0), new(0, 2, 0)];
 
     [Fact]
+    public void Geometry_capture_refuses_two_visible_solids_and_reports_the_body_counts()
+    {
+        var modeler = new StandInModeler();
+        var first = modeler.Live(Gear);
+        var second = modeler.Live(LShape);
+        var part = StandIn.Create<PartDoc>(
+            (nameof(PartDoc.GetBodies2), args => (int)args[0]! == (int)swBodyType_e.swSolidBody
+                ? new object[] { first.Solid.Body, second.Solid.Body }
+                : Array.Empty<object>()));
+
+        var error = Assert.Throws<IOException>(() => LiveStepGeometry.Capture(part));
+
+        Assert.Equal("The native geometry proof requires one solid body, which must be visible, and no sheet bodies " +
+            "(found 2 solid, 2 visible, 0 sheet).", error.Message);
+    }
+
+    [Fact]
     public void An_unchanged_symmetric_solid_matches_although_coincidence_reports_a_nonidentity_rotation()
     {
         var modeler = new StandInModeler { Transform = GearSelfSymmetry };

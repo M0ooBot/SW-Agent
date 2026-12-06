@@ -7,7 +7,7 @@ namespace SwAgent.Core.Tests.Ipc;
 
 public sealed partial class StepRevisionQualificationTests
 {
-    private static readonly string[] VerifiedAssemblyRevisions = ["32.5.0", "34.1.1"];
+    private static readonly string[] VerifiedAssemblyRevisions = ["32.5.0", "34.1.1", "34.0.0"];
 
     [Fact]
     public void Rows_preserve_legacy_policies_and_distinguish_agent_routes()
@@ -35,12 +35,13 @@ public sealed partial class StepRevisionQualificationTests
         foreach (var (capability, policy) in StepRevisionQualification.Rows)
         {
             Assert.Equal(open.Contains(capability), policy.Open);
-            string[] expectedRevisions = capability is AgentWritePlan.LiveAssemblyEdit or AgentWritePlan.CreateAssembly or AgentWritePlan.FirstSaveSet
-                ? ["32.5.0", "34.1.1"] : service.Contains(capability) ? ["34.1.1"] :
+            string[] expectedRevisions = capability is AgentWritePlan.FirstSaveSet or AgentWritePlan.LiveAssemblyEdit or AgentWritePlan.CreateAssembly
+                ? VerifiedAssemblyRevisions : service.Contains(capability) ? ["34.1.1"] :
                 capability is AgentWritePlan.CreatePart or WriteCapabilities.ClosedStep or WriteCapabilities.ClosedStepRestore
                     ? ["34.0.0", "32.5.0", "34.1.1"] :
                 capability is WriteCapabilities.ClosedStepPreferences or AgentWritePlan.ClosedEdit or AgentWritePlan.Export or
                     StepRevisionQualification.AgentFileRestore ? ["34.0.0", "34.1.1", "32.5.0"] :
+                capability is AgentWritePlan.FirstSaveSetEquationCurves or AgentWritePlan.LiveAssemblyEditEquationCurves ? ["32.5.0", "34.0.0"] :
                 availableOnSp5.Contains(capability) ? ["34.0.0", "32.5.0"] : ["34.0.0"];
             Assert.Equal(expectedRevisions, policy.Verified.Select(evidence => evidence.Revision).Distinct(StringComparer.Ordinal));
             Assert.Equal(expectedRevisions, StepRevisionQualification.Describe(null, capability).VerifiedOn);
@@ -134,7 +135,7 @@ public sealed partial class StepRevisionQualificationTests
         var disclosure = StepRevisionQualification.Describe(revision, route);
         Assert.Equal(state, disclosure.State);
         Assert.Equal(VerifiedAssemblyRevisions, disclosure.VerifiedOn);
-        Assert.All(StepRevisionQualification.Rows[route].Verified, evidence =>
+        Assert.All(StepRevisionQualification.Rows[route].Verified.Where(evidence => evidence.Revision != "34.0.0"), evidence =>
         {
             Assert.EndsWith("docs/spikes/09-assembly-edits.md#installed-x32-qualification", evidence.Evidence, StringComparison.Ordinal);
             Assert.Equal(5, evidence.ChangeIds.Distinct(StringComparer.Ordinal).Count());

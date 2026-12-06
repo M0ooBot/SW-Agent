@@ -161,7 +161,7 @@ internal sealed class FileOplockPort : IDisposable
     }
 }
 
-/// <summary>One outstanding, one-shot RH request. The completion port thread is its only consumer.</summary>
+/// <summary>One outstanding, one-shot file oplock request. The completion port thread is its only consumer.</summary>
 internal sealed unsafe class FileOplock : IDisposable
 {
     private readonly object _gate = new();
@@ -189,14 +189,14 @@ internal sealed unsafe class FileOplock : IDisposable
     internal bool IsDirectory { get; }
     internal FileId Identity { get; private set; }
 
-    internal static FileOplock Arm(string path, FileOplockPort port, bool directory = false)
+    internal static FileOplock Arm(string path, FileOplockPort port, bool directory = false, uint level = CacheReadAndHandle)
     {
         // Request the oplock before any other operation on the new handle.
         var file = directory ? OpenOrdinaryDirectory(path) : OpenForOplock(path);
         var operation = new FileOplock(path, file, directory);
         try
         {
-            operation.Submit(port);
+            operation.Submit(port, level);
             if (!GetFileInformationByHandleEx(file, FileIdInfo, out var identity, (uint)sizeof(FileId)))
                 throw new Win32Exception(Marshal.GetLastPInvokeError());
             operation.Identity = identity;
@@ -214,7 +214,7 @@ internal sealed unsafe class FileOplock : IDisposable
         }
     }
 
-    private void Submit(FileOplockPort port)
+    private void Submit(FileOplockPort port, uint level)
     {
         lock (_gate)
         {
@@ -224,7 +224,7 @@ internal sealed unsafe class FileOplock : IDisposable
             _request->Overlapped.EventHandle = _completedEvent.SafeWaitHandle.DangerousGetHandle();
             var key = (nuint)_request;
             port.Associate(_file, key, this);
-            _request->Input = new OplockInput { Version = 1, Length = (ushort)sizeof(OplockInput), Level = CacheReadAndHandle, Flags = OplockRequest };
+            _request->Input = new OplockInput { Version = 1, Length = (ushort)sizeof(OplockInput), Level = level, Flags = OplockRequest };
             var synchronous = DeviceIoControl(_file, RequestOplock, &_request->Input, (uint)sizeof(OplockInput),
                 &_request->Output, (uint)sizeof(OplockOutput), 0, &_request->Overlapped);
             var error = synchronous ? 0 : Marshal.GetLastPInvokeError();
@@ -317,7 +317,7 @@ internal sealed unsafe class FileOplock : IDisposable
 
     private FileObservationFinding DescribeCompletion(bool success, uint bytes, int error) =>
         success && bytes == sizeof(OplockOutput) && _request->Output.Version == 1 &&
-        _request->Output.Length == sizeof(OplockOutput) && _request->Output.OriginalLevel == CacheReadAndHandle
+        _request->Output.Length == sizeof(OplockOutput) && _request->Output.OriginalLevel == _request->Input.Level
             ? Finding(FileObservationFindingKind.OplockBroken, "Windows broke the filesystem oplock.")
             : Finding(FileObservationFindingKind.CoverageLost, "The oplock ended unexpectedly.", error);
 

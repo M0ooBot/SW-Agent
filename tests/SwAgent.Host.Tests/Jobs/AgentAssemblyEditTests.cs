@@ -11,6 +11,129 @@ namespace SwAgent.Host.Tests.Jobs;
 public sealed class AgentAssemblyEditTests
 {
     [Fact]
+    public void Point_plane_distance_copy_uses_authoritative_alignment_and_checks_other_constraints()
+    {
+        const int distanceType = (int)swMateType_e.swMateDISTANCE;
+        const int closest = (int)swMateAlign_e.swMateAlignCLOSEST;
+        AssemblyMateEndpoint[] endpoints =
+        [
+            new("P-1", "point", (int)swSelectType_e.swSelEXTSKETCHPOINTS, "component-origin:point"),
+            new("Layout-1", "plane", (int)swSelectType_e.swSelDATUMPLANES, "component-plane:plane"),
+        ];
+        var mate = Read(closest);
+        var graph = new AgentAssemblySnapshot("Default", [], [mate], []);
+        Assert.True(graph.EquivalentCopy(graph with { Mates = [Read(closest)] }, AgentAssemblySnapshot.DefaultTolerance));
+        Reject(Read((int)swMateAlign_e.swMateAlignALIGNED));
+        Reject(Read(closest, length: .006));
+        Reject(Read(closest, flip: false));
+        Reject(mate with { Dimensions = [.006] });
+        Reject(mate with { FirstArcCondition = 1 });
+        Reject(mate with { SecondArcCondition = 1 });
+        Reject(mate with { Flipped = false });
+        Reject(mate with { Endpoints = [endpoints[1], endpoints[0]] });
+        Reject(mate with { Endpoints = [endpoints[0], endpoints[1] with { PortableEntity = "component-plane:other" }] });
+
+        var invalid = Read(262888);
+        Assert.Null(invalid.Definition);
+        Assert.False(AgentAssemblySnapshot.IsSupportedMate(invalid with { Definition = mate.Definition }));
+        Reject(invalid);
+        Reject(Read(closest, advanced: true));
+
+        void Reject(AssemblyMate actual) =>
+            Assert.False(graph.EquivalentCopy(graph with { Mates = [actual] }, AgentAssemblySnapshot.DefaultTolerance));
+
+        AssemblyMate Read(int alignment, double length = .005, bool flip = true, bool advanced = false)
+        {
+            var native = StandIn.Create<Mate2>(("get_Alignment", _ => alignment));
+            var definition = StandIn.Create<DistanceMateFeatureData>(
+                ("get_IsAdvancedMate", _ => advanced), ("get_Distance", _ => length),
+                ("get_FlipDimension", _ => flip),
+                ("get_MateAlignment", _ => throw new InvalidOperationException("The unstable getter must never be called.")));
+            int actualAlignment = native.Alignment;
+            return new("mate", "Distance1", "MateDistanceDim", false, 0, false, [.005], endpoints,
+                distanceType, actualAlignment, Flipped: true, FirstArcCondition: 0, SecondArcCondition: 0,
+                Definition: AgentAssemblySnapshot.DistanceDefinition("MateDistanceDim", definition, actualAlignment, endpoints));
+        }
+    }
+
+    [Fact]
+    public void Other_distance_geometries_keep_their_existing_definition_alignment_witness()
+    {
+        AssemblyMateEndpoint[] endpoints =
+        [
+            new("First-1", "first", (int)swSelectType_e.swSelDATUMPLANES, "component-plane:first"),
+            new("Second-1", "second", (int)swSelectType_e.swSelDATUMPLANES, "component-plane:second"),
+        ];
+        var distance = StandIn.Create<DistanceMateFeatureData>(
+            ("get_IsAdvancedMate", _ => false), ("get_Distance", _ => .005),
+            ("get_FlipDimension", _ => false), ("get_MateAlignment", _ => 1));
+
+        var definition = AgentAssemblySnapshot.DistanceDefinition("MateDistanceDim", distance, 2, endpoints);
+
+        Assert.Equal("""{"Distance":0.005,"FlipDimension":false,"MateAlignment":1}""", definition);
+    }
+
+    [Theory]
+    [InlineData(true, true, true, false, true)]
+    [InlineData(false, true, true, false, true)]
+    [InlineData(true, false, true, false, false)]
+    [InlineData(false, false, true, false, false)]
+    [InlineData(false, true, false, false, false)]
+    [InlineData(false, true, true, true, false)]
+    public void Component_origin_requires_exact_occurrence_mapping_and_a_unique_persistent_source(
+        bool direct, bool matchesOccurrence, bool sourceResolves, bool ambiguousSource, bool accepted)
+    {
+        var endpoint = StandIn.Create<SketchPoint>();
+        var occurrencePoint = StandIn.Create<SketchPoint>();
+        var sourcePoint = StandIn.Create<SketchPoint>();
+        var sourceSketch = StandIn.Create<Sketch>((nameof(Sketch.GetSketchPoints2), _ => new object[] { sourcePoint }));
+        var occurrenceSketch = StandIn.Create<Sketch>((nameof(Sketch.GetSketchPoints2), _ => new object[] { occurrencePoint }));
+        var duplicate = StandIn.Create<Feature>((nameof(Feature.GetTypeName2), _ => "OriginProfileFeature"));
+        var sourceOrigin = StandIn.Create<Feature>(
+            (nameof(Feature.GetTypeName2), _ => "OriginProfileFeature"),
+            (nameof(Feature.GetSpecificFeature2), _ => sourceSketch),
+            (nameof(Feature.GetNextFeature), _ => ambiguousSource ? duplicate : null));
+        var occurrenceOrigin = StandIn.Create<Feature>(
+            (nameof(Feature.GetTypeName2), _ => "OriginProfileFeature"),
+            (nameof(Feature.GetSpecificFeature2), _ => occurrenceSketch));
+        var source = StandIn.Create<ModelDoc2>((nameof(ModelDoc2.FirstFeature), _ => sourceOrigin));
+        var owner = StandIn.Create<Component2>((nameof(Component2.GetCorresponding), args =>
+        {
+            if (ReferenceEquals(args[0], sourceOrigin))
+                return occurrenceOrigin;
+            Assert.Same(sourcePoint, args[0]);
+            return direct ? occurrencePoint : null;
+        }));
+        var assemblyExtension = StandIn.Create<ModelDocExtension>(
+            (nameof(ModelDocExtension.GetPersistReference3), args =>
+            {
+                Assert.Same(occurrencePoint, args[0]);
+                return new byte[] { 2 };
+            }),
+            (nameof(ModelDocExtension.IsSamePersistentID), _ =>
+                matchesOccurrence ? (int)swObjectEquality.swObjectSame : (int)swObjectEquality.swObjectNotSame));
+        var sourceExtension = StandIn.Create<ModelDocExtension>(
+            (nameof(ModelDocExtension.GetPersistReference3), args =>
+            {
+                Assert.Same(sourceOrigin, args[0]);
+                return new byte[] { 3 };
+            }),
+            (nameof(ModelDocExtension.GetObjectByPersistReference3), args =>
+            {
+                args[1] = sourceResolves ? 0 : 1;
+                return sourceResolves ? sourceOrigin : null;
+            }));
+        using var reads = new AssemblyReads();
+        string? Bind() => AgentAssemblySnapshot.TryComponentOrigin(owner, source, sourceExtension, assemblyExtension,
+            endpoint, "AQ==", reads, () => { }, out _);
+
+        if (ambiguousSource)
+            Assert.Throws<IOException>(Bind);
+        else
+            Assert.Equal(accepted ? "Aw==" : null, Bind());
+    }
+
+    [Fact]
     public void Undeclared_options_use_the_default_scope()
     {
         var options = AssemblyEditOptions.Read(new JsonObject());
@@ -488,6 +611,46 @@ public sealed class AgentAssemblyEditTests
         Assert.Equal("Reference:Member^Drive-1:False", rewritten[0]);
         Assert.Equal(features[1], rewritten[1]);
         Assert.Equal(features[2], rewritten[2]);
+    }
+
+    [Theory]
+    [InlineData("canonical")]
+    [InlineData("different")]
+    public void A_reopened_virtual_part_with_different_raw_content_requires_an_explicit_comparison(string copyContent)
+    {
+        const string root = @"C:\temp\swx123\VC~~";
+        var original = new AssemblyOccurrence("token", "Member^Drive-1", Path.Combine(root, "Drive", "Member^Drive.sldprt"),
+            "Default", 2, false, true, new double[16], false);
+        var reopened = original with { Name = "Member^Checkpoint-1", Path = Path.Combine(root, "789", "Member^Checkpoint.sldprt") };
+        var baseline = new AgentAssemblySnapshot("Default", [original], [], []);
+        var copy = baseline with { Components = [reopened] };
+        var sourceParts = new Dictionary<string, AssemblyVirtualCheckpoint.PartContent>
+        {
+            [original.Name] = new("canonical", 1, new("first raw read", null)),
+        };
+        var copyParts = new Dictionary<string, AssemblyVirtualCheckpoint.PartContent>
+        {
+            [reopened.Name] = new(copyContent, 1, new("second raw read", null)),
+        };
+        var compared = 0;
+
+        Assert.Throws<IOException>(() => AssemblyVirtualCheckpoint.NormalizeCopy(
+            baseline, copy, "Drive", "Checkpoint", root, sourceParts, copyParts));
+        var result = AssemblyVirtualCheckpoint.NormalizeCopy(
+            baseline, copy, "Drive", "Checkpoint", root, sourceParts, copyParts, (source, observed) =>
+            {
+                Assert.Equal(original, source);
+                Assert.Equal(reopened, observed);
+                compared++;
+            });
+
+        Assert.Equal(1, compared);
+        Assert.True(baseline.EquivalentCopy(result.Snapshot, AgentAssemblySnapshot.DefaultTolerance));
+
+        copyParts[reopened.Name] = new("different", 0);
+        Assert.Throws<IOException>(() => AssemblyVirtualCheckpoint.NormalizeCopy(
+            baseline, copy, "Drive", "Checkpoint", root, sourceParts, copyParts,
+            (_, _) => throw new InvalidOperationException("Body count changes must fail before comparing content.")));
     }
 
     [Fact]

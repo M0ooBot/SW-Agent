@@ -13,6 +13,14 @@ internal static class WriteCapabilityStatus
         snapshot.Attached is not null && snapshot.WorkerGeneration is not null &&
         snapshot.WriteCapabilities?.Contains(capability, StringComparer.Ordinal) == true;
 
+    internal static bool SupportsEquationCurves(SupervisorSnapshot snapshot, bool parentAvailable,
+        string capability, IReadOnlyDictionary<string, RevisionPolicy> policies) =>
+        parentAvailable && Supports(snapshot, capability) &&
+        snapshot.Connection?.Revision is { Length: > 0 } revision &&
+        policies.TryGetValue(capability, out var policy) &&
+        policy.Verified.Any(evidence => evidence.Revision == revision) &&
+        !policy.KnownLimits.Any(limit => limit.Revision == revision);
+
     internal static string AgentFilePolicy(string capability) => capability == WriteCapabilities.ClosedStepRecovery
         ? StepRevisionQualification.AgentFileRecovery : StepRevisionQualification.AgentFileRestore;
 
@@ -176,6 +184,10 @@ internal static class WriteCapabilityStatus
         AddInMemoryEditFeatures(answer["isolatedAssemblyCreation"]!, assemblyCreation);
         AddInMemoryEditFeatures(answer["liveEdit"]!, live);
         AddInMemoryEditFeatures(answer["liveAssemblyEdit"]!, assemblyEdit);
+        answer["firstSaveSet"]!["equationCurves"] = SupportsEquationCurves(snapshot, firstSaveSet,
+            AgentWritePlan.FirstSaveSetEquationCurves, StepRevisionQualification.Rows);
+        answer["liveAssemblyEdit"]!["equationCurves"] = SupportsEquationCurves(snapshot, assemblyEdit,
+            AgentWritePlan.LiveAssemblyEditEquationCurves, StepRevisionQualification.Rows);
         AddQualification((JsonObject)answer["closedNativeEdit"]!, AgentWritePlan.ClosedEdit, WriteCapabilities.NativeClosedPart,
             WriteCapabilities.NativeClosedPartBatch, WriteCapabilities.NativePartClosure, WriteCapabilities.LoadedAssemblyRestore,
             WriteCapabilities.PackagedNativeClosedPart, WriteCapabilities.PackagedNativeFeature, WriteCapabilities.PackagedNativeUpgrade,

@@ -117,6 +117,7 @@ internal sealed record SupervisorOptions(WorkerLaunch Launch, bool KillEnabled)
 /// <param name="KillWaitsFor">A kill waits for this dialog to close first (SPEC/02 §6), or null.</param>
 /// <param name="WriteCapabilities">Executable write routes from the current worker's ready message.</param>
 /// <param name="WorkerGeneration">The current worker's unique private pipe generation.</param>
+/// <param name="HoldOffStage">The stage governing the current input-hold deadline.</param>
 /// <param name="HoldOffDeadline">The reported expiry of the active input hold.</param>
 /// <param name="Health">The health history of the attached (or last attached) SolidWorks (issue #12); null reads as nothing seen.</param>
 /// <param name="HoldOffPausedRemaining">The time remaining when the active hold's clock is paused.</param>
@@ -152,7 +153,8 @@ internal sealed record SupervisorSnapshot(
     HealthReport? Health = null,
     TimeSpan? HoldOffPausedRemaining = null,
     bool StopNowPending = false,
-    bool CanForceStop = false)
+    bool CanForceStop = false,
+    string? HoldOffStage = null)
 {
     /// <summary>The dialog of SPEC/02 §5.1 rows 4 and 10 (connection <c>modal_dialog</c>): holding recovery or the running call, or (row 1) the one a stop waits for; else null.</summary>
     public SeenDialog? ModalDialog => Answer.Dialog;
@@ -334,6 +336,9 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
 
     /// <inheritdoc/>
     public event Action<PhaseMessage>? PhaseReceived;
+
+    /// <inheritdoc/>
+    public event Action<StageMessage>? StageReceived;
     public event Action<RunStartedMessage>? RunStarted;
 
     /// <inheritdoc/>
@@ -626,7 +631,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                 clock is { Paused: true } ? clock.EffectiveDeadline - clock.SampledAt : null,
                 _jobInFlight is not null && _actStop is { Cooperative: true } pending && !pending.Force.Task.IsCompleted,
                 _options.KillEnabled && !_stopRequested && _jobInFlight is not null && _trayStopMode != TrayStopMode.Legacy &&
-                    _actStop?.Force.Task.IsCompleted != true);
+                    _actStop?.Force.Task.IsCompleted != true, clock?.StageName);
         }
     }
 
@@ -855,7 +860,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             _holdObservedAt = _observedHoldDeadline = null;
             _holdOffDeadline = null;
             _jobFollowsBridgeClock = run.Deadlines.FollowBridgeClock && _workerSupportsJobClock;
-            if (run.Deadlines.FollowBridgeClock && !_jobFollowsBridgeClock)
+            if (run.Deadlines.FollowBridgeClock && !_jobFollowsBridgeClock && run.OwnedStagePlan is null)
                 run = run with { Deadlines = run.Deadlines with { FollowBridgeClock = false } };
             _schedulerClock = _sentClock = null;
             _clockSend = null;
@@ -1007,11 +1012,17 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         var deadline = _lateClock is { } late
             ? (late.Paused ? now + _options.HoldGrace : late.Deadline)
             : (paused ? clock.EffectiveDeadline + (now - clock.SampledAt) : clock.EffectiveDeadline);
-        var changed = _sentClock is not { } sent || sent.Paused != paused ||
+        var changed = _sentClock is not { } sent || sent.Paused != paused || sent.StageSeq != clock.StageSeq ||
             (paused ? sent.EffectiveDeadline - sent.SampledAt != deadline - now : sent.EffectiveDeadline != deadline);
         if (!changed && _sentClock is { } prior && now - prior.SampledAt < ClockRenewal)
             return false;
-        var sample = new JobClockMessage(clock.JobId, ++_clockRevision, now, deadline, paused);
+        var sample = clock with
+        {
+            Revision = ++_clockRevision,
+            SampledAt = now,
+            EffectiveDeadline = deadline,
+            Paused = paused,
+        };
         _sentClock = sample;
         // When the pipe comes back after a stall, the worker rejects stale frames and
         // cannot revive an expired lease or reinstall a released hold.
@@ -2042,6 +2053,14 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
 
             case PhaseMessage phase:
                 PhaseReceived?.Invoke(phase);
+                break;
+
+            case StageMessage stage:
+                lock (_gate)
+                    if (!ReferenceEquals(sender, _worker) || _jobInFlight != stage.JobId ||
+                        _actStop is not null || _deadlineKill == stage.JobId)
+                        break;
+                StageReceived?.Invoke(stage);
                 break;
 
             case RunStartedMessage started:

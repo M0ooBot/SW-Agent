@@ -963,7 +963,7 @@ internal sealed partial class JobRunner(JobRunnerServices services)
 
     private Outcome ExecuteControlledWrite(RunMessage run, WriteBoundaryIdentity identity,
         Func<AttachedInstance, Action<ChangeBoundary>, JsonObject> execute, List<JobFinding> findings, CancellationToken cancel,
-        bool reportBackupDirectory = true)
+        bool reportBackupDirectory = true, bool classifySaveSetFailure = false)
     {
         var clock = Stopwatch.StartNew();
         var instance = services.Connection.Instance;
@@ -992,33 +992,42 @@ internal sealed partial class JobRunner(JobRunnerServices services)
             if (error is CleanupBudgetStop stop && !lost && !cancel.IsCancellationRequested)
             {
                 findings.Add(stop.Finding());
-                return Outcome.Failed(new JobError(entered is null ? ErrorCode.PreflightFailed : ErrorCode.VerifyIncomplete,
-                    stop.Message), clock.ElapsedMilliseconds);
+                return Outcome.Failed(new JobError(ErrorCode.VerifyIncomplete, stop.Message), clock.ElapsedMilliseconds);
             }
+            if (error is CleanupStageInterrupted { InputWasReleased: true } interruptedInput && !lost)
+                findings.Add(new JobFinding("ownedInputReleased", "", interruptedInput.Message));
             var backup = Path.Combine(services.DataRoot.BackupsDir, identity.ChangeId);
             if (reportBackupDirectory && Directory.Exists(backup))
                 findings.Add(new JobFinding("backupRetained", backup, "The work and manifest are retained for this change."));
             services.Log.Event("write.failed", $"{identity.ChangeId}: {VerifiedReadFindings.Diagnosis(error)}");
             if (error is StaleMeasurementException stale)
                 findings.Add(stale.Finding("(write target)"));
-            var diagnosis = error switch
-            {
-                CleanupStageInterrupted interrupted when !lost => interrupted.Error,
-                ExtensionExecutionException extension when !lost && !cancel.IsCancellationRequested =>
-                    new JobError(ErrorCode.ExtensionFailed, extension.Message, extension.Result),
-                WritePreflight.BusyException when !lost && !cancel.IsCancellationRequested =>
-                    new JobError(ErrorCode.UserBusy, error.Message),
-                LiveEditDiskVerification.ChangedException or AssemblyVerificationException when !lost && entered is not null =>
-                    new JobError(ErrorCode.VerifyFailed, error.Message),
-                _ when !lost && entered == ChangeBoundary.Verifying && run.Tool == PackageDryRunActRequest.Tool &&
-                    error is not OperationCanceledException => new JobError(ErrorCode.VerifyFailed, error.Message),
-                _ when lost || cancel.IsCancellationRequested || entered == ChangeBoundary.Acting =>
-                    JobErrors.Classify(error, cancel.IsCancellationRequested, lost),
-                _ => new JobError(entered == ChangeBoundary.Verifying ? ErrorCode.VerifyFailed : ErrorCode.PreflightFailed, error.Message),
-            };
+            var diagnosis = ClassifyControlledWriteFailure(error, cancel.IsCancellationRequested, lost,
+                entered, run.Tool, classifySaveSetFailure);
             return Outcome.Failed(diagnosis, clock.ElapsedMilliseconds, lost ? instance : null);
         }
     }
+
+    internal static JobError ClassifyControlledWriteFailure(Exception error, bool cancelled, bool lost,
+        ChangeBoundary? entered, string? tool, bool classifySaveSetFailure) =>
+        error switch
+        {
+            CleanupStageInterrupted interrupted when !lost => interrupted.Error,
+            ExtensionExecutionException extension when !lost && !cancelled =>
+                new JobError(ErrorCode.ExtensionFailed, extension.Message, extension.Result),
+            WritePreflight.BusyException when !lost && !cancelled =>
+                new JobError(ErrorCode.UserBusy, error.Message),
+            SaveSetRefusedException refusal when !lost && !cancelled =>
+                new JobError(ErrorCode.SetRefused, refusal.Message),
+            _ when classifySaveSetFailure && JobErrors.ClassifyKnown(error, cancelled, lost) is { } known => known,
+            LiveEditDiskVerification.ChangedException or AssemblyVerificationException when !lost && entered is not null =>
+                new JobError(ErrorCode.VerifyFailed, error.Message),
+            _ when !lost && entered == ChangeBoundary.Verifying && tool == PackageDryRunActRequest.Tool &&
+                error is not OperationCanceledException => new JobError(ErrorCode.VerifyFailed, error.Message),
+            _ when lost || cancelled || entered == ChangeBoundary.Acting =>
+                JobErrors.Classify(error, cancelled, lost),
+            _ => new JobError(entered == ChangeBoundary.Verifying ? ErrorCode.VerifyFailed : ErrorCode.PreflightFailed, error.Message),
+        };
 
     private bool CanFirstSave(FirstSaveWriteScope scope) =>
         services.FirstSaveWrites && (!scope.Edit.Overwrite || services.FirstSaveOverwrites) &&
@@ -1295,6 +1304,12 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                     !fixtureArgs.TryGetProperty("action", out var fixtureAction) || fixtureAction.ValueKind != JsonValueKind.String)
                     return Outcome.Failed(new JobError(ErrorCode.InvalidArgument,
                         "Phase E fixture work requires an args object with a string action."), clock.ElapsedMilliseconds);
+                var action = fixtureAction.GetString()!;
+                if (action == OwnedStopNativeReadback.Action)
+                {
+                    var native = OwnedStopNativeReadback.Run(services.DataRoot, new(instance.Pid, instance.Started), fixtureArgs);
+                    return new Outcome(native, null, clock.ElapsedMilliseconds, 0, null);
+                }
                 if (fixtureAction.GetString() is ReleasedBevelFixture.EditAction or ReleasedBevelFixture.ObserveAction)
                 {
                     var evidence = ReleasedBevelFixture.Run(instance, services.DataRoot, services.AgentWriteGeneration,
@@ -2097,30 +2112,51 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                     services.Send(new RunStartedMessage(run.JobId));
                 using var measurements = new KitMeasurements();
                 using var faults = ComErrors.CountServerFaults(NoteServerFault); // faults caught anywhere in the job's STA work
-                if (run.CaptureOwnershipInventory && services.WorkerGeneration is { } generation &&
-                    services.Connection.Instance is { App: ISldWorks app } instance)
+                var attached = services.Connection.Instance;
+                if (services.WorkerGeneration is { } generation && attached is not null)
                 {
-                    try
-                    {
-                        CleanupTimingJournal.RecordOwnershipInventory(services.DataRoot.ResultsDir, run.JobId,
-                            new(generation, AgentDocuments.OwnershipInventory(app)));
-                    }
-                    catch (Exception error) when (error is IOException or UnauthorizedAccessException or COMException)
-                    {
-                        var lost = Lost(instance, error);
-                        return Outcome.Failed(lost ? new JobError(ErrorCode.SwLost, NoSolidWorks) :
-                            new JobError(ErrorCode.PreflightFailed, "SW-Agent could not record the ownership inventory before running the guarded write stage."),
-                            0, lost ? instance : null);
-                    }
+                    var identity = new InstanceRef(attached.Pid, attached.Started);
+                    AgentDocuments.SetOwnershipPublisher(artifacts =>
+                        CleanupTimingJournal.RecordGenerationOwnershipInventory(services.DataRoot.ResultsDir, new(generation, artifacts, identity)));
                 }
-                var outcome = execute();
-                return outcome with { SlowMember = measurements.SlowMember, SlowMemberMs = measurements.SlowMemberMs };
+                try
+                {
+                    if (run.OwnedStagePlan is null && run.CaptureOwnershipInventory &&
+                        services.Connection.Instance is { } instance)
+                    {
+                        try
+                        {
+                            CaptureOwnershipInventory(run);
+                        }
+                        catch (Exception error) when (error is IOException or UnauthorizedAccessException or COMException)
+                        {
+                            var lost = Lost(instance, error);
+                            return Outcome.Failed(lost ? new JobError(ErrorCode.SwLost, NoSolidWorks) :
+                                new JobError(ErrorCode.PreflightFailed, "SW-Agent could not record the ownership inventory before running the guarded write stage."),
+                                0, lost ? instance : null);
+                        }
+                    }
+                    var outcome = execute();
+                    return outcome with { SlowMember = measurements.SlowMember, SlowMemberMs = measurements.SlowMemberMs };
+                }
+                finally
+                {
+                    AgentDocuments.SetOwnershipPublisher(null);
+                }
             }).ConfigureAwait(false);
         }
         catch (ObjectDisposedException)
         {
             return Outcome.Failed(new JobError(ErrorCode.SwNotRunning, "The worker is shutting down."), 0);
         }
+    }
+
+    private void CaptureOwnershipInventory(RunMessage run)
+    {
+        if (run.CaptureOwnershipInventory && services.WorkerGeneration is { } generation &&
+            services.Connection.Instance is { App: ISldWorks app })
+            CleanupTimingJournal.RecordOwnershipInventory(services.DataRoot.ResultsDir, run.JobId,
+                new(generation, AgentDocuments.OwnershipInventory(app)));
     }
 
     private void ReportLost(Outcome outcome)

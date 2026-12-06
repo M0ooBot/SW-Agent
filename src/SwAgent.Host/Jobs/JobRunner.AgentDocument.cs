@@ -16,7 +16,8 @@ internal sealed partial class JobRunner
     {
         var instance = services.Connection.Instance;
         using var journal = run.Tool is AgentDocumentTools.CleanupPreflight or AgentDocumentTools.CleanupAct
-            ? new CleanupTimingJournal(services.DataRoot.ResultsDir, run.JobId, run.Deadlines.ComputeMs)
+            ? new CleanupTimingJournal(services.DataRoot.ResultsDir, run.JobId, run.Deadlines.ComputeMs, staged: run.OwnedStagePlan is not null,
+                maxGuardStages: run.OwnedStagePlan?.StageStarts)
             : null;
         Action<int, string>? recordStart = journal is null ? null : journal.RecordStart;
         Action<StageTiming.Entry>? recordEnd = journal is null ? null :
@@ -41,6 +42,7 @@ internal sealed partial class JobRunner
             };
         }
 #endif
+        using var stages = CreateOwnedStages(run, journal, cancel);
         var timing = journal is null ? null : new StageTiming(recordEnd, recordStart);
         using var elapsed = timing?.Measure("worker");
         var budget = services.BridgeClock is { } clock
@@ -53,12 +55,18 @@ internal sealed partial class JobRunner
             : null;
         try
         {
+            StartOwnedSetup(run, stages, total);
             if (instance?.App is not ISldWorks app)
                 return Outcome.Failed(new JobError(ErrorCode.SwNotRunning, NoSolidWorks), total.ElapsedMilliseconds);
             var attached = new InstanceRef(instance.Pid, instance.Started);
             if (run.Tool == AgentDocumentTools.CleanupAct)
             {
                 var request = AgentCleanupActRequest.Parse(run.Payload);
+#if DEBUG
+                if (stages is not null)
+                    stages.AfterStart = (stage, member, sequence, allowance) => OwnedStopAcceptance.ReachStage(
+                        services.DataRoot, attached, request.ChangeId, run.JobId, stage, member, sequence, allowance, cancel);
+#endif
                 var identity = new WriteBoundaryIdentity(run.JobId, request.ChangeId, request.OwnerSessionId,
                     request.Plan.Instance, Guid.ParseExact(request.Nonce, "N"), request.PlanHash);
                 return ExecuteControlledWrite(run, identity, (process, boundary) =>
@@ -68,10 +76,11 @@ internal sealed partial class JobRunner
                     try
                     {
                         return LiveStepInputHold.Run((ISldWorks)process.App, process.Pid, request.Plan.Artifact.Document.Title, run,
-                            TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs) - total.Elapsed, services.Send, findings.Add,
+                            OwnedHoldDuration(run, total), services.Send, findings.Add,
                             hold =>
                             {
                                 cleanupEntered = true;
+                                stages?.BindHold(hold);
                                 return request.Plan.AssemblyEditEvidence is not null
                                     ? AgentAssemblyEditCleanup.Cleanup((ISldWorks)process.App, services.DataRoot, request,
                                         Path.Combine(services.DataRoot.BackupsDir, request.ChangeId), CreateAgentCheckpointReader(process),
@@ -82,7 +91,7 @@ internal sealed partial class JobRunner
                                         services.DataRoot, () => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested, boundary,
                                         CreateAgentCheckpointReader(process, findings.Add), cancel,
                                         finding => RecordCleanupFinding(findings, finding, journal), timing, budget, journal,
-                                        () => services.ReleaseInput.IsCancellationRequested || hold.Reason is "release-input" or "esc-esc");
+                                        () => services.ReleaseInput.IsCancellationRequested || hold.WasReleasedByUser, stages);
                             }, services.ReleaseInput, cancel, services.BridgeClock);
                     }
                     catch (OperationCanceledException) when (!cleanupEntered && cancel.IsCancellationRequested &&
@@ -110,7 +119,7 @@ internal sealed partial class JobRunner
                 var cleanup = AgentAssemblyEditCleanup.HasReceipt(services.DataRoot, request)
                     ? timing.Time("inspectLiveAssemblyEditCleanup", () =>
                         AgentAssemblyEditCleanup.Inspect(app, services.DataRoot, request, services.AgentWriteGeneration, cancel))
-                    : AgentDocuments.InspectCleanup(app, request, timing, budget, cancel);
+                    : AgentDocuments.InspectCleanup(app, request, timing, budget, cancel, stages);
                 return new Outcome(JsonSerializer.SerializeToNode(cleanup, JsonSerializerOptions.Web),
                     null, total.ElapsedMilliseconds, 0, null);
             }
@@ -128,7 +137,9 @@ internal sealed partial class JobRunner
             var checkpoint = LiveStepInputHold.Run(app, instance.Pid, document.State.Title, run,
                 TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs) - total.Elapsed, services.Send, findings.Add,
                 hold => AgentDocuments.CaptureCheckpoint(app, document.State, Path.Combine(services.DataRoot.BackupsDir, "checkpoints"),
-                    CreateAgentCheckpointReader(instance), () => hold.IsHolding, null, cancel), services.ReleaseInput, cancel);
+                    CreateAgentCheckpointReader(instance), _ => CleanupStageBudget.RequireAvailable(null,
+                        () => hold.IsHolding, () => services.ReleaseInput.IsCancellationRequested || hold.WasReleasedByUser, cancel),
+                    null, cancel), services.ReleaseInput, cancel);
             return new Outcome(JsonSerializer.SerializeToNode(checkpoint, JsonSerializerOptions.Web), null, total.ElapsedMilliseconds, 0, null);
         }
         catch (Exception error)
@@ -140,12 +151,51 @@ internal sealed partial class JobRunner
                 return Outcome.Failed(new JobError(ErrorCode.PreflightFailed, stop.Message), total.ElapsedMilliseconds);
             }
             if (error is CleanupStageInterrupted interrupted && !lost)
+            {
+                if (run.Tool == AgentDocumentTools.CleanupPreflight && interrupted.InputWasReleased)
+                    findings.Add(new JobFinding("ownedInputReleased", "", interrupted.Message));
                 return Outcome.Failed(interrupted.Error, total.ElapsedMilliseconds);
+            }
             var failure = JobErrors.ClassifyKnown(error, cancel.IsCancellationRequested, lost) ??
                 new JobError(error is ArgumentException or JsonException ? ErrorCode.InvalidArgument : ErrorCode.PreflightFailed, error.Message);
             return Outcome.Failed(failure, total.ElapsedMilliseconds, lost ? instance : null);
         }
     }
+
+    private OwnedStageGuard? CreateOwnedStages(RunMessage run, CleanupTimingJournal? journal, CancellationToken cancel)
+    {
+        if (run.OwnedStagePlan is null)
+            return null;
+        if (services.BridgeClock is not { } clock || journal is null)
+            throw new InvalidOperationException("A staged owned-document job requires a bridge clock and timing journal.");
+        var stages = new OwnedStageGuard(run.JobId, clock, journal, services.Send, cancel, services.ReleaseInput);
+#if DEBUG
+        if (run.Tool is AgentDocumentTools.CleanupPreflight or AgentWriteRequest.Tool &&
+            services.Connection.Instance is { } instance)
+        {
+            var attached = new InstanceRef(instance.Pid, instance.Started);
+            stages.AfterStart = (stage, member, sequence, allowance) => OwnedStopAcceptance.ReachPreflightStage(
+                services.DataRoot, attached, run.Tool == AgentDocumentTools.CleanupPreflight,
+                run.JobId, stage, member, sequence, allowance, cancel);
+        }
+#endif
+        return stages;
+    }
+
+    private void StartOwnedSetup(RunMessage run, OwnedStageGuard? stages, Stopwatch total)
+    {
+        if (stages is null)
+            return;
+        // The bridge starts setup on dispatch. Keep the worker's compile and STA queue time
+        // in the wall measurement, and record setup before the first ownership inventory read.
+        stages.Start("setup", setupLead: total.Elapsed);
+        CaptureOwnershipInventory(run);
+    }
+
+    private TimeSpan OwnedHoldDuration(RunMessage run, Stopwatch total) =>
+        run.OwnedStagePlan is null
+            ? TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs) - total.Elapsed
+            : services.BridgeClock!.Remaining;
 
     private static void RecordCleanupFinding(List<JobFinding> findings, JobFinding finding, CleanupTimingJournal? journal)
     {

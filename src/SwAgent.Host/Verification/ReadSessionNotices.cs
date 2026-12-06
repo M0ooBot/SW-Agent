@@ -109,7 +109,7 @@ internal sealed class ReadSessionNotices : IDisposable
             handlers.Add(("ComponentConfigurationChangeNotify", (Func<string, string, string, int>)ComponentConfigurationChanged));
         _detach.Add(SolidWorksEvents.Subscribe(model, events, handlers, error => Lost(identity.Identity, error)).Dispose);
 
-        if (trackPartUi && model is PartDoc part)
+        if (trackPartUi && events == typeof(DPartDocEvents) && model is PartDoc part)
         {
             var observer = new PartUiObservation(app, part);
             _detach.Add(observer.Dispose);

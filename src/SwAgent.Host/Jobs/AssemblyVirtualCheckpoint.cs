@@ -9,7 +9,7 @@ namespace SwAgent.Host.Jobs;
 /// <summary>Checks only the owner-name rewrite native Save As performs for direct embedded parts.</summary>
 internal static class AssemblyVirtualCheckpoint
 {
-    internal sealed record PartContent(string NativeContent, int BodyCount);
+    internal sealed record PartContent(string NativeContent, int BodyCount, AgentDocuments.CheckpointContentVariants Variants = default);
     internal sealed record CopyWitness(AgentAssemblySnapshot Snapshot, IReadOnlyDictionary<string, string> ReferenceNames);
 
     internal sealed class EmbeddedChildren : IDisposable
@@ -28,7 +28,7 @@ internal static class AssemblyVirtualCheckpoint
     }
 
     internal static EmbeddedChildren ReadParts(ModelDoc2 model, AgentAssemblySnapshot snapshot, UiDocumentScope identities,
-        bool retainGeometry, CancellationToken cancel)
+        bool retainGeometry, SplineRecord splines, CancellationToken cancel, bool reopenedCopy = false)
     {
         var result = new EmbeddedChildren();
         try
@@ -76,18 +76,22 @@ internal static class AssemblyVirtualCheckpoint
                 var bodyCount = AgentDocuments.BodyCount(part);
                 if (bodyCount is not (0 or 1))
                     throw new IOException($"The embedded part '{item.Name}' must expose zero bodies or one supported native solid.");
-                var content = new PartContent(AgentDocuments.ReadCheckpointContent(child, item.Configuration, cancel), bodyCount);
+                var evidence = splines == SplineRecord.Exact
+                    ? new LivePartStructure.NativeCurveEvidence(copy: reopenedCopy, collectTrace: false)
+                    : null;
+                var content = AgentDocuments.ReadAssemblyPartContent(child, item.Configuration, item.Name, splines,
+                    evidence, out var variants, cancel);
                 if (retainGeometry && bodyCount == 1)
                     result.Children.Add(item.Name, new(identities.Identify(child).Identity, part, LiveStepGeometry.Capture(part)));
                 else
                     result.Children.Add(item.Name, new(identities.Identify(child).Identity, part, null));
-                result.Parts.Add(item.Name, content);
+                result.Parts.Add(item.Name, new PartContent(content, bodyCount, variants));
             }
         }
     }
 
     internal static void VerifyChildren(EmbeddedChildren source, EmbeddedChildren observed,
-        IReadOnlyDictionary<string, string> names, bool independentCopy)
+        IReadOnlyDictionary<string, string> names, bool independentCopy, bool allowBooleanProof = false)
     {
         foreach (var (currentName, originalName) in names)
         {
@@ -95,14 +99,14 @@ internal static class AssemblyVirtualCheckpoint
                 continue; // Unloaded embedded content is outside the checked geometry.
             if (!observed.Children.TryGetValue(currentName, out var current) ||
                 (current.Identity != original.Identity) != independentCopy ||
-                original.Geometry is { } shape && !shape.Matches(current.Part))
+                original.Geometry is { } shape && !shape.Matches(current.Part, allowBooleanProof: allowBooleanProof))
                 throw new IOException($"The embedded part of '{originalName}' has changed native geometry or an invalid model identity.");
         }
     }
 
     internal static CopyWitness NormalizeCopy(AgentAssemblySnapshot source, AgentAssemblySnapshot copy, string sourceOwner,
         string copyOwner, string virtualRoot, IReadOnlyDictionary<string, PartContent> sourceParts,
-        IReadOnlyDictionary<string, PartContent> copyParts)
+        IReadOnlyDictionary<string, PartContent> copyParts, Action<AssemblyOccurrence, AssemblyOccurrence>? verifyReopenedContent = null)
     {
         var names = new Dictionary<string, string>(StringComparer.Ordinal);
         var restored = new Dictionary<string, AssemblyOccurrence>(StringComparer.Ordinal);
@@ -139,11 +143,21 @@ internal static class AssemblyVirtualCheckpoint
         }).ToArray();
         return new(copy with { Components = components, Mates = mates }, names);
 
-        bool SameEmbeddedPart(AssemblyOccurrence original, AssemblyOccurrence counterpart) =>
-            original.DocumentDirty is null
-                ? !sourceParts.ContainsKey(original.Name) && !copyParts.ContainsKey(counterpart.Name)
-                : sourceParts.TryGetValue(original.Name, out var originalContent) &&
-                  copyParts.TryGetValue(counterpart.Name, out var copyContent) && originalContent == copyContent;
+        bool SameEmbeddedPart(AssemblyOccurrence original, AssemblyOccurrence counterpart)
+        {
+            if (original.DocumentDirty is null)
+                return !sourceParts.ContainsKey(original.Name) && !copyParts.ContainsKey(counterpart.Name);
+            if (!sourceParts.TryGetValue(original.Name, out var originalContent) ||
+                !copyParts.TryGetValue(counterpart.Name, out var copyContent) || originalContent.BodyCount != copyContent.BodyCount)
+                return false;
+            if (originalContent.NativeContent == copyContent.NativeContent && originalContent.Variants.Raw == copyContent.Variants.Raw)
+                return true;
+            if (verifyReopenedContent is null)
+                return false;
+
+            verifyReopenedContent(original, counterpart);
+            return true;
+        }
     }
 
     internal static string[] NormalizeReferenceFeatures(string[] features, IReadOnlyDictionary<string, string> names)
