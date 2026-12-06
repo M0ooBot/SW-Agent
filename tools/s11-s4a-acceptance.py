@@ -1,0 +1,353 @@
+#!/usr/bin/env python3
+r"""SPEC/11 S4a acceptance: waivers, STEP export outside the tested scope, disk observation and reparse paths.
+
+Drives the installed test-instance bridge (tools/dev-install.ps1 -Instance s11s4a) through its shim against a disposable
+SolidWorks that spikes/Spike11.Safety started and holds with the fixture open (s4a-export or s4a-reparse; their ready.json
+names the process). Approves the real review with tools/approve-dev-write.ps1. Writes every answer to evidence.jsonl in the run
+folder. Never touches the production install or another SolidWorks.
+
+  python3 tools/s11-s4a-acceptance.py export  --ready 'C:\SwAgentSpikes\s11s4a\runs\<run>\ready.json'
+  python3 tools/s11-s4a-acceptance.py reparse --ready 'C:\SwAgentSpikes\s11s4a\runs\<run>\ready.json'
+"""
+
+import argparse
+import json
+import re
+from pathlib import Path
+from queue import Empty, Queue
+from subprocess import PIPE, Popen, run
+from threading import Thread
+from time import monotonic, sleep, strftime
+
+POWERSHELL = ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command"]
+EXPORT = 'var targets = ctx.Params.GetFiles("targets"); var names = ctx.Params.GetFiles("fileNames"); ' \
+         'for (var i = 0; i < targets.Count; i++) Kit.Docs.Export(targets[i], Path.Combine(ctx.Params.GetFolder("output"), names[i]));'
+EXPORT_ONE = 'Kit.Docs.Export(ctx.Params.GetFiles("targets")[0], Path.Combine(ctx.Params.GetFolder("output"), ctx.Params.GetString("fileName")));'
+SAVE = 'Kit.Docs.SaveOpenPart(ctx.Params.GetFiles("targets")[0]);'
+SOLID = re.compile(r"=\s*(MANIFOLD_SOLID_BREP|BREP_WITH_VOIDS)\s*\(")
+
+
+class Failed(Exception):
+    pass
+
+
+def ps(script, timeout=300):
+    result = run([*POWERSHELL, script], capture_output=True, text=True, timeout=timeout)
+    if result.returncode != 0:
+        raise Failed(f"PowerShell failed ({result.returncode}): {result.stderr.strip() or result.stdout.strip()}")
+    return result.stdout.strip()
+
+
+def wsl(path):
+    return run(["wslpath", "-u", path], capture_output=True, text=True, check=True).stdout.strip()
+
+
+def require(condition, message, evidence=None):
+    if not condition:
+        raise Failed(message + ("" if evidence is None else ": " + json.dumps(evidence, default=str)[:6000]))
+
+
+class Shim:
+    """One MCP session through the installed shim."""
+
+    def __init__(self, shim, instance):
+        self.process = Popen([shim, "--instance", instance, "--caller", "windows"], stdin=PIPE, stdout=PIPE, text=True, encoding="utf-8")
+        self.output = Queue()
+        self.sequence = 0
+
+        def read():
+            for line in self.process.stdout:
+                self.output.put(json.loads(line))
+            self.output.put(None)
+
+        Thread(target=read, daemon=True).start()
+        self.rpc("initialize", dict(protocolVersion="2024-11-05", capabilities={}, clientInfo=dict(name="S11S4aAcceptance", version="1")))
+        self.process.stdin.write(json.dumps(dict(jsonrpc="2.0", method="notifications/initialized", params={})) + "\n")
+        self.process.stdin.flush()
+
+    def rpc(self, method, params, timeout=180):
+        self.sequence += 1
+        self.process.stdin.write(json.dumps(dict(jsonrpc="2.0", id=self.sequence, method=method, params=params)) + "\n")
+        self.process.stdin.flush()
+        deadline = monotonic() + timeout
+        while True:
+            try:
+                reply = self.output.get(timeout=max(0.1, deadline - monotonic()))
+            except Empty as error:
+                raise Failed(f"{method} timed out") from error
+            if reply is None:
+                raise Failed(f"The shim exited during {method}")
+            if reply.get("id") == self.sequence:
+                if "error" in reply:
+                    raise Failed(f"{method}: {reply['error']}")
+                return reply["result"]
+
+    def call(self, name, timeout=180, **arguments):
+        result = self.rpc("tools/call", dict(name=name, arguments=arguments), timeout=timeout)
+        return json.loads(result["content"][0]["text"])
+
+    def close(self):
+        self.process.stdin.close()
+        self.process.wait(timeout=15)
+
+
+class Run:
+    def __init__(self, args):
+        self.args = args
+        self.ready = json.loads(Path(wsl(args.ready)).read_text(encoding="utf-8-sig"))
+        self.pid, self.ticks = self.ready["pid"], self.ready["startTicks"]
+        self.fixture = self.ready["fixture"]
+        self.local = ps("[Environment]::GetFolderPath('LocalApplicationData')")
+        self.instance = args.instance
+        self.app = wsl(self.local + rf"\SwAgent-{self.instance}\app")
+        self.data = self.local + rf"\SwAgentData-{self.instance}"
+        self.shim = wsl(self.data + r"\bin\SwAgent.Shim.exe")
+        self.folder = rf"C:\SwAgentSpikes\s11s4a\acceptance\{strftime('%Y%m%d-%H%M%S')}-{args.fixture}"
+        ps(f"New-Item -ItemType Directory -Force '{self.folder}' | Out-Null")
+        self.evidence = open(wsl(self.folder) + "/evidence.jsonl", "a", encoding="utf-8")
+        self.helper = self.folder + r"\approve-dev-write.ps1"
+        ps(f"Copy-Item -LiteralPath '{args.approval_helper}' -Destination '{self.helper}'")
+        self.bridge = None
+        self.client = None
+        self.results = {}
+
+    def record(self, event, **fields):
+        line = json.dumps(dict(ev=event, at=strftime("%H:%M:%S"), **fields), ensure_ascii=False, default=str)
+        self.evidence.write(line + "\n")
+        self.evidence.flush()
+        print(line[:700], flush=True)
+
+    def start_bridge(self, mode):
+        self.bridge = Popen([self.app + "/SwAgent.Bridge.exe", "--instance", self.instance, "--test-headless", "--test-commands",
+                             "--test-approve-writes", "--sw-pid", str(self.pid), "--test-allow", f"{self.pid}@{self.ticks}"],
+                            stdin=PIPE, cwd=self.app)
+        sleep(2)
+        self.client = Shim(self.shim, self.instance)
+        deadline = monotonic() + 600
+        while monotonic() < deadline:
+            status = self.client.call("sw_status")
+            solidworks = status.get("solidWorks") or {}
+            if status.get("state") == "ready" and solidworks.get("pid") == self.pid:
+                self.record("bridge.attached", revision=solidworks.get("revision"), safetyMode=status.get("safetyMode"))
+                self.revision = solidworks.get("revision")
+                return self.set_mode(mode)
+            sleep(2)
+        raise Failed("The bridge did not attach to the disposable SolidWorks.")
+
+    def set_mode(self, mode):
+        answer = json.loads(ps(SET_MODE.replace("INSTANCE", self.instance).replace("MODE", mode)))
+        self.record("safetyMode.set", mode=mode, answer=answer)
+        require(answer.get("ok"), "The safety-mode test command failed", answer)
+        status = self.client.call("sw_status")
+        require(status["safetyMode"]["mode"] == mode, "The bridge did not take the mode", status["safetyMode"])
+        return status
+
+    def stop_bridge(self):
+        if self.client:
+            self.client.close()
+            self.client = None
+        if self.bridge:
+            ps("$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value; "
+               f"$quit = [Threading.EventWaitHandle]::OpenExisting('Local\\SwAgent.Bridge.Quit.' + $sid + '-{self.instance}'); "
+               "try { [void]$quit.Set() } finally { $quit.Dispose() }")
+            self.bridge.wait(timeout=60)
+            self.bridge = None
+
+    def wait_change(self, payload, timeout=900, approve=None):
+        """Polls a pending change; approves its review once (action, destination) when it waits for confirmation."""
+        deadline = monotonic() + timeout
+        approved = False
+        while payload.get("pending"):
+            if monotonic() > deadline:
+                raise Failed("The change did not finish: " + json.dumps(payload)[:2000])
+            change = payload.get("changeId") or payload.get("id")
+            if approve and not approved and payload.get("stage") == "confirming":
+                action, destination = approve
+                answer = ps(f"& '{self.helper}' -Instance {self.instance} -SolidWorksProcessId {self.pid} -SolidWorksStartTicks {self.ticks} "
+                            f"-ChangeId {change} -Action '{action}' -Destination '{destination}' -AllowUnavailableInputDesktop -AsJson", timeout=120)
+                self.record("approval", changeId=change, action=action, destination=destination, answer=answer)
+                approved = True
+            payload = self.client.call("sw_change", id=change, waitSeconds=5)
+        return payload
+
+    def snippet(self, label, approve=None, **arguments):
+        arguments.setdefault("writeContract", "agent-v1")
+        arguments.setdefault("recoveryPolicy", "agent-managed")
+        result = self.client.call("sw_run_snippet", purpose=f"SPEC/11 S4a acceptance: {label}.", **arguments)
+        result = self.wait_change(result, approve=approve)
+        self.record("snippet", label=label, result=result)
+        return result
+
+    def change_record(self, change_id):
+        return json.loads(Path(wsl(self.data + rf"\changes\{change_id}.json")).read_text(encoding="utf-8"))
+
+    def close(self):
+        try:
+            self.stop_bridge()
+        except Exception as error:  # noqa: BLE001 - cleanup reports and goes on
+            self.record("cleanup.bridgeStopFailed", error=str(error))
+        if not self.args.keep_fixture:
+            Path(wsl(self.ready["release"])).write_text("released by the acceptance runner", encoding="utf-8")
+            self.record("fixture.released", release=self.ready["release"])
+        self.evidence.close()
+
+
+SET_MODE = r"""
+$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$pipe = [IO.Pipes.NamedPipeClientStream]::new('.', "SwAgent-$sid-INSTANCE", 'InOut', 'Asynchronous')
+$pipe.Connect(5000)
+$utf8 = New-Object System.Text.UTF8Encoding $false
+$reader = [IO.StreamReader]::new($pipe)
+function Send($line) { $bytes = $utf8.GetBytes($line + [char]10); $pipe.Write($bytes, 0, $bytes.Length); $pipe.Flush() }
+Send ((@{ role = 'test'; protocol = 2; client = 'S11S4aAcceptance'; sessionId = [Guid]::NewGuid().ToString() }) | ConvertTo-Json -Compress)
+[void]$reader.ReadLine()
+Send 'safety-mode MODE'
+$reader.ReadLine()
+$pipe.Dispose()
+"""
+
+
+def stages(r, change_id):
+    return [step["stage"] for step in r.change_record(change_id)["stages"]]
+
+
+def solids(path):
+    return len(SOLID.findall(Path(wsl(path)).read_text(encoding="utf-8", errors="replace")))
+
+
+def waiver_rules(result):
+    return sorted({waiver["ruleId"] for waiver in (result.get("policy") or {}).get("waivers") or []})
+
+
+def run_export(r):
+    fixture = r.fixture
+    out = rf"{r.folder}\out"
+    ps(f"New-Item -ItemType Directory -Force '{out}','{out}-single','{out}-guarded','{out}-legacy' | Out-Null")
+    holder_disk = ps(f"(Get-FileHash -Algorithm SHA256 -LiteralPath '{fixture['holder']}').Hash")
+    status = r.start_bridge("guarded")
+    r.results["revision"] = r.revision
+
+    # step_scope_preflight (Guarded): the closed part's equations refuse in preflight, before any review.
+    closed = fixture["closedEquations"]
+    refused = r.snippet("Guarded export of a closed part with equations", code=EXPORT_ONE, effects="writes-new-files",
+                        targets=[closed], outputFolder=out + "-guarded", params=dict(fileName="closed-gear.step"))
+    error = refused.get("error") or {}
+    r.results["step_scope_preflight"] = case = dict(
+        code=error.get("code"), ruleId=error.get("ruleId"), overridable=error.get("overridable"), message=error.get("message"),
+        stages=stages(r, refused["changeId"]), changeId=refused.get("changeId"), actDispatched=refused.get("actDispatched"))
+    r.record("case", name="step_scope_preflight", **case)
+    require(case["ruleId"] == "scope.step-equations" and case["overridable"] is True and case["code"] == "preflight_failed"
+            and "confirming" not in case["stages"] and case["actDispatched"] is False, "The equation refusal did not come before the review", case)
+
+    # Guarded is unchanged apart from rule fields: a part the assembly loads hidden refuses as before.
+    hidden = r.snippet("Guarded export of a part the assembly loads", code=EXPORT_ONE, effects="writes-new-files",
+                       targets=[fixture["block"]], outputFolder=out + "-guarded", params=dict(fileName="block.step"))
+    error = hidden.get("error") or {}
+    r.results["guarded_loaded_part"] = case = dict(code=error.get("code"), ruleId=error.get("ruleId"), overridable=error.get("overridable"),
+                                                   message=error.get("message"), changeId=hidden.get("changeId"))
+    r.record("case", name="guarded_loaded_part", **case)
+    require(case["ruleId"] == "scope.live-target-hidden" and case["overridable"] is True and "visible, writable part" in (case["message"] or ""),
+            "Guarded did not refuse the hidden part as before", case)
+
+    # legacy_revision_next_step (#5): the legacy closed STEP request, on a revision its route is not verified on.
+    legacy = r.client.call("sw_run_snippet", code=EXPORT_ONE, purpose="SPEC/11 S4a acceptance: legacy closed STEP.", effects="writes-new-files",
+                           targets=[closed], outputFolder=out + "-legacy", params=dict(fileName="legacy.step"))
+    legacy = r.wait_change(legacy)
+    r.record("snippet", label="legacy closed STEP", result=legacy)
+    error = legacy.get("error") or {}
+    r.results["legacy_revision_next_step"] = case = dict(code=error.get("code"), ruleId=error.get("ruleId"), nextStep=error.get("nextStep"),
+                                                         ok=legacy.get("ok"), changeId=legacy.get("changeId"), revision=r.revision)
+    r.record("case", name="legacy_revision_next_step", **case)
+
+    status = r.set_mode("ask")
+    asked = r.snippet("Ask: the batch needs waivers", code=EXPORT, effects="writes-new-files", targets=fixture["parts"], outputFolder=out,
+                      params=dict(fileNames=[Path(p.replace("\\", "/")).stem + ".step" for p in fixture["parts"]]))
+    error = asked.get("error") or {}
+    r.results["ask_waivers"] = case = dict(code=error.get("code"), ruleId=error.get("ruleId"), overridable=error.get("overridable"),
+                                           nextStep=error.get("nextStep"), waivers=[w["ruleId"] for w in asked.get("waivers") or []],
+                                           changeId=asked.get("changeId"))
+    r.record("case", name="ask_waivers", **case)
+    require(case["overridable"] is True and case["waivers"] and "later update" in (case["nextStep"] or ""), "Ask did not refuse with the waivers listed", case)
+
+    status = r.set_mode("auto")
+    r.record("status.auto", safetyMode=status["safetyMode"])
+    # auto_step_assembly_open (#43): every part of the open assembly in one change.
+    names = [Path(p.replace("\\", "/")).stem + ".step" for p in fixture["parts"]]
+    batch = r.snippet("Auto: export every part of the open assembly", approve=("Export", out), code=EXPORT, effects="writes-new-files",
+                      targets=fixture["parts"], outputFolder=out, params=dict(fileNames=names), timeoutMinutes=20)
+    targets = batch.get("targets") or []
+    files = {Path(t["destination"].replace("\\", "/")).name: dict(outcome=t["outcome"], solidBodies=t.get("solidBodies"),
+                                                                     onDisk=solids(t["destination"]) if t["outcome"] == "exported" else None)
+             for t in targets}
+    holder_after = ps(f"(Get-FileHash -Algorithm SHA256 -LiteralPath '{fixture['holder']}').Hash")
+    r.results["auto_step_assembly_open"] = case = dict(
+        ok=batch.get("ok"), outcome=batch.get("outcome"), exported=batch.get("exported"), files=files, waivers=waiver_rules(batch),
+        warnings=batch.get("warnings"), recoveryLevel=(batch.get("policy") or {}).get("recoveryLevel"), assemblyFileUnchanged=holder_disk == holder_after,
+        changeId=batch.get("changeId"), backupDir=batch.get("backupDir"))
+    r.record("case", name="auto_step_assembly_open", **case)
+    expected = {"twin.step": 2}
+    require(case["ok"] and case["exported"] == len(fixture["parts"]) and all(
+        f["outcome"] == "exported" and f["onDisk"] == expected.get(name, 1) == f["solidBodies"] for name, f in files.items()),
+        "The batch did not export every part with its body count", case)
+    for rule in ("scope.export-batch", "scope.live-target-hidden", "proof.live-target-referenced", "scope.step-equations",
+                 "scope.step-external-references", "proof.export-ownership"):
+        require(rule in case["waivers"], f"The batch did not record {rule}", case)
+    require(case["assemblyFileUnchanged"] and any("unsaved" in w for w in case["warnings"] or []), "The assembly changed or the dirty part was not warned", case)
+
+    # A single part the assembly loads: the loaded-model export with its verified backup restore, then undo.
+    single = r.snippet("Auto: export one loaded part", approve=("Export", out + r"-single\derived.step"), code=EXPORT_ONE,
+                       effects="writes-new-files", targets=[fixture["derived"]], outputFolder=out + "-single", params=dict(fileName="derived.step"))
+    undo = r.client.call("sw_undo_change", changeId=single.get("changeId")) if single.get("ok") else {}
+    undo = r.wait_change(undo, approve=("Remove", out + r"-single\derived.step")) if undo else {}
+    r.record("snippet", label="undo the single export", result=undo)
+    r.results["auto_loaded_single"] = case = dict(
+        ok=single.get("ok"), waivers=waiver_rules(single), loadedExport=single.get("loadedExport"), undo=undo.get("outcome"),
+        removed=ps(f"Test-Path -LiteralPath '{out}-single\\derived.step'") == "False", changeId=single.get("changeId"), undoChangeId=undo.get("changeId"))
+    r.record("case", name="auto_loaded_single", **case)
+    require(case["ok"] and "backup.checkpoint-external-references" not in case["waivers"] and "scope.step-external-references" in case["waivers"],
+            "The single loaded export did not record its waivers", case)
+
+
+def run_reparse(r):
+    fixture = r.fixture
+    r.start_bridge("guarded")
+    r.results["revision"] = r.revision
+    refused = r.snippet("Guarded live save through a junction", code=SAVE, effects="modifies-models", targets=[fixture["part"]])
+    error = refused.get("error") or {}
+    r.results["guarded_reparse"] = case = dict(code=error.get("code"), ruleId=error.get("ruleId"), overridable=error.get("overridable"),
+                                               message=error.get("message"), changeId=refused.get("changeId"))
+    r.record("case", name="guarded_reparse", **case)
+    require(case["ruleId"] == "proof.path-reparse" and case["overridable"] is True, "Guarded did not refuse the reparse path overridably", case)
+
+    r.set_mode("auto")
+    saved = r.snippet("Auto live save through a junction", approve=("Save", fixture["part"]), code=SAVE, effects="modifies-models",
+                      targets=[fixture["part"]])
+    r.results["auto_onedrive_part"] = case = dict(
+        ok=saved.get("ok"), waivers=waiver_rules(saved), reparse=saved.get("reparse"), verified=saved.get("reparseIdentityVerified"),
+        hashOnly=saved.get("observedByHashOnly"), changeId=saved.get("changeId"), backupDir=saved.get("backupDir"))
+    r.record("case", name="auto_onedrive_part", **case)
+    require(case["ok"] and {"proof.path-reparse", "proof.write-disk-observation"} <= set(case["waivers"]) and case["verified"] is True
+            and case["hashOnly"], "The live save through the junction did not verify", case)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("fixture", choices=["export", "reparse"])
+    parser.add_argument("--ready", required=True, help="the spike's ready.json (Windows path)")
+    parser.add_argument("--instance", default="s11s4a")
+    parser.add_argument("--approval-helper", default=r"C:\SwAgentBuild\spec11-s4a\tools\approve-dev-write.ps1")
+    parser.add_argument("--keep-fixture", action="store_true")
+    args = parser.parse_args()
+    r = Run(args)
+    try:
+        (run_export if args.fixture == "export" else run_reparse)(r)
+        r.record("summary", results=r.results, passed=True)
+    except Failed as error:
+        r.record("summary", results=r.results, passed=False, error=str(error))
+        raise SystemExit(f"FAILED: {error}") from error
+    finally:
+        r.close()
+
+
+if __name__ == "__main__":
+    main()
