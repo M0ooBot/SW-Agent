@@ -171,7 +171,7 @@ public sealed class SafetyModeDesktopTests
                 // Read to the end, the box ticked where asked, and armed.
                 window.ScrollToEnd();
                 if (forSession)
-                    window.SetForSessionForTest(true);
+                    OverrideReviewRenderTests.TickForSession(window);
                 Pump(WriteApprovalWindow.ArmDelay + TimeSpan.FromMilliseconds(300));
                 desk.Capture(name, () => handle, chrome: true);
                 window.Close();
