@@ -1,6 +1,5 @@
 using System.Runtime.InteropServices;
 using System.Windows.Automation;
-using Accessibility;
 using SwAgent.Win32.Windows;
 
 namespace SwAgent.Bridge.Watchdog;
@@ -46,21 +45,17 @@ internal interface IDialogInspector
 /// Elements off screen count as shown (a hidden Cancel is still a Cancel), and a dialog whose tree is deeper or larger than
 /// the walk reads is not read at all (null: left alone). It reads the dialog's Win32 child windows too: a push button,
 /// shown or hidden, that UI Automation did not show is added, and a check box, radio button or owner-drawn button is an
-/// input. It presses through the accessibility interfaces, never with SendInput, SetFocus or SetForegroundWindow: UI
-/// Automation's Invoke when the button offers it, else MSAA's default action on the button's own window (SolidWorks 2026's
-/// task dialog OK offers no Invoke pattern; MSAA shows it as a push button whose default action is "Push"; either way the
-/// button gets the click messages a mouse click would send it). Right before the press it reads the dialog again and
-/// presses only when the read equals the decided one and shows no input, the dialog's shown, enabled Win32 buttons of any
-/// kind are exactly the one push button asked for, and that button belongs to the dialog's own process.
+/// input. It presses by posting the dialog the click its button would send it, never through UI Automation's Invoke and
+/// never with SendInput, SetFocus or SetForegroundWindow: <c>TDM_CLICK_BUTTON</c> for a task dialog (SolidWorks 2026's
+/// toolbar message and journal box), <c>WM_COMMAND</c>/<c>BN_CLICKED</c> for a classic dialog or message box (SolidWorks
+/// 2024's journal box). Right before the press it reads the dialog again and presses only when the read equals the decided
+/// one and shows no input, the dialog's shown, enabled Win32 buttons of any kind are exactly the one push button asked for,
+/// and that button belongs to the dialog's own process.
 /// </summary>
 internal sealed class Win32DialogInspector : IDialogInspector
 {
     private const int MaxElements = 200;
     private const int MaxDepth = 10;
-    private const uint ObjIdClient = 0xFFFFFFFC;
-    private const int RolePushButton = 43;
-    private const int StateUnavailable = 0x1;
-    private static readonly Guid AccessibleId = new("618736E0-3C3D-11CF-810C-00AA00389B71");
 
     /// <inheritdoc/>
     public DialogControls? Inspect(nint hwnd)
@@ -110,20 +105,7 @@ internal sealed class Win32DialogInspector : IDialogInspector
         if (shown is not [{ Kind: ButtonKind.Push } target] || !string.Equals(KnownDialogs.NormalizeButton(target.Text), button, StringComparison.OrdinalIgnoreCase)
             || ProcessOf(target.Hwnd) is not { } buttonProcess || ProcessOf(hwnd) != buttonProcess)
             return false;
-        try
-        {
-            var element = AutomationElement.FromHandle(target.Hwnd);
-            if (element.TryGetCurrentPattern(InvokePattern.Pattern, out var pattern) && pattern is InvokePattern invoke)
-            {
-                invoke.Invoke();
-                return true;
-            }
-        }
-        catch (Exception ex) when (ex is ElementNotAvailableException or COMException or TimeoutException or InvalidOperationException or ArgumentException)
-        {
-            // fall through to MSAA
-        }
-        return PressThroughMsaa(target.Hwnd, button);
+        return PostClick(hwnd, target.Hwnd, button);
     }
 
     /// <inheritdoc/>
@@ -132,29 +114,59 @@ internal sealed class Win32DialogInspector : IDialogInspector
     /// <inheritdoc/>
     public int? ProcessOf(nint hwnd) => InspectorNative.GetWindowThreadProcessId(hwnd, out var pid) == 0 ? null : (int)pid;
 
-    private static bool PressThroughMsaa(nint button, string name)
+    // The click the dialog itself would get from its button, posted to the dialog: for a task dialog (its buttons live in a
+    // DirectUIHWND, each a Win32 Button in a CtrlNotifySink), TDM_CLICK_BUTTON with the common button's id, the documented
+    // way to click a task dialog's button; for a classic dialog or message box, WM_COMMAND with BN_CLICKED from the button's
+    // own control id, what the button sends its dialog when it is clicked. Neither needs the dialog to be active, the focus
+    // or the foreground, and neither synthesizes input. (UI Automation's Invoke on a Win32 button does not do this: its
+    // client-side proxy, WindowsButton.Invoke, first calls Misc.SetFocus, which calls SetForegroundWindow and, when that
+    // is refused, registers a hotkey and sends it with SendInput, then sends BM_CLICK, which Windows documents can fail
+    // on a dialog that is not active.)
+    private static bool PostClick(nint dialog, nint button, string label)
     {
-        var id = AccessibleId;
-        if (InspectorNative.AccessibleObjectFromWindow(button, ObjIdClient, ref id, out var raw) != 0 || raw is not IAccessible accessible)
-            return false;
+        var sink = InspectorNative.GetParent(button);
+        if (sink == dialog)
+        {
+            var control = InspectorNative.GetDlgCtrlID(button);
+            return control > 0 && InspectorNative.PostMessageW(dialog, InspectorNative.WmCommand, control & 0xFFFF, button); // BN_CLICKED is 0
+        }
+        var host = InspectorNative.GetParent(sink);
+        if (ClassOf(sink) != "CtrlNotifySink" || ClassOf(host) != "DirectUIHWND" || InspectorNative.GetParent(host) != dialog)
+            return false; // a button nested elsewhere: not a dialog button this knows how to click
+        return TaskDialogButtonId(dialog, label) is { } id && InspectorNative.PostMessageW(dialog, InspectorNative.TdmClickButton, id, 0);
+    }
+
+    // The id a task dialog gave its button labelled so: its UI Automation provider names each button's element
+    // CommandButton_<id> (SolidWorks 2026's OK: CommandButton_1, IDOK). Null unless exactly one such button has that label.
+    private static int? TaskDialogButtonId(nint dialog, string label)
+    {
         try
         {
-            const int self = 0;
-            if (accessible.get_accRole(self) is not int role || role != RolePushButton
-                || accessible.get_accState(self) is not int state || (state & StateUnavailable) != 0
-                || !string.Equals(KnownDialogs.NormalizeButton(accessible.get_accName(self) ?? ""), name, StringComparison.OrdinalIgnoreCase))
-                return false;
-            accessible.accDoDefaultAction(self);
-            return true;
+            var found = AutomationElement.FromHandle(dialog).FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ClassNameProperty, "CCPushButton"));
+            var ids = new List<int>();
+            foreach (AutomationElement element in found)
+            {
+                var current = element.Current;
+                if (string.Equals(KnownDialogs.NormalizeButton(current.Name ?? ""), label, StringComparison.OrdinalIgnoreCase)
+                    && current.AutomationId is { } automationId && automationId.StartsWith(TaskDialogButtonPrefix, StringComparison.Ordinal)
+                    && int.TryParse(automationId.AsSpan(TaskDialogButtonPrefix.Length), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var id) && id > 0)
+                    ids.Add(id);
+            }
+            return ids is [var only] ? only : null;
         }
-        catch (Exception ex) when (ex is COMException or InvalidCastException or ArgumentException)
+        catch (Exception ex) when (ex is ElementNotAvailableException or COMException or TimeoutException or InvalidOperationException or ArgumentException)
         {
-            return false;
+            return null;
         }
-        finally
-        {
-            Marshal.ReleaseComObject(accessible);
-        }
+    }
+
+    private const string TaskDialogButtonPrefix = "CommandButton_";
+
+    private static string ClassOf(nint hwnd)
+    {
+        var name = new char[64];
+        var length = WatchdogNative.GetClassName(hwnd, name, name.Length);
+        return length > 0 ? new string(name, 0, length) : "";
     }
 
     // False when the tree is deeper or larger than a message box's: the read is not trusted then.
@@ -254,7 +266,7 @@ internal sealed class Win32DialogInspector : IDialogInspector
     private sealed record ChildButton(nint Hwnd, ButtonKind Kind, string Text, bool Visible, bool Enabled);
 }
 
-/// <summary>The Win32 and MSAA calls of <see cref="Win32DialogInspector"/>.</summary>
+/// <summary>The Win32 calls of <see cref="Win32DialogInspector"/>.</summary>
 internal static partial class InspectorNative
 {
     /// <summary>GWL_STYLE.</summary>
@@ -282,6 +294,19 @@ internal static partial class InspectorNative
     [return: MarshalAs(UnmanagedType.Bool)]
     public static unsafe partial bool EnumChildWindows(nint parent, delegate* unmanaged<nint, nint, int> callback, nint state);
 
-    [DllImport("oleacc.dll", ExactSpelling = true)]
-    public static extern int AccessibleObjectFromWindow(nint hwnd, uint objectId, ref Guid iid, [MarshalAs(UnmanagedType.IUnknown)] out object? accessible);
+    /// <summary>WM_COMMAND.</summary>
+    public const uint WmCommand = 0x0111;
+
+    /// <summary>TDM_CLICK_BUTTON (WM_USER + 102): click a task dialog's button by its id.</summary>
+    public const uint TdmClickButton = 0x0400 + 102;
+
+    [LibraryImport("user32.dll")]
+    public static partial nint GetParent(nint hwnd);
+
+    [LibraryImport("user32.dll")]
+    public static partial int GetDlgCtrlID(nint hwnd);
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool PostMessageW(nint hwnd, uint message, nint wParam, nint lParam);
 }

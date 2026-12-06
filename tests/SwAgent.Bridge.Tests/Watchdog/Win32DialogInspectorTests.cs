@@ -142,6 +142,53 @@ public sealed class Win32DialogInspectorTests : IDisposable
         Assert.Equal(IdOk, await box.Answer.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
     }
 
+    // A press shares nothing with any other press: UI Automation's Invoke on a Win32 button, which the inspector used
+    // before, registers a hotkey for the window station to bring the dialog forward, so a press that ran while another
+    // ran, in this process or another (parallel test runs), failed with "Hot key is already registered" or left the
+    // dialog open. Each dialog here closes on its one press.
+    [Fact]
+    public async Task Dialogs_pressed_at_the_same_time_all_close_on_their_first_press()
+    {
+        var boxes = new List<TestDialog>();
+        try
+        {
+            for (var i = 0; i < 3; i++)
+            {
+                boxes.Add(TestDialog.MessageBox(_desktop, Toolbar, MbOk));
+                boxes.Add(TestDialog.TaskDialog(_desktop, Toolbar));
+            }
+            var reads = boxes.Select(box => OnDesktop(inspector => ReadSettled(inspector, box.Hwnd))).ToList();
+            Assert.All(reads, read => Assert.True(read is { Complete: true }));
+            var outcomes = new string[boxes.Count];
+            using var go = new ManualResetEventSlim();
+            var threads = boxes.Select((box, i) => new Thread(() =>
+            {
+                try
+                {
+                    _desktop.AttachCurrentThread();
+                    var inspector = new Win32DialogInspector();
+                    go.Wait();
+                    outcomes[i] = inspector.Press(box.Hwnd, reads[i]!, "OK") ? "pressed" : "refused";
+                }
+                catch (Exception ex)
+                {
+                    outcomes[i] = ex.GetType().Name + ": " + ex.Message;
+                }
+            }) { IsBackground = true, Name = "test press " + i }).ToList();
+            threads.ForEach(t => { t.SetApartmentState(ApartmentState.MTA); t.Start(); });
+            go.Set();
+            Assert.All(threads, t => Assert.True(t.Join(TimeSpan.FromSeconds(30)), "a press did not finish"));
+            Assert.All(outcomes, outcome => Assert.Equal("pressed", outcome));
+            foreach (var box in boxes)
+                Assert.Equal(IdOk, await box.Answer.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+        }
+        finally
+        {
+            foreach (var box in boxes)
+                await box.DisposeAsync();
+        }
+    }
+
     // A dialog lays out its buttons and text after it appears, later on a loaded machine: read it until the read is complete,
     // for up to 5 s, as the acknowledger retries an incomplete read (DESIGN §7.3).
     private static DialogControls? ReadSettled(Win32DialogInspector inspector, nint hwnd)
@@ -277,7 +324,7 @@ internal sealed partial class TestDialog : IAsyncDisposable
     {
         // TaskDialogIndirect is in comctl32 6, which this test process does not load by default: through an activation
         // context naming it.
-        var manifest = Path.Combine(Path.GetTempPath(), "swagent-comctl6-" + Environment.ProcessId + ".manifest");
+        var manifest = Path.Combine(Path.GetTempPath(), "swagent-comctl6-" + Environment.ProcessId + "-" + Environment.CurrentManagedThreadId + ".manifest");
         File.WriteAllText(manifest, """
             <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
             <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
@@ -435,5 +482,6 @@ internal sealed partial class TestDialog : IAsyncDisposable
         public static extern void ReleaseActCtx(nint context);
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-        public static extern nint LoadLibraryW(string name);    }
+        public static extern nint LoadLibraryW(string name);
+    }
 }

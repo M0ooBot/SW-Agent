@@ -91,7 +91,7 @@ internal sealed class DialogAcknowledger : IDisposable
         _desktop = desktop;
         _closeWait = closeWait ?? TimeSpan.FromSeconds(3);
         _thread = new Thread(Run) { IsBackground = true, Name = "SW-Agent dialog acknowledger" };
-        _thread.SetApartmentState(ApartmentState.MTA); // UI Automation's and MSAA's client side, never an STA
+        _thread.SetApartmentState(ApartmentState.MTA); // UI Automation's client side, never an STA
         _thread.Start();
     }
 

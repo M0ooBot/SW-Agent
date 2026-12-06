@@ -80,7 +80,7 @@ internal static partial class KnownDialogs
         // the splash window (class Afx:..., caption "splash", shown and disabled), its text drawn by DirectUIHWND (UI
         // Automation: a Text element, AutomationId ContentText) and one OK button (Win32 child Button "OK" in a
         // CtrlNotifySink; UI Automation: CCPushButton, AutomationId CommandButton_1, no Invoke pattern; MSAA: push button,
-        // default action "Push"). SolidWorks does not finish starting until it is answered. Screenshot:
+        // default action "Push"; pressed with TDM_CLICK_BUTTON 1). SolidWorks does not finish starting until it is answered. Screenshot:
         // docs/spikes/s0e-toolbar-dialog-34.1.1.png. Cause (S0e): the user profile's toolbar layout
         // (HKCU\Software\SolidWorks\SOLIDWORKS 2026\User Interface) says 128 bars in General-Summary but holds 112
         // General-Bar keys, the last empty: a SolidWorks ended while it saved its layout at exit. OK only acknowledges;
