@@ -10,6 +10,7 @@ disposable SolidWorks, drives it through the instance's shim and records the evi
                           sw_modal_dialog, and the box must stay unanswered. The runner then cancels its own box; the
                           bridge must press OK on the toolbar message, attach, and show the acknowledgement in
                           sw_status.health and the bridge log.
+  attach                  A disposable SolidWorks already started (--pid, --start-ticks): attach, then the fixtures.
   start                   The runner starts a disposable SolidWorks (--sw-year) through WMI with the bridge already
                           running; the bridge must answer any known startup message itself and attach.
 
@@ -167,12 +168,13 @@ def fixtures(args, shim, status, step, require, evidence):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("case", choices=["ok-cancel-then-toolbar", "start"])
+    parser.add_argument("case", choices=["ok-cancel-then-toolbar", "start", "attach"])
     parser.add_argument("--instance", default="s11c")
     parser.add_argument("--pid", type=int)
     parser.add_argument("--start-ticks", type=int)
     parser.add_argument("--sw-year", choices=["2024", "2026"], default="2026")
     parser.add_argument("--evidence", type=Path, default=Path("/mnt/c/SwAgentSpikes/s11c/runs"))
+    parser.add_argument("--tray", action="store_true", help="run the bridge with its tray icon (no --test-headless), so its notifications show")
     parser.add_argument("--fixtures", type=Path, help="a COM client exe ('raise <pid> <buttons> <text>' shows SendMsgToUser2 in "
                         "the attached SolidWorks): after attach, the toolbar text with OK alone must be acknowledged, and a "
                         "save-in-new-version question with Yes/No must not be")
@@ -224,8 +226,8 @@ def main():
             time.sleep(3)
             step("showed the test OK/Cancel box, owned by the SolidWorks box", owner=toolbar[0]["hwnd"])
 
-        bridge = subprocess.Popen([str(app / "SwAgent.Bridge.exe"), "--instance", args.instance, "--test-headless",
-                                   "--sw-pid", str(args.pid), "--test-allow", f"{args.pid}@{args.start_ticks}"],
+        bridge = subprocess.Popen([str(app / "SwAgent.Bridge.exe"), "--instance", args.instance,
+                                   *([] if args.tray else ["--test-headless"]), "--sw-pid", str(args.pid), "--test-allow", f"{args.pid}@{args.start_ticks}"],
                                   stdin=subprocess.PIPE)
         def stop_bridge():
             try:
