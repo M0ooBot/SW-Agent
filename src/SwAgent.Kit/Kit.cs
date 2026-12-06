@@ -184,7 +184,12 @@ public static partial class Kit
             EditRuntime().EditClosedPart(source, edit);
         }
 
-        /// <summary>Edits the approved open part in memory.</summary>
+        /// <summary>
+        /// Edits the approved open part in memory, on the negotiated live routes that grant it (the legacy live-part write without
+        /// <c>writeContract</c>, and the paired standalone route). An agent-v1 <c>sw_run_snippet</c> with effects
+        /// <c>"edits-open-document"</c> has no such grant: it edits <c>ctx.Document</c>, the approved part, inside
+        /// <c>Kit.Batch(ctx.Document!)</c>.
+        /// </summary>
         public static void EditOpenPart(SwPath source, Action<LivePartEditor> edit)
         {
             ArgumentNullException.ThrowIfNull(source);
@@ -441,7 +446,8 @@ public static partial class Kit
     {
         var runtime = KitRuntime.Required;
         runtime.Cancel.ThrowIfCancellationRequested();
-        return runtime as ILivePartEditRuntime ?? throw new InvalidOperationException("This job has no live-part edit grant.");
+        return runtime as ILivePartEditRuntime ?? throw new InvalidOperationException(
+            "This job has no live-part edit grant. An agent-v1 edits-open-document snippet edits ctx.Document, inside Kit.Batch(ctx.Document!).");
     }
 
     private static IClosedPartEditRuntime EditRuntime()
