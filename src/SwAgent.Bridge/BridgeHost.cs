@@ -135,7 +135,7 @@ internal sealed class BridgeHost : IAsyncDisposable
         Allowances = new SessionAllowances(config.Time);
         OverrideReviews = new OverrideReviewGate(config.WriteApprovalPresenter as IOverrideReviewPresenter, Allowances, config.Time, _log,
             config.WriteApprovalTimeout);
-        ReadReviews = new ReadReviews(OverrideReviews, config.Time, _log);
+        ReadReviews = new ReadReviews(OverrideReviews, config.Time, _log) { History = ObservedReads };
         Writes = new WriteAdmission(Changes, Slots.User, _log, config.Time, _dataRoot.BackupsDir,
             config.WriteApprovalPresenter, config.IsRunning, config.WriteApprovalTimeout, config.OpenStepProbeTarget)
         { UpdateAdmission = _updateAdmission, SafetyModes = safetyModes, Reviews = OverrideReviews };

@@ -35,6 +35,8 @@ public static class SafetyRefusalReasons
     public const string Unclassified = SafetyRules.Unclassified;
     /// <summary>The user declined the change at its confirmation: a decision, which no mode overrides.</summary>
     public const string Declined = "declined";
+    /// <summary>The user moved to a stricter safety mode while the change waited for their answer (SPEC/11 §5.2 item 5): their decision too.</summary>
+    public const string Withdrawn = "withdrawn";
     /// <summary>The caller (an extension or a service client) may never use the route, in any mode.</summary>
     public const string Caller = "caller";
 }

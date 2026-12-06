@@ -21,9 +21,6 @@ internal sealed partial class WriteAdmission
         "The user switched SW-Agent to a stricter safety mode while this change waited for their answer, so nothing ran. Do not " +
         "resubmit it to get past the new mode: report the ruleId to the user and ask what they want.";
 
-    /// <summary>The end of the message of a change whose review a stricter mode withdrew.</summary>
-    internal const string WithdrawnEnding = " review was withdrawn: the user switched SW-Agent to a stricter safety mode.";
-
     // Asks the user about the change's waivers, or lets a session allowance answer. Returns the result that ends the change, or the
     // stage it waits at and how its approval was settled.
     private async Task<(ToolResult? Ended, ChangeStage Stage, string? Consent)> ReviewOverridesAsync(RunningWrite running, PreparedWrite prepared,
@@ -32,15 +29,24 @@ internal sealed partial class WriteAdmission
         var waivers = asked.Select(item => item.Waiver).ToArray();
         var rules = waivers.Select(waiver => waiver.RuleId).Distinct(StringComparer.Ordinal).ToArray();
         var expected = ChangeStage.Preflight;
-        if (Reviews?.Covering(running.Session.SessionId, rules) is { } covering)
+        var operation = OperationName(running);
+        if (Reviews is { } reviews && reviews.Covering(running.Session.SessionId, rules) is { } covering)
         {
             // SPEC/11 §8.3: the session's allowance answers for these rules. Today's confirmation is not a waiver and still asks.
-            changes.RecordWaivers(running.Id, expected, [.. asked.Select(item => item.Record(ChangeWaiver.DecisionAllowance))]);
             log.Event("write.allowanceUsed", $"{running.Id}: {string.Join(",", rules)} allowed by {string.Join(",", covering.Select(item => item.Id))}");
             if (prepared.Display is not { } display)
+            {
+                if (!reviews.IsCurrent(running.AdmittedTightenings))
+                    return (Withdrawn(), expected, null);
+                changes.RecordWaivers(running.Id, expected, [.. asked.Select(item => item.Record(ChangeWaiver.DecisionAllowance))]);
                 return (null, expected, ChangePolicy.ConsentAllowance);
+            }
             if (presenter is null)
-                return (ToolResult.Failure(ErrorCode.PreflightFailed, "The required tray approval is unavailable."), expected, null);
+                return (DiscardsUnsaved(running)
+                    ? SafetyRefusals.WithRule(ToolResult.Failure(ErrorCode.PreflightFailed,
+                        "This change would discard unsaved changes, which always needs the user's answer in the SW-Agent tray, and no tray is available to ask."),
+                        SafetyRules.FloorAskDiscardUnsaved)
+                    : ToolResult.Failure(ErrorCode.PreflightFailed, "The required tray approval is unavailable."), expected, null);
             lock (_gate)
             {
                 if (running.Cancellation.IsCancellationRequested)
@@ -52,9 +58,20 @@ internal sealed partial class WriteAdmission
                 Purpose = display.Purpose + " Checks this agent session may skip (session allowance): " +
                     string.Join(" ", rules.Select(rule => SafetyRules.Find(rule)?.Summary ?? rule)),
             };
-            return (await RequestApprovalAsync(running, display).ConfigureAwait(false), ChangeStage.Confirming, ChangePolicy.ConsentUser);
+            // The confirmation closes when the user moves to a stricter mode, as the review would; and the allowance must still be in
+            // force once the user confirmed (a mode change revokes it), before its waivers are recorded.
+            using (var withdrawal = reviews.Watch(running.AdmittedTightenings))
+            {
+                if (withdrawal is null)
+                    return (Withdrawn(), ChangeStage.Confirming, null);
+                if (await RequestApprovalAsync(running, display, withdrawal, Withdrawn).ConfigureAwait(false) is { } dismissed)
+                    return (dismissed, ChangeStage.Confirming, null);
+            }
+            if (!reviews.IsCurrent(running.AdmittedTightenings) || reviews.Covering(running.Session.SessionId, rules) is null)
+                return (Withdrawn(), ChangeStage.Confirming, null);
+            changes.RecordWaivers(running.Id, ChangeStage.Confirming, [.. asked.Select(item => item.Record(ChangeWaiver.DecisionAllowance))]);
+            return (null, ChangeStage.Confirming, ChangePolicy.ConsentUser);
         }
-        var operation = OperationName(running);
         if (Reviews is not { CanAsk: true } gate)
             return (Unanswered(ErrorCode.PreflightFailed,
                 $"This {operation} needs the user's answer in the SW-Agent tray (the safety mode is Ask), and no tray is available to ask."),
@@ -82,11 +99,13 @@ internal sealed partial class WriteAdmission
                     "10 minutes, so nothing ran. Ask the user whether they still want it, then submit it again; the same requestKey asks again.")
                     .WithField("expired", JsonValue.Create(true)!), ChangeStage.Confirming, null);
             case OverrideOutcome.Withdrawn:
-                return (Unanswered(ErrorCode.NotConfirmed, $"The {operation}{WithdrawnEnding}", WithdrawnNextStep)
-                    .WithField("withdrawn", JsonValue.Create(true)!), ChangeStage.Confirming, null);
+                return (Withdrawn(), ChangeStage.Confirming, null);
             default:
                 return (Unanswered(ErrorCode.NotConfirmed, $"The {operation}{NotShownEnding}"), ChangeStage.Confirming, null);
         }
+
+        ToolResult Withdrawn() => Unanswered(ErrorCode.NotConfirmed, $"The {operation}{SafetyRefusals.WithdrawnEnding}", WithdrawnNextStep)
+            .WithField("withdrawn", JsonValue.Create(true)!);
 
         // Not confirmed, with the first waiver's rule and every waiver listed (SPEC/11 §8.2 item 4).
         ToolResult Unanswered(ErrorCode code, string message, string? nextStep = null) =>

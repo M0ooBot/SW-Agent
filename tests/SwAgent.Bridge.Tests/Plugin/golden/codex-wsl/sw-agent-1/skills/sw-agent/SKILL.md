@@ -38,9 +38,9 @@ change it.
   rules pass without a question (`sw_status.safetyMode.allowances`).
 - **Auto** records each waiver and runs the change, and offers `effects: "unrestricted"` when no
   other route fits. Never fall back to raw COM.
-- **A decline is final** (`reason: "declined"`): do not resubmit it and never suggest a mode change
-  to get past it. Ask the user what they want instead. An expired or withdrawn question asks again
-  on a new request.
+- **A decline is final** (`reason: "declined"`), and so is a question the user withdrew by switching
+  to a stricter mode (`reason: "withdrawn"`): do not resubmit it and never suggest a mode change to
+  get past it. Ask the user what they want instead. Only an expired question asks again on a new request.
 - A change that stops with `reason: "waiver-found-at-act"` changed nothing: resubmit the same
   request with `priorChangeId` so the user is asked up front.
 - Results and `sw_change` carry `policy` (mode, consent, waivers, recovery and verification

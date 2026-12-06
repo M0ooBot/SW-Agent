@@ -210,9 +210,106 @@ public sealed class AskModeTests
         var withdrawn = await Final(client, (pending, false));
         Assert.Equal("not_confirmed", Code(withdrawn));
         Assert.True(withdrawn["withdrawn"]!.GetValue<bool>());
+        // The user's own decision, like a decline: no other mode is suggested to get past it.
+        Assert.Equal((false, SafetyRefusalReasons.Withdrawn), (withdrawn["error"]!["overridable"]!.GetValue<bool>(), withdrawn["error"]!["reason"]!.GetValue<string>()));
         Assert.Equal(WriteAdmission.WithdrawnNextStep, withdrawn["error"]!["nextStep"]!.GetValue<string>());
         Assert.True(reviews.LastCancellation.IsCancellationRequested);
         Assert.False(bridge.Host.Changes.Find(withdrawn["changeId"]!.GetValue<string>())!.HoldsRequestKey);
+    }
+
+    [Fact]
+    public async Task Allow_clicked_after_the_switch_to_a_stricter_mode_is_withdrawn_and_grants_nothing()
+    {
+        // I1: the click races the switch; the answer arrives after the mode became stricter.
+        var reviews = new FakeReviews { Answer = OverrideAnswer.AllowForSession };
+        await using var bridge = await Ready(AgentSetup("waive:" + Rule, SafetyMode.Ask) with { WriteApprovalPresenter = reviews, SafetyModes = null });
+        Assert.Null(bridge.Host.SetSafetyMode(SafetyMode.Ask));
+        reviews.BeforeAnswer = _ => Assert.Null(bridge.Host.SetSafetyMode(SafetyMode.Guarded));
+        await using var client = await bridge.ConnectAsync();
+        var result = await Final(client, await client.CallAsync("sw_run_snippet", AgentEdit("race")));
+
+        Assert.True(result["withdrawn"]!.GetValue<bool>(), result.ToJsonString());
+        Assert.Empty(bridge.Host.Allowances.Current());
+        var record = bridge.Host.Changes.Find(result["changeId"]!.GetValue<string>())!;
+        Assert.DoesNotContain(record.Stages, step => step.Stage == ChangeStage.Acting);
+        Assert.Empty(record.Policy!.Waivers);
+    }
+
+    [Fact]
+    public async Task A_session_allowance_still_shows_the_tray_confirmation_for_a_write_that_needs_one()
+    {
+        var reviews = new FakeReviews { Answer = OverrideAnswer.AllowForSession };
+        await using var bridge = await Ready(ClosedSetup(reviews));
+        await using var client = await bridge.ConnectAsync();
+        Assert.True((await Final(client, await client.CallAsync("sw_run_snippet", ClosedEditRequest("closed-allow-1"))))["ok"]!.GetValue<bool>());
+        Assert.Empty(reviews.Approvals); // the first change asked once, in the override review with its write review inside
+
+        var second = await Final(client, await client.CallAsync("sw_run_snippet", ClosedEditRequest("closed-allow-2")));
+        Assert.True(second["ok"]!.GetValue<bool>(), second.ToJsonString());
+        Assert.Single(reviews.Reviews); // the allowance answered the waiver
+        var confirmation = Assert.Single(reviews.Approvals); // today's confirmation still asked
+        Assert.Contains("session allowance", confirmation.Purpose, StringComparison.Ordinal);
+        Assert.Equal(ChangePolicy.ConsentUser, second["policy"]!["consent"]!.GetValue<string>());
+        Assert.Equal(ChangeWaiver.DecisionAllowance, Assert.Single(second["policy"]!["waivers"]!.AsArray())!["decision"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task A_stricter_mode_during_the_confirmation_of_an_allowed_change_withdraws_it_and_records_no_waiver()
+    {
+        // I3: the confirmation an allowance leaves follows the same withdrawal; the allowance is checked again after it.
+        var reviews = new FakeReviews { Answer = OverrideAnswer.AllowForSession };
+        await using var bridge = await Ready(ClosedSetup(reviews) with { SafetyModes = null });
+        Assert.Null(bridge.Host.SetSafetyMode(SafetyMode.Ask));
+        await using var client = await bridge.ConnectAsync();
+        Assert.True((await Final(client, await client.CallAsync("sw_run_snippet", ClosedEditRequest("closed-race-1"))))["ok"]!.GetValue<bool>());
+        reviews.BeforeConfirm = _ => Assert.Null(bridge.Host.SetSafetyMode(SafetyMode.Guarded));
+
+        var result = await Final(client, await client.CallAsync("sw_run_snippet", ClosedEditRequest("closed-race-2")));
+        Assert.True(result["withdrawn"]!.GetValue<bool>(), result.ToJsonString());
+        Assert.Single(reviews.Approvals);
+        var record = bridge.Host.Changes.Find(result["changeId"]!.GetValue<string>())!;
+        Assert.Empty(record.Policy!.Waivers);
+        Assert.DoesNotContain(record.Stages, step => step.Stage == ChangeStage.Acting);
+    }
+
+    [Fact]
+    public async Task An_allowance_for_one_rule_leaves_a_change_that_raises_another_to_a_window_listing_both()
+    {
+        var reviews = new FakeReviews { Answer = OverrideAnswer.AllowForSession };
+        await using var bridge = await Ready(AgentSetup("waive:" + Rule, SafetyMode.Ask) with { WriteApprovalPresenter = reviews });
+        await using var client = await bridge.ConnectAsync();
+        Assert.True((await Final(client, await client.CallAsync("sw_run_snippet", AgentEdit("partial-allow"))))["ok"]!.GetValue<bool>());
+        reviews.Answer = OverrideAnswer.AllowOnce;
+
+        // The allowance covers Rule, so the act runs and stops on OtherRule; the resubmission raises both.
+        var stopped = await Final(client, await client.CallAsync("sw_run_snippet", AgentEditMeetingAtAct("partial-act", OtherRule)));
+        Assert.Equal(WriteAdmission.WaiverFoundAtAct, stopped["reason"]!.GetValue<string>());
+        Assert.Single(reviews.Reviews);
+        var result = await Final(client, await client.CallAsync("sw_run_snippet",
+            AgentEditMeetingAtAct("partial-act-2", OtherRule, stopped["changeId"]!.GetValue<string>())));
+        Assert.True(result["ok"]!.GetValue<bool>(), result.ToJsonString());
+        Assert.Equal(2, reviews.Reviews.Count);
+        Assert.Equal(new[] { OtherRule, Rule }.Order(StringComparer.Ordinal), reviews.Reviews[1].Waivers.Select(waiver => waiver.RuleId).Order(StringComparer.Ordinal));
+        Assert.All(result["policy"]!["waivers"]!.AsArray(), waiver => Assert.Equal(ChangeWaiver.DecisionAsked, waiver!["decision"]!.GetValue<string>()));
+    }
+
+    [Fact]
+    public async Task An_observed_read_waiting_for_the_user_is_withdrawn_by_a_stricter_mode()
+    {
+        var reviews = new FakeReviews { Hold = true };
+        await using var bridge = await Ready(ReadSetup(reviews) with { SafetyModes = null });
+        Assert.Null(bridge.Host.SetSafetyMode(SafetyMode.Ask));
+        await using var client = await bridge.ConnectAsync();
+        var (pending, _) = await client.CallAsync("sw_run_snippet", ObservedRead());
+        await reviews.OpenedAsync();
+        Assert.Null(bridge.Host.SetSafetyMode(SafetyMode.Guarded));
+
+        var ended = await Final(client, (pending, false));
+        Assert.True(ended["withdrawn"]!.GetValue<bool>(), ended.ToJsonString());
+        Assert.Equal((false, SafetyRefusalReasons.Withdrawn), (ended["error"]!["overridable"]!.GetValue<bool>(), ended["error"]!["reason"]!.GetValue<string>()));
+        // M3: the read that never ran is in the history with its outcome.
+        await FakeWorkers.Until(() => bridge.Host.ObservedReads.Recent(10).Count == 1, TimeSpan.FromSeconds(10), "the observed read history");
+        Assert.Equal(("withdrawn", "ask"), (bridge.Host.ObservedReads.Recent(10)[0].Outcome, bridge.Host.ObservedReads.Recent(10)[0].Mode));
     }
 
     [Fact]
@@ -363,6 +460,16 @@ public sealed class AskModeTests
         Assert.Equal("preflight_failed", Code(refused));
         Assert.Equal(SafetyRules.ModeObservedRead, refused["error"]!["ruleId"]!.GetValue<string>());
         Assert.Contains("no tray", refused["error"]!["message"]!.GetValue<string>(), StringComparison.Ordinal);
+    }
+
+    private static BridgeSetup ClosedSetup(FakeReviews reviews)
+    {
+        var setup = AgentSetup("closed-waive:" + Rule, SafetyMode.Ask);
+        return setup with
+        {
+            WorkerArgs = [.. setup.WorkerArgs, "--fake-step-restore", "--fake-step-recover", "restored"],
+            WriteApprovalPresenter = reviews,
+        };
     }
 
     private static object ClosedEditRequest(string key) => new

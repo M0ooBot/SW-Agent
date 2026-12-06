@@ -125,8 +125,10 @@ internal sealed partial class WriteAdmission
             // Auto records the waivers now; Ask records them once the user answered the override review (SPEC/11 §8.2, §9 item 1).
             if (mode == SafetyMode.Auto)
                 changes.RecordWaivers(running.Id, ChangeStage.Preflight, [.. found.Select(item => item.Record(ChangeWaiver.DecisionAuto))]);
-            else
+            else if (mode == SafetyMode.Ask)
                 running.AskWaivers = found;
+            else
+                throw Refused("The worker reported waivers for a change admitted in Guarded.", SafetyRules.PlumbingPlanBinding);
         }
         var hash = plan.ComputeHash();
         var nonce = Guid.NewGuid();

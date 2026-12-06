@@ -361,6 +361,8 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                 var minutes = args.Int("timeoutMinutes", 10);
                 // SPEC/11 §6.1: the verification is decided here, up front, under the mode the read is admitted with. Extensions and
                 // service clients keep Guarded behaviour (§5.2 item 6).
+                // Read before the mode: a stricter mode published after this read is seen by the review's admission check (SPEC/11 §5.2 item 5).
+                var readTightenings = services.ReadReviews?.Gate.Tightenings ?? 0;
                 var readMode = SafetyModePolicy.Effective(services.SafetyModes.Current, extension is not null || session.ServiceDispatch is not null);
                 var verification = ObservedReads.Decide(args.Has(ReadVerifications.Field) ? snippet.Verification : null, readMode,
                     WriteCapabilityStatus.Supports(services.Slots.User.Supervisor.Snapshot(), ReadVerifications.ObservedReadCapability));
@@ -368,7 +370,7 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                     return new(observedRefusal, FrozenMode: readMode);
                 payload = ObservedReads.Payload(payload, verification.Verification);
                 if (verification.Asks)
-                    return await AskObservedReadAsync(session, snippet, payload, minutes, progress, cancellationToken).ConfigureAwait(false);
+                    return await AskObservedReadAsync(session, snippet, payload, minutes, readTightenings, progress, cancellationToken).ConfigureAwait(false);
                 if (extension is not null)
                     payload = JsonSerializer.SerializeToElement(new { verifiedSnippet = payload, extension }, JsonSerializerOptions.Web);
                 var read = await RunJobAsync(services.Slots.User, session, request.Name, JobKind.Snippet, payload,
@@ -634,13 +636,12 @@ internal sealed class ToolDispatcher(DispatcherServices services)
     // question waits in the read-pending ledger, never in the change history, so it holds no write slot; the agent polls sw_change
     // with the read id.
     private async Task<Answer> AskObservedReadAsync(AgentSession session, SnippetRequest snippet, System.Text.Json.JsonElement payload,
-        int minutes, IProgressSink? progress, CancellationToken cancellationToken)
+        int minutes, int admittedAt, IProgressSink? progress, CancellationToken cancellationToken)
     {
         if (services.ReadReviews is not { Gate.CanAsk: true } reads)
             return new(SafetyRefusals.WithRule(ToolResult.Failure(ErrorCode.PreflightFailed,
                 "sw_run_snippet: an observed read needs the user's answer in the SW-Agent tray (the safety mode is Ask), and no tray is " +
                 "available to ask. No read was started."), SafetyRules.ModeObservedRead), FrozenMode: SafetyMode.Ask);
-        var admittedAt = reads.Gate.Tightenings;
         var slot = services.Slots.User;
         var caller = session.Caller.Kind == CallerPlatform.Wsl ? $"WSL · {session.Caller.Distro}" : "Windows";
         var targets = snippet.Targets.Count == 0 ? ["Target · the active document (no targets declared)"]

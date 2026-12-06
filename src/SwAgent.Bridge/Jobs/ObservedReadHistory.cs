@@ -94,6 +94,25 @@ internal sealed class ObservedReadHistory(string path, IBridgeLog log, TimeProvi
         });
     }
 
+    /// <summary>
+    /// Records an observed read Ask asked about that never ran (SPEC/11 §6.1 item 7, §9 item 3): declined, expired, withdrawn by a
+    /// stricter mode or cancelled, under the read id the agent polled.
+    /// </summary>
+    /// <param name="id">The read id.</param>
+    /// <param name="session">The session that asked.</param>
+    /// <param name="review">Its review.</param>
+    /// <param name="started">When it was asked.</param>
+    /// <param name="finished">When it ended.</param>
+    /// <param name="outcome"><c>declined</c>, <c>expired</c>, <c>withdrawn</c>, <c>cancelled</c>, <c>unavailable</c> or <c>not_shown</c>.</param>
+    public void RecordUnrun(string id, AgentSession session, Safety.OverrideReview review, DateTimeOffset started, DateTimeOffset finished, string outcome)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+        ArgumentNullException.ThrowIfNull(review);
+        var targets = review.Waivers.SelectMany(waiver => waiver.Targets).Distinct(StringComparer.OrdinalIgnoreCase).Take(SafetyWaiver.MaxTargets);
+        Add(new(id, session.SessionId, session.DisplayClient, OneLine(review.Purpose), [.. targets], started, finished, outcome, SafetyModeText.ToWire(SafetyMode.Ask),
+            review.Waivers.Length, 0, false));
+    }
+
     /// <summary>The newest reads first.</summary>
     /// <param name="limit">How many.</param>
     /// <returns>The reads.</returns>

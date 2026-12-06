@@ -25,6 +25,12 @@ internal sealed class FakeReviews : IWriteApprovalPresenter, IOverrideReviewPres
     /// <summary>Whether reviews stay open until <see cref="Release"/>, withdrawal or expiry.</summary>
     public bool Hold { get; set; }
 
+    /// <summary>Runs while a review is open, just before it is answered (a click that races a mode switch).</summary>
+    public Action<OverrideReview>? BeforeAnswer { get; set; }
+
+    /// <summary>Runs while a write confirmation is open, just before it is answered.</summary>
+    public Action<WriteApproval>? BeforeConfirm { get; set; }
+
     /// <summary>The override reviews shown, in order.</summary>
     public IReadOnlyList<OverrideReview> Reviews => [.. _reviews];
 
@@ -41,6 +47,7 @@ internal sealed class FakeReviews : IWriteApprovalPresenter, IOverrideReviewPres
         if (!Hold)
         {
             _opened.Writer.TryWrite(review);
+            BeforeAnswer?.Invoke(review);
             return Answer;
         }
         var held = new TaskCompletionSource<OverrideAnswer>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -52,6 +59,7 @@ internal sealed class FakeReviews : IWriteApprovalPresenter, IOverrideReviewPres
     public Task<bool> PresentAsync(WriteApproval approval, CancellationToken cancellationToken)
     {
         _approvals.Enqueue(approval);
+        BeforeConfirm?.Invoke(approval);
         return Task.FromResult(ConfirmWrites);
     }
 
