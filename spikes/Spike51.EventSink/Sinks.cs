@@ -216,7 +216,7 @@ public sealed class StaRawSink : StandardOleMarshalObject, IRawDispatch, ICustom
 public static class Variants
 {
     public static readonly string[] All =
-        ["interop15", "static15", "interop2", "interop1", "helper15", "agile15", "sta15", "agile15+sta1", "agile15x2", "helper15+sta1", "product"];
+        ["interop15", "static15", "partcast", "partcast+interop15", "partcast+product", "partcast+interop1", "interop2", "interop1", "helper15", "agile15", "sta15", "agile15+sta1", "agile15x2", "helper15+sta1", "product"];
 
     public static Subscription Subscribe(string variant, ModelDoc2 doc, Tally tally)
     {
@@ -226,6 +226,12 @@ public static class Variants
         {
             case "interop15": return Interop(variant, doc, itf, names, tally);
             case "static15": return Static(variant, (DAssemblyDocEvents_Event)doc);
+            // ReadSessionNotices.Track and Spike11 test "case DPartDocEvents_Event" first: on a COM object the runtime
+            // answers that cast with IConnectionPointContainer.FindConnectionPoint(DPartDocEvents), even on an assembly.
+            case "partcast": return PartCast(variant, doc, null, tally);
+            case "partcast+interop15": return PartCast(variant, doc, () => Interop(variant, doc, itf, names, tally), tally);
+            case "partcast+interop1": return PartCast(variant, doc, () => Interop(variant, doc, itf, ["ModifyNotify"], tally), tally);
+            case "partcast+product": return PartCast(variant, doc, () => ProductVariant.Subscribe(doc, tally), tally);
             case "interop2": return Interop(variant, doc, itf, ["ModifyNotify", "DestroyNotify2"], tally);
             case "interop1": return Interop(variant, doc, itf, ["ModifyNotify"], tally);
             case "helper15": return Helper(variant, doc, itf, names, tally);
@@ -309,6 +315,16 @@ public static class Variants
         Add(() => e.DestroyNotify2 += de, () => e.DestroyNotify2 -= de);
         Add(() => e.ComponentConfigurationChangeNotify += cc, () => e.ComponentConfigurationChangeNotify -= cc);
         return new(variant, detach.Count, () => { for (int i = detach.Count - 1; i >= 0; i--) detach[i](); });
+    }
+
+    private static Subscription PartCast(string variant, ModelDoc2 doc, Func<Subscription>? then, Tally tally)
+    {
+        var clock = Stopwatch.StartNew();
+        bool isPart = doc is DPartDocEvents_Event;
+        bool isAssembly = doc is DAssemblyDocEvents_Event;
+        tally.Note("partcast", new { isPart, isAssembly, ms = clock.Elapsed.TotalMilliseconds });
+        var inner = then?.Invoke();
+        return new(variant, inner?.Advises ?? 0, inner?.Undo ?? (() => { }));
     }
 
     private static Subscription Helper(string variant, ModelDoc2 doc, Type itf, string[] names, Tally tally)
