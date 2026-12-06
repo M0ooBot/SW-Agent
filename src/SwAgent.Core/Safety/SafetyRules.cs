@@ -1,0 +1,370 @@
+using System.Collections.Frozen;
+using System.Diagnostics;
+using System.Text.RegularExpressions;
+
+namespace SwAgent.Core.Safety;
+
+/// <summary>What a rule protects, which decides how each safety mode treats it (SPEC/11 §1).</summary>
+public enum SafetyRuleClass
+{
+    /// <summary>SW-Agent working at all: the queue, the write slot, generation and plan binding. Refuses in every mode.</summary>
+    Plumbing,
+
+    /// <summary>User data that cannot be recovered, and identity correctness (SPEC/11 §3). Refuses in every mode.</summary>
+    Floor,
+
+    /// <summary>Unsaved user work a job would discard. Asks in every mode.</summary>
+    FloorAsk,
+
+    /// <summary>Something the agent itself asked for. Refuses in every mode.</summary>
+    Contract,
+
+    /// <summary>A verified-only route not verified on the attached revision. Refuses in every mode.</summary>
+    Revision,
+
+    /// <summary>Evidence SW-Agent could not establish. Refuses in Guarded, asks in Ask, warns in Auto, where a relaxed path exists.</summary>
+    Proof,
+
+    /// <summary>A target kind or content the route does not cover. Refuses in Guarded, asks in Ask, warns in Auto, where a relaxed path exists.</summary>
+    Scope,
+
+    /// <summary>A backup or checkpoint precondition that cannot be met. Refuses in Guarded, asks in Ask, warns in Auto, where a relaxed path exists.</summary>
+    Backup,
+
+    /// <summary>A tray confirmation. Asks in Guarded and Ask; skipped in Auto once the skip path exists.</summary>
+    Approval,
+}
+
+/// <summary>When a rule is found (SPEC/11 §2.3).</summary>
+public enum RuleDiscovery
+{
+    /// <summary>Found by the preflight, before any approval.</summary>
+    Preflight,
+
+    /// <summary>Found only in the act, after approval.</summary>
+    Act,
+}
+
+/// <summary>One classified rule of the registry (SPEC/11 §2.1).</summary>
+/// <param name="Id">The stable kebab-case id, grouped by class.</param>
+/// <param name="Class">The class.</param>
+/// <param name="Summary">One sentence for the tray and the result: the protection and what can go wrong without it. At most 240 characters.</param>
+/// <param name="RelaxedPath">For proof, scope, backup and approval rules, the SPEC/11 §6 path that runs when the rule is waived; null until that
+/// path exists, and always null for plumbing, floor, floor-ask, contract and revision rules.</param>
+/// <param name="DiscoveredAt">Whether the preflight or only the act finds it.</param>
+/// <param name="Issues">GitHub issues, for traceability.</param>
+public sealed record SafetyRule(string Id, SafetyRuleClass Class, string Summary, string? RelaxedPath, RuleDiscovery DiscoveredAt,
+    IReadOnlyList<int> Issues);
+
+/// <summary>
+/// The registry of classified safety rules (SPEC/11 §2) and the way a refusal carries one: the rule's id travels in
+/// <see cref="Exception.Data"/> under <see cref="DataKey"/>, so every existing exception type, catch and error code stays as it is.
+/// </summary>
+public static partial class SafetyRules
+{
+    /// <summary>The <see cref="Exception.Data"/> key that holds a refusal's rule id.</summary>
+    public const string DataKey = "swagent.rule";
+
+    /// <summary>What a refusal without a classified rule reports. It refuses in every mode.</summary>
+    public const string Unclassified = "unclassified";
+
+    /// <summary>The longest summary the tray and results show.</summary>
+    public const int MaxSummaryLength = 240;
+
+    /// <summary>The longest rule id.</summary>
+    public const int MaxIdLength = 96;
+
+    // Plumbing (SPEC/11 §4.4): classified where S1 needs them; the rest stay unclassified, which also refuses in every mode.
+    /// <summary>The attached worker or SolidWorks does not provide an executor or protection the route needs.</summary>
+    public const string PlumbingWorkerCapability = "plumbing.worker-capability";
+    /// <summary>The worker's plan does not bind to the submitted request, revision or approval.</summary>
+    public const string PlumbingPlanBinding = "plumbing.plan-binding";
+    /// <summary>The scope changed between preflight and act.</summary>
+    public const string PlumbingScopeDrift = "plumbing.scope-drift";
+    /// <summary>The attached SolidWorks generation or worker changed after preflight.</summary>
+    public const string PlumbingAttachmentChanged = "plumbing.attachment-changed";
+
+    // The hard floor (SPEC/11 §3).
+    /// <summary>A target, output or destination inside SW-Agent's data root or backups.</summary>
+    public const string FloorPrivateDataRoot = "floor.private-data-root";
+    /// <summary>Replacing an existing file without an explicit overwrite and the original's hash.</summary>
+    public const string FloorOverwriteUndeclared = "floor.overwrite-undeclared";
+    /// <summary>A document held or referenced by another SolidWorks instance.</summary>
+    public const string FloorForeignInstance = "floor.foreign-instance";
+    /// <summary>An invisible document SW-Agent did not open and no visible document references.</summary>
+    public const string FloorForeignHiddenDocument = "floor.foreign-hidden-document";
+    /// <summary>A path identity that cannot be proven: aliases, an identity that changed, a cross-volume publish.</summary>
+    public const string FloorPathIdentity = "floor.path-identity";
+    /// <summary>A model path on the WSL file system.</summary>
+    public const string FloorWslFileSystem = "floor.wsl-filesystem";
+    /// <summary>A same-named open document SolidWorks would have to replace.</summary>
+    public const string FloorSameNameDocument = "floor.same-name-document";
+    /// <summary>Closing a document SW-Agent did not open or create.</summary>
+    public const string FloorCloseUnowned = "floor.close-unowned";
+    /// <summary>A save that would also write unsaved changes in documents outside the declared targets.</summary>
+    public const string FloorSaveWritesBystanders = "floor.save-writes-bystanders";
+    /// <summary>SolidWorks saved a document during a read.</summary>
+    public const string FloorReadSaved = "floor.read-saved";
+    /// <summary>A job that would discard unsaved user work.</summary>
+    public const string FloorAskDiscardUnsaved = "floor-ask.discard-unsaved";
+
+    // Contract (SPEC/11 §1).
+    /// <summary>recoveryPolicy "verified-only" on a route without a verified restore.</summary>
+    public const string ContractVerifiedOnly = "contract.verified-only";
+    /// <summary>The declared expectedState does not match the target.</summary>
+    public const string ContractExpectedState = "contract.expected-state";
+    /// <summary>The declared activeConfiguration is not active.</summary>
+    public const string ContractActiveConfiguration = "contract.active-configuration";
+    /// <summary>The declared output folder is not an existing ordinary directory.</summary>
+    public const string ContractOutputFolder = "contract.output-folder";
+
+    // Revision (SPEC/11 §1).
+    /// <summary>A verified-only route not verified on the attached revision.</summary>
+    public const string RevisionUnverified = "revision.unverified";
+
+    // Read path (SPEC/11 §4.1).
+    /// <summary>An embedded component whose ownership evidence is unavailable.</summary>
+    public const string ProofReadEmbeddedOwnership = "proof.read-embedded-ownership";
+    /// <summary>An occurrence with incomplete reference evidence.</summary>
+    public const string ProofReadOccurrenceEvidence = "proof.read-occurrence-evidence";
+    /// <summary>An occurrence whose loaded model is unavailable (lightweight).</summary>
+    public const string ProofReadLightweightOccurrence = "proof.read-lightweight-occurrence";
+    /// <summary>An embedded dependency that cannot be independently identified.</summary>
+    public const string ProofReadEmbeddedDependency = "proof.read-embedded-dependency";
+    /// <summary>A dependency inventory SolidWorks could not validate.</summary>
+    public const string ProofReadDependencyInventory = "proof.read-dependency-inventory";
+    /// <summary>A dependency that cannot be resolved to a file.</summary>
+    public const string ProofReadDependencyUnresolved = "proof.read-dependency-unresolved";
+    /// <summary>An occurrence configuration that cannot be proven.</summary>
+    public const string ProofReadDependencyConfiguration = "proof.read-dependency-configuration";
+    /// <summary>A dependency inventory with a malformed shape.</summary>
+    public const string ProofReadDependencyMalformed = "proof.read-dependency-malformed";
+    /// <summary>The baseline or inventory changed while the read was arming.</summary>
+    public const string ProofReadBaselineChanged = "proof.read-baseline-changed";
+    /// <summary>Disk observation is unavailable for a read.</summary>
+    public const string ProofReadDiskObservation = "proof.read-disk-observation";
+    /// <summary>Post-run hard findings other than a save or a lost connection.</summary>
+    public const string ProofReadVerifyFindings = "proof.read-verify-findings";
+    /// <summary>A closed target that a verified read cannot observe continuously.</summary>
+    public const string ScopeReadClosedTarget = "scope.read-closed-target";
+    /// <summary>A drawing whose view configurations are unavailable.</summary>
+    public const string ScopeReadDrawing = "scope.read-drawing";
+    /// <summary>A lightweight component a query cannot read in place.</summary>
+    public const string ScopeReadLightweight = "scope.read-lightweight";
+    /// <summary>A target or dependency already loaded invisibly.</summary>
+    public const string ScopeReadLoadedInvisibly = "scope.read-loaded-invisibly";
+
+    // Write path (SPEC/11 §4.2).
+    /// <summary>The 2026 SP1.1 restore limit, for an export.</summary>
+    public const string ScopeRevisionKnownLimitExport = "scope.revision-known-limit-export";
+    /// <summary>The 2026 SP1.1 restore limit, for closed edits and file restores.</summary>
+    public const string ScopeRevisionKnownLimit = "scope.revision-known-limit";
+    /// <summary>A live target that is not visible (a hidden loaded reference).</summary>
+    public const string ScopeLiveTargetHidden = "scope.live-target-hidden";
+    /// <summary>A read-only live target.</summary>
+    public const string ScopeLiveTargetReadOnly = "scope.live-target-readonly";
+    /// <summary>A live part referenced by an open assembly.</summary>
+    public const string ProofLiveTargetReferenced = "proof.live-target-referenced";
+    /// <summary>Equations or design tables outside the tested STEP scope.</summary>
+    public const string ScopeStepEquations = "scope.step-equations";
+    /// <summary>External references on a STEP export.</summary>
+    public const string ScopeStepExternalReferences = "scope.step-external-references";
+    /// <summary>A dependency with unsaved changes during an export.</summary>
+    public const string ScopeExportDirtyDependency = "scope.export-dirty-dependency";
+    /// <summary>A live part with external references needs closure checkpoint support.</summary>
+    public const string BackupCheckpointExternalReferences = "backup.checkpoint-external-references";
+    /// <summary>Checkpoint preconditions: one configuration, a full rebuild, no What's Wrong entries.</summary>
+    public const string BackupCheckpointPreconditions = "backup.checkpoint-preconditions";
+    /// <summary>Live geometry the checkpoint comparison cannot verify (splines, blocks, text).</summary>
+    public const string BackupCheckpointUnverifiableGeometry = "backup.checkpoint-unverifiable-geometry";
+    /// <summary>Assembly checkpoint blockers.</summary>
+    public const string BackupAssemblyCheckpoint = "backup.assembly-checkpoint";
+    /// <summary>Disk observation is unavailable for a write.</summary>
+    public const string ProofWriteDiskObservation = "proof.write-disk-observation";
+    /// <summary>A reparse point in a model or output path.</summary>
+    public const string ProofPathReparse = "proof.path-reparse";
+    /// <summary>Cleanup without uninterrupted proof of unchanged originating content.</summary>
+    public const string ProofCleanupUnproven = "proof.cleanup-unproven";
+    /// <summary>Live-assembly-edit cleanup of more than one artifact.</summary>
+    public const string ScopeCleanupSingleArtifact = "scope.cleanup-single-artifact";
+
+    // Approvals (SPEC/11 §4.3).
+    /// <summary>A tray confirmation the gate shows (DESIGN §12.4).</summary>
+    public const string ApprovalWriteConfirmation = "approval.write-confirmation";
+
+    private static readonly SafetyRule[] Rows =
+    [
+        Rule(PlumbingWorkerCapability, SafetyRuleClass.Plumbing,
+            "SW-Agent only runs a route whose executor and protections the attached worker and SolidWorks provide."),
+        Rule(PlumbingPlanBinding, SafetyRuleClass.Plumbing,
+            "The act runs exactly the plan the preflight produced and the approval covered. A plan that does not match is never run."),
+        Rule(PlumbingScopeDrift, SafetyRuleClass.Plumbing,
+            "The act re-checks the approved scope before it writes. A scope that changed after preflight is never written."),
+        Rule(PlumbingAttachmentChanged, SafetyRuleClass.Plumbing,
+            "A change runs only on the SolidWorks process and worker it was planned on. A different attachment needs a fresh preflight."),
+
+        Rule(FloorPrivateDataRoot, SafetyRuleClass.Floor,
+            "SW-Agent never writes into its own data folder or backups. Doing so could destroy the backups that undo other changes."),
+        Rule(FloorOverwriteUndeclared, SafetyRuleClass.Floor,
+            "An existing file is only replaced when the request says overwrite and the original is archived first. Otherwise the original would be lost."),
+        Rule(FloorForeignInstance, SafetyRuleClass.Floor,
+            "SW-Agent never writes a document another SolidWorks session holds or references. That session could overwrite the change or lose its work."),
+        Rule(FloorForeignHiddenDocument, SafetyRuleClass.Floor,
+            "SW-Agent never writes an invisible document it did not open and no visible document references, such as one SW File Manager holds."),
+        Rule(FloorPathIdentity, SafetyRuleClass.Floor,
+            "Every path must identify one proven file. An alias, an identity that changed during the job or a cross-volume publish could write the wrong file."),
+        Rule(FloorWslFileSystem, SafetyRuleClass.Floor,
+            "SolidWorks models are never opened from the WSL file system, where SolidWorks cannot lock or save them reliably."),
+        Rule(FloorSameNameDocument, SafetyRuleClass.Floor,
+            "SolidWorks holds one document per file name. A same-named open document is never replaced, because its unsaved work would be lost."),
+        Rule(FloorCloseUnowned, SafetyRuleClass.Floor,
+            "Cleanup and restores never close a document SW-Agent did not open or create, so the user's own documents stay open."),
+        Rule(FloorSaveWritesBystanders, SafetyRuleClass.Floor,
+            "A save never also writes unsaved changes in documents outside the declared targets, which the user may not want saved."),
+        Rule(FloorReadSaved, SafetyRuleClass.Floor,
+            "A read that coincided with a SolidWorks save withholds its value, because the saved state may not be what the read observed.",
+            discoveredAt: RuleDiscovery.Act),
+        Rule(FloorAskDiscardUnsaved, SafetyRuleClass.FloorAsk,
+            "This job would discard unsaved changes in an open document. The user is always asked, in every mode, because the work cannot be recovered."),
+
+        Rule(ContractVerifiedOnly, SafetyRuleClass.Contract,
+            "The request asked for verified automatic reversal, and this route has none. Recovery would rely on a checked copy instead."),
+        Rule(ContractExpectedState, SafetyRuleClass.Contract,
+            "The request named the target state it expected, and the live state differs. The write would act on geometry the agent did not measure."),
+        Rule(ContractActiveConfiguration, SafetyRuleClass.Contract,
+            "The request named the configuration that must be active, and another one is. The write would change the wrong configuration."),
+        Rule(ContractOutputFolder, SafetyRuleClass.Contract,
+            "The request named an output folder that is not an existing ordinary folder. SW-Agent writes only into the folder that was declared."),
+
+        Rule(RevisionUnverified, SafetyRuleClass.Revision,
+            "This route is only allowed on SolidWorks revisions it was verified on. An agent-v1 request does the same job on any revision.", issues: [5]),
+
+        Rule(ProofReadEmbeddedOwnership, SafetyRuleClass.Proof,
+            "SW-Agent could not prove who owns an embedded (virtual) component, so it cannot show the read left the assembly unchanged.", issues: [23, 26]),
+        Rule(ProofReadOccurrenceEvidence, SafetyRuleClass.Proof,
+            "An assembly occurrence has incomplete reference evidence, so SW-Agent cannot show the read left the assembly unchanged.", issues: [7]),
+        Rule(ProofReadLightweightOccurrence, SafetyRuleClass.Proof,
+            "A lightweight occurrence has no loaded model to observe, so SW-Agent cannot show the read left it unchanged.", issues: [7]),
+        Rule(ProofReadEmbeddedDependency, SafetyRuleClass.Proof,
+            "An embedded dependency could not be identified on its own, so SW-Agent cannot show the read left it unchanged.", issues: [26]),
+        Rule(ProofReadDependencyInventory, SafetyRuleClass.Proof,
+            "SolidWorks could not validate the dependency list, so SW-Agent cannot show the read left every dependency unchanged.", issues: [26]),
+        Rule(ProofReadDependencyUnresolved, SafetyRuleClass.Proof,
+            "A dependency could not be resolved to a file, so SW-Agent cannot observe it during the read."),
+        Rule(ProofReadDependencyConfiguration, SafetyRuleClass.Proof,
+            "An occurrence's configuration could not be proven, so SW-Agent cannot show the read left it unchanged."),
+        Rule(ProofReadDependencyMalformed, SafetyRuleClass.Proof,
+            "SolidWorks returned a malformed dependency list, so SW-Agent cannot tell which files the read must observe."),
+        Rule(ProofReadBaselineChanged, SafetyRuleClass.Proof,
+            "The open documents or their dependencies changed while the read was preparing, so its baseline is not reliable."),
+        Rule(ProofReadDiskObservation, SafetyRuleClass.Proof,
+            "Disk observation is unavailable for a file the read depends on (OS version, volume type or reparse point), so a write to it would go unseen."),
+        Rule(ProofReadVerifyFindings, SafetyRuleClass.Proof,
+            "The read's after-check found a change it could not attribute, so its value is withheld rather than returned with the findings.",
+            discoveredAt: RuleDiscovery.Act),
+        Rule(ScopeReadClosedTarget, SafetyRuleClass.Scope,
+            "A verified read cannot observe a closed file across the hidden open it would need, so it cannot show the read changed nothing."),
+        Rule(ScopeReadDrawing, SafetyRuleClass.Scope,
+            "A drawing's view configurations are unavailable, so a verified read cannot show the drawing was left unchanged."),
+        Rule(ScopeReadLightweight, SafetyRuleClass.Scope,
+            "A query cannot read a lightweight component in place without resolving it, which would change the user's assembly.", issues: [7]),
+        Rule(ScopeReadLoadedInvisibly, SafetyRuleClass.Scope,
+            "A target or dependency is already loaded invisibly by something else, so a hidden open could disturb its owner."),
+
+        Rule(ScopeRevisionKnownLimitExport, SafetyRuleClass.Scope,
+            "On this SolidWorks release the standard backup restore is unavailable, so an export could not be undone by SW-Agent's restore."),
+        Rule(ScopeRevisionKnownLimit, SafetyRuleClass.Scope,
+            "On this SolidWorks release the standard backup restore is unavailable, so a closed edit or a file restore cannot be made safe."),
+        Rule(ScopeLiveTargetHidden, SafetyRuleClass.Scope,
+            "The live target is loaded hidden by an open assembly, not open in its own window. Writing it could disturb the assembly that holds it.", issues: [43]),
+        Rule(ScopeLiveTargetReadOnly, SafetyRuleClass.Scope,
+            "The live target is open read-only, so SolidWorks would refuse to save it."),
+        Rule(ProofLiveTargetReferenced, SafetyRuleClass.Proof,
+            "The part is referenced by an open assembly, so SW-Agent cannot prove an edit leaves the assembly unchanged; it could end up in rollback state.",
+            issues: [8, 12, 43]),
+        Rule(ScopeStepEquations, SafetyRuleClass.Scope,
+            "The part has equations or design tables, which are outside the tested STEP export scope. The export may not match the rebuilt part.",
+            discoveredAt: RuleDiscovery.Act, issues: [43]),
+        Rule(ScopeStepExternalReferences, SafetyRuleClass.Scope,
+            "The part has external references, so its exported geometry depends on other files and may not match what is open.",
+            discoveredAt: RuleDiscovery.Act, issues: [43]),
+        Rule(ScopeExportDirtyDependency, SafetyRuleClass.Scope,
+            "A file the export depends on has unsaved changes, which the export from the saved files would not include.", issues: [43]),
+        Rule(BackupCheckpointExternalReferences, SafetyRuleClass.Backup,
+            "The part has external references, and the live checkpoint cannot capture them. A restore could lose the in-context state."),
+        Rule(BackupCheckpointPreconditions, SafetyRuleClass.Backup,
+            "The live checkpoint needs one configuration, a full rebuild and no rebuild errors. Without it, unsaved work could not be restored exactly."),
+        Rule(BackupCheckpointUnverifiableGeometry, SafetyRuleClass.Backup,
+            "The checkpoint cannot verify some sketch geometry (splines, blocks or text), so its copy of the unsaved work could not be checked.",
+            discoveredAt: RuleDiscovery.Act, issues: [22]),
+        Rule(BackupAssemblyCheckpoint, SafetyRuleClass.Backup,
+            "The assembly checkpoint cannot cover this assembly (several configurations, nested or lightweight occurrences), so it could not be restored exactly."),
+        Rule(ProofWriteDiskObservation, SafetyRuleClass.Proof,
+            "Disk observation is unavailable for an open document or output (OS version, volume type or reparse point), so a stray write would go unseen."),
+        Rule(ProofPathReparse, SafetyRuleClass.Proof,
+            "A model or output path goes through a reparse point (OneDrive or a junction), so SW-Agent cannot prove which file it writes."),
+        Rule(ProofCleanupUnproven, SafetyRuleClass.Proof,
+            "SW-Agent cannot prove the artifact still holds only its own work, so closing it without saving could discard the user's edits.",
+            discoveredAt: RuleDiscovery.Act, issues: [20]),
+        Rule(ScopeCleanupSingleArtifact, SafetyRuleClass.Scope,
+            "Cleanup after a live assembly edit handles one artifact per change, so each can be checked on its own.", issues: [20]),
+
+        Rule(ApprovalWriteConfirmation, SafetyRuleClass.Approval,
+            "The user confirms this change in the SW-Agent tray before it runs, seeing its targets, effect and backup."),
+    ];
+
+    private static readonly FrozenDictionary<string, SafetyRule> ById =
+        Rows.ToFrozenDictionary(rule => rule.Id, StringComparer.Ordinal);
+
+    /// <summary>Every classified rule, in registry order.</summary>
+    public static IReadOnlyList<SafetyRule> All { get; } = Array.AsReadOnly(Rows);
+
+    /// <summary>The rule with this id, or null when it is not classified.</summary>
+    /// <param name="id">The id.</param>
+    /// <returns>The rule, or null.</returns>
+    public static SafetyRule? Find(string? id) => id is not null && ById.TryGetValue(id, out var rule) ? rule : null;
+
+    /// <summary>Whether text has the shape of a rule id: lower-case kebab segments joined by dots, at most <see cref="MaxIdLength"/> characters.</summary>
+    /// <param name="id">The text.</param>
+    /// <returns>Whether it is well formed.</returns>
+    public static bool IsWellFormedId(string? id) => id is { Length: > 0 and <= MaxIdLength } && IdShape().IsMatch(id);
+
+    /// <summary>Marks a refusal with its rule, keeping the exception's type, so existing catches and error codes are unchanged.</summary>
+    /// <typeparam name="T">The exception type.</typeparam>
+    /// <param name="exception">The refusal.</param>
+    /// <param name="ruleId">A registered rule id.</param>
+    /// <returns>The same exception, for <c>throw SafetyRules.Attach(new IOException(...), id)</c>.</returns>
+    public static T Attach<T>(T exception, string ruleId) where T : Exception
+    {
+        ArgumentNullException.ThrowIfNull(exception);
+        Debug.Assert(ById.ContainsKey(ruleId), $"'{ruleId}' is not a registered safety rule.");
+        exception.Data[DataKey] = ruleId;
+        return exception;
+    }
+
+    /// <summary>
+    /// The rule a refusal carries: its own, or else the nearest one of the exceptions it wraps (inner exceptions, and a single
+    /// aggregated exception). Null when none carries a rule.
+    /// </summary>
+    /// <param name="exception">The refusal.</param>
+    /// <returns>The rule id, or null.</returns>
+    public static string? RuleOf(Exception? exception)
+    {
+        for (var depth = 0; exception is not null && depth < 16; depth++)
+        {
+            if (exception.Data[DataKey] is string id)
+                return id;
+            exception = exception is AggregateException { InnerExceptions.Count: 1 } aggregate
+                ? aggregate.InnerExceptions[0]
+                : exception.InnerException;
+        }
+        return null;
+    }
+
+    private static SafetyRule Rule(string id, SafetyRuleClass @class, string summary, string? relaxedPath = null,
+        RuleDiscovery discoveredAt = RuleDiscovery.Preflight, int[]? issues = null) =>
+        new(id, @class, summary, relaxedPath, discoveredAt, Array.AsReadOnly(issues ?? []));
+
+    [GeneratedRegex("^[a-z][a-z0-9]*(-[a-z0-9]+)*(\\.[a-z0-9]+(-[a-z0-9]+)*)+$", RegexOptions.CultureInvariant)]
+    private static partial Regex IdShape();
+}
