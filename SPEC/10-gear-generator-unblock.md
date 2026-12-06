@@ -150,7 +150,9 @@ save set at its next `RequireHolding` (`AgentWriteAct.cs:501-506`), and `Capture
 - #5 (legacy closed-part STEP on 32.5.0), #6 (guided-loft authoring), #2 (concurrent-client docs).
 - #7, #8 (field report: virtual and lightweight components, write scope, hook noise), #12 (health in `sw_status`,
   raw-COM guard), and style or 3D splines in user parts: see *After this spec*.
-- Any change to how a gear is built. Gear Generator's worker library stays as at `8a2558d`.
+- Any change to how a gear is built. The Session A driver and gear planning and geometry remain pinned to
+  `8a2558daf2c869eec87fa159926f3ada30a1d8c8`. The development worker is pinned separately to
+  `84892bed1ccbde13713d29f1fd1aee1d4e13ac5a` for its assembly-local gear-mate equations.
 
 ## U1. One integrated line on `main`
 
@@ -205,7 +207,7 @@ save set at its next `RequireHolding` (`AgentWriteAct.cs:501-506`), and `Capture
 ### Reproduce first
 
 On 32.5.0, through the installed path on the integrated build, run Gear Generator's Session A driver
-(`probe/csharp/m2_session_a.py`, pinned at the commit Gear Generator names when U2 starts). See #22's receipt. Then
+(`probe/csharp/m2_session_a.py`, pinned at `8a2558daf2c869eec87fa159926f3ada30a1d8c8`). See #22's receipt. Then
 build the SW-Agent fixtures below and see them fail the same way before changing code. Separately, run a live assembly
 edit over two saved gear parts and see it refuse with the same message.
 
@@ -302,7 +304,7 @@ Installed MCP path, on 32.5.0 and 34.0.0.
 | `set_bevel_pair` | A 20- and a 35-tooth bevel gear in one set: saved and verified. Per-stage times are recorded against their R3 stage allowances; three consecutive runs on 32.5.0 (R3). |
 | `set_assembly_only` | After the parts are saved, an assembly over them is saved in its own set (Session A step 8). |
 | `edit_with_spline_components` | An assembly of a layout and two saved gear parts. An `assembly.edit` adds a gear mate and runs the restoring scope (`expectNoNetChange`): passes. The same with a component holding a style spline: refused, naming the part and sketch. |
-| `gear_session_a` | Gear Generator's Session A driver, at its pinned commit, completes steps 4 to 8 on both revisions: three parts saved, assembly built, gears placed, gear mate with its turn test, assembly saved. |
+| `gear_session_a` | Gear Generator's pinned Session A driver and assembly worker complete steps 4 to 8 on both revisions: three parts saved, assembly built, gears placed, gear mate with its turn test, assembly saved. |
 
 Close #22 when this merges and `gear_session_a` has passed on both revisions.
 

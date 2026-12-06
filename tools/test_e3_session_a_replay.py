@@ -1,7 +1,7 @@
 """Offline regression tests for Session A staging and archived owner receipts."""
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from runpy import run_path
 from shutil import copyfile, copytree
 from subprocess import check_output, run
@@ -66,6 +66,51 @@ class SessionAReplayTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "inventory differs"):
                     STAGE(candidate, root / "extra-archive", commit, gear, python, manifest, digest(manifest))
 
+                (app / "extra").unlink()
+                bundle = root / "gear-worker"
+                original_bundle = PureWindowsPath(r"C:\SwAgentBuild\spec10-u2-baseline\dev")
+                baseline = json.loads((BASELINE / "input-sha256.json").read_text(encoding="utf-8-sig"))
+                hashes = {}
+                for row in baseline:
+                    path = PureWindowsPath(row["Path"])
+                    if path.is_relative_to(original_bundle):
+                        leaf = path.relative_to(original_bundle).as_posix()
+                        file = bundle / leaf
+                        file.parent.mkdir(parents=True, exist_ok=True)
+                        file.write_text(leaf)
+                        hashes[leaf] = digest(file)
+                bundle_manifest = root / "gear-build.json"
+                bundle_commit = "a" * 40
+                bundle_manifest.write_text(json.dumps({"commit": bundle_commit, "files": hashes}))
+                repinned = root / "repinned"
+
+                def fixture_windows_path(path):
+                    return str(original_bundle) if path == BASELINE / "dev" else str(path)
+
+                with patch.object(ENV["shared"], "windows_path", side_effect=fixture_windows_path):
+                    with self.assertRaisesRegex(RuntimeError, "independent pin"):
+                        STAGE(candidate, repinned, commit, gear, python, manifest, digest(manifest),
+                              bundle, bundle_manifest, "0" * 64, bundle_commit)
+                    with self.assertRaisesRegex(RuntimeError, "different commit"):
+                        STAGE(candidate, repinned, commit, gear, python, manifest, digest(manifest),
+                              bundle, bundle_manifest, digest(bundle_manifest), "b" * 40)
+                    extra_worker = bundle / "extra.dll"
+                    extra_worker.touch()
+                    with self.assertRaisesRegex(RuntimeError, "worker inventory"):
+                        STAGE(candidate, repinned, commit, gear, python, manifest, digest(manifest),
+                              bundle, bundle_manifest, digest(bundle_manifest), bundle_commit)
+                    extra_worker.unlink()
+                    STAGE(candidate, repinned, commit, gear, python, manifest, digest(manifest),
+                          bundle, bundle_manifest, digest(bundle_manifest), bundle_commit)
+                binding = json.loads((repinned / "replay-inputs.json").read_text())
+                self.assertEqual(binding["gearRevision"], bundle_commit)
+                self.assertEqual(binding["gearDriverRevision"], ENV["DRIVER_COMMIT"])
+                self.assertEqual(binding["driverSha256"], digest(driver))
+                self.assertEqual(binding["gearBundleManifestSha256"], digest(bundle_manifest))
+                self.assertEqual(digest(repinned / "gear-bundle-manifest.json"), digest(bundle_manifest))
+                pinned = json.loads((repinned / "input-sha256.json").read_text())
+                self.assertFalse(any(PureWindowsPath(p["Path"]).is_relative_to(original_bundle) for p in pinned))
+                self.assertIn(str(repinned / "gear-bundle-manifest.json"), {p["Path"] for p in pinned})
             launcher = (stage_root / "launch-session-a.ps1").read_bytes()
             self.assertEqual(launcher.count(br"$case\assembly-review"), 2)
             self.assertEqual(launcher.count(br"$case\stage-receipts"), 2)

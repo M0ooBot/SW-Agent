@@ -6,7 +6,7 @@ from argparse import ArgumentParser
 from hashlib import sha256
 import json
 import re
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from subprocess import run
 
 from importlib.util import module_from_spec, spec_from_file_location
@@ -17,6 +17,7 @@ shared = module_from_spec(spec)
 spec.loader.exec_module(shared)
 BASELINE = shared.BASELINE
 BUILD = BASELINE.parent.resolve()
+DRIVER_COMMIT = "8a2558daf2c869eec87fa159926f3ada30a1d8c8"
 DRIVER_SHA = "bf38fb7d70ec8d11ddf92d24dd984d627ae7187507f924ecec8f3da462ea3ecd"
 replace = shared.replace_once
 require = shared.require
@@ -62,7 +63,32 @@ $workerImage="$($m.Run)\bin\worker\SwAgent.Host.exe" """.rstrip())
     }""")
 
 
-def stage(candidate, archive, commit, gear, python, build_manifest, build_manifest_sha256):
+def gear_worker_files(bundle, manifest, expected_sha256, expected_commit, baseline_pins):
+    require(all(value is not None for value in (bundle, manifest, expected_sha256, expected_commit)),
+            "Supply the Gear worker bundle, manifest, digest, and revision pins together.")
+    require(not bundle.is_symlink() and bundle.resolve(strict=True).is_relative_to(BUILD),
+            "Use a private Windows Gear worker bundle.")
+    require(re.fullmatch(r"[a-fA-F0-9]{64}", expected_sha256) and digest(manifest) == expected_sha256.lower(),
+            "Gear worker manifest SHA-256 differs from the independent pin.")
+    sealed = json.loads(read(manifest))
+    require(re.fullmatch(r"[a-f0-9]{40}", expected_commit) and sealed["commit"] == expected_commit,
+            "Gear worker manifest targets a different commit.")
+    expected_files = {
+        PureWindowsPath(path).relative_to(shared.windows_path(BASELINE / "dev")).as_posix()
+        for path in baseline_pins
+    }
+    files = {}
+    for path in sorted(bundle.rglob("*")):
+        require(not path.is_symlink(), f"Redirected worker bundle input: {path}")
+        if path.is_file():
+            files[path.relative_to(bundle).as_posix()] = digest(path)
+    require(files.keys() == expected_files and files == sealed["files"],
+            "Gear worker inventory differs from the pinned manifest or development package layout.")
+    return {shared.windows_path(bundle / name): value for name, value in files.items()}
+
+
+def stage(candidate, archive, commit, gear, python, build_manifest, build_manifest_sha256,
+          gear_bundle=None, gear_bundle_manifest=None, gear_bundle_manifest_sha256=None, gear_bundle_commit=None):
     candidate = candidate.resolve(strict=True)
     gear = gear.resolve(strict=True)
     python = python.resolve(strict=True)
@@ -92,6 +118,10 @@ def stage(candidate, archive, commit, gear, python, build_manifest, build_manife
     inputs = {row["Path"]: row["Hash"] for row in json.loads(read(BASELINE / "input-sha256.json"))
               if "\\dev\\" in row["Path"].casefold()}
     require(len(inputs) >= 7, "The native baseline bundle manifest and six DLL pins are required.")
+    bundle_pin = (gear_bundle, gear_bundle_manifest, gear_bundle_manifest_sha256, gear_bundle_commit)
+    if any(value is not None for value in bundle_pin):
+        inputs = gear_worker_files(*bundle_pin, inputs)
+        gear_bundle_file_count = len(inputs)
     for path in paths:
         inputs[shared.windows_path(path)] = digest(path)
     launcher = replace(read(BASELINE / "launch-session-a.ps1"), "cadImage=$target;normalCompute=$true}",
@@ -131,7 +161,26 @@ if((Get-Item -LiteralPath $target).VersionInfo.FileVersion -cne $versions[$Revis
     copy_app = r'Copy-Item -Path "$source\*" -Destination "$case\bin" -Recurse'
     launcher = replace(launcher, copy_app, copy_app + "\n" + r'VerifyApp "$case\bin"')
     launcher = replace(launcher, r'''"$root\dev"''', "$binding.bundle")
-    launcher = replace(launcher, r'''"$root\stage.log"''', r'''"$root\replay-inputs.json","$root\build-manifest.json"''')
+    archive_inputs = r'''"$root\replay-inputs.json","$root\build-manifest.json"'''
+    if gear_bundle:
+        launcher = replace(launcher, '$input=Get-Content', r'''$gearManifest=Join-Path $root 'gear-bundle-manifest.json'
+if((Get-FileHash -LiteralPath $gearManifest).Hash -ine 'PINNED_GEAR_MANIFEST'){throw 'Independent Gear worker manifest changed.'}
+$gearEntries=@(Get-ChildItem -LiteralPath $binding.bundle -Recurse -Force)
+if((Get-Item -LiteralPath $binding.bundle).Attributes -band [IO.FileAttributes]::ReparsePoint -or
+   ($gearEntries | Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint }) -or
+   @($gearEntries | Where-Object { !$_.PSIsContainer }).Count -ne PINNED_GEAR_COUNT){
+    throw 'Gear worker bundle file inventory changed.'
+}
+$sealedGear=Get-Content -Raw -LiteralPath $gearManifest | ConvertFrom-Json
+if($binding.gearRevision -cne $sealedGear.commit){throw 'Gear worker revision binding changed.'}
+foreach($entry in $sealedGear.files.PSObject.Properties){
+    $file=Join-Path $binding.bundle $entry.Name
+    if((Get-FileHash -LiteralPath $file).Hash -ine $entry.Value){throw "Gear worker file changed: $($entry.Name)"}
+}
+$input=Get-Content'''.replace("PINNED_GEAR_MANIFEST", gear_bundle_manifest_sha256.lower())
+                    .replace("PINNED_GEAR_COUNT", str(gear_bundle_file_count)))
+        archive_inputs += r''',"$root\gear-bundle-manifest.json"'''
+    launcher = replace(launcher, r'''"$root\stage.log"''', archive_inputs)
     launcher = replace(launcher, r'    $env:HOME="$case\p"' + "\n", "")
     launcher = replace(launcher, r"""$python='C:\Users\M0obo\anaconda3\python.exe'""", "$python=$binding.python")
     launcher = launcher.replace("-lt 15)", "-lt 45)").replace("exceeded 15 minutes", "exceeded 45 minutes")
@@ -163,7 +212,10 @@ if((Get-Item -LiteralPath $target).VersionInfo.FileVersion -cne $versions[$Revis
     reviews = []''')
     controller = replace(controller, '''    report = {"reproduced": False, "revision": "32.5.0", "source": "a26c39e", "gearRevision": "8a2558daf2c869eec87fa159926f3ada30a1d8c8"}''',
         '''    report = {"passed": False, "revision": m["revision"], "source": binding["commit"],
-              "gearRevision": "8a2558daf2c869eec87fa159926f3ada30a1d8c8", "reviews": reviews}''')
+              "gearRevision": binding["gearRevision"], "reviews": reviews}
+    if "gearBundleManifestSha256" in binding:
+        report.update(gearDriverRevision=binding["gearDriverRevision"], gearDriverSha256=binding["driverSha256"],
+                      gearBundleManifestSha256=binding["gearBundleManifestSha256"])''')
     controller = replace(controller, "from concurrent.futures import ThreadPoolExecutor\n", "")
     controller = replace(controller, "    targets = [folder / name for name in names]\n", "")
     controller = controller.replace('== "32.5.0"', '== m["revision"]').replace("U2 Session A baseline approval", "U2 Session A approval")
@@ -215,7 +267,15 @@ if((Get-Item -LiteralPath $target).VersionInfo.FileVersion -cne $versions[$Revis
     archive.mkdir()
     binding = dict(commit=commit, app=shared.windows_path(app), tools=shared.windows_path(candidate / "tools"),
                    driver=shared.windows_path(driver), driverSha256=DRIVER_SHA, python=shared.windows_path(python),
-                   bundle=shared.windows_path(BASELINE / "dev"), buildManifestSha256=build_manifest_sha256.lower())
+                   bundle=shared.windows_path(gear_bundle or BASELINE / "dev"),
+                   gearRevision=gear_bundle_commit or DRIVER_COMMIT,
+                   buildManifestSha256=build_manifest_sha256.lower())
+    if gear_bundle:
+        binding["gearDriverRevision"] = DRIVER_COMMIT
+        binding["gearBundleManifestSha256"] = gear_bundle_manifest_sha256.lower()
+        staged_gear_manifest = archive / "gear-bundle-manifest.json"
+        staged_gear_manifest.write_bytes(gear_bundle_manifest.read_bytes())
+        inputs[shared.windows_path(staged_gear_manifest)] = gear_bundle_manifest_sha256.lower()
     (archive / "build-manifest.json").write_bytes(build_manifest.read_bytes())
     (archive / "replay-inputs.json").write_text(json.dumps(binding, indent=2), encoding="utf-8")
     (archive / "input-sha256.json").write_text(json.dumps(
@@ -238,4 +298,8 @@ if __name__ == "__main__":
     parser.add_argument("--commit", required=True)
     parser.add_argument("--build-manifest", type=Path, required=True)
     parser.add_argument("--build-manifest-sha256", required=True)
+    parser.add_argument("--gear-bundle", type=Path)
+    parser.add_argument("--gear-bundle-manifest", type=Path)
+    parser.add_argument("--gear-bundle-manifest-sha256")
+    parser.add_argument("--gear-bundle-commit")
     stage(**vars(parser.parse_args()))
