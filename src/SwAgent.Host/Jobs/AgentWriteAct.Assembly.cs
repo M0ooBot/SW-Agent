@@ -141,9 +141,11 @@ internal sealed partial class AgentWriteAct
             VerifyDisk();
             if (after.VerifiedStructureBlocker() is { } blocker)
                 throw new AssemblyVerificationException(blocker);
+            AddedAssemblyEquation[] addedEquations = [];
             var equationBlocker = options.PreserveExisting && difference.EquationsChanged && failure is null
                 ? AssemblyEquationPreservation.FindBlocker(baseline, after,
-                    () => AssemblyEquationPreservation.ReadNewMateDimensions(model, after, difference.Created.Mates, cancel))
+                    () => AssemblyEquationPreservation.ReadNewMateDimensions(model, after, difference.Created.Mates, cancel),
+                    out addedEquations)
                 : null;
             if (equationBlocker is not null)
                 report(new("assemblyEquationPreservation", target.Path, equationBlocker));
@@ -159,7 +161,7 @@ internal sealed partial class AgentWriteAct
                 difference.Moved.Any(motion => !allowedMoves.Contains(motion.Before.Identity)) || equationBlocker is not null))
                 throw new IOException("The live assembly edit did not preserve the protected existing state; see the recorded differences.");
 
-            return JsonSerializer.SerializeToNode(new
+            var receipt = JsonSerializer.SerializeToNode(new
             {
                 summary = "Ran the live assembly edit and verified saved files.",
                 document = current,
@@ -176,6 +178,9 @@ internal sealed partial class AgentWriteAct
                 saveFlagSet = !live.State.Dirty && current.Dirty,
                 artifacts = artifact is null ? Array.Empty<AgentDocumentArtifact>() : [artifact],
             }, Wire)!.AsObject();
+            if (!options.ExpectNoNetChange && addedEquations.Length != 0)
+                receipt["addedEquations"] = JsonSerializer.SerializeToNode(addedEquations, Wire);
+            return receipt;
         }
         catch (Exception verification) when (failure is not null && !ReferenceEquals(failure, verification))
         {

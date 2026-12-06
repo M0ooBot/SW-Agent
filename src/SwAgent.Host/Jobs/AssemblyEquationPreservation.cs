@@ -2,11 +2,14 @@ using SolidWorks.Interop.sldworks;
 
 namespace SwAgent.Host.Jobs;
 
+internal sealed record AddedAssemblyEquation(string Text, bool Global);
+
 internal static class AssemblyEquationPreservation
 {
     internal static string? FindBlocker(AgentAssemblySnapshot before, AgentAssemblySnapshot after,
-        Func<IReadOnlySet<string>> newMateDimensions)
+        Func<IReadOnlySet<string>> newMateDimensions, out AddedAssemblyEquation[] verifiedAdditions)
     {
+        verifiedAdditions = [];
         if (before.EquationSettings is not { LinkToFile: false, DisabledCount: 0 } settings ||
             !string.IsNullOrEmpty(settings.FilePath))
             return "The baseline equation manager is missing, linked, has a file path, or has disabled rows.";
@@ -77,6 +80,7 @@ internal static class AssemblyEquationPreservation
                 }
             }
         }
+        verifiedAdditions = added.Select(item => new AddedAssemblyEquation(item.Row.Text, item.Row.Global)).ToArray();
         return null;
     }
 
