@@ -194,6 +194,10 @@ public static partial class SafetyRules
     public const string ProofCleanupUnproven = "proof.cleanup-unproven";
     /// <summary>Live-assembly-edit cleanup of more than one artifact.</summary>
     public const string ScopeCleanupSingleArtifact = "scope.cleanup-single-artifact";
+    /// <summary>A STEP export of more than one target in one change.</summary>
+    public const string ScopeExportBatch = "scope.export-batch";
+    /// <summary>Open documents whose indirect references an export could not inspect.</summary>
+    public const string ProofExportOwnership = "proof.export-ownership";
 
     // Approvals (SPEC/11 §4.3).
     /// <summary>A tray confirmation the gate shows (DESIGN §12.4).</summary>
@@ -306,22 +310,32 @@ public static partial class SafetyRules
         Rule(ScopeRevisionKnownLimit, SafetyRuleClass.Scope,
             "This SolidWorks release has a demonstrated limit for this route, so SW-Agent cannot provide the protection the route relies on."),
         Rule(ScopeLiveTargetHidden, SafetyRuleClass.Scope,
-            "The live target is loaded hidden by an open assembly, not open in its own window. Writing it could disturb the assembly that holds it.", issues: [43]),
+            "The live target is loaded hidden by an open assembly, not open in its own window. Writing it could disturb the assembly that holds it.",
+            relaxedPath: RelaxedLoadedExport, issues: [43]),
         Rule(ScopeLiveTargetReadOnly, SafetyRuleClass.Scope,
             "The live target is open read-only, so SolidWorks would refuse to save it."),
         Rule(ProofLiveTargetReferenced, SafetyRuleClass.Proof,
             "The part is referenced by an open assembly, so SW-Agent cannot prove an edit leaves the assembly unchanged; it could end up in rollback state.",
-            issues: [8, 12, 43]),
+            relaxedPath: RelaxedLoadedExport, issues: [8, 12, 43]),
         Rule(ScopeStepEquations, SafetyRuleClass.Scope,
             "The part has equations or design tables, which are outside the tested STEP export scope. The export may not match the rebuilt part.",
-            discoveredAt: RuleDiscovery.Act, issues: [43]),
+            relaxedPath: "SPEC/11 §6.3 item 2: the export runs from the part as it rebuilds, and the result names the equation count.", issues: [43]),
         Rule(ScopeStepExternalReferences, SafetyRuleClass.Scope,
             "The part has external references, so its exported geometry depends on other files and may not match what is open.",
-            discoveredAt: RuleDiscovery.Act, issues: [43]),
+            relaxedPath: "SPEC/11 §6.3 item 3: the export runs from the part as it opens, and the result names the referenced files.", issues: [43]),
         Rule(ScopeExportDirtyDependency, SafetyRuleClass.Scope,
-            "A file the export depends on has unsaved changes, which the export from the saved files would not include.", issues: [43]),
+            "A file the export depends on has unsaved changes, so the exported geometry may not match the saved files.",
+            relaxedPath: "SPEC/11 §6.3 item 3: the export runs from the saved part as it opens in this SolidWorks, which takes a dependency open here with its unsaved changes; the result names those dependencies.",
+            issues: [43]),
+        Rule(ScopeExportBatch, SafetyRuleClass.Scope,
+            "This export writes several STEP files in one change. A target that fails is reported on its own and does not undo the files already written.",
+            relaxedPath: "SPEC/11 §6.3 item 5: up to 32 targets in one change, new files only, with a result per target.", issues: [43]),
+        Rule(ProofExportOwnership, SafetyRuleClass.Proof,
+            "SW-Agent could not inspect every indirect reference of an open document, so it cannot prove that no open model holds a file the export reads or replaces.",
+            relaxedPath: "SPEC/11 §6.3: the export runs, the destination is still checked, and the result names the documents it could not inspect.", issues: [43]),
         Rule(BackupCheckpointExternalReferences, SafetyRuleClass.Backup,
-            "The part has external references, and the live checkpoint cannot capture them. A restore could lose the in-context state."),
+            "The part has external references, and the live checkpoint cannot capture them. A restore could lose the in-context state.",
+            relaxedPath: RelaxedLoadedExport),
         Rule(BackupCheckpointPreconditions, SafetyRuleClass.Backup,
             "The live checkpoint needs one configuration, a full rebuild and no rebuild errors. Without it, unsaved work could not be restored exactly."),
         Rule(BackupCheckpointUnverifiableGeometry, SafetyRuleClass.Backup,
@@ -330,9 +344,11 @@ public static partial class SafetyRules
         Rule(BackupAssemblyCheckpoint, SafetyRuleClass.Backup,
             "The assembly checkpoint cannot cover this assembly (several configurations, nested or lightweight occurrences), so it could not be restored exactly."),
         Rule(ProofWriteDiskObservation, SafetyRuleClass.Proof,
-            "Disk observation is unavailable for an open document or output (OS version, volume type or reparse point), so a stray write would go unseen."),
+            "Disk observation is unavailable for an open document or output (OS version, volume type or reparse point), so a stray write would go unseen.",
+            relaxedPath: "SPEC/11 §6.7 item 1: the unobservable files are compared by size, modified time and hash before and after instead."),
         Rule(ProofPathReparse, SafetyRuleClass.Proof,
-            "A model or output path goes through a reparse point (OneDrive or a junction), so SW-Agent cannot prove which file it writes."),
+            "A model or output path goes through a reparse point (OneDrive or a junction), so SW-Agent cannot prove which file it writes.",
+            relaxedPath: "SPEC/11 §6.7 item 2: the path is resolved to its final path and the file is identified by volume serial and file ID before and after."),
         Rule(ProofCleanupUnproven, SafetyRuleClass.Proof,
             "SW-Agent cannot prove the artifact still holds only its own work, so closing it without saving could discard the user's edits.",
             discoveredAt: RuleDiscovery.Act, issues: [20]),
@@ -351,6 +367,12 @@ public static partial class SafetyRules
             "The snippet runs with full SolidWorks access. Only best-effort copies of open documents are kept, and nothing is restored automatically.",
             relaxedPath: UnrestrictedSnippetPath, issues: [8, 12, 20]),
     ];
+
+    // The relaxed path of the three rules RequireStandaloneLive applies to a live export. It exists on the export route only; a
+    // live edit or save refuses them with MarkNoRelaxedPath until its own relaxed path exists (SPEC/11 §6.4, §6.5).
+    private const string RelaxedLoadedExport =
+        "SPEC/11 §6.3 item 4, on the STEP export route: the loaded model is exported by a SaveAs3 copy, without making it visible and " +
+        "without a checkpoint, and the STEP body count is checked.";
 
     private static readonly FrozenDictionary<string, SafetyRule> ById =
         Rows.ToFrozenDictionary(rule => rule.Id, StringComparer.Ordinal);
@@ -379,6 +401,43 @@ public static partial class SafetyRules
         Debug.Assert(ById.ContainsKey(ruleId), $"'{ruleId}' is not a registered safety rule.");
         exception.Data[DataKey] = ruleId;
         return exception;
+    }
+
+    /// <summary>The <see cref="Exception.Data"/> key that marks a refusal whose rule has no relaxed path at this site.</summary>
+    public const string NoRelaxedPathKey = "swagent.rule.no-relaxed-path";
+
+    /// <summary>The <see cref="Exception.Data"/> key of the waiver candidates a refusal carries (SPEC/11 §2.3 item 4).</summary>
+    public const string WaiversKey = "swagent.waivers";
+
+    /// <summary>
+    /// Marks a refusal whose rule has a relaxed path on other routes but none at this site: a live edit of a hidden part, say,
+    /// whose relaxed path exists only on the export route. The refusal then reports <c>overridable: false</c> with
+    /// <c>reason: "no-relaxed-path"</c>, so the agent knows a mode change would not help.
+    /// </summary>
+    /// <typeparam name="T">The exception type.</typeparam>
+    /// <param name="exception">A refusal that carries a rule.</param>
+    /// <returns>The same exception.</returns>
+    public static T MarkNoRelaxedPath<T>(T exception) where T : Exception
+    {
+        ArgumentNullException.ThrowIfNull(exception);
+        exception.Data[NoRelaxedPathKey] = true;
+        return exception;
+    }
+
+    /// <summary>Whether a refusal, or the nearest one it wraps that carries a rule, was marked by <see cref="MarkNoRelaxedPath"/>.</summary>
+    /// <param name="exception">The refusal.</param>
+    /// <returns>Whether its rule has no relaxed path at its site.</returns>
+    public static bool HasNoRelaxedPath(Exception? exception)
+    {
+        for (var depth = 0; exception is not null && depth < 16; depth++)
+        {
+            if (exception.Data[DataKey] is string)
+                return exception.Data[NoRelaxedPathKey] is true;
+            exception = exception is AggregateException { InnerExceptions.Count: 1 } aggregate
+                ? aggregate.InnerExceptions[0]
+                : exception.InnerException;
+        }
+        return false;
     }
 
     /// <summary>

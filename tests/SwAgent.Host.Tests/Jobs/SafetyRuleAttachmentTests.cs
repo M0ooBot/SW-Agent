@@ -48,8 +48,13 @@ public sealed class SafetyRuleAttachmentTests
                 Assert.Equal(SafetyRules.ProofPathReparse, SafetyRules.RuleOf(reparse));
                 var root = Assert.Throws<IOException>(() => WritePreflight.Inventory(link, new HashSet<FileObjectIdentity>(), token));
                 Assert.Equal(SafetyRules.ProofPathReparse, SafetyRules.RuleOf(root));
+                // A junction is a reparse point, not the identity floor (SPEC/11 §3). An output tree and a declared path resolved
+                // outside the live save route have no relaxed path, and say so.
                 var declared = Assert.Throws<IOException>(() => WritePreflight.ResolveDeclaredPath(link, "Output folder"));
-                Assert.Equal(SafetyRules.FloorPathIdentity, SafetyRules.RuleOf(declared));
+                Assert.Equal(SafetyRules.ProofPathReparse, SafetyRules.RuleOf(declared));
+                Assert.True(SafetyRules.HasNoRelaxedPath(declared));
+                Assert.True(SafetyRules.HasNoRelaxedPath(reparse));
+                Assert.True(SafetyRules.HasNoRelaxedPath(root));
             }
             finally
             {
@@ -113,7 +118,7 @@ public sealed class SafetyRuleAttachmentTests
         Assert.False(new HiddenOpenBusyException().LoadedInvisibly);
     }
 
-    private static void Junction(string link, string target)
+    internal static void Junction(string link, string target)
     {
         var start = new ProcessStartInfo("cmd.exe") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true };
         foreach (var argument in new[] { "/c", "mklink", "/J", link, target })

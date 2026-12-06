@@ -23,14 +23,18 @@ internal sealed class WriteOwnership
 
     internal sealed record Peer(int Pid, DateTimeOffset? Started, bool Registered, bool MayBind, string? Problem);
 
-    private WriteOwnership(Inventory[] inventories, string[] problems)
+    private WriteOwnership(Inventory[] inventories, string[] problems, int[] problemPids)
     {
         Instances = inventories;
         Problems = problems;
+        ProblemPids = problemPids;
     }
 
     internal Inventory[] Instances { get; }
     internal string[] Problems { get; }
+
+    /// <summary>The process of each of <see cref="Problems"/>: another SolidWorks process whose documents could not be inspected.</summary>
+    internal int[] ProblemPids { get; }
 
     internal static WriteOwnership Capture(AttachedInstance attached, CancellationToken cancel, bool includeAttached = true,
         bool observeUntitledParts = false)
@@ -44,6 +48,7 @@ internal sealed class WriteOwnership
 
         var inventories = new List<Inventory>();
         var problems = new List<string>();
+        var problemPids = new List<int>();
         foreach (var peer in before)
         {
             cancel.ThrowIfCancellationRequested();
@@ -62,12 +67,14 @@ internal sealed class WriteOwnership
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException or Win32Exception)
                 {
                     problems.Add($"SolidWorks PID {peer.Pid}: private study ownership could not be inspected ({error.Message}).");
+                    problemPids.Add(peer.Pid);
                 }
                 continue;
             }
             if (!peer.MayBind || peer.Started is not { } started)
             {
                 problems.Add($"SolidWorks PID {peer.Pid}: {peer.Problem}. Document ownership could not be inspected.");
+                problemPids.Add(peer.Pid);
                 continue;
             }
             object? bound = null;
@@ -87,6 +94,7 @@ internal sealed class WriteOwnership
                 ArgumentException or InvalidOperationException or IOException or UnauthorizedAccessException or Win32Exception)
             {
                 problems.Add($"SolidWorks PID {peer.Pid}, started {started:O}: document ownership could not be inspected ({error.Message}).");
+                problemPids.Add(peer.Pid);
             }
             finally
             {
@@ -97,7 +105,7 @@ internal sealed class WriteOwnership
         if (!ReferenceEquals(selection, attached.Selection?.Current ?? InstanceSelection.None) ||
             !Roster(selection, scope?.Instance).SequenceEqual(before) || !SameScope(scope, ReadScope(scopePath)))
             throw new IOException("The SolidWorks process generations or ROT registrations changed during ownership inspection.");
-        return new([.. inventories], [.. problems]);
+        return new([.. inventories], [.. problems], [.. problemPids]);
     }
 
     internal bool Matches(WriteOwnership other) => Problems.SequenceEqual(other.Problems) &&

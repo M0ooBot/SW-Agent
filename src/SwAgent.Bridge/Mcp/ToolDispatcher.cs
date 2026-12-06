@@ -111,7 +111,7 @@ internal sealed class ToolDispatcher(DispatcherServices services)
     private const int DefaultQueryTimeoutSeconds = 30;
 
     // The sw_run_snippet arguments that make a call a negotiated (agent-v1) write.
-    private static readonly string[] NegotiationArguments = ["writeContract", "recoveryPolicy", "requestKey", "expectedState", "batch"];
+    private static readonly string[] NegotiationArguments = ["writeContract", "recoveryPolicy", "requestKey", "expectedState", "batch", "priorChangeId"];
 
     /// <summary>Answers one tool call.</summary>
     /// <param name="session">The calling session.</param>

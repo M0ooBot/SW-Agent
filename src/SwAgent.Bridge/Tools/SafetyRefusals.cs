@@ -22,8 +22,11 @@ internal static class SafetyRefusals
     /// <param name="ruleId">The classified rule, or null.</param>
     /// <param name="nextStep">What the agent can do instead, when the site knows it.</param>
     /// <param name="replace">Whether this rule replaces one the result already names.</param>
+    /// <param name="noRelaxedPath">Whether the rule has no relaxed path at the site that refused (SPEC/11 §2.2 item 4), though it
+    /// has one elsewhere: <see cref="Annotate"/> then reports it as not overridable.</param>
     /// <returns>The result.</returns>
-    internal static ToolResult WithRule(ToolResult result, string? ruleId, string? nextStep = null, bool replace = false)
+    internal static ToolResult WithRule(ToolResult result, string? ruleId, string? nextStep = null, bool replace = false,
+        bool noRelaxedPath = false)
     {
         ArgumentNullException.ThrowIfNull(result);
         if (ruleId is null || result.Ok || result.ToJson()["error"] is not JsonObject error ||
@@ -35,8 +38,34 @@ internal static class SafetyRefusals
             target["ruleId"] = ruleId;
             if (nextStep is not null)
                 target["nextStep"] = nextStep;
+            if (noRelaxedPath)
+                target[NoRelaxedPathField] = true;
+            else
+                target.Remove(NoRelaxedPathField);
         });
     }
+
+    /// <summary>The field of a failure that lists the waiver candidates or act waivers the worker reported (SPEC/11 §2.3).</summary>
+    internal const string WaiversField = "waivers";
+
+    // The marker WithRule leaves for Annotate; Annotate replaces it with overridable false and reason no-relaxed-path.
+    private const string NoRelaxedPathField = "noRelaxedPath";
+
+    /// <summary>Waivers as the result shows them: rule, class, summary, targets and the specific message.</summary>
+    /// <param name="waivers">The waivers.</param>
+    /// <returns>The array.</returns>
+    internal static JsonArray ToJson(IEnumerable<SafetyWaiver> waivers) => new([.. waivers.Select(waiver =>
+    {
+        var rule = SafetyRules.Find(waiver.RuleId);
+        return (JsonNode?)new JsonObject
+        {
+            ["ruleId"] = waiver.RuleId,
+            ["ruleClass"] = rule?.Class.ToWire() ?? SafetyRules.Unclassified,
+            ["summary"] = rule?.Summary,
+            ["targets"] = new JsonArray([.. waiver.Targets.Select(target => (JsonNode?)JsonValue.Create(target))]),
+            ["message"] = waiver.Message,
+        };
+    })]);
 
     /// <summary>
     /// Adds <c>error.ruleId</c>, <c>ruleClass</c>, <c>overridable</c>, <c>reason</c> (when not overridable) and <c>nextStep</c> (where one
@@ -69,11 +98,15 @@ internal static class SafetyRefusals
             // A decline at the confirmation is the user's decision, not missing proof: no mode overrides it, and the agent must not
             // steer the user to another mode to get past it.
             var declined = IsDecline(result.Error, target);
-            var overridable = !elsewhere && !declined && SafetyPolicy.Overridable(rule);
+            // A write rule whose relaxed path exists on another route only (the loaded-model export for a hidden part, say): the
+            // refusing site marked it, so a mode change would not help here.
+            var siteHasNoRelaxedPath = target[NoRelaxedPathField] is JsonValue marker && marker.TryGetValue<bool>(out var marked) && marked;
+            target.Remove(NoRelaxedPathField);
+            var overridable = !elsewhere && !declined && !siteHasNoRelaxedPath && SafetyPolicy.Overridable(rule);
             target["overridable"] = overridable;
             if (!overridable)
                 target["reason"] = declined ? SafetyRefusalReasons.Declined
-                    : elsewhere ? SafetyRefusalReasons.NoRelaxedPath : SafetyPolicy.Reason(rule);
+                    : elsewhere || siteHasNoRelaxedPath ? SafetyRefusalReasons.NoRelaxedPath : SafetyPolicy.Reason(rule);
             if (elsewhere)
                 target["relaxedVia"] = ObservedReadRequest;
             if (declined)
@@ -86,7 +119,7 @@ internal static class SafetyRefusals
                 // site already recorded; a relaxable rule could proceed wherever Ask would not refuse it.
                 var already = diagnostic["approvalCouldProceed"] is JsonValue flag && flag.TryGetValue<bool>(out var could) && could;
                 var confirmation = rule?.Class is SafetyRuleClass.Approval or SafetyRuleClass.FloorAsk;
-                diagnostic["approvalCouldProceed"] = already || !confirmation && !elsewhere && SafetyPolicy.ProceedsInAsk(rule);
+                diagnostic["approvalCouldProceed"] = already || !confirmation && !elsewhere && !siteHasNoRelaxedPath && SafetyPolicy.ProceedsInAsk(rule);
             }
         });
     }

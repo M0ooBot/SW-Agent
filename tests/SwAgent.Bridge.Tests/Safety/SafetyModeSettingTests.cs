@@ -246,8 +246,11 @@ public sealed class SafetyModeSettingTests : IDisposable
         Assert.Null(SafetyModeText.Parse(name.ToUpperInvariant()));
     }
 
-    private static readonly string[] AutoRelaxes = ["approval", "mode"];
-    private static readonly string[] AutoPaths = ["observed-read"];
+    // Stages S2, S3 and S4a: proof, scope and backup (waivable write rules), approval (the confirmation skip) and mode (the
+    // unrestricted snippet), in class order.
+    private static readonly string[] AutoRelaxes = ["proof", "scope", "backup", "approval", "mode"];
+    private static readonly string[] AutoPaths =
+        ["observed-read", "step-export-scope", "loaded-part-export", "step-export-batch", "disk-observation-by-hash", "reparse-file-identity"];
 
     [Fact]
     public void Status_reports_the_mode_and_what_this_build_relaxes_in_it()
@@ -258,8 +261,9 @@ public sealed class SafetyModeSettingTests : IDisposable
             var auto = mode == SafetyMode.Auto;
             Assert.Equal(SafetyModeText.ToWire(mode), status["mode"]!.GetValue<string>());
             Assert.Equal(Now.ToString("O", System.Globalization.CultureInfo.InvariantCulture), status["since"]!.GetValue<string>());
-            // Stages S2 and S3: Auto skips confirmations, runs unrestricted snippets and runs the observed read for the read path
-            // (reported as a relaxed path, not a relaxed class); Ask relaxes nothing until its review window (S5).
+            // Stages S2, S3 and S4a: Auto skips confirmations, runs unrestricted snippets, waives proof, scope and backup write rules
+            // with a relaxed path, and runs the observed read for the read path (reported as a relaxed path, not a relaxed class);
+            // Ask relaxes nothing until its review window (S5).
             Assert.Equal(auto ? AutoRelaxes : [], status["relaxes"]!.AsArray().Select(item => item!.GetValue<string>()));
             Assert.Equal(auto ? AutoPaths : [], status["relaxedPaths"]!.AsArray().Select(name => name!.GetValue<string>()));
             Assert.Equal(auto ? "available" : "unavailable", status["unrestrictedSnippets"]!.GetValue<string>());

@@ -1003,6 +1003,10 @@ internal sealed partial class JobRunner(JobRunnerServices services)
             if (reportBackupDirectory && Directory.Exists(backup))
                 findings.Add(new JobFinding("backupRetained", backup, "The work and manifest are retained for this change."));
             services.Log.Event("write.failed", $"{identity.ChangeId}: {VerifiedReadFindings.Diagnosis(error)}");
+#if DEBUG
+            // Development builds keep where the failure came from; the message alone often names a Win32 status only.
+            services.Log.Event("write.failed.at", error.ToString());
+#endif
             if (error is StaleMeasurementException stale)
                 findings.Add(stale.Finding("(write target)"));
             var diagnosis = ClassifyControlledWriteFailure(error, cancel.IsCancellationRequested, lost,
@@ -1012,10 +1016,21 @@ internal sealed partial class JobRunner(JobRunnerServices services)
     }
 
     internal static JobError ClassifyControlledWriteFailure(Exception error, bool cancelled, bool lost,
+        ChangeBoundary? entered, string? tool, bool classifySaveSetFailure)
+    {
+        var diagnosis = ClassifyFailure(error, cancelled, lost, entered, tool, classifySaveSetFailure);
+        // SPEC/11 §2.3 item 4: the act waivers recorded before the failure (AgentWriteAct.Run) go with it on every classification.
+        return diagnosis.Waivers is null && error.Data[SafetyRules.WaiversKey] is SafetyWaiver[] { Length: > 0 } waivers
+            ? diagnosis with { Waivers = waivers } : diagnosis;
+    }
+
+    private static JobError ClassifyFailure(Exception error, bool cancelled, bool lost,
         ChangeBoundary? entered, string? tool, bool classifySaveSetFailure) =>
         error switch
         {
             CleanupStageInterrupted interrupted when !lost => interrupted.Error,
+            // SPEC/11 §2.3 item 4: stopped before the first write, so the change was not confirmed rather than failed.
+            WaiverFoundAtActException stop when !lost && !cancelled && entered is null => JobError.From(ErrorCode.NotConfirmed, stop),
             ExtensionExecutionException extension when !lost && !cancelled =>
                 new JobError(ErrorCode.ExtensionFailed, extension.Message, extension.Result),
             WritePreflight.BusyException when !lost && !cancelled =>

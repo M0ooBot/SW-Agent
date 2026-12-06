@@ -19,8 +19,13 @@ internal static class AgentWritePreflight
 
     internal static AgentWritePlan Inspect(AgentWriteRequest request, AttachedInstance instance, DataRoot data,
         CancellationToken cancel, string? saveSetChangeId = null, AgentFirstSaveSetScope? recheckSet = null,
-        Action<AgentFirstSaveSetTarget?>? observingSetMember = null, StageTiming? saveSetTiming = null, OwnedStageGuard? saveSetStages = null)
+        Action<AgentFirstSaveSetTarget?>? observingSetMember = null, StageTiming? saveSetTiming = null, OwnedStageGuard? saveSetStages = null,
+        IStepScopeProbe? stepScope = null)
     {
+        // SPEC/11 §2.3 item 1: where a check can continue past a relaxable rule that the request's waivable set allows, it records
+        // a waiver here instead of throwing. The plan carries them, in its hash.
+        var waivers = WaiverCollector.For(request);
+        var stepExport = IsStepExport(request);
         var app = (ISldWorks)instance.App;
         if (request.Instance != new InstanceRef(instance.Pid, instance.Started))
             throw new IOException("The SolidWorks instance changed. Discover the new attachment first.");
@@ -73,6 +78,8 @@ internal static class AgentWritePreflight
 
         if (request.Targets is not [var target, ..])
             throw Block(request.Effect, "Supply exactly one independent part target for this route.");
+        if (StepExportBatch.IsRequested(request.Effect, request.Params))
+            return InspectExportBatch(request, instance, data, revision, waivers, stepScope, cancel);
         using var ui = new UiDocumentScope();
         var live = !Path.IsPathFullyQualified(target) || ui.Inventory(app).Any(document =>
             document.Path.Length != 0 && PathIdentity.Comparer.Equals(document.Path, target));
@@ -83,18 +90,29 @@ internal static class AgentWritePreflight
             throw Block(request.Effect, "Supply exactly one independent part target for this route.");
         if (request.ExpectedState is not null)
             evidence["observation"] = AgentDocuments.RequireMeasurement(app, resolved, request).ToJson();
+        // SPEC/11 §6.3 item 4: a STEP export whose live target is hidden, referenced by an open assembly or has external
+        // references exports from the loaded model, without a checkpoint, once those rules are waived.
+        var loadedExport = false;
+        ReparseIdentity? reparse = null;
         if (resolved is not null)
         {
-            RequireStandaloneLive(resolved.Model, resolved.State.Path, instance, cancel);
-            AgentDocuments.RequireCheckpointPart(resolved.Model, resolved.State);
+            (loadedExport, reparse) = RequireStandaloneLive(resolved.Model, resolved.State.Path, instance, stepExport ? waivers : null,
+                request.Effect == "modifies-models" ? waivers : null, cancel);
+            if (!loadedExport)
+                RequireCheckpointPart(resolved, stepExport ? waivers : null, ref loadedExport);
             if (resolved.State.Path.Length != 0 && WritePreflight.Contains(WritePreflight.Resolve(data.Root), resolved.State.Path))
                 throw Block(request.Effect, "The target is inside SW-Agent's private data. Save a separate user-owned copy first.",
                     SafetyRules.FloorPrivateDataRoot);
         }
+        if (reparse is not null)
+            evidence["reparse"] = JsonSerializer.SerializeToNode(reparse, Wire);
         var documentNode = resolved is null ? null : (JsonObject?)JsonSerializer.SerializeToNode(resolved.State, Wire);
         if (resolved is not null && request.ActiveConfiguration is { } expected && resolved.State.Configuration != expected)
             throw Block(request.Effect, "The declared configuration is not currently active. Activate it and submit fresh preflight.",
                 SafetyRules.ContractActiveConfiguration);
+
+        ProbeDiskObservation(app, ui, waivers,
+            request.Effect == "modifies-models" && resolved is not null ? ui.Identify(resolved.Model).Identity : null);
 
         switch (request.Effect)
         {
@@ -108,7 +126,7 @@ internal static class AgentWritePreflight
                 if (discardsUnsaved)
                     evidence["discardUnsaved"] = true;
                 return new(request, AgentWritePlan.LiveEdit, revision, discardsUnsaved, "manual-checked-copy",
-                    resolved.State.Path, null, documentNode, evidence);
+                    resolved.State.Path, null, documentNode, evidence, waivers.ToPlan());
             case "modifies-models":
                 if (request.OutputFolder is not null)
                     throw Block(request.Effect, "The native model edit saves to its original path. Omit outputFolder.");
@@ -120,18 +138,20 @@ internal static class AgentWritePreflight
                     var path = resolved.State.Path;
                     if (path.Length == 0 || ui.Active(app) != ui.Identify(resolved.Model))
                         throw Block(route, "Activate an explicitly targeted saved independent part before saving it.");
-                    AddDiskEvidence(path);
+                    // Through a reparse point, the worker reads, pins and observes the file at its final path (SPEC/11 §6.7 item 2).
+                    var diskPath = reparse?.Final ?? path;
+                    AddDiskEvidence(diskPath);
                     var state = evidence["disk"]!.Deserialize<WriteFileState>(Wire)!;
                     if (resolved.State.Dirty && request.Params["discardUnsaved"]?.GetValue<bool>() == true)
                         evidence["discardUnsaved"] = true;
-                    var parent = Path.GetDirectoryName(path)!;
+                    var parent = Path.GetDirectoryName(diskPath)!;
                     var directory = FileObjectIdentity.ReadDirectory(parent);
                     using var directoryPin = OutputDirectory.Pin(parent, directory);
-                    if (directoryPin.Find(Path.GetFileName(path)) != ClosedStepAct.Identity(state.Identity))
+                    if (directoryPin.Find(Path.GetFileName(diskPath)) != ClosedStepAct.Identity(state.Identity))
                         throw Block(route, "The saved path does not identify the exact approved ordinary file.");
                     WritePreflight.RequireBackupCapability(data, directory, checked(state.Length * 3));
                     evidence["outputIdentity"] = JsonSerializer.SerializeToNode(StepOutputInventory.Wire(directory), Wire);
-                    return new(request, route, revision, true, "manual-checked-copy", path, path, documentNode, evidence);
+                    return new(request, route, revision, true, "manual-checked-copy", path, path, documentNode, evidence, waivers.ToPlan());
                 }
                 RequireRevision(AgentWritePlan.ClosedEdit);
                 var native = new WritePreflightRequest(request.Instance, [target], Path.GetDirectoryName(target)!,
@@ -193,15 +213,15 @@ internal static class AgentWritePreflight
                 if (request.Params["stepProtocol"] is { } protocol && protocol.GetValue<int>() is not (203 or 214))
                     throw Block(AgentWritePlan.Export, "STEP export supports explicit AP203 or AP214.");
                 RequireRevision(AgentWritePlan.Export);
-                var source = resolved?.State.Path ?? target;
-                var export = new WritePreflightRequest(request.Instance, [source], output, leaf, ClosedTargetsOnly: resolved is null);
-                var files = ReadInputs(resolved is null ? WritePreflight.Inspect(export, instance, data.Root, true, cancel,
-                    observeUntitledParts: true) :
-                    WritePreflight.InspectAgentLiveExport(export, instance, data.Root, source, cancel));
-                if (resolved is null)
-                    RequireSavedConfiguration(files.Source, AgentWritePlan.Export);
+                var inspected = InspectStepSource(app, instance, data, request, resolved, target, output, leaf, loadedExport, waivers,
+                    stepScope, cancel);
+                var files = ReadInputs(inspected.Report);
+                if (inspected.Loaded is { } loadedEvidence)
+                    evidence["loadedExport"] = loadedEvidence;
+                if (waivers.Has(SafetyRules.ProofExportOwnership))
+                    evidence[OwnershipGapsEvidence] = inspected.Report["ownershipGaps"]?.DeepClone();
                 return new(request, AgentWritePlan.Export, revision, true, "backup-restore",
-                    files.Source, Path.Combine(files.OutputFolder, files.FileName), documentNode, evidence);
+                    files.Source, Path.Combine(files.OutputFolder, files.FileName), documentNode, evidence, waivers.ToPlan());
         }
 
         void RequireRevision(string route)
@@ -247,6 +267,181 @@ internal static class AgentWritePreflight
         }
     }
 
+    /// <summary>The plan evidence of a STEP export batch (SPEC/11 §6.3 item 5).</summary>
+    internal const string BatchEvidence = "batch";
+
+    /// <summary>
+    /// The ownership gaps a waived proof.export-ownership covers (SPEC/11 §6.3): what the preflight could not inspect. The publish
+    /// check refuses anything beyond them.
+    /// </summary>
+    internal const string OwnershipGapsEvidence = "ownershipGaps";
+
+    /// <summary>The waived ownership gaps of a plan's evidence, or null when proof.export-ownership is not waived.</summary>
+    /// <param name="plan">The plan.</param>
+    /// <param name="evidence">The evidence that holds them: the plan's, or a batch's.</param>
+    /// <returns>The gaps.</returns>
+    internal static string[]? WaivedOwnershipGaps(AgentWritePlan plan, JsonObject evidence) =>
+        !plan.Waives(SafetyRules.ProofExportOwnership) ? null
+            : evidence[OwnershipGapsEvidence] is JsonArray gaps ? [.. gaps.Select(gap => gap!.GetValue<string>())] : [];
+
+    /// <summary>
+    /// The recovery of a STEP export batch: none automatic. It writes new files only; SW-Agent has no undo that deletes them yet, so
+    /// the result lists each published file with its SHA-256 for the user to remove by hand (SPEC/11 §6.5 <c>delete-outputs</c> is
+    /// not built).
+    /// </summary>
+    internal const string BatchRecovery = "none";
+
+    // SPEC/11 §6.3 item 5: up to 32 targets in one change, with scope.export-batch waived. Each target is inspected as a single
+    // export is (file scope, STEP scope, its own waivers); a live target always exports from its loaded model, since one
+    // checkpoint per target is not what a batch needs. The destinations must be vacant, so the batch replaces nothing; it has no
+    // verified restore and no automatic recovery: the result lists the new files for manual removal.
+    private static AgentWritePlan InspectExportBatch(AgentWriteRequest request, AttachedInstance instance, DataRoot data, string revision,
+        WaiverCollector waivers, IStepScopeProbe? stepScope, CancellationToken cancel)
+    {
+        const string route = AgentWritePlan.Export;
+        string[] leaves;
+        try { leaves = StepExportBatch.FileNames(request); }
+        catch (ArgumentException error) { throw Block(route, error.Message); }
+        if (StepRevisionQualification.Refusal(revision, route) is { } refusal)
+            throw Block(route, refusal, StepRevisionQualification.RefusalRule(revision, route));
+        if (request.RecoveryPolicy != "agent-managed")
+            throw Block(route, "A STEP export batch has no verified automatic reversal: it writes new files, which are removed by hand if unwanted. Submit it with recoveryPolicy agent-managed.",
+                SafetyRules.ContractVerifiedOnly);
+        if (request.ExpectedState is not null || request.ActiveConfiguration is not null)
+            throw Block(route, "A STEP export batch takes no expectedState or activeConfiguration; each part exports its active configuration.");
+        if (request.Params["stepProtocol"] is { } protocol && protocol.GetValue<int>() is not (203 or 214))
+            throw Block(route, "STEP export supports explicit AP203 or AP214.");
+        if (!waivers.TryWaive(SafetyRules.ScopeExportBatch, request.Targets,
+                $"This change exports {request.Targets.Length} parts to new STEP files. A target that fails is reported on its own and does not undo the others."))
+            throw Block(route, "Supply exactly one independent part target for this route.", SafetyRules.ScopeExportBatch);
+        var output = request.OutputFolder ?? throw Block(request.Effect, "Supply an existing outputFolder.");
+        var app = (ISldWorks)instance.App;
+        using var ui = new UiDocumentScope();
+        var items = new JsonArray();
+        WriteOutputEntry[]? tree = null;
+        WriteFileIdentity? outputIdentity = null;
+        string? outputFolder = null;
+        var sources = new HashSet<string>(PathIdentity.Comparer);
+        var gaps = new List<string>();
+        for (var index = 0; index < request.Targets.Length; index++)
+        {
+            cancel.ThrowIfCancellationRequested();
+            var target = request.Targets[index];
+            var leaf = leaves[index];
+            var live = !Path.IsPathFullyQualified(target) || ui.Inventory(app).Any(document =>
+                document.Path.Length != 0 && PathIdentity.Comparer.Equals(document.Path, target));
+            using var resolved = live ? AgentDocuments.Resolve(app, target) : null;
+            if (resolved is not null)
+            {
+                _ = RequireStandaloneLive(resolved.Model, resolved.State.Path, instance, waivers, null, cancel);
+                if (string.IsNullOrEmpty(resolved.State.Path))
+                    throw Block(route, $"Target '{target}' is untitled. The supported export is a STEP leaf from a saved native part.");
+                if (WritePreflight.Contains(WritePreflight.Resolve(data.Root), resolved.State.Path))
+                    throw Block(route, $"Target '{target}' is inside SW-Agent's private data.", SafetyRules.FloorPrivateDataRoot);
+            }
+            else if (!ClosedStepPlan.IsPartLeaf(Path.GetFileName(target)))
+                throw Block(route, $"Target '{target}' is not a saved native part.");
+            var (report, loaded) = InspectStepSource(app, instance, data, request, resolved, target, output, leaf, resolved is not null,
+                waivers, stepScope, cancel);
+            var files = ClosedStepInputs.Read(report["closedStepInputs"]!)!;
+            gaps.AddRange(report["ownershipGaps"]?.AsArray().Select(gap => gap!.GetValue<string>()) ?? []);
+            if (!sources.Add(files.Source))
+                throw Block(route, $"Target '{target}' is the same part as an earlier target.", SafetyRules.FloorPathIdentity);
+            if (files.ExistingOutput is not null)
+                throw Block(route, $"The destination '{Path.Combine(files.OutputFolder, leaf)}' is occupied. A STEP export batch writes new files only; choose a vacant file name.",
+                    SafetyRules.FloorOverwriteUndeclared);
+            // Every target shares one output folder and the tree observed for it.
+            outputFolder ??= files.OutputFolder;
+            outputIdentity ??= files.OutputIdentity;
+            tree ??= [.. files.OutputTree ?? []];
+            if (!PathIdentity.Comparer.Equals(outputFolder, files.OutputFolder) || outputIdentity != files.OutputIdentity ||
+                !tree.SequenceEqual(files.OutputTree ?? []))
+                throw Block(route, "The output folder changed while the batch was inspected.", SafetyRules.FloorPathIdentity);
+            var item = new JsonObject
+            {
+                ["target"] = target,
+                ["fileName"] = leaf,
+                ["files"] = (files with { OutputTree = null }).ToJson(),
+            };
+            if (resolved is not null)
+            {
+                item["document"] = JsonSerializer.SerializeToNode(resolved.State, Wire);
+                item["loadedExport"] = loaded;
+            }
+            items.Add(item);
+        }
+        ProbeDiskObservation(app, ui, waivers, liveSaveTarget: null);
+        var evidence = new JsonObject
+        {
+            [BatchEvidence] = new JsonObject
+            {
+                ["outputFolder"] = outputFolder,
+                ["outputIdentity"] = JsonSerializer.SerializeToNode(outputIdentity, Wire),
+                ["outputTree"] = JsonSerializer.SerializeToNode(tree, Wire),
+                ["targets"] = items,
+            },
+        };
+        if (waivers.Has(SafetyRules.ProofExportOwnership))
+            evidence[BatchEvidence]![OwnershipGapsEvidence] = new JsonArray([.. gaps.Distinct(PathIdentity.Comparer).Select(gap => (JsonNode?)JsonValue.Create(gap))]);
+        return new(request, route, revision, true, BatchRecovery, null, null, null, evidence, waivers.ToPlan());
+    }
+
+    // The file scope and STEP scope of one export source (SPEC/11 §6.3): the saved file's fingerprint and output tree, the
+    // equation and external-reference checks, read-only and in every mode, and for a loaded-model export the part's identity and
+    // solid body count. A live target is read in place; a closed one through the probe.
+    private static (JsonObject Report, JsonObject? Loaded) InspectStepSource(ISldWorks app, AttachedInstance instance, DataRoot data,
+        AgentWriteRequest request, AgentDocument? resolved, string target, string output, string leaf, bool loadedExport,
+        WaiverCollector waivers, IStepScopeProbe? stepScope, CancellationToken cancel)
+    {
+        var source = resolved?.State.Path ?? target;
+        var export = new WritePreflightRequest(request.Instance, [source], output, leaf, ClosedTargetsOnly: resolved is null);
+        var report = resolved is null
+            ? WritePreflight.Inspect(export, instance, data.Root, true, cancel, observeUntitledParts: true, waivers: waivers)
+            : loadedExport
+                ? WritePreflight.InspectAgentLoadedExport(export, instance, data.Root, source, waivers, cancel)
+                : WritePreflight.InspectAgentLiveExport(export, instance, data.Root, source, cancel, waivers);
+        var files = ClosedStepInputs.Read(report["closedStepInputs"] ?? throw Block(request.Effect, "File protection evidence is missing."))
+            ?? throw Block(request.Effect, "File protection evidence is incomplete.");
+        if (resolved is null && request.ActiveConfiguration is { } expected && app.GetActiveConfigurationName(files.Source) != expected)
+            throw Block(AgentWritePlan.Export, $"The saved part does not have '{expected}' active. Save it with that configuration active and submit fresh preflight.");
+        var scope = resolved is not null ? StepExportScope.Read(resolved.Model)
+            : (stepScope ?? throw Block(AgentWritePlan.Export, "The STEP scope probe is unavailable.")).Read(files.Source, files.SourceState, cancel);
+        scope.RequireEquationScope(files.Source, waivers);
+        if (!loadedExport)
+            return (report, null);
+        if (scope.ExternalReferences != 0)
+        {
+            var referenced = ComObjects.AsStrings(app.GetDocumentDependencies2(files.Source, false, true, false))
+                .Where((_, index) => index % 2 != 0).ToArray();
+            var names = referenced.Length == 0 ? $"{scope.ExternalReferences} external references"
+                : string.Join(", ", referenced.Select(file => $"'{file}'"));
+            if (!waivers.TryWaive(SafetyRules.ScopeStepExternalReferences, [files.Source, .. referenced],
+                    $"'{files.Source}' references {names}. The STEP file holds the in-context geometry as it is loaded now."))
+                throw Block(AgentWritePlan.Export, $"Target '{files.Source}' has external dependencies: {names}.",
+                    SafetyRules.ScopeStepExternalReferences);
+        }
+        return (report, new JsonObject
+        {
+            ["documentRef"] = resolved!.State.DocumentRef,
+            ["solidBodies"] = StepBodyCount.Solids(resolved.Model),
+            ["dirty"] = resolved.State.Dirty,
+        });
+    }
+
+    // SPEC/11 §6.7 item 1: with the disk observation rule waivable, find the open documents an oplock cannot observe now, so the
+    // waiver is in the plan; the act fingerprints them instead. In Guarded the act refuses them, as it always has. The act checks
+    // the same set (AgentWriteAct.ProtectedPaths) and needs an act waiver only for a document this probe did not see.
+    private static void ProbeDiskObservation(ISldWorks app, UiDocumentScope ui, WaiverCollector waivers, Guid? liveSaveTarget)
+    {
+        if (!waivers.Allows(SafetyRules.ProofWriteDiskObservation))
+            return;
+        var unobservable = ProtectedFileObservation.Unobservable(AgentWriteAct.ProtectedPaths(ui.Inventory(app), liveSaveTarget));
+        if (unobservable.Count != 0)
+            waivers.TryWaive(SafetyRules.ProofWriteDiskObservation, unobservable.Select(item => item.Path),
+                "These open documents cannot be observed by an oplock, so they are compared by size, modified time and hash instead: " +
+                string.Join("; ", unobservable.Select(item => $"'{item.Path}' ({item.Reason})")));
+    }
+
     internal static IOException Block(string route, string reason) => new($"{route}: {reason}");
 
     /// <summary>A refusal of <paramref name="route"/> that carries its classified safety rule (SPEC/11 §2.2).</summary>
@@ -261,30 +456,99 @@ internal static class AgentWritePreflight
         return WritePreflight.ResolveDeclaredPath(template, "Default part template");
     }
 
-    private static void RequireStandaloneLive(ModelDoc2 model, string path, AttachedInstance instance, CancellationToken cancel)
+    /// <summary>Whether the request is a STEP export: writes-new-files to a STEP leaf.</summary>
+    internal static bool IsStepExport(AgentWriteRequest request) =>
+        request is { Effect: "writes-new-files", NewDocument: null } &&
+        request.Params["fileName"] is JsonValue leaf && leaf.TryGetValue<string>(out var name) && ClosedStepPlan.IsStepLeaf(name);
+
+    // The live target must be one visible, writable, independently owned part with no external references. On the STEP export
+    // route (export not null), SPEC/11 §6.3 item 4 makes three of these waivable: a hidden target, a target an open assembly
+    // references and (because the export then takes no checkpoint) external references. It returns whether the export goes
+    // down that relaxed path, from the loaded model. Elsewhere those refusals carry no relaxed path. reparseWaivers: the live
+    // save's waivers, whose route resolves a model path through a reparse point (SPEC/11 §6.7 item 2).
+    private static (bool Loaded, ReparseIdentity? Reparse) RequireStandaloneLive(ModelDoc2 model, string path, AttachedInstance instance,
+        WaiverCollector? export, WaiverCollector? reparseWaivers, CancellationToken cancel)
     {
-        if (model is not PartDoc || !model.Visible || model.IsOpenedReadOnly())
-            throw Block("live-part", "The live target must be one visible, writable part.",
-                model is not PartDoc ? null : !model.Visible ? SafetyRules.ScopeLiveTargetHidden : SafetyRules.ScopeLiveTargetReadOnly);
+        ReparseIdentity? reparse = null;
+        var name = string.IsNullOrEmpty(path) ? model.GetTitle() : path;
+        var loaded = false;
+        const string notStandalone = "The live target must be one visible, writable part.";
+        if (model is not PartDoc)
+            throw Block("live-part", notStandalone);
+        if (!model.Visible)
+        {
+            if (export?.TryWaive(SafetyRules.ScopeLiveTargetHidden, [name],
+                    $"'{name}' is loaded hidden by an open assembly. It is exported from the loaded model by a copy, without becoming visible.") != true)
+                throw Relaxable(Block("live-part", notStandalone, SafetyRules.ScopeLiveTargetHidden), export);
+            loaded = true;
+        }
+        if (model.IsOpenedReadOnly())
+            throw Block("live-part", notStandalone, SafetyRules.ScopeLiveTargetReadOnly);
         var extension = model.Extension;
         try
         {
-            if (extension.ListExternalFileReferencesCount() != 0)
-                throw Block("live-part", "The part has external references and requires closure checkpoint support.",
-                    SafetyRules.BackupCheckpointExternalReferences);
+            // The loaded-model export takes no checkpoint, so the checkpoint's limit does not apply to it; the STEP scope probe
+            // reports the references instead (scope.step-external-references).
+            if (!loaded && extension.ListExternalFileReferencesCount() is var references and not 0)
+            {
+                if (export?.TryWaive(SafetyRules.BackupCheckpointExternalReferences, [name],
+                        $"'{name}' has {references} external references, which the live checkpoint cannot capture. It is exported from the loaded model without a checkpoint.") != true)
+                    throw Relaxable(Block("live-part", "The part has external references and requires closure checkpoint support.",
+                        SafetyRules.BackupCheckpointExternalReferences), export);
+                loaded = true;
+            }
         }
         finally { ComObjects.Release(extension); }
         if (string.IsNullOrEmpty(path))
-            return;
-        if (!PathIdentity.Comparer.Equals(path, WritePreflight.ResolveDeclaredPath(path, "Live part")))
+            return (loaded, null);
+        if (reparseWaivers is not null)
+            reparse = ReparsePaths.Resolve(path, "Live part", reparseWaivers);
+        else if (!PathIdentity.Comparer.Equals(path, WritePreflight.ResolveDeclaredPath(path, "Live part")))
             throw Block("live-part", "The canonical live part path could not be established.", SafetyRules.FloorPathIdentity);
         var ownership = WriteOwnership.Capture(instance, cancel);
         var scope = DocumentWritePreflight.Classify([path], instance.Pid, ownership.Instances, ownership.Problems).Single();
         var current = ownership.Instances.Single(value => value.Pid == instance.Pid);
-        if (scope.State != DocumentWritePreflight.State.Visible || ownership.Problems.Length != 0 ||
-            DocumentWritePreflight.DescribeReferencingDocuments([scope], current).Length != 0)
-            throw Block("live-part", $"The part must be independently owned. Observed {scope.Display}.",
-                scope.State is DocumentWritePreflight.State.Foreign or DocumentWritePreflight.State.ForeignUnloaded
-                    ? SafetyRules.FloorForeignInstance : SafetyRules.ProofLiveTargetReferenced);
+        var referencing = scope.State is DocumentWritePreflight.State.Visible or DocumentWritePreflight.State.Loaded
+            ? DocumentWritePreflight.DescribeReferencingDocuments([scope], current) : [];
+        if (scope.State == DocumentWritePreflight.State.Visible && ownership.Problems.Length == 0 && referencing.Length == 0)
+            return (loaded, reparse);
+        var observed = $"The part must be independently owned. Observed {scope.Display}.";
+        if (scope.State is DocumentWritePreflight.State.Foreign or DocumentWritePreflight.State.ForeignUnloaded)
+            throw Block("live-part", observed, SafetyRules.FloorForeignInstance);
+        // Only a part a visible document loads may be exported from its loaded model; an invisible document nothing visible
+        // references stays on the floor (SW File Manager's, DESIGN §12.1).
+        if (export is not null && loaded && scope.State is DocumentWritePreflight.State.Hidden or DocumentWritePreflight.State.Unknown)
+            throw Block("live-part", $"{observed} Only a part an open document loads can be exported from its loaded model.",
+                scope.State == DocumentWritePreflight.State.Hidden ? SafetyRules.FloorForeignHiddenDocument : null);
+        var holders = referencing.Length != 0 ? string.Join(", ", referencing) : scope.Detail ?? "an open document";
+        if (export?.TryWaive(SafetyRules.ProofLiveTargetReferenced, [name],
+                $"'{name}' is referenced by {holders}{(ownership.Problems.Length == 0 ? "" : $" ({string.Join(" ", ownership.Problems)})")}. The export reads the loaded model and leaves its holders unchanged.") == true)
+            return (true, reparse);
+        throw Relaxable(Block("live-part", observed, SafetyRules.ProofLiveTargetReferenced), export);
+    }
+
+    // A refusal whose relaxed path exists only on the export route: on another route it says it has none.
+    private static IOException Relaxable(IOException refusal, WaiverCollector? export) =>
+        export is null ? SafetyRules.MarkNoRelaxedPath(refusal) : refusal;
+
+    // The live checkpoint's preconditions. On the export route, external references the checkpoint cannot capture send the export
+    // down the loaded-model path when waived (SPEC/11 §6.3 item 4); elsewhere they refuse without a relaxed path.
+    private static void RequireCheckpointPart(AgentDocument resolved, WaiverCollector? export, ref bool loadedExport)
+    {
+        try
+        {
+            AgentDocuments.RequireCheckpointPart(resolved.Model, resolved.State);
+        }
+        catch (IOException error) when (SafetyRules.RuleOf(error) == SafetyRules.BackupCheckpointExternalReferences)
+        {
+            if (export?.TryWaive(error, resolved.State.Path.Length != 0 ? resolved.State.Path : resolved.State.Title) == true)
+            {
+                loadedExport = true;
+                return;
+            }
+            if (export is null)
+                SafetyRules.MarkNoRelaxedPath(error);
+            throw;
+        }
     }
 }

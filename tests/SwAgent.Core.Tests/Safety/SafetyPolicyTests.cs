@@ -89,10 +89,21 @@ public sealed class SafetyPolicyTests
     public void A_registered_rule_is_overridable_exactly_when_a_stage_built_its_relaxed_path()
     {
         // S2 adds the approval skip (§6.2) and the unrestricted snippet (§7); S3 adds the observed read for the read path
-        // (SPEC/11 §4.1, §6.1). Every other rule keeps refusing until its stage.
+        // (SPEC/11 §4.1, §6.1); S4a the STEP export scope (§6.3) and the disk observation and reparse paths (§6.7). Every other
+        // rule keeps refusing until its stage.
         string[] relaxed = [SafetyRules.ApprovalWriteConfirmation, SafetyRules.ModeUnrestricted];
+        string[] writeRelaxed =
+        [
+            SafetyRules.BackupCheckpointExternalReferences, SafetyRules.ProofExportOwnership, SafetyRules.ProofLiveTargetReferenced,
+            SafetyRules.ProofPathReparse, SafetyRules.ProofWriteDiskObservation, SafetyRules.ScopeExportBatch,
+            SafetyRules.ScopeExportDirtyDependency, SafetyRules.ScopeLiveTargetHidden, SafetyRules.ScopeStepEquations,
+            SafetyRules.ScopeStepExternalReferences,
+        ];
         foreach (var rule in SafetyRules.All)
-            Assert.Equal(relaxed.Contains(rule.Id) || rule.RelaxedPath == SafetyRules.ObservedReadPath, SafetyPolicy.Overridable(rule));
+            Assert.Equal(relaxed.Contains(rule.Id) || writeRelaxed.Contains(rule.Id) || rule.RelaxedPath == SafetyRules.ObservedReadPath,
+                SafetyPolicy.Overridable(rule));
+        foreach (var id in writeRelaxed)
+            Assert.Equal(SafetyDecision.Warn, SafetyPolicy.Decide(SafetyRules.Find(id), SafetyMode.Auto));
         var observed = SafetyRules.Find(SafetyRules.ModeObservedRead);
         Assert.Equal((SafetyDecision.Refuse, SafetyDecision.Ask, SafetyDecision.Warn),
             (SafetyPolicy.Decide(observed, SafetyMode.Guarded), SafetyPolicy.Decide(observed, SafetyMode.Ask), SafetyPolicy.Decide(observed, SafetyMode.Auto)));

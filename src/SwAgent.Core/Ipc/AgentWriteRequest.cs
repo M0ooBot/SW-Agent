@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using SwAgent.Core.Extensions;
+using SwAgent.Core.Safety;
 
 namespace SwAgent.Core.Ipc;
 
@@ -16,8 +17,14 @@ public sealed record AgentWriteRequest(InstanceRef Instance, string Code, string
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ExtensionInvocation? Extension = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ExtensionBinding = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? OwnerSessionId = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Batch = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Batch = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string[]? Waivable = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SafetyWaiver[]? CarriedWaivers = null)
 {
+    // Waivable (SPEC/11 §5.2 item 2): the rule classes the change's frozen mode lets the worker continue past where a relaxed
+    // path exists; null in Guarded. CarriedWaivers (SPEC/11 §2.3 item 4): the act waivers of an earlier change that stopped with
+    // reason waiver-found-at-act, which this preflight carries up front. Both are part of the plan hash through the plan's
+    // request, and neither is part of the request key, which the bridge binds to the public arguments.
     /// <summary>Worker handshake capability.</summary>
     public const string Capability = "agent-directed-writes-v1";
     /// <summary>Worker support for attaching a live document observation to queries and writes.</summary>
@@ -101,6 +108,10 @@ public sealed record AgentWriteRequest(InstanceRef Instance, string Code, string
             throw new ArgumentException("Invalid negotiated write scope, code, or recovery policy.");
         ValidatePreferences(Params, Effect);
         ValidateBatch(Batch, Effect, NewDocument);
+        if (!SafetyWaivers.IsValidSet(Waivable) ||
+            CarriedWaivers is not null && (Waivable is null || CarriedWaivers.Length is 0 or > SafetyWaiver.MaxCount ||
+                CarriedWaivers.Any(waiver => waiver is null || !waiver.IsValid() || !SafetyWaivers.Allows(Waivable, waiver.RuleId))))
+            throw new ArgumentException("Invalid waivable rule classes or carried waivers.");
     }
 }
 
@@ -109,8 +120,37 @@ public sealed record AgentWritePlan(AgentWriteRequest Request, string Route, str
     string RecoveryGuarantee,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? Source,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? Destination,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] JsonObject? Document, JsonObject Evidence)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] JsonObject? Document, JsonObject Evidence,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SafetyWaiver[]? Waivers = null)
 {
+    // Waivers (SPEC/11 §2.3 item 1): the relaxable rules the preflight continued past, merged per rule. They are in the plan
+    // hash, and the act-time recheck must reproduce them exactly.
+
+    /// <summary>Whether the preflight waived <paramref name="ruleId"/> for this plan.</summary>
+    /// <param name="ruleId">The rule.</param>
+    /// <returns>Whether the plan carries a waiver of it.</returns>
+    public bool Waives(string ruleId) => Waivers?.Any(waiver => waiver.RuleId == ruleId) == true;
+
+    /// <summary>
+    /// Whether the plan waives the rule for every one of these targets (SPEC/11 §2.3 item 4). An act that meets a rule passes on
+    /// the plan's waiver only where that waiver names the same targets; a waiver carried up front for one file does not cover another.
+    /// </summary>
+    /// <param name="ruleId">The rule.</param>
+    /// <param name="targets">What the act met it on.</param>
+    /// <returns>Whether one waiver of the rule names them all.</returns>
+    public bool Waives(string ruleId, IEnumerable<string> targets)
+    {
+        ArgumentNullException.ThrowIfNull(targets);
+        return Waivers?.FirstOrDefault(waiver => waiver.RuleId == ruleId) is { } waiver &&
+            targets.All(target => waiver.Targets.Contains(target, StringComparer.OrdinalIgnoreCase));
+    }
+
+    /// <summary>The plan's waivers must be well formed and allowed by its request's waivable set.</summary>
+    /// <returns>Whether they are.</returns>
+    public bool HasValidWaivers() => Waivers is null || Waivers.Length is > 0 and <= SafetyWaiver.MaxCount &&
+        Waivers.All(waiver => waiver is not null && waiver.IsValid() && SafetyWaivers.Allows(Request.Waivable, waiver.RuleId)) &&
+        Waivers.Select(waiver => waiver.RuleId).Distinct(StringComparer.Ordinal).Count() == Waivers.Length;
+
     /// <summary>Closed native file edit.</summary>
     public const string ClosedEdit = "closed-native-edit";
     /// <summary>Live in-memory part edit.</summary>
@@ -158,8 +198,12 @@ public sealed record AgentWritePlan(AgentWriteRequest Request, string Route, str
 /// <summary>Dispatch for an exact approved agent write plan.</summary>
 public sealed record AgentWriteActRequest(string ChangeId, string OwnerSessionId, string Nonce,
     string PlanHash, AgentWritePlan Plan,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ExtensionInvocation? Extension = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ExtensionInvocation? Extension = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string[]? ActWaivable = null)
 {
+    // ActWaivable (SPEC/11 §2.3 item 4): the classes the act may waive on its own when it meets a rule the preflight could not
+    // probe. Auto sends the waivable set; Ask sends none, so the act stops before its first write with reason
+    // waiver-found-at-act. It is outside the plan hash: act waivers are not part of the approved plan.
     /// <summary>Private worker dispatch tool.</summary>
     public const string Tool = "agent_write_act";
     /// <summary>Field containing the inspected plan.</summary>
@@ -184,6 +228,10 @@ public sealed record AgentWriteActRequest(string ChangeId, string OwnerSessionId
             throw new ArgumentException("The extension payload does not match the approved plan.", nameof(payload));
         if (request.Plan.Request.OwnerSessionId is { } owner && owner != request.OwnerSessionId)
             throw new ArgumentException("The owner does not match the approved plan.");
+        if (!request.Plan.HasValidWaivers() || !SafetyWaivers.IsValidSet(request.ActWaivable) ||
+            request.ActWaivable is not null && (request.Plan.Request.Waivable is not { } waivable ||
+                request.ActWaivable.Any(@class => !waivable.Contains(@class, StringComparer.Ordinal))))
+            throw new ArgumentException("The agent write dispatch has invalid waivers.", nameof(payload));
         if (!WriteActRequest.IsChangeId(request.ChangeId) || string.IsNullOrWhiteSpace(request.OwnerSessionId) ||
             !Guid.TryParseExact(request.Nonce, "N", out var nonce) || nonce == Guid.Empty ||
             !string.Equals(request.PlanHash, request.Plan.ComputeHash(), StringComparison.Ordinal))

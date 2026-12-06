@@ -25,9 +25,11 @@ internal static partial class AgentDocuments
         string checkpointRoot, HiddenDoc<ModelDoc2> hidden, Action<string>? requireHold, Action<string, Action>? saveCopy,
         CancellationToken cancel, bool ownedArtifact = false, StageTiming? timing = null,
         CleanupStageGuard? requireBudget = null, OwnedCleanupCheckpoint? staging = null,
-        FirstSavePartProof? saveSetProof = null) =>
+        FirstSavePartProof? saveSetProof = null, string? diskPath = null) =>
         CaptureCheckpointWithInput(requireHold, checkInput =>
         {
+            // diskPath: where the saved file is read when the document's path goes through a waived reparse point (SPEC/11 §6.7).
+            var disk = diskPath ?? expected.Path;
             using var elapsed = timing?.Measure("captureCheckpoint");
             checkInput("captureCheckpoint");
 
@@ -37,7 +39,7 @@ internal static partial class AgentDocuments
             if (document.State != expected)
                 throw new IOException("The live document changed after its scope was observed.");
             RequireCheckpointPart(document.Model, expected);
-            var initialDisk = expected.Path.Length == 0 ? null : LivePartWritePreflight.ReadFile(expected.Path);
+            var initialDisk = disk.Length == 0 ? null : LivePartWritePreflight.ReadFile(disk);
             var initialInventory = Inventory(app);
             var initialActive = ActiveReference(app);
             var baseline = CleanupStageBudget.ReadContent(timing, Guard, "readBaselineContent",
@@ -99,7 +101,7 @@ internal static partial class AgentDocuments
                     ["content mismatch: " + FirstContentDifference(baseline, finalContent, includeSketchName: true)]));
             if (geometry?.Matches((PartDoc)document.Model, allowBooleanProof: ownedArtifact,
                     timing: timing?.At("finalLiveGeometry"), requireBudget: Guard) == false ||
-                (initialDisk is not null && LivePartWritePreflight.ReadFile(expected.Path) != initialDisk) ||
+                (initialDisk is not null && LivePartWritePreflight.ReadFile(disk) != initialDisk) ||
                 ActiveReference(app) != initialActive ||
                 !initialInventory.ToHashSet().SetEquals(Inventory(app)) ||
                 (staging is null && LivePartWritePreflight.ReadFile(path) != captured))
@@ -188,6 +190,10 @@ internal static partial class AgentDocuments
     internal static void ValidateCheckpoint(ISldWorks app, AgentDocumentCheckpoint checkpoint, CancellationToken cancel = default) =>
         ValidateCheckpoint(app, checkpoint, ownedArtifact: false, cancel);
 
+    /// <summary>Validates a checkpoint whose document's saved file is read at <paramref name="diskPath"/> (SPEC/11 §6.7 item 2).</summary>
+    internal static void ValidateCheckpoint(ISldWorks app, AgentDocumentCheckpoint checkpoint, string? diskPath) =>
+        ValidateCheckpoint(app, checkpoint, ownedArtifact: false, default, diskPath: diskPath);
+
     private sealed class CheckpointGeometry(LiveStepGeometry? value) : IDisposable
     {
         internal LiveStepGeometry? Value { get; private set; } = value;
@@ -204,13 +210,13 @@ internal static partial class AgentDocuments
 
     /// <summary>Revalidates a checkpoint, opting into equation curves for owned cleanup and first-save sets.</summary>
     internal static void ValidateCheckpoint(ISldWorks app, AgentDocumentCheckpoint checkpoint, bool ownedArtifact,
-        CancellationToken cancel, StageTiming? timing = null, FirstSavePartProof? saveSetProof = null)
+        CancellationToken cancel, StageTiming? timing = null, FirstSavePartProof? saveSetProof = null, string? diskPath = null)
     {
         using var elapsed = timing?.Measure("validateCheckpoint");
         using var live = Resolve(app, checkpoint.Document.DocumentRef);
         if (live.State != checkpoint.Document ||
             LivePartWritePreflight.ReadFile(checkpoint.CopyPath).Sha256 != checkpoint.Sha256 ||
-            (checkpoint.SourceDisk is not null && LivePartWritePreflight.ReadFile(live.State.Path) != checkpoint.SourceDisk) ||
+            (checkpoint.SourceDisk is not null && LivePartWritePreflight.ReadFile(diskPath ?? live.State.Path) != checkpoint.SourceDisk) ||
             !ContentMatches() || Observe(app, live.Model) != checkpoint.Document)
             throw new IOException("The checkpoint no longer matches the approved live identity, state or verified copy.");
 
