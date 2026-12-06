@@ -56,6 +56,12 @@ internal static class WritePreflight
         InspectFile(request, instance, dataRoot, WriteOwnership.Capture(instance, cancel, observeUntitledParts: true),
             verifyClosedDependencies: false, recursive: true, allowNativeClosure: false, cancel, waivers: waivers, loadedSource: source);
 
+    /// <summary>Requires that no SolidWorks document holds <paramref name="path"/>.</summary>
+    /// <param name="path">The file.</param>
+    /// <param name="instance">The attached SolidWorks.</param>
+    /// <param name="cancel">Stops the inspection.</param>
+    /// <param name="observeUntitledParts">Whether untitled standalone parts are inventoried.</param>
+    /// <param name="inspectedUntitledAssembly">An untitled assembly already inspected, which may stay open.</param>
     /// <param name="allowUninspected">The plan waived proof.export-ownership (SPEC/11 §6.3): documents whose indirect references
     /// were not inspected do not refuse; a document that holds the path still does.</param>
     internal static void RequireSplitOutputClosed(string path, AttachedInstance instance, CancellationToken cancel,
