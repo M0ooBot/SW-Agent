@@ -10,9 +10,9 @@ using SwAgent.Bridge.Tools;
 using SwAgent.Bridge.Worker;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Ipc;
-using SwAgent.Core.Safety;
 using SwAgent.Core.Jobs;
 using SwAgent.Core.Paths;
+using SwAgent.Core.Safety;
 
 namespace SwAgent.Bridge.Jobs;
 

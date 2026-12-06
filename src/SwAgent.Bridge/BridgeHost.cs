@@ -14,11 +14,11 @@ using SwAgent.Bridge.Worker;
 using SwAgent.Core;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Ipc;
-using SwAgent.Core.Safety;
 using SwAgent.Core.Jobs;
 using SwAgent.Core.Journal;
 using SwAgent.Core.Paths;
 using SwAgent.Core.Processes;
+using SwAgent.Core.Safety;
 
 namespace SwAgent.Bridge;
 

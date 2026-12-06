@@ -41,7 +41,8 @@ internal static class SafetyRefusals
     /// <summary>
     /// Adds <c>error.ruleId</c>, <c>ruleClass</c>, <c>overridable</c>, <c>reason</c> (when not overridable) and <c>nextStep</c> (where one
     /// exists) to a refusal, and sets <c>diagnostic.approvalCouldProceed</c> when the request would proceed in Ask mode. A refusal
-    /// without a registered rule reports <c>unclassified</c>. Idempotent: an annotated result is returned unchanged.
+    /// without a registered rule reports <c>unclassified</c>. Another failure that names a rule (a Kit refusal reported as
+    /// <c>invalid_argument</c>, say) gets the same fields. Idempotent: an annotated result is returned unchanged.
     /// </summary>
     /// <param name="result">Any tool result.</param>
     /// <param name="mode">The mode now in effect; it changes only the wording of a mode-dependent next step.</param>
@@ -49,10 +50,10 @@ internal static class SafetyRefusals
     internal static ToolResult Annotate(ToolResult result, SafetyMode mode)
     {
         ArgumentNullException.ThrowIfNull(result);
-        if (result.Ok || !IsRefusal(result.Error))
+        if (result.Ok)
             return result;
         var body = result.ToJson();
-        if (body["error"] is not JsonObject error || error["ruleClass"] is not null)
+        if (body["error"] is not JsonObject error || error["ruleClass"] is not null || !IsRefusal(result.Error) && error["ruleId"] is null)
             return result;
         var rule = SafetyRules.Find(error["ruleId"] is JsonValue id && id.TryGetValue<string>(out var text) ? text : null);
         return result.Edit(edited =>

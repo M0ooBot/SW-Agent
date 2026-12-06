@@ -255,6 +255,17 @@ public sealed class SafetyRefusalTests
         var ok = ToolResult.Success("Done.");
         Assert.Equal(ok.ToJsonString(), SafetyRefusals.Annotate(ok, SafetyMode.Ask).ToJsonString());
 
+        // A failure under another code that names a rule (a Kit refusal is invalid_argument) gets the same fields.
+        var kit = SafetyRefusals.Annotate(SafetyRefusals.WithRule(ToolResult.Failure(ErrorCode.InvalidArgument, "On the WSL file system."),
+            SafetyRules.FloorWslFileSystem), SafetyMode.Auto).ToJson()["error"]!;
+        Assert.Equal(("floor", "floor", false), (kit["ruleClass"]!.GetValue<string>(), kit["reason"]!.GetValue<string>(), kit["overridable"]!.GetValue<bool>()));
+
+        // A rule a site already named is kept unless it is replaced.
+        var named = SafetyRefusals.WithRule(ToolResult.Failure(ErrorCode.PreflightFailed, "x"), SafetyRules.RevisionUnverified);
+        Assert.Equal(SafetyRules.RevisionUnverified, SafetyRefusals.WithRule(named, SafetyRules.PlumbingWorkerCapability).ToJson()["error"]!["ruleId"]!.GetValue<string>());
+        Assert.Equal(SafetyRules.PlumbingWorkerCapability,
+            SafetyRefusals.WithRule(named, SafetyRules.PlumbingWorkerCapability, replace: true).ToJson()["error"]!["ruleId"]!.GetValue<string>());
+
         // A rule this bridge does not know is unclassified.
         var unknown = SafetyRefusals.Annotate(SafetyRefusals.WithRule(ToolResult.Failure(ErrorCode.VerifyFailed, "x"), "proof.from-the-future"),
             SafetyMode.Auto).ToJson()["error"]!;

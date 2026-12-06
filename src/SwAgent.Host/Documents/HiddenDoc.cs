@@ -1,11 +1,11 @@
 using SwAgent.Core.Ipc;
-using SwAgent.Core.Safety;
 using SwHiddenOpen;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using SolidWorks.Interop.swconst;
 using SwAgent.Core.Journal;
+using SwAgent.Core.Safety;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Journal;
 using SwAgent.Host.Logging;

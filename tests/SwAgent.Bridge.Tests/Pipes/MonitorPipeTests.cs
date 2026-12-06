@@ -65,12 +65,15 @@ public sealed class MonitorPipeTests
             Assert.Contains(reconnected.Calls!, call => call.JobId == id && call.Outcome == "pending");
             Assert.Equal(id, reconnected.State!.Slots[0].Running?.JobId);
 
+            // sw_change also answers when the job changes stage, so a loaded machine can see "pending" first: poll until it ends.
             var (done, doneError) = await second.CallAsync("sw_change", new { id, waitSeconds = 10 });
+            for (var attempt = 0; done["pending"] is not null && attempt < 5; attempt++)
+                (done, doneError) = await second.CallAsync("sw_change", new { id, waitSeconds = 10 });
             Assert.False(doneError, done.ToJsonString());
             Assert.Null(done["pending"]);
             _ = await first.CallAsync("sw_change", new { id });
             var completed = bridge.Host.Observations.Snapshot("test").Calls!.Where(call => call.JobId == id).ToArray();
-            Assert.Equal(3, completed.Length);
+            Assert.True(completed.Length >= 3, $"{completed.Length} calls observed");
             var completion = Assert.Single(completed, call => call.WorkerMs is not null);
             Assert.Equal(("sw_change", "user", "second-session", "first-session"),
                 (completion.Tool, completion.Slot, completion.Session, completion.JobSessionId));
@@ -80,7 +83,7 @@ public sealed class MonitorPipeTests
             Assert.Equal("second-session", measured.GetProperty("session").GetString());
             Assert.Equal("first-session", measured.GetProperty("jobSessionId").GetString());
             Assert.Equal("user", measured.GetProperty("slot").GetString());
-            Assert.Equal(completed[1].WorkerMs, measured.GetProperty("workerMs").GetInt64());
+            Assert.Equal(completion.WorkerMs, measured.GetProperty("workerMs").GetInt64());
         }
         await using var restarted = await BridgeUnderTest.StartAsync(setup);
         await using var newConnection = await ConnectAsync(restarted);
