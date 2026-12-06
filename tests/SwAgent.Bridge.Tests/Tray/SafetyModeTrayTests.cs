@@ -20,6 +20,7 @@ public sealed class SafetyModeTrayTests
 {
     private static readonly int[] Dpis = [96, 144];
     private static readonly int[] TraySizes = [16, 20, 24, 32];
+    private static readonly string[] RenderedPlatforms = ["Windows", "WSL · Ubuntu"];
 
     private static string? RenderFolder => Environment.GetEnvironmentVariable("SWAGENT_SAFETY_MODE_RENDERS") is { Length: > 0 } folder
         ? Directory.CreateDirectory(folder).FullName : null;
@@ -152,7 +153,20 @@ public sealed class SafetyModeTrayTests
                 Assert.Equal([SafetyMode.Guarded, SafetyMode.Ask, SafetyMode.Auto], radios.Select(radio => (SafetyMode)radio.Tag));
                 Assert.Equal([true, false, false], radios.Select(radio => radio.IsChecked == true));
                 if (RenderFolder is { } folder)
+                {
                     Render(window, Path.Combine(folder, "setup-window"));
+                    // As discovery fills it on a machine with clients: the targets take their room, the results box the rest.
+                    var platforms = (StackPanel)window.FindName("Platforms");
+                    foreach (var platform in RenderedPlatforms)
+                    {
+                        var clients = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(4, 5, 4, 5) };
+                        clients.Children.Add(new CheckBox { Content = "Claude Code", Margin = new Thickness(4, 0, 18, 0), IsChecked = true });
+                        clients.Children.Add(new CheckBox { Content = "Codex", Margin = new Thickness(4, 0, 18, 0) });
+                        platforms.Children.Add(new GroupBox { Header = platform, Content = clients, Margin = new Thickness(0, 0, 0, 8) });
+                    }
+                    Render(window, Path.Combine(folder, "setup-window-targets"));
+                    platforms.Children.Clear();
+                }
 
                 radios[2].IsChecked = true; // the user picks Auto, then cancels its window
                 Assert.Equal([SafetyMode.Auto], asked);

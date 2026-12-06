@@ -76,6 +76,13 @@ public sealed class SafetyModeSettingTests : IDisposable
         Assert.Equal(written, restarted.Stored.Since);
         Assert.Equal(SafetyModeStartNotice.ChangedOutsideTray, restarted.StartNotice);
         Assert.True(_log.Has("safetyMode.changedOutsideTray"));
+
+        // Said once: the bridge saved the mode as found, so the start after agrees, and the other settings are kept.
+        var again = Start();
+        Assert.Equal(SafetyMode.Ask, again.Current);
+        Assert.Equal(written, again.Stored.Since);
+        Assert.Equal(SafetyModeStartNotice.None, again.StartNotice);
+        Assert.Contains("\"developerExtensions\": true", File.ReadAllText(SettingsPath), StringComparison.Ordinal);
     }
 
     [Fact]
