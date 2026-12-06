@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SwAgent.Core.Ipc;
@@ -16,7 +17,8 @@ internal sealed record AssemblyMate(string Identity, string Name, string Type, b
     bool? Flipped = null, bool? RotationLocked = null, int? FirstArcCondition = null, int? SecondArcCondition = null,
     string? Definition = null);
 internal sealed record AssemblyMateEndpoint(string Component, string Entity, int Type = 0, string? PortableEntity = null);
-internal sealed record AssemblyEquation(string Text, bool Global, double? Value, bool Disabled = false);
+internal sealed record AssemblyEquation(string Text, bool Global, double? Value, bool Disabled = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool EvaluationFailed = false);
 internal sealed record AssemblyEquationSettings(bool AutomaticRebuild, bool AutomaticSolveOrder, int AngularUnits, string FilePath, bool LinkToFile, int DisabledCount = 0);
 internal sealed record AssemblyFeature(string Parent, string Name, string Type, bool Suppressed, int Error, bool Warning, double[] Dimensions, string? StructuralDefinition = null);
 internal sealed record AssemblyFeatureDifference(AssemblyFeature[] Before, AssemblyFeature[] After);
@@ -432,8 +434,8 @@ internal sealed record AgentAssemblySnapshot(string Configuration, AssemblyOccur
             var text = manager.Equation[index];
             var global = manager.GlobalVariable[index];
             var value = manager.Value[index];
-            var evaluated = manager.Status == index && double.IsFinite(value);
-            equations[index] = new(text, global, evaluated ? value : null);
+            var failed = manager.Status != index;
+            equations[index] = new(text, global, double.IsFinite(value) ? value : null, EvaluationFailed: failed);
         }
 
         if (manager.GetCount() != equationCount || manager.GetDisabledEquationCount() != disabledCount)

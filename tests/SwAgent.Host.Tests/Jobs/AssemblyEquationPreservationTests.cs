@@ -133,11 +133,28 @@ public sealed class AssemblyEquationPreservationTests
             ("get_LinkToFile", _ => false));
 
         var (equations, settings) = AgentAssemblySnapshot.ReadEquations(manager, CancellationToken.None);
-        Assert.Null(Assert.Single(equations).Value);
+        var row = Assert.Single(equations);
+        Assert.Equal(5.0, row.Value);
+        Assert.True(row.EvaluationFailed);
         var before = new AgentAssemblySnapshot("Default", [], [], [], EquationSettings: settings);
         var after = before with { Equations = equations };
-        Assert.Contains("no finite value", AssemblyEquationPreservation.FindBlocker(before, after, NewMateDimensions),
-            StringComparison.Ordinal);
+        Assert.Contains("did not produce a verified finite value",
+            AssemblyEquationPreservation.FindBlocker(before, after, NewMateDimensions), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Failed_native_status_does_not_mask_existing_finite_value_changes()
+    {
+        var before = Baseline with { Equations = [BaselineGlobal with { EvaluationFailed = true }, BaselineLink] };
+        var after = before with
+        {
+            Equations = [before.Equations[0] with { Value = 4.0 }, BaselineLink, NewGlobal, NewLink],
+        };
+
+        Assert.Contains("evaluated value",
+            AssemblyEquationPreservation.FindBlocker(before, after, NewMateDimensions), StringComparison.Ordinal);
+        Assert.False(before.EquivalentCopy(before with { Equations = after.Equations[..2] },
+            AgentAssemblySnapshot.DefaultTolerance));
     }
 
     private static bool Preserves(AgentAssemblySnapshot candidate) =>

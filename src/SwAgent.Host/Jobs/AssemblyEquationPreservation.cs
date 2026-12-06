@@ -47,6 +47,7 @@ internal static class AssemblyEquationPreservation
             if (expected.Global != current.Global) changes.Add("equation kind");
             if (!Nullable.Equals(expected.Value, current.Value)) changes.Add("evaluated value");
             if (expected.Disabled != current.Disabled) changes.Add("enabled state");
+            if (expected.EvaluationFailed != current.EvaluationFailed) changes.Add("evaluation status");
             return changes.Count == 0
                 ? $"Existing equation {previous + 1} moved."
                 : $"Existing equation {previous + 1} changed: {string.Join(", ", changes)}.";
@@ -55,8 +56,8 @@ internal static class AssemblyEquationPreservation
         IReadOnlySet<string>? dimensions = null;
         foreach (var (row, name, expression) in added)
         {
-            if (row.Disabled || row.Value is not { } value || !double.IsFinite(value))
-                return $"A newly added equation is disabled or has no finite value: {Describe(row)}.";
+            if (row.Disabled || row.EvaluationFailed || row.Value is not { } value || !double.IsFinite(value))
+                return $"A newly added equation is disabled or did not produce a verified finite value: {Describe(row)}.";
             if (row.Global)
             {
                 if (!IsLocalExpression(expression, globals))
