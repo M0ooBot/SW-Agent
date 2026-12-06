@@ -358,7 +358,11 @@ def refusal(result):
 
 
 def sha(path):
-    return ps(f"(Get-FileHash -Algorithm SHA256 -LiteralPath '{path}').Hash")
+    # SolidWorks holds an open model's file without write sharing, which Get-FileHash does not ask for: read it sharing everything.
+    value = ps(f"$s = [IO.File]::Open('{path}', 'Open', 'Read', 'ReadWrite,Delete'); "
+               "try { [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($s)).Replace('-', '') } finally { $s.Dispose() }")
+    require(len(value) == 64, f"The SHA-256 of {path} could not be read", value)
+    return value
 
 
 def health_of(r, title):
@@ -405,6 +409,7 @@ def run_loaded(r):
             "Ask did not refuse with the waivers listed", case)
 
     r.set_mode("auto")
+    before_edit = sha(plate)
     before = health_of(r, holder_title)
     # auto_live_edit_loaded_child (#12 ask 4): a feature of the part the assembly loads, changed in place.
     edit = r.snippet("Auto: change a feature of the part the open assembly loads", code=DIMENSION_EDIT, effects="edits-open-document",
@@ -442,7 +447,8 @@ def run_loaded(r):
     restored = sha(plate)
     r.results["auto_live_edit_disk_restore"] = case = dict(
         persisted=persisted.get("ok"), editedOnDisk=edited != original, undo=undo.get("outcome"), route=undo.get("route"),
-        restoredToOriginal=restored == original, changeId=undo.get("changeId"), error=undo.get("error"))
+        restoredToOriginal=restored == original, changeId=undo.get("changeId"), error=undo.get("error"),
+        sha=dict(original=original, beforeEdit=before_edit, edited=edited, restored=restored))
     r.record("case", name="auto_live_edit_disk_restore", **case)
     require(case["persisted"] and case["editedOnDisk"] and case["undo"] == "restored" and case["restoredToOriginal"],
             "The disk backup did not restore the closed part", case)
