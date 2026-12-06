@@ -388,7 +388,11 @@ public static partial class Kit
             EditRuntime().SetDrivingDimension(document, name, metres);
         }
 
-        /// <summary>Sets an approved driving length during an in-memory part batch.</summary>
+        /// <summary>
+        /// Sets an approved driving length during an in-memory part batch, inside <see cref="Docs.EditOpenPart"/> on the routes that
+        /// grant it. An agent-v1 edits-open-document snippet has no <see cref="LivePartEditor"/>: it sets the dimension on
+        /// <c>ctx.Document</c> (<c>Dimension.SetSystemValue3</c>) inside <c>Kit.Batch(ctx.Document!)</c>.
+        /// </summary>
         public static void SetDrivingDimension(LivePartEditor document, string name, double metres)
         {
             ArgumentNullException.ThrowIfNull(document);
