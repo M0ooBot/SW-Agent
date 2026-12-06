@@ -83,6 +83,54 @@ internal sealed class TimingLog(DataRoot dataRoot, IBridgeLog log)
         ["sourceId"] = flag.SourceId,
     });
 
+    /// <summary>
+    /// Appends a SPEC/11 measure (§9 item 4): a change whose act ran with waived rules, or an observed read, with the rules by id.
+    /// Metadata only, like every line here.
+    /// </summary>
+    /// <param name="time">When it finished.</param>
+    /// <param name="kind"><see cref="SafetyTally.WaivedChange"/> or <see cref="SafetyTally.ObservedRead"/>.</param>
+    /// <param name="id">The change or read id.</param>
+    /// <param name="ruleIds">The rules it relaxed.</param>
+    /// <param name="session">The session that asked, when known.</param>
+    /// <param name="outcome">The outcome: <c>ok</c> or the error code.</param>
+    public void WriteSafety(DateTimeOffset time, string kind, string id, IReadOnlyList<string> ruleIds, string? session, string? outcome) =>
+        Append(time, new JsonObject
+        {
+            ["kind"] = SafetyTally.Kind,
+            ["time"] = time,
+            ["event"] = kind,
+            ["id"] = id,
+            ["ruleIds"] = new JsonArray([.. ruleIds.Select(rule => (JsonNode?)rule)]),
+            ["session"] = session,
+            ["outcome"] = outcome,
+        });
+
+    /// <summary>The lines of one day's log, read beside the writer; none when it is missing or unreadable.</summary>
+    /// <param name="day">The local day.</param>
+    /// <returns>The lines.</returns>
+    public IReadOnlyList<string> ReadDay(DateOnly day)
+    {
+        var lines = new List<string>();
+        try
+        {
+            lock (_gate)
+            {
+                var path = dataRoot.TimingLogPath(day);
+                if (!File.Exists(path))
+                    return lines;
+                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var reader = new StreamReader(stream);
+                while (reader.ReadLine() is { } line)
+                    lines.Add(line);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            log.Event("timing.readFailed", ex.Message);
+        }
+        return lines;
+    }
+
     private void Append(DateTimeOffset time, JsonObject line)
     {
         try

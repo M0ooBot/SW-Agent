@@ -23,8 +23,9 @@ namespace SwAgent.Bridge.Jobs;
 /// <param name="Waivers">How many rules it waived.</param>
 /// <param name="Findings">How many differences it reported.</param>
 /// <param name="Withheld">Whether a save during the read withheld its value (<c>floor.read-saved</c>).</param>
+/// <param name="RuleIds">The rules it relaxed, by id, for the monitor's counts (SPEC/11 §9 item 4); null in a record written before S6.</param>
 internal sealed record ObservedReadRecord(string Id, string SessionId, string Client, string Purpose, string[] Targets, DateTimeOffset Started,
-    DateTimeOffset Finished, string Outcome, string Mode, int Waivers, int Findings, bool Withheld)
+    DateTimeOffset Finished, string Outcome, string Mode, int Waivers, int Findings, bool Withheld, string[]? RuleIds = null)
 {
     /// <summary>The <c>read</c> column.</summary>
     /// <returns>The object.</returns>
@@ -61,6 +62,9 @@ internal sealed class ObservedReadHistory(string path, IBridgeLog log, TimeProvi
     /// <summary>Raised after a read is recorded.</summary>
     public event Action? Changed;
 
+    /// <summary>Raised after a read that ran is recorded, for the monitor's counts (SPEC/11 §9 item 4); not for one Ask never ran.</summary>
+    public event Action<ObservedReadRecord>? Ran;
+
     /// <summary>
     /// Records <paramref name="job"/> when it finishes, if it ran observed: the bridge sent it as observed, the worker reported it
     /// running observed, or its result says so. A read that ended without a result of its own (<c>sw_lost</c>, a deadline stop) is
@@ -85,12 +89,18 @@ internal sealed class ObservedReadHistory(string path, IBridgeLog log, TimeProvi
                 return;
             var body = result.ToJson();
             var findings = body["findings"] is JsonArray rows ? rows.Count : 0;
-            var waivers = body["waivers"] is JsonArray waived ? waived.Count : 0;
+            var waived = body["waivers"] as JsonArray;
+            var waivers = waived?.Count ?? 0;
+            string[] rules = [.. (waived ?? []).Select(waiver => waiver?["ruleId"]).OfType<JsonValue>()
+                .Select(value => value.TryGetValue<string>(out var rule) ? rule : null).OfType<string>().Distinct(StringComparer.Ordinal)];
             var outcome = result.Ok ? "ok" : result.Error?.ToWire() ?? "failed";
             var withheld = body["error"]?["ruleId"]?.GetValueKind() == JsonValueKind.String &&
                 body["error"]!["ruleId"]!.GetValue<string>() == SafetyRules.FloorReadSaved;
-            Add(new(job.Id.Value, session.SessionId, client, OneLine(snippet.Purpose), [.. snippet.Targets.Take(SafetyWaiver.MaxTargets)],
-                job.CreatedAt, job.FinishedAt ?? time.GetUtcNow(), outcome, SafetyModeText.ToWire(mode), waivers, findings, withheld));
+            var record = new ObservedReadRecord(job.Id.Value, session.SessionId, client, OneLine(snippet.Purpose),
+                [.. snippet.Targets.Take(SafetyWaiver.MaxTargets)], job.CreatedAt, job.FinishedAt ?? time.GetUtcNow(), outcome,
+                SafetyModeText.ToWire(mode), waivers, findings, withheld, rules);
+            Add(record);
+            Ran?.Invoke(record);
         });
     }
 

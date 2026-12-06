@@ -289,6 +289,9 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
 
     public event Action? StatusChanged;
 
+    /// <summary>Raised with each record once it is finished and written, outside the history's lock (the monitor's counts, SPEC/11 §9 item 4).</summary>
+    public event Action<ChangeRecord>? Finished;
+
     internal static bool IsId(string id) =>
         id.StartsWith("c_", StringComparison.Ordinal) && JobId.TryParse("j_" + id[2..], out _);
 
@@ -440,6 +443,7 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
         ArgumentException.ThrowIfNullOrWhiteSpace(outcome);
         // The record keeps the refusal exactly as the agent sees it, with its rule fields (SPEC/11 §2.2).
         ArgumentNullException.ThrowIfNull(report);
+        ChangeRecord updated;
         lock (_gate)
         {
             var current = RequireStage(id, expected);
@@ -466,10 +470,11 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
             finished = finished with { Report = whole.ToJson() };
             // A client reads the report with its queue receipt attached: bound the two together.
             var receipt = finished.ToResult().ToJsonString().Length - whole.ToJsonString().Length;
-            var updated = Write(finished with { Report = Bounded(whole, WholeReportName(current), Math.Max(receipt, 0)).ToJson() });
+            updated = Write(finished with { Report = Bounded(whole, WholeReportName(current), Math.Max(receipt, 0)).ToJson() });
             _liveQueueJobs.Remove(id);
-            return updated;
         }
+        Finished?.Invoke(updated);
+        return updated;
     }
 
     internal void RecordOwnershipReconciliation(string id, ChangeStage expected, JsonObject reconciliation)

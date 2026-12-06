@@ -2,6 +2,7 @@ using SwAgent.Bridge.Jobs;
 using SwAgent.Bridge.Safety;
 using SwAgent.Bridge.Tests.Support;
 using SwAgent.Bridge.Tools;
+using SwAgent.Core.Ipc;
 using SwAgent.Core.Safety;
 using Xunit;
 using static SwAgent.Bridge.Tests.SafetyRefusalTests;
@@ -36,6 +37,8 @@ public sealed class SafetyWaiverTests
         var change = Assert.Single(bridge.Host.Changes.Recent(10));
         Assert.Empty(change.Policy!.Waivers);
         Assert.Null(result["waived"]);
+        // A refusal relaxed nothing: the monitor counts no waived change (SPEC/11 §9 item 4).
+        Assert.Equal(0, bridge.Host.Observations.State.Safety!.WaivedChanges);
     }
 
     [Fact]
@@ -55,6 +58,13 @@ public sealed class SafetyWaiverTests
         var change = Assert.Single(bridge.Host.Changes.Recent(10));
         Assert.Equal("auto", change.Policy!.Mode);
         Assert.Equal(Rule, Assert.Single(change.Policy.Waivers).RuleId);
+
+        // SPEC/11 §9 item 4: the monitor counts the change by its waived rule, and the timing log holds the same record.
+        MonitorSafety? counts = null;
+        await FakeWorkers.Until(() => (counts = bridge.Host.Observations.State.Safety) is { WaivedChanges: 1 }, TimeSpan.FromSeconds(10),
+            "the waived change in the monitor's counts");
+        Assert.Equal(new MonitorRuleCount(Rule, 1), Assert.Single(counts!.Waived));
+        Assert.Equal(0, counts.ObservedReads);
     }
 
     [Fact]
