@@ -104,7 +104,7 @@ internal static class AgentWritePreflight
         {
             (loadedExport, reparse, referencing) = RequireStandaloneLive(resolved.Model, resolved.State.Path, instance,
                 stepExport ? waivers : null, request.Effect == "modifies-models" ? waivers : null,
-                request.Effect == "edits-open-document" ? waivers : null, cancel);
+                request.Effect == "edits-open-document" ? waivers : null, cancel, request.Effect == "edits-open-document" ? request.Code : null);
             if (!loadedExport)
                 weakened = RequireCheckpointPart(resolved, stepExport ? waivers : null, backupRoute, ref loadedExport);
             if (backupRoute is not null && !weakened)
@@ -491,7 +491,7 @@ internal static class AgentWritePreflight
     // reparseWaivers: the live save's waivers, whose route resolves a model path through a reparse point (SPEC/11 §6.7 item 2).
     private static (bool Loaded, ReparseIdentity? Reparse, AgentDocumentState[]? Referencing) RequireStandaloneLive(ModelDoc2 model,
         string path, AttachedInstance instance, WaiverCollector? export, WaiverCollector? reparseWaivers, WaiverCollector? liveEdit,
-        CancellationToken cancel)
+        CancellationToken cancel, string? editCode = null)
     {
         ReparseIdentity? reparse = null;
         var name = string.IsNullOrEmpty(path) ? model.GetTitle() : path;
@@ -506,6 +506,12 @@ internal static class AgentWritePreflight
             if (export?.TryWaive(SafetyRules.ScopeLiveTargetHidden, [name],
                     $"'{name}' is loaded hidden by an open assembly. It is exported from the loaded model by a copy, without becoming visible.") == true)
                 loaded = true;
+            else if (liveEdit?.Allows(SafetyRules.ScopeLiveTargetHidden) == true && HiddenModelEdits.Find(editCode) is { Length: > 0 } calls)
+                // SPEC/11 §6.4, #12 incident 2: sketch and in-context editors on a hidden model can crash SolidWorks.
+                throw SafetyRules.MarkNoRelaxedPath(Block("live-part",
+                    $"'{name}' is loaded hidden by an open assembly. A hidden part is edited in place only through Kit.Batch, dimension and " +
+                    $"feature-definition APIs, and this snippet calls {string.Join(", ", calls)}, which can crash SolidWorks on a hidden model. " +
+                    "Open the part in its own window and submit the edit again, or change it without the sketch editor.", SafetyRules.ScopeLiveTargetHidden));
             else if (liveEdit?.TryWaive(SafetyRules.ScopeLiveTargetHidden, [name],
                     $"'{name}' is loaded hidden by an open assembly. The edit runs on the loaded model in place, without making it visible.") == true)
                 hiddenEdit = true;
@@ -561,9 +567,16 @@ internal static class AgentWritePreflight
             return (true, reparse, null);
         // A live edit needs every holder known: it rebuilds each one. Another SolidWorks session that cannot be inspected might
         // hold the part too, which stays a refusal without a relaxed path.
-        if (liveEdit is not null && ownership.Problems.Length == 0 && LoadedPartEdit.Holders(path, current) is { Length: > 0 } parents)
+        // The waiver is decided before the holders are resolved, so a Guarded refusal keeps proof.live-target-referenced.
+        if (liveEdit?.Allows(SafetyRules.ProofLiveTargetReferenced) == true && ownership.Problems.Length == 0 &&
+            LoadedPartEdit.Holders(path, current) is { Length: > 0 } parents)
         {
-            var assemblies = LoadedPartEdit.Resolve((ISldWorks)instance.App, parents);
+            AgentDocumentState[] assemblies;
+            try { assemblies = LoadedPartEdit.Resolve((ISldWorks)instance.App, parents); }
+            catch (IOException unresolved)
+            {
+                throw SafetyRules.MarkNoRelaxedPath(SafetyRules.Attach(unresolved, SafetyRules.ProofLiveTargetReferenced));
+            }
             if (liveEdit.TryWaive(SafetyRules.ProofLiveTargetReferenced, [name, .. parents],
                     $"'{name}' is referenced by {holders}. The edit runs on the loaded model in place; each referencing assembly is rebuilt once " +
                     "and reported as dirtied, and its structure and health are compared before and after."))

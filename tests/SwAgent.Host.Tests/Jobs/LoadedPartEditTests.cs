@@ -68,4 +68,16 @@ public sealed class LoadedPartEditTests
         Assert.Contains("active configuration", Assert.Single(Parent().Differences(Parent(configuration: "Other"))), StringComparison.Ordinal);
         Assert.Contains("custom properties", Assert.Single(Parent().Differences(Parent(referenceValue: 0.05))), StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void A_hidden_in_place_edit_finds_sketch_and_in_context_editor_calls_by_name()
+    {
+        Assert.Equal(["EditSketch", "SketchManager"], HiddenModelEdits.Find(
+            "var m = ctx.Document; m.Extension.SelectByID2(\"Sketch1\", \"SKETCH\", 0, 0, 0, false, 0, null, 0); m.EditSketch(); m.SketchManager.CreateLine(0,0,0,1,1,0); m.EditSketch();"));
+        Assert.Equal(["EditPart2"], HiddenModelEdits.Find("((AssemblyDoc)ctx.Sw.ActiveDoc).EditPart2(true, false, ref err);"));
+        // Kit.Batch and dimension edits name none of them; a string or comment that mentions one is not a call.
+        Assert.Empty(HiddenModelEdits.Find("using (var b = Kit.Batch(ctx.Document)) { b.SetDimension(\"D1@Boss-Extrude1\", 0.015); } // no EditSketch here"));
+        Assert.Empty(HiddenModelEdits.Find("ctx.SetResult(\"EditSketch\");"));
+        Assert.Empty(HiddenModelEdits.Find(null));
+    }
 }
