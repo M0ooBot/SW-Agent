@@ -67,7 +67,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
     {
         try
         {
-            return RunRoute();
+            return SessionTrace.Time("act." + _plan.Route, RunRoute);
         }
         catch (Exception error) when (AttachActWaivers(error))
         {
@@ -636,7 +636,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
 
         try
         {
-            var result = execute(runtime, model, parameters);
+            var result = SessionTrace.Time("act.snippet", () => execute(runtime, model, parameters));
             if (batchStarted && !batchCompleted)
                 throw new IOException("The Kit.Batch scope must finish inside the snippet.");
             if (toggleGranted && HasPendingToggle())
@@ -704,8 +704,8 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
     // preflight waivers; a new one is scope drift.
     private void Recheck(AgentFirstSaveSetScope? set = null, Action<AgentFirstSaveSetTarget?>? observingMember = null)
     {
-        var observed = AgentWritePreflight.Inspect(_plan.Request, instance, data, cancel, recheckSet: set,
-            observingSetMember: observingMember, stepScope: new HiddenStepScopeProbe(hidden));
+        var observed = SessionTrace.Time("act.recheck", () => AgentWritePreflight.Inspect(_plan.Request, instance, data, cancel, recheckSet: set,
+            observingSetMember: observingMember, stepScope: new HiddenStepScopeProbe(hidden)));
         if (!JsonNode.DeepEquals(observed.ToJson(), _plan.ToJson()))
             throw SafetyRules.Attach(new IOException("The approved scope changed after preflight. Submit a fresh request and obtain applicable approval again."),
                 SafetyRules.PlumbingScopeDrift);

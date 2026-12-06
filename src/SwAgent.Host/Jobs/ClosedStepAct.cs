@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
@@ -379,8 +381,12 @@ internal static class ClosedStepAct
     }
 
     internal static SessionState CaptureSession(ISldWorks app, UiDocumentScope ui, CancellationToken cancel,
-        SessionState? expected = null, StageTiming? timing = null)
+        SessionState? expected = null, StageTiming? timing = null,
+        [CallerFilePath] string callerFile = "", [CallerLineNumber] int callerLine = 0)
     {
+        var started = Stopwatch.GetTimestamp();
+        double modelMs = 0, selectionMs = 0;
+        var outcome = "failed";
         var active = ui.Active(app);
         var documents = ComObjects.AsArray(app.GetDocuments());
         try
@@ -391,9 +397,13 @@ internal static class ClosedStepAct
                 cancel.ThrowIfCancellationRequested();
                 if (item is not ModelDoc2 model)
                     throw new IOException("An open SolidWorks model could not be inspected.");
+                var mark = Stopwatch.GetTimestamp();
                 var selection = timing.Time("readSelection", () => UiSelection.Capture(ui, model));
+                selectionMs += Stopwatch.GetElapsedTime(mark).TotalMilliseconds;
                 var visible = model.Visible;
+                mark = Stopwatch.GetTimestamp();
                 var state = timing.Time("readModel", () => ReadModelState.Capture(model, full: true, cancel));
+                modelMs += Stopwatch.GetElapsedTime(mark).TotalMilliseconds;
                 var current = new SessionModel(selection, visible, state);
                 if (expected is not null &&
                     (!expected.Models.TryGetValue(selection.Document.Identity, out var earlier) ||
@@ -405,17 +415,27 @@ internal static class ClosedStepAct
             if (active != ui.Active(app) || !ui.Inventory(app).Select(document => document.Identity).ToHashSet().SetEquals(models.Keys) ||
                 (expected is not null && (active != expected.Active || models.Count != expected.Count)))
                 throw new SessionChangedException("(session)", "The SolidWorks session or its active document changed during export.");
+            outcome = expected is null ? "captured" : "compared";
             return new(active, models);
         }
         finally
         {
             foreach (var document in documents)
                 ComObjects.Release(document);
+            SessionTrace.Record("captureSession", Stopwatch.GetElapsedTime(started).TotalMilliseconds, new()
+            {
+                ["caller"] = $"{Path.GetFileName(callerFile)}:{callerLine}",
+                ["documents"] = documents.Length,
+                ["outcome"] = outcome,
+                ["readModelMs"] = Math.Round(modelMs, 1),
+                ["readSelectionMs"] = Math.Round(selectionMs, 1),
+            });
         }
     }
 
-    internal static void RequireSession(ISldWorks app, UiDocumentScope ui, SessionState expected, CancellationToken cancel) =>
-        _ = CaptureSession(app, ui, cancel, expected);
+    internal static void RequireSession(ISldWorks app, UiDocumentScope ui, SessionState expected, CancellationToken cancel,
+        [CallerFilePath] string callerFile = "", [CallerLineNumber] int callerLine = 0) =>
+        _ = CaptureSession(app, ui, cancel, expected, callerFile: callerFile, callerLine: callerLine);
 
     private sealed class ExportRuntime(AttachedInstance instance, CallerContext caller, ClosedStepPlan plan,
         ClosedPartSnapshot snapshot, HiddenDoc<ModelDoc2> hidden, OutputDirectory work, WorkerJournal journal,
