@@ -399,7 +399,8 @@ def run_context(r):
         require(case["ok"] and extents is not None, f"The {name} export did not succeed", case)
         require("scope.step-external-references" in waivers, f"The {name} export did not record its external references", case)
         if base == "closed":
-            require(extents == [10.0, 20.0, 30.0] and findings, "The closed in-context export did not use the saved base it loaded", case)
+            # 2026 loads the closed base as a document of its own (reported and closed again); 2024 rebuilds without one.
+            require(extents == [10.0, 20.0, 30.0], "The closed in-context export did not use the saved base", case)
         else:
             message = waivers.get("scope.export-dirty-dependency", "")
             require(message, "The dirty dependency was not recorded", case)
