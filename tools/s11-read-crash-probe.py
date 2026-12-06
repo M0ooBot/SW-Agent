@@ -9,7 +9,11 @@ the snippet from #26 (Kit.Docs.FindOpenDocument + GetComponents(true).Length, ef
 call that the SolidWorks process is alive and whether Windows logged an SLDWORKS Application Error or Hang, and
 finally writes the release file the spike waits for. Nothing here touches any other SolidWorks.
 
-Usage: tools/s11-read-crash-probe.py <smoke output dir as a WSL path> <ready.json as a WSL path> [--repeat N]
+Usage: tools/s11-read-crash-probe.py <app dir as a WSL path> <ready.json as a WSL path> [--repeat N]
+                                    [--instance NAME] [--shim <SwAgent.Shim.exe as a WSL path>]
+
+The app dir holds SwAgent.Bridge.exe (a Smoke build output, or a dev-install test instance's app folder); the shim
+defaults to the one beside it. Issue #51 runs it against tools/dev-install.ps1 -Instance crash51 -SkipTask.
 """
 
 import argparse
@@ -26,7 +30,6 @@ var doc = Kit.Docs.FindOpenDocument(ctx.Params.GetString("title"))
     ?? throw new InvalidOperationException("The assembly is not open.");
 ctx.SetResult(((AssemblyDoc)doc).GetComponents(true) is object[] components ? components.Length : 0);
 """
-INSTANCE = "s11s0"
 
 
 def windows_path(path):
@@ -43,8 +46,9 @@ def alive(pid):
                              capture_output=True, text=True, cwd="/mnt/c").stdout
 
 
-def crash_events(since_utc):
-    """SLDWORKS Application Error (1000) and Application Hang (1002) records since a UTC ISO time."""
+def crash_events(since_utc, pid=None):
+    """SLDWORKS Application Error (1000) and Application Hang (1002) records since a UTC ISO time, of one process
+    when pid is given (the records name it as "process id: 0x<hex>")."""
     script = (
         f"$since = [DateTime]::Parse('{since_utc}').ToLocalTime(); "
         "Get-WinEvent -FilterHashtable @{LogName='Application'; Id=1000,1002; StartTime=$since} -ErrorAction SilentlyContinue | "
@@ -56,12 +60,17 @@ def crash_events(since_utc):
     if not text:
         return []
     value = json.loads(text)
-    return value if isinstance(value, list) else [value]
+    records = value if isinstance(value, list) else [value]
+    if pid is None:
+        return records
+    marker = f"process id: {pid:#x}".lower()
+    return [record for record in records if marker in record["message"].lower()
+            or f"process id: {pid}" in record["message"].lower()]
 
 
 class Shim:
-    def __init__(self, exe):
-        self.process = Popen([exe, "--instance", INSTANCE, "--caller", "windows"], stdin=PIPE, stdout=PIPE,
+    def __init__(self, exe, instance):
+        self.process = Popen([exe, "--instance", instance, "--caller", "windows"], stdin=PIPE, stdout=PIPE,
                              text=True, encoding="utf-8")
         self.output = Queue()
         self.sequence = 0
@@ -123,6 +132,8 @@ def main():
     parser.add_argument("app", type=Path)
     parser.add_argument("ready", type=Path)
     parser.add_argument("--repeat", type=int, default=3, help="extra timed runs on assemblies that pass preflight")
+    parser.add_argument("--instance", default="s11s0", help="the test instance name the bridge and shim use")
+    parser.add_argument("--shim", type=Path, help="SwAgent.Shim.exe, when it is not beside the bridge")
     args = parser.parse_args()
     ready = json.loads(args.ready.read_text(encoding="utf-8-sig"))
     # The spike serializes the assembly rows with their C# member names (Title, Path, Visible, Dirty).
@@ -133,12 +144,12 @@ def main():
     report = dict(ready=ready, started=now(), trace=windows_path(trace), calls=[])
     env = dict(os.environ, SWAGENT_READ_STAGE_TRACE=windows_path(trace),
                WSLENV=":".join(filter(None, [os.environ.get("WSLENV"), "SWAGENT_READ_STAGE_TRACE"])))
-    bridge = Popen([str(args.app / "SwAgent.Bridge.exe"), "--instance", INSTANCE, "--test-headless",
+    bridge = Popen([str(args.app / "SwAgent.Bridge.exe"), "--instance", args.instance, "--test-headless",
                     "--sw-pid", str(pid), "--test-allow", f"{pid}@{ticks}"], stdin=PIPE, env=env)
     shim = None
     try:
         sleep(2)
-        shim = Shim(str(args.app / "SwAgent.Shim.exe"))
+        shim = Shim(str(args.shim or args.app / "SwAgent.Shim.exe"), args.instance)
         deadline = monotonic() + 120
         while monotonic() < deadline:
             status = shim.tool("sw_status", seconds=60)
@@ -163,7 +174,7 @@ def main():
                 result, error = None, repr(failure)
             entry = dict(assembly=assembly["title"], attempt=attempt, started=started, finished=now(),
                          seconds=round(monotonic() - clock, 3), solidWorksAlive=alive(pid),
-                         crashEvents=crash_events(started), error=error,
+                         crashEvents=crash_events(started, pid), error=error,
                          ok=(result or {}).get("ok"), value=(result or {}).get("value"),
                          code=((result or {}).get("error") or {}).get("code"),
                          message=((result or {}).get("error") or {}).get("message"),
@@ -190,7 +201,7 @@ def main():
             report["finalStatus"] = {k: final.get(k) for k in ("state", "connection", "solidWorks", "health")}
     finally:
         report["finished"] = now()
-        report["crashEventsWholeRun"] = crash_events(report["started"])
+        report["crashEventsWholeRun"] = crash_events(report["started"], pid)
         (run_folder / "read-crash-probe.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
         if shim:
             shim.close()
