@@ -9,6 +9,7 @@ using SolidWorks.Interop.swconst;
 using SwAgent.Core;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Paths;
+using SwAgent.Core.Safety;
 using SwAgent.Host.Documents;
 using SwAgent.Internal;
 using SwAgent.Win32.Files;
@@ -20,6 +21,9 @@ internal sealed partial class AgentWriteAct
     internal static bool IsSaveSetGateRefusal(Exception failure, JobError? known, bool cancelled, bool holding) =>
         known is null && !cancelled && holding && failure is not StaleMeasurementException &&
         failure is IOException or JsonException or UnauthorizedAccessException or COMException or Win32Exception;
+
+    // SPEC/11 §6.5: an unverified save-set member's copy and the evidence its reduced verification compares.
+    private sealed record UnverifiedMember(AgentUnverifiedCopy Copy, int BodyCount, LiveStepGeometry? Geometry);
 
     internal static string SaveSetMemberFailureMessage(AgentFirstSaveSetTarget target, string detail) =>
         $"Save-set member {target.Document.DocumentRef} ('{target.Document.Title}'): {detail}";
@@ -39,6 +43,8 @@ internal sealed partial class AgentWriteAct
         var pending = new Dictionary<string, FileWriteObservation>(PathIdentity.Comparer);
         var targetWork = new Dictionary<string, OutputDirectory>(PathIdentity.Comparer);
         var partProofs = new Dictionary<string, FirstSavePartProof>(StringComparer.Ordinal);
+        // SPEC/11 §6.5 (#22): members the preflight found unverifiable save from an unverified copy, compared by body count and solid.
+        var unverifiedParts = new Dictionary<string, UnverifiedMember>(StringComparer.Ordinal);
         var timingJournal = captureJournal is null ? new StageTiming() : new StageTiming(
             entry => captureJournal.Record(entry.CallSite, entry.Milliseconds, entry.Sequence), captureJournal.RecordStart);
         var timings = order.ToDictionary(target => target.Document.DocumentRef,
@@ -201,6 +207,8 @@ internal sealed partial class AgentWriteAct
                 observation.Dispose();
             foreach (var proof in partProofs.Values)
                 proof.Dispose();
+            foreach (var member in unverifiedParts.Values)
+                member.Geometry?.Dispose();
             foreach (var directory in targetWork.Values)
                 directory.Dispose();
             foreach (var observation in written)
@@ -226,17 +234,17 @@ internal sealed partial class AgentWriteAct
             {
                 Stage(order.First(target => target.Document.Type == 1), "prepass");
                 RequireHolding();
-                var directory = AgentFirstSaveSetScope.PreflightDirectory(privateRoot, request.ChangeId);
-                using var root = OutputDirectory.Pin(directory, FileObjectIdentity.ReadDirectory(directory));
-                using var record = root.OpenForBackup(AgentFirstSaveSetScope.PreflightContentName,
-                    AgentFirstSaveSet.MaxPreflightContentBytes);
-                var content = record.Read(stream => JsonSerializer.Deserialize<Dictionary<string, string>>(stream, Wire))
-                    ?? throw new IOException("The private preflight evidence is missing.");
+                var content = order.Any(target => target.Document.Type == 1 && target.RecoveryLevel is null) ? ReadPreflightContent() : [];
 #if DEBUG
                 AgentSaveSetAcceptance.BeforePrepass(data, request, _app, order, () => hold.IsHolding, cancel);
 #endif
                 foreach (var target in order.Where(target => target.Document.Type == 1))
-                    VerifyPart(target, content);
+                {
+                    if (target.RecoveryLevel is null)
+                        VerifyPart(target, content);
+                    else
+                        CopyUnverifiedPart(target);
+                }
             }
             catch (Exception failure)
             {
@@ -244,6 +252,38 @@ internal sealed partial class AgentWriteAct
                     throw new SaveSetRefusedException(GateMessage(failure), failure);
                 throw;
             }
+        }
+
+        Dictionary<string, string> ReadPreflightContent()
+        {
+            var directory = AgentFirstSaveSetScope.PreflightDirectory(privateRoot, request.ChangeId);
+            using var root = OutputDirectory.Pin(directory, FileObjectIdentity.ReadDirectory(directory));
+            using var record = root.OpenForBackup(AgentFirstSaveSetScope.PreflightContentName,
+                AgentFirstSaveSet.MaxPreflightContentBytes);
+            return record.Read(stream => JsonSerializer.Deserialize<Dictionary<string, string>>(stream, Wire))
+                ?? throw new IOException("The private preflight evidence is missing.");
+        }
+
+        // SPEC/11 §6.5: an unverified member's copy, its body count and its solid, taken in the pre-pass before the first save.
+        void CopyUnverifiedPart(AgentFirstSaveSetTarget target)
+        {
+            var docRef = target.Document.DocumentRef;
+            ownedStages?.Start("capture", docRef);
+            Stage(target, "prepass");
+            RequireHolding();
+            using var live = AgentDocuments.Resolve(_app, docRef);
+            if (live.State != target.Document || live.Model is not PartDoc part)
+                throw new IOException(SaveSetMemberFailureMessage(target, "The member changed after preflight."));
+            var copy = AgentDocuments.FirstSaveCheckpointWitness(target, request.OwnerSessionId);
+            var saved = UnverifiedLiveCopy.Save(_app, live.State, targetWork[target.Destination].Path, RequireHolding, copy);
+            var bodies = AgentDocuments.BodyCount(part);
+            unverifiedParts.Add(docRef, new(saved, bodies, bodies == 0 ? null : LiveStepGeometry.Capture(part)));
+            files[target.Destination]["unverifiedCopy"] = saved.CopyPath;
+            files[target.Destination]["recoveryLevel"] = target.RecoveryLevel;
+            files[target.Destination]["verificationLevel"] = RecoveryLevels.VerificationReduced;
+            report(new("backupRetained", saved.CopyPath,
+                "An unverified native copy of the save-set member was saved for manual recovery. It was not compared to the live model."));
+            SaveProgress();
         }
 
         void VerifyPart(AgentFirstSaveSetTarget target, Dictionary<string, string> content)
@@ -308,23 +348,27 @@ internal sealed partial class AgentWriteAct
             var priorBackup = Path.Combine(memberWork.Path, "prior" + extension);
             var configuration = live.State.Configuration!;
             var proof = partProofs.GetValueOrDefault(documentRef);
-            var projectedAssembly = proof is null ? ExpectedAssembly(live.Model) : null;
-            var assemblyFeatures = proof is null ? AgentAssemblyCheckpoint.Features(live.Model, cancel) : null;
-            var checkpoint = proof?.Checkpoint ?? timing.Time("captureCheckpoint", () =>
+            var unverifiedPart = unverifiedParts.GetValueOrDefault(documentRef);
+            var isAssembly = proof is null && unverifiedPart is null;
+            var projectedAssembly = isAssembly ? ExpectedAssembly(live.Model) : null;
+            var assemblyFeatures = isAssembly ? AgentAssemblyCheckpoint.Features(live.Model, cancel) : null;
+            var checkpoint = proof?.Checkpoint ?? (unverifiedPart is not null ? null : timing.Time("captureCheckpoint", () =>
                 AgentAssemblyCheckpoint.Capture(_app, live, projectedAssembly!, _plan.Request.Instance, memberWork.Path, hidden,
-                    RequireHolding, AgentAssemblySnapshot.DefaultTolerance, cancel));
-            if (proof is null)
+                    RequireHolding, AgentAssemblySnapshot.DefaultTolerance, cancel)));
+            if (isAssembly)
             {
-                file["checkpointCopy"] = checkpoint.CopyPath;
+                file["checkpointCopy"] = checkpoint!.CopyPath;
                 report(new("checkpointRetained", checkpoint.CopyPath, "The native copy was reopened and compared to the current live source."));
             }
+            var (sourceCopy, sourceSha256) = checkpoint is not null ? (checkpoint.CopyPath, checkpoint.Sha256)
+                : (unverifiedPart!.Copy.CopyPath, unverifiedPart.Copy.Sha256);
 
             var reservationLeaf = "reservation" + extension;
-            ClosedPartSnapshot.Copy(checkpoint.CopyPath, Path.Combine(memberWork.Path, reservationLeaf));
+            ClosedPartSnapshot.Copy(sourceCopy, Path.Combine(memberWork.Path, reservationLeaf));
             using var reservation = memberWork.Open(reservationLeaf);
             var reservationIdentity = reservation.State.Identity;
-            if (reservation.State.Sha256 != checkpoint.Sha256)
-                throw new IOException("The reservation bytes do not match the checked native copy.");
+            if (!string.Equals(reservation.State.Sha256, sourceSha256, StringComparison.OrdinalIgnoreCase))
+                throw new IOException("The reservation bytes do not match the native recovery copy.");
             using (var parent = assemblyTarget is null ? null : AgentDocuments.Resolve(_app, assemblyTarget.Document.DocumentRef))
             {
                 if (parent is not null)
@@ -337,6 +381,8 @@ internal sealed partial class AgentWriteAct
             ownedStages?.Start("checkBeforeSave", documentRef);
             if (proof is not null)
                 RequirePartMatches(live, "beforeSaveAs", live.State != target.Document);
+            else if (unverifiedPart is not null)
+                RequireUnverifiedMatches(live, "beforeSaveAs", live.State != target.Document);
             else if (!AssemblyMatches(live.Model))
                 throw new IOException("The checked native assembly changed before SaveAs.");
             if (AgentDocuments.Observe(_app, live.Model) != live.State)
@@ -410,19 +456,22 @@ internal sealed partial class AgentWriteAct
                 throw new IOException("The private verification copy did not match the saved native bytes.");
             var reopenedMatches = timing.Time("verifyReopenedCopy", () =>
                 hidden.With(verifyingCopy, VerifyReopened, cancel, allowedOpenWarnings: 0,
-                    retainedDependencies: retained, allowVisibleRetainedDependencies: proof is null,
+                    retainedDependencies: retained, allowVisibleRetainedDependencies: isAssembly,
                     timing: timing.At("reopen"), beforeOpen: RequireHolding));
             Stage(target, "afterSaveAs");
             if (proof is not null)
                 RequirePartMatches(observed, "afterSaveAs");
-            if (!reopenedMatches || proof is null && !AssemblyMatches(live.Model) ||
+            else if (unverifiedPart is not null)
+                RequireUnverifiedMatches(observed, "afterSaveAs");
+            if (!reopenedMatches || isAssembly && !AssemblyMatches(live.Model) ||
                 LivePartWritePreflight.ReadFile(verifyingCopy) != verified || LivePartWritePreflight.ReadFile(path) != saved ||
                 observed.State != states[documentRef])
                 throw new IOException("The reopened native save did not match the approved model or live identity remap.");
             if (old is not null)
                 RequirePriorBackup(priorBackup, old);
             file["savedVerificationCopy"] = verifyingCopy;
-            file["verification"] = proof is null ? "Assembly features, occurrences, mates, transforms, equations and saved part paths matched the reopened native file. The source-session check uses the already loaded parts."
+            file["verification"] = isAssembly ? "Assembly features, occurrences, mates, transforms, equations and saved part paths matched the reopened native file. The source-session check uses the already loaded parts."
+                : unverifiedPart is not null ? "Reduced: the body count and the solid matched the reopened native file. Sketches and features were not compared (SPEC/11 §6.5)."
                 : "Part features, sketches and body evidence matched the reopened native file.";
 
             ownedStages?.Start("workspaceAfterSave");
@@ -492,6 +541,9 @@ internal sealed partial class AgentWriteAct
 
             bool VerifyReopened(ModelDoc2 copy)
             {
+                if (unverifiedPart is not null)
+                    return copy is PartDoc reopened && AgentDocuments.BodyCount(reopened) == unverifiedPart.BodyCount &&
+                        unverifiedPart.Geometry?.Matches(reopened) != false;
                 if (proof is null)
                     return AssemblyMatches(copy);
 #if DEBUG
@@ -506,6 +558,22 @@ internal sealed partial class AgentWriteAct
                 RequireMatch(comparison.Mismatches);
                 file["rebasedCurves"] = comparison.Rebased;
                 return true;
+            }
+
+            // SPEC/11 §6.5 reduced verification of an unverified member: its state as approved and its body count and solid.
+            void RequireUnverifiedMatches(AgentDocument document, string site, bool stateChanged = false)
+            {
+                var differences = new List<string>();
+                if (stateChanged)
+                    differences.Add("the live document state changed after the pre-pass");
+                if (document.Model is not PartDoc part || AgentDocuments.BodyCount(part) != unverifiedPart!.BodyCount)
+                    differences.Add("the body count changed");
+                else if (unverifiedPart.Geometry?.Matches(part) == false)
+                    differences.Add("the solid no longer occupies the region the pre-pass recorded");
+                if (differences.Count == 0)
+                    return;
+                difference = AgentDocuments.LiveMismatchMessage(document.State.Title, [.. differences]);
+                throw new IOException(SaveSetMemberFailureMessage(target, $"{difference} ({site})"));
             }
 
             void RequirePartMatches(AgentDocument document, string site, bool stateChanged = false)

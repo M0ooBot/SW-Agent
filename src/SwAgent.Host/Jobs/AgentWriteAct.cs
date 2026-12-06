@@ -519,6 +519,11 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
 
     private JsonObject Complete(OutputDirectory work, JsonObject reportBody)
     {
+        // SPEC/11 §6.6 item 2: a verified edit of an owned artifact is SW-Agent's own change, which a later cleanup can tell from the
+        // user's hand edits.
+        if (_plan.Route is AgentWritePlan.LiveEdit or AgentWritePlan.LiveAssemblyEdit &&
+            _plan.Document?["documentRef"]?.GetValue<string>() is { } edited)
+            AgentDocuments.AttributeAgentChanges(edited);
         foreach (var property in reportBody)
             _result[property.Key] = property.Value?.DeepClone();
         if (SafetyWaivers.Merge(_actWaivers) is { } actWaivers)

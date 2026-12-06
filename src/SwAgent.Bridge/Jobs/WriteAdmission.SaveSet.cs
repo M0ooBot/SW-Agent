@@ -6,6 +6,7 @@ using SwAgent.Bridge.Tools;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Paths;
+using SwAgent.Core.Safety;
 
 namespace SwAgent.Bridge.Jobs;
 
@@ -137,7 +138,10 @@ internal sealed partial class WriteAdmission
                 if (ReceiptText(entry, "status") is "not-saved" or "unverified")
                     return entry.DeepClone();
                 var home = Path.Combine(root, order[target.Destination].ToString(CultureInfo.InvariantCulture));
-                var copy = ReceiptText(entry, "checkpointCopy");
+                // SPEC/11 §6.5: an unverified member saved from its unverified copy and says so; every other member from a checked copy.
+                var copy = target.RecoveryLevel is null ? ReceiptText(entry, "checkpointCopy")
+                    : entry["checkpointCopy"] is null && ReceiptText(entry, "recoveryLevel") == target.RecoveryLevel &&
+                        ReceiptText(entry, "verificationLevel") == RecoveryLevels.VerificationReduced ? ReceiptText(entry, "unverifiedCopy") : null;
                 var verifyingCopy = ReceiptText(entry, "savedVerificationCopy");
                 var prior = ReceiptText(entry, "previousDestinationBackup");
                 var original = scope.Existing(target);
