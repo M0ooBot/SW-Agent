@@ -160,6 +160,9 @@ public sealed class DataRoot
     /// <summary><c>monitor.json</c>: monitor flag thresholds.</summary>
     public string MonitorJsonPath => Path.Combine(Root, "monitor.json");
 
+    /// <summary><c>observed-reads.json</c>: the recent observed reads (SPEC/11 §6.1 item 6).</summary>
+    public string ObservedReadsPath => Path.Combine(Root, "observed-reads.json");
+
     /// <summary>The data root of the current user: <c>%LOCALAPPDATA%\SwAgentData</c>, or <c>SwAgentData-&lt;instance&gt;</c>.</summary>
     /// <param name="instance">A test instance name, or null for the default instance.</param>
     /// <returns>The data root.</returns>

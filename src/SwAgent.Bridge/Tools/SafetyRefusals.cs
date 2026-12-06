@@ -98,8 +98,40 @@ internal static class SafetyRefusals
     {
         SafetyRules.ContractVerifiedOnly => mode == SafetyMode.Guarded ? VerifiedOnlyGuarded : VerifiedOnlyRelaxed,
         SafetyRules.RevisionUnverified => AgentV1Generic,
+        SafetyRules.ModeObservedRead => mode switch
+        {
+            SafetyMode.Guarded => ObservedReadGuarded,
+            SafetyMode.Ask => ObservedReadAsk,
+            _ => ObservedReadAuto,
+        },
+        SafetyRules.ScopeReadLightweight => LightweightInPlace + " " + ObservedReadStep(mode),
+        _ when rule?.RelaxedPath == SafetyRules.ObservedReadPath => ObservedReadStep(mode),
         _ => null,
     };
+
+    // A read rule the observed read covers (SPEC/11 §4.1, §6.1): what the agent can do in the mode it is in.
+    private static string ObservedReadStep(SafetyMode mode) => mode switch
+    {
+        SafetyMode.Auto => ObservedReadAuto,
+        SafetyMode.Ask => ObservedReadAsk,
+        _ => ObservedReadGuarded,
+    };
+
+    internal const string ObservedReadGuarded =
+        "An observed read (sw_run_snippet, effects \"read-only\", verification \"observed\") runs this read without verification when the " +
+        "user's safety mode is Auto. Report the ruleId and ask the user whether to switch the mode in the SW-Agent tray.";
+
+    internal const string ObservedReadAsk =
+        "An observed read (sw_run_snippet, effects \"read-only\", verification \"observed\") runs this read without verification. Ask mode " +
+        "cannot ask for one in the tray yet: report the ruleId and ask the user whether to switch the safety mode to Auto.";
+
+    internal const string ObservedReadAuto =
+        "Run the read as sw_run_snippet with effects \"read-only\" and verification \"observed\": it skips the dependency walk and reports " +
+        "what changed as findings.";
+
+    internal const string LightweightInPlace =
+        "Read a lightweight component in place through IComponent2 (GetBodies3, GetBox, Transform2) and its mates' MateEntity; never open " +
+        "its file, which resolves it.";
 
     internal const string VerifiedOnlyGuarded =
         "No verified automatic reversal exists for this scope. If the user accepts recovery from a checked copy instead, resubmit " +
