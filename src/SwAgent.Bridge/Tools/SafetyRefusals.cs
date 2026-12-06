@@ -46,6 +46,8 @@ internal static class SafetyRefusals
     /// </summary>
     /// <param name="result">Any tool result.</param>
     /// <param name="mode">The mode now in effect; it changes only the wording of a mode-dependent next step.</param>
+    /// <param name="tool">The tool whose request was refused: a read rule is overridable only for a read-only <c>sw_run_snippet</c>, the one
+    /// request an observed read can run; for another tool, or a service client (null), it names that request in <c>relaxedVia</c>.</param>
     /// <returns>The result.</returns>
     internal static ToolResult Annotate(ToolResult result, SafetyMode mode, string? tool = SnippetRequest.Tool)
     {

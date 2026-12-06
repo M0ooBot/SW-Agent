@@ -5,7 +5,6 @@ using System.Runtime.InteropServices;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SwAgent.Internal;
-using SwHiddenOpen;
 
 namespace SwAgent.Host.Documents;
 
