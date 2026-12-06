@@ -152,7 +152,9 @@ save set at its next `RequireHolding` (`AgentWriteAct.cs:501-506`), and `Capture
   raw-COM guard), and style or 3D splines in user parts: see *After this spec*.
 - Any change to how a gear is built. The Session A driver and gear planning and geometry remain pinned to
   `8a2558daf2c869eec87fa159926f3ada30a1d8c8`. The development worker is pinned separately to
-  `84892bed1ccbde13713d29f1fd1aee1d4e13ac5a` for its assembly-local gear-mate equations.
+  `84892bed1ccbde13713d29f1fd1aee1d4e13ac5a` for its assembly-local gear-mate equations. The Python
+  receipt verifier is pinned to `a2d9951a90a7574755722cc4f6c54a961f13a59e`. Only
+  `jobs/assembly_service.py` and `jobs/locators.py` differ from the original runtime source.
 
 ## U1. One integrated line on `main`
 

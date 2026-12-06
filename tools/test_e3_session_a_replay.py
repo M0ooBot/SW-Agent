@@ -128,6 +128,70 @@ class SessionAReplayTests(unittest.TestCase):
             self.assertIn(b"$process.Path -cne $expectedImage", verifier)
             self.assertIn(b"$process.MainModule.FileVersionInfo.FileVersion -cne $cadVersion[1]", verifier)
 
+    def test_client_git_objects_cannot_change_original_planning_sources(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            git = ["git", "-C", str(root)]
+            run([*git, "init", "-q"], check=True)
+            driver = root / ENV["DRIVER_PATH"]
+            client = root / "src/gear_generator/jobs/assembly_service.py"
+            planner = root / "src/gear_generator/jobs/assembly_plan.py"
+            for source in (driver, client, planner):
+                source.parent.mkdir(parents=True, exist_ok=True)
+                source.write_bytes(b"original\n")
+
+            def commit():
+                run([*git, "-c", "core.autocrlf=false", "add", "."], check=True)
+                run([*git, "-c", "user.name=Replay fixture", "-c", "user.email=fixture@example.invalid",
+                     "-c", "commit.gpgsign=false", "commit", "-qm", "Pin test sources"], check=True)
+                return check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+
+            baseline = commit()
+            client.write_bytes(b"reviewed verifier\n")
+            updated = commit()
+            # Materialize from the pin, independent of a dirty checkout or Windows driver's CRLF.
+            client.write_bytes(b"unreviewed working copy\n")
+            driver.write_bytes(b"original\r\n")
+            with patch.dict(ENV, {"DRIVER_COMMIT": baseline}):
+                pinned = ENV["gear_client_sources"](root, updated, driver)
+                self.assertEqual(pinned[ENV["DRIVER_PATH"]], b"original\r\n")
+                self.assertEqual(pinned[client.relative_to(root).as_posix()], b"reviewed verifier\n")
+                self.assertEqual(pinned[planner.relative_to(root).as_posix()], b"original\n")
+                planner.write_bytes(b"unreviewed planner\n")
+                bad = commit()
+                with self.assertRaisesRegex(RuntimeError, "outside the reviewed verifier scope"):
+                    ENV["gear_client_sources"](root, bad, driver)
+    def test_place_w_proof_matches_the_exact_ordered_plan_and_new_mate(self):
+        reference = "document:" + "1" * 32
+        job = {"plan": {"ops": [
+            {"op": "AddGlobal", "name": "W Face Z", "expression": "5"},
+            {"op": "Mate", "name": "W along S2", "kind": "point distance"},
+            {"op": "LinkDimension", "dimension": "D1@W along S2", "expression": '"W Face Z"'},
+        ]}}
+        terminal = {"changed": {"equations": True}, "document": {"documentRef": reference},
+                    "created": {"mates": [{"name": "W along S2", "type": "MateDistanceDim",
+                                           "identity": f"assembly-object:{reference}:mate:AQID"}]},
+                    "addedEquations": [{"text": '"W Face Z"= 5', "global": True},
+                                       {"text": '"D1@W along S2"= "W Face Z"', "global": False}]}
+        check = replay_evidence.check_added_equations
+        check("place W", job, terminal)
+        with self.assertRaisesRegex(RuntimeError, "Unexpected additive equation proof"):
+            check("mesh P and W", job, terminal)
+        with self.assertRaisesRegex(RuntimeError, "both independently verified"):
+            check("place W", job, terminal | {"addedEquations": []})
+        with self.assertRaisesRegex(RuntimeError, "differs from the planned"):
+            proof = [terminal["addedEquations"][0],
+                     {"text": '"D1@P along S1"= "W Face Z"', "global": False}]
+            check("place W", job, terminal | {"addedEquations": proof})
+        with self.assertRaisesRegex(RuntimeError, "exactly one newly created"):
+            check("place W", job, terminal | {"created": {"mates": terminal["created"]["mates"] * 2}})
+        created = terminal["created"]["mates"][0]
+        with self.assertRaisesRegex(RuntimeError, "one scoped native identity"):
+            duplicate = created | {"name": "W on S2 Axis"}
+            check("place W", job, terminal | {"created": {"mates": [created, duplicate]}})
+        with self.assertRaisesRegex(RuntimeError, "canonical persistent token"):
+            bad_token = created | {"identity": f"assembly-object:{reference}:mate:???"}
+            check("place W", job, terminal | {"created": {"mates": [bad_token]}})
     def test_authentic_sp0_save_owner_receipt_and_durable_plan(self):
         archive = ARCHIVES / "spec10-save-set-run-4369c35339d7/e3saveseta06ee643090c45"
         if not (archive / "save-proofs/save-set-owner-receipt.json").is_file():
@@ -162,6 +226,21 @@ class SessionAReplayTests(unittest.TestCase):
             self.assertEqual(terminal, public)
             self.assertEqual(len(writes), 2)
 
+            injected = wire | {"outcome": public | {"addedEquations": [{"text": '"x"= 1', "global": True}]}}
+            with self.assertRaisesRegex(RuntimeError, "Additive equation proof disagrees"):
+                replay_evidence.read_owner_receipt(data, data, injected, manifest, ticks, replay, writes.__setitem__)
+
+            proof = [{"text": '"x"= 1', "global": True}]
+            with_numeric_flag = wire | {"outcome": public | {"addedEquations": [
+                {"text": '"x"= 1', "global": 1},
+            ]}}
+            ledger = durable | {"report": durable["report"] | {"addedEquations": proof}}
+            (data / "changes" / f"{public['changeId']}.json").write_text(json.dumps(ledger))
+            with self.assertRaisesRegex(RuntimeError, "Additive equation proof disagrees"):
+                replay_evidence.read_owner_receipt(data, data, with_numeric_flag, manifest, ticks,
+                                                  lambda *args, **kwargs: public | {"addedEquations": proof},
+                                                  writes.__setitem__)
+            (data / "changes" / f"{public['changeId']}.json").write_text(json.dumps(durable))
             altered = wire | {"outcome": public | {"planHash": "0" * 64}}
             with self.assertRaisesRegex(RuntimeError, "results disagree"):
                 replay_evidence.read_owner_receipt(data, data, altered, manifest, ticks, replay, writes.__setitem__)

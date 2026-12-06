@@ -18,6 +18,11 @@ spec.loader.exec_module(shared)
 BASELINE = shared.BASELINE
 BUILD = BASELINE.parent.resolve()
 DRIVER_COMMIT = "8a2558daf2c869eec87fa159926f3ada30a1d8c8"
+RECEIPT_CLIENT_FILES = frozenset({
+    "src/gear_generator/jobs/locators.py",
+    "src/gear_generator/jobs/assembly_service.py",
+})
+DRIVER_PATH = "probe/csharp/m2_session_a.py"
 DRIVER_SHA = "bf38fb7d70ec8d11ddf92d24dd984d627ae7187507f924ecec8f3da462ea3ecd"
 replace = shared.replace_once
 require = shared.require
@@ -87,8 +92,45 @@ def gear_worker_files(bundle, manifest, expected_sha256, expected_commit, baseli
     return {shared.windows_path(bundle / name): value for name, value in files.items()}
 
 
+def gear_client_sources(repo, commit, original_driver):
+    require(repo is not None and isinstance(commit, str) and re.fullmatch(r"[a-f0-9]{40}", commit),
+            "Provide a local Gear repository and the exact reviewed receipt-client commit.")
+    git = ["git", "--no-replace-objects", "-C", str(repo.resolve(strict=True))]
+    ancestry = run([*git, "merge-base", "--is-ancestor", DRIVER_COMMIT, commit], capture_output=True)
+    require(ancestry.returncode == 0, "The receipt client must descend from the original Gear driver revision.")
+
+    def inventory(revision):
+        tree = run([*git, "ls-tree", "-r", "-z", revision, "--", "src/gear_generator", "probe/csharp"],
+                   capture_output=True, check=True).stdout
+        files = {}
+        for entry in tree.split(b"\0")[:-1]:
+            metadata, name = entry.decode("utf-8").split("\t", 1)
+            mode, kind, object_id = metadata.split()
+            if name.startswith("src/gear_generator/") or name.endswith(".py"):
+                require(kind == "blob" and mode in ("100644", "100755"),
+                        f"Unexpected Gear runtime source type: {name}")
+                files[name] = object_id
+        return files
+
+    baseline = inventory(DRIVER_COMMIT)
+    client = inventory(commit)
+    require(client.keys() == baseline.keys() and DRIVER_PATH in baseline,
+            "The receipt client changed the inventory of original Gear runtime sources.")
+    changed = {name for name in client if client[name] != baseline[name]}
+    require(changed and changed <= RECEIPT_CLIENT_FILES,
+            f"The receipt client changed sources outside the reviewed verifier scope: {sorted(changed)}.")
+    blobs = {name: run([*git, "cat-file", "blob", object_id], capture_output=True, check=True).stdout
+             for name, object_id in sorted(client.items())}
+    # Keep the exact historical Windows driver bytes, including its checkout line endings.
+    driver_bytes = original_driver.read_bytes()
+    require(driver_bytes.replace(b"\r\n", b"\n") == blobs[DRIVER_PATH].replace(b"\r\n", b"\n"),
+            "The historical Windows driver does not match the original Git source.")
+    blobs[DRIVER_PATH] = driver_bytes
+    return blobs
+
 def stage(candidate, archive, commit, gear, python, build_manifest, build_manifest_sha256,
-          gear_bundle=None, gear_bundle_manifest=None, gear_bundle_manifest_sha256=None, gear_bundle_commit=None):
+          gear_bundle=None, gear_bundle_manifest=None, gear_bundle_manifest_sha256=None, gear_bundle_commit=None,
+          gear_client_repo=None, gear_client_commit=None):
     candidate = candidate.resolve(strict=True)
     gear = gear.resolve(strict=True)
     python = python.resolve(strict=True)
@@ -100,11 +142,16 @@ def stage(candidate, archive, commit, gear, python, build_manifest, build_manife
     actual = run(["git", "-C", str(TOOLS.parent), "rev-parse", commit], check=True,
                  capture_output=True, text=True).stdout.strip()
     require(actual == commit and len(commit) == 40, "Use the full reviewed candidate Git commit.")
-    driver = gear / "probe/csharp/m2_session_a.py"
+    driver = gear / DRIVER_PATH
     require(digest(driver) == DRIVER_SHA, "The driver differs from Gear Generator 8a2558d.")
     app = candidate / "src/SwAgent.Smoke/bin/Debug/net10.0-windows/win-x64"
     paths = [python, *sorted((gear / "src/gear_generator").rglob("*.py")),
              *sorted((gear / "probe/csharp").glob("*.py"))]
+    client_sources = None
+    if gear_client_repo is not None or gear_client_commit is not None:
+        client_sources = gear_client_sources(gear_client_repo, gear_client_commit, driver)
+        driver = archive / "gear-client" / DRIVER_PATH
+        paths = [python]
     paths += [app / leaf for leaf in app_manifest(app, build_manifest, build_manifest_sha256, commit)]
     require(all((app / leaf).is_file() for leaf in ("SwAgent.Bridge.exe", "SwAgent.Shim.exe",
             "worker/SwAgent.Host.exe")), "Build the reviewed Windows Debug cohort first.")
@@ -180,6 +227,8 @@ foreach($entry in $sealedGear.files.PSObject.Properties){
 $input=Get-Content'''.replace("PINNED_GEAR_MANIFEST", gear_bundle_manifest_sha256.lower())
                     .replace("PINNED_GEAR_COUNT", str(gear_bundle_file_count)))
         archive_inputs += r''',"$root\gear-bundle-manifest.json"'''
+    if client_sources:
+        archive_inputs += r''',"$root\gear-client-manifest.json"'''
     launcher = replace(launcher, r'''"$root\stage.log"''', archive_inputs)
     launcher = replace(launcher, r'    $env:HOME="$case\p"' + "\n", "")
     launcher = replace(launcher, r"""$python='C:\Users\M0obo\anaconda3\python.exe'""", "$python=$binding.python")
@@ -215,7 +264,11 @@ $input=Get-Content'''.replace("PINNED_GEAR_MANIFEST", gear_bundle_manifest_sha25
               "gearRevision": binding["gearRevision"], "reviews": reviews}
     if "gearBundleManifestSha256" in binding:
         report.update(gearDriverRevision=binding["gearDriverRevision"], gearDriverSha256=binding["driverSha256"],
-                      gearBundleManifestSha256=binding["gearBundleManifestSha256"])''')
+                      gearBundleManifestSha256=binding["gearBundleManifestSha256"])
+    if "gearClientRevision" in binding:
+        report.update(gearClientRevision=binding["gearClientRevision"],
+                      gearDriverRevision=binding["gearDriverRevision"], gearDriverSha256=binding["driverSha256"],
+                      gearClientManifestSha256=binding["gearClientManifestSha256"])''')
     controller = replace(controller, "from concurrent.futures import ThreadPoolExecutor\n", "")
     controller = replace(controller, "    targets = [folder / name for name in names]\n", "")
     controller = controller.replace('== "32.5.0"', '== m["revision"]').replace("U2 Session A baseline approval", "U2 Session A approval")
@@ -264,6 +317,10 @@ $input=Get-Content'''.replace("PINNED_GEAR_MANIFEST", gear_bundle_manifest_sha25
             except Exception as capture_error:
                 report["receiptCaptureError"] = safe(str(capture_error))
 '''.rstrip())
+    if client_sources:
+        launcher = replace(launcher, "$python' -B -u ", "$python' -E -s -B -u ")
+        controller = replace(controller, '[sys.executable, "-B", "-u", str(driver)',
+                             '[sys.executable, "-E", "-s", "-B", "-u", str(driver)')
     archive.mkdir()
     binding = dict(commit=commit, app=shared.windows_path(app), tools=shared.windows_path(candidate / "tools"),
                    driver=shared.windows_path(driver), driverSha256=DRIVER_SHA, python=shared.windows_path(python),
@@ -276,6 +333,43 @@ $input=Get-Content'''.replace("PINNED_GEAR_MANIFEST", gear_bundle_manifest_sha25
         staged_gear_manifest = archive / "gear-bundle-manifest.json"
         staged_gear_manifest.write_bytes(gear_bundle_manifest.read_bytes())
         inputs[shared.windows_path(staged_gear_manifest)] = gear_bundle_manifest_sha256.lower()
+    if client_sources:
+        client_root = archive / "gear-client"
+        client_files = {}
+        for leaf, contents in client_sources.items():
+            path = client_root / leaf
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(contents)
+            client_files[leaf] = digest(path)
+            inputs[shared.windows_path(path)] = client_files[leaf]
+        client_manifest = archive / "gear-client-manifest.json"
+        client_manifest.write_text(json.dumps(dict(commit=gear_client_commit, base=DRIVER_COMMIT,
+                                                   files=client_files), indent=2), encoding="utf-8")
+        client_sha = digest(client_manifest)
+        binding.update(gearClientRevision=gear_client_commit, gearClientManifestSha256=client_sha,
+                       gearDriverRevision=DRIVER_COMMIT)
+        inputs[shared.windows_path(client_manifest)] = client_sha
+        launcher = replace(launcher, '$input=Get-Content', r'''$clientRoot=Join-Path $root 'gear-client'
+$clientManifest=Join-Path $root 'gear-client-manifest.json'
+if((Get-FileHash -LiteralPath $clientManifest).Hash -ine 'PINNED_CLIENT_MANIFEST' -or
+   $binding.gearClientManifestSha256 -ine 'PINNED_CLIENT_MANIFEST' -or
+   $binding.driver -cne (Join-Path $clientRoot 'probe\csharp\m2_session_a.py')){
+    throw 'Pinned Gear receipt client or driver binding changed.'
+}
+$sealedClient=Get-Content -Raw -LiteralPath $clientManifest | ConvertFrom-Json
+$clientEntries=@(Get-ChildItem -LiteralPath $clientRoot -Force -Recurse)
+if($binding.gearClientRevision -cne $sealedClient.commit -or
+   ((Get-Item -LiteralPath $clientRoot).Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+   ($clientEntries | Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint }) -or
+   @($clientEntries | Where-Object { !$_.PSIsContainer }).Count -ne @($sealedClient.files.PSObject.Properties).Count){
+    throw 'Pinned Gear receipt client inventory changed.'
+}
+foreach($entry in $sealedClient.files.PSObject.Properties){
+    if((Get-FileHash -LiteralPath (Join-Path $clientRoot $entry.Name)).Hash -ine $entry.Value){
+        throw "Pinned Gear receipt client source changed: $($entry.Name)"
+    }
+}
+$input=Get-Content'''.replace("PINNED_CLIENT_MANIFEST", client_sha))
     (archive / "build-manifest.json").write_bytes(build_manifest.read_bytes())
     (archive / "replay-inputs.json").write_text(json.dumps(binding, indent=2), encoding="utf-8")
     (archive / "input-sha256.json").write_text(json.dumps(
@@ -302,4 +396,6 @@ if __name__ == "__main__":
     parser.add_argument("--gear-bundle-manifest", type=Path)
     parser.add_argument("--gear-bundle-manifest-sha256")
     parser.add_argument("--gear-bundle-commit")
+    parser.add_argument("--gear-client-repo", type=Path)
+    parser.add_argument("--gear-client-commit")
     stage(**vars(parser.parse_args()))

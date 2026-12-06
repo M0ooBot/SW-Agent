@@ -1,4 +1,6 @@
 """Independent owner receipt checks for the pinned Session A replay."""
+import base64
+import binascii
 import json
 import re
 from stat import FILE_ATTRIBUTE_REPARSE_POINT, S_ISDIR, S_ISREG
@@ -106,6 +108,11 @@ def read_owner_receipt(data, directory, wire, manifest, observed_ticks, tool, wr
     for source in (wire["outcome"], durable_report, public, terminal):
         require(all(source.get(key) == value for key, value in common.items()),
                 f"Terminal driver, durable and owner results disagree for {change}.")
+    for source in (wire["outcome"], durable_report, public):
+        require(("addedEquations" in source) == ("addedEquations" in terminal) and
+                json.dumps(source.get("addedEquations"), sort_keys=True) ==
+                json.dumps(terminal.get("addedEquations"), sort_keys=True),
+                f"Additive equation proof disagrees for {change}.")
     for key in ("document", "result", "files", "jobHash", "created", "removed", "changed", "moved", "dirtyComponents"):
         require(wire["outcome"].get(key) == terminal.get(key), f"Owner replay differs for {change}: {key}.")
     require(re.fullmatch(r"[a-fA-F0-9]{64}", approval["planHash"]) and
@@ -113,6 +120,51 @@ def read_owner_receipt(data, directory, wire, manifest, observed_ticks, tool, wr
             f"The plan names a different change or owner: {change}.")
     return terminal, durable, states
 
+
+def check_added_equations(label, job, terminal):
+    if label != "place W":
+        require("addedEquations" not in terminal, f"Unexpected additive equation proof for {label}.")
+        return
+    expected = [
+        ("AddGlobal", "W Face Z", "5", True),
+        ("LinkDimension", "D1@W along S2", '"W Face Z"', False),
+    ]
+    ops = job["plan"]["ops"]
+    equations = [(op["op"], op["name"] if op["op"] == "AddGlobal" else op["dimension"],
+                  op["expression"], op["op"] == "AddGlobal")
+                 for op in ops if op["op"] in ("AddGlobal", "LinkDimension")]
+    require(equations == expected and
+            all(not op.get("radian_expression") for op in ops if op["op"] in ("AddGlobal", "LinkDimension")) and
+            sum(op["op"] == "Mate" and op["name"] == "W along S2" and op["kind"] == "point distance"
+                for op in ops) == 1,
+            "The approved Place W plan did not request the exact local global and mate link.")
+    added = terminal.get("addedEquations")
+    require(terminal["changed"]["equations"] is True and isinstance(added, list) and len(added) == len(expected),
+            "Place W did not return both independently verified additive equation rows.")
+    for row, (_, name, expression, is_global) in zip(added, expected, strict=True):
+        require(isinstance(row, dict) and set(row) == {"text", "global"} and
+                row["global"] is is_global and isinstance(row["text"], str) and
+                not any(ord(char) < 32 or ord(char) == 127 for char in row["text"]),
+                "A Place W proof row does not match the native equation receipt contract.")
+        lhs, assignment, rhs = row["text"].partition("=")
+        require(assignment == "=" and lhs.strip() == f'"{name}"' and rhs.strip() == expression,
+                "A Place W proof row differs from the planned native equation.")
+    created = terminal["created"]["mates"]
+    mates = [mate for mate in created if mate["name"].casefold() == "w along s2"]
+    require(len(mates) == 1 and mates[0]["name"] == "W along S2" and mates[0]["type"] == "MateDistanceDim",
+            "The verified equation does not bind exactly one newly created W distance mate.")
+    identity = mates[0]["identity"]
+    prefix = f"assembly-object:{terminal['document']['documentRef']}:mate:"
+    require(isinstance(identity, str) and len(identity) <= 8192 and identity.startswith(prefix) and
+            sum(mate["identity"] == identity for mate in created) == 1,
+            "The new W distance mate does not have one scoped native identity.")
+    token = identity.removeprefix(prefix)
+    try:
+        native = base64.b64decode(token, validate=True)
+    except (binascii.Error, ValueError):
+        native = b""
+    require(native and base64.b64encode(native).decode("ascii") == token,
+            "The new W distance mate native identity does not have a canonical persistent token.")
 
 def check_write(label, wire, durable, states, terminal, assembly, folder, plan_events):
     operation, route, entry = WRITE_STAGES[label]
@@ -127,6 +179,7 @@ def check_write(label, wire, durable, states, terminal, assembly, folder, plan_e
     require(approved["requiresApproval"] is needs_review and ("confirming" in states) is needs_review,
             f"Unexpected review policy or lifecycle for {label}.")
     if needs_review:
+        check_added_equations(label, None, terminal)
         require(request["effect"] == "writes-new-files" and path_key(request["outputFolder"]) == path_key(folder),
                 f"Wrong first-save scope for {label}.")
         return
@@ -146,6 +199,7 @@ def check_write(label, wire, durable, states, terminal, assembly, folder, plan_e
             plan_events[0]["job"] == durable["approval"]["extension"]["job"] and
             plan_events[0]["params"] == request["params"],
             f"Durable plan differs from the original driver event for {label}.")
+    check_added_equations(label, plan_events[0]["job"], terminal)
     if label == "whole-assembly interference":
         require(request["params"].get("expectNoNetChange") is True and
                 terminal.get("created") == terminal.get("removed") == {"components": [], "mates": []} and
@@ -213,6 +267,7 @@ def verify(case, data, folder, reviews, report, manifest, observed_ticks, tool, 
         if label not in WRITE_STAGES:
             require(not wire.get("changeId"), f"Unexpected mutation for {label}.")
             outcome = wire["outcome"]
+            check_added_equations(label, None, outcome)
             if operation == "describeDocument":
                 require(outcome["documentRef"] == assembly and outcome["visible"] is True,
                         f"The description did not resolve the driver assembly for {label}.")
