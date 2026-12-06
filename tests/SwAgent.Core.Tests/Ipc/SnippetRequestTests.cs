@@ -35,6 +35,9 @@ public sealed class SnippetRequestTests
     [InlineData("newDocument", "{}")]
     [InlineData("outputFolder", "\"some-folder\"")]
     [InlineData("activeConfiguration", "\"leave\"")]
+    [InlineData("verification", "\"Observed\"")]
+    [InlineData("verification", "\"unverified\"")]
+    [InlineData("verification", "true")]
     public void Refuses_workspace_changes_and_bad_parameters(string field, string replacement)
     {
         var json = new System.Text.Json.Nodes.JsonObject
@@ -48,5 +51,25 @@ public sealed class SnippetRequestTests
         json.Remove(field);
         using var data = JsonDocument.Parse(json.ToJsonString().TrimEnd('}') + $",\"{field}\":{replacement}}}");
         Assert.Throws<ArgumentException>(() => SnippetRequest.Parse(data.RootElement, CallerInfo.Windows));
+    }
+
+    [Theory]
+    [InlineData(null, ReadVerification.Verified)]
+    [InlineData("verified", ReadVerification.Verified)]
+    [InlineData("observed", ReadVerification.Observed)]
+    [InlineData("auto", ReadVerification.Auto)]
+    public void Binds_the_read_verification(string? verification, ReadVerification expected)
+    {
+        var json = new System.Text.Json.Nodes.JsonObject
+        {
+            ["code"] = "ctx.SetResult(42);", ["purpose"] = "Read a fixture", ["effects"] = "read-only",
+            ["targets"] = new System.Text.Json.Nodes.JsonArray("doc:Asm1"),
+        };
+        if (verification is not null)
+            json[ReadVerifications.Field] = verification;
+        using var data = JsonDocument.Parse(json.ToJsonString());
+        Assert.Equal(expected, SnippetRequest.Parse(data.RootElement, CallerInfo.Windows).Verification);
+        Assert.Equal(expected, VerifiedScriptRequest.Parse(data.RootElement, CallerInfo.Windows).Verification);
+        Assert.Equal(expected, ReadVerifications.Parse(expected.ToWire()));
     }
 }
