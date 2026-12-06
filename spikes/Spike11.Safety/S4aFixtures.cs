@@ -53,8 +53,8 @@ public static class S4aFixtures
             }, 70 * Probe.Mm);
             t.EditRebuild3();
             Probe.SaveAs(t, twin);
-            Probe.CloseAllOwn(app, p.Log);
 
+            // AddComponent5 needs each part loaded: they are still open from their saves.
             var a = p.NewAssembly(app);
             var asm = (AssemblyDoc)a;
             double x = 0;
