@@ -9,7 +9,8 @@ This records the live acceptance of stage S4b: live edits of a part an open asse
 - **Driver**: `tools/s11-s4b-acceptance.py`, over the installed shim.
 - **Approvals**: the floor-ask reviews were approved through `tools/approve-dev-write.ps1`; a waived cleanup across changes
   is matched with `-CleanupBatch` by every artifact it closes, in order. Auto skips the other confirmations.
-- **Run**: 2026-12-06, on the head of `spec11/s4b-edits-backups-cleanup` after merging the S4a review fixes.
+- **Run**: 2026-12-06, on the head of `spec11/s4b-edits-backups-cleanup` after the PR #59 review fixes (rerun after the machine slept;
+  runs that spanned the sleep are not counted).
 
 `spikes/Spike11.Safety` built the fixtures and held them open in the spike's own SolidWorks:
 
@@ -20,14 +21,17 @@ This records the live acceptance of stage S4b: live edits of a part an open asse
 
 | Case | 2024 SP5 (32.5.0) | 2026 SP1.1 (34.1.1) |
 | --- | --- | --- |
-| auto_live_edit_loaded_child: edit the part the assembly loads, in place | `c_01M95W2HCSJ80XPZ2XEF0JWVHB` | `c_01M95VYBRWDWFK4JQXH2ED3Y20` |
-| disk backup restore with the part closed (undo of the edit) | `c_01M95W329RM5SWFCFH0HCQY2AY` | `c_01M95VYPA6A627BZ1FPTR5X6GG` |
-| auto_save_set_spline (#22): layout part and two involute gears in one set | `c_01M95W66HD454FX9ZBGQWH6MPE` | `c_01M95TSFSKE4PZ2HC2N94VVBAZ` |
-| auto_cleanup_batch (#20): 13 parts from 13 changes, one hand-edited | `c_01M95X2F8T75D6XCMZNP16VG8T` | `c_01M95VDEYJAXJFFQ80A76S8ZX2` |
-| a dirty part after a worker recycle | `c_01M95XGH7Y8Y3X3FMKXDTE3JEY` | `c_01M95VRWDQBZFMGXJXG8Z5EMK0` |
-| Ask: the loaded edit refuses with every waiver listed | `c_01M95W24S01SRZ5J99J0VQ02ZC` | `c_01M95VY8ETZ1AK1NPNW67ZMBRV` |
-| Guarded: the loaded edit refuses as before | `c_01M95W1Y8DYB6TXQG7Y4DQW3RA` | `c_01M95VY5NK2DDDFGTK7FD47G0F` |
-| Guarded: an unproven cleanup refuses as before | `c_01M95XHT27ZP3ZKN24W9HN70DP` | `c_01M95VV068BD0NEBKF3V9F2JNW` |
+| auto_live_edit_loaded_child: edit the part the assembly loads, in place | `c_01M96ACA0D21HHNFQZ8DFRDV2Q` | `c_01M9687EX3RQPWCT0K3WRA6JNQ` |
+| disk backup restore with the part closed (undo of the edit) | `c_01M96ACN1DDGBHXGCG5ZD034DN` | `c_01M9687PMEMM6W4RWMEA32YCZV` |
+| auto_hidden_sketch_edit_refused (#12 incident 2): EditSketch on the hidden part | `c_01M96AC9AEFTWQTHJ0AKQMX0QR` | `c_01M9687E6JKAF23R60EQHDN48K` |
+| auto_save_set_spline (#22): layout part and two involute gears in one set | `c_01M96AFYY6CSNWXNQBV4MEN76S` | `c_01M969M0ZH3CSGF72MJ4J19DGW` |
+| auto_first_save_reduced: one gear saved on its own at reduced verification | `c_01M96AK9TJQX20X4878DZE6XRA` | `c_01M969NJNY95DRVTZXERCD8JWQ` |
+| auto_cleanup_geometry_hand_edit (review C1): unproven gear, dimension changed from another process | `c_01M96ANEVTKXMAJAY4AM85MY5M` | `c_01M969P9GD6JEG14E0Z2EYTPJA` |
+| auto_cleanup_batch (#20): 13 parts from 13 changes, one hand-edited | `c_01M96BVAK65DE9CZ1JY010Y864` | `c_01M96A2PR7J7XPN1GKREMHAPFM` |
+| a dirty part after a worker recycle | `c_01M96CC5TE48N0J3MPKW0EK6MR` | `c_01M96A82J2D5CAWB8CRPVTWAM9` |
+| Ask: the loaded edit refuses with every waiver listed | `c_01M96AC8JHY2D5DZG72RSAGDKB` | `c_01M9687D69ZZP6F4RC6AW0GKG1` |
+| Guarded: the loaded edit refuses as before | `c_01M96AC7S50XVYVGTYNBEBA5BK` | `c_01M9687C296ETGP5MD1Y7R0B4N` |
+| Guarded: an unproven cleanup refuses as before | `c_01M96CE3WVC9M2VY3RWXP5RF9G` | `c_01M96A96J5TX37G1WABBN1AF2V` |
 
 Every case passed on both revisions. Evidence: `C:\SwAgentSpikes\s11s4b-acceptance\<run>\evidence.jsonl`.
 
@@ -53,10 +57,22 @@ Every case passed on both revisions. Evidence: `C:\SwAgentSpikes\s11s4b-acceptan
   change notices left, closing it is waived and asks once.
 - **Guarded**: refusals are unchanged apart from the rule fields (`overridable: true` where a relaxed path exists).
 
+- **auto_hidden_sketch_edit_refused**: a snippet that selects a sketch of the hidden part and calls `EditSketch` is refused before
+  approval with `scope.live-target-hidden`, `overridable: false`, naming the calls; SolidWorks keeps answering `sw_status`.
+- **auto_first_save_reduced**: the gear saves through the single first-save route with `recoveryLevel` and `recoveryGuarantee`
+  `unverified-copy`, `verificationLevel` `reduced`, the three skipped comparisons named and `bodyCountAndSolidMatched` true.
+- **auto_cleanup_geometry_hand_edit**: the spike, a separate COM client, grows the gear's `D1@Boss-Extrude1` by a tenth and rebuilds.
+  SolidWorks raises no change notice for it, so the only evidence is the update stamp (108 to 110). The cleanup asks once:
+  "Its state changed after SW-Agent last recorded it (update stamp 108 to 110), and no change notice explains it." The disposition
+  before the fix had no reason to ask for it (no notice, no proof), so it would have closed without a question.
+
 ## Notes
 
-- Creating parts slows as the session fills: the 13th part took 70 to 160 s, against 20 s for the first. The time is in the
-  creation act, not in the cleanup; the cleanup of all 13 took about 6 minutes on 2024 and 5 minutes on 2026.
+- Creating parts slows as the session fills (2026: 8 s for the first part, 50 to 55 s for the 13th, against 70 to 160 s before the
+  witness stopped subscribing app-wide): each act captures every open
+  document several times (filed separately). The 13-part batch cleanup on 2026 took 22 s preflight and 135 s act, against about
+  300 s from approval to finish before the review fixes. On 2024 it took 80 s preflight and 428 s act while another builder's
+  build ran on the machine; part creation was slowed as much, so that measurement is not comparable.
 - Runs that failed on runner or fixture mistakes and were rerun clean are not counted: the hand edit first looked an
   untitled part up by `GetOpenDocumentByName` (it does not find one), `Get-FileHash` could not read a file SolidWorks held,
   and the approval driver needed its batch mode.
