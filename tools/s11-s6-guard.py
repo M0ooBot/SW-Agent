@@ -13,7 +13,7 @@ import time
 
 DENY = re.compile(
     r"(?i)(\.exe\b|\bpowershell|\bpwsh\b|\bcmd(\.exe)?\s*/|\bcscript\b|\bwscript\b|win32com|comtypes|pythoncom|"
-    r"sldworks|getactiveobject|-comobject|\bwslpath\b.*\|.*sh\b|\bwsl\b|"
+    r"sldworks|getactiveobject|-comobject|(^|[\s;&|(])wsl(\.exe)?(\s|$)|"
     r"/mnt/[a-z]/\S*\s*(>|\|\s*tee)|>\s*/mnt/|\b(rm|mv|cp|touch|mkdir|rmdir|chmod|tee|truncate|dd)\b[^|;&]*/mnt/|sed\s+-i[^|;&]*/mnt/)")
 
 
