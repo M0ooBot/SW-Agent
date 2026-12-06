@@ -246,6 +246,8 @@ public sealed class SafetyModeSettingTests : IDisposable
         Assert.Null(SafetyModeText.Parse(name.ToUpperInvariant()));
     }
 
+    private static readonly string[] AutoRelaxes = ["proof", "scope"];
+
     [Fact]
     public void Status_reports_the_mode_and_only_the_relaxations_this_stage_built()
     {
@@ -256,7 +258,7 @@ public sealed class SafetyModeSettingTests : IDisposable
             Assert.Equal(Now.ToString("O", System.Globalization.CultureInfo.InvariantCulture), status["since"]!.GetValue<string>());
             // Stage S3: Auto relaxes the read path's proof and scope rules through observed reads; Ask cannot ask yet (S5).
             var auto = mode == SafetyMode.Auto;
-            Assert.Equal(auto ? ["proof", "scope"] : [], status["relaxes"]!.AsArray().Select(name => name!.GetValue<string>()));
+            Assert.Equal(auto ? AutoRelaxes : [], status["relaxes"]!.AsArray().Select(name => name!.GetValue<string>()));
             Assert.Equal("unavailable", status["unrestrictedSnippets"]!.GetValue<string>());
             Assert.Equal(auto ? "available" : "unavailable", status["observedReads"]!.GetValue<string>());
             Assert.Empty(status["allowances"]!.AsArray());
