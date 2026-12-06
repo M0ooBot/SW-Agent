@@ -85,7 +85,9 @@ public sealed class CompileServerTests
             MaxLambdaNesting = 10,
             MaxBindingCost = QueryLimits.MaxBindingCostCeiling,
             CompileBudget = TimeSpan.FromSeconds(1),
-            ServerWallClockLimit = TimeSpan.FromSeconds(3),
+            // The limit also covers starting a server: the next compilation below starts a fresh one (and its warm-up emit), which
+            // on a loaded machine took longer than the 3 s this test once used. NestedSums(7) binds for minutes, so it still hits it.
+            ServerWallClockLimit = TimeSpan.FromSeconds(15),
         });
         compiler.Warm();
         var pid = compiler.Server.ServerProcessId!.Value;
@@ -93,11 +95,11 @@ public sealed class CompileServerTests
         using (var result = compiler.Compile(NestedSums(7), Token))
         {
             Assert.False(result.Succeeded);
-            Assert.Contains("the query is too costly to compile: it took longer than 3 s", result.Error.Message, StringComparison.Ordinal);
+            Assert.Contains("the query is too costly to compile: it took longer than 15 s", result.Error.Message, StringComparison.Ordinal);
         }
         // The answer comes from the wall-clock kill (its message above), not from the compilation running to its end (minutes); how
-        // soon after the 3 s limit depends on the machine's load, so the bound only rules out the latter.
-        Assert.True(started.Elapsed < TimeSpan.FromSeconds(60), $"answering took {started.Elapsed}");
+        // soon after the 15 s limit depends on the machine's load, so the bound only rules out the latter.
+        Assert.True(started.Elapsed < TimeSpan.FromSeconds(90), $"answering took {started.Elapsed}");
         Assert.True(HasExited(pid), "the killed server is still running");
 
         using var next = compiler.Compile("1 + 1", Token);
