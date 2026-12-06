@@ -128,3 +128,49 @@ empty and the Windows input desktop stayed on `Default`.
 | `status.json` | `c2344bddacd95a94f09f5d1d17c8e8bf2dcab2cfedb8bcc68098a6348b6f956b` |
 | `baseline-report.json` | `49fa6bb7b6af198206f256c9187511a5891ee16f0d0086349ee9027feaaff811` |
 | `isolation.json` | `6ea486d1941b9cb6cb15d562a8febd1a6256cec6e4125fabd1308cfcb3a9b2a3` |
+
+## Final-build SOLIDWORKS 2026 SP0 retry with revision-bound desktop proof
+
+Cohort `u2a-dfa4b8c1` passed the independent desktop check after the
+staging verifier correction in `bfa28cf5d0947c028e004a3af6740cf4564099a1`.
+The original inputs remained pinned to SW-Agent build `4a1d9ea` with
+manifest SHA-256
+`c9431e73baa0534bdd85ffeb39c73fd4b2f7ea1cc958743c097f8cc68a1ec658`
+and Gear Generator driver and worker commit `8a2558d`. The archive is
+`C:\SwAgentBuild\spec10-session-a-qual-4a1d9ea-desktop-revision\u2a-dfa4b8c1`.
+
+The original driver verified all three owned part builds. One tray
+review authorized `c_01M94BXCXW63EGZPN6VDX2H6CQ` for Layout, P and W.
+The approved plan, original driver receipt, full owner-linked result
+and durable progress agreed on the three saved and verified files,
+including exact references and native identities. All three identities
+reported volume `5963405525017535193` and high file ID `0`.
+
+| File | Live document reference | Low file ID | Bytes | Native SHA-256 |
+| --- | --- | ---: | ---: | --- |
+| `Layout.sldprt` | `document:e2a92bf71f064be6bf3bcca5ed95d283` | 844424935226504 | 58735 | `5a2a0349591b1ab89f8ba4ffd4d2a6d5e485a7874fd4e26aa7716c3b139b2559` |
+| `P.sldprt` | `document:c13a0ac2321b43dbaeb463123d23b46b` | 8162774329703499 | 349744 | `861ebf8c6f8ae0feae62f894e399c22baa742e47c9373e3702bfec6ef8bd29ee` |
+| `W.sldprt` | `document:c3d4fe8fc8f24b51b13a6e3b7f292650` | 1688849865358480 | 823022 | `3549ee48be210aa15671f4ba2e1dbd8d0d19012ab09d9657266fb6568d76a58f` |
+
+The driver stopped at `place P`, change
+`c_01M94C13Q3TPPMWH033M5YMVE4`. The same owning Gear service session
+and durable ledger agreed on `partial` and `extension_failed`.
+The pinned Gear worker refused the `AddGlobal` operation in the
+`assembly.build` plan, reproducing the SP5 stop before the later
+placement, mesh, drive or assembly-save review. The driver and
+launcher exited 1. Scoped retirement was clean, with the CAD slot
+empty and input on `Default`. Session A remains unqualified on both
+revisions at the original Gear pin.
+
+| Record | SHA-256 |
+| --- | --- |
+| `desktop-processes.json` | `746ec1191b2ba9f3abf949674a9a414df1e185e60f2265984efa4bdf4b44023d` |
+| `approval.json` | `d52454732873b09fcb6a5045278fc63ea6555b16c87308a7d284c428bbd5e30f` |
+| `stage-receipts/first-save-parts/terminal-ledger.json` | `d3a5167258fe20b3bd16374e6d06aa09bc25195d101ed5e2ecf4a01546306c3e` |
+| Private full result linked by the first save ledger | `e8e009c5af2cd6610daf4413931ed37bcb808ef996ba117b9b22aa44dbb0ffff` |
+| Private durable first-save progress | `bdbc4a6ffc76b69f6a4bd1248079b8da84dade006bdac16567875a2b1b4f1988` |
+| `stage-receipts/place-P/driver-stage.json` | `73e62a6bd2835fb704bbe9fb42fdd39b646f00a0bd0cde20d3d95cbf51d681fd` |
+| `stage-receipts/place-P/owner-sw-change.json` | `3b8f711818ec0c1bbf92008cf2616591038d38f497a02721ad3f4c6d7f68282b` |
+| `stage-receipts/place-P/terminal-ledger.json` | `76dc8cd7f71ffbe2ecd251d086eb33a414a9dc71534e4e8f27b332f45ec0306d` |
+| `baseline-report.json` | `ca0318ba6972186aa4fdaf41a2d7b44882bea2bd34e78b42ec79b8c0e2a3bba4` |
+| `isolation.json` | `7fb6fbea1f8ec7da468e9bcf9be063afcedfbb52f3f5f380cf27b8a753a6b591` |
