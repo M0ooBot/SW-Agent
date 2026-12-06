@@ -18,6 +18,16 @@
   </ItemGroup>
 
   <!--
+    Product code never subscribes SolidWorks events with += on the interop's _Event interfaces: each += is its own
+    connection-point Advise, and several on an assembly crash SolidWorks (#51). SwAgent.Host's SolidWorksEvents
+    multiplexes every subscriber over one sink per source and interface.
+  -->
+  <ItemGroup Condition="'$(UsesSolidWorksInterop)' == 'true' and $([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)').StartsWith($([System.IO.Path]::GetFullPath('$(RepoRoot)src'))))">
+    <PackageReference Include="Microsoft.CodeAnalysis.BannedApiAnalyzers" PrivateAssets="all" />
+    <AdditionalFiles Include="$(RepoRoot)src\BannedSymbols.txt" />
+  </ItemGroup>
+
+  <!--
     Dependency directions (SPEC/01 §3, SPEC/02 §5.2): Core ← Kit ← Host; Core ← Bridge; Core ← Shim;
     Win32 ← Host and Bridge (Win32 references nothing of ours). Kit never
     references Host; the bridge never references Kit or the interop; the shim has no interop and
