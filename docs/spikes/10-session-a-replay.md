@@ -410,3 +410,62 @@ retirement, the CAD slot empty and input on `Default`.
 | `stage-receipts/place-W/terminal-ledger.json` | `b59bc2750cead13a82488c013902e05952a194fafdb33e0784ffa6d7fff3582b` |
 | `baseline-report.json` | `359e840e0a8e66a551211c73aa309da457d21dacadce509e37f54ac34727acd8` |
 | `isolation.json` | `774c52af80245484b626a92a448434f0d701bec0dd533448601ae21a02c41605` |
+
+## SOLIDWORKS 2024 SP5 driver pass with a controller readback error
+
+Cohort `u2a-f0c42450` used SW-Agent `58c9db899d5e9df807f93ff848488fb861f4f090`,
+Gear worker `84892bed1ccbde13713d29f1fd1aee1d4e13ac5a`, Gear receipt
+client `a2d9951a90a7574755722cc4f6c54a961f13a59e` and the original
+driver `8a2558daf2c869eec87fa159926f3ada30a1d8c8`. Independent replay
+matched the staged host, worker and client seals and the exact original
+driver SHA-256. The archive is
+`C:\SwAgentBuild\spec10-session-a-qual-58c9db8-clienta2d9951\u2a-f0c42450`.
+
+The original driver verified every milestone and exited 0. Direct,
+owner and durable receipts bound all six write stages to the same
+owning service session. The initial tray review approved the three
+parts in `c_01M94N9XXVDFS4BPSPEYNQ39BB`. Pinion placement
+`c_01M94NH6B6K0RB7890717E82XZ` and wheel placement
+`c_01M94NHSFPNW1GZTK3ATQXVJSF` verified. The wheel receipt proved the
+two planned additions, `W Face Z = 5` and the local `D1@W along S2`
+link to that global.
+
+Mesh change `c_01M94NMAJ33PBBMQRP6MK85CWS` measured the pinion at
++30.000000000000263° and the wheel at −10.000000000000103°. All
+restoration checks passed, including the Equation Manager and mate
+readbacks. The final native read found exactly three restored
+placements and one new unsuppressed, error-free mate, `P meshes W`.
+Whole-assembly interference change `c_01M94NQBJYNPJA94TC19DKC17F`
+verified no net change. A separate tray review approved assembly-only
+save `c_01M94NSXCYGST4YCEJV3YWPEHQ`. The driver's reference query on
+the reopened verification copy resolved Layout, P and W at the
+exact approved paths. Its final health query reported no problems.
+
+The direct, owner-linked and durable worker results agreed on all
+four saved and verified identities. All report volume
+`5963405525017535193` and high file ID `0`.
+
+| File | Live document reference | Low file ID | Bytes | Native SHA-256 |
+| --- | --- | ---: | ---: | --- |
+| `Layout.sldprt` | `document:0be00002b69247dcb243d5334c96bac4` | 2814749767496744 | 55976 | `ff74cc54704d2d9c52ce1c6379b380b98c2ed83a05a211b3d4c8c0d2f70018f1` |
+| `P.sldprt` | `document:904621452cc54c2cba0aea5db570cc0a` | 5348024557892713 | 321262 | `12d94bfb159c55dce79233106244be246f11e706e43c0eff2f32b00186c3eecb` |
+| `W.sldprt` | `document:431973d8fe1641dbb675a59c30512ce3` | 5066549581182196 | 726147 | `7a55ca3fee68755dae00d157eec1584281d5b6132b9507a633bd58643259acb2` |
+| `Session-A.sldasm` | `document:1e10f4ff41c1467484b8d8376ce9a0c1` | 3659174697628307 | 312285 | `a65c65c1ec9b5bf4cc2d660913c868ccdb194ed98cfe152b79a7c411cd759be4` |
+
+The controller's post-driver verifier failed with `KeyError: 'result'`
+when it read the successful read-only extension envelope. The native
+payload was under `value`. Offline audit read the archived envelope
+and matched the logged mesh and final readbacks, including scoped
+identities and paths. The controller and launcher exited 1. Scoped
+retirement verified the empty CAD slot and input on `Default`.
+
+| Record relative to the run archive | SHA-256 |
+| --- | --- |
+| `session-a.jsonl` | `29df384760566bbb9257338629cffe2ac7b806e3aeb357b3642c3e4f5bd8b286` |
+| `approval.json` | `c576ecb923184a6ff077858f2b8a80204de0e831b18835c83a9fd469550a77af` |
+| `assembly-review/approval.json` | `c0e7c940c9c4907b5dc4c2f28a4de36a3c233f52a3f52d82edff7696d864169c` |
+| `stage-receipts/first-save-parts/terminal-ledger.json` | `22b8e6985a28d964d7f916e03e89a40d30e0a091515c52a3eb279beb2b8cd529` |
+| `stage-receipts/first-save-assembly/terminal-ledger.json` | `66934626b5fb964814a7a814a895659877c5535c9499d504f9f9f3e6dcf83c80` |
+| `stage-receipts/mesh-P-and-W/terminal-ledger.json` | `a9d39ea80a4a08e620960db9a43029bb35edb2440b4145ea7e087f43eb693af2` |
+| `baseline-report.json` | `bc4e4adc432aa51f4c35e9cd5ffa794c41c1d98130bf6d21fc3a78bc47d98206` |
+| `isolation.json` | `b3bdc33b3aabb9bcba44e7d142d7a59f6a325d2695b79d157c3d7ff17831b54d` |
