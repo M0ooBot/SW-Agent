@@ -382,7 +382,7 @@ def run_reparse(r):
     ps(f"New-Item -ItemType Directory -Force '{legacy_out}' | Out-Null")
     legacy = r.client.call("sw_run_snippet", code=EXPORT_ONE, purpose="SPEC/11 S4a acceptance: legacy closed STEP.", effects="writes-new-files",
                            targets=[fixture["closedPlain"]], outputFolder=legacy_out, params=dict(fileName="plain.step"))
-    legacy = r.wait_change(legacy, approve=("Export", legacy_out + r"\plain.step"))
+    legacy = r.wait_change(legacy, approve=("Create", legacy_out + r"\plain.step"))
     r.record("snippet", label="legacy closed STEP", result=legacy)
     error = legacy.get("error") or {}
     written = ps(f"Test-Path -LiteralPath '{legacy_out}\\plain.step'") == "True"

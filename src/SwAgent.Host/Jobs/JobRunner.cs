@@ -1001,6 +1001,10 @@ internal sealed partial class JobRunner(JobRunnerServices services)
             if (reportBackupDirectory && Directory.Exists(backup))
                 findings.Add(new JobFinding("backupRetained", backup, "The work and manifest are retained for this change."));
             services.Log.Event("write.failed", $"{identity.ChangeId}: {VerifiedReadFindings.Diagnosis(error)}");
+#if DEBUG
+            // Development builds keep where the failure came from; the message alone often names a Win32 status only.
+            services.Log.Event("write.failed.at", error.ToString());
+#endif
             if (error is StaleMeasurementException stale)
                 findings.Add(stale.Finding("(write target)"));
             var diagnosis = ClassifyControlledWriteFailure(error, cancel.IsCancellationRequested, lost,
