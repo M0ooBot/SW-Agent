@@ -758,25 +758,29 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                 }
                 else if (request is CleanupSubmission requestedCleanup)
                 {
+                    string[] cleanupScope = [.. requestedCleanup.PriorChangeId is { } named ? [named] : Array.Empty<string>(), .. requestedCleanup.Artifacts];
                     if (!WriteCapabilityStatus.Supports(supervisor, AgentDocumentTools.Capability))
                         return (null, WriteDiagnostic(supervisor.Connection?.Revision, "owned-untitled-part-close",
-                            [requestedCleanup.PriorChangeId, .. requestedCleanup.Artifacts], "capability", "The attached worker lacks artifact cleanup.",
+                            cleanupScope, "capability", "The attached worker lacks artifact cleanup.",
                             "Check sw_status.writeCapabilities for supported routes.", ruleId: SafetyRules.PlumbingWorkerCapability));
-                    if (changes.Find(requestedCleanup.PriorChangeId) is not { Stage: ChangeStage.Done } origin ||
-                        origin.Instance != new ChangeInstance(instance.Pid, instance.Start) ||
-                        !origin.Stages.Any(stage => stage.Stage == ChangeStage.Acting))
+                    // SPEC/11 §6.6 item 4: without a named change, each artifact's own change is checked against this session once the
+                    // worker has resolved it (PrepareCleanup).
+                    var origin = requestedCleanup.PriorChangeId is { } priorChange ? changes.Find(priorChange) : null;
+                    if (requestedCleanup.PriorChangeId is not null &&
+                        (origin is not { Stage: ChangeStage.Done } || origin.Instance != new ChangeInstance(instance.Pid, instance.Start) ||
+                        !origin.Stages.Any(stage => stage.Stage == ChangeStage.Acting)))
                         return (null, WriteDiagnostic(supervisor.Connection?.Revision, "owned-untitled-part-close",
-                            [requestedCleanup.PriorChangeId, .. requestedCleanup.Artifacts], "identity",
+                            cleanupScope, "identity",
                             "The originating change has no completed act on the attached SolidWorks process generation.",
                             "Inspect the originating change with sw_change and identify the current live document with sw_describe_document. Cleanup requires current artifact ownership evidence.",
                             code: ErrorCode.StaleChange));
-                    cleanup = new AgentCleanupRequest(instance, origin.Id, requestedCleanup.Artifacts,
-                        CurrentAssemblyLifetime(origin.Id, instance, session.SessionId));
+                    cleanup = new AgentCleanupRequest(instance, origin?.Id, requestedCleanup.Artifacts,
+                        origin is null ? null : CurrentAssemblyLifetime(origin.Id, instance, session.SessionId));
                     ownedCleanupPreflight = cleanup.AssemblyLifetime is null &&
-                        !(origin.Approval is { ValueKind: JsonValueKind.Object } approved &&
+                        !(origin?.Approval is { ValueKind: JsonValueKind.Object } approved &&
                           approved.TryGetProperty("plan", out var originPlan) &&
                           ElementText(originPlan, "route") == AgentWritePlan.LiveAssemblyEdit) &&
-                        !File.Exists(Path.Combine(backupsDirectory, origin.Id, AgentDocumentTools.AssemblyEditReceiptName));
+                        !(origin is not null && File.Exists(Path.Combine(backupsDirectory, origin.Id, AgentDocumentTools.AssemblyEditReceiptName)));
                     preflight = cleanup.ToPayload();
                     _ = AgentCleanupRequest.Parse(preflight);
                     if (ownedCleanupPreflight)
@@ -1147,7 +1151,11 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                         }
                         else if (cleanup is not null)
                         {
-                            cleanup = cleanup with { Waivable = waivable };
+                            cleanup = cleanup with
+                            {
+                                Waivable = waivable,
+                                Inherited = InheritedArtifacts(cleanup, supervisor.WorkerGeneration, instance, session.SessionId),
+                            };
                             preflight = cleanup.ToPayload();
                         }
                     }
@@ -1561,8 +1569,8 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
             var to = transition.Next == WriteBoundaryStage.Acting ? ChangeStage.Acting : ChangeStage.Verifying;
             if (changes.Find(bound.ChangeId)?.Stage != from)
                 return "The durable change stage has already advanced or no longer matches.";
-            if (to == ChangeStage.Acting && running.Cleanup is { AssemblyLifetime: { } cleanupProof } cleanup &&
-                cleanupProof != CurrentAssemblyLifetime(cleanup.PriorChangeId, running.Instance, running.Session.SessionId))
+            if (to == ChangeStage.Acting && running.Cleanup is { AssemblyLifetime: { } cleanupProof, PriorChangeId: { } cleanupOrigin } &&
+                cleanupProof != CurrentAssemblyLifetime(cleanupOrigin, running.Instance, running.Session.SessionId))
                 return "The original assembly lock lifetime ended before cleanup. All created objects were retained.";
             changes.Advance(bound.ChangeId, from, to);
             if (to == ChangeStage.Acting)

@@ -1049,7 +1049,7 @@ internal static class Program
                 var cleanupDocument = new AgentDocumentState("document:" + Guid.NewGuid().ToString("N"),
                     "", "Fixture", "Default", true, 1, assemblyCleanup ? 2 : 1, true);
                 return Value(run, new { cleanupPlan = JsonSerializer.SerializeToNode(
-                    new AgentCleanupPlan(cleanupScope, new(cleanupScope.ArtifactRefs.Single(), cleanupScope.PriorChangeId, cleanupDocument),
+                    new AgentCleanupPlan(cleanupScope, new(cleanupScope.ArtifactRefs.Single(), cleanupScope.PriorChangeId!, cleanupDocument),
                         AssemblyEditEvidence: assemblyCleanup ? new JsonObject() : null),
                     JsonSerializerOptions.Web) });
             case AgentDocumentTools.CleanupAct when _agentWriteMode is "cleanup-wrong" or "assembly-cleanup-wrong" or "owned-budget":

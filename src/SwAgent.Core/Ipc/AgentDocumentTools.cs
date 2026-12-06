@@ -48,6 +48,11 @@ public sealed record AgentUnverifiedCopy(string DocumentRef, string CopyPath, st
 
     /// <summary>The record written beside each copy, which the bridge reads back.</summary>
     public const string RecordSuffix = ".json";
+
+    /// <summary>The backup subfolder of a cleanup's unverified copy, named by the artifact's close position from 0.</summary>
+    /// <param name="index">The close position.</param>
+    /// <returns>The folder name.</returns>
+    public static string CleanupFolder(int index) => "unverified-" + (index + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
 }
 
 /// <summary>Evidence of a live document created by a particular change.</summary>

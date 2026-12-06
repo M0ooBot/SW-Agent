@@ -342,7 +342,7 @@ internal static class AgentWritePreflight
             using var resolved = live ? AgentDocuments.Resolve(app, target) : null;
             if (resolved is not null)
             {
-                _ = RequireStandaloneLive(resolved.Model, resolved.State.Path, instance, waivers, null, cancel);
+                _ = RequireStandaloneLive(resolved.Model, resolved.State.Path, instance, waivers, null, null, cancel);
                 if (string.IsNullOrEmpty(resolved.State.Path))
                     throw Block(route, $"Target '{target}' is untitled. The supported export is a STEP leaf from a saved native part.");
                 if (WritePreflight.Contains(WritePreflight.Resolve(data.Root), resolved.State.Path))

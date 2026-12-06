@@ -166,6 +166,22 @@ public sealed class CleanupTimingJournal : IDisposable
         ReadOwnershipInventory(GenerationOwnershipPath(resultsDirectory, generation)) is { } inventory &&
         inventory.WorkerGeneration == generation && inventory.Instance == instance ? inventory : null;
 
+    /// <summary>
+    /// Every worker generation's last observed inventory for one SolidWorks process, oldest first: what a recycled worker's cleanup
+    /// can inherit (SPEC/11 §6.6 item 2).
+    /// </summary>
+    /// <param name="resultsDirectory">The bridge's results directory.</param>
+    /// <param name="instance">The SolidWorks process.</param>
+    /// <returns>The inventories.</returns>
+    public static OwnedDocumentInventory[] ReadInstanceOwnershipInventories(string resultsDirectory, Ipc.InstanceRef instance)
+    {
+        FileInfo[] files;
+        try { files = new DirectoryInfo(resultsDirectory).GetFiles("*-owned-generation.json"); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return []; }
+        return [.. files.OrderBy(file => file.LastWriteTimeUtc).Select(file => ReadOwnershipInventory(file.FullName))
+            .OfType<OwnedDocumentInventory>().Where(inventory => inventory.Instance == instance)];
+    }
+
     private static OwnedDocumentInventory? ReadOwnershipInventory(string path)
     {
         try

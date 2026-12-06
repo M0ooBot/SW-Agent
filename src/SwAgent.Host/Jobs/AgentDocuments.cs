@@ -165,6 +165,42 @@ internal static partial class AgentDocuments
         return document.Path.Length != 0 && PathIdentity.Comparer.Equals(document.Path, target);
     }
 
+    /// <summary>
+    /// Records that an owned artifact's change notices so far came from a verified SW-Agent job on it (SPEC/11 §6.6 item 2); does
+    /// nothing for a document that is not an owned artifact.
+    /// </summary>
+    /// <param name="documentRef">The document the job edited.</param>
+    internal static void AttributeAgentChanges(string documentRef)
+    {
+        foreach (var witness in _registry?.Artifacts.Values.Where(item => item.Artifact.Document.DocumentRef == documentRef) ?? [])
+            witness.AttributeAgentChanges();
+    }
+
+    /// <summary>
+    /// Adopts artifacts an earlier worker generation recorded for this SolidWorks process (SPEC/11 §6.6 item 2): each one whose
+    /// reference this worker does not know and that matches exactly one open, visible, untitled document of its type and title, no
+    /// other artifact owns. The adopted witness has no notices and no proof, so a dirty one is closed only after the user confirms.
+    /// </summary>
+    /// <param name="app">SolidWorks.</param>
+    /// <param name="inherited">The artifacts as the earlier generation recorded them.</param>
+    /// <param name="ownerSessionId">The requesting session, which the bridge checked owns their changes.</param>
+    internal static void AdoptInherited(ISldWorks app, IEnumerable<AgentDocumentArtifact> inherited, string? ownerSessionId)
+    {
+        var inventory = Inventory(app);
+        var registry = _registry!;
+        foreach (var artifact in inherited)
+        {
+            if (registry.Artifacts.ContainsKey(artifact.ArtifactRef))
+                continue;
+            var matches = inventory.Where(document => document is { Path.Length: 0, Visible: true } && document.Type == artifact.Document.Type &&
+                string.Equals(document.Title, artifact.Document.Title, StringComparison.OrdinalIgnoreCase)).ToArray();
+            if (matches is not [var current] || registry.Artifacts.Values.Any(item => item.Artifact.Document.DocumentRef == current.DocumentRef))
+                continue;
+            var adopted = artifact with { Document = current };
+            registry.Artifacts[adopted.ArtifactRef] = OwnedArtifact.Inherited(adopted, ownerSessionId);
+        }
+    }
+
     /// <summary>The specific reason an owned artifact has no originating cleanup proof, or null when it has one.</summary>
     internal static string? CleanupProofRefusal(string artifactRef) =>
         _registry?.Artifacts.GetValueOrDefault(artifactRef)?.CleanupProofRefusal;
@@ -420,6 +456,7 @@ internal static partial class AgentDocuments
         private string? _refusal;
         private int _bodyCount;
         private string? _copyPath;
+        private long _attributedEpoch;
         private readonly StageTiming _captureTiming = new();
 
         internal AgentDocumentArtifact Artifact => artifact;
@@ -432,6 +469,56 @@ internal static partial class AgentDocuments
 
         /// <summary>Why no originating cleanup proof was recorded, or null when it was.</summary>
         internal string? CleanupProofRefusal => _content is null ? _refusal ?? "The originating proof was not captured." : null;
+
+        /// <summary>Whether an earlier cleanup could save no copy of this artifact (SPEC/11 §6.6 item 2).</summary>
+        internal bool CopyFailed { get; set; }
+
+        /// <summary>
+        /// An artifact an earlier worker generation recorded for this SolidWorks process, adopted by its untitled title and type after
+        /// a worker recycle (SPEC/11 §6.6 item 2). It has no change notices and no originating proof.
+        /// </summary>
+        /// <param name="artifact">The artifact, with the document's current state.</param>
+        /// <param name="ownerSessionId">The session that owns its change.</param>
+        /// <returns>The witness.</returns>
+        internal static OwnedArtifact Inherited(AgentDocumentArtifact artifact, string? ownerSessionId) =>
+            new(artifact, ownerSessionId) { _refusal = "The artifact was adopted after a worker restart, so its originating proof and change notices are gone." };
+
+        /// <summary>
+        /// Records that the change notices so far came from SW-Agent's own verified job on this document, so a cleanup can tell them
+        /// from the user's hand edits (SPEC/11 §6.6 item 2). It changes nothing a Guarded cleanup checks.
+        /// </summary>
+        internal void AttributeAgentChanges()
+        {
+            if (_notices is { Observation.Overflowed: false } notices)
+                _attributedEpoch = notices.ModelEpoch(_identity);
+        }
+
+        /// <summary>
+        /// How a cleanup with proof.cleanup-unproven waived handles this artifact (SPEC/11 §6.6): the copy it takes, and the reasons
+        /// the user is asked first. It asks when the artifact is dirty and SW-Agent has no change notices for it, its notices show a
+        /// change no SW-Agent job made, its content no longer matches the proof without a notice to explain it, or an earlier cleanup
+        /// could save no copy. Missing proof alone is not a reason: such an artifact closes after an unverified copy.
+        /// </summary>
+        /// <param name="dirty">Whether the artifact has unsaved changes.</param>
+        /// <returns>The disposition.</returns>
+        internal AgentCleanupDisposition WaivedDisposition(bool dirty)
+        {
+            var reasons = new List<string>();
+            if (_notices is null)
+                reasons.Add("SW-Agent has no change notices for it (for example after a worker restart), so your own edits cannot be told apart from its work.");
+            else if (_notices.Observation.Overflowed)
+                reasons.Add("Its change notices exceeded their limit, so your own edits cannot be told apart from SW-Agent's work.");
+            else if (_notices.ModelEpoch(_identity) != _attributedEpoch)
+                reasons.Add(_attributedEpoch == 0 && _notices.FirstModelNotice(_identity) is { } first
+                    ? $"SolidWorks reported a change that no SW-Agent job made (first notice: {NoticeName(first)})."
+                    : "SolidWorks reported a change after SW-Agent's last edit of it.");
+            else if (_content is not null)
+                reasons.Add("Its content no longer matches what SW-Agent recorded, and no change notice explains it.");
+            if (CopyFailed)
+                reasons.Add("No copy of it could be saved, so its unsaved state cannot be recovered.");
+            var copy = CopyFailed ? AgentCleanupDisposition.NoCopy : AgentCleanupDisposition.Unverified;
+            return new(artifact.ArtifactRef, copy, (dirty || CopyFailed) && reasons.Count != 0 ? [.. reasons] : null);
+        }
 
         private string? MutationRefusal()
         {

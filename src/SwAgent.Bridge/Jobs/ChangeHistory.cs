@@ -665,6 +665,9 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
     internal OwnedDocumentInventory? ReadOwnershipInventory(JobId job) =>
         resultsDirectory is null ? null : CleanupTimingJournal.ReadOwnershipInventory(resultsDirectory, job);
 
+    internal OwnedDocumentInventory[] ReadInstanceOwnershipInventories(InstanceRef instance) =>
+        resultsDirectory is null ? [] : CleanupTimingJournal.ReadInstanceOwnershipInventories(resultsDirectory, instance);
+
     internal OwnedDocumentInventory? ReadGenerationOwnershipInventory(string generation, InstanceRef instance) =>
         resultsDirectory is null ? null : CleanupTimingJournal.ReadGenerationOwnershipInventory(resultsDirectory, generation, instance);
 
