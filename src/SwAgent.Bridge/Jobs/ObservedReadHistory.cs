@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using SwAgent.Bridge.Mcp;
 using SwAgent.Bridge.Safety;
+using SwAgent.Bridge.Tools;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Safety;
