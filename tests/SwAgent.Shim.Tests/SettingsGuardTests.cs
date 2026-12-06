@@ -24,6 +24,13 @@ public sealed class SettingsGuardTests
         @"c:/users/someone/appdata/local/SwAgentData-e2e-1/settings.json",
         "/mnt/c/Users/someone/AppData/Local/SwAgentData/settings.json",
         "/mnt/c/Users/someone/AppData/Local/SwAgentData-s11b/settings.json",
+        @"\\?\" + Path.Combine(LocalAppData, "SwAgentData", "settings.json"),
+        @"\\?\C:\Users\someone\AppData\Local\SwAgentData\x\..\settings.json",
+        @"\\.\C:\Users\someone\AppData\Local\SwAgentData\settings.json",
+        @"\\?\UNC\localhost\C$\Users\someone\AppData\Local\SwAgentData\settings.json",
+        @"\\localhost\C$\Users\someone\AppData\Local\SwAgentData\settings.json",
+        @"\\127.0.0.1\c$\Users\someone\AppData\Local\SwAgentData-e2e\settings.json",
+        @"\\some-host\C$\users\someone\appdata\local\swagentdata\SETTINGS.JSON",
     };
 
     [Theory]
@@ -54,6 +61,58 @@ public sealed class SettingsGuardTests
     }
 
     [Fact]
+    public void A_junction_or_short_name_to_a_data_root_is_judged_by_file_identity()
+    {
+        // A disposable data root under this user's local app data, reached through a directory junction and its 8.3 name.
+        var root = Path.Combine(LocalAppData, "SwAgentData-guardtest-" + Guid.NewGuid().ToString("N")[..8]);
+        var scratch = Directory.CreateTempSubdirectory("swagent-settings-junction-");
+        try
+        {
+            Directory.CreateDirectory(root);
+            var junction = Path.Combine(scratch.FullName, "j");
+            using (var mklink = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", $"/d /c mklink /J \"{junction}\" \"{root}\"")
+                { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true })!)
+            {
+                mklink.WaitForExit();
+                Assert.Equal(0, mklink.ExitCode);
+            }
+
+            // Not created yet: the folder's identity is the data root's.
+            Assert.True(DenyCheck.IsSettingsFile(Path.Combine(junction, "settings.json")));
+            Assert.False(DenyCheck.IsSettingsFile(Path.Combine(junction, "monitor.json")));
+            Assert.Equal((DenyCheck.ExitDecided, DenyCheck.SettingsDenyJson + "\n"), Run("Write", "file_path", Path.Combine(junction, "settings.json")));
+
+            // Created: the file's identity is the data root's settings.json.
+            File.WriteAllText(Path.Combine(root, "settings.json"), "{}");
+            Assert.True(DenyCheck.IsSettingsFile(Path.Combine(junction, "settings.json")));
+            Assert.True(DenyCheck.IsSettingsFile(Path.Combine(junction, ".", "SETTINGS.JSON")));
+            var shortRoot = ShortPath(root);
+            if (!string.Equals(shortRoot, root, StringComparison.OrdinalIgnoreCase))
+                Assert.True(DenyCheck.IsSettingsFile(Path.Combine(shortRoot, "settings.json")));
+            Assert.Equal((DenyCheck.ExitDecided, ""), Run("Read", "file_path", Path.Combine(junction, "settings.json")));
+        }
+        finally
+        {
+            var junction = Path.Combine(scratch.FullName, "j");
+            if (Directory.Exists(junction))
+                Directory.Delete(junction); // the link only, never its target
+            scratch.Delete(recursive: true);
+            if (Directory.Exists(root))
+                Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static string ShortPath(string path)
+    {
+        var buffer = new char[1024];
+        var length = GetShortPathName(path, buffer, buffer.Length);
+        return length > 0 ? new string(buffer, 0, length) : path;
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", EntryPoint = "GetShortPathNameW", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern int GetShortPathName(string longPath, [System.Runtime.InteropServices.Out] char[] shortPath, int length);
+
+    [Fact]
     public void A_link_to_settings_json_is_judged_by_its_target()
     {
         var folder = Directory.CreateTempSubdirectory("swagent-settings-link-");
@@ -81,14 +140,16 @@ public sealed class SettingsGuardTests
     }
 
     [Theory]
-    [InlineData("*** Begin Patch\n*** Update File: C:\\Users\\x\\AppData\\Local\\SwAgentData\\settings.json\n@@\n-a\n+b\n*** End Patch", true)]
-    [InlineData("*** Begin Patch\n*** Add File: /mnt/c/Users/x/AppData/Local/SwAgentData-s11b/settings.json\n+{}\n*** End Patch", true)]
-    [InlineData("*** Begin Patch\n*** Update File: notes.txt\n*** Move to: SwAgentData/settings.json\n*** End Patch", true)]
-    [InlineData("*** Begin Patch\n*** Update File: app/settings.json\n@@\n-a\n+b\n*** End Patch", false)]
-    [InlineData("*** Begin Patch\n*** Add File: notes.md\n+SwAgentData/settings.json holds the mode\n*** End Patch", false)]
-    public void Codex_patches_to_settings_json_are_denied(string patch, bool denied)
+    [InlineData("*** Begin Patch\n*** Update File: C:\\Users\\x\\AppData\\Local\\SwAgentData\\settings.json\n@@\n-a\n+b\n*** End Patch", null, true)]
+    [InlineData("*** Begin Patch\n*** Add File: /mnt/c/Users/x/AppData/Local/SwAgentData-s11b/settings.json\n+{}\n*** End Patch", null, true)]
+    [InlineData("*** Begin Patch\n*** Update File: settings.json\n@@\n-a\n+b\n*** End Patch", "C:\\Users\\x\\AppData\\Local\\SwAgentData", true)]
+    [InlineData("*** Begin Patch\n*** Update File: notes.txt\n*** Move to: SwAgentData/settings.json\n*** End Patch", "C:\\Users\\x\\AppData\\Local", true)]
+    [InlineData("*** Begin Patch\n*** Update File: C:\\Work\\SwAgentData\\settings.json\n@@\n-a\n+b\n*** End Patch", null, false)]
+    [InlineData("*** Begin Patch\n*** Update File: settings.json\n@@\n-a\n+b\n*** End Patch", "C:\\Work\\app", false)]
+    [InlineData("*** Begin Patch\n*** Add File: notes.md\n+SwAgentData/settings.json holds the mode\n*** End Patch", "C:\\Work", false)]
+    public void Codex_patches_to_settings_json_are_denied(string patch, string? cwd, bool denied)
     {
-        var (output, _) = Codex("apply_patch", patch);
+        var (output, _) = Codex("apply_patch", patch, cwd);
         Assert.Equal(denied ? CodexDenyCheck.SettingsPatchDenyJson : "", output);
     }
 
@@ -164,10 +225,10 @@ public sealed class SettingsGuardTests
         return (specific.GetProperty("additionalContext").GetString(), records);
     }
 
-    private static (string Output, List<string> Records) Codex(string tool, string command)
+    private static (string Output, List<string> Records) Codex(string tool, string command, string? cwd = null)
     {
         List<string> records = [];
-        using var input = new MemoryStream(JsonSerializer.SerializeToUtf8Bytes(new { tool_name = tool, tool_input = new { command } }));
+        using var input = new MemoryStream(JsonSerializer.SerializeToUtf8Bytes(new { tool_name = tool, cwd, tool_input = new { command } }));
         using var output = new StringWriter();
         Assert.Equal(DenyCheck.ExitDecided, CodexDenyCheck.Run(input, output, TextWriter.Null, new ShellHookContext("codex"), records.Add));
         return (output.ToString().TrimEnd(), records);

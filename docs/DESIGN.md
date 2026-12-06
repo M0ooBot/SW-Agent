@@ -129,8 +129,12 @@ Mitigations, none of them a hard block on a determined agent:
 - The same file hook denies `Edit`, `MultiEdit`, `Write` and `NotebookEdit` on a data root's
   `settings.json` (`%LOCALAPPDATA%\SwAgentData*\settings.json`; from WSL any
   `/mnt/c/Users/*/AppData/Local/SwAgentData*/settings.json`), which holds the user's safety mode; reading it is
-  allowed. Codex's guard denies patches to it, and the shell hook adds an advisory, every time, to a command that may
-  write it (a redirect into it, `sed -i` or `perl -i` on it, or any other program than a text reader that names it).
+  allowed. The Windows check also catches other spellings of the same file: `\\?\` and `\\.\` prefixes, `\\?\UNC\`,
+  administrative shares (`\\host\C$\…`), and junctions, links and 8.3 short names, by comparing the target's file
+  identity (volume serial and file index; its folder's identity for a file that does not exist yet) with each data
+  root's. Codex's guard denies patches to it, resolving each patch path against the call's working directory, and
+  the shell hook adds an advisory, every time, to a command that may write it (a redirect into it, `sed -i` or
+  `perl -i` on it, or any other program than a text reader that names it).
 - A call that declared no disk writes fails verification, by name, on any save it can be tied to
   and on any change to a target's file or its closure (§12.6).
 - The confirmation dialog cannot be confirmed by accident (§12.4).
@@ -138,14 +142,18 @@ Mitigations, none of them a hard block on a determined agent:
 
 **Safety mode (SPEC/11).** The user chooses Guarded, Ask or Auto in the tray; a new install is Guarded. The bridge reads
 `safetyMode` from `settings.json` once at start and holds it; only the tray changes it while the bridge runs, and a
-change that cannot be saved is refused and reported there. No request field, tool, environment variable, CLI flag or
-agent-written file raises it; agents read it in `sw_status.safetyMode`. Each change freezes the mode at admission, and
+change that cannot be saved is refused and reported there. Every other write to `settings.json` puts the held mode back.
+No request field, tool, environment variable, CLI flag or agent-written file raises it while the bridge runs; agents
+read it in `sw_status.safetyMode`. Each change freezes the mode at admission, and
 extensions and service clients always run Guarded. The tamper path is the file itself: an agent with a shell can edit
 `settings.json` and restart the bridge. The hooks above stop a cooperative agent from doing that by accident, nothing
 more, so the mode is made visible instead: the tray icon carries a badge in Ask (a blue disc) and a different one in
 Auto (a yellow warning triangle), the tooltip names the mode, a bridge that starts in Ask or Auto shows a notification
-with **Switch to Guarded**, and `safetyMode.since` says when the mode was set (the file's last write when a hand edit
-left no time).
+with **Switch to Guarded**, and `safetyMode.since` says when the mode was set. The bridge keeps its own record of the
+last mode the tray saved (`safety-mode.json`); when `settings.json` disagrees with it, `since` is the file's last
+write and the notice says the mode was changed outside the tray. Auto counts only after the user confirmed the current
+version of the Auto window (`safetyModeAutoConfirmedVersion`); a hand-edited `auto` without it starts Guarded, logged
+and with a tray warning, and so does an unreadable `settings.json`.
 
 ## 3. Decisions
 
@@ -295,7 +303,8 @@ uninstall replaces or removes whole.
 | `extensions\sessions.json` | opened extension identities keyed by the SHA-256 of each session id | pruned 24 hours after disconnect |
 | `extensions\faults.json` | persistent fault and quarantine state | updated as faults occur and users clear quarantine |
 | `status.json` | live status for status bars (§13.2) | rewritten on events |
-| `monitor.json`, `settings.json` | flag thresholds; pinned instance, deadline settings and the safety mode (`safetyMode`, `safetyModeSince`, `safetyModeAutoConfirmed`; SPEC/11) | user-edited / tray (the safety mode: tray only) |
+| `monitor.json`, `settings.json` | flag thresholds; pinned instance, deadline settings and the safety mode (`safetyMode`, `safetyModeSince`, `safetyModeAutoConfirmedVersion`; SPEC/11) | user-edited / tray (the safety mode: tray only) |
+| `safety-mode.json` | the bridge's record of the last safety mode the tray saved and when (SPEC/11; §2) | rewritten by each tray change |
 
 ## 6. Transport and sessions
 
@@ -1172,7 +1181,8 @@ Until SW File Manager becomes a client (§16) both apps drive SolidWorks, and bo
   line is added to the result (§13.3).
 - Paths are `SwPath` values in the caller's style (§9). Status-like results carry `asOf`.
 - **Safety policy.** A change's result and `sw_change` carry its `policy` (§12.7), and `waived: true` when a
-  rule was waived (SPEC/11 §9). A refusal names the safety rule that refused it (SPEC/11 §2.2 item 4).
+  rule was waived (SPEC/11 §9; from S2, since S1 waives nothing). A refusal names the safety rule that refused it
+  (SPEC/11 part A, §2.2 item 4).
 
 - `extension_open` keeps the package identity, tool names and fallback instruction when
   it cuts a long skill at a Markdown boundary. The result links to the package's skill file
@@ -1291,7 +1301,7 @@ The worker reports created, removed, changed, moved and returned objects. Use `p
 | `extension_timeout` | A routed tool exceeded the deadline in its declaration. |
 
 SPEC/11 adds no error code. A refusal (`preflight_failed`, `verify_failed`, `not_confirmed`, a capability refusal)
-carries the refusing rule's fields in `error` (SPEC/11 §2.2 item 4).
+carries the refusing rule's fields in `error` (SPEC/11 part A, §2.2 item 4).
 
 
 ### 10.6 Extension catalogue
@@ -1652,9 +1662,9 @@ recoveryLevel, verificationLevel}`. `mode` is the safety mode frozen at admissio
 request; Guarded for extension and service changes). `consent` is null until the exact plan is bound for backup, then
 `user` (confirmed in the tray) or `not-required` (no confirmation needed), and from SPEC/11 S2 `mode-skipped` or
 `allowance`; it stays null for a change refused, declined or expired before that. `waivers` lists each relaxed rule
-(`ruleId`, `class`, `targets`, `message`, `foundAt`, `decision`). `recoveryLevel` is null while no backup rule
-is waived, when the route's own `recoveryGuarantee` applies in full, and `verificationLevel` is `full` once the plan
-is bound. A result with waivers also says `waived: true`. `sw_changes_list` has `mode` and `waivers` (a count)
+(`ruleId`, `class`, `targets`, `message`, `foundAt`, `decision`). `recoveryLevel` is the route's own
+`recoveryGuarantee` once the plan is bound (from S2 a weaker level when a backup rule is waived), and
+`verificationLevel` is `full` once the plan is bound. A result with waivers also says `waived: true`. `sw_changes_list` has `mode` and `waivers` (a count)
 columns; both are null for a record written before SPEC/11 and for an extension read.
 
 ### 12.8 Undo
@@ -1816,7 +1826,7 @@ final stage) and runs §7.4 with the slot held as `needs_recovery`.
   restored; outcome `verify_incomplete`.
 - If journal replay could not finish, the outcome is `left_open`. A record with a file restore
   still to do stays `restore_pending`, and the restore resumes after SolidWorks has been restarted.
-- **An unrestricted snippet** (SPEC/11 §7.5, Ask and Auto only) interrupted inside `acting` ends `partial` and is never
+- **An unrestricted snippet** (SPEC/11 §7.5, Ask and Auto only, from S2) interrupted inside `acting` ends `partial` and is never
   restored automatically: SW-Agent cannot know what it changed. The record lists its live copies and disk backup, and
   the write slot is released once SolidWorks is attached again instead of waiting in `needs_recovery`.
 

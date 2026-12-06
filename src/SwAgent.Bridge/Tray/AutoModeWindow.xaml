@@ -22,9 +22,8 @@
     <Border Padding="20,16">
         <StackPanel>
             <TextBlock x:Name="Heading" Text="Turn on Auto mode?" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,10" />
-            <TextBlock TextWrapping="Wrap" Margin="0,0,0,10"
-                       Text="Auto lets agent work go ahead without some of SW-Agent's checks. Every skipped check is recorded on the change, and the tray icon shows a yellow triangle while Auto is on." />
-            <TextBlock Text="What Auto skips" FontWeight="SemiBold" Margin="0,0,0,4" />
+            <TextBlock x:Name="Introduction" TextWrapping="Wrap" Margin="0,0,0,10" />
+            <TextBlock x:Name="SkipsHeading" FontWeight="SemiBold" Margin="0,0,0,4" />
             <ItemsControl x:Name="Skips" Margin="4,0,0,10" Focusable="False" ItemTemplate="{StaticResource BulletItem}" />
             <TextBlock Text="What never changes, in any mode" FontWeight="SemiBold" Margin="0,0,0,4" />
             <ItemsControl x:Name="Floor" Margin="4,0,0,14" Focusable="False" ItemTemplate="{StaticResource BulletItem}" />

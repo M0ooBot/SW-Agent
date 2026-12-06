@@ -151,6 +151,12 @@ public sealed class DataRoot
     /// <summary><c>settings.json</c>: pinned instance and deadline settings.</summary>
     public string SettingsJsonPath => Path.Combine(Root, "settings.json");
 
+    /// <summary>
+    /// <c>safety-mode.json</c>: the bridge's own record of the last safety mode the tray saved to settings.json, so a mode written
+    /// to settings.json by anything else is recognised at the next start (SPEC/11 §5.1).
+    /// </summary>
+    public string SafetyModeRecordPath => Path.Combine(Root, "safety-mode.json");
+
     /// <summary><c>monitor.json</c>: monitor flag thresholds.</summary>
     public string MonitorJsonPath => Path.Combine(Root, "monitor.json");
 

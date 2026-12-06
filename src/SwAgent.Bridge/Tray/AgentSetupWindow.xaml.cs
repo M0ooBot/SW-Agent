@@ -40,6 +40,9 @@ internal sealed partial class AgentSetupWindow : Window
         _setup = new AgentSetup(instance);
         _chooseSafetyMode = chooseSafetyMode ?? throw new ArgumentNullException(nameof(chooseSafetyMode));
         InitializeComponent();
+        // Never taller than the screen's working area (1366 × 768 at 125 % leaves about 580 px).
+        Height = Math.Min(Height, SystemParameters.WorkArea.Height);
+        MinHeight = Math.Min(MinHeight, Height);
         foreach (var mode in SafetyModeText.All)
         {
             var text = new TextBlock { TextWrapping = TextWrapping.Wrap };

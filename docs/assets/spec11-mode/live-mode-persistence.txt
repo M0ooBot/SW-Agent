@@ -1,0 +1,55 @@
+== 1. fresh start
+bridge pid 27120
+answer: {"ok":true,"message":"guarded"}
+status.json safetyMode={"mode":"guarded","since":null}
+== 2. set auto as the tray does
+answer: {"ok":true}
+status.json safetyMode={"mode":"auto","since":"2026-12-06T00:53:01.1797780+00:00"}
+settings.json={ "safetyMode": "auto", "safetyModeSince": "2026-12-06T00:53:01.1797780\u002B00:00", "safetyModeAutoConfirmed": false }
+== 3. hand edit to guarded while running
+answer: {"ok":true,"message":"auto"}
+status.json safetyMode={"mode":"auto","since":"2026-12-06T00:53:01.1797780+00:00"}
+stopped exited=True
+== 4. restart: the hand edit takes effect at start
+bridge pid 51752
+answer: {"ok":true,"message":"guarded"}
+status.json safetyMode={"mode":"guarded","since":"2026-12-06T00:53:01.8396699+00:00"}
+answer: {"ok":true}
+settings.json={ "safetyMode": "ask", "safetyModeSince": "2026-12-06T00:53:04.3183006\u002B00:00", "safetyModeAutoConfirmed": false }
+stopped exited=True
+== 5. restart (as after an install or update, which leave the data root alone): ask survives
+bridge pid 41200
+answer: {"ok":true,"message":"ask"}
+status.json safetyMode={"mode":"ask","since":"2026-12-06T00:53:04.3183006+00:00"}
+== 6. unreadable settings.json: refused, mode unchanged
+answer: {"ok":false,"error":"the safety mode was not changed: settings.json cannot be read, so SW-Agent does not write over it. Repair or remove the file (tray menu, Open data folder)."}
+answer: {"ok":true,"message":"ask"}
+stopped exited=True
+2026-12-06T00:52:41.588Z [54024] safetyMode.start guarded (since never set)
+2026-12-06T00:52:43.115Z [54024] safetyMode.changed guarded -> auto
+2026-12-06T00:52:59.321Z [27120] safetyMode.start guarded (since never set)
+2026-12-06T00:53:01.184Z [27120] safetyMode.changed guarded -> auto
+2026-12-06T00:53:02.836Z [51752] safetyMode.start guarded (since 2026-12-06T00:53:01.8396699+00:00)
+2026-12-06T00:53:04.320Z [51752] safetyMode.changed guarded -> ask
+2026-12-06T00:53:04.557Z [41200] safetyMode.start ask (since 2026-12-06T00:53:04.3183006+00:00)
+2026-12-06T00:53:06.016Z [41200] settings.unreadable C:\Users\M0obo\AppData\Local\SwAgentData-s11b\settings.json: 'n' is an invalid start of a property name. Expected a '"'. LineNumber: 0 | BytePositionInLine: 2.; taken as empty
+2026-12-06T00:53:06.017Z [41200] settings.notWritten C:\Users\M0obo\AppData\Local\SwAgentData-s11b\settings.json: the file cannot be read, so it is not written over (what else it holds would be lost); the safety mode is not kept
+2026-12-06T00:53:06.017Z [41200] safetyMode.notChanged ask kept, auto refused: settings.json cannot be read, so SW-Agent does not write over it. Repair or remove the file (tray menu, Open data folder).
+2026-12-06T00:53:06.017Z [41200] test.answer safety-mode auto: the safety mode was not changed: settings.json cannot be read, so SW-Agent does not write over it. Repair or remove the file (tray menu, Open data folder).
+== 7. dev-install of test instance s11b over this data root (tools\dev-install.ps1 -Instance s11b ...), task-started bridge
+settings.json kept: {
+  "safetyMode": "ask",
+  "safetyModeSince": "2026-12-06T00:53:04.3183006\u002B00:00",
+  "safetyModeAutoConfirmed": false
+}
+{"ok":true,"message":"ask"}
+
+== 8. sw_status and sw_changes_list through the installed WSL plugin path (sw-agent-shim-s11b --instance s11b)
+SwAgent.Shim 0.1.0: session 04b76f84-d2bb-4866-85f7-270515f391bf; C:\Users\M0obo\AppData\Local\SwAgentData-s11b\tools.json tool list; watching for SW-Agent.
+SwAgent.Shim: initialize answered (protocol 2025-06-18).
+SwAgent.Shim: connected to SW-Agent (connect 1); relaying.
+SwAgent.Shim: the session ended (stdin closed).
+summary: No SolidWorks (2024 or newer) is running; ask the user to start it. The user set SW-Agent's safety mode to Ask (safetyMode).
+safetyMode: {"mode": "ask", "since": "2026-12-06T00:53:04.3183006+00:00", "relaxes": [], "floor": ["floor.private-data-root", "floor.overwrite-undeclared", "floor.foreign-instance", "floor.foreign-hidden-document", "floor.path-identity", "floor.wsl-filesystem", "floor.same-name-document", "floor.close-unowned", "floor.save-writes-bystanders"], "floorAsk": ["floor-ask.discard-unsaved"], "unrestrictedSnippets": "unavailable", "observedReads": "unavailable", "allowances": []}
+writeCapabilities.safetyMode: ask
+sw_changes_list columns: ['id', 'owner', 'tool', 'summary', 'started', 'stage', 'outcome', 'undoAvailable', 'interruption', 'mode', 'waivers']

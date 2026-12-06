@@ -4,6 +4,7 @@ using SolidWorks.Interop.sldworks;
 using SwAgent.Core;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Paths;
+using SwAgent.Core.Safety;
 using SwAgent.Host.Connection;
 
 namespace SwAgent.Host.Jobs;
@@ -45,25 +46,27 @@ internal static class AgentAssemblyEditPreflight
         var app = (ISldWorks)instance.App;
         string revision = app.RevisionNumber();
         if (StepRevisionQualification.Refusal(revision, route) is { } refusal)
-            throw AgentWritePreflight.Block(route, refusal);
+            throw AgentWritePreflight.Block(route, refusal, StepRevisionQualification.RefusalRule(revision, route));
         if (request.RecoveryPolicy != "agent-managed" || request.OutputFolder is not null)
-            throw AgentWritePreflight.Block(route, "Live assembly edits require agent-managed recovery and no output folder.");
+            throw AgentWritePreflight.Block(route, "Live assembly edits require agent-managed recovery and no output folder.",
+                request.RecoveryPolicy != "agent-managed" ? SafetyRules.ContractVerifiedOnly : null);
         if (resolved.Model is not AssemblyDoc assembly || !resolved.State.Visible || resolved.Model.IsOpenedReadOnly() ||
             string.IsNullOrEmpty(resolved.State.Configuration))
             throw AgentWritePreflight.Block(route, "Supply an open, visible and writable native assembly.");
         if (request.ActiveConfiguration is { } expected && expected != resolved.State.Configuration)
-            throw AgentWritePreflight.Block(route, "Activate the declared assembly configuration before submitting the edit.");
+            throw AgentWritePreflight.Block(route, "Activate the declared assembly configuration before submitting the edit.",
+                SafetyRules.ContractActiveConfiguration);
         var privateRoot = WritePreflight.Resolve(data.Root);
         if (resolved.State.Path.Length != 0 && WritePreflight.Contains(privateRoot, resolved.State.Path))
-            throw AgentWritePreflight.Block(route, "The target is inside private worker data.");
+            throw AgentWritePreflight.Block(route, "The target is inside private worker data.", SafetyRules.FloorPrivateDataRoot);
         var options = AssemblyEditOptions.Read(request.Params);
         if (assembly.GetLightWeightComponentCount() > 0)
-            throw AgentWritePreflight.Block(route, ResolveLightweight);
+            throw AgentWritePreflight.Block(route, ResolveLightweight, SafetyRules.BackupAssemblyCheckpoint);
         var snapshot = AgentAssemblySnapshot.Read(resolved.Model, cancel);
         if (snapshot.VerifiedStructureBlocker() is { } structuralReason)
-            throw AgentWritePreflight.Block(route, structuralReason);
+            throw AgentWritePreflight.Block(route, structuralReason, SafetyRules.BackupAssemblyCheckpoint);
         if (LightweightBlocker(snapshot) is { } lightweight)
-            throw AgentWritePreflight.Block(route, lightweight);
+            throw AgentWritePreflight.Block(route, lightweight, SafetyRules.BackupAssemblyCheckpoint);
         var allowedMoves = new List<string>(options.MayChange.Length);
         using (var reads = new AssemblyReads())
         {

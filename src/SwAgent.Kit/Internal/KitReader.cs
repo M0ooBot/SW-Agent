@@ -1,6 +1,7 @@
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SwAgent.Core.Paths;
+using SwAgent.Core.Safety;
 
 namespace SwAgent.Internal;
 
@@ -264,9 +265,9 @@ internal static partial class KitReader
         if (conflict is not null)
         {
             ComObjects.Release(match);
-            throw new KitArgumentException(
+            throw SafetyRules.Attach(new KitArgumentException(
                 $"'{path.ToString(runtime.Caller)}' cannot be read now: SolidWorks has another document named '{name}' open ('{conflict}'), " +
-                "and it holds only one document per file name. Read that one, or ask the user to close it.", nameof(path));
+                "and it holds only one document per file name. Read that one, or ask the user to close it.", nameof(path)), SafetyRules.FloorSameNameDocument);
         }
         return match;
     }
@@ -471,16 +472,16 @@ internal static class KitPaths
         {
             case WslCheckOutcome.OnWsl:
                 var leadsThere = string.Equals(check.Location, path.WindowsPath, StringComparison.OrdinalIgnoreCase) ? "" : $" (it leads to '{check.Location}')";
-                throw new KitArgumentException(
+                throw SafetyRules.Attach(new KitArgumentException(
                     $"'{path.ToString(caller)}' is on the WSL file system{leadsThere}. SolidWorks does not resolve references reliably on the WSL file system " +
                     @"(through \\wsl.localhost not at all: an assembly can load its components from other folders, and a save re-points them), so SW-Agent does not open, " +
                     $"read or save SolidWorks documents on it. Copy the files to a Windows drive (for example under {windowsDrive}) and use that path.",
-                    nameof(path));
+                    nameof(path)), SafetyRules.FloorWslFileSystem);
             case WslCheckOutcome.Unverified:
-                throw new KitArgumentException(
+                throw SafetyRules.Attach(new KitArgumentException(
                     $"'{path.ToString(caller)}' is refused: SW-Agent could not verify the path is not on the WSL file system ({check.Problem}). " +
                     $"SolidWorks documents on the WSL file system are refused; use a path on a Windows drive that answers (for example under {windowsDrive}).",
-                    nameof(path));
+                    nameof(path)), SafetyRules.FloorWslFileSystem);
         }
     }
 

@@ -20,7 +20,9 @@ public sealed class SafetyModeSettingTests : IDisposable
 
     public void Dispose() => _temp.Dispose();
 
-    private SafetyModeSetting Start() => new(new BridgeSettings(SettingsPath, _log), _log, _time);
+    private string RecordPath => new DataRoot(_temp.Path).SafetyModeRecordPath;
+
+    private SafetyModeSetting Start() => new(new BridgeSettings(SettingsPath, _log), RecordPath, _log, _time);
 
     [Theory]
     [InlineData(null)]
@@ -49,29 +51,107 @@ public sealed class SafetyModeSettingTests : IDisposable
         var file = JsonNode.Parse(File.ReadAllText(SettingsPath))!;
         Assert.Equal("auto", file["safetyMode"]!.GetValue<string>());
         Assert.Equal(Now, DateTimeOffset.Parse(file["safetyModeSince"]!.GetValue<string>(), System.Globalization.CultureInfo.InvariantCulture));
-        Assert.True(file["safetyModeAutoConfirmed"]!.GetValue<bool>());
+        Assert.Equal(SafetyModePolicy.AutoPolicyVersion, file["safetyModeAutoConfirmedVersion"]!.GetValue<int>());
         Assert.True(file["developerExtensions"]!.GetValue<bool>());
         Assert.Equal(1, file["slots"]!["user"]!["other"]!.GetValue<int>());
 
         var restarted = Start();
-        Assert.Equal(new StoredSafetyMode(SafetyMode.Auto, Now, AutoConfirmed: true), restarted.Stored);
+        Assert.Equal(new StoredSafetyMode(SafetyMode.Auto, Now, SafetyModePolicy.AutoPolicyVersion), restarted.Stored);
+        Assert.Equal(SafetyModeStartNotice.None, restarted.StartNotice);
         Assert.Equal(SafetyMode.Auto, ((ISafetyModeSource)restarted).Current);
     }
 
     [Fact]
-    public void A_hand_edit_while_the_bridge_runs_has_no_effect_until_the_next_start()
+    public void A_hand_edit_while_the_bridge_runs_has_no_effect_and_the_next_start_says_it_was_changed_outside_the_tray()
     {
         var setting = Start();
         Assert.Null(setting.Set(SafetyMode.Ask));
-        File.WriteAllText(SettingsPath, """{"safetyMode": "auto"}""");
+        File.WriteAllText(SettingsPath, """{"safetyMode": "ask", "safetyModeSince": "2020-01-01T00:00:00.0000000+00:00", "developerExtensions": true}""");
         Assert.Equal(SafetyMode.Ask, setting.Current);
 
-        // The next start reads the edit, dated by the file's last write since it carries no time of its own.
+        // The next start reads the edit, dated by the file's last write, not the time it claims, and flags it.
         var written = new DateTimeOffset(File.GetLastWriteTimeUtc(SettingsPath), TimeSpan.Zero);
         var restarted = Start();
-        Assert.Equal(SafetyMode.Auto, restarted.Current);
+        Assert.Equal(SafetyMode.Ask, restarted.Current);
         Assert.Equal(written, restarted.Stored.Since);
-        Assert.False(restarted.Stored.AutoConfirmed);
+        Assert.Equal(SafetyModeStartNotice.ChangedOutsideTray, restarted.StartNotice);
+        Assert.True(_log.Has("safetyMode.changedOutsideTray"));
+    }
+
+    [Fact]
+    public void A_hand_edit_to_auto_without_its_confirmation_starts_in_guarded()
+    {
+        File.WriteAllText(SettingsPath, """{"safetyMode": "auto", "safetyModeSince": "2026-12-05T12:00:00.0000000+00:00", "safetyModeAutoConfirmed": true}""");
+        var setting = Start();
+        Assert.Equal(SafetyMode.Guarded, setting.Current);
+        Assert.Equal(SafetyModeStartNotice.AutoNotConfirmed, setting.StartNotice);
+        Assert.True(_log.Has("safetyMode.autoNotConfirmed"));
+
+        // An earlier version's confirmation does not cover what a later Auto does.
+        File.WriteAllText(SettingsPath, $$"""{"safetyMode": "auto", "safetyModeAutoConfirmedVersion": {{SafetyModePolicy.AutoPolicyVersion - 1}}}""");
+        Assert.Equal(SafetyMode.Guarded, Start().Current);
+    }
+
+    [Fact]
+    public void Every_write_of_settings_json_puts_back_the_mode_the_bridge_holds()
+    {
+        var settings = new BridgeSettings(SettingsPath, _log);
+        var setting = new SafetyModeSetting(settings, RecordPath, _log, _time);
+        Assert.Null(setting.Set(SafetyMode.Ask));
+
+        // An agent's edit, then a developer extensions toggle: the edit is not kept.
+        File.WriteAllText(SettingsPath, """{"safetyMode": "auto", "safetyModeAutoConfirmedVersion": 99}""");
+        Assert.True(settings.SetDeveloperExtensions(true));
+        var file = JsonNode.Parse(File.ReadAllText(SettingsPath))!;
+        Assert.Equal("ask", file["safetyMode"]!.GetValue<string>());
+        Assert.Equal(0, file["safetyModeAutoConfirmedVersion"]!.GetValue<int>());
+        Assert.True(file["developerExtensions"]!.GetValue<bool>());
+        Assert.Equal(SafetyModeStartNotice.None, Start().StartNotice);
+
+        // Never set: an edit's safety fields are removed.
+        File.Delete(SettingsPath);
+        File.Delete(RecordPath);
+        var fresh = new BridgeSettings(SettingsPath, _log);
+        _ = new SafetyModeSetting(fresh, RecordPath, _log, _time);
+        File.WriteAllText(SettingsPath, """{"safetyMode": "auto"}""");
+        Assert.True(fresh.SetDeveloperExtensions(false));
+        Assert.Null(JsonNode.Parse(File.ReadAllText(SettingsPath))!["safetyMode"]);
+    }
+
+    [Fact]
+    public void An_unreadable_settings_file_at_start_is_guarded_and_reported()
+    {
+        File.WriteAllText(SettingsPath, "{ not json");
+        var setting = Start();
+        Assert.Equal(SafetyMode.Guarded, setting.Current);
+        Assert.Equal(SafetyModeStartNotice.SettingsUnreadable, setting.StartNotice);
+    }
+
+    [Fact]
+    public async Task A_mode_change_waits_for_an_admission_under_way_and_later_admissions_see_it()
+    {
+        var setting = Start();
+        Assert.Null(setting.Set(SafetyMode.Auto, confirmAuto: true));
+        using var inside = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        SafetyMode? admittedUnder = null;
+        var admission = Task.Run(() => setting.Admit(mode =>
+        {
+            admittedUnder = mode;
+            inside.Set();
+            release.Wait(TestContext.Current.CancellationToken);
+        }), TestContext.Current.CancellationToken);
+        Assert.True(inside.Wait(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
+        var change = Task.Run(() => setting.Set(SafetyMode.Guarded), TestContext.Current.CancellationToken);
+        await Task.Delay(300, TestContext.Current.CancellationToken);
+        Assert.False(change.IsCompleted); // waits for the admission
+        Assert.Equal(SafetyMode.Auto, setting.Current); // readers never wait
+        release.Set();
+        await Task.WhenAll(admission, change).WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        Assert.Null(await change);
+        Assert.Equal(SafetyMode.Auto, admittedUnder);
+        setting.Admit(mode => admittedUnder = mode);
+        Assert.Equal(SafetyMode.Guarded, admittedUnder);
     }
 
     [Fact]
@@ -86,7 +166,7 @@ public sealed class SafetyModeSettingTests : IDisposable
 
         var refused = setting.Set(SafetyMode.Auto);
         Assert.NotNull(refused);
-        Assert.Contains("cannot be read", refused, StringComparison.Ordinal);
+        Assert.Contains("cannot read settings.json", refused, StringComparison.Ordinal);
         Assert.Equal(SafetyMode.Ask, setting.Current);
         Assert.Equal(0, changes);
         Assert.Equal(Damaged, File.ReadAllText(SettingsPath)); // the user's to repair, never written over
@@ -164,7 +244,7 @@ public sealed class SafetyModeSettingTests : IDisposable
     {
         foreach (var mode in SafetyModeText.All)
         {
-            var status = SafetyModePolicy.Status(new StoredSafetyMode(mode, Now, false));
+            var status = SafetyModePolicy.Status(new StoredSafetyMode(mode, Now, 0));
             Assert.Equal(SafetyModeText.ToWire(mode), status["mode"]!.GetValue<string>());
             Assert.Equal(Now.ToString("O", System.Globalization.CultureInfo.InvariantCulture), status["since"]!.GetValue<string>());
             Assert.Empty(status["relaxes"]!.AsArray());

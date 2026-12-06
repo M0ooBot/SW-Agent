@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.Globalization;
+using SwAgent.Core.Safety;
 
 namespace SwAgent.Core.Ipc;
 
@@ -165,6 +166,24 @@ public static class StepRevisionQualification
             DescribeRefusal(revision, capability, "This revision is not yet verified for this capability.");
     }
 
+    /// <summary>
+    /// The safety rule of an attached-revision refusal (SPEC/11 §4.2), or null when the route is permitted, decided in the same
+    /// order as <see cref="Refusal"/>: a route without a policy is a worker capability gap, a demonstrated limit is
+    /// <see cref="SafetyRules.ScopeRevisionKnownLimit"/>, a revision the worker has not reported is plumbing, and any other
+    /// refusal is <see cref="SafetyRules.RevisionUnverified"/>.
+    /// </summary>
+    public static string? RefusalRule(string? revision, string capability, bool serviceOpenStep = false)
+    {
+        if (Refusal(revision, capability, serviceOpenStep) is null)
+            return null;
+        if (!Rows.TryGetValue(EffectiveCapability(capability, serviceOpenStep), out var policy))
+            return SafetyRules.PlumbingWorkerCapability;
+        if (KnownLimit(revision, capability, serviceOpenStep) is not null)
+            return SafetyRules.ScopeRevisionKnownLimit;
+        return policy.RequiresAttachment && string.IsNullOrWhiteSpace(revision)
+            ? SafetyRules.PlumbingRevisionUnreported : SafetyRules.RevisionUnverified;
+    }
+
     /// <summary>Use the matching historical restore mechanism for an already approved service change.</summary>
     public static string? ServiceRestoreRefusal(string? revision, string capability, ServiceOpenStepProvenance? recorded)
     {
@@ -173,6 +192,11 @@ public static class StepRevisionQualification
         // Older SP0 service changes used the ordinary backup actor. Keep those durable approvals restorable.
         return Refusal(revision, capability, recorded is not null && recorded.Revision != Sp0);
     }
+
+    /// <summary>The safety rule of a <see cref="ServiceRestoreRefusal"/>; a provenance from another revision is unverified on this one.</summary>
+    public static string ServiceRestoreRule(string? revision, string capability, ServiceOpenStepProvenance? recorded) =>
+        recorded is not null && !string.Equals(revision, recorded.Revision, StringComparison.Ordinal) ? SafetyRules.RevisionUnverified :
+        RefusalRule(revision, capability, recorded is not null && recorded.Revision != Sp0) ?? SafetyRules.RevisionUnverified;
 
     /// <summary>Describe an unmet protection consistently with revision-policy refusals.</summary>
     public static string DescribeRefusal(string? revision, string capability, string reason) =>

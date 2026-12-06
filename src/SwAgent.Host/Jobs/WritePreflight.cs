@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
 using SwAgent.Core.Ipc;
+using SwAgent.Core.Safety;
 using SwAgent.Internal;
 using SwAgent.Core;
 using SwAgent.Core.Paths;
@@ -140,7 +141,7 @@ internal static class WritePreflight
         var effect = request.NativeEdit is null ? "writes-new-files" : "modifies-models";
         if (DocumentWritePreflight.ClassifyAndRefuse(effect, request.Targets, instance, ownership,
             closedTargetsOnly: request.ClosedTargetsOnly) is { } refusal)
-            throw new IOException(refusal);
+            throw refusal.ToException();
     }
 
     private static JsonObject InspectFile(WritePreflightRequest request, AttachedInstance instance,
@@ -152,7 +153,7 @@ internal static class WritePreflight
         var output = ResolveDeclaredPath(request.OutputFolder, "Output folder");
         var protectedRoot = Resolve(dataRoot);
         if (Contains(output, protectedRoot) || Contains(protectedRoot, output))
-            throw new IOException($"Output folder '{output}' intersects the SW-Agent data root.");
+            throw Refusal($"Output folder '{output}' intersects the SW-Agent data root.", SafetyRules.FloorPrivateDataRoot);
         var outputIdentity = FileObjectIdentity.ReadDirectory(output);
         var targets = new JsonArray();
         var targetPaths = new HashSet<string>(PathIdentity.Comparer);
@@ -168,7 +169,8 @@ internal static class WritePreflight
                 : !ClosedStepPlan.IsStepLeaf(Path.GetFileName(path)))
                 throw new IOException($"'{path}' did not resolve to the declared source file type.");
             if ((request.NativeEdit is null && Contains(output, path)) || Contains(protectedRoot, path))
-                throw new IOException($"Target '{path}' intersects the output folder or SW-Agent data root.");
+                throw Refusal($"Target '{path}' intersects the output folder or SW-Agent data root.",
+                    Contains(protectedRoot, path) ? SafetyRules.FloorPrivateDataRoot : SafetyRules.FloorPathIdentity);
             var identity = FileObjectIdentity.Read(path);
             targetPaths.Add(path);
             targetIdentities.Add(identity);
@@ -195,12 +197,12 @@ internal static class WritePreflight
                     RequireClosedIndependentPart(app, path, ownership);
             }
             if (!targetIdentities.Contains(FileObjectIdentity.Read(path)))
-                throw new IOException($"Target '{path}' changed its physical identity during preflight.");
+                throw Refusal($"Target '{path}' changed its physical identity during preflight.", SafetyRules.FloorPathIdentity);
         }
 
         cancel.ThrowIfCancellationRequested();
         if (FileObjectIdentity.ReadDirectory(output) != outputIdentity)
-            throw new IOException($"Output folder '{output}' changed its physical identity during preflight.");
+            throw Refusal($"Output folder '{output}' changed its physical identity during preflight.", SafetyRules.FloorPathIdentity);
         if (request.StepFileName is null)
             RequireUnchangedOwnership(ownership, instance, cancel);
         var report = new JsonObject
@@ -354,7 +356,7 @@ internal static class WritePreflight
             var inputs = ClosedStepInputs.Read(report["closedStepInputs"]!)!;
             volume ??= inputs.OutputIdentity.Volume;
             if (volume != inputs.OutputIdentity.Volume || !identities.Add(inputs.SourceState.Identity))
-                throw new IOException($"Batch target '{path}' is a physical alias or resides on a different volume.");
+                throw Refusal($"Batch target '{path}' is a physical alias or resides on a different volume.", SafetyRules.FloorPathIdentity);
             bytes = checked(bytes + inputs.SourceState.Length * 3);
             items.Add(inputs.ToJson());
         }
@@ -384,12 +386,14 @@ internal static class WritePreflight
             cancel.ThrowIfCancellationRequested();
             var identity = FileObjectIdentity.Read(path);
             if (Contains(protectedRoot, path) || identity.Volume != outputIdentity.Volume || !identities.Add(identity))
-                throw new IOException($"Native dependency '{path}' aliases an approved member, crosses the backup volume or intersects SW-Agent data.");
+                throw Refusal($"Native dependency '{path}' aliases an approved member, crosses the backup volume or intersects SW-Agent data.",
+                    Contains(protectedRoot, path) ? SafetyRules.FloorPrivateDataRoot : SafetyRules.FloorPathIdentity);
         }
 
         foreach (var inventory in ownership.Instances)
             if (inventory.DirtyDocuments.FirstOrDefault(paths.Contains) is { } dirty)
-                throw new IOException($"Target '{root}' depends on '{dirty}', which has unsaved changes in SolidWorks (PID {inventory.Pid}).");
+                throw Refusal($"Target '{root}' depends on '{dirty}', which has unsaved changes in SolidWorks (PID {inventory.Pid}).",
+                    SafetyRules.FloorSaveWritesBystanders);
         RequireUnambiguousOwnership(InspectOwnership(ownership, paths, identities, output: null, cancel));
         return ClosedPartReferenceGraph.Fingerprint(app, root, cancel, graph);
     }
@@ -462,12 +466,12 @@ internal static class WritePreflight
             StepPartInput.RequireStandalone(source, cancel);
         var sourceState = FileFingerprint.Read(source);
         if (sourceState.Identity != sourceIdentity)
-            throw new IOException($"The source changed physical identity during preflight: {source}");
+            throw Refusal($"The source changed physical identity during preflight: {source}", SafetyRules.FloorPathIdentity);
         var protectedFiles = new HashSet<FileObjectIdentity> { sourceIdentity };
         var tree = StepOutputInventory.Read(pinnedOutput, protectedFiles, cancel);
         var existing = tree.SingleOrDefault(entry => PathIdentity.Comparer.Equals(entry.RelativePath, leaf));
         if (!Inventory(output, protectedFiles, cancel).SequenceEqual(inventory))
-            throw new IOException($"The output inventory changed before {destination} could be approved.");
+            throw Refusal($"The output inventory changed before {destination} could be approved.", SafetyRules.FloorPathIdentity);
         var findings = observed.Verify(cancel);
         if (findings.Count != 0)
             throw new IOException("The approved file fingerprints could not be established: " +
@@ -482,7 +486,8 @@ internal static class WritePreflight
     {
         var rootAttributes = File.GetAttributes(root);
         if ((rootAttributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
-            throw new IOException($"Output root '{root}' must be an existing ordinary directory.");
+            throw Refusal($"Output root '{root}' must be an existing ordinary directory.",
+                (rootAttributes & FileAttributes.ReparsePoint) != 0 ? SafetyRules.ProofPathReparse : SafetyRules.ContractOutputFolder);
         var result = new List<OutputEntry>();
         var folders = new Stack<string>();
         var canonicalPaths = new HashSet<string>(PathIdentity.Comparer) { root };
@@ -495,10 +500,10 @@ internal static class WritePreflight
                 cancel.ThrowIfCancellationRequested();
                 var attributes = File.GetAttributes(path);
                 if ((attributes & FileAttributes.ReparsePoint) != 0)
-                    throw new IOException($"Output entry '{path}' is a reparse point.");
+                    throw Refusal($"Output entry '{path}' is a reparse point.", SafetyRules.ProofPathReparse);
                 var canonical = Resolve(path);
                 if (!Contains(root, canonical) || !PathIdentity.Comparer.Equals(canonical, path) || !canonicalPaths.Add(canonical))
-                    throw new IOException($"Output entry '{path}' resolves to an unsupported alias or escapes its output root.");
+                    throw Refusal($"Output entry '{path}' resolves to an unsupported alias or escapes its output root.", SafetyRules.FloorPathIdentity);
                 if ((attributes & FileAttributes.Directory) != 0)
                 {
                     result.Add(new(canonical, true, FileObjectIdentity.ReadDirectory(canonical), null, Directory.GetLastWriteTimeUtc(canonical)));
@@ -509,11 +514,11 @@ internal static class WritePreflight
                 {
                     var identity = FileObjectIdentity.Read(canonical);
                     if (protectedFiles.Contains(identity) || !fileObjects.Add(identity))
-                        throw new IOException($"Output file '{canonical}' is a physical alias of a protected source or another output.");
+                        throw Refusal($"Output file '{canonical}' is a physical alias of a protected source or another output.", SafetyRules.FloorPathIdentity);
                     var file = new FileInfo(canonical);
                     var entry = new OutputEntry(canonical, false, identity, file.Length, file.LastWriteTimeUtc);
                     if (FileObjectIdentity.Read(canonical) != identity)
-                        throw new IOException($"Output file '{canonical}' changed its physical identity during preflight.");
+                        throw Refusal($"Output file '{canonical}' changed its physical identity during preflight.", SafetyRules.FloorPathIdentity);
                     result.Add(entry);
                 }
             }
@@ -538,18 +543,22 @@ internal static class WritePreflight
                 foreach (var instance in ownership.Instances)
                 {
                     if (instance.DirtyDocuments.FirstOrDefault(dependencies.Contains) is { } dirty)
-                        throw new IOException($"Target '{path}' depends on '{dirty}', which has unsaved changes in SolidWorks (PID {instance.Pid}).");
+                        throw Refusal($"Target '{path}' depends on '{dirty}', which has unsaved changes in SolidWorks (PID {instance.Pid}).",
+                            SafetyRules.ScopeExportDirtyDependency);
                 }
             }
-            throw new IOException($"Target '{path}' has external dependencies: {string.Join(", ", dependencies)}.");
+            throw Refusal($"Target '{path}' has external dependencies: {string.Join(", ", dependencies)}.", SafetyRules.ScopeStepExternalReferences);
         }
     }
+
+    /// <summary>A preflight refusal that carries its classified safety rule (SPEC/11 §2.2).</summary>
+    private static IOException Refusal(string message, string ruleId) => SafetyRules.Attach(new IOException(message), ruleId);
 
     internal static string Resolve(string path)
     {
         var resolved = PathCanonicalizer.Windows.ResolveForGate(path);
         if (!resolved.Complete)
-            throw new IOException($"Cannot establish the identity of '{path}' at '{resolved.Unreachable}': {resolved.Problem}");
+            throw Refusal($"Cannot establish the identity of '{path}' at '{resolved.Unreachable}': {resolved.Problem}", SafetyRules.FloorPathIdentity);
         return Path.TrimEndingDirectorySeparator(resolved.Path);
     }
 
@@ -557,7 +566,7 @@ internal static class WritePreflight
     {
         var resolved = Resolve(path);
         if (!PathIdentity.Comparer.Equals(resolved, Path.TrimEndingDirectorySeparator(Path.GetFullPath(path))))
-            throw new IOException($"{role} '{path}' resolves through an unsupported alias to '{resolved}'.");
+            throw Refusal($"{role} '{path}' resolves through an unsupported alias to '{resolved}'.", SafetyRules.FloorPathIdentity);
         return resolved;
     }
 

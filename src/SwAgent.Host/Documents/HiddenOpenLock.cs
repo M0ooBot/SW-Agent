@@ -203,4 +203,12 @@ internal sealed class HiddenOpenClaim : IDisposable
 }
 
 internal sealed class HiddenOpenBusyException(string? message = null)
-    : TimeoutException(message ?? "Timed out waiting for SW-Agent or SW File Manager to finish a hidden open in SolidWorks.");
+    : TimeoutException(message ?? "Timed out waiting for SW-Agent or SW File Manager to finish a hidden open in SolidWorks.")
+{
+    /// <summary>
+    /// The target or a dependency is already loaded invisibly by its owner, rather than another hidden open holding the lock.
+    /// HiddenDoc backs reads and writes alike, so it names no safety rule: a read call site classifies this
+    /// (SPEC/11 scope.read-loaded-invisibly).
+    /// </summary>
+    public bool LoadedInvisibly { get; init; }
+}

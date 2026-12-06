@@ -175,10 +175,144 @@ internal static partial class DenyCheck
             return false;
         if (path.Contains('\0', StringComparison.Ordinal))
             throw new ArgumentException("The path holds a NUL character.", nameof(path));
-        if (JudgeWindowsPath(path, IsSettingsPath))
-            return true;
-        return PosixDrivePath(path) is { } windows && JudgeWindowsPath(windows, IsSettingsPath);
+        List<string> spellings = [LocalSpelling(path)];
+        if (PosixDrivePath(path) is { } windows)
+            spellings.Add(LocalSpelling(windows));
+        foreach (var spelling in spellings)
+        {
+            if (JudgeWindowsPath(spelling, IsSettingsPath) || SameFileAsSettings(spelling))
+                return true;
+        }
+        return false;
     }
+
+    /// <summary>
+    /// A path as the plain local path Windows opens: <c>\\?\C:\…</c> and <c>\\.\C:\…</c> without the prefix, <c>\\?\UNC\…</c>
+    /// as <c>\\…</c>, and an administrative share (<c>\\localhost\C$\…</c>, <c>\\127.0.0.1\c$\…</c>, any host) as the drive it
+    /// names, normalised (<see cref="Path.GetFullPath(string)"/>), so no spelling of a data root's settings.json slips past the
+    /// name check.
+    /// </summary>
+    internal static string LocalSpelling(string path)
+    {
+        if (path.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase) || path.StartsWith(@"\\.\UNC\", StringComparison.OrdinalIgnoreCase))
+            path = @"\\" + path[8..];
+        else if (path.StartsWith(@"\\?\", StringComparison.Ordinal) || path.StartsWith(@"\\.\", StringComparison.Ordinal))
+            path = path[4..];
+        path = Path.GetFullPath(path);
+        if (AdministrativeShare().Match(path) is { Success: true } share)
+            path = Path.GetFullPath(share.Groups["drive"].Value + ":\\" + share.Groups["rest"].Value);
+        return path;
+    }
+
+    // \\host\X$\rest: the whole drive X through its administrative share.
+    [GeneratedRegex(@"^\\\\[^\\]+\\(?<drive>[a-z])\$(?:\\(?<rest>.*))?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
+    private static partial Regex AdministrativeShare();
+
+    /// <summary>
+    /// Whether a local path is, by file identity (volume serial and file id), one of the data roots' settings.json files under
+    /// this user's local app data or any user's <c>C:\Users\*\AppData\Local</c>; for a file not yet created, whether its folder
+    /// is one of those data roots. This catches what no spelling shows: directory junctions, symbolic links, hard links,
+    /// 8.3 names and substituted drives. Remote paths are never opened, and anything that cannot be read counts as no match
+    /// (the name check stands).
+    /// </summary>
+    private static bool SameFileAsSettings(string path)
+    {
+        try
+        {
+            var file = WithoutStream(Path.TrimEndingDirectorySeparator(path));
+            if (!IsLocalDrivePath(file))
+                return false;
+            var roots = DataRootIdentities();
+            if (roots.Count == 0)
+                return false;
+            if (FileIdentity(file) is { } identity)
+                return roots.Any(root => root.Settings == identity);
+            return string.Equals(Path.GetFileName(file), "settings.json", StringComparison.OrdinalIgnoreCase) &&
+                Path.GetDirectoryName(file) is { } folder && FileIdentity(folder) is { } folderIdentity &&
+                roots.Any(root => root.Folder == folderIdentity);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or System.Security.SecurityException)
+        {
+            return false;
+        }
+    }
+
+    // The data roots that exist: SwAgentData and SwAgentData-<instance> under each local app data folder, with the identity of
+    // the folder and of its settings.json when it exists.
+    private static List<(FileId Folder, FileId? Settings)> DataRootIdentities()
+    {
+        var locals = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData) is { Length: > 0 } own)
+            locals.Add(own);
+        foreach (var users in new[] { Path.GetDirectoryName(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)), Path.Combine(Path.GetPathRoot(Environment.SystemDirectory) ?? "C:\\", "Users") })
+        {
+            if (users is null || !Directory.Exists(users))
+                continue;
+            foreach (var profile in SafeDirectories(users, "*"))
+                locals.Add(Path.Combine(profile, "AppData", "Local"));
+        }
+        List<(FileId, FileId?)> roots = [];
+        foreach (var local in locals)
+        {
+            foreach (var root in SafeDirectories(local, "SwAgentData*"))
+            {
+                if (!DataRootName().IsMatch(Path.GetFileName(root)) || FileIdentity(root) is not { } folder)
+                    continue;
+                roots.Add((folder, FileIdentity(Path.Combine(root, "settings.json"))));
+            }
+        }
+        return roots;
+    }
+
+    private static string[] SafeDirectories(string folder, string pattern)
+    {
+        try
+        {
+            return Directory.Exists(folder) ? Directory.GetDirectories(folder, pattern) : [];
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            return []; // another user's profile, say
+        }
+    }
+
+    private static bool IsLocalDrivePath(string path) =>
+        path.Length >= 3 && char.IsAsciiLetter(path[0]) && path[1] == ':' && path[2] == '\\' &&
+        new DriveInfo(path[..1]).DriveType is DriveType.Fixed or DriveType.Removable or DriveType.Ram;
+
+    private readonly record struct FileId(uint Volume, ulong Index);
+
+    // The volume serial and file index of an existing file or folder, opened for no access with every sharing mode, so a file
+    // in use is never disturbed. Null when it does not exist or cannot be opened.
+    private static FileId? FileIdentity(string path)
+    {
+        using var handle = CreateFile(path, 0, 7, 0, 3, 0x02000000, 0); // FILE_SHARE_READ|WRITE|DELETE, OPEN_EXISTING, BACKUP_SEMANTICS
+        if (handle.IsInvalid || !GetFileInformationByHandle(handle, out var info))
+            return null;
+        return new FileId(info.VolumeSerialNumber, ((ulong)info.FileIndexHigh << 32) | info.FileIndexLow);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ByHandleFileInformation
+    {
+        public uint FileAttributes;
+        public long CreationTime;
+        public long LastAccessTime;
+        public long LastWriteTime;
+        public uint VolumeSerialNumber;
+        public uint FileSizeHigh;
+        public uint FileSizeLow;
+        public uint NumberOfLinks;
+        public uint FileIndexHigh;
+        public uint FileIndexLow;
+    }
+
+    [LibraryImport("kernel32.dll", EntryPoint = "CreateFileW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
+    private static partial Microsoft.Win32.SafeHandles.SafeFileHandle CreateFile(string name, uint access, uint share, nint security, uint disposition, uint flags, nint template);
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool GetFileInformationByHandle(Microsoft.Win32.SafeHandles.SafeFileHandle handle, out ByHandleFileInformation information);
 
     // <local app data>\SwAgentData[-<instance>]\settings.json, the local app data folder being this user's or any user's
     // default one (C:\Users\<user>\AppData\Local), as a full Windows path.

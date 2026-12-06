@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using SolidWorks.Interop.swconst;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Ipc;
+using SwAgent.Core.Safety;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
 using SwAgent.Internal;
@@ -42,8 +43,8 @@ internal static class JobErrors
             return known;
         var ex = Unwrap(exception);
         return ex is COMException c
-            ? new(ErrorCode.QueryFailed, $"COMException {ComErrors.Hex(c.HResult)}: {c.Message}")
-            : new(ErrorCode.QueryFailed, $"{ex.GetType().Name}: {ex.Message}");
+            ? new(ErrorCode.QueryFailed, $"COMException {ComErrors.Hex(c.HResult)}: {c.Message}") { RuleId = SafetyRules.RuleOf(exception) }
+            : new(ErrorCode.QueryFailed, $"{ex.GetType().Name}: {ex.Message}") { RuleId = SafetyRules.RuleOf(exception) };
     }
 
     /// <summary>
@@ -60,6 +61,17 @@ internal static class JobErrors
     public static JobError? ClassifyKnown(Exception exception, bool cancelRequested, bool connectionLost)
     {
         ArgumentNullException.ThrowIfNull(exception);
+        // Only a code the refusal itself decides carries its rule: a lost, faulted, rejecting or cancelled call is about the call,
+        // whatever the exception was carrying.
+        return ClassifyKnownCore(exception, cancelRequested, connectionLost) is { } known
+            ? known.Code is ErrorCode.InvalidArgument or ErrorCode.UserBusy or ErrorCode.VerifyFailed or ErrorCode.SwBusy
+                ? known with { RuleId = known.RuleId ?? SafetyRules.RuleOf(exception) }
+                : known
+            : null;
+    }
+
+    private static JobError? ClassifyKnownCore(Exception exception, bool cancelRequested, bool connectionLost)
+    {
         var ex = Unwrap(exception);
         if (connectionLost || ComErrors.IsDisconnect(ex))
             return new(ErrorCode.SwLost, "SolidWorks exited or its connection broke during the call. Check sw_status before going on.");
