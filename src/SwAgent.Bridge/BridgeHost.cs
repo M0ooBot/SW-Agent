@@ -43,6 +43,7 @@ internal sealed class BridgeHost : IAsyncDisposable
     private readonly MonitorFlagWatch _flagWatch;
     private readonly MonitorFlags _monitorFlags;
     private readonly DialogReader _dialogReader; // one MTA thread for every slot's dialogs (SPEC/02 §5.2)
+    private readonly DialogAcknowledger _dialogAcknowledger; // one MTA thread answering known informational dialogs on the user's desktop (SPEC/11 §14)
     private readonly int _pid = Environment.ProcessId;
     private readonly DateTimeOffset _processStart = ProcessStart();
     private int _observeQueued;
@@ -77,7 +78,8 @@ internal sealed class BridgeHost : IAsyncDisposable
         var cut = new ResultCut(_dataRoot.ResultsDir, config.Drives);
         Settings = new BridgeSettings(_dataRoot.SettingsJsonPath, _log);
         _dialogReader = new DialogReader(config.DialogText, config.Time, _log);
-        var watching = new SlotWatching(config.Windows, _dialogReader, config.AppEvents);
+        _dialogAcknowledger = new DialogAcknowledger(config.DialogInspector, config.Time, _log);
+        var watching = new SlotWatching(config.Windows, _dialogReader, config.AppEvents, _dialogAcknowledger);
         Slots = new BridgeSlots([.. SlotConfigs(config).Select(slot => new InstanceSlot(
             slot, _dataRoot, _job, _log, config.Time, cut, config.Drives, config.Scheduler, Settings, config.IsRunning, watching))], _log);
         foreach (var slot in Slots.All)
@@ -97,7 +99,8 @@ internal sealed class BridgeHost : IAsyncDisposable
                     var study = new SlotConfig(SlotId.Study, config.Supervisor with { Launch = launch },
                         AllowedOnly: [instance], PinRefused: "The study slot has a fixed owned process generation.");
                     var slot = new InstanceSlot(study, _dataRoot, job, _log, config.Time, cut, config.Drives, config.Scheduler,
-                        Settings, config.IsRunning, new SlotWatching(new Win32WindowSource(desktop), _dialogReader, config.AppEvents));
+                        Settings, config.IsRunning, new SlotWatching(new Win32WindowSource(desktop), _dialogReader, config.AppEvents,
+                            new DialogAcknowledger(config.DialogInspector, config.Time, _log, desktop), OwnsAcknowledger: true, OwnedInstance: instance));
                     slot.Scheduler.UpdateAdmission = _updateAdmission;
                     slot.Supervisor.Changed += ObserveChanged;
                     slot.Scheduler.Changed += ObserveChanged;
@@ -604,6 +607,7 @@ internal sealed class BridgeHost : IAsyncDisposable
         await Slots.DisposeAsync().ConfigureAwait(false);
         await Writes.DrainAsync().ConfigureAwait(false);
         _dialogReader.Dispose();
+        _dialogAcknowledger.Dispose();
         _knowledge.Dispose();
         Sessions.Expired -= Writes.SessionExpired;
         Supervisor.CommitWriteBoundary = null;
@@ -1009,6 +1013,9 @@ internal sealed record BridgeConfig(
 
     /// <summary>What reads a dialog's text on the dialog reader thread (SPEC/02 §5.2); tests give a fake.</summary>
     public IDialogTextReader DialogText { get; init; } = new Win32DialogTextReader();
+
+    /// <summary>What reads a dialog's controls and presses its button on the acknowledger thread (SPEC/11 §14); tests give a fake.</summary>
+    public IDialogInspector DialogInspector { get; init; } = new Win32DialogInspector();
 
     /// <summary>Where the slots' watchdogs read SolidWorks crash and hang reports (issue #12); tests give recorded ones or none (null).</summary>
     public IAppEventSource? AppEvents { get; init; } = new WindowsAppEventSource();

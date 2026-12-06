@@ -84,6 +84,12 @@ internal sealed record BridgeSetup
     /// <summary>The dialog texts the reader finds; none when null.</summary>
     public FakeDialogText? DialogText { get; init; }
 
+    /// <summary>Called with the host before it starts (a test listens to its notices from the first moment).</summary>
+    public Action<BridgeHost>? BeforeHostStart { get; init; }
+
+    /// <summary>What the acknowledger reads and presses (SPEC/11 §14); one that knows no dialog when null.</summary>
+    public FakeDialogInspector? DialogInspector { get; init; }
+
     /// <summary>The Application-log reports the watchdogs read; none (and the real log never read) when null.</summary>
     public FakeAppEvents? AppEvents { get; init; }
 
@@ -162,6 +168,7 @@ internal sealed class BridgeUnderTest : IAsyncDisposable
             IsRunning = setup.IsRunning ?? ((_, _) => true),
             Windows = setup.Windows ?? new FakeWindows(),
             DialogText = setup.DialogText ?? new FakeDialogText(),
+            DialogInspector = setup.DialogInspector ?? new FakeDialogInspector(),
             AppEvents = setup.AppEvents,
             KnowledgeUpdates = setup.KnowledgeUpdates ?? new KnowledgeUpdaterOptions(KnowledgePin.Compiled, BuiltKit.Version, "0.1.0-test"),
         });
@@ -237,6 +244,7 @@ internal sealed class BridgeUnderTest : IAsyncDisposable
             await FakeWorkers.Until(() => study.Supervisor.Snapshot() is { State: BridgeState.Ready, Attached: not null },
                 TimeSpan.FromSeconds(15), "the dedicated fake study worker to attach");
         }
+        setup.BeforeHostStart?.Invoke(bridge.Host);
         _ = bridge.Host.Start();
         await FakeWorkers.Until(() => bridge.Host.Slots.All.All(s => s.Supervisor.Snapshot().State == BridgeState.Ready), TimeSpan.FromSeconds(30), "every slot's worker to be ready");
         await FakeWorkers.Until(() => bridge.Knowledge.Problem != KnowledgeService.LoadingProblem, TimeSpan.FromSeconds(30), "the knowledge queue's first operation");

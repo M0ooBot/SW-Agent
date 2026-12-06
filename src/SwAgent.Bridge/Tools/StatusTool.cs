@@ -69,7 +69,8 @@ internal static class StatusTool
             ("notResponding", snapshot.NotResponding),
             ("writeCapabilities", WriteCapabilityStatus.Answer(snapshot)),
         ];
-        // SPEC/02 §12.1: the dialog while ModalDialog (holding the running call or recovery); a dialog the user opened otherwise.
+        // SPEC/02 §12.1: the dialog while ModalDialog (holding the running call or recovery) or, SPEC/11 §14, while it holds a
+        // starting SolidWorks (waiting_on_dialog); a dialog the user opened otherwise.
         if (snapshot.ModalDialog is { } dialog)
             fields.Add(("dialog", new JsonObject { ["title"] = dialog.Title, ["text"] = dialog.Text, ["since"] = Time(dialog.Since) }));
         if (snapshot.UserDialog is { } userDialog)
@@ -205,7 +206,10 @@ internal static class StatusTool
     {
         if (snapshot.State == BridgeState.Ready && snapshot.ModalDialog is { } dialog)
         {
-            return $"SolidWorks dialog waiting: “{dialog.Title}”{(dialog.Text is { } text ? $" (“{text}”)" : "")}; SW-Agent's running call waits for the user's answer: tell the user.";
+            var waits = snapshot.Answer.Connection == SlotConnection.WaitingOnDialog
+                ? "SolidWorks cannot finish starting, and SW-Agent cannot attach to it, until it is answered"
+                : "SW-Agent's running call waits for the user's answer";
+            return $"SolidWorks dialog waiting: “{dialog.Title}”{(dialog.Text is { } text ? $" (“{text}”)" : "")}; {waits}: tell the user.";
         }
         if (snapshot.State != BridgeState.Ready)
             return $"{snapshot.State.ToWire()}: {snapshot.What} (since {Time(snapshot.Since)}).";

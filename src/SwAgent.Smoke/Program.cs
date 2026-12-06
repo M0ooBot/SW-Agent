@@ -34,6 +34,8 @@ internal static class Program
                SwAgent.Smoke write-recipe-evidence <pid> <start-iso-O> <spike02-run-id> <db-checkout>
                        <candidate-zip> <package-version> <zip-sha256> <new-evidence-directory>
                SwAgent.Smoke assembly-timing <pid> <start-iso-O> <new-timing-log> [--reads-only] [--idle-pairs]
+               SwAgent.Smoke start-solidworks [--sw-year <2024|2026>]
+                       starts a disposable SolidWorks, answers its known informational startup messages, prints its pid and start ticks, leaves it running
           --sw-year        SolidWorks release Smoke starts for its own fixtures (default 2026)
           worker           the worker (build step 3) against a SolidWorks Smoke starts and closes itself
           query            sw_query (SPEC/01 §14 item 3) through the worker, and the deadline kill through the real bridge, against Smoke's own SolidWorks
@@ -68,6 +70,8 @@ internal static class Program
                 return ExtensionModalFixture.RunAsync(args[1..]).GetAwaiter().GetResult();
             if (args.Length > 0 && args[0] == "assembly-timing")
                 return AssemblyTimingSmoke.RunAsync(args[1..]).GetAwaiter().GetResult();
+            if (args.Length > 0 && args[0] == "start-solidworks")
+                return StartSolidWorksCommand.RunAsync(args[1..]).GetAwaiter().GetResult();
             if (Parse(args) is not { } options)
             {
                 Console.Error.WriteLine(Usage.Replace("CASES", string.Join(", ", PhaseBSmoke.Cases.Select(c => c.Name)), StringComparison.Ordinal));

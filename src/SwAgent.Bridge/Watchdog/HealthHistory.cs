@@ -36,6 +36,9 @@ internal enum HealthKind
 
     /// <summary>A job saw RPC_E_SERVERFAULT, caught it and carried on (the job's own result is not that failure): a warning, not a restart.</summary>
     IgnoredFault,
+
+    /// <summary>SW-Agent pressed OK on a known informational dialog (<see cref="KnownDialogs"/>, SPEC/11 §14): a record, not a warning.</summary>
+    Acknowledged,
 }
 
 /// <summary>One entry of the health history.</summary>
@@ -181,6 +184,27 @@ internal sealed class HealthHistory(Func<InstanceRef, bool>? stillRuns = null)
         ArgumentNullException.ThrowIfNull(instance);
         return Track(instance).Add(new HealthWarning(HealthKind.IgnoredFault, at, instance.Pid,
             $"SolidWorks failed inside a call SW-Agent job {job} made and caught (RPC_E_SERVERFAULT, 0x80010105); the job carried on. Watch for odd behaviour."));
+    }
+
+    /// <summary>
+    /// Records a known informational dialog SW-Agent answered (SPEC/11 §14) in the history of its SolidWorks, shown or not
+    /// (it may be starting, not attached yet): a record that changes no state.
+    /// </summary>
+    /// <param name="instance">The SolidWorks the dialog belonged to.</param>
+    /// <param name="done">What the acknowledger did.</param>
+    /// <returns>The entry.</returns>
+    public HealthWarning RecordAcknowledged(InstanceRef instance, DialogAcknowledgement done)
+    {
+        ArgumentNullException.ThrowIfNull(instance);
+        ArgumentNullException.ThrowIfNull(done);
+        return Track(instance).Add(new HealthWarning(HealthKind.Acknowledged, done.At, instance.Pid,
+            $"SW-Agent clicked {done.Pressed} on “{done.Title}”{(done.Starting ? " while SolidWorks started" : "")}: a known informational message (SPEC/11 §14).")
+        {
+            Title = done.Title,
+            Text = done.Text,
+            Pattern = done.Entry?.Id,
+            Hwnd = done.Hwnd,
+        });
     }
 
     /// <summary>Records a crash or hang report Windows logged for the shown SolidWorks, once per log record.</summary>
