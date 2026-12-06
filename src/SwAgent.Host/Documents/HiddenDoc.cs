@@ -169,9 +169,14 @@ internal sealed class HiddenDoc<TDoc>
     /// open: exactly those found under the gate become <paramref name="retainedDependencies"/>, with visible ones allowed. An observed
     /// read (SPEC/11 §6.1 item 3) leaves such documents to their owners. Not combined with <paramref name="retainedDependencies"/>.
     /// </param>
+    /// <param name="refuseLightweightDependencies">
+    /// Whether the open is refused, before it happens, when an open assembly holds the target or one of its dependencies as a
+    /// lightweight component (<see cref="LightweightComponentException"/>): opening would resolve it (SPEC/11 S0d).
+    /// </param>
     public T With<T>(string path, Func<TDoc, T> work, CancellationToken cancel, int? allowedOpenWarnings = null,
         IReadOnlySet<string>? retainedDependencies = null, bool allowVisibleRetainedDependencies = false,
-        Action<int>? observeOpenWarnings = null, StageTiming? timing = null, Action? beforeOpen = null, bool retainLoadedDependencies = false)
+        Action<int>? observeOpenWarnings = null, StageTiming? timing = null, Action? beforeOpen = null, bool retainLoadedDependencies = false,
+        bool refuseLightweightDependencies = false)
     {
         if (retainLoadedDependencies && retainedDependencies is not null)
             throw new ArgumentException("Retain either the loaded dependencies found under the gate or an exact set, not both.", nameof(retainLoadedDependencies));
@@ -220,6 +225,9 @@ internal sealed class HiddenDoc<TDoc>
                     earlier.Contains(conflict.Path)), SafetyRules.FloorSameNameDocument);
             }
             scope = new HashSet<string>(_host.Dependencies(path), StringComparer.OrdinalIgnoreCase) { path };
+            if (refuseLightweightDependencies && _host.LightweightHolder(scope) is { } lightweight)
+                throw LightweightComponentException.For(lightweight.Path, lightweight.Holder,
+                    string.Equals(lightweight.Path, path, StringComparison.OrdinalIgnoreCase) ? null : path);
             if (retainLoadedDependencies)
             {
                 // Under the gate, so no peer can load or close one between this listing and the open.

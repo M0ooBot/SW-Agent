@@ -82,6 +82,24 @@ public sealed class ObservedSessionTests
     }
 
     [Fact]
+    public void A_resolved_lightweight_component_is_a_change_of_its_assembly()
+    {
+        var before = Session(null, 0, Doc(Assembly) with { Lightweight = 4 });
+        var finding = Assert.Single(ObservedSession.Compare(before, Session(null, 0, Doc(Assembly) with { Lightweight = 3 }), Targets));
+        Assert.Equal("inputChanged", finding.Kind);
+        Assert.Contains("4 to 3: a component was resolved", finding.Detail, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void An_active_document_change_is_reported()
+    {
+        var before = Session(null, 0, Doc(Assembly), Doc(Part));
+        var finding = Assert.Single(ObservedSession.Compare(before, before with { Active = Part, Selections = 3 }, Targets));
+        Assert.Equal(("activeChanged", Part), (finding.Kind, finding.Path));
+        Assert.Contains(Assembly, finding.Detail, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void A_selection_change_on_the_same_active_document_is_reported()
     {
         var finding = Assert.Single(ObservedSession.Compare(Session(null, 0, Doc(Assembly)), Session(null, 2, Doc(Assembly)), Targets));

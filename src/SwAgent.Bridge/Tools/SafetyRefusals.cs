@@ -47,7 +47,7 @@ internal static class SafetyRefusals
     /// <param name="result">Any tool result.</param>
     /// <param name="mode">The mode now in effect; it changes only the wording of a mode-dependent next step.</param>
     /// <returns>The result.</returns>
-    internal static ToolResult Annotate(ToolResult result, SafetyMode mode)
+    internal static ToolResult Annotate(ToolResult result, SafetyMode mode, string? tool = SnippetRequest.Tool)
     {
         ArgumentNullException.ThrowIfNull(result);
         if (result.Ok)
@@ -61,10 +61,15 @@ internal static class SafetyRefusals
             var target = (JsonObject)edited["error"]!;
             target["ruleId"] = rule?.Id ?? SafetyRules.Unclassified;
             target["ruleClass"] = rule?.Class.ToWire() ?? SafetyRules.Unclassified;
-            var overridable = SafetyPolicy.Overridable(rule);
+            // A read rule relaxes only through an observed read, which is a read-only sw_run_snippet: the same request from another
+            // tool (sw_query, a packaged script, an extension) would refuse in every mode, so it names the other request instead.
+            var elsewhere = rule?.RelaxedPath == SafetyRules.ObservedReadPath && tool != SnippetRequest.Tool;
+            var overridable = !elsewhere && SafetyPolicy.Overridable(rule);
             target["overridable"] = overridable;
             if (!overridable)
-                target["reason"] = SafetyPolicy.Reason(rule);
+                target["reason"] = elsewhere ? SafetyRefusalReasons.NoRelaxedPath : SafetyPolicy.Reason(rule);
+            if (elsewhere)
+                target["relaxedVia"] = ObservedReadRequest;
             if (target["nextStep"] is null && NextStep(rule, mode) is { } next)
                 target["nextStep"] = next;
             if (edited["diagnostic"] is JsonObject diagnostic)
@@ -73,7 +78,7 @@ internal static class SafetyRefusals
                 // site already recorded; a relaxable rule could proceed wherever Ask would not refuse it.
                 var already = diagnostic["approvalCouldProceed"] is JsonValue flag && flag.TryGetValue<bool>(out var could) && could;
                 var confirmation = rule?.Class is SafetyRuleClass.Approval or SafetyRuleClass.FloorAsk;
-                diagnostic["approvalCouldProceed"] = already || !confirmation && SafetyPolicy.ProceedsInAsk(rule);
+                diagnostic["approvalCouldProceed"] = already || !confirmation && !elsewhere && SafetyPolicy.ProceedsInAsk(rule);
             }
         });
     }
@@ -104,7 +109,7 @@ internal static class SafetyRefusals
             SafetyMode.Ask => ObservedReadAsk,
             _ => ObservedReadAuto,
         },
-        SafetyRules.ScopeReadLightweight => LightweightInPlace + " " + ObservedReadStep(mode),
+        SafetyRules.ScopeReadLightweight => LightweightInPlace,
         _ when rule?.RelaxedPath == SafetyRules.ObservedReadPath => ObservedReadStep(mode),
         _ => null,
     };
@@ -116,6 +121,9 @@ internal static class SafetyRefusals
         SafetyMode.Ask => ObservedReadAsk,
         _ => ObservedReadGuarded,
     };
+
+    /// <summary>The request a read rule relaxes through, named on a refusal from another tool (<c>error.relaxedVia</c>).</summary>
+    internal const string ObservedReadRequest = "sw_run_snippet with effects \"read-only\" and verification \"observed\"";
 
     internal const string ObservedReadGuarded =
         "An observed read (sw_run_snippet, effects \"read-only\", verification \"observed\") runs this read without verification when the " +
@@ -130,8 +138,8 @@ internal static class SafetyRefusals
         "what changed as findings.";
 
     internal const string LightweightInPlace =
-        "Read a lightweight component in place through IComponent2 (GetBodies3, GetBox, Transform2) and its mates' MateEntity; never open " +
-        "its file, which resolves it.";
+        "Target the assembly that holds the lightweight component instead, and read the component in place through IComponent2 " +
+        "(GetBodies3, GetBox, Transform2) and its mates' MateEntity; never open its file, which resolves it.";
 
     internal const string VerifiedOnlyGuarded =
         "No verified automatic reversal exists for this scope. If the user accepts recovery from a checked copy instead, resubmit " +

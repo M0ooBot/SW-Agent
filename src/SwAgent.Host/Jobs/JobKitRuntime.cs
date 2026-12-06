@@ -86,7 +86,8 @@ internal sealed class JobKitRuntime : IKitRuntime
 
     /// <summary>
     /// An observed read's hidden open (SPEC/11 §6.1 item 3): as <see cref="WithHidden{T}"/>, except that dependencies already loaded,
-    /// visible or not, stay as their owners left them instead of refusing the open.
+    /// visible or not, stay as their owners left them instead of refusing the open, and a target or dependency an open assembly holds
+    /// lightweight refuses the open before it happens.
     /// </summary>
     /// <typeparam name="T">Plain result data.</typeparam>
     /// <param name="path">The closed document.</param>
@@ -97,7 +98,12 @@ internal sealed class JobKitRuntime : IKitRuntime
         ArgumentNullException.ThrowIfNull(path);
         ArgumentNullException.ThrowIfNull(read);
         KitPaths.RequireNotOnWslFileSystem(path, Caller);
-        try { return _hiddenDoc(App).With(path.WindowsPath, read, Cancel, retainLoadedDependencies: true); }
+        try { return _hiddenDoc(App).With(path.WindowsPath, read, Cancel, retainLoadedDependencies: true, refuseLightweightDependencies: true); }
+        catch (LightweightComponentException lightweight)
+        {
+            SafetyRules.Attach(lightweight, SafetyRules.ScopeReadLightweight);
+            throw;
+        }
         catch (HiddenOpenBusyException loaded) when (loaded.LoadedInvisibly)
         {
             SafetyRules.Attach(loaded, SafetyRules.ScopeReadLoadedInvisibly);

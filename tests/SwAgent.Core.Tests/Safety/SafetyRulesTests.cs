@@ -57,12 +57,16 @@ public sealed class SafetyRulesTests
             SafetyRules.ModeObservedRead, SafetyRules.ProofReadEmbeddedOwnership, SafetyRules.ProofReadOccurrenceEvidence,
             SafetyRules.ProofReadLightweightOccurrence, SafetyRules.ProofReadEmbeddedDependency, SafetyRules.ProofReadDependencyInventory,
             SafetyRules.ProofReadDependencyUnresolved, SafetyRules.ProofReadDependencyConfiguration, SafetyRules.ProofReadDependencyMalformed,
-            SafetyRules.ProofReadBaselineChanged, SafetyRules.ProofReadDiskObservation, SafetyRules.ProofReadVerifyFindings,
-            SafetyRules.ScopeReadClosedTarget, SafetyRules.ScopeReadDrawing, SafetyRules.ScopeReadLightweight, SafetyRules.ScopeReadLoadedInvisibly,
+            SafetyRules.ProofReadBaselineChanged, SafetyRules.ProofReadDiskObservation,
+            SafetyRules.ScopeReadClosedTarget, SafetyRules.ScopeReadDrawing, SafetyRules.ScopeReadLoadedInvisibly,
         ];
         Assert.Equal(covered.Order(StringComparer.Ordinal),
             SafetyRules.All.Where(rule => rule.RelaxedPath == SafetyRules.ObservedReadPath).Select(rule => rule.Id).Order(StringComparer.Ordinal));
         Assert.Null(SafetyRules.Find(SafetyRules.FloorReadSaved)!.RelaxedPath);
+        // Reading a lightweight component's file resolves it in every mode; returning a failed verification's value with its findings
+        // (§4.1) is not built yet.
+        Assert.Null(SafetyRules.Find(SafetyRules.ScopeReadLightweight)!.RelaxedPath);
+        Assert.Null(SafetyRules.Find(SafetyRules.ProofReadVerifyFindings)!.RelaxedPath);
     }
 
     [Fact]

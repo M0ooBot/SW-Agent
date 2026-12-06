@@ -1472,12 +1472,14 @@ internal static class Program
         if (run.Payload.TryGetProperty("verifiedSnippet", out _))
             return null;
         var code = run.Payload.TryGetProperty("code", out var text) ? text.GetString() ?? "" : "";
-        if (code.StartsWith("sleep:", StringComparison.Ordinal))
-            Sleep(int.Parse(code[6..].Split(';')[0], CultureInfo.InvariantCulture), cancel);
         var verification = run.Payload.TryGetProperty(ReadVerifications.Field, out var field) ? field.GetString() : null;
         var targets = run.Payload.TryGetProperty("targets", out var given) ? given.EnumerateArray().Select(target => target.GetString()!).ToArray() : [];
         var observed = verification == "observed" ||
             verification == "auto" && targets.Any(target => target.EndsWith(".SLDASM", StringComparison.OrdinalIgnoreCase));
+        if (observed) // as the worker does once it decides (SPEC/11 §6.1)
+            Send(new PhaseMessage(run.JobId, JobPhase.Preflighting) { Observed = true });
+        if (code.StartsWith("sleep:", StringComparison.Ordinal))
+            Sleep(int.Parse(code[6..].Split(';')[0], CultureInfo.InvariantCulture), cancel);
         if (!observed)
         {
             if (code.StartsWith("refuse:", StringComparison.Ordinal))

@@ -27,7 +27,7 @@ internal static class SafetyModePolicy
     /// <summary>What Auto skips in this build, for the user: from stage S3, the verified read where an observed read covers it.</summary>
     public static IReadOnlyList<string> AutoSkips { get; } =
     [
-        "Reads SW-Agent cannot verify, of assemblies, drawings, closed files and parts an open assembly loads, run as observed reads: it compares the open documents before and after instead, and reports what changed.",
+        "Reads of assemblies, drawings, closed files and parts an open assembly loads run as observed reads, decided before they start: SW-Agent compares the open documents before and after instead of verifying the read, and reports what changed.",
     ];
 
     /// <summary>What later updates add to Auto, for the user.</summary>
@@ -47,8 +47,9 @@ internal static class SafetyModePolicy
         SafetyMode.Guarded => "Every safety rule applies, as before.",
         SafetyMode.Ask when Relaxes(mode).Count == 0 => "Recorded on each change; asking before a check is skipped comes in a later update.",
         SafetyMode.Ask => "Asks you in the tray before a check is skipped.",
-        SafetyMode.Auto when Relaxes(mode).Count == 0 => "Recorded on each change; skipping checks comes in a later update.",
-        SafetyMode.Auto => "Runs reads it cannot verify as recorded observed reads; write checks come later.",
+        SafetyMode.Auto when Relaxes(mode).Count == 0 && RelaxedPaths(mode).Count == 0 => "Recorded on each change; skipping checks comes in a later update.",
+        SafetyMode.Auto when Relaxes(mode).Count == 0 => "Runs reads it cannot verify as recorded observed reads; write checks come later.",
+        SafetyMode.Auto => "Skips checks that only guard against uncertainty and records each one.",
         _ => throw new ArgumentOutOfRangeException(nameof(mode), mode, "Not a safety mode."),
     };
 
@@ -57,22 +58,31 @@ internal static class SafetyModePolicy
     /// <returns>The body.</returns>
     public static string NoticeBody(SafetyMode mode) => mode switch
     {
-        SafetyMode.Auto when Relaxes(mode).Count == 0 => "Changes are recorded under Auto; this version does not skip any checks yet.",
-        SafetyMode.Auto => "Agents can read what SW-Agent cannot verify as observed reads, and each one is recorded. Write checks still apply.",
+        SafetyMode.Auto when Relaxes(mode).Count == 0 && RelaxedPaths(mode).Count == 0 => "Changes are recorded under Auto; this version does not skip any checks yet.",
+        SafetyMode.Auto when Relaxes(mode).Count == 0 => "Agents can read what SW-Agent cannot verify as observed reads, and each one is recorded. Write checks still apply.",
+        SafetyMode.Auto => "Agents can skip checks that only guard against uncertainty. Every skipped check is recorded.",
         SafetyMode.Ask when Relaxes(mode).Count == 0 => "Changes are recorded under Ask; this version does not ask about any checks yet.",
         SafetyMode.Ask => "SW-Agent asks you here before an agent skips a safety check.",
         _ => throw new ArgumentOutOfRangeException(nameof(mode), mode, "Only Ask and Auto have a notice."),
     };
 
     /// <summary>
-    /// The rule classes a mode relaxes in this build: from stage S3, Auto relaxes the proof and scope rules of the read path (SPEC/11
-    /// §4.1) through the observed read. Ask relaxes nothing until it can ask (stage S5).
+    /// The rule classes a mode relaxes across its routes in this build. None yet: stage S3 relaxes only the read path, through the
+    /// observed read (<see cref="RelaxedPaths"/>); classes are listed once the write relaxations of stage S4 exist.
     /// </summary>
     /// <param name="mode">The mode.</param>
     /// <returns>The classes, by their SPEC/11 §1 names.</returns>
-    public static IReadOnlyList<string> Relaxes(SafetyMode mode) => mode == SafetyMode.Auto ? AutoRelaxes : [];
+    public static IReadOnlyList<string> Relaxes(SafetyMode mode) => [];
 
-    private static readonly string[] AutoRelaxes = [SafetyRuleClass.Proof.ToWire(), SafetyRuleClass.Scope.ToWire()];
+    /// <summary>
+    /// The SPEC/11 §6 relaxed paths a mode runs in this build: from stage S3, the observed read in Auto (§6.1). Ask runs none until it
+    /// can ask (stage S5).
+    /// </summary>
+    /// <param name="mode">The mode.</param>
+    /// <returns>The paths' names.</returns>
+    public static IReadOnlyList<string> RelaxedPaths(SafetyMode mode) => ObservedReads(mode) == "available" ? ObservedReadPaths : [];
+
+    private static readonly string[] ObservedReadPaths = ["observed-read"];
 
     /// <summary>Whether unrestricted snippets run in a mode in this build (SPEC/11 §7): not before stage S2.</summary>
     /// <param name="mode">The mode.</param>
@@ -118,6 +128,7 @@ internal static class SafetyModePolicy
             ["mode"] = SafetyModeText.ToWire(mode),
             ["since"] = Time(stored.Since),
             ["relaxes"] = Texts(Relaxes(mode)),
+            ["relaxedPaths"] = Texts(RelaxedPaths(mode)),
             ["floor"] = Texts(Floor),
             ["floorAsk"] = Texts(FloorAsk),
             ["unrestrictedSnippets"] = UnrestrictedSnippets(mode),

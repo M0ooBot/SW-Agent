@@ -17,7 +17,7 @@ internal partial class AutoModeWindow : Window
     /// <summary>The introduction: what Auto does in this build.</summary>
     internal static string IntroductionText => SafetyModePolicy.AutoSkips.Count == 0
         ? "This version records Auto on every change while it is on, but skips no checks yet. The tray icon shows a yellow triangle while Auto is on."
-        : "Auto lets agent work go ahead without some of SW-Agent's checks. Every skipped check is recorded on the change, and the tray icon shows a yellow triangle while Auto is on.";
+        : "Auto lets agent work go ahead without some of SW-Agent's checks. Every skipped check is recorded, on the change or on the observed read, and the tray icon shows a yellow triangle while Auto is on.";
 
     /// <summary>The list's heading: what Auto skips now, or what later updates add while it skips nothing.</summary>
     internal static string SkipsHeadingText => SafetyModePolicy.AutoSkips.Count == 0 ? "What later updates add to Auto" : "What Auto skips";

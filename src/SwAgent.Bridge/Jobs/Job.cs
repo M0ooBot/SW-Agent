@@ -110,14 +110,7 @@ internal sealed record DurableJobAttribution(string? ChangeId, string PublicTool
 internal sealed record JobRequest(string SessionId, string Tool, JobKind Kind, JsonElement Payload, CallerInfo Caller, JobDeadlines Deadlines,
     JobResultReader ResultReader, ReadWriteOverlap? WriteOverlap = null, ServiceJobAttribution? Service = null,
     DurableJobAttribution? Durable = null, JobOrigin? Origin = null, TrayStopMode StopMode = TrayStopMode.Legacy,
-    bool CaptureOwnershipInventory = false)
-{
-    /// <summary>
-    /// Whether the job may run as an observed read (SPEC/11 §6.1). It holds no write slot and blocks no write: a call queued behind
-    /// it waits for it to end, within its own deadline, instead of answering <c>sw_busy</c> after the queue wait.
-    /// </summary>
-    public bool ObservedRead { get; init; }
-}
+    bool CaptureOwnershipInventory = false);
 
 /// <summary>
 /// Who reads a job's result. The 20,000-character result cap (DESIGN.md §10.1) is a presentation limit for what a client sees;
@@ -329,6 +322,15 @@ internal sealed class Job
         _expiredSnippetPhase = null;
         SetStage(JobStage.Queued);
     }
+
+    /// <summary>
+    /// Whether the worker reported that this read runs as an observed read (SPEC/11 §6.1): it holds no write slot and blocks no
+    /// write, so a call queued behind it waits for it (<see cref="JobScheduler"/>). Set only from the worker's phase, never from the
+    /// request: an <c>auto</c> read the worker resolved to verified keeps the queue's usual <c>sw_busy</c>.
+    /// </summary>
+    internal bool RunsObserved { get; private set; }
+
+    internal void MarkObserved() => RunsObserved = true;
 
     internal void EnterPhase(JobPhase phase, DateTimeOffset now, JobError? callbackError = null)
     {

@@ -117,7 +117,24 @@ public sealed class ObservedReadTests
         Assert.Equal((SafetyRules.ProofReadEmbeddedOwnership, "proof"), (error["ruleId"]!.GetValue<string>(), error["ruleClass"]!.GetValue<string>()));
         Assert.True(error["overridable"]!.GetValue<bool>());
         Assert.Equal(nextStep, error["nextStep"]!.GetValue<string>());
-        Assert.Null(result["verification"]);
+        Assert.Equal("verified", result["verification"]!.GetValue<string>());
+    }
+
+    [Theory]
+    [InlineData("sw_query")]
+    [InlineData("sw_run_script")]
+    [InlineData(null)]
+    public void A_read_rule_refused_by_another_tool_names_the_observed_read_instead_of_being_overridable(string? tool)
+    {
+        // 'overridable' means Ask or Auto would let this same request through; only a read-only sw_run_snippet can run observed.
+        var refusal = SafetyRefusals.WithRule(SwAgent.Bridge.Tools.ToolResult.Failure(SwAgent.Core.Errors.ErrorCode.PreflightFailed, "refused"),
+            SafetyRules.ProofReadEmbeddedOwnership);
+        var error = SafetyRefusals.Annotate(refusal, SafetyMode.Auto, tool).ToJson()["error"]!;
+        Assert.Equal((false, "no-relaxed-path"), (error["overridable"]!.GetValue<bool>(), error["reason"]!.GetValue<string>()));
+        Assert.Equal(SafetyRefusals.ObservedReadRequest, error["relaxedVia"]!.GetValue<string>());
+        var snippet = SafetyRefusals.Annotate(refusal, SafetyMode.Auto, "sw_run_snippet").ToJson()["error"]!;
+        Assert.True(snippet["overridable"]!.GetValue<bool>());
+        Assert.Null(snippet["relaxedVia"]);
     }
 
     [Fact]
@@ -126,7 +143,10 @@ public sealed class ObservedReadTests
         await using var bridge = await Ready(SafetyMode.Auto);
         await using var client = await bridge.ConnectAsync();
         var result = await Final(client, await client.CallAsync("sw_run_snippet", Read(PartTarget, "verified", "refuse:" + SafetyRules.ScopeReadLightweight)));
-        Assert.StartsWith(SafetyRefusals.LightweightInPlace, result["error"]!["nextStep"]!.GetValue<string>(), StringComparison.Ordinal);
+        var error = result["error"]!;
+        Assert.Equal(SafetyRefusals.LightweightInPlace, error["nextStep"]!.GetValue<string>());
+        // Reading the file would resolve the component in every mode: no relaxed path (SPEC/11 S0d).
+        Assert.Equal((false, "no-relaxed-path"), (error["overridable"]!.GetValue<bool>(), error["reason"]!.GetValue<string>()));
     }
 
     [Fact]
@@ -160,16 +180,17 @@ public sealed class ObservedReadTests
     }
 
     [Theory]
-    [InlineData("observed", true)]
-    [InlineData("verified", false)]
-    public async Task A_write_submitted_during_an_observed_read_waits_for_it(string verification, bool admitted)
+    [InlineData("observed", AssemblyTarget, true)]
+    [InlineData("verified", AssemblyTarget, false)]
+    [InlineData("auto", PartTarget, false)]
+    public async Task A_write_submitted_during_an_observed_read_waits_for_it(string verification, string target, bool admitted)
     {
-        // The read outlasts the 1 s queue wait. Behind a verified read the write's preflight still answers sw_busy, as it always
-        // has; behind an observed read it waits for the read to end (SPEC/11 §6.1 item 6).
+        // The read outlasts the 1 s queue wait. Behind a verified read (an auto read the worker resolved to verified included) the
+        // write's preflight still answers sw_busy, as it always has; behind an observed read it waits for the read (SPEC/11 §6.1 item 6).
         await using var bridge = await Ready(SafetyMode.Auto, extra: AgentWrite, queueWait: TimeSpan.FromSeconds(1));
         await using var reader = await bridge.ConnectAsync();
         await using var writer = await bridge.ConnectAsync();
-        var (pending, _) = await reader.CallAsync("sw_run_snippet", Read(AssemblyTarget, verification, "sleep:4000"));
+        var (pending, _) = await reader.CallAsync("sw_run_snippet", Read(target, verification, "sleep:4000"));
         Assert.True(pending["pending"]!.GetValue<bool>(), pending.ToJsonString());
         Assert.Null(bridge.Host.Changes.SlotStatus); // the observed read holds no write slot
 
@@ -183,7 +204,7 @@ public sealed class ObservedReadTests
         if (!admitted)
             Assert.Equal("sw_busy", written["error"]!["code"]!.GetValue<string>());
         var read = await Final(reader, (pending, false));
-        Assert.Equal(verification, read["verification"]!.GetValue<string>());
+        Assert.Equal(admitted ? "observed" : "verified", read["verification"]!.GetValue<string>());
     }
 
     // The history is written when the read's job finishes, just after its answer.

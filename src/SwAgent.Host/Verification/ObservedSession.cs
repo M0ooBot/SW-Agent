@@ -16,7 +16,9 @@ namespace SwAgent.Host.Verification;
 /// <param name="Stamp">Its update stamp.</param>
 /// <param name="Configuration">Its active configuration; null for a drawing.</param>
 /// <param name="File">Its saved file's stamp; null for an untitled document or a missing file.</param>
-internal sealed record ObservedDocument(string Path, string Title, bool Visible, bool Dirty, int Stamp, string? Configuration, ObservedFile? File)
+/// <param name="Lightweight">For an assembly, how many of its components are lightweight, so a resolution shows; null otherwise.</param>
+internal sealed record ObservedDocument(string Path, string Title, bool Visible, bool Dirty, int Stamp, string? Configuration, ObservedFile? File,
+    int? Lightweight = null)
 {
     /// <summary>How the document is matched across the two snapshots: its path, or <c>doc:</c> and its title when untitled.</summary>
     internal string Key => Path.Length == 0 ? "doc:" + Title : Path;
@@ -93,7 +95,8 @@ internal sealed record ObservedSession(
                 var path = model.GetPathName() ?? string.Empty;
                 var type = DocTypes.FromSolidWorks(model.GetType());
                 documents.Add(new(path, model.GetTitle() ?? string.Empty, model.Visible, model.GetSaveFlag(), model.GetUpdateStamp(),
-                    KitReader.ActiveConfigurationOf(model, type), ObservedFile.Read(path)));
+                    KitReader.ActiveConfigurationOf(model, type), ObservedFile.Read(path),
+                    model is AssemblyDoc assembly ? assembly.GetLightWeightComponentCount() : null));
             }
             finally { ComObjects.Release(item); }
         }
@@ -129,7 +132,8 @@ internal sealed record ObservedSession(
 
     /// <summary>
     /// What changed between two snapshots, as findings: a save first (a rewritten saved file, or unsaved changes that became saved),
-    /// then documents that opened or closed, visibility, content and selection changes, and changed preferences. A declared target's
+    /// then documents that opened or closed, visibility, content (an assembly's lightweight count included), the active document and
+    /// selection changes. A declared target's
     /// own change is <c>inputChanged</c>; another document's is <c>changedDuringJob</c>. At most <see cref="SnippetWireLimits.Findings"/>
     /// rows, then one <c>findingsOverflow</c> row that counts the rest; a save is never the one left out.
     /// </summary>
@@ -181,7 +185,10 @@ internal sealed record ObservedSession(
             if (then != now)
                 saves.Add(new(SaveKind, file, now is null ? "The target's saved file disappeared during the read." : "The target's saved file was rewritten during the read."));
         }
-        if (before.Active == after.Active && before.Selections is { } selected && after.Selections is { } selecting && selected != selecting)
+        if (!string.Equals(before.Active, after.Active, StringComparison.OrdinalIgnoreCase))
+            others.Add(new("activeChanged", after.Active ?? before.Active ?? "(session)", string.Create(CultureInfo.InvariantCulture,
+                $"The active document went from {Name(before.Active)} to {Name(after.Active)} during the read.")));
+        else if (before.Selections is { } selected && after.Selections is { } selecting && selected != selecting)
             others.Add(new("selectionChanged", after.Active ?? "(session)", string.Create(CultureInfo.InvariantCulture,
                 $"The active document's selection went from {selected} to {selecting} items.")));
 
@@ -198,9 +205,13 @@ internal sealed record ObservedSession(
         return findings;
     }
 
+    private static string Name(string? active) => active is null ? "no active document" : $"'{active}'";
+
     private static List<string> Changes(ObservedDocument then, ObservedDocument now)
     {
         var changes = new List<string>();
+        if (then.Lightweight is { } lightweight && now.Lightweight is { } remaining && lightweight != remaining)
+            changes.Add(string.Create(CultureInfo.InvariantCulture, $"lightweight component count ({lightweight} to {remaining}: {(remaining < lightweight ? "a component was resolved" : "a component was made lightweight")})"));
         if (then.Stamp != now.Stamp)
             changes.Add("update stamp");
         if (!then.Dirty && now.Dirty)

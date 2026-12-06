@@ -1944,6 +1944,7 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                 return ExecuteVerifiedScript(run, request, execute, findings, cancel);
             }
             services.Log.Event("script.verification", $"{run.JobId} {request.Verification.ToWire()}: observed");
+            services.Send(new PhaseMessage(run.JobId, JobPhase.Preflighting) { Observed = true });
             services.Log.Event("script.purpose", $"{run.JobId} {request.Purpose}");
             var outcome = executor.Execute(request.Targets, scoped =>
             {

@@ -85,7 +85,7 @@ internal static class ObservedReads
     internal static ToolResult WithVerification(ToolResult result, IReadOnlyList<SafetyWaiver>? waivers)
     {
         if (!RanObserved(waivers))
-            return result.Ok ? result.WithField(ReadVerifications.Field, JsonValue.Create("verified")!) : result;
+            return result.WithField(ReadVerifications.Field, JsonValue.Create("verified")!);
         var rows = new JsonArray([.. waivers!.Select(waiver => (JsonNode?)JsonSerializer.SerializeToNode(
             ChangeWaiver.From(waiver, RuleDiscovery.Preflight, ChangeWaiver.DecisionAuto), JsonSerializerOptions.Web))]);
         return result.WithField(ReadVerifications.Field, JsonValue.Create("observed")!)

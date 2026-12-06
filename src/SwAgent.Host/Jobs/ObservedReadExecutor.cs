@@ -126,29 +126,29 @@ internal sealed class ObservedReadExecutor(JobKitRuntime runtime, Func<IReadOnly
         Exception? scriptError = null;
         Exception? holdError = null;
         var ran = false;
-        try { HoldFrom(0); }
-        catch (Exception error) when (error is not OperationCanceledException && !ComErrors.IsDisconnect(error))
+        var settled = false;
+        List<JobFinding> findings = [];
+        JobError? cleanup = null;
+        try
         {
-            // Before the script: a target could not be held or opened. After it: its hidden opens could not be cleaned up.
-            holdError = error;
+            try { HoldFrom(0); }
+            catch (Exception error) when (error is not OperationCanceledException && !ComErrors.IsDisconnect(error))
+            {
+                // Before the script: a target could not be held or opened. After it: its hidden opens could not be cleaned up.
+                holdError = error;
+            }
+            settled = true;
+        }
+        finally
+        {
+            // Once the script ran, the session is compared and its preferences restored whatever ended the job: a cancellation, the
+            // deadline's stop or a failed cleanup (SPEC/11 §6.1 item 4). The second snapshot ignores the job's cancellation.
+            if (ran)
+                Settle(quiet: !settled);
         }
 
         if (!ran)
             return Failed(JobErrors.ClassifyKnown(holdError!, cancel.IsCancellationRequested, false) ?? JobError.From(ErrorCode.PreflightFailed, holdError!));
-
-        onVerifying(scriptError);
-        runMs = clock.ElapsedMilliseconds - beforeMs;
-        var after = ObservedSession.Capture(app, before.TargetFiles.Keys, cancel);
-        var findings = ObservedSession.Compare(before, after, keys).ToList();
-        findings.AddRange(RestorePreferences(app, before, after));
-        foreach (var finding in findings)
-            report(finding);
-        JobError? cleanup = null;
-        try { runtime.VerifyRead(workSucceeded: scriptError is null && holdError is null); }
-        catch (ReadCleanupVerificationException error)
-        {
-            cleanup = JobErrors.Classify(error, cancel.IsCancellationRequested, false);
-        }
 
         if (scriptError is not null)
             return Failed(JobErrors.ClassifyKnown(scriptError, cancel.IsCancellationRequested, false) ??
@@ -168,6 +168,30 @@ internal sealed class ObservedReadExecutor(JobKitRuntime runtime, Func<IReadOnly
         return new(value, null, waiver) { Stages = Stages() };
 
         (long, long, long) Stages() => (beforeMs, runMs, clock.ElapsedMilliseconds - beforeMs - runMs);
+
+        // The second snapshot, the comparison, the restore and the read stamp's cleanup check. Quiet while another exception is on its
+        // way out: a failure here must not replace it.
+        void Settle(bool quiet)
+        {
+            onVerifying(scriptError);
+            runMs = clock.ElapsedMilliseconds - beforeMs;
+            try
+            {
+                var after = ObservedSession.Capture(app, before.TargetFiles.Keys, CancellationToken.None);
+                findings = [.. ObservedSession.Compare(before, after, keys), .. RestorePreferences(app, before, after)];
+                foreach (var finding in findings)
+                    report(finding);
+                try { runtime.VerifyRead(workSucceeded: !quiet && scriptError is null && holdError is null); }
+                catch (ReadCleanupVerificationException error)
+                {
+                    cleanup = JobErrors.Classify(error, cancel.IsCancellationRequested, false);
+                }
+            }
+            catch (Exception error) when (quiet && error is not OutOfMemoryException)
+            {
+                report(new("comparisonUnavailable", "(session)", VerifiedReadFindings.Diagnosis(error)));
+            }
+        }
 
         int HoldFrom(int index)
         {

@@ -132,7 +132,7 @@ internal sealed class ToolDispatcher(DispatcherServices services)
             answer = answer with { Result = QueueHolder.ForViewer(answer.Result, session.SessionId) };
             // Every refusal an agent sees carries its rule and what the mode policy makes of it (SPEC/11 §2.2).
             // A change read back through sw_change is worded for the mode it was admitted with, not the mode now.
-            answer = answer with { Result = SafetyRefusals.Annotate(answer.Result, answer.FrozenMode ?? services.SafetyModes.Current) };
+            answer = answer with { Result = SafetyRefusals.Annotate(answer.Result, answer.FrozenMode ?? services.SafetyModes.Current, answer.JobTool ?? request.Name) };
             // Each tool caps its answer, naming the file for the whole result by its job or change. Every answer passes this cap as
             // well, so a path that forgets its own can never send a client more (issue #18).
             answer = answer with { Result = services.Cut.Apply(answer.Result, answer.Job?.WholeResultName ?? answer.ChangeId ?? JobId.New().Value, session.Caller) };
@@ -189,7 +189,7 @@ internal sealed class ToolDispatcher(DispatcherServices services)
         var answer = await AnswerAsync(session, request, null, CancellationToken.None, args, extension).ConfigureAwait(false);
         var id = session.ServiceDispatch!.JobId.Value;
         // Service clients keep Guarded behaviour in every mode (SPEC/11 §5.2 item 6).
-        var result = SafetyRefusals.Annotate(QueueHolder.ForViewer(answer.Result, session.SessionId), SafetyMode.Guarded);
+        var result = SafetyRefusals.Annotate(QueueHolder.ForViewer(answer.Result, session.SessionId), SafetyMode.Guarded, tool: null);
         return services.Cut.Apply(result, id, session.Caller);
     }
 
@@ -355,10 +355,9 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                 if (extension is not null)
                     payload = JsonSerializer.SerializeToElement(new { verifiedSnippet = payload, extension }, JsonSerializerOptions.Web);
                 var read = await RunJobAsync(services.Slots.User, session, request.Name, JobKind.Snippet, payload,
-                    new JobDeadlines(minutes * 60_000, ReadToolDeadlines.OpenMs), JobResultReader.Client, progress, cancellationToken, snippet.Targets,
-                    observedRead: verification.Verification != ReadVerification.Verified).ConfigureAwait(false);
+                    new JobDeadlines(minutes * 60_000, ReadToolDeadlines.OpenMs), JobResultReader.Client, progress, cancellationToken, snippet.Targets).ConfigureAwait(false);
                 if (verification.Verification != ReadVerification.Verified && read.Job is { } readJob)
-                    services.ObservedReads?.Track(readJob, session, snippet, readMode);
+                    services.ObservedReads?.Track(readJob, session, snippet, readMode, verification.Verification == ReadVerification.Observed);
                 return read with { FrozenMode = readMode };
             case AgentWriteArguments.DescribeTool:
                 var documentSlot = services.Slots.User;
@@ -560,16 +559,13 @@ internal sealed class ToolDispatcher(DispatcherServices services)
     // Bridge job, which it then takes with JobScheduler.TakeResult.
     private async Task<Answer> RunJobAsync(InstanceSlot slot, AgentSession session, string tool, JobKind kind, System.Text.Json.JsonElement payload, JobDeadlines deadlines,
         JobResultReader reader, IProgressSink? progress, CancellationToken cancellationToken, IReadOnlyList<string>? readPaths = null,
-        DurableJobAttribution? durable = null, bool observedRead = false)
+        DurableJobAttribution? durable = null)
     {
         var overlap = slot.Id == SlotId.User && (kind == JobKind.Query || readPaths is not null) && services.Changes is { } changes
             ? ReadWriteOverlap.Capture(changes, readPaths) : null;
         var service = session.ServiceDispatch;
         var jobRequest = new JobRequest(session.SessionId, tool, kind, payload, session.Caller, deadlines, reader, overlap,
-            Service: service?.Attribution, Durable: durable, Origin: new(session.DisplayClient, (service?.SessionCaller ?? session.Caller).Kind))
-        {
-            ObservedRead = observedRead,
-        };
+            Service: service?.Attribution, Durable: durable, Origin: new(session.DisplayClient, (service?.SessionCaller ?? session.Caller).Kind));
         var job = service is null ? slot.Scheduler.Submit(jobRequest) :
             slot.Scheduler.Submit(jobRequest, service.JobId, null, beforeEnqueue: service.Track);
         using var serviceCancel = service?.Cancellation.Register(() => slot.Scheduler.CancelService(job.Id)) ?? default;

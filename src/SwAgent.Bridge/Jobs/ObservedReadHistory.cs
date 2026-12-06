@@ -61,23 +61,27 @@ internal sealed class ObservedReadHistory(string path, IBridgeLog log, TimeProvi
     /// <summary>Raised after a read is recorded.</summary>
     public event Action? Changed;
 
-    /// <summary>Records <paramref name="job"/> when it finishes, if it ran observed. Returns at once.</summary>
+    /// <summary>
+    /// Records <paramref name="job"/> when it finishes, if it ran observed: the bridge sent it as observed, the worker reported it
+    /// running observed, or its result says so. A read that ended without a result of its own (<c>sw_lost</c>, a deadline stop) is
+    /// recorded too. Returns at once.
+    /// </summary>
     /// <param name="job">The read's job.</param>
     /// <param name="session">The session that asked.</param>
     /// <param name="snippet">The request.</param>
     /// <param name="mode">The mode it was admitted under.</param>
-    public void Track(Job job, AgentSession session, SnippetRequest snippet, SafetyMode mode)
+    /// <param name="observed">Whether the bridge sent it as observed (rather than <c>auto</c>, which the worker resolves).</param>
+    public void Track(Job job, AgentSession session, SnippetRequest snippet, SafetyMode mode, bool observed)
     {
         ArgumentNullException.ThrowIfNull(job);
         ArgumentNullException.ThrowIfNull(session);
         ArgumentNullException.ThrowIfNull(snippet);
-        var started = time.GetUtcNow();
         var client = session.DisplayClient;
         _ = Task.Run(async () =>
         {
             while (!job.IsDone)
                 await job.ChangedAsync().ConfigureAwait(false);
-            if (job.Result is not { } result || ResultVerification(result) != "observed")
+            if (job.Result is not { } result || !observed && !job.RunsObserved && ResultVerification(result) != "observed")
                 return;
             var body = result.ToJson();
             var findings = body["findings"] is JsonArray rows ? rows.Count : 0;
@@ -86,7 +90,7 @@ internal sealed class ObservedReadHistory(string path, IBridgeLog log, TimeProvi
             var withheld = body["error"]?["ruleId"]?.GetValueKind() == JsonValueKind.String &&
                 body["error"]!["ruleId"]!.GetValue<string>() == SafetyRules.FloorReadSaved;
             Add(new(job.Id.Value, session.SessionId, client, OneLine(snippet.Purpose), [.. snippet.Targets.Take(SafetyWaiver.MaxTargets)],
-                started, job.FinishedAt ?? time.GetUtcNow(), outcome, SafetyModeText.ToWire(mode), waivers, findings, withheld));
+                job.CreatedAt, job.FinishedAt ?? time.GetUtcNow(), outcome, SafetyModeText.ToWire(mode), waivers, findings, withheld));
         });
     }
 
