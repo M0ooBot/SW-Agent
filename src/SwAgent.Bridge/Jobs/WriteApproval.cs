@@ -16,6 +16,8 @@ internal sealed record WriteApproval(string ChangeId, string Owner, string Calle
     internal string? PartsKind { get; init; }
     internal string? UntitledDocumentKind { get; init; }
     internal int FirstSaveDocumentCount { get; init; }
+    /// <summary>How many documents a cleanup closes; the heading names their count instead of one title when it is more than one.</summary>
+    internal int CloseDocumentCount { get; init; }
 
     internal WriteApproval ForExtension(ExtensionInvocation extension, AgentSession session)
     {

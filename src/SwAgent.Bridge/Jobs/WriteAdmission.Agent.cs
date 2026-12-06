@@ -305,15 +305,14 @@ internal sealed partial class WriteAdmission
             ? $"Closing these documents could discard unsaved work SW-Agent cannot show is its own. {string.Join(" ", risks)} "
             : "";
         summary += $"Back up the approved untitled documents from {(request.PriorChangeId is null ? "changes" : "change")} {origins} and close them " +
-            "in the displayed order without saving. " + (plan.RecoveryLevel switch
-            {
-                RecoveryLevels.UnverifiedCopy => "Some copies cannot be compared to the live documents; they are kept unverified for manual recovery.",
-                RecoveryLevels.None => "At least one document has no copy at all; its unsaved work cannot be recovered.",
-                _ => "Keep the checked copies for manual recovery.",
-            });
-        if (plan.Waivers is { Length: > 0 } skippedRules)
+            "in the displayed order without saving. " + CleanupRecoveryWords(plan.RecoveryLevel);
+        // Ask lists the waivers in the override review around this write review; Auto names them here.
+        if (plan.Waivers is { Length: > 0 } skippedRules && mode == SafetyMode.Auto)
             summary += " Checks skipped under Auto: " + string.Join(" ", skippedRules.Select(waiver => SafetyRules.Find(waiver.RuleId)?.Summary ?? waiver.RuleId));
-        var review = Approval(running, "cleanup owned artifacts", summary, "Close", document.Title, null, paths, "", act.PlanHash);
+        var review = Approval(running, "cleanup owned artifacts", summary, "Close", document.Title, null, paths, "", act.PlanHash) with
+        {
+            CloseDocumentCount = plan.OrderedArtifacts().Count(),
+        };
 #if DEBUG
         // A waived cleanup across changes (SPEC/11 §6.6) is bound for the approval driver by every artifact it closes, in order.
         if (request.PriorChangeId is null && plan.Dispositions is not null && plan.RetainedArtifacts is null &&
@@ -331,6 +330,14 @@ internal sealed partial class WriteAdmission
         running.CleanupPlan = plan;
         return new(AgentDocumentTools.CleanupAct, act.ToPayload(), nonce, act.PlanHash, review);
     }
+
+    /// <summary>What a cleanup keeps of the documents it closes, for the user, by the plan's recovery level (SPEC/11 §6.5, §6.6).</summary>
+    internal static string CleanupRecoveryWords(string? level) => level switch
+    {
+        RecoveryLevels.UnverifiedCopy => "Some copies cannot be compared to the live documents; they are kept unverified for manual recovery.",
+        RecoveryLevels.None => "At least one document has no copy at all; its unsaved work cannot be recovered.",
+        _ => "Keep the checked copies for manual recovery.",
+    };
 
     // SPEC/11 §6.6 item 2: the requested artifacts the current worker generation has never recorded but an earlier generation of the
     // same SolidWorks process did, last seen open, from changes of this session. A recycled worker adopts them by title; without a
