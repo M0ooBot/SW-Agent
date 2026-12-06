@@ -4,6 +4,7 @@ using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Paths;
+using SwAgent.Core.Safety;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Sta;
@@ -47,7 +48,8 @@ internal sealed class LiveStepSource : IDisposable
         if (service is not null && service.Revision != revision)
             throw new IOException("The attached SolidWorks revision does not match the recorded service STEP provenance.");
         if (StepRevisionQualification.Refusal(revision, WriteCapabilities.OpenStepSource, service is not null) is { } refusal)
-            throw new IOException(refusal);
+            throw SafetyRules.Attach(new IOException(refusal),
+                StepRevisionQualification.RefusalRule(revision, WriteCapabilities.OpenStepSource, service is not null)!);
         var ui = new UiDocumentScope();
         LiveStepGeometry? geometry = null;
         try

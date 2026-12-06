@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Paths;
+using SwAgent.Core.Safety;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Verification;
 using SwAgent.Internal;
@@ -534,8 +535,9 @@ internal static partial class AgentDocuments
                 throw Retained(mutation + " before close.");
         }
 
-        private IOException Retained(string reason) => new(
-            $"Artifact '{artifact.ArtifactRef}' lacks uninterrupted proof of unchanged originating content and was retained: {reason}");
+        private IOException Retained(string reason) => SafetyRules.Attach(new IOException(
+            $"Artifact '{artifact.ArtifactRef}' lacks uninterrupted proof of unchanged originating content and was retained: {reason}"),
+            SafetyRules.ProofCleanupUnproven);
 
         internal void WithCheckpointCopy(string path, Action save)
         {

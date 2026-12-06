@@ -7,6 +7,7 @@ using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SwAgent.Core;
 using SwAgent.Core.Ipc;
+using SwAgent.Core.Safety;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Verification;
 using SwAgent.Internal;
@@ -168,18 +169,23 @@ internal static partial class AgentDocuments
     {
         if (model is not PartDoc || !state.Visible || string.IsNullOrEmpty(state.Configuration) ||
             ComObjects.AsStrings(model.GetConfigurationNames()) is not [var config] || config != state.Configuration)
-            throw new IOException("The native checkpoint requires a visible part with one configuration.");
+            throw SafetyRules.Attach(new IOException("The native checkpoint requires a visible part with one configuration."),
+                SafetyRules.BackupCheckpointPreconditions);
         var extension = model.Extension;
         try
         {
             // Name the first unmet condition by kind and count only; the referenced paths stay private.
-            var unmet = extension.NeedsRebuild2 != (int)swModelRebuildStatus_e.swModelRebuildStatus_FullyRebuilt ? "it needs a rebuild" :
-                extension.GetWhatsWrongCount() is var whatsWrong and not 0 ? $"it has {whatsWrong} What's Wrong entries" :
-                extension.ListExternalFileReferencesCount() is var external and not 0 ? $"it has {external} external references" :
+            var (unmet, rule) = extension.NeedsRebuild2 != (int)swModelRebuildStatus_e.swModelRebuildStatus_FullyRebuilt
+                    ? ("it needs a rebuild", SafetyRules.BackupCheckpointPreconditions) :
+                extension.GetWhatsWrongCount() is var whatsWrong and not 0
+                    ? ($"it has {whatsWrong} What's Wrong entries", SafetyRules.BackupCheckpointPreconditions) :
+                extension.ListExternalFileReferencesCount() is var external and not 0
+                    ? ($"it has {external} external references", SafetyRules.BackupCheckpointExternalReferences) :
                 ComObjects.AsStrings(extension.GetDependencies(false, false, false, true, false)).Length is var dependencies and not 0
-                    ? $"it reports {dependencies} file dependency entries" : null;
+                    ? ($"it reports {dependencies} file dependency entries", SafetyRules.BackupCheckpointExternalReferences) : (null, null);
             if (unmet is not null)
-                throw new IOException($"The native checkpoint needs a fully rebuilt part without diagnostics or external references: {unmet}.");
+                throw SafetyRules.Attach(new IOException($"The native checkpoint needs a fully rebuilt part without diagnostics or external references: {unmet}."),
+                    rule!);
         }
         finally { ComObjects.Release(extension); }
     }
@@ -216,7 +222,14 @@ internal static partial class AgentDocuments
         LivePartStructure.NativeCurveEvidence? evidence, out string? raw, CancellationToken cancel)
     {
         var content = ReadModelContent.Capture(model, configuration, cancel);
-        var structure = LivePartStructure.Capture(model, cancel, compareRelations: true, splines: splines, evidence: evidence);
+        LivePartStructure structure;
+        try { structure = LivePartStructure.Capture(model, cancel, compareRelations: true, splines: splines, evidence: evidence); }
+        catch (IOException unverifiable) when (SafetyRules.RuleOf(unverifiable) is null)
+        {
+            // The checkpoint's structural reader cannot verify this geometry (splines, blocks, text; SPEC/11 §4.2).
+            SafetyRules.Attach(unverifiable, SafetyRules.BackupCheckpointUnverifiableGeometry);
+            throw;
+        }
         var dimensions = content.Dimensions.Select(row => row with { Name = WithoutDocument(row.Name) })
             .OrderBy(row => row.Name, StringComparer.Ordinal).ThenBy(row => row.Value).ToArray();
         raw = evidence?.RawStructure is { } rawStructure ? Serialize(rawStructure) : null;

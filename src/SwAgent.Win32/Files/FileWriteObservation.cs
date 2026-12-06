@@ -191,15 +191,32 @@ public sealed class FileWriteObservation : IDisposable
                 "The file oplock completion port lost coverage.", error)
             : file.ReadCompletion();
 
+    /// <summary>
+    /// The SPEC/11 safety rule an unobservable path carries, in <see cref="Exception.Data"/> under <see cref="RuleDataKey"/>. The
+    /// values are SwAgent.Core's SafetyRules.ProofWriteDiskObservation and SafetyRules.DataKey, which this assembly cannot reference.
+    /// A read that arms observation re-marks it as the read rule.
+    /// </summary>
+    public const string UnavailableRule = "proof.write-disk-observation";
+
+    /// <summary>The <see cref="Exception.Data"/> key of a refusal's safety rule (SwAgent.Core's SafetyRules.DataKey).</summary>
+    public const string RuleDataKey = "swagent.rule";
+
+    private static IOException Unavailable(string message)
+    {
+        var error = new IOException(message);
+        error.Data[RuleDataKey] = UnavailableRule;
+        return error;
+    }
+
     private static unsafe void ValidateStorage(string path, HashSet<string> volumes, HashSet<string> directories)
     {
         if (path is null || path.Length is < 4 or > 32762 || !char.IsAsciiLetter(path[0]) ||
             path[1] != ':' || path[2] != Path.DirectorySeparatorChar || path.AsSpan(2).Contains(':') ||
             !string.Equals(Path.GetFullPath(path), path, StringComparison.Ordinal))
-            throw new IOException("A canonical local drive path without an alternate stream is required.");
+            throw Unavailable("A canonical local drive path without an alternate stream is required.");
 
         if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 26100))
-            throw new IOException("File observation requires Windows 11 version 24H2 or later.");
+            throw Unavailable("File observation requires Windows 11 version 24H2 or later.");
 
         var root = Path.GetPathRoot(path)!;
         if (volumes.Add(root))
@@ -211,19 +228,19 @@ public sealed class FileWriteObservation : IDisposable
             {
                 var length = QueryDosDevice(root[..2], buffer, (uint)names.Length);
                 if (length == 0 || !names[..(int)length].StartsWith(@"\Device\HarddiskVolume", StringComparison.OrdinalIgnoreCase))
-                    throw new IOException("The drive must map directly to a local disk volume.");
+                    throw Unavailable("The drive must map directly to a local disk volume.");
             }
 
             var drive = new DriveInfo(root);
             if (drive.DriveType != DriveType.Fixed || !string.Equals(drive.DriveFormat, "NTFS", StringComparison.Ordinal))
-                throw new IOException("File observation requires a fixed local NTFS volume.");
+                throw Unavailable("File observation requires a fixed local NTFS volume.");
         }
 
         for (var directory = Path.GetDirectoryName(path); directory is not null && directories.Add(directory);
              directory = Path.GetDirectoryName(directory))
         {
             if (File.GetAttributes(directory).HasFlag(FileAttributes.ReparsePoint))
-                throw new IOException("Reparse points in watched paths are unsupported.");
+                throw Unavailable("Reparse points in watched paths are unsupported.");
         }
     }
 

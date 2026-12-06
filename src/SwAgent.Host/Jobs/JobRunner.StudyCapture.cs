@@ -50,7 +50,7 @@ internal sealed partial class JobRunner
         {
             var lost = Lost(instance, error);
             var failure = JobErrors.ClassifyKnown(error, cancel.IsCancellationRequested, lost) ??
-                new JobError(error is ArgumentException or JsonException ? ErrorCode.InvalidArgument : ErrorCode.PreflightFailed, error.Message);
+                JobError.From(error is ArgumentException or JsonException ? ErrorCode.InvalidArgument : ErrorCode.PreflightFailed, error);
             return Outcome.Failed(failure, total.ElapsedMilliseconds, lost ? instance : null);
         }
     }
