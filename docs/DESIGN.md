@@ -126,10 +126,26 @@ Mitigations, none of them a hard block on a determined agent:
   word and a bare name (no wrapper, assignment, folder or `.exe`), no word may hold an
   expansion, and nothing may be redirected but to the null device; anything else is denied as
   before, and patches and unreadable hook input get Codex-specific reasons.
+- The same file hook denies `Edit`, `MultiEdit`, `Write` and `NotebookEdit` on a data root's
+  `settings.json` (`%LOCALAPPDATA%\SwAgentData*\settings.json`; from WSL any
+  `/mnt/c/Users/*/AppData/Local/SwAgentData*/settings.json`), which holds the user's safety mode; reading it is
+  allowed. Codex's guard denies patches to it, and the shell hook adds an advisory, every time, to a command that may
+  write it (a redirect into it, `sed -i` or `perl -i` on it, or any other program than a text reader that names it).
 - A call that declared no disk writes fails verification, by name, on any save it can be tied to
   and on any change to a target's file or its closure (§12.6).
 - The confirmation dialog cannot be confirmed by accident (§12.4).
 - The pipe accepts the current Windows user only.
+
+**Safety mode (SPEC/11).** The user chooses Guarded, Ask or Auto in the tray; a new install is Guarded. The bridge reads
+`safetyMode` from `settings.json` once at start and holds it; only the tray changes it while the bridge runs, and a
+change that cannot be saved is refused and reported there. No request field, tool, environment variable, CLI flag or
+agent-written file raises it; agents read it in `sw_status.safetyMode`. Each change freezes the mode at admission, and
+extensions and service clients always run Guarded. The tamper path is the file itself: an agent with a shell can edit
+`settings.json` and restart the bridge. The hooks above stop a cooperative agent from doing that by accident, nothing
+more, so the mode is made visible instead: the tray icon carries a badge in Ask (a blue disc) and a different one in
+Auto (a yellow warning triangle), the tooltip names the mode, a bridge that starts in Ask or Auto shows a notification
+with **Switch to Guarded**, and `safetyMode.since` says when the mode was set (the file's last write when a hand edit
+left no time).
 
 ## 3. Decisions
 
@@ -279,7 +295,7 @@ uninstall replaces or removes whole.
 | `extensions\sessions.json` | opened extension identities keyed by the SHA-256 of each session id | pruned 24 hours after disconnect |
 | `extensions\faults.json` | persistent fault and quarantine state | updated as faults occur and users clear quarantine |
 | `status.json` | live status for status bars (§13.2) | rewritten on events |
-| `monitor.json`, `settings.json` | flag thresholds; pinned instance and deadline settings | user-edited / tray |
+| `monitor.json`, `settings.json` | flag thresholds; pinned instance, deadline settings and the safety mode (`safetyMode`, `safetyModeSince`, `safetyModeAutoConfirmed`; SPEC/11) | user-edited / tray (the safety mode: tray only) |
 
 ## 6. Transport and sessions
 
@@ -1155,6 +1171,8 @@ Until SW File Manager becomes a client (§16) both apps drive SolidWorks, and bo
   The log and monitor retain detailed timing (§13). When an efficiency flag fires, one `hint`
   line is added to the result (§13.3).
 - Paths are `SwPath` values in the caller's style (§9). Status-like results carry `asOf`.
+- **Safety policy.** A change's result and `sw_change` carry its `policy` (§12.7), and `waived: true` when a
+  rule was waived (SPEC/11 §9). A refusal names the safety rule that refused it (SPEC/11 §2.2 item 4).
 
 - `extension_open` keeps the package identity, tool names and fallback instruction when
   it cuts a long skill at a Markdown boundary. The result links to the package's skill file
@@ -1204,7 +1222,7 @@ part, and carrying its optional state precondition into a subsequent write.
 
 | Tool | Returns |
 |---|---|
-| `sw_status(detail = "summary" \| "full")` | From the bridge cache (§8.4), instantly, with `asOf`: connection state, SolidWorks version and revision, pinned instance, elevation diagnosis; active document (path, type, configuration, selection count, sketch being edited); open-document count; current write (`changeId`, stage, session, agent, since); caller kind and distro; bridge, protocol, `Kit` and package versions; `health` (§7.3): `ok`, `warning` or `restart_recommended` with the timestamped warnings behind it. `full` adds the open documents: path or title, type, active configuration, dirty, visible, opener. |
+| `sw_status(detail = "summary" \| "full")` | From the bridge cache (§8.4), instantly, with `asOf`: connection state, SolidWorks version and revision, pinned instance, elevation diagnosis; active document (path, type, configuration, selection count, sketch being edited); open-document count; current write (`changeId`, stage, session, agent, since); caller kind and distro; bridge, protocol, `Kit` and package versions; `health` (§7.3): `ok`, `warning` or `restart_recommended` with the timestamped warnings behind it; `safetyMode` (SPEC/11 §5.1): `mode`, `since`, the classes it `relaxes` in this build, the `floor` and `floorAsk` rule ids, `unrestrictedSnippets`, `observedReads` and `allowances`; `writeCapabilities.safetyMode` names the mode its `approvalPolicy` values apply in. `full` adds the open documents: path or title, type, active configuration, dirty, visible, opener. |
 | `sw_feature_tree(file, filter?, detail)` | Features as name / type / suppressed / error, capped. A thin wrapper over `Kit.Read`. |
 | `sw_references(file, traverse = "direct" \| "all", search = false)` | Live `GetDocumentDependencies2` result for one file; `search` applies SolidWorks' search rules. A thin wrapper over `Kit.Read`. |
 | `sw_query(code, timeoutSeconds?)` | The read-only query tool (§11.1). |
@@ -1271,6 +1289,9 @@ The worker reports created, removed, changed, moved and returned objects. Use `p
 | `extension_unavailable` | The front end could not start, exited, or returned a reply the bridge could not use. |
 | `extension_invalid` | The installed extension or its advertised tools disagree with the accepted package. |
 | `extension_timeout` | A routed tool exceeded the deadline in its declaration. |
+
+SPEC/11 adds no error code. A refusal (`preflight_failed`, `verify_failed`, `not_confirmed`, a capability refusal)
+carries the refusing rule's fields in `error` (SPEC/11 §2.2 item 4).
 
 
 ### 10.6 Extension catalogue
@@ -1413,6 +1434,10 @@ rolls back on its own judgement after a completed act: a failed verification is 
 agent decides, with `sw_undo_change` at hand. The one automatic restore is after a change
 interrupted inside its act (§12.10).
 
+This section describes Guarded, the default safety mode. In Ask and Auto (SPEC/11) proof, scope and backup checks and
+the confirmation dialog can be relaxed, each relaxation recorded as a waiver, while the plumbing and the hard floor
+never change. Only the user's safety mode in the tray has that effect; agent-side permission modes do not.
+
 ### 12.1 Profiles, chosen from declared effects and live state
 
 **Export profile:** every change whose `effects` is `writes-new-files`, whatever its targets'
@@ -1548,7 +1573,8 @@ The dialog is a WPF window from the tray app:
 - **Topmost but never takes focus** (`ShowActivated = false`). **No default button**; Enter and
   Space do not confirm; the verb button arms about 1.5 s after the window appears.
 - Waits up to 10 minutes, then `not_confirmed`. Cancelled when its session ends (after the grace
-  period, §6.3) or by `sw_cancel`. Agent permission modes and "don't ask again" have no effect.
+  period, §6.3) or by `sw_cancel`. Agent-side permission modes and "don't ask again" have no effect; only the user's
+  safety mode in the tray (SPEC/11) does.
 - The agent's call does not block on it: it returns `{pending, changeId, stage: "confirming"}`
   after the inline window (§10.2).
 
@@ -1620,6 +1646,16 @@ or failed part-way, §12.8; or an open document holds a partial edit), `sw_lost`
 
 The tool result is the record's summary: `changeId`, per-item results, `backupDir`,
 `verification`, `undo: "backup" | "none"` (`"undo"` reserved, §12.8), and `contributable`.
+
+Since SPEC/11 the record, its pending and final results and `sw_change` carry `policy: {mode, consent, waivers,
+recoveryLevel, verificationLevel}`. `mode` is the safety mode frozen at admission (also `safetyMode` in the frozen
+request; Guarded for extension and service changes). `consent` is null until the exact plan is bound for backup, then
+`user` (confirmed in the tray) or `not-required` (no confirmation needed), and from SPEC/11 S2 `mode-skipped` or
+`allowance`; it stays null for a change refused, declined or expired before that. `waivers` lists each relaxed rule
+(`ruleId`, `class`, `targets`, `message`, `foundAt`, `decision`). `recoveryLevel` is null while no backup rule
+is waived, when the route's own `recoveryGuarantee` applies in full, and `verificationLevel` is `full` once the plan
+is bound. A result with waivers also says `waived: true`. `sw_changes_list` has `mode` and `waivers` (a count)
+columns; both are null for a record written before SPEC/11 and for an extension read.
 
 ### 12.8 Undo
 
@@ -1780,6 +1816,9 @@ final stage) and runs §7.4 with the slot held as `needs_recovery`.
   restored; outcome `verify_incomplete`.
 - If journal replay could not finish, the outcome is `left_open`. A record with a file restore
   still to do stays `restore_pending`, and the restore resumes after SolidWorks has been restarted.
+- **An unrestricted snippet** (SPEC/11 §7.5, Ask and Auto only) interrupted inside `acting` ends `partial` and is never
+  restored automatically: SW-Agent cannot know what it changed. The record lists its live copies and disk backup, and
+  the write slot is released once SolidWorks is attached again instead of waiting in `needs_recovery`.
 
 ## 13. Speed and live monitor
 
@@ -1834,7 +1873,8 @@ A constantly updating view of every tool call, for the user. It costs no tokens.
   are in the Phase F spec.
 - **`status.json`**: rewritten by the bridge on every event by atomic replace (retried when a
   reader has it open). Holds `asOf`, connection state, SolidWorks version, active document,
-  pending confirmation, current write, last-call time and flag count. Like tool results, it names
+  pending confirmation, current write, last-call time, flag count and the safety mode
+  (`safetyMode: {mode, since}`, SPEC/11). Like tool results, it names
   sessions by their `s-` label (`session`, `service.initiatingSession`), never by session id. The WezTerm
   profile and the Claude Code status line (`~/.claude/statusline.py`) read the file directly; no
   process is started per refresh.
