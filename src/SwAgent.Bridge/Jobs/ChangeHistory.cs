@@ -763,6 +763,12 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
             value.TryGetValue<string>(out var text) ? text : null;
     }
 
+    /// <summary>
+    /// Test hook: called each time a record's replacement was refused by another holder of the file and is retried, before the
+    /// wait. Lets a test release its holder exactly then instead of guessing how long the retries take on a busy machine.
+    /// </summary>
+    internal Action? ReplacementRetried { get; set; }
+
     private ChangeRecord Write(ChangeRecord record)
     {
         record = WithLiveReceipts(record);
@@ -778,6 +784,7 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
             catch (Exception error) when (attempt < 5 && IsTransientReplacement(error) && File.Exists(path))
             {
                 // An external poller or scanner may briefly hold the old file without delete sharing.
+                ReplacementRetried?.Invoke();
                 Thread.Sleep(15 << attempt);
             }
         }

@@ -378,7 +378,7 @@ public sealed class ChangeHistoryTests
     }
 
     [Fact]
-    public async Task External_reader_without_delete_sharing_does_not_wedge_an_approval()
+    public void External_reader_without_delete_sharing_does_not_wedge_an_approval()
     {
         using var folder = new TempFolder();
         var history = new ChangeHistory(folder.Path, TimeProvider.System);
@@ -386,18 +386,19 @@ public sealed class ChangeHistoryTests
             "sw_run_snippet", "Fixture write", JsonSerializer.SerializeToElement(new { }), out var admitted, ChangePolicy.Admitted(SafetyMode.Guarded)));
         history.Advance(admitted.Id, ChangeStage.Queued, ChangeStage.Preflight);
         var path = Path.Combine(folder.Path, admitted.Id + ".json");
+        // The reader shares only reading, as a poller without delete sharing would. It is released when the history has been refused
+        // and is about to retry, never on a timer: a timer can fire after the whole retry budget on a busy machine.
         using var reader = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var confirming = Task.Run(() =>
+        var retries = 0;
+        history.ReplacementRetried = () =>
         {
-            ready.SetResult();
-            return history.Advance(admitted.Id, ChangeStage.Preflight, ChangeStage.Confirming,
-                approval: JsonSerializer.SerializeToElement(new { planHash = "test" }));
-        }, TestContext.Current.CancellationToken);
-        await ready.Task;
-        await Task.Delay(70, TestContext.Current.CancellationToken);
-        reader.Dispose();
-        Assert.Equal(ChangeStage.Confirming, (await confirming).Stage);
+            retries++;
+            reader.Dispose();
+        };
+        var confirmed = history.Advance(admitted.Id, ChangeStage.Preflight, ChangeStage.Confirming,
+            approval: JsonSerializer.SerializeToElement(new { planHash = "test" }));
+        Assert.Equal(1, retries); // refused once while held, then written
+        Assert.Equal(ChangeStage.Confirming, confirmed.Stage);
         Assert.Equal("confirming", history.SlotStatus?.Stage);
     }
 
