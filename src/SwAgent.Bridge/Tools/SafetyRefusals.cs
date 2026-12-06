@@ -95,17 +95,23 @@ internal static class SafetyRefusals
             // A read rule relaxes only through an observed read, which is a read-only sw_run_snippet: the same request from another
             // tool (sw_query, a packaged script, an extension) would refuse in every mode, so it names the other request instead.
             var elsewhere = rule?.RelaxedPath == SafetyRules.ObservedReadPath && tool != SnippetRequest.Tool;
+            // A decline at the confirmation is the user's decision, not missing proof: no mode overrides it, and the agent must not
+            // steer the user to another mode to get past it.
+            var declined = IsDecline(result.Error, target);
             // A write rule whose relaxed path exists on another route only (the loaded-model export for a hidden part, say): the
             // refusing site marked it, so a mode change would not help here.
             var siteHasNoRelaxedPath = target[NoRelaxedPathField] is JsonValue marker && marker.TryGetValue<bool>(out var marked) && marked;
             target.Remove(NoRelaxedPathField);
-            var overridable = !elsewhere && !siteHasNoRelaxedPath && SafetyPolicy.Overridable(rule);
+            var overridable = !elsewhere && !declined && !siteHasNoRelaxedPath && SafetyPolicy.Overridable(rule);
             target["overridable"] = overridable;
             if (!overridable)
-                target["reason"] = elsewhere || siteHasNoRelaxedPath ? SafetyRefusalReasons.NoRelaxedPath : SafetyPolicy.Reason(rule);
+                target["reason"] = declined ? SafetyRefusalReasons.Declined
+                    : elsewhere || siteHasNoRelaxedPath ? SafetyRefusalReasons.NoRelaxedPath : SafetyPolicy.Reason(rule);
             if (elsewhere)
                 target["relaxedVia"] = ObservedReadRequest;
-            if (target["nextStep"] is null && NextStep(rule, mode) is { } next)
+            if (declined)
+                target["nextStep"] = DeclinedNextStep;
+            else if (target["nextStep"] is null && NextStep(rule, mode) is { } next)
                 target["nextStep"] = next;
             if (edited["diagnostic"] is JsonObject diagnostic)
             {
@@ -117,6 +123,18 @@ internal static class SafetyRefusals
             }
         });
     }
+
+    /// <summary>The end of the message of a change the user declined at its confirmation.</summary>
+    internal const string DeclinedEnding = " was declined.";
+
+    /// <summary>What the agent does after a decline (SPEC/11 §2.2 item 4, as amended): the decline stands in every mode.</summary>
+    internal const string DeclinedNextStep =
+        "The user declined this change at the SW-Agent confirmation. The decline stands in every safety mode: do not submit it again, " +
+        "and do not suggest changing the safety mode to get past it. Ask the user what they want instead.";
+
+    private static bool IsDecline(ErrorCode? code, JsonObject error) =>
+        code == ErrorCode.NotConfirmed && error["message"] is JsonValue message && message.TryGetValue<string>(out var text) &&
+        text.EndsWith(DeclinedEnding, StringComparison.Ordinal);
 
     /// <summary>
     /// The rule of a capability refusal: the revision policy's rule for <paramref name="policy"/>, or, when the policy allows

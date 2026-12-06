@@ -246,28 +246,35 @@ public sealed class SafetyModeSettingTests : IDisposable
         Assert.Null(SafetyModeText.Parse(name.ToUpperInvariant()));
     }
 
+    // Stages S2, S3 and S4a: proof, scope and backup (waivable write rules), approval (the confirmation skip) and mode (the
+    // unrestricted snippet), in class order.
+    private static readonly string[] AutoRelaxes = ["proof", "scope", "backup", "approval", "mode"];
     private static readonly string[] AutoPaths =
         ["observed-read", "step-export-scope", "loaded-part-export", "step-export-batch", "disk-observation-by-hash", "reparse-file-identity"];
 
     [Fact]
-    public void Status_reports_the_mode_and_only_the_relaxations_this_stage_built()
+    public void Status_reports_the_mode_and_what_this_build_relaxes_in_it()
     {
         foreach (var mode in SafetyModeText.All)
         {
             var status = SafetyModePolicy.Status(new StoredSafetyMode(mode, Now, 0));
+            var auto = mode == SafetyMode.Auto;
             Assert.Equal(SafetyModeText.ToWire(mode), status["mode"]!.GetValue<string>());
             Assert.Equal(Now.ToString("O", System.Globalization.CultureInfo.InvariantCulture), status["since"]!.GetValue<string>());
-            // Stage S3: Auto runs the observed read for the read path, and relaxes no class across routes until S4; Ask cannot ask yet (S5).
-            var auto = mode == SafetyMode.Auto;
-            // Stage S4a: Auto waives proof, scope and backup write rules with a relaxed path.
-            Assert.Equal(auto ? ["proof", "scope", "backup"] : [], status["relaxes"]!.AsArray().Select(value => value!.GetValue<string>()));
+            // Stages S2, S3 and S4a: Auto skips confirmations, runs unrestricted snippets, waives proof, scope and backup write rules
+            // with a relaxed path, and runs the observed read for the read path (reported as a relaxed path, not a relaxed class);
+            // Ask relaxes nothing until its review window (S5).
+            Assert.Equal(auto ? AutoRelaxes : [], status["relaxes"]!.AsArray().Select(item => item!.GetValue<string>()));
             Assert.Equal(auto ? AutoPaths : [], status["relaxedPaths"]!.AsArray().Select(name => name!.GetValue<string>()));
-            Assert.Equal("unavailable", status["unrestrictedSnippets"]!.GetValue<string>());
+            Assert.Equal(auto ? "available" : "unavailable", status["unrestrictedSnippets"]!.GetValue<string>());
             Assert.Equal(auto ? "available" : "unavailable", status["observedReads"]!.GetValue<string>());
             Assert.Empty(status["allowances"]!.AsArray());
             Assert.Contains("floor.private-data-root", status["floor"]!.AsArray().Select(id => id!.GetValue<string>()));
             Assert.Equal(["floor-ask.discard-unsaved"], status["floorAsk"]!.AsArray().Select(id => id!.GetValue<string>()));
-            Assert.Equal("tray-confirmation", SafetyModePolicy.ApprovalPolicy("tray-confirmation", mode));
+            Assert.Equal(auto ? "mode-skipped" : "tray-confirmation", SafetyModePolicy.ApprovalPolicy("tray-confirmation", mode));
+            Assert.Equal(auto ? "mode-skipped" : "tray-confirmation-for-cleanup", SafetyModePolicy.ApprovalPolicy("tray-confirmation-for-cleanup", mode));
+            Assert.Equal("risk-based", SafetyModePolicy.ApprovalPolicy("risk-based", mode));
+            Assert.Equal("none", SafetyModePolicy.ApprovalPolicy("none", mode));
         }
         Assert.Null(SafetyModePolicy.Status(StoredSafetyMode.Default)["since"]);
     }

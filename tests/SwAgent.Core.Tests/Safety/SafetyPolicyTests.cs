@@ -26,6 +26,9 @@ public sealed class SafetyPolicyTests
         // Approvals ask in Guarded and Ask; Auto skips them once the skip path (§6.2) exists.
         { SafetyRuleClass.Approval, null, SafetyDecision.Ask, SafetyDecision.Ask, SafetyDecision.Ask },
         { SafetyRuleClass.Approval, "§6.2", SafetyDecision.Ask, SafetyDecision.Ask, SafetyDecision.Skip },
+        // A mode capability runs only in Auto until Ask's override review exists (SPEC/11 §7.1, §8).
+        { SafetyRuleClass.Mode, null, SafetyDecision.Refuse, SafetyDecision.Refuse, SafetyDecision.Refuse },
+        { SafetyRuleClass.Mode, "§7", SafetyDecision.Refuse, SafetyDecision.Refuse, SafetyDecision.Warn },
     };
 
     [Theory]
@@ -60,6 +63,7 @@ public sealed class SafetyPolicyTests
         { SafetyRuleClass.Backup, "§6.5", true, null, true },
         { SafetyRuleClass.Approval, null, false, SafetyRefusalReasons.NoRelaxedPath, true },
         { SafetyRuleClass.Approval, "§6.2", true, null, true },
+        { SafetyRuleClass.Mode, "§7", true, null, false },
     };
 
     [Theory]
@@ -84,8 +88,10 @@ public sealed class SafetyPolicyTests
     [Fact]
     public void A_registered_rule_is_overridable_exactly_when_a_stage_built_its_relaxed_path()
     {
-        // S1 seeded the registry without relaxed paths; S3 adds the observed read for the read path (SPEC/11 §4.1, §6.1); S4a the
-        // STEP export scope (§6.3) and the disk observation and reparse paths (§6.7).
+        // S2 adds the approval skip (§6.2) and the unrestricted snippet (§7); S3 adds the observed read for the read path
+        // (SPEC/11 §4.1, §6.1); S4a the STEP export scope (§6.3) and the disk observation and reparse paths (§6.7). Every other
+        // rule keeps refusing until its stage.
+        string[] relaxed = [SafetyRules.ApprovalWriteConfirmation, SafetyRules.ModeUnrestricted];
         string[] writeRelaxed =
         [
             SafetyRules.BackupCheckpointExternalReferences, SafetyRules.ProofExportOwnership, SafetyRules.ProofLiveTargetReferenced,
@@ -94,12 +100,26 @@ public sealed class SafetyPolicyTests
             SafetyRules.ScopeStepExternalReferences,
         ];
         foreach (var rule in SafetyRules.All)
-            Assert.Equal(rule.RelaxedPath == SafetyRules.ObservedReadPath || writeRelaxed.Contains(rule.Id), SafetyPolicy.Overridable(rule));
+            Assert.Equal(relaxed.Contains(rule.Id) || writeRelaxed.Contains(rule.Id) || rule.RelaxedPath == SafetyRules.ObservedReadPath,
+                SafetyPolicy.Overridable(rule));
         foreach (var id in writeRelaxed)
             Assert.Equal(SafetyDecision.Warn, SafetyPolicy.Decide(SafetyRules.Find(id), SafetyMode.Auto));
         var observed = SafetyRules.Find(SafetyRules.ModeObservedRead);
         Assert.Equal((SafetyDecision.Refuse, SafetyDecision.Ask, SafetyDecision.Warn),
             (SafetyPolicy.Decide(observed, SafetyMode.Guarded), SafetyPolicy.Decide(observed, SafetyMode.Ask), SafetyPolicy.Decide(observed, SafetyMode.Auto)));
+    }
+
+    [Fact]
+    public void Auto_skips_confirmations_and_runs_unrestricted_snippets_while_Guarded_and_Ask_do_not()
+    {
+        var approval = SafetyRules.Find(SafetyRules.ApprovalWriteConfirmation);
+        var unrestricted = SafetyRules.Find(SafetyRules.ModeUnrestricted);
+        Assert.Equal(SafetyDecision.Skip, SafetyPolicy.Decide(approval, SafetyMode.Auto));
+        Assert.Equal(SafetyDecision.Ask, SafetyPolicy.Decide(approval, SafetyMode.Ask));
+        Assert.Equal(SafetyDecision.Warn, SafetyPolicy.Decide(unrestricted, SafetyMode.Auto));
+        Assert.Equal(SafetyDecision.Refuse, SafetyPolicy.Decide(unrestricted, SafetyMode.Ask));
+        Assert.Equal(SafetyDecision.Refuse, SafetyPolicy.Decide(unrestricted, SafetyMode.Guarded));
+        Assert.Equal(SafetyDecision.Ask, SafetyPolicy.Decide(SafetyRules.Find(SafetyRules.FloorAskDiscardUnsaved), SafetyMode.Auto));
     }
 
     [Fact]

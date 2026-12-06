@@ -33,6 +33,10 @@ public static class SafetyRefusalReasons
     public const string NoRelaxedPath = "no-relaxed-path";
     /// <summary>The refusal carries no classified rule.</summary>
     public const string Unclassified = SafetyRules.Unclassified;
+    /// <summary>The user declined the change at its confirmation: a decision, which no mode overrides.</summary>
+    public const string Declined = "declined";
+    /// <summary>The caller (an extension or a service client) may never use the route, in any mode.</summary>
+    public const string Caller = "caller";
 }
 
 /// <summary>The bridge's mode policy (SPEC/11 §1, §2.2): one mechanism for all three modes.</summary>
@@ -50,6 +54,8 @@ public static class SafetyPolicy
         {
             SafetyRuleClass.FloorAsk => SafetyDecision.Ask,
             SafetyRuleClass.Approval => mode == SafetyMode.Auto && rule.RelaxedPath is not null ? SafetyDecision.Skip : SafetyDecision.Ask,
+            // Ask asks about a mode capability once the override review exists (SPEC/11 §8, stage S5); until then only Auto runs it.
+            SafetyRuleClass.Mode => mode == SafetyMode.Auto && rule.RelaxedPath is not null ? SafetyDecision.Warn : SafetyDecision.Refuse,
             SafetyRuleClass.Proof or SafetyRuleClass.Scope or SafetyRuleClass.Backup when rule.RelaxedPath is not null => mode switch
             {
                 SafetyMode.Ask => SafetyDecision.Ask,
@@ -93,7 +99,7 @@ public static class SafetyPolicy
         _ => SafetyRefusalReasons.NoRelaxedPath,
     };
 
-    /// <summary>The wire name of a class: <c>plumbing</c>, <c>floor</c>, <c>floor-ask</c>, <c>contract</c>, <c>revision</c>, <c>proof</c>, <c>scope</c>, <c>backup</c> or <c>approval</c>.</summary>
+    /// <summary>The wire name of a class: <c>plumbing</c>, <c>floor</c>, <c>floor-ask</c>, <c>contract</c>, <c>revision</c>, <c>proof</c>, <c>scope</c>, <c>backup</c>, <c>approval</c> or <c>mode</c>.</summary>
     /// <param name="class">The class.</param>
     /// <returns>The name.</returns>
     public static string ToWire(this SafetyRuleClass @class) => @class switch
@@ -107,6 +113,7 @@ public static class SafetyPolicy
         SafetyRuleClass.Scope => "scope",
         SafetyRuleClass.Backup => "backup",
         SafetyRuleClass.Approval => "approval",
+        SafetyRuleClass.Mode => "mode",
         _ => throw new ArgumentOutOfRangeException(nameof(@class), @class, "Unknown rule class."),
     };
 }

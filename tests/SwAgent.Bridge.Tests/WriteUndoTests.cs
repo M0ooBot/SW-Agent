@@ -193,6 +193,81 @@ public sealed class WriteUndoTests
         Assert.Equal("restored", (await Final(client, pending["id"]!.GetValue<string>()))["outcome"]!.GetValue<string>());
     }
 
+    [Fact]
+    public async Task Auto_edits_without_a_confirmation_but_asks_before_a_restore_discards_unsaved_changes()
+    {
+        var presenter = new Presenter();
+        await using var bridge = await Ready(AutoSetup("--fake-live-part-edit", presenter));
+        await using var client = await bridge.ConnectAsync();
+        var edited = await Settle(client, await client.CallAsync("sw_run_snippet", LiveEdit()));
+        Assert.Equal("ok", edited["outcome"]!.GetValue<string>());
+        Assert.Equal(0, presenter.Shown);
+
+        // The live edit left the part dirty, so its restore discards unsaved changes: a floor-ask, which Auto still asks (SPEC/11 §3).
+        var pending = await client.CallAsync("sw_undo_change", new { changeId = edited["changeId"]!.GetValue<string>() });
+        var (restore, decision) = await presenter.Next();
+        Assert.Equal("Restore", restore.Action);
+        decision.SetResult(true);
+        var restored = await Settle(client, pending);
+        Assert.Equal("restored", restored["outcome"]!.GetValue<string>());
+        Assert.Equal(ChangePolicy.ConsentUser, restored["policy"]!["consent"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task Auto_without_a_tray_refuses_a_restore_that_would_discard_unsaved_changes()
+    {
+        await using var bridge = await Ready(AutoSetup("--fake-live-part-edit", null));
+        await using var client = await bridge.ConnectAsync();
+        var edited = await Settle(client, await client.CallAsync("sw_run_snippet", LiveEdit()));
+        Assert.Equal("ok", edited["outcome"]!.GetValue<string>());
+
+        var refused = await Settle(client, await client.CallAsync("sw_undo_change", new { changeId = edited["changeId"]!.GetValue<string>() }));
+        Assert.Equal("preflight_failed", refused["error"]!["code"]!.GetValue<string>());
+        Assert.Equal(SafetyRules.FloorAskDiscardUnsaved, refused["error"]!["ruleId"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task Auto_without_a_tray_saves_and_restores_a_part_with_nothing_unsaved_to_lose()
+    {
+        await using var bridge = await Ready(AutoSetup("--fake-explicit-open-save", null));
+        await using var client = await bridge.ConnectAsync();
+        var saved = await Settle(client, await client.CallAsync("sw_run_snippet", new
+        {
+            code = LivePartDimensionEdit.SaveCode,
+            purpose = "Save the present open geometry",
+            effects = "modifies-models",
+            targets = Targets,
+            @params = new { dimension = "D1@Boss-Extrude1", metres = 0.022 },
+        }));
+        Assert.Equal("ok", saved["outcome"]!.GetValue<string>());
+        Assert.Equal(ChangePolicy.ConsentModeSkipped, saved["policy"]!["consent"]!.GetValue<string>());
+
+        // The save left the part clean: its restore discards nothing, so headless Auto runs it (WriteAdmission.CanConfirm).
+        var restored = await Settle(client, await client.CallAsync("sw_undo_change", new { changeId = saved["changeId"]!.GetValue<string>() }));
+        Assert.Equal("restored", restored["outcome"]!.GetValue<string>());
+        Assert.Equal(ChangePolicy.ConsentModeSkipped, restored["policy"]!["consent"]!.GetValue<string>());
+    }
+
+    private static BridgeSetup AutoSetup(string route, Presenter? presenter) => new()
+    {
+        WorkerArgs = ["--fake-attached", "4242", route],
+        InlineWindow = TimeSpan.FromMilliseconds(100),
+        WriteApprovalPresenter = presenter,
+        SafetyModes = new FixedMode(SafetyMode.Auto),
+    };
+
+    private static object LiveEdit() => new
+    {
+        code = LivePartDimensionEdit.Code,
+        purpose = "Change the live extrusion length",
+        effects = "edits-open-document",
+        targets = Targets,
+        @params = new { dimension = "D1@Boss-Extrude1", metres = 0.022 },
+    };
+
+    private static async Task<JsonObject> Settle(BridgeUnderTest.Client client, (JsonObject Result, bool IsError) reply) =>
+        reply.Result["pending"] is null ? reply.Result : await Final(client, reply.Result["id"]!.GetValue<string>());
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -669,12 +744,21 @@ public sealed class WriteUndoTests
         throw new TimeoutException("The coordinated change did not finish.");
     }
 
+    private sealed class FixedMode(SafetyMode mode) : ISafetyModeSource
+    {
+        public SafetyMode Current => mode;
+    }
+
     private sealed class Presenter : IWriteApprovalPresenter
     {
         private readonly Channel<(WriteApproval Review, TaskCompletionSource<bool> Decision)> _prompts = Channel.CreateUnbounded<(WriteApproval, TaskCompletionSource<bool>)>();
+        private int _shown;
+
+        public int Shown => Volatile.Read(ref _shown);
 
         public async Task<bool> PresentAsync(WriteApproval approval, CancellationToken cancellationToken)
         {
+            Interlocked.Increment(ref _shown);
             var decision = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             await _prompts.Writer.WriteAsync((approval, decision), cancellationToken).ConfigureAwait(false);
             return await decision.Task.WaitAsync(cancellationToken).ConfigureAwait(false);

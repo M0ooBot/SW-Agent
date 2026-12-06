@@ -28,16 +28,16 @@ internal partial class AutoModeWindow : Window
     /// <summary>What later updates add, listed after what Auto skips now; empty while Auto skips nothing (the first list holds it then).</summary>
     internal static IReadOnlyList<string> LaterText => SafetyModePolicy.AutoSkips.Count == 0 ? [] : SafetyModePolicy.AutoLater;
 
-    /// <summary>The hard floor (SPEC/11 §3), for the user.</summary>
+    /// <summary>The hard floor (SPEC/11 §3), for the user: what SW-Agent's checked routes keep, and what an unrestricted snippet does not.</summary>
     internal static readonly string[] FloorText =
     [
-        "Nothing writes into SW-Agent's own data or backups.",
-        "A file is replaced only when the agent declared it, after archiving the original.",
-        "Documents another SolidWorks holds are never written.",
-        "Hidden documents SW-Agent did not open are never written.",
-        "Your documents outside the job are never saved or closed by it.",
-        "Same-named or aliased files are never mixed up.",
+        "In SW-Agent's checked routes, nothing writes into SW-Agent's own data or backups.",
+        "In SW-Agent's checked routes, a file is replaced only when the agent declared it, after archiving the original.",
+        "In SW-Agent's checked routes, documents another SolidWorks holds and hidden documents SW-Agent did not open are never written.",
+        "In SW-Agent's checked routes, your other unsaved documents are never saved, and same-named or aliased files are never mixed up.",
         "Work that would discard your unsaved changes always asks you first.",
+        "Unrestricted snippets get raw SolidWorks access. SW-Agent checks their declared targets at admission, refuses saves of your other " +
+            "unsaved documents and takes copies first, but it cannot prevent everything raw code does.",
     ];
 
     private readonly DispatcherTimer _arming;

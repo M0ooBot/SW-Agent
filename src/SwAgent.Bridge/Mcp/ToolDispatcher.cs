@@ -230,6 +230,9 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                     status = status.WithField("writeChange", write.ToJson());
                 if (services.StudyStatus?.Invoke() is { } studyWrite)
                     status = status.WithField("studyWriteChange", studyWrite.ToJson());
+                // SPEC/11 §7.4: a floor breach of an unrestricted snippet is shown to its session once, at its next status read.
+                if (services.Writes?.TakeFloorBreaches(session.SessionId) is { } breaches)
+                    status = status.WithField("floorBreaches", breaches);
                 if (args.String("detail") == "full" && services.ExtensionDataRoot is { } extensionRoot)
                 {
                     status = status.WithField("extensionApis", new JsonArray([.. Enumerable.Range(
@@ -274,6 +277,8 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                 if (args.Has(ReadVerifications.Field) && args.String("effects") != "read-only")
                     return new(ToolResult.Failure(ErrorCode.InvalidArgument,
                         "verification applies to read-only snippets only. Omit it for a write."));
+                if (args.String("effects") == UnrestrictedSnippetRequest.Effect)
+                    return await RunUnrestrictedAsync(session, args, inline, extension, cancellationToken).ConfigureAwait(false);
                 var negotiated = args.String("writeContract") == AgentWriteArguments.Contract;
                 string[] negotiation = [.. NegotiationArguments.Where(args.Has)];
                 if (negotiation.Length > 0)
@@ -544,6 +549,32 @@ internal sealed class ToolDispatcher(DispatcherServices services)
         };
     }
 
+    // SPEC/11 §7: the unrestricted snippet. Extensions and service clients never run one (§5.2 item 6); an interactive session runs
+    // one only under a mode that allows it, which the write gate checks before admission and again under the frozen mode.
+    private async Task<Answer> RunUnrestrictedAsync(AgentSession session, ToolArguments args, TimeSpan inline,
+        ExtensionInvocation? extension, CancellationToken cancellationToken)
+    {
+        var revision = services.Slots.User.Supervisor.Snapshot().Connection?.Revision;
+        UnrestrictedArguments arguments;
+        ChangeRequestBinding? binding;
+        try
+        {
+            arguments = UnrestrictedArguments.Bind(args, session.Caller);
+            binding = arguments.BindKey(args.String("requestKey"));
+        }
+        catch (Exception error) when (error is ArgumentException or PathFormatException)
+        {
+            return new(WriteAdmission.WriteDiagnostic(revision, UnrestrictedSnippetRequest.Route, [.. args.Strings("targets") ?? []], "request",
+                error.Message, "Correct the request and resubmit.", code: ErrorCode.InvalidArgument));
+        }
+        if (extension is not null || session.ServiceDispatch is not null)
+            return new(WriteAdmission.UnrestrictedCallerRefusal(revision, arguments.Targets, arguments.OutputFolder));
+        if (services.Writes is not { } writes)
+            return new(ToolResult.Failure(ErrorCode.PreflightFailed, "The write gate is unavailable."));
+        return WriteAnswer(await writes.RunUnrestrictedAsync(session, arguments, binding, args.ToPayload(), inline, cancellationToken)
+            .ConfigureAwait(false), session);
+    }
+
     private Answer WriteAnswer(ToolResult result, AgentSession session) =>
         new(services.Cut.Apply(result, result.ToJson()["changeId"]?.GetValue<string>() ?? JobId.New().Value, session.Caller), Effect: "write");
 
@@ -610,7 +641,7 @@ internal sealed class ToolDispatcher(DispatcherServices services)
             .Select(change => new ChangeListRow(change.Started,
                 [change.Id, change.Owner.ToJson(), change.Tool, change.Summary, change.Started,
                     ChangeHistory.StageName(change.Stage), change.Outcome, change.UndoAvailable, ChangeInterruption(change),
-                    change.Policy?.Mode, change.Policy?.Waivers.Length],
+                    change.Policy?.Mode, change.Policy?.Waivers.Length, change.FloorBreachCount],
                 change.Extension is { } extension ? JobResults.DescribeExtension(extension) : null));
         ClientJobReceipt[] reads;
         try { reads = services.ServiceJobs?.RecentExtensionReads(session.SessionId, limit) ?? []; }
@@ -623,8 +654,10 @@ internal sealed class ToolDispatcher(DispatcherServices services)
         var observed = includeReads ? (services.ObservedReads?.Recent(limit) ?? []).Select(ObservedReadRow) : [];
         var changes = writes.Concat(reads.Select(ExtensionReadRow)).Concat(observed).OrderByDescending(row => row.Started).Take(limit).ToArray();
         var extensions = changes.Any(row => row.Extension is not null);
-        // mode and waivers (SPEC/11 §9 item 3) are null for a change recorded before safety modes and for an extension read.
-        string[] columns = ["id", "owner", "tool", "summary", "started", "stage", "outcome", "undoAvailable", "interruption", "mode", "waivers"];
+        // mode and waivers (SPEC/11 §9 item 3) are null for a change recorded before safety modes and for an extension read;
+        // floorBreaches counts an unrestricted snippet's breaches (§7.4): 0 for every other change, null for an extension read or
+        // an observed read, which are not changes.
+        string[] columns = ["id", "owner", "tool", "summary", "started", "stage", "outcome", "undoAvailable", "interruption", "mode", "waivers", "floorBreaches"];
         if (extensions)
             columns = [.. columns, "extension"];
         if (includeReads)
@@ -653,12 +686,12 @@ internal sealed class ToolDispatcher(DispatcherServices services)
         var outcome = receipt.Outcome?.Error?.ToWire() ?? (receipt.Outcome is null ? null : "ok");
         return new(read.Started,
             [receipt.Id.Value, owner.ToJson(), request.Operation, read.Summary, read.Started,
-                receipt.Stage.ToWire(), outcome, false, null, null, null], read.Describe());
+                receipt.Stage.ToWire(), outcome, false, null, null, null, null], read.Describe());
     }
 
     private static ChangeListRow ObservedReadRow(ObservedReadRecord read) => new(read.Started,
         [read.Id, new ChangeOwner(read.SessionId, read.Client).ToJson(), SnippetRequest.Tool, read.Purpose, read.Started,
-            "done", read.Outcome, false, null, read.Mode, read.Waivers], null)
+            "done", read.Outcome, false, null, read.Mode, read.Waivers, null], null)
     {
         Read = read.Describe(),
     };

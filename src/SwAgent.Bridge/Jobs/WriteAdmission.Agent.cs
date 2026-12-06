@@ -402,8 +402,21 @@ internal sealed partial class WriteAdmission
         AddWriteDiagnostic(SafetyRefusals.WithRule(result, refusal.RuleId, replace: true), running.Revision, refusal.Route,
             running.Agent?.Targets ?? [], "capability", refusal.Reason, refusal.NextStep, running.Agent?.OutputFolder, refusal.Capability);
 
-    // Whether the approved plan discards unsaved work in an open document (SPEC/11 floor-ask.discard-unsaved).
-    private static bool DiscardsUnsaved(RunningWrite running) => Flag(running.AgentPlan?.Evidence, "discardUnsaved");
+    // Whether the approved plan discards unsaved work in an open document (SPEC/11 floor-ask.discard-unsaved): an agent edit with
+    // params.discardUnsaved, or a restore that reverts a document with unsaved changes (§6.2 item 4).
+    private static bool DiscardsUnsaved(RunningWrite running) => running.RevertsUnsaved || Flag(running.AgentPlan?.Evidence, "discardUnsaved");
+
+    // SPEC/11 §6.2: Auto skips a tray confirmation; floor-ask confirmations are shown in every mode. A service or extension change was
+    // frozen Guarded at admission (SafetyModePolicy.Effective), so it keeps its approvals.
+    private static bool SkipsApproval(RunningWrite running) => !DiscardsUnsaved(running) &&
+        SafetyPolicy.Decide(SafetyRules.Find(SafetyRules.ApprovalWriteConfirmation), running.Mode) == SafetyDecision.Skip;
+
+    private static ChangeRequestBinding? RequestBinding(Submission request) => request switch
+    {
+        AgentSubmission agent => agent.Binding,
+        UnrestrictedSubmission unrestricted => unrestricted.Binding,
+        _ => null,
+    };
 
     // SPEC/11 §6.3 item 5: a STEP export batch, which the worker plans with scope.export-batch waived.
     private static bool IsExportBatch(AgentWritePlan plan) =>
@@ -863,7 +876,7 @@ internal sealed partial class WriteAdmission
         error == ErrorCode.Cancelled
             ? "The change was cancelled while it waited for confirmation, by its owner or because its session ended. Submit it again only if it is still wanted."
             : message.EndsWith(DeclinedEnding, StringComparison.Ordinal)
-            ? "The user declined this change at confirmation, which ends the attempt. Ask the user before submitting it again."
+            ? SafetyRefusals.DeclinedNextStep
             : message.EndsWith(ExpiredEnding, StringComparison.Ordinal)
             ? "The confirmation expired before the user answered. Tell the user, and submit again when they can answer the SW-Agent tray confirmation."
             : message.EndsWith(NotShownEnding, StringComparison.Ordinal)

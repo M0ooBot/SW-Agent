@@ -202,31 +202,36 @@ public sealed class WriteConfirmationTests
     {
         var presenter = new FakePresenter();
         await using var bridge = await Ready(presenter, []);
-        Assert.Null(bridge.Host.SetSafetyMode(SafetyMode.Auto));
         await using var owner = await bridge.ConnectAsync();
         var id = await Start(owner);
         await presenter.Shown.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         var waiting = bridge.Host.Changes.Find(id)!;
-        Assert.Equal("auto", waiting.Request.GetProperty("safetyMode").GetString());
+        Assert.Equal("guarded", waiting.Request.GetProperty("safetyMode").GetString());
         var (pending, _) = await owner.CallAsync("sw_change", new { id, waitSeconds = 0 });
-        Assert.Equal("""{"mode":"auto","consent":null,"waivers":[],"recoveryLevel":null,"verificationLevel":null}""", pending["policy"]!.ToJsonString());
+        Assert.Equal("""{"mode":"guarded","consent":null,"waivers":[],"recoveryLevel":null,"verificationLevel":null}""", pending["policy"]!.ToJsonString());
 
-        Assert.Null(bridge.Host.SetSafetyMode(SafetyMode.Guarded));
+        // Auto set while the change waits does not skip a confirmation already on screen: the change runs under Guarded.
+        Assert.Null(bridge.Host.SetSafetyMode(SafetyMode.Auto));
         presenter.Response.SetResult(true);
         var final = await Poll(owner, id, terminal: true);
         Assert.True(final["ok"]!.GetValue<bool>(), final.ToJsonString());
-        Assert.Equal("auto", final["policy"]!["mode"]!.GetValue<string>());
+        Assert.Equal("guarded", final["policy"]!["mode"]!.GetValue<string>());
         Assert.Equal("user", final["policy"]!["consent"]!.GetValue<string>());
 
         var (history, _) = await owner.CallAsync("sw_changes_list", new { limit = 1 });
         var columns = history["columns"]!.AsArray().Select(column => column!.GetValue<string>()).ToList();
         var row = history["rows"]![0]!.AsArray();
-        Assert.Equal("auto", row[columns.IndexOf("mode")]!.GetValue<string>());
+        Assert.Equal("guarded", row[columns.IndexOf("mode")]!.GetValue<string>());
         Assert.Equal(0, row[columns.IndexOf("waivers")]!.GetValue<int>());
 
-        // The next change is admitted under the mode the tray holds now (this presenter shows one confirmation only).
-        var next = await Start(owner, allowEarlyFailure: true);
-        Assert.Equal("guarded", bridge.Host.Changes.Find(next)!.Policy!.Mode);
+        // The next change is admitted under the mode the tray holds now, and Auto skips its confirmation (SPEC/11 §6.2): this
+        // presenter shows one confirmation only, so the change could not finish if it asked.
+        var next = await Start(owner);
+        var skipped = await Poll(owner, next, terminal: true);
+        Assert.True(skipped["ok"]!.GetValue<bool>(), skipped.ToJsonString());
+        Assert.Equal("auto", skipped["policy"]!["mode"]!.GetValue<string>());
+        Assert.Equal("mode-skipped", skipped["policy"]!["consent"]!.GetValue<string>());
+        Assert.Equal("mode-skipped", bridge.Host.Changes.Find(next)!.Policy!.Consent);
     }
 
     [Theory]

@@ -132,6 +132,8 @@ internal sealed partial class JobRunner(JobRunnerServices services)
             JobKind.Query or JobKind.Snippet => await RunCompiledAsync(run, total, findings, cancel).ConfigureAwait(false),
             JobKind.Tool when run.Tool is AgentWriteRequest.Tool or AgentWriteActRequest.Tool =>
                 await RunAgentWriteAsync(run, total, findings, cancel).ConfigureAwait(false),
+            JobKind.Tool when run.Tool is UnrestrictedSnippetRequest.Tool or UnrestrictedSnippetActRequest.Tool =>
+                await RunUnrestrictedAsync(run, total, findings, cancel).ConfigureAwait(false),
             JobKind.Tool when run.Tool is AgentDocumentTools.Describe or AgentDocumentTools.Checkpoint or
                 AgentDocumentTools.CleanupPreflight or AgentDocumentTools.CleanupAct =>
                 await RunOnStaAsync(run, total, () => ExecuteAgentDocumentTool(run, total, findings, cancel)).ConfigureAwait(false),
