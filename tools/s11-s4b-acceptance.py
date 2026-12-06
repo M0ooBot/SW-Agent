@@ -181,9 +181,10 @@ class Run:
                 raise Failed("The change did not finish: " + json.dumps(payload)[:2000])
             change = payload.get("changeId") or payload.get("id")
             if approve and not approved and payload.get("stage") == "confirming":
-                action, destination = approve
+                action, destination, *extra = approve
                 answer = ps(f"& '{self.helper}' -Instance {self.instance} -SolidWorksProcessId {self.pid} -SolidWorksStartTicks {self.ticks} "
-                            f"-ChangeId {change} -Action '{action}' -Destination '{destination}' -AllowUnavailableInputDesktop -AsJson", timeout=120)
+                            f"-ChangeId {change} -Action '{action}' -Destination '{destination}' {' '.join(extra)} -AllowUnavailableInputDesktop -AsJson",
+                            timeout=120)
                 self.record("approval", changeId=change, action=action, destination=destination, answer=answer)
                 self.approvals[change] = self.approvals.get(change, 0) + 1
                 approved = True
@@ -466,6 +467,13 @@ def full_result(result):
     return whole.get("report", whole) if isinstance(whole, dict) else result
 
 
+def batch_approval(parts):
+    """The approval driver's arguments for a waived cleanup across changes: the first part's title and every artifact in order."""
+    refs = [part["artifactRef"] for part in parts]
+    extra = f"-DocumentKind part -CleanupBatch -PriorProof {refs[0]}" + (f" -AdditionalArtifactRefs {','.join(refs[1:])}" if refs[1:] else "")
+    return ("Close", parts[0]["title"], extra)
+
+
 def describe(r, title):
     return r.client.call("sw_describe_document", target=f"doc:{title}")
 
@@ -513,7 +521,7 @@ def run_session(r):
     hand = parts[5]
     r.hand_edit(hand["title"])
     cleanup = r.client.call("sw_cleanup_change", artifactRefs=[part["artifactRef"] for part in parts])
-    cleanup = r.wait_change(cleanup, approve=("Close", hand["title"]), timeout=1800)
+    cleanup = r.wait_change(cleanup, approve=batch_approval(parts), timeout=1800)
     r.record("snippet", label="cleanup batch", result=cleanup)
     record = r.change_record(cleanup.get("changeId")) if cleanup.get("changeId") else {}
     r.results["auto_cleanup_batch"] = case = dict(
@@ -532,7 +540,7 @@ def run_session(r):
     r.record("worker.restarted")
     r.wait_ready()
     after = r.client.call("sw_cleanup_change", artifactRefs=[late["artifactRef"]])
-    after = r.wait_change(after, approve=("Close", late["title"]))
+    after = r.wait_change(after, approve=batch_approval([late]))
     record = r.change_record(after.get("changeId")) if after.get("changeId") else {}
     r.results["auto_cleanup_after_recycle"] = case = dict(
         ok=after.get("ok"), closed=sum(1 for a in after.get("artifacts") or [] if a.get("disposition") == "closed"), waivers=waiver_rules(after),

@@ -306,7 +306,11 @@ internal sealed partial class WriteAdmission
             summary += " Checks skipped under Auto: " + string.Join(" ", skippedRules.Select(waiver => SafetyRules.Find(waiver.RuleId)?.Summary ?? waiver.RuleId));
         var review = Approval(running, "cleanup owned artifacts", summary, "Close", document.Title, null, paths, "", act.PlanHash);
 #if DEBUG
-        if (plan.AdditionalArtifacts is null && plan.RetainedArtifacts is null)
+        // A waived cleanup across changes (SPEC/11 §6.6) is bound for the approval driver by every artifact it closes, in order.
+        if (request.PriorChangeId is null && plan.Dispositions is not null && plan.RetainedArtifacts is null &&
+            plan.OrderedArtifacts().All(item => item.Document.Type == 1))
+            review = review with { TestCreatedDocument = new("part", "batch", string.Join(',', plan.OrderedArtifacts().Select(item => item.ArtifactRef))) };
+        else if (plan.AdditionalArtifacts is null && plan.RetainedArtifacts is null)
             review = review with { TestCreatedDocument = new(document.Type == 2 ? "assembly" : "part", plan.Artifact.ChangeId, plan.Artifact.ArtifactRef) };
         else if (plan is { AdditionalArtifacts.Length: 3, RetainedArtifacts: null } &&
             plan.OrderedArtifacts().All(item => item.Document.Type == 1) &&
