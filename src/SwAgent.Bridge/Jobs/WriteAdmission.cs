@@ -1247,7 +1247,9 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                 {
                     var title = running.AgentPlan?.Route == AgentWritePlan.Export ||
                         running.Export is { NativeEdit: null, NeutralSource: null } ? "export route" : "route";
-                    var verified = string.Join(" and ", qualification.VerifiedOn.Select(StepRevisionQualification.Release));
+                    // Evidence counts per major version, so the notice names the verified release years.
+                    var verified = string.Join(" and ", qualification.VerifiedOn.Select(StepRevisionQualification.Year).OfType<int>()
+                        .Distinct().Select(year => year.ToString(CultureInfo.InvariantCulture)));
                     var release = qualification.Release ?? qualification.Revision;
                     display = display with
                     {

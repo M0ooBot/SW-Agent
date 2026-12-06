@@ -10,7 +10,7 @@ namespace SwAgent.Core.Tests.Ipc;
 public sealed class WriteActRequestTests
 {
     [Fact]
-    public void Sp5_preserves_guarded_step_variants_and_discloses_unverified_preferences()
+    public void Sp5_preserves_guarded_step_variants_and_verified_preferences()
     {
         const string revision = "32.5.0";
         Assert.True(StepRevisionQualification.AllowsCapability(revision, WriteCapabilities.ClosedStep));
@@ -26,7 +26,8 @@ public sealed class WriteActRequestTests
         Assert.True(StepRevisionQualification.AllowsExport(revision, plan));
         Assert.False(StepRevisionQualification.AllowsExport(revision, plan with { LiveSourceToken = new string('a', 64) }));
         Assert.True(StepRevisionQualification.AllowsExport(revision, plan with { Code = ClosedStepPlan.PreferenceCode }));
-        Assert.Equal("unverified-revision", StepRevisionQualification.Describe(revision, WriteCapabilities.ClosedStepPreferences).State);
+        // The AP214 variant passed on 32.5.0 (docs/spikes/sp11-standard-routes.md#3250-regression).
+        Assert.Equal("verified", StepRevisionQualification.Describe(revision, WriteCapabilities.ClosedStepPreferences).State);
     }
 
     [Fact]

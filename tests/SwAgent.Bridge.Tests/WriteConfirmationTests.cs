@@ -209,7 +209,7 @@ public sealed class WriteConfirmationTests
 
         var id = await Start(owner);
         var approval = await presenter.Shown.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
-        Assert.Equal("This export route has been verified on SolidWorks 2026 SP0 and 2024 SP5. You are on 2025 SP3.",
+        Assert.Equal("This export route has been verified on SolidWorks 2026 and 2024. You are on 2025 SP3.",
             approval.QualificationNotice);
         var (confirming, _) = await owner.CallAsync("sw_change", new { id, waitSeconds = 0 });
         Assert.True(JsonNode.DeepEquals(expected, confirming["qualification"]));
