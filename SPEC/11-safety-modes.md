@@ -458,3 +458,23 @@ Acceptance:
 2. **Auto expiry:** none. Auto stays on until the user changes it.
 3. **Ask for unrestricted snippets:** one question per snippet, with session allowances (§8.3) to stop repeats.
 4. **Sequencing with PR #42:** S0 to S3 start from `main` now. S4 starts after #42 merges.
+
+## 14. Informational SolidWorks dialogs (added 2026-12-05)
+
+SolidWorks often shows a dialog with a single **OK** button while it starts, for example "Toolbar information is inconsistent, default toolbar setting will be used." The user sees it often on this machine. Today it blocks SW-Agent in two ways:
+
+- **Before attach.** SolidWorks doesn't finish starting until someone clicks OK, so its COM object never becomes available. The watchdog only looks for dialogs owned by the main frame of an *attached* instance (DESIGN §7.3, `SlotWatchdog.MainFrame`), so nothing reports why SW-Agent isn't attaching. For a SolidWorks that SW-Agent or its tooling starts (the study slot, test instances, a future isolated export instance from #43), nobody is there to click, and the start hangs. The SolidWorks Simulation add-in prompt that stalled PR #42's 2026 starts is the same problem.
+- **After attach.** The watchdog reports the dialog, but "the bridge never answers a SolidWorks dialog" (DESIGN §7.3), so a job waits until the user clicks.
+
+The rule "never answer a dialog" exists because some answers change files: "Yes" to a save-in-new-version prompt rewrites the file (GOTCHAS §22, §100). A dialog whose only button is OK has no choice to get wrong. So:
+
+1. **Known informational dialogs.** Add `src/SwAgent.Bridge/Watchdog/KnownDialogs.cs`, a maintained list like `UnusableDialogs`. Each entry has a text pattern, the exact expected button set, and evidence (a screenshot or log line). The first entry is the toolbar message above.
+2. **Acknowledge in every mode.** When a dialog of a SolidWorks process that SW-Agent watches matches an entry, and its only enabled button is OK (checked through UI Automation at that moment, not assumed from the text), the bridge presses OK. This applies in every mode, Guarded included, and to the user's SolidWorks as well as SolidWorks processes SW-Agent starts. The acknowledgement is written to the health history and the bridge log, and shown once as a tray notification ("SW-Agent clicked OK on: …").
+3. **Never anything else.** A dialog with more than one button, a text input, or text not on the list is never answered on the user's SolidWorks, in any mode. Only on a SolidWorks process that SW-Agent itself started (study slot, test instance, isolated export) may an entry name a specific button for a multi-button dialog, such as the non-loading choice of an add-in prompt. Each such entry needs its own evidence that the choice changes no file.
+4. **Watch during startup.** From the moment SW-Agent starts or first sees a SolidWorks process until it attaches, the watchdog also enumerates that process's top-level dialogs and the splash window, not only those owned by the main frame. A dialog that holds the start and doesn't match the list is reported: `sw_status.connection` says `waiting-on-dialog` with the title and text, the tray notifies the user, and an attach attempt reports the same instead of timing out silently.
+5. **Root cause.** The toolbar message comes from inconsistent toolbar settings in the SolidWorks 2026 user profile. Investigate (S0e) whether two 2026 processes writing settings at exit cause it, and whether SolidWorks processes started by SW-Agent can avoid writing UI settings. Any fix that changes the user's registry or profile needs the user's approval first.
+
+Stage **S1c** builds items 1 to 4 from `main`, independently of the mode work. Acceptance:
+- On 2024 SP5 and 2026, a SolidWorks process started with the toolbar message pending is acknowledged automatically, attaches, and answers `sw_status`. The health history and the tray show the acknowledgement.
+- A test dialog with OK and Cancel (from a disposable fixture or test window owned by the SolidWorks process) is not answered. `sw_status.connection` shows `waiting-on-dialog` with its text.
+- A save-in-new-version prompt during a job is still never answered.
