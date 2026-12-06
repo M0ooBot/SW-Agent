@@ -477,7 +477,10 @@ public sealed class ExtensionRoutingTests
                 var (_, error) = await agent.CallAsync("sw_cancel", new { id });
                 Assert.False(error);
             }
+            // A long poll also returns at a stage change (the cancellation reaching the job), so poll until it ends.
             var (done, isError) = await agent.CallAsync("sw_change", new { id, waitSeconds = 5 });
+            for (var poll = 0; poll < 5 && !isError && done["pending"] is not null; poll++)
+                (done, isError) = await agent.CallAsync("sw_change", new { id, waitSeconds = 5 });
             Assert.True(isError, done.ToJsonString());
             Assert.Equal(routedError, done["error"]?["code"]?.GetValue<string>());
         }
