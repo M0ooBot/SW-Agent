@@ -66,12 +66,12 @@ A unit test enumerates the registry. It fails if an id is reused, a class or sum
 ### 2.2 Carrying rules without changing behavior
 
 1. **Keep today's exception types.** Bridge refusals throw `ArgumentException` (caught at `WriteAdmission.cs:1226` and `:1316`). Read refusals throw `InvalidOperationException` (`LiveReferenceInventory.cs:38, 43, 53`; `ReadScope.cs`). Worker write refusals throw `IOException`. `JobErrors.Classify` maps types to error codes. Changing a type changes catches and codes, so S1 doesn't. A rule is attached through a helper, `SafetyRules.Attach(exception, ruleId)`, that stores the id in `Exception.Data["swagent.rule"]`.
-2. **Across IPC.** `JobError` (`src/SwAgent.Core/Ipc/Messages.cs:387`) carries only `Code` and `Message`. Add optional `RuleId` and `Waivers` to `JobError` and `ResultMessage`. They are additive optional fields. S1 checks whether an older bridge rejects unknown fields; if it does, bump the protocol version.
+2. **Across IPC.** `JobError` (`src/SwAgent.Core/Ipc/Messages.cs:387`) carries only `Code` and `Message`. Add optional `RuleId` and `Waivers` to `JobError`, and optional `Waivers` to `ResultMessage`. A second rule id on `ResultMessage` could disagree with the error's. They are additive optional fields. S1 checks whether an older bridge rejects unknown fields; if it does, bump the protocol version.
 3. **Staged classification.** A refusal without a rule is reported `ruleId: "unclassified"` and refuses in every mode. S1 classifies the floor, contract and revision rules and every rule in §4. Later stages classify rules as they add relaxed paths.
 4. **Refusal shape.** Every `preflight_failed`, `verify_failed`, `not_confirmed` and capability refusal adds, through the existing `ToolResult.Failure(code, message, details)` detail fields (`src/SwAgent.Bridge/Tools/ToolResult.cs:142-172`):
    - `error.ruleId` and `error.ruleClass`;
    - `error.overridable`: `true` when Ask or Auto would let it through, else `false`;
-   - `error.reason` when it is false: `floor`, `plumbing`, `contract`, `revision` or `no-relaxed-path`;
+   - `error.reason` when it is false: `floor`, `floor-ask`, `plumbing`, `contract`, `revision`, `no-relaxed-path` or `unclassified`;
    - `error.nextStep` where one exists (revision rules, `verified-only` requests);
    - the existing `diagnostic.approvalCouldProceed` (`WriteAdmission.Agent.cs:795-821`, always false today) becomes "this request would proceed in Ask mode".
    No new `ErrorCode` is needed. If one is ever added, append it at the end: the compile-server protocol sends codes as numbers.
