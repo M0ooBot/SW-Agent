@@ -145,16 +145,31 @@ public sealed class SafetyRefusalTests
         Assert.False(result["diagnostic"]!["approvalCouldProceed"]!.GetValue<bool>());
     }
 
+    private static readonly string[] LimitedClosedRows =
+    [
+        WriteCapabilities.ClosedStep, WriteCapabilities.ClosedStepRestore, WriteCapabilities.ClosedStepRecovery,
+        AgentWritePlan.Export, AgentWritePlan.ClosedEdit, StepRevisionQualification.AgentFileRestore,
+        StepRevisionQualification.AgentFileRecovery,
+    ];
+
+    private static readonly RevisionLimit TestLimit = new("34.1.1", "Test limit: the backup restore fails on this revision.",
+        "https://github.com/M0ooBot/SW-Agent/blob/main/docs/spikes/sp11-standard-routes.md");
+
     [Theory]
     [InlineData(SafetyMode.Guarded, AgentWritePlan.Export)]
     [InlineData(SafetyMode.Auto, AgentWritePlan.Export)]
     [InlineData(SafetyMode.Guarded, AgentWritePlan.ClosedEdit)]
     public async Task A_known_limit_capability_refusal_is_scope_without_a_relaxed_path(SafetyMode mode, string route)
     {
+        // No shipped row has a known limit, so the test records one on 34.1.1 for the closed routes and their restore, in this
+        // test's bridge and in its fake worker.
+        using var table = StepRevisionQualification.UseTableForTests(
+            StepRevisionQualification.WithKnownLimitsForTests(LimitedClosedRows.Select(row => (row, TestLimit))));
         var setup = AgentSetup("closed-ok", mode);
         await using var bridge = await Ready(setup with
         {
-            WorkerArgs = [.. setup.WorkerArgs, "--fake-revision", "34.1.1", "--fake-step-restore", "--fake-step-recover", "restored"],
+            WorkerArgs = [.. setup.WorkerArgs, "--fake-revision", "34.1.1", "--fake-step-restore", "--fake-step-recover", "restored",
+                .. LimitedClosedRows.SelectMany(row => new[] { "--fake-known-limit", row + "@" + TestLimit.Revision })],
             WriteApprovalPresenter = new FixedApproval(true),
         });
         await using var client = await bridge.ConnectAsync();

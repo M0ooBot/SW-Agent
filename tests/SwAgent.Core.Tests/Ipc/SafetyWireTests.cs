@@ -93,15 +93,46 @@ public sealed class SafetyWireTests
     [InlineData(null, WriteCapabilities.NativeClosedPart, SafetyRules.PlumbingRevisionUnreported)]
     [InlineData("", AgentWritePlan.LiveEdit, SafetyRules.PlumbingRevisionUnreported)]
     [InlineData("34.0.0", WriteCapabilities.NativeClosedPart, null)]
-    [InlineData("34.1.1", AgentWritePlan.Export, SafetyRules.ScopeRevisionKnownLimit)]
-    [InlineData("34.1.1", WriteCapabilities.ClosedStep, SafetyRules.ScopeRevisionKnownLimit)]
+    [InlineData("34.1.1", WriteCapabilities.NativeClosedPart, null)] // evidence on 34.0.0 counts for every 2026 service pack
+    [InlineData("34.1.1", AgentWritePlan.Export, null)]
     [InlineData("34.0.0", "not-a-policy-row", SafetyRules.PlumbingWorkerCapability)]
-    [InlineData("34.1.1", AgentWritePlan.ClosedEdit, SafetyRules.ScopeRevisionKnownLimit)]
-    [InlineData("34.1.1", WriteCapabilities.ClosedStepRestore, SafetyRules.ScopeRevisionKnownLimit)]
+    [InlineData(null, "not-a-policy-row", SafetyRules.PlumbingWorkerCapability)]
     [InlineData("32.5.0", AgentWritePlan.LiveEdit, null)]
     public void A_revision_refusal_names_its_rule(string? revision, string capability, string? expected)
     {
         Assert.Equal(expected, StepRevisionQualification.RefusalRule(revision, capability));
         Assert.Equal(expected is null, StepRevisionQualification.Refusal(revision, capability) is null);
+    }
+
+    private static readonly RevisionLimit TestLimit = new("34.1.1", "Test limit: the route fails on this revision.",
+        "https://github.com/M0ooBot/SW-Agent/blob/main/docs/spikes/sp11-standard-routes.md");
+
+    [Theory]
+    [InlineData("34.1.1", AgentWritePlan.Export, SafetyRules.ScopeRevisionKnownLimit)]
+    [InlineData("34.01.1", WriteCapabilities.ClosedStep, SafetyRules.ScopeRevisionKnownLimit)] // the same revision, written differently
+    [InlineData("34.1.1", WriteCapabilities.ClosedStepRestore, SafetyRules.ScopeRevisionKnownLimit)]
+    [InlineData("34.1.2", AgentWritePlan.Export, null)] // a limit refuses only its exact revision
+    [InlineData(null, AgentWritePlan.Export, SafetyRules.PlumbingRevisionUnreported)]
+    [InlineData("32.5.0", WriteCapabilities.NativeClosedPart, SafetyRules.RevisionUnverified)]
+    public void A_recorded_limit_is_a_scope_rule_before_the_other_revision_rules(string? revision, string capability, string? expected)
+    {
+        using var table = StepRevisionQualification.UseTableForTests(StepRevisionQualification.WithKnownLimitsForTests(
+            new[] { AgentWritePlan.Export, WriteCapabilities.ClosedStep, WriteCapabilities.ClosedStepRestore }.Select(row => (row, TestLimit))));
+        Assert.Equal(expected, StepRevisionQualification.RefusalRule(revision, capability));
+        Assert.Equal(expected is null, StepRevisionQualification.Refusal(revision, capability) is null);
+    }
+
+    [Fact]
+    public void A_restore_refusal_names_its_rule()
+    {
+        var provenance = new ServiceOpenStepProvenance(Job, "34.1.1");
+        Assert.Null(StepRevisionQualification.RestoreRule("34.1.1", WriteCapabilities.ClosedStepRestore, null));
+        Assert.Null(StepRevisionQualification.RestoreRule("34.1.1", WriteCapabilities.ClosedStepRestore, provenance));
+        // A service provenance recorded on another revision is unverified on this one.
+        Assert.Equal(SafetyRules.RevisionUnverified,
+            StepRevisionQualification.RestoreRule("34.2.0", WriteCapabilities.ClosedStepRestore, provenance));
+        Assert.NotNull(StepRevisionQualification.RestoreRefusal("34.2.0", WriteCapabilities.ClosedStepRestore, provenance));
+        Assert.Equal(SafetyRules.PlumbingRevisionUnreported,
+            StepRevisionQualification.RestoreRule(null, WriteCapabilities.ClosedStepRestore, null));
     }
 }

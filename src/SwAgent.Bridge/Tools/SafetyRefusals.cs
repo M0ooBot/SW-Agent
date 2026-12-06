@@ -87,8 +87,7 @@ internal static class SafetyRefusals
     /// <param name="serviceOpenStep">Whether the service STEP provenance applies.</param>
     /// <returns>The rule id.</returns>
     internal static string CapabilityRule(string? revision, string policy, bool serviceOpenStep = false) =>
-        (StepRevisionQualification.Rows.ContainsKey(policy) ? StepRevisionQualification.RefusalRule(revision, policy, serviceOpenStep) : null) ??
-        SafetyRules.PlumbingWorkerCapability;
+        StepRevisionQualification.RefusalRule(revision, policy, serviceOpenStep) ?? SafetyRules.PlumbingWorkerCapability;
 
     /// <summary>
     /// The next step a rule has wherever it is refused: a verified-only request can resubmit with agent-managed recovery, which
