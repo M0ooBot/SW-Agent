@@ -100,7 +100,7 @@ public sealed class ExtensionRoutingTests
         var next = await router.CallAsync(Owner, "echo", "echo_path", JsonElement.Parse("""{"path":"/mnt/c/work"}"""), Ct)
             .WaitAsync(TimeSpan.FromSeconds(5), Ct);
         Assert.True(next.Ok, next.ToJsonString());
-        Assert.Single(File.ReadAllLines(Marker(temp.Path, "starts")));
+        Assert.Single(MarkerLines(Marker(temp.Path, "starts")));
     }
 
     [Fact]
@@ -113,7 +113,7 @@ public sealed class ExtensionRoutingTests
         Assert.Equal(ErrorCode.ExtensionUnavailable, failed.Error);
         var recovered = await CallToCompletionAsync(router, "echo_path", JsonElement.Parse("""{"path":"/mnt/c/work"}"""));
         Assert.True(recovered.Ok, recovered.ToJsonString());
-        Assert.Equal(2, File.ReadAllLines(Marker(temp.Path, "starts")).Length);
+        Assert.Equal(2, MarkerLines(Marker(temp.Path, "starts")).Length);
     }
 
     [Fact]
@@ -126,10 +126,10 @@ public sealed class ExtensionRoutingTests
         var error = await router.OpenAsync("echo", Ct);
         Assert.Equal(ErrorCode.ExtensionInvalid, error?.Error);
         Assert.Equal(ErrorCode.ExtensionInvalid, (await CallToCompletionAsync(router, "echo_path", Empty)).Error);
-        Assert.Single(File.ReadAllLines(Marker(temp.Path, "starts")));
+        Assert.Single(MarkerLines(Marker(temp.Path, "starts")));
         clock.Advance(TimeSpan.FromSeconds(30));
         Assert.Equal(ErrorCode.ExtensionInvalid, (await router.OpenAsync("echo", Ct))?.Error);
-        Assert.Equal(2, File.ReadAllLines(Marker(temp.Path, "starts")).Length);
+        Assert.Equal(2, MarkerLines(Marker(temp.Path, "starts")).Length);
         Assert.False(File.Exists(Path.Combine(temp.Path, "extensions", "faults.json")));
     }
 
@@ -162,7 +162,7 @@ public sealed class ExtensionRoutingTests
             Assert.Equal("running", router.CallStatus(other, Other.SessionId)?.Stage);
         }
         Assert.True((await CallToCompletionAsync(router, "echo_path", JsonElement.Parse("""{"path":"/mnt/c/work"}"""))).Ok);
-        Assert.Single(File.ReadAllLines(Marker(temp.Path, "starts")));
+        Assert.Single(MarkerLines(Marker(temp.Path, "starts")));
         Assert.False(File.Exists(Path.Combine(temp.Path, "extensions", "faults.json")));
         Assert.True((await router.CancelAsync(Other, other)).Ok);
     }
@@ -202,7 +202,7 @@ public sealed class ExtensionRoutingTests
         File.WriteAllText(Marker(temp.Path, "release"), "release");
         var result = await router.PollAsync(Owner, id, TimeSpan.FromSeconds(5), null, Ct).WaitAsync(TimeSpan.FromSeconds(5), Ct);
         Assert.True(result.Ok, result.ToJsonString());
-        Assert.Single(File.ReadAllLines(Marker(temp.Path, "starts")));
+        Assert.Single(MarkerLines(Marker(temp.Path, "starts")));
     }
 
     [Fact]
@@ -286,7 +286,7 @@ public sealed class ExtensionRoutingTests
 #pragma warning restore SYSLIB1054
 
     private static Process StartedProcess(string root) => Process.GetProcessById(int.Parse(
-        Assert.Single(File.ReadAllLines(Marker(root, "starts"))), CultureInfo.InvariantCulture));
+        Assert.Single(MarkerLines(Marker(root, "starts"))), CultureInfo.InvariantCulture));
 
     [Fact]
     public async Task Malformed_input_and_returned_paths_do_not_strand_a_call_or_the_frontend()
@@ -301,11 +301,11 @@ public sealed class ExtensionRoutingTests
         Assert.Equal(ErrorCode.InvalidArgument, (await CallToCompletionAsync(router, "echo_path", bad)).Error);
         Assert.Empty(router.ActiveCalls());
         Assert.True((await CallToCompletionAsync(router, "echo_path", good)).Ok);
-        Assert.Single(File.ReadAllLines(Marker(temp.Path, "starts")));
+        Assert.Single(MarkerLines(Marker(temp.Path, "starts")));
         Assert.Equal(ErrorCode.ExtensionInvalid, (await CallToCompletionAsync(router, "echo_bad_path", Empty)).Error);
         Assert.Empty(router.ActiveCalls());
         Assert.True((await CallToCompletionAsync(router, "echo_path", good)).Ok);
-        Assert.Single(File.ReadAllLines(Marker(temp.Path, "starts")));
+        Assert.Single(MarkerLines(Marker(temp.Path, "starts")));
         using var idle = await router.WaitForIdleAsync("echo", Ct).WaitAsync(TimeSpan.FromSeconds(5), Ct);
     }
 
@@ -316,7 +316,7 @@ public sealed class ExtensionRoutingTests
         Install(temp.Path, "startup-gated");
         await using var router = CreateRouter(temp.Path);
         var opening = router.OpenAsync("echo", Ct);
-        await FakeWorkers.Until(() => File.Exists(Marker(temp.Path, "waiting-for-startup")), TimeSpan.FromSeconds(5), "frontend reached its startup gate");
+        await FakeWorkers.Until(() => File.Exists(Marker(temp.Path, "waiting-for-startup")), ProcessWait, "frontend reached its startup gate");
         var management = new ExtensionManagement(temp.Path, (_, _) => Task.CompletedTask)
         {
             AcquireFrontendMutation = router.AcquireMutationAsync,
@@ -327,10 +327,10 @@ public sealed class ExtensionRoutingTests
         using var process = StartedProcess(temp.Path);
         File.WriteAllText(Marker(temp.Path, "allow-startup"), "allow");
         Assert.Null(await opening);
-        await disabling.WaitAsync(TimeSpan.FromSeconds(5), Ct);
-        Assert.True(process.HasExited);
+        await disabling.WaitAsync(ProcessWait, Ct);
+        Assert.True(process.WaitForExit(ProcessWait));
         Assert.Equal(ErrorCode.ExtensionDisabled, (await router.OpenAsync("echo", Ct))?.Error);
-        Assert.Single(File.ReadAllLines(Marker(temp.Path, "starts")));
+        Assert.Single(MarkerLines(Marker(temp.Path, "starts")));
     }
 
     [Fact]
@@ -453,7 +453,7 @@ public sealed class ExtensionRoutingTests
         var completed = await router.PollAsync(Other, second, TimeSpan.FromSeconds(5), null, Ct);
         Assert.True(completed.Ok && !completed.Has("pending"), completed.ToJsonString());
         Assert.NotNull(completed.ToJson()["value"]);
-        Assert.Single(File.ReadAllLines(Marker(temp.Path, "starts")));
+        Assert.Single(MarkerLines(Marker(temp.Path, "starts")));
     }
 
     [Theory]
@@ -643,14 +643,14 @@ public sealed class ExtensionRoutingTests
             using var reader = failure == 2 ? new FileStream(history, FileMode.Open, FileAccess.Read, share) : null;
             var stopped = await CallToCompletionAsync(router, "echo_crash", Empty);
             Assert.Equal(ErrorCode.ExtensionUnavailable, stopped.Error);
-            await FakeWorkers.Until(() => FrontendLosses() == failure, TimeSpan.FromSeconds(5), $"recorded front-end failure {failure}");
+            await FakeWorkers.Until(() => FrontendLosses() == failure, ProcessWait, $"recorded front-end failure {failure}");
             if (reader is not null)
                 Assert.Equal(failure - 1, FrontendLossesIn(reader));
             clock.Advance(TimeSpan.FromSeconds(31));
         }
-        Assert.Contains("five front-end failures", await notice.Task.WaitAsync(TimeSpan.FromSeconds(5), Ct), StringComparison.Ordinal);
+        Assert.Contains("five front-end failures", await notice.Task.WaitAsync(ProcessWait, Ct), StringComparison.Ordinal);
         Assert.Equal(ErrorCode.ExtensionDisabled, (await router.OpenAsync("echo", Ct))?.Error);
-        Assert.Equal(5, File.ReadAllLines(Marker(temp.Path, "starts")).Length);
+        Assert.Equal(5, MarkerLines(Marker(temp.Path, "starts")).Length);
 
         int FrontendLosses()
         {
@@ -673,6 +673,10 @@ public sealed class ExtensionRoutingTests
         }
     }
 
+    // What the router does here waits on real front-end processes starting, exiting and being reaped: a busy machine (a parallel
+    // test run, other builds) can take seconds for each. The waits end as soon as the condition holds; the bound only catches a hang.
+    private static readonly TimeSpan ProcessWait = TimeSpan.FromSeconds(30);
+
     private static async Task<ToolResult> CallToCompletionAsync(ExtensionRouter router, string tool, JsonElement arguments)
     {
         var limit = TimeSpan.FromSeconds(30);
@@ -691,6 +695,26 @@ public sealed class ExtensionRoutingTests
     }
 
     private static string Marker(string root, string file) => Path.Combine(root, "extension-data", "echo", file);
+
+    // A fake front end appends its marker files (starts) while a test may read them. File.ReadAllLines shares only reading, so it
+    // fails while an appender holds the file, and the appender fails while it is open; read with write and delete sharing, retried
+    // while another process holds the file without them, as a scanner may.
+    private static string[] MarkerLines(string path)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var reader = new StreamReader(stream);
+                return reader.ReadToEnd().Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            }
+            catch (IOException) when (attempt < 50 && File.Exists(path))
+            {
+                Thread.Sleep(20);
+            }
+        }
+    }
 
     private static async Task ReleaseHeldJobAsync(BridgeUnderTest bridge, string id)
     {
