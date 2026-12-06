@@ -13,7 +13,7 @@ namespace SwAgent.Host.Tests.Interop;
 /// The worker's SolidWorks event subscriptions (#51): one connection-point Advise per source and interface, however
 /// many handlers and subscribers, and the sink's decoding of what SolidWorks sends.
 /// </summary>
-public sealed partial class SolidWorksEventsTests
+public sealed class SolidWorksEventsTests
 {
     // Documents as SolidWorks hands them out: models that are also connection-point containers.
     public interface IComPart : ModelDoc2, PartDoc, IConnectionPointContainer;
@@ -210,7 +210,7 @@ public sealed partial class SolidWorksEventsTests
 
     /// <summary>A connection point that records Advise and Unadvise and raises events into the advised sink the way
     /// SolidWorks does: IDispatch::Invoke with the arguments as VARIANTs, last to first.</summary>
-    private sealed partial class FakeConnectionPoint(Guid iid) : IConnectionPoint
+    private sealed class FakeConnectionPoint(Guid iid) : IConnectionPoint
     {
         public int Advised { get; private set; }
         public int Unadvised { get; private set; }
@@ -257,15 +257,18 @@ public sealed partial class SolidWorksEventsTests
             finally
             {
                 for (var index = 0; index < arguments.Length; index++)
-                    _ = VariantClear(variants + index * variantSize);
-                _ = VariantClear(result);
+                    FreeString(variants + index * variantSize);
                 Marshal.FreeHGlobal(variants);
                 Marshal.FreeHGlobal(parameters);
                 Marshal.FreeHGlobal(result);
             }
         }
 
-        [LibraryImport("oleaut32.dll")]
-        private static partial int VariantClear(nint variant);
+        // The only VARIANTs these tests make that own memory are strings (VT_BSTR).
+        private static void FreeString(nint variant)
+        {
+            if (Marshal.ReadInt16(variant) == 8)
+                Marshal.FreeBSTR(Marshal.ReadIntPtr(variant, 8));
+        }
     }
 }
