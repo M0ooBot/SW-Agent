@@ -151,15 +151,14 @@ public sealed class Win32DialogInspectorTests : IDisposable
     [Fact]
     public async Task An_ok_button_that_is_not_the_dialogs_own_child_is_never_pressed()
     {
-        await using var box = TestDialog.MessageBox(_desktop, Toolbar, MbOk);
-        var ok = box.Button("OK");
-        var text = TestDialog.Native.FindWindowExW(box.Hwnd, 0, "Static", null);
-        Assert.NotEqual(0, text);
-        OnDesktop(_ => TestDialog.Native.SetParent(ok, text)); // OK now sits under the dialog's text, not under the dialog
-        Assert.Equal(text, TestDialog.Native.GetParent(ok));
+        await using var box = TestDialog.Nested(_desktop, Toolbar);
+        var ok = TestDialog.Native.FindWindowExW(TestDialog.Native.FindWindowExW(box.Hwnd, 0, "Static", "")!, 0, "Button", null);
+        Assert.NotEqual(0, ok); // OK, with IDOK, inside a container in the dialog, not a child of the dialog itself
         var controls = OnDesktop(inspector => ReadSettled(inspector, box.Hwnd))!;
+        Assert.True(controls.Complete, $"{controls}");
         Assert.Equal("OK", Assert.Single(controls.Buttons).Name);
-        await AssertRefused(box, controls);
+        var press = await AssertRefused(box, controls);
+        Assert.Contains("with id 1", press.Detail, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -324,14 +323,25 @@ internal sealed partial class TestDialog : IAsyncDisposable
     private readonly Thread _thread;
     private readonly TaskCompletionSource<int> _answer = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    private TestDialog(PrivateDesktop desktop, Func<string, int> show)
+    // The clicks that close the dialog when a test is done with it, as its own buttons would: Cancel first, then OK, then
+    // a task dialog's own buttons.
+    private readonly IReadOnlyList<(uint Message, nint Id)> _closers;
+
+    private TestDialog(PrivateDesktop desktop, Func<string, int> show, IReadOnlyList<(uint Message, nint Id)> closers)
     {
+        _closers = closers;
         Caption = "SOLIDWORKS test " + Guid.NewGuid().ToString("N")[..8];
         _thread = new Thread(() =>
         {
             try
             {
                 desktop.AttachCurrentThread();
+                // No IME (and so no text services) on this thread, before it makes its first window: with them, a dialog
+                // thread shown after the rest of the Bridge suite had run in this process blocked, not pumping, while its
+                // dialog was made or closed (shown hidden with no buttons yet, or hidden but never ended), and the test
+                // failed with "the task dialog has no button OK", "the dialog is gone" or a dialog that could not be closed.
+                // The dialogs read here have no text input.
+                Native.ImmDisableIME(0); // 0: the calling thread
                 _answer.TrySetResult(show(Caption));
             }
             catch (Exception ex)
@@ -363,18 +373,22 @@ internal sealed partial class TestDialog : IAsyncDisposable
         }
     }
 
-    // A Win32 Button of the dialog: a child of a classic dialog, or in a CtrlNotifySink of a task dialog's DirectUIHWND.
+    // A Win32 Button anywhere in the dialog: a child of a classic dialog, in a CtrlNotifySink of a task dialog's
+    // DirectUIHWND, or in a container.
     private bool HasButtons()
     {
-        if (Native.FindWindowExW(Hwnd, 0, "Button", null) != 0)
-            return true;
-        var host = Native.FindWindowExW(Hwnd, 0, "DirectUIHWND", null);
-        for (var sink = Native.FindWindowExW(host, 0, "CtrlNotifySink", null); sink != 0; sink = Native.FindWindowExW(host, sink, "CtrlNotifySink", null))
+        static bool Under(nint parent, int depth)
         {
-            if (Native.FindWindowExW(sink, 0, "Button", null) != 0)
+            if (Native.FindWindowExW(parent, 0, "Button", null) != 0)
                 return true;
+            for (var child = Native.FindWindowExW(parent, 0, null, null); child != 0 && depth < 3; child = Native.FindWindowExW(parent, child, null, null))
+            {
+                if (Under(child, depth + 1))
+                    return true;
+            }
+            return false;
         }
-        return false;
+        return Under(Hwnd, 0);
     }
 
     public string Caption { get; }
@@ -385,14 +399,26 @@ internal sealed partial class TestDialog : IAsyncDisposable
     public Task<int> Answer => _answer.Task;
 
     public static TestDialog MessageBox(PrivateDesktop desktop, string text, uint type) =>
-        new(desktop, caption => Native.MessageBoxW(0, text, caption, type));
+        new(desktop, caption => Native.MessageBoxW(0, text, caption, type), [(WmCommand, IdCancelButton), (WmCommand, IdOkButton)]);
 
     /// <summary>
     /// A task dialog with OK, and the extra control named: verification, radio, hyperlink or command-link; or with OK and
     /// Cancel (ok-cancel); or with no common button but one own button labelled OK whose id is given (custom-&lt;id&gt;).
     /// </summary>
     public static TestDialog TaskDialog(PrivateDesktop desktop, string text, string? extra = null) =>
-        new(desktop, caption => ShowTaskDialog(caption, text, extra));
+        new(desktop, caption => ShowTaskDialog(caption, text, extra),
+            [(TdmClickButton, IdCancelButton), (TdmClickButton, IdOkButton), (TdmClickButton, CommandLinkId),
+             .. extra is not null && extra.StartsWith("custom-", StringComparison.Ordinal) ? [(TdmClickButton, (nint)int.Parse(extra["custom-".Length..], System.Globalization.CultureInfo.InvariantCulture))] : Array.Empty<(uint, nint)>()]);
+
+    /// <summary>A classic dialog with a text and one OK (IDOK) that sits inside a container window, not under the dialog.</summary>
+    public static TestDialog Nested(PrivateDesktop desktop, string text) =>
+        new(desktop, caption => ShowNested(caption, text), [(WmCommand, IdCancelButton)]);
+
+    private const uint WmCommand = 0x0111;
+    private const uint TdmClickButton = 0x0466;
+    private const int IdOkButton = 1;
+    private const int IdCancelButton = 2;
+    private const int CommandLinkId = 201;
 
     /// <summary>A child Button of the dialog by its label.</summary>
     public nint Button(string label)
@@ -426,6 +452,9 @@ internal sealed partial class TestDialog : IAsyncDisposable
     /// <summary>The window's state and child windows, for a failure message.</summary>
     public string State()
     {
+        var answers = Native.SendMessageTimeoutW(Hwnd, 0, 0, 0, 0x2, 500, out _) != 0; // WM_NULL, SMTO_ABORTIFHUNG: is its thread pumping
+
+        var dialogThread = Native.GetWindowThreadProcessId(Hwnd, out _);
         var tree = new System.Text.StringBuilder();
         void Dump(nint parent, int depth)
         {
@@ -439,7 +468,7 @@ internal sealed partial class TestDialog : IAsyncDisposable
         }
         Dump(Hwnd, 0);
         var answer = _answer.Task.IsCompletedSuccessfully ? _answer.Task.Result.ToString(System.Globalization.CultureInfo.InvariantCulture) : _answer.Task.IsFaulted ? _answer.Task.Exception!.InnerException!.Message : "none";
-        return $"window 0x{Hwnd:X} isWindow={Native.IsWindow(Hwnd)} visible={Native.IsWindowVisible(Hwnd)} answer={answer} age={_age.ElapsedMilliseconds} ms tree:{tree}";
+        return $"dialog thread {dialogThread} answers WM_NULL={answers}; window 0x{Hwnd:X} isWindow={Native.IsWindow(Hwnd)} visible={Native.IsWindowVisible(Hwnd)} answer={answer} age={_age.ElapsedMilliseconds} ms tree:{tree}";
     }
 
     private readonly System.Diagnostics.Stopwatch _age = System.Diagnostics.Stopwatch.StartNew();
@@ -451,13 +480,76 @@ internal sealed partial class TestDialog : IAsyncDisposable
     {
         if (!_answer.Task.IsCompleted && Native.IsWindow(Hwnd))
         {
-            Native.PostMessageW(Hwnd, 0x0111, 2, 0); // WM_COMMAND IDCANCEL: a message box's Cancel or Esc
-            Native.PostMessageW(Hwnd, 0x0466, 2, 0); // TDM_CLICK_BUTTON IDCANCEL for a task dialog
-            Native.PostMessageW(Hwnd, 0x0010, 0, 0); // WM_CLOSE
+            // A test may have disabled or hidden a button: enable and show the dialog's buttons again, then click them through
+            // the dialog. Never EndDialog from here: called from a thread other than the dialog's, it hung the whole run (seen
+            // in the full Bridge suite, from a pool thread).
+            for (var child = Native.FindWindowExW(Hwnd, 0, "Button", null); child != 0; child = Native.FindWindowExW(Hwnd, child, "Button", null))
+            {
+                Native.EnableWindow(child, true);
+                Native.ShowWindow(child, 8); // SW_SHOWNA
+            }
+            foreach (var (message, id) in _closers)
+                Native.PostMessageW(Hwnd, message, id, 0);
         }
         await Task.WhenAny(_answer.Task, Task.Delay(TimeSpan.FromSeconds(10))).ConfigureAwait(false);
-        Native.EndDialog(Hwnd, 2);
+        Assert.True(_answer.Task.IsCompleted, "the test dialog could not be closed; " + State());
         _thread.Join(TimeSpan.FromSeconds(5));
+    }
+
+    private static unsafe int ShowNested(string caption, string text)
+    {
+        // DLGTEMPLATE: style, extended style, no items, position and size in dialog units, no menu, the default class, the
+        // caption; the controls are made in WM_INITDIALOG, on this thread.
+        var template = new List<byte>();
+        void U32(uint v) => template.AddRange(BitConverter.GetBytes(v));
+        void U16(ushort v) => template.AddRange(BitConverter.GetBytes(v));
+        U32(0x80C80080); // WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME
+        U32(0);
+        U16(0);
+        U16(10);
+        U16(10);
+        U16(220);
+        U16(80);
+        U16(0);
+        U16(0);
+        foreach (var c in caption)
+            U16(c);
+        U16(0);
+        var memory = Marshal.AllocHGlobal(template.Count);
+        var textMemory = Marshal.StringToHGlobalUni(text);
+        try
+        {
+            Marshal.Copy([.. template], 0, memory, template.Count);
+            return (int)Native.DialogBoxIndirectParamW(0, memory, 0, &NestedProc, textMemory);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(memory);
+            Marshal.FreeHGlobal(textMemory);
+        }
+    }
+
+    [UnmanagedCallersOnly]
+    private static nint NestedProc(nint hwnd, uint message, nint wParam, nint lParam)
+    {
+        const uint WsChildVisible = 0x40000000 | 0x10000000;
+        switch (message)
+        {
+            case 0x0110: // WM_INITDIALOG
+                Native.CreateWindowExW(0, "STATIC", Marshal.PtrToStringUni(lParam)!, WsChildVisible, 10, 10, 400, 20, hwnd, 0xFFFF, 0, 0);
+                var container = Native.CreateWindowExW(0, "STATIC", "", WsChildVisible, 10, 40, 120, 40, hwnd, 0, 0, 0);
+                Native.CreateWindowExW(0, "BUTTON", "OK", WsChildVisible, 0, 0, 80, 26, container, IdOkButton, 0, 0); // BS_PUSHBUTTON
+                return 1;
+            case 0x0111: // WM_COMMAND: OK or Cancel ends it, as a dialog's own procedure does
+                if ((wParam & 0xFFFF) is IdOkButton or IdCancelButton)
+                    Native.EndDialog(hwnd, wParam & 0xFFFF);
+                return 1;
+            case 0x0010: // WM_CLOSE
+                Native.EndDialog(hwnd, IdCancelButton);
+                return 1;
+            default:
+                return 0;
+        }
     }
 
     private static unsafe int ShowTaskDialog(string caption, string text, string? extra)
@@ -506,7 +598,7 @@ internal sealed partial class TestDialog : IAsyncDisposable
             var links = stackalloc Native.TaskDialogButton[1];
             links[0] = custom
                 ? new Native.TaskDialogButton { Id = int.Parse(extra!["custom-".Length..], System.Globalization.CultureInfo.InvariantCulture), Text = S("OK") }
-                : new Native.TaskDialogButton { Id = 201, Text = S("Do something else") };
+                : new Native.TaskDialogButton { Id = CommandLinkId, Text = S("Do something else") };
             var config = new Native.TaskDialogConfig
             {
                 Size = (uint)sizeof(Native.TaskDialogConfig),
@@ -610,14 +702,29 @@ internal sealed partial class TestDialog : IAsyncDisposable
         [return: MarshalAs(UnmanagedType.Bool)]
         public static extern bool IsWindow(nint hwnd);
 
-        [DllImport("user32.dll", SetLastError = true)]
-        public static extern nint SetParent(nint child, nint parent);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        public static extern nint CreateWindowExW(uint exStyle, string className, string windowName, uint style, int x, int y, int width, int height, nint parent, nint menu, nint instance, nint param);
 
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        public static extern unsafe nint DialogBoxIndirectParamW(nint instance, nint template, nint owner, delegate* unmanaged<nint, uint, nint, nint, nint> dialogProc, nint initParam);
+
+        // Only on the dialog's own thread (its procedure): from another thread it hung the whole run.
         [DllImport("user32.dll")]
-        public static extern nint GetParent(nint hwnd);
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool EndDialog(nint hwnd, nint result);
 
         [DllImport("user32.dll")]
         public static extern nint GetForegroundWindow();
+
+        [DllImport("user32.dll")]
+        public static extern uint GetWindowThreadProcessId(nint hwnd, out uint pid);
+
+        [DllImport("imm32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool ImmDisableIME(uint thread);
+
+        [DllImport("user32.dll")]
+        public static extern nint SendMessageTimeoutW(nint hwnd, uint message, nint wParam, nint lParam, uint flags, uint timeout, out nint result);
 
         [DllImport("user32.dll")]
         [return: MarshalAs(UnmanagedType.Bool)]
@@ -627,9 +734,6 @@ internal sealed partial class TestDialog : IAsyncDisposable
         [return: MarshalAs(UnmanagedType.Bool)]
         public static extern bool PostMessageW(nint hwnd, uint message, nint wParam, nint lParam);
 
-        [DllImport("user32.dll")]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        public static extern bool EndDialog(nint hwnd, nint result);
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         public static extern nint CreateActCtxW(ref ActCtx context);
