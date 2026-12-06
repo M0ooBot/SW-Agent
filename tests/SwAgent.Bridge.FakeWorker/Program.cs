@@ -97,6 +97,7 @@ internal static class Program
     private static readonly List<(string Capability, RevisionLimit Limit)> _knownLimits = [];
     private static IDisposable? _knownLimitTable;
     private static bool _duplicateBoundary;
+    private static TimeSpan _boundaryWait = TimeSpan.FromSeconds(5);
     private static bool _wrongApproval;
     private static bool _stopAfterActing;
     private static bool _packageDryRun;
@@ -233,6 +234,7 @@ internal static class Program
                     _knownLimitTable = StepRevisionQualification.UseTableForTests(StepRevisionQualification.WithKnownLimitsForTests(_knownLimits));
                     break;
                 case "--fake-duplicate-boundary": _duplicateBoundary = true; break;
+                case "--fake-boundary-wait-ms": _boundaryWait = TimeSpan.FromMilliseconds(int.Parse(args[++i], CultureInfo.InvariantCulture)); break;
                 case "--fake-wrong-approval": _wrongApproval = true; break;
                 case "--fake-stop-after-acting": _stopAfterActing = true; break;
                 case "--fake-package-dry-run": _packageDryRun = true; break;
@@ -1640,14 +1642,22 @@ internal static class Program
         var identity = new WriteBoundaryIdentity(run.JobId, changeId, owner, instance,
             Guid.ParseExact(nonce, "N"), _wrongApproval ? new string('c', 64) : planHash);
         var request = new WriteBoundaryRequest(identity, _workerGeneration!, Guid.NewGuid(), WriteBoundaryStage.Backup, WriteBoundaryStage.Acting);
-        if (!SendBoundary(request, cancel).Committed)
-            return Refused("Bridge refused the act boundary.");
+        // As the worker's JobRunner classifies a boundary wait that ran out: before act nothing was touched; after act, uncertain.
+        try { if (!SendBoundary(request, cancel).Committed) return Refused("Bridge refused the act boundary."); }
+        catch (TimeoutException timeout) { return ResultMessage.Failure(run.JobId, JobError.From(ErrorCode.PreflightFailed, timeout), JobTiming.Zero); }
         if (_duplicateBoundary && SendBoundary(request, cancel).Committed)
             return Refused("Bridge accepted a duplicate act boundary.");
         if (_stopAfterActing)
             return Refused("Worker stopped after the act began.");
-        if (!SendBoundary(request with { Nonce = Guid.NewGuid(), Expected = WriteBoundaryStage.Acting, Next = WriteBoundaryStage.Verifying }, cancel).Committed)
-            return Refused("Bridge refused the verification boundary.");
+        try
+        {
+            if (!SendBoundary(request with { Nonce = Guid.NewGuid(), Expected = WriteBoundaryStage.Acting, Next = WriteBoundaryStage.Verifying }, cancel).Committed)
+                return Refused("Bridge refused the verification boundary.");
+        }
+        catch (TimeoutException timeout)
+        {
+            return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.QueryFailed, $"TimeoutException: {timeout.Message}"), JobTiming.Zero);
+        }
         if (_verifyFailure)
             return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.VerifyFailed, "Measured a bad output."), JobTiming.Zero);
         if (_verifyCrash)
@@ -1710,7 +1720,7 @@ internal static class Program
         try
         {
             Send(request);
-            return waiting.Task.WaitAsync(TimeSpan.FromSeconds(5), cancel).GetAwaiter().GetResult();
+            return waiting.Task.WaitAsync(_boundaryWait, cancel).GetAwaiter().GetResult();
         }
         finally { Volatile.Write(ref _boundaryReply, null); }
     }

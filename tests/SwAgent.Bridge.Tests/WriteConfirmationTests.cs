@@ -136,6 +136,35 @@ public sealed class WriteConfirmationTests
         }, TimeSpan.FromSeconds(5), "the study-only status after resolving the user approval");
     }
 
+    // #57: the worker gave up waiting for a boundary reply that the bridge had already made durable.
+    [Theory]
+    [InlineData(WriteBoundaryStage.Acting)]
+    [InlineData(WriteBoundaryStage.Verifying)]
+    public async Task A_boundary_reply_slower_than_the_worker_wait_leaves_the_record_and_the_result_in_agreement(WriteBoundaryStage slow)
+    {
+        var presenter = new FakePresenter();
+        await using var bridge = await Ready(presenter, ["--fake-boundary-wait-ms", "1000"]);
+        var commit = bridge.Host.Supervisor.CommitWriteBoundary!;
+        bridge.Host.Supervisor.CommitWriteBoundary = transition =>
+        {
+            var refusal = commit(transition);
+            if (transition.Next == slow)
+                Thread.Sleep(3000); // durable already; the reply reaches the worker after its wait
+            return refusal;
+        };
+        await using var owner = await bridge.ConnectAsync("slow-boundary-owner");
+        var id = await Start(owner);
+        await presenter.Shown.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        presenter.Response.SetResult(true);
+        var final = await Poll(owner, id, terminal: true);
+        var durable = bridge.Host.Changes.Find(id)!;
+        var stages = string.Join(" ", durable.Stages.Select(step => step.Stage));
+        Assert.True(final["ok"]!.GetValue<bool>(), $"record stages: {stages}; result: {final.ToJsonString()}");
+        Assert.Equal(1, durable.Stages.Count(step => step.Stage == ChangeStage.Acting));
+        Assert.Equal(1, durable.Stages.Count(step => step.Stage == ChangeStage.Verifying));
+        Assert.Equal(ChangeStage.Done, durable.Stage);
+    }
+
     [Fact]
     public async Task One_approval_carries_exact_code_paths_and_one_durable_ack_per_stage()
     {
