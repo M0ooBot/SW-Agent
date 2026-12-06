@@ -107,13 +107,14 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
         // SPEC/11 §6.4: the assemblies that reference a part edited in place; they may turn dirty and are rebuilt once.
         var loadedPart = _plan.Route == AgentWritePlan.LiveEdit
             ? _plan.Evidence[AgentWritePreflight.LoadedPartEvidence]?.Deserialize<LoadedPartEdit>(Wire) : null;
-        var parentIdentities = new HashSet<Guid>();
+        // SPEC/11 §6.4 item 3: what each referencing assembly must keep through the edit and its rebuild.
+        var parents = new Dictionary<Guid, (AgentDocumentState State, LoadedPartEdit.ParentSnapshot Snapshot)>();
         foreach (var parent in loadedPart?.Parents ?? [])
         {
             using var resolvedParent = AgentDocuments.Resolve(_app, parent.DocumentRef);
             if (resolvedParent.State != parent)
                 throw SafetyRules.Attach(new IOException($"The referencing assembly '{parent.Title}' changed after preflight."), SafetyRules.PlumbingScopeDrift);
-            parentIdentities.Add(ui.Identify(resolvedParent.Model).Identity);
+            parents.Add(ui.Identify(resolvedParent.Model).Identity, (parent, LoadedPartEdit.CaptureParent(resolvedParent.Model, cancel)));
         }
         // SPEC/11 §6.6 item 2: an owned artifact's notice count before this act, so only the act's own notices are attributed to it.
         if (_plan.Route is AgentWritePlan.LiveEdit or AgentWritePlan.LiveAssemblyEdit && _plan.Document?["documentRef"]?.GetValue<string>() is { } marked)
@@ -525,14 +526,24 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
             var current = ui.Inventory(_app).Where(document => document.Identity != targetIdentity).ToArray();
             if (!inventory.Where(document => document.Identity != targetIdentity).Concat(openedInputs).ToHashSet().SetEquals(current) ||
                 current.Any(document =>
-                    !(parentIdentities.Contains(document.Identity)
-                        ? LoadedPartEdit.ParentPreserved(Before(document).State, after.Models[document.Identity].State)
+                    !(parents.TryGetValue(document.Identity, out var parent)
+                        ? ParentPreserved(parent.State, parent.Snapshot)
                         : Before(document).State.SameAs(after.Models[document.Identity].State)) ||
                     (Before(document).Visible && !(presentedInputs && openedInputs.Contains(document))) !=
                         after.Models[document.Identity].Visible ||
                     Before(document).Selection != after.Models[document.Identity].Selection &&
                     !SelectionMatches(document)))
                 throw new IOException("A pre-existing SolidWorks document changed during the negotiated write.");
+
+            bool ParentPreserved(AgentDocumentState parent, LoadedPartEdit.ParentSnapshot before)
+            {
+                using var resolved = AgentDocuments.Resolve(_app, parent.DocumentRef);
+                var differences = before.Differences(LoadedPartEdit.CaptureParent(resolved.Model, CancellationToken.None));
+                if (differences.Length != 0)
+                    report(new("referencingChanged", parent.Path.Length != 0 ? parent.Path : "doc:" + parent.Title,
+                        "The referencing assembly changed " + string.Join(", ", differences) + "."));
+                return differences.Length == 0;
+            }
 
             ClosedStepAct.SessionModel Before(UiDocument document) =>
                 session.Models.GetValueOrDefault(document.Identity) ?? inputSession!.Models[document.Identity];

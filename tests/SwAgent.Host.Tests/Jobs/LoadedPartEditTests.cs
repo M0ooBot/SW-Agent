@@ -1,5 +1,4 @@
 using SwAgent.Host.Jobs;
-using SwAgent.Host.Verification;
 using Xunit;
 
 namespace SwAgent.Host.Tests.Jobs;
@@ -7,7 +6,8 @@ namespace SwAgent.Host.Tests.Jobs;
 /// <summary>
 /// SPEC/11 §6.4: the health check of a part edited in place fails only on a change (a sketch left open, a moved rollback bar, a new
 /// rebuild error), never on a state the user left on purpose (#25); and a referencing assembly may turn dirty and change its stamp
-/// but must keep its feature tree and properties.
+/// but must keep its structure: its tree in order with suppression, driving dimensions, components' referenced configuration, fixed
+/// and suppression state, configuration and properties.
 /// </summary>
 public sealed class LoadedPartEditTests
 {
@@ -35,23 +35,37 @@ public sealed class LoadedPartEditTests
         Assert.Contains(changes, change => change.Contains("'Distance2'", StringComparison.Ordinal) && !change.Contains("'Mate1'", StringComparison.Ordinal));
     }
 
-    private static ReadModelState State(int stamp, bool dirty, string[] features, string? configuration = "Default") =>
-        new(stamp, dirty, configuration, new ReadModelContent(features, [new("D1@Distance1", stamp * 0.001)], []));
+    private static LoadedPartEdit.ParentSnapshot Parent(double mateDistance = 0.01, double referenceValue = 0.04, string configuration = "Default",
+        bool mateSuppressed = false, string pegConfiguration = "Default", bool pegFixed = false, bool swapped = false) => new(configuration,
+        swapped
+            ? [new("Origin", "OriginProfileFeature", 0, false), new("MateGroup", "MateGroup", 0, false), new("Distance1", "MateDistanceDim", 1, mateSuppressed), new("plate-1", "Reference", 0, false), new("peg-1", "Reference", 0, false)]
+            : [new("Origin", "OriginProfileFeature", 0, false), new("plate-1", "Reference", 0, false), new("peg-1", "Reference", 0, false), new("MateGroup", "MateGroup", 0, false), new("Distance1", "MateDistanceDim", 1, mateSuppressed)],
+        [new("D1@Distance1", mateDistance)],
+        [new("peg-1", pegConfiguration, pegFixed, 2), new("plate-1", "Default", true, 2)],
+        [new("", "Note", referenceValue.ToString(System.Globalization.CultureInfo.InvariantCulture), 30, false)]);
 
     [Fact]
-    public void A_referencing_assembly_may_turn_dirty_with_a_new_stamp_and_solved_values()
+    public void A_referencing_assembly_keeps_its_structure_when_only_driven_values_follow_the_part()
     {
-        string[] tree = ["Origin", "plate-1", "peg-1", "Mates", "PLANE1"];
-        Assert.True(LoadedPartEdit.ParentPreserved(State(108, false, tree), State(140, true, tree)));
+        // Driven and reference dimensions are not part of the snapshot, so a rebuild that moves them changes nothing it compares.
+        Assert.Empty(Parent().Differences(Parent()));
     }
 
     [Fact]
-    public void A_referencing_assembly_that_gained_or_lost_a_feature_or_changed_configuration_is_not_preserved()
+    public void A_changed_driving_mate_value_is_not_preserved()
     {
-        string[] tree = ["Origin", "plate-1", "peg-1", "Mates"];
-        Assert.False(LoadedPartEdit.ParentPreserved(State(108, false, tree), State(140, true, [.. tree, "Mate2"])));
-        Assert.False(LoadedPartEdit.ParentPreserved(State(108, false, tree), State(140, true, tree[..3])));
-        Assert.False(LoadedPartEdit.ParentPreserved(State(108, false, tree), State(140, true, tree, "Other")));
-        Assert.False(LoadedPartEdit.ParentPreserved(State(108, false, tree) with { Content = null }, State(140, true, tree)));
+        var differences = Parent(mateDistance: 0.01).Differences(Parent(mateDistance: 0.015));
+        Assert.Contains("a driving dimension", Assert.Single(differences), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Suppression_tree_order_component_configuration_fixed_state_configuration_and_properties_are_compared()
+    {
+        Assert.Contains("suppression", Assert.Single(Parent().Differences(Parent(mateSuppressed: true))), StringComparison.Ordinal);
+        Assert.Contains("order", Assert.Single(Parent().Differences(Parent(swapped: true))), StringComparison.Ordinal);
+        Assert.Contains("referenced configuration", Assert.Single(Parent().Differences(Parent(pegConfiguration: "Long"))), StringComparison.Ordinal);
+        Assert.Contains("fixed", Assert.Single(Parent().Differences(Parent(pegFixed: true))), StringComparison.Ordinal);
+        Assert.Contains("active configuration", Assert.Single(Parent().Differences(Parent(configuration: "Other"))), StringComparison.Ordinal);
+        Assert.Contains("custom properties", Assert.Single(Parent().Differences(Parent(referenceValue: 0.05))), StringComparison.Ordinal);
     }
 }

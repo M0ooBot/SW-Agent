@@ -1,5 +1,6 @@
 using System.Globalization;
 using SolidWorks.Interop.sldworks;
+using SolidWorks.Interop.swconst;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Paths;
 using SwAgent.Host.Verification;
@@ -11,8 +12,8 @@ namespace SwAgent.Host.Jobs;
 /// A live edit of a part that visible open assemblies reference (SPEC/11 §6.4, issue #12 ask 4). The generalization of the
 /// loaded-child dimension write: the part's loaded model is edited in place, never through a second copy; afterwards each
 /// referencing assembly is rebuilt once with <c>EditRebuild3</c> (never <c>ForceRebuild3</c> on an assembly, gotcha 93) and
-/// reported as dirtied. Each referencing assembly may turn dirty and change its update stamp, but must keep its feature tree and
-/// properties; and the part and every referencing assembly must keep their health (no sketch left in edit, no moved rollback bar,
+/// reported as dirtied. Each referencing assembly may turn dirty and change its update stamp, but must keep its structure
+/// (<see cref="ParentSnapshot"/>); and the part and every referencing assembly must keep their health (no sketch left in edit, no moved rollback bar,
 /// no new rebuild error). Users leave rollback bars up on purpose (#25), so only a change fails.
 /// </summary>
 /// <param name="Parents">The referencing assemblies as preflight observed them, in a stable order.</param>
@@ -102,16 +103,131 @@ internal sealed record LoadedPartEdit(AgentDocumentState[] Parents)
         return [.. changes];
     }
 
+    /// <summary>One feature of a referencing assembly's tree, in tree order.</summary>
+    /// <param name="Name">The feature's name.</param>
+    /// <param name="Type">Its type name.</param>
+    /// <param name="Depth">How deep it sits under top-level features (a mate under the mate group is 1).</param>
+    /// <param name="Suppressed">Whether it is suppressed in the active configuration.</param>
+    internal readonly record struct ParentFeature(string Name, string Type, int Depth, bool Suppressed);
+
+    /// <summary>One top-level component of a referencing assembly.</summary>
+    /// <param name="Name">The component's name.</param>
+    /// <param name="Configuration">The configuration of its model it references.</param>
+    /// <param name="Fixed">Whether it is fixed.</param>
+    /// <param name="Suppression">Its suppression state (<c>swComponentSuppressionState_e</c>).</param>
+    internal readonly record struct ParentComponent(string Name, string Configuration, bool Fixed, int Suppression);
+
     /// <summary>
-    /// Whether a referencing assembly kept its structure (SPEC/11 §6.4 item 3): the same configuration, feature tree and properties.
-    /// Its save flag, update stamp and solved values may change with the rebuild.
+    /// What a referencing assembly must keep through the edit and its rebuild (SPEC/11 §6.4 item 3): its configuration, its feature
+    /// tree in order with each feature's suppression, the value of every driving dimension (a driven or reference dimension may follow
+    /// the edited part), each top-level component's referenced configuration, fixed and suppression state, and its properties. Its save
+    /// flag, update stamp and solved values may change.
     /// </summary>
-    /// <param name="before">The assembly before the edit.</param>
-    /// <param name="after">The assembly after the rebuild.</param>
-    /// <returns>Whether it is preserved.</returns>
-    internal static bool ParentPreserved(ReadModelState before, ReadModelState after) =>
-        before.Configuration == after.Configuration && before.Content is { } content && after.Content is { } current &&
-        content.Features.SequenceEqual(current.Features, StringComparer.Ordinal) && content.Properties.SequenceEqual(current.Properties);
+    internal sealed record ParentSnapshot(string? Configuration, ParentFeature[] Tree, ReadModelContent.ReadDimension[] DrivingDimensions,
+        ParentComponent[] Components, ReadModelContent.ReadProperty[] Properties)
+    {
+        /// <summary>The differences from a later snapshot, in words; empty when the assembly kept its structure.</summary>
+        /// <param name="after">The snapshot after the rebuild.</param>
+        /// <returns>The differences.</returns>
+        internal string[] Differences(ParentSnapshot after)
+        {
+            var differences = new List<string>();
+            if (Configuration != after.Configuration)
+                differences.Add("its active configuration");
+            if (!Tree.SequenceEqual(after.Tree))
+                differences.Add("its feature tree, order or suppression");
+            if (!DrivingDimensions.SequenceEqual(after.DrivingDimensions))
+                differences.Add("a driving dimension");
+            if (!Components.SequenceEqual(after.Components))
+                differences.Add("a component's referenced configuration, fixed or suppression state");
+            if (!Properties.SequenceEqual(after.Properties))
+                differences.Add("its custom properties");
+            return [.. differences];
+        }
+    }
+
+    /// <summary>Reads what a referencing assembly must keep (<see cref="ParentSnapshot"/>).</summary>
+    /// <param name="model">The assembly.</param>
+    /// <param name="cancel">Cancels between reads.</param>
+    /// <returns>The snapshot.</returns>
+    internal static ParentSnapshot CaptureParent(ModelDoc2 model, CancellationToken cancel)
+    {
+        var configuration = KitReader.ActiveConfigurationOf(model, DocType.Assembly);
+        var tree = new List<ParentFeature>();
+        var driving = new List<ReadModelContent.ReadDimension>();
+        Walk(model.FirstFeature(), depth: 0, subfeatures: false);
+        var components = new List<ParentComponent>();
+        if (model is AssemblyDoc assembly)
+        {
+            foreach (var item in ComObjects.AsArray(assembly.GetComponents(true)))
+            {
+                try
+                {
+                    cancel.ThrowIfCancellationRequested();
+                    if (item is not Component2 component)
+                        throw new InvalidOperationException("SolidWorks did not return a complete component inventory.");
+                    components.Add(new(component.Name2 ?? "", component.ReferencedConfiguration ?? "", component.IsFixed(), component.GetSuppression2()));
+                }
+                finally { ComObjects.Release(item); }
+            }
+        }
+        return new(configuration, [.. tree], [.. driving.OrderBy(row => row.Name, StringComparer.Ordinal)],
+            [.. components.OrderBy(row => row.Name, StringComparer.Ordinal)], ReadModelContent.ReadProperties(model, configuration, cancel));
+
+        void Walk(object? first, int depth, bool subfeatures)
+        {
+            var current = first;
+            while (current is not null)
+            {
+                object? next;
+                try
+                {
+                    cancel.ThrowIfCancellationRequested();
+                    if (current is not Feature feature || depth >= 64 || tree.Count >= 1_000_000)
+                        throw new InvalidOperationException("SolidWorks did not return a complete feature inventory.");
+                    tree.Add(new(feature.Name ?? "", feature.GetTypeName2() ?? "", depth, feature.IsSuppressed()));
+                    ReadDriving(feature);
+                    Walk(feature.GetFirstSubFeature(), depth + 1, subfeatures: true);
+                    next = subfeatures ? feature.GetNextSubFeature() : feature.GetNextFeature();
+                }
+                finally { ComObjects.Release(current); }
+                current = next;
+            }
+        }
+
+        void ReadDriving(Feature feature)
+        {
+            var current = feature.GetFirstDisplayDimension();
+            while (current is not null)
+            {
+                object? next;
+                object? parameter = null;
+                try
+                {
+                    cancel.ThrowIfCancellationRequested();
+                    if (current is not DisplayDimension display)
+                        throw new InvalidOperationException("SolidWorks did not return a complete dimension inventory.");
+                    parameter = display.GetDimension2(0);
+                    if (parameter is not Dimension dimension)
+                        throw new InvalidOperationException($"A dimension of '{feature.Name}' could not be read.");
+                    if (dimension.DrivenState == (int)swDimensionDrivenState_e.swDimensionDriving)
+                    {
+                        if (dimension.GetSystemValue3((int)swInConfigurationOpts_e.swThisConfiguration, null) is not double[] { Length: 1 } values ||
+                            !double.IsFinite(values[0]))
+                            throw new InvalidOperationException($"The driving dimension '{dimension.FullName}' could not be read.");
+                        driving.Add(new(dimension.FullName ?? "", values[0]));
+                    }
+                    next = feature.GetNextDisplayDimension(display);
+                }
+                finally
+                {
+                    ComObjects.Release(parameter);
+                    ComObjects.Release(current);
+                }
+                current = next;
+            }
+        }
+    }
 
     /// <summary>Rebuilds each referencing assembly once, in plan order, with <c>EditRebuild3</c>.</summary>
     /// <param name="app">SolidWorks.</param>
