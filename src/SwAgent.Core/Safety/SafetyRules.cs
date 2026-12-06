@@ -49,8 +49,9 @@ public enum RuleDiscovery
 /// <param name="Id">The stable kebab-case id, grouped by class.</param>
 /// <param name="Class">The class.</param>
 /// <param name="Summary">One sentence for the tray and the result: the protection and what can go wrong without it. At most 240 characters.</param>
-/// <param name="RelaxedPath">For proof, scope, backup and approval rules, the SPEC/11 §6 path that runs when the rule is waived; null until that
-/// path exists, and always null for plumbing, floor, floor-ask, contract and revision rules.</param>
+/// <param name="RelaxedPath">For proof, scope, backup and approval rules, the SPEC/11 §6 path that runs when the rule is waived (for the read
+/// rules of §4.1, <see cref="SafetyRules.ObservedReadPath"/>); null until that path exists, and always null for plumbing, floor, floor-ask,
+/// contract and revision rules.</param>
 /// <param name="DiscoveredAt">Whether the preflight or only the act finds it.</param>
 /// <param name="Issues">GitHub issues, for traceability.</param>
 public sealed record SafetyRule(string Id, SafetyRuleClass Class, string Summary, string? RelaxedPath, RuleDiscovery DiscoveredAt,
@@ -192,6 +193,14 @@ public static partial class SafetyRules
     /// <summary>A tray confirmation the gate shows (DESIGN §12.4).</summary>
     public const string ApprovalWriteConfirmation = "approval.write-confirmation";
 
+    // Mode-gated routes (SPEC/11 §6.1, §7.1). A mode.* id names a whole route that only a relaxed mode runs, rather than one
+    // check; its class says how each mode treats it, and it always has the relaxed path it gates.
+    /// <summary>An observed read: a read-only snippet that runs without verified observation (SPEC/11 §6.1).</summary>
+    public const string ModeObservedRead = "mode.observed-read";
+
+    /// <summary>The relaxed path of the read rules the observed read covers (SPEC/11 §4.1, §6.1).</summary>
+    public const string ObservedReadPath = "SPEC/11 §6.1 observed read";
+
     private static readonly SafetyRule[] Rows =
     [
         Rule(PlumbingWorkerCapability, SafetyRuleClass.Plumbing,
@@ -242,36 +251,41 @@ public static partial class SafetyRules
             "This route is only allowed on SolidWorks revisions it was verified on. An agent-v1 request does the same job on any revision.", issues: [5]),
 
         Rule(ProofReadEmbeddedOwnership, SafetyRuleClass.Proof,
-            "SW-Agent could not prove who owns an embedded (virtual) component, so it cannot show the read left the assembly unchanged.", issues: [23, 26]),
+            "SW-Agent could not prove who owns an embedded (virtual) component, so it cannot show the read left the assembly unchanged.", ObservedReadPath,
+            issues: [23, 26]),
         Rule(ProofReadOccurrenceEvidence, SafetyRuleClass.Proof,
-            "An assembly occurrence has incomplete reference evidence, so SW-Agent cannot show the read left the assembly unchanged.", issues: [7]),
+            "An assembly occurrence has incomplete reference evidence, so SW-Agent cannot show the read left the assembly unchanged.", ObservedReadPath,
+            issues: [7]),
         Rule(ProofReadLightweightOccurrence, SafetyRuleClass.Proof,
-            "A lightweight occurrence has no loaded model to observe, so SW-Agent cannot show the read left it unchanged.", issues: [7]),
+            "A lightweight occurrence has no loaded model to observe, so SW-Agent cannot show the read left it unchanged.", ObservedReadPath, issues: [7]),
         Rule(ProofReadEmbeddedDependency, SafetyRuleClass.Proof,
-            "An embedded dependency could not be identified on its own, so SW-Agent cannot show the read left it unchanged.", issues: [26]),
+            "An embedded dependency could not be identified on its own, so SW-Agent cannot show the read left it unchanged.", ObservedReadPath, issues: [26]),
         Rule(ProofReadDependencyInventory, SafetyRuleClass.Proof,
-            "SolidWorks could not validate the dependency list, so SW-Agent cannot show the read left every dependency unchanged.", issues: [26]),
+            "SolidWorks could not validate the dependency list, so SW-Agent cannot show the read left every dependency unchanged.", ObservedReadPath,
+            issues: [26]),
         Rule(ProofReadDependencyUnresolved, SafetyRuleClass.Proof,
-            "A dependency could not be resolved to a file, so SW-Agent cannot observe it during the read."),
+            "A dependency could not be resolved to a file, so SW-Agent cannot observe it during the read.", ObservedReadPath),
         Rule(ProofReadDependencyConfiguration, SafetyRuleClass.Proof,
-            "An occurrence's configuration could not be proven, so SW-Agent cannot show the read left it unchanged."),
+            "An occurrence's configuration could not be proven, so SW-Agent cannot show the read left it unchanged.", ObservedReadPath),
         Rule(ProofReadDependencyMalformed, SafetyRuleClass.Proof,
-            "SolidWorks returned a malformed dependency list, so SW-Agent cannot tell which files the read must observe."),
+            "SolidWorks returned a malformed dependency list, so SW-Agent cannot tell which files the read must observe.", ObservedReadPath),
         Rule(ProofReadBaselineChanged, SafetyRuleClass.Proof,
-            "The open documents or their dependencies changed while the read was preparing, so its baseline is not reliable."),
+            "The open documents or their dependencies changed while the read was preparing, so its baseline is not reliable.", ObservedReadPath),
         Rule(ProofReadDiskObservation, SafetyRuleClass.Proof,
-            "Disk observation is unavailable for a file the read depends on (OS version, volume type or reparse point), so a write to it would go unseen."),
+            "Disk observation is unavailable for a file the read depends on (OS version, volume type or reparse point), so a write to it would go unseen.",
+            ObservedReadPath),
         Rule(ProofReadVerifyFindings, SafetyRuleClass.Proof,
             "The read's after-check found a change it could not attribute, so its value is withheld rather than returned with the findings.",
-            discoveredAt: RuleDiscovery.Act),
+            ObservedReadPath, RuleDiscovery.Act),
         Rule(ScopeReadClosedTarget, SafetyRuleClass.Scope,
-            "A verified read cannot observe a closed file across the hidden open it would need, so it cannot show the read changed nothing."),
+            "A verified read cannot observe a closed file across the hidden open it would need, so it cannot show the read changed nothing.", ObservedReadPath),
         Rule(ScopeReadDrawing, SafetyRuleClass.Scope,
-            "A drawing's view configurations are unavailable, so a verified read cannot show the drawing was left unchanged."),
+            "A drawing's view configurations are unavailable, so a verified read cannot show the drawing was left unchanged.", ObservedReadPath),
         Rule(ScopeReadLightweight, SafetyRuleClass.Scope,
-            "A query cannot read a lightweight component in place without resolving it, which would change the user's assembly.", issues: [7]),
+            "A query cannot read a lightweight component in place without resolving it, which would change the user's assembly.", ObservedReadPath,
+            issues: [7]),
         Rule(ScopeReadLoadedInvisibly, SafetyRuleClass.Scope,
-            "A target or dependency is already loaded invisibly by something else, so a hidden open could disturb its owner."),
+            "A target or dependency is already loaded invisibly by something else, so a hidden open could disturb its owner.", ObservedReadPath),
 
         Rule(ScopeRevisionKnownLimit, SafetyRuleClass.Scope,
             "This SolidWorks release has a demonstrated limit for this route, so SW-Agent cannot provide the protection the route relies on."),
@@ -311,6 +325,10 @@ public static partial class SafetyRules
 
         Rule(ApprovalWriteConfirmation, SafetyRuleClass.Approval,
             "The user confirms this change in the SW-Agent tray before it runs, seeing its targets, effect and backup."),
+
+        Rule(ModeObservedRead, SafetyRuleClass.Proof,
+            "The read runs without verified observation: SW-Agent compares the open documents before and after instead, so a change between the snapshots could go unseen.",
+            ObservedReadPath, issues: [7, 23, 26]),
     ];
 
     private static readonly FrozenDictionary<string, SafetyRule> ById =
