@@ -15,6 +15,8 @@
     <PackageVersion Include="ModelContextProtocol.Core" Version="2.4.0" />
     <PackageVersion Include="JsonSchema.Net" Version="9.7.0" />
     <PackageVersion Include="Microsoft.CodeAnalysis.PublicApiAnalyzers" Version="3.3.4" />
+    <!-- Product projects on the SolidWorks interop: no += on interop event interfaces (src/BannedSymbols.txt, #51). -->
+    <PackageVersion Include="Microsoft.CodeAnalysis.BannedApiAnalyzers" Version="3.3.4" />
     <PackageVersion Include="Velopack" Version="1.2.161" />
     <!-- Bridge: knowledge index; the bundled SQLite includes FTS5 (step 7). -->
     <PackageVersion Include="Microsoft.Data.Sqlite" Version="10.0.15" />

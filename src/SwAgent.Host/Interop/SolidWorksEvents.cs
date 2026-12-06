@@ -1,0 +1,433 @@
+using System.Globalization;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
+using SolidWorks.Interop.sldworks;
+
+namespace SwAgent.Host.Interop;
+
+/// <summary>
+/// The worker's SolidWorks event subscriptions: at most one connection-point <c>Advise</c> per event source (the
+/// application or one document) and event interface, however many handlers and subscribers there are.
+/// </summary>
+/// <remarks>
+/// <para>Never touch the interop's <c>_Event</c> interfaces (<c>DPartDocEvents_Event</c>, ...) on a SolidWorks
+/// object (#51, docs/spikes/51-assembly-event-crash.md). The runtime answers a type test or cast to one of them
+/// (<c>model is DPartDocEvents_Event</c>) with <c>IConnectionPointContainer.FindConnectionPoint</c> for that event
+/// interface, and on an assembly document a lookup of the part event interface faults inside SolidWorks
+/// (c0000005 at address 0) and hangs it for 7-10 s, the first time in a session. Documents are classified by their
+/// document interfaces instead (<see cref="DocumentInterface"/>), and each <c>+=</c> on an <c>_Event</c> interface
+/// would be one more <c>Advise</c> with its own sink. Both are banned in product code (src/BannedSymbols.txt and
+/// SolidWorksEventsTests): every subscriber goes through <see cref="Subscribe"/>, which multiplexes all of them
+/// over one <see cref="SolidWorksEventSink"/> per source and interface and calls <c>Unadvise</c> when the last one
+/// leaves.</para>
+/// <para>Callbacks arrive on COM RPC threads (the sink is agile, as the interop's own sink helpers are), possibly
+/// while the STA is inside a SolidWorks call. Handlers must be thread-safe and must not call SolidWorks. A handler
+/// returns the event's answer: 0 for a post-notify; for a pre-notify, the first non-zero answer of all handlers is
+/// what SolidWorks receives. Subscribe and dispose on the STA, as every SolidWorks call. A subscriber that needs its
+/// callback on the STA (AssemblyRebuildSubscription) keeps its own STA-marshaled sink.</para>
+/// <para>A managed event source (a test double that implements the interop's <c>_Event</c> interface but not
+/// <see cref="IConnectionPointContainer"/>) is bound through its .NET events instead; no COM is involved.</para>
+/// </remarks>
+internal static class SolidWorksEvents
+{
+    private static readonly object Gate = new();
+    private static readonly Dictionary<Key, Connection> Connections = [];
+
+    /// <summary>The live connection points (one per source and interface), for tests and diagnostics.</summary>
+    internal static int ConnectionCount { get { lock (Gate) return Connections.Count; } }
+
+    /// <summary>The document event interface of a part, assembly or drawing, or null for anything else. Asks for the
+    /// document interfaces (plain QueryInterface), never for the <c>_Event</c> interfaces (FindConnectionPoint).</summary>
+    internal static Type? DocumentInterface(object model) => model switch
+    {
+        PartDoc => typeof(DPartDocEvents),
+        AssemblyDoc => typeof(DAssemblyDocEvents),
+        DrawingDoc => typeof(DDrawingDocEvents),
+        _ => null,
+    };
+
+    /// <summary>
+    /// Subscribes <paramref name="handlers"/> (event method names of <paramref name="dispinterface"/>, such as
+    /// <c>ModifyNotify</c>, with delegates of the same signature) to <paramref name="source"/>. Every handler is
+    /// checked against the event's signature before anything is subscribed. Dispose the result to unsubscribe.
+    /// </summary>
+    internal static IDisposable Subscribe(object source, Type dispinterface, IReadOnlyList<(string Event, Delegate Handler)> handlers)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        ArgumentNullException.ThrowIfNull(dispinterface);
+        ArgumentNullException.ThrowIfNull(handlers);
+        var bindings = handlers.Select(entry => SolidWorksEventBinding.Create(dispinterface, entry.Event, entry.Handler)).ToArray();
+        if (bindings.Length == 0)
+            throw new ArgumentException("No event handlers to subscribe.", nameof(handlers));
+        if (source is not IConnectionPointContainer container)
+        {
+            if (Marshal.IsComObject(source))
+                throw new InvalidOperationException($"The SolidWorks object exposes no connection points for {dispinterface.Name}.");
+            return ManagedEvents.Subscribe(source, dispinterface, bindings);
+        }
+
+        var key = new Key(source, dispinterface.GUID);
+        lock (Gate)
+        {
+            if (!Connections.TryGetValue(key, out var connection))
+            {
+                connection = Connection.Open(container, dispinterface);
+                Connections.Add(key, connection);
+            }
+            connection.Sink.Add(bindings);
+            return new Subscription(key, bindings);
+        }
+    }
+
+    private static void Unsubscribe(Key key, SolidWorksEventBinding[] bindings)
+    {
+        lock (Gate)
+        {
+            foreach (var binding in bindings)
+                binding.Deactivate();
+            if (!Connections.TryGetValue(key, out var connection) || connection.Sink.Remove(bindings) > 0)
+                return;
+            Connections.Remove(key);
+            connection.Close();
+        }
+    }
+
+    /// <summary>Reference identity of the source (one runtime-callable wrapper per COM object on the STA) and the
+    /// interface.</summary>
+    private readonly struct Key(object source, Guid dispinterface) : IEquatable<Key>
+    {
+        private readonly object _source = source;
+        private readonly Guid _interface = dispinterface;
+
+        public bool Equals(Key other) => ReferenceEquals(_source, other._source) && _interface == other._interface;
+        public override bool Equals(object? obj) => obj is Key other && Equals(other);
+        public override int GetHashCode() => HashCode.Combine(RuntimeHelpers.GetHashCode(_source), _interface);
+    }
+
+    private sealed class Connection(IConnectionPoint point, int cookie, SolidWorksEventSink sink)
+    {
+        internal SolidWorksEventSink Sink { get; } = sink;
+
+        internal static Connection Open(IConnectionPointContainer container, Type dispinterface)
+        {
+            var iid = dispinterface.GUID;
+            container.FindConnectionPoint(ref iid, out var point);
+            if (point is null)
+                throw new InvalidOperationException($"SolidWorks exposes no {dispinterface.Name} connection point.");
+            var sink = new SolidWorksEventSink(iid);
+            try
+            {
+                point.Advise(sink, out var cookie);
+                return new(point, cookie, sink);
+            }
+            catch
+            {
+                sink.Deactivate();
+                Release(point);
+                throw;
+            }
+        }
+
+        internal void Close()
+        {
+            Sink.Deactivate();
+            try { point.Unadvise(cookie); }
+            finally { Release(point); }
+        }
+
+        private static void Release(IConnectionPoint point)
+        {
+            if (Marshal.IsComObject(point))
+                Marshal.ReleaseComObject(point);
+        }
+    }
+
+    private sealed class Subscription(Key key, SolidWorksEventBinding[] bindings) : IDisposable
+    {
+        private int _disposed;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) == 0)
+                Unsubscribe(key, bindings);
+        }
+    }
+
+    /// <summary>A managed source: its <c>_Event</c> interface's .NET events, one per handler.</summary>
+    private static class ManagedEvents
+    {
+        internal static IDisposable Subscribe(object source, Type dispinterface, SolidWorksEventBinding[] bindings)
+        {
+            var events = dispinterface.Assembly.GetType(dispinterface.FullName + "_Event");
+            if (events is null || !events.IsInstanceOfType(source))
+                throw new InvalidOperationException($"The event source raises no {dispinterface.Name} events.");
+            var added = new List<(EventInfo Event, Delegate Handler)>();
+            try
+            {
+                foreach (var binding in bindings)
+                {
+                    var info = events.GetEvent(binding.Event)
+                        ?? throw new InvalidOperationException($"{events.Name} has no event {binding.Event}.");
+                    var handler = Delegate.CreateDelegate(info.EventHandlerType!, binding.Handler, "Invoke");
+                    info.AddEventHandler(source, handler);
+                    added.Add((info, handler));
+                }
+            }
+            catch
+            {
+                Remove(source, added);
+                throw;
+            }
+            return new Detach(() => Remove(source, added));
+        }
+
+        private static void Remove(object source, List<(EventInfo Event, Delegate Handler)> added)
+        {
+            for (var index = added.Count - 1; index >= 0; index--)
+                added[index].Event.RemoveEventHandler(source, added[index].Handler);
+            added.Clear();
+        }
+
+        private sealed class Detach(Action detach) : IDisposable
+        {
+            private Action? _detach = detach;
+
+            public void Dispose() => Interlocked.Exchange(ref _detach, null)?.Invoke();
+        }
+    }
+}
+
+/// <summary>One handler of one event, checked against the event's signature in the interop's dispinterface.</summary>
+internal sealed class SolidWorksEventBinding
+{
+    private readonly Type[] _parameters;
+    private volatile bool _active = true;
+
+    private SolidWorksEventBinding(string name, int dispId, Delegate handler, Type[] parameters)
+    {
+        Event = name;
+        DispId = dispId;
+        Handler = handler;
+        _parameters = parameters;
+    }
+
+    internal string Event { get; }
+    internal int DispId { get; }
+    internal Delegate Handler { get; }
+    internal bool Active => _active;
+
+    internal static SolidWorksEventBinding Create(Type dispinterface, string name, Delegate handler)
+    {
+        ArgumentNullException.ThrowIfNull(handler);
+        var method = dispinterface.GetMethod(name)
+            ?? throw new ArgumentException($"{dispinterface.Name} has no event {name}.", nameof(name));
+        var dispId = method.GetCustomAttribute<DispIdAttribute>()?.Value
+            ?? throw new ArgumentException($"{dispinterface.Name}.{name} has no DISPID.", nameof(name));
+        var expected = method.GetParameters();
+        var invoke = handler.GetType().GetMethod("Invoke")!;
+        var actual = invoke.GetParameters();
+        if (invoke.ReturnType != method.ReturnType || actual.Length != expected.Length ||
+            expected.Where((parameter, index) => parameter.ParameterType.IsByRef || actual[index].ParameterType.IsByRef ||
+                !actual[index].ParameterType.IsAssignableFrom(parameter.ParameterType)).Any())
+        {
+            throw new ArgumentException($"The handler for {dispinterface.Name}.{name} must take " +
+                $"({string.Join(", ", expected.Select(parameter => parameter.ParameterType.Name))}) and return {method.ReturnType.Name}.", nameof(handler));
+        }
+        return new(name, dispId, handler, [.. actual.Select(parameter => parameter.ParameterType)]);
+    }
+
+    internal void Deactivate() => _active = false;
+
+    /// <summary>Calls the handler with SolidWorks' arguments, converted to its parameter types where they differ
+    /// (a VT_I2 for an int, say), and returns its answer.</summary>
+    internal int Invoke(object?[] arguments)
+    {
+        if (arguments.Length != _parameters.Length)
+            throw new TargetParameterCountException($"{Event} arrived with {arguments.Length} arguments, not {_parameters.Length}.");
+        var converted = new object?[arguments.Length];
+        for (var index = 0; index < arguments.Length; index++)
+            converted[index] = Convert(arguments[index], _parameters[index]);
+        try
+        {
+            return Handler.DynamicInvoke(converted) is { } answer ? System.Convert.ToInt32(answer, CultureInfo.InvariantCulture) : 0;
+        }
+        catch (TargetInvocationException error) when (error.InnerException is not null)
+        {
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error.InnerException).Throw();
+            throw;
+        }
+    }
+
+    private static object? Convert(object? value, Type type)
+    {
+        if (value is null || type.IsInstanceOfType(value))
+            return value;
+        if (value is DBNull or Missing)
+            return null;
+        return value is IConvertible && (type.IsPrimitive || type == typeof(string) || type == typeof(decimal))
+            ? System.Convert.ChangeType(value, type, CultureInfo.InvariantCulture)
+            : throw new InvalidCastException($"A SolidWorks event argument of type {value.GetType().Name} cannot be passed as {type.Name}.");
+    }
+}
+
+/// <summary>IDispatch as a plain vtable, so one managed sink answers any SolidWorks event dispinterface by DISPID.</summary>
+[ComImport]
+[Guid("00020400-0000-0000-C000-000000000046")]
+[InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IEventDispatch
+{
+    /// <summary>IDispatch::GetTypeInfoCount: the sink offers no type information.</summary>
+    [PreserveSig]
+    int GetTypeInfoCount(out uint count);
+
+    /// <summary>IDispatch::GetTypeInfo.</summary>
+    [PreserveSig]
+    int GetTypeInfo(uint index, uint locale, out nint typeInfo);
+
+    /// <summary>IDispatch::GetIDsOfNames: SolidWorks raises events by DISPID only.</summary>
+    [PreserveSig]
+    int GetIDsOfNames(ref Guid riid, nint names, uint count, uint locale, nint dispIds);
+
+    /// <summary>IDispatch::Invoke: one SolidWorks event.</summary>
+    [PreserveSig]
+    int Invoke(int dispId, ref Guid riid, uint locale, ushort flags, nint parameters, nint result, nint exception, nint argumentError);
+}
+
+/// <summary>
+/// The one connection-point sink of an event source and interface (<see cref="SolidWorksEvents"/>): answers
+/// QueryInterface for the event interface and IDispatch, and fans each event out to the handlers subscribed to its
+/// DISPID. Agile: COM calls it on RPC threads, never marshaled to the STA.
+/// </summary>
+[ComVisible(true)]
+[ClassInterface(ClassInterfaceType.None)]
+public sealed class SolidWorksEventSink : IEventDispatch, ICustomQueryInterface
+{
+    private const int SOk = 0;
+    private const int ENotImpl = unchecked((int)0x80004001);
+    private const int DispEParamNotFound = unchecked((int)0x80020004);
+    private static readonly Guid DispatchIid = typeof(IEventDispatch).GUID;
+    private static readonly int VariantSize = Marshal.SizeOf<VariantLayout>();
+    private readonly Guid _interface;
+    private readonly object _gate = new();
+    private Dictionary<int, SolidWorksEventBinding[]> _handlers = [];
+    private volatile bool _active = true;
+
+    internal SolidWorksEventSink(Guid eventInterface) => _interface = eventInterface;
+
+    /// <summary>The DISPIDs with at least one handler.</summary>
+    internal int[] DispIds { get { lock (_gate) return [.. _handlers.Keys.Order()]; } }
+
+    internal void Add(SolidWorksEventBinding[] bindings)
+    {
+        lock (_gate)
+        {
+            var next = new Dictionary<int, SolidWorksEventBinding[]>(_handlers);
+            foreach (var binding in bindings)
+                next[binding.DispId] = next.TryGetValue(binding.DispId, out var list) ? [.. list, binding] : [binding];
+            Volatile.Write(ref _handlers, next);
+        }
+    }
+
+    /// <summary>Removes the bindings and returns how many handlers remain.</summary>
+    internal int Remove(SolidWorksEventBinding[] bindings)
+    {
+        lock (_gate)
+        {
+            var next = new Dictionary<int, SolidWorksEventBinding[]>(_handlers);
+            foreach (var binding in bindings)
+            {
+                if (!next.TryGetValue(binding.DispId, out var list))
+                    continue;
+                SolidWorksEventBinding[] rest = [.. list.Where(item => !ReferenceEquals(item, binding))];
+                if (rest.Length == 0) next.Remove(binding.DispId);
+                else next[binding.DispId] = rest;
+            }
+            Volatile.Write(ref _handlers, next);
+            return next.Values.Sum(list => list.Length);
+        }
+    }
+
+    internal void Deactivate() => _active = false;
+
+    CustomQueryInterfaceResult ICustomQueryInterface.GetInterface(ref Guid iid, out nint ppv)
+    {
+        ppv = 0;
+        if (iid != _interface && iid != DispatchIid)
+            return CustomQueryInterfaceResult.NotHandled;
+        ppv = Marshal.GetComInterfaceForObject(this, typeof(IEventDispatch), CustomQueryInterfaceMode.Ignore);
+        return CustomQueryInterfaceResult.Handled;
+    }
+
+    /// <inheritdoc/>
+    public int GetTypeInfoCount(out uint count)
+    {
+        count = 0;
+        return SOk;
+    }
+
+    /// <inheritdoc/>
+    public int GetTypeInfo(uint index, uint locale, out nint typeInfo)
+    {
+        typeInfo = 0;
+        return ENotImpl;
+    }
+
+    /// <inheritdoc/>
+    public int GetIDsOfNames(ref Guid riid, nint names, uint count, uint locale, nint dispIds) => ENotImpl;
+
+    /// <inheritdoc/>
+    public int Invoke(int dispId, ref Guid riid, uint locale, ushort flags, nint parameters, nint result, nint exception, nint argumentError)
+    {
+        if (!_active || !Volatile.Read(ref _handlers).TryGetValue(dispId, out var bindings))
+            return SOk; // an event no one subscribed to
+        var dispatch = Marshal.PtrToStructure<DISPPARAMS>(parameters);
+        // rgvarg holds named arguments first (positions in rgdispidNamedArgs), then the positional ones last to first.
+        var arguments = new object?[dispatch.cArgs];
+        var positional = dispatch.cArgs - dispatch.cNamedArgs;
+        for (var index = 0; index < dispatch.cArgs; index++)
+        {
+            var position = index < dispatch.cNamedArgs
+                ? Marshal.ReadInt32(dispatch.rgdispidNamedArgs, index * sizeof(int))
+                : positional - 1 - (index - dispatch.cNamedArgs);
+            if (position < 0 || position >= arguments.Length)
+                return DispEParamNotFound;
+            arguments[position] = Marshal.GetObjectForNativeVariant(dispatch.rgvarg + index * VariantSize);
+        }
+        var answer = 0;
+        Exception? failure = null;
+        foreach (var binding in bindings)
+        {
+            if (!binding.Active)
+                continue;
+#pragma warning disable CA1031 // A handler's failure is returned to SolidWorks as an HRESULT, never thrown through COM.
+            try
+            {
+                var value = binding.Invoke(arguments);
+                if (answer == 0)
+                    answer = value;
+            }
+            catch (Exception error)
+            {
+                failure ??= error;
+            }
+#pragma warning restore CA1031
+        }
+        if (result != 0)
+            Marshal.GetNativeVariantForObject(answer, result);
+        return failure?.HResult ?? SOk;
+    }
+
+    /// <summary>The size of a VARIANT on this platform (24 bytes on x64).</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    private struct VariantLayout
+    {
+        public ushort Type;
+        public ushort Reserved1;
+        public ushort Reserved2;
+        public ushort Reserved3;
+        public nint Value;
+        public nint Record;
+    }
+}

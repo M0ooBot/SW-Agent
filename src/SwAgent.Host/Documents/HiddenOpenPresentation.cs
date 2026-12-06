@@ -1,4 +1,5 @@
 using SwAgent.Host.Connection;
+using SwAgent.Host.Interop;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SwAgent.Core.Ipc;
@@ -130,14 +131,11 @@ internal sealed class HiddenOpenPresentation : IHiddenOpenPresentation
 
     private sealed class ActivationObservation : IDisposable
     {
-        private readonly DSldWorksEvents_Event _events;
+        private readonly IDisposable _events;
         private long _activation;
 
-        internal ActivationObservation(ISldWorks app)
-        {
-            _events = (DSldWorksEvents_Event)app;
-            _events.ActiveDocChangeNotify += OnActive;
-        }
+        internal ActivationObservation(ISldWorks app) =>
+            _events = SolidWorksEvents.Subscribe(app, typeof(DSldWorksEvents), [("ActiveDocChangeNotify", (Func<int>)OnActive)]);
 
         internal long Read() => Interlocked.Read(ref _activation);
 
@@ -147,6 +145,6 @@ internal sealed class HiddenOpenPresentation : IHiddenOpenPresentation
             return 0;
         }
 
-        public void Dispose() => _events.ActiveDocChangeNotify -= OnActive;
+        public void Dispose() => _events.Dispose();
     }
 }
