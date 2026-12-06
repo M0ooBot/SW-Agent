@@ -164,7 +164,7 @@ internal static class SolidWorksEvents
                 {
                     var info = events.GetEvent(binding.Event)
                         ?? throw new InvalidOperationException($"{events.Name} has no event {binding.Event}.");
-                    var handler = Delegate.CreateDelegate(info.EventHandlerType!, binding.Handler.Target, binding.Handler.Method);
+                    var handler = Delegate.CreateDelegate(info.EventHandlerType!, binding.Handler, "Invoke");
                     info.AddEventHandler(source, handler);
                     added.Add((info, handler));
                 }
@@ -220,7 +220,7 @@ internal sealed class SolidWorksEventBinding
         var dispId = method.GetCustomAttribute<DispIdAttribute>()?.Value
             ?? throw new ArgumentException($"{dispinterface.Name}.{name} has no DISPID.", nameof(name));
         var expected = method.GetParameters();
-        var invoke = handler.Method;
+        var invoke = handler.GetType().GetMethod("Invoke")!;
         var actual = invoke.GetParameters();
         if (invoke.ReturnType != method.ReturnType || actual.Length != expected.Length ||
             expected.Where((parameter, index) => parameter.ParameterType.IsByRef || actual[index].ParameterType.IsByRef ||

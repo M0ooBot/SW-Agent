@@ -122,6 +122,20 @@ public sealed class SolidWorksEventsTests
     }
 
     [Fact]
+    public void Any_delegate_type_of_the_event_s_signature_is_accepted()
+    {
+        var (part, point) = Source<IComPart>(typeof(DPartDocEvents));
+        var calls = 0;
+        DPartDocEvents_ModifyNotifyEventHandler interop = () => ++calls;
+        System.Linq.Expressions.Expression<Func<int>> built = () => 5;
+        using var subscription = SolidWorksEvents.Subscribe(part, typeof(DPartDocEvents),
+            [("ModifyNotify", interop), ("ModifyNotify", built.Compile())]);
+
+        Assert.Equal(1, point.Raise(DispId<DPartDocEvents>("ModifyNotify")).Result);
+        Assert.Equal(1, calls);
+    }
+
+    [Fact]
     public void A_failed_advise_leaves_no_connection_behind()
     {
         var (part, point) = Source<IComPart>(typeof(DPartDocEvents));
