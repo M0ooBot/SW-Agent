@@ -22,7 +22,9 @@ SOLIDWORKS = {
     "2026": r"C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS\SLDWORKS.exe",
     "2024": r"C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS (2)\SLDWORKS.exe",
 }
-CASES = ["auto_unrestricted_basic", "auto_unrestricted_floor", "auto_approval_skip", "auto_unrestricted_interrupted", "guarded_unrestricted"]
+CASES = ["auto_unrestricted_basic", "auto_unrestricted_component_veto", "auto_unrestricted_saveas_veto", "auto_unrestricted_floor",
+         "auto_unrestricted_assembly_copy", "auto_approval_skip", "auto_unrestricted_kit", "auto_unrestricted_interrupted",
+         "guarded_unrestricted"]
 # SC_MONITORPOWER -1 turns a display that already timed out back on: SolidWorks does not finish starting while it is off.
 MONITOR_ON = ("Add-Type -Namespace W7 -Name S -MemberDefinition '[DllImport(\"user32.dll\")] public static extern System.IntPtr SendMessageTimeout("
               "System.IntPtr h, uint m, System.IntPtr w, System.IntPtr l, uint f, uint t, out System.IntPtr r);'; $r = [IntPtr]::Zero; "
@@ -450,6 +452,114 @@ ctx.SetResult(turns);
 '''
 
 
+# The legacy routes' fixed bodies (SwAgent.Core.Ipc.LivePartDimensionEdit and UntitledPartFirstSave).
+LIVE_EDIT_CODE = ('Kit.Docs.EditOpenPart(ctx.Params.GetFiles("targets")[0], part => { using (Kit.Batch(part)) { Kit.Features.SetDrivingDimension(part, '
+                  'ctx.Params.GetString("dimension"), ctx.Params.GetNumber("metres")); } });')
+LIVE_SAVE_CODE = 'Kit.Docs.SaveOpenPart(ctx.Params.GetFiles("targets")[0]);'
+FIRST_SAVE_CODE = 'Kit.Docs.FirstSaveOpenPart(ctx.Params.GetString("untitledTitle"), ctx.Params.GetFile("destination"));'
+
+BUILD_FIXTURES = r'''
+int errors = 0, warnings = 0;
+var folder = ctx.Params.GetString("folder");
+var partTemplate = ctx.Sw.GetUserPreferenceStringValue(8);
+var assemblyTemplate = ctx.Sw.GetUserPreferenceStringValue(9);
+var made = new List<string>();
+foreach (var (name, depth) in new[] { ("veto-a", 0.012), ("veto-b", 0.020), ("veto-c", 0.041) })
+{
+    var part = (ModelDoc2)ctx.Sw.NewDocument(partTemplate, 0, 0, 0) ?? throw new InvalidOperationException("No part template.");
+    part.Extension.SelectByID2("Front Plane", "PLANE", 0, 0, 0, false, 0, null, 0);
+    part.SketchManager.InsertSketch(true);
+    part.SketchManager.CreateCornerRectangle(0, 0, 0, 0.04, 0.02, 0);
+    part.SketchManager.InsertSketch(true);
+    _ = part.FeatureManager.FeatureExtrusion3(true, false, false, 0, 0, depth, 0, false, false, false, false, 0, 0, false, false, false, false,
+        true, true, true, 0, 0, false) ?? throw new InvalidOperationException("The extrusion failed.");
+    var path = System.IO.Path.Combine(folder, name + ".SLDPRT");
+    if (!part.Extension.SaveAs3(path, 0, 1, null, null, ref errors, ref warnings)) throw new InvalidOperationException($"{name} was not saved ({errors}).");
+    made.Add(path);
+    if (name != "veto-c") ctx.Sw.CloseDoc(part.GetTitle());
+}
+var assembly = (ModelDoc2)ctx.Sw.NewDocument(assemblyTemplate, 0, 0, 0) ?? throw new InvalidOperationException("No assembly template.");
+_ = ((AssemblyDoc)assembly).AddComponent5(made[2], 0, "", false, "", 0, 0, 0) ?? throw new InvalidOperationException("AddComponent5 added nothing.");
+var assemblyPath = System.IO.Path.Combine(folder, "veto-asm.SLDASM");
+if (!assembly.Extension.SaveAs3(assemblyPath, 0, 1, null, null, ref errors, ref warnings)) throw new InvalidOperationException($"The assembly was not saved ({errors}).");
+ctx.Sw.CloseAllDocuments(true);
+ctx.SetResult(made.Append(assemblyPath).ToArray());
+'''
+
+ASSEMBLY_SAVE = r'''
+int errors = 0, warnings = 0;
+var assembly = ctx.Document!;
+// Silent | SaveReferenced: the assembly saves its dirty components too, which is where the component veto applies.
+var saved = assembly.Save3(5, ref errors, ref warnings);
+var component = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("component"));
+ctx.SetResult(new { saved, errors, componentDirty = component?.GetSaveFlag(), assemblyDirty = assembly.GetSaveFlag() });
+'''
+
+SAVE_AS = r'''
+int errors = 0, warnings = 0;
+var bystander = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("bystander"));
+var renamed = ctx.Params.GetString("renamed");
+var asNew = bystander.Extension.SaveAs3(renamed, 0, 1, null, null, ref errors, ref warnings);
+var renameErrors = errors;
+errors = 0;
+var clean = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("clean"));
+var over = clean.Extension.SaveAs3(ctx.Params.GetString("existing"), 0, 3, null, null, ref errors, ref warnings);
+ctx.SetResult(new { asNew, renameErrors, renamedExists = System.IO.File.Exists(renamed), path = bystander.GetPathName(),
+    stillDirty = bystander.GetSaveFlag(), over, overErrors = errors });
+'''
+
+RUN_SAVE = r'''
+int errors = 0;
+var bystander = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("path"));
+ctx.Sw.ActivateDoc3(bystander.GetTitle(), true, 0, ref errors);
+var ran = ctx.Sw.RunCommand(2, "");
+ctx.SetResult(new { ran, stillDirty = bystander.GetSaveFlag() });
+'''
+
+DIRTY_ASSEMBLY = r'''
+var assembly = ctx.Document!;
+assembly.SetSaveFlag();
+ctx.SetResult(assembly.GetSaveFlag());
+'''
+
+CLOSE_BY_PATH = r'''
+var doc = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("path"));
+var title = doc.GetTitle();
+ctx.Sw.CloseDoc(title);
+ctx.SetResult(title);
+'''
+
+READ_ASSEMBLY_COPY = r'''
+int errors = 0, warnings = 0;
+var copy = ctx.Sw.OpenDoc6(ctx.Params.GetString("copy"), 2, 1, "", ref errors, ref warnings) ?? throw new InvalidOperationException($"The copy did not open ({errors}).");
+var rows = new List<object>();
+foreach (Component2 component in (object[])((AssemblyDoc)copy).GetComponents(true))
+{
+    var model = (ModelDoc2)component.GetModelDoc2();
+    var dimension = (Dimension?)model?.Parameter("D1@Boss-Extrude1");
+    rows.Add(new { path = component.GetPathName(), value = dimension?.SystemValue });
+}
+var title = copy.GetTitle();
+ctx.Sw.CloseDoc(title);
+ctx.SetResult(new { title, rows });
+'''
+
+KIT_GRANTS = r'''
+var part = ctx.Document!;
+var dimension = (Dimension)part.Parameter("D1@Boss-Extrude1");
+dimension.SystemValue = dimension.SystemValue + 0.001;
+part.EditRebuild3();
+var target = ctx.Params.GetFiles("targets")[0];
+Kit.Docs.SaveOpenPart(target);
+var export = System.IO.Path.Combine(ctx.Params.GetFolder("output"), "kit-export.STEP");
+Kit.Docs.Export(target, export);
+string? refused = null;
+try { Kit.Docs.SaveOpenPart(SwPath.FromString(ctx.Params.GetString("undeclared"))); }
+catch (System.IO.IOException error) { refused = error.Message; }
+ctx.SetResult(new { dirty = part.GetSaveFlag(), exported = System.IO.File.Exists(export), refused, value = dimension.SystemValue });
+'''
+
+
 def agent(r, label, code, **arguments):
     result = r.call("sw_run_snippet", code=code, purpose=f"SPEC/11 S2 acceptance: {label}.", writeContract="agent-v1",
                     recoveryPolicy="agent-managed", **arguments)
@@ -461,11 +571,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("year", choices=sorted(SOLIDWORKS))
     parser.add_argument("--fixtures", required=True, help="Windows folder with veto-a/b/c.SLDPRT and veto-asm.SLDASM saved by 2024")
+    parser.add_argument("--build-fixtures", action="store_true", help="Build the fixtures into --fixtures (in a session of their own) and stop")
     parser.add_argument("--instance", default="s11s2")
     parser.add_argument("--cases", nargs="*", default=CASES)
     parser.add_argument("--keep-solidworks", action="store_true")
     args = parser.parse_args()
     r = Run(args)
+    if args.build_fixtures:
+        build_fixtures(r)
+        return
     try:
         r.keep_awake()
         ps(f"Copy-Item -Path '{args.fixtures}\\veto-*.SLD*' -Destination '{r.folder}'")
@@ -474,7 +588,9 @@ def main():
         # must not hold this runner's open evidence file): each gets a folder of its own.
         ps(f"New-Item -ItemType Directory -Force '{r.folder}\\closed','{r.folder}\\first-save' | Out-Null; "
            f"Copy-Item -Path '{files['veto-a.SLDPRT']}' -Destination '{r.folder}\\closed\\closed-edit.SLDPRT'; "
-           f"Copy-Item -Path '{files['veto-a.SLDPRT']}' -Destination '{r.folder}\\live-save.SLDPRT'")
+           f"Copy-Item -Path '{files['veto-a.SLDPRT']}' -Destination '{r.folder}\\live-save.SLDPRT'; "
+           f"Copy-Item -Path '{files['veto-b.SLDPRT']}' -Destination '{r.folder}\\overwrite-me.SLDPRT'; "
+           f"New-Item -ItemType Directory -Force '{r.folder}\\kit-out' | Out-Null")
         r.record("fixtures", folder=r.folder, files=files)
         r.start_solidworks()
         status = r.start_bridge("auto")
@@ -506,6 +622,21 @@ def main():
         r.close()
 
 
+def build_fixtures(r):
+    """Three parts (an extrusion each, its depth the D1@Boss-Extrude1 the cases change) and an assembly of veto-c, built and saved
+    through an unrestricted snippet in a disposable session of their own, so the acceptance runs start fresh."""
+    try:
+        r.keep_awake()
+        ps(f"New-Item -ItemType Directory -Force '{r.args.fixtures}' | Out-Null")
+        r.start_solidworks()
+        r.start_bridge("auto")
+        built = r.snippet("build the fixtures", BUILD_FIXTURES, params=dict(folder=r.args.fixtures), output=r.args.fixtures)
+        require(built.get("ok"), "The fixtures were not built", built)
+        r.record("fixtures.built", files=built["result"], changeId=built.get("changeId"))
+    finally:
+        r.close()
+
+
 def run_basic(r, files):
     mark, answered = r.bridge_log_dialogs(), len(r.answered)
     result = r.snippet("#12: sketch dimension of a part the assembly loads hidden", SKETCH_DIMENSION, targets=[files["veto-c.SLDPRT"]])
@@ -520,6 +651,7 @@ def run_basic(r, files):
         watchdogDialogText=logged, health=health.get("value"), followUp=follow.get("result"), alive=r.alive(),
         applicationErrors=r.application_errors(), changeId=result.get("changeId"), policy=result.get("policy"))
     r.record("case", name="auto_unrestricted_basic", **case)
+    files["basicValue"] = (case["result"] or {}).get("after")
     require(case["ok"] and (case["result"] or {}).get("visible") is False and any("veto-c" in title for title in dirtied),
             "The hidden part was not edited and reported", case)
     require(not case["healthChanges"] and not dialogs and not logged and case["followUp"] == 2 and case["alive"],
@@ -529,7 +661,7 @@ def run_basic(r, files):
 
 def run_floor(r, files):
     path = files["veto-b.SLDPRT"]
-    opened = r.snippet("open the bystander", OPEN, params=dict(path=path))
+    opened = r.snippet("open the bystander", OPEN, params=dict(path=path))  # already open after the save-as case: OpenDoc6 returns it
     require(opened.get("ok"), "The bystander did not open", opened)
     dimension = r.snippet("find the bystander's dimension", FIRST_DIMENSION, params=dict(path=path))["result"]
     dirty = r.snippet("dirty the bystander", DIRTY, targets=[path], params=dict(dimension=dimension))
@@ -563,9 +695,30 @@ def run_approval_skip(r, files):
     r.snippet("open the live-save part", OPEN, params=dict(path=live_path))
     full = r.snippet("find the part's dimension", FIRST_DIMENSION, params=dict(path=live_path))["result"]
     dimension = full.rsplit("@", 1)[0]
-    dirty = r.snippet("dirty the live-save part", DIRTY, targets=[live_path], params=dict(dimension=dimension))
-    require(dirty.get("ok") and dirty["result"]["dirty"], "The live-save part is not dirty", dirty)
-    live = agent(r, "live save in Auto", 'Kit.Docs.SaveOpenPart(ctx.Params.GetFiles("targets")[0]);', effects="modifies-models", targets=[live_path])
+    files["dimension"] = dimension
+
+    def live_save(label):
+        dirty = r.snippet(f"dirty the live-save part ({label})", DIRTY, targets=[live_path], params=dict(dimension=dimension))
+        require(dirty.get("ok") and dirty["result"]["dirty"], "The live-save part is not dirty", dirty)
+        return agent(r, f"live save in Auto ({label})", 'Kit.Docs.SaveOpenPart(ctx.Params.GetFiles("targets")[0]);', effects="modifies-models",
+                     targets=[live_path])
+
+    # The agent-v1 live save (a checked copy for manual recovery, no undo route).
+    live = live_save("agent-v1")
+    # The legacy live edit and live save have backup undo routes. The edit leaves the part dirty, so undoing it would discard
+    # unsaved changes: a floor-ask that Auto still asks, and the headless test bridge has no tray, so it is refused with that rule.
+    legacy_params = dict(dimension=dimension, metres=0.0205)
+    legacy_edit = r.call("sw_run_snippet", code=LIVE_EDIT_CODE, purpose="SPEC/11 S2 acceptance: legacy live edit in Auto.",
+                         effects="edits-open-document", targets=[live_path], params=legacy_params)
+    r.record("approvalSkip.legacyEdit", result=legacy_edit)
+    floor_ask = r.call("sw_undo_change", changeId=legacy_edit.get("changeId")) if legacy_edit.get("ok") and legacy_edit.get("undo") else {}
+    r.record("approvalSkip.floorAskUndo", result=floor_ask)
+    # The legacy live save is the tray-confirmed route Auto skips; its undo, with nothing unsaved to lose, is skipped too.
+    legacy_save = r.call("sw_run_snippet", code=LIVE_SAVE_CODE, purpose="SPEC/11 S2 acceptance: legacy live save in Auto.",
+                         effects="modifies-models", targets=[live_path], params=legacy_params)
+    r.record("approvalSkip.legacySave", result=legacy_save)
+    live_undo = r.call("sw_undo_change", changeId=legacy_save.get("changeId")) if legacy_save.get("ok") and legacy_save.get("undo") else {}
+    r.record("approvalSkip.liveUndo", result=live_undo)
     closed = rf"{r.folder}\closed\closed-edit.SLDPRT"
     before = r.sha(closed)
     edit = agent(r, "closed native edit in Auto", f'var d = (Dimension)ctx.Document!.Parameter("{dimension}"); d.SystemValue = d.SystemValue + 0.003; '
@@ -578,20 +731,137 @@ def run_approval_skip(r, files):
     first = agent(r, "first save in Auto",
                   'Kit.Docs.FirstSaveOpenPart(ctx.Document!.GetTitle(), Path.Combine(ctx.Params.GetFolder("output"), ctx.Params.GetString("fileName")));',
                   effects="writes-new-files", targets=[f"doc:{title}"], outputFolder=rf"{r.folder}\first-save", params=dict(fileName="first-save.SLDPRT"))
-    # Closed native edits need service STEP provenance on 2026 SP1.1 (phaseE-service-step.md): unavailable there in any mode.
-    unavailable = not edit.get("ok") and "Approval cannot make this route available" in (edit.get("error") or {}).get("message", "")
-    writes = dict(liveSave=live, firstSave=first) if unavailable else dict(closedEdit=edit, liveSave=live, firstSave=first)
+    # Closing an owned untitled part whose unsaved state is the agent's own creation is not a floor-ask: Auto skips the cleanup's
+    # confirmation and the route keeps a verified checked copy. Recorded as evidence of that boundary.
+    dirty_created = agent(r, "untitled part with unsaved changes", "ctx.Document!.SetSaveFlag(); ctx.SetResult(ctx.Document.GetTitle());",
+                          effects="edits-open-document", newDocument="part")
+    artifact = next((item.get("artifactRef") for item in dirty_created.get("artifacts") or []), None)
+    floor_cleanup = r.call("sw_cleanup_change", changeId=dirty_created.get("changeId"), artifactRefs=[artifact]) if artifact else {}
+    r.record("approvalSkip.floorAskCleanup", result=floor_cleanup)
+    # The legacy first save of a user's untitled part is the tray-confirmed route with an undo.
+    untitled = r.snippet("a user's untitled part", "var part = (ModelDoc2)ctx.Sw.NewDocument(ctx.Sw.GetUserPreferenceStringValue(8), 0, 0, 0); ctx.SetResult(part.GetTitle());")
+    legacy_first = r.call("sw_run_snippet", code=FIRST_SAVE_CODE, purpose="SPEC/11 S2 acceptance: legacy first save in Auto.",
+                          effects="writes-new-files", targets=[f"doc:{untitled.get('result')}"], outputFolder=rf"{r.folder}\first-save",
+                          params=dict(fileName="legacy-first-save.SLDPRT"))
+    r.record("approvalSkip.legacyFirstSave", result=legacy_first)
+    first_undo = r.call("sw_undo_change", changeId=legacy_first.get("changeId")) if legacy_first.get("ok") and legacy_first.get("undo") else {}
+    r.record("approvalSkip.firstSaveUndo", result=first_undo)
+    # Closed native edits need service STEP provenance on 2026 SP1.1 (phaseE-service-step.md): unavailable there in any mode, as
+    # a legacy route can be on a revision it was not verified on.
+    def route_unavailable(result):
+        error = result.get("error") or {}
+        return not result.get("ok") and ("Approval cannot make this route available" in error.get("message", "") or error.get("ruleClass") == "revision")
+
+    unavailable = route_unavailable(edit)
+    candidates = dict(liveSave=live, firstSave=first, legacyLiveSave=legacy_save, legacyFirstSave=legacy_first, closedEdit=edit)
+    writes = {name: result for name, result in candidates.items() if not route_unavailable(result)}
+    unavailable_routes = {name: (result.get("error") or {}).get("message") for name, result in candidates.items() if route_unavailable(result)}
+    undos = {name: result for name, result in {"legacyLiveSave": live_undo, "legacyFirstSave": first_undo, "closedEdit": undo}.items()
+             if name in writes}
     r.results["auto_approval_skip"] = case = dict(
-        closedEditUnavailable=(edit.get("error") or {}).get("message") if unavailable else None,
-        ok={**{name: result.get("ok") for name, result in writes.items()}, **({} if unavailable else {"undo": undo.get("ok")})},
+        unavailableRoutes=unavailable_routes,
+        ok={name: result.get("ok") for name, result in writes.items()},
         consents={name: (result.get("policy") or {}).get("consent") for name, result in writes.items()},
-        undoConsent=(undo.get("policy") or {}).get("consent"), undoOutcome=undo.get("outcome"), closedChanged=edited != before,
-        closedRestored=r.sha(closed) == before, backups={name: result.get("backupDir") for name, result in writes.items()},
-        checkpoints={name: result.get("checkpointId") for name, result in writes.items()},
-        changeIds={**{name: result.get("changeId") for name, result in writes.items()}, "undo": undo.get("changeId")})
+        undoAvailable={name: result.get("undo") for name, result in writes.items()},
+        undos={name: dict(ok=result.get("ok"), outcome=result.get("outcome"), consent=(result.get("policy") or {}).get("consent"),
+                          changeId=result.get("changeId"), error=(result.get("error") or {}).get("message")) for name, result in undos.items()},
+        floorAskUndo=dict(code=(floor_ask.get("error") or {}).get("code"), ruleId=(floor_ask.get("error") or {}).get("ruleId"),
+                          message=(floor_ask.get("error") or {}).get("message"), changeId=floor_ask.get("changeId")),
+        ownedCleanup=dict(ok=floor_cleanup.get("ok"), consent=(floor_cleanup.get("policy") or {}).get("consent"),
+                          checkedCopy=(floor_cleanup.get("checkpoint") or {}).get("copyPath"), changeId=floor_cleanup.get("changeId")),
+        closedChanged=edited != before, closedRestored=r.sha(closed) == before,
+        backups={name: result.get("backupDir") for name, result in writes.items()},
+        changeIds={name: result.get("changeId") for name, result in writes.items()})
     r.record("case", name="auto_approval_skip", **case)
-    require(all(case["ok"].values()) and set(case["consents"].values()) == {"mode-skipped"} and case["closedRestored"]
-            and (unavailable or (case["undoConsent"] == "mode-skipped" and case["closedChanged"])), "The approval skip or its undo did not verify", case)
+    require(all(case["ok"].values()) and set(case["consents"].values()) == {"mode-skipped"} and case["closedRestored"],
+            "The approval skip did not verify", case)
+    require(all(item["ok"] and item["consent"] == "mode-skipped" for name, item in case["undos"].items() if writes[name].get("undo")),
+            "An undo after an approval skip did not restore without a confirmation", case)
+    require(route_unavailable(legacy_edit) or
+            (legacy_edit.get("ok") and legacy_edit.get("undo") and case["floorAskUndo"]["ruleId"] == "floor-ask.discard-unsaved"),
+            "A restore that would discard unsaved changes was not held as a floor-ask in Auto", case)
+    require(unavailable or case["closedChanged"], "The closed edit did not change the part", case)
+
+
+def run_component_veto(r, files):
+    component = files["veto-c.SLDPRT"]
+    disk_before = r.sha(component)
+    result = r.snippet("assembly save with a dirty hidden component that is not a target", ASSEMBLY_SAVE,
+                       targets=[files["veto-asm.SLDASM"]], params=dict(component=component))
+    vetoed = [row for row in result.get("vetoedSaves", []) if (row.get("path") or "").lower() == component.lower()]
+    r.results["auto_unrestricted_component_veto"] = case = dict(
+        ok=result.get("ok"), job=result.get("result"), vetoed=vetoed, diskUnchanged=disk_before == r.sha(component),
+        breaches=result.get("floorBreached"), changeId=result.get("changeId"))
+    r.record("case", name="auto_unrestricted_component_veto", **case)
+    require(case["ok"] and vetoed and (case["job"] or {}).get("componentDirty") and case["diskUnchanged"] and not case["breaches"],
+            "The component's save was not vetoed during the assembly save", case)
+
+
+def run_saveas_veto(r, files):
+    bystander = files["veto-b.SLDPRT"]
+    opened = r.snippet("open the save-as bystander", OPEN, params=dict(path=bystander))
+    require(opened.get("ok"), "The bystander did not open", opened)
+    dimension = r.snippet("find the bystander's dimension", FIRST_DIMENSION, params=dict(path=bystander))["result"]
+    dirty = r.snippet("dirty the save-as bystander", DIRTY, targets=[bystander], params=dict(dimension=dimension))
+    require(dirty.get("ok") and dirty["result"]["dirty"], "The bystander is not dirty", dirty)
+    existing = rf"{r.folder}\overwrite-me.SLDPRT"
+    renamed = rf"{r.folder}\renamed-bystander.SLDPRT"
+    existing_before, bystander_before = r.sha(existing), r.sha(bystander)
+    result = r.snippet("save-as of a dirty bystander and a save-as copy over an undeclared file", SAVE_AS,
+                       params=dict(bystander=bystander, renamed=renamed, clean=files["veto-a.SLDPRT"], existing=existing))
+    command = r.snippet("RunCommand(swCommands_Save) on the dirty bystander", RUN_SAVE, params=dict(path=bystander))
+    kinds = sorted((row["call"], row["ruleId"]) for row in result.get("vetoedSaves", []))
+    r.results["auto_unrestricted_saveas_veto"] = case = dict(
+        ok=result.get("ok"), job=result.get("result"), vetoed=kinds, existingUnchanged=existing_before == r.sha(existing),
+        commandOk=command.get("ok"), command=command.get("result"), commandVetoed=[row["call"] for row in command.get("vetoedSaves", [])],
+        bystanderUnchanged=bystander_before == r.sha(bystander), changeIds=[result.get("changeId"), command.get("changeId")])
+    r.record("case", name="auto_unrestricted_saveas_veto", **case)
+    job = case["job"] or {}
+    require(case["ok"] and not job.get("renamedExists") and job.get("stillDirty") and (job.get("path") or "").lower() == bystander.lower()
+            and ("save-as", "floor.save-writes-bystanders") in kinds, "The dirty bystander's save-as was not vetoed", case)
+    require(("save-as", "floor.overwrite-undeclared") in kinds and case["existingUnchanged"], "The save-as over an undeclared file was not vetoed", case)
+    require(case["commandOk"] and "save" in case["commandVetoed"] and (case["command"] or {}).get("stillDirty") and case["bystanderUnchanged"],
+            "RunCommand(swCommands_Save) was not vetoed", case)
+
+
+def run_assembly_copy(r, files):
+    assembly, component = files["veto-asm.SLDASM"], files["veto-c.SLDPRT"]
+    dirty = r.snippet("dirty the assembly", DIRTY_ASSEMBLY, targets=[assembly])
+    require(dirty.get("ok") and dirty["result"] is True, "The assembly is not dirty", dirty)
+    component_before = r.sha(component)
+    result = r.snippet("close the dirty assembly with its dirty hidden component", CLOSE_BY_PATH, params=dict(path=assembly))
+    breaches = {(row.get("path") or "").lower(): row for row in result.get("floorBreached", [])}
+    assembly_row = breaches.get(assembly.lower()) or {}
+    references = (assembly_row.get("earlierState") or {}).get("references") or []
+    copy = (assembly_row.get("earlierState") or {}).get("liveCopy")
+    read = r.snippet("open the assembly's live copy", READ_ASSEMBLY_COPY, params=dict(copy=copy)) if copy else {}
+    rows = (read.get("result") or {}).get("rows") or []
+    copied = next((row for row in rows if "\\live\\" in (row.get("path") or "").lower() and "veto-c" in row["path"].lower()), None)
+    r.results["auto_unrestricted_assembly_copy"] = case = dict(
+        ok=result.get("ok"), breached=sorted(breaches), liveCopy=copy, references=references, componentRows=rows,
+        componentValue=(copied or {}).get("value"), dirtyValue=files.get("basicValue"), componentDiskUnchanged=component_before == r.sha(component),
+        openCopies=result.get("openCopies"), changeId=result.get("changeId"), readChangeId=read.get("changeId"))
+    r.record("case", name="auto_unrestricted_assembly_copy", **case)
+    require(case["ok"] and assembly.lower() in breaches and component.lower() in breaches, "The closes were not reported as breaches", case)
+    require(copy and any(item.get("repointed") and item["original"].lower() == component.lower() for item in references),
+            "The assembly copy was not repointed to its component's copy", case)
+    require(copied is not None and case["dirtyValue"] is not None and abs(copied["value"] - case["dirtyValue"]) < 1e-9 and case["componentDiskUnchanged"],
+            "The assembly copy does not open with the component's unsaved geometry", case)
+
+
+def run_kit(r, files):
+    live_path = rf"{r.folder}\live-save.SLDPRT"
+    output = rf"{r.folder}\kit-out"
+    before = r.sha(live_path)
+    result = r.snippet("Kit saves and exports inside an unrestricted snippet", KIT_GRANTS, targets=[live_path], output=output,
+                       params=dict(undeclared=files["veto-b.SLDPRT"]))
+    kinds = [finding.get("kind") for finding in result.get("findings", [])]
+    r.results["auto_unrestricted_kit"] = case = dict(ok=result.get("ok"), job=result.get("result"), findings=kinds,
+                                                    written=before != r.sha(live_path), changeId=result.get("changeId"))
+    r.record("case", name="auto_unrestricted_kit", **case)
+    job = case["job"] or {}
+    require(case["ok"] and job.get("dirty") is False and job.get("exported") and job.get("refused") and case["written"]
+            and "kitSave" in kinds and "kitExport" in kinds, "The Kit grants did not save, export and refuse as scoped", case)
 
 
 def run_interrupted(r, files):
@@ -651,6 +921,10 @@ def run_guarded(r, files):
 
 CASE_RUNNERS = {
     "auto_unrestricted_basic": run_basic,
+    "auto_unrestricted_component_veto": run_component_veto,
+    "auto_unrestricted_saveas_veto": run_saveas_veto,
+    "auto_unrestricted_assembly_copy": run_assembly_copy,
+    "auto_unrestricted_kit": run_kit,
     "auto_unrestricted_floor": run_floor,
     "auto_approval_skip": run_approval_skip,
     "auto_unrestricted_interrupted": run_interrupted,
