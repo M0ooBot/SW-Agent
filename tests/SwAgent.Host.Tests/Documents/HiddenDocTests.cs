@@ -53,6 +53,29 @@ public sealed class HiddenDocTests
         Assert.DoesNotContain("quit " + component, _events);
     }
 
+    [Fact]
+    public void An_observed_read_retains_whatever_dependencies_are_already_loaded()
+    {
+        // SPEC/11 §6.1 item 3: a closed target whose dependencies are already loaded, hidden or visible, opens beside them and
+        // leaves them as their owners left them; the plain read refuses the hidden one, as it always has.
+        const string hiddenPart = @"C:\Work\component.SLDPRT";
+        const string visiblePart = @"C:\Work\shown.SLDPRT";
+        _host.AddDocument(new FakeDoc(hiddenPart) { Visible = false, Dirty = true });
+        _host.AddDocument(new FakeDoc(visiblePart) { Visible = true });
+        _host.Deps[Assembly] = [hiddenPart, visiblePart, @"C:\Work\closed.SLDPRT"];
+        var hidden = HiddenDoc();
+        var busy = Assert.Throws<SwHiddenOpen.HiddenOpenBusyException>(() => hidden.With(Assembly, _ => 1, CancellationToken.None));
+        Assert.True(busy.LoadedInvisibly);
+
+        Assert.Equal(1, hidden.With(Assembly, _ => 1, CancellationToken.None, retainLoadedDependencies: true));
+        Assert.DoesNotContain(_host.Documents, document => document.Path == Assembly);
+        Assert.Contains(_host.Documents, document => document.Path == hiddenPart && !document.Visible && document.Dirty);
+        Assert.Contains(_host.Documents, document => document.Path == visiblePart && document.Visible);
+        Assert.DoesNotContain("quit " + hiddenPart, _events);
+        Assert.Throws<ArgumentException>(() => hidden.With(Assembly, _ => 1, CancellationToken.None,
+            retainedDependencies: new HashSet<string>([hiddenPart]), retainLoadedDependencies: true));
+    }
+
     [Theory]
     [InlineData(32, 32, true)]
     [InlineData(0, 32, false)]
