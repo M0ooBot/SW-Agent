@@ -78,6 +78,18 @@ Write-Host "Copying $source -> $destination"
 robocopy $source $destination /MIR /XD bin obj .vs /NFL /NDL /NJH /NJS /NP | Out-Host
 if ($LASTEXITCODE -ge 8) { throw "robocopy failed with exit code $LASTEXITCODE" }
 
+# The product files a spike compiles in unchanged (Spike51.EventSink: the worker's event sink). The mirror holds spikes/ alone, so
+# they are copied into its _product folder, which the spike's project prefers when it is there; /MIR above purged the last copy.
+$productFiles = @('SwAgent.Host\Interop\SolidWorksEvents.cs')
+$productSource = Join-Path (Split-Path -Parent $source) 'src'
+foreach ($relative in $productFiles) {
+    $from = Join-Path $productSource $relative
+    if (-not (Test-Path -LiteralPath $from -PathType Leaf)) { throw "The product file $from that a spike compiles is missing." }
+    $to = Join-Path (Join-Path $destination '_product') $relative
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $to) | Out-Null
+    Copy-Item -LiteralPath $from -Destination $to -Force
+}
+
 Write-Host "Building $destination\SwAgent.Spikes.slnx (Release)"
 dotnet build (Join-Path $destination 'SwAgent.Spikes.slnx') -c Release -nologo | Out-Host
 if ($LASTEXITCODE -ne 0) { throw "dotnet build failed with exit code $LASTEXITCODE" }
