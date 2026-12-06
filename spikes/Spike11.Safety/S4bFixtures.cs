@@ -13,7 +13,8 @@ namespace SwAgent.Spikes.Spike11;
 /// folder for the first-save set.</item>
 /// </list>
 /// While it holds, the spike stands in for the user: a file <c>hand-edit-&lt;n&gt;.json</c> naming an open document's title in the
-/// run folder makes it edit that document by hand (a custom property, which sets the save flag), and it answers with
+/// run folder makes it edit that document by hand (a custom property, which sets the save flag, or with {"title", "kind": "geometry"}
+/// a driving dimension and a rebuild), and it answers with
 /// <c>hand-edit-&lt;n&gt;.done</c>. The release file ends the hold; the spike then closes its own documents.
 /// </summary>
 public static class S4bFixtures
@@ -97,22 +98,58 @@ public static class S4bFixtures
     }
 
     // The user's hand edit of an open document: a custom property, which sets its save flag and raises a change notice.
+    // A geometry edit from outside SW-Agent: the first driving dimension of the first feature that has one grows by a tenth, and the
+    // part rebuilds. The kind of edit a user makes in the dimension box, from another COM client.
+    private static (bool Edited, string Detail) ChangeFirstDimension(ModelDoc2 model)
+    {
+        for (var feature = (Feature?)model.FirstFeature(); feature is not null; feature = (Feature?)feature.GetNextFeature())
+        {
+            for (var display = (DisplayDimension?)feature.GetFirstDisplayDimension(); display is not null;
+                display = (DisplayDimension?)feature.GetNextDisplayDimension(display))
+            {
+                if (display.GetDimension2(0) is not Dimension dimension || dimension.DrivenState != (int)swDimensionDrivenState_e.swDimensionDriving)
+                    continue;
+                var value = dimension.SystemValue;
+                var status = dimension.SetSystemValue3(value * 1.1, (int)swSetValueInConfiguration_e.swSetValue_InThisConfiguration, null);
+                var rebuilt = model.EditRebuild3();
+                return (status == (int)swSetValueReturnStatus_e.swSetValue_Successful && rebuilt,
+                    $"{dimension.FullName} {value} to {dimension.SystemValue}, rebuilt {rebuilt}");
+            }
+        }
+        return (false, "no driving dimension");
+    }
+
     private static async Task HandEdit(Probe p, string request)
     {
         string done = Path.ChangeExtension(request, ".done");
         if (File.Exists(done))
             return;
-        string title = File.ReadAllText(request).Trim().Trim('"');
+        // A request is a title (a custom property edit) or {"title": ..., "kind": "geometry"} (a dimension change and rebuild).
+        using var json = System.Text.Json.JsonDocument.Parse(File.ReadAllText(request));
+        var (title, geometry) = json.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object
+            ? (json.RootElement.GetProperty("title").GetString()!, json.RootElement.TryGetProperty("kind", out var kind) && kind.GetString() == "geometry")
+            : (json.RootElement.GetString()!, false);
         var answer = await p.Run("s4b.handEdit", app =>
         {
             // GetOpenDocumentByName does not find an untitled document by its title: match the open documents' titles instead.
             var model = ((object[]?)app.GetDocuments() ?? []).OfType<ModelDoc2>()
                 .FirstOrDefault(open => string.Equals(open.GetTitle(), title, StringComparison.OrdinalIgnoreCase));
             if (model is null)
-                return new { title, edited = false, dirty = false, error = (string?)"no open document has that title" };
-            var added = model.Extension.get_CustomPropertyManager("").Add3("HandEdit", (int)swCustomInfoType_e.swCustomInfoText, "by hand",
-                (int)swCustomPropertyAddOption_e.swCustomPropertyReplaceValue);
-            return new { title, edited = added == 0 || added == 1, dirty = model.GetSaveFlag(), error = (string?)null };
+                return new { title, kind = geometry ? "geometry" : "property", edited = false, dirty = false, stampBefore = 0, stampAfter = 0,
+                    detail = (string?)"no open document has that title" };
+            var before = model.GetUpdateStamp();
+            bool edited;
+            string detail;
+            if (geometry)
+                (edited, detail) = ChangeFirstDimension(model);
+            else
+            {
+                var added = model.Extension.get_CustomPropertyManager("").Add3("HandEdit", (int)swCustomInfoType_e.swCustomInfoText, "by hand",
+                    (int)swCustomPropertyAddOption_e.swCustomPropertyReplaceValue);
+                (edited, detail) = (added == 0 || added == 1, "custom property HandEdit");
+            }
+            return new { title, kind = geometry ? "geometry" : "property", edited, dirty = model.GetSaveFlag(), stampBefore = before,
+                stampAfter = model.GetUpdateStamp(), detail = (string?)detail };
         });
         File.WriteAllText(done, System.Text.Json.JsonSerializer.Serialize(answer));
         p.Log.Event("s4b.handEdit", answer);

@@ -199,11 +199,13 @@ class Run:
         self.record("snippet", label=label, result=result)
         return result
 
-    def hand_edit(self, title):
-        """The spike edits an open document by hand (a custom property), standing in for the user."""
+    def hand_edit(self, title, kind=None):
+        """The spike edits an open document by hand (a custom property, or a driving dimension with kind "geometry"), standing in
+        for the user from a separate process."""
         folder = wsl(self.ready["runFolder"])
         index = len(list(Path(folder).glob("hand-edit-*.json"))) + 1
-        Path(folder, f"hand-edit-{index}.json").write_text(json.dumps(title), encoding="utf-8")
+        request = title if kind is None else dict(title=title, kind=kind)
+        Path(folder, f"hand-edit-{index}.json").write_text(json.dumps(request), encoding="utf-8")
         done = Path(folder, f"hand-edit-{index}.done")
         deadline = monotonic() + 120
         while not done.exists():
@@ -314,6 +316,16 @@ doc.ClearSelection2(true);
 ctx.SetResult(doc.GetTitle());
 """
 # A gear blank with an involute flank drawn as a fit spline (not an Equation Driven Curve): the checkpoint comparison cannot verify it (#22).
+SKETCH_EDIT = r"""
+var doc = ctx.Document!;
+doc.Extension.SelectByID2("Sketch1", "SKETCH", 0, 0, 0, false, 0, null, 0);
+doc.EditSketch();
+doc.SketchManager.InsertSketch(true);
+ctx.SetResult(doc.GetTitle());
+"""
+
+FIRST_SAVE = 'Kit.Docs.FirstSaveOpenPart(ctx.Document.GetTitle(), Path.Combine(ctx.Params.GetFolder("output"), ctx.Params.GetString("fileName")));'
+
 GEAR = r"""
 var doc = ctx.Document!;
 var radius = ctx.Params.GetNumber("radius");
@@ -411,6 +423,16 @@ def run_loaded(r):
             "Ask did not refuse with the waivers listed", case)
 
     r.set_mode("auto")
+    # auto_hidden_sketch_edit_refused (#12 incident 2): a sketch edit of the hidden part is refused before approval, and the disposable
+    # SolidWorks keeps answering.
+    sketch = r.snippet("Auto: open a sketch of the hidden part", code=SKETCH_EDIT, effects="edits-open-document", targets=[plate])
+    status = r.client.call("sw_status")
+    r.results["auto_hidden_sketch_edit_refused"] = case = dict(refusal(sketch), stillReady=status.get("state") == "ready" and
+                                                               (status.get("solidWorks") or {}).get("pid") == r.pid)
+    r.record("case", name="auto_hidden_sketch_edit_refused", **case)
+    require(case["code"] == "preflight_failed" and case["ruleId"] == "scope.live-target-hidden" and case["overridable"] is False and
+            "EditSketch" in (case["message"] or "") and case["stillReady"], "The hidden sketch edit was not refused safely", case)
+
     before_edit = sha(plate)
     before = health_of(r, holder_title)
     # auto_live_edit_loaded_child (#12 ask 4): a feature of the part the assembly loads, changed in place.
@@ -479,7 +501,9 @@ def describe(r, title):
 
 
 def create(r, label, code, **params):
+    started = monotonic()
     made = r.snippet(label, code=code, effects="edits-open-document", newDocument="part", params=params)
+    r.record("timing", step=label, milliseconds=round((monotonic() - started) * 1000))
     require(made.get("ok"), f"Part creation failed: {label}", made)
     artifact = next(item for item in made.get("artifacts") or [])
     return dict(title=made.get("result"), changeId=made.get("changeId"), artifactRef=artifact.get("artifactRef"))
@@ -515,13 +539,48 @@ def run_session(r):
     require(case["recoveryLevel"] == "unverified-copy" and case["verificationLevel"] == "reduced" and
             "backup.checkpoint-unverifiable-geometry" in case["waivers"] and case["preflightWaivers"], "The set's levels were not decided in preflight", case)
 
+    # auto_first_save_reduced (§6.5): one gear saved on its own; its splines leave an unverified copy and reduced verification.
+    single = create(r, "gear for a single first save", GEAR, radius=0.02)
+    single_ref = describe(r, single["title"]).get("documentRef")
+    first = r.snippet("Auto: single first save of a gear", code=FIRST_SAVE, effects="writes-new-files", targets=[single_ref], outputFolder=out,
+                      params=dict(fileName="gear-single.SLDPRT", overwrite=False), approve=("Save", out), activeConfiguration="Default")
+    r.results["auto_first_save_reduced"] = case = dict(
+        ok=first.get("ok"), route=first.get("route"), waivers=waiver_rules(first), recoveryLevel=policy(first).get("recoveryLevel"),
+        verificationLevel=policy(first).get("verificationLevel"), recoveryGuarantee=first.get("recoveryGuarantee"),
+        skipped=(first.get("verification") or {}).get("skippedComparisons"), bodyCountAndSolid=(first.get("verification") or {}).get("bodyCountAndSolidMatched"),
+        unverifiedCopy=(first.get("unverifiedCopy") or {}).get("copyPath"), onDisk=ps(f"Test-Path -LiteralPath '{out}\\gear-single.SLDPRT'") == "True",
+        changeId=first.get("changeId"), error=first.get("error"))
+    r.record("case", name="auto_first_save_reduced", **case)
+    require(case["ok"] and case["onDisk"] and case["recoveryLevel"] == "unverified-copy" and case["verificationLevel"] == "reduced" and
+            case["recoveryGuarantee"] == "unverified-copy" and "backup.checkpoint-unverifiable-geometry" in case["waivers"] and
+            case["bodyCountAndSolid"] is True and case["unverifiedCopy"], "The single gear did not save at reduced verification", case)
+
+    # auto_cleanup_geometry_hand_edit (C1): a gear with no recorded proof, its dimension changed by hand from another process. The
+    # cleanup must ask, whether SolidWorks raised a notice for the edit or only the update stamp moved.
+    edited = create(r, "unproven gear for a geometry hand edit", GEAR, radius=0.015)
+    r.hand_edit(edited["title"], "geometry")
+    asked = r.client.call("sw_cleanup_change", artifactRefs=[edited["artifactRef"]])
+    asked = r.wait_change(asked, approve=batch_approval([edited]))
+    record = r.change_record(asked.get("changeId")) if asked.get("changeId") else {}
+    plan = ((record.get("approval") or {}).get("plan") or {})
+    r.results["auto_cleanup_geometry_hand_edit"] = case = dict(
+        ok=asked.get("ok"), closed=sum(1 for a in asked.get("artifacts") or [] if a.get("disposition") == "closed"), waivers=waiver_rules(asked),
+        confirmations=[s["stage"] for s in record.get("stages") or []].count("confirming"), consent=policy(asked).get("consent"),
+        discardReasons=[reason for row in plan.get("dispositions") or [] for reason in row.get("discardReasons") or []],
+        changeId=asked.get("changeId"), error=asked.get("error"))
+    r.record("case", name="auto_cleanup_geometry_hand_edit", **case)
+    require(case["ok"] and case["closed"] == 1 and case["confirmations"] == 1 and case["consent"] == "user" and case["discardReasons"],
+            "The hand-edited gear with no proof did not ask before closing", case)
+
     # auto_cleanup_batch (#20): 13 agent-made parts from several changes, some without proof, closed in one call. One part edited
     # by hand asks once (floor-ask); the others close without a question.
     parts = [create(r, f"cleanup part {index}", GEAR if index % 4 == 0 else BOX, radius=0.012, width=0.03 + 0.002 * index) for index in range(13)]
     hand = parts[5]
     r.hand_edit(hand["title"])
+    started = monotonic()
     cleanup = r.client.call("sw_cleanup_change", artifactRefs=[part["artifactRef"] for part in parts])
     cleanup = r.wait_change(cleanup, approve=batch_approval(parts), timeout=1800)
+    r.record("timing", step="cleanup batch of 13", milliseconds=round((monotonic() - started) * 1000))
     r.record("snippet", label="cleanup batch", result=cleanup)
     record = r.change_record(cleanup.get("changeId")) if cleanup.get("changeId") else {}
     r.results["auto_cleanup_batch"] = case = dict(
