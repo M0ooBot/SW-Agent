@@ -1,0 +1,152 @@
+using System.Diagnostics;
+using SolidWorks.Interop.sldworks;
+using SolidWorks.Interop.swconst;
+
+namespace SwAgent.Spikes.Spike11;
+
+/// <summary>
+/// SPEC/11 S4a acceptance fixtures, built and held open in the spike's own SolidWorks for a test-instance bridge to attach to:
+/// <list type="bullet">
+/// <item><c>s4a-export</c> (#43): eight parts in an open assembly (twelve components): two plain, four with equations, one
+/// derived from another part (an external reference), one with two solids, and one of the plain ones dirty; plus a closed part
+/// with equations outside the assembly.</item>
+/// <item><c>s4a-reparse</c> (§6.7): a part and a bystander opened through a directory junction.</item>
+/// </list>
+/// The spike holds the session until the release file in the run folder appears, then closes its own documents.
+/// </summary>
+public static class S4aFixtures
+{
+    public static async Task Export(Probe p, int holdMinutes)
+    {
+        string dir = Path.Combine(p.Folder, "s4a");
+        Directory.CreateDirectory(dir);
+        string Part(string name) => Path.Combine(dir, name + ".SLDPRT");
+        string[] equationParts = [Part("gear-a"), Part("gear-b"), Part("gear-c"), Part("gear-d")];
+        string block = Part("block"), pin = Part("pin"), derived = Part("derived"), twin = Part("twin");
+        string closedEquations = Part("closed-gear");
+        string holder = Path.Combine(dir, "holder.SLDASM");
+
+        await p.Run("s4a.build", app =>
+        {
+            p.BoxPart(app, block, 10, 20, 30);
+            p.CylinderPart(app, pin, 5, 40);
+            double size = 20;
+            foreach (var path in equationParts.Append(closedEquations))
+            {
+                var doc = p.NewPart(app);
+                Probe.Extrude(doc, Probe.Plane(doc, 0), sm => Probe.Circle(sm, 0, 0, size / 2), 10 * Probe.Mm);
+                var equations = doc.GetEquationMgr();
+                Probe.Require(equations.Add2(-1, $"\"thickness\" = {size / 2}", true) >= 0, "add a global variable");
+                Probe.Require(equations.Add2(-1, "\"D1@Boss-Extrude1\" = \"thickness\"", true) >= 0, "add an equation");
+                doc.EditRebuild3();
+                Probe.SaveAs(doc, path);
+                size += 5;
+            }
+            var d = p.NewPart(app);
+            var inserted = ((PartDoc)d).InsertPart3(block, (int)swInsertPartOptions_e.swInsertPartImportSolids, "");
+            Probe.Require(inserted is not null, "insert the base part");
+            d.EditRebuild3();
+            Probe.SaveAs(d, derived);
+            var t = p.NewPart(app);
+            Probe.Extrude(t, Probe.Plane(t, 0), sm =>
+            {
+                Probe.Circle(sm, 0, 0, 5);
+                Probe.Circle(sm, 50, 0, 5);
+            }, 70 * Probe.Mm);
+            t.EditRebuild3();
+            Probe.SaveAs(t, twin);
+            Probe.CloseAllOwn(app, p.Log);
+
+            var a = p.NewAssembly(app);
+            var asm = (AssemblyDoc)a;
+            double x = 0;
+            string[] components = [block, pin, .. equationParts, derived, twin, block, pin, equationParts[0], equationParts[1]];
+            foreach (var path in components)
+            {
+                Probe.Add(asm, path, x, 0, 0);
+                x += 120;
+            }
+            a.EditRebuild3();
+            Probe.SaveAs(a, holder);
+            Probe.CloseAllOwn(app, p.Log);
+        }, minutes: 10);
+
+        var opened = await p.Run("s4a.open", app =>
+        {
+            Probe.Open(app, holder);
+            // One loaded part with unsaved changes: its STEP includes them and the result says so.
+            var loaded = (ModelDoc2)app.GetOpenDocumentByName(pin);
+            var dimension = loaded.Parameter("D1@Boss-Extrude1") as Dimension ?? throw new InvalidOperationException("No D1@Boss-Extrude1 on pin.");
+            dimension.SetSystemValue3(0.045, (int)swSetValueInConfiguration_e.swSetValue_InThisConfiguration, null);
+            loaded.EditRebuild3();
+            return new { active = Probe.ActiveTitle(app), docs = Probe.Docs(app) };
+        });
+        await Hold(p, "s4a", holdMinutes, new
+        {
+            holder, block, pin, derived, twin, equationParts, closedEquations,
+            parts = (string[])[block, pin, .. equationParts, derived, twin],
+            opened,
+        });
+    }
+
+    public static async Task Reparse(Probe p, int holdMinutes)
+    {
+        string root = Path.Combine(p.Folder, "s4a-reparse");
+        string real = Path.Combine(root, "real");
+        string link = Path.Combine(root, "linked");
+        Directory.CreateDirectory(real);
+        await p.Run("s4a.reparse.build", app =>
+        {
+            p.BoxPart(app, Path.Combine(real, "jpart.SLDPRT"), 12, 24, 36);
+            p.CylinderPart(app, Path.Combine(real, "jbystander.SLDPRT"), 8, 30);
+            Probe.CloseAllOwn(app, p.Log);
+        });
+        var start = new ProcessStartInfo("cmd.exe") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true };
+        foreach (var argument in new[] { "/c", "mklink", "/J", link, real })
+            start.ArgumentList.Add(argument);
+        using (var junction = Process.Start(start)!)
+        {
+            junction.WaitForExit();
+            Probe.Require(junction.ExitCode == 0, "create the junction: " + junction.StandardError.ReadToEnd());
+        }
+        string part = Path.Combine(link, "jpart.SLDPRT");
+        string bystander = Path.Combine(link, "jbystander.SLDPRT");
+        var opened = await p.Run("s4a.reparse.open", app =>
+        {
+            Probe.Open(app, bystander);
+            var target = Probe.Open(app, part);
+            Probe.Activate(app, target);
+            return new { active = Probe.ActiveTitle(app), docs = Probe.Docs(app) };
+        });
+        await Hold(p, "s4a-reparse", holdMinutes, new { part, bystander, link, real, opened });
+    }
+
+    private static async Task Hold(Probe p, string name, int holdMinutes, object fixture)
+    {
+        string release = Path.Combine(p.RunFolder, "release");
+        string ready = Path.Combine(p.RunFolder, "ready.json");
+        var instance = OwnedInstances.Require(p.Session.Pid);
+        File.WriteAllText(ready, System.Text.Json.JsonSerializer.Serialize(new
+        {
+            pid = p.Session.Pid,
+            startTicks = instance.StartTimeUtcTicks,
+            revision = p.Session.Revision,
+            fixture,
+            release,
+        }, Probe.Indented));
+        p.Log.Event($"{name}.ready", new { ready, release, holdMinutes });
+        var deadline = DateTime.UtcNow.AddMinutes(holdMinutes);
+        using var process = Process.GetProcessById(p.Session.Pid);
+        while (!File.Exists(release) &amp;&amp; DateTime.UtcNow < deadline)
+        {
+            p.Cancel.ThrowIfCancellationRequested();
+            if (process.HasExited)
+            {
+                p.Log.Event($"{name}.solidWorksExited", new { at = JsonLog.Now(), process.ExitCode });
+                return;
+            }
+            await Task.Delay(2000, p.Cancel);
+        }
+        p.Log.Event($"{name}.released", new { byFile = File.Exists(release), docs = await p.Run($"{name}.after", app => Probe.Docs(app)) });
+    }
+}

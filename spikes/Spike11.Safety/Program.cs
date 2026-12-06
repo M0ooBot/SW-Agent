@@ -8,6 +8,7 @@ using SwAgent.Spikes.Spike11;
 // (C:\SwAgentSpikes\spec11 for these runs).
 //   Spike11.Safety <2024|2026> s0a [--hold-minutes N] [--reuse <dir>]   the #26 fixture, opened and held for a bridge
 //   Spike11.Safety <2024|2026> probes | s0b,s0c,s0d     the save-veto, hidden-export and lightweight probes
+//   Spike11.Safety <2024|2026> s4a-export | s4a-reparse [--hold-minutes N]   the S4a acceptance fixtures, held for a bridge
 if (args.Length < 2 || args.Contains("--help", StringComparer.Ordinal))
 {
     Console.WriteLine("Spike11.Safety <2024|2026> <s0a | probes | s0b,s0c,s0d (any of them, comma-separated)> [--hold-minutes N] [--reuse <earlier s0a fixture folder>]");
@@ -16,7 +17,8 @@ if (args.Length < 2 || args.Contains("--help", StringComparer.Ordinal))
 var version = SwInstalls.Parse(args[0]);
 string command = args[1];
 string[] steps = command == "probes" ? ["s0c", "s0d", "s0b"] : command.Split(',');
-if (steps.Any(s => s is not ("s0a" or "s0a-advise" or "s0a-simple" or "s0b" or "s0c" or "s0d")) || (steps.Any(s => s.StartsWith("s0a", StringComparison.Ordinal)) && steps.Length > 1))
+if (steps.Any(s => s is not ("s0a" or "s0a-advise" or "s0a-simple" or "s0b" or "s0c" or "s0d" or "s4a-export" or "s4a-reparse")) ||
+    (steps.Any(s => s.StartsWith("s0a", StringComparison.Ordinal) || s.StartsWith("s4a", StringComparison.Ordinal)) && steps.Length > 1))
     throw new ArgumentException($"Unknown command {command}.");
 int holdMinutes = 120;
 string? reuse = null;
@@ -77,6 +79,8 @@ try
             case "s0b": await SaveVeto.Run(probe); break;
             case "s0c": await HiddenExport.Run(probe); break;
             case "s0d": await Lightweight.Run(probe); break;
+            case "s4a-export": await S4aFixtures.Export(probe, holdMinutes); break;
+            case "s4a-reparse": await S4aFixtures.Reparse(probe, holdMinutes); break;
         }
     }
     log.Event("run.done");
