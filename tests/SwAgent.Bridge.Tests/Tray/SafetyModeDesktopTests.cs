@@ -47,8 +47,8 @@ public sealed class SafetyModeDesktopTests
 
         WriteApprovalRenderTests.RunSta(() =>
         {
-            // Run alone: PMv2 must be set before the process creates any HWND.
-            Assert.True(Forms.Application.SetHighDpiMode(Forms.HighDpiMode.PerMonitorV2));
+            // Per-monitor v2 for every window this thread creates, as the product's manifest sets for its process.
+            Assert.NotEqual(0, SetThreadDpiAwarenessContext(-4));
             var tray = new TrayIcon(bridge.Host, Instance, () => { }, bridge.Log);
             try
             {
@@ -254,6 +254,9 @@ public sealed class SafetyModeDesktopTests
 
     [DllImport("user32.dll")]
     private static extern uint GetDpiForWindow(nint window);
+
+    [DllImport("user32.dll")]
+    private static extern nint SetThreadDpiAwarenessContext(nint context);
 
     [DllImport("dwmapi.dll")]
     private static extern int DwmGetWindowAttribute(nint window, int attribute, out Rect value, int size);
