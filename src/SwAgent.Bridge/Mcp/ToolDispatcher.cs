@@ -138,7 +138,8 @@ internal sealed class ToolDispatcher(DispatcherServices services)
             answer = answer with { Result = QueueHolder.ForViewer(answer.Result, session.SessionId) };
             // Every refusal an agent sees carries its rule and what the mode policy makes of it (SPEC/11 §2.2).
             // A change read back through sw_change is worded for the mode it was admitted with, not the mode now.
-            answer = answer with { Result = SafetyRefusals.Annotate(answer.Result, answer.FrozenMode ?? services.SafetyModes.Current, answer.JobTool ?? request.Name) };
+            answer = answer with { Result = SafetyRefusals.Annotate(answer.Result, answer.FrozenMode ?? services.SafetyModes.Current, answer.JobTool ?? request.Name,
+                userModeApplies: answer.Service is null) };
             // Each tool caps its answer, naming the file for the whole result by its job or change. Every answer passes this cap as
             // well, so a path that forgets its own can never send a client more (issue #18).
             answer = answer with { Result = services.Cut.Apply(answer.Result, answer.Job?.WholeResultName ?? answer.ChangeId ?? JobId.New().Value, session.Caller) };
@@ -195,7 +196,8 @@ internal sealed class ToolDispatcher(DispatcherServices services)
         var answer = await AnswerAsync(session, request, null, CancellationToken.None, args, extension).ConfigureAwait(false);
         var id = session.ServiceDispatch!.JobId.Value;
         // Service clients keep Guarded behaviour in every mode (SPEC/11 §5.2 item 6).
-        var result = SafetyRefusals.Annotate(QueueHolder.ForViewer(answer.Result, session.SessionId), SafetyMode.Guarded, tool: null);
+        var result = SafetyRefusals.Annotate(QueueHolder.ForViewer(answer.Result, session.SessionId), SafetyMode.Guarded, tool: null,
+            userModeApplies: false);
         return services.Cut.Apply(result, id, session.Caller);
     }
 

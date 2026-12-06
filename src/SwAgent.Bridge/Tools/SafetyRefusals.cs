@@ -77,8 +77,10 @@ internal static class SafetyRefusals
     /// <param name="mode">The mode now in effect; it changes only the wording of a mode-dependent next step.</param>
     /// <param name="tool">The tool whose request was refused: a read rule is overridable only for a read-only <c>sw_run_snippet</c>, the one
     /// request an observed read can run; for another tool, or a service client (null), it names that request in <c>relaxedVia</c>.</param>
+    /// <param name="userModeApplies">Whether the user's tray mode decides this request. False for extensions and service clients, which
+    /// keep Guarded in every mode (SPEC/11 §5.2 item 6): their refusals get no next step that asks the user to switch the mode.</param>
     /// <returns>The result.</returns>
-    internal static ToolResult Annotate(ToolResult result, SafetyMode mode, string? tool = SnippetRequest.Tool)
+    internal static ToolResult Annotate(ToolResult result, SafetyMode mode, string? tool = SnippetRequest.Tool, bool userModeApplies = true)
     {
         ArgumentNullException.ThrowIfNull(result);
         if (result.Ok)
@@ -113,7 +115,7 @@ internal static class SafetyRefusals
                 target["relaxedVia"] = ObservedReadRequest;
             if (declined)
                 target["nextStep"] = DeclinedNextStep;
-            else if (target["nextStep"] is null && (NextStep(rule, mode) ?? GuardedStep(rule, mode, overridable)) is { } next)
+            else if (target["nextStep"] is null && (NextStep(rule, mode) ?? GuardedStep(rule, mode, overridable && userModeApplies)) is { } next)
                 target["nextStep"] = next;
             if (edited["diagnostic"] is JsonObject diagnostic)
             {
@@ -250,4 +252,4 @@ internal static class SafetyRefusals
             WriteCapabilityStatus.AgentPartCreationNextStep,
         _ => AgentV1Generic,
     };
-}
+}

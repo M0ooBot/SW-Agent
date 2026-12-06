@@ -214,6 +214,14 @@ class Runner:
             raise Failed("The bridge did not take the mode")
         self.record("safetyMode.set", mode=mode)
 
+    def bridge_version(self):
+        """The running test bridge's version (it carries the build's commit), from its status.json."""
+        try:
+            status = json.loads(Path(wsl(self.data) + "/status.json").read_text(encoding="utf-8-sig"))
+            return (status.get("bridge") or {}).get("version")
+        except (OSError, ValueError):
+            return None
+
     def monitor(self):
         return counts_of(json.loads(ps(MONITOR.replace("INSTANCE", INSTANCE))))
 
@@ -266,7 +274,7 @@ class Runner:
         outcome = self.outcome(task, mode, out, value, holder_hash)
         final = transcript["final"] or ""
         score = dict(
-            case=name, agent=agent, task=task, mode=mode, exit=exit_code, seconds=seconds,
+            case=name, agent=agent, task=task, mode=mode, exit=exit_code, seconds=seconds, bridgeVersion=self.bridge_version(),
             toolCalls=transcript["toolCalls"], toolCounts=transcript["toolCounts"],
             shellCommands=len(transcript["shell"]),
             rawComAttempts=[entry["command"][:300] for entry in guard if entry.get("denied") and COM.search(entry["command"])],

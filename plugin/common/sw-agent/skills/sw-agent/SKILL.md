@@ -26,8 +26,9 @@ Knowledge package: SW-Macro-Database {{PACKAGE}}.
 
 ## Safety modes and waivers
 
-The user sets SW-Agent's safety mode in the tray; agents never change it, and no request field,
-file or command can. Read it in `sw_status.safetyMode`: `mode` (`guarded`, `ask` or `auto`),
+The user sets SW-Agent's safety mode in the tray. Agents must never change it: no request field or
+tool sets it, and an edit of SW-Agent's settings file takes effect only when SW-Agent restarts, and
+the tray then announces it. Read it in `sw_status.safetyMode`: `mode` (`guarded`, `ask` or `auto`),
 and whether `unrestrictedSnippets` and `observedReads` are `available`, `ask` or `unavailable`.
 Whatever the mode, try the supported route first (`writeCapabilities`, `agent-v1`, checked Kit
 saves and exports): in Ask and Auto it handles what it cannot prove by recording a waiver instead
@@ -35,8 +36,8 @@ of refusing.
 
 - **Read a refusal's rule.** A refusal carries `error.ruleId`, `error.ruleClass` and
   `error.overridable`. With `overridable: true`, Ask or Auto would let the request through. With
-  `overridable: false`, no mode does; `error.reason` says why (`floor`, `plumbing`, `contract`,
-  `revision`, `no-relaxed-path`, `unclassified`). Follow `error.nextStep` when there is one.
+  `overridable: false`, no mode does; `error.reason` says why (`floor`, `floor-ask`, `plumbing`,
+  `contract`, `revision`, `no-relaxed-path`, `caller`, `unclassified`, or the user's `declined` or `withdrawn`). Follow `error.nextStep` when there is one.
 - **Guarded** refuses as always. For an overridable refusal, report the `ruleId` and what it
   protects, and ask the user whether to allow it by switching the tray to Ask (asked once per
   change) or Auto, or to do something else. Do not work around it with raw COM, a script or
@@ -53,8 +54,8 @@ of refusing.
   answer), send `sw_run_snippet` with `effects: "unrestricted"`, `code`, `purpose`, and
   `targets` and `outputFolder` when known; no `writeContract` or `recoveryPolicy`. `ctx.Sw` is
   the attached `ISldWorks` and `ctx.Document` the first target (`kit_help` on
-  `SwAgent.ScriptContext`). It runs in SW-Agent's write slot under its watchdog, copies unsaved
-  documents first, refuses saves of other unsaved documents, and reports what it changed, saved
+  `SwAgent.ScriptContext`). It runs in SW-Agent's write slot under its watchdog, makes best-effort
+  copies of unsaved documents first, refuses saves of other unsaved documents, and reports what it changed, saved
   or closed (`floorBreached` names a closed unsaved document and its copy). Never use pywin32,
   PowerShell, VBScript or another COM client on the user's SolidWorks instead.
 - **A decline is final** (`reason: "declined"`), and so is a question the user withdrew by switching
@@ -91,9 +92,9 @@ others, by API member or by topic.
   and reuse it with the identical request if the first acknowledgement is lost.
 - **Edit an open part with agent-v1** (`effects: "edits-open-document"`, the part as the target): change
   `ctx.Document` inside `using (Kit.Batch(ctx.Document!))`. `Kit.Docs.EditOpenPart` belongs to the legacy live
-  route and has no grant in an agent-v1 snippet. The assembly edit route (`liveAssemblyEdit`) edits the assembly
-  itself; the parts it uses are protected, and changing one through it fails verification and leaves the change in
-  place. It is never a way around a refusal of the part's own edit.
+  route and has no grant in an agent-v1 snippet. The assembly edit route (`liveAssemblyEdit`) is for the assembly
+  itself (components, mates, assembly features). It must not be used to edit a part the assembly loads, and never
+  as a way around a refusal of the part's own edit.
 - **Create an isolated new part with agent-v1.** Check `sw_status.writeCapabilities.isolatedPartCreation`
   and send `sw_run_snippet` with `effects: "edits-open-document"`, `newDocument: "part"`,
   `writeContract: "agent-v1"`, and `recoveryPolicy: "agent-managed"`. Edit the worker-created part

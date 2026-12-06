@@ -292,6 +292,21 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
     /// <summary>Raised with each record once it is finished and written, outside the history's lock (the monitor's counts, SPEC/11 §9 item 4).</summary>
     public event Action<ChangeRecord>? Finished;
 
+    /// <summary>Where a <see cref="Finished"/> handler's failure is logged; the bridge sets it.</summary>
+    internal IBridgeLog? Log { get; init; }
+
+    // The record is written by now: a handler that throws must not turn the finished change into a failed Finish.
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification =
+        "Finished handlers are observers; their failure is logged and the finished record stands.")]
+    private void RaiseFinished(ChangeRecord record)
+    {
+        try { Finished?.Invoke(record); }
+        catch (Exception error)
+        {
+            Log?.Event("changes.finishedHandlerFailed", $"{record.Id}: {error.Message}");
+        }
+    }
+
     internal static bool IsId(string id) =>
         id.StartsWith("c_", StringComparison.Ordinal) && JobId.TryParse("j_" + id[2..], out _);
 
@@ -448,7 +463,7 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
         {
             var current = RequireStage(id, expected);
             // The refusal is worded for the mode the change was admitted with (Guarded for a service change), not the mode now.
-            report = SafetyRefusals.Annotate(report, current.FrozenMode);
+            report = SafetyRefusals.Annotate(report, current.FrozenMode, userModeApplies: current.Owner.Service is null);
             var dispatched = current.Stages.Any(step => step.Stage == ChangeStage.Acting);
             var finished = WithLiveReceipts(current with
             {
@@ -473,7 +488,7 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
             updated = Write(finished with { Report = Bounded(whole, WholeReportName(current), Math.Max(receipt, 0)).ToJson() });
             _liveQueueJobs.Remove(id);
         }
-        Finished?.Invoke(updated);
+        RaiseFinished(updated);
         return updated;
     }
 

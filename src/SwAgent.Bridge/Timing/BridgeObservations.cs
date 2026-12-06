@@ -185,7 +185,9 @@ internal sealed class BridgeObservations(TimeProvider time, TimingLog log)
     public void SeedSafety()
     {
         var day = Day(time.GetUtcNow());
-        var lines = log.ReadDay(day);
+        // Only the measure lines are kept: a busy day's log holds thousands of call lines.
+        var lines = log.ReadDay(day, line => line.Contains(SafetyTally.Kind, StringComparison.Ordinal) ||
+            line.Contains(SafetyTally.DirectComFlag, StringComparison.Ordinal));
         lock (_gate)
         {
             CountsToday(time.GetUtcNow());
@@ -208,8 +210,8 @@ internal sealed class BridgeObservations(TimeProvider time, TimingLog log)
         if (change.Policy is not { Waivers.Length: > 0 } policy || change.Outcome is "not_confirmed" or "cancelled" ||
             !change.Stages.Any(step => step.Stage == ChangeStage.Acting))
             return;
-        RecordSafety(SafetyTally.WaivedChange, change.Stages[^1].At, change.Id,
-            [.. policy.Waivers.Select(waiver => waiver.RuleId).Distinct(StringComparer.Ordinal)], change.Owner.SessionId, change.Outcome);
+        Measure(() => RecordSafety(SafetyTally.WaivedChange, change.Stages[^1].At, change.Id,
+            [.. policy.Waivers.Select(waiver => waiver.RuleId).Distinct(StringComparer.Ordinal)], change.Owner.SessionId, change.Outcome));
     }
 
     /// <summary>Counts an observed read that ran (SPEC/11 §9 item 4), by the rules it relaxed.</summary>
@@ -217,25 +219,42 @@ internal sealed class BridgeObservations(TimeProvider time, TimingLog log)
     public void RecordObservedRead(ObservedReadRecord read)
     {
         ArgumentNullException.ThrowIfNull(read);
-        RecordSafety(SafetyTally.ObservedRead, read.Finished, read.Id, read.RuleIds ?? [], read.SessionId, read.Outcome);
+        Measure(() => RecordSafety(SafetyTally.ObservedRead, read.Finished, read.Id, read.RuleIds ?? [], read.SessionId, read.Outcome));
+    }
+
+    // A measure runs on the thread that finished the change or read: it must never fail that work.
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification =
+        "A monitor measure is best effort; an exception would surface from the change history's Finish after the record is written.")]
+    private void Measure(Action record)
+    {
+        try { record(); }
+        catch (Exception error)
+        {
+            log.Failed(error.Message);
+        }
     }
 
     private void RecordSafety(string kind, DateTimeOffset at, string id, IReadOnlyList<string> ruleIds, string? session, string? outcome)
     {
-        bool counted;
+        bool counted, earlierDay;
         lock (_gate)
         {
-            counted = CountsToday(at) && (kind == SafetyTally.WaivedChange ? _safety.AddWaivedChange(id, ruleIds) : _safety.AddObservedRead(id, ruleIds));
+            var today = CountsToday(at);
+            earlierDay = !today;
+            counted = today && (kind == SafetyTally.WaivedChange ? _safety.AddWaivedChange(id, ruleIds) : _safety.AddObservedRead(id, ruleIds));
             if (counted)
             {
                 _state = _state with { Safety = _safety.Snapshot(_safetyDay) };
                 PublishLocked(NewEnvelope("state") with { State = _state });
             }
         }
-        if (!counted)
-            return;
-        log.WriteSafety(at, kind, id, ruleIds, session, outcome);
-        Changed?.Invoke();
+        // The log keeps every measure, so --timing-report has it: one from an earlier day (a change finished just before midnight,
+        // recorded after another event started the new day) goes to that day's file, though the monitor counts only today's.
+        // Only a repeat of one already counted today is dropped.
+        if (counted || earlierDay)
+            log.WriteSafety(at, kind, id, ruleIds, session, outcome);
+        if (counted)
+            Changed?.Invoke();
     }
 
     // The counts cover one local day, the day of the timing log they are written to: a later day starts them again, and an event

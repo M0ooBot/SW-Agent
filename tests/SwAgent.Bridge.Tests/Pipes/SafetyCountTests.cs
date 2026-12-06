@@ -71,6 +71,48 @@ public sealed class SafetyCountTests
         Assert.Equal((Today(time), 0L, 0L, 1L), (tomorrow.Day, tomorrow.DirectCom, tomorrow.WaivedChanges, tomorrow.ObservedReads));
     }
 
+    [Fact]
+    public void A_measure_from_the_day_before_is_logged_to_its_day_but_not_counted_today()
+    {
+        using var folder = new TempFolder();
+        var data = new DataRoot(folder.Path);
+        var time = new FakeTimeProvider(Start);
+        var observations = new BridgeObservations(time, new TimingLog(data, new MemoryLog()));
+        var yesterday = time.GetUtcNow();
+        time.Advance(TimeSpan.FromDays(1));
+        observations.RecordObservedRead(Read("r_today", time));
+        // A change that finished before midnight, recorded after another event started the new day.
+        observations.RecordFinishedChange(Change("c_late", "ok", acted: true, Equations) with
+        {
+            Stages = [new(ChangeStage.Queued, yesterday), new(ChangeStage.Acting, yesterday), new(ChangeStage.Done, yesterday)],
+        });
+        var counts = observations.State.Safety!;
+        Assert.Equal((Today(time), 0L, 1L), (counts.Day, counts.WaivedChanges, counts.ObservedReads));
+        var earlier = File.ReadAllText(data.TimingLogPath(DateOnly.FromDateTime(yesterday.LocalDateTime)));
+        Assert.Contains("c_late", earlier, StringComparison.Ordinal);
+        // The timing report over both days counts it once.
+        var tally = new SafetyTally();
+        foreach (var line in earlier.Split('\n').Concat(File.ReadAllText(data.TimingLogPath(Today(time))).Split('\n')))
+            tally.TryAddLine(line);
+        Assert.Equal((1L, 1L), (tally.WaivedChanges, tally.ObservedReads));
+    }
+
+    [Fact]
+    public void A_failing_finished_handler_leaves_the_finished_change_standing()
+    {
+        using var folder = new TempFolder();
+        var log = new MemoryLog();
+        var history = new ChangeHistory(folder.Path, TimeProvider.System) { Log = log };
+        history.Finished += _ => throw new InvalidOperationException("handler failed");
+        Assert.True(history.TryAdmit(new ChangeOwner("S1", "agent"), new ChangeInstance(1, Start), "sw_run_snippet", "fixture",
+            JsonSerializer.SerializeToElement(new { }), out var record, ChangePolicy.Admitted(SafetyMode.Auto)));
+        history.Advance(record.Id, ChangeStage.Queued, ChangeStage.Preflight);
+        var finished = history.Finish(record.Id, ChangeStage.Preflight, "cancelled", undoAvailable: false,
+            SwAgent.Bridge.Tools.ToolResult.Success("cancelled"));
+        Assert.Equal(ChangeStage.Done, finished.Stage);
+        Assert.Contains(log.Lines, line => line.Contains("handler failed", StringComparison.Ordinal));
+    }
+
     private static DateOnly Today(TimeProvider time) => DateOnly.FromDateTime(time.GetUtcNow().LocalDateTime);
 
     // Records compare their lists by reference.
