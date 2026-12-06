@@ -363,3 +363,50 @@ an empty CAD slot and input on `Default`.
 | `stage-receipts/place-W/terminal-ledger.json` | `1d6f170b62170cb5fe5ef9f42be3fc69fedb7f237a1f63b4189c3a2d44bd3813` |
 | `baseline-report.json` | `074fa7b980272bcb7d19aad4724b9f418005bd4db0e162e999f521df1aa8e38f` |
 | `isolation.json` | `6e7f2c7b3cdedf7f38e0d0125966373648225b312acb81959be3798e670b59bc` |
+
+## SOLIDWORKS 2024 SP5 trial after the active-equation fix
+
+Cohort `u2a-99752335` used the original Gear driver and planner
+`8a2558daf2c869eec87fa159926f3ada30a1d8c8`, Gear worker
+`84892bed1ccbde13713d29f1fd1aee1d4e13ac5a` and SW-Agent build
+`eab78fdbd4e197f1129b7fb1512fdfb73d151361`. The host manifest
+SHA-256 is `98036e57fbe05ab5e1f106ded91087625c635e329a7888cc4b3fbf6655e43114`
+and the recompiled Gear bundle manifest SHA-256 is
+`fe8c66002d856b3aace0a91f5f6270901c831ebf7b17ed64b7b2c41ae03b4583`.
+The archive is
+`C:\SwAgentBuild\spec10-session-a-qual-eab78fd-gear84892be\u2a-99752335`.
+
+The driver verified all three owned part builds, the approved first
+save `c_01M94KGQ5VAXA0Y30SD91SR5DC` and pinion placement
+`c_01M94KR1J1MYX12ZFHYRG11QD6`. The direct, owner and durable
+first-save records matched the three saved and verified references
+and native identities. All report volume `5963405525017535193` and
+high file ID `0`.
+
+| File | Live document reference | Low file ID | Bytes | Native SHA-256 |
+| --- | --- | ---: | ---: | --- |
+| `Layout.sldprt` | `document:9b41fcc6b9534dc78257b73daa11aca1` | 5629499534460300 | 55568 | `f85f87b08241287f691b54b9c565e953f3d94a54380b0eb039d7efcb6329c09f` |
+| `P.sldprt` | `document:46a48f6d74bc41af85e81cc623dd6f2e` | 5066549581039026 | 321917 | `ece6ccc74081edd8b26768b44879537e00e2ccafd8570b9b2fc3195f8dccd2c3` |
+| `W.sldprt` | `document:a4f1205e5aee46babb5edf4ef03f15f3` | 6473924464592316 | 725235 | `ade3669cbf616cb42699bad3dfdf1a26e9e47338b69b7c650a1697ccee174a89` |
+
+The same owning Gear session then submitted W placement
+`c_01M94KRMPJ46NVQ1EWP7ADGRVJ`. The host's direct, owner and
+durable receipts agreed on `success` at `verified`, with W-1
+and the two expected mates created, no protected component or
+mate changes and `changed.equations: true`. The original driver
+rejected that field in its own post-job check for preserved
+assembly state. The driver exited 1 before the mesh, turn or
+assembly-save review. The launcher exited 1 with clean scoped
+retirement, the CAD slot empty and input on `Default`.
+
+| Record | SHA-256 |
+| --- | --- |
+| `approval.json` | `3d4e966678b156dab8461aba9616d49d380cf7be8ecd8d7397be04dc283a326c` |
+| Private durable first-save progress | `ddd16bae2c6c7af960db08f8db7b88250ba36dcea4267373acd58f451358372b` |
+| `stage-receipts/first-save-parts/terminal-ledger.json` | `83a58b19087fb72900dec69d840186cd502cb406934591a1569d475eefc31724` |
+| `stage-receipts/place-P/terminal-ledger.json` | `f29babf808210ce60432622577ea1dbffc3f4a16b46ad53606060acbd5d4a2d4` |
+| `stage-receipts/place-W/driver-stage.json` | `e129bb7f2cf6a15ca0edb9bd7106200bdc03d37141815614d777ead13811dc9d` |
+| `stage-receipts/place-W/owner-sw-change.json` | `799091634f5544461e5d807e95dbd7434ba571a75ebcc58a4f23e76681545be7` |
+| `stage-receipts/place-W/terminal-ledger.json` | `b59bc2750cead13a82488c013902e05952a194fafdb33e0784ffa6d7fff3582b` |
+| `baseline-report.json` | `359e840e0a8e66a551211c73aa309da457d21dacadce509e37f54ac34727acd8` |
+| `isolation.json` | `774c52af80245484b626a92a448434f0d701bec0dd533448601ae21a02c41605` |
