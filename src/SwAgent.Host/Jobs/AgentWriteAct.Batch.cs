@@ -121,10 +121,9 @@ internal sealed partial class AgentWriteAct
                         {
                             var configuration = KitReader.ActiveConfigurationOf(model, DocType.Part) ??
                                 throw new IOException("The export configuration could not be established.");
-                            var bodies = StepBodyCount.Solids(model);
                             ClosedPartStepExport.WriteOwned(model, match.Staged, configuration,
                                 allowEquations: _plan.Waives(SafetyRules.ScopeStepEquations));
-                            StepBodyCount.RequireMatch(match.Staged, model.GetPathName(), bodies, match.Files.Source);
+                            StepBodyCount.RequireMatch(match.Staged, model, match.Files.Source);
                             return FileFingerprint.Read(match.Staged);
                         }, allowDependencies: _plan.Waives(SafetyRules.ScopeStepExternalReferences));
                     match.Bodies = StepBodyCount.Read(match.Staged);

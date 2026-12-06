@@ -165,25 +165,20 @@ public sealed class WaiverPathTests
     }
 
     [Fact]
-    public void A_STEP_file_must_name_the_part_it_was_exported_from()
+    public void STEP_vertex_extents_are_read_in_millimetres_from_the_file_unit()
     {
-        const string text = """
-            #1 = PRODUCT('Gear ''A'' \X2\00E9\X0\','Gear','',(#2));
-            #10 = MANIFOLD_SOLID_BREP('',#11);
+        const string millimetres = """
+            #1 = ( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) );
+            #2 = CARTESIAN_POINT('',(0.,0.,0.));
+            #3 = CARTESIAN_POINT('',(10.,20.,30.));
+            #4 = CARTESIAN_POINT('',(500.,500.,500.));
+            #5 = VERTEX_POINT('',#2);
+            #6 = VERTEX_POINT('',#3);
             """;
-        Assert.Equal(["Gear 'A' é"], StepBodyCount.ProductNames(text));
-        var folder = Directory.CreateTempSubdirectory("swagent-step-name-");
-        try
-        {
-            var step = Path.Combine(folder.FullName, "out.step");
-            File.WriteAllText(step, "#1 = PRODUCT('pin','pin','',(#2));\n#10 = MANIFOLD_SOLID_BREP('',#11);\n");
-            Assert.Equal(1, StepBodyCount.RequireMatch(step, @"C:\work\PIN.SLDPRT", 1, "pin"));
-            Assert.Contains("not 'block'", Assert.Throws<IOException>(() => StepBodyCount.RequireMatch(step, @"C:\work\block.SLDPRT", 1, "block")).Message,
-                StringComparison.Ordinal);
-            Assert.Contains("2", Assert.Throws<IOException>(() => StepBodyCount.RequireMatch(step, @"C:\work\pin.SLDPRT", 2, "pin")).Message,
-                StringComparison.Ordinal);
-        }
-        finally { folder.Delete(recursive: true); }
+        Assert.Equal([10.0, 20.0, 30.0], StepBodyCount.StepVertexExtents(millimetres)!);
+        Assert.Equal([254.0, 508.0, 762.0], StepBodyCount.StepVertexExtents(millimetres.Replace("SI_UNIT(.MILLI.,.METRE.)", "CONVERSION_BASED_UNIT('INCH',#9)", StringComparison.Ordinal))!);
+        Assert.Null(StepBodyCount.StepVertexExtents(millimetres.Replace("SI_UNIT(.MILLI.,.METRE.)", "CONVERSION_BASED_UNIT('FOOT',#9)", StringComparison.Ordinal)));
+        Assert.Null(StepBodyCount.StepVertexExtents("#1 = SI_UNIT(.MILLI.,.METRE.); #2 = CARTESIAN_POINT('',(1.,2.,3.));"));
     }
 
     [Fact]

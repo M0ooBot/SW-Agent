@@ -221,9 +221,9 @@ internal sealed partial class AgentWriteAct
         if (Path.Exists(staged))
             throw new IOException("The private STEP output must be new.");
         SaveAs(target.Model, staged, copy: true);
-        // The translator writes the active document's geometry in some cases (S0c): the body count and the PRODUCT name catch a
+        // The translator writes the active document's geometry in some cases (S0c): the body count and the vertex extents catch a
         // file written from another document.
-        var written = StepBodyCount.RequireMatch(staged, expected.Path, bodies, expected.Path);
+        var written = StepBodyCount.RequireMatch(staged, target.Model, expected.Path);
         if (AgentDocuments.Observe(_app, target.Model) != expected)
             throw new IOException("The loaded part's state changed during the export.");
         if (_plan.Evidence["loadedExport"] is not null)
@@ -264,24 +264,33 @@ internal sealed partial class AgentWriteAct
                 !PathIdentity.Comparer.Equals(path, model.GetPathName()) || model.IsOpenedReadOnly() != readOnly)
                 throw new IOException($"SolidWorks did not return the exact private part ({errors}/{warnings}).");
             var owned = ui.Identify(model);
-            // allowDependencies (SPEC/11 §6.3 item 3): opening the private copy may load the files it references, hidden, when they
-            // are not open already. They belong to this open: they must be hidden, are reported, and are closed with the private part.
+            // allowDependencies (SPEC/11 §6.3 item 3): opening the private copy loads the files it references when they are not open
+            // already (SolidWorks reports an in-context base loaded this way as visible, though it has no window). They belong to
+            // this open: they are reported and closed with the private part.
             UiDocument[] loadedReferences = allowDependencies
                 ? [.. ui.Inventory(_app).Where(doc => doc.Identity != owned.Identity && !before.Contains(doc))]
                 : [];
-            if (before.Any(doc => doc.Identity == owned.Identity) || !HasExactInventory() || loadedReferences.Any(IsVisible))
+            if (before.Any(doc => doc.Identity == owned.Identity) || !HasExactInventory() || loadedReferences.Any(doc => doc.Path.Length == 0))
             {
                 report(new("artifactRetained", path, "The private part or its dependencies require inspection."));
                 throw new IOException("The private open did not establish one exact new standalone part.");
             }
             if (loadedReferences.Length != 0)
                 report(new("snapshotReferencesLoaded", path, "Opening the private copy loaded its references from their saved files: " +
-                    string.Join(", ", loadedReferences.Select(doc => $"'{doc.Path}'")) + ". They were closed with it."));
+                    string.Join(", ", loadedReferences.Select(doc => $"'{doc.Path}'{(IsVisible(doc) ? " (reported visible)" : " (hidden)")}")) +
+                    ". They were closed with it."));
             T result;
             try
             {
-                if (!model.Visible || errors != 0 || warnings != 0)
+                // A part with external references whose reference is open and changed opens needing a rebuild (NeedsRegen).
+                // SolidWorks updates it from the open reference when it exports (measured: the STEP has the reference's unsaved
+                // state), which the scope.export-dirty-dependency waiver says.
+                const int referenceWarnings = (int)swFileLoadWarning_e.swFileLoadWarning_NeedsRegen;
+                if (!model.Visible || errors != 0 || (warnings & ~(allowDependencies ? referenceWarnings : 0)) != 0)
                     throw new IOException($"The controlled private open reported errors {errors}, warnings {warnings}, or an invisible model.");
+                if ((warnings & referenceWarnings) != 0)
+                    report(new("snapshotNeedsRebuild", path, "SolidWorks reported that the private copy needs a rebuild against a changed open reference. " +
+                        "The export takes that reference as it is open, unsaved changes included."));
                 if (ui.Active(_app) != owned)
                     Activate(owned);
                 RequireHolding();
@@ -320,11 +329,19 @@ internal sealed partial class AgentWriteAct
 
             bool HasExactInventory() => before.Append(owned).Concat(loadedReferences).ToHashSet().SetEquals(ui.Inventory(_app));
 
+            // An open document is visible unless SolidWorks says otherwise; it is found by its identity in this observation.
             bool IsVisible(UiDocument doc)
             {
-                var loaded = _app.GetOpenDocumentByName(doc.Path.Length != 0 ? doc.Path : doc.Title) as ModelDoc2;
-                try { return loaded is null || loaded.Visible; }
-                finally { ComObjects.Release(loaded); }
+                var documents = ComObjects.AsArray(_app.GetDocuments());
+                try
+                {
+                    return !documents.OfType<ModelDoc2>().Any(item => ui.Identify(item).Identity == doc.Identity && !item.Visible);
+                }
+                finally
+                {
+                    foreach (var item in documents)
+                        ComObjects.Release(item);
+                }
             }
         }
         finally { ComObjects.Release(opened); }

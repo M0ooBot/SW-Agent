@@ -653,15 +653,21 @@ internal static class WritePreflight
                 {
                     foreach (var dirty in instance.DirtyDocuments.Where(dependencies.Contains))
                     {
-                        if (waivers?.TryWaive(SafetyRules.ScopeExportDirtyDependency, [path, dirty],
-                                $"'{path}' depends on '{dirty}', which has unsaved changes in SolidWorks (PID {instance.Pid}). The export reads the saved file, without those changes.") != true)
+                        // Measured on 34.1.1 and 32.5.0 (docs/spikes/spec11-s4a-acceptance.md): the private copy, opened in the attached
+                        // SolidWorks, is updated from a reference open there, so the export has its unsaved changes. Another process's
+                        // unsaved changes are not seen; that export reads the saved file.
+                        var here = instance.Pid == app.GetProcessID();
+                        var effect = here
+                            ? $"which has unsaved changes in this SolidWorks (PID {instance.Pid}). SolidWorks updates the export from the open document, so the STEP file includes those unsaved changes, which the saved files do not have."
+                            : $"which has unsaved changes in another SolidWorks (PID {instance.Pid}). The export reads its saved file, without those changes.";
+                        if (waivers?.TryWaive(SafetyRules.ScopeExportDirtyDependency, [path, dirty], $"'{path}' depends on '{dirty}', {effect}") != true)
                             throw RefusalAt($"Target '{path}' depends on '{dirty}', which has unsaved changes in SolidWorks (PID {instance.Pid}).",
                                 SafetyRules.ScopeExportDirtyDependency, waivers);
                     }
                 }
             }
             if (waivers?.TryWaive(SafetyRules.ScopeStepExternalReferences, [path, .. dependencies],
-                    $"'{path}' references {string.Join(", ", dependencies.Select(dependency => $"'{dependency}'"))}. The STEP file holds the in-context geometry as saved in the part.") == true)
+                    $"'{path}' references {string.Join(", ", dependencies.Select(dependency => $"'{dependency}'"))}. The STEP file holds the geometry as SolidWorks rebuilds it when the part opens: from a referenced file open in this SolidWorks as it is open, otherwise from the saved file.") == true)
                 return;
             throw RefusalAt($"Target '{path}' has external dependencies: {string.Join(", ", dependencies)}.", SafetyRules.ScopeStepExternalReferences,
                 waivers);
