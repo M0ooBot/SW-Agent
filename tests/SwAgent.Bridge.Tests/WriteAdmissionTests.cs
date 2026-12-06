@@ -861,7 +861,7 @@ public sealed class WriteAdmissionTests
     [Theory]
     [InlineData(AgentWritePlan.FirstSaveSetEquationCurves, AgentWritePlan.LiveAssemblyEditEquationCurves)]
     [InlineData(AgentWritePlan.LiveAssemblyEditEquationCurves, AgentWritePlan.FirstSaveSetEquationCurves)]
-    public void Equation_curves_require_independent_worker_support_and_exact_revision_evidence(string qualified, string other)
+    public void Equation_curves_require_independent_worker_support_and_evidence_on_the_attached_major(string qualified, string other)
     {
         const string revision = "32.5.0";
         var now = DateTimeOffset.UnixEpoch;
@@ -870,20 +870,26 @@ public sealed class WriteAdmissionTests
             attached.State, attached, null, new("8", null, CallAnswer.Run, "ready"),
             WriteCapabilities: [AgentWriteRequest.Capability, AgentDocumentTools.Capability, AgentWritePlan.FirstSaveSet,
                 AgentWritePlan.LiveAssemblyEdit, qualified, other], WorkerGeneration: "worker");
-        var policies = new Dictionary<string, RevisionPolicy>
+        // Evidence for the qualified route on another 2024 service pack counts; the other route has only 2026 evidence.
+        var policies = new Dictionary<string, RevisionPolicy>(StepRevisionQualification.Rows, StringComparer.Ordinal)
         {
-            [qualified] = new(false, [new(revision, "Test acceptance report", ["test-change"])], []),
+            [qualified] = new(false, [new("32.4.0", "Test acceptance report", ["test-change"])], []),
             [other] = new(false, [new("34.0.0", "Test acceptance report", ["test-change"])], []),
         };
-
-        Assert.True(WriteCapabilityStatus.SupportsEquationCurves(snapshot, true, qualified, policies));
-        Assert.False(WriteCapabilityStatus.SupportsEquationCurves(snapshot, true, other, policies));
-        Assert.False(WriteCapabilityStatus.SupportsEquationCurves(snapshot, false, qualified, policies));
-        Assert.False(WriteCapabilityStatus.SupportsEquationCurves(snapshot with { WriteCapabilities = [other] }, true, qualified, policies));
-        Assert.False(WriteCapabilityStatus.SupportsEquationCurves(snapshot with { SelectionPending = true }, true, qualified, policies));
-        Assert.False(WriteCapabilityStatus.SupportsEquationCurves(snapshot with { WorkerGeneration = null }, true, qualified, policies));
-        Assert.False(WriteCapabilityStatus.SupportsEquationCurves(snapshot with { Connection = new(ConnectionState.NoSolidWorks) },
-            true, qualified, policies));
+        using (StepRevisionQualification.UseTableForTests(policies))
+        {
+            Assert.True(WriteCapabilityStatus.SupportsEquationCurves(snapshot, true, qualified));
+            Assert.False(WriteCapabilityStatus.SupportsEquationCurves(snapshot, true, other));
+            Assert.False(WriteCapabilityStatus.SupportsEquationCurves(snapshot, false, qualified));
+            Assert.False(WriteCapabilityStatus.SupportsEquationCurves(snapshot with { WriteCapabilities = [other] }, true, qualified));
+            Assert.False(WriteCapabilityStatus.SupportsEquationCurves(snapshot with { SelectionPending = true }, true, qualified));
+            Assert.False(WriteCapabilityStatus.SupportsEquationCurves(snapshot with { WorkerGeneration = null }, true, qualified));
+            Assert.False(WriteCapabilityStatus.SupportsEquationCurves(snapshot with { Connection = new(ConnectionState.NoSolidWorks) },
+                true, qualified));
+        }
+        using (StepRevisionQualification.UseTableForTests(StepRevisionQualification.WithKnownLimitsForTests(
+            [(qualified, new RevisionLimit(revision, "Test limit.", "https://example.invalid/limit"))])))
+            Assert.False(WriteCapabilityStatus.SupportsEquationCurves(snapshot, true, qualified)); // a recorded limit on this exact revision
 
         var status = WriteCapabilityStatus.Answer(snapshot);
         foreach (var name in new[] { "firstSaveSet", "liveAssemblyEdit" })
@@ -896,8 +902,9 @@ public sealed class WriteAdmissionTests
     [Theory]
     [InlineData("32.5.0", "verified", true)]
     [InlineData("34.0.0", "verified", true)]
-    [InlineData("34.1.1", "verified", false)]
-    [InlineData("34.2.0", "unverified-revision", false)]
+    [InlineData("34.1.1", "verified", true)] // 2026 evidence on 34.0.0 counts for every 2026 service pack (PR #50)
+    [InlineData("34.2.0", "verified", true)]
+    [InlineData("33.3.0", "unverified-revision", false)]
     public async Task Public_status_qualifies_session_a_routes_and_equation_curves_independently(
         string revision, string qualification, bool curves)
     {

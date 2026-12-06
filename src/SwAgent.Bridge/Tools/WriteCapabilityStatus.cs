@@ -13,13 +13,12 @@ internal static class WriteCapabilityStatus
         snapshot.Attached is not null && snapshot.WorkerGeneration is not null &&
         snapshot.WriteCapabilities?.Contains(capability, StringComparer.Ordinal) == true;
 
-    internal static bool SupportsEquationCurves(SupervisorSnapshot snapshot, bool parentAvailable,
-        string capability, IReadOnlyDictionary<string, RevisionPolicy> policies) =>
+    // An equation-curve route qualifies like every other route: evidence on one service pack counts for the whole SolidWorks
+    // major version, and only a recorded limit refuses one exact revision (StepRevisionQualification, PR #50).
+    internal static bool SupportsEquationCurves(SupervisorSnapshot snapshot, bool parentAvailable, string capability) =>
         parentAvailable && Supports(snapshot, capability) &&
         snapshot.Connection?.Revision is { Length: > 0 } revision &&
-        policies.TryGetValue(capability, out var policy) &&
-        policy.Verified.Any(evidence => evidence.Revision == revision) &&
-        !policy.KnownLimits.Any(limit => limit.Revision == revision);
+        StepRevisionQualification.AllowsCapability(revision, capability);
 
     internal static string AgentFilePolicy(string capability) => capability == WriteCapabilities.ClosedStepRecovery
         ? StepRevisionQualification.AgentFileRecovery : StepRevisionQualification.AgentFileRestore;
@@ -185,9 +184,9 @@ internal static class WriteCapabilityStatus
         AddInMemoryEditFeatures(answer["liveEdit"]!, live);
         AddInMemoryEditFeatures(answer["liveAssemblyEdit"]!, assemblyEdit);
         answer["firstSaveSet"]!["equationCurves"] = SupportsEquationCurves(snapshot, firstSaveSet,
-            AgentWritePlan.FirstSaveSetEquationCurves, StepRevisionQualification.Rows);
+            AgentWritePlan.FirstSaveSetEquationCurves);
         answer["liveAssemblyEdit"]!["equationCurves"] = SupportsEquationCurves(snapshot, assemblyEdit,
-            AgentWritePlan.LiveAssemblyEditEquationCurves, StepRevisionQualification.Rows);
+            AgentWritePlan.LiveAssemblyEditEquationCurves);
         AddQualification((JsonObject)answer["closedNativeEdit"]!, AgentWritePlan.ClosedEdit, WriteCapabilities.NativeClosedPart,
             WriteCapabilities.NativeClosedPartBatch, WriteCapabilities.NativePartClosure, WriteCapabilities.LoadedAssemblyRestore,
             WriteCapabilities.PackagedNativeClosedPart, WriteCapabilities.PackagedNativeFeature, WriteCapabilities.PackagedNativeUpgrade,
