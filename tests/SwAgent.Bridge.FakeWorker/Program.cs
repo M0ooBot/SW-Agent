@@ -137,6 +137,7 @@ internal static class Program
     private static string? _unrestrictedMode;
     private static int _ruleRefusals;
     private static string? _agentBackups;
+    private static string? _cleanupOrigins;
     private static readonly Dictionary<string, (AgentDocumentArtifact Artifact, double? Milliseconds)> BudgetArtifacts =
         new(StringComparer.Ordinal);
     private static bool _qualifiedPartWrite;
@@ -204,6 +205,7 @@ internal static class Program
                     break;
                 case "--fake-unrestricted": _unrestrictedMode = args[++i]; break;
                 case "--fake-agent-backups": _agentBackups = args[++i]; break;
+                case "--fake-agent-cleanup-origins": _cleanupOrigins = args[++i]; break;
                 case "--fake-qualified-part-write": _qualifiedPartWrite = true; break;
                 case "--fake-live-part-edit": _livePartEdit = true; break;
                 case "--fake-loaded-child-edit": _livePartEdit = _loadedChildEdit = true; break;
@@ -380,7 +382,7 @@ internal static class Program
                     capabilities.Add(AgentWriteRequest.Capability);
                     if (_agentWriteMode != "without-document-tools")
                         capabilities.Add(AgentDocumentTools.Capability);
-                    if (_agentWriteMode is "disk-backup-edit" or "disk-backup-edit-checkpoint")
+                    if (_agentWriteMode is "disk-backup-edit" or "disk-backup-edit-checkpoint" or "disk-backup-edit-open")
                         capabilities.Add(AgentDiskRestoreRequest.Capability);
                     if (_agentWriteMode is "observed-write" or "observed-drift")
                         capabilities.Add(AgentWriteRequest.StatePreconditionCapability);
@@ -921,7 +923,7 @@ internal static class Program
                     agentPlan.Evidence["observation"] = FakeObservation(FakeStateToken);
                 var priorHash = new string('c', 64);
                 // SPEC/11 §6.5: a live edit of a saved part whose checkpoint precondition was waived keeps only its disk backup.
-                if (_agentWriteMode is "disk-backup-edit" or "disk-backup-edit-checkpoint" or "weaker-without-waiver")
+                if (_agentWriteMode is "disk-backup-edit" or "disk-backup-edit-checkpoint" or "disk-backup-edit-open" or "weaker-without-waiver")
                 {
                     var editedPath = agent.Targets.Single();
                     agentDocument["path"] = editedPath;
@@ -936,6 +938,27 @@ internal static class Program
                         RecoveryGuarantee = RecoveryLevels.DiskBackup,
                     };
                 }
+                // SPEC/11 §6.5: a live edit of a dirty part whose checkpoint precondition was waived keeps an unverified copy.
+                if (_agentWriteMode is "unverified-copy-edit" or "unverified-copy-no-record" && agent.Waivable is not null)
+                    agentPlan = agentPlan with
+                    {
+                        Waivers = [new(SafetyRules.BackupCheckpointPreconditions, ["Fixture"], "The native checkpoint requires a visible part with one configuration.")],
+                        RecoveryLevel = RecoveryLevels.UnverifiedCopy,
+                        RecoveryGuarantee = RecoveryLevels.UnverifiedCopy,
+                    };
+                // A first save whose splines the checkpoint reader cannot verify starts from an unverified copy, with reduced verification.
+                if (_agentWriteMode == "first-save-reduced" && agent.Waivable is not null)
+                    agentPlan = agentPlan with
+                    {
+                        Route = AgentWritePlan.FirstSave, RequiresApproval = true,
+                        Destination = Path.Combine(agent.OutputFolder!, agent.Params["fileName"]!.GetValue<string>()),
+                        Evidence = new JsonObject { ["outputTree"] = new JsonArray() },
+                        Waivers = [new(SafetyRules.BackupCheckpointUnverifiableGeometry, ["Fixture"], "The definition of an equation-driven spline is incomplete.")],
+                        RecoveryLevel = RecoveryLevels.UnverifiedCopy,
+                        RecoveryGuarantee = RecoveryLevels.UnverifiedCopy,
+                        VerificationLevel = RecoveryLevels.VerificationReduced,
+                        SkippedComparisons = ["featureSketchAndBodyEvidenceMatched", "copySketchContent", "savedSketchContent"],
+                    };
                 if (_agentWriteMode is "live-save" or "live-save-wrong")
                 {
                     var liveSavePath = agent.Targets.Single();
@@ -1054,6 +1077,13 @@ internal static class Program
                         route = agentAct.Plan.Route, recoveryGuarantee = agentAct.Plan.RecoveryGuarantee });
                 }
                 return WithActWaivers(FakeAgentLiveReceipt(run, agentAct), actWaivers);
+            case AgentDiskRestoreRequest.Tool when _agentWriteMode == "disk-backup-edit-open":
+                return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed,
+                    "A disk backup is restored only while the part is closed in every SolidWorks session. Observed open and visible. " +
+                    "Next step: save or close the part and every assembly that loads it, in every SolidWorks session, then call sw_undo_change again.")
+                {
+                    RuleId = SafetyRules.ScopeRestoreTargetOpen, NoRelaxedPath = true,
+                }, JobTiming.Zero);
             case AgentDiskRestoreRequest.Tool:
             {
                 var diskRestore = AgentDiskRestoreRequest.Parse(run.Payload);
@@ -1087,6 +1117,8 @@ internal static class Program
                     "The document reference is stale or unavailable on this worker."), JobTiming.Zero);
             case AgentDocumentTools.Checkpoint when _agentWriteMode == "checkpoint-wrong":
                 return Value(run, new { documentRef = "document:" + Guid.NewGuid().ToString("N"), checkpointId = "unknown" });
+            case AgentDocumentTools.CleanupPreflight when _agentWriteMode == "waived-cleanup-risk":
+                return FakeWaivedCleanupPreflight(run);
             case AgentDocumentTools.CleanupPreflight when _agentWriteMode == "owned-budget":
                 return FakeBudgetCleanupPreflight(run, cancel);
             case AgentDocumentTools.CleanupPreflight when _agentWriteMode is "cleanup-wrong" or "assembly-cleanup-wrong":
@@ -1531,6 +1563,8 @@ internal static class Program
                 fields["checkpointId"] = "checkpoint-" + Guid.NewGuid().ToString("N");
             return Value(run, fields);
         }
+        if (act.Plan.RecoveryLevel == RecoveryLevels.UnverifiedCopy)
+            return FakeUnverifiedCopyReceipt(run, act, fields, root);
         var prior = act.Plan.Document!.Deserialize<AgentDocumentState>(JsonSerializerOptions.Web)!;
         var firstSave = act.Plan.Route == AgentWritePlan.FirstSave;
         var assembly = act.Plan.Route == AgentWritePlan.LiveAssemblyEdit;
@@ -1589,6 +1623,67 @@ internal static class Program
     }
 
     private const string NativeExtension = ".sldprt";
+
+    // SPEC/11 §6.5 unverified-copy: no checkpoint; a copy of the live document with its record in the change's live-copy folder. A
+    // first save from it compares body count and solid only and names the comparisons it skipped.
+    private static ResultMessage FakeUnverifiedCopyReceipt(RunMessage run, AgentWriteActRequest act, JsonObject fields, string root)
+    {
+        var prior = act.Plan.Document!.Deserialize<AgentDocumentState>(JsonSerializerOptions.Web)!;
+        var folder = Directory.CreateDirectory(Path.Combine(root, AgentUnverifiedCopy.Folder)).FullName;
+        var copyPath = Path.Combine(folder, "copy-" + Guid.NewGuid().ToString("N") + NativeExtension);
+        File.WriteAllBytes(copyPath, FakeDiskBytes);
+        var copy = new AgentUnverifiedCopy(prior.DocumentRef, copyPath, FakeDiskSha256, FakeDiskBytes.Length);
+        if (_agentWriteMode != "unverified-copy-no-record")
+            File.WriteAllText(copyPath + AgentUnverifiedCopy.RecordSuffix, JsonSerializer.Serialize(copy, JsonSerializerOptions.Web));
+        fields["unverifiedCopy"] = JsonSerializer.SerializeToNode(copy, JsonSerializerOptions.Web);
+        if (act.Plan.Route == AgentWritePlan.LiveEdit)
+        {
+            fields["document"] = JsonSerializer.SerializeToNode(prior with { Dirty = true }, JsonSerializerOptions.Web);
+            fields["verification"] = new JsonObject { ["bystandersPreserved"] = true, ["savedFilesPreserved"] = true };
+            return Value(run, fields);
+        }
+        var current = prior with { Path = act.Plan.Destination!, Dirty = false };
+        var saved = new WriteFileState(new WriteFileIdentity(1, 8, 9), 100, new string('c', 64));
+        File.WriteAllText(Path.Combine(root, "agent-first-save-observed.json"), JsonSerializer.Serialize(new
+        {
+            nativePath = current.Path, previousDocumentRef = prior.DocumentRef, document = current, file = saved,
+            checkpointId = (string?)null, checkpointCopy = (string?)null,
+        }, JsonSerializerOptions.Web));
+        fields["document"] = JsonSerializer.SerializeToNode(current, JsonSerializerOptions.Web);
+        fields["nativePath"] = current.Path;
+        fields["nativeSha256"] = saved.Sha256;
+        fields["savedVerificationCopy"] = Path.Combine(root, Path.ChangeExtension("verify-copy", NativeExtension));
+        fields["previousDocumentRef"] = prior.DocumentRef;
+        fields["documentRef"] = current.DocumentRef;
+        fields["verification"] = new JsonObject
+        {
+            ["bystandersPreserved"] = true, ["nativeStageIndependentlyReopened"] = true, ["stateRemapVerified"] = true,
+            ["bodyCountAndSolidMatched"] = true,
+            ["skippedComparisons"] = JsonSerializer.SerializeToNode(act.Plan.SkippedComparisons, JsonSerializerOptions.Web),
+        };
+        return Value(run, fields);
+    }
+
+    // SPEC/11 §6.6: a cleanup across changes whose proof was waived, the first artifact dirty with a change no SW-Agent job made, so
+    // closing it asks. The artifacts' changes come from --fake-agent-cleanup-origins; in Guarded it refuses as the worker does.
+    private static ResultMessage FakeWaivedCleanupPreflight(RunMessage run)
+    {
+        var scope = AgentCleanupRequest.Parse(run.Payload);
+        var origins = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(_cleanupOrigins!))!;
+        var artifacts = scope.ArtifactRefs.Select((reference, index) => new AgentDocumentArtifact(reference, origins[reference],
+            new AgentDocumentState("document:" + Guid.NewGuid().ToString("N"), "", $"Part{index + 1}", "Default", true, 3, 1, true))).ToArray();
+        if (scope.Waivable is null)
+            return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed,
+                $"'{artifacts[0].Document.Title}' was left open for you to save or close. No originating proof was recorded.")
+            {
+                RuleId = SafetyRules.ProofCleanupUnproven,
+            }, JobTiming.Zero);
+        var plan = new AgentCleanupPlan(scope, artifacts[0], artifacts.Length > 1 ? artifacts[1..] : null,
+            Waivers: [new(SafetyRules.ProofCleanupUnproven, [artifacts[0].Document.Title], "No originating proof was recorded.")],
+            Dispositions: [.. artifacts.Select((artifact, index) => new AgentCleanupDisposition(artifact.ArtifactRef, AgentCleanupDisposition.Unverified,
+                index == 0 ? ["SolidWorks reported a change that no SW-Agent job made (first notice: a custom property change)."] : null))]);
+        return Value(run, new { cleanupPlan = JsonSerializer.SerializeToNode(plan, JsonSerializerOptions.Web) });
+    }
 
     private static ResultMessage FakeAgentFileReceipt(RunMessage run, AgentWriteActRequest act, bool wrongDestination)
     {

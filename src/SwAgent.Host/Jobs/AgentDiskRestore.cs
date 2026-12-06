@@ -110,9 +110,22 @@ internal static class AgentDiskRestore
     {
         var ownership = WriteOwnership.Capture(instance, cancel);
         var scope = DocumentWritePreflight.Classify([target], instance.Pid, ownership.Instances, ownership.Problems).Single();
-        if (scope.State != DocumentWritePreflight.State.Closed || ownership.Problems.Length != 0)
+        RequireClosedScope(scope.State, scope.Display, ownership.Problems);
+    }
+
+    /// <summary>
+    /// Refuses a restore unless the part is closed in every SolidWorks session and every session could be inspected: open, loaded by an
+    /// assembly, hidden, in another session, or uninspectable all refuse with <c>scope.restore-target-open</c> and the next step.
+    /// </summary>
+    /// <param name="state">How the part is held across the SolidWorks sessions.</param>
+    /// <param name="display">The observation, in words.</param>
+    /// <param name="problems">Sessions that could not be inspected.</param>
+    internal static void RequireClosedScope(DocumentWritePreflight.State state, string display, IReadOnlyCollection<string> problems)
+    {
+        if (state != DocumentWritePreflight.State.Closed || problems.Count != 0)
             throw SafetyRules.MarkNoRelaxedPath(SafetyRules.Attach(new IOException(
-                $"A disk backup is restored only while the part is closed in every SolidWorks session. Observed {scope.Display}. " +
+                $"A disk backup is restored only while the part is closed in every SolidWorks session. Observed {display}" +
+                (problems.Count == 0 ? ". " : $"; not every session could be inspected ({string.Join(" ", problems)}). ") +
                 "Next step: save or close the part and every assembly that loads it, in every SolidWorks session, then call sw_undo_change again."),
                 SafetyRules.ScopeRestoreTargetOpen));
     }
