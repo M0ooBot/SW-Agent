@@ -56,7 +56,7 @@ internal sealed record SafetyModeChange(SafetyMode Previous, SafetyMode Current,
 /// has no effect: the bridge never reads it again, and every write of settings.json puts back the mode the bridge holds. A
 /// change that cannot be saved is refused and the mode stays as it was, so the tray always shows what the next start reads.
 /// The bridge also keeps its own record of the last mode it saved; a file that disagrees at start was changed outside the
-/// tray, and the start-up notice says so. Readers see an immutable snapshot and never wait for a write.
+/// tray, and the start-up notice says so once (the bridge then saves the mode as found, so later starts agree). Readers see an immutable snapshot and never wait for a write.
 /// </summary>
 internal sealed class SafetyModeSetting : ISafetyModeSource, IDisposable
 {
@@ -95,6 +95,9 @@ internal sealed class SafetyModeSetting : ISafetyModeSource, IDisposable
             stored = stored with { Since = written ?? stored.Since };
             if (stored.Mode != SafetyMode.Guarded)
                 StartNotice = SafetyModeStartNotice.ChangedOutsideTray;
+            // Reported once: the file and the record now both hold the mode as found, so the next start agrees with them.
+            if (settings.SetSafetyMode(stored) is null)
+                WriteRecord(stored);
         }
         _stored = stored;
         settings.HeldSafetyMode = () => _stored;
