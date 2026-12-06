@@ -1,5 +1,6 @@
 using System.Text.Json;
 using SwAgent.Bridge.Jobs;
+using SwAgent.Bridge.Safety;
 using SwAgent.Bridge.Tests.Support;
 using SwAgent.Bridge.Tools;
 using SwAgent.Core.Safety;
@@ -163,20 +164,46 @@ public sealed class WaivedWriteReceiptTests
     }
 
     [Fact]
-    public async Task Ask_refuses_a_waived_cleanup_with_its_waivers_listed()
+    public async Task Ask_reviews_a_waived_cleanup_once_and_Allow_once_lets_it_proceed()
     {
-        var presenter = new RecordingApproval(approve: true);
-        var (bridge, client, artifacts, origins) = await Cleanup(SafetyMode.Ask, presenter);
+        var reviews = new FakeReviews();
+        var (bridge, client, artifacts, origins) = await Cleanup(SafetyMode.Ask, reviews);
         using var removeOrigins = new DeleteOnDispose(origins);
         await using (bridge)
         await using (client)
         {
             var result = await Final(client, await client.CallAsync("sw_cleanup_change", new { artifactRefs = artifacts }));
 
-            Assert.Equal("preflight_failed", Code(result));
-            Assert.Equal(SafetyRules.ProofCleanupUnproven, Assert.Single(result["waivers"]!.AsArray())!["ruleId"]!.GetValue<string>());
-            Assert.True(result["error"]!["overridable"]!.GetValue<bool>());
-            Assert.Empty(presenter.Reviews);
+            var review = Assert.Single(reviews.Reviews);
+            Assert.Equal(SafetyRules.ProofCleanupUnproven, Assert.Single(review.Waivers).RuleId);
+            Assert.Equal((OverrideReviewKind.Write, (string?)null), (review.Kind, review.Code));
+            // Allowed, the change goes on to its backup and act; this fake worker's act evidence is not a real close, which the
+            // bridge rejects after the review, so only the review's effect is checked here.
+            var record = bridge.Host.Changes.Find(result["changeId"]!.GetValue<string>())!;
+            Assert.Contains(record.Stages, step => step.Stage == ChangeStage.Backup);
+            var policy = result["policy"]!;
+            Assert.Equal(("ask", ChangePolicy.ConsentUser), (policy["mode"]!.GetValue<string>(), policy["consent"]!.GetValue<string>()));
+            var waiver = Assert.Single(policy["waivers"]!.AsArray())!;
+            Assert.Equal((SafetyRules.ProofCleanupUnproven, ChangeWaiver.DecisionAsked),
+                (waiver["ruleId"]!.GetValue<string>(), waiver["decision"]!.GetValue<string>()));
+        }
+    }
+
+    [Fact]
+    public async Task Ask_declining_a_waived_cleanup_closes_nothing()
+    {
+        var reviews = new FakeReviews { Answer = OverrideAnswer.Declined };
+        var (bridge, client, artifacts, origins) = await Cleanup(SafetyMode.Ask, reviews);
+        using var removeOrigins = new DeleteOnDispose(origins);
+        await using (bridge)
+        await using (client)
+        {
+            var result = await Final(client, await client.CallAsync("sw_cleanup_change", new { artifactRefs = artifacts }));
+
+            Assert.Equal("not_confirmed", Code(result));
+            Assert.Equal(SafetyRules.ProofCleanupUnproven, Assert.Single(Assert.Single(reviews.Reviews).Waivers).RuleId);
+            var record = bridge.Host.Changes.Find(result["changeId"]!.GetValue<string>())!;
+            Assert.DoesNotContain(record.Stages, step => step.Stage == ChangeStage.Acting);
         }
     }
 

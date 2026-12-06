@@ -153,7 +153,8 @@ internal sealed partial class WriteAdmission
         var owner = $"{running.Session.DisplayClient} · session {Mcp.AgentSession.SessionRef(running.Session.SessionId)}";
         var write = prepared.Display is { } display ? ForReview(running, prepared, display, qualification) : null;
         List<string> targets = [];
-        string purpose, code, recovery, verification;
+        string purpose, recovery, verification;
+        string? code;
         OverrideReviewKind kind;
         if (running.Unrestricted is { } unrestricted)
         {
@@ -166,6 +167,22 @@ internal sealed partial class WriteAdmission
                 targets.Add("Output folder · " + folder);
             recovery = "Best-effort copies: unsaved documents are copied and saved files backed up before it runs. Nothing is restored automatically.";
             verification = "Reduced: SW-Agent reports what the snippet saved, closed, opened or dirtied, but cannot check what it changed inside a document.";
+        }
+        else if (running.Cleanup is { } cleanup)
+        {
+            // A cleanup (SPEC/11 §6.6) runs no code: it closes the listed documents, each checked against its recorded proof unless
+            // a waiver below skips that check.
+            kind = OverrideReviewKind.Write;
+            purpose = write?.Purpose is { Length: > 0 } shown ? shown : cleanup.PriorChangeId is { } prior
+                ? $"Close the documents change {prior} created."
+                : $"Close {cleanup.ArtifactRefs.Length} documents this session's changes created.";
+            code = null;
+            if (write is not null)
+                targets.AddRange(write.Paths.Select(path => path.Role + " · " + path.Path));
+            else
+                targets.AddRange(cleanup.ArtifactRefs.Select(artifact => "Close · " + artifact));
+            recovery = "None: a closed document is not reopened.";
+            verification = "Full where SW-Agent recorded proof of a document; each waiver below names a check that is skipped.";
         }
         else
         {
