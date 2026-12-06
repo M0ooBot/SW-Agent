@@ -28,14 +28,14 @@ public sealed record AgentDiskRestoreRequest(InstanceRef Instance, string PriorC
 
     /// <summary>Serializes the request for the worker.</summary>
     /// <returns>The payload.</returns>
-    public JsonElement ToPayload() => JsonSerializer.SerializeToElement(this, JsonSerializerOptions.Web);
+    public JsonElement ToPayload() => JsonSerializer.SerializeToElement(this, IpcJsonContext.Default.AgentDiskRestoreRequest);
 
     /// <summary>Parses and validates a request.</summary>
     /// <param name="payload">The payload.</param>
     /// <returns>The request.</returns>
     public static AgentDiskRestoreRequest Parse(JsonElement payload)
     {
-        var request = payload.Deserialize<AgentDiskRestoreRequest>(JsonSerializerOptions.Web) ??
+        var request = payload.Deserialize(IpcJsonContext.Default.AgentDiskRestoreRequest) ??
             throw new ArgumentException("The disk backup restore scope is missing.");
         request.Validate();
         return request;
@@ -62,11 +62,20 @@ public sealed record AgentDiskRestorePlan(AgentDiskRestoreRequest Request, Write
 
     /// <summary>Hashes the exact plan bound to approval and dispatch.</summary>
     /// <returns>The hash.</returns>
-    public string ComputeHash() => Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(this, JsonSerializerOptions.Web)));
+    public string ComputeHash() => Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(this, IpcJsonContext.Default.AgentDiskRestorePlan)));
 
     /// <summary>The plan as JSON.</summary>
     /// <returns>The node.</returns>
-    public JsonNode ToJson() => JsonSerializer.SerializeToNode(this, JsonSerializerOptions.Web)!;
+    public JsonNode ToJson() => JsonSerializer.SerializeToNode(this, IpcJsonContext.Default.AgentDiskRestorePlan)!;
+
+    /// <summary>Parses a plan the worker reported.</summary>
+    /// <param name="node">The plan.</param>
+    /// <returns>The plan, or null when it is not one.</returns>
+    public static AgentDiskRestorePlan? Read(JsonNode? node)
+    {
+        try { return node?.Deserialize(IpcJsonContext.Default.AgentDiskRestorePlan); }
+        catch (JsonException) { return null; }
+    }
 }
 
 /// <summary>Dispatch of an approved disk backup restore.</summary>
@@ -82,14 +91,14 @@ public sealed record AgentDiskRestoreActRequest(string ChangeId, string OwnerSes
 
     /// <summary>Serializes the dispatch for the worker.</summary>
     /// <returns>The payload.</returns>
-    public JsonElement ToPayload() => JsonSerializer.SerializeToElement(this, JsonSerializerOptions.Web);
+    public JsonElement ToPayload() => JsonSerializer.SerializeToElement(this, IpcJsonContext.Default.AgentDiskRestoreActRequest);
 
     /// <summary>Parses the dispatch and validates its binding.</summary>
     /// <param name="payload">The payload.</param>
     /// <returns>The dispatch.</returns>
     public static AgentDiskRestoreActRequest Parse(JsonElement payload)
     {
-        var request = payload.Deserialize<AgentDiskRestoreActRequest>(JsonSerializerOptions.Web);
+        var request = payload.Deserialize(IpcJsonContext.Default.AgentDiskRestoreActRequest);
         if (request?.Plan?.Request is null || request.Plan.Current is null || request.Plan.Folder is null ||
             !WriteActRequest.IsChangeId(request.ChangeId) || request.ChangeId == request.Plan.Request.PriorChangeId ||
             string.IsNullOrWhiteSpace(request.OwnerSessionId) || !Guid.TryParseExact(request.Nonce, "N", out var nonce) || nonce == Guid.Empty ||

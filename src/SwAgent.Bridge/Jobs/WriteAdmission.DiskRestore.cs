@@ -27,7 +27,7 @@ internal sealed partial class WriteAdmission
 
     private PreparedWrite PrepareDiskRestore(RunningWrite running, AgentDiskRestoreRequest request, JsonObject observed)
     {
-        var plan = (observed[AgentDiskRestorePlan.Field] ?? observed["value"]?[AgentDiskRestorePlan.Field])?.Deserialize<AgentDiskRestorePlan>(JsonSerializerOptions.Web);
+        var plan = AgentDiskRestorePlan.Read(observed[AgentDiskRestorePlan.Field] ?? observed["value"]?[AgentDiskRestorePlan.Field]);
         if (plan is null || plan.Request != request || plan.Current is null || plan.Folder is null)
             throw Refused("The disk backup restore preflight did not observe the requested part and backup.", SafetyRules.PlumbingPlanBinding);
         var nonce = Guid.NewGuid();

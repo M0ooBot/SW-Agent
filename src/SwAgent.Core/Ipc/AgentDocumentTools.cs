@@ -61,7 +61,7 @@ public sealed record AgentDocumentArtifact(string ArtifactRef, string ChangeId, 
 /// <summary>Explicit cleanup scope.</summary>
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record AgentCleanupRequest(InstanceRef Instance,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? PriorChangeId, string[] ArtifactRefs,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? PriorChangeId, string[] ArtifactRefs,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AgentAssemblyLifetimeProof? AssemblyLifetime = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string[]? Waivable = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AgentDocumentArtifact[]? Inherited = null)
