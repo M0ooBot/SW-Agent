@@ -48,7 +48,7 @@ public sealed class OverrideReviewRenderTests
         "Codex · session s-91b0c2d4e6f8", "Windows", "Add the missing sketch dimension to the bracket the open assembly loads hidden (issue #12).",
         ["Target · C:\\Work\\Frame\\frame.SLDASM", "Output folder · C:\\Work\\Out"],
         [OverrideWaiver.From(new SafetyWaiver(SafetyRules.ModeUnrestricted, ["C:\\Work\\Frame\\frame.SLDASM"],
-            "The snippet runs with full SolidWorks access. SW-Agent keeps best-effort copies of unsaved documents, refuses saves of other unsaved documents, and restores nothing automatically."))],
+            "The code can open, change, save and close any document through the SolidWorks API. SW-Agent copies unsaved documents first, refuses saves of other unsaved documents, and reports every document the snippet saved, closed, opened or dirtied."))],
         "Best-effort copies: unsaved documents are copied and saved files backed up before it runs. Nothing is restored automatically.",
         "Reduced: SW-Agent reports what the snippet saved, closed, opened or dirtied, but cannot check what it changed inside a document.",
         "var part = (ModelDoc2)ctx.Sw.ActiveDoc;\npart.Extension.SelectByID2(\"Sketch1\", \"SKETCH\", 0, 0, 0, false, 0, null, 0);\npart.EditSketch();",
@@ -58,7 +58,7 @@ public sealed class OverrideReviewRenderTests
         "Claude Code · session s-3f2a9c1b7e04", "Windows", "Audit every mate of the 80-part conveyor (issue #26).",
         ["Target · C:\\Work\\Conveyor\\conveyor.SLDASM"],
         [OverrideWaiver.From(new SafetyWaiver(SafetyRules.ModeObservedRead, ["C:\\Work\\Conveyor\\conveyor.SLDASM"],
-            "The read runs without SW-Agent's verification: SW-Agent compares the open documents before and after it instead, and reports what changed."))],
+            "SW-Agent records the open documents before and after the read and reports each difference as a finding; a change it cannot see in that record goes unreported."))],
         "Not needed: the read is read-only. SW-Agent puts back the hidden-document defaults and the working directory if the code changed them.",
         "Observed: SW-Agent compares the open documents before and after the read instead of verifying it, and reports any difference.",
         "var mates = new List<string>();\nforeach (Component2 c in (object[])((AssemblyDoc)ctx.Document).GetComponents(false))\n    mates.Add(c.Name2);\nctx.SetResult(mates);",
@@ -190,8 +190,12 @@ public sealed class OverrideReviewRenderTests
                 {
                     var allow = Assert.IsType<Button>(window.FindName("AllowButton"));
                     Arm(window, allow);
+                    // As the window sizes itself: its content's height at its width, up to its cap.
+                    var content = Assert.IsAssignableFrom<FrameworkElement>(window.Content);
+                    content.Measure(new Size(window.Width, double.PositiveInfinity));
+                    var height = (int)Math.Ceiling(Math.Min(content.DesiredSize.Height, 760));
                     foreach (var dpi in RenderDpis)
-                        SaveRender(window, (int)window.Width, (int)window.Height, dpi, Path.Combine(folder!, $"override-{name}-{dpi}.png"));
+                        SaveRender(window, (int)window.Width, height, dpi, Path.Combine(folder!, $"override-{name}-{dpi}.png"));
                 }
                 finally { window.Close(); }
             }

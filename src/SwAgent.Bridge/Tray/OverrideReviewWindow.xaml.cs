@@ -55,6 +55,8 @@ internal partial class OverrideReviewWindow : Window
         if (review.AllowableRules.IsEmpty)
             AllowancePanel.Visibility = Visibility.Hidden;
         AllowanceRules.Text = AllowanceText(review);
+        // The window fits its content, up to most of the screen it opens on; the details scroll beyond that.
+        MaxHeight = Math.Max(MinHeight, SystemParameters.WorkArea.Height * 0.92);
         if (review.AllowsUnrestricted)
         {
             UnrestrictedText.Text = UnrestrictedWarningText;
@@ -74,7 +76,7 @@ internal partial class OverrideReviewWindow : Window
     /// <summary>The plain-words warning shown when <c>mode.unrestricted</c> is among the rules the checkbox would allow (SPEC/11 §8.3).</summary>
     internal const string UnrestrictedWarningText =
         "Allowing these rules for the session includes mode.unrestricted: this agent session could then run unrestricted snippets, " +
-        "with full SolidWorks access, without asking you, as in Auto mode, for up to 8 hours or until the session ends.";
+        "with full SolidWorks access, without asking you, as in Auto mode, until the allowance ends.";
 
     /// <summary>The heading: what the user is asked to allow.</summary>
     /// <param name="review">The review.</param>
@@ -101,8 +103,7 @@ internal partial class OverrideReviewWindow : Window
     /// <summary>The rules the checkbox allows, and for how long.</summary>
     /// <param name="review">The review.</param>
     /// <returns>The line.</returns>
-    internal static string AllowanceText(OverrideReview review) =>
-        string.Join(", ", review.AllowableRules) + " · for up to 8 hours, until this session ends or the safety mode changes";
+    internal static string AllowanceText(OverrideReview review) => "Rules: " + string.Join(", ", review.AllowableRules);
 
     private static Border WaiverRow(OverrideWaiver waiver)
     {

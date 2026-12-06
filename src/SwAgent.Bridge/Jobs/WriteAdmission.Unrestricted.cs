@@ -70,9 +70,11 @@ internal sealed partial class WriteAdmission
         };
 
     private static SafetyWaiver UnrestrictedWaiver(SafetyMode mode, string[] targets) =>
-        new(SafetyRules.ModeUnrestricted, [.. targets.Take(SafetyWaiver.MaxTargets)],
-            $"The snippet runs with full SolidWorks access{(mode == SafetyMode.Auto ? " under Auto" : "")}. SW-Agent keeps best-effort copies of unsaved documents, " +
-            "refuses saves of other unsaved documents, and restores nothing automatically.");
+        new(SafetyRules.ModeUnrestricted, [.. targets.Take(SafetyWaiver.MaxTargets)], mode == SafetyMode.Auto
+            ? "The snippet runs with full SolidWorks access under Auto. SW-Agent keeps best-effort copies of unsaved documents, " +
+              "refuses saves of other unsaved documents, and restores nothing automatically."
+            : "The code can open, change, save and close any document through the SolidWorks API. SW-Agent copies unsaved documents " +
+              "first, refuses saves of other unsaved documents, and reports every document the snippet saved, closed, opened or dirtied.");
 
     private static PreparedWrite PrepareUnrestricted(RunningWrite running, UnrestrictedSnippetRequest request, JsonObject observed)
     {

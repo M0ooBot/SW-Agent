@@ -1,7 +1,7 @@
 <Window x:Class="SwAgent.Bridge.Tray.OverrideReviewWindow" x:ClassModifier="internal"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="SW-Agent · Allow skipped safety checks" Width="880" Height="680" MinWidth="660" MinHeight="520"
+        Title="SW-Agent · Allow skipped safety checks" Width="880" SizeToContent="Height" MinWidth="660" MinHeight="420"
         WindowStartupLocation="CenterScreen" ShowInTaskbar="True" ShowActivated="False" Topmost="True"
         Background="{DynamicResource {x:Static SystemColors.WindowBrushKey}}"
         Foreground="{DynamicResource {x:Static SystemColors.WindowTextBrushKey}}"
@@ -22,7 +22,7 @@
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
-                <RowDefinition Height="*" MinHeight="160" />
+                <RowDefinition Height="*" MinHeight="140" />
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
@@ -75,6 +75,8 @@
                         <TextBlock Text="Allow these rules for this agent session" TextWrapping="Wrap" />
                     </CheckBox>
                     <TextBlock x:Name="AllowanceRules" Style="{StaticResource Quiet}" FontSize="11" Margin="20,2,0,0" />
+                    <TextBlock x:Name="AllowanceTerm" Style="{StaticResource Quiet}" FontSize="11" Margin="20,1,0,0"
+                               Text="Ends after 8 hours, when this session ends, or when the safety mode changes." />
                 </StackPanel>
                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Bottom">
                     <Button x:Name="CancelButton" MinWidth="96" Padding="12,5" Margin="0,0,8,0" Click="CancelClick">Cancel</Button>

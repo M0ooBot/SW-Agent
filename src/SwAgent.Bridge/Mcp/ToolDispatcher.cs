@@ -646,7 +646,7 @@ internal sealed class ToolDispatcher(DispatcherServices services)
         var targets = snippet.Targets.Count == 0 ? ["Target · the active document (no targets declared)"]
             : snippet.Targets.Select(target => "Target · " + target).ToArray();
         var waiver = new SafetyWaiver(SafetyRules.ModeObservedRead, [.. snippet.Targets.Take(SafetyWaiver.MaxTargets)],
-            "The read runs without SW-Agent's verification: SW-Agent compares the open documents before and after it instead, and reports what changed.");
+            "SW-Agent records the open documents before and after the read and reports each difference as a finding; a change it cannot see in that record goes unreported.");
         var review = new OverrideReview(ReadReviews.Prefix + JobId.New().Value[JobId.Prefix.Length..], OverrideReviewKind.ObservedRead,
             $"{session.DisplayClient} · session {AgentSession.SessionRef(session.SessionId)}", caller, snippet.Purpose, [.. targets],
             [OverrideWaiver.From(waiver)],
