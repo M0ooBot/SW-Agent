@@ -95,7 +95,7 @@ internal static partial class KnownDialogs
         // Button "OK"), on 32.5.0 captioned "SOLIDWORKS"; the text shows two spaces after "created.". OK only acknowledges
         // that auto recover is off for that session, which the tray notice says.
         new("second-session-journal", "SOLIDWORKS", SecondSessionJournalText, [Ok], Ok, OwnedOnly: false,
-            "SolidWorks 34.0.0 second-session startup, Smoke runs 2026-11-18; 34.1.1 and 32.5.0 through the bridge, 2026-12-06: OK only",
+            "SolidWorks 34.0.0 second-session startup, Smoke runs 2026-11-18; 34.1.1 and 32.5.0 through the bridge, 2026-12-06: OK only (on 34.1.1 an OK-only message box, its OK control id IDCANCEL)",
             "Auto recover is off in this SolidWorks session."),
     ];
 

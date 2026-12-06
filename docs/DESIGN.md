@@ -549,7 +549,7 @@ a dialog that changed (a task dialog can show another page under the same window
 It presses only when the dialog's shown, enabled Win32 push buttons are exactly the one decided on,
 of the dialog's own process, and only OK, the common button IDOK (1): the press sends the dialog
 the click that very button would send it, and only for that id. For a task dialog (SolidWorks 2026's
-toolbar message and journal box) that is `TDM_CLICK_BUTTON`, the message a task dialog documents for
+toolbar message) that is `TDM_CLICK_BUTTON`, the message a task dialog documents for
 clicking one of its buttons, with the button's id; a task dialog's Win32 buttons all have control id
 0, so the id is read from the button's own UI Automation element (its native window is the button),
 whose AutomationId is `CommandButton_<id>`: observed comctl32 6 behaviour (SolidWorks 2026's OK is
@@ -557,7 +557,9 @@ whose AutomationId is `CommandButton_<id>`: observed comctl32 6 behaviour (Solid
 classic dialog or message box it is `WM_COMMAND`/`BN_CLICKED` from the button's control id, which
 must be IDOK, with the one exception Windows makes itself: a message box with OK alone (`MB_OK`)
 gives that button IDCANCEL (so Esc closes it) and returns IDOK for it, so an OK with id IDCANCEL is
-pressed only when it is the dialog's only Win32 button of any kind, shown or hidden. A button anywhere else (not the dialog's child, not in a task dialog's
+pressed only when it is the dialog's only Win32 button of any kind, shown or hidden. SolidWorks'
+second-session journal box is such a message box (34.1.1, 2026-12-06: pressed with `WM_COMMAND`
+from control 2, closed on the first press). A button anywhere else (not the dialog's child, not in a task dialog's
 `CtrlNotifySink`) is never pressed. Right before the send it checks that the button is still shown
 and enabled. The click is sent with `SendMessageTimeout` (blocking, aborted if the dialog's thread
 is hung, 1 s), so the dialog has handled it before the press returns; a click that is not confirmed

@@ -75,8 +75,8 @@ internal sealed record DialogPress(PressResult Result, string Detail)
 /// shown or hidden, that UI Automation did not show is added, and a check box, radio button or owner-drawn button is an
 /// input. It presses by sending the dialog the click its button would send it, never through UI Automation's Invoke and
 /// never with SendInput, SetFocus or SetForegroundWindow: <c>TDM_CLICK_BUTTON</c> for a task dialog (SolidWorks 2026's
-/// toolbar message and journal box), <c>WM_COMMAND</c>/<c>BN_CLICKED</c> for a classic dialog or message box (SolidWorks
-/// 2024's journal box), each only for the button whose id is the common OK's, IDOK, and sent so the dialog has handled
+/// toolbar message), <c>WM_COMMAND</c>/<c>BN_CLICKED</c> for a classic dialog or message box (the second-session journal
+/// box, an OK-only message box whose OK has IDCANCEL, seen on 34.1.1), each only for the button whose id is the common OK's, IDOK, and sent so the dialog has handled
 /// it before the press returns. Right before the press it reads the dialog again and presses only when the read equals the
 /// decided one and shows no input, the dialog's shown, enabled Win32 buttons of any kind are exactly the one push button
 /// asked for, that button belongs to the dialog's own process and is still shown and enabled.
