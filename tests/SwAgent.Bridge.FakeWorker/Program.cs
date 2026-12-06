@@ -1881,7 +1881,7 @@ internal static class Program
     // carries an earlier change's act waivers into the plan.
     private static (AgentWritePlan? Plan, ResultMessage? Refusal) FakeWaivers(RunMessage run, AgentWriteRequest agent, AgentWritePlan plan)
     {
-        List<SafetyWaiver> waivers = [.. agent.CarriedWaivers ?? []];
+        List<SafetyWaiver> waivers = [.. plan.Waivers ?? [], .. agent.CarriedWaivers ?? []];
         if (_agentWriteMode?.Split(':', 2) is ["waive", var rule])
         {
             if (!SafetyWaivers.Allows(agent.Waivable, rule))
