@@ -20,7 +20,7 @@ internal sealed record HookShellCall(string Tool, string Command, string? Sessio
 /// <param name="Client">The client: <c>claude-code</c> or <c>codex</c>.</param>
 /// <param name="SessionsDirectory">The installed data root's <see cref="DataRoot.HookSessionsDir"/>, or null (an uninstalled build).</param>
 /// <param name="WslRoot">The calling WSL distro's Windows path of <c>/</c>, or null.</param>
-/// <param name="SafetyMode">The user's safety mode as the installed data root's settings.json records it (<c>auto</c>, …), or null.</param>
+/// <param name="SafetyMode">The safety mode the bridge holds, as the installed data root's status.json records it (<c>auto</c>, …), or null.</param>
 internal sealed record ShellHookContext(string Client, string? SessionsDirectory = null, string? WslRoot = null, string? SafetyMode = null);
 
 /// <summary>What the shell hook found in a command and the scripts it runs.</summary>
@@ -375,8 +375,10 @@ internal static partial class ShellComWarning
     }
 
     /// <summary>
-    /// The safety mode a data root's settings.json records, for the advisory's wording only: the bridge holds the mode in effect, and
-    /// a hand edit changes nothing but this text. Null when there is no data root or the file has no readable mode.
+    /// The safety mode the bridge holds, from the data root's <c>status.json</c> (<c>safetyMode.mode</c>, DESIGN.md §13.2), for the
+    /// advisory's wording only. Not settings.json: the bridge can hold another mode than the file asks for (Auto that this build's
+    /// tray has not confirmed applies as Guarded, and the file keeps "auto"), and an agent told to use an unrestricted snippet in
+    /// Guarded is refused. Null when there is no data root, no status file yet, or no readable mode in it.
     /// </summary>
     internal static string? ReadSafetyMode(DataRoot? dataRoot)
     {
@@ -384,9 +386,12 @@ internal static partial class ShellComWarning
             return null;
         try
         {
-            using var stream = File.OpenRead(dataRoot.SettingsJsonPath);
+            // The bridge replaces the file atomically and retries while a reader holds it, so a shared read never blocks it.
+            using var stream = new FileStream(dataRoot.StatusJsonPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             using var document = JsonDocument.Parse(stream);
-            return document.RootElement.ValueKind == JsonValueKind.Object ? OptionalString(document.RootElement, "safetyMode") : null;
+            return document.RootElement.ValueKind == JsonValueKind.Object &&
+                document.RootElement.TryGetProperty("safetyMode", out var mode) && mode.ValueKind == JsonValueKind.Object
+                ? OptionalString(mode, "mode") : null;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
         {

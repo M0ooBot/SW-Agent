@@ -377,16 +377,23 @@ public sealed class ShellComWarningTests : IDisposable
     }
 
     [Fact]
-    public void The_hook_reads_the_mode_from_the_installed_data_roots_settings_and_tolerates_a_bad_file()
+    public void The_hook_reads_the_mode_the_bridge_holds_from_status_json_and_tolerates_a_bad_file()
     {
         var root = new SwAgent.Core.DataRoot(_scratch.CreateSubdirectory("data").FullName);
         Assert.Null(ShellComWarning.ReadSafetyMode(null));
         Assert.Null(ShellComWarning.ReadSafetyMode(root));
-        File.WriteAllText(root.SettingsJsonPath, """{"safetyMode": "auto", "pinned": null}""");
+        File.WriteAllText(root.StatusJsonPath, """{"schema": 1, "safetyMode": {"mode": "auto", "since": null}}""");
         Assert.Equal("auto", ShellComWarning.ReadSafetyMode(root));
-        File.WriteAllText(root.SettingsJsonPath, "{ not json");
+        // SPEC/11 S6 acceptance: settings.json asked for an Auto this build's tray had not confirmed, so the bridge held Guarded,
+        // and the hook told a Guarded session to use an unrestricted snippet. The status file holds the mode in effect.
+        File.WriteAllText(root.SettingsJsonPath, """{"safetyMode": "auto", "safetyModeAutoConfirmedVersion": 0}""");
+        File.WriteAllText(root.StatusJsonPath, """{"schema": 1, "safetyMode": {"mode": "guarded", "since": null}}""");
+        Assert.Equal("guarded", ShellComWarning.ReadSafetyMode(root));
+        File.WriteAllText(root.StatusJsonPath, """{"schema": 1}""");
         Assert.Null(ShellComWarning.ReadSafetyMode(root));
-        File.WriteAllText(root.SettingsJsonPath, "[]");
+        File.WriteAllText(root.StatusJsonPath, "{ not json");
+        Assert.Null(ShellComWarning.ReadSafetyMode(root));
+        File.WriteAllText(root.StatusJsonPath, "[]");
         Assert.Null(ShellComWarning.ReadSafetyMode(root));
     }
 
