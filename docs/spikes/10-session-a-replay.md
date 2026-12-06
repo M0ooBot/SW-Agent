@@ -325,3 +325,41 @@ an empty CAD slot and input on `Default`.
 | `stage-receipts/place-W/terminal-ledger.json` | `156517c759b39083bc644924fb1e0fa21692e494db27e33de837d617f38994e7` |
 | `baseline-report.json` | `a596177fd67ff295907770c7761d096ab1c7c0b07c40edfae0291f995ad596af` |
 | `isolation.json` | `7639a776281bbeebc1cf3e6b10a1ac9dfc669b7c051615038e78e985f9e5492b` |
+
+## SOLIDWORKS 2024 SP5 equation guard diagnostic
+
+Diagnostic cohort `u2a-017c0829` followed `u2a-07fe0a82` on the same
+SOLIDWORKS revision, `32.5.0`. It used diagnostic host
+`c8b071b3f91faf982f01f87205f045b61318551b`, the original Gear driver
+`8a2558d`, and Gear worker `84892bed` recompiled for that host.
+The archive is
+`C:\SwAgentBuild\spec10-session-a-diagnostic-c8b071b-gear84892be\u2a-017c0829`.
+
+The approved first save `c_01M94J3H4Z2H3XVPKCXDQGRYYC` and pinion
+placement `c_01M94JB1KC09SFXRY4QHMK8FJT` verified. Wheel placement
+`c_01M94JBMR5VZVS10Z54YEEYC7A` reproduced the original
+`verify_failed` at `verifying`. The diagnostic showed that Equation
+Manager settings and both original P rows matched exactly before
+and after W placement. The disabled-equation inventory count was
+zero in both snapshots. The raw indexed disabled flag was false
+for `P Face Z` and true for `D1@P along S1` in both snapshots.
+After W placement, the raw flag was also true for both new rows,
+`W Face Z` and `D1@W along S2`. All four rows returned finite
+evaluated values of `5`.
+
+The native distance mate exposed the dimension name
+`D1@W along S2@Assem1.Assembly`, which matched the local equation
+target `D1@W along S2`. The recorded mate distance was `0.005` m.
+The guard reported rejecting the `W Face Z` global on its raw
+disabled flag. The driver stopped before mesh, turn and a second
+save review. The launcher exited 1 and verified scoped retirement,
+an empty CAD slot and input on `Default`.
+
+| Record relative to the run archive | SHA-256 |
+| --- | --- |
+| `build-manifest.json` | `fa48fa99906baea8f302ebd88033f1b0368878d83342099b99d893db51cdd3e5` |
+| `gear-bundle-manifest.json` | `152fbb5b5f1d25065ac7f0793e3caf7d03ce3a3a94c92fc39363f15afc319ea4` |
+| `stage-receipts/place-W/owner-sw-change.json` | `22fa0b51907695f6ed58fd2358529569bc29849343ab11cf636f846b6b1f0649` |
+| `stage-receipts/place-W/terminal-ledger.json` | `1d6f170b62170cb5fe5ef9f42be3fc69fedb7f237a1f63b4189c3a2d44bd3813` |
+| `baseline-report.json` | `074fa7b980272bcb7d19aad4724b9f418005bd4db0e162e999f521df1aa8e38f` |
+| `isolation.json` | `6e7f2c7b3cdedf7f38e0d0125966373648225b312acb81959be3798e670b59bc` |
