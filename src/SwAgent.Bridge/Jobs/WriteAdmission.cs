@@ -1525,9 +1525,16 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
         return selected;
     }
 
-    public string? CommitBoundary(WriteBoundaryRequest transition)
+    /// <summary>
+    /// Decides one write boundary (DESIGN.md §12.3). The deadline is checked last, immediately before the durable write: past it
+    /// the request is refused and the record stays at the expected stage. A decision to commit is completed however long the
+    /// write takes, and the worker waits for it.
+    /// </summary>
+    public string? CommitBoundary(WriteBoundaryRequest transition, WriteBoundaryDeadline deadline)
     {
-        lock (_gate)
+        if (!_gate.TryEnter(deadline.LockWait))
+            return deadline.Refusal(transition.Next);
+        try
         {
             if (_running is not { Boundary: { } bound } running || running.Job.IsDone ||
                 running.WorkerGeneration != transition.WorkerGeneration || bound != transition.Identity)
@@ -1566,10 +1573,16 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
             if (to == ChangeStage.Acting && running.Cleanup is { AssemblyLifetime: { } cleanupProof } cleanup &&
                 cleanupProof != CurrentAssemblyLifetime(cleanup.PriorChangeId, running.Instance, running.Session.SessionId))
                 return "The original assembly lock lifetime ended before cleanup. All created objects were retained.";
+            if (deadline.HasPassed)
+                return deadline.Refusal(transition.Next);
             changes.Advance(bound.ChangeId, from, to);
             if (to == ChangeStage.Acting)
                 RememberAssemblyLifetime(running);
             return null;
+        }
+        finally
+        {
+            _gate.Exit();
         }
     }
 
@@ -2223,7 +2236,11 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
 
     private ToolResult FinishAct(RunningWrite running, ToolResult result)
     {
-        var durableChange = changes.Find(running.Id) ?? throw new IOException("The approved change record disappeared.");
+        ChangeRecord durableChange;
+        // The job has ended, so no boundary can start any more (CommitBoundary refuses a finished job). One already deciding holds
+        // the lock until its durable write is done: read the stage after it, never in the middle.
+        lock (_gate)
+            durableChange = changes.Find(running.Id) ?? throw new IOException("The approved change record disappeared.");
         var stage = durableChange.Stage;
         if (running.AgentPlan?.Route == AgentWritePlan.FirstSaveSet)
             result = WithOwnedWorkerExit(running, result);

@@ -362,8 +362,11 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
     /// <summary>Raised when what the watchdog should watch, or how often, may have changed (a job sent or ended, an attach, a recovery stage).</summary>
     public event Action? WatchTargetChanged;
 
-    /// <summary>Commits a requested boundary for the reserved job, returning a refusal or null after persistence.</summary>
-    public Func<WriteBoundaryRequest, string?>? CommitWriteBoundary { get; set; }
+    /// <summary>
+    /// Decides a requested boundary for the reserved job by its deadline, returning a refusal, or null once the stage is durable
+    /// (DESIGN.md §12.3).
+    /// </summary>
+    public Func<WriteBoundaryRequest, WriteBoundaryDeadline, string?>? CommitWriteBoundary { get; set; }
     internal Action<RunMessage, string>? RunDispatching { get; set; }
 
     /// <inheritdoc/>
@@ -2188,8 +2191,11 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                 break;
 
             case WriteBoundaryRequest transition:
-                // Durable I/O cannot run on the private reader. The worker STA is waiting for this reply.
-                _ = Task.Run(() => ReplyWriteBoundaryAsync(sender, transition));
+                // Durable I/O cannot run on the private reader, and the worker STA waits for this decision: its own thread, so
+                // a busy thread pool cannot delay it. Its deadline runs from here.
+                var deadline = WriteBoundaryDeadline.Start(_time, transition);
+                _ = Task.Factory.StartNew(() => ReplyWriteBoundaryAsync(sender, transition, deadline), CancellationToken.None,
+                    TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap();
                 break;
 
             default:
@@ -2198,23 +2204,34 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         }
     }
 
-    private async Task ReplyWriteBoundaryAsync(WorkerProcess sender, WriteBoundaryRequest transition)
+    // Every request gets one final decision. A reply that cannot be delivered changes nothing: the worker that asked is gone, and
+    // the durable record decides the interrupted change (DESIGN.md §12.10).
+    private async Task ReplyWriteBoundaryAsync(WorkerProcess sender, WriteBoundaryRequest transition, WriteBoundaryDeadline deadline)
     {
         string? refusal;
-        lock (_gate)
+        if (!_gate.TryEnter(deadline.LockWait))
+            refusal = deadline.Refusal(transition.Next);
+        else
         {
-            var identity = transition.Identity;
-            refusal = ReferenceEquals(_worker, sender) && _connected && !_loopEnded && _jobInFlight == identity.JobId &&
-                sender.PipeName == transition.WorkerGeneration &&
-                _connection is { State: ConnectionState.Attached, SwPid: var pid, SwStart: var started } &&
-                pid == identity.Instance.Pid && started == identity.Instance.Start ? null :
-                "The requesting worker generation, job or attached SolidWorks no longer matches.";
+            try
+            {
+                var identity = transition.Identity;
+                refusal = ReferenceEquals(_worker, sender) && _connected && !_loopEnded && _jobInFlight == identity.JobId &&
+                    sender.PipeName == transition.WorkerGeneration &&
+                    _connection is { State: ConnectionState.Attached, SwPid: var pid, SwStart: var started } &&
+                    pid == identity.Instance.Pid && started == identity.Instance.Start ? null :
+                    "The requesting worker generation, job or attached SolidWorks no longer matches.";
+            }
+            finally
+            {
+                _gate.Exit();
+            }
         }
         if (refusal is null)
         {
             try
             {
-                refusal = CommitWriteBoundary is { } commit ? commit(transition) : "No approved write is bound to this worker.";
+                refusal = CommitWriteBoundary is { } commit ? commit(transition, deadline) : "No approved write is bound to this worker.";
             }
 #pragma warning disable CA1031 // A damaged or unavailable store must fail closed at the boundary, not fault the worker reader.
             catch (Exception error)
@@ -2227,6 +2244,8 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
 
         var ack = new WriteBoundaryAck(transition.Identity.JobId, transition.Identity.ChangeId,
             transition.WorkerGeneration, transition.Nonce, transition.Next, refusal is null, refusal);
+        _log.Event("write.boundary", string.Create(CultureInfo.InvariantCulture,
+            $"{transition.Identity.ChangeId} {transition.Next} {(refusal is null ? "committed" : "refused")} after {deadline.Time.GetElapsedTime(deadline.ReceivedAt).TotalMilliseconds:0} ms of {transition.DeadlineMs} ms"));
         if (!await sender.SendAsync(ack).ConfigureAwait(false))
             _log.Event("write.boundaryReplyLost", $"{transition.Identity.ChangeId}: {transition.Next}");
     }

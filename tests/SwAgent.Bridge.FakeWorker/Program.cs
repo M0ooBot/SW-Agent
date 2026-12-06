@@ -97,7 +97,9 @@ internal static class Program
     private static readonly List<(string Capability, RevisionLimit Limit)> _knownLimits = [];
     private static IDisposable? _knownLimitTable;
     private static bool _duplicateBoundary;
-    private static TimeSpan _boundaryWait = TimeSpan.FromSeconds(5);
+    private static int _boundaryDeadlineMs = WriteBoundaryRequest.DefaultDeadlineMs;
+    private static int? _exitInBoundaryMs;
+    private static readonly WriteBoundaryBroker Boundaries = new();
     private static bool _wrongApproval;
     private static bool _stopAfterActing;
     private static bool _packageDryRun;
@@ -133,7 +135,6 @@ internal static class Program
     private static readonly string[] AliasedPartLeaves = ["captured-first.sldprt", "CAPTURED-FIRST.SLDPRT"];
     private static string? _stepRecovery;
     private static int _stepRecoveryAttempts;
-    private static TaskCompletionSource<WriteBoundaryAck>? _boundaryReply;
     private static string? _agentWriteMode;
     private static string? _unrestrictedMode;
     private static int _ruleRefusals;
@@ -234,7 +235,8 @@ internal static class Program
                     _knownLimitTable = StepRevisionQualification.UseTableForTests(StepRevisionQualification.WithKnownLimitsForTests(_knownLimits));
                     break;
                 case "--fake-duplicate-boundary": _duplicateBoundary = true; break;
-                case "--fake-boundary-wait-ms": _boundaryWait = TimeSpan.FromMilliseconds(int.Parse(args[++i], CultureInfo.InvariantCulture)); break;
+                case "--fake-boundary-deadline-ms": _boundaryDeadlineMs = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
+                case "--fake-exit-in-boundary": _exitInBoundaryMs = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
                 case "--fake-wrong-approval": _wrongApproval = true; break;
                 case "--fake-stop-after-acting": _stopAfterActing = true; break;
                 case "--fake-package-dry-run": _packageDryRun = true; break;
@@ -559,7 +561,7 @@ internal static class Program
                     }
                     break;
                 case WriteBoundaryAck ack:
-                    Volatile.Read(ref _boundaryReply)?.TrySetResult(ack);
+                    Boundaries.Receive(ack);
                     break;
             }
         }
@@ -830,7 +832,7 @@ internal static class Program
                 var captureBoundary = new WriteBoundaryIdentity(run.JobId, captureAct.ChangeId, captureAct.OwnerSessionId,
                     captureAct.Plan.Instance, Guid.ParseExact(captureAct.Nonce, "N"), captureAct.PlanHash);
                 var captureTransition = new WriteBoundaryRequest(captureBoundary, _workerGeneration!, Guid.NewGuid(),
-                    WriteBoundaryStage.Backup, WriteBoundaryStage.Acting);
+                    WriteBoundaryStage.Backup, WriteBoundaryStage.Acting, _boundaryDeadlineMs);
                 if (!SendBoundary(captureTransition, cancel).Committed)
                     return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed, "Capture act boundary refused."), JobTiming.Zero);
                 if (!SendBoundary(captureTransition with { Nonce = Guid.NewGuid(), Expected = WriteBoundaryStage.Acting,
@@ -1001,7 +1003,7 @@ internal static class Program
                 var agentBoundary = new WriteBoundaryIdentity(run.JobId, agentAct.ChangeId, agentAct.OwnerSessionId,
                     agentAct.Plan.Request.Instance, Guid.ParseExact(agentAct.Nonce, "N"), agentAct.PlanHash);
                 var agentTransition = new WriteBoundaryRequest(agentBoundary, _workerGeneration!, Guid.NewGuid(),
-                    WriteBoundaryStage.Backup, WriteBoundaryStage.Acting);
+                    WriteBoundaryStage.Backup, WriteBoundaryStage.Acting, _boundaryDeadlineMs);
                 if (!SendBoundary(agentTransition, cancel).Committed)
                     return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed, "Act boundary refused."), JobTiming.Zero);
                 if (_agentWriteMode == "owned-budget" && agentAct.Plan.Route == AgentWritePlan.FirstSaveSet &&
@@ -1074,7 +1076,7 @@ internal static class Program
                 var cleanupBoundary = new WriteBoundaryIdentity(run.JobId, cleanupAct.ChangeId, cleanupAct.OwnerSessionId,
                     cleanupAct.Plan.Instance, Guid.ParseExact(cleanupAct.Nonce, "N"), cleanupAct.PlanHash);
                 var cleanupTransition = new WriteBoundaryRequest(cleanupBoundary, _workerGeneration!, Guid.NewGuid(),
-                    WriteBoundaryStage.Backup, WriteBoundaryStage.Acting);
+                    WriteBoundaryStage.Backup, WriteBoundaryStage.Acting, _boundaryDeadlineMs);
                 if (!SendBoundary(cleanupTransition, cancel).Committed ||
                     !SendBoundary(cleanupTransition with { Nonce = Guid.NewGuid(), Expected = WriteBoundaryStage.Acting,
                         Next = WriteBoundaryStage.Verifying }, cancel).Committed)
@@ -1118,7 +1120,7 @@ internal static class Program
                 var boundary = new WriteBoundaryIdentity(run.JobId, packageAct.ChangeId, packageAct.OwnerSessionId,
                     packageAct.Plan.Instance, Guid.ParseExact(packageAct.Nonce, "N"), packageAct.PlanHash);
                 var next = new WriteBoundaryRequest(boundary, _workerGeneration!, Guid.NewGuid(),
-                    WriteBoundaryStage.Backup, WriteBoundaryStage.Acting);
+                    WriteBoundaryStage.Backup, WriteBoundaryStage.Acting, _boundaryDeadlineMs);
                 if (!SendBoundary(next, cancel).Committed)
                     return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed, "Dry-run boundary refused."), JobTiming.Zero);
                 if (_stopAfterActing)
@@ -1641,23 +1643,25 @@ internal static class Program
     {
         var identity = new WriteBoundaryIdentity(run.JobId, changeId, owner, instance,
             Guid.ParseExact(nonce, "N"), _wrongApproval ? new string('c', 64) : planHash);
-        var request = new WriteBoundaryRequest(identity, _workerGeneration!, Guid.NewGuid(), WriteBoundaryStage.Backup, WriteBoundaryStage.Acting);
-        // As the worker's JobRunner classifies a boundary wait that ran out: before act nothing was touched; after act, uncertain.
-        try { if (!SendBoundary(request, cancel).Committed) return Refused("Bridge refused the act boundary."); }
-        catch (TimeoutException timeout) { return ResultMessage.Failure(run.JobId, JobError.From(ErrorCode.PreflightFailed, timeout), JobTiming.Zero); }
+        var request = new WriteBoundaryRequest(identity, _workerGeneration!, Guid.NewGuid(), WriteBoundaryStage.Backup, WriteBoundaryStage.Acting, _boundaryDeadlineMs);
+        if (_exitInBoundaryMs is { } exitAfter)
+        {
+            // A worker that stops while the bridge decides: the request is out, no reply is awaited.
+            Send(request);
+            Thread.Sleep(exitAfter);
+            Environment.Exit(3);
+        }
+        if (SendBoundary(request, cancel) is { Committed: false } refusedAct)
+            return Refused(refusedAct.Reason!);
         if (_duplicateBoundary && SendBoundary(request, cancel).Committed)
             return Refused("Bridge accepted a duplicate act boundary.");
         if (_stopAfterActing)
             return Refused("Worker stopped after the act began.");
-        try
-        {
-            if (!SendBoundary(request with { Nonce = Guid.NewGuid(), Expected = WriteBoundaryStage.Acting, Next = WriteBoundaryStage.Verifying }, cancel).Committed)
-                return Refused("Bridge refused the verification boundary.");
-        }
-        catch (TimeoutException timeout)
-        {
-            return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.QueryFailed, $"TimeoutException: {timeout.Message}"), JobTiming.Zero);
-        }
+        // As the worker classifies a refusal after act (JobRunner.ClassifyControlledWriteFailure): the act ran, verification never started.
+        if (SendBoundary(request with { Nonce = Guid.NewGuid(), Expected = WriteBoundaryStage.Acting, Next = WriteBoundaryStage.Verifying }, cancel)
+            is { Committed: false } refusedVerify)
+            return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.QueryFailed,
+                $"WriteBoundaryRefusedException: The bridge refused the write boundary: {refusedVerify.Reason}"), JobTiming.Zero);
         if (_verifyFailure)
             return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.VerifyFailed, "Measured a bad output."), JobTiming.Zero);
         if (_verifyCrash)
@@ -1713,17 +1717,11 @@ internal static class Program
             ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed, reason), JobTiming.Zero);
     }
 
-    private static WriteBoundaryAck SendBoundary(WriteBoundaryRequest request, CancellationToken cancel)
-    {
-        var waiting = new TaskCompletionSource<WriteBoundaryAck>(TaskCreationOptions.RunContinuationsAsynchronously);
-        Volatile.Write(ref _boundaryReply, waiting);
-        try
-        {
-            Send(request);
-            return waiting.Task.WaitAsync(_boundaryWait, cancel).GetAwaiter().GetResult();
-        }
-        finally { Volatile.Write(ref _boundaryReply, null); }
-    }
+    // The worker's own broker (linked from SwAgent.Host): it waits for the bridge's decision, however late. The process ends
+    // with its pipe, so a closed pipe needs no token here.
+    private static WriteBoundaryAck SendBoundary(WriteBoundaryRequest request, CancellationToken cancel) =>
+        Boundaries.RequestAsync(request, message => { Send(message); return true; }, cancel, CancellationToken.None)
+            .GetAwaiter().GetResult();
 
     private static ResultMessage Query(RunMessage run, CancellationToken cancel)
     {
@@ -1941,7 +1939,7 @@ internal static class Program
     {
         var identity = new WriteBoundaryIdentity(run.JobId, act.ChangeId, act.OwnerSessionId, act.Plan.Request.Instance,
             Guid.ParseExact(act.Nonce, "N"), act.PlanHash);
-        var transition = new WriteBoundaryRequest(identity, _workerGeneration!, Guid.NewGuid(), WriteBoundaryStage.Backup, WriteBoundaryStage.Acting);
+        var transition = new WriteBoundaryRequest(identity, _workerGeneration!, Guid.NewGuid(), WriteBoundaryStage.Backup, WriteBoundaryStage.Acting, _boundaryDeadlineMs);
         if (!SendBoundary(transition, cancel).Committed)
             return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed, "Act boundary refused."), JobTiming.Zero);
         if (_unrestrictedMode == "crash")

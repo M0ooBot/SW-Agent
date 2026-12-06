@@ -72,10 +72,21 @@ public enum WriteBoundaryStage
 public sealed record WriteBoundaryIdentity(JobId JobId, string ChangeId, string SessionId, InstanceRef Instance,
     Guid ApprovalNonce, string PlanSha256);
 
-/// <summary>Worker to bridge. Request the next durable stage before proceeding on the STA.</summary>
+/// <summary>
+/// Worker to bridge. Request the next durable stage before proceeding on the STA. The bridge decides within
+/// <paramref name="DeadlineMs"/> of receiving the request, measured on its own monotonic clock: it commits the stage durably
+/// or refuses, and a request whose deadline passed before the decision is refused. The worker waits for the decision, however
+/// late it arrives, and never proceeds without a committed reply (DESIGN.md §12.3).
+/// </summary>
 public sealed record WriteBoundaryRequest(WriteBoundaryIdentity Identity, string WorkerGeneration, Guid Nonce,
-    WriteBoundaryStage Expected, WriteBoundaryStage Next) : IpcMessage
+    WriteBoundaryStage Expected, WriteBoundaryStage Next, int DeadlineMs) : IpcMessage
 {
+    /// <summary>The decision deadline the worker asks for.</summary>
+    public const int DefaultDeadlineMs = 20_000;
+
+    /// <summary>The longest decision deadline a request may ask for.</summary>
+    public const int MaxDeadlineMs = 120_000;
+
     /// <inheritdoc/>
     public override void Validate()
     {
@@ -86,6 +97,7 @@ public sealed record WriteBoundaryRequest(WriteBoundaryIdentity Identity, string
         Wire.Require(Identity.ApprovalNonce != Guid.Empty, "writeBoundary: approval nonce is missing.");
         Wire.Require(Identity.Instance is { Pid: > 0, Start: var started } && started != default,
             "writeBoundary: SolidWorks process generation is missing.");
+        Wire.Require(DeadlineMs is > 0 and <= MaxDeadlineMs, "writeBoundary: the decision deadline is out of range.");
         Wire.Require(Identity.PlanSha256 is { Length: 64 } && Identity.PlanSha256.All(char.IsAsciiHexDigit),
             "writeBoundary: approval SHA-256 is invalid.");
         Wire.Require((Expected, Next) is (WriteBoundaryStage.Backup, WriteBoundaryStage.Acting) or
@@ -102,7 +114,10 @@ public sealed record WriteBoundaryRequest(WriteBoundaryIdentity Identity, string
     }
 }
 
-/// <summary>Bridge to worker. An affirmative decision means that the requested stage is durable.</summary>
+/// <summary>
+/// Bridge to worker: the final decision for one request. Committed means that the requested stage is durable; a refusal means
+/// that the change record stays at the expected stage, so neither side treats the stage as crossed.
+/// </summary>
 public sealed record WriteBoundaryAck(JobId JobId, string ChangeId, string WorkerGeneration, Guid Nonce,
     WriteBoundaryStage Next, bool Committed, string? Reason = null) : IpcMessage
 {
