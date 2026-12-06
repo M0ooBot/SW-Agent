@@ -186,7 +186,7 @@ internal sealed class ObservedReadExecutor(JobKitRuntime runtime, Func<IReadOnly
             // What the hidden opens loaded is the read's own for the script: read in place, never claimed again.
             var held = new HashSet<string>(plan.Where(target => target.Path is not null).Select(target => target.Path!), PathIdentity.Comparer);
             var earlier = before.Documents.Select(document => document.Key).ToHashSet(PathIdentity.Comparer);
-            foreach (var item in ComObjects.AsArray(app.GetDocuments()))
+            foreach (var item in plan.Any(target => target.Hold == Hold.HiddenOpen) ? ComObjects.AsArray(app.GetDocuments()) : [])
             {
                 try
                 {

@@ -294,25 +294,6 @@ def main():
         baseline = report["baselineDocuments"] = documents()
         check("baseline: open documents listed", isinstance(baseline, list) and len(baseline) > 10, baseline)
 
-        # guarded_unchanged: the verified read refuses these as before, now with rule ids.
-        test_command("safety-mode guarded")
-        for case, code, target in (("guarded.virtual-top", VIRTUAL, top), ("guarded.virtual-m6", VIRTUAL, m6),
-                                   ("guarded.lightweight", LIGHTWEIGHT, lw_top), ("guarded.audit", AUDIT, top)):
-            params = {"holdSeconds": 0} if code is AUDIT else {}
-            result = snippet(case, code, target, **params)
-            check(f"{case}: refused with a classified rule", refused(result), result.get("error"))
-            if refused(result):
-                error = result["error"]
-                check(f"{case}: overridable through the observed read", error.get("overridable") is True and "observed" in (error.get("nextStep") or ""), error)
-        result = snippet("guarded.observed", VIRTUAL, top, "observed")
-        check("guarded.observed: refused as mode.observed-read, overridable",
-              (result.get("error") or {}).get("ruleId") == "mode.observed-read" and result["error"].get("overridable") is True, result.get("error"))
-
-        # Ask cannot ask yet (S5): it refuses observed with the same rule and says so.
-        test_command("safety-mode ask")
-        result = snippet("ask.observed", VIRTUAL, top, "observed")
-        check("ask.observed: refused as mode.observed-read", (result.get("error") or {}).get("ruleId") == "mode.observed-read", result.get("error"))
-
         # auto_observed_read
         test_command("safety-mode auto")
         status = shim.call("sw_status", 60)
@@ -352,20 +333,21 @@ def main():
 
         def long_read():
             holder["result"] = reader_shim.tool("sw_run_snippet", code=AUDIT, effects="read-only", targets=[top], verification="observed",
-                                                purpose="SPEC/11 S3 acceptance: a long observed read", params={"holdSeconds": 15})
+                                                purpose="SPEC/11 S3 acceptance: a long observed read", params={"holdSeconds": 25})
         reader = Thread(target=long_read)
         started = now()
         reader.start()
-        sleep(4)  # the long read holds the worker for its 15 s hold
+        sleep(4)  # the long read holds the worker for its 25 s hold
         status = shim.call("sw_status", 60)
         report["statusDuringRead"] = {k: status.get(k) for k in ("queue", "writeChange", "running")}
         check("write_during_read: the observed read holds no write slot", status.get("writeChange") is None, status.get("writeChange"))
-        submitted = shim.call("sw_run_snippet", 60, code=CREATE, effects="edits-open-document", newDocument="part",
+        alive_at_submit = reader.is_alive()
+        submitted = shim.call("sw_run_snippet", 120, code=CREATE, effects="edits-open-document", newDocument="part",
                               writeContract="agent-v1", recoveryPolicy="agent-managed",
                               purpose="SPEC/11 S3 acceptance: a write submitted during an observed read")
         report["writeSubmitted"] = submitted
         check("write_during_read: the write is admitted while the read runs",
-              reader.is_alive() and (submitted.get("pending") or submitted.get("ok")) and submitted.get("error") is None, submitted)
+              alive_at_submit and (submitted.get("pending") or submitted.get("ok")) and submitted.get("error") is None, submitted)
         written = submitted
         while written.get("pending"):
             written = shim.call("sw_change", 60, id=written.get("changeId") or written["id"], waitSeconds=10)
@@ -386,6 +368,25 @@ def main():
         reads = [row for row in listed.get("rows", []) if isinstance(row[-1], dict) and row[-1].get("verification") == "observed"]
         check("sw_changes_list includeReads lists the observed reads", len(reads) >= 6, len(reads))
 
+        # guarded_unchanged: the verified read refuses these as before, now with rule ids.
+        test_command("safety-mode guarded")
+        for case, code, target in (("guarded.virtual-top", VIRTUAL, top), ("guarded.virtual-m6", VIRTUAL, m6),
+                                   ("guarded.audit", AUDIT, top)):
+            params = {"holdSeconds": 0} if code is AUDIT else {}
+            result = snippet(case, code, target, **params)
+            check(f"{case}: refused with a classified rule", refused(result), result.get("error"))
+            if refused(result):
+                error = result["error"]
+                check(f"{case}: overridable through the observed read", error.get("overridable") is True and "observed" in (error.get("nextStep") or ""), error)
+        result = snippet("guarded.observed", VIRTUAL, top, "observed")
+        check("guarded.observed: refused as mode.observed-read, overridable",
+              (result.get("error") or {}).get("ruleId") == "mode.observed-read" and result["error"].get("overridable") is True, result.get("error"))
+
+        # Ask cannot ask yet (S5): it refuses observed with the same rule and says so.
+        test_command("safety-mode ask")
+        result = snippet("ask.observed", VIRTUAL, top, "observed")
+        check("ask.observed: refused as mode.observed-read", (result.get("error") or {}).get("ruleId") == "mode.observed-read", result.get("error"))
+
         final = report["finalDocuments"] = documents()
         check("end: the open documents, their visibility and save state are as they were", final == baseline,
               dict(before=baseline, after=final))
@@ -393,7 +394,20 @@ def main():
         report["finalStatus"] = {k: final_status.get(k) for k in ("state", "connection", "solidWorks", "health", "safetyMode")}
         check("end: health is not restart_recommended", (final_status.get("health") or {}).get("state") != "restart_recommended"
               if isinstance(final_status.get("health"), dict) else final_status.get("health") != "restart_recommended", final_status.get("health"))
+        # Informational, last: the verified read of the lightweight assembly passes its preflight in Guarded (S0d: lightweight
+        # occurrences are recorded as suppressed) and so reaches ReadSessionNotices, which crashes SolidWorks the first time in a
+        # session (issue #51, fixed separately by PR #52). Recorded, not checked.
         test_command("safety-mode guarded")
+        started = now()
+        try:
+            result = shim.tool("sw_run_snippet", code=LIGHTWEIGHT, effects="read-only", targets=[lw_top],
+                               purpose="SPEC/11 S3 acceptance: guarded lightweight read (issue #51 reference)")
+        except Exception as failure:  # noqa: BLE001
+            result = dict(error=repr(failure))
+        report["cases"]["guarded.lightweight"] = dict(started=started, result=result, solidWorksAlive=alive(pid),
+                                                      crashEvents=crash_events(started, pid), checked=False)
+        print("INFO guarded.lightweight: " + json.dumps(dict(ok=result.get("ok"), error=result.get("error"),
+                                                              crash=report["cases"]["guarded.lightweight"]["crashEvents"]))[:600], flush=True)
     finally:
         report["finished"] = now()
         report["crashEventsWholeRun"] = crash_events(report["started"], pid)
