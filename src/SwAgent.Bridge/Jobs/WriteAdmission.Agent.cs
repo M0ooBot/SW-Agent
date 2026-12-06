@@ -254,11 +254,12 @@ internal sealed partial class WriteAdmission
             !JsonElement.DeepEquals(request.ToPayload(), plan.Request.ToPayload()) ||
             !plan.CoversRequest() || observed["truncated"] is not null)
             throw new ArgumentException("The cleanup preflight did not prove the requested artifact's current identity.");
-        // SPEC/11 §6.6 item 4: across changes, every artifact's change must be one of this session's on this SolidWorks process.
-        if (request.PriorChangeId is null && plan.OrderedArtifacts().Any(artifact =>
+        // SPEC/11 §6.6 item 4: across changes, and whenever proof was waived, every artifact's change must be one of this session's
+        // on this SolidWorks process.
+        if ((request.PriorChangeId is null || plan.Dispositions is not null) && plan.OrderedArtifacts().Any(artifact =>
                 changes.Find(artifact.ChangeId) is not { Stage: ChangeStage.Done } origin || origin.Owner.SessionId != running.Session.SessionId ||
                 origin.Instance != new ChangeInstance(running.Instance.Pid, running.Instance.Start)))
-            throw Refused("Cleanup across changes closes only artifacts of this session's completed changes on the attached SolidWorks process.",
+            throw Refused("Cleanup closes only artifacts of this session's completed changes on the attached SolidWorks process.",
                 SafetyRules.FloorCloseUnowned);
         // SPEC/11 §2.3, §6.6: the plan's waivers must be ones the request allows; Ask cannot ask yet (S5), so it refuses with each.
         if (!plan.HasValidWaivers())

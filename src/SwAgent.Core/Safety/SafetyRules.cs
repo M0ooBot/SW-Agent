@@ -196,6 +196,8 @@ public static partial class SafetyRules
     public const string ScopeCleanupSingleArtifact = "scope.cleanup-single-artifact";
     /// <summary>A STEP export of more than one target in one change.</summary>
     public const string ScopeExportBatch = "scope.export-batch";
+    /// <summary>A disk backup restore whose part is open or loaded in a SolidWorks session.</summary>
+    public const string ScopeRestoreTargetOpen = "scope.restore-target-open";
     /// <summary>Open documents whose indirect references an export could not inspect.</summary>
     public const string ProofExportOwnership = "proof.export-ownership";
 
@@ -360,6 +362,8 @@ public static partial class SafetyRules
             discoveredAt: RuleDiscovery.Act, issues: [20]),
         Rule(ScopeCleanupSingleArtifact, SafetyRuleClass.Scope,
             "Cleanup after a live assembly edit handles one artifact per change, so each can be checked on its own.", issues: [20]),
+        Rule(ScopeRestoreTargetOpen, SafetyRuleClass.Scope,
+            "A disk backup is restored only while the part is closed in every SolidWorks session, so the restored file is what opens next and no live state is discarded."),
 
         Rule(ApprovalWriteConfirmation, SafetyRuleClass.Approval,
             "The user confirms this change in the SW-Agent tray before it runs, seeing its targets, effect and backup.",

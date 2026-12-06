@@ -41,7 +41,8 @@ internal sealed partial class WriteAdmission
         };
         var display = Approval(running, "restore a saved part from its disk backup",
             $"Undo change {request.PriorChangeId}: put back the saved file it backed up. The part is closed in every SolidWorks session, " +
-            "so no unsaved work is discarded. The file it replaces is archived first.",
+            "so no unsaved work is discarded. Any save of the part since that change is reverted too; the file it replaces is archived first " +
+            "in this undo's backup folder.",
             "Restore", request.Target, null, paths, Path.GetDirectoryName(request.Target)!, hash);
         return new(AgentDiskRestoreActRequest.Tool, payload, nonce, hash, display);
     }

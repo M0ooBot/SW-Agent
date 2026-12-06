@@ -111,8 +111,9 @@ internal static class AgentDiskRestore
         var ownership = WriteOwnership.Capture(instance, cancel);
         var scope = DocumentWritePreflight.Classify([target], instance.Pid, ownership.Instances, ownership.Problems).Single();
         if (scope.State != DocumentWritePreflight.State.Closed || ownership.Problems.Length != 0)
-            throw SafetyRules.Attach(new IOException(
+            throw SafetyRules.MarkNoRelaxedPath(SafetyRules.Attach(new IOException(
                 $"A disk backup is restored only while the part is closed in every SolidWorks session. Observed {scope.Display}. " +
-                "Close the part and every assembly that loads it, then undo again."), SafetyRules.FloorAskDiscardUnsaved);
+                "Next step: save or close the part and every assembly that loads it, in every SolidWorks session, then call sw_undo_change again."),
+                SafetyRules.ScopeRestoreTargetOpen));
     }
 }
