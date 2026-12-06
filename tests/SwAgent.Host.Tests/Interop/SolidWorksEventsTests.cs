@@ -220,7 +220,7 @@ public sealed class SolidWorksEventsTests
         public void Advise(object pUnkSink, out int pdwCookie)
         {
             if (FailAdvise)
-                throw new COMException("Advise failed.", unchecked((int)0x80040202));
+                Marshal.ThrowExceptionForHR(unchecked((int)0x80040202)); // CONNECT_E_CANNOTCONNECT
             Sink = Assert.IsType<SolidWorksEventSink>(pUnkSink);
             Advised++;
             pdwCookie = 41 + Advised;
