@@ -959,3 +959,39 @@ and input on `Default`.
 | `save-proofs/cleanup-3-changed-retained.json` | `f15ce3f389a2f112076a3530318f485df9a32f4902b20b2da1d78c0b32c6500e` |
 | `save-proofs/save-set-post-cleanup-inventory.json` | `9c659ddfeee42dccb213cce9dff124970612c0e0fa346ffc57dd59371d455967` |
 | `isolation.json` | `430c14640d04fda0e6b7875fe0b533a24b38ad3326521351b965a6ff3e7e4631` |
+
+## Final-build F10 native measurement and public rebuild pair
+
+Both cases on SOLIDWORKS 2026 SP0 (`34.0.0`) ran on sealed Debug build
+`4a1d9ea13f6ae33fa5102624a5a955e522981f3d`. The archive root is
+`C:\SwAgentBuild\spec10-final-native-4a1d9ea`, and the staged build
+manifest SHA-256 is
+`c9431e73baa0534bdd85ffeb39c73fd4b2f7ea1cc958743c097f8cc68a1ec658`.
+
+- Native `edit_rebuild_stable` in `e3saveset82d30f4432354e` verified
+  job `j_01M94AFX43MD8ZHZXW5WG20MEF`. The Layout, pinion and wheel
+  content digests matched before and after rebuild, during the
+  verified +30°/−10° turn, after restoration, and after the full-depth
+  rebuild. The measurement also verified original disk identities
+  and hashes.
+- Public `edit_with_spline_components` in `e3savesetb61039b3342145`
+  verified gear mate change `c_01M94AKZN43JS9JG40YRNPGJ1R` and the
+  separate full-depth restoring rebuild `c_01M94AN7NS2ENYD9ED8BK1B5SW`.
+  Direct and durable results agreed. The native readback found an
+  unsuppressed, error-free 60:20 gear mate between P-1 and W-1.
+  The before and after child content hashes and saved file identities
+  and hashes matched. The rebuild recorded one native sample and
+  all three children as dirty.
+
+Both launchers exited 0 with their processes retired, the CAD slot
+empty and input on `Default`. The first offline `verify-rebuild-pair`
+run rejected the manifest digest because Windows staging recorded it
+in uppercase. The corrected reader at
+`83cffb2bc7562c73441e0d59e2c5dc2ee5111c55` verified the untouched
+archives and the same pinned manifest, and exited 0. Its result bound
+the native measurement job to the public restoring rebuild above.
+
+| SOLIDWORKS | Cohort | `assembly-proofs.json` SHA-256 | `isolation.json` SHA-256 |
+| --- | --- | --- | --- |
+| 2026 SP0 measurement | `e3saveset82d30f4432354e` | `c33862cd2d00f410298d476d94230442b31a7f6ba70b081ebf1a29a9521b5bec` | `c6acdbc83af28bb130972feca4c35c87eded7ced58396265288c54f8f31112bc` |
+| 2026 SP0 public edit | `e3savesetb61039b3342145` | `816cd00feed2ecc7a7e641228abb93437a1315d88c9e02de9fe4d7bd9576afb3` | `82d019b1a4c5be77c9a005f1d51bbdda2217d3309e9276611bf54f1e6af37902` |
