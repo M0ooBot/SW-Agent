@@ -216,7 +216,7 @@ public sealed class StaRawSink : StandardOleMarshalObject, IRawDispatch, ICustom
 public static class Variants
 {
     public static readonly string[] All =
-        ["interop15", "static15", "partcast", "partcast+interop15", "partcast+product", "partcast+interop1", "interop2", "interop1", "helper15", "agile15", "sta15", "agile15+sta1", "agile15x2", "helper15+sta1", "product"];
+        ["interop15", "static15", "partcast", "partcast+interop15", "partcast+product", "partcast+interop1", "product+sta1", "interop2", "interop1", "helper15", "agile15", "sta15", "agile15+sta1", "agile15x2", "helper15+sta1", "product"];
 
     public static Subscription Subscribe(string variant, ModelDoc2 doc, Tally tally)
     {
@@ -232,6 +232,14 @@ public static class Variants
             case "partcast+interop15": return PartCast(variant, doc, () => Interop(variant, doc, itf, names, tally), tally);
             case "partcast+interop1": return PartCast(variant, doc, () => Interop(variant, doc, itf, ["ModifyNotify"], tally), tally);
             case "partcast+product": return PartCast(variant, doc, () => ProductVariant.Subscribe(doc, tally), tally);
+            case "product+sta1":
+            {
+                // The worker's shared sink plus AssemblyRebuildSubscription's own STA sink: two Advises on one assembly.
+                var shared = ProductVariant.Subscribe(doc, tally);
+                var rebuild = new StaRawSink(itf, ["RegenPostNotify2"], tally);
+                rebuild.Advise(doc);
+                return new(variant, 2, () => { rebuild.Unadvise(); shared.Undo(); });
+            }
             case "interop2": return Interop(variant, doc, itf, ["ModifyNotify", "DestroyNotify2"], tally);
             case "interop1": return Interop(variant, doc, itf, ["ModifyNotify"], tally);
             case "helper15": return Helper(variant, doc, itf, names, tally);
