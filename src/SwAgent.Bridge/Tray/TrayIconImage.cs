@@ -30,7 +30,7 @@ internal static class TrayIconImage
         return new Icon(stream, size);
     }
 
-    /// <summary>Ask's badge: a blue disc in a white ring.</summary>
+    /// <summary>Ask's badge: a blue disc in a white ring, half the icon.</summary>
     internal static readonly Color AskBadge = Color.FromArgb(0x0F, 0x6C, 0xBD);
 
     /// <summary>Auto's badge: a warning-yellow triangle with a dark edge and exclamation mark.</summary>
@@ -63,34 +63,37 @@ internal static class TrayIconImage
     internal static void DrawBadge(Bitmap image, SafetyMode mode)
     {
         var size = image.Width;
-        // 9 of 16 px, a 1 px edge up to 20 px and 2 px from 24 px (the tray at 150 %).
-        var badge = (int)Math.Round(size * 9 / 16.0, MidpointRounding.AwayFromZero);
-        var edge = size >= 24 ? 2 : 1;
-        var left = size - badge;
+        // A one-pixel edge up to the tray at 150 % (24 px), two from 32 px.
+        var edge = size >= 32 ? 2 : 1;
         using var graphics = Graphics.FromImage(image);
         graphics.SmoothingMode = SmoothingMode.AntiAlias;
         graphics.PixelOffsetMode = PixelOffsetMode.HighQuality; // integer coordinates are pixel edges
         if (mode == SafetyMode.Ask)
         {
+            // Half the icon: the disc's box ends on the icon's edge and starts on a whole pixel.
+            var disc = size / 2;
             using var ring = new SolidBrush(Color.White);
             using var fill = new SolidBrush(AskBadge);
-            graphics.FillEllipse(ring, left, left, badge, badge);
-            graphics.FillEllipse(fill, left + edge, left + edge, badge - (2 * edge), badge - (2 * edge));
+            graphics.FillEllipse(ring, size - disc, size - disc, disc, disc);
+            graphics.FillEllipse(fill, size - disc + edge, size - disc + edge, disc - (2 * edge), disc - (2 * edge));
             return;
         }
         if (mode != SafetyMode.Auto)
             throw new ArgumentOutOfRangeException(nameof(mode), mode, "Only Ask and Auto have a badge.");
+        // An odd width, so the apex and the exclamation mark sit on a pixel column's centre.
+        var box = (size / 2) | 1;
+        var left = size - box;
         using (var ink = new SolidBrush(Ink))
-            graphics.FillPolygon(ink, Triangle(left, size, badge));
+            graphics.FillPolygon(ink, Triangle(left, size, box));
         using (var fill = new SolidBrush(AutoBadge))
-            graphics.FillPolygon(fill, Triangle(left + edge, size - edge, badge - (2 * edge)));
-        // The exclamation mark on whole pixels, on the triangle's centre line: a stem and a dot, one or two pixels wide.
+            graphics.FillPolygon(fill, Triangle(left + edge, size - edge, box - (2 * edge)));
+        // The exclamation mark on whole pixels: a stem and, one pixel below it, a dot.
         graphics.SmoothingMode = SmoothingMode.None;
         using var mark = new SolidBrush(Ink);
-        var stroke = edge;
-        var x = left + ((badge - stroke) / 2);
-        var top = size - badge + (int)Math.Round(badge * 0.36);
-        var dot = size - edge - stroke - (size >= 24 ? 1 : 0);
+        var stroke = size >= 32 ? 3 : 1;
+        var x = left + ((box - stroke) / 2);
+        var top = left + (int)Math.Round(box * 0.36, MidpointRounding.AwayFromZero);
+        var dot = size - edge - stroke - 1;
         graphics.FillRectangle(mark, x, top, stroke, Math.Max(stroke, dot - top - stroke));
         graphics.FillRectangle(mark, x, dot, stroke, stroke);
     }
