@@ -195,8 +195,9 @@ public static class StepRevisionQualification
     /// <summary>
     /// Test hook: decide the current async flow, and everything it starts, from another table until the result is disposed.
     /// A bridge under test inherits it from the test that starts it; a fake worker process sets it once at startup.
+    /// Public because the fake worker builds as SwAgent.Host, which must not see Core's internals. Product code never calls it.
     /// </summary>
-    internal static IDisposable UseTableForTests(IReadOnlyDictionary<string, RevisionPolicy> table)
+    public static IDisposable UseTableForTests(IReadOnlyDictionary<string, RevisionPolicy> table)
     {
         var prior = TestTable.Value;
         TestTable.Value = table;
@@ -204,7 +205,7 @@ public static class StepRevisionQualification
     }
 
     /// <summary>Test hook: the shipped rows with additional known limits, each as capability and revision.</summary>
-    internal static IReadOnlyDictionary<string, RevisionPolicy> WithKnownLimitsForTests(IEnumerable<(string Capability, RevisionLimit Limit)> limits)
+    public static IReadOnlyDictionary<string, RevisionPolicy> WithKnownLimitsForTests(IEnumerable<(string Capability, RevisionLimit Limit)> limits)
     {
         var table = new Dictionary<string, RevisionPolicy>(Rows, StringComparer.Ordinal);
         foreach (var (capability, limit) in limits)
