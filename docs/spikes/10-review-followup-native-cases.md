@@ -1009,3 +1009,31 @@ measurement and public rebuild. Both revision gates are verified.
 | 2026 SP0 public edit | `e3savesetb61039b3342145` | `816cd00feed2ecc7a7e641228abb93437a1315d88c9e02de9fe4d7bd9576afb3` | `82d019b1a4c5be77c9a005f1d51bbdda2217d3309e9276611bf54f1e6af37902` |
 | 2024 SP5 measurement | `e3saveset46eb2141889144` | `2bcc192908a6eabd83b972b1bce29e825ed6a4e52625ecb0339a736a692ad661` | `920f6b70163413a4b05e704a93dd6db2661b18d0dadd7908bc39c171c3aa9a71` |
 | 2024 SP5 public edit | `e3saveset8a105d47e7f347` | `d21e9c7c49d5cecd69b81b4e3932432c63db583dfb49c7d66e4a22f8e32f7956` | `28b8d074558c93f92a6bb6531dbaf5ad92d81850111aafbd9674188cfa79b390` |
+
+## Native measurement and public rebuild after the additive equation fix
+
+Both native case pairs passed on sealed SW-Agent Debug build
+`af6c6c61f34658e28504346ce73743b242676757`. The build manifest
+SHA-256 is `886114e12284d0ad06c5ab2eb52f3343a57adeca39303ca0f17b1bea823484e5`.
+Archives are under `C:\SwAgentBuild\spec10-final-native-af6c6c6`.
+
+Each native measurement verified a +30°/−10° turn, restoration
+and exact content stability through full-depth rebuild. Separate
+public edits verified the 60:20 mate and the restoring full-depth
+rebuild against the same approved input hashes for each revision.
+The sealed `verify-rebuild-pair` command independently matched
+the fixture, native job, public change and pinned provenance on
+both revisions. All four launchers exited 0 with their processes
+retired, the CAD slot empty and input on `Default`.
+
+| SOLIDWORKS | Native measurement | Public gear mate | Public restoring rebuild |
+| --- | --- | --- | --- |
+| 2024 SP5 | `j_01M94GHGT8B3RFBAJWMMEG5SF2` | `c_01M94GQCKPZS8P9RS3N9AR00VY` | `c_01M94GSX7GSRPVNVDRMRYSEKMY` |
+| 2026 SP0 | `j_01M94GZN4PNR4AXR692GXGXM44` | `c_01M94H3W4HA6YANEVDZD0506T2` | `c_01M94H55EWST4BGSV3JFCBRMXN` |
+
+| SOLIDWORKS | Cohort | `assembly-proofs.json` SHA-256 | `isolation.json` SHA-256 |
+| --- | --- | --- | --- |
+| 2024 SP5 measurement | `e3saveset8e3c5e1a1a9244` | `db7c50f8fdebc56410dd9b740ccef756b4b5379440aed0b05f8f25b0f038e9de` | `307a2b38f03477616c40728cba7c06c8ff067e13de339923129402c6f51e8e56` |
+| 2024 SP5 public edit | `e3savesetc683ee95343c43` | `375a90667b1494f28ed89c7ad68fcc34b6421f834b2542c96e1176ede1f034a7` | `8bb8be4fc92fb27496842a1595e5cb132b8fb73370866674c6ff5568762891c1` |
+| 2026 SP0 measurement | `e3savesetc76b82474fb64e` | `fabc89271d3b9b2abace066f67b544c68d082f74f4d8d33022d031b325e37a38` | `17bcfaca1b6fee7ac83c51a4b1792b3f678915bec95725241fdd4a9446de5c0f` |
+| 2026 SP0 public edit | `e3savesetee3f4ac258df41` | `6c3a49092646088816bb437532fca345b9b214f09c0e3f29f0dcd7bb734df996` | `2325cd8769585a0f330f884d510d1314280b8fea630421c3803ddef9dd901aea` |
