@@ -432,13 +432,16 @@ internal sealed class JobScheduler : IDisposable
 
     private void QueueWaitExpired(Job job)
     {
-        ToolResult busy;
+        bool dispatchNow;
         lock (_gate)
         {
             if (!_waiting.Contains(job))
                 return;
             var now = _time.GetUtcNow();
-            if (_running is { RunsObserved: true, IsDone: false, DispatchedAt: { } dispatched } observed &&
+            // The running job just came off the worker (OnResult clears _running before it shapes the result and pumps): nothing
+            // holds this job any more, so it goes now instead of answering sw_busy in that window.
+            dispatchNow = !_disposed && _running is null && _finishing > 0 && ReferenceEquals(_waiting.First?.Value, job) && _port.Availability.Ready;
+            if (!dispatchNow && _running is { RunsObserved: true, IsDone: false, DispatchedAt: { } dispatched } observed &&
                 _port.Availability is not { Dialog: not null } &&
                 now < dispatched + TimeSpan.FromMilliseconds(observed.Request.Deadlines.ComputeMs) + _options.ObservedReadMargin)
             {
@@ -448,11 +451,19 @@ internal sealed class JobScheduler : IDisposable
                 StartQueueWait(job);
                 return;
             }
-            var (what, since, holder) = Blocker(job, now);
-            _waiting.Remove(job);
-            busy = _port.Availability is { Dialog: not null } held ? Refusal(held) : Busy(what, since);
-            job.BlockedBy = holder;
-            job.Complete(busy, null, now);
+            if (!dispatchNow)
+            {
+                var (what, since, holder) = Blocker(job, now);
+                _waiting.Remove(job);
+                var busy = _port.Availability is { Dialog: not null } held ? Refusal(held) : Busy(what, since);
+                job.BlockedBy = holder;
+                job.Complete(busy, null, now);
+            }
+        }
+        if (dispatchNow)
+        {
+            Pump();
+            return;
         }
         _log.Event("job.busy", $"{job.Id} {job.Request.Tool}: not dispatched within {_options.QueueWait.TotalSeconds:0.#} s");
         RaiseChanged();
