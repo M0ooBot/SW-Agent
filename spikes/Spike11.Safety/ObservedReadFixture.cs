@@ -123,7 +123,7 @@ public static class ObservedReadFixture
             p.Cancel.ThrowIfCancellationRequested();
             if (process.HasExited)
             {
-                p.Log.Event("s3.solidWorksExited", new { at = JsonLog.Now(), process.ExitCode });
+                p.Log.Event("s3.solidWorksExited", new { at = JsonLog.Now() }); // not this process's child: no exit code
                 return;
             }
             await Task.Delay(2000, p.Cancel);

@@ -106,6 +106,43 @@ ctx.SetResult(new { components = components.Length, componentsWithMates = withMa
 
 CREATE = "ctx.SetResult(ctx.Document!.GetTitle());"
 
+READ_TREE = 'ctx.SetResult(Kit.Read.FeatureTree(ctx.Params.GetFiles("targets")[0]).Count);'
+
+DRAWING = r"""
+var doc = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetFiles("targets")[0]);
+ctx.SetResult(new { title = doc.GetTitle(), visible = doc.Visible, sheets = ((DrawingDoc)doc).GetSheetCount() });
+"""
+
+SAVE = r"""
+var doc = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetFiles("targets")[0]);
+int errors = 0, warnings = 0;
+doc.SetSaveFlag();
+var saved = doc.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings);
+ctx.SetResult(new { saved, errors, warnings });
+"""
+
+# Changes the part DocumentVisible default and the working directory, then holds (cancellable) for holdSeconds.
+PREFS = r"""
+ctx.Sw.DocumentVisible(false, (int)swDocumentTypes_e.swDocPART);
+ctx.Sw.SetCurrentWorkingDirectory(System.IO.Path.GetTempPath());
+var hold = ctx.Params.GetInt("holdSeconds");
+for (var waited = 0; waited < hold * 10; waited++)
+{
+    ctx.Cancel.ThrowIfCancellationRequested();
+    System.Threading.Thread.Sleep(100);
+}
+ctx.SetResult(new { cwd = ctx.Sw.GetCurrentWorkingDirectory(), part = ctx.Sw.GetDocumentVisible((int)swDocumentTypes_e.swDocPART) });
+"""
+
+READBACK = r"""
+ctx.SetResult(new { cwd = ctx.Sw.GetCurrentWorkingDirectory(), part = ctx.Sw.GetDocumentVisible((int)swDocumentTypes_e.swDocPART),
+    assembly = ctx.Sw.GetDocumentVisible((int)swDocumentTypes_e.swDocASSEMBLY),
+    drawing = ctx.Sw.GetDocumentVisible((int)swDocumentTypes_e.swDocDRAWING) });
+"""
+
+INVISIBLE_PART = ('OpenDocuments().Where(d => !d.Visible && d.Type == DocType.Part && d.Path != null)'
+                  '.Select(d => d.Path!.WindowsPath).OrderBy(p => p).FirstOrDefault()')
+
 
 def now():
     return strftime("%Y-%m-%dT%H:%M:%SZ", gmtime())
@@ -327,6 +364,93 @@ def main():
         check("auto.audit: every mate read with GetComponents and GetMates (#26)", result.get("ok") and result.get("verification") == "observed"
               and value.get("components", 0) > 50 and value.get("mateReferences", 0) > 0, result)
 
+        # Review cases (SPEC/11 §6.1 items 3-6, S0d).
+        def kinds(result):
+            return [finding.get("kind") for finding in result.get("findings") or []]
+
+        def same_documents(case):
+            rows = documents()
+            check(f"{case}: the open documents, visibility and save state are unchanged", rows == baseline,
+                  dict(before=baseline, after=rows))
+
+        result = snippet("auto.retained", READ_TREE, ready["retainAssembly"])
+        check("auto.retained: a closed assembly whose part is open is read observed (retainLoadedDependencies)",
+              result.get("ok") and result.get("verification") == "observed" and isinstance(result.get("value"), int), result)
+        same_documents("auto.retained")
+
+        result = snippet("auto.lightweight-dependency", READ_TREE, ready["lightweightOther"])
+        error = result.get("error") or {}
+        check("auto.lightweight-dependency: a closed assembly using a part held lightweight elsewhere is refused before any open",
+              error.get("code") == "preflight_failed" and error.get("ruleId") == "scope.read-lightweight"
+              and error.get("overridable") is False and error.get("reason") == "no-relaxed-path"
+              and "lw-a" in (error.get("message") or "") and "query" not in (error.get("message") or "").lower()
+              and (error.get("nextStep") or "").startswith("Target the assembly"), error)
+        again = snippet("auto.lightweight-dependency-after", LIGHTWEIGHT, lw_top, "observed")
+        check("auto.lightweight-dependency: lw-top keeps every lightweight component",
+              (again.get("value") or {}).get("lightweightAfter") == ready.get("lightweightCount"), again.get("value"))
+        same_documents("auto.lightweight-dependency")
+
+        invisible = shim.tool("sw_query", code=INVISIBLE_PART)
+        report["invisiblePart"] = invisible
+        if invisible.get("ok") and isinstance(invisible.get("value"), str):
+            result = snippet("auto.invisible", READ_TREE, invisible["value"], "observed")
+            check("auto.invisible: an invisible part is read under the hidden-open claim",
+                  result.get("ok") and result.get("verification") == "observed" and isinstance(result.get("value"), int), result)
+            same_documents("auto.invisible")
+        else:
+            check("auto.invisible: an invisible part of the fixture was found", False, invisible)
+
+        result = snippet("auto.drawing", DRAWING, ready["drawing"])
+        value = result.get("value") or {}
+        check("auto.drawing: a closed drawing is opened hidden and read observed",
+              result.get("ok") and result.get("verification") == "observed" and value.get("visible") is False and value.get("sheets", 0) >= 1, result)
+        same_documents("auto.drawing")
+
+        result = snippet("auto.verified-fallback", READ_TREE, ready["scratch"])
+        check("auto.verified-fallback: an open visible part no assembly holds falls back to the verified read (#52 merged)",
+              result.get("ok") and result.get("verification") == "verified", result)
+
+        prefs = snippet("prefs.before", READBACK, ready["scratch"], "observed").get("value")
+        result = snippet("prefs.change", PREFS, ready["scratch"], "observed", holdSeconds=0)
+        check("prefs.change: the script's DocumentVisible and working directory changes are reported and restored",
+              result.get("ok") and kinds(result).count("preferenceChanged") == 2
+              and all("was restored" in f.get("detail", "") for f in result.get("findings") or [] if f.get("kind") == "preferenceChanged"), result)
+        readback = snippet("prefs.after", READBACK, ready["scratch"], "observed").get("value")
+        check("prefs.after: the preferences are as they were", readback == prefs and prefs is not None, dict(before=prefs, after=readback))
+
+        result = snippet("auto.save", SAVE, ready["scratch"], "observed")
+        error = result.get("error") or {}
+        check("auto.save: a save during the read withholds the value", error.get("code") == "verify_failed"
+              and error.get("ruleId") == "floor.read-saved" and "value" not in result and "solidWorksSave" in kinds(result), result)
+
+        def stopped(case, expected_code, cancel, **extra):
+            started = now()
+            first = shim.call("sw_run_snippet", 120, code=PREFS, effects="read-only", targets=[ready["scratch"]], verification="observed",
+                              purpose=f"SPEC/11 S3 acceptance: {case}", params={"holdSeconds": 240}, **extra)
+            job = first.get("id") or first.get("changeId")
+            if cancel and first.get("pending"):
+                sleep(2)
+                report.setdefault("cancelAnswers", {})[case] = shim.call("sw_cancel", 60, id=job)
+            final = first
+            deadline = monotonic() + 300
+            while final.get("pending") and monotonic() < deadline:
+                final = shim.call("sw_change", 60, id=job, waitSeconds=10)
+            report["cases"][case] = dict(started=started, first=first, result=final, solidWorksAlive=alive(pid),
+                                         crashEvents=crash_events(started, pid))
+            check(f"{case}: SolidWorks alive, no crash record", alive(pid) and not report["cases"][case]["crashEvents"],
+                  report["cases"][case]["crashEvents"])
+            check(f"{case}: the read ended {expected_code}", first.get("pending") and (final.get("error") or {}).get("code") == expected_code, final)
+            after = snippet(f"{case}.after", READBACK, ready["scratch"], "observed").get("value")
+            check(f"{case}: the preferences were restored", after == prefs, dict(before=prefs, after=after))
+            return final
+
+        final = stopped("cancel.mid-read", "cancelled", cancel=True)
+        check("cancel.mid-read: the restore is reported", "preferenceChanged" in kinds(final), kinds(final))
+        final = stopped("deadline.mid-read", "timeout", cancel=False, timeoutMinutes=1)
+        check("deadline.mid-read: the script was stopped by the worker, not killed", "reached its deadline" in
+              ((final.get("error") or {}).get("message") or "") and "preferenceChanged" in kinds(final), final)
+        same_documents("review cases")
+
         # write_during_read: a long observed read, then an isolated part creation: admitted, not blocked.
         holder = {}
         reader_shim = Shim()
@@ -400,9 +524,9 @@ def main():
         report["finalStatus"] = {k: final_status.get(k) for k in ("state", "connection", "solidWorks", "health", "safetyMode")}
         check("end: health is not restart_recommended", (final_status.get("health") or {}).get("state") != "restart_recommended"
               if isinstance(final_status.get("health"), dict) else final_status.get("health") != "restart_recommended", final_status.get("health"))
-        # Informational, last: the verified read of the lightweight assembly passes its preflight in Guarded (S0d: lightweight
-        # occurrences are recorded as suppressed) and so reaches ReadSessionNotices, which crashes SolidWorks the first time in a
-        # session (issue #51, fixed separately by PR #52). Recorded, not checked.
+        # Last: the verified read of the lightweight assembly passes its preflight in Guarded (S0d: lightweight occurrences are
+        # recorded as suppressed) and so reaches ReadSessionNotices, which crashed SolidWorks before #52 (issue #51). With
+        # origin/fix/assembly-event-crash merged it must leave SolidWorks running.
         test_command("safety-mode guarded")
         started = now()
         try:
@@ -414,6 +538,9 @@ def main():
                                                       crashEvents=crash_events(started, pid), checked=False)
         print("INFO guarded.lightweight: " + json.dumps(dict(ok=result.get("ok"), error=result.get("error"),
                                                               crash=report["cases"]["guarded.lightweight"]["crashEvents"]))[:600], flush=True)
+        check("guarded.lightweight: the verified read leaves SolidWorks running (#52)",
+              report["cases"]["guarded.lightweight"]["solidWorksAlive"] and not report["cases"]["guarded.lightweight"]["crashEvents"],
+              report["cases"]["guarded.lightweight"])
     finally:
         report["finished"] = now()
         report["crashEventsWholeRun"] = crash_events(report["started"], pid)
