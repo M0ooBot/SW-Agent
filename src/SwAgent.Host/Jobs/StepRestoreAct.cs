@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using SwAgent.Core;
 using SwAgent.Core.Ipc;
+using SwAgent.Core.Safety;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
 using SwAgent.Win32.Files;
@@ -98,7 +99,7 @@ internal static class StepRestoreAct
     {
         var revision = ((SolidWorks.Interop.sldworks.ISldWorks)instance.App).RevisionNumber();
         if (StepRevisionQualification.RestoreRefusal(revision, capability, service) is { } refusal)
-            throw new IOException(refusal);
+            throw SafetyRules.Attach(new IOException(refusal), StepRevisionQualification.RestoreRule(revision, capability, service)!);
     }
 
     internal static JsonObject Recover(WriteRecoveryRequest request, AttachedInstance instance, DataRoot data,

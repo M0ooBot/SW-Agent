@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using SwAgent.Bridge.Jobs;
 using SwAgent.Bridge.Mcp;
+using SwAgent.Bridge.Safety;
 using SwAgent.Bridge.Slots;
 using SwAgent.Bridge.Worker;
 using SwAgent.Core;
@@ -41,6 +42,9 @@ internal sealed record StatusView(
     public HeldWrite? StudyWriteChange { get; init; }
 
     public MonitorState? Observation { get; init; }
+
+    /// <summary>The user's safety mode (SPEC/11 §5.1 item 7), for status bars and the monitor.</summary>
+    public StoredSafetyMode SafetyMode { get; init; } = StoredSafetyMode.Default;
 }
 
 /// <summary>
@@ -48,7 +52,8 @@ internal sealed record StatusView(
 /// every <see cref="MinInterval"/> (the last change of a burst is always written), by temp file and move. When a reader
 /// holds the file and the move fails, it is tried again every <see cref="RetryInterval"/> with the newest state until it
 /// succeeds, so it is never left stale. At Quit a last state says <c>stopped</c>. A write that fails is logged, never
-/// fatal. Windows paths, UTF-8, <c>schema: 1</c>; SPEC/03 §17 adds <c>knowledge: {version, pending}</c>.
+/// fatal. Windows paths, UTF-8, <c>schema: 1</c>; SPEC/03 §17 adds <c>knowledge: {version, pending}</c>, SPEC/11 §5.1
+/// <c>safetyMode: {mode, since}</c>.
 /// </summary>
 internal sealed class StatusFile : IDisposable
 {
@@ -219,6 +224,7 @@ internal sealed class StatusFile : IDisposable
             ["flags"] = view.Observation?.FlagCount ?? 0,
             ["sessions"] = new JsonObject { ["agent"] = view.Stopped ? 0 : view.AgentSessions },
             ["knowledge"] = new JsonObject { ["version"] = view.KnowledgeVersion, ["pending"] = view.KnowledgePending },
+            ["safetyMode"] = SafetyModePolicy.StatusFile(view.SafetyMode),
         };
     }
 

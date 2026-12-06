@@ -7,6 +7,7 @@ using SwAgent.Bridge.Worker;
 using SwAgent.Core;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Paths;
+using SwAgent.Core.Safety;
 using Xunit;
 using SwAgent.Extensions.Packaging;
 
@@ -139,7 +140,7 @@ public sealed class PackagedDryRunTests
                 var owner = new ChangeOwner("original-session", "test agent");
                 var instance = new InstanceRef(4242, DateTimeOffset.UtcNow);
                 Assert.True(store.TryAdmit(owner, new ChangeInstance(instance.Pid, instance.Start), VerifiedScriptRequest.PackageTool,
-                    "Interrupted dry run", JsonSerializer.SerializeToElement(Args), out var record));
+                    "Interrupted dry run", JsonSerializer.SerializeToElement(Args), out var record, ChangePolicy.Admitted(SafetyMode.Guarded)));
                 id = record.Id;
                 var plan = new PackageDryRunPlan(instance, binding, binding.Parameters);
                 var request = new PackageDryRunActRequest(id, owner.SessionId, Guid.NewGuid().ToString("N"), plan.ComputeHash(), plan);

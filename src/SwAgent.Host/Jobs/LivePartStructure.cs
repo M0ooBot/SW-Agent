@@ -131,7 +131,7 @@ internal sealed partial record LivePartStructure(string[] Features, string[] Ske
             try
             {
                 if (blocks is Array { Length: > 0 } || text is Array { Length: > 0 })
-                    throw new IOException($"Sketch '{feature.Name}' contains blocks or text whose live geometry cannot be verified.");
+                    throw Unverifiable($"Sketch '{feature.Name}' contains blocks or text whose live geometry cannot be verified.");
                 foreach (var point in ComObjects.AsArray(points).Select(Point).Order(StringComparer.Ordinal))
                     Add(point);
                 var segmentRows = ComObjects.AsArray(segments)
@@ -257,6 +257,20 @@ internal sealed partial record LivePartStructure(string[] Features, string[] Ske
         ? FormattableString.Invariant($"{pair[0]}|{pair[1]}")
         : throw new IOException($"An entity of a {RelationName(relation)} relation in sketch '{sketch}' has no stable local identifier.");
 
+    // Marks sketch content the structural comparison cannot verify (blocks, text, unsupported segments, splines other than a
+    // complete Equation Driven Curve). The shared reader stays rule-free: only a checkpoint capture classifies it (SPEC/11 §4.2).
+    private const string UnverifiableKey = "swagent.unverifiable-geometry";
+
+    private static IOException Unverifiable(string message)
+    {
+        var error = new IOException(message);
+        error.Data[UnverifiableKey] = true;
+        return error;
+    }
+
+    /// <summary>Whether a structural read failed on geometry the comparison cannot verify, rather than on a read.</summary>
+    internal static bool IsUnverifiableGeometry(Exception error) => error.Data[UnverifiableKey] is true;
+
     internal static string Segment(object? value, bool is3D, string sketch, SplineRecord splines)
     {
         var row = SegmentRow(value, is3D, modelSpace: true, sketch, splines, evidence: null);
@@ -279,7 +293,7 @@ internal sealed partial record LivePartStructure(string[] Features, string[] Ske
             // Routes that did not opt in never call the spline APIs: they refuse every spline as before.
             SketchSpline spline when splines != SplineRecord.Refused && !is3D =>
                 Spline(spline, segment, construction, modelSpace, sketch, evidence),
-            _ => throw new IOException($"Sketch '{sketch}' includes {SegmentName(segment, is3D)} segment whose live geometry " +
+            _ => throw Unverifiable($"Sketch '{sketch}' includes {SegmentName(segment, is3D)} segment whose live geometry " +
                 "cannot be verified."),
         };
     }
@@ -319,7 +333,7 @@ internal sealed partial record LivePartStructure(string[] Features, string[] Ske
             if (spline.IsStyleSpline || !spline.GetEquationParameters2(out var x, out var y, out var z, out var start,
                     out var end, out var angleRange, out var rotation, out var xOffset, out var yOffset, out var lockStart,
                     out var lockEnd))
-                throw new IOException($"Sketch '{sketch}' includes a spline that is not an Equation Driven Curve. " +
+                throw Unverifiable($"Sketch '{sketch}' includes a spline that is not an Equation Driven Curve. " +
                     "Only an equation-driven spline has a definition that can be verified.");
 #if DEBUG
             RecordFixtureRange(sketch, segment, "equation", start, end);
@@ -446,7 +460,7 @@ internal sealed partial record LivePartStructure(string[] Features, string[] Ske
         string nativeCurve, string sketch)
     {
         if ((string.IsNullOrWhiteSpace(equation.X) && string.IsNullOrWhiteSpace(equation.Y)) || handles < 0)
-            throw new IOException($"The definition of an equation-driven spline in sketch '{sketch}' is incomplete.");
+            throw Unverifiable($"The definition of an equation-driven spline in sketch '{sketch}' is incomplete.");
         return $"spline|{construction}|equation|{JsonSerializer.Serialize(new[] { equation.X, equation.Y, equation.Z }, EquationText)}|" +
             $"{Number(equation.RangeStart)}|{Number(equation.RangeEnd)}|{equation.AngleRange}|{Number(equation.Rotation)}|" +
             $"{Number(equation.XOffset)}|{Number(equation.YOffset)}|{equation.LockStart}|{equation.LockEnd}|" +
@@ -464,7 +478,7 @@ internal sealed partial record LivePartStructure(string[] Features, string[] Ske
             knots is not double[] vector || vector.Length != shape.Knots || !vector.All(double.IsFinite) ||
             vector.Zip(vector.Skip(1)).Any(pair => pair.First > pair.Second) || !(vector[0] < vector[^1]) ||
             !double.IsFinite(shape.Start) || !double.IsFinite(shape.End) || !(shape.Start < shape.End))
-            throw new IOException($"The native B-spline of an equation-driven spline in sketch '{sketch}' is not a complete " +
+            throw Unverifiable($"The native B-spline of an equation-driven spline in sketch '{sketch}' is not a complete " +
                 "non-periodic definition that can be verified.");
         return FormattableString.Invariant($"bspline|{shape.Identity}|") +
             $"{Number(shape.Start)}|{Number(shape.End)}|{shape.Closed}|" +

@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Text.Json.Nodes;
 using SwAgent.Bridge.Jobs;
 using SwAgent.Bridge.Knowledge;
+using SwAgent.Bridge.Safety;
 using SwAgent.Bridge.Slots;
 using SwAgent.Bridge.Worker;
 using SwAgent.Core.Ipc;
@@ -28,7 +29,11 @@ internal sealed record BridgeVersions(string Bridge, int Protocol)
 /// <param name="Sessions">How many agent sessions are connected.</param>
 /// <param name="BridgeElevated">Whether the bridge runs elevated (SPEC/02 §9.3).</param>
 /// <param name="Full">Whether <c>detail: "full"</c> was asked: the instances report is added.</param>
-internal sealed record StatusExtras(int Sessions, bool BridgeElevated, bool Full);
+internal sealed record StatusExtras(int Sessions, bool BridgeElevated, bool Full)
+{
+    /// <summary>The user's safety mode as the bridge holds it (SPEC/11 §5.1); Guarded, never set, when not given.</summary>
+    public StoredSafetyMode SafetyMode { get; init; } = StoredSafetyMode.Default;
+}
 
 /// <summary>
 /// <c>sw_status()</c> (SPEC/01 §7.2): from the bridge's cache only, never queued: the connection or
@@ -67,7 +72,8 @@ internal static class StatusTool
             ("connection", snapshot.Answer.Connection is { } connection ? SlotAnswer.ToWire(connection) : null),
             ("pinned", snapshot.Pinned is not null),
             ("notResponding", snapshot.NotResponding),
-            ("writeCapabilities", WriteCapabilityStatus.Answer(snapshot)),
+            ("safetyMode", SafetyModePolicy.Status(bridge.SafetyMode)),
+            ("writeCapabilities", WriteCapabilityStatus.Answer(snapshot, bridge.SafetyMode.Mode)),
         ];
         // SPEC/02 §12.1: the dialog while ModalDialog (holding the running call or recovery) or, SPEC/11 §14, while it holds a
         // starting SolidWorks (waiting_on_dialog); a dialog the user opened otherwise.
@@ -171,7 +177,9 @@ internal static class StatusTool
             ["packageInstalled"] = knowledge.Current is not null,
         }));
         var update = knowledge.Pending is { } pending ? $" Knowledge update {pending} waiting for review (the user reviews it from the SW-Agent tray)." : "";
-        return ToolResult.Success(Summary(snapshot, attached, status, activePath) + Watched(snapshot) + HealthStatus.Summary(snapshot) + Elevation(bridge, unreachable) + update, fields);
+        var mode = bridge.SafetyMode.Mode == Core.Safety.SafetyMode.Guarded ? ""
+            : $" The user set SW-Agent's safety mode to {SafetyModeText.Name(bridge.SafetyMode.Mode)} (safetyMode).";
+        return ToolResult.Success(Summary(snapshot, attached, status, activePath) + Watched(snapshot) + HealthStatus.Summary(snapshot) + Elevation(bridge, unreachable) + mode + update, fields);
     }
 
     // The SolidWorks processes SW-Agent sees but cannot reach (SPEC/02 §9.3), from the instances report.

@@ -8,6 +8,7 @@ using SwAgent.Bridge.Worker;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Jobs;
 using SwAgent.Core.Paths;
+using SwAgent.Core.Safety;
 using SwAgent.Tests.Shared;
 using Xunit;
 
@@ -99,7 +100,7 @@ public sealed class WriteConfirmationTests
         var service = new ServiceJobAttribution("Study App", "owner", "study-001", jobId.Value);
         Assert.True(study.TryAdmit(new ChangeOwner("service:" + jobId.Value, "Study App", service, jobId),
             new ChangeInstance(5555, DateTimeOffset.UtcNow), ServiceProtocol.RebuildStudyVariant,
-            "Study write", JsonSerializer.SerializeToElement(new { }), out var record, "c_" + jobId.Value[2..]));
+            "Study write", JsonSerializer.SerializeToElement(new { }), out var record, ChangePolicy.Admitted(SafetyMode.Guarded), "c_" + jobId.Value[2..]));
         study.Advance(record.Id, ChangeStage.Queued, ChangeStage.Preflight);
         study.Advance(record.Id, ChangeStage.Preflight, ChangeStage.Backup);
         study.Advance(record.Id, ChangeStage.Backup, ChangeStage.Acting);
@@ -188,6 +189,44 @@ public sealed class WriteConfirmationTests
             job => Assert.Equal("act", job!["changeStage"]!.GetValue<string>()));
         var reopened = new ChangeHistory(bridge.DataRoot.ChangesDir, TimeProvider.System);
         Assert.True(JsonNode.DeepEquals(final["queueReceipt"], reopened.Find(id)!.ToResult().ToJson()["queueReceipt"]));
+        // SPEC/11 §9: confirmed in the tray, under the mode frozen at admission.
+        Assert.Equal(("guarded", ChangePolicy.ConsentUser, ChangePolicy.VerificationFull),
+            (durable.Policy!.Mode, durable.Policy.Consent, durable.Policy.VerificationLevel));
+        Assert.Empty(durable.Policy.Waivers);
+        Assert.Equal("""{"mode":"guarded","consent":"user","waivers":[],"recoveryLevel":null,"verificationLevel":"full"}""", final["policy"]!.ToJsonString());
+        Assert.Null(final["waived"]);
+    }
+
+    [Fact]
+    public async Task A_change_keeps_the_mode_it_was_admitted_with_when_the_tray_changes_it_mid_change()
+    {
+        var presenter = new FakePresenter();
+        await using var bridge = await Ready(presenter, []);
+        Assert.Null(bridge.Host.SetSafetyMode(SafetyMode.Auto));
+        await using var owner = await bridge.ConnectAsync();
+        var id = await Start(owner);
+        await presenter.Shown.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        var waiting = bridge.Host.Changes.Find(id)!;
+        Assert.Equal("auto", waiting.Request.GetProperty("safetyMode").GetString());
+        var (pending, _) = await owner.CallAsync("sw_change", new { id, waitSeconds = 0 });
+        Assert.Equal("""{"mode":"auto","consent":null,"waivers":[],"recoveryLevel":null,"verificationLevel":null}""", pending["policy"]!.ToJsonString());
+
+        Assert.Null(bridge.Host.SetSafetyMode(SafetyMode.Guarded));
+        presenter.Response.SetResult(true);
+        var final = await Poll(owner, id, terminal: true);
+        Assert.True(final["ok"]!.GetValue<bool>(), final.ToJsonString());
+        Assert.Equal("auto", final["policy"]!["mode"]!.GetValue<string>());
+        Assert.Equal("user", final["policy"]!["consent"]!.GetValue<string>());
+
+        var (history, _) = await owner.CallAsync("sw_changes_list", new { limit = 1 });
+        var columns = history["columns"]!.AsArray().Select(column => column!.GetValue<string>()).ToList();
+        var row = history["rows"]![0]!.AsArray();
+        Assert.Equal("auto", row[columns.IndexOf("mode")]!.GetValue<string>());
+        Assert.Equal(0, row[columns.IndexOf("waivers")]!.GetValue<int>());
+
+        // The next change is admitted under the mode the tray holds now (this presenter shows one confirmation only).
+        var next = await Start(owner, allowEarlyFailure: true);
+        Assert.Equal("guarded", bridge.Host.Changes.Find(next)!.Policy!.Mode);
     }
 
     [Theory]
@@ -409,6 +448,9 @@ public sealed class WriteConfirmationTests
         var durable = bridge.Host.Changes.Find(id)!;
         Assert.DoesNotContain(durable.Stages, step => step.Stage is ChangeStage.Backup or ChangeStage.Acting);
         Assert.Null(bridge.Host.Changes.Active());
+        // No consent was given: the plan was never bound for backup.
+        Assert.Null(final["policy"]!["consent"]);
+        Assert.Equal("guarded", final["policy"]!["mode"]!.GetValue<string>());
     }
 
     [Theory]

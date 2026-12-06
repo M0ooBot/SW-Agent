@@ -7,6 +7,7 @@ using SwAgent.Core.Ipc;
 using SwAgent.Core.Journal;
 using SwAgent.Core.Jobs;
 using SwAgent.Core.Paths;
+using SwAgent.Core.Safety;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Journal;
@@ -565,7 +566,8 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
         var observed = AgentWritePreflight.Inspect(_plan.Request, instance, data, cancel, recheckSet: set,
             observingSetMember: observingMember);
         if (!JsonNode.DeepEquals(observed.ToJson(), _plan.ToJson()))
-            throw new IOException("The approved scope changed after preflight. Submit a fresh request and obtain applicable approval again.");
+            throw SafetyRules.Attach(new IOException("The approved scope changed after preflight. Submit a fresh request and obtain applicable approval again."),
+                SafetyRules.PlumbingScopeDrift);
     }
 
     private void RequireHolding() =>

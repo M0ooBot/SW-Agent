@@ -1,3 +1,4 @@
+using SwAgent.Core.Safety;
 using SwAgent.Host.Connection;
 using SwAgent.Core.Ipc;
 using System.Runtime.InteropServices;
@@ -188,7 +189,9 @@ internal sealed class SldWorksHiddenDocHost(ISldWorks app, int pid, DateTimeOffs
                     return true;
                 });
             if (result is null && lightweightHolder is not null)
-                throw new HiddenOpenBusyException($"'{path.WindowsPath}' is loaded lightweight in '{lightweightHolder}'. A query cannot read its loaded model in place.");
+                throw SafetyRules.Attach(new HiddenOpenBusyException(
+                    $"'{path.WindowsPath}' is loaded lightweight in '{lightweightHolder}'. A query cannot read its loaded model in place."),
+                    SafetyRules.ScopeReadLightweight);
             return result;
         }
         catch

@@ -7,6 +7,7 @@ using SwAgent.Core;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Jobs;
+using SwAgent.Core.Safety;
 using SwAgent.Host.Jobs;
 
 namespace SwAgent.FakeWorker;
@@ -132,6 +133,7 @@ internal static class Program
     private static int _stepRecoveryAttempts;
     private static TaskCompletionSource<WriteBoundaryAck>? _boundaryReply;
     private static string? _agentWriteMode;
+    private static int _ruleRefusals;
     private static string? _agentBackups;
     private static readonly Dictionary<string, (AgentDocumentArtifact Artifact, double? Milliseconds)> BudgetArtifacts =
         new(StringComparer.Ordinal);
@@ -847,6 +849,10 @@ internal static class Program
                 return FakeVariantReceipt(run, StudyVariantRecoveryRequest.Parse(run.Payload).Approval);
             case AgentWriteRequest.Tool when _agentWriteMode is not null:
                 var agent = AgentWriteRequest.Parse(run.Payload);
+                // "refuse:<rule>" refuses every agent preflight with that classified rule (SPEC/11 §2.2); "refuse-once:<rule>"
+                // refuses only the first, as when the user removes the refusing condition before the agent retries (issue #43).
+                if (FakeRuleRefusal(run) is { } ruleRefusal)
+                    return ruleRefusal;
                 if (_agentWriteMode == "owned-budget" && AgentFirstSaveSetScope.IsRequested(agent.Effect, agent.Params))
                     return FakeBudgetSavePreflight(run, agent, cancel);
                 if (agent.ExpectedState is { } token && token != FakeStateToken)
@@ -861,7 +867,10 @@ internal static class Program
                     !_agentWriteMode.StartsWith("closed-", StringComparison.Ordinal))
                     return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed,
                         _agentWriteMode == "missing-baseline" ? "live-edit: Required live baseline is unavailable." :
-                            "live-edit: Verified automatic reversal is unavailable."), JobTiming.Zero);
+                            "live-edit: Verified automatic reversal is unavailable.")
+                    {
+                        RuleId = _agentWriteMode == "missing-baseline" ? null : SafetyRules.ContractVerifiedOnly,
+                    }, JobTiming.Zero);
                 // A worker that cut its own preflight result (as ResultShaper does to a long list) sends only part of the plan.
                 if (_agentWriteMode == "cut-preflight")
                     return ResultMessage.Success(run.JobId, JsonSerializer.SerializeToElement(new { summary = "Inspected the scope." }),
@@ -918,7 +927,10 @@ internal static class Program
                 if (_agentWriteMode.StartsWith("closed-", StringComparison.Ordinal) &&
                     StepRevisionQualification.Refusal(_revision, AgentWritePlan.ClosedEdit) is { } closedRefusal)
                     return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed,
-                        $"{AgentWritePlan.ClosedEdit}: {closedRefusal}"), JobTiming.Zero);
+                        $"{AgentWritePlan.ClosedEdit}: {closedRefusal}")
+                    {
+                        RuleId = StepRevisionQualification.RefusalRule(_revision, AgentWritePlan.ClosedEdit),
+                    }, JobTiming.Zero);
                 if (_agentWriteMode.StartsWith("closed-", StringComparison.Ordinal))
                 {
                     var nativePath = agent.Targets.Single();
@@ -938,7 +950,7 @@ internal static class Program
                         "The active configuration changed after approval."), JobTiming.Zero);
                 if (_agentWriteMode == "scope-drift")
                     return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed,
-                        "live-edit: The live scope changed after approval."), JobTiming.Zero);
+                        "live-edit: The live scope changed after approval.") { RuleId = SafetyRules.PlumbingScopeDrift }, JobTiming.Zero);
                 if (_agentWriteMode == "owned-budget" && agentAct.Plan.Route == AgentWritePlan.FirstSaveSet &&
                     agentAct.Plan.Request.Params["simulateBackupStop"]?.GetValue<string>() is { } reason)
                 {
@@ -1722,6 +1734,17 @@ internal static class Program
         ["dirty"] = true,
         ["stateToken"] = token,
     };
+
+    private static ResultMessage? FakeRuleRefusal(RunMessage run)
+    {
+        if (_agentWriteMode?.Split(':', 2) is not [var kind and ("refuse" or "refuse-once"), var rule] ||
+            kind == "refuse-once" && Interlocked.Increment(ref _ruleRefusals) > 1)
+            return null;
+        return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed, "live-edit: The fake worker refused this request.")
+        {
+            RuleId = rule == SafetyRules.Unclassified ? null : rule,
+        }, JobTiming.Zero);
+    }
 
     private static ResultMessage FakeStaleState(RunMessage run, AgentWriteRequest request)
     {

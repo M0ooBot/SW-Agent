@@ -11,6 +11,7 @@ using SwAgent.Core.Errors;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Jobs;
 using SwAgent.Core.Paths;
+using SwAgent.Core.Safety;
 using SwAgent.Study;
 using SwAgent.Tests.Shared;
 using SwAgent.Win32.Files;
@@ -517,7 +518,7 @@ public sealed class ServiceClientPipeTests
                 approval = approval with { PlanHash = approval.ComputePlanHash() };
                 var changes = new ChangeHistory(data.ChangesDir, TimeProvider.System);
                 Assert.True(changes.TryAdmit(owner, new ChangeInstance(instance.Pid, instance.Start), submission.Operation,
-                    "Interrupted capture", submission.Input, out _, reservedId: changeId));
+                    "Interrupted capture", submission.Input, out _, ChangePolicy.Admitted(SafetyMode.Guarded), reservedId: changeId));
                 changes.Advance(changeId, ChangeStage.Queued, ChangeStage.Preflight);
                 changes.Advance(changeId, ChangeStage.Preflight, ChangeStage.Confirming, approval.ToPayload());
                 changes.Advance(changeId, ChangeStage.Confirming, ChangeStage.Backup);
@@ -833,7 +834,7 @@ public sealed class ServiceClientPipeTests
             new ServiceJobAttribution(interrupted.ClientId, interrupted.InitiatingSessionId, interrupted.StudyId, id.Value), id);
         var instance = new ChangeInstance(interrupted.Instance.Pid, interrupted.Instance.Start);
         Assert.True(history.TryAdmit(owner, instance, ServiceProtocol.RebuildStudyVariant, "Interrupted variant", request.Input,
-            out _, reservedId: interrupted.ChangeId));
+            out _, ChangePolicy.Admitted(SafetyMode.Guarded), reservedId: interrupted.ChangeId));
         history.Advance(interrupted.ChangeId, ChangeStage.Queued, ChangeStage.Preflight);
         history.Advance(interrupted.ChangeId, ChangeStage.Preflight, ChangeStage.Backup, interrupted.ToPayload());
         history.Advance(interrupted.ChangeId, ChangeStage.Backup, ChangeStage.Acting);
@@ -881,7 +882,7 @@ public sealed class ServiceClientPipeTests
 
         var history = new ChangeHistory(data.ChangesDir, TimeProvider.System);
         Assert.True(history.TryAdmit(captureOwner, new ChangeInstance(instance.Pid, instance.Start), ServiceProtocol.CaptureStudy,
-            "Verified capture", origin, out _, reservedId: captureChangeId));
+            "Verified capture", origin, out _, ChangePolicy.Admitted(SafetyMode.Guarded), reservedId: captureChangeId));
         history.Advance(captureChangeId, ChangeStage.Queued, ChangeStage.Preflight);
         history.Advance(captureChangeId, ChangeStage.Preflight, ChangeStage.Confirming, approval.ToPayload());
         history.Advance(captureChangeId, ChangeStage.Confirming, ChangeStage.Backup);
@@ -1114,6 +1115,8 @@ public sealed class ServiceClientPipeTests
         await using (var bridge = await BridgeUnderTest.StartAsync(setup))
         {
             await WaitForWriteWorker(bridge);
+            // The tray in Auto: a service client still runs Guarded (SPEC/11 §5.2 item 6).
+            Assert.Null(bridge.Host.SetSafetyMode(SafetyMode.Auto, confirmAuto: true));
             await using (var initiator = await bridge.ConnectAsync(submit.InitiatingSessionId))
             await using (var service = await ConnectAsync(bridge, registration))
             {
@@ -1158,6 +1161,8 @@ public sealed class ServiceClientPipeTests
                 Assert.Equal("cancelled", outcome.GetProperty("error").GetProperty("code").GetString());
             var history = bridge.Host.Changes.Find(change)!;
             Assert.Equal(job, history.Owner.ServiceJobId);
+            Assert.Equal("guarded", history.Policy!.Mode);
+            Assert.Equal("guarded", history.Request.GetProperty("safetyMode").GetString());
             var bound = WriteActRequest.Parse(history.Approval!.Value);
             Assert.Equal(new ServiceOpenStepProvenance(job, revision), bound.Plan.ServiceOpenStep);
             Assert.Equal(approval.PlanSha256, bound.PlanHash);

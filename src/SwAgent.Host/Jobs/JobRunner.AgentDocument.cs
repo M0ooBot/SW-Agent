@@ -148,7 +148,7 @@ internal sealed partial class JobRunner
             if (error is CleanupBudgetStop stop && !lost && !cancel.IsCancellationRequested)
             {
                 findings.Add(stop.Finding());
-                return Outcome.Failed(new JobError(ErrorCode.PreflightFailed, stop.Message), total.ElapsedMilliseconds);
+                return Outcome.Failed(JobError.From(ErrorCode.PreflightFailed, stop), total.ElapsedMilliseconds);
             }
             if (error is CleanupStageInterrupted interrupted && !lost)
             {
@@ -157,7 +157,7 @@ internal sealed partial class JobRunner
                 return Outcome.Failed(interrupted.Error, total.ElapsedMilliseconds);
             }
             var failure = JobErrors.ClassifyKnown(error, cancel.IsCancellationRequested, lost) ??
-                new JobError(error is ArgumentException or JsonException ? ErrorCode.InvalidArgument : ErrorCode.PreflightFailed, error.Message);
+                JobError.From(error is ArgumentException or JsonException ? ErrorCode.InvalidArgument : ErrorCode.PreflightFailed, error);
             return Outcome.Failed(failure, total.ElapsedMilliseconds, lost ? instance : null);
         }
     }

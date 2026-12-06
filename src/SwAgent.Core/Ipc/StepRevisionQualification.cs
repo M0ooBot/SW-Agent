@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.Globalization;
+using SwAgent.Core.Safety;
 
 namespace SwAgent.Core.Ipc;
 
@@ -45,6 +46,16 @@ public sealed record RevisionPolicy(bool Open, IReadOnlyList<RevisionEvidence> V
             ? "This revision is not yet verified for this capability."
             : $"This capability is not yet verified on any SolidWorks {year} release.");
     }
+
+    /// <summary>
+    /// The safety rule of <see cref="Refusal"/> (SPEC/11 §4.2), decided in the same order, or null when the route may run: a
+    /// demonstrated limit is <see cref="SafetyRules.ScopeRevisionKnownLimit"/>, an unreported revision is
+    /// <see cref="SafetyRules.PlumbingRevisionUnreported"/>, and any other refusal is <see cref="SafetyRules.RevisionUnverified"/>.
+    /// </summary>
+    public string? RefusalRule(string? revision) =>
+        LimitOn(revision) is not null ? SafetyRules.ScopeRevisionKnownLimit :
+        RequiresAttachment && string.IsNullOrWhiteSpace(revision) ? SafetyRules.PlumbingRevisionUnreported :
+        Open || IsVerifiedOn(revision) ? null : SafetyRules.RevisionUnverified;
 
     /// <summary>The public qualification state: unavailable, revision-independent, verified or unverified-revision.</summary>
     public string State(string? revision, string capability) =>
@@ -278,6 +289,15 @@ public static class StepRevisionQualification
             : DescribeRefusal(revision, capability, "The route has no revision policy.");
     }
 
+    /// <summary>
+    /// The safety rule of an attached-revision refusal (SPEC/11 §4.2), or null exactly when <see cref="Refusal"/> permits the
+    /// route: a route without a policy is <see cref="SafetyRules.PlumbingWorkerCapability"/>; otherwise the policy's
+    /// <see cref="RevisionPolicy.RefusalRule"/> decides.
+    /// </summary>
+    public static string? RefusalRule(string? revision, string capability, bool serviceOpenStep = false) =>
+        Table.TryGetValue(EffectiveCapability(capability, serviceOpenStep), out var policy) ? policy.RefusalRule(revision)
+            : SafetyRules.PlumbingWorkerCapability;
+
     /// <summary>Check the revision policy for restoring or recovering a published output, with its recorded service provenance.</summary>
     public static string? RestoreRefusal(string? revision, string capability, ServiceOpenStepProvenance? recorded)
     {
@@ -286,6 +306,14 @@ public static class StepRevisionQualification
             return DescribeRefusal(revision, capability, "The recorded service STEP provenance belongs to a different revision.");
         return Refusal(revision, capability, recorded is not null);
     }
+
+    /// <summary>
+    /// The safety rule of a <see cref="RestoreRefusal"/>, or null exactly when it permits the restore. A service provenance
+    /// recorded on another revision is unverified on this one.
+    /// </summary>
+    public static string? RestoreRule(string? revision, string capability, ServiceOpenStepProvenance? recorded) =>
+        recorded is not null && !string.Equals(revision, recorded.Revision, StringComparison.Ordinal) ? SafetyRules.RevisionUnverified
+            : RefusalRule(revision, capability, recorded is not null);
 
     /// <summary>The SolidWorks major version of an API revision (34 for 2026), or null when the revision cannot be read.</summary>
     public static int? Major(string? revision) =>

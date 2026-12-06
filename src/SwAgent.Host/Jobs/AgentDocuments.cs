@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using SolidWorks.Interop.sldworks;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Paths;
+using SwAgent.Core.Safety;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Verification;
 using SwAgent.Internal;
@@ -583,8 +584,9 @@ internal static partial class AgentDocuments
                 throw Retained(mutation + " before close.");
         }
 
-        private IOException Retained(string reason) => new(CleanupRetainedMessage(artifact, artifact.Document.Title,
-            $"The worker could not verify unchanged originating content. {reason}"));
+        private IOException Retained(string reason) => SafetyRules.Attach(new IOException(CleanupRetainedMessage(artifact,
+            artifact.Document.Title, $"The worker could not verify unchanged originating content. {reason}")),
+            SafetyRules.ProofCleanupUnproven);
 
         internal void WithCheckpointCopy(string path, Action save)
         {

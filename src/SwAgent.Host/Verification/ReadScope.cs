@@ -1,5 +1,6 @@
 using SolidWorks.Interop.sldworks;
 using SwAgent.Core.Paths;
+using SwAgent.Core.Safety;
 using SwAgent.Host.Documents;
 using SwAgent.Internal;
 
@@ -92,7 +93,7 @@ internal sealed record ReadScope(ReadTarget[] Targets, HashSet<string> Inputs, R
                 var found = ReadPairs(Search(file), file);
                 if (recorded.Length == 0 && found.Length == 0 &&
                     Traced("scope.versionHistory", file, () => ReadStrings(app.VersionHistory(file), file)).Length == 0)
-                    throw new InvalidOperationException($"SolidWorks could not validate the dependency inventory of '{file}'.");
+                    throw SafetyRules.Attach(new InvalidOperationException($"SolidWorks could not validate the dependency inventory of '{file}'."), SafetyRules.ProofReadDependencyInventory);
                 ResolvePairs(file, recorded, found);
             }
             ReadStageTrace.Mark("scope.comparable");
@@ -166,7 +167,7 @@ internal sealed record ReadScope(ReadTarget[] Targets, HashSet<string> Inputs, R
                 {
                     var recordedFile = File.Exists(original) ? Canonical(original) : null;
                     if (recordedFile is null && resolvedSearch.Length != 1)
-                        throw new InvalidOperationException($"'{source}' has an unresolved dependency '{name}' ({original}).");
+                        throw SafetyRules.Attach(new InvalidOperationException($"'{source}' has an unresolved dependency '{name}' ({original})."), SafetyRules.ProofReadDependencyUnresolved);
                     if (recordedFile is not null)
                         pending.Enqueue(recordedFile);
                     foreach (var file in resolvedSearch)
@@ -187,7 +188,7 @@ internal sealed record ReadScope(ReadTarget[] Targets, HashSet<string> Inputs, R
     internal static void RequireLoadedSource(DocType type, string source)
     {
         if (type == DocType.Drawing)
-            throw new InvalidOperationException($"The referenced view configurations across sheets of drawing '{source}' are unavailable.");
+            throw SafetyRules.Attach(new InvalidOperationException($"The referenced view configurations across sheets of drawing '{source}' are unavailable."), SafetyRules.ScopeReadDrawing);
     }
 
     internal static void RequireLoadedEdges(IEnumerable<ReadReference> references, IEnumerable<LiveOccurrence> occurrences,
@@ -209,7 +210,7 @@ internal sealed record ReadScope(ReadTarget[] Targets, HashSet<string> Inputs, R
                     return;
                 if (models.Length != 1 || !direct[edge.Source].Any(occurrence =>
                     occurrence.Model == models[0] && PathIdentity.Comparer.Equals(occurrence.Path, path)))
-                    throw new InvalidOperationException($"Loaded reference '{path}' from '{edge.Source}' has no proven occurrence configuration.");
+                    throw SafetyRules.Attach(new InvalidOperationException($"Loaded reference '{path}' from '{edge.Source}' has no proven occurrence configuration."), SafetyRules.ProofReadDependencyConfiguration);
             }
         }
     }
@@ -225,14 +226,14 @@ internal sealed record ReadScope(ReadTarget[] Targets, HashSet<string> Inputs, R
     {
         var values = ReadStrings(raw, source);
         if ((values.Length & 1) != 0)
-            throw new InvalidOperationException($"SolidWorks returned an incomplete dependency inventory for '{source}'.");
+            throw SafetyRules.Attach(new InvalidOperationException($"SolidWorks returned an incomplete dependency inventory for '{source}'."), SafetyRules.ProofReadDependencyMalformed);
         var pairs = new List<(string Name, string Path)>(values.Length / 2);
         for (var index = 0; index < values.Length; index += 2)
         {
             if (string.IsNullOrWhiteSpace(values[index]))
-                throw new InvalidOperationException($"SolidWorks did not identify a dependency of '{source}'.");
+                throw SafetyRules.Attach(new InvalidOperationException($"SolidWorks did not identify a dependency of '{source}'."), SafetyRules.ProofReadDependencyMalformed);
             if (values[index].Contains('^', StringComparison.Ordinal))
-                throw new InvalidOperationException($"The embedded dependency '{values[index]}' of '{source}' could not be independently identified.");
+                throw SafetyRules.Attach(new InvalidOperationException($"The embedded dependency '{values[index]}' of '{source}' could not be independently identified."), SafetyRules.ProofReadEmbeddedDependency);
             pairs.Add((values[index], values[index + 1]));
         }
         return pairs.ToArray();
@@ -242,7 +243,7 @@ internal sealed record ReadScope(ReadTarget[] Targets, HashSet<string> Inputs, R
     {
         null => [],
         object[] array when array.All(value => value is string) => array.Cast<string>().ToArray(),
-        _ => throw new InvalidOperationException($"SolidWorks returned a malformed string array for '{source}'."),
+        _ => throw SafetyRules.Attach(new InvalidOperationException($"SolidWorks returned a malformed string array for '{source}'."), SafetyRules.ProofReadDependencyMalformed),
     };
 
     internal bool SameTopology(ReadScope other) =>

@@ -5,6 +5,7 @@ using SolidWorks.Interop.swconst;
 using SwAgent.Core;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Paths;
+using SwAgent.Core.Safety;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
 using SwAgent.Internal;
@@ -87,11 +88,13 @@ internal static class AgentWritePreflight
             RequireStandaloneLive(resolved.Model, resolved.State.Path, instance, cancel);
             AgentDocuments.RequireCheckpointPart(resolved.Model, resolved.State);
             if (resolved.State.Path.Length != 0 && WritePreflight.Contains(WritePreflight.Resolve(data.Root), resolved.State.Path))
-                throw Block(request.Effect, "The target is inside SW-Agent's private data. Save a separate user-owned copy first.");
+                throw Block(request.Effect, "The target is inside SW-Agent's private data. Save a separate user-owned copy first.",
+                    SafetyRules.FloorPrivateDataRoot);
         }
         var documentNode = resolved is null ? null : (JsonObject?)JsonSerializer.SerializeToNode(resolved.State, Wire);
         if (resolved is not null && request.ActiveConfiguration is { } expected && resolved.State.Configuration != expected)
-            throw Block(request.Effect, "The declared configuration is not currently active. Activate it and submit fresh preflight.");
+            throw Block(request.Effect, "The declared configuration is not currently active. Activate it and submit fresh preflight.",
+                SafetyRules.ContractActiveConfiguration);
 
         switch (request.Effect)
         {
@@ -155,7 +158,7 @@ internal static class AgentWritePreflight
                     output = WritePreflight.ResolveDeclaredPath(output, "Output folder");
                     var dataRoot = WritePreflight.Resolve(data.Root);
                     if (WritePreflight.Contains(output, dataRoot) || WritePreflight.Contains(dataRoot, output))
-                        throw Block(route, "The output folder intersects the private backup root.");
+                        throw Block(route, "The output folder intersects the private backup root.", SafetyRules.FloorPrivateDataRoot);
                     var outputIdentity = FileObjectIdentity.ReadDirectory(output);
                     using var directory = OutputDirectory.Pin(output, outputIdentity);
                     var destination = Path.Combine(output, leaf);
@@ -174,7 +177,8 @@ internal static class AgentWritePreflight
                     if (currentOutput is { IsDirectory: true })
                         throw Block(route, "The native destination is an existing directory.");
                     if (currentOutput is not null && request.Params["overwrite"]?.GetValue<bool>() != true)
-                        throw Block(route, "The destination is occupied. Declare params.overwrite=true or choose a vacant native filename.");
+                        throw Block(route, "The destination is occupied. Declare params.overwrite=true or choose a vacant native filename.",
+                            SafetyRules.FloorOverwriteUndeclared);
                     WritePreflight.RequireSplitOutputClosed(destination, instance, cancel, observeUntitledParts: true);
                     WritePreflight.RequireBackupCapability(data, outputIdentity, checked(outputTree.Sum(entry => entry.Length ?? 0) +
                         (currentOutput?.Length ?? 0)));
@@ -203,7 +207,7 @@ internal static class AgentWritePreflight
         void RequireRevision(string route)
         {
             if (StepRevisionQualification.Refusal(revision, route) is { } refusal)
-                throw Block(route, refusal);
+                throw Block(route, refusal, StepRevisionQualification.RefusalRule(revision, route));
         }
 
         AgentDocument ResolveLive()
@@ -238,11 +242,16 @@ internal static class AgentWritePreflight
         void RequireManualRecovery(string route)
         {
             if (request.RecoveryPolicy != "agent-managed")
-                throw Block(route, "Verified automatic reversal is unavailable. Submit a new explicitly authorized agent-managed attempt.");
+                throw Block(route, "Verified automatic reversal is unavailable. Submit a new explicitly authorized agent-managed attempt.",
+                    SafetyRules.ContractVerifiedOnly);
         }
     }
 
     internal static IOException Block(string route, string reason) => new($"{route}: {reason}");
+
+    /// <summary>A refusal of <paramref name="route"/> that carries its classified safety rule (SPEC/11 §2.2).</summary>
+    internal static IOException Block(string route, string reason, string? ruleId) =>
+        ruleId is null ? Block(route, reason) : SafetyRules.Attach(Block(route, reason), ruleId);
 
     internal static string Template(ISldWorks app)
     {
@@ -255,23 +264,27 @@ internal static class AgentWritePreflight
     private static void RequireStandaloneLive(ModelDoc2 model, string path, AttachedInstance instance, CancellationToken cancel)
     {
         if (model is not PartDoc || !model.Visible || model.IsOpenedReadOnly())
-            throw Block("live-part", "The live target must be one visible, writable part.");
+            throw Block("live-part", "The live target must be one visible, writable part.",
+                model is not PartDoc ? null : !model.Visible ? SafetyRules.ScopeLiveTargetHidden : SafetyRules.ScopeLiveTargetReadOnly);
         var extension = model.Extension;
         try
         {
             if (extension.ListExternalFileReferencesCount() != 0)
-                throw Block("live-part", "The part has external references and requires closure checkpoint support.");
+                throw Block("live-part", "The part has external references and requires closure checkpoint support.",
+                    SafetyRules.BackupCheckpointExternalReferences);
         }
         finally { ComObjects.Release(extension); }
         if (string.IsNullOrEmpty(path))
             return;
         if (!PathIdentity.Comparer.Equals(path, WritePreflight.ResolveDeclaredPath(path, "Live part")))
-            throw Block("live-part", "The canonical live part path could not be established.");
+            throw Block("live-part", "The canonical live part path could not be established.", SafetyRules.FloorPathIdentity);
         var ownership = WriteOwnership.Capture(instance, cancel);
         var scope = DocumentWritePreflight.Classify([path], instance.Pid, ownership.Instances, ownership.Problems).Single();
         var current = ownership.Instances.Single(value => value.Pid == instance.Pid);
         if (scope.State != DocumentWritePreflight.State.Visible || ownership.Problems.Length != 0 ||
             DocumentWritePreflight.DescribeReferencingDocuments([scope], current).Length != 0)
-            throw Block("live-part", $"The part must be independently owned. Observed {scope.Display}.");
+            throw Block("live-part", $"The part must be independently owned. Observed {scope.Display}.",
+                scope.State is DocumentWritePreflight.State.Foreign or DocumentWritePreflight.State.ForeignUnloaded
+                    ? SafetyRules.FloorForeignInstance : SafetyRules.ProofLiveTargetReferenced);
     }
 }
