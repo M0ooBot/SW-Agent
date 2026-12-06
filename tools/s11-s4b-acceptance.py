@@ -11,6 +11,7 @@ folder. Never touches the production install or another SolidWorks.
 """
 
 import argparse
+import subprocess
 import json
 import re
 from pathlib import Path
@@ -454,6 +455,17 @@ def run_loaded(r):
             "The disk backup did not restore the closed part", case)
 
 
+def full_result(result):
+    # A result over the reply cap leaves fields out; the whole result is at fullResultPath (a Windows path).
+    path = result.get("fullResultPath")
+    if not path:
+        return result
+    local = subprocess.run(["wslpath", "-u", path], capture_output=True, text=True, check=True).stdout.strip()
+    with open(local, encoding="utf-8") as handle:
+        whole = json.load(handle)
+    return whole.get("report", whole) if isinstance(whole, dict) else result
+
+
 def describe(r, title):
     return r.client.call("sw_describe_document", target=f"doc:{title}")
 
@@ -480,7 +492,7 @@ def run_session(r):
     code = "\n".join(f'Kit.Docs.FirstSaveOwned("{ref}", SwPath.FromString(@"{out}\\{name}"));' for ref, name in zip(refs, names))
     saved = r.snippet("Auto: first-save set with involute gears", code=code, effects="writes-new-files", targets=refs, outputFolder=out,
                       params=dict(fileNames=names, overwrite=False), approve=("Save", out), timeoutMinutes=20)
-    files = saved.get("files") or []
+    files = full_result(saved).get("files") or []
     r.results["auto_save_set_spline"] = case = dict(
         ok=saved.get("ok"), waivers=waiver_rules(saved), recoveryLevel=policy(saved).get("recoveryLevel"),
         verificationLevel=policy(saved).get("verificationLevel"), files=[dict(destination=f.get("destination"), status=f.get("status"),

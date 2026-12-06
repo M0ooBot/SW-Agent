@@ -105,10 +105,11 @@ public static class S4bFixtures
         string title = File.ReadAllText(request).Trim().Trim('"');
         var answer = await p.Run("s4b.handEdit", app =>
         {
-            var doc = Probe.Docs(app).FirstOrDefault(row => string.Equals(row.Title, title, StringComparison.OrdinalIgnoreCase));
-            if (doc is null)
+            // GetOpenDocumentByName does not find an untitled document by its title: match the open documents' titles instead.
+            var model = ((object[]?)app.GetDocuments() ?? []).OfType<ModelDoc2>()
+                .FirstOrDefault(open => string.Equals(open.GetTitle(), title, StringComparison.OrdinalIgnoreCase));
+            if (model is null)
                 return new { title, edited = false, dirty = false, error = (string?)"no open document has that title" };
-            var model = (ModelDoc2)app.GetOpenDocumentByName(doc.Title);
             var added = model.Extension.get_CustomPropertyManager("").Add3("HandEdit", (int)swCustomInfoType_e.swCustomInfoText, "by hand",
                 (int)swCustomPropertyAddOption_e.swCustomPropertyReplaceValue);
             return new { title, edited = added == 0 || added == 1, dirty = model.GetSaveFlag(), error = (string?)null };
