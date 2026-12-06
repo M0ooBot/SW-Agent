@@ -56,9 +56,9 @@ public static class DocEvents
 
     public static Type Interface(ModelDoc2 doc) => doc switch
     {
-        PartDoc => typeof(DPartDocEvents),
-        AssemblyDoc => typeof(DAssemblyDocEvents),
-        DrawingDoc => typeof(DDrawingDocEvents),
+        IPartDoc => typeof(DPartDocEvents),
+        IAssemblyDoc => typeof(DAssemblyDocEvents),
+        IDrawingDoc => typeof(DDrawingDocEvents),
         _ => throw new ArgumentException("Not a part, assembly or drawing."),
     };
 
@@ -216,7 +216,7 @@ public sealed class StaRawSink : StandardOleMarshalObject, IRawDispatch, ICustom
 public static class Variants
 {
     public static readonly string[] All =
-        ["interop15", "static15", "partcast", "partcast+interop15", "partcast+product", "partcast+interop1", "product+sta1", "interop2", "interop1", "helper15", "agile15", "sta15", "agile15+sta1", "agile15x2", "helper15+sta1", "product"];
+        ["interop15", "static15", "partcast", "partcast+interop15", "partcast+product", "partcast+interop1", "product+sta1", "rawfcp", "rawfcp-assembly", "rawfcp-own", "interop2", "interop1", "helper15", "agile15", "sta15", "agile15+sta1", "agile15x2", "helper15+sta1", "product"];
 
     public static Subscription Subscribe(string variant, ModelDoc2 doc, Tally tally)
     {
@@ -232,6 +232,11 @@ public static class Variants
             case "partcast+interop15": return PartCast(variant, doc, () => Interop(variant, doc, itf, names, tally), tally);
             case "partcast+interop1": return PartCast(variant, doc, () => Interop(variant, doc, itf, ["ModifyNotify"], tally), tally);
             case "partcast+product": return PartCast(variant, doc, () => ProductVariant.Subscribe(doc, tally), tally);
+            // FindConnectionPoint called directly, with no CLR cast: the part event interface (not sourced by an assembly
+            // or a drawing), the assembly event interface, or the document's own (the control).
+            case "rawfcp": return RawFind(variant, doc, typeof(DPartDocEvents), tally);
+            case "rawfcp-assembly": return RawFind(variant, doc, typeof(DAssemblyDocEvents), tally);
+            case "rawfcp-own": return RawFind(variant, doc, itf, tally);
             case "product+sta1":
             {
                 // The worker's shared sink plus AssemblyRebuildSubscription's own STA sink: two Advises on one assembly.
@@ -323,6 +328,23 @@ public static class Variants
         Add(() => e.DestroyNotify2 += de, () => e.DestroyNotify2 -= de);
         Add(() => e.ComponentConfigurationChangeNotify += cc, () => e.ComponentConfigurationChangeNotify -= cc);
         return new(variant, detach.Count, () => { for (int i = detach.Count - 1; i >= 0; i--) detach[i](); });
+    }
+
+    private static Subscription RawFind(string variant, ModelDoc2 doc, Type asked, Tally tally)
+    {
+        var iid = asked.GUID;
+        var clock = Stopwatch.StartNew();
+        int hr = 0;
+        bool found = false;
+        try
+        {
+            ((IConnectionPointContainer)doc).FindConnectionPoint(ref iid, out var point);
+            found = point is not null;
+            if (point is not null) Marshal.ReleaseComObject(point);
+        }
+        catch (COMException error) { hr = error.HResult; }
+        tally.Note("rawfcp", new { asked = asked.Name, found, hr = $"0x{hr:X8}", ms = clock.Elapsed.TotalMilliseconds });
+        return new(variant, 0, () => { });
     }
 
     private static Subscription PartCast(string variant, ModelDoc2 doc, Func<Subscription>? then, Tally tally)
