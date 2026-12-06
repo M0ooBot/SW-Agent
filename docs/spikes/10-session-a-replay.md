@@ -539,3 +539,56 @@ Scoped retirement recorded an empty CAD slot and input on
 | `retained-health.json` | `22e409fb38ae7d249e89617df6b26232d781d291147af9aae5097597c5d701f1` |
 | `final-flags.json` | `e85429c2a171a7b01743fee57ca4ce8a45512b5d55c837a263970403bd2577d4` |
 | `isolation.json` | `19821ba371f2bc175e887cfdcf58e0b4d69fe21ee180686e0a65c78f2ba23f1d` |
+
+### SOLIDWORKS 2026 SP0
+
+Cohort `u2a-6976e196` passed all nine original driver milestones
+with the same pinned build and corrected controller. Driver and
+launcher both exited 0. The first exact tray approval bound the
+three-part save `c_01M94PT16R3A3FGA1G1AEZDY2Z`. Pinion placement
+`c_01M94PXR06AMCFQNAXDH9HK8Z8` and wheel placement
+`c_01M94PY58NY0MCTC7RXYCBSNK4` verified. The wheel receipt again
+proved exactly `W Face Z` and its local `D1@W along S2` link.
+
+Mesh `c_01M94PZD6X6XHYXSPKQSTXCE8K` verified the native gear mate
+on P-1 and W-1. The native mate reported ratio values `[60, 20]`
+in the same ordering as SP5. The observed pinion and wheel turns
+were +30.000000000000263° and −10.000000000000103°, respectively.
+All restoration checks passed. The final read confirmed the
+three original frames and one additional unsuppressed, error-free
+mate, `P meshes W`. The whole-assembly interference check
+`c_01M94Q0V9JKR8K27Y3ZR0JJTSS` verified no net change. The second
+exact tray approval bound assembly-only save
+`c_01M94Q23Z58RK1WA49ATKWGN4E`. The reopened verification copy
+resolved all three exact approved part paths.
+
+The direct, owner and durable records matched across all six write
+stages, with the same owning Gear service session and pinned worker.
+Independent retained-document reads verified that all four were
+visible and clean at the approved paths. Health was clear and the
+input flags and worker generation matched the initial readings.
+Scoped retirement left the CAD slot empty and input on `Default`.
+All four native identities have volume `5963405525017535193` and
+high file ID `0`.
+
+| File | Live document reference | Low file ID | Bytes | Native SHA-256 |
+| --- | --- | ---: | ---: | --- |
+| `Layout.sldprt` | `document:770dd9864371486bb0f6b67f4dacc073` | 1970324837377972 | 58101 | `22f0e310598b442b31c3badab24cc616be968e28d6015518a04f6d32cebc5273` |
+| `P.sldprt` | `document:bb4fa25ebd4442928341f4788edb27ae` | 9288674231854955 | 349936 | `70456c0c865f9a8897646095337fcbc14c2a4b5470561dc00ee14e6800d299d3` |
+| `W.sldprt` | `document:95f98440d2ad452f860bb4577a577817` | 3940649674352622 | 823047 | `83f3f599a0f3d17eea32eb819b55962cc8f137946cdf49a8888fb7bc53231c57` |
+| `Session-A.sldasm` | `document:0664aaf6c06442179934f6a45c71808e` | 1970324837386322 | 336584 | `80ba5fc37e9ef76140a17841a211622df91e55825f7015f6e5b266c913145fe0` |
+
+| Record relative to the run archive | SHA-256 |
+| --- | --- |
+| `baseline-report.json` | `6f3189f5810e1170f142a2397594d3212028c4c0c95fb71b384289e39346cd46` |
+| `session-a.jsonl` | `ff50c42b881778bfa4d6cc146f78d048a680e7cf0a3f9245e603984643802620` |
+| `approval.json` | `c688556262dd140a295bee68d33c82ba0f675ebf20f342abed1a623dfe3b33cb` |
+| `assembly-review/approval.json` | `6c499925ac7999c26e8c2b48ce1b3255243c543bad296a18b91c164226017a6d` |
+| `durable-worker-save-progress.json` | `e60e672f605e341f61ab12597e146c27bb35a58d21c0ff7f1da48a94ae92e8eb` |
+| `assembly-review/durable-worker-save-progress.json` | `05436e8c9c1274d39e45af479b17fb2111ae13ce9fbd984de5bf465b1485f62f` |
+| `stage-receipts/mesh-P-and-W/terminal-ledger.json` | `64b8b8a5f616ab0849100aceeefd9875661522a353822f1f981dc3b3d2ee0532` |
+| `retained-document-readback.json` | `0519adc4665866fe6909f9dda98e2d7945a1c48aac26442693556ef61d22fc1d` |
+| `assembly-review/retained-document-readback.json` | `84f7701691ca00a07195ee9a8499943736ab6c70352dfb339e2904360afb2e27` |
+| `retained-health.json` | `904fb05565a77669e29782c608a2e089cc8635ca51b8112df01cda1756d84701` |
+| `final-flags.json` | `33776110e7c4b61918483bec9ac7774a06445de231c6550add66687222b3ee1a` |
+| `isolation.json` | `e449c153612ecb8722122cac1e4d31c8253d92046efced75d3aec38e21ac758f` |
