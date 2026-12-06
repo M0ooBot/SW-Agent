@@ -53,8 +53,7 @@ public sealed class SafetyModeDesktopTests
             try
             {
                 // The start-up notification in Ask, and the badge.
-                Capture("notice-ask", FindToast, chrome: false);
-                CaptureScreen("screen-ask");
+                CaptureNotice("notice-ask");
                 Promote(tray);
                 CaptureIcon(tray, "badge-ask");
 
@@ -79,8 +78,7 @@ public sealed class SafetyModeDesktopTests
                 tray.Dispose();
                 Pump(TimeSpan.FromSeconds(6)); // the Ask notification times out of view
                 tray = new TrayIcon(bridge.Host, Instance, () => { }, bridge.Log);
-                Capture("notice-auto", FindToast, chrome: false);
-                CaptureScreen("screen-auto");
+                CaptureNotice("notice-auto");
 
                 // The setup window's Safety mode group, Auto selected.
                 tray.OpenAgentSetup(firstRun: true);
@@ -92,7 +90,7 @@ public sealed class SafetyModeDesktopTests
                 File.WriteAllText(bridge.DataRoot.SettingsJsonPath, "{ not json");
                 Assert.False(tray.ChooseSafetyMode(SafetyMode.Guarded));
                 Assert.Equal(SafetyMode.Auto, bridge.Host.SafetyMode.Current);
-                Capture("notice-not-saved", FindToast, chrome: false);
+                CaptureNotice("notice-not-saved");
             }
             finally
             {
@@ -142,10 +140,21 @@ public sealed class SafetyModeDesktopTests
             notes.Add("Explorer wrote no record of the icon to turn on");
         }
 
-        void CaptureScreen(string name)
+        // The notification as a banner; when the desktop shows no banner (a server image may hold them back), as Windows'
+        // notification centre lists it (Windows+N), captured on the whole screen.
+        void CaptureNotice(string name)
         {
-            var screen = Forms.Screen.PrimaryScreen!.Bounds;
-            Save(name, FindWindow("Shell_TrayWnd", null), screen);
+            if (Capture(name, FindToast, chrome: false))
+                return;
+            keybd_event(0x5B, 0, 0, 0);
+            keybd_event(0x4E, 0, 0, 0);
+            keybd_event(0x4E, 0, 2, 0);
+            keybd_event(0x5B, 0, 2, 0);
+            Pump(TimeSpan.FromSeconds(2));
+            Save(name + "-centre", FindWindow("Shell_TrayWnd", null), Forms.Screen.PrimaryScreen!.Bounds);
+            keybd_event(0x1B, 0, 0, 0);
+            keybd_event(0x1B, 0, 2, 0);
+            Pump(TimeSpan.FromSeconds(1));
         }
 
         void CaptureMenu(TrayIcon tray, string name)
@@ -183,7 +192,7 @@ public sealed class SafetyModeDesktopTests
             Save(name, FindWindow("Shell_TrayWnd", null), icon);
         }
 
-        void Capture(string name, Func<nint> find, bool chrome)
+        bool Capture(string name, Func<nint> find, bool chrome)
         {
             nint handle = 0;
             var clock = Stopwatch.StartNew();
@@ -192,10 +201,11 @@ public sealed class SafetyModeDesktopTests
             if (handle == 0)
             {
                 notes.Add($"{name}: no window appeared");
-                return;
+                return false;
             }
             Pump(TimeSpan.FromMilliseconds(chrome ? 300 : 1200)); // a notification slides in
             Save(name, handle, Bounds(handle, chrome));
+            return true;
         }
 
         void Save(string name, nint window, Drawing.Rectangle bounds)
@@ -297,6 +307,9 @@ public sealed class SafetyModeDesktopTests
 
     [DllImport("user32.dll")]
     private static extern nint SetThreadDpiAwarenessContext(nint context);
+
+    [DllImport("user32.dll")]
+    private static extern void keybd_event(byte key, byte scan, uint flags, nint extra);
 
     [DllImport("dwmapi.dll")]
     private static extern int DwmGetWindowAttribute(nint window, int attribute, out Rect value, int size);
