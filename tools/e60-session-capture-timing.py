@@ -28,7 +28,8 @@ TAMPER = r"""
 var doc = ctx.Document!;
 ModelDoc2? victim = null;
 foreach (var item in (object[])ctx.Sw.GetDocuments())
-    if (item is ModelDoc2 open && open.GetTitle() == ctx.Params.GetString("victim"))
+    if (item is ModelDoc2 open && (open.GetTitle() == ctx.Params.GetString("victim") ||
+        System.IO.Path.GetFileNameWithoutExtension(open.GetTitle()) == ctx.Params.GetString("victim")))
         victim = open;
 if (victim is null) throw new InvalidOperationException("no victim");
 var before = new { stamp = victim.GetUpdateStamp(), dirty = victim.GetSaveFlag() };
@@ -233,7 +234,7 @@ def main():
         retained = []
         if not args.skip_tamper:
             # Each change on its own bystander: a rename would hide the dimension the next case looks up.
-            dirty = [p["title"] for p in parts[1:4]]
+            dirty = [p["title"] for p in parts[:3]]
             cases = [(dirty[0], "property"), (dirty[1], "rename"), (dirty[2], "dimension"), (dirty[0], "property-then-fail")]
             if save.get("ok"):
                 clean = f"e60-{args.tag}"
@@ -242,11 +243,24 @@ def main():
                 result = tamper(r, victim, kind)
                 retained += [f.get("path") for f in result.get("findings") or []
                              if f.get("kind") == "artifactRetained" and str(f.get("path", "")).startswith("artifact:")]
-        remaining = [p for p in parts if p is not saved] + [dict(title=f"(retained {ref})", artifactRef=ref) for ref in dict.fromkeys(retained)]
-        cleanup = r.timed("cleanup batch", "sw_cleanup_change", approve=s4b.batch_approval(remaining),
-                          artifactRefs=[p["artifactRef"] for p in remaining])
-        r.record("cleanup", ok=cleanup.get("ok"), outcome=cleanup.get("outcome"), error=cleanup.get("error"),
-                 closed=sum(1 for a in cleanup.get("artifacts") or [] if a.get("disposition") == "closed"))
+        # The timed batch closes the parts nothing but their own creation touched; the changed bystanders and the parts the
+        # failed acts retained close afterwards (a part left with an unrebuilt dimension cannot keep a copy and asks again).
+        touched = set() if args.skip_tamper else {p["title"] for p in parts[:3]}
+        timed = [p for p in parts if p is not saved and p["title"] not in touched]
+        if timed:
+            cleanup = r.timed(f"cleanup batch of {len(timed)}", "sw_cleanup_change", approve=s4b.batch_approval(timed),
+                              artifactRefs=[p["artifactRef"] for p in timed])
+            r.record("cleanup", ok=cleanup.get("ok"), outcome=cleanup.get("outcome"), error=cleanup.get("error"),
+                     closed=sum(1 for a in cleanup.get("artifacts") or [] if a.get("disposition") == "closed"))
+        rest = [p for p in parts if p["title"] in touched] + [dict(title=f"(retained {ref})", artifactRef=ref) for ref in dict.fromkeys(retained)]
+        for _ in range(2):
+            if not rest:
+                break
+            answer = r.timed("cleanup of the rest", "sw_cleanup_change", approve=s4b.batch_approval(rest),
+                             artifactRefs=[p["artifactRef"] for p in rest])
+            closed = {a.get("artifactRef") for a in answer.get("artifacts") or [] if a.get("disposition") == "closed"}
+            r.record("cleanupRest", ok=answer.get("ok"), error=answer.get("error"), closed=len(closed))
+            rest = [p for p in rest if p["artifactRef"] not in closed] if answer.get("ok") else rest
         r.record("summary", passed=True)
     except Failed as error:
         r.record("summary", passed=False, error=str(error))
