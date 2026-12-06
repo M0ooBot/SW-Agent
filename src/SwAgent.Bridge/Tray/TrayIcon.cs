@@ -383,7 +383,7 @@ internal sealed partial class TrayIcon : IDisposable
     /// <param name="allowance">The allowance.</param>
     /// <returns>The item's text.</returns>
     internal static string AllowanceItemText(SessionAllowance allowance) =>
-        Fit($"Revoke · {allowance.Client} · {string.Join(", ", allowance.RuleIds)} · until {allowance.ExpiresAt.ToLocalTime().ToString("t", CultureInfo.CurrentCulture)}", 120);
+        Fit($"Revoke · {allowance.Client} ({Mcp.AgentSession.SessionRef(allowance.SessionId)}) · {string.Join(", ", allowance.RuleIds)} · until {allowance.ExpiresAt.ToLocalTime().ToString("t", CultureInfo.CurrentCulture)}", 140);
 
     // The start-up notice: clicking its body does nothing but dismiss it; only its button changes the mode.
     private void AnnounceSafetyMode(SafetyMode mode, bool changedOutsideTray) => _notifications.ShowActions(

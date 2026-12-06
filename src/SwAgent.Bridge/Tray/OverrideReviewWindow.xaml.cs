@@ -1,9 +1,11 @@
 using System.Globalization;
+using System.Text;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Threading;
+using SwAgent.Bridge.Jobs;
 using SwAgent.Bridge.Safety;
 using KeyEventArgs = System.Windows.Input.KeyEventArgs;
 using SystemColors = System.Windows.SystemColors;
@@ -11,16 +13,23 @@ using SystemColors = System.Windows.SystemColors;
 namespace SwAgent.Bridge.Tray;
 
 /// <summary>
-/// Ask mode's override review (SPEC/11 §8.1): one window per change or read, listing each safety check it would skip with the rule's
-/// summary, id and specific message, the targets, the recovery and verification it will have, the code, and for a write that also
-/// needs today's confirmation, that write review. It has the write dialog's safety properties (DESIGN §12.4): topmost without
-/// taking focus, no default button, Enter and Space never answer it, the verb arms after <see cref="WriteApprovalWindow.ArmDelay"/>,
-/// and closing it in any other way declines.
+/// Ask mode's override review (SPEC/11 §8.1): one window per change or read. What it does (for a write, the write review's purpose,
+/// risk and recovery), the checks it skips by id, the targets, the recovery and verification and the start of the code come first,
+/// visible without scrolling; each waiver (summary, id, the specific message on demand) and the write's evidence follow. It has the
+/// write dialog's safety properties (DESIGN §12.4): topmost without taking focus, no default button, Enter and Space never answer it,
+/// and closing it in any other way declines. The verb arms only once <see cref="WriteApprovalWindow.ArmDelay"/> has passed and the
+/// whole review has been in view, and again after the session checkbox is ticked for unrestricted snippets.
 /// </summary>
 internal partial class OverrideReviewWindow : Window
 {
+    /// <summary>The targets shown before the rest fold into "Show more".</summary>
+    internal const int VisibleTargets = 6;
+
     private readonly DispatcherTimer _arming;
     private readonly OverrideReview _review;
+    private bool _armed;
+    private bool _seenEnd;
+    private bool _shown;
 
     public OverrideReviewWindow(OverrideReview review)
     {
@@ -30,43 +39,50 @@ internal partial class OverrideReviewWindow : Window
         Heading.Text = HeadingText(review);
         AutomationProperties.SetName(Heading, Heading.Text);
         OwnerLine.Text = OwnerText(review);
-        Purpose.Text = review.Purpose;
-        WaiversHeading.Text = review.Waivers.Length == 1 ? "The safety check it skips" : $"The {review.Waivers.Length} safety checks it skips";
-        foreach (var waiver in review.Waivers)
-            Waivers.Children.Add(WaiverRow(waiver));
-        Targets.Text = string.Join(Environment.NewLine, review.Targets);
+        Purpose.Text = review.Write?.Purpose ?? review.Purpose;
+        if (review.Write?.QualificationNotice is { } notice)
+        {
+            QualificationNotice.Text = notice;
+            QualificationNotice.Visibility = Visibility.Visible;
+        }
+        SkipsLine.Text = SkipsText(review);
+        Targets.Text = string.Join(Environment.NewLine, review.Targets.Take(VisibleTargets));
+        if (review.Targets.Length > VisibleTargets)
+        {
+            MoreTargets.Header = string.Create(CultureInfo.InvariantCulture, $"Show {review.Targets.Length - VisibleTargets} more");
+            MoreTargetsText.Text = string.Join(Environment.NewLine, review.Targets.Skip(VisibleTargets));
+            MoreTargets.Visibility = Visibility.Visible;
+        }
         Recovery.Text = "Recovery · " + review.RecoveryLevel;
         Verification.Text = "Verification · " + review.VerificationLevel;
-        if (review.Write is { } write)
-        {
-            WritePanel.Visibility = Visibility.Visible;
-            WriteHeading.Text = "File change to confirm · " + WriteApprovalWindow.Question(write);
-            WriteScope.Text = WriteApprovalWindow.Describe(write).TrimEnd();
-            if (write.QualificationNotice is { } notice)
-            {
-                QualificationNotice.Text = notice;
-                QualificationNotice.Visibility = Visibility.Visible;
-            }
-        }
         if (review.Code is { } code)
             Code.Text = code;
         else
             CodePanel.Visibility = Visibility.Collapsed;
+        WaiversHeading.Text = review.Waivers.Length == 1 ? "The safety check it skips" : $"The {review.Waivers.Length} safety checks it skips";
+        foreach (var waiver in review.Waivers)
+            Waivers.Children.Add(WaiverRow(waiver, showMessage: review.Kind == OverrideReviewKind.Write));
+        if (review.Write is { } write)
+        {
+            WriteDetails.Text = WriteEvidence(write);
+            WritePanel.Visibility = Visibility.Visible;
+        }
         if (review.AllowableRules.IsEmpty)
-            AllowancePanel.Visibility = Visibility.Hidden;
+            AllowancePanel.Visibility = Visibility.Collapsed;
         AllowanceRules.Text = AllowanceText(review);
-        // The window fits its content, up to most of the screen it opens on; the details scroll beyond that.
-        MaxHeight = Math.Max(MinHeight, SystemParameters.WorkArea.Height * 0.92);
         if (review.AllowsUnrestricted)
         {
             UnrestrictedText.Text = UnrestrictedWarningText;
             UnrestrictedWarning.Visibility = Visibility.Visible;
         }
+        // The window fits its content, up to most of the screen it opens on; the details scroll beyond that.
+        MaxHeight = Math.Max(MinHeight, SystemParameters.WorkArea.Height * 0.92);
         _arming = new DispatcherTimer(DispatcherPriority.Normal, Dispatcher) { Interval = WriteApprovalWindow.ArmDelay };
         _arming.Tick += (_, _) =>
         {
             _arming.Stop();
-            AllowButton.IsEnabled = true;
+            _armed = true;
+            UpdateAllow();
         };
     }
 
@@ -100,23 +116,70 @@ internal partial class OverrideReviewWindow : Window
     internal static string OwnerText(OverrideReview review) =>
         $"Requested by {review.Owner} ({review.Caller}) · {(review.Kind == OverrideReviewKind.ObservedRead ? "Read" : "Change")} {review.Id}";
 
-    /// <summary>The rules the checkbox allows, and for how long.</summary>
+    /// <summary>The checks it skips by id, near the top, so their number and names are seen before the details below.</summary>
+    /// <param name="review">The review.</param>
+    /// <returns>The line.</returns>
+    internal static string SkipsText(OverrideReview review) =>
+        (review.Waivers.Length == 1 ? "Skips this check (details below): " : "Skips these checks (details below): ") +
+        string.Join(", ", review.Waivers.Select(waiver => waiver.RuleId));
+
+    /// <summary>The rules the checkbox allows.</summary>
     /// <param name="review">The review.</param>
     /// <returns>The line.</returns>
     internal static string AllowanceText(OverrideReview review) => "Rules: " + string.Join(", ", review.AllowableRules);
 
-    private static Border WaiverRow(OverrideWaiver waiver)
+    /// <summary>
+    /// The write review's evidence that the sections above do not already show: effect, output and backup folders, the change, each
+    /// file's hash before the change and the plan hash the answer binds to.
+    /// </summary>
+    /// <param name="write">The write review.</param>
+    /// <returns>The lines.</returns>
+    internal static string WriteEvidence(WriteApproval write)
+    {
+        ArgumentNullException.ThrowIfNull(write);
+        var text = new StringBuilder();
+        text.Append("Effect · ").AppendLine(write.Effect);
+        if (!string.IsNullOrEmpty(write.OutputFolder) && !string.Equals(write.OutputFolder, write.BackupDirectory, StringComparison.OrdinalIgnoreCase))
+            text.Append("Output folder · ").AppendLine(write.OutputFolder);
+        text.Append("Backup · ").AppendLine(write.BackupDirectory);
+        var evidence = new HashSet<(string Path, string Digest)>();
+        foreach (var path in write.Paths)
+            if (path.BeforeSha256 is { } hash && evidence.Add((path.Path, hash)))
+                text.Append(path.Path).Append(" SHA-256 · ").AppendLine(hash);
+        if (write.LiveSourceToken is { } token)
+            text.Append("Open source approval ID · ").AppendLine(token);
+        text.Append("Plan SHA-256 · ").Append(write.PlanSha256);
+        return text.ToString();
+    }
+
+    // A waiver: its summary, the specific message folded to one line (opened on demand) for a write, and its id.
+    private static Border WaiverRow(OverrideWaiver waiver, bool showMessage)
     {
         var detail = waiver.RuleId + (waiver.CarriedFrom is { } prior ? $" · found while change {prior} ran, carried with priorChangeId" : "");
         var row = new StackPanel();
         row.Children.Add(new TextBlock { Text = waiver.Summary, TextWrapping = TextWrapping.Wrap });
-        if (!string.Equals(waiver.Message, waiver.Summary, StringComparison.Ordinal))
-            row.Children.Add(new TextBlock { Text = waiver.Message, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 3, 0, 0) });
+        if (showMessage && !string.Equals(waiver.Message, waiver.Summary, StringComparison.Ordinal))
+        {
+            var header = new TextBlock { Text = waiver.Message, TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap };
+            var message = new Expander
+            {
+                Header = header,
+                Content = new TextBlock { Text = waiver.Message, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 0) },
+                Margin = new Thickness(0, 3, 0, 0),
+                Focusable = false,
+            };
+            // The folded line names the message; opened, the whole message replaces it.
+            message.Expanded += (_, _) => header.Visibility = Visibility.Collapsed;
+            message.Collapsed += (_, _) => header.Visibility = Visibility.Visible;
+            AutomationProperties.SetName(message, waiver.Message);
+            row.Children.Add(message);
+        }
         var id = new TextBlock { Text = detail, TextWrapping = TextWrapping.Wrap, FontSize = 11, Margin = new Thickness(0, 3, 0, 0) };
         id.SetResourceReference(TextBlock.ForegroundProperty, SystemColors.GrayTextBrushKey);
         row.Children.Add(id);
         var border = new Border { BorderThickness = new Thickness(3, 0, 0, 0), Padding = new Thickness(10, 2, 0, 2), Margin = new Thickness(0, 4, 0, 6), Child = row };
         border.SetResourceReference(Border.BorderBrushProperty, SystemColors.HighlightBrushKey);
+        border.ToolTip = waiver.Message;
         AutomationProperties.SetName(border, waiver.Summary + " " + waiver.RuleId);
         return border;
     }
@@ -129,8 +192,11 @@ internal partial class OverrideReviewWindow : Window
 
     internal void BeginArming()
     {
-        if (!AllowButton.IsEnabled)
+        // Scroll positions count only from here on: the layout passes before the window is shown can report an empty extent.
+        _shown = true;
+        if (!_armed)
             _arming.Start();
+        UpdateSeenEnd();
     }
 
     protected override void OnClosed(EventArgs e)
@@ -155,8 +221,38 @@ internal partial class OverrideReviewWindow : Window
         base.OnPreviewKeyDown(e);
     }
 
-    private void ForSessionChanged(object sender, RoutedEventArgs e) =>
+    private void DetailsScrolled(object sender, ScrollChangedEventArgs e)
+    {
+        if (_shown)
+            UpdateSeenEnd();
+    }
+
+    // The whole review has been in view once the details reached their end (or fit without scrolling).
+    private void UpdateSeenEnd()
+    {
+        if (!_seenEnd && Details.ScrollableHeight - Details.VerticalOffset <= 1)
+            _seenEnd = true;
+        UpdateAllow();
+    }
+
+    private void UpdateAllow()
+    {
+        AllowButton.IsEnabled = _armed && _seenEnd;
+        ReadToEnd.Visibility = _seenEnd ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void ForSessionChanged(object sender, RoutedEventArgs e)
+    {
         AllowButton.Content = ForSession.IsChecked == true ? "Allow for this session" : "Allow once";
+        // Allowing unrestricted snippets for the session is a bigger answer: the verb arms again before it can be given.
+        if (_review.AllowsUnrestricted)
+        {
+            _armed = false;
+            UpdateAllow();
+            _arming.Stop();
+            _arming.Start();
+        }
+    }
 
     private void AllowClick(object sender, RoutedEventArgs e) => TryAllow(ForSession.IsChecked == true);
 
@@ -174,12 +270,22 @@ internal partial class OverrideReviewWindow : Window
 
     private void CancelClick(object sender, RoutedEventArgs e) => Close();
 
+    /// <summary>Scrolls the details to their end, as a reader does before answering.</summary>
+    internal void ScrollToEnd()
+    {
+        Details.ScrollToEnd();
+        Details.UpdateLayout();
+        UpdateSeenEnd();
+    }
+
 #if DEBUG
     internal bool IsRenderedForTest => IsVisible && AllowButton.IsEnabled;
 
     /// <summary>Ticks or clears the checkbox as a click would, for the Debug driver.</summary>
     internal void SetForSessionForTest(bool value)
     {
+        if (ForSession.IsChecked == value)
+            return;
         ForSession.IsChecked = value;
         ForSessionChanged(ForSession, new RoutedEventArgs());
     }

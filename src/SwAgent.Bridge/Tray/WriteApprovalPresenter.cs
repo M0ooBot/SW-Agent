@@ -40,11 +40,13 @@ internal sealed class WriteApprovalPresenter(Dispatcher dispatcher) : IWriteAppr
                 pending!.Window.Close();
                 return null;
             }
-            if (!pending!.Window.IsRenderedForTest)
-                return "The exact override review is not armed.";
-            if (session && pending.Review.AllowableRules.IsEmpty)
+            if (session && pending!.Review.AllowableRules.IsEmpty)
                 return "This override review has no rule to allow for the session.";
+            // As a person answers: read to the end, set the checkbox, then press the armed verb.
+            pending!.Window.ScrollToEnd();
             pending.Window.SetForSessionForTest(session);
+            if (!pending.Window.IsRenderedForTest)
+                return "The exact override review is not armed.";
             return pending.Window.TryAllow(session) ? null : "The exact override review is not armed.";
         }, DispatcherPriority.Normal, cancellationToken).Task;
 
@@ -54,7 +56,8 @@ internal sealed class WriteApprovalPresenter(Dispatcher dispatcher) : IWriteAppr
             cancellationToken.ThrowIfCancellationRequested();
             if (CheckOverride(id, hash, rules, out var pending) is { } refusal)
                 return (refusal, null);
-            if (!pending!.Window.IsRenderedForTest)
+            // The top of the review as it opens: what is visible before any scrolling.
+            if (!pending!.Window.IsVisible || !pending.Window.IsLoaded)
                 return ("The exact override review is not armed.", null);
             return DevWriteApprovalEvidence.CaptureOverride(pending.Window) is { } evidence
                 ? (null, evidence) : ("No bounded capture is available for this override review.", null);

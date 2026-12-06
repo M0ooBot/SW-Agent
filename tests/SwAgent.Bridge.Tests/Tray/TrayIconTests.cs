@@ -74,7 +74,7 @@ public sealed class TrayIconTests
             Assert.Equal(6, items.Length);
             Assert.IsType<System.Windows.Forms.ToolStripSeparator>(items[3]);
             Assert.False(items[4].Enabled);
-            Assert.StartsWith("Revoke · Claude Code · scope.step-equations · until ", items[5].Text, StringComparison.Ordinal);
+            Assert.StartsWith($"Revoke · Claude Code ({SwAgent.Bridge.Mcp.AgentSession.SessionRef("tray-session")}) · scope.step-equations · until ", items[5].Text, StringComparison.Ordinal);
             Assert.Equal(TrayIcon.AllowanceItemText(allowance), items[5].Text);
             items[5].PerformClick();
             Assert.Empty(bridge.Host.Allowances.Current());

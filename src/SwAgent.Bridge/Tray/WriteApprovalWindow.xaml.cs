@@ -139,9 +139,13 @@ internal partial class WriteApprovalWindow : Window
             : pairedParts ? approval.Action : configurations
             ? FormattableString.Invariant($"{approval.Action} ({approval.PartCount} part files)")
             : approval.PartCount > 1
-            ? FormattableString.Invariant($"{approval.Action} {approval.PartCount} {(approval.LoadedParts ? "loaded" : "closed")} parts")
+            ? FormattableString.Invariant($"{approval.Action} {approval.PartCount} {PartsWord(approval)}")
             : approval.Action + " " + Path.GetFileName(approval.Destination);
     }
+
+    // "loaded parts" or "closed parts", or "parts" for a batch that may mix them.
+    private static string PartsWord(WriteApproval approval) =>
+        (approval.PartsKind ?? (approval.LoadedParts ? "loaded" : "closed")) is { Length: > 0 } kind ? kind + " parts" : "parts";
 
     /// <summary>The review's scope, backup, evidence and plan hash, as the scope box shows them.</summary>
     /// <param name="approval">The review.</param>

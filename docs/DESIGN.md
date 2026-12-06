@@ -1761,12 +1761,18 @@ properties above (topmost without focus, no default button, Enter and Space igno
 for a change that also trips this dialog, the write review in the same window: one window per change. Its buttons are
 **Cancel** and **Allow once**, with a checkbox **Allow these rules for this agent session**. The approval binds the plan
 hash, which covers the preflight waivers. Cancel or expiry ends the change `not_confirmed` with the first waiver's rule and
-`declined: true` or `expired: true`; a decline is final in every mode, and the change releases its request key. An
+`declined: true` or `expired: true`; a decline is final in every mode, and the change releases its request key. The change record's
+outcome is `not_confirmed` whenever an Ask review ended it (declined, expired, withdrawn), including a confirmation of a change a
+session allowance covered; a plain tray confirmation of a change with no waivers that the user declines keeps today's outcome,
+`failed`, as in Guarded. An
 observed read waits in a read-pending ledger kept apart from the change history, so it never holds the write slot; the
 agent polls its `r_` read id with `sw_change`. A session allowance lets later requests of the same session that raise only
 allowed rules pass without a window, for 8 hours or until the session ends, the mode changes or the bridge restarts; it
 never covers a floor-ask rule or this dialog itself, and `sw_status.safetyMode.allowances` and the tray's Safety mode menu
-(with Revoke) list them. Moving to a stricter mode withdraws every open review (`withdrawn: true`).
+(with Revoke) list them. Moving to a stricter mode withdraws every open review, and the confirmation of a change an allowance
+covered (`withdrawn: true`, `reason: "withdrawn"`, not overridable: the user's decision, like a decline); an answer that arrives
+after the switch counts for nothing and grants nothing. The window shows what the change does, the skipped checks by id, the
+targets, the recovery and the start of the code first; the verb arms only once the whole review has been in view.
 
 ### 12.5 Backup
 

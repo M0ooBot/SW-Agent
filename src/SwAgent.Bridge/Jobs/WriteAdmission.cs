@@ -2202,11 +2202,15 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
         running.LoadedAssembly is not null ? "loaded assembly restore" :
         running.LivePart is null ? "STEP change" : "live part restore";
 
-    private async Task<ToolResult?> RequestApprovalAsync(RunningWrite running, WriteApproval review)
+    // The tray confirmation. withdrawal, for a change a session allowance covers (SPEC/11 §8.3), closes it when the user moves to a
+    // stricter mode, and withdrawn is then its result.
+    private async Task<ToolResult?> RequestApprovalAsync(RunningWrite running, WriteApproval review,
+        OverrideReviewGate.Withdrawal? withdrawal = null, Func<ToolResult>? withdrawn = null)
     {
         var operation = OperationName(running);
         using var expires = new CancellationTokenSource(approvalTimeout ?? TimeSpan.FromMinutes(10), time);
-        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(expires.Token, running.Cancellation.Token);
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(expires.Token, running.Cancellation.Token,
+            withdrawal?.Token ?? CancellationToken.None);
         try
         {
             var accepted = await presenter!.PresentAsync(review, cancellation.Token).ConfigureAwait(false);
@@ -2215,7 +2219,8 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
-            return running.Cancellation.IsCancellationRequested ? Cancelled() : Unconfirmed(ExpiredEnding);
+            return running.Cancellation.IsCancellationRequested ? Cancelled()
+                : withdrawal?.IsWithdrawn == true && withdrawn is not null ? withdrawn() : Unconfirmed(ExpiredEnding);
         }
         catch (InvalidOperationException error)
         {

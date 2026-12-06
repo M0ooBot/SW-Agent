@@ -61,7 +61,7 @@ internal sealed record OverrideReview(string Id, OverrideReviewKind Kind, string
     string? Code, WriteApproval? Write, string Hash)
 {
     /// <summary>The rules the checkbox would allow for the session: those an allowance can cover.</summary>
-    public ImmutableArray<string> AllowableRules { get; } =
+    public ImmutableArray<string> AllowableRules =>
         [.. Waivers.Select(waiver => waiver.RuleId).Where(SessionAllowances.CanCover).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
 
     /// <summary>Whether allowing these rules would let the session run unrestricted snippets without asking (SPEC/11 §8.3).</summary>
@@ -182,6 +182,53 @@ internal sealed class OverrideReviewGate(IOverrideReviewPresenter? presenter, Se
         });
     }
 
+    /// <summary>
+    /// Watches a question the gate does not show itself (the write confirmation of a change a session allowance covers): its token is
+    /// cancelled when the mode becomes stricter. Null when the mode already became stricter after <paramref name="admittedAt"/>.
+    /// </summary>
+    /// <param name="admittedAt">The value of <see cref="Tightenings"/> when the change was admitted.</param>
+    /// <returns>The watch, to dispose when the question ends, or null.</returns>
+    public Withdrawal? Watch(int admittedAt)
+    {
+        var withdrawal = new Withdrawal(this);
+        lock (_gate)
+        {
+            if (admittedAt != _tightenings)
+            {
+                withdrawal.Source.Dispose();
+                return null;
+            }
+            _open.Add(withdrawal.Source);
+        }
+        return withdrawal;
+    }
+
+    /// <summary>Whether the mode has not become stricter since <paramref name="admittedAt"/>: an answer given now still counts.</summary>
+    /// <param name="admittedAt">The value of <see cref="Tightenings"/> when the change or read was admitted.</param>
+    /// <returns>Whether it is still current.</returns>
+    public bool IsCurrent(int admittedAt)
+    {
+        lock (_gate)
+            return admittedAt == _tightenings;
+    }
+
+    /// <summary>A question the gate withdraws when the mode becomes stricter; dispose it when the question ends.</summary>
+    internal sealed class Withdrawal(OverrideReviewGate gate) : IDisposable
+    {
+        public CancellationTokenSource Source { get; } = new();
+
+        public CancellationToken Token => Source.Token;
+
+        public bool IsWithdrawn => Source.IsCancellationRequested;
+
+        public void Dispose()
+        {
+            lock (gate._gate)
+                gate._open.Remove(Source);
+            Source.Dispose();
+        }
+    }
+
     /// <summary>The allowances covering every rule of a review for the session, or null when the review must be shown.</summary>
     /// <param name="sessionId">The session.</param>
     /// <param name="ruleIds">The rules.</param>
@@ -205,19 +252,18 @@ internal sealed class OverrideReviewGate(IOverrideReviewPresenter? presenter, Se
         ArgumentNullException.ThrowIfNull(session);
         if (presenter is null)
             return (OverrideOutcome.Unavailable, null);
+        using var withdrawal = Watch(admittedAt);
+        if (withdrawal is null)
+            return (OverrideOutcome.Withdrawn, null);
         using var expires = new CancellationTokenSource(timeout ?? DefaultTimeout, time);
-        using var withdrawn = new CancellationTokenSource();
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(expires.Token, withdrawn.Token, cancellation);
-        lock (_gate)
-        {
-            if (admittedAt != _tightenings)
-                return (OverrideOutcome.Withdrawn, null);
-            _open.Add(withdrawn);
-        }
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(expires.Token, withdrawal.Token, cancellation);
         try
         {
             var answer = await presenter.ReviewAsync(review, linked.Token).ConfigureAwait(false);
             linked.Token.ThrowIfCancellationRequested();
+            // An answer given after the user moved to a stricter mode does not count, and grants nothing (the click raced the switch).
+            if (!IsCurrent(admittedAt))
+                return (OverrideOutcome.Withdrawn, null);
             switch (answer)
             {
                 case OverrideAnswer.AllowForSession:
@@ -232,18 +278,13 @@ internal sealed class OverrideReviewGate(IOverrideReviewPresenter? presenter, Se
         }
         catch (OperationCanceledException) when (linked.IsCancellationRequested)
         {
-            return (withdrawn.IsCancellationRequested ? OverrideOutcome.Withdrawn
+            return (withdrawal.IsWithdrawn ? OverrideOutcome.Withdrawn
                 : cancellation.IsCancellationRequested ? OverrideOutcome.Cancelled : OverrideOutcome.Expired, null);
         }
         catch (InvalidOperationException error)
         {
             log.Event("safetyMode.reviewNotShown", $"{review.Id}: {error.Message}");
             return (OverrideOutcome.NotShown, null);
-        }
-        finally
-        {
-            lock (_gate)
-                _open.Remove(withdrawn);
         }
     }
 }

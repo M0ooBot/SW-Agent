@@ -13,7 +13,7 @@ namespace SwAgent.Bridge.Jobs;
 /// One observed read waiting for, or past, the user's answer in Ask mode (SPEC/11 §6.1 item 7): its review, then either the
 /// result that ended it (declined, expired, withdrawn, cancelled) or the read job it started.
 /// </summary>
-internal sealed class PendingRead
+internal sealed class PendingRead : IDisposable
 {
     private readonly TaskCompletionSource _settled = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -53,6 +53,9 @@ internal sealed class PendingRead
     public Task Settled => _settled.Task;
 
     internal CancellationTokenSource Cancellation { get; } = new();
+
+    /// <inheritdoc/>
+    public void Dispose() => Cancellation.Dispose();
 
     internal void Run(Job job, string decision, DateTimeOffset at)
     {
@@ -94,6 +97,9 @@ internal sealed class ReadReviews(OverrideReviewGate gate, TimeProvider time, IB
     /// <summary>The override review gate the ledger asks through.</summary>
     public OverrideReviewGate Gate { get; } = gate;
 
+    /// <summary>Where a read the user did not let run is recorded with its outcome (SPEC/11 §9 item 3); none when null.</summary>
+    public ObservedReadHistory? History { get; init; }
+
     /// <summary>Whether text is a read id: <c>r_</c> and a ULID, as job ids are formed.</summary>
     /// <param name="text">The text.</param>
     /// <returns>Whether it is one.</returns>
@@ -106,7 +112,7 @@ internal sealed class ReadReviews(OverrideReviewGate gate, TimeProvider time, IB
     /// </summary>
     /// <param name="session">The asking session.</param>
     /// <param name="review">The review, whose id becomes the read id.</param>
-    /// <param name="admittedAt">The gate's <see cref="OverrideReviewGate.Tightenings"/> when the read's mode was read.</param>
+    /// <param name="admittedAt">The gate's <see cref="OverrideReviewGate.Tightenings"/>, read just before the read's mode was read.</param>
     /// <param name="submit">Submits the read's job.</param>
     /// <returns>The pending read, or null.</returns>
     public PendingRead? Start(AgentSession session, OverrideReview review, int admittedAt, Func<Job> submit)
@@ -149,7 +155,8 @@ internal sealed class ReadReviews(OverrideReviewGate gate, TimeProvider time, IB
         ArgumentNullException.ThrowIfNull(read);
         if (read.Settled.IsCompleted)
             return false;
-        read.Cancellation.Cancel();
+        try { read.Cancellation.Cancel(); }
+        catch (ObjectDisposedException) { return false; }
         return true;
     }
 
@@ -175,6 +182,7 @@ internal sealed class ReadReviews(OverrideReviewGate gate, TimeProvider time, IB
                 return;
             }
             read.End(Unanswered(read, outcome), time.GetUtcNow());
+            History?.RecordUnrun(read.Id, read.Session, read.Review, read.Created, read.SettledAt!.Value, Outcome(outcome));
         }
         catch (Exception error) when (error is InvalidOperationException or ObjectDisposedException)
         {
@@ -183,6 +191,17 @@ internal sealed class ReadReviews(OverrideReviewGate gate, TimeProvider time, IB
             read.End(ToolResult.Failure(ErrorCode.Cancelled, "SW-Agent stopped before the observed read could start. No read was started."), time.GetUtcNow());
         }
     }
+
+    // The history's outcome of a read that did not run.
+    private static string Outcome(OverrideOutcome outcome) => outcome switch
+    {
+        OverrideOutcome.Declined => "declined",
+        OverrideOutcome.Expired => "expired",
+        OverrideOutcome.Withdrawn => "withdrawn",
+        OverrideOutcome.Cancelled => "cancelled",
+        OverrideOutcome.Unavailable => "unavailable",
+        _ => "not_shown",
+    };
 
     // How a read the user did not allow ends: not confirmed, with mode.observed-read and the waiver listed (SPEC/11 §8.2 item 4).
     private static ToolResult Unanswered(PendingRead read, OverrideOutcome outcome)
@@ -193,7 +212,7 @@ internal sealed class ReadReviews(OverrideReviewGate gate, TimeProvider time, IB
             OverrideOutcome.Declined => (ErrorCode.NotConfirmed, Operation + SafetyRefusals.DeclinedEnding, "declined", (string?)null),
             OverrideOutcome.Expired => (ErrorCode.NotConfirmed, Operation + " confirmation expired.", "expired",
                 "The user did not answer the SW-Agent review within 10 minutes, so no read was started. Ask the user whether they still want it, then submit it again."),
-            OverrideOutcome.Withdrawn => (ErrorCode.NotConfirmed, Operation + WriteAdmission.WithdrawnEnding, "withdrawn", WriteAdmission.WithdrawnNextStep),
+            OverrideOutcome.Withdrawn => (ErrorCode.NotConfirmed, Operation + SafetyRefusals.WithdrawnEnding, "withdrawn", WriteAdmission.WithdrawnNextStep),
             OverrideOutcome.Cancelled => (ErrorCode.Cancelled, "The observed read was cancelled before the user answered. No read was started.", null, null),
             OverrideOutcome.Unavailable => (ErrorCode.PreflightFailed,
                 "The observed read needs the user's answer in the SW-Agent tray (the safety mode is Ask), and no tray is available to ask. No read was started.", null, null),
@@ -205,13 +224,21 @@ internal sealed class ReadReviews(OverrideReviewGate gate, TimeProvider time, IB
         return field is null ? result : result.WithField(field, JsonValue.Create(true)!);
     }
 
+    // Drops settled reads past their retention, then the oldest settled ones over the bound; never a read whose job still runs.
     private void Prune()
     {
         var now = time.GetUtcNow();
-        foreach (var id in _reads.Values.Where(read => read.SettledAt is { } at && now - at > Retention && read.Job?.IsDone != false)
-            .Select(read => read.Id).ToArray())
-            _reads.Remove(id);
-        while (_reads.Count >= MaxEntries && _reads.Values.Where(read => read.Settled.IsCompleted).MinBy(read => read.Created) is { } oldest)
-            _reads.Remove(oldest.Id);
+        foreach (var read in _reads.Values.Where(read => Finished(read) && now - read.SettledAt!.Value > Retention).ToArray())
+            Remove(read);
+        while (_reads.Count >= MaxEntries && _reads.Values.Where(Finished).MinBy(read => read.Created) is { } oldest)
+            Remove(oldest);
+
+        static bool Finished(PendingRead read) => read.SettledAt is not null && read.Job?.IsDone != false;
+    }
+
+    private void Remove(PendingRead read)
+    {
+        _reads.Remove(read.Id);
+        read.Dispose();
     }
 }

@@ -90,6 +90,35 @@ public sealed class SessionAllowancesTests
     }
 
     [Fact]
+    public async Task An_answer_given_after_a_stricter_mode_is_withdrawn_and_grants_no_allowance()
+    {
+        var reviews = new FakeReviews { Answer = OverrideAnswer.AllowForSession };
+        var allowances = new SessionAllowances(TimeProvider.System);
+        var gate = new OverrideReviewGate(reviews, allowances, TimeProvider.System, new MemoryLog());
+        reviews.BeforeAnswer = _ => gate.Tighten();
+        var (outcome, allowance) = await gate.AskAsync(Review(), new AgentSession(Session, CallerInfo.Windows, "1.0"), gate.Tightenings, CancellationToken.None);
+        Assert.Equal(OverrideOutcome.Withdrawn, outcome);
+        Assert.Null(allowance);
+        Assert.Empty(allowances.Current());
+    }
+
+    [Fact]
+    public async Task An_observed_read_whose_mode_was_read_before_a_stricter_mode_is_withdrawn_without_a_window()
+    {
+        var reviews = new FakeReviews();
+        var gate = new OverrideReviewGate(reviews, new SessionAllowances(TimeProvider.System), TimeProvider.System, new MemoryLog());
+        var reads = new ReadReviews(gate, TimeProvider.System, new MemoryLog());
+        var admitted = gate.Tightenings;
+        gate.Tighten();
+        var read = reads.Start(new AgentSession(Session, CallerInfo.Windows, "1.0"), Review(SafetyRules.ModeObservedRead) with { Id = "r_01JD0000000000000000000009" },
+            admitted, () => throw new InvalidOperationException("The withdrawn read must not run."))!;
+        await read.Settled.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        Assert.Null(read.Job);
+        Assert.True(read.Ended!.ToJson()["withdrawn"]!.GetValue<bool>());
+        Assert.Empty(reviews.Reviews);
+    }
+
+    [Fact]
     public async Task The_gate_expires_grants_on_allow_for_session_and_needs_a_tray()
     {
         var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);

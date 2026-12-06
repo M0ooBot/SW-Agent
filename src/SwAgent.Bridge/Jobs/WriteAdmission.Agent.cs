@@ -125,8 +125,10 @@ internal sealed partial class WriteAdmission
             // Auto records the waivers now; Ask records them once the user answered the override review (SPEC/11 §8.2, §9 item 1).
             if (mode == SafetyMode.Auto)
                 changes.RecordWaivers(running.Id, ChangeStage.Preflight, [.. found.Select(item => item.Record(ChangeWaiver.DecisionAuto))]);
-            else
+            else if (mode == SafetyMode.Ask)
                 running.AskWaivers = found;
+            else
+                throw Refused("The worker reported waivers for a change admitted in Guarded.", SafetyRules.PlumbingPlanBinding);
         }
         var hash = plan.ComputeHash();
         var nonce = Guid.NewGuid();
@@ -458,7 +460,7 @@ internal sealed partial class WriteAdmission
             : "";
         var display = Approval(running, request.Effect,
             $"{request.Purpose} Export {targets.Count} parts to new STEP files. Nothing is undone automatically; the result lists each new file to remove by hand.{skipped}", "Export",
-            folder, request.Code, paths, folder, hash);
+            folder, request.Code, paths, folder, hash, targets.Count) with { PartsKind = "" };
         return new(AgentWriteActRequest.Tool, payload, nonce, hash, display);
     }
 

@@ -126,6 +126,8 @@ class Run:
         self.client = None
         self.results = {}
         self.revision = None
+        # Request keys are durable in the instance's change history: each run uses its own.
+        self.key = "s5-" + strftime("%H%M%S")
 
     def record(self, event, **fields):
         line = json.dumps(dict(ev=event, at=strftime("%H:%M:%S"), **fields), ensure_ascii=False, default=str)
@@ -267,7 +269,7 @@ def run_ask(r):
     # requestKey asks again; Allow once runs it.
     names = [Path(p.replace("\\", "/")).stem + ".step" for p in fixture["parts"]]
     batch = dict(code=EXPORT, effects="writes-new-files", targets=fixture["parts"], outputFolder=out, params=dict(fileNames=names),
-                 writeContract="agent-v1", recoveryPolicy="agent-managed", requestKey="s5-batch", timeoutMinutes=20,
+                 writeContract="agent-v1", recoveryPolicy="agent-managed", requestKey=f"{r.key}-batch", timeoutMinutes=20,
                  purpose="SPEC/11 S5 acceptance: export every part of the open assembly in Ask.")
     first = r.wait_confirming(r.client.call("sw_run_snippet", **batch))
     rules = r.answer(first, "decline", capture="s4a-batch")
@@ -290,7 +292,7 @@ def run_ask(r):
             and (allowed.get("policy") or {}).get("consent") == "user", "The allowed batch", r.results["ask_s4a_batch_allowed"])
 
     # S2 in Ask: the unrestricted snippet, one window with its code, purpose and targets.
-    unrestricted = dict(code=UNRESTRICTED, effects="unrestricted", targets=[fixture["holder"]], requestKey="s5-unrestricted",
+    unrestricted = dict(code=UNRESTRICTED, effects="unrestricted", targets=[fixture["holder"]], requestKey=f"{r.key}-unrestricted",
                         purpose="SPEC/11 S5 acceptance: read the assembly title with full SolidWorks access in Ask.")
     first = r.wait_confirming(r.client.call("sw_run_snippet", **unrestricted))
     r.answer(first, "decline", capture="unrestricted")
@@ -307,7 +309,7 @@ def run_ask(r):
          consent=(allowed.get("policy") or {}).get("consent"), allowances=allowances)
     require(allowed.get("ok") and allowances and allowances[0]["ruleIds"] == ["mode.unrestricted"], "The session allowance", r.results["ask_unrestricted_allowed_for_session"])
     # The allowance lets the next unrestricted snippet of the session through without a window.
-    third = r.client.call("sw_run_snippet", **{**unrestricted, "requestKey": "s5-unrestricted-2"})
+    third = r.client.call("sw_run_snippet", **{**unrestricted, "requestKey": f"{r.key}-unrestricted-2"})
     third = r.finish(third.get("changeId") or third["id"]) if third.get("pending") else third
     case(r, "ask_unrestricted_by_allowance", changeId=third.get("changeId"), ok=third.get("ok"), consent=(third.get("policy") or {}).get("consent"),
          decisions=waiver_decisions(third), stages=r.stages(third["changeId"]))
@@ -315,7 +317,7 @@ def run_ask(r):
             "The allowance did not answer the second snippet", r.results["ask_unrestricted_by_allowance"])
     # Revoke (the tray's handler) ends it: the next one asks again.
     revoked = r.command(f"revoke-allowance {allowances[0]['id']}")
-    fourth = r.wait_confirming(r.client.call("sw_run_snippet", **{**unrestricted, "requestKey": "s5-unrestricted-3"}))
+    fourth = r.wait_confirming(r.client.call("sw_run_snippet", **{**unrestricted, "requestKey": f"{r.key}-unrestricted-3"}))
     r.answer(fourth, "decline")
     fourth_result = r.finish(fourth)
     case(r, "ask_unrestricted_after_revoke", revoke=revoked, changeId=fourth, declined=fourth_result.get("declined"),
@@ -329,7 +331,7 @@ def run_ask(r):
     read_id = pending.get("id")
     require(pending.get("pending") and str(read_id).startswith("r_") and pending.get("stage") == "confirming", "The observed read did not wait", pending)
     held = r.client.call("sw_status")
-    write = r.wait_confirming(r.client.call("sw_run_snippet", **{**unrestricted, "requestKey": "s5-during-read"}))
+    write = r.wait_confirming(r.client.call("sw_run_snippet", **{**unrestricted, "requestKey": f"{r.key}-during-read"}))
     r.answer(write, "decline")
     r.finish(write)
     r.answer(read_id, "once", code=READ_TREE, capture="observed-read")
@@ -346,7 +348,7 @@ def run_ask(r):
     require(declined.get("declined") is True and (declined.get("error") or {}).get("reason") == "declined", "The declined read", declined)
 
     # Switching to Guarded while a window is open withdraws it.
-    open_id = r.wait_confirming(r.client.call("sw_run_snippet", **{**unrestricted, "requestKey": "s5-tighten"}))
+    open_id = r.wait_confirming(r.client.call("sw_run_snippet", **{**unrestricted, "requestKey": f"{r.key}-tighten"}))
     r.set_mode("guarded")
     withdrawn = r.finish(open_id)
     case(r, "guarded_withdraws_open_review", changeId=open_id, code=(withdrawn.get("error") or {}).get("code"), withdrawn=withdrawn.get("withdrawn"),
