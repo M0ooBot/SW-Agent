@@ -116,6 +116,12 @@ class SessionAReplayTests(unittest.TestCase):
             self.assertEqual(launcher.count(br"$case\stage-receipts"), 2)
             self.assertNotIn(b"\x07", launcher)
             self.assertIn(b"$ExpectedBuildManifestSha256", launcher)
+            binding = json.loads((stage_root / "replay-inputs.json").read_text())
+            verifier_sha = ENV["digest"](stage_root / "replay_evidence.py")
+            self.assertEqual(binding["replayVerifierRevision"], commit)
+            self.assertEqual(binding["replayVerifierSha256"], verifier_sha)
+            self.assertIn(verifier_sha.encode(), launcher)
+            self.assertIn(commit.encode(), launcher)
             self.assertIn(b"$visibleControlStart=$Revision -cin @('32.5.0','34.0.0')", launcher)
             self.assertIn(b"Suspend", launcher)
             self.assertIn(b"CreateVisible", launcher)
@@ -161,6 +167,20 @@ class SessionAReplayTests(unittest.TestCase):
                 bad = commit()
                 with self.assertRaisesRegex(RuntimeError, "outside the reviewed verifier scope"):
                     ENV["gear_client_sources"](root, bad, driver)
+    def test_read_extension_provenance_uses_native_value_envelope(self):
+        key = "gj-" + "1" * 32
+        value = {"job": "assembly.read", "requestKey": key, "solidworks": {"revision": "32.5.0"}}
+        wire = {"requestKey": key, "operation": "runExtensionJob", "changeId": None,
+                "outcome": {"ok": True, "summary": "The extension job finished and the read passed verification.",
+                            "value": value}}
+        args = ("read before mesh", "runExtensionJob")
+        replay_evidence.check_read(*args, wire, None, None, "32.5.0")
+        with self.assertRaisesRegex(RuntimeError, "did not identify its request and revision"):
+            replay_evidence.check_read(*args, wire | {"outcome": {"result": value}}, None, None, "32.5.0")
+        with self.assertRaisesRegex(RuntimeError, "did not identify its request and revision"):
+            replay_evidence.check_read(*args, wire, None, None, "34.0.0")
+        with self.assertRaisesRegex(RuntimeError, "Unexpected mutation"):
+            replay_evidence.check_read(*args, wire | {"changeId": "c_fixture"}, None, None, "32.5.0")
     def test_place_w_proof_matches_the_exact_ordered_plan_and_new_mate(self):
         reference = "document:" + "1" * 32
         job = {"plan": {"ops": [

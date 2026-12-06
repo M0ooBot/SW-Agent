@@ -240,6 +240,25 @@ def archive_failure(case, data, tool, write):
                 break
 
 
+def check_read(label, operation, wire, assembly, folder, revision):
+    require(not wire.get("changeId"), f"Unexpected mutation for {label}.")
+    outcome = wire["outcome"]
+    check_added_equations(label, None, outcome)
+    if operation == "describeDocument":
+        require(outcome["documentRef"] == assembly and outcome["visible"] is True,
+                f"The description did not resolve the driver assembly for {label}.")
+    elif operation == "runExtensionJob":
+        value = outcome.get("value")
+        require(isinstance(value, dict) and value.get("job") == "assembly.read" and
+                value.get("requestKey") == wire["requestKey"] and value.get("solidworks", {}).get("revision") == revision,
+                f"The extension read did not identify its request and revision for {label}.")
+    elif label == "read saved assembly dependencies":
+        observed = sorted(path_key(path) for path in outcome["value"])
+        expected = sorted(path_key(folder / name) for name in ("Layout.sldprt", "P.sldprt", "W.sldprt"))
+        require(observed == expected, "Saved assembly dependency scope changed.")
+    else:
+        require(outcome["value"] == [], "The driver's health query reported document problems.")
+
 def verify(case, data, folder, reviews, report, manifest, observed_ticks, tool, write):
     require(len(reviews) == 2, "Session A did not reach both distinct first-save reviews.")
     events = [json.loads(line) for line in (case / "session-a.jsonl").read_text(encoding="utf-8").splitlines()]
@@ -265,23 +284,7 @@ def verify(case, data, folder, reviews, report, manifest, observed_ticks, tool, 
         require(wire.get("sessionLabel"), f"Missing service owner label for {label}.")
         sessions.add(wire["sessionLabel"])
         if label not in WRITE_STAGES:
-            require(not wire.get("changeId"), f"Unexpected mutation for {label}.")
-            outcome = wire["outcome"]
-            check_added_equations(label, None, outcome)
-            if operation == "describeDocument":
-                require(outcome["documentRef"] == assembly and outcome["visible"] is True,
-                        f"The description did not resolve the driver assembly for {label}.")
-            elif operation == "runExtensionJob":
-                require(outcome["result"]["job"] == "assembly.read" and
-                        outcome["result"]["requestKey"] == wire["requestKey"] and
-                        outcome["result"]["solidworks"]["revision"] == manifest["revision"],
-                        f"The extension read did not identify its request and revision for {label}.")
-            elif label == "read saved assembly dependencies":
-                observed = sorted(path_key(path) for path in outcome["value"])
-                expected = sorted(path_key(folder / name) for name in ("Layout.sldprt", "P.sldprt", "W.sldprt"))
-                require(observed == expected, "Saved assembly dependency scope changed.")
-            else:
-                require(outcome["value"] == [], "The driver's health query reported document problems.")
+            check_read(label, operation, wire, assembly, folder, manifest["revision"])
             continue
         terminal, durable, states = read_owner_receipt(data, directory, wire, manifest, observed_ticks, tool, write)
         require(durable["approval"]["plan"]["request"]["workerGeneration"] == worker,

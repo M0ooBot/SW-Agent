@@ -261,7 +261,9 @@ $input=Get-Content'''.replace("PINNED_GEAR_MANIFEST", gear_bundle_manifest_sha25
     reviews = []''')
     controller = replace(controller, '''    report = {"reproduced": False, "revision": "32.5.0", "source": "a26c39e", "gearRevision": "8a2558daf2c869eec87fa159926f3ada30a1d8c8"}''',
         '''    report = {"passed": False, "revision": m["revision"], "source": binding["commit"],
-              "gearRevision": binding["gearRevision"], "reviews": reviews}
+              "gearRevision": binding["gearRevision"], "reviews": reviews,
+              "replayVerifierRevision": binding["replayVerifierRevision"],
+              "replayVerifierSha256": binding["replayVerifierSha256"]}
     if "gearBundleManifestSha256" in binding:
         report.update(gearDriverRevision=binding["gearDriverRevision"], gearDriverSha256=binding["driverSha256"],
                       gearBundleManifestSha256=binding["gearBundleManifestSha256"])
@@ -370,6 +372,23 @@ foreach($entry in $sealedClient.files.PSObject.Properties){
     }
 }
 $input=Get-Content'''.replace("PINNED_CLIENT_MANIFEST", client_sha))
+    verifier_git = ["git", "--no-replace-objects", "-C", str(TOOLS.parent)]
+    verifier_revision = run([*verifier_git, "rev-parse", "HEAD"], capture_output=True, check=True, text=True).stdout.strip()
+    verifier_bytes = run([*verifier_git, "show", f"{verifier_revision}:tools/replay_evidence.py"],
+                         capture_output=True, check=True).stdout
+    verifier_path = archive / "replay_evidence.py"
+    verifier_path.write_bytes(verifier_bytes)
+    verifier_sha = digest(verifier_path)
+    binding.update(replayVerifierRevision=verifier_revision, replayVerifierSha256=verifier_sha)
+    inputs[shared.windows_path(verifier_path)] = verifier_sha
+    launcher = replace(launcher, '$input=Get-Content', r'''$replayVerifier=Join-Path $root 'replay_evidence.py'
+if((Get-FileHash -LiteralPath $replayVerifier).Hash -ine 'PINNED_VERIFIER_SHA' -or
+   $binding.replayVerifierSha256 -ine 'PINNED_VERIFIER_SHA' -or
+   $binding.replayVerifierRevision -cne 'PINNED_VERIFIER_REVISION'){
+    throw 'Pinned Session A replay verifier changed.'
+}
+$input=Get-Content'''.replace("PINNED_VERIFIER_SHA", verifier_sha)
+                     .replace("PINNED_VERIFIER_REVISION", verifier_revision))
     (archive / "build-manifest.json").write_bytes(build_manifest.read_bytes())
     (archive / "replay-inputs.json").write_text(json.dumps(binding, indent=2), encoding="utf-8")
     (archive / "input-sha256.json").write_text(json.dumps(
@@ -381,7 +400,6 @@ $input=Get-Content'''.replace("PINNED_CLIENT_MANIFEST", client_sha))
     (archive / "launch-session-a.ps1").write_text(launcher, encoding="utf-8")
     (archive / "session-a-control.py").write_text(controller, encoding="utf-8")
     (archive / "verify-desktop.ps1").write_text(desktop_verifier, encoding="utf-8")
-    (archive / "replay_evidence.py").write_bytes((TOOLS / "replay_evidence.py").read_bytes())
     print(shared.windows_path(archive / "launch-session-a.ps1"))
 
 
