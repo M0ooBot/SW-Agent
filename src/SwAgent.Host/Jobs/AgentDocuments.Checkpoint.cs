@@ -39,7 +39,7 @@ internal static partial class AgentDocuments
         var initialInventory = Inventory(app);
         var initialActive = ActiveReference(app);
         var baseline = CleanupStageBudget.ReadContent(timing, requireBudget, "readBaselineContent",
-            () => ReadCheckpointContent(document.Model, expected.Configuration!, cancel, ownedArtifact));
+            () => ReadCaptureContent(document.Model, expected.Configuration!, cancel, ownedArtifact));
         var kind = BodyCount((PartDoc)document.Model);
         using var geometry = kind == 0 ? null :
             timing.Time("captureBaselineGeometry", () => LiveStepGeometry.Capture((PartDoc)document.Model));
@@ -208,6 +208,21 @@ internal static partial class AgentDocuments
         }
     }
 
+    /// <summary>
+    /// <see cref="ReadCheckpointContent(ModelDoc2, string, CancellationToken, bool)"/> for a checkpoint capture: geometry the
+    /// comparison cannot verify refuses as <see cref="SafetyRules.BackupCheckpointUnverifiableGeometry"/> (SPEC/11 §4.2). Verification,
+    /// cleanup proof and restore use the untagged reader.
+    /// </summary>
+    internal static string ReadCaptureContent(ModelDoc2 model, string configuration, CancellationToken cancel, bool ownedArtifact = false)
+    {
+        try { return ReadCheckpointContent(model, configuration, cancel, ownedArtifact); }
+        catch (IOException unverifiable) when (LivePartStructure.IsUnverifiableGeometry(unverifiable))
+        {
+            SafetyRules.Attach(unverifiable, SafetyRules.BackupCheckpointUnverifiableGeometry);
+            throw;
+        }
+    }
+
     /// <summary>The compared feature, property, dimension and sketch content of a part. With <c>ownedArtifact</c> it also
     /// records 2D Equation Driven Curves. Only an owned artifact's cleanup proof and its checkpoint capture and validation
     /// set it; the content of a part without splines is identical either way.</summary>
@@ -222,14 +237,7 @@ internal static partial class AgentDocuments
         LivePartStructure.NativeCurveEvidence? evidence, out string? raw, CancellationToken cancel)
     {
         var content = ReadModelContent.Capture(model, configuration, cancel);
-        LivePartStructure structure;
-        try { structure = LivePartStructure.Capture(model, cancel, compareRelations: true, splines: splines, evidence: evidence); }
-        catch (IOException unverifiable) when (SafetyRules.RuleOf(unverifiable) is null)
-        {
-            // The checkpoint's structural reader cannot verify this geometry (splines, blocks, text; SPEC/11 §4.2).
-            SafetyRules.Attach(unverifiable, SafetyRules.BackupCheckpointUnverifiableGeometry);
-            throw;
-        }
+        var structure = LivePartStructure.Capture(model, cancel, compareRelations: true, splines: splines, evidence: evidence);
         var dimensions = content.Dimensions.Select(row => row with { Name = WithoutDocument(row.Name) })
             .OrderBy(row => row.Name, StringComparer.Ordinal).ThenBy(row => row.Value).ToArray();
         raw = evidence?.RawStructure is { } rawStructure ? Serialize(rawStructure) : null;

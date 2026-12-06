@@ -26,13 +26,14 @@ public sealed class SafetyRefusalTests
     [
         (SafetyRules.PlumbingScopeDrift, "plumbing", "plumbing", false),
         (SafetyRules.FloorPrivateDataRoot, "floor", "floor", false),
-        (SafetyRules.FloorAskDiscardUnsaved, "floor-ask", "floor-ask", true),
+        // A confirmation rule refused at preflight was never waiting for the user, so it could not proceed with approval.
+        (SafetyRules.FloorAskDiscardUnsaved, "floor-ask", "floor-ask", false),
         (SafetyRules.ContractExpectedState, "contract", "contract", false),
         (SafetyRules.RevisionUnverified, "revision", "revision", false),
         (SafetyRules.ProofLiveTargetReferenced, "proof", "no-relaxed-path", false),
         (SafetyRules.ScopeStepEquations, "scope", "no-relaxed-path", false),
         (SafetyRules.BackupCheckpointUnverifiableGeometry, "backup", "no-relaxed-path", false),
-        (SafetyRules.ApprovalWriteConfirmation, "approval", "no-relaxed-path", true),
+        (SafetyRules.ApprovalWriteConfirmation, "approval", "no-relaxed-path", false),
         (SafetyRules.Unclassified, "unclassified", "unclassified", false),
     ];
 
@@ -170,8 +171,7 @@ public sealed class SafetyRefusalTests
         Assert.Equal("preflight_failed", Code(result));
         Assert.Equal("capability", result["diagnostic"]!["kind"]!.GetValue<string>());
         var error = result["error"]!;
-        Assert.Equal(route == AgentWritePlan.Export ? SafetyRules.ScopeRevisionKnownLimitExport : SafetyRules.ScopeRevisionKnownLimit,
-            error["ruleId"]!.GetValue<string>());
+        Assert.Equal(SafetyRules.ScopeRevisionKnownLimit, error["ruleId"]!.GetValue<string>());
         Assert.Equal(("scope", "no-relaxed-path"), (error["ruleClass"]!.GetValue<string>(), error["reason"]!.GetValue<string>()));
         Assert.False(error["overridable"]!.GetValue<bool>());
         Assert.False(result["diagnostic"]!["approvalCouldProceed"]!.GetValue<bool>());
@@ -233,6 +233,18 @@ public sealed class SafetyRefusalTests
             holder = retried["changeId"]!.GetValue<string>();
         }
 
+        // An older bridge refuses to load a history in which two records share a request binding ("Multiple changes have the
+        // same durable request key"), so the released record carries its binding in releasedRequestBinding instead.
+        var records = Directory.EnumerateFiles(setup.ExistingDataRoot!.ChangesDir, "c_*.json")
+            .Select(path => JsonNode.Parse(File.ReadAllText(path))!.AsObject()).ToArray();
+        Assert.Equal(2, records.Length);
+        var held = records.Select(record => record["requestBinding"]).OfType<JsonObject>()
+            .Select(binding => (binding["callerSid"]!.GetValue<string>(), binding["key"]!.GetValue<string>())).ToArray();
+        Assert.Equal(held.Length, held.Distinct().Count());
+        Assert.Equal(holder, Assert.Single(records, record => record["requestBinding"] is JsonObject)["id"]!.GetValue<string>());
+        var released = Assert.Single(records, record => record["releasedRequestBinding"] is JsonObject);
+        Assert.Equal("restart-key", released["releasedRequestBinding"]!["key"]!.GetValue<string>());
+
         // Two durable records name the key; only the dispatched one holds it, so the index loads and replays that one.
         await using var restarted = await Ready(setup);
         await using var reader = await restarted.ConnectAsync();
@@ -286,7 +298,7 @@ public sealed class SafetyRefusalTests
     [Fact]
     public void A_legacy_capability_block_on_an_unverified_revision_carries_the_agent_v1_next_step()
     {
-        var rule = SafetyRefusals.CapabilityRule("32.5.0", "legacy-closed-native-edit", WriteCapabilities.NativeClosedPart);
+        var rule = SafetyRefusals.CapabilityRule("32.5.0", WriteCapabilities.NativeClosedPart);
         Assert.Equal(SafetyRules.RevisionUnverified, rule);
         var result = SafetyRefusals.Annotate(WriteAdmission.WriteDiagnostic("32.5.0", "legacy-closed-native-edit", SavedTargets, "capability",
             "not verified", WriteCapabilityStatus.CapabilityNextStep, capability: WriteCapabilities.NativeClosedPart, ruleId: rule,
@@ -296,9 +308,11 @@ public sealed class SafetyRefusalTests
         // The diagnostic keeps today's next step; the structured one is additive.
         Assert.Equal(WriteCapabilityStatus.CapabilityNextStep, result["diagnostic"]!["nextStep"]!.GetValue<string>());
 
-        Assert.Equal(SafetyRules.PlumbingWorkerCapability, SafetyRefusals.CapabilityRule("34.0.0", "legacy-closed-native-edit", WriteCapabilities.NativeClosedPart));
-        Assert.Equal(SafetyRules.ScopeRevisionKnownLimitExport,
-            SafetyRefusals.CapabilityRule("34.1.1", AgentWritePlan.Export, StepRevisionQualification.AgentFileRestore));
+        Assert.Equal(SafetyRules.PlumbingWorkerCapability, SafetyRefusals.CapabilityRule("34.0.0", WriteCapabilities.NativeClosedPart));
+        Assert.Equal(SafetyRules.PlumbingWorkerCapability, SafetyRefusals.CapabilityRule("34.0.0", "not-a-policy-row"));
+        // A worker that has not reported its revision is plumbing, never an agent-v1 hint.
+        Assert.Equal(SafetyRules.PlumbingRevisionUnreported, SafetyRefusals.CapabilityRule(null, AgentWritePlan.LiveEdit));
+        Assert.Equal(SafetyRules.PlumbingRevisionUnreported, SafetyRefusals.CapabilityRule(null, WriteCapabilities.NativeClosedPart));
     }
 
     [Fact]

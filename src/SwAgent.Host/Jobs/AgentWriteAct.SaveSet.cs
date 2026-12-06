@@ -177,7 +177,7 @@ internal sealed partial class AgentWriteAct
             var part = live.Model as PartDoc;
             var bodyCount = part is null ? 0 : AgentDocuments.BodyCount(part);
             using var geometry = bodyCount == 0 ? null : LiveStepGeometry.Capture(part!);
-            var partContent = part is null ? null : AgentDocuments.ReadCheckpointContent(live.Model, configuration, cancel);
+            var partContent = part is null ? null : AgentDocuments.ReadCaptureContent(live.Model, configuration, cancel);
             var projectedAssembly = part is null ? ExpectedAssembly(live.Model) : null;
             var assemblyFeatures = part is null ? AgentAssemblyCheckpoint.Features(live.Model, cancel) : null;
             var checkpoint = part is null

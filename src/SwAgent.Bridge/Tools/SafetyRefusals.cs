@@ -69,31 +69,26 @@ internal static class SafetyRefusals
                 target["nextStep"] = next;
             if (edited["diagnostic"] is JsonObject diagnostic)
             {
+                // A confirmation rule (approval, floor-ask) could proceed only where the request reached its confirmation, which the
+                // site already recorded; a relaxable rule could proceed wherever Ask would not refuse it.
                 var already = diagnostic["approvalCouldProceed"] is JsonValue flag && flag.TryGetValue<bool>(out var could) && could;
-                diagnostic["approvalCouldProceed"] = already || SafetyPolicy.ProceedsInAsk(rule);
+                var confirmation = rule?.Class is SafetyRuleClass.Approval or SafetyRuleClass.FloorAsk;
+                diagnostic["approvalCouldProceed"] = already || !confirmation && SafetyPolicy.ProceedsInAsk(rule);
             }
         });
     }
 
     /// <summary>
-    /// The rule of a capability refusal: the revision policy's rule for <paramref name="policy"/> (a known limit reported in
-    /// the variant of <paramref name="route"/>, the export one for an export), or, when the policy allows it, a worker that
-    /// lacks the executor or protection.
+    /// The rule of a capability refusal: the revision policy's rule for <paramref name="policy"/>, or, when the policy allows
+    /// it, a worker that lacks the executor or protection.
     /// </summary>
     /// <param name="revision">The attached revision.</param>
-    /// <param name="route">The refused route.</param>
     /// <param name="policy">The revision-policy row that decides it.</param>
     /// <param name="serviceOpenStep">Whether the service STEP provenance applies.</param>
     /// <returns>The rule id.</returns>
-    internal static string CapabilityRule(string? revision, string route, string policy, bool serviceOpenStep = false) =>
-        (StepRevisionQualification.Rows.ContainsKey(policy) ? StepRevisionQualification.RefusalRule(revision, policy, serviceOpenStep) : null) switch
-        {
-            null => SafetyRules.PlumbingWorkerCapability,
-            SafetyRules.ScopeRevisionKnownLimit or SafetyRules.ScopeRevisionKnownLimitExport =>
-                StepRevisionQualification.IsExport(route) || StepRevisionQualification.IsExport(policy)
-                    ? SafetyRules.ScopeRevisionKnownLimitExport : SafetyRules.ScopeRevisionKnownLimit,
-            var rule => rule,
-        };
+    internal static string CapabilityRule(string? revision, string policy, bool serviceOpenStep = false) =>
+        (StepRevisionQualification.Rows.ContainsKey(policy) ? StepRevisionQualification.RefusalRule(revision, policy, serviceOpenStep) : null) ??
+        SafetyRules.PlumbingWorkerCapability;
 
     /// <summary>
     /// The next step a rule has wherever it is refused: a verified-only request can resubmit with agent-managed recovery, which

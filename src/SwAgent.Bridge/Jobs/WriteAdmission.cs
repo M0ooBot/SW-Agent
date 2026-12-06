@@ -473,7 +473,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                     StepRevisionQualification.Refusal(revision, capability) ??
                     StepRevisionQualification.DescribeRefusal(revision, capability,
                         "The attached worker cannot verify configuration split recovery.")),
-                    SafetyRefusals.CapabilityRule(revision, capability, capability)));
+                    SafetyRefusals.CapabilityRule(revision, capability)));
                 return;
             }
             if (active.Stage == ChangeStage.NeedsRecovery)
@@ -1124,7 +1124,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                     capability ??= route;
                     var explanation = StepRevisionQualification.Rows.ContainsKey(capability)
                         ? StepRevisionQualification.Refusal(attachedRevision, capability, serviceOpenStep) : null;
-                    var rule = SafetyRefusals.CapabilityRule(attachedRevision, route, capability, serviceOpenStep);
+                    var rule = SafetyRefusals.CapabilityRule(attachedRevision, capability, serviceOpenStep);
                     return WriteDiagnostic(attachedRevision, route, [.. targets], "capability",
                         explanation ?? StepRevisionQualification.DescribeRefusal(attachedRevision, capability, reason),
                         nextStep ?? WriteCapabilityStatus.CapabilityNextStep, outputFolder, capability: capability, ruleId: rule,
@@ -1479,7 +1479,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                 throw SafetyRules.Attach(new ArgumentException(StepRevisionQualification.Refusal(running.Revision, required, running.ServiceOpenStep) ??
                     StepRevisionQualification.DescribeRefusal(running.Revision, required,
                         "The attached worker lacks the required protection for the observed file scope.")),
-                    SafetyRefusals.CapabilityRule(running.Revision, required, required, running.ServiceOpenStep));
+                    SafetyRefusals.CapabilityRule(running.Revision, required, running.ServiceOpenStep));
         }
         var requestedSource = running.Export?.NeutralSource ?? running.Export?.Targets.SingleOrDefault();
         if (!PathIdentity.Comparer.Equals(plan.Source, requestedSource) ||

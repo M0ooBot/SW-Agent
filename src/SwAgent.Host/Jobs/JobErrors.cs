@@ -61,8 +61,12 @@ internal static class JobErrors
     public static JobError? ClassifyKnown(Exception exception, bool cancelRequested, bool connectionLost)
     {
         ArgumentNullException.ThrowIfNull(exception);
+        // Only a code the refusal itself decides carries its rule: a lost, faulted, rejecting or cancelled call is about the call,
+        // whatever the exception was carrying.
         return ClassifyKnownCore(exception, cancelRequested, connectionLost) is { } known
-            ? known with { RuleId = known.RuleId ?? SafetyRules.RuleOf(exception) }
+            ? known.Code is ErrorCode.InvalidArgument or ErrorCode.UserBusy or ErrorCode.VerifyFailed or ErrorCode.SwBusy
+                ? known with { RuleId = known.RuleId ?? SafetyRules.RuleOf(exception) }
+                : known
             : null;
     }
 

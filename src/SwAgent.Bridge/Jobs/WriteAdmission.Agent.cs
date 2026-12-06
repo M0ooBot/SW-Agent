@@ -103,7 +103,7 @@ internal sealed partial class WriteAdmission
                 StepRevisionQualification.DescribeRefusal(running.Revision, WriteCapabilities.ClosedStepRestore,
                     "The required verified backup restore route is unavailable on this attachment."),
                 ClosedRouteNextStep(slot.Supervisor.Snapshot(), plan.Route) ?? WriteCapabilityStatus.CapabilityNextStep,
-                SafetyRefusals.CapabilityRule(running.Revision, plan.Route, StepRevisionQualification.AgentFileRestore)));
+                SafetyRefusals.CapabilityRule(running.Revision, StepRevisionQualification.AgentFileRestore)));
         if (request.RecoveryPolicy == "verified-only" && recovery is null)
             throw Refused("The declared scope has no verified backup restore route.", SafetyRules.ContractVerifiedOnly);
 
@@ -297,7 +297,7 @@ internal sealed partial class WriteAdmission
         var next = ClosedRouteNextStep(snapshot, route) ?? WriteCapabilityStatus.CapabilityNextStep;
         const string worker = SafetyRules.PlumbingWorkerCapability;
         if (StepRevisionQualification.Refusal(revision, route) is { } refusal)
-            return new(route, route, refusal, next, SafetyRefusals.CapabilityRule(revision, route, route));
+            return new(route, route, refusal, next, SafetyRefusals.CapabilityRule(revision, route));
         if (route == AgentWritePlan.LiveAssemblyEdit && !WriteCapabilityStatus.Supports(snapshot, route))
             return new(route, route, StepRevisionQualification.DescribeRefusal(revision, route,
                 "The attached worker lacks the guarded live assembly edit route."), next, worker);
@@ -311,7 +311,7 @@ internal sealed partial class WriteAdmission
             if (missing is not null)
                 return new(route, missing, StepRevisionQualification.DescribeRefusal(revision, route,
                     $"The attached worker lacks the required {missing} protection."), next,
-                    SafetyRefusals.CapabilityRule(revision, route, WriteCapabilityStatus.AgentFilePolicy(missing)));
+                    SafetyRefusals.CapabilityRule(revision, WriteCapabilityStatus.AgentFilePolicy(missing)));
         }
         else if (!WriteCapabilityStatus.Supports(snapshot, AgentDocumentTools.Capability))
             return new(route, AgentDocumentTools.Capability, StepRevisionQualification.DescribeRefusal(revision, route,
@@ -801,10 +801,9 @@ internal sealed partial class WriteAdmission
             _ => ($"Agent-v1 creation supports parts only. No legacy creation capability is available for {kind} documents.",
                 "Check sw_status.writeCapabilities for supported document creation routes."),
         };
+        // The legacy creation route is gone from this worker; the agent-v1 route is the replacement (diagnostic.nextStep).
         return WriteDiagnostic(supervisor.Connection?.Revision, AgentWritePlan.CreatePart, targets, "capability", reason, nextStep,
-            ruleId: kind == "part" && blocker is null ? SafetyRules.RevisionUnverified :
-                SafetyRefusals.CapabilityRule(supervisor.Connection?.Revision, AgentWritePlan.CreatePart, AgentWritePlan.CreatePart),
-            ruleNextStep: kind == "part" && blocker is null ? WriteCapabilityStatus.AgentPartCreationNextStep : null);
+            ruleId: SafetyRules.PlumbingWorkerCapability);
     }
 
     internal static ToolResult WriteDiagnostic(string? revision, string route, string[] scope, string kind,

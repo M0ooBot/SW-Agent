@@ -83,6 +83,8 @@ public static partial class SafetyRules
     public const string PlumbingScopeDrift = "plumbing.scope-drift";
     /// <summary>The attached SolidWorks generation or worker changed after preflight.</summary>
     public const string PlumbingAttachmentChanged = "plumbing.attachment-changed";
+    /// <summary>The attached worker has not reported the SolidWorks revision, so no route can be qualified.</summary>
+    public const string PlumbingRevisionUnreported = "plumbing.revision-unreported";
 
     // The hard floor (SPEC/11 §3).
     /// <summary>A target, output or destination inside SW-Agent's data root or backups.</summary>
@@ -155,9 +157,7 @@ public static partial class SafetyRules
     public const string ScopeReadLoadedInvisibly = "scope.read-loaded-invisibly";
 
     // Write path (SPEC/11 §4.2).
-    /// <summary>The 2026 SP1.1 restore limit, for an export.</summary>
-    public const string ScopeRevisionKnownLimitExport = "scope.revision-known-limit-export";
-    /// <summary>The 2026 SP1.1 restore limit, for closed edits and file restores.</summary>
+    /// <summary>A demonstrated limit of the attached revision for this route.</summary>
     public const string ScopeRevisionKnownLimit = "scope.revision-known-limit";
     /// <summary>A live target that is not visible (a hidden loaded reference).</summary>
     public const string ScopeLiveTargetHidden = "scope.live-target-hidden";
@@ -202,6 +202,8 @@ public static partial class SafetyRules
             "The act re-checks the approved scope before it writes. A scope that changed after preflight is never written."),
         Rule(PlumbingAttachmentChanged, SafetyRuleClass.Plumbing,
             "A change runs only on the SolidWorks process and worker it was planned on. A different attachment needs a fresh preflight."),
+        Rule(PlumbingRevisionUnreported, SafetyRuleClass.Plumbing,
+            "A route runs only once the attached worker has reported the SolidWorks revision it qualifies against."),
 
         Rule(FloorPrivateDataRoot, SafetyRuleClass.Floor,
             "SW-Agent never writes into its own data folder or backups. Doing so could destroy the backups that undo other changes."),
@@ -271,10 +273,8 @@ public static partial class SafetyRules
         Rule(ScopeReadLoadedInvisibly, SafetyRuleClass.Scope,
             "A target or dependency is already loaded invisibly by something else, so a hidden open could disturb its owner."),
 
-        Rule(ScopeRevisionKnownLimitExport, SafetyRuleClass.Scope,
-            "On this SolidWorks release the standard backup restore is unavailable, so an export could not be undone by SW-Agent's restore."),
         Rule(ScopeRevisionKnownLimit, SafetyRuleClass.Scope,
-            "On this SolidWorks release the standard backup restore is unavailable, so a closed edit or a file restore cannot be made safe."),
+            "This SolidWorks release has a demonstrated limit for this route, so SW-Agent cannot provide the protection the route relies on."),
         Rule(ScopeLiveTargetHidden, SafetyRuleClass.Scope,
             "The live target is loaded hidden by an open assembly, not open in its own window. Writing it could disturb the assembly that holds it.", issues: [43]),
         Rule(ScopeLiveTargetReadOnly, SafetyRuleClass.Scope,

@@ -183,8 +183,7 @@ internal sealed class HiddenDoc<TDoc>
             if (before.Where(d => SameFileName(d, path)).Select(d => (OpenDocument?)d).FirstOrDefault() is { } conflict)
             {
                 if (!conflict.Visible && !earlier.Contains(conflict.Path))
-                    throw SafetyRules.Attach(new HiddenOpenBusyException($"'{path}' is already loaded invisibly in SolidWorks."),
-                        SafetyRules.ScopeReadLoadedInvisibly);
+                    throw new HiddenOpenBusyException($"'{path}' is already loaded invisibly in SolidWorks.") { LoadedInvisibly = true };
                 throw SafetyRules.Attach(new DocumentNameConflictException(path, conflict.Path.Length > 0 ? conflict.Path : conflict.Title,
                     earlier.Contains(conflict.Path)), SafetyRules.FloorSameNameDocument);
             }
@@ -196,11 +195,9 @@ internal sealed class HiddenDoc<TDoc>
                 : loadedDependencies;
             if (retainedDependencies is not null && (!retained.SetEquals(retainedDependencies) ||
                 !allowVisibleRetainedDependencies && !scope.SetEquals(retainedDependencies.Append(path))))
-                throw SafetyRules.Attach(new HiddenOpenBusyException($"'{path}' does not hold exactly the approved pre-existing dependencies."),
-                    SafetyRules.ScopeReadLoadedInvisibly);
+                throw new HiddenOpenBusyException($"'{path}' does not hold exactly the approved pre-existing dependencies.") { LoadedInvisibly = true };
             if (retainedDependencies is null && loadedDependencies.FirstOrDefault() is { Length: > 0 } dependency)
-                throw SafetyRules.Attach(new HiddenOpenBusyException($"'{dependency}', a dependency of '{path}', is already loaded invisibly in SolidWorks."),
-                    SafetyRules.ScopeReadLoadedInvisibly);
+                throw new HiddenOpenBusyException($"'{dependency}', a dependency of '{path}', is already loaded invisibly in SolidWorks.") { LoadedInvisibly = true };
             var users = before.Where(d => !earlier.Contains(d.Path)).ToList();
             userNames = FileNames(users);
 

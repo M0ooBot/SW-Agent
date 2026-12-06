@@ -167,18 +167,22 @@ public static class StepRevisionQualification
     }
 
     /// <summary>
-    /// The safety rule of an attached-revision refusal (SPEC/11 §4.2), or null when the route is permitted: a demonstrated
-    /// limit is a scope rule (the export variant for export routes, which a later stage can relax by deleting outputs); any
-    /// other refusal is <see cref="SafetyRules.RevisionUnverified"/>.
+    /// The safety rule of an attached-revision refusal (SPEC/11 §4.2), or null when the route is permitted, decided in the same
+    /// order as <see cref="Refusal"/>: a route without a policy is a worker capability gap, a demonstrated limit is
+    /// <see cref="SafetyRules.ScopeRevisionKnownLimit"/>, a revision the worker has not reported is plumbing, and any other
+    /// refusal is <see cref="SafetyRules.RevisionUnverified"/>.
     /// </summary>
-    public static string? RefusalRule(string? revision, string capability, bool serviceOpenStep = false) =>
-        Refusal(revision, capability, serviceOpenStep) is null ? null :
-        KnownLimit(revision, capability, serviceOpenStep) is null ? SafetyRules.RevisionUnverified :
-        IsExport(capability) ? SafetyRules.ScopeRevisionKnownLimitExport : SafetyRules.ScopeRevisionKnownLimit;
-
-    /// <summary>Whether a route or capability only writes new STEP files: its recovery is deleting them.</summary>
-    public static bool IsExport(string capability) => capability is AgentWritePlan.Export or WriteCapabilities.ClosedStep or
-        WriteCapabilities.ClosedStepPreferences or WriteCapabilities.OpenStepSource or WriteCapabilities.PackagedStepExport or ServiceOpenStep;
+    public static string? RefusalRule(string? revision, string capability, bool serviceOpenStep = false)
+    {
+        if (Refusal(revision, capability, serviceOpenStep) is null)
+            return null;
+        if (!Rows.TryGetValue(EffectiveCapability(capability, serviceOpenStep), out var policy))
+            return SafetyRules.PlumbingWorkerCapability;
+        if (KnownLimit(revision, capability, serviceOpenStep) is not null)
+            return SafetyRules.ScopeRevisionKnownLimit;
+        return policy.RequiresAttachment && string.IsNullOrWhiteSpace(revision)
+            ? SafetyRules.PlumbingRevisionUnreported : SafetyRules.RevisionUnverified;
+    }
 
     /// <summary>Use the matching historical restore mechanism for an already approved service change.</summary>
     public static string? ServiceRestoreRefusal(string? revision, string capability, ServiceOpenStepProvenance? recorded)
