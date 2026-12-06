@@ -470,7 +470,7 @@ def full_result(result):
 def batch_approval(parts):
     """The approval driver's arguments for a waived cleanup across changes: the first part's title and every artifact in order."""
     refs = [part["artifactRef"] for part in parts]
-    extra = f"-DocumentKind part -CleanupBatch -PriorProof {refs[0]}" + (f" -AdditionalArtifactRefs {','.join(refs[1:])}" if refs[1:] else "")
+    extra = f"-DocumentKind part -CleanupBatch -PriorProof {refs[0]}" + (f" -AdditionalArtifactRefs '{','.join(refs[1:])}'" if refs[1:] else "")
     return ("Close", parts[0]["title"], extra)
 
 
