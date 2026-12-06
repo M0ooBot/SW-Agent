@@ -171,6 +171,8 @@ internal static class JobResults
         {
             AgentWriteRequest.Tool => "Inspected the negotiated write scope.",
             AgentWriteActRequest.Tool => "The negotiated write worker reported an outcome.",
+            UnrestrictedSnippetRequest.Tool => "Inspected the unrestricted snippet scope.",
+            UnrestrictedSnippetActRequest.Tool => "The unrestricted snippet worker reported an outcome.",
             AgentDocumentTools.Describe => "Observed the live document.",
             AgentDocumentTools.Checkpoint => "Captured a checked live document copy.",
             AgentDocumentTools.CleanupPreflight => "Inspected the owned artifact.",

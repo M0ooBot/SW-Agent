@@ -61,11 +61,16 @@ internal static class SafetyRefusals
             var target = (JsonObject)edited["error"]!;
             target["ruleId"] = rule?.Id ?? SafetyRules.Unclassified;
             target["ruleClass"] = rule?.Class.ToWire() ?? SafetyRules.Unclassified;
-            var overridable = SafetyPolicy.Overridable(rule);
+            // A decline at the confirmation is the user's decision, not missing proof: no mode overrides it, and the agent must not
+            // steer the user to another mode to get past it.
+            var declined = IsDecline(result.Error, target);
+            var overridable = !declined && SafetyPolicy.Overridable(rule);
             target["overridable"] = overridable;
             if (!overridable)
-                target["reason"] = SafetyPolicy.Reason(rule);
-            if (target["nextStep"] is null && NextStep(rule, mode) is { } next)
+                target["reason"] = declined ? SafetyRefusalReasons.Declined : SafetyPolicy.Reason(rule);
+            if (declined)
+                target["nextStep"] = DeclinedNextStep;
+            else if (target["nextStep"] is null && NextStep(rule, mode) is { } next)
                 target["nextStep"] = next;
             if (edited["diagnostic"] is JsonObject diagnostic)
             {
@@ -77,6 +82,18 @@ internal static class SafetyRefusals
             }
         });
     }
+
+    /// <summary>The end of the message of a change the user declined at its confirmation.</summary>
+    internal const string DeclinedEnding = " was declined.";
+
+    /// <summary>What the agent does after a decline (SPEC/11 §2.2 item 4, as amended): the decline stands in every mode.</summary>
+    internal const string DeclinedNextStep =
+        "The user declined this change at the SW-Agent confirmation. The decline stands in every safety mode: do not submit it again, " +
+        "and do not suggest changing the safety mode to get past it. Ask the user what they want instead.";
+
+    private static bool IsDecline(ErrorCode? code, JsonObject error) =>
+        code == ErrorCode.NotConfirmed && error["message"] is JsonValue message && message.TryGetValue<string>(out var text) &&
+        text.EndsWith(DeclinedEnding, StringComparison.Ordinal);
 
     /// <summary>
     /// The rule of a capability refusal: the revision policy's rule for <paramref name="policy"/>, or, when the policy allows

@@ -129,6 +129,7 @@ internal static class Program
     private static int _stepRecoveryAttempts;
     private static TaskCompletionSource<WriteBoundaryAck>? _boundaryReply;
     private static string? _agentWriteMode;
+    private static string? _unrestrictedMode;
     private static int _ruleRefusals;
     private static string? _agentBackups;
     private static readonly Dictionary<string, (AgentDocumentArtifact Artifact, double Milliseconds)> BudgetArtifacts =
@@ -191,6 +192,7 @@ internal static class Program
                 case "--fake-attached": attached = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
                 case "--fake-document-refusal": _documentRefusal = args[++i]; break;
                 case "--fake-agent-write": _agentWriteMode = args[++i]; break;
+                case "--fake-unrestricted": _unrestrictedMode = args[++i]; break;
                 case "--fake-agent-backups": _agentBackups = args[++i]; break;
                 case "--fake-qualified-part-write": _qualifiedPartWrite = true; break;
                 case "--fake-live-part-edit": _livePartEdit = true; break;
@@ -346,7 +348,13 @@ internal static class Program
                     capabilities.Add(WriteCapabilities.PackagedNativeFeature);
                 if (_packagedStepExport || _packagedNativeClosedPart || _packagedNativeFeature)
                     capabilities.Add(WriteCapabilities.ScopedFileScripts);
-                if (_agentWriteMode is not null)
+                if (_unrestrictedMode is not null)
+            {
+                capabilities.Add(AgentWriteRequest.Capability);
+                if (_unrestrictedMode != "no-capability")
+                    capabilities.Add(UnrestrictedSnippetRequest.Capability);
+            }
+            if (_agentWriteMode is not null)
                 {
                     capabilities.Add(AgentWriteRequest.Capability);
                     if (_agentWriteMode != "without-document-tools")
@@ -820,6 +828,16 @@ internal static class Program
                 return WithWorkerLog(FakeVariantReceipt(run, variant));
             case StudyVariantRecoveryRequest.Tool when _studyVariantMode is not null:
                 return FakeVariantReceipt(run, StudyVariantRecoveryRequest.Parse(run.Payload).Approval);
+            case UnrestrictedSnippetRequest.Tool when _unrestrictedMode is not null:
+            {
+                var unrestricted = UnrestrictedSnippetRequest.Parse(run.Payload);
+                if (_unrestrictedMode == "refuse-floor")
+                    return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed,
+                        @"'C:\SwAgentData\fixture.SLDPRT' is inside SW-Agent's private data.") { RuleId = SafetyRules.FloorPrivateDataRoot }, JobTiming.Zero);
+                return Value(run, new { unrestrictedPlan = new UnrestrictedSnippetPlan(unrestricted, _revision, [], unrestricted.Targets, []).ToJson() });
+            }
+            case UnrestrictedSnippetActRequest.Tool when _unrestrictedMode is not null:
+                return FakeUnrestrictedAct(run, UnrestrictedSnippetActRequest.Parse(run.Payload), cancel);
             case AgentWriteRequest.Tool when _agentWriteMode is not null:
                 var agent = AgentWriteRequest.Parse(run.Payload);
                 // "refuse:<rule>" refuses every agent preflight with that classified rule (SPEC/11 §2.2); "refuse-once:<rule>"
@@ -1536,6 +1554,64 @@ internal static class Program
         }
         cancel.WaitHandle.WaitOne(ms);
         cancel.ThrowIfCancellationRequested();
+    }
+
+    // SPEC/11 §7: an unrestricted act as the worker reports it: both boundaries, then a receipt. "crash" exits while acting;
+    // "breach" closes a dirty bystander; "script-failed" reports the snippet's exception; "failed-changed" does both;
+    // "notices-only" reports a receipt without an after-check; "crash-verifying" exits after the verification boundary;
+    // "wrong-receipt" names another plan.
+    private static ResultMessage FakeUnrestrictedAct(RunMessage run, UnrestrictedSnippetActRequest act, CancellationToken cancel)
+    {
+        var identity = new WriteBoundaryIdentity(run.JobId, act.ChangeId, act.OwnerSessionId, act.Plan.Request.Instance,
+            Guid.ParseExact(act.Nonce, "N"), act.PlanHash);
+        var transition = new WriteBoundaryRequest(identity, _workerGeneration!, Guid.NewGuid(), WriteBoundaryStage.Backup, WriteBoundaryStage.Acting);
+        if (!SendBoundary(transition, cancel).Committed)
+            return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed, "Act boundary refused."), JobTiming.Zero);
+        if (_unrestrictedMode == "crash")
+            Environment.Exit(3);
+        if (!SendBoundary(transition with { Nonce = Guid.NewGuid(), Expected = WriteBoundaryStage.Acting, Next = WriteBoundaryStage.Verifying }, cancel).Committed)
+            return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.VerifyFailed, "Verification boundary refused."), JobTiming.Zero);
+        if (_unrestrictedMode == "crash-verifying")
+            Environment.Exit(3);
+        const string bystander = @"C:\Work\bystander.SLDPRT";
+        var live = @"C:\SwAgentData\backups\" + act.ChangeId + @"\live\bystander.SLDPRT";
+        var reference = "document:" + new string('b', 32);
+        var copies = new UnrestrictedCopies(act.ChangeId, [new(reference, "bystander.SLDPRT", bystander, live)],
+            [new(bystander, @"C:\SwAgentData\backups\" + act.ChangeId + @"\disk\bystander.SLDPRT", 10, new string('d', 64), false)], false, []);
+        var breach = _unrestrictedMode is "breach" or "failed-changed" or "notices-only";
+        var failed = _unrestrictedMode is "script-failed" or "failed-changed";
+        JsonObject Bystander() => new()
+        {
+            ["documentRef"] = reference, ["title"] = "bystander.SLDPRT", ["path"] = bystander,
+            ["earlierState"] = new JsonObject { ["liveCopy"] = live },
+        };
+        var floor = Bystander();
+        floor["ruleId"] = SafetyRules.FloorAskDiscardUnsaved;
+        floor["message"] = "The snippet closed this document with unsaved changes.";
+        var receipt = new JsonObject
+        {
+            ["changeId"] = act.ChangeId,
+            ["planHash"] = _unrestrictedMode == "wrong-receipt" ? new string('0', 64) : act.PlanHash,
+            ["route"] = UnrestrictedSnippetRequest.Route,
+            ["revision"] = act.Plan.Revision,
+            ["stage"] = _unrestrictedMode == "notices-only" ? "after-check-failed" : failed ? "script-failed" : "verified",
+            ["result"] = 42,
+            ["recoveryLevel"] = copies.RecoveryLevel,
+            ["verificationLevel"] = _unrestrictedMode == "notices-only" ? "notices-only" : "reduced",
+            ["copies"] = copies.ToJson(),
+            ["documents"] = new JsonObject
+            {
+                ["saved"] = new JsonArray(), ["closed"] = breach ? new JsonArray(Bystander()) : new JsonArray(),
+                ["opened"] = new JsonArray(), ["dirtied"] = new JsonArray(), ["changed"] = new JsonArray(),
+            },
+            ["vetoedSaves"] = breach
+                ? new JsonArray(new JsonObject { ["title"] = "bystander.SLDPRT", ["call"] = "save", ["ruleId"] = SafetyRules.FloorSaveWritesBystanders })
+                : new JsonArray(),
+            ["floorBreached"] = breach ? new JsonArray(floor) : new JsonArray(),
+        };
+        if (failed)
+            receipt["scriptError"] = new JsonObject { ["message"] = "InvalidOperationException: boom", ["cancelled"] = false };
+        return Value(run, receipt);
     }
 
     private static ResultMessage Value(RunMessage run, object value) =>

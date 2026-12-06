@@ -18,6 +18,17 @@
   </ItemGroup>
 
   <!--
+    Product code never names the interop's _Event interfaces. A type test or cast on one calls FindConnectionPoint,
+    which crashes SolidWorks for an event interface the document does not raise (#51), and each += on one costs one
+    connection-point Advise per handler. SwAgent.Host's SolidWorksEvents multiplexes every subscriber over one sink per
+    source and interface. The analyzer catches += and typeof; SolidWorksEventsTests catches casts and patterns.
+  -->
+  <ItemGroup Condition="'$(UsesSolidWorksInterop)' == 'true' and $([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)').StartsWith($([System.IO.Path]::GetFullPath('$(RepoRoot)src'))))">
+    <PackageReference Include="Microsoft.CodeAnalysis.BannedApiAnalyzers" PrivateAssets="all" />
+    <AdditionalFiles Include="$(RepoRoot)src\BannedSymbols.txt" />
+  </ItemGroup>
+
+  <!--
     Dependency directions (SPEC/01 §3, SPEC/02 §5.2): Core ← Kit ← Host; Core ← Bridge; Core ← Shim;
     Win32 ← Host and Bridge (Win32 references nothing of ours). Kit never
     references Host; the bridge never references Kit or the interop; the shim has no interop and

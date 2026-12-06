@@ -46,6 +46,17 @@ internal sealed record AgentWriteArguments(string Code, string Purpose, string E
             (create is not null || targets.Length != 1 || string.IsNullOrWhiteSpace(expectedState) || expectedState.Any(char.IsControl)))
             throw new ArgumentException("expectedState requires one explicit live target and a nonblank observation token.");
 
+        var parameters = NormalizeParameters(args);
+        AgentWriteRequest.ValidatePreferences(parameters, effect);
+        bool? batch = args.Has("batch") ? args.Bool("batch", false) : null;
+        AgentWriteRequest.ValidateBatch(batch, effect, create);
+        return new(code, purpose, effect, targets, folder, parameters, create, configuration,
+            args.String("recoveryPolicy")!, args.Int("timeoutMinutes", 10), expectedState, batch);
+    }
+
+    /// <summary>The call's params, normalized: sorted, reserved names refused, values limited to primitives and string arrays.</summary>
+    internal static JsonObject NormalizeParameters(ToolArguments args)
+    {
         var parameters = new JsonObject();
         foreach (var field in args.ObjectValue("params").EnumerateObject().OrderBy(field => field.Name, StringComparer.Ordinal))
         {
@@ -66,11 +77,7 @@ internal sealed record AgentWriteArguments(string Code, string Purpose, string E
                 _ => throw new ArgumentException($"Parameter '{field.Name}' must be a string, boolean, finite number, string array, or null."),
             });
         }
-        AgentWriteRequest.ValidatePreferences(parameters, effect);
-        bool? batch = args.Has("batch") ? args.Bool("batch", false) : null;
-        AgentWriteRequest.ValidateBatch(batch, effect, create);
-        return new(code, purpose, effect, targets, folder, parameters, create, configuration,
-            args.String("recoveryPolicy")!, args.Int("timeoutMinutes", 10), expectedState, batch);
+        return parameters;
     }
 
     public static string Target(string target, CallerInfo caller)

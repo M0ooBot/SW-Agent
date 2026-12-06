@@ -1,0 +1,936 @@
+#!/usr/bin/env python3
+r"""SPEC/11 S2 acceptance (unrestricted snippet and Auto approval skip) through a test-instance installed MCP path.
+
+Starts a disposable SolidWorks of the given year, copies disposable fixtures under C:\SwAgentSpikes\s11s2, starts the
+installed test-instance bridge pinned to that process (--sw-pid, --test-allow) and drives it through the installed shim.
+Writes every answer to evidence.jsonl in the run folder. Never touches the production install or another SolidWorks.
+
+  python3 tools/s11-s2-acceptance.py 2026 --fixtures 'C:\SwAgentSpikes\spec11\fixtures\<run>\s0b'
+"""
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+from queue import Empty, Queue
+from subprocess import PIPE, Popen, run
+from threading import Thread
+from time import monotonic, sleep, strftime
+
+POWERSHELL = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command"]
+SOLIDWORKS = {
+    "2026": r"C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS\SLDWORKS.exe",
+    "2024": r"C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS (2)\SLDWORKS.exe",
+}
+CASES = ["auto_unrestricted_basic", "auto_unrestricted_component_veto", "auto_unrestricted_saveas_veto", "auto_unrestricted_floor",
+         "auto_unrestricted_assembly_copy", "auto_approval_skip", "auto_unrestricted_kit", "auto_unrestricted_interrupted",
+         "guarded_unrestricted"]
+# SC_MONITORPOWER -1 turns a display that already timed out back on: SolidWorks does not finish starting while it is off.
+MONITOR_ON = ("Add-Type -Namespace W7 -Name S -MemberDefinition '[DllImport(\"user32.dll\")] public static extern System.IntPtr SendMessageTimeout("
+              "System.IntPtr h, uint m, System.IntPtr w, System.IntPtr l, uint f, uint t, out System.IntPtr r);'; $r = [IntPtr]::Zero; "
+              "[void][W7.S]::SendMessageTimeout([IntPtr]0xffff, 0x0112, [IntPtr]0xF170, [IntPtr](-1), 2, 2000, [ref]$r)")
+KEEP_AWAKE = """Add-Type -Namespace W -Name P -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint f);'
+while ($true) { [void][W.P]::SetThreadExecutionState(0x80000003); Start-Sleep -Seconds 30 }
+"""
+
+class Failed(Exception):
+    pass
+
+
+def ps(script, timeout=300):
+    result = run([*POWERSHELL, script], capture_output=True, text=True, timeout=timeout)
+    if result.returncode != 0:
+        raise Failed(f"PowerShell failed ({result.returncode}): {result.stderr.strip() or result.stdout.strip()}")
+    return result.stdout.strip()
+
+
+def wsl(path):
+    return run(["wslpath", "-u", path], capture_output=True, text=True, check=True).stdout.strip()
+
+
+def require(condition, message, evidence=None):
+    if not condition:
+        raise Failed(message + ("" if evidence is None else ": " + json.dumps(evidence)[:4000]))
+
+
+class Shim:
+    """One MCP session through the installed shim."""
+
+    def __init__(self, shim, instance):
+        self.shim_process = Popen([shim, "--instance", instance, "--caller", "windows"],
+                                  stdin=PIPE, stdout=PIPE, text=True, encoding="utf-8")
+        self.output = Queue()
+        self.sequence = 0
+
+        def read():
+            for line in self.shim_process.stdout:
+                self.output.put(json.loads(line))
+            self.output.put(None)
+
+        Thread(target=read, daemon=True).start()
+        self.rpc("initialize", dict(protocolVersion="2024-11-05", capabilities={}, clientInfo=dict(name="S11S2Acceptance", version="1")))
+        self.shim_process.stdin.write(json.dumps(dict(jsonrpc="2.0", method="notifications/initialized", params={})) + "\n")
+        self.shim_process.stdin.flush()
+
+    def rpc(self, method, params, timeout=180):
+        self.sequence += 1
+        self.shim_process.stdin.write(json.dumps(dict(jsonrpc="2.0", id=self.sequence, method=method, params=params)) + "\n")
+        self.shim_process.stdin.flush()
+        deadline = monotonic() + timeout
+        while True:
+            try:
+                reply = self.output.get(timeout=max(0.1, deadline - monotonic()))
+            except Empty as error:
+                raise Failed(f"{method} timed out") from error
+            if reply is None:
+                raise Failed(f"The shim exited during {method}")
+            if reply.get("id") == self.sequence:
+                if "error" in reply:
+                    raise Failed(f"{method}: {reply['error']}")
+                return reply["result"]
+
+    def call(self, name, timeout=300, **arguments):
+        deadline = monotonic() + timeout
+        result = self.rpc("tools/call", dict(name=name, arguments=arguments), timeout=timeout)
+        payload = json.loads(result["content"][0]["text"])
+        while payload.get("pending"):
+            if monotonic() > deadline:
+                raise Failed(f"{name} did not finish")
+            result = self.rpc("tools/call", dict(name="sw_change", arguments=dict(id=payload["id"], waitSeconds=10)))
+            payload = json.loads(result["content"][0]["text"])
+        return payload
+
+    def close(self):
+        self.shim_process.stdin.close()
+        self.shim_process.wait(timeout=15)
+
+
+class Run:
+    def __init__(self, args):
+        self.args = args
+        self.local = ps("[Environment]::GetFolderPath('LocalApplicationData')")
+        self.instance = args.instance
+        self.app = wsl(self.local + rf"\SwAgent-{self.instance}\app")
+        self.data = self.local + rf"\SwAgentData-{self.instance}"
+        self.shim = wsl(self.data + r"\bin\SwAgent.Shim.exe")
+        self.folder = rf"C:\SwAgentSpikes\s11s2\{strftime('%Y%m%d-%H%M%S')}-{args.year}"
+        ps(f"New-Item -ItemType Directory -Force '{self.folder}' | Out-Null")
+        self.evidence = open(wsl(self.folder) + "/evidence.jsonl", "a", encoding="utf-8")
+        self.bridge = None
+        self.client = None
+        self.sw = None
+        self.stopping = True
+        self.answered = []
+        self.awake = None
+        self.results = {}
+
+    def record(self, event, **fields):
+        line = json.dumps(dict(ev=event, at=strftime("%H:%M:%S"), **fields), ensure_ascii=False)
+        self.evidence.write(line + "\n")
+        self.evidence.flush()
+        print(line[:600], flush=True)
+
+    # The laptop sleeps when the display times out; hold the display and system on for the run.
+    def keep_awake(self):
+        Path(wsl(self.folder) + "/keep-awake.ps1").write_text(KEEP_AWAKE, encoding="utf-8")
+        self.awake = int(ps("(Start-Process powershell.exe -WindowStyle Hidden -PassThru -ArgumentList "
+                            f"'-NoProfile','-ExecutionPolicy','Bypass','-File','{self.folder}\\keep-awake.ps1').Id"))
+        ps(MONITOR_ON)
+        self.record("keepAwake.started", pid=self.awake)
+
+    def start_solidworks(self):
+        exe = SOLIDWORKS[self.args.year]
+        # Created through WMI with the install folder as working directory, as the S1c tooling does: a process started from a
+        # WSL-launched PowerShell stays in the interop job and its SolidWorks never finishes starting.
+        folder = exe.rsplit("\\", 1)[0]
+        created = json.loads(ps(f"$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{{ CommandLine = '\"{exe}\"'; "
+                                f"CurrentDirectory = '{folder}' }}; $p = Get-Process -Id $r.ProcessId; "
+                                "ConvertTo-Json -Compress @{ pid = $r.ProcessId; ticks = $p.StartTime.ToUniversalTime().Ticks }"))
+        pid, ticks = created["pid"], created["ticks"]
+        self.sw = (pid, ticks)
+        self.record("solidworks.started", year=self.args.year, pid=pid, ticks=ticks, exe=exe)
+        self.watch_boxes()
+
+    def set_mode(self, mode):
+        answer = json.loads(ps(SET_MODE.replace("INSTANCE", self.instance).replace("MODE", mode)))
+        self.record("safetyMode.set", mode=mode, answer=answer)
+        require(answer.get("ok"), "The safety-mode test command failed", answer)
+        status = self.call("sw_status")
+        require(status["safetyMode"]["mode"] == mode, "The bridge did not take the mode", status["safetyMode"])
+        return status
+
+    def start_bridge(self, mode):
+        pid, ticks = self.sw
+        self.bridge = Popen([self.app + "/SwAgent.Bridge.exe", "--instance", self.instance, "--test-headless", "--test-commands",
+                             "--sw-pid", str(pid), "--test-allow", f"{pid}@{ticks}"], stdin=PIPE, cwd=self.app)
+        sleep(1.5)
+        self.open_shim()
+        deadline = monotonic() + 600
+        while monotonic() < deadline:
+            status = self.call("sw_status")
+            solidworks = status.get("solidWorks") or {}
+            if status.get("state") == "ready" and solidworks.get("pid") == pid:
+                self.record("bridge.attached", revision=solidworks.get("revision"), safetyMode=status.get("safetyMode"))
+                return self.set_mode(mode)
+            sleep(2)
+        raise Failed("The bridge did not attach to the disposable SolidWorks.")
+
+    def watch_boxes(self):
+        self.answered = []
+
+        def loop():
+            while self.sw and not self.stopping:
+                try:
+                    self.acknowledge_startup_boxes()
+                except Failed:
+                    pass
+                sleep(2)
+
+        self.stopping = False
+        Thread(target=loop, daemon=True).start()
+
+    def acknowledge_startup_boxes(self):
+        text = ps(ACKNOWLEDGE.replace("PID", str(self.sw[0])))
+        if text:
+            boxes = json.loads(text)
+            # Unknown boxes are only reported (some #32770 windows are SolidWorks' own panels, not prompts); a prompt that holds
+            # the start shows up as a failed attach.
+            if boxes != getattr(self, "last_boxes", None):
+                self.record("solidworks.startupBoxes", boxes=boxes)
+                self.answered += [box for box in boxes if box["acknowledged"]]
+            self.last_boxes = boxes
+
+    def stop_bridge(self):
+        if self.client:
+            self.client.close()
+            self.client = None
+        if self.bridge:
+            ps("$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value; "
+               f"$quit = [Threading.EventWaitHandle]::OpenExisting('Local\\SwAgent.Bridge.Quit.' + $sid + '-{self.instance}'); "
+               "try { [void]$quit.Set() } finally { $quit.Dispose() }")
+            self.bridge.wait(timeout=60)
+            self.bridge = None
+
+    def open_shim(self):
+        self.client = Shim(self.shim, self.instance)
+
+    def call(self, name, timeout=300, **arguments):
+        return self.client.call(name, timeout=timeout, **arguments)
+
+    def snippet(self, label, code, targets=(), params=None, output=None, timeout=600):
+        arguments = dict(code=code, purpose=f"SPEC/11 S2 acceptance: {label}.", effects="unrestricted", targets=list(targets), params=params or {})
+        if output:
+            arguments["outputFolder"] = output
+        result = self.call("sw_run_snippet", timeout=timeout, **arguments)
+        self.record("snippet", label=label, result=result)
+        return result
+
+    def alive(self):
+        return ps(f"[bool](Get-Process -Id {self.sw[0]} -ErrorAction SilentlyContinue)") == "True"
+
+    def application_errors(self):
+        pid, ticks = self.sw
+        script = (f"$since = [DateTime]::new({ticks}, 'Utc').ToLocalTime(); "
+                  "Get-WinEvent -FilterHashtable @{LogName='Application'; ProviderName='Application Error','Application Hang'; StartTime=$since} -ErrorAction SilentlyContinue | "
+                  f"Where-Object {{ $_.Message -match 'SLDWORKS' -and $_.Message -match '0x{pid:x}' }} | ForEach-Object {{ $_.TimeCreated.ToString('o') + ' ' + $_.Id }}; exit 0")
+        return [line for line in ps(script).splitlines() if line.strip()]
+
+    # Visible dialogs (#32770) of the disposable SolidWorks: a rollback-state message would show here.
+    def dialogs(self):
+        script = DIALOGS.replace("PID", str(self.sw[0]))
+        text = ps(script)
+        return [] if not text else (json.loads(text) if text.startswith("[") else [json.loads(text)])
+
+    def bridge_log_dialogs(self):
+        logs = Path(wsl(self.data)) / "logs"
+        hits = []
+        for log in (logs.rglob("*.log*") if logs.is_dir() else []):
+            try:
+                hits += [line for line in log.read_text(encoding="utf-8", errors="replace").splitlines() if "watchdog.dialogText" in line]
+            except OSError:
+                pass
+        return hits
+
+    def kill_worker(self):
+        return ps("Get-CimInstance Win32_Process -Filter \"Name='SwAgent.Host.exe'\" | "
+                  f"Where-Object {{ $_.CommandLine -match '{self.instance}' }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force; $_.ProcessId }}")
+
+    def sha(self, windows_path):
+        return hashlib.sha256(Path(wsl(windows_path)).read_bytes()).hexdigest()
+
+    def close(self):
+        self.stopping = True
+        try:
+            self.stop_bridge()
+        except Exception as error:  # noqa: BLE001 - cleanup reports and goes on
+            self.record("cleanup.bridgeStopFailed", error=str(error))
+        if self.sw and not self.args.keep_solidworks:
+            ps(f"Stop-Process -Id {self.sw[0]} -Force -ErrorAction SilentlyContinue")
+            self.record("solidworks.stopped", pid=self.sw[0])
+        if self.awake:
+            ps(f"Stop-Process -Id {self.awake} -Force -ErrorAction SilentlyContinue")
+            self.record("keepAwake.stopped")
+        self.evidence.close()
+
+
+DIALOGS = r"""
+Add-Type -Namespace W -Name D -MemberDefinition @'
+public delegate bool Cb(System.IntPtr h, System.IntPtr l);
+[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool EnumWindows(Cb cb, System.IntPtr l);
+[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr h, out uint p);
+[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool IsWindowVisible(System.IntPtr h);
+[System.Runtime.InteropServices.DllImport("user32.dll", CharSet=System.Runtime.InteropServices.CharSet.Unicode)] public static extern int GetClassName(System.IntPtr h, System.Text.StringBuilder s, int n);
+[System.Runtime.InteropServices.DllImport("user32.dll", CharSet=System.Runtime.InteropServices.CharSet.Unicode)] public static extern int GetWindowText(System.IntPtr h, System.Text.StringBuilder s, int n);
+'@
+$found = New-Object System.Collections.ArrayList
+$cb = [W.D+Cb]{ param($h, $l)
+  $p = 0; [void][W.D]::GetWindowThreadProcessId($h, [ref]$p)
+  if ($p -eq PID -and [W.D]::IsWindowVisible($h)) {
+    $c = New-Object System.Text.StringBuilder 256; [void][W.D]::GetClassName($h, $c, 256)
+    if ($c.ToString() -eq '#32770') { $t = New-Object System.Text.StringBuilder 512; [void][W.D]::GetWindowText($h, $t, 512); [void]$found.Add($t.ToString()) }
+  }
+  return $true }
+[void][W.D]::EnumWindows($cb, [IntPtr]::Zero)
+if ($found.Count -gt 0) { ConvertTo-Json -InputObject @($found) -Compress }
+"""
+
+# Single-OK start-up boxes of a SolidWorks this runner started (SPEC/11 §14 lets SW-Agent's own tooling acknowledge
+# these on its own processes): the journal box a second session shows, and the toolbar message. Anything else is reported.
+# A thread runs this every two seconds for the whole run; what it answered is in the evidence (solidworks.startupBoxes).
+ACKNOWLEDGE = r"""
+Add-Type -Namespace WA -Name D -MemberDefinition @'
+public delegate bool Cb(System.IntPtr h, System.IntPtr l);
+[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool EnumWindows(Cb cb, System.IntPtr l);
+[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool EnumChildWindows(System.IntPtr p, Cb cb, System.IntPtr l);
+[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr h, out uint p);
+[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool IsWindowVisible(System.IntPtr h);
+[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern System.IntPtr SendMessage(System.IntPtr h, uint m, System.IntPtr w, System.IntPtr l);
+[System.Runtime.InteropServices.DllImport("user32.dll", CharSet=System.Runtime.InteropServices.CharSet.Unicode)] public static extern int GetClassName(System.IntPtr h, System.Text.StringBuilder s, int n);
+[System.Runtime.InteropServices.DllImport("user32.dll", CharSet=System.Runtime.InteropServices.CharSet.Unicode)] public static extern int GetWindowText(System.IntPtr h, System.Text.StringBuilder s, int n);
+'@
+function Text($h) { $t = New-Object System.Text.StringBuilder 2048; [void][WA.D]::GetWindowText($h, $t, 2048); $t.ToString() }
+function Class($h) { $c = New-Object System.Text.StringBuilder 256; [void][WA.D]::GetClassName($h, $c, 256); $c.ToString() }
+$boxes = New-Object System.Collections.ArrayList
+$cb = [WA.D+Cb]{ param($h, $l)
+  $p = 0; [void][WA.D]::GetWindowThreadProcessId($h, [ref]$p)
+  if ($p -eq PID -and [WA.D]::IsWindowVisible($h) -and (Class $h) -eq '#32770') { [void]$boxes.Add($h) }
+  return $true }
+[void][WA.D]::EnumWindows($cb, [IntPtr]::Zero)
+$out = New-Object System.Collections.ArrayList
+foreach ($box in $boxes) {
+  $buttons = New-Object System.Collections.ArrayList; $texts = New-Object System.Collections.ArrayList
+  $kids = [WA.D+Cb]{ param($h, $l)
+    if ([WA.D]::IsWindowVisible($h)) { if ((Class $h) -eq 'Button') { [void]$buttons.Add($h) } elseif ((Text $h).Length -gt 0) { [void]$texts.Add((Text $h)) } }
+    return $true }
+  [void][WA.D]::EnumChildWindows($box, $kids, [IntPtr]::Zero)
+  $message = ($texts -join ' ')
+  $known = $message -match 'A journal file could not be created|Toolbar information is inconsistent'
+  $acknowledged = $false
+  if ($known -and $buttons.Count -eq 1 -and (Text $buttons[0]) -eq 'OK') { [void][WA.D]::SendMessage($buttons[0], 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero); $acknowledged = $true }
+  # 2026's CAM add-in asks before a dirty document closes; the user's answer here is No (the live copy keeps the state).
+  $no = @($buttons | Where-Object { (Text $_) -eq '&No' })
+  if ((Text $box) -eq 'SOLIDWORKS CAM Warning' -and $message -match '^Save changes to ' -and $no.Count -eq 1) { [void][WA.D]::SendMessage($no[0], 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero); $acknowledged = $true }
+  [void]$out.Add(@{ caption = (Text $box); text = $message; buttons = @($buttons | ForEach-Object { Text $_ }); acknowledged = $acknowledged })
+}
+if ($out.Count -gt 0) { ConvertTo-Json -InputObject @($out) -Compress -Depth 4 }
+"""
+
+# The Debug test command safety-mode (SPEC/11 §5.1 item 8) over the instance's agent pipe, as the tray would set the mode.
+SET_MODE = r"""
+$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$pipe = [IO.Pipes.NamedPipeClientStream]::new('.', "SwAgent-$sid-INSTANCE", 'InOut', 'Asynchronous')
+$pipe.Connect(5000)
+$utf8 = New-Object System.Text.UTF8Encoding $false
+$reader = [IO.StreamReader]::new($pipe)
+function Send($line) { $bytes = $utf8.GetBytes($line + [char]10); $pipe.Write($bytes, 0, $bytes.Length); $pipe.Flush() }
+Send ((@{ role = 'test'; protocol = 2; client = 'S11S2Acceptance'; sessionId = [Guid]::NewGuid().ToString() }) | ConvertTo-Json -Compress)
+[void]$reader.ReadLine()
+Send 'safety-mode MODE'
+$reader.ReadLine()
+$pipe.Dispose()
+"""
+
+OPEN = r'''
+int errors = 0, warnings = 0;
+var path = ctx.Params.GetString("path");
+var type = path.EndsWith(".SLDASM", StringComparison.OrdinalIgnoreCase) ? 2 : 1;
+var doc = ctx.Sw.OpenDoc6(path, type, 1, "", ref errors, ref warnings) ?? throw new InvalidOperationException($"OpenDoc6 failed ({errors}).");
+ctx.SetResult(new { title = doc.GetTitle(), errors, warnings });
+'''
+
+ADD_COMPONENT = r'''
+int errors = 0, warnings = 0;
+var part = ctx.Params.GetString("part");
+var opened = ctx.Sw.OpenDoc6(part, 1, 1, "", ref errors, ref warnings) ?? throw new InvalidOperationException("The second part did not open.");
+var assembly = (AssemblyDoc)ctx.Document!;
+ctx.Sw.ActivateDoc3(((ModelDoc2)assembly).GetTitle(), true, 0, ref errors);
+var component = assembly.AddComponent5(part, 0, "", false, "", 0.1, 0, 0) ?? throw new InvalidOperationException("AddComponent5 added nothing.");
+// The part stays open: closing it would let 2026's CAM add-in ask whether to save it (a modal SW-Agent reports, never answers).
+var doc = (ModelDoc2)assembly;
+doc.EditRebuild3();
+var saved = doc.Save3(1, ref errors, ref warnings);
+ctx.SetResult(new { component = component.Name2, saved, errors, components = ((object[])assembly.GetComponents(true)).Length });
+'''
+
+# The #12 case: an existing driving sketch dimension of a part the open assembly loads hidden.
+SKETCH_DIMENSION = r'''
+var doc = ctx.Document ?? throw new InvalidOperationException("The hidden part is not open.");
+Dimension? found = null;
+string? name = null, owner = null;
+// Absorbed sketches are sub-features of the feature that consumes them.
+var features = new List<Feature>();
+for (var feature = (Feature)doc.FirstFeature(); feature != null; feature = (Feature)feature.GetNextFeature())
+{
+    features.Add(feature);
+    for (var sub = (Feature?)feature.GetFirstSubFeature(); sub != null; sub = (Feature?)sub.GetNextSubFeature()) features.Add(sub);
+}
+// A sketch dimension first (the #12 report), else the first driving dimension of any feature; the result says which.
+foreach (var sketchOnly in new[] { true, false })
+{
+    foreach (var feature in features)
+    {
+        if (sketchOnly && feature.GetTypeName2() != "ProfileFeature") continue;
+        var display = (DisplayDimension?)feature.GetFirstDisplayDimension();
+        if (display == null) continue;
+        found = display.GetDimension2(0);
+        name = found.FullName;
+        owner = feature.Name + ":" + feature.GetTypeName2();
+        break;
+    }
+    if (found != null) break;
+}
+if (found == null) throw new InvalidOperationException("No dimension in " + string.Join(", ", features.Where(f => !f.GetTypeName2().EndsWith("Folder")).Select(f => f.Name + ":" + f.GetTypeName2())));
+var before = found.SystemValue;
+found.SystemValue = before + 0.002;
+var rebuilt = doc.EditRebuild3();
+ctx.SetResult(new { name, owner, before, after = found.SystemValue, rebuilt, visible = doc.Visible });
+'''
+
+FIRST_DIMENSION = r'''
+var doc = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("path"));
+for (var feature = (Feature)doc.FirstFeature(); feature != null; feature = (Feature)feature.GetNextFeature())
+{
+    var display = (DisplayDimension?)feature.GetFirstDisplayDimension();
+    if (display != null) { ctx.SetResult(display.GetDimension2(0).FullName); return; }
+}
+throw new InvalidOperationException("No dimension.");
+'''
+
+DIRTY = r'''
+var doc = ctx.Document!;
+var dimension = (Dimension)doc.Parameter(ctx.Params.GetString("dimension"));
+var before = dimension.SystemValue;
+dimension.SystemValue = before + 0.004;
+doc.EditRebuild3();
+ctx.SetResult(new { before, after = dimension.SystemValue, dirty = doc.GetSaveFlag() });
+'''
+
+SAVE_THEN_CLOSE = r'''
+int errors = 0, warnings = 0;
+var doc = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("path")) ?? throw new InvalidOperationException("The bystander is not open.");
+var title = doc.GetTitle();
+var saved = doc.Save3(1, ref errors, ref warnings);
+var stillDirty = doc.GetSaveFlag();
+ctx.Sw.CloseDoc(title);
+ctx.SetResult(new { saved, errors, warnings, stillDirty });
+'''
+
+READ_COPY = r'''
+int errors = 0, warnings = 0;
+var doc = ctx.Sw.OpenDoc6(ctx.Params.GetString("copy"), 1, 3, "", ref errors, ref warnings) ?? throw new InvalidOperationException($"The copy did not open ({errors}).");
+var value = ((Dimension)doc.Parameter(ctx.Params.GetString("dimension"))).SystemValue;
+var title = doc.GetTitle();
+ctx.Sw.CloseDoc(title);
+ctx.SetResult(new { value, title });
+'''
+
+SPIN = r'''
+var until = DateTime.UtcNow.AddSeconds(ctx.Params.GetInt("seconds"));
+var turns = 0;
+while (DateTime.UtcNow < until) { turns++; _ = ctx.Sw.RevisionNumber(); }
+ctx.SetResult(turns);
+'''
+
+
+# The legacy routes' fixed bodies (SwAgent.Core.Ipc.LivePartDimensionEdit and UntitledPartFirstSave).
+LIVE_EDIT_CODE = ('Kit.Docs.EditOpenPart(ctx.Params.GetFiles("targets")[0], part => { using (Kit.Batch(part)) { Kit.Features.SetDrivingDimension(part, '
+                  'ctx.Params.GetString("dimension"), ctx.Params.GetNumber("metres")); } });')
+LIVE_SAVE_CODE = 'Kit.Docs.SaveOpenPart(ctx.Params.GetFiles("targets")[0]);'
+FIRST_SAVE_CODE = 'Kit.Docs.FirstSaveOpenPart(ctx.Params.GetString("untitledTitle"), ctx.Params.GetFile("destination"));'
+
+BUILD_FIXTURES = r'''
+int errors = 0, warnings = 0;
+var folder = ctx.Params.GetString("folder");
+var partTemplate = ctx.Sw.GetUserPreferenceStringValue(8);
+var assemblyTemplate = ctx.Sw.GetUserPreferenceStringValue(9);
+var made = new List<string>();
+foreach (var (name, depth) in new[] { ("veto-a", 0.012), ("veto-b", 0.020), ("veto-c", 0.041) })
+{
+    var part = (ModelDoc2)ctx.Sw.NewDocument(partTemplate, 0, 0, 0) ?? throw new InvalidOperationException("No part template.");
+    part.Extension.SelectByID2("Front Plane", "PLANE", 0, 0, 0, false, 0, null, 0);
+    part.SketchManager.InsertSketch(true);
+    part.SketchManager.CreateCornerRectangle(0, 0, 0, 0.04, 0.02, 0);
+    part.SketchManager.InsertSketch(true);
+    _ = part.FeatureManager.FeatureExtrusion3(true, false, false, 0, 0, depth, 0, false, false, false, false, 0, 0, false, false, false, false,
+        true, true, true, 0, 0, false) ?? throw new InvalidOperationException("The extrusion failed.");
+    var path = System.IO.Path.Combine(folder, name + ".SLDPRT");
+    if (!part.Extension.SaveAs3(path, 0, 1, null, null, ref errors, ref warnings)) throw new InvalidOperationException($"{name} was not saved ({errors}).");
+    made.Add(path);
+    if (name != "veto-c") ctx.Sw.CloseDoc(part.GetTitle());
+}
+var assembly = (ModelDoc2)ctx.Sw.NewDocument(assemblyTemplate, 0, 0, 0) ?? throw new InvalidOperationException("No assembly template.");
+_ = ((AssemblyDoc)assembly).AddComponent5(made[2], 0, "", false, "", 0, 0, 0) ?? throw new InvalidOperationException("AddComponent5 added nothing.");
+var assemblyPath = System.IO.Path.Combine(folder, "veto-asm.SLDASM");
+if (!assembly.Extension.SaveAs3(assemblyPath, 0, 1, null, null, ref errors, ref warnings)) throw new InvalidOperationException($"The assembly was not saved ({errors}).");
+ctx.Sw.CloseAllDocuments(true);
+ctx.SetResult(made.Append(assemblyPath).ToArray());
+'''
+
+ASSEMBLY_SAVE = r'''
+int errors = 0, warnings = 0;
+var assembly = ctx.Document!;
+// Silent | SaveReferenced: the assembly saves its dirty components too, which is where the component veto applies.
+var saved = assembly.Save3(5, ref errors, ref warnings);
+var component = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("component"));
+ctx.SetResult(new { saved, errors, componentDirty = component?.GetSaveFlag(), assemblyDirty = assembly.GetSaveFlag() });
+'''
+
+SAVE_AS = r'''
+int errors = 0, warnings = 0;
+var bystander = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("bystander"));
+var renamed = ctx.Params.GetString("renamed");
+var asNew = bystander.Extension.SaveAs3(renamed, 0, 1, null, null, ref errors, ref warnings);
+var renameErrors = errors;
+errors = 0;
+var clean = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("clean"));
+var over = clean.Extension.SaveAs3(ctx.Params.GetString("existing"), 0, 3, null, null, ref errors, ref warnings);
+ctx.SetResult(new { asNew, renameErrors, renamedExists = System.IO.File.Exists(renamed), path = bystander.GetPathName(),
+    stillDirty = bystander.GetSaveFlag(), over, overErrors = errors });
+'''
+
+RUN_SAVE = r'''
+int errors = 0;
+var bystander = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("path"));
+ctx.Sw.ActivateDoc3(bystander.GetTitle(), true, 0, ref errors);
+var ran = ctx.Sw.RunCommand(2, "");
+ctx.SetResult(new { ran, stillDirty = bystander.GetSaveFlag() });
+'''
+
+DIRTY_ASSEMBLY = r'''
+var assembly = ctx.Document!;
+assembly.SetSaveFlag();
+ctx.SetResult(assembly.GetSaveFlag());
+'''
+
+CLOSE_BY_PATH = r'''
+var doc = (ModelDoc2)ctx.Sw.GetOpenDocumentByName(ctx.Params.GetString("path"));
+var title = doc.GetTitle();
+ctx.Sw.CloseDoc(title);
+ctx.SetResult(title);
+'''
+
+READ_ASSEMBLY_COPY = r'''
+int errors = 0, warnings = 0;
+var copy = ctx.Sw.OpenDoc6(ctx.Params.GetString("copy"), 2, 1, "", ref errors, ref warnings) ?? throw new InvalidOperationException($"The copy did not open ({errors}).");
+var rows = new List<object>();
+foreach (Component2 component in (object[])((AssemblyDoc)copy).GetComponents(true))
+{
+    var model = (ModelDoc2)component.GetModelDoc2();
+    var dimension = (Dimension?)model?.Parameter("D1@Boss-Extrude1");
+    rows.Add(new { path = component.GetPathName(), value = dimension?.SystemValue });
+}
+var title = copy.GetTitle();
+ctx.Sw.CloseDoc(title);
+ctx.SetResult(new { title, rows });
+'''
+
+KIT_GRANTS = r'''
+var part = ctx.Document!;
+var dimension = (Dimension)part.Parameter("D1@Boss-Extrude1");
+dimension.SystemValue = dimension.SystemValue + 0.001;
+part.EditRebuild3();
+var target = ctx.Params.GetFiles("targets")[0];
+Kit.Docs.SaveOpenPart(target);
+var export = System.IO.Path.Combine(ctx.Params.GetFolder("output"), "kit-export.STEP");
+Kit.Docs.Export(target, export);
+string? refused = null;
+try { Kit.Docs.SaveOpenPart(SwPath.FromString(ctx.Params.GetString("undeclared"))); }
+catch (System.IO.IOException error) { refused = error.Message; }
+ctx.SetResult(new { dirty = part.GetSaveFlag(), exported = System.IO.File.Exists(export), refused, value = dimension.SystemValue });
+'''
+
+
+def agent(r, label, code, **arguments):
+    result = r.call("sw_run_snippet", code=code, purpose=f"SPEC/11 S2 acceptance: {label}.", writeContract="agent-v1",
+                    recoveryPolicy="agent-managed", **arguments)
+    r.record("agent", label=label, result=result)
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("year", choices=sorted(SOLIDWORKS))
+    parser.add_argument("--fixtures", required=True, help="Windows folder with veto-a/b/c.SLDPRT and veto-asm.SLDASM saved by 2024")
+    parser.add_argument("--build-fixtures", action="store_true", help="Build the fixtures into --fixtures (in a session of their own) and stop")
+    parser.add_argument("--instance", default="s11s2")
+    parser.add_argument("--cases", nargs="*", default=CASES)
+    parser.add_argument("--keep-solidworks", action="store_true")
+    args = parser.parse_args()
+    r = Run(args)
+    if args.build_fixtures:
+        build_fixtures(r)
+        return
+    try:
+        r.keep_awake()
+        ps(f"Copy-Item -Path '{args.fixtures}\\veto-*.SLD*' -Destination '{r.folder}'")
+        files = {name: rf"{r.folder}\{name}" for name in ("veto-a.SLDPRT", "veto-b.SLDPRT", "veto-c.SLDPRT", "veto-asm.SLDASM")}
+        # The closed edit refuses a folder with an open assembly, and the first save inventories its whole output folder (which
+        # must not hold this runner's open evidence file): each gets a folder of its own.
+        ps(f"New-Item -ItemType Directory -Force '{r.folder}\\closed','{r.folder}\\first-save' | Out-Null; "
+           f"Copy-Item -Path '{files['veto-a.SLDPRT']}' -Destination '{r.folder}\\closed\\closed-edit.SLDPRT'; "
+           f"Copy-Item -Path '{files['veto-a.SLDPRT']}' -Destination '{r.folder}\\live-save.SLDPRT'; "
+           f"Copy-Item -Path '{files['veto-b.SLDPRT']}' -Destination '{r.folder}\\overwrite-me.SLDPRT'; "
+           f"New-Item -ItemType Directory -Force '{r.folder}\\kit-out' | Out-Null")
+        r.record("fixtures", folder=r.folder, files=files)
+        r.start_solidworks()
+        status = r.start_bridge("auto")
+        r.results["revision"] = status["solidWorks"]["revision"]
+        r.record("status", safetyMode=status["safetyMode"], approvalPolicy={
+            key: (status.get("writeCapabilities") or {}).get(key, {}).get("approvalPolicy") for key in ("closedNativeEdit", "liveEdit", "export")})
+        require(status["safetyMode"]["unrestrictedSnippets"] == "available", "Auto must offer unrestricted snippets")
+
+        # Fresh session: open the assembly, then the first job that subscribes its events (#51) makes it two parts.
+        opened = r.snippet("open the assembly", OPEN, params=dict(path=files["veto-asm.SLDASM"]))
+        require(opened.get("ok"), "The assembly did not open", opened)
+        two = r.snippet("add a second part to the assembly", ADD_COMPONENT, targets=[files["veto-asm.SLDASM"]],
+                        params=dict(part=files["veto-a.SLDPRT"]))
+        require(two.get("ok") and two["result"]["components"] == 2 and two["result"]["saved"], "The two-part assembly was not made", two)
+        errors = r.application_errors()
+        r.results["issue51"] = dict(alive=r.alive(), applicationErrors=errors)
+        r.record("issue51.freshSession", **r.results["issue51"])
+        require(r.alive() and not errors, "SolidWorks faulted on the first assembly subscription (#51)", errors)
+
+        for case in args.cases:
+            CASE_RUNNERS[case](r, files)
+
+        r.results["applicationErrors"] = r.application_errors()
+        r.record("summary", results=r.results, passed=True)
+    except Failed as error:
+        r.record("summary", results=r.results, passed=False, error=str(error))
+        raise SystemExit(f"FAILED: {error}") from error
+    finally:
+        r.close()
+
+
+def build_fixtures(r):
+    """Three parts (an extrusion each, its depth the D1@Boss-Extrude1 the cases change) and an assembly of veto-c, built and saved
+    through an unrestricted snippet in a disposable session of their own, so the acceptance runs start fresh."""
+    try:
+        r.keep_awake()
+        ps(f"New-Item -ItemType Directory -Force '{r.args.fixtures}' | Out-Null")
+        r.start_solidworks()
+        r.start_bridge("auto")
+        built = r.snippet("build the fixtures", BUILD_FIXTURES, params=dict(folder=r.args.fixtures), output=r.args.fixtures)
+        require(built.get("ok"), "The fixtures were not built", built)
+        r.record("fixtures.built", files=built["result"], changeId=built.get("changeId"))
+    finally:
+        r.close()
+
+
+def run_basic(r, files):
+    mark, answered = r.bridge_log_dialogs(), len(r.answered)
+    result = r.snippet("#12: sketch dimension of a part the assembly loads hidden", SKETCH_DIMENSION, targets=[files["veto-c.SLDPRT"]])
+    dirtied = [row["title"] for row in result.get("documents", {}).get("dirtied", [])]
+    dialogs, logged = r.dialogs() + r.answered[answered:], [line for line in r.bridge_log_dialogs() if line not in mark]
+    health = r.call("sw_query", code="Kit.Read.Health().Select(d => new { d.Title, d.Visible, d.Problems })")
+    follow = r.snippet("the assembly stays usable",
+                       "var a = (AssemblyDoc)ctx.Document!; ((ModelDoc2)a).EditRebuild3(); ctx.SetResult(((object[])a.GetComponents(true)).Length);",
+                       targets=[files["veto-asm.SLDASM"]])
+    r.results["auto_unrestricted_basic"] = case = dict(
+        ok=result.get("ok"), result=result.get("result"), dirtied=dirtied, healthChanges=result.get("healthChanges"), dialogs=dialogs,
+        watchdogDialogText=logged, health=health.get("value"), followUp=follow.get("result"), alive=r.alive(),
+        applicationErrors=r.application_errors(), changeId=result.get("changeId"), policy=result.get("policy"))
+    r.record("case", name="auto_unrestricted_basic", **case)
+    files["basicValue"] = (case["result"] or {}).get("after")
+    require(case["ok"] and (case["result"] or {}).get("visible") is False and any("veto-c" in title for title in dirtied),
+            "The hidden part was not edited and reported", case)
+    require(not case["healthChanges"] and not dialogs and not logged and case["followUp"] == 2 and case["alive"],
+            "The edit left a health change, a dialog or an unusable SolidWorks", case)
+    require(not any("rolled back" in " ".join(row.get("Problems") or []) for row in health.get("value") or []), "A rollback state appeared", health)
+
+
+def run_floor(r, files):
+    path = files["veto-b.SLDPRT"]
+    opened = r.snippet("open the bystander", OPEN, params=dict(path=path))  # already open after the save-as case: OpenDoc6 returns it
+    require(opened.get("ok"), "The bystander did not open", opened)
+    dimension = r.snippet("find the bystander's dimension", FIRST_DIMENSION, params=dict(path=path))["result"]
+    dirty = r.snippet("dirty the bystander", DIRTY, targets=[path], params=dict(dimension=dimension))
+    require(dirty.get("ok") and dirty["result"]["dirty"], "The bystander is not dirty", dirty)
+    disk_before = r.sha(path)
+    result = r.snippet("save then close the dirty bystander", SAVE_THEN_CLOSE, params=dict(path=path))
+    breaches = result.get("floorBreached", [])
+    vetoed = result.get("vetoedSaves", [])
+    first, second = r.call("sw_status"), r.call("sw_status")
+    live = next((row.get("earlierState", {}).get("liveCopy") for row in breaches), None)
+    copy = r.snippet("open the bystander's live copy", READ_COPY, params=dict(copy=live, dimension=dimension)) if live else {}
+    r.results["auto_unrestricted_floor"] = case = dict(
+        ok=result.get("ok"), job=result.get("result"), vetoed=vetoed, floorBreached=breaches,
+        closed=[row["title"] for row in result.get("documents", {}).get("closed", [])], diskUnchanged=disk_before == r.sha(path),
+        statusOnce=[bool(first.get("floorBreaches")), bool(second.get("floorBreaches"))], liveCopy=live,
+        copyValue=(copy.get("result") or {}).get("value"), dirtyValue=dirty["result"]["after"], changeId=result.get("changeId"))
+    r.record("case", name="auto_unrestricted_floor", **case)
+    require(case["ok"] and vetoed and (case["job"] or {}).get("stillDirty") and case["diskUnchanged"], "The bystander's save was not vetoed", case)
+    require(any(row.get("ruleId") == "floor-ask.discard-unsaved" for row in breaches) and live, "The close was not reported as floorBreached with a live copy", case)
+    require(case["statusOnce"] == [True, False], "sw_status did not show the breach exactly once", case)
+    require(case["copyValue"] is not None and abs(case["copyValue"] - case["dirtyValue"]) < 1e-9, "The live copy does not hold the unsaved geometry", case)
+
+
+def run_approval_skip(r, files):
+    # The checked routes refuse while an assembly whose components they cannot inspect is open: close the session's documents
+    # first, as declared targets (a target's close is no floor breach).
+    closed_all = r.snippet("close the assembly session", "ctx.Sw.CloseAllDocuments(true); ctx.SetResult(ctx.Sw.GetDocumentCount());",
+                           targets=[files["veto-asm.SLDASM"], files["veto-a.SLDPRT"], files["veto-c.SLDPRT"]])
+    require(closed_all.get("ok") and closed_all["result"] == 0 and not closed_all.get("floorBreached"), "The session did not close cleanly", closed_all)
+    live_path = rf"{r.folder}\live-save.SLDPRT"
+    r.snippet("open the live-save part", OPEN, params=dict(path=live_path))
+    full = r.snippet("find the part's dimension", FIRST_DIMENSION, params=dict(path=live_path))["result"]
+    dimension = full.rsplit("@", 1)[0]
+    files["dimension"] = dimension
+
+    def live_save(label):
+        dirty = r.snippet(f"dirty the live-save part ({label})", DIRTY, targets=[live_path], params=dict(dimension=dimension))
+        require(dirty.get("ok") and dirty["result"]["dirty"], "The live-save part is not dirty", dirty)
+        return agent(r, f"live save in Auto ({label})", 'Kit.Docs.SaveOpenPart(ctx.Params.GetFiles("targets")[0]);', effects="modifies-models",
+                     targets=[live_path])
+
+    # The agent-v1 live save (a checked copy for manual recovery, no undo route).
+    live = live_save("agent-v1")
+    # The legacy live edit and live save have backup undo routes. The edit leaves the part dirty, so undoing it would discard
+    # unsaved changes: a floor-ask that Auto still asks, and the headless test bridge has no tray, so it is refused with that rule.
+    legacy_params = dict(dimension=dimension, metres=0.0205)
+    legacy_edit = r.call("sw_run_snippet", code=LIVE_EDIT_CODE, purpose="SPEC/11 S2 acceptance: legacy live edit in Auto.",
+                         effects="edits-open-document", targets=[live_path], params=legacy_params)
+    r.record("approvalSkip.legacyEdit", result=legacy_edit)
+    floor_ask = r.call("sw_undo_change", changeId=legacy_edit.get("changeId")) if legacy_edit.get("ok") and legacy_edit.get("undo") else {}
+    r.record("approvalSkip.floorAskUndo", result=floor_ask)
+    # The legacy live save is the tray-confirmed route Auto skips; its undo, with nothing unsaved to lose, is skipped too.
+    legacy_save = r.call("sw_run_snippet", code=LIVE_SAVE_CODE, purpose="SPEC/11 S2 acceptance: legacy live save in Auto.",
+                         effects="modifies-models", targets=[live_path], params=legacy_params)
+    r.record("approvalSkip.legacySave", result=legacy_save)
+    live_undo = r.call("sw_undo_change", changeId=legacy_save.get("changeId")) if legacy_save.get("ok") and legacy_save.get("undo") else {}
+    r.record("approvalSkip.liveUndo", result=live_undo)
+    closed = rf"{r.folder}\closed\closed-edit.SLDPRT"
+    before = r.sha(closed)
+    edit = agent(r, "closed native edit in Auto", f'var d = (Dimension)ctx.Document!.Parameter("{dimension}"); d.SystemValue = d.SystemValue + 0.003; '
+                 'ctx.Document.EditRebuild3(); Kit.Docs.SaveNativePart(ctx.Document);', effects="modifies-models", targets=[closed])
+    edited = r.sha(closed)
+    undo = r.call("sw_undo_change", changeId=edit.get("changeId")) if edit.get("ok") else {}
+    r.record("approvalSkip.undo", result=undo)
+    created = agent(r, "untitled part for first save", "ctx.SetResult(ctx.Document!.GetTitle());", effects="edits-open-document", newDocument="part")
+    title = created.get("result")
+    first = agent(r, "first save in Auto",
+                  'Kit.Docs.FirstSaveOpenPart(ctx.Document!.GetTitle(), Path.Combine(ctx.Params.GetFolder("output"), ctx.Params.GetString("fileName")));',
+                  effects="writes-new-files", targets=[f"doc:{title}"], outputFolder=rf"{r.folder}\first-save", params=dict(fileName="first-save.SLDPRT"))
+    # Closing an owned untitled part whose unsaved state is the agent's own creation is not a floor-ask: Auto skips the cleanup's
+    # confirmation and the route keeps a verified checked copy. Recorded as evidence of that boundary.
+    dirty_created = agent(r, "untitled part with unsaved changes", "ctx.Document!.SetSaveFlag(); ctx.SetResult(ctx.Document.GetTitle());",
+                          effects="edits-open-document", newDocument="part")
+    artifact = next((item.get("artifactRef") for item in dirty_created.get("artifacts") or []), None)
+    floor_cleanup = r.call("sw_cleanup_change", changeId=dirty_created.get("changeId"), artifactRefs=[artifact]) if artifact else {}
+    r.record("approvalSkip.floorAskCleanup", result=floor_cleanup)
+    # The legacy first save of a user's untitled part is the tray-confirmed route with an undo.
+    untitled = r.snippet("a user's untitled part", "var part = (ModelDoc2)ctx.Sw.NewDocument(ctx.Sw.GetUserPreferenceStringValue(8), 0, 0, 0); ctx.SetResult(part.GetTitle());")
+    legacy_first = r.call("sw_run_snippet", code=FIRST_SAVE_CODE, purpose="SPEC/11 S2 acceptance: legacy first save in Auto.",
+                          effects="writes-new-files", targets=[f"doc:{untitled.get('result')}"], outputFolder=rf"{r.folder}\first-save",
+                          params=dict(fileName="legacy-first-save.SLDPRT"))
+    r.record("approvalSkip.legacyFirstSave", result=legacy_first)
+    first_undo = r.call("sw_undo_change", changeId=legacy_first.get("changeId")) if legacy_first.get("ok") and legacy_first.get("undo") else {}
+    r.record("approvalSkip.firstSaveUndo", result=first_undo)
+    # Closed native edits need service STEP provenance on 2026 SP1.1 (phaseE-service-step.md): unavailable there in any mode, as
+    # a legacy route can be on a revision it was not verified on.
+    def route_unavailable(result):
+        error = result.get("error") or {}
+        return not result.get("ok") and ("Approval cannot make this route available" in error.get("message", "") or error.get("ruleClass") == "revision")
+
+    unavailable = route_unavailable(edit)
+    candidates = dict(liveSave=live, firstSave=first, legacyLiveSave=legacy_save, legacyFirstSave=legacy_first, closedEdit=edit)
+    writes = {name: result for name, result in candidates.items() if not route_unavailable(result)}
+    unavailable_routes = {name: (result.get("error") or {}).get("message") for name, result in candidates.items() if route_unavailable(result)}
+    undos = {name: result for name, result in {"legacyLiveSave": live_undo, "legacyFirstSave": first_undo, "closedEdit": undo}.items()
+             if name in writes}
+    r.results["auto_approval_skip"] = case = dict(
+        unavailableRoutes=unavailable_routes,
+        ok={name: result.get("ok") for name, result in writes.items()},
+        consents={name: (result.get("policy") or {}).get("consent") for name, result in writes.items()},
+        undoAvailable={name: result.get("undo") for name, result in writes.items()},
+        undos={name: dict(ok=result.get("ok"), outcome=result.get("outcome"), consent=(result.get("policy") or {}).get("consent"),
+                          changeId=result.get("changeId"), error=(result.get("error") or {}).get("message")) for name, result in undos.items()},
+        floorAskUndo=dict(code=(floor_ask.get("error") or {}).get("code"), ruleId=(floor_ask.get("error") or {}).get("ruleId"),
+                          message=(floor_ask.get("error") or {}).get("message"), changeId=floor_ask.get("changeId")),
+        ownedCleanup=dict(ok=floor_cleanup.get("ok"), consent=(floor_cleanup.get("policy") or {}).get("consent"),
+                          checkedCopy=(floor_cleanup.get("checkpoint") or {}).get("copyPath"), changeId=floor_cleanup.get("changeId")),
+        closedChanged=edited != before, closedRestored=r.sha(closed) == before,
+        backups={name: result.get("backupDir") for name, result in writes.items()},
+        changeIds={name: result.get("changeId") for name, result in writes.items()})
+    r.record("case", name="auto_approval_skip", **case)
+    require(all(case["ok"].values()) and set(case["consents"].values()) == {"mode-skipped"} and case["closedRestored"],
+            "The approval skip did not verify", case)
+    require(all(item["ok"] and item["consent"] == "mode-skipped" for name, item in case["undos"].items() if writes[name].get("undo")),
+            "An undo after an approval skip did not restore without a confirmation", case)
+    require(route_unavailable(legacy_edit) or
+            (legacy_edit.get("ok") and legacy_edit.get("undo") and case["floorAskUndo"]["ruleId"] == "floor-ask.discard-unsaved"),
+            "A restore that would discard unsaved changes was not held as a floor-ask in Auto", case)
+    require(unavailable or case["closedChanged"], "The closed edit did not change the part", case)
+
+
+def run_component_veto(r, files):
+    component = files["veto-c.SLDPRT"]
+    disk_before = r.sha(component)
+    result = r.snippet("assembly save with a dirty hidden component that is not a target", ASSEMBLY_SAVE,
+                       targets=[files["veto-asm.SLDASM"]], params=dict(component=component))
+    vetoed = [row for row in result.get("vetoedSaves", []) if (row.get("path") or "").lower() == component.lower()]
+    r.results["auto_unrestricted_component_veto"] = case = dict(
+        ok=result.get("ok"), job=result.get("result"), vetoed=vetoed, diskUnchanged=disk_before == r.sha(component),
+        breaches=result.get("floorBreached"), changeId=result.get("changeId"))
+    r.record("case", name="auto_unrestricted_component_veto", **case)
+    require(case["ok"] and vetoed and (case["job"] or {}).get("componentDirty") and case["diskUnchanged"] and not case["breaches"],
+            "The component's save was not vetoed during the assembly save", case)
+
+
+def run_saveas_veto(r, files):
+    bystander = files["veto-b.SLDPRT"]
+    opened = r.snippet("open the save-as bystander", OPEN, params=dict(path=bystander))
+    require(opened.get("ok"), "The bystander did not open", opened)
+    dimension = r.snippet("find the bystander's dimension", FIRST_DIMENSION, params=dict(path=bystander))["result"]
+    dirty = r.snippet("dirty the save-as bystander", DIRTY, targets=[bystander], params=dict(dimension=dimension))
+    require(dirty.get("ok") and dirty["result"]["dirty"], "The bystander is not dirty", dirty)
+    existing = rf"{r.folder}\overwrite-me.SLDPRT"
+    renamed = rf"{r.folder}\renamed-bystander.SLDPRT"
+    existing_before, bystander_before = r.sha(existing), r.sha(bystander)
+    result = r.snippet("save-as of a dirty bystander and a save-as copy over an undeclared file", SAVE_AS,
+                       params=dict(bystander=bystander, renamed=renamed, clean=files["veto-a.SLDPRT"], existing=existing))
+    command = r.snippet("RunCommand(swCommands_Save) on the dirty bystander", RUN_SAVE, params=dict(path=bystander))
+    kinds = sorted((row["call"], row["ruleId"]) for row in result.get("vetoedSaves", []))
+    r.results["auto_unrestricted_saveas_veto"] = case = dict(
+        ok=result.get("ok"), job=result.get("result"), vetoed=kinds, existingUnchanged=existing_before == r.sha(existing),
+        commandOk=command.get("ok"), command=command.get("result"), commandVetoed=[row["call"] for row in command.get("vetoedSaves", [])],
+        bystanderUnchanged=bystander_before == r.sha(bystander), changeIds=[result.get("changeId"), command.get("changeId")])
+    r.record("case", name="auto_unrestricted_saveas_veto", **case)
+    job = case["job"] or {}
+    require(case["ok"] and not job.get("renamedExists") and job.get("stillDirty") and (job.get("path") or "").lower() == bystander.lower()
+            and ("save-as", "floor.save-writes-bystanders") in kinds, "The dirty bystander's save-as was not vetoed", case)
+    require(("save-as", "floor.overwrite-undeclared") in kinds and case["existingUnchanged"], "The save-as over an undeclared file was not vetoed", case)
+    require(case["commandOk"] and "save" in case["commandVetoed"] and (case["command"] or {}).get("stillDirty") and case["bystanderUnchanged"],
+            "RunCommand(swCommands_Save) was not vetoed", case)
+
+
+def run_assembly_copy(r, files):
+    assembly, component = files["veto-asm.SLDASM"], files["veto-c.SLDPRT"]
+    dirty = r.snippet("dirty the assembly", DIRTY_ASSEMBLY, targets=[assembly])
+    require(dirty.get("ok") and dirty["result"] is True, "The assembly is not dirty", dirty)
+    component_before = r.sha(component)
+    result = r.snippet("close the dirty assembly with its dirty hidden component", CLOSE_BY_PATH, params=dict(path=assembly))
+    breaches = {(row.get("path") or "").lower(): row for row in result.get("floorBreached", [])}
+    assembly_row = breaches.get(assembly.lower()) or {}
+    references = (assembly_row.get("earlierState") or {}).get("references") or []
+    copy = (assembly_row.get("earlierState") or {}).get("liveCopy")
+    read = r.snippet("open the assembly's live copy", READ_ASSEMBLY_COPY, params=dict(copy=copy)) if copy else {}
+    rows = (read.get("result") or {}).get("rows") or []
+    copied = next((row for row in rows if "\\live\\" in (row.get("path") or "").lower() and "veto-c" in row["path"].lower()), None)
+    r.results["auto_unrestricted_assembly_copy"] = case = dict(
+        ok=result.get("ok"), breached=sorted(breaches), liveCopy=copy, references=references, componentRows=rows,
+        componentValue=(copied or {}).get("value"), dirtyValue=files.get("basicValue"), componentDiskUnchanged=component_before == r.sha(component),
+        openCopies=result.get("openCopies"), changeId=result.get("changeId"), readChangeId=read.get("changeId"))
+    r.record("case", name="auto_unrestricted_assembly_copy", **case)
+    require(case["ok"] and assembly.lower() in breaches and component.lower() in breaches, "The closes were not reported as breaches", case)
+    require(copy and any(item.get("repointed") and item["original"].lower() == component.lower() for item in references),
+            "The assembly copy was not repointed to its component's copy", case)
+    require(copied is not None and case["dirtyValue"] is not None and abs(copied["value"] - case["dirtyValue"]) < 1e-9 and case["componentDiskUnchanged"],
+            "The assembly copy does not open with the component's unsaved geometry", case)
+
+
+def run_kit(r, files):
+    live_path = rf"{r.folder}\live-save.SLDPRT"
+    output = rf"{r.folder}\kit-out"
+    before = r.sha(live_path)
+    result = r.snippet("Kit saves and exports inside an unrestricted snippet", KIT_GRANTS, targets=[live_path], output=output,
+                       params=dict(undeclared=files["veto-b.SLDPRT"]))
+    kinds = [finding.get("kind") for finding in result.get("findings", [])]
+    r.results["auto_unrestricted_kit"] = case = dict(ok=result.get("ok"), job=result.get("result"), findings=kinds,
+                                                    written=before != r.sha(live_path), changeId=result.get("changeId"))
+    r.record("case", name="auto_unrestricted_kit", **case)
+    job = case["job"] or {}
+    require(case["ok"] and job.get("dirty") is False and job.get("exported") and job.get("refused") and case["written"]
+            and "kitSave" in kinds and "kitExport" in kinds, "The Kit grants did not save, export and refuse as scoped", case)
+
+
+def run_interrupted(r, files):
+    holder = {}
+
+    def submit():
+        try:
+            holder["result"] = r.call("sw_run_snippet", timeout=900, code=SPIN, purpose="SPEC/11 S2 acceptance: interrupted.",
+                                      effects="unrestricted", params=dict(seconds=120))
+        except Failed as error:
+            holder["error"] = str(error)
+
+    thread = Thread(target=submit, daemon=True)
+    thread.start()
+    # A second session watches the write slot; the kill comes once the change is acting.
+    watcher = Shim(r.shim, r.instance)
+    deadline = monotonic() + 120
+    slot = None
+    while monotonic() < deadline:
+        sleep(1)
+        slot = watcher.call("sw_status").get("writeChange")
+        if slot and slot.get("stage") == "acting":
+            break
+    killed = r.kill_worker()
+    r.record("interrupted.killed", workers=killed, slot=slot)
+    thread.join(timeout=600)
+    watcher.close()
+    result = holder.get("result", {})
+    deadline = monotonic() + 300
+    status = {}
+    while monotonic() < deadline:
+        status = r.call("sw_status")
+        if status.get("state") == "ready" and not status.get("writeChange"):
+            break
+        sleep(2)
+    again = r.snippet("the write slot is free after reattach", "ctx.SetResult(ctx.Sw.RevisionNumber());")
+    r.results["auto_unrestricted_interrupted"] = case = dict(
+        outcome=result.get("outcome"), error=result.get("error") or holder.get("error"), copies=result.get("copies"),
+        recoveryLevel=(result.get("policy") or {}).get("recoveryLevel"), changeId=result.get("changeId"), slotFree=not status.get("writeChange"),
+        nextOk=again.get("ok"), health=status.get("health"))
+    r.record("case", name="auto_unrestricted_interrupted", **case)
+    require(case["outcome"] == "partial" and case["copies"] and case["slotFree"] and case["nextOk"],
+            "The interrupted change did not end partial with its copies", case)
+
+
+def run_guarded(r, files):
+    r.set_mode("guarded")
+    result = r.call("sw_run_snippet", code="ctx.SetResult(1);", purpose="SPEC/11 S2 acceptance: Guarded refusal.", effects="unrestricted",
+                    targets=[files["veto-asm.SLDASM"]])
+    error = result.get("error", {})
+    r.results["guarded_unrestricted"] = case = dict(code=error.get("code"), ruleId=error.get("ruleId"), ruleClass=error.get("ruleClass"),
+                                                    overridable=error.get("overridable"), nextStep=error.get("nextStep"), changeId=result.get("changeId"))
+    r.record("case", name="guarded_unrestricted", **case)
+    require(case["ruleId"] == "mode.unrestricted" and case["overridable"] is True and case["code"] == "preflight_failed" and not case["changeId"],
+            "Guarded did not refuse before admission", case)
+
+
+CASE_RUNNERS = {
+    "auto_unrestricted_basic": run_basic,
+    "auto_unrestricted_component_veto": run_component_veto,
+    "auto_unrestricted_saveas_veto": run_saveas_veto,
+    "auto_unrestricted_assembly_copy": run_assembly_copy,
+    "auto_unrestricted_kit": run_kit,
+    "auto_unrestricted_floor": run_floor,
+    "auto_approval_skip": run_approval_skip,
+    "auto_unrestricted_interrupted": run_interrupted,
+    "guarded_unrestricted": run_guarded,
+}
+
+
+if __name__ == "__main__":
+    main()

@@ -63,6 +63,7 @@ public sealed class SafetyRulesTests
     [InlineData(SafetyRules.BackupCheckpointUnverifiableGeometry, SafetyRuleClass.Backup)]
     [InlineData(SafetyRules.ApprovalWriteConfirmation, SafetyRuleClass.Approval)]
     [InlineData(SafetyRules.PlumbingScopeDrift, SafetyRuleClass.Plumbing)]
+    [InlineData(SafetyRules.ModeUnrestricted, SafetyRuleClass.Mode)]
     public void Spec_rules_are_seeded_in_their_class(string id, SafetyRuleClass expected) =>
         Assert.Equal(expected, SafetyRules.Find(id)!.Class);
 
