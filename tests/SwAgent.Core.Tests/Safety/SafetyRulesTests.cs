@@ -39,11 +39,14 @@ public sealed class SafetyRulesTests
     public void A_mode_rule_gates_a_relaxed_route_and_relaxes_like_one()
     {
         // A mode.* id names a whole route only a relaxed mode runs (SPEC/11 §6.1, §7.1): it always has that route as its relaxed path.
+        // The observed read (S3) relaxes like the proof rules it covers; the unrestricted snippet (S2) has the mode class of its own,
+        // which only Auto runs until Ask can ask.
         var modes = SafetyRules.All.Where(rule => rule.Id.StartsWith("mode.", StringComparison.Ordinal)).ToArray();
         Assert.Contains(modes, rule => rule.Id == SafetyRules.ModeObservedRead);
+        Assert.Contains(modes, rule => rule.Id == SafetyRules.ModeUnrestricted);
         foreach (var rule in modes)
         {
-            Assert.True(rule.Class is SafetyRuleClass.Proof or SafetyRuleClass.Scope or SafetyRuleClass.Backup, rule.Id);
+            Assert.True(rule.Class is SafetyRuleClass.Proof or SafetyRuleClass.Scope or SafetyRuleClass.Backup or SafetyRuleClass.Mode, rule.Id);
             Assert.NotNull(rule.RelaxedPath);
         }
     }
