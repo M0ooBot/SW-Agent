@@ -176,8 +176,11 @@ internal sealed class StudySlotLifecycle : IAsyncDisposable
     private async Task StartAsync(CancellationToken cancellationToken)
     {
         await ReconcileAsync(cancellationToken).ConfigureAwait(false);
+        var fileVersion = StudyInstall.FileVersion(_executable);
         if (!StudyInstall.IsSupportedExecutable(_executable))
-            throw new StudyFailure(ErrorCode.SwNotRunning, "The installed SolidWorks executable differs from the qualified study build.");
+            throw new StudyFailure(ErrorCode.SwNotRunning,
+                $"The installed SolidWorks executable (file version {fileVersion ?? "unreadable"}) is not a released SolidWorks 2026 build.");
+        _log.Event("study.executable", $"{_executable} file version {fileVersion}");
         var desktop = PrivateDesktop.Create();
         var job = new WorkerJob();
         try

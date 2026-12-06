@@ -432,8 +432,10 @@ public sealed class WriteAdmissionTests
         Assert.Equal("success", result["outcome"]!.GetValue<string>());
         Assert.True(result["actDispatched"]!.GetValue<bool>());
         // Only use outside the verified majors is disclosed.
-        var disclosed = result["qualification"]?["state"]?.GetValue<string>();
-        Assert.True(disclosed is null ? state == "verified" : disclosed == state, result.ToJsonString());
+        if (state == "verified")
+            Assert.Null(result["qualification"]);
+        else
+            Assert.Equal(state, result["qualification"]!["state"]!.GetValue<string>());
     }
 
     [Theory]
@@ -460,6 +462,108 @@ public sealed class WriteAdmissionTests
             Assert.Null(boundary["unmetPrerequisite"]);
         }
         Assert.Equal(exportQualification, capabilities["export"]!["qualification"]!["state"]!.GetValue<string>());
+    }
+
+    private static readonly string[] LimitedClosedRows =
+    [
+        WriteCapabilities.ClosedStep, WriteCapabilities.ClosedStepRestore, WriteCapabilities.ClosedStepRecovery,
+        AgentWritePlan.Export, AgentWritePlan.ClosedEdit, StepRevisionQualification.AgentFileRestore,
+        StepRevisionQualification.AgentFileRecovery,
+    ];
+
+    private static readonly RevisionLimit TestRestoreLimit = new("34.1.1", "Test limit: the backup restore fails on this revision.",
+        "https://github.com/M0ooBot/SW-Agent/blob/main/docs/spikes/sp11-standard-routes.md");
+
+    // A recorded failure on 34.1.1 for the closed routes and their restore, in this test's bridge and in its fake worker.
+    private static IDisposable UseClosedRestoreLimit() => StepRevisionQualification.UseTableForTests(
+        StepRevisionQualification.WithKnownLimitsForTests(LimitedClosedRows.Select(row => (row, TestRestoreLimit))));
+
+    private static string[] ClosedRestoreLimitArgs() =>
+        [.. LimitedClosedRows.SelectMany(row => new[] { "--fake-known-limit", row + "@" + TestRestoreLimit.Revision })];
+
+    [Theory]
+    [InlineData("34.1.1", true)]
+    [InlineData("34.01.1", true)] // the same revision, written differently
+    [InlineData("34.1.2", false)] // a limit refuses only its exact revision
+    public async Task Status_names_a_recorded_closed_route_limit_only_on_its_exact_revision(string revision, bool limited)
+    {
+        using var table = UseClosedRestoreLimit();
+        var setup = AgentSetup("closed-ok");
+        await using var bridge = await Ready(setup with
+        {
+            WorkerArgs = [.. setup.WorkerArgs, "--fake-revision", revision, "--fake-step-restore", "--fake-step-recover", "restored",
+                .. ClosedRestoreLimitArgs()],
+        });
+        await using var client = await bridge.ConnectAsync();
+        var (status, _) = await client.CallAsync("sw_status");
+        var capabilities = status["writeCapabilities"]!;
+        foreach (var boundary in new[] { capabilities["export"]!, capabilities["closedNativeEdit"]!,
+            capabilities["nativeSave"]!["saveClosedToCurrentPath"]! })
+        {
+            if (!limited)
+            {
+                Assert.Equal("conditional", boundary["state"]!.GetValue<string>());
+                Assert.Null(boundary["knownLimit"]);
+                continue;
+            }
+            Assert.Equal("unavailable", boundary["state"]!.GetValue<string>());
+            var limit = boundary["knownLimit"]!;
+            Assert.Equal((revision, "2026 SP1.1", TestRestoreLimit.Reason, TestRestoreLimit.Evidence),
+                (limit["revision"]!.GetValue<string>(), limit["release"]!.GetValue<string>(), limit["reason"]!.GetValue<string>(),
+                    limit["evidence"]!.GetValue<string>()));
+            var prerequisite = boundary["unmetPrerequisite"]!.GetValue<string>();
+            Assert.Contains($"SolidWorks 2026 SP1.1 (revision {revision})", prerequisite, StringComparison.Ordinal);
+            Assert.Contains(TestRestoreLimit.Reason, prerequisite, StringComparison.Ordinal);
+            Assert.Contains(TestRestoreLimit.Evidence, prerequisite, StringComparison.Ordinal);
+            Assert.Equal(WriteCapabilityStatus.CapabilityNextStep, boundary["nextStep"]!.GetValue<string>());
+        }
+        // The live routes have no recorded failure and stay available.
+        Assert.Equal("conditional", capabilities["liveEdit"]!["state"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task A_recorded_limit_refuses_an_agent_export_at_admission_and_a_closed_edit_in_the_worker()
+    {
+        using var table = UseClosedRestoreLimit();
+        var presenter = new FixedApproval(true);
+        var setup = AgentSetup("closed-ok");
+        await using var bridge = await Ready(setup with
+        {
+            WorkerArgs = [.. setup.WorkerArgs, "--fake-revision", "34.1.1", "--fake-step-restore", "--fake-step-recover", "restored",
+                .. ClosedRestoreLimitArgs()],
+            WriteApprovalPresenter = presenter,
+        });
+        await using var client = await bridge.ConnectAsync();
+
+        var (export, isError) = await client.CallAsync("sw_run_snippet", new
+        {
+            code = "ctx.SetResult(42);", purpose = "Export an independent closed part.", effects = "writes-new-files",
+            targets = SavedTargets, outputFolder = @"C:\Work\output", @params = new { fileName = "fixture.step" },
+            writeContract = "agent-v1", recoveryPolicy = "agent-managed",
+        });
+        Assert.True(isError);
+        Assert.Equal("preflight_failed", Code(export));
+        Assert.Empty(bridge.Host.Changes.Recent(10)); // refused at admission: no change, no worker job
+        var diagnostic = export["diagnostic"]!;
+        Assert.Equal(("capability", AgentWritePlan.Export, "2026 SP1.1"),
+            (diagnostic["kind"]!.GetValue<string>(), diagnostic["attemptedRoute"]!.GetValue<string>(), diagnostic["release"]!.GetValue<string>()));
+        Assert.Contains(TestRestoreLimit.Reason, diagnostic["failingPrerequisite"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.False(diagnostic["approvalCouldProceed"]!.GetValue<bool>());
+
+        var (edit, _) = await client.CallAsync("sw_run_snippet", new
+        {
+            code = "ctx.SetResult(42);", purpose = "Edit an independent closed part.", effects = "modifies-models",
+            targets = SavedTargets, writeContract = "agent-v1", recoveryPolicy = "agent-managed",
+        });
+        if (edit["pending"] is not null)
+            edit = await PollFinal(client, edit["id"]!.GetValue<string>());
+        Assert.Equal("preflight_failed", Code(edit));
+        Assert.False(edit["actDispatched"]!.GetValue<bool>());
+        var editDiagnostic = edit["diagnostic"]!;
+        Assert.Equal(("capability", AgentWritePlan.ClosedEdit), (editDiagnostic["kind"]!.GetValue<string>(),
+            editDiagnostic["attemptedRoute"]!.GetValue<string>()));
+        Assert.Contains(TestRestoreLimit.Reason, editDiagnostic["failingPrerequisite"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.Null(presenter.Review);
     }
 
     [Theory]

@@ -22,7 +22,10 @@ public sealed record RevisionPolicy(bool Open, IReadOnlyList<RevisionEvidence> V
     bool RequiresAttachment = true)
 {
     /// <summary>The demonstrated failure that refuses this route on the exact revision, or null.</summary>
-    public RevisionLimit? LimitOn(string? revision) => KnownLimits.FirstOrDefault(limit => limit.Revision == revision);
+    /// <remarks>Revisions compare as versions, so "34.1.1" and "34.01.1" name the same revision.</remarks>
+    public RevisionLimit? LimitOn(string? revision) => KnownLimits.FirstOrDefault(limit =>
+        Version.TryParse(limit.Revision, out var limited) && Version.TryParse(revision, out var attached)
+            ? limited == attached : string.Equals(limit.Revision, revision, StringComparison.Ordinal));
 
     /// <summary>Whether recorded evidence covers the revision's major version.</summary>
     public bool IsVerifiedOn(string? revision) =>
@@ -104,11 +107,15 @@ public static class StepRevisionQualification
             [WriteCapabilities.PackagedNativeFeature] = Verified(PackageEvidence, "c_01M7X91056B448GF66X067ZEHN", "c_01M7X9130HEFQ7H91E4H3S2KEB"),
             [WriteCapabilities.ClosedStep] = OpenStep(StepEvidence, "c_01M7X2S6DCKR6FKXK6J2F0Z6XM",
                 Evidence(Sp11, Sp11StandardEvidence, "c_01M94EX49DVWSBZZ6TYVNNDTZJ", "c_01M94EXXEMCMMW5PKGB22SYBZB",
-                    "c_01M94EY5YWTBAS5V5WK91HZ0AR", "c_01M94F3YBWWN1NCZP1W9DYPTSF")),
+                    "c_01M94EY5YWTBAS5V5WK91HZ0AR", "c_01M94F3YBWWN1NCZP1W9DYPTSF"),
+                Evidence(Sp5, Sp5RegressionEvidence, "c_01M94FDCRB4MANX8KQWQAHRM3X", "c_01M94FDRZBTF00C3GEXRQ8AQBQ",
+                    "c_01M94FDXS65K0Z67GWB3ZDMP7F", "c_01M94FFEG9WE3M2Y1G7BCVNYKQ")),
             [WriteCapabilities.OpenStepSource] = Verified(LiveEvidence),
             [WriteCapabilities.ClosedStepRestore] = OpenStep(StepEvidence, "c_01M7X2W1ZAYDTQW5YCZC6XNM4B",
                 Evidence(Sp11, Sp11StandardEvidence, "c_01M94EXM6RXGNFVF967KAWT9R5", "c_01M94EYCPMD9GQ0G75ZRHBXRKQ",
-                    "c_01M94EYFM3ACBZ1PZ7TJFP2T5A", "c_01M94F4GBETHY39ZQ1TJWKBJQV")),
+                    "c_01M94EYFM3ACBZ1PZ7TJFP2T5A", "c_01M94F4GBETHY39ZQ1TJWKBJQV"),
+                Evidence(Sp5, Sp5RegressionEvidence, "c_01M94FDHNY6MJ84J0JJ8KEF0P9", "c_01M94FE1RRTQ7W1JCQ2B4YKBPC",
+                    "c_01M94FE3ZRHQJQGR4NSN1N2ECY", "c_01M94FFRP0F700NWEH2WS52XZX")),
             [WriteCapabilities.ClosedStepRecovery] = OpenStep(StepEvidence, "c_01M7X7WBM8NDHFVZ2TRK6SGFN9"),
             [WriteCapabilities.PackageStepDryRun] = Verified(PackageEvidence, "c_01M7X53WKRQEJ9J2JD9GRVZQPB"),
             [WriteCapabilities.PackagedStepExport] = Verified(PackageEvidence, "c_01M7X6Q0H55J2XP4ZJ89MXK2AD"),
@@ -180,6 +187,36 @@ public static class StepRevisionQualification
             [AgentFileRecovery] = OpenFile(Evidence(Sp0, StepEvidence, "c_01M7X7WBM8NDHFVZ2TRK6SGFN9")),
         });
 
+    private static readonly AsyncLocal<IReadOnlyDictionary<string, RevisionPolicy>?> TestTable = new();
+
+    /// <summary>The table every decision consults: <see cref="Rows"/>, or a test table set for the current async flow.</summary>
+    internal static IReadOnlyDictionary<string, RevisionPolicy> Table => TestTable.Value ?? Rows;
+
+    /// <summary>
+    /// Test hook: decide the current async flow, and everything it starts, from another table until the result is disposed.
+    /// A bridge under test inherits it from the test that starts it; a fake worker process sets it once at startup.
+    /// </summary>
+    internal static IDisposable UseTableForTests(IReadOnlyDictionary<string, RevisionPolicy> table)
+    {
+        var prior = TestTable.Value;
+        TestTable.Value = table;
+        return new TableScope(prior);
+    }
+
+    /// <summary>Test hook: the shipped rows with additional known limits, each as capability and revision.</summary>
+    internal static IReadOnlyDictionary<string, RevisionPolicy> WithKnownLimitsForTests(IEnumerable<(string Capability, RevisionLimit Limit)> limits)
+    {
+        var table = new Dictionary<string, RevisionPolicy>(Rows, StringComparer.Ordinal);
+        foreach (var (capability, limit) in limits)
+            table[capability] = table[capability] with { KnownLimits = [.. table[capability].KnownLimits, limit] };
+        return new ReadOnlyDictionary<string, RevisionPolicy>(table);
+    }
+
+    private sealed class TableScope(IReadOnlyDictionary<string, RevisionPolicy>? prior) : IDisposable
+    {
+        public void Dispose() => TestTable.Value = prior;
+    }
+
     private static RevisionEvidence Evidence(string revision, string path, params string[] ids) => new(revision, EvidenceRoot + path, ids);
     private static RevisionPolicy Verified(string path, params string[] ids) => new(false, [Evidence(Sp0, path, ids)], []);
     private static RevisionPolicy Study(string path, params string[] ids) => new(false, [Evidence(Sp11, path, ids)], []);
@@ -200,13 +237,13 @@ public static class StepRevisionQualification
 
     /// <summary>The demonstrated failure that refuses the route on this exact revision, or null.</summary>
     public static RevisionLimit? KnownLimit(string? revision, string capability, bool serviceOpenStep = false) =>
-        Rows.TryGetValue(EffectiveCapability(capability, serviceOpenStep), out var policy) ? policy.LimitOn(revision) : null;
+        Table.TryGetValue(EffectiveCapability(capability, serviceOpenStep), out var policy) ? policy.LimitOn(revision) : null;
 
     /// <summary>Explain an attached-revision refusal, or return null when permitted.</summary>
     public static string? Refusal(string? revision, string capability, bool serviceOpenStep = false)
     {
         capability = EffectiveCapability(capability, serviceOpenStep);
-        return Rows.TryGetValue(capability, out var policy) ? policy.Refusal(revision, capability)
+        return Table.TryGetValue(capability, out var policy) ? policy.Refusal(revision, capability)
             : DescribeRefusal(revision, capability, "The route has no revision policy.");
     }
 
@@ -239,7 +276,7 @@ public static class StepRevisionQualification
     public static RevisionDisclosure Describe(string? revision, string capability, bool serviceOpenStep = false)
     {
         capability = EffectiveCapability(capability, serviceOpenStep);
-        var policy = Rows[capability];
+        var policy = Table[capability];
         var verified = policy.Verified.Select(item => item.Revision).Distinct(StringComparer.Ordinal).ToArray();
         return new(revision, Release(revision), verified, policy.State(revision, capability));
     }

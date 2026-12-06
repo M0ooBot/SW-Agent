@@ -96,6 +96,7 @@ public sealed partial class StepRevisionQualificationTests
 
         Assert.Null(policy.Refusal("34.0.0", "route"));
         Assert.Null(policy.Refusal("34.1.1", "route"));
+        Assert.NotNull(policy.Refusal("34.03.0", "route")); // the same revision written differently
         Assert.Equal("verified", policy.State("34.1.1", "route"));
         var refusal = policy.Refusal("34.3.0", "route");
         Assert.Contains("2026 SP3", refusal, StringComparison.Ordinal);
@@ -199,6 +200,30 @@ public sealed partial class StepRevisionQualificationTests
         Assert.Contains("different revision",
             StepRevisionQualification.RestoreRefusal("34.2.0", WriteCapabilities.ClosedStepRestore, provenance), StringComparison.Ordinal);
         Assert.Null(StepRevisionQualification.RestoreRefusal(revision, WriteCapabilities.ClosedStepRestore, null));
+
+        // The act-time recheck of the approved plan applies the same policy to the recorded provenance.
+        var plan = new ClosedStepPlan(new(123, DateTimeOffset.UnixEpoch), ClosedStepPlan.SupportedCode,
+            Path.GetFullPath("model.SLDPRT"), new(new(1, 2, 0), 256, new string('a', 64)), Path.GetFullPath("output"),
+            new(1, 3, 0), "model.step", null, "Default", [], LiveSourceToken: new string('b', 64), ServiceOpenStep: provenance);
+        Assert.Equal(allowed, StepRevisionQualification.AllowsExport(revision, plan));
+    }
+
+    [Fact]
+    public async Task A_test_table_applies_to_its_async_flow_and_everything_it_starts_until_disposed()
+    {
+        var limit = new RevisionLimit("34.1.1", "Test limit.", "https://github.com/M0ooBot/SW-Agent/blob/main/docs/spikes/sp11-standard-routes.md");
+        Assert.Null(StepRevisionQualification.KnownLimit("34.1.1", WriteCapabilities.ClosedStep));
+        using (StepRevisionQualification.UseTableForTests(
+            StepRevisionQualification.WithKnownLimitsForTests([(WriteCapabilities.ClosedStep, limit)])))
+        {
+            Assert.Equal(limit, StepRevisionQualification.KnownLimit("34.1.1", WriteCapabilities.ClosedStep));
+            Assert.False(await Task.Run(() => StepRevisionQualification.AllowsCapability("34.1.1", WriteCapabilities.ClosedStep),
+                TestContext.Current.CancellationToken));
+            Assert.Equal("unavailable", StepRevisionQualification.Describe("34.1.1", WriteCapabilities.ClosedStep).State);
+            Assert.True(StepRevisionQualification.AllowsCapability("34.1.2", WriteCapabilities.ClosedStep));
+            Assert.Empty(StepRevisionQualification.Rows[WriteCapabilities.ClosedStep].KnownLimits);
+        }
+        Assert.True(StepRevisionQualification.AllowsCapability("34.1.1", WriteCapabilities.ClosedStep));
     }
 
     [Theory]
@@ -235,8 +260,7 @@ public sealed partial class StepRevisionQualificationTests
                 // These literals reconstruct the provenance of historical untyped SP1.1 probe approvals.
                 var allowed = Path.GetFileName(path) switch
                 {
-                    "WriteAdmission.cs" => line.Contains("ServiceOpenStep = new(job,", StringComparison.Ordinal) ||
-                        line.Contains("new ServiceOpenStepProvenance(owner,", StringComparison.Ordinal),
+                    "WriteAdmission.cs" => line.Contains("const string LegacyProbeRevision", StringComparison.Ordinal),
                     _ => false,
                 };
                 Assert.True(allowed, $"{Path.GetRelativePath(source, path)}: {line.Trim()}");

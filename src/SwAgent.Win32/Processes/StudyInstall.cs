@@ -35,7 +35,8 @@ public static class StudyInstall
 
     /// <summary>
     /// Validates that the executable is SolidWorks 2026 (file major 34) before launching it. Study desktop operation was
-    /// measured on 34.1.1; like every route, that evidence covers every service pack of the major version.
+    /// measured on 34.1.1; like every route, that evidence covers every service pack of the major version. Pre-release
+    /// (beta) builds are refused: their version resource is flagged pre-release or names more than a numeric version.
     /// </summary>
     public static bool IsSupportedExecutable(string path)
     {
@@ -44,7 +45,7 @@ public static class StudyInstall
         try
         {
             var file = FileVersionInfo.GetVersionInfo(path);
-            return file.FileMajorPart == 34 &&
+            return file.FileMajorPart == 34 && !file.IsPreRelease && IsReleaseVersion(file.ProductVersion) &&
                 string.Equals(file.OriginalFilename, ExecutableName, StringComparison.OrdinalIgnoreCase);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or Win32Exception)
@@ -52,4 +53,16 @@ public static class StudyInstall
             return false;
         }
     }
+
+    /// <summary>The executable's exact file version, for the study evidence, or null when it cannot be read.</summary>
+    public static string? FileVersion(string path)
+    {
+        try { return FileVersionInfo.GetVersionInfo(path).FileVersion; }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or Win32Exception) { return null; }
+    }
+
+    /// <summary>Whether a product version string is a plain numeric release version such as 34.1.1.0011.</summary>
+    public static bool IsReleaseVersion(string? productVersion) =>
+        !string.IsNullOrEmpty(productVersion) && productVersion.Split('.') is { Length: >= 2 and <= 4 } parts &&
+        parts.All(part => part.Length > 0 && part.All(char.IsAsciiDigit));
 }

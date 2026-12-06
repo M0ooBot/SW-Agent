@@ -20,6 +20,10 @@
   <ItemGroup>
     <InternalsVisibleTo Include="SwAgent.Bridge" />
     <InternalsVisibleTo Include="SwAgent.Extensions.Packaging" />
+    <!-- The revision-qualification test table (StepRevisionQualification.UseTableForTests). -->
+    <InternalsVisibleTo Include="SwAgent.Core.Tests" />
+    <InternalsVisibleTo Include="SwAgent.Bridge.Tests" />
+    <InternalsVisibleTo Include="SwAgent.Bridge.FakeWorker" />
   </ItemGroup>
   <!-- A self-contained publish can already request these packs through the SDK.
        Add only missing downloads after framework resolution, including on a Linux build. -->

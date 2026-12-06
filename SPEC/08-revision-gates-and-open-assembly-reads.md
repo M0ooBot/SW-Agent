@@ -85,11 +85,11 @@ The legacy closed-STEP route also accepts only the standard export text (`Closed
 
    | Rows | Policy | Verified on | Known limits |
    |---|---|---|---|
-   | Legacy `ClosedStep`, `ClosedStepRestore`, `ClosedStepRecovery`, `ClosedStepPreferences` | `open` | `34.0.0`, `32.5.0` (not `ClosedStepPreferences`) | — (the original `34.1.1` entry was removed on 2026-12-05: it had no recorded failure) |
+   | Legacy `ClosedStep`, `ClosedStepRestore`, `ClosedStepRecovery`, `ClosedStepPreferences` | `open` | `34.0.0`, `32.5.0` (not `ClosedStepPreferences`). Since 2026-12-05 also `34.1.1` for `ClosedStep`, `ClosedStepRestore` and `ClosedStepPreferences`, and `32.5.0` for `ClosedStepPreferences` | — (the original `34.1.1` entry was removed on 2026-12-05: it had no recorded failure) |
    | Legacy service open-part STEP | `verified-only` | `34.1.1` | — |
    | Every other legacy row (native closed edit, packaged and scoped-script routes, `OpenStepSource`, live edit and save, created part, first save, study, split, paired) | `verified-only` | exactly the revisions it accepts today | — |
    | Agent-v1 live edit, isolated creation, first save, live save | `open` (today's behavior) | `34.0.0` | — |
-   | Agent-v1 closed edit and export | `open` (today's behavior) | `34.0.0` | — (the original `34.1.1` entry was removed, as above) |
+   | Agent-v1 closed edit and export | `open` (today's behavior) | `34.0.0`; since 2026-12-05 also `34.1.1` and `32.5.0` | — (the original `34.1.1` entry was removed, as above) |
 
    - The agent-v1 rows stay `open` because their safety comes from per-run checkpoints and observation (SPEC/06), not from the revision. Making them `verified-only` would newly refuse `32.5.0`.
    - Moving any `verified-only` row to `open` is a separate change that needs its own evidence.
@@ -117,8 +117,10 @@ The legacy closed-STEP route also accepts only the standard export text (`Closed
    - A `verified-only` row runs on any revision whose major has evidence in the row. A major with no evidence, such as 2025 (`33.x`), stays unverified.
    - Disclosure follows the same rule: `state` is `verified` for any revision of a verified major. `verifiedOn` still lists the exact revisions that carry the evidence. The approval sentence names the verified years, for example "This export route has been verified on SolidWorks 2026 and 2024. You are on 2025 SP3."
    - A known limit refuses only its exact revision, and only with a link to a recorded failure on that revision. A revision without recorded evidence is never a known limit by default. A limit without such a record is removed.
-   - Revision literals in routes exist only where they reconstruct historical records. Typed service STEP provenance selects the service restore profile on any revision; the literal `34.1.1` remains only where the bridge reconstructs untyped Debug probe approvals from 2026-11-21.
-   - The `34.1.1` limit on the standard backup restore had no recorded failure: its evidence link recorded successful service exports and restores on SP1.1. It was removed, and the standard closed routes were qualified on `34.1.1` through the installed MCP path. [SP1.1 standard route qualification](../docs/spikes/sp11-standard-routes.md)
+   - Revision literals in routes exist only where they reconstruct historical records. Typed service STEP provenance selects the service restore profile on any revision; the literal `34.1.1` remains only where the bridge reconstructs untyped Debug probe approvals from 2026-11-21, and only while attached to `34.1.1`.
+   - A restore whose own approval carries no service provenance recovers through the standard restore route.
+   - Consequence for older 2026 SP0 service changes: before this rule, a change with SP0 service provenance was undone and recovered by the ordinary backup actor on any SolidWorks process. It now follows the typed service profile like every service change. Its undo and interrupted-restore recovery need the original SolidWorks process generation, and a recovery whose original process has exited ends as a terminal `sw_lost` conflict instead of being replayed elsewhere. No service client ran on SP0 between the service route's introduction and this change, so no such record is expected.
+   - The `34.1.1` limit on the standard backup restore had no recorded failure: its evidence link recorded successful service exports and restores on SP1.1. It was removed, and the standard closed routes were qualified on `34.1.1` through the installed `sp11` Native AOT shim against a Debug Smoke bridge and worker (`EnableHoldOffProbe` for `HOLD_OFF_PROBE`, `EnableLivePartWriteCandidate`), with the real tray confirmation. [SP1.1 standard route qualification](../docs/spikes/sp11-standard-routes.md)
 
 ### Acceptance
 

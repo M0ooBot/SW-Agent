@@ -1116,7 +1116,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                     string? capability = null, string? nextStep = null)
                 {
                     capability ??= route;
-                    var explanation = StepRevisionQualification.Rows.ContainsKey(capability)
+                    var explanation = StepRevisionQualification.Table.ContainsKey(capability)
                         ? StepRevisionQualification.Refusal(attachedRevision, capability, serviceOpenStep) : null;
                     return WriteDiagnostic(attachedRevision, route, [.. targets], "capability",
                         explanation ?? StepRevisionQualification.DescribeRefusal(attachedRevision, capability, reason),
@@ -2070,7 +2070,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
 
     private static RevisionDisclosure? UnverifiedDisclosure(string? revision, string capability, bool serviceOpenStep = false)
     {
-        if (!StepRevisionQualification.Rows.ContainsKey(capability))
+        if (!StepRevisionQualification.Table.ContainsKey(capability))
             return null;
         var qualification = StepRevisionQualification.Describe(revision, capability, serviceOpenStep);
         return qualification.State == "unverified-revision" ? qualification : null;
@@ -2885,15 +2885,19 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
         approval.TryGetProperty("plan", out var plan) && plan.ValueKind == JsonValueKind.Object &&
         plan.TryGetProperty("serviceOpenStep", out var service) && service.ValueKind == JsonValueKind.Object;
 
+    // The untyped Debug probe approvals of 2026-11-21 ran only on this revision (docs/spikes/phaseE-service-step.md).
+    private const string LegacyProbeRevision = "34.1.1";
+
     // Probe receipts created before typed provenance remain recoverable only on their original explicitly opted-in process.
     private WriteRecoveryRequest BindLegacyServiceProbe(ApprovedStepOutput target, ChangeRecord record, SupervisorSnapshot supervisor)
     {
         var request = target.Request;
         if (request.ServiceOpenStep is null && target.OpenSource && record.Owner.ServiceJobId is { } job &&
             openStepProbeTarget == request.Instance && record.Instance == new ChangeInstance(request.Instance.Pid, request.Instance.Start) &&
+            supervisor.Connection?.Revision == LegacyProbeRevision &&
             StepRevisionQualification.AllowsCapability(supervisor.Connection?.Revision, StepRevisionQualification.ServiceOpenStep) && StepRevisionQualification.AllowsLegacyProbe)
-            // Reconstruct the historical probe provenance only after the attachment passes the service policy.
-            return request with { ServiceOpenStep = new(job, "34.1.1") };
+            // Reconstruct the historical probe provenance only on its revision, after the attachment passes the service policy.
+            return request with { ServiceOpenStep = new(job, LegacyProbeRevision) };
         return request;
     }
 
@@ -2956,7 +2960,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
             // Historical probe approvals lacked a typed provenance record. Only the original profile can be reconstructed.
             var qualified = act.Plan.ServiceOpenStep;
             if (qualified is null && StepRevisionQualification.AllowsLegacyProbe && openStepProbeTarget == instance)
-                qualified = new ServiceOpenStepProvenance(owner, "34.1.1");
+                qualified = new ServiceOpenStepProvenance(owner, LegacyProbeRevision);
             // The approval bound the exact process generation, so its recorded revision must be the attached one.
             return qualified is not null && qualified.JobId == owner && qualified.Revision == supervisor.Connection?.Revision &&
                 qualified.Matches(act.ChangeId, act.OwnerSessionId)

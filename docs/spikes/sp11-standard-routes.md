@@ -95,6 +95,14 @@ All receipts and runner logs are in `C:\SwAgentBuild\sp11-evidence`.
 - No existing runner interrupts a closed STEP export through the standard route. `tools/e3-open-step-recovery.py` covers
   only the service route in a probe build. The recovery rows keep their earlier evidence.
 - The legacy native closed edit (`NativeClosedPart`) was not rerun. The closed edit above is agent-v1.
+- The standard legacy open-part STEP route (`OpenStepSource`, verified on `34.0.0`) is now allowed on `34.1.1` under the
+  per-major rule but was not rerun there.
+- Changes with 2026 SP0 service STEP provenance now follow the typed service profile: their undo and interrupted-restore
+  recovery need the original SolidWorks process, and recovery after that process has exited ends as a terminal `sw_lost`
+  conflict. They were previously restored by the ordinary backup actor on any process. No service client ran on SP0 while
+  that path existed, so no such record is expected. `ServiceRestoreRestartTests` covers both cases.
+- The client was the installed shim, but the bridge and worker were the Debug Smoke build with the probe flags, not the
+  published test-instance layout.
 
 ## Reproduce
 
