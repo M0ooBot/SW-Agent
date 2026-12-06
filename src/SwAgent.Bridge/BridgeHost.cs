@@ -18,6 +18,7 @@ using SwAgent.Core.Jobs;
 using SwAgent.Core.Journal;
 using SwAgent.Core.Paths;
 using SwAgent.Core.Processes;
+using SwAgent.Core.Safety;
 
 namespace SwAgent.Bridge;
 
@@ -115,8 +116,8 @@ internal sealed class BridgeHost : IAsyncDisposable
         Observations = new BridgeObservations(config.Time, new TimingLog(_dataRoot, _log));
         var monitorSettings = MonitorSettings.Read(_dataRoot.MonitorJsonPath, _log);
         _monitorFlags = new MonitorFlags(monitorSettings);
-        Changes = new ChangeHistory(_dataRoot.ChangesDir, config.Time, cut, _dataRoot.ResultsDir);
-        StudyChanges = new ChangeHistory(_dataRoot.StudyChangesDir, config.Time, cut);
+        Changes = new ChangeHistory(_dataRoot.ChangesDir, config.Time, cut, _dataRoot.ResultsDir) { SafetyModes = config.SafetyModes };
+        StudyChanges = new ChangeHistory(_dataRoot.StudyChangesDir, config.Time, cut) { SafetyModes = config.SafetyModes };
         _serviceLedger = new ClientJobLedger(_dataRoot.ClientJobsDir, _log, Changes, StudyChanges, config.Time)
         { UpdateAdmission = _updateAdmission };
         StudyVariants = new StudyVariantAdmission(StudyChanges, Changes, _serviceLedger, config.StudyExecutor ?? (Study is { } lifecycle ? lifecycle.RunAsync : null),
@@ -187,6 +188,7 @@ internal sealed class BridgeHost : IAsyncDisposable
             ObserveCompletion = _monitorFlags.OnCall,
             Time = config.Time,
             KnowledgeState = () => Knowledge.Status,
+            SafetyModes = config.SafetyModes,
         });
         var mcp = new McpSessionHost(config.Catalog, dispatcher, versions.Bridge, Grants, _extensionCatalog);
         var serviceClients = new ServicePipeSession(_serviceLedger, UserSlot.Scheduler, Changes, Writes, StudyVariants, cut, _log,
@@ -974,6 +976,9 @@ internal sealed record BridgeConfig(
     public IWriteApprovalPresenter? WriteApprovalPresenter { get; init; }
 
     public TimeSpan? WriteApprovalTimeout { get; init; }
+
+    /// <summary>Where refusals read the user's safety mode (SPEC/11 §5); Guarded until the tray setting provides it.</summary>
+    public ISafetyModeSource SafetyModes { get; init; } = GuardedSafetyModeSource.Instance;
 
     public StudyVariantExecutor? StudyExecutor { get; init; }
 

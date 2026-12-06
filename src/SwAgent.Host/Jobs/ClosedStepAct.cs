@@ -6,6 +6,7 @@ using SwAgent.Core;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Journal;
 using SwAgent.Core.Paths;
+using SwAgent.Core.Safety;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Journal;
@@ -33,7 +34,7 @@ internal static class ClosedStepAct
             throw new IOException("The attached SolidWorks revision or change does not match the recorded service STEP provenance.");
         foreach (var capability in StepRevisionQualification.ExportCapabilities(plan))
             if (StepRevisionQualification.Refusal(revision, capability) is { } refusal)
-                throw new IOException(refusal);
+                throw SafetyRules.Attach(new IOException(refusal), StepRevisionQualification.RefusalRule(revision, capability)!);
         using var live = plan.LiveSourceToken is null ? null : LiveStepSource.Take(plan, instance);
 #if DEBUG && HOLD_OFF_PROBE
         OpenStepRecoveryProbe.PauseBeforeStaleBackup(request, instance, cancel);
@@ -477,7 +478,8 @@ internal static class ClosedStepAct
                 live.RequireUnchanged(App, cancel);
             }
             if (host.Dependencies(privateSource).Count != 0)
-                throw new IOException("The private snapshot reports external file dependencies.");
+                throw SafetyRules.Attach(new IOException("The private snapshot reports external file dependencies."),
+                    SafetyRules.ScopeStepExternalReferences);
             hidden.With(privateSource, model =>
             {
                 RequireOriginal(snapshot, cancel);

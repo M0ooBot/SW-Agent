@@ -8,6 +8,7 @@ using SwAgent.Core;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Jobs;
 using SwAgent.Core.Ipc;
+using SwAgent.Core.Safety;
 
 namespace SwAgent.Bridge.Jobs;
 
@@ -78,10 +79,21 @@ internal sealed record ChangeRecord(
     bool UndoAvailable = false, JsonObject? Report = null, ErrorCode? ReportError = null, JsonElement? Approval = null,
     JsonObject? Interruption = null, JsonObject? Recovery = null, ChangeRequestBinding? RequestBinding = null,
     string? QueueSlot = null, QueueJobReceipt[]? QueueJobs = null, RevisionDisclosure? Qualification = null,
-    JsonObject? OwnedArtifactReconciliation = null)
+    JsonObject? OwnedArtifactReconciliation = null, ChangeRequestBinding? ReleasedRequestBinding = null)
 {
     [JsonIgnore]
     public ChangeStage Stage => Stages[^1].Stage;
+
+    /// <summary>
+    /// Whether this change still owns its request key (SPEC/11 §5.3): while it runs, and after it dispatched its act, so
+    /// acknowledgement-loss recovery replays it. A change that ended without dispatching its act (refused at preflight,
+    /// declined, expired or cancelled first) releases the key, and a later request with it is admitted fresh. Finish moves a
+    /// released binding to <see cref="ReleasedRequestBinding"/>, so no two records ever share a <see cref="RequestBinding"/>:
+    /// an older bridge, which refuses duplicates, still loads the history. The stage test keeps covering records an earlier
+    /// build finished before that move.
+    /// </summary>
+    [JsonIgnore]
+    internal bool HoldsRequestKey => RequestBinding is not null && (Stage != ChangeStage.Done || Stages.Any(step => step.Stage == ChangeStage.Acting));
 
     [JsonIgnore]
     internal JsonElement? Extension =>
@@ -162,6 +174,9 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
 
     public HeldWrite? SlotStatus => _visibleSlot;
 
+    /// <summary>The user's safety mode, for the refusal fields a finished report keeps (SPEC/11 §2.2); Guarded by default.</summary>
+    public ISafetyModeSource SafetyModes { get; init; } = GuardedSafetyModeSource.Instance;
+
     public event Action? StatusChanged;
 
     internal static bool IsId(string id) =>
@@ -224,12 +239,14 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
             {
                 var keys = new Dictionary<(string Sid, string Key), string>();
                 foreach (var change in Paths().Select(Read))
-                    if (change.RequestBinding is { } saved && !keys.TryAdd((saved.CallerSid, saved.Key), change.Id))
-                        throw new JsonException("Multiple changes have the same durable request key.");
+                    if (change is { HoldsRequestKey: true, RequestBinding: { } saved } && !keys.TryAdd((saved.CallerSid, saved.Key), change.Id))
+                        throw new JsonException("Multiple changes hold the same durable request key.");
                 _requestKeys = keys;
             }
-            return _requestKeys.TryGetValue((binding.CallerSid, binding.Key), out var id)
-                    ? WithLiveReceipts(Read(PathFor(id))) : null;
+            if (!_requestKeys.TryGetValue((binding.CallerSid, binding.Key), out var id))
+                return null;
+            var holder = Read(PathFor(id));
+            return holder.HoldsRequestKey ? WithLiveReceipts(holder) : null;
         }
     }
 
@@ -281,12 +298,19 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
     public ChangeRecord Finish(string id, ChangeStage expected, string outcome, bool undoAvailable, ToolResult report)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(outcome);
+        // The record keeps the refusal exactly as the agent sees it, with its rule fields (SPEC/11 §2.2); a service change keeps
+        // Guarded behaviour (§5.2 item 6).
+        ArgumentNullException.ThrowIfNull(report);
         lock (_gate)
         {
             var current = RequireStage(id, expected);
+            report = SafetyRefusals.Annotate(report, current.Owner.Service is null ? SafetyModes.Current : SafetyMode.Guarded);
+            var dispatched = current.Stages.Any(step => step.Stage == ChangeStage.Acting);
             var finished = WithLiveReceipts(current with
             {
                 Stages = [.. current.Stages, new(ChangeStage.Done, time.GetUtcNow())],
+                RequestBinding = dispatched ? current.RequestBinding : null,
+                ReleasedRequestBinding = dispatched ? current.ReleasedRequestBinding : current.RequestBinding ?? current.ReleasedRequestBinding,
                 Outcome = outcome,
                 UndoAvailable = undoAvailable,
                 ReportError = report.Error,
@@ -427,9 +451,10 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
             (change.Owner.ServiceJobId is { } job && (change.Owner.Service?.BridgeJobId != job.Value ||
                 change.Id != "c_" + job.Value[2..])))
             throw new JsonException("Invalid service job identity in durable change record.");
-        if (change.RequestBinding is { } binding &&
-            (string.IsNullOrWhiteSpace(binding.CallerSid) || string.IsNullOrWhiteSpace(binding.Key) || binding.Key.Length > 128 ||
-                binding.Sha256 is not { Length: 64 } || !binding.Sha256.All(char.IsAsciiHexDigit)))
+        if (change is { RequestBinding: not null, ReleasedRequestBinding: not null } ||
+            new[] { change.RequestBinding, change.ReleasedRequestBinding }.Any(binding => binding is not null &&
+                (string.IsNullOrWhiteSpace(binding.CallerSid) || string.IsNullOrWhiteSpace(binding.Key) || binding.Key.Length > 128 ||
+                    binding.Sha256 is not { Length: 64 } || !binding.Sha256.All(char.IsAsciiHexDigit))))
             throw new JsonException("Invalid durable request key binding.");
         if (change.Report is { } report && (report["ok"] is not JsonValue flag ||
             !flag.TryGetValue<bool>(out var ok) || ok != (change.ReportError is null)))
@@ -611,8 +636,14 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
                 Thread.Sleep(15 << attempt);
             }
         }
-        if (record.RequestBinding is { } binding && _requestKeys is not null)
-            _requestKeys[(binding.CallerSid, binding.Key)] = record.Id;
+        if ((record.RequestBinding ?? record.ReleasedRequestBinding) is { } binding && _requestKeys is not null)
+        {
+            var key = (binding.CallerSid, binding.Key);
+            if (record.HoldsRequestKey)
+                _requestKeys[key] = record.Id;
+            else if (_requestKeys.TryGetValue(key, out var holder) && holder == record.Id)
+                _requestKeys.Remove(key);
+        }
         _visibleSlot = record.Stage == ChangeStage.Done ? null : HeldWrite.From(record);
         var previous = _stageChanged;
         _stageChanged = new(TaskCreationOptions.RunContinuationsAsynchronously);

@@ -14,6 +14,7 @@ using SwAgent.Core.Extensions;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Jobs;
 using SwAgent.Core.Paths;
+using SwAgent.Core.Safety;
 
 namespace SwAgent.Bridge.Mcp;
 
@@ -69,6 +70,9 @@ internal sealed record DispatcherServices(
 
     public Func<CallObservation, ObservedCallFlags>? ObserveCompletion { get; init; }
 
+    /// <summary>The user's safety mode (SPEC/11 §5); Guarded until the tray setting provides it.</summary>
+    public ISafetyModeSource SafetyModes { get; init; } = GuardedSafetyModeSource.Instance;
+
     /// <summary>How many agent sessions are connected (for <c>sw_status</c>).</summary>
     public Func<int> Sessions { get; init; } = () => 0;
 
@@ -119,6 +123,8 @@ internal sealed class ToolDispatcher(DispatcherServices services)
             services.Called?.Invoke();
             var answer = await AnswerAsync(session, request, progress, cancellationToken).ConfigureAwait(false);
             answer = answer with { Result = QueueHolder.ForViewer(answer.Result, session.SessionId) };
+            // Every refusal an agent sees carries its rule and what the mode policy makes of it (SPEC/11 §2.2).
+            answer = answer with { Result = SafetyRefusals.Annotate(answer.Result, services.SafetyModes.Current) };
             // Each tool caps its answer, naming the file for the whole result by its job or change. Every answer passes this cap as
             // well, so a path that forgets its own can never send a client more (issue #18).
             answer = answer with { Result = services.Cut.Apply(answer.Result, answer.Job?.WholeResultName ?? answer.ChangeId ?? JobId.New().Value, session.Caller) };
@@ -174,7 +180,9 @@ internal sealed class ToolDispatcher(DispatcherServices services)
         session.ServiceDispatch!.Cancellation.ThrowIfCancellationRequested();
         var answer = await AnswerAsync(session, request, null, CancellationToken.None, args, extension).ConfigureAwait(false);
         var id = session.ServiceDispatch!.JobId.Value;
-        return services.Cut.Apply(QueueHolder.ForViewer(answer.Result, session.SessionId), id, session.Caller);
+        // Service clients keep Guarded behaviour in every mode (SPEC/11 §5.2 item 6).
+        var result = SafetyRefusals.Annotate(QueueHolder.ForViewer(answer.Result, session.SessionId), SafetyMode.Guarded);
+        return services.Cut.Apply(result, id, session.Caller);
     }
 
     private async Task<Answer> AnswerAsync(AgentSession session, CallToolRequestParams request, IProgressSink? progress, CancellationToken cancellationToken,
@@ -335,7 +343,7 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                 if (!WriteCapabilityStatus.Supports(snapshot, AgentDocumentTools.Capability))
                     return new(WriteAdmission.WriteDiagnostic(snapshot.Connection?.Revision, "live-document-inspection",
                         [args.String("target")!], "capability", "The attached worker lacks scoped live document inspection.",
-                        "Check sw_status.writeCapabilities for supported routes."));
+                        "Check sw_status.writeCapabilities for supported routes.", ruleId: SafetyRules.PlumbingWorkerCapability));
                 string normalizedTarget;
                 try { normalizedTarget = AgentWriteArguments.Target(args.String("target")!, session.Caller); }
                 catch (Exception error) when (error is ArgumentException or PathFormatException)

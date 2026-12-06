@@ -7,6 +7,7 @@ using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SwAgent.Core;
 using SwAgent.Core.Ipc;
+using SwAgent.Core.Safety;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Verification;
 using SwAgent.Internal;
@@ -38,7 +39,7 @@ internal static partial class AgentDocuments
         var initialInventory = Inventory(app);
         var initialActive = ActiveReference(app);
         var baseline = CleanupStageBudget.ReadContent(timing, requireBudget, "readBaselineContent",
-            () => ReadCheckpointContent(document.Model, expected.Configuration!, cancel, ownedArtifact));
+            () => ReadCaptureContent(document.Model, expected.Configuration!, cancel, ownedArtifact));
         var kind = BodyCount((PartDoc)document.Model);
         using var geometry = kind == 0 ? null :
             timing.Time("captureBaselineGeometry", () => LiveStepGeometry.Capture((PartDoc)document.Model));
@@ -168,18 +169,23 @@ internal static partial class AgentDocuments
     {
         if (model is not PartDoc || !state.Visible || string.IsNullOrEmpty(state.Configuration) ||
             ComObjects.AsStrings(model.GetConfigurationNames()) is not [var config] || config != state.Configuration)
-            throw new IOException("The native checkpoint requires a visible part with one configuration.");
+            throw SafetyRules.Attach(new IOException("The native checkpoint requires a visible part with one configuration."),
+                SafetyRules.BackupCheckpointPreconditions);
         var extension = model.Extension;
         try
         {
             // Name the first unmet condition by kind and count only; the referenced paths stay private.
-            var unmet = extension.NeedsRebuild2 != (int)swModelRebuildStatus_e.swModelRebuildStatus_FullyRebuilt ? "it needs a rebuild" :
-                extension.GetWhatsWrongCount() is var whatsWrong and not 0 ? $"it has {whatsWrong} What's Wrong entries" :
-                extension.ListExternalFileReferencesCount() is var external and not 0 ? $"it has {external} external references" :
+            var (unmet, rule) = extension.NeedsRebuild2 != (int)swModelRebuildStatus_e.swModelRebuildStatus_FullyRebuilt
+                    ? ("it needs a rebuild", SafetyRules.BackupCheckpointPreconditions) :
+                extension.GetWhatsWrongCount() is var whatsWrong and not 0
+                    ? ($"it has {whatsWrong} What's Wrong entries", SafetyRules.BackupCheckpointPreconditions) :
+                extension.ListExternalFileReferencesCount() is var external and not 0
+                    ? ($"it has {external} external references", SafetyRules.BackupCheckpointExternalReferences) :
                 ComObjects.AsStrings(extension.GetDependencies(false, false, false, true, false)).Length is var dependencies and not 0
-                    ? $"it reports {dependencies} file dependency entries" : null;
+                    ? ($"it reports {dependencies} file dependency entries", SafetyRules.BackupCheckpointExternalReferences) : (null, null);
             if (unmet is not null)
-                throw new IOException($"The native checkpoint needs a fully rebuilt part without diagnostics or external references: {unmet}.");
+                throw SafetyRules.Attach(new IOException($"The native checkpoint needs a fully rebuilt part without diagnostics or external references: {unmet}."),
+                    rule!);
         }
         finally { ComObjects.Release(extension); }
     }
@@ -199,6 +205,21 @@ internal static partial class AgentDocuments
         {
             foreach (var body in bodies)
                 ComObjects.Release(body);
+        }
+    }
+
+    /// <summary>
+    /// <see cref="ReadCheckpointContent(ModelDoc2, string, CancellationToken, bool)"/> for a checkpoint capture: geometry the
+    /// comparison cannot verify refuses as <see cref="SafetyRules.BackupCheckpointUnverifiableGeometry"/> (SPEC/11 §4.2). Verification,
+    /// cleanup proof and restore use the untagged reader.
+    /// </summary>
+    internal static string ReadCaptureContent(ModelDoc2 model, string configuration, CancellationToken cancel, bool ownedArtifact = false)
+    {
+        try { return ReadCheckpointContent(model, configuration, cancel, ownedArtifact); }
+        catch (IOException unverifiable) when (LivePartStructure.IsUnverifiableGeometry(unverifiable))
+        {
+            SafetyRules.Attach(unverifiable, SafetyRules.BackupCheckpointUnverifiableGeometry);
+            throw;
         }
     }
 

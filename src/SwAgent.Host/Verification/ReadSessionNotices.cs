@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
+using SwAgent.Core.Safety;
 using SwAgent.Host.Documents;
 
 namespace SwAgent.Host.Verification;
@@ -56,7 +57,7 @@ internal sealed class ReadSessionNotices : IDisposable
             if (Overflowed)
                 throw new InvalidOperationException(RetentionExceeded);
             if (Epoch != baselineEpoch)
-                throw new InvalidOperationException(changeMessage);
+                throw SafetyRules.Attach(new InvalidOperationException(changeMessage), SafetyRules.ProofReadBaselineChanged);
         }
 
         internal void ReportCoverageLoss(Action<VerifiedReadFinding> report)

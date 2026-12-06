@@ -3,6 +3,7 @@ using System.Text.Json.Serialization;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Jobs;
 using SwAgent.Core.Paths;
+using SwAgent.Core.Safety;
 
 namespace SwAgent.Core.Ipc;
 
@@ -317,6 +318,13 @@ public sealed record ResultMessage(
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool ExecutionSkipped { get; init; }
 
+    /// <summary>
+    /// Relaxable rules a successful job continued past (SPEC/11 §2.3); null when none. A failure carries its waivers in
+    /// <see cref="JobError.Waivers"/>. The rule that refused a failed job is <see cref="JobError.RuleId"/>: a separate result-level
+    /// rule could disagree with it, so there is none.
+    /// </summary>
+    public IReadOnlyList<SafetyWaiver>? Waivers { get; init; }
+
     /// <summary>A successful result.</summary>
     /// <param name="jobId">The job.</param>
     /// <param name="value">The value (a JSON <c>null</c> is a valid value).</param>
@@ -352,7 +360,11 @@ public sealed record ResultMessage(
             Wire.Require(!string.IsNullOrWhiteSpace(Error.Message), "result: error.message is empty.");
             Wire.Require(Value is null, "result: a failure with a value.");
             Wire.Require(!Truncated && FullResultPath is null, "result: a failure is never truncated.");
+            Error.ValidateSafety("result.error");
+            Wire.Require(Waivers is null, "result: a failure carries its waivers in its error.");
         }
+        Wire.Require(Waivers is null || Waivers.Count is > 0 and <= SafetyWaiver.MaxCount && Waivers.All(waiver => waiver?.IsValid() == true),
+            "result: waivers are invalid.");
         Wire.Require(Truncated == (FullResultPath is not null), "result: truncated and fullResultPath go together.");
         Wire.Require(OriginalResultCharacters is null or >= 0, "result: original result length must not be negative.");
         Wire.Require(Timing?.SlowMemberMs is null or >= 0 && (Timing?.SlowMember is null) == (Timing?.SlowMemberMs is null),
@@ -385,7 +397,37 @@ public sealed record JobFinding(string Kind, string Path, string Detail)
 /// <param name="Message">What happened and what to do.</param>
 /// <param name="ExtensionResult">Optional JSON accompanying an extension entry's reported failure.</param>
 public sealed record JobError(ErrorCode Code, string Message,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] JsonElement? ExtensionResult = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] JsonElement? ExtensionResult = null)
+{
+    /// <summary>
+    /// The classified safety rule that refused the job (SPEC/11 §2.2), or null when it is unclassified. Optional and additive: a
+    /// reader without the field skips it, because the pipe's JSON ignores unknown members.
+    /// </summary>
+    public string? RuleId { get; init; }
+
+    /// <summary>Relaxable rules the job continued past before it failed (SPEC/11 §2.3); null when none.</summary>
+    public IReadOnlyList<SafetyWaiver>? Waivers { get; init; }
+
+    /// <summary>A failure of <paramref name="code"/> with the refusal's message and the rule it carries.</summary>
+    /// <param name="code">The code.</param>
+    /// <param name="refusal">What refused the job.</param>
+    /// <returns>The error.</returns>
+    public static JobError From(ErrorCode code, Exception refusal)
+    {
+        ArgumentNullException.ThrowIfNull(refusal);
+        return new(code, refusal.Message) { RuleId = SafetyRules.RuleOf(refusal) };
+    }
+
+    /// <summary>Checks the optional safety fields against the wire bounds.</summary>
+    /// <param name="what">The message field, for the error text.</param>
+    /// <exception cref="IpcProtocolException">A field is out of bounds.</exception>
+    internal void ValidateSafety(string what)
+    {
+        Wire.Require(RuleId is null || SafetyRules.IsWellFormedId(RuleId), $"{what}: ruleId is not a rule id.");
+        Wire.Require(Waivers is null || Waivers.Count is > 0 and <= SafetyWaiver.MaxCount && Waivers.All(waiver => waiver?.IsValid() == true),
+            $"{what}: waivers are invalid.");
+    }
+}
 
 /// <summary>Where a job's time went in the worker, in milliseconds (for the timing log, SPEC/01 §12).</summary>
 /// <param name="CompileMs">Elapsed compile or cache lookup time in whole milliseconds, or 0 when there was no compile stage.</param>
