@@ -37,7 +37,10 @@ public sealed partial class StepRevisionQualificationTests
             Assert.Equal(open.Contains(capability), policy.Open);
             string[] expectedRevisions = capability is AgentWritePlan.LiveAssemblyEdit or AgentWritePlan.CreateAssembly or AgentWritePlan.FirstSaveSet
                 ? ["32.5.0", "34.1.1"] : service.Contains(capability) ? ["34.1.1"] :
-                capability == AgentWritePlan.CreatePart ? ["34.0.0", "32.5.0", "34.1.1"] :
+                capability is AgentWritePlan.CreatePart or WriteCapabilities.ClosedStep or WriteCapabilities.ClosedStepRestore
+                    ? ["34.0.0", "32.5.0", "34.1.1"] :
+                capability is WriteCapabilities.ClosedStepPreferences or AgentWritePlan.ClosedEdit or AgentWritePlan.Export or
+                    StepRevisionQualification.AgentFileRestore ? ["34.0.0", "34.1.1", "32.5.0"] :
                 availableOnSp5.Contains(capability) ? ["34.0.0", "32.5.0"] : ["34.0.0"];
             Assert.Equal(expectedRevisions, policy.Verified.Select(evidence => evidence.Revision).Distinct(StringComparer.Ordinal));
             Assert.Equal(expectedRevisions, StepRevisionQualification.Describe(null, capability).VerifiedOn);

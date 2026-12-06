@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run a SPEC/06 coordinate case from WSL on a dedicated empty SolidWorks 2026.
+"""Run a SPEC/06 coordinate case from WSL on a dedicated empty SolidWorks 2026 (2024 or 2026 for the closed case).
 
 Use Debug Smoke built with EnableHoldOffProbe=true and
 EnableLivePartWriteCandidate=true, a guarded spike 02 box run, and a new
@@ -76,7 +76,8 @@ def exercise(args, evidence):
         return result
 
     with ExitStack() as stack:
-        tool = connect(args, stack, instance=instance, bridge_options=("--test-commands", "--test-approve-writes"))
+        tool = connect(args, stack, instance=instance, bridge_options=("--test-commands", "--test-approve-writes"),
+                       majors=("34",) if args.case != "closed" else ("32", "34"))
         status = record("status", tool("sw_status"))
         require("agent-v1" in json.dumps(status.get("writeCapabilities", {})), "The worker did not advertise agent-v1.")
         started = status["solidWorks"]["started"]

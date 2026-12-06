@@ -438,7 +438,7 @@ public sealed class WriteAdmissionTests
 
     [Theory]
     [InlineData("34.1.1", "verified")]
-    [InlineData("32.5.0", "unverified-revision")]
+    [InlineData("32.5.0", "verified")]
     [InlineData("34.0.0", "verified")]
     [InlineData("33.3.0", "unverified-revision")]
     public async Task Status_offers_the_closed_routes_on_every_attached_revision_and_discloses_the_evidence(

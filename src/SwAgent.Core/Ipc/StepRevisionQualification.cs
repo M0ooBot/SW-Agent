@@ -81,11 +81,14 @@ public static class StepRevisionQualification
     private const string CaptureEvidence = "docs/spikes/phaseE-study-capture.md";
     private const string PackageEvidence = "docs/spikes/phaseE-packaged-writes.md";
     private const string PackagePortsEvidence = "docs/spikes/phaseE-package-ports.md";
+    private const string Sp11StandardEvidence = "docs/spikes/sp11-standard-routes.md#installed-3411-qualification";
+    private const string Sp5RegressionEvidence = "docs/spikes/sp11-standard-routes.md#3250-regression";
 
     /// <summary>Named route policies, their evidence and their demonstrated limits.</summary>
     /// <remarks>
     /// No row has a known limit: no failure specific to one service pack has been recorded. The 2026 SP1.1 restriction on
-    /// the standard backup restore had no recorded failure and was removed after the standard routes were qualified there.
+    /// the standard backup restore had no recorded failure. It was removed, and the standard closed routes were then
+    /// qualified on 34.1.1 and repeated on 32.5.0 (docs/spikes/sp11-standard-routes.md).
     /// </remarks>
     public static IReadOnlyDictionary<string, RevisionPolicy> Rows { get; } =
         new ReadOnlyDictionary<string, RevisionPolicy>(new Dictionary<string, RevisionPolicy>(StringComparer.Ordinal)
@@ -99,14 +102,20 @@ public static class StepRevisionQualification
             [WriteCapabilities.PackagedNativeClosedPart] = Verified(PackageEvidence, "c_01M7XCE71CXXVPB3HV3494FVGF"),
             [WriteCapabilities.PackagedNativeUpgrade] = Verified(PackagePortsEvidence, "c_01M7ZA96DPHE9PRBSAH80JB4FF"),
             [WriteCapabilities.PackagedNativeFeature] = Verified(PackageEvidence, "c_01M7X91056B448GF66X067ZEHN", "c_01M7X9130HEFQ7H91E4H3S2KEB"),
-            [WriteCapabilities.ClosedStep] = OpenStep(StepEvidence, "c_01M7X2S6DCKR6FKXK6J2F0Z6XM"),
+            [WriteCapabilities.ClosedStep] = OpenStep(StepEvidence, "c_01M7X2S6DCKR6FKXK6J2F0Z6XM",
+                Evidence(Sp11, Sp11StandardEvidence, "c_01M94EX49DVWSBZZ6TYVNNDTZJ", "c_01M94EXXEMCMMW5PKGB22SYBZB",
+                    "c_01M94EY5YWTBAS5V5WK91HZ0AR", "c_01M94F3YBWWN1NCZP1W9DYPTSF")),
             [WriteCapabilities.OpenStepSource] = Verified(LiveEvidence),
-            [WriteCapabilities.ClosedStepRestore] = OpenStep(StepEvidence, "c_01M7X2W1ZAYDTQW5YCZC6XNM4B"),
+            [WriteCapabilities.ClosedStepRestore] = OpenStep(StepEvidence, "c_01M7X2W1ZAYDTQW5YCZC6XNM4B",
+                Evidence(Sp11, Sp11StandardEvidence, "c_01M94EXM6RXGNFVF967KAWT9R5", "c_01M94EYCPMD9GQ0G75ZRHBXRKQ",
+                    "c_01M94EYFM3ACBZ1PZ7TJFP2T5A", "c_01M94F4GBETHY39ZQ1TJWKBJQV")),
             [WriteCapabilities.ClosedStepRecovery] = OpenStep(StepEvidence, "c_01M7X7WBM8NDHFVZ2TRK6SGFN9"),
             [WriteCapabilities.PackageStepDryRun] = Verified(PackageEvidence, "c_01M7X53WKRQEJ9J2JD9GRVZQPB"),
             [WriteCapabilities.PackagedStepExport] = Verified(PackageEvidence, "c_01M7X6Q0H55J2XP4ZJ89MXK2AD"),
             [WriteCapabilities.PackagedStepImport] = Verified("docs/spikes/phaseE-neutral-import-ownership.md", "c_01M7XMCSCXP9RVH5H27EH0A3Q3"),
-            [WriteCapabilities.ClosedStepPreferences] = OpenFile(Evidence(Sp0, PackageEvidence, "c_01M7X95D67HW96XFMDZPZSWDHS")),
+            [WriteCapabilities.ClosedStepPreferences] = OpenFile(Evidence(Sp0, PackageEvidence, "c_01M7X95D67HW96XFMDZPZSWDHS"),
+                Evidence(Sp11, Sp11StandardEvidence, "c_01M94EYVP58RM56TD9BFER558N", "c_01M94EZ5V9G58BNHQX2DCQBTER"),
+                Evidence(Sp5, Sp5RegressionEvidence, "c_01M94FEC0AWDC1GK2C8B6J6B78", "c_01M94FEGRW8MYW7914PGBQNXAP")),
             [ServiceOpenStep] = new(false, [Evidence(Sp11, ServiceEvidence, "c_01M80MVPC25Z4TJWRHGS7FT6T3",
                 "c_01M80MXTZVP8FG9MH0D0BK55YM", "c_01M80N1ZK6NJ89J7K65T87BH50")], []),
             [LivePartWriteScope.Capability] = Verified(LiveEvidence, "c_01M7YE0HYFVTAJRBZ4FST7AESM"),
@@ -131,8 +140,12 @@ public static class StepRevisionQualification
                 RequiresAttachment: false),
             [StudyVariantRequest.Capability] = Study("docs/spikes/phaseE-step-region-handoff.md"),
             [StudyVariantRequest.RecoveryCapability] = Study("docs/spikes/phaseE-study-slot.md"),
-            [AgentWritePlan.ClosedEdit] = OpenFile(Evidence(Sp0, AgentEvidence)),
-            [AgentWritePlan.Export] = OpenFile(Evidence(Sp0, AgentEvidence, "c_01M85SHAAECVA3ZR1YAEA4NY4Q")),
+            [AgentWritePlan.ClosedEdit] = OpenFile(Evidence(Sp0, AgentEvidence),
+                Evidence(Sp11, Sp11StandardEvidence, "c_01M94F1MG1GF24JQR6WHN0FTA8", "c_01M94F2E7Z9B3YS1BQ63G2N80R"),
+                Evidence(Sp5, Sp5RegressionEvidence, "c_01M94FJX8X0F8VPRZ3H0T171MY", "c_01M94FK6FE18S8FG0P9VX38RG6")),
+            [AgentWritePlan.Export] = OpenFile(Evidence(Sp0, AgentEvidence, "c_01M85SHAAECVA3ZR1YAEA4NY4Q"),
+                Evidence(Sp11, Sp11StandardEvidence, "c_01M94EZJ4M9RMENCMW4E8P656S", "c_01M94F0V8YH3DBNGXZ6XBH00C4"),
+                Evidence(Sp5, Sp5RegressionEvidence, "c_01M94FEQG84MW4NCX9TYAQYTJ6", "c_01M94FEYJ99BR498G4XEFR0869")),
             [AgentWritePlan.LiveEdit] = AgentOpen(),
             [AgentWritePlan.LiveAssemblyEdit] = new(true,
                 [Evidence(Sp5, AssemblyEditEvidence, "c_01M8R98HQ0V0NZ5JMZV80DV6FV",
@@ -161,7 +174,9 @@ public static class StepRevisionQualification
                     "c_01M8R4J7F852GRA4ET0BQ9KHWJ", "c_01M8R4JPXZHVAG86FF6ST5M9NP"),
                  Evidence(Sp11, AssemblyCreationEvidence, "c_01M8R4SRQ4ZFS9Q70H4K1Q743T",
                     "c_01M8R4T6ZWV8T2F66ZNFT3JXKN", "c_01M8R4VS90V6KKWYBSJ8SHST9P")], []),
-            [AgentFileRestore] = OpenFile(Evidence(Sp0, StepEvidence, "c_01M7X2W1ZAYDTQW5YCZC6XNM4B")),
+            [AgentFileRestore] = OpenFile(Evidence(Sp0, StepEvidence, "c_01M7X2W1ZAYDTQW5YCZC6XNM4B"),
+                Evidence(Sp11, Sp11StandardEvidence, "c_01M94F0V8YH3DBNGXZ6XBH00C4", "c_01M94F2E7Z9B3YS1BQ63G2N80R"),
+                Evidence(Sp5, Sp5RegressionEvidence, "c_01M94FEYJ99BR498G4XEFR0869", "c_01M94FK6FE18S8FG0P9VX38RG6")),
             [AgentFileRecovery] = OpenFile(Evidence(Sp0, StepEvidence, "c_01M7X7WBM8NDHFVZ2TRK6SGFN9")),
         });
 
@@ -172,8 +187,8 @@ public static class StepRevisionQualification
     private static RevisionPolicy OpenFile(params RevisionEvidence[] evidence) => new(true, evidence, []);
     // The SP5 qualification record documents a completed export and backup undo. The existing
     // recovery allowance covers the shared backup actor; it has no recorded SP5 interruption ID.
-    private static RevisionPolicy OpenStep(string path, string id) => OpenFile(Evidence(Sp0, path, id),
-        Evidence(Sp5, AgentEvidence, "c_01M85SDRWZP0Y383YSK96CY8MY", "c_01M85T0MJ4HHJC36JJ3FM082DJ"));
+    private static RevisionPolicy OpenStep(string path, string id, params RevisionEvidence[] more) => OpenFile([Evidence(Sp0, path, id),
+        Evidence(Sp5, AgentEvidence, "c_01M85SDRWZP0Y383YSK96CY8MY", "c_01M85T0MJ4HHJC36JJ3FM082DJ"), .. more]);
 
     private static string EffectiveCapability(string capability, bool serviceOpenStep) =>
         serviceOpenStep && capability is (WriteCapabilities.ClosedStep or WriteCapabilities.OpenStepSource or
