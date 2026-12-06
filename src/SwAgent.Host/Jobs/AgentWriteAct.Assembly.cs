@@ -139,11 +139,18 @@ internal sealed partial class AgentWriteAct
             RestoreSession(after, difference);
             RequireHolding();
             VerifyDisk();
+#if DEBUG
+            if (options.PreserveExisting && difference.EquationsChanged && failure is null)
+                TraceAssemblyEquationFixture(model, baseline, after, difference.Created, target.Path);
+#endif
             if (after.VerifiedStructureBlocker() is { } blocker)
                 throw new AssemblyVerificationException(blocker);
-            var preservesEquations = !options.PreserveExisting || !difference.EquationsChanged || failure is not null ||
-                AssemblyEquationPreservation.IsAdditive(baseline, after,
-                    () => AssemblyEquationPreservation.ReadNewMateDimensions(model, after, difference.Created.Mates, cancel));
+            var equationBlocker = options.PreserveExisting && difference.EquationsChanged && failure is null
+                ? AssemblyEquationPreservation.FindBlocker(baseline, after,
+                    () => AssemblyEquationPreservation.ReadNewMateDimensions(model, after, difference.Created.Mates, observe: null, cancel))
+                : null;
+            if (equationBlocker is not null)
+                report(new("assemblyEquationPreservation", target.Path, equationBlocker));
             var verified = AgentAssemblySnapshot.Read(model, cancel);
             if (AgentDocuments.Observe(_app, model) != current || !after.Compare(model, verified, options.TransformTolerance).IsEmpty)
                 throw new AssemblyVerificationException("The target changed while the assembly edit was verified.");
@@ -153,7 +160,7 @@ internal sealed partial class AgentWriteAct
             if (options.PreserveExisting && (difference.Removed.Components.Length != 0 || difference.Removed.Mates.Length != 0 ||
                 difference.ChangedComponents.Length != 0 || difference.ChangedMates.Length != 0 ||
                 difference.FeaturesChanged is not null || difference.ConfigurationsChanged ||
-                difference.Moved.Any(motion => !allowedMoves.Contains(motion.Before.Identity)) || !preservesEquations))
+                difference.Moved.Any(motion => !allowedMoves.Contains(motion.Before.Identity)) || equationBlocker is not null))
                 throw new IOException("The live assembly edit did not preserve the protected existing state; see the recorded differences.");
 
             return JsonSerializer.SerializeToNode(new

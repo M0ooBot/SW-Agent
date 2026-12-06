@@ -4,23 +4,29 @@ namespace SwAgent.Host.Jobs;
 
 internal static class AssemblyEquationPreservation
 {
-    internal static bool IsAdditive(AgentAssemblySnapshot before, AgentAssemblySnapshot after,
+    internal static string? FindBlocker(AgentAssemblySnapshot before, AgentAssemblySnapshot after,
         Func<IReadOnlySet<string>> newMateDimensions)
     {
         if (before.EquationSettings is not { LinkToFile: false, DisabledCount: 0 } settings ||
-            !string.IsNullOrEmpty(settings.FilePath) || settings != after.EquationSettings || before.Equations.Length >= after.Equations.Length)
-            return false;
+            !string.IsNullOrEmpty(settings.FilePath))
+            return "The baseline equation manager is missing, linked, has a file path, or has disabled rows.";
+        if (settings != after.EquationSettings)
+            return "The equation manager settings changed.";
+        if (before.Equations.Length >= after.Equations.Length)
+            return $"The equation row count did not grow ({before.Equations.Length} before and {after.Equations.Length} after).";
 
-        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var equationsByName = new Dictionary<string, AssemblyEquation>(StringComparer.OrdinalIgnoreCase);
         var globals = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var added = new List<(AssemblyEquation Row, string Name, string Expression)>();
         int previous = 0;
         foreach (var row in after.Equations)
         {
-            if (!TryAssignment(row.Text, out var name, out var expression) || !names.Add(name))
-                return false;
+            if (!TryAssignment(row.Text, out var name, out var expression))
+                return $"An equation has no verified assignment: {Describe(row)}.";
+            if (!equationsByName.TryAdd(name, row))
+                return $"The equation name '{EvidenceText(name)}' occurs more than once.";
             if (row.Global && name.Contains('@'))
-                return false;
+                return $"A global equation has a qualified name: {Describe(row)}.";
             if (previous < before.Equations.Length && row == before.Equations[previous])
             {
                 if (row.Global)
@@ -31,28 +37,62 @@ internal static class AssemblyEquationPreservation
                 added.Add((row, name, expression));
         }
         if (previous != before.Equations.Length)
-            return false;
+        {
+            var expected = before.Equations[previous];
+            if (!TryAssignment(expected.Text, out var oldName, out _) ||
+                !equationsByName.TryGetValue(oldName, out var current))
+                return $"Existing equation {previous + 1} is missing or renamed.";
+            var changes = new List<string>();
+            if (expected.Text != current.Text) changes.Add("text");
+            if (expected.Global != current.Global) changes.Add("equation kind");
+            if (!Nullable.Equals(expected.Value, current.Value)) changes.Add("evaluated value");
+            if (expected.Disabled != current.Disabled) changes.Add("enabled state");
+            return changes.Count == 0
+                ? $"Existing equation {previous + 1} moved."
+                : $"Existing equation {previous + 1} changed: {string.Join(", ", changes)}.";
+        }
 
         IReadOnlySet<string>? dimensions = null;
         foreach (var (row, name, expression) in added)
         {
             if (row.Disabled || row.Value is not { } value || !double.IsFinite(value))
-                return false;
+                return $"A newly added equation is disabled or has no finite value: {Describe(row)}.";
             if (row.Global)
             {
                 if (!IsLocalExpression(expression, globals))
-                    return false;
+                    return $"A new global equation does not use verified local operands: {Describe(row)}.";
                 globals.Add(name);
             }
-            else if (!globals.Contains(Unquote(expression)) ||
-                     !(dimensions ??= newMateDimensions()).Contains(name))
-                return false;
+            else
+            {
+                if (!globals.Contains(Unquote(expression)))
+                    return $"A new dimension equation does not link to a verified local global: {Describe(row)}.";
+                dimensions ??= newMateDimensions();
+                if (!dimensions.Contains(name))
+                {
+                    var eligible = dimensions.Order(StringComparer.Ordinal).Take(8).Select(EvidenceText);
+                    return $"The new equation '{EvidenceText(name)}' did not match a dimension of a created mate. " +
+                        $"Verified local names ({dimensions.Count}): {string.Join(", ", eligible)}.";
+                }
+            }
         }
-        return true;
+        return null;
+    }
+
+    private static string Describe(AssemblyEquation row)
+    {
+        var name = TryAssignment(row.Text, out var lhs, out _) ? EvidenceText(lhs) : "unrecognized assignment";
+        return $"{name} (global {row.Global}, disabled {row.Disabled})";
+    }
+
+    internal static string EvidenceText(string text)
+    {
+        const int maxLength = 160;
+        return text.Length <= maxLength ? text : text[..maxLength] + "...";
     }
 
     internal static IReadOnlySet<string> ReadNewMateDimensions(ModelDoc2 model, AgentAssemblySnapshot after,
-        AssemblyMate[] created, CancellationToken cancel)
+        AssemblyMate[] created, Action<string, string?>? observe, CancellationToken cancel)
     {
         using var reads = new AssemblyReads();
         var extension = reads.Keep(model.Extension);
@@ -76,12 +116,13 @@ internal static class AssemblyEquationPreservation
                 cancel.ThrowIfCancellationRequested();
                 var dimension = reads.Keep(display.GetDimension2(0));
                 var fullName = dimension?.FullName;
+                observe?.Invoke(mate.Name, fullName);
                 var first = fullName?.IndexOf('@') ?? -1;
                 var last = fullName?.LastIndexOf('@') ?? -1;
                 if (fullName is null || first <= 0 || last <= first || last == fullName.Length - 1 ||
                     fullName[(first + 1)..last] != mate.Name || !local.Add(fullName[..last]) ||
                     local.Count > mate.Dimensions.Length)
-                    throw new IOException($"A dimension on new mate '{mate.Name}' has no unique local name.");
+                    throw new IOException($"A native dimension on new mate '{EvidenceText(mate.Name)}' has no unique local name.");
             }
             if (local.Count != mate.Dimensions.Length)
                 throw new IOException($"The dimensions on new mate '{mate.Name}' changed during equation verification.");

@@ -38,8 +38,9 @@ public sealed class AssemblyEquationPreservationTests
         Assert.False(Preserves(Additions with { Equations = [BaselineGlobal with { Text = """ "Renamed"=0 """ }, BaselineLink, NewGlobal, NewLink] }));
         Assert.False(Preserves(Additions with { EquationSettings = Baseline.EquationSettings! with { AutomaticSolveOrder = false } }));
         var linked = Baseline.EquationSettings! with { FilePath = "master.txt", LinkToFile = true };
-        Assert.False(AssemblyEquationPreservation.IsAdditive(Baseline with { EquationSettings = linked },
-            Additions with { EquationSettings = linked }, NewMateDimensions));
+        var blocker = AssemblyEquationPreservation.FindBlocker(Baseline with { EquationSettings = linked },
+            Additions with { EquationSettings = linked }, NewMateDimensions);
+        Assert.Contains("baseline equation manager", blocker, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -63,14 +64,30 @@ public sealed class AssemblyEquationPreservationTests
     [Fact]
     public void A_local_link_requires_native_evidence_and_an_enabled_finite_row()
     {
-        Assert.False(AssemblyEquationPreservation.IsAdditive(Baseline, Additions,
-            () => new HashSet<string>(StringComparer.Ordinal)));
+        var blocker = AssemblyEquationPreservation.FindBlocker(Baseline, Additions,
+            () => new HashSet<string>(StringComparer.Ordinal) { "D2@W along S2" });
+        Assert.Contains("D1@W along S2", blocker, StringComparison.Ordinal);
+        Assert.Contains("D2@W along S2", blocker, StringComparison.Ordinal);
         Assert.False(Preserves(Additions with { Equations = [BaselineGlobal, BaselineLink, NewGlobal, NewLink with { Disabled = true }] }));
         Assert.False(Preserves(Additions with { Equations = [BaselineGlobal, BaselineLink, NewGlobal, NewLink with { Value = double.NaN }] }));
     }
 
+#if DEBUG
+    [Theory]
+    [InlineData("u2a-07fe0a82", "u2a-07fe0a82", true)]
+    [InlineData("u2a-07fe0a82", null, false)]
+    [InlineData("u2a-07fe0a82", "u2a-08fe0a82", false)]
+    [InlineData("u2a-07fe0a8Z", "u2a-07fe0a8Z", false)]
+    public void Raw_equation_evidence_requires_the_exact_disposable_profile(string instance, string? optIn, bool expected)
+    {
+        var root = Path.Combine(@"C:\SwAgentSpikes", instance, "p", "AppData", "Local", "SwAgentData-" + instance);
+        Assert.Equal(expected, AgentWriteAct.MatchesAssemblyEquationEvidenceFixture(instance, root, optIn));
+        Assert.False(AgentWriteAct.MatchesAssemblyEquationEvidenceFixture(instance, root + "-other", optIn));
+    }
+#endif
+
     private static bool Preserves(AgentAssemblySnapshot candidate) =>
-        AssemblyEquationPreservation.IsAdditive(Baseline, candidate, NewMateDimensions);
+        AssemblyEquationPreservation.FindBlocker(Baseline, candidate, NewMateDimensions) is null;
 
     private static HashSet<string> NewMateDimensions() => new(StringComparer.Ordinal) { "D1@W along S2" };
 }
