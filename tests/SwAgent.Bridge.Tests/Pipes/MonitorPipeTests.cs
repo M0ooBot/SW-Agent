@@ -75,13 +75,20 @@ public sealed class MonitorPipeTests
             Assert.False(doneError, done.ToJsonString());
             Assert.Null(done["pending"]);
             _ = await first.CallAsync("sw_change", new { id });
-            var completed = bridge.Host.Observations.Snapshot("test").Calls!.Where(call => call.JobId == id).ToArray();
-            Assert.Equal(3, completed.Length);
+            // The bridge records a call after it has delivered the reply (BridgeObservations.FinishCall), so the reply can reach the
+            // client before its observation and timing row exist: wait for both rather than read them at once.
+            var timingPath = bridge.DataRoot.TimingLogPath(DateOnly.FromDateTime(DateTime.Now));
+            MonitorCall[] completed = [];
+            await FakeWorkers.Until(() =>
+            {
+                completed = bridge.Host.Observations.Snapshot("test").Calls!.Where(call => call.JobId == id).ToArray();
+                return completed.Length == 3 && File.Exists(timingPath) && TimingRows(timingPath).Any(row =>
+                    row.GetProperty("jobId").GetString() == id && row.GetProperty("workerMs").ValueKind == JsonValueKind.Number);
+            }, TimeSpan.FromSeconds(30), "the three calls' observations and the completion's timing row");
             var completion = Assert.Single(completed, call => call.WorkerMs is not null);
             Assert.Equal(("sw_change", "user", "second-session", "first-session"),
                 (completion.Tool, completion.Slot, completion.Session, completion.JobSessionId));
-            var timingPath = bridge.DataRoot.TimingLogPath(DateOnly.FromDateTime(DateTime.Now));
-            var measured = File.ReadLines(timingPath).Select(Parse).Single(row =>
+            var measured = TimingRows(timingPath).Single(row =>
                 row.GetProperty("jobId").GetString() == id && row.GetProperty("workerMs").ValueKind == JsonValueKind.Number);
             Assert.Equal("second-session", measured.GetProperty("session").GetString());
             Assert.Equal("first-session", measured.GetProperty("jobSessionId").GetString());
@@ -169,6 +176,25 @@ public sealed class MonitorPipeTests
 
         void Finish(BridgeObservations.CallStart start, string session) => observations.FinishCall(start,
             new MonitorCall(start.StartedAt, time.GetUtcNow(), session, session, "sw_status", "ok", 0, 40));
+    }
+
+    // The timing log's whole rows, read beside the bridge appending to it: shared for writing, a sharing violation or a row still
+    // being written read as not there yet.
+    private static List<JsonElement> TimingRows(string path)
+    {
+        var rows = new List<JsonElement>();
+        try
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var reader = new StreamReader(stream);
+            while (reader.ReadLine() is { } line)
+            {
+                try { rows.Add(Parse(line)); }
+                catch (JsonException) { } // the row being appended
+            }
+        }
+        catch (IOException) { }
+        return rows;
     }
 
     private static JsonElement Parse(string line)
