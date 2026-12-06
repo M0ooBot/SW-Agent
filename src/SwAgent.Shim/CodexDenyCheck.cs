@@ -4,7 +4,10 @@ using System.Text.RegularExpressions;
 
 namespace SwAgent.Shim;
 
-/// <summary>Codex PreToolUse guard for explicit SolidWorks filenames and advisory for direct COM commands.</summary>
+/// <summary>
+/// Codex PreToolUse guard for explicit SolidWorks filenames and for patches to SW-Agent's settings.json, and the advisory for
+/// direct COM commands and commands that may change settings.json.
+/// </summary>
 internal static partial class CodexDenyCheck
 {
     /// <summary>The guard's answer for a shell command that names a SolidWorks file and does more than read its metadata.</summary>
@@ -14,6 +17,10 @@ internal static partial class CodexDenyCheck
     /// <summary>The guard's answer for a patch that adds, deletes, updates or moves a SolidWorks file.</summary>
     public const string PatchDenyJson =
         """{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"This patch adds, deletes, updates or moves a SolidWorks file (.sldprt, .sldasm, .slddrw). Those are opaque binaries, so SW-Agent denies patching them. Change a model through the sw_* tools (see sw_status.writeCapabilities); read it with sw_feature_tree, sw_references or sw_query with Kit.Read."}}""";
+
+    /// <summary>The guard's answer for a patch that adds, deletes, updates or moves SW-Agent's settings.json (SPEC/11 §5.1 item 4).</summary>
+    public const string SettingsPatchDenyJson =
+        """{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"This patch changes SW-Agent's settings.json, which holds the user's safety mode. Only the user sets the safety mode, from the SW-Agent tray, so SW-Agent denies patching this file. Read the mode in sw_status.safetyMode; if the task needs a different mode, ask the user."}}""";
 
     /// <summary>The guard's answer when it cannot read the hook input.</summary>
     public const string UnreadableDenyJson =
@@ -32,6 +39,8 @@ internal static partial class CodexDenyCheck
                 {
                     if (ProtectedPatchPath().IsMatch(call.Command))
                         output.WriteLine(PatchDenyJson);
+                    else if (SettingsPatchPath().IsMatch(call.Command))
+                        output.WriteLine(SettingsPatchDenyJson);
                 }
                 else if (ProtectedCommand().IsMatch(call.Command) && !IsMetadataOnly(call.Command, context))
                 {
@@ -88,4 +97,9 @@ internal static partial class CodexDenyCheck
     [GeneratedRegex(@"^\*\*\* (?:(?:Add|Delete|Update) File|Move to): [^\r\n]*\.(?:sldprt|sldasm|slddrw)[. ]*\r?$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking | RegexOptions.Multiline)]
     private static partial Regex ProtectedPatchPath();
+
+    // A data root's settings.json (SwAgentData or SwAgentData-<instance>) in a file operation header.
+    [GeneratedRegex(@"^\*\*\* (?:(?:Add|Delete|Update) File|Move to): [^\r\n]*SwAgentData(?:-[a-z0-9-]+)?[\\/]+settings\.json[. ]*\r?$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking | RegexOptions.Multiline)]
+    private static partial Regex SettingsPatchPath();
 }

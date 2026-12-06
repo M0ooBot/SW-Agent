@@ -2,6 +2,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace SwAgent.Shim;
 
@@ -9,7 +10,8 @@ namespace SwAgent.Shim;
 /// <c>--deny-check</c> (SPEC/01 §10): Claude Code's PreToolUse hook for the file tools on Windows.
 /// Reads the hook's JSON on stdin and denies a call whose <c>tool_input</c> names a SolidWorks file
 /// (<c>.sldprt</c>, <c>.sldasm</c>, <c>.slddrw</c>), since generic tools must never open those
-/// binaries. The path fields are those of Claude Code's file tools: <c>file_path</c> (Read, Write,
+/// binaries, and a call of a file tool that changes a file (<see cref="WriteTools"/>) on SW-Agent's settings.json, which
+/// holds the user's safety mode (SPEC/11 §5.1 item 4). The path fields are those of Claude Code's file tools: <c>file_path</c> (Read, Write,
 /// Edit, MultiEdit), <c>notebook_path</c> (NotebookEdit) and <c>path</c> (Grep; a Grep without one
 /// searches the working folder and is allowed).
 /// </summary>
@@ -26,6 +28,13 @@ internal static partial class DenyCheck
     public const string DenyJson =
         """{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"SolidWorks files (.sldprt, .sldasm, .slddrw) are opaque binaries, so SW-Agent denies file tools on them. To check that a file exists or to list files, use Glob, or ls / Test-Path in the shell. For its references use sw_references (or Kit.Read.References, whose rows say whether each file Exists); for features, properties or geometry use sw_feature_tree or sw_query with Kit.Read; to change it use the sw_* write tools."}}""";
 
+    /// <summary>
+    /// The hook's answer for a file tool that would change SW-Agent's settings.json (SPEC/11 §5.1 item 4), which holds the
+    /// user's safety mode. It stops a cooperative agent from changing the mode by accident (DESIGN.md §2).
+    /// </summary>
+    public const string SettingsDenyJson =
+        """{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"This is SW-Agent's settings.json, which holds the user's safety mode. Only the user sets the safety mode, from the SW-Agent tray, so SW-Agent denies file tools that change this file. Read the mode in sw_status.safetyMode; if the task needs a different mode, ask the user."}}""";
+
     /// <summary>Exit code: decided (allowed, or denied with <see cref="DenyJson"/> on stdout).</summary>
     public const int ExitDecided = 0;
 
@@ -34,6 +43,9 @@ internal static partial class DenyCheck
 
     /// <summary>Claude Code's tools whose input names a file; the check fails closed for these.</summary>
     public static IReadOnlySet<string> FileTools { get; } = new HashSet<string>(StringComparer.Ordinal) { "Read", "Write", "Edit", "MultiEdit", "NotebookEdit", "Grep" };
+
+    /// <summary>The file tools that change a file; only these are denied on settings.json, which an agent may read.</summary>
+    public static IReadOnlySet<string> WriteTools { get; } = new HashSet<string>(StringComparer.Ordinal) { "Write", "Edit", "MultiEdit", "NotebookEdit" };
 
     /// <summary>The <c>tool_input</c> fields that hold a path.</summary>
     public static IReadOnlyList<string> PathFields { get; } = ["file_path", "notebook_path", "path"];
@@ -72,21 +84,22 @@ internal static partial class DenyCheck
 
         if (undecided is null)
         {
+            var writes = hook.ToolName is { } name && WriteTools.Contains(name);
             foreach (var path in hook.Paths)
             {
-                bool solidWorks;
+                string? denial;
                 try
                 {
-                    solidWorks = IsSolidWorksFile(path);
+                    denial = IsSolidWorksFile(path) ? DenyJson : writes && IsSettingsFile(path) ? SettingsDenyJson : null;
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
                 {
                     undecided = $"cannot resolve the path '{path}': {ex.Message}";
                     break;
                 }
-                if (solidWorks)
+                if (denial is not null)
                 {
-                    output.Write(Encoding.UTF8.GetBytes(DenyJson + "\n"));
+                    output.Write(Encoding.UTF8.GetBytes(denial + "\n"));
                     output.Flush();
                     return ExitDecided;
                 }
@@ -139,10 +152,53 @@ internal static partial class DenyCheck
         if (path.Contains('\0', StringComparison.Ordinal))
             throw new ArgumentException("The path holds a NUL character.", nameof(path));
 
-        if (JudgeWindowsPath(path))
+        if (JudgeWindowsPath(path, HasSolidWorksExtension))
             return true;
-        return PosixDrivePath(path) is { } windows && JudgeWindowsPath(windows);
+        return PosixDrivePath(path) is { } windows && JudgeWindowsPath(windows, HasSolidWorksExtension);
     }
+
+    /// <summary>
+    /// Whether a path names a data root's settings.json: <c>%LOCALAPPDATA%\SwAgentData\settings.json</c>, a test
+    /// instance's <c>SwAgentData-&lt;name&gt;\settings.json</c>, or the same under any user's
+    /// <c>C:\Users\&lt;user&gt;\AppData\Local</c> (from WSL, <c>/mnt/c/Users/*/AppData/Local/SwAgentData*/settings.json</c>).
+    /// The path is normalised and resolved as <see cref="IsSolidWorksFile"/> does, so an alias or a link to the file counts.
+    /// </summary>
+    /// <param name="path">A path in any form.</param>
+    /// <returns>True for a data root's settings.json, in any case.</returns>
+    /// <exception cref="ArgumentException">The path cannot be normalised (for example, it holds a NUL).</exception>
+    /// <exception cref="IOException">A file that exists cannot be resolved.</exception>
+    /// <exception cref="UnauthorizedAccessException">A file that exists cannot be resolved.</exception>
+    public static bool IsSettingsFile(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        if (path.Length == 0)
+            return false;
+        if (path.Contains('\0', StringComparison.Ordinal))
+            throw new ArgumentException("The path holds a NUL character.", nameof(path));
+        if (JudgeWindowsPath(path, IsSettingsPath))
+            return true;
+        return PosixDrivePath(path) is { } windows && JudgeWindowsPath(windows, IsSettingsPath);
+    }
+
+    // <local app data>\SwAgentData[-<instance>]\settings.json, the local app data folder being this user's or any user's
+    // default one (C:\Users\<user>\AppData\Local), as a full Windows path.
+    private static bool IsSettingsPath(string full)
+    {
+        if (!string.Equals(Path.GetFileName(full), "settings.json", StringComparison.OrdinalIgnoreCase) ||
+            Path.GetDirectoryName(full) is not { } dataRoot || !DataRootName().IsMatch(Path.GetFileName(dataRoot)) ||
+            Path.GetDirectoryName(dataRoot) is not { } local)
+            return false;
+        var own = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        return (own.Length > 0 && string.Equals(Path.TrimEndingDirectorySeparator(own), local, StringComparison.OrdinalIgnoreCase)) ||
+            UserLocalAppData().IsMatch(local);
+    }
+
+    // SwAgentData, or a test instance's SwAgentData-<name> (InstanceName: 1-32 letters, digits or '-', not first).
+    [GeneratedRegex(@"^SwAgentData(?:-[a-z0-9][a-z0-9-]{0,31})?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
+    private static partial Regex DataRootName();
+
+    [GeneratedRegex(@"^[a-z]:\\Users\\[^\\]+\\AppData\\Local$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
+    private static partial Regex UserLocalAppData();
 
     /// <summary><c>/mnt/&lt;d&gt;/…</c> or <c>/&lt;d&gt;/…</c> as <c>&lt;D&gt;:\…</c>; null for any other path.</summary>
     internal static string? PosixDrivePath(string path)
@@ -155,23 +211,23 @@ internal static partial class DenyCheck
         return char.ToUpperInvariant(rest[0]) + ":\\" + rest[Math.Min(2, rest.Length)..].Replace('/', '\\');
     }
 
-    private static bool JudgeWindowsPath(string path)
+    private static bool JudgeWindowsPath(string path, Func<string, bool> protectedPath)
     {
         var verbatim = path.StartsWith(@"\\?\", StringComparison.Ordinal);
         // A trailing separator (a.sldprt\) still names the file, so it is judged without one.
         var full = Path.TrimEndingDirectorySeparator(verbatim ? path : Path.GetFullPath(path));
         var file = WithoutStream(full);
-        if (HasSolidWorksExtension(file))
+        if (protectedPath(file))
             return true;
 
         var info = new FileInfo(file);
         if (info.LinkTarget is not null)
         {
             var target = File.ResolveLinkTarget(file, returnFinalTarget: true);
-            if (target is not null && HasSolidWorksExtension(target.FullName))
+            if (target is not null && protectedPath(target.FullName))
                 return true;
         }
-        if (info.Exists && HasSolidWorksExtension(LongPath(file)))
+        if (info.Exists && protectedPath(LongPath(file)))
             return true;
         return false;
     }

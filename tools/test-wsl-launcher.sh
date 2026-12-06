@@ -7,7 +7,7 @@
 # Run from anywhere: sh tools/test-wsl-launcher.sh [generated-deny-check.sh]
 set -eu
 
-here=$(cd "$(dirname "$0")" && pwd)
+here=$(CDPATH= cd -- "$(dirname "$0")" && pwd) # CDPATH would make cd print the folder too
 template="$here/../src/SwAgent.Shim/wsl/sw-agent-shim.sh"
 if [ "$#" -gt 1 ]; then
   echo 'usage: test-wsl-launcher.sh [generated-deny-check.sh]' >&2
@@ -126,7 +126,8 @@ check_distro "distro from wsl\$"             ""        '\\wsl$\Debian\'         
 check_distro "no distro to be found"         ""        'C:\'                         ""
 
 # The WSL deny check (sw-agent-deny-check.sh): the shim's answer passes through; when the shim
-# cannot run, the extension check still denies SolidWorks paths by name.
+# cannot run, the name check still denies SolidWorks paths, and file tools that change a data root's
+# settings.json (the user's safety mode, SPEC/11).
 deny_json='{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"SolidWorks files (.sldprt, .sldasm, .slddrw) are opaque binaries, so SW-Agent denies file tools on them. To check that a file exists or to list files, use Glob, or ls / Test-Path in the shell. For its references use sw_references (or Kit.Read.References, whose rows say whether each file Exists); for features, properties or geometry use sw_feature_tree or sw_query with Kit.Read; to change it use the sw_* write tools."}}'
 check_hook() { # name, stub mode ("missing": no shim at all), input, stdout, exit, stderr part, optional hook mode, optional shim arguments
   root_for_hook=$sed_escaped
@@ -156,15 +157,21 @@ md_read='{"tool_name":"Read","tool_input":{"file_path":"/home/u/notes.md"}}'
 check_hook "hook: the shim's denial passes through"  deny    "$sw_read" "DENY-FROM-SHIM" 0 ""
 check_hook "hook: the shim's allowance passes through" allow "$sw_read" "" 0 ""
 check_hook "hook: the shim's block passes through"   block   "$md_read" "" 2 "blocked by the shim"
-check_hook "hook: shim crashed, extension denied"    crash   "$sw_read" "$deny_json" 0 "extensions only"
-check_hook "hook: no shim, extension denied"         missing "$sw_read" "$deny_json" 0 "extensions only"
-check_hook "hook: no shim, other file allowed"       missing "$md_read" "" 0 "extensions only"
+check_hook "hook: shim crashed, extension denied"    crash   "$sw_read" "$deny_json" 0 "names only"
+check_hook "hook: no shim, extension denied"         missing "$sw_read" "$deny_json" 0 "names only"
+check_hook "hook: no shim, other file allowed"       missing "$md_read" "" 0 "names only"
 check_hook "hook: no shim, Grep path"                missing '{"tool_name":"Grep","tool_input":{"pattern":"x","path": "/mnt/c/a.sldasm."}}' "$deny_json" 0 ""
 check_hook "hook: no shim, notebook stream"          missing '{"tool_name":"NotebookEdit","tool_input":{"notebook_path":"x.slddrw::$DATA"}}' "$deny_json" 0 ""
 check_hook "hook: no shim, trailing separator"       missing '{"tool_name":"Write","tool_input":{"file_path":"C:\\w\\a.sldprt\\"}}' "$deny_json" 0 ""
 check_hook "hook: no shim, content mentions only"    missing '{"tool_name":"Write","tool_input":{"file_path":"notes.md","content":"see x.sldprt"}}' "" 0 ""
 check_hook "hook: no shim, other extension"          missing '{"tool_name":"Read","tool_input":{"file_path":"a.sldprt.bak"}}' "" 0 ""
 check_hook "hook: no shim, Grep without a path"      missing '{"tool_name":"Grep","tool_input":{"pattern":"sldprt"}}' "" 0 ""
+settings_json=$(sed -n "s/^settings_deny='\(.*\)'$/\1/p" "$hook_template" | sed "s/'\"'\"'/'/g")
+[ -n "$settings_json" ] || { echo "FAIL: no settings_deny line in $hook_template" >&2; failures=$((failures + 1)); }
+check_hook "hook: no shim, settings.json Write denied" missing '{"tool_name":"Write","tool_input":{"file_path":"/mnt/c/Users/u/AppData/Local/SwAgentData/settings.json","content":"{}"}}' "$settings_json" 0 ""
+check_hook "hook: no shim, test instance Edit denied" missing '{"tool_name":"Edit","tool_input":{"file_path":"C:\\Users\\u\\AppData\\Local\\SwAgentData-e2e\\Settings.json"}}' "$settings_json" 0 ""
+check_hook "hook: no shim, settings.json Read allowed" missing '{"tool_name":"Read","tool_input":{"file_path":"/mnt/c/Users/u/AppData/Local/SwAgentData/settings.json"}}' "" 0 ""
+check_hook "hook: no shim, other settings.json allowed" missing '{"tool_name":"Write","tool_input":{"file_path":"/home/u/app/settings.json"}}' "" 0 ""
 shell='{"tool_name":"Bash","tool_input":{"command":"echo inert"}}'
 stub_wslpath '\\wsl.localhost\Test\'
 check_hook "shell warning: uses the advisory argument and the WSL root" deny "$shell" "DENY-FROM-SHIM" 0 "" --shell-warning '--shell-warning --wsl-root \\wsl.localhost\Test\'
