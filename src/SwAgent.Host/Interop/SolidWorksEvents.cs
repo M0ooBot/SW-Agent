@@ -25,7 +25,9 @@ namespace SwAgent.Host.Interop;
 /// <see cref="SolidWorksEventSink"/> per source and interface and calls <c>Unadvise</c> when the last one leaves. The
 /// registry is keyed by the runtime-callable wrapper: after <c>ReleaseFinal</c> of a document's wrapper a new wrapper is
 /// a new key, so release wrappers only after their subscriptions are disposed, or a second <c>Advise</c> follows.
-/// Subscribe and dispose on the worker's STA thread (checked): the connection points are STA objects.</para>
+/// Subscribe and dispose on the worker's STA thread (checked): the connection points are STA objects. A closed
+/// document's connection stays registered until its subscribers dispose (they own its lifetime, and DestroyNotify2 is
+/// theirs to act on); <c>Unadvise</c> on a closed document can fail, and that failure is thrown to the disposer.</para>
 /// <para>Callbacks arrive on COM RPC threads (the sink is agile, as the interop's own sink helpers are), possibly
 /// while the STA is inside a SolidWorks call. Handlers must be thread-safe, must not call SolidWorks, must not keep
 /// a COM-object argument (it is released when the handlers return) and must never take the registry's lock (no
