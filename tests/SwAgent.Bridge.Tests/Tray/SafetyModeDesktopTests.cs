@@ -47,13 +47,14 @@ public sealed class SafetyModeDesktopTests
 
         WriteApprovalRenderTests.RunSta(() =>
         {
-            // Run alone: PMv2 must be set before the process creates any HWND.
-            Assert.True(Forms.Application.SetHighDpiMode(Forms.HighDpiMode.PerMonitorV2));
+            // Per-monitor v2 for every window this thread creates, as the product's manifest sets for its process.
+            Assert.NotEqual(0, SetThreadDpiAwarenessContext(-4));
             var tray = new TrayIcon(bridge.Host, Instance, () => { }, bridge.Log);
             try
             {
                 // The start-up notification in Ask, and the badge.
-                Capture("notice-ask", FindToast, chrome: false);
+                CaptureNotice("notice-ask");
+                Promote(tray);
                 CaptureIcon(tray, "badge-ask");
 
                 // The menu with the Safety mode submenu open, Ask checked.
@@ -77,7 +78,7 @@ public sealed class SafetyModeDesktopTests
                 tray.Dispose();
                 Pump(TimeSpan.FromSeconds(6)); // the Ask notification times out of view
                 tray = new TrayIcon(bridge.Host, Instance, () => { }, bridge.Log);
-                Capture("notice-auto", FindToast, chrome: false);
+                CaptureNotice("notice-auto");
 
                 // The setup window's Safety mode group, Auto selected.
                 tray.OpenAgentSetup(firstRun: true);
@@ -89,7 +90,7 @@ public sealed class SafetyModeDesktopTests
                 File.WriteAllText(bridge.DataRoot.SettingsJsonPath, "{ not json");
                 Assert.False(tray.ChooseSafetyMode(SafetyMode.Guarded));
                 Assert.Equal(SafetyMode.Auto, bridge.Host.SafetyMode.Current);
-                Capture("notice-not-saved", FindToast, chrome: false);
+                CaptureNotice("notice-not-saved");
             }
             finally
             {
@@ -97,6 +98,8 @@ public sealed class SafetyModeDesktopTests
             }
         }, TimeSpan.FromSeconds(120));
 
+        foreach (var line in bridge.Log.Lines.Where(line => line.StartsWith("tray.", StringComparison.Ordinal)))
+            notes.Add(line);
         var manifest = new JsonObject
         {
             ["expectedDpi"] = dpi,
@@ -107,6 +110,52 @@ public sealed class SafetyModeDesktopTests
         };
         File.WriteAllText(Path.Combine(output!, $"capture-{dpi}.json"), manifest.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
         Assert.All(frames, frame => Assert.Equal(dpi, frame!["dpi"]!.GetValue<int>()));
+
+        // A new icon goes under the ^ on Windows 11 and Server 2025. On this dedicated desktop, turn it on for the taskbar the
+        // way Settings does (Explorer's record of this executable's icon), so the badge is seen where the user sees it.
+        void Promote(TrayIcon tray)
+        {
+            if (TrayPresence.Identity(tray.NotifyIcon) is not { } identity || Environment.ProcessPath is not { } exe)
+                return;
+            var clock = Stopwatch.StartNew();
+            while (clock.Elapsed < TimeSpan.FromSeconds(10))
+            {
+                using (var settings = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Control Panel\NotifyIconSettings"))
+                {
+                    foreach (var key in settings?.GetSubKeyNames() ?? [])
+                    {
+                        using var entry = settings!.OpenSubKey(key, writable: true);
+                        if (entry?.GetValue("ExecutablePath") is string path && entry.GetValue("UID") is int uid && unchecked((uint)uid) == identity.Id &&
+                            string.Equals(TrayPresence.ExpandKnownFolder(path), exe, StringComparison.OrdinalIgnoreCase))
+                        {
+                            entry.SetValue("IsPromoted", 1, Microsoft.Win32.RegistryValueKind.DWord);
+                            Pump(TimeSpan.FromSeconds(2));
+                            notes.Add("the icon was turned on for the taskbar");
+                            return;
+                        }
+                    }
+                }
+                Pump(TimeSpan.FromMilliseconds(500));
+            }
+            notes.Add("Explorer wrote no record of the icon to turn on");
+        }
+
+        // The notification as a banner; when the desktop shows no banner (a server image may hold them back), as Windows'
+        // notification centre lists it (Windows+N), captured on the whole screen.
+        void CaptureNotice(string name)
+        {
+            if (Capture(name, FindToast, chrome: false))
+                return;
+            keybd_event(0x5B, 0, 0, 0);
+            keybd_event(0x4E, 0, 0, 0);
+            keybd_event(0x4E, 0, 2, 0);
+            keybd_event(0x5B, 0, 2, 0);
+            Pump(TimeSpan.FromSeconds(2));
+            Save(name + "-centre", FindWindow("Shell_TrayWnd", null), Forms.Screen.PrimaryScreen!.Bounds);
+            keybd_event(0x1B, 0, 0, 0);
+            keybd_event(0x1B, 0, 2, 0);
+            Pump(TimeSpan.FromSeconds(1));
+        }
 
         void CaptureMenu(TrayIcon tray, string name)
         {
@@ -143,7 +192,7 @@ public sealed class SafetyModeDesktopTests
             Save(name, FindWindow("Shell_TrayWnd", null), icon);
         }
 
-        void Capture(string name, Func<nint> find, bool chrome)
+        bool Capture(string name, Func<nint> find, bool chrome)
         {
             nint handle = 0;
             var clock = Stopwatch.StartNew();
@@ -152,10 +201,11 @@ public sealed class SafetyModeDesktopTests
             if (handle == 0)
             {
                 notes.Add($"{name}: no window appeared");
-                return;
+                return false;
             }
             Pump(TimeSpan.FromMilliseconds(chrome ? 300 : 1200)); // a notification slides in
             Save(name, handle, Bounds(handle, chrome));
+            return true;
         }
 
         void Save(string name, nint window, Drawing.Rectangle bounds)
@@ -254,6 +304,12 @@ public sealed class SafetyModeDesktopTests
 
     [DllImport("user32.dll")]
     private static extern uint GetDpiForWindow(nint window);
+
+    [DllImport("user32.dll")]
+    private static extern nint SetThreadDpiAwarenessContext(nint context);
+
+    [DllImport("user32.dll")]
+    private static extern void keybd_event(byte key, byte scan, uint flags, nint extra);
 
     [DllImport("dwmapi.dll")]
     private static extern int DwmGetWindowAttribute(nint window, int attribute, out Rect value, int size);

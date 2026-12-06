@@ -1,0 +1,130 @@
+{
+  "expectedDpi": 96,
+  "session": 2,
+  "screens": [
+    "{X=0,Y=0,Width=1024,Height=768}"
+  ],
+  "frames": [
+    {
+      "state": "notice-ask-centre",
+      "file": "notice-ask-centre-96.png",
+      "dpi": 96,
+      "screenBounds": [
+        0,
+        0,
+        1024,
+        768
+      ]
+    },
+    {
+      "state": "badge-ask",
+      "file": "badge-ask-96.png",
+      "dpi": 96,
+      "screenBounds": [
+        765,
+        708,
+        96,
+        72
+      ]
+    },
+    {
+      "state": "menu-ask",
+      "file": "menu-ask-96.png",
+      "dpi": 96,
+      "screenBounds": [
+        167,
+        455,
+        857,
+        264
+      ]
+    },
+    {
+      "state": "auto-window-arming",
+      "file": "auto-window-arming-96.png",
+      "dpi": 96,
+      "screenBounds": [
+        219,
+        95,
+        586,
+        524
+      ]
+    },
+    {
+      "state": "auto-window",
+      "file": "auto-window-96.png",
+      "dpi": 96,
+      "screenBounds": [
+        219,
+        95,
+        586,
+        524
+      ]
+    },
+    {
+      "state": "badge-auto",
+      "file": "badge-auto-96.png",
+      "dpi": 96,
+      "screenBounds": [
+        765,
+        708,
+        96,
+        72
+      ]
+    },
+    {
+      "state": "menu-auto",
+      "file": "menu-auto-96.png",
+      "dpi": 96,
+      "screenBounds": [
+        167,
+        455,
+        857,
+        264
+      ]
+    },
+    {
+      "state": "notice-auto-centre",
+      "file": "notice-auto-centre-96.png",
+      "dpi": 96,
+      "screenBounds": [
+        0,
+        0,
+        1024,
+        768
+      ]
+    },
+    {
+      "state": "setup-window",
+      "file": "setup-window-96.png",
+      "dpi": 96,
+      "screenBounds": [
+        214,
+        30,
+        596,
+        653
+      ]
+    },
+    {
+      "state": "notice-not-saved-centre",
+      "file": "notice-not-saved-centre-96.png",
+      "dpi": 96,
+      "screenBounds": [
+        0,
+        0,
+        1024,
+        768
+      ]
+    }
+  ],
+  "notes": [
+    "notice-ask: no window appeared",
+    "the icon was turned on for the taskbar",
+    "notice-auto: no window appeared",
+    "notice-not-saved: no window appeared",
+    "tray.shown \u0022SW-Agent (s11b-capture)\u0022 in the notification area, under the taskbar\u0027s ^ (hidden icons) unless turned on in Settings \u003E Personalization \u003E Taskbar \u003E Other system tray icons",
+    "tray.toast f3b7c1f4316743689e5b122500e4e9f2 SW-Agent is in Ask mode \u00B7 SW-Agent asks you here before an agent skips a safety check.",
+    "tray.shown \u0022SW-Agent (s11b-capture)\u0022 in the notification area, under the taskbar\u0027s ^ (hidden icons) unless turned on in Settings \u003E Personalization \u003E Taskbar \u003E Other system tray icons",
+    "tray.toast 27f223081c7a44329367f621c98e6a64 SW-Agent is in Auto mode \u00B7 Agents can skip checks that only guard against uncertainty. Every skipped check is recorded.",
+    "tray.toast 52aa6238b86d46cd901256bebd522e97 SW-Agent warning \u00B7 The safety mode is still Auto. settings.json cannot be read, so SW-Agent does not write over it. Repair or remove the file (tray menu, Open data folder)."
+  ]
+}
