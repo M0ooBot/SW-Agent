@@ -570,7 +570,8 @@ def verify_rebuild_pair(native_folder, public_folder):
                 steps[0]["sha256"].casefold() == source["tools"]["tools/e3-u2-assembly.py"].casefold(),
                 f"{folder} does not verify the sealed acceptance runner.")
         seal = source["tools"]["build-manifest.json"]
-        require(re.fullmatch(r"[0-9a-f]{40}", source["commit"]) and re.fullmatch(r"[0-9a-f]{64}", seal),
+        require(re.fullmatch(r"[0-9a-f]{40}", source["commit"]) and
+                isinstance(seal, str) and re.fullmatch(r"[0-9a-fA-F]{64}", seal),
                 f"{folder} has an invalid candidate build seal.")
         seeds = proof["seedFiles"]["value"]
         require(proof["seedFiles"]["ok"] is True and seeds["verified"] is True and
@@ -578,7 +579,7 @@ def verify_rebuild_pair(native_folder, public_folder):
         hashes = {name: file["sha256"].casefold() for name, file in seeds["files"].items()}
         require(all(re.fullmatch(r"[0-9a-f]{64}", digest) for digest in hashes.values()),
                 f"{folder} has an invalid seed digest.")
-        return proof, (source["commit"], seal, proof["revision"], hashes)
+        return proof, (source["commit"], seal.lower(), proof["revision"], hashes)
 
     native, native_provenance = read(native_folder, "edit_rebuild_stable")
     public, public_provenance = read(public_folder, "edit_with_spline_components")

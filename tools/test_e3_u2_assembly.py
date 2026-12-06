@@ -93,6 +93,30 @@ class RebuildQualificationTests(unittest.TestCase):
                     (folder / f"{filename}.json").write_text(json.dumps(value), encoding="utf-8")
             verify = RUNNER["verify_rebuild_pair"]
             self.assertEqual(CHANGE, verify(*folders)["publicRebuildChangeId"])
+
+            native_source, public_source = [folder / "source-sha256.json" for folder in folders]
+
+            def write_seal(path, seal):
+                source = json.loads(path.read_text(encoding="utf-8"))
+                source["tools"]["build-manifest.json"] = seal
+                path.write_text(json.dumps(source), encoding="utf-8")
+
+            seal = "aB12" * 16
+            write_seal(native_source, seal.upper())
+            write_seal(public_source, seal)
+            self.assertEqual(seal.lower(), verify(*folders)["buildManifestSha256"])
+            for invalid, diagnostic in (
+                    ("0" + seal[1:], "identical build"),
+                    (seal[:-1], "invalid candidate build seal"),
+                    (seal + " ", "invalid candidate build seal"),
+                    ("g" + seal[1:], "invalid candidate build seal"),
+                    (None, "invalid candidate build seal")):
+                with self.subTest(seal=invalid):
+                    write_seal(public_source, invalid)
+                    with self.assertRaisesRegex(RuntimeError, diagnostic):
+                        verify(*folders)
+            write_seal(public_source, seal.lower())
+
             for index, path, replacement in (
                     (0, ("measurement", "value"), {}),
                     (0, ("measurement", "value", "afterTurn"), []),
