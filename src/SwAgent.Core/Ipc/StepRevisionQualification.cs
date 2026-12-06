@@ -6,12 +6,52 @@ namespace SwAgent.Core.Ipc;
 /// <summary>Recorded evidence for a route on a specific SolidWorks revision.</summary>
 public sealed record RevisionEvidence(string Revision, string Evidence, IReadOnlyList<string> ChangeIds);
 
-/// <summary>A demonstrated compatibility limit for a route.</summary>
+/// <summary>A failure of a route demonstrated on one exact revision.</summary>
+/// <param name="Revision">The exact revision on which the failure was observed.</param>
+/// <param name="Reason">What failed.</param>
+/// <param name="Evidence">A link to the recorded failure. A limit without such a record must not exist.</param>
 public sealed record RevisionLimit(string Revision, string Reason, string Evidence);
 
 /// <summary>The revision policy and evidence for one write capability.</summary>
+/// <remarks>
+/// Evidence on one service pack counts for every service pack of the same SolidWorks major version (2024 is 32.x,
+/// 2026 is 34.x). An open row runs on any attached revision. A verified-only row runs on any revision whose major has
+/// recorded evidence. A known limit refuses only its exact revision, and only with a recorded failure.
+/// </remarks>
 public sealed record RevisionPolicy(bool Open, IReadOnlyList<RevisionEvidence> Verified, IReadOnlyList<RevisionLimit> KnownLimits,
-    bool RequiresAttachment = true);
+    bool RequiresAttachment = true)
+{
+    /// <summary>The demonstrated failure that refuses this route on the exact revision, or null.</summary>
+    /// <remarks>Revisions compare as versions, so "34.1.1" and "34.01.1" name the same revision.</remarks>
+    public RevisionLimit? LimitOn(string? revision) => KnownLimits.FirstOrDefault(limit =>
+        Version.TryParse(limit.Revision, out var limited) && Version.TryParse(revision, out var attached)
+            ? limited == attached : string.Equals(limit.Revision, revision, StringComparison.Ordinal));
+
+    /// <summary>Whether recorded evidence covers the revision's major version.</summary>
+    public bool IsVerifiedOn(string? revision) =>
+        Verified.Any(item => StepRevisionQualification.SameMajor(item.Revision, revision));
+
+    /// <summary>Explain why the route cannot run on this attachment, or return null when it may.</summary>
+    public string? Refusal(string? revision, string capability)
+    {
+        if (LimitOn(revision) is { } limit)
+            return StepRevisionQualification.DescribeRefusal(revision, capability, $"{limit.Reason} Evidence: {limit.Evidence}.");
+        if (RequiresAttachment && string.IsNullOrWhiteSpace(revision))
+            return StepRevisionQualification.DescribeRefusal(revision, capability, "The attached worker has not reported its revision.");
+        if (Open || IsVerifiedOn(revision))
+            return null;
+        var year = StepRevisionQualification.Year(revision);
+        return StepRevisionQualification.DescribeRefusal(revision, capability, year is null
+            ? "This revision is not yet verified for this capability."
+            : $"This capability is not yet verified on any SolidWorks {year} release.");
+    }
+
+    /// <summary>The public qualification state: unavailable, revision-independent, verified or unverified-revision.</summary>
+    public string State(string? revision, string capability) =>
+        Refusal(revision, capability) is not null ? "unavailable" :
+        !RequiresAttachment ? "revision-independent" :
+        IsVerifiedOn(revision) ? "verified" : "unverified-revision";
+}
 
 /// <summary>The revision qualification disclosed to callers.</summary>
 public sealed record RevisionDisclosure(string? Revision, string? Release, IReadOnlyList<string> VerifiedOn, string State);
@@ -44,12 +84,15 @@ public static class StepRevisionQualification
     private const string CaptureEvidence = "docs/spikes/phaseE-study-capture.md";
     private const string PackageEvidence = "docs/spikes/phaseE-packaged-writes.md";
     private const string PackagePortsEvidence = "docs/spikes/phaseE-package-ports.md";
+    private const string Sp11StandardEvidence = "docs/spikes/sp11-standard-routes.md#installed-3411-qualification";
+    private const string Sp5RegressionEvidence = "docs/spikes/sp11-standard-routes.md#3250-regression";
 
-    private static readonly RevisionLimit StandardRestoreLimit = new(Sp11,
-        "Standard backup restore requires service STEP provenance on this revision.",
-        EvidenceRoot + ServiceEvidence + "#stock-release-on-exact-sp11");
-
-    /// <summary>Named route policies and historical evidence.</summary>
+    /// <summary>Named route policies, their evidence and their demonstrated limits.</summary>
+    /// <remarks>
+    /// No row has a known limit: no failure specific to one service pack has been recorded. The 2026 SP1.1 restriction on
+    /// the standard backup restore had no recorded failure. It was removed, and the standard closed routes were then
+    /// qualified on 34.1.1 and repeated on 32.5.0 (docs/spikes/sp11-standard-routes.md).
+    /// </remarks>
     public static IReadOnlyDictionary<string, RevisionPolicy> Rows { get; } =
         new ReadOnlyDictionary<string, RevisionPolicy>(new Dictionary<string, RevisionPolicy>(StringComparer.Ordinal)
         {
@@ -62,14 +105,24 @@ public static class StepRevisionQualification
             [WriteCapabilities.PackagedNativeClosedPart] = Verified(PackageEvidence, "c_01M7XCE71CXXVPB3HV3494FVGF"),
             [WriteCapabilities.PackagedNativeUpgrade] = Verified(PackagePortsEvidence, "c_01M7ZA96DPHE9PRBSAH80JB4FF"),
             [WriteCapabilities.PackagedNativeFeature] = Verified(PackageEvidence, "c_01M7X91056B448GF66X067ZEHN", "c_01M7X9130HEFQ7H91E4H3S2KEB"),
-            [WriteCapabilities.ClosedStep] = OpenStep(StepEvidence, "c_01M7X2S6DCKR6FKXK6J2F0Z6XM"),
+            [WriteCapabilities.ClosedStep] = OpenStep(StepEvidence, "c_01M7X2S6DCKR6FKXK6J2F0Z6XM",
+                Evidence(Sp11, Sp11StandardEvidence, "c_01M94EX49DVWSBZZ6TYVNNDTZJ", "c_01M94EXXEMCMMW5PKGB22SYBZB",
+                    "c_01M94EY5YWTBAS5V5WK91HZ0AR", "c_01M94F3YBWWN1NCZP1W9DYPTSF"),
+                Evidence(Sp5, Sp5RegressionEvidence, "c_01M94FDCRB4MANX8KQWQAHRM3X", "c_01M94FDRZBTF00C3GEXRQ8AQBQ",
+                    "c_01M94FDXS65K0Z67GWB3ZDMP7F", "c_01M94FFEG9WE3M2Y1G7BCVNYKQ")),
             [WriteCapabilities.OpenStepSource] = Verified(LiveEvidence),
-            [WriteCapabilities.ClosedStepRestore] = OpenStep(StepEvidence, "c_01M7X2W1ZAYDTQW5YCZC6XNM4B"),
+            [WriteCapabilities.ClosedStepRestore] = OpenStep(StepEvidence, "c_01M7X2W1ZAYDTQW5YCZC6XNM4B",
+                Evidence(Sp11, Sp11StandardEvidence, "c_01M94EXM6RXGNFVF967KAWT9R5", "c_01M94EYCPMD9GQ0G75ZRHBXRKQ",
+                    "c_01M94EYFM3ACBZ1PZ7TJFP2T5A", "c_01M94F4GBETHY39ZQ1TJWKBJQV"),
+                Evidence(Sp5, Sp5RegressionEvidence, "c_01M94FDHNY6MJ84J0JJ8KEF0P9", "c_01M94FE1RRTQ7W1JCQ2B4YKBPC",
+                    "c_01M94FE3ZRHQJQGR4NSN1N2ECY", "c_01M94FFRP0F700NWEH2WS52XZX")),
             [WriteCapabilities.ClosedStepRecovery] = OpenStep(StepEvidence, "c_01M7X7WBM8NDHFVZ2TRK6SGFN9"),
             [WriteCapabilities.PackageStepDryRun] = Verified(PackageEvidence, "c_01M7X53WKRQEJ9J2JD9GRVZQPB"),
             [WriteCapabilities.PackagedStepExport] = Verified(PackageEvidence, "c_01M7X6Q0H55J2XP4ZJ89MXK2AD"),
             [WriteCapabilities.PackagedStepImport] = Verified("docs/spikes/phaseE-neutral-import-ownership.md", "c_01M7XMCSCXP9RVH5H27EH0A3Q3"),
-            [WriteCapabilities.ClosedStepPreferences] = OpenFile(Evidence(Sp0, PackageEvidence, "c_01M7X95D67HW96XFMDZPZSWDHS")),
+            [WriteCapabilities.ClosedStepPreferences] = OpenFile(Evidence(Sp0, PackageEvidence, "c_01M7X95D67HW96XFMDZPZSWDHS"),
+                Evidence(Sp11, Sp11StandardEvidence, "c_01M94EYVP58RM56TD9BFER558N", "c_01M94EZ5V9G58BNHQX2DCQBTER"),
+                Evidence(Sp5, Sp5RegressionEvidence, "c_01M94FEC0AWDC1GK2C8B6J6B78", "c_01M94FEGRW8MYW7914PGBQNXAP")),
             [ServiceOpenStep] = new(false, [Evidence(Sp11, ServiceEvidence, "c_01M80MVPC25Z4TJWRHGS7FT6T3",
                 "c_01M80MXTZVP8FG9MH0D0BK55YM", "c_01M80N1ZK6NJ89J7K65T87BH50")], []),
             [LivePartWriteScope.Capability] = Verified(LiveEvidence, "c_01M7YE0HYFVTAJRBZ4FST7AESM"),
@@ -94,8 +147,12 @@ public static class StepRevisionQualification
                 RequiresAttachment: false),
             [StudyVariantRequest.Capability] = Study("docs/spikes/phaseE-step-region-handoff.md"),
             [StudyVariantRequest.RecoveryCapability] = Study("docs/spikes/phaseE-study-slot.md"),
-            [AgentWritePlan.ClosedEdit] = OpenFile(Evidence(Sp0, AgentEvidence)),
-            [AgentWritePlan.Export] = OpenFile(Evidence(Sp0, AgentEvidence, "c_01M85SHAAECVA3ZR1YAEA4NY4Q")),
+            [AgentWritePlan.ClosedEdit] = OpenFile(Evidence(Sp0, AgentEvidence),
+                Evidence(Sp11, Sp11StandardEvidence, "c_01M94F1MG1GF24JQR6WHN0FTA8", "c_01M94F2E7Z9B3YS1BQ63G2N80R"),
+                Evidence(Sp5, Sp5RegressionEvidence, "c_01M94FJX8X0F8VPRZ3H0T171MY", "c_01M94FK6FE18S8FG0P9VX38RG6")),
+            [AgentWritePlan.Export] = OpenFile(Evidence(Sp0, AgentEvidence, "c_01M85SHAAECVA3ZR1YAEA4NY4Q"),
+                Evidence(Sp11, Sp11StandardEvidence, "c_01M94EZJ4M9RMENCMW4E8P656S", "c_01M94F0V8YH3DBNGXZ6XBH00C4"),
+                Evidence(Sp5, Sp5RegressionEvidence, "c_01M94FEQG84MW4NCX9TYAQYTJ6", "c_01M94FEYJ99BR498G4XEFR0869")),
             [AgentWritePlan.LiveEdit] = AgentOpen(),
             [AgentWritePlan.LiveAssemblyEdit] = new(true,
                 [Evidence(Sp5, AssemblyEditEvidence, "c_01M8R98HQ0V0NZ5JMZV80DV6FV",
@@ -124,19 +181,52 @@ public static class StepRevisionQualification
                     "c_01M8R4J7F852GRA4ET0BQ9KHWJ", "c_01M8R4JPXZHVAG86FF6ST5M9NP"),
                  Evidence(Sp11, AssemblyCreationEvidence, "c_01M8R4SRQ4ZFS9Q70H4K1Q743T",
                     "c_01M8R4T6ZWV8T2F66ZNFT3JXKN", "c_01M8R4VS90V6KKWYBSJ8SHST9P")], []),
-            [AgentFileRestore] = OpenFile(Evidence(Sp0, StepEvidence, "c_01M7X2W1ZAYDTQW5YCZC6XNM4B")),
+            [AgentFileRestore] = OpenFile(Evidence(Sp0, StepEvidence, "c_01M7X2W1ZAYDTQW5YCZC6XNM4B"),
+                Evidence(Sp11, Sp11StandardEvidence, "c_01M94F0V8YH3DBNGXZ6XBH00C4", "c_01M94F2E7Z9B3YS1BQ63G2N80R"),
+                Evidence(Sp5, Sp5RegressionEvidence, "c_01M94FEYJ99BR498G4XEFR0869", "c_01M94FK6FE18S8FG0P9VX38RG6")),
             [AgentFileRecovery] = OpenFile(Evidence(Sp0, StepEvidence, "c_01M7X7WBM8NDHFVZ2TRK6SGFN9")),
         });
+
+    private static readonly AsyncLocal<IReadOnlyDictionary<string, RevisionPolicy>?> TestTable = new();
+
+    /// <summary>The table every decision consults: <see cref="Rows"/>, or a test table set for the current async flow.</summary>
+    internal static IReadOnlyDictionary<string, RevisionPolicy> Table => TestTable.Value ?? Rows;
+
+    /// <summary>
+    /// Test hook: decide the current async flow, and everything it starts, from another table until the result is disposed.
+    /// A bridge under test inherits it from the test that starts it; a fake worker process sets it once at startup.
+    /// Public because the fake worker builds as SwAgent.Host, which must not see Core's internals. Product code never calls it.
+    /// </summary>
+    public static IDisposable UseTableForTests(IReadOnlyDictionary<string, RevisionPolicy> table)
+    {
+        var prior = TestTable.Value;
+        TestTable.Value = table;
+        return new TableScope(prior);
+    }
+
+    /// <summary>Test hook: the shipped rows with additional known limits, each as capability and revision.</summary>
+    public static IReadOnlyDictionary<string, RevisionPolicy> WithKnownLimitsForTests(IEnumerable<(string Capability, RevisionLimit Limit)> limits)
+    {
+        var table = new Dictionary<string, RevisionPolicy>(Rows, StringComparer.Ordinal);
+        foreach (var (capability, limit) in limits)
+            table[capability] = table[capability] with { KnownLimits = [.. table[capability].KnownLimits, limit] };
+        return new ReadOnlyDictionary<string, RevisionPolicy>(table);
+    }
+
+    private sealed class TableScope(IReadOnlyDictionary<string, RevisionPolicy>? prior) : IDisposable
+    {
+        public void Dispose() => TestTable.Value = prior;
+    }
 
     private static RevisionEvidence Evidence(string revision, string path, params string[] ids) => new(revision, EvidenceRoot + path, ids);
     private static RevisionPolicy Verified(string path, params string[] ids) => new(false, [Evidence(Sp0, path, ids)], []);
     private static RevisionPolicy Study(string path, params string[] ids) => new(false, [Evidence(Sp11, path, ids)], []);
     private static RevisionPolicy AgentOpen(params string[] ids) => new(true, [Evidence(Sp0, AgentEvidence, ids)], []);
-    private static RevisionPolicy OpenFile(params RevisionEvidence[] evidence) => new(true, evidence, [StandardRestoreLimit]);
+    private static RevisionPolicy OpenFile(params RevisionEvidence[] evidence) => new(true, evidence, []);
     // The SP5 qualification record documents a completed export and backup undo. The existing
     // recovery allowance covers the shared backup actor; it has no recorded SP5 interruption ID.
-    private static RevisionPolicy OpenStep(string path, string id) => OpenFile(Evidence(Sp0, path, id),
-        Evidence(Sp5, AgentEvidence, "c_01M85SDRWZP0Y383YSK96CY8MY", "c_01M85T0MJ4HHJC36JJ3FM082DJ"));
+    private static RevisionPolicy OpenStep(string path, string id, params RevisionEvidence[] more) => OpenFile([Evidence(Sp0, path, id),
+        Evidence(Sp5, AgentEvidence, "c_01M85SDRWZP0Y383YSK96CY8MY", "c_01M85T0MJ4HHJC36JJ3FM082DJ"), .. more]);
 
     private static string EffectiveCapability(string capability, bool serviceOpenStep) =>
         serviceOpenStep && capability is (WriteCapabilities.ClosedStep or WriteCapabilities.OpenStepSource or
@@ -146,54 +236,55 @@ public static class StepRevisionQualification
     public static bool AllowsCapability(string? revision, string capability, bool serviceOpenStep = false) =>
         Refusal(revision, capability, serviceOpenStep) is null;
 
-    /// <summary>The demonstrated compatibility limit that refuses the route on this revision, or null.</summary>
+    /// <summary>The demonstrated failure that refuses the route on this exact revision, or null.</summary>
     public static RevisionLimit? KnownLimit(string? revision, string capability, bool serviceOpenStep = false) =>
-        Rows.TryGetValue(EffectiveCapability(capability, serviceOpenStep), out var policy)
-            ? policy.KnownLimits.FirstOrDefault(limit => limit.Revision == revision) : null;
+        Table.TryGetValue(EffectiveCapability(capability, serviceOpenStep), out var policy) ? policy.LimitOn(revision) : null;
 
     /// <summary>Explain an attached-revision refusal, or return null when permitted.</summary>
     public static string? Refusal(string? revision, string capability, bool serviceOpenStep = false)
     {
         capability = EffectiveCapability(capability, serviceOpenStep);
-        if (!Rows.TryGetValue(capability, out var policy))
-            return DescribeRefusal(revision, capability, "The route has no revision policy.");
-        if (KnownLimit(revision, capability) is { } limit)
-            return DescribeRefusal(revision, capability, $"{limit.Reason} Evidence: {limit.Evidence}.");
-        if (policy.RequiresAttachment && string.IsNullOrWhiteSpace(revision))
-            return DescribeRefusal(revision, capability, "The attached worker has not reported its revision.");
-        return policy.Open || policy.Verified.Any(item => item.Revision == revision) ? null :
-            DescribeRefusal(revision, capability, "This revision is not yet verified for this capability.");
+        return Table.TryGetValue(capability, out var policy) ? policy.Refusal(revision, capability)
+            : DescribeRefusal(revision, capability, "The route has no revision policy.");
     }
 
-    /// <summary>Use the matching historical restore mechanism for an already approved service change.</summary>
-    public static string? ServiceRestoreRefusal(string? revision, string capability, ServiceOpenStepProvenance? recorded)
+    /// <summary>Check the revision policy for restoring or recovering a published output, with its recorded service provenance.</summary>
+    public static string? RestoreRefusal(string? revision, string capability, ServiceOpenStepProvenance? recorded)
     {
+        // A service approval binds the exact process generation, so its recorded revision is the attached one.
         if (recorded is not null && !string.Equals(revision, recorded.Revision, StringComparison.Ordinal))
             return DescribeRefusal(revision, capability, "The recorded service STEP provenance belongs to a different revision.");
-        // Older SP0 service changes used the ordinary backup actor. Keep those durable approvals restorable.
-        return Refusal(revision, capability, recorded is not null && recorded.Revision != Sp0);
+        return Refusal(revision, capability, recorded is not null);
     }
+
+    /// <summary>The SolidWorks major version of an API revision (34 for 2026), or null when the revision cannot be read.</summary>
+    public static int? Major(string? revision) =>
+        Version.TryParse(revision, out var version) && version.Major is >= 30 and <= 99 && version.Build >= 0 && version.Revision < 0
+            ? version.Major : null;
+
+    /// <summary>Whether two revisions belong to the same SolidWorks major version, so evidence on one counts for the other.</summary>
+    public static bool SameMajor(string? first, string? second) => Major(first) is { } major && major == Major(second);
+
+    /// <summary>The release year of an API revision (2026 for 34.x), or null.</summary>
+    public static int? Year(string? revision) => Major(revision) + 1992;
 
     /// <summary>Describe an unmet protection consistently with revision-policy refusals.</summary>
     public static string DescribeRefusal(string? revision, string capability, string reason) =>
         $"SolidWorks {Release(revision) ?? "unknown release"} (revision {revision ?? "unknown"}), capability {capability}. " +
         $"{reason} Approval cannot make this route available. Check sw_status for a supported attachment or route.";
 
-    /// <summary>Return the public revision information for a named route.</summary>
+    /// <summary>Return the public revision information for a named route. Same-major evidence counts as verified.</summary>
     public static RevisionDisclosure Describe(string? revision, string capability, bool serviceOpenStep = false)
     {
-        var policy = Rows[EffectiveCapability(capability, serviceOpenStep)];
+        capability = EffectiveCapability(capability, serviceOpenStep);
+        var policy = Table[capability];
         var verified = policy.Verified.Select(item => item.Revision).Distinct(StringComparer.Ordinal).ToArray();
-        var state = !AllowsCapability(revision, capability, serviceOpenStep) ? "unavailable" :
-            !policy.RequiresAttachment ? "revision-independent" :
-            verified.Contains(revision, StringComparer.Ordinal) ? "verified" : "unverified-revision";
-        return new(revision, Release(revision), verified, state);
+        return new(revision, Release(revision), verified, policy.State(revision, capability));
     }
 
     /// <summary>Translate the API revision to a year and service pack label.</summary>
     public static string? Release(string? revision) =>
-        Version.TryParse(revision, out var version) && version.Major is >= 30 and <= 99 &&
-            version.Build >= 0 && version.Revision < 0
+        Major(revision) is not null && Version.Parse(revision!) is var version
             ? string.Create(CultureInfo.InvariantCulture,
                 $"{version.Major + 1992} SP{version.Minor}{(version.Build == 0 ? "" : "." + version.Build.ToString(CultureInfo.InvariantCulture))}")
             : null;

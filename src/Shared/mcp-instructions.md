@@ -8,6 +8,6 @@ Omit negotiation for verified routes in writeCapabilities. Discover scripts with
 
     Kit.Docs.Export(ctx.Params.GetFiles("targets")[0], Path.Combine(ctx.Params.GetFolder("output"), ctx.Params.GetString("fileName")));
 
-Legacy open STEP on 2026 SP0 needs the sole open, active, rebuilt, writable, dirty standalone part, one visible solid, no sheets or references, and one Default configuration. Legacy modifies-models needs closed parts on the backup volume with params.dimension and params.metres, or params.feature and params.newName/params.folder.
+Legacy open STEP on SolidWorks 2026 needs the sole open, active, rebuilt, writable, dirty standalone part, one visible solid, no sheets or references, and one Default configuration. Legacy modifies-models needs closed parts on the backup volume with params.dimension and params.metres, or params.feature and params.newName/params.folder.
 
 Poll writes with sw_change(id). On lost acknowledgement, reuse requestKey and inputs. Check outcome and live state before retrying. Use sw_undo_change for backup restore and sw_cleanup_change for owned artifacts.

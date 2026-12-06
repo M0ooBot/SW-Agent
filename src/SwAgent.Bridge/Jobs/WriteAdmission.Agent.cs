@@ -100,7 +100,7 @@ internal sealed partial class WriteAdmission
             throw new AgentCapabilityException(new(plan.Route, WriteCapabilities.ClosedStepRestore,
                 StepRevisionQualification.DescribeRefusal(running.Revision, WriteCapabilities.ClosedStepRestore,
                     "The required verified backup restore route is unavailable on this attachment."),
-                ClosedRouteNextStep(slot.Supervisor.Snapshot(), plan.Route) ?? WriteCapabilityStatus.CapabilityNextStep));
+                WriteCapabilityStatus.CapabilityNextStep));
         if (request.RecoveryPolicy == "verified-only" && recovery is null)
             throw new ArgumentException("The declared scope has no verified backup restore route.");
 
@@ -188,13 +188,15 @@ internal sealed partial class WriteAdmission
         return ToolDispatcher.ReadToolDeadlines with { ComputeMs = computeMs, FollowBridgeClock = ownedBudget is not null };
     }
 
-    internal static JobDeadlines WriteActDeadlines(AgentCleanupPlan? cleanup, bool capture, bool serviceOpenStepSp11,
+    internal static JobDeadlines WriteActDeadlines(AgentCleanupPlan? cleanup, bool capture, bool serviceOpenStep,
         int? timeoutMinutes, int? ownedBudget)
     {
         // Study capture retains its 120 s. Live assembly edit cleanup has no Track capture
-        // and retains its 60 s deadline (measured 24 s before deletion was permitted).
+        // and retains its 60 s deadline (measured 24 s before deletion was permitted). The service open-part
+        // export copies the live part natively before its STEP SaveAs: a 28.5 s replacement once reached
+        // verification just before the generic 30 s deadline stopped the worker (docs/spikes/phaseE-service-step.md).
         var computeMs = ownedBudget ?? (capture ? 120_000
-            : cleanup is not null || serviceOpenStepSp11 ? 60_000
+            : cleanup is not null || serviceOpenStep ? 60_000
             : timeoutMinutes is { } timeout ? checked(timeout * 60_000)
             : ToolDispatcher.ReadToolDeadlines.ComputeMs);
         return ToolDispatcher.ReadToolDeadlines with { ComputeMs = computeMs, FollowBridgeClock = ownedBudget is not null };
@@ -290,7 +292,7 @@ internal sealed partial class WriteAdmission
     private static AgentCapabilityRefusal? AgentProtectionFailure(SupervisorSnapshot snapshot, string route)
     {
         var revision = snapshot.Connection?.Revision;
-        var next = ClosedRouteNextStep(snapshot, route) ?? WriteCapabilityStatus.CapabilityNextStep;
+        var next = WriteCapabilityStatus.CapabilityNextStep;
         if (StepRevisionQualification.Refusal(revision, route) is { } refusal)
             return new(route, route, refusal, next);
         if (route == AgentWritePlan.LiveAssemblyEdit && !WriteCapabilityStatus.Supports(snapshot, route))
@@ -315,10 +317,6 @@ internal sealed partial class WriteAdmission
                 "The attached worker lacks isolated assembly creation."), next);
         return null;
     }
-
-    // The supported alternative when a known limit refuses a closed-file route on this attachment.
-    private static string? ClosedRouteNextStep(SupervisorSnapshot snapshot, string route) =>
-        route is AgentWritePlan.ClosedEdit or AgentWritePlan.Export ? WriteCapabilityStatus.ClosedLimit(snapshot, route)?.NextStep : null;
 
     // The worker refuses a route its revision policy or protections exclude before it inspects any file (AgentWritePreflight
     // RequireRevision). Classify that answer from the same table, so it reads as a capability refusal, not a request error.

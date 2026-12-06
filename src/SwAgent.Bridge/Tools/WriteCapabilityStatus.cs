@@ -25,76 +25,37 @@ internal static class WriteCapabilityStatus
     internal const string UnavailableNextStep = "Check the attached worker and revision in sw_status.";
     internal const string CapabilityNextStep = "Use sw_status.writeCapabilities to find a supported attachment or route.";
 
-    /// <summary>A demonstrated limit that refuses a closed-file route on this attachment, with what the caller can do instead.</summary>
-    /// <param name="Reason">The limit, the release and what it makes unavailable.</param>
-    /// <param name="NextStep">The supported alternative.</param>
-    /// <param name="Limit">The qualification table's entry.</param>
-    internal sealed record ClosedRouteLimit(string Reason, string NextStep, RevisionLimit Limit)
+    /// <summary>
+    /// A demonstrated limit that refuses a closed-file route on this attachment, from the qualification table. Checks the
+    /// route and the backup restore it depends on. Null when no recorded failure applies to the attached revision.
+    /// </summary>
+    /// <param name="revision">The attached revision.</param>
+    /// <param name="route"><see cref="AgentWritePlan.Export"/> or <see cref="AgentWritePlan.ClosedEdit"/>.</param>
+    /// <returns>The limit, or null.</returns>
+    internal static RevisionLimit? ClosedLimit(string? revision, string route)
     {
-        public JsonObject ToJson(string? revision) => new()
-        {
-            ["revision"] = revision,
-            ["release"] = StepRevisionQualification.Release(revision),
-            ["reason"] = Limit.Reason,
-            ["evidence"] = Limit.Evidence,
-        };
+        if (route is not (AgentWritePlan.Export or AgentWritePlan.ClosedEdit))
+            throw new ArgumentOutOfRangeException(nameof(route), route, "Only closed-file routes depend on backup restore.");
+        return ClosedRouteRows(route).Select(row => StepRevisionQualification.KnownLimit(revision, row)).FirstOrDefault(limit => limit is not null);
     }
 
-    /// <summary>
-    /// The known limit that refuses closed-part export or closed native edit on this attachment, from the qualification
-    /// table: on SolidWorks 2026 SP1.1 the standard backup restore needs service STEP provenance, so neither runs for an
-    /// MCP client there. Null when no known limit applies.
-    /// </summary>
-    /// <param name="snapshot">The attachment.</param>
-    /// <param name="route"><see cref="AgentWritePlan.Export"/> or <see cref="AgentWritePlan.ClosedEdit"/>.</param>
-    /// <returns>The limit and guidance, or null.</returns>
-    internal static ClosedRouteLimit? ClosedLimit(SupervisorSnapshot snapshot, string route)
+    /// <summary>The revision-policy refusal of a closed-file route or the backup restore it depends on, or null.</summary>
+    internal static string? ClosedRefusal(string? revision, string route) =>
+        ClosedRouteRows(route).Select(row => StepRevisionQualification.Refusal(revision, row)).FirstOrDefault(refusal => refusal is not null);
+
+    private static string[] ClosedRouteRows(string route) =>
+    [
+        route, route == AgentWritePlan.Export ? WriteCapabilities.ClosedStep : WriteCapabilities.NativeClosedPart,
+        StepRevisionQualification.AgentFileRestore, WriteCapabilities.ClosedStepRestore,
+    ];
+
+    private static JsonObject LimitJson(string? revision, RevisionLimit limit) => new()
     {
-        var revision = snapshot.Connection?.Revision;
-        var export = route == AgentWritePlan.Export;
-        if (!export && route != AgentWritePlan.ClosedEdit)
-            throw new ArgumentOutOfRangeException(nameof(route), route, "Only closed-file routes have a restore limit.");
-        var legacy = export ? WriteCapabilities.ClosedStep : WriteCapabilities.NativeClosedPart;
-        if ((StepRevisionQualification.KnownLimit(revision, route) ?? StepRevisionQualification.KnownLimit(revision, legacy) ??
-            StepRevisionQualification.KnownLimit(revision, StepRevisionQualification.AgentFileRestore) ??
-            StepRevisionQualification.KnownLimit(revision, WriteCapabilities.ClosedStepRestore)) is not { } limit)
-            return null;
-        var release = StepRevisionQualification.Release(revision) ?? "this release";
-        var verified = string.Join(" and ", StepRevisionQualification.Describe(revision, route).VerifiedOn
-            .Concat(StepRevisionQualification.Describe(revision, legacy).VerifiedOn)
-            .Where(item => item != revision).Distinct(StringComparer.Ordinal)
-            .Select(item => "SolidWorks " + (StepRevisionQualification.Release(item) ?? item)));
-        var elsewhere = verified.Length == 0 ? "" : $" (verified on {verified})";
-        // Every MCP STEP route on such a release needs that restore (agent-v1 and legacy export, from closed or open
-        // parts) or is verified-only elsewhere (packaged and open-source routes). Only a registered service's linked
-        // export runs there, and MCP clients cannot reach it.
-        var reason = $"SolidWorks {release} (revision {revision}): {limit.Reason} " + (export
-            ? "STEP export through SW-Agent's MCP tools is unavailable on this attachment, from closed and open parts alike."
-            : "Closed-part native edits through SW-Agent are unavailable on this attachment.");
-        var live = Supports(snapshot, AgentWriteRequest.Capability) && Supports(snapshot, AgentDocumentTools.Capability) &&
-            StepRevisionQualification.AllowsCapability(revision, AgentWritePlan.LiveSave) &&
-            StepRevisionQualification.AllowsCapability(revision, AgentWritePlan.LiveEdit);
-        var otherRelease = $"use a SolidWorks release without this limit{elsewhere}";
-        string next;
-        if (export)
-            next = $"Ask the user to save the STEP from SolidWorks, or {otherRelease}.";
-        else if (live)
-        {
-            // SW-Agent has no supported route that opens a document for the user, so the user opens it.
-            var liveCheck = StepRevisionQualification.Describe(revision, AgentWritePlan.LiveSave);
-            var unverified = liveCheck.State == "unverified-revision" ||
-                StepRevisionQualification.Describe(revision, AgentWritePlan.LiveEdit).State == "unverified-revision"
-                ? $" These live routes are not yet verified on SolidWorks {release}" + (liveCheck.VerifiedOn.Count == 0 ? "." : " (verified on " +
-                    string.Join(" and ", liveCheck.VerifiedOn.Select(item => "SolidWorks " + (StepRevisionQualification.Release(item) ?? item))) + ").")
-                : "";
-            next = "Ask the user to open the part in SolidWorks and make it the active document. Then submit writeContract \"agent-v1\" " +
-                "with recoveryPolicy \"agent-managed\" and the open part as the target: effects \"modifies-models\" for a checked save " +
-                $"to its current path, or \"edits-open-document\" for a live edit.{unverified} Or {otherRelease}.";
-        }
-        else
-            next = $"Use a SolidWorks release without this limit{elsewhere}.";
-        return new(reason, next, limit);
-    }
+        ["revision"] = revision,
+        ["release"] = StepRevisionQualification.Release(revision),
+        ["reason"] = limit.Reason,
+        ["evidence"] = limit.Evidence,
+    };
 
     internal static string? AgentPartCreationBlocker(SupervisorSnapshot snapshot)
     {
@@ -131,9 +92,12 @@ internal static class WriteCapabilityStatus
         var export = restore && StepRevisionQualification.AllowsCapability(revision, AgentWritePlan.Export);
         var legacySave = Qualified(LivePartWriteScope.SaveCapability);
         var legacy = native || legacyExport || legacyLive || legacyCreate || legacyFirstSave || legacySave;
-        // A demonstrated limit explains an unavailable closed-file boundary better than a generic prerequisite.
-        var closedEditLimit = closedEdit || native ? null : ClosedLimit(snapshot, AgentWritePlan.ClosedEdit);
-        var exportLimit = export || legacyExport ? null : ClosedLimit(snapshot, AgentWritePlan.Export);
+        // A revision refusal (a demonstrated limit or an unverified major) explains an unavailable closed-file boundary
+        // better than a generic prerequisite.
+        var closedEditRefusal = closedEdit || native ? null : ClosedRefusal(revision, AgentWritePlan.ClosedEdit);
+        var exportRefusal = export || legacyExport ? null : ClosedRefusal(revision, AgentWritePlan.Export);
+        var closedEditLimit = closedEditRefusal is null ? null : ClosedLimit(revision, AgentWritePlan.ClosedEdit);
+        var exportLimit = exportRefusal is null ? null : ClosedLimit(revision, AgentWritePlan.Export);
 
         bool Qualified(string capability) => StepRevisionQualification.AllowsCapability(revision, capability) &&
             Supports(snapshot, capability);
@@ -153,8 +117,9 @@ internal static class WriteCapabilityStatus
             ["closedNativeEdit"] = Boundary(closedEdit, native,
                 "Closed standalone part on the backup volume. The worker checks the dependency scope and retained backup.",
                 "tray-confirmation", ["agent-managed", "verified-only"],
-                closedEditLimit?.Reason ?? "An attached executor with guarded native edit and backup restore is required.",
-                nextStep: closedEditLimit?.NextStep, limit: closedEditLimit?.ToJson(revision)),
+                closedEditRefusal ?? "An attached executor with guarded native edit and backup restore is required.",
+                nextStep: closedEditRefusal is null ? null : CapabilityNextStep,
+                limit: closedEditLimit is null ? null : LimitJson(revision, closedEditLimit)),
             ["liveEdit"] = Boundary(live, legacyLive,
                 "Explicit standalone open part with a checked live baseline. The worker checks user-owned changes and bystanders.",
                 "risk-based", ["agent-managed"], "An attached live edit executor with a checked-copy boundary is required."),
@@ -182,8 +147,9 @@ internal static class WriteCapabilityStatus
                 ["state"] = liveSave || firstSave || firstSaveSet || legacyFirstSave || legacySave || native || restore ? "conditional" : "unavailable",
                 ["saveClosedToCurrentPath"] = Boundary(closedEdit, native,
                     "Checked publication of a closed standalone part to its current native path.", "tray-confirmation",
-                    ["agent-managed", "verified-only"], closedEditLimit?.Reason ?? "A guarded native publication boundary and backup restore are required.",
-                    nextStep: closedEditLimit?.NextStep, limit: closedEditLimit?.ToJson(revision)),
+                    ["agent-managed", "verified-only"], closedEditRefusal ?? "A guarded native publication boundary and backup restore are required.",
+                    nextStep: closedEditRefusal is null ? null : CapabilityNextStep,
+                    limit: closedEditLimit is null ? null : LimitJson(revision, closedEditLimit)),
                 ["firstSave"] = Boundary(firstSave, legacyFirstSave,
                     "Save a supported active untitled part to an explicitly declared native destination. An occupied path requires explicit overwrite and an observed backup.",
                     "tray-confirmation", ["agent-managed"], "The attached worker lacks the guarded first-save and identity remap boundary."),
@@ -194,8 +160,9 @@ internal static class WriteCapabilityStatus
             ["export"] = Boundary(export, legacyExport,
                 "Standalone saved part to an explicitly declared STEP destination. Live source and preservation rules depend on preflight.",
                 "tray-confirmation", ["agent-managed", "verified-only"],
-                exportLimit?.Reason ?? "An attached executor with guarded STEP export and backup restore is required.",
-                nextStep: exportLimit?.NextStep, limit: exportLimit?.ToJson(revision)),
+                exportRefusal ?? "An attached executor with guarded STEP export and backup restore is required.",
+                nextStep: exportRefusal is null ? null : CapabilityNextStep,
+                limit: exportLimit is null ? null : LimitJson(revision, exportLimit)),
             ["documentTools"] = new JsonObject
             {
                 ["state"] = documents ? "conditional" : "unavailable",

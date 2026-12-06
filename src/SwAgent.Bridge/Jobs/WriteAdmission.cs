@@ -215,7 +215,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
             }
             if (!capture && supervisor is { State: BridgeState.Ready, SelectionPending: false })
             {
-                var missingOriginal = HasSp11StepProvenance(record) &&
+                var missingOriginal = HasServiceStepProvenance(record) &&
                     supervisor.Attached != new InstanceRef(record.Instance.Pid, record.Instance.Started);
                 if (supervisor.Attached is null || missingOriginal)
                 {
@@ -603,7 +603,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                 {
                     var interrupted = WithBackupDirectory(ToolResult.Failure(ErrorCode.VerifyIncomplete,
                         "The bridge restarted after the act ended and before verification finished."), verifying.Id);
-                    var canUndo = verifying.Approval is not null && !(verifying.Tool == UndoTool && HasSp11StepProvenance(verifying)) &&
+                    var canUndo = verifying.Approval is not null && !(verifying.Tool == UndoTool && HasServiceStepProvenance(verifying)) &&
                         (!HasSplitApproval(verifying) || HasSplitRecoveryManifest(verifying.Id));
                     changes.Finish(verifying.Id, ChangeStage.Verifying, "verify_incomplete", undoAvailable: canUndo,
                         canUndo ? WithUndoRoute(interrupted, verifying.Id) : interrupted);
@@ -690,8 +690,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                     // A saved path can resolve to a live save or a closed edit. The worker must classify it.
                     if (agent.Effect != "modifies-models" &&
                         StepRevisionQualification.Refusal(attachedRevision, intended) is { } agentRefusal)
-                        return (null, CapabilityBlock(intended, agent.Targets, agentRefusal, agent.OutputFolder, intended,
-                            ClosedRouteNextStep(supervisor, intended)));
+                        return (null, CapabilityBlock(intended, agent.Targets, agentRefusal, agent.OutputFolder, intended));
                     if (intended == AgentWritePlan.FirstSaveSet && AgentProtectionFailure(supervisor, intended) is { } blockedSet)
                         return (null, CapabilityBlock(intended, agent.Targets, blockedSet.Reason, agent.OutputFolder, blockedSet.Capability));
                     if (intended == AgentWritePlan.FirstSaveSet)
@@ -794,9 +793,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                             return (null, CapabilityBlock(snippet.Scope.NativeEdit is not null ? "legacy-closed-native-edit" :
                                     snippet.Scope.NeutralSource is not null ? "step-import" : "closed-part-step-export",
                                 snippet.Scope.Targets, "The attached worker lacks the required guarded file write and restore protection.",
-                                snippet.Scope.OutputFolder, missing,
-                                serviceOpenStep || snippet.Scope.NeutralSource is not null ? null : ClosedRouteNextStep(supervisor,
-                                    snippet.Scope.NativeEdit is null ? AgentWritePlan.Export : AgentWritePlan.ClosedEdit)));
+                                snippet.Scope.OutputFolder, missing));
                         if (!serviceOpenStep && packagedExport is null && snippet.Scope.NativeEdit is null)
                             preflightQualification = UnverifiedDisclosure(attachedRevision,
                                 usesPreferences ? WriteCapabilities.ClosedStepPreferences : WriteCapabilities.ClosedStep);
@@ -1036,8 +1033,8 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                         serviceOpenStep = StepRevisionQualification.AllowsCapability(supervisor.Connection?.Revision, StepRevisionQualification.ServiceOpenStep) &&
                             previous.ServiceOpenStep is { } origin &&
                             ServiceStepRecovery(prior, instance, supervisor)?.Origin == origin;
-                        // The recorded SP1.1 profile requires the authenticated original change chain for its inverse.
-                        if (presenter is null || (previous.ServiceOpenStep?.Revision == "34.1.1" && !serviceOpenStep) ||
+                        // A typed service export's inverse requires its authenticated original change chain.
+                        if (presenter is null || (previous.ServiceOpenStep is not null && !serviceOpenStep) ||
                             !(agentFileRestore ?
                                 HasAgentFileCapability(supervisor, instance, supervisor.WorkerGeneration, WriteCapabilities.ClosedStepRestore) :
                                 HasCapability(supervisor, instance, supervisor.WorkerGeneration, WriteCapabilities.ClosedStepRestore, serviceOpenStep)))
@@ -1119,7 +1116,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                     string? capability = null, string? nextStep = null)
                 {
                     capability ??= route;
-                    var explanation = StepRevisionQualification.Rows.ContainsKey(capability)
+                    var explanation = StepRevisionQualification.Table.ContainsKey(capability)
                         ? StepRevisionQualification.Refusal(attachedRevision, capability, serviceOpenStep) : null;
                     return WriteDiagnostic(attachedRevision, route, [.. targets], "capability",
                         explanation ?? StepRevisionQualification.DescribeRefusal(attachedRevision, capability, reason),
@@ -1250,7 +1247,9 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                 {
                     var title = running.AgentPlan?.Route == AgentWritePlan.Export ||
                         running.Export is { NativeEdit: null, NeutralSource: null } ? "export route" : "route";
-                    var verified = string.Join(" and ", qualification.VerifiedOn.Select(StepRevisionQualification.Release));
+                    // Evidence counts per major version, so the notice names the verified release years.
+                    var verified = string.Join(" and ", qualification.VerifiedOn.Select(StepRevisionQualification.Year).OfType<int>()
+                        .Distinct().Select(year => year.ToString(CultureInfo.InvariantCulture)));
                     var release = qualification.Release ?? qualification.Revision;
                     display = display with
                     {
@@ -1296,7 +1295,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                                 measureOwnedDocuments: MeasureOwnedDocuments, firstSaveSet: true)
                             : (int?)null;
                     var deadlines = WriteActDeadlines(running.CleanupPlan, running.Capture is not null,
-                        running.Export?.ServiceOpenStep?.Revision == "34.1.1", minutes, ownedActBudget);
+                        running.Export?.ServiceOpenStep is not null, minutes, ownedActBudget);
                     actJob = SubmitChangeJob(running.Id, "act", new JobRequest(running.Session.SessionId, prepared.Tool, JobKind.Tool,
                         prepared.Payload, running.Session.Caller, deadlines, JobResultReader.Bridge, Service: running.Service?.Attribution,
                         Durable: running.Job.Request.Durable, Origin: new(running.Session.DisplayClient, running.Session.Caller.Kind),
@@ -2071,7 +2070,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
 
     private static RevisionDisclosure? UnverifiedDisclosure(string? revision, string capability, bool serviceOpenStep = false)
     {
-        if (!StepRevisionQualification.Rows.ContainsKey(capability))
+        if (!StepRevisionQualification.Table.ContainsKey(capability))
             return null;
         var qualification = StepRevisionQualification.Describe(revision, capability, serviceOpenStep);
         return qualification.State == "unverified-revision" ? qualification : null;
@@ -2249,8 +2248,8 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                 !MatchesClosureReceipt(result.ToJson(), closure, running.PreviousOutput is not null, running.Boundary?.PlanSha256))
                 result = ToolResult.Failure(ErrorCode.VerifyIncomplete, "The worker receipt does not verify the approved native dependency closure.")
                     .WithField("interruption", result.ToJson());
-            // The recorded SP1.1 service inverse is terminal and does not advertise redo.
-            var canUndo = running.PreviousOutput?.ServiceOpenStep?.Revision != "34.1.1";
+            // A linked service inverse is terminal and does not advertise redo.
+            var canUndo = running.PreviousOutput?.ServiceOpenStep is null;
             var report = WithPackage(canUndo ? WithUndoRoute(result, running.Id) : WithBackupDirectory(result, running.Id), running.Provenance);
             return changes.Finish(running.Id, stage, report.Error?.ToWire() ?? (running.PreviousOutput is null ? "ok" : "restored"),
                 undoAvailable: canUndo, report).ToResult();
@@ -2881,11 +2880,13 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
     }
 
     // This reads persisted service provenance to decide whether an interrupted inverse can be offered again.
-    private static bool HasSp11StepProvenance(ChangeRecord record) =>
+    private static bool HasServiceStepProvenance(ChangeRecord record) =>
         record.Tool is (SnippetRequest.Tool or UndoTool) && record.Approval is { ValueKind: JsonValueKind.Object } approval &&
         approval.TryGetProperty("plan", out var plan) && plan.ValueKind == JsonValueKind.Object &&
-        plan.TryGetProperty("serviceOpenStep", out var service) && service.ValueKind == JsonValueKind.Object &&
-        service.TryGetProperty("revision", out var revision) && revision.ValueKind == JsonValueKind.String && revision.GetString() == "34.1.1";
+        plan.TryGetProperty("serviceOpenStep", out var service) && service.ValueKind == JsonValueKind.Object;
+
+    // The untyped Debug probe approvals of 2026-11-21 ran only on this revision (docs/spikes/phaseE-service-step.md).
+    private const string LegacyProbeRevision = "34.1.1";
 
     // Probe receipts created before typed provenance remain recoverable only on their original explicitly opted-in process.
     private WriteRecoveryRequest BindLegacyServiceProbe(ApprovedStepOutput target, ChangeRecord record, SupervisorSnapshot supervisor)
@@ -2893,9 +2894,10 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
         var request = target.Request;
         if (request.ServiceOpenStep is null && target.OpenSource && record.Owner.ServiceJobId is { } job &&
             openStepProbeTarget == request.Instance && record.Instance == new ChangeInstance(request.Instance.Pid, request.Instance.Start) &&
+            supervisor.Connection?.Revision == LegacyProbeRevision &&
             StepRevisionQualification.AllowsCapability(supervisor.Connection?.Revision, StepRevisionQualification.ServiceOpenStep) && StepRevisionQualification.AllowsLegacyProbe)
-            // Reconstruct the historical probe provenance only after the attachment passes the service policy.
-            return request with { ServiceOpenStep = new(job, "34.1.1") };
+            // Reconstruct the historical probe provenance only on its revision, after the attachment passes the service policy.
+            return request with { ServiceOpenStep = new(job, LegacyProbeRevision) };
         return request;
     }
 
@@ -2904,8 +2906,9 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
     {
         if (UsesAgentFileRestore(record))
             return HasAgentFileCapability(supervisor, instance, generation, WriteCapabilities.ClosedStepRecovery);
-        if (HasCapability(supervisor, instance, generation, WriteCapabilities.ClosedStepRecovery))
-            return !HasSp11StepProvenance(record);
+        // A typed service change recovers only through its authenticated original change chain.
+        if (!HasServiceStepProvenance(record))
+            return HasCapability(supervisor, instance, generation, WriteCapabilities.ClosedStepRecovery);
         if (!HasCapability(supervisor, instance, generation, WriteCapabilities.ClosedStepRecovery, serviceOpenStep: true))
             return false;
         try
@@ -2957,8 +2960,10 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
             // Historical probe approvals lacked a typed provenance record. Only the original profile can be reconstructed.
             var qualified = act.Plan.ServiceOpenStep;
             if (qualified is null && StepRevisionQualification.AllowsLegacyProbe && openStepProbeTarget == instance)
-                qualified = new ServiceOpenStepProvenance(owner, "34.1.1");
-            return qualified is not null && qualified.JobId == owner && qualified.Revision == "34.1.1" && qualified.Matches(act.ChangeId, act.OwnerSessionId)
+                qualified = new ServiceOpenStepProvenance(owner, LegacyProbeRevision);
+            // The approval bound the exact process generation, so its recorded revision must be the attached one.
+            return qualified is not null && qualified.JobId == owner && qualified.Revision == supervisor.Connection?.Revision &&
+                qualified.Matches(act.ChangeId, act.OwnerSessionId)
                 ? qualified : null;
         }
     }

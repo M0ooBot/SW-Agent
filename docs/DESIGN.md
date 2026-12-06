@@ -1237,7 +1237,7 @@ The agent-v1 live assembly edit route targets one open, visible and writable ass
 
 The worker reports created, removed, changed, moved and returned objects. Use `preserveExisting` with `mayChange` to allow movement of components identified by their exact identities. Use `expectNoNetChange` for the whole edit or `Kit.Assembly.Restoring` for a temporary scope. A caught scope verification failure still fails the change. Suppressing a loaded dirty virtual part can unload it, fail verification, and leave a retained checkpoint for recovery. The tray confirms cleanup of created objects whose dependencies can be verified. It may retain objects when unresolved or virtual occurrences prevent that check. For a saved assembly, cleanup can survive worker replacement while the bridge retains the original native lock identity and verifies the same open document lifetime. [Installed live assembly evidence](spikes/09-assembly-edits.md#installed-x32-qualification)
 
-`sw_status.writeCapabilities.liveAssemblyEdit` reports the boundary. Under SPEC/08's open policy, the guarded route is available to an attached worker that advertises it. The receipt distinguishes verified revisions (32.5.0 and 34.1.1) from other attached revisions.
+`sw_status.writeCapabilities.liveAssemblyEdit` reports the boundary. Under SPEC/08's open policy, the guarded route is available to an attached worker that advertises it. The receipt distinguishes revisions of a verified major (evidence on 32.5.0 and 34.1.1 covers every 2024 and 2026 service pack) from other attached revisions.
 
 ### 10.5 Error codes
 
@@ -1412,6 +1412,14 @@ Every write: **preflight → confirm if risky → backup → act → verify → 
 rolls back on its own judgement after a completed act: a failed verification is reported and the
 agent decides, with `sw_undo_change` at hand. The one automatic restore is after a change
 interrupted inside its act (§12.10).
+
+**Revision qualification.** Status, admission and the act-time recheck consult one table in
+`SwAgent.Core` (`StepRevisionQualification`, SPEC/08 H1). Evidence on one service pack counts for
+every service pack of the same SolidWorks major version (32 for 2024, 34 for 2026), as packaged
+scripts already count their verified majors (§12.4). An `open` route runs on any attached revision
+and discloses `unverified-revision` only for a major without evidence. A `verified-only` route runs
+on any revision of a verified major. A known limit refuses one exact revision, and only with a link to
+a recorded failure on that revision; an untested service pack is never refused by default.
 
 ### 12.1 Profiles, chosen from declared effects and live state
 
