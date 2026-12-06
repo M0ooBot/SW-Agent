@@ -183,6 +183,8 @@ internal static class JobResults
         return tool switch
         {
             AgentWriteRequest.Tool => "Inspected the negotiated write scope.",
+            AgentDiskRestoreRequest.Tool => "Inspected the disk backup restore.",
+            AgentDiskRestoreActRequest.Tool => "Restored the saved file from its disk backup.",
             AgentWriteActRequest.Tool => "The negotiated write worker reported an outcome.",
             UnrestrictedSnippetRequest.Tool => "Inspected the unrestricted snippet scope.",
             UnrestrictedSnippetActRequest.Tool => "The unrestricted snippet worker reported an outcome.",

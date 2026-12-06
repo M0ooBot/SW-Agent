@@ -57,7 +57,7 @@ internal sealed partial class WriteAdmission
             !string.Equals(ReceiptText(receipt, "sha256"), request.BackupSha256, StringComparison.OrdinalIgnoreCase) ||
             !PathIdentity.Comparer.Equals(Path.GetDirectoryName(ReceiptText(receipt, "replacedArchive")), Path.Combine(backupsDirectory, running.Id))))
             result = ToolResult.Failure(ErrorCode.VerifyIncomplete, "The worker did not prove the restored saved file.").WithField("observation", receipt);
-        result = result.WithField("route", JsonValue.Create(AgentDiskRestoreRequest.Route)!);
+        result = result.Edit(body => body["route"] ??= AgentDiskRestoreRequest.Route);
         return FinishScopedAct(running, durable.Stage, result, outcome: result.Ok ? "restored" : null);
     }
 

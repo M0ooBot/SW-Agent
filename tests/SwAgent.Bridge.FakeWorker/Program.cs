@@ -1075,7 +1075,8 @@ internal static class Program
                 File.WriteAllText(replaced, "edited");
                 return Value(run, new
                 {
-                    stage = "verified", changeId = restoreAct.ChangeId, planHash = restoreAct.PlanHash, route = AgentDiskRestoreRequest.Route,
+                    summary = "Restored the fixture's saved file.", stage = "verified", changeId = restoreAct.ChangeId, planHash = restoreAct.PlanHash,
+                    route = AgentDiskRestoreRequest.Route,
                     restored = restoreAct.Plan.Request.Target, sha256 = restoreAct.Plan.Request.BackupSha256, replacedArchive = replaced,
                     backupDir = restoreRoot,
                 });
