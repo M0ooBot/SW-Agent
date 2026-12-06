@@ -304,6 +304,13 @@ public sealed record HoldOffStateMessage(JobId JobId, string State, int SecondsL
 /// <param name="CallbackError">The diagnosis if comparison follows a failed snippet callback.</param>
 public sealed record PhaseMessage(JobId JobId, JobPhase Phase, JobError? CallbackError = null) : IpcMessage
 {
+    /// <summary>
+    /// The read-only snippet runs as an observed read (SPEC/11 §6.1): sent with its preflight phase once the worker decided it,
+    /// so the bridge lets calls queued behind it wait for it. Optional and additive; a reader without the field skips it.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Observed { get; init; }
+
     /// <inheritdoc/>
     public override void Validate()
     {
@@ -316,6 +323,7 @@ public sealed record PhaseMessage(JobId JobId, JobPhase Phase, JobError? Callbac
             Wire.Require(!string.IsNullOrWhiteSpace(error.Message) && error.Message.Length <= SnippetWireLimits.DetailLength,
                 "phase: callback error text is invalid.");
         }
+        Wire.Require(!Observed || Phase == JobPhase.Preflighting, "phase: only the preflight phase says a read runs observed.");
     }
 }
 

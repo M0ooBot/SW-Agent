@@ -17,6 +17,9 @@ public sealed partial record VerifiedScriptRequest(
     /// <summary>The maximum source length in UTF-16 code units.</summary>
     public const int MaxCodeLength = 65_536;
 
+    /// <summary>How a plain snippet is observed (SPEC/11 §6.1); packaged scripts and extension reads are always verified.</summary>
+    public ReadVerification Verification { get; init; } = ReadVerification.Verified;
+
     /// <summary>Bind a verified read from its tool-specific worker payload.</summary>
     public static VerifiedScriptRequest Parse(JsonElement payload, CallerInfo caller)
     {
@@ -26,6 +29,9 @@ public sealed partial record VerifiedScriptRequest(
             var scope = SnippetRequest.Parse(input, caller);
             if (scope.Code != ExtensionInvocation.SourceStub)
                 throw new ArgumentException("The verified extension request contains script source.");
+            // Extensions keep Guarded behaviour in every mode (SPEC/11 §5.2 item 6).
+            if (scope.Verification != ReadVerification.Verified)
+                throw new ArgumentException("An extension read is always verified.");
             return new(scope.Code, scope.Purpose, scope.Targets, scope.Parameters, "targets", false, true, false, 10,
                 Extension: extension);
         }
@@ -35,7 +41,10 @@ public sealed partial record VerifiedScriptRequest(
             return ParsePackage(payload, caller);
 
         var snippet = SnippetRequest.Parse(payload, caller);
-        return new(snippet.Code, snippet.Purpose, snippet.Targets, snippet.Parameters, "targets", false, true, false, 10);
+        return new(snippet.Code, snippet.Purpose, snippet.Targets, snippet.Parameters, "targets", false, true, false, 10)
+        {
+            Verification = snippet.Verification,
+        };
     }
 
     private static VerifiedScriptRequest ParsePackage(JsonElement payload, CallerInfo caller)

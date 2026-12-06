@@ -31,8 +31,42 @@ public sealed class SafetyRulesTests
     [Fact]
     public void An_id_is_grouped_by_its_class()
     {
-        foreach (var rule in SafetyRules.All)
+        foreach (var rule in SafetyRules.All.Where(rule => !rule.Id.StartsWith("mode.", StringComparison.Ordinal)))
             Assert.StartsWith(rule.Class.ToWire() + ".", rule.Id, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_mode_rule_gates_a_relaxed_route_and_relaxes_like_one()
+    {
+        // A mode.* id names a whole route only a relaxed mode runs (SPEC/11 §6.1, §7.1): it always has that route as its relaxed path.
+        var modes = SafetyRules.All.Where(rule => rule.Id.StartsWith("mode.", StringComparison.Ordinal)).ToArray();
+        Assert.Contains(modes, rule => rule.Id == SafetyRules.ModeObservedRead);
+        foreach (var rule in modes)
+        {
+            Assert.True(rule.Class is SafetyRuleClass.Proof or SafetyRuleClass.Scope or SafetyRuleClass.Backup, rule.Id);
+            Assert.NotNull(rule.RelaxedPath);
+        }
+    }
+
+    [Fact]
+    public void The_observed_read_is_the_relaxed_path_of_the_read_rules_it_covers()
+    {
+        // SPEC/11 §4.1: every proof and scope rule of the read path relaxes through the observed read; the save floor never does.
+        string[] covered =
+        [
+            SafetyRules.ModeObservedRead, SafetyRules.ProofReadEmbeddedOwnership, SafetyRules.ProofReadOccurrenceEvidence,
+            SafetyRules.ProofReadLightweightOccurrence, SafetyRules.ProofReadEmbeddedDependency, SafetyRules.ProofReadDependencyInventory,
+            SafetyRules.ProofReadDependencyUnresolved, SafetyRules.ProofReadDependencyConfiguration, SafetyRules.ProofReadDependencyMalformed,
+            SafetyRules.ProofReadBaselineChanged, SafetyRules.ProofReadDiskObservation,
+            SafetyRules.ScopeReadClosedTarget, SafetyRules.ScopeReadDrawing, SafetyRules.ScopeReadLoadedInvisibly,
+        ];
+        Assert.Equal(covered.Order(StringComparer.Ordinal),
+            SafetyRules.All.Where(rule => rule.RelaxedPath == SafetyRules.ObservedReadPath).Select(rule => rule.Id).Order(StringComparer.Ordinal));
+        Assert.Null(SafetyRules.Find(SafetyRules.FloorReadSaved)!.RelaxedPath);
+        // Reading a lightweight component's file resolves it in every mode; returning a failed verification's value with its findings
+        // (§4.1) is not built yet.
+        Assert.Null(SafetyRules.Find(SafetyRules.ScopeReadLightweight)!.RelaxedPath);
+        Assert.Null(SafetyRules.Find(SafetyRules.ProofReadVerifyFindings)!.RelaxedPath);
     }
 
     [Fact]

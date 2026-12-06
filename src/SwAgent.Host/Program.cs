@@ -130,6 +130,7 @@ internal static class Program
                     WriteCapabilities.ClosedStepPreferences, WriteCapabilities.NativeClosedPart,
                     WriteCapabilities.NativeClosedPartBatch, WriteCapabilities.NativePartClosure, WriteCapabilities.ScopedFileScripts,
                     WriteCapabilities.DocumentWriteInspection, WriteCapabilities.OpenStepSource, StudyCaptureRecoveryRequest.Capability,
+                    ReadVerifications.ObservedReadCapability,
                     StudyCaptureActRequest.Capability,
 #if !DEBUG || OPEN_PART_VERSION_UPGRADE_CANDIDATE
                     OpenPartVersionUpgrade.Capability,

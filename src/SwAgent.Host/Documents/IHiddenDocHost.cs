@@ -65,6 +65,14 @@ internal interface IHiddenDocHost<TDoc>
     TDoc? BorrowLoadedComponent(SwPath path) => null;
 
     /// <summary>
+    /// The first of <paramref name="paths"/> that an open assembly, visible or not, holds as a lightweight component, and that
+    /// assembly; null when none does. Opening such a file resolves the component and the change outlives the close (SPEC/11 S0d).
+    /// </summary>
+    /// <param name="paths">Full paths.</param>
+    /// <returns>The lightweight file and its holder, or null.</returns>
+    (string Path, string Holder)? LightweightHolder(IReadOnlyCollection<string> paths) => null;
+
+    /// <summary>
     /// A file's dependencies at every level, as written in it and as SolidWorks' search rules resolve
     /// them (<c>GetDocumentDependencies2</c>), without opening it: full paths.
     /// </summary>

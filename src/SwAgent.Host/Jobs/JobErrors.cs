@@ -89,6 +89,8 @@ internal static class JobErrors
             HiddenOpenBusyException => new(ErrorCode.SwBusy, ex.Message),
             SolidWorksNotAttachedException => new(ErrorCode.SwNotRunning, ex.Message),
             ReadCleanupVerificationException => new(ErrorCode.VerifyFailed, ex.Message),
+            // SPEC/11 S0d: reading a lightweight component's file would resolve it; refused before any open, in every mode.
+            LightweightComponentException => new(ErrorCode.PreflightFailed, ex.Message) { RuleId = SafetyRules.ScopeReadLightweight },
 
             // Only arguments Kit or the worker refused itself, and files SolidWorks says are not for
             // it: an ArgumentException or FileNotFoundException the interop raises for a SolidWorks

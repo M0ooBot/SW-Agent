@@ -26,8 +26,15 @@ internal static partial class KitReader
     public static IReadOnlyList<DocInfo> OpenDocuments()
     {
         var runtime = KitRuntime.Required;
-        if (runtime is IScopedKitRuntime scoped)
-            return scoped.OpenDocuments();
+        return runtime is IScopedKitRuntime scoped ? scoped.OpenDocuments() : SessionOpenDocuments(runtime);
+    }
+
+    /// <summary>Every open document of the session, the active one marked: a plain query's and an observed read's view.</summary>
+    /// <param name="runtime">The job's runtime.</param>
+    /// <returns>The rows.</returns>
+    internal static IReadOnlyList<DocInfo> SessionOpenDocuments(IKitRuntime runtime)
+    {
+        ArgumentNullException.ThrowIfNull(runtime);
         var cancel = runtime.Cancel;
         var app = runtime.App;
 
@@ -77,8 +84,19 @@ internal static partial class KitReader
     {
         ArgumentNullException.ThrowIfNull(path);
         var runtime = KitRuntime.Required;
-        if (runtime is IScopedKitRuntime scoped)
-            return scoped.References(path, traverse, search);
+        return runtime is IScopedKitRuntime scoped ? scoped.References(path, traverse, search) : DiskReferences(runtime, path, traverse, search);
+    }
+
+    /// <summary>A saved document's references as its file records them, read without opening it.</summary>
+    /// <param name="runtime">The job's runtime.</param>
+    /// <param name="path">The document.</param>
+    /// <param name="traverse">Direct or all levels.</param>
+    /// <param name="search">Whether SolidWorks resolves each reference with its search rules.</param>
+    /// <returns>The rows.</returns>
+    internal static IReadOnlyList<RefInfo> DiskReferences(IKitRuntime runtime, SwPath path, Traverse traverse, bool search)
+    {
+        ArgumentNullException.ThrowIfNull(runtime);
+        ArgumentNullException.ThrowIfNull(path);
         var file = RequireDocumentPath(path, runtime);
         if (!File.Exists(file))
             throw new KitFileNotFoundException($"'{path.ToString(runtime.Caller)}' does not exist.", file);
