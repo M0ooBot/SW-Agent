@@ -313,7 +313,8 @@ public sealed class UnrestrictedSnippetTests
         var (status, _) = await client.CallAsync("sw_status");
 
         Assert.Equal("available", status["safetyMode"]!["unrestrictedSnippets"]!.GetValue<string>());
-        Assert.Equal(["approval", "mode"], status["safetyMode"]!["relaxes"]!.AsArray().Select(item => item!.GetValue<string>()));
+        // With the S4a write waivers (proof, scope, backup) first, in class order.
+        Assert.Equal(["proof", "scope", "backup", "approval", "mode"], status["safetyMode"]!["relaxes"]!.AsArray().Select(item => item!.GetValue<string>()));
         Assert.Equal("mode-skipped", status["writeCapabilities"]!["closedNativeEdit"]!["approvalPolicy"]!.GetValue<string>());
         Assert.Equal("risk-based", status["writeCapabilities"]!["liveEdit"]!["approvalPolicy"]!.GetValue<string>());
     }
