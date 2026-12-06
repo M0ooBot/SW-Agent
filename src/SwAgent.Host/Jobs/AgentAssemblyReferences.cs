@@ -92,44 +92,75 @@ internal static class AgentAssemblyReferences
     }
 
     internal static string? CloseBlocker(ModelDoc2 holder, UiDocument target, UiDocumentScope identities,
-        CancellationToken cancel)
+        CancellationToken cancel) => ReadHolder(holder, identities, cancel).BlockerFor(target);
+
+    /// <summary>
+    /// One reference a holder document has, in the order the close check reads it: either a reference that could identify a target
+    /// (by its loaded model or by a path or name), or a blocker that holds whatever the target is (an unreadable reference).
+    /// </summary>
+    /// <param name="Message">What the close refusal says.</param>
+    /// <param name="Model">The referenced model's identity when it is loaded, or null.</param>
+    /// <param name="Names">The paths or names that could identify a target.</param>
+    /// <param name="Blocks">Whether it blocks every target.</param>
+    internal readonly record struct HolderReference(string Message, Guid? Model, string[] Names, bool Blocks);
+
+    /// <summary>
+    /// Every reference one open document has, read once, so a cleanup can check each of its artifacts against all holders without
+    /// reading every holder again per artifact. <see cref="BlockerFor"/> answers exactly what <see cref="CloseBlocker"/> does.
+    /// </summary>
+    /// <param name="References">The references, in reading order.</param>
+    internal sealed record HolderReferences(HolderReference[] References)
     {
+        /// <summary>Why the holder could depend on the target, or null when it does not.</summary>
+        /// <param name="target">The owned document.</param>
+        /// <returns>The reason, or null.</returns>
+        internal string? BlockerFor(UiDocument target) => References.FirstOrDefault(reference => reference.Blocks ||
+            reference.Model == target.Identity || reference.Names.Any(name => MatchesReference(name, target))).Message;
+    }
+
+    /// <summary>Reads every reference one open document has (<see cref="HolderReferences"/>).</summary>
+    /// <param name="holder">The document.</param>
+    /// <param name="identities">The UI identities of this pass.</param>
+    /// <param name="cancel">Cancels between reads.</param>
+    /// <returns>The references.</returns>
+    internal static HolderReferences ReadHolder(ModelDoc2 holder, UiDocumentScope identities, CancellationToken cancel)
+    {
+        var references = new List<HolderReference>();
         try
         {
             if (holder is AssemblyDoc assembly)
             {
                 var configurations = ComObjects.AsStrings(holder.GetConfigurationNames());
                 if (configurations.Length != 1)
-                    return "references in inactive assembly configurations could not be verified";
+                    return Blocked("references in inactive assembly configurations could not be verified");
                 foreach (var occurrence in Read(assembly, identities, cancel))
                 {
-                    if (occurrence.Model == target.Identity || MatchesReference(occurrence.Path, target))
-                        return $"component '{occurrence.Name}' references the owned document";
+                    references.Add(new($"component '{occurrence.Name}' references the owned document", occurrence.Model, [occurrence.Path], false));
                     if (occurrence.Model is null && !IsSavedReference(occurrence.Path))
-                        return $"component '{occurrence.Name}' has an unreadable reference";
+                        references.Add(new($"component '{occurrence.Name}' has an unreadable reference", null, [], true));
                     if (occurrence.Virtual && occurrence.Model is null)
-                        return $"virtual component '{occurrence.Name}' has an unreadable reference";
+                        references.Add(new($"virtual component '{occurrence.Name}' has an unreadable reference", null, [], true));
                 }
             }
-            if (holder is DrawingDoc drawing && DrawingBlocker(drawing, target, identities, cancel) is { } drawingBlocker)
-                return drawingBlocker;
-            var references = ReadScope.ReadLivePairs(holder, holder.GetTitle());
-            foreach (var reference in references)
+            if (holder is DrawingDoc drawing)
+                ReadDrawing(drawing, identities, references, cancel);
+            foreach (var reference in ReadScope.ReadLivePairs(holder, holder.GetTitle()))
             {
-                if (MatchesReference(reference.Path, target) || MatchesReference(reference.Name, target))
-                    return $"external reference '{reference.Name}' could identify the owned document";
+                references.Add(new($"external reference '{reference.Name}' could identify the owned document", null, [reference.Path, reference.Name], false));
                 if (!IsSavedReference(reference.Path))
-                    return $"external reference '{reference.Name}' has an unreadable path";
+                    references.Add(new($"external reference '{reference.Name}' has an unreadable path", null, [], true));
             }
-            return null;
+            return new([.. references]);
         }
         catch (Exception error) when (error is IOException or InvalidOperationException or COMException)
         {
-            return $"its references could not be read ({error.Message})";
+            return Blocked($"its references could not be read ({error.Message})");
         }
+
+        HolderReferences Blocked(string why) => new([.. references, new(why, null, [], true)]);
     }
 
-    private static string? DrawingBlocker(DrawingDoc drawing, UiDocument target, UiDocumentScope identities,
+    private static void ReadDrawing(DrawingDoc drawing, UiDocumentScope identities, List<HolderReference> references,
         CancellationToken cancel)
     {
         var raw = drawing.GetViews();
@@ -137,31 +168,38 @@ internal static class AgentAssemblyReferences
         try
         {
             if (raw is not object[] || sheets.Length != drawing.GetSheetCount())
-                return "its drawing sheet view inventory was unavailable";
+            {
+                references.Add(new("its drawing sheet view inventory was unavailable", null, [], true));
+                return;
+            }
             foreach (var sheet in sheets)
             {
                 var views = ComObjects.AsArray(sheet);
                 if (sheet is not object[] || views.Length == 0)
-                    return "a drawing sheet view inventory was unavailable";
+                {
+                    references.Add(new("a drawing sheet view inventory was unavailable", null, [], true));
+                    return;
+                }
                 for (int i = 1; i < views.Length; i++) // Entry zero is the sheet itself.
                 {
                     cancel.ThrowIfCancellationRequested();
                     if (views[i] is not View view)
-                        return "a drawing view reference was unreadable";
+                    {
+                        references.Add(new("a drawing view reference was unreadable", null, [], true));
+                        return;
+                    }
                     var loaded = view.ReferencedDocument;
                     try
                     {
                         var path = view.GetReferencedModelName() ?? "";
-                        if (loaded is not null && identities.Identify(loaded).Identity == target.Identity ||
-                            MatchesReference(path, target))
-                            return $"drawing view '{view.GetName2()}' references the owned document";
+                        references.Add(new($"drawing view '{view.GetName2()}' references the owned document",
+                            loaded is null ? null : identities.Identify(loaded).Identity, [path], false));
                         if (loaded is null && !IsSavedReference(path))
-                            return $"drawing view '{view.GetName2()}' has an unreadable reference";
+                            references.Add(new($"drawing view '{view.GetName2()}' has an unreadable reference", null, [], true));
                     }
                     finally { ComObjects.Release(loaded); }
                 }
             }
-            return null;
         }
         finally
         {

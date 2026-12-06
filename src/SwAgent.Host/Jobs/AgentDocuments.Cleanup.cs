@@ -38,6 +38,7 @@ internal static partial class AgentDocuments
         var approved = new List<AgentDocumentArtifact>();
         var retained = new List<AgentCleanupRetention>();
         using var identities = new UiDocumentScope();
+        var incoming = timing.Time("readIncomingReferences", () => IncomingReferenceMap.Build(app, identities, cancel));
         foreach (var (reference, witness) in candidates)
         {
             stages?.Start(recheck ? "recheckMember" : "inspectMember", reference);
@@ -89,7 +90,7 @@ internal static partial class AgentDocuments
                         $"'{artifact.Document.Title}' is closed without saving after {(disposition.Copy == AgentCleanupDisposition.NoCopy ? "no copy" : "an unverified copy")}: {unproven}");
                 }
                 artifactTiming.Time("inspectIncomingReferences", () =>
-                    RequireNoIncomingReferences(app, live.Model, identities, approved.Select(item => item.Document.DocumentRef), cancel));
+                    incoming.Require(identities.Identify(live.Model), approved.Select(item => item.Document.DocumentRef)));
                 if (live.State != artifact.Document || Observe(app, live.Model) != artifact.Document)
                     throw new IOException($"Artifact '{reference}' changed during cleanup inspection and was retained.");
                 approved.Add(artifact);
@@ -221,6 +222,54 @@ internal static partial class AgentDocuments
         if (observed != compared)
             throw new IOException($"'{compared.Title}' changed during cleanup verification and was retained.");
         requireNoMutation();
+    }
+
+    /// <summary>
+    /// Every open document's references, read once per cleanup pass, so each artifact is checked against all holders without reading
+    /// every holder again (the check was O(n) per artifact, O(n²) per cleanup). A holder that closes during the pass is skipped; any
+    /// other change to a holder changes the open inventory, which the pass refuses.
+    /// </summary>
+    internal sealed class IncomingReferenceMap
+    {
+        private readonly (string DocumentRef, string Title, Guid Identity, AgentAssemblyReferences.HolderReferences References)[] _holders;
+
+        private IncomingReferenceMap((string, string, Guid, AgentAssemblyReferences.HolderReferences)[] holders) => _holders = holders;
+
+        /// <summary>Reads every open document's references.</summary>
+        internal static IncomingReferenceMap Build(ISldWorks app, UiDocumentScope identities, CancellationToken cancel)
+        {
+            var docs = FindOpen(app);
+            try
+            {
+                return new([.. docs.Select(doc =>
+                {
+                    cancel.ThrowIfCancellationRequested();
+                    return (doc.State.DocumentRef, doc.State.Title, identities.Identify(doc.Model).Identity,
+                        AgentAssemblyReferences.ReadHolder(doc.Model, identities, cancel));
+                })]);
+            }
+            finally
+            {
+                foreach (var doc in docs)
+                    ComObjects.Release(doc.Model);
+            }
+        }
+
+        /// <summary>Refuses when an open document other than the target, the excluded ones and closed ones could depend on it.</summary>
+        /// <param name="target">The owned document.</param>
+        /// <param name="exclude">Documents approved to close before it.</param>
+        /// <param name="open">The documents still open, or null when none closed during the pass.</param>
+        internal void Require(UiDocument target, IEnumerable<string> exclude, IReadOnlySet<string>? open = null)
+        {
+            var ignored = exclude.ToHashSet(StringComparer.Ordinal);
+            foreach (var holder in _holders)
+            {
+                if (holder.Identity == target.Identity || ignored.Contains(holder.DocumentRef) || open?.Contains(holder.DocumentRef) == false)
+                    continue;
+                if (holder.References.BlockerFor(target) is { } why)
+                    throw new IOException($"'{target.Title}' was retained because '{holder.Title}' could depend on it: {why}.");
+            }
+        }
     }
 
     internal static void RequireNoIncomingReferences(ISldWorks app, ModelDoc2 model, UiDocumentScope identities,
@@ -422,6 +471,7 @@ internal static partial class AgentDocuments
         }
 
         HashSet<AgentDocumentState> expectedInventory;
+        IncomingReferenceMap incoming;
         var retainedInputs = new List<string>();
         using var ui = new UiDocumentScope();
         try
@@ -441,6 +491,7 @@ internal static partial class AgentDocuments
 
             expectedInventory = Inventory(app).ToHashSet();
             interruption.ObserveOpen(expectedInventory);
+            incoming = timing.Time("readIncomingReferences", () => IncomingReferenceMap.Build(app, ui, cancel));
             using (timing?.Measure("actingBoundary"))
             {
                 StartStage("actingBoundary");
@@ -528,7 +579,7 @@ internal static partial class AgentDocuments
                     inspectReferences: () =>
                     {
                         artifactTiming.Time("inspectIncomingReferences", () =>
-                            RequireNoIncomingReferences(app, live.Model, ui, [], cancel));
+                            incoming.Require(ui.Identify(live.Model), [], OpenDocuments()));
                         pinned.RequirePublished(checkpoint);
                     },
                     requireUnchanged: () =>
@@ -569,7 +620,7 @@ internal static partial class AgentDocuments
             {
                 if (live.State != document)
                     throw new IOException($"'{document.Title}' changed after the cleanup was approved. Remaining artifacts were kept.");
-                artifactTiming.Time("inspectIncomingReferences", () => RequireNoIncomingReferences(app, live.Model, ui, [], cancel));
+                artifactTiming.Time("inspectIncomingReferences", () => incoming.Require(ui.Identify(live.Model), [], OpenDocuments()));
                 RequireHold("beforeClose.closeAfterFinalChecks");
                 if (Observe(app, live.Model) != document)
                     throw new IOException($"'{document.Title}' changed after the cleanup was approved. Remaining artifacts were kept.");
@@ -579,6 +630,9 @@ internal static partial class AgentDocuments
             }
             FinishClose(artifact, witness.WorkerAssemblyInputs, artifactTiming);
         }
+
+        // The documents still open in this pass: holders that closed with an earlier artifact no longer hold anything.
+        HashSet<string> OpenDocuments() => expectedInventory.Select(item => item.DocumentRef).ToHashSet(StringComparer.Ordinal);
 
         void FinishClose(AgentDocumentArtifact artifact, AgentDocumentState[] workerInputs, StageTiming? artifactTiming)
         {
