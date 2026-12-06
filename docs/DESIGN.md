@@ -514,17 +514,24 @@ notification and to the agent as the error above or as the `stage` detail of a p
 
 **Startup watch (SPEC/11 §14).** SolidWorks shows some dialogs while it starts, before it registers
 in the Running Object Table, and does not finish starting until they are answered, so nothing can
-attach to it. From the moment the slot sees a SolidWorks process it could attach to (the worker's
-`instances` report, which holds only what the slot's choice allows: one still starting, not
-registered yet, or refusing the attach; the study slot's and a test slot's own process from its
-launch) until it attaches, the watchdog also looks at that process's startup dialog every 500 ms:
-a box owned by the splash (shown and disabled while the box is up) or a shown top-level `#32770`
-with a caption whose owner is not shown yet (`DialogRule.FindStartupDialog`). While nothing is
-attached, a startup dialog SW-Agent does not answer makes the slot's connection `waiting_on_dialog`
-(§7.1, SPEC/02 §5.1 row 8a) with its title and text in `sw_status.dialog`, the tray tells the user
-once, and a SolidWorks call gets `sw_modal_dialog` at once instead of waiting for an attach that
-cannot come. A SolidWorks starting beside an attached one is watched too, for the known messages
-below only; it changes no state.
+attach to it. From the moment the slot sees a SolidWorks process it could attach to that is still
+starting (the worker's `instances` report, which holds only what the slot's choice allows: one not
+registered yet, or registered with its start-up not completed; the study slot's and a test slot's
+own process from its launch) until it attaches, the watchdog also looks at that process's startup
+dialog every 500 ms. A process that has started but refused the attach is not watched so. A startup
+dialog exists only while the process shows no frame (a shown, unowned window with a title bar that is
+not a dialog; the splash has no title bar): a box owned by the splash (shown and disabled while the
+box is up), or a shown top-level `#32770` with a caption whose owner, the frame being made, is not
+shown yet (`DialogRule.FindStartupDialog`). Once the frame is shown, a box over it (Save As, Options)
+is the user's. While nothing is attached, the startup dialog first goes to the dialog acknowledger
+(below); while it reads it or answers a known message, a call waits (`sw_status` row 8b: the
+connection as last known). Once it has left the dialog alone, the slot's connection is
+`waiting_on_dialog` (§7.1, SPEC/02 §5.1 row 8a) with its title and text in `sw_status.dialog`, the
+tray tells the user once, and a SolidWorks call gets `sw_modal_dialog` at once instead of waiting for
+an attach that cannot come. While a pin is set, only the pinned process is the slot's state; any other
+starting SolidWorks, like one starting beside an attached one, is watched for the known messages below
+only: its dialog is handed over once the dialog reader has its text and it matches an entry, it
+changes no state, and no "waiting on you" notice is sent for it.
 
 The bridge **answers no SolidWorks question** (on a file saved by an older version, "Yes"
 rewrites it: GOTCHAS §22, §100), and does not kill a worker whose call a dialog is holding; the
@@ -533,28 +540,50 @@ user is told which dialog is waiting and the call continues when they answer it.
 **The one exception: known informational messages (SPEC/11 §14).** A message whose only button is
 OK has no choice to get wrong. A dialog of a watched SolidWorks process (its own window, not a box
 another process shows over it) whose whole text and caption match an entry of the maintained list
-`KnownDialogs`, which shows no input (edit box, check box, list, link…), and whose enabled buttons
-are exactly the entry's, read through UI Automation at that moment, is acknowledged by the bridge's
-dialog acknowledger thread (its own MTA thread; a study slot's runs on that slot's desktop): the
-button is pressed through accessibility, UI Automation's Invoke when the button offers it, else
-MSAA's default action on the button's own window (SolidWorks 2026's task-dialog OK offers no
-Invoke), never synthesized input, focus or activation. This applies in every mode, to the user's
-SolidWorks and to the ones SW-Agent starts, before and after attach. Each acknowledgement is
-written to the health history (`acknowledged`, a record that changes no state), the bridge log
-(`dialog.acknowledged`) and shown once as a tray notification ("SW-Agent clicked OK on: …"); a
-press that does not close the dialog is tried again a second later, three times at most. A dialog
-with more than one enabled button, an input, or text not on the list is never answered on the
-user's SolidWorks, in any mode. Only in a SolidWorks SW-Agent started itself (study slot, test
-instance) may an entry name one button of several, each with its own evidence that the choice
-changes no file; there is no such entry yet (the SOLIDWORKS Simulation add-in prompt of PR #42 was
-not captured with its buttons, so it is reported as `waiting_on_dialog` and left to the user).
-The list (add an entry only with the dialog as SolidWorks showed it, its buttons and structure,
-and where it was seen):
+`KnownDialogs`, which shows no input (edit box, check box, list, link, owner-drawn button…), and whose
+enabled buttons are exactly the entry's, read through UI Automation (off-screen elements count; a
+tree larger than a message box's is not read, so never answered), is acknowledged by the bridge's
+dialog acknowledger thread (its own MTA thread; a study slot's runs on that slot's desktop). Right
+before it presses, it checks again that the window is that process's and reads the dialog again;
+a dialog that changed (a task dialog can show another page under the same window) is decided afresh.
+It presses only when the dialog's shown, enabled Win32 push buttons are exactly the one decided on,
+of the dialog's own process: through accessibility, UI Automation's Invoke when the button offers
+it, else MSAA's default action on the button's own window (SolidWorks 2026's task-dialog OK offers no
+Invoke). It never uses SendInput, SetFocus or SetForegroundWindow; the button receives the click
+messages a mouse click would send it. This applies in every mode, to the user's SolidWorks and to the
+ones SW-Agent starts, before and after attach. Each acknowledgement is written to the health history
+(`acknowledged`, a record that changes no state), the bridge log (`dialog.acknowledged`, with how
+long the look took) and shown as one tray notification per window ("SW-Agent clicked OK on …", with
+what the user should still know, such as "Auto recover is off in this SolidWorks session."). A press
+that does not close the dialog is tried again a second later, three times at most. A read that is
+incomplete (no text yet, no enabled button yet, a failed read: a box being built) is tried again for
+5 s; only a complete read that does not qualify leaves the dialog alone. A dialog with more than one
+enabled button, an input, or text not on the list is never answered on the user's SolidWorks, in any
+mode. Only in a SolidWorks SW-Agent started itself may an entry name one button of several, each with
+its own evidence that the choice changes no file; there is no such entry yet (the SOLIDWORKS
+Simulation add-in prompt of PR #42 was not captured with its buttons, so it is reported as
+`waiting_on_dialog` and left to the user). "Started itself" is the study slot's process and a Debug
+test slot's `--test-slot-sw-pid` process: that switch must name a disposable SolidWorks the test
+started, never the user's. The list (add an entry only with the dialog as SolidWorks showed it, its
+buttons and structure, and where it was seen):
 
 | Entry | Text | Buttons | Evidence |
 |---|---|---|---|
 | `toolbar-inconsistent` | "Toolbar information is inconsistent, default toolbar setting will be used." (caption starts "SOLIDWORKS") | OK | SolidWorks 34.1.1 startup, 2026-12-06: a task dialog owned by the splash; `docs/spikes/s0e-toolbar-dialog-34.1.1.png`. Cause: the 2026 profile's toolbar layout (`HKCU\Software\SolidWorks\SOLIDWORKS 2026\User Interface`) lists 128 bars but holds 112, the last empty, as left by a SolidWorks ended while it saved its layout at exit |
-| `second-session-journal` | "A journal file could not be created. Auto recover will not work. Another session of SOLIDWORKS may already be running on this machine." | OK | SolidWorks 34.0.0, a second session's startup, Smoke runs from 2026-11-18: a message box whose owner is not shown yet |
+| `second-session-journal` | "A journal file could not be created. Auto recover will not work. Another session of SOLIDWORKS may already be running on this machine." (caption starts "SOLIDWORKS") | OK | SolidWorks 34.0.0, a second session's startup, Smoke runs from 2026-11-18: a message box whose owner is not shown yet; 34.1.1 (task dialog, "SOLIDWORKS Design") and 32.5.0 ("SOLIDWORKS") through the bridge, 2026-12-06. The tray notice adds "Auto recover is off in this SolidWorks session." |
+
+**Ending a disposable SolidWorks (SPEC/11 §14, S0e).** A SolidWorks that exits saves its toolbar
+layout into the user's profile (`HKCU\Software\SolidWorks\SOLIDWORKS <year>\User Interface`), shared
+with the user's own SolidWorks of that year. One ended while it saves leaves the layout
+inconsistent, and every later start of that year shows the toolbar message; one that exits cleanly
+after the message replaces the user's layout with the default one. So a SolidWorks that SW-Agent,
+its tooling or a test harness started is ended by killing it while it is idle (its own documents
+closed without saving first, when it has any), never with `ExitApp` first and never by
+`ExitApp` followed by a kill after a delay. The study slot already ends its process by closing its
+job object; Smoke (`OwnSolidWorks.StopAsync`) and the spike harness (`SwSession.Stop`) kill their
+idle process. Only the spike harness's graceful-only qualification runs, whose evidence is a clean
+exit, call `ExitApp`, from an empty inventory and without a kill. The user's registry and profile
+are never changed by SW-Agent.
 
 - **Rule (spike 1 proved the heartbeat signal, §4.1):** while `ModalDialog` holds, a job's deadline
   is suspended only while the worker has been in the same outgoing COM call for at least 2 s.

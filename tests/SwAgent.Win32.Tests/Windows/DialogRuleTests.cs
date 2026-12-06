@@ -119,6 +119,19 @@ public sealed class DialogRuleTests
     }
 
     [Fact]
+    public void Once_the_process_shows_its_frame_no_box_is_a_startup_dialog()
+    {
+        // The frame has a title bar; the splash has none. A box over a shown frame (Save As, Options) is the user's.
+        IReadOnlyList<TopWindow> overFrame = [W(Box, Sw, owner: Frame, root: Frame), W(Frame, Sw, enabled: false, cls: "Afx:frame") with { Style = TopWindow.Caption }];
+        Assert.Equal(Box, DialogRule.FindHold(overFrame, Sw)?.Hwnd);
+        Assert.Null(DialogRule.FindStartupDialog(overFrame, Sw, _ => "Save As"));
+        IReadOnlyList<TopWindow> topLevel = [W(Box, Sw), W(Frame, Sw, cls: "Afx:frame") with { Style = TopWindow.Caption | 0x10000000 }];
+        Assert.Null(DialogRule.FindStartupDialog(topLevel, Sw, _ => "SOLIDWORKS"));
+        IReadOnlyList<TopWindow> hiddenFrame = [W(Box, Sw), W(Frame, Sw, visible: false, cls: "Afx:frame") with { Style = TopWindow.Caption }];
+        Assert.Equal(Box, DialogRule.FindStartupDialog(hiddenFrame, Sw, _ => "SOLIDWORKS")?.Hwnd); // the frame being made is not shown yet
+    }
+
+    [Fact]
     public void An_untitled_hidden_or_foreign_box_or_another_class_is_no_startup_dialog()
     {
         Assert.Null(DialogRule.FindStartupDialog([W(Box, Sw)], Sw, _ => "")); // the untitled shell SolidWorks shows briefly

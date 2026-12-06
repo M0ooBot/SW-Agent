@@ -568,10 +568,11 @@ public sealed class SwSession
     /// Closes the instance this session started, and nothing else. While a document the harness does not own is
     /// open (or SolidWorks does not answer, so that cannot be ruled out), it closes, saves, exits and kills nothing:
     /// it asks the user and waits (<see cref="WaitUntilNoForeignDocuments"/>). Then it closes the harness's own
-    /// documents without saving (<c>QuitDoc</c>) and calls <c>ExitApp</c>. If the process has not exited after
-    /// <paramref name="exitWait"/> (a dialog, a hang), that one process, held by handle since launch, is killed, but
-    /// only once SolidWorks has been seen to have no foreign document open. A process that has already exited (a
-    /// crash) is only recorded. A graceful-only session exits only from a readable empty inventory and never kills.
+    /// documents without saving (<c>QuitDoc</c>) and ends that one idle process, held by handle since launch, by killing
+    /// it: never <c>ExitApp</c> first (DESIGN.md §7.3, process cleanup), since a SolidWorks that exits saves its toolbar
+    /// layout into the user's profile, and one killed while it saves leaves the layout inconsistent. A process that has
+    /// already exited (a crash) is only recorded. A graceful-only session (qualification runs whose evidence is a clean
+    /// exit) calls <c>ExitApp</c> from a readable empty inventory and never kills.
     /// </summary>
     public async Task Stop(TimeSpan? exitWait = null)
     {
@@ -594,11 +595,19 @@ public sealed class SwSession
             try { outcome = await Sta.Run(CloseOwnDocumentsAndExit).WaitAsync(TimeSpan.FromSeconds(60)).ConfigureAwait(false); }
             catch (TimeoutException) { outcome = "COM call timed out"; }
             catch (Exception ex) { outcome = $"COM call failed: {ex.Message}"; }
-            _log.Event("stop.exitApp", new { pid = Pid, outcome });
+            _log.Event(_gracefulOnly ? "stop.exitApp" : "stop.closedOwn", new { pid = Pid, outcome });
             if (outcome is "foreign" or "unreadable" or "documents still open")
             {
                 if (_gracefulOnly) break;
                 continue; // ask again; nothing was closed
+            }
+            if (!_gracefulOnly && outcome.StartsWith("closed ", StringComparison.Ordinal))
+            {
+                // Idle, with only its own documents closed: ended at once, before it could start saving its layout.
+                _log.Event("stop.killedIdle", new { pid = Pid, reason = "a disposable SolidWorks is ended without ExitApp" });
+                _process.Kill(entireProcessTree: false);
+                await _process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
+                break;
             }
 
             using (var cts = new CancellationTokenSource(exitWait ?? TimeSpan.FromSeconds(60)))
@@ -629,7 +638,7 @@ public sealed class SwSession
         catch (Exception ex) when (ex is NotStartedByHarnessException or InvalidOperationException) { return false; }
     }
 
-    /// <summary>On the STA: QuitDoc every document the harness owns, then ExitApp; or, touching nothing, "foreign" if
+    /// <summary>On the STA: QuitDoc every document the harness owns, then (graceful-only) ExitApp; or, touching nothing, "foreign" if
     /// a document it does not own is open and "unreadable" if the open documents cannot all be read (unknown counts
     /// as foreign).</summary>
     private string CloseOwnDocumentsAndExit()
@@ -650,6 +659,8 @@ public sealed class SwSession
             try { app.QuitDoc(doc.Title); }
             catch (COMException ex) { _log.Event("stop.quitDocFailed", new { doc.Title, hresult = $"0x{ex.HResult:X8}" }); }
         }
+        if (!_gracefulOnly)
+            return $"closed {snapshot.Documents.Count} own documents";
         app.ExitApp();
         return $"ExitApp sent after closing {snapshot.Documents.Count} own documents";
     }

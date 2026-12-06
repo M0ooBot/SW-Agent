@@ -45,14 +45,14 @@ public sealed class DialogAcknowledgerTests : IDisposable
     public void A_known_message_with_ok_alone_is_pressed_once_and_told()
     {
         _inspector.Show(Box, Pid, "SOLIDWORKS Design", KnownDialogs.ToolbarInconsistentText, Ok);
-        Assert.True(_acknowledger.Consider(Seen(KnownDialogs.ToolbarInconsistentText), Pid, Started, owned: false, starting: false));
+        Assert.Equal(AcknowledgeState.Pending, _acknowledger.Consider(Seen(KnownDialogs.ToolbarInconsistentText), Pid, Started, owned: false, starting: false));
         var done = Next();
         Assert.True(done.Acknowledged);
         Assert.Equal(("OK", "toolbar-inconsistent", Pid, Started), (done.Pressed, done.Entry?.Id, done.Pid, done.Start));
         Assert.Equal((Box, "OK"), Assert.Single(_inspector.Presses));
         Assert.True(_log.Has("dialog.acknowledged"));
 
-        Assert.True(_acknowledger.Consider(Seen(KnownDialogs.ToolbarInconsistentText), Pid, Started, false, false)); // pressed: closing
+        Assert.Equal(AcknowledgeState.Pressed, _acknowledger.Consider(Seen(KnownDialogs.ToolbarInconsistentText), Pid, Started, false, false)); // pressed: closing
         Assert.False(_done.TryTake(out _, TimeSpan.FromMilliseconds(300)));
         Assert.Single(_inspector.Presses);
     }
@@ -66,8 +66,8 @@ public sealed class DialogAcknowledgerTests : IDisposable
         Assert.False(done.Acknowledged);
         Assert.Contains("Cancel", done.Reason, StringComparison.Ordinal);
         Assert.Empty(_inspector.Presses);
-        Assert.False(_acknowledger.IsHandling(Box));
-        Assert.False(_acknowledger.Consider(Seen(KnownDialogs.ToolbarInconsistentText), Pid, Started, true, false)); // final for that window
+        Assert.Equal(AcknowledgeState.LeftAlone, _acknowledger.StateOf(Box));
+        Assert.Equal(AcknowledgeState.LeftAlone, _acknowledger.Consider(Seen(KnownDialogs.ToolbarInconsistentText), Pid, Started, true, false)); // final for that window
         Assert.True(_log.Has("dialog.leftAlone"));
     }
 
@@ -75,8 +75,8 @@ public sealed class DialogAcknowledgerTests : IDisposable
     public void A_dialog_whose_text_is_not_known_is_not_even_read_while_its_solidworks_is_attached()
     {
         _inspector.Show(Box, Pid, "SOLIDWORKS", "Rebuild errors occurred.", Ok);
-        Assert.False(_acknowledger.Consider(Seen("Rebuild errors occurred.", "SOLIDWORKS"), Pid, Started, false, false));
-        Assert.False(_acknowledger.Consider(Seen(null, "SOLIDWORKS"), Pid, Started, false, false)); // text not read yet
+        Assert.Equal(AcknowledgeState.None, _acknowledger.Consider(Seen("Rebuild errors occurred.", "SOLIDWORKS"), Pid, Started, false, false));
+        Assert.Equal(AcknowledgeState.None, _acknowledger.Consider(Seen(null, "SOLIDWORKS"), Pid, Started, false, false)); // text not read yet
         Assert.False(_done.TryTake(out _, TimeSpan.FromMilliseconds(300)));
         Assert.Empty(_inspector.Presses);
     }
@@ -85,7 +85,7 @@ public sealed class DialogAcknowledgerTests : IDisposable
     public void While_solidworks_starts_any_dialog_is_read_and_an_unknown_one_is_told_left_alone()
     {
         _inspector.Show(Box, Pid, "SOLIDWORKS", "Load SOLIDWORKS Simulation again?", new DialogButton("Yes", true), new DialogButton("No", true));
-        Assert.True(_acknowledger.Consider(Seen(null, "SOLIDWORKS"), Pid, Started, false, starting: true));
+        Assert.Equal(AcknowledgeState.Pending, _acknowledger.Consider(Seen(null, "SOLIDWORKS"), Pid, Started, false, starting: true));
         var done = Next();
         Assert.Equal((false, true, (KnownDialog?)null), (done.Acknowledged, done.Starting, done.Entry));
         Assert.Equal("Load SOLIDWORKS Simulation again?", done.Text);
@@ -151,7 +151,103 @@ public sealed class DialogAcknowledgerTests : IDisposable
         Assert.False(Next().Acknowledged);
         _acknowledger.Forget(Box);
         _inspector.Show(Box, Pid, "SOLIDWORKS Design", KnownDialogs.ToolbarInconsistentText, Ok); // a reused handle
-        Assert.True(_acknowledger.Consider(Seen(KnownDialogs.ToolbarInconsistentText), Pid, Started, false, false));
+        Assert.Equal(AcknowledgeState.Pending, _acknowledger.Consider(Seen(KnownDialogs.ToolbarInconsistentText), Pid, Started, false, false));
         Assert.True(Next().Acknowledged);
+    }
+    [Fact]
+    public void A_dialog_whose_content_changes_between_its_reading_and_the_press_is_not_pressed_then_and_is_decided_afresh()
+    {
+        // A task dialog can show another page under the same window: here, after the read that decided, a question.
+        _inspector.Show(Box, Pid, "SOLIDWORKS Design", KnownDialogs.ToolbarInconsistentText, Ok);
+        _inspector.AfterInspect = (hwnd, reads) =>
+        {
+            if (reads == 1)
+                _inspector.Show(hwnd, Pid, "SOLIDWORKS Design", "Save the document?", new DialogButton("Yes", true), new DialogButton("No", true));
+        };
+        var time = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(Started);
+        using var acknowledger = new DialogAcknowledger(_inspector, time, _log);
+        var outcomes = new BlockingCollection<DialogAcknowledgement>();
+        acknowledger.Done += outcomes.Add;
+        acknowledger.Consider(Seen(KnownDialogs.ToolbarInconsistentText), Pid, Started, false, false);
+        Assert.True(SpinWait.SpinUntil(() => _log.Has("dialog.acknowledgeRetry"), Wait));
+        Assert.Contains(_log.Lines, l => l.Contains("changed between its reading and the press", StringComparison.Ordinal));
+        Assert.Empty(_inspector.Presses);
+        time.Advance(DialogAcknowledger.RetryAfter);
+        acknowledger.Consider(Seen(KnownDialogs.ToolbarInconsistentText), Pid, Started, false, false); // the next look
+        Assert.True(outcomes.TryTake(out var done, Wait));
+        Assert.Equal((false, (KnownDialog?)null), (done!.Acknowledged, done.Entry)); // the question is not on the list
+        Assert.Empty(_inspector.Presses);
+    }
+
+    [Fact]
+    public void A_window_that_belongs_to_another_process_by_the_press_is_never_pressed()
+    {
+        _inspector.Show(Box, Pid, "SOLIDWORKS Design", KnownDialogs.ToolbarInconsistentText, Ok);
+        _inspector.AfterInspect = (hwnd, reads) =>
+        {
+            if (reads == 1) // the handle now names another process's window with the same face
+                _inspector.Show(hwnd, Pid + 1, "SOLIDWORKS Design", KnownDialogs.ToolbarInconsistentText, Ok);
+        };
+        _acknowledger.Consider(Seen(KnownDialogs.ToolbarInconsistentText), Pid, Started, false, false);
+        var done = Next();
+        Assert.False(done.Acknowledged);
+        Assert.Contains("not to SolidWorks", done.Reason, StringComparison.Ordinal);
+        Assert.Empty(_inspector.Presses);
+    }
+
+    [Theory]
+    [InlineData("")] // the text is not drawn yet
+    [InlineData("disabled")] // its OK is not enabled yet
+    [InlineData("unreadable")] // a failed read
+    public void A_box_being_built_is_read_again_and_answered_once_complete(string state)
+    {
+        var time = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(Started);
+        using var acknowledger = new DialogAcknowledger(_inspector, time, _log);
+        var outcomes = new BlockingCollection<DialogAcknowledgement>();
+        acknowledger.Done += outcomes.Add;
+        if (state == "")
+            _inspector.Show(Box, Pid, "SOLIDWORKS Design", "", Ok);
+        else if (state == "disabled")
+            _inspector.Show(Box, Pid, "SOLIDWORKS Design", KnownDialogs.ToolbarInconsistentText, new DialogButton("OK", false));
+        else
+            _inspector.Show(Box, Pid, "SOLIDWORKS Design", KnownDialogs.ToolbarInconsistentText, Ok);
+        if (state == "unreadable")
+            _inspector.AfterInspect = (hwnd, reads) => { if (reads == 1) throw new InvalidOperationException("UI Automation failed"); };
+        Assert.Equal(AcknowledgeState.Pending, acknowledger.Consider(Seen(null), Pid, Started, false, starting: true));
+        Assert.True(SpinWait.SpinUntil(() => _log.Has("dialog.acknowledgeRetry"), Wait));
+        Assert.Equal(AcknowledgeState.Pending, acknowledger.StateOf(Box)); // not left alone: still being built
+        _inspector.AfterInspect = null;
+        _inspector.Show(Box, Pid, "SOLIDWORKS Design", KnownDialogs.ToolbarInconsistentText, Ok);
+        time.Advance(DialogAcknowledger.RetryAfter);
+        acknowledger.Consider(Seen(null), Pid, Started, false, starting: true);
+        Assert.True(outcomes.TryTake(out var done, Wait));
+        Assert.True(done!.Acknowledged);
+    }
+
+    [Fact]
+    public void A_box_still_incomplete_after_its_grace_is_left_alone()
+    {
+        var time = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(Started);
+        using var acknowledger = new DialogAcknowledger(_inspector, time, _log);
+        var outcomes = new BlockingCollection<DialogAcknowledgement>();
+        acknowledger.Done += outcomes.Add;
+        _inspector.Show(Box, Pid, "SOLIDWORKS Design", KnownDialogs.ToolbarInconsistentText, new DialogButton("OK", false));
+        acknowledger.Consider(Seen(null), Pid, Started, false, starting: true);
+        Assert.True(SpinWait.SpinUntil(() => _log.Has("dialog.acknowledgeRetry"), Wait));
+        time.Advance(DialogAcknowledger.IncompleteGrace);
+        acknowledger.Consider(Seen(null), Pid, Started, false, starting: true);
+        Assert.True(outcomes.TryTake(out var done, Wait));
+        Assert.False(done!.Acknowledged);
+        Assert.Contains("first seen", done.Reason, StringComparison.Ordinal);
+        Assert.Empty(_inspector.Presses);
+    }
+
+    [Fact]
+    public void Nothing_is_queued_once_it_is_disposed()
+    {
+        var acknowledger = new DialogAcknowledger(_inspector, TimeProvider.System, _log);
+        acknowledger.Dispose();
+        _inspector.Show(Box, Pid, "SOLIDWORKS Design", KnownDialogs.ToolbarInconsistentText, Ok);
+        Assert.Equal(AcknowledgeState.None, acknowledger.Consider(Seen(KnownDialogs.ToolbarInconsistentText), Pid, Started, false, false));
     }
 }

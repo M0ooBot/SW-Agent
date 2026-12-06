@@ -28,7 +28,12 @@ internal sealed record SeenDialog(nint Hwnd, string Title, string? Text, DateTim
 /// The SolidWorks is starting, nothing is attached to it yet (SPEC/11 §14): the dialog holds its start, and is reported as
 /// <c>waiting_on_dialog</c>, never as a held call; the hung state is not read.
 /// </param>
-internal sealed record WatchdogReport(SeenDialog? Dialog, bool Hung, DateTimeOffset AsOf, int? Pid = null, DateTimeOffset? Start = null, bool Starting = false)
+/// <param name="Answering">
+/// With <paramref name="Starting"/>: the dialog acknowledger has not decided to leave it alone yet (it is reading it,
+/// pressing it, or trying again), so it is not reported as waiting on the user yet (SPEC/11 §14).
+/// </param>
+internal sealed record WatchdogReport(SeenDialog? Dialog, bool Hung, DateTimeOffset AsOf, int? Pid = null, DateTimeOffset? Start = null, bool Starting = false,
+    bool Answering = false)
 {
     /// <summary>Nothing seen.</summary>
     /// <param name="at">When.</param>
@@ -39,7 +44,17 @@ internal sealed record WatchdogReport(SeenDialog? Dialog, bool Hung, DateTimeOff
     /// <param name="other">The other report.</param>
     /// <returns>True when the dialog, the hung state and the process are the same.</returns>
     public bool SameAs(WatchdogReport other) =>
-        other is not null && Dialog == other.Dialog && Hung == other.Hung && Pid == other.Pid && Start == other.Start && Starting == other.Starting;
+        other is not null && Dialog == other.Dialog && Hung == other.Hung && Pid == other.Pid && Start == other.Start && Starting == other.Starting
+        && Answering == other.Answering;
+}
+
+/// <summary>The starting SolidWorks processes a slot's watchdog looks at while nothing is attached (SPEC/11 §14).</summary>
+/// <param name="Reported">Those whose startup dialog is the slot's state (<c>waiting_on_dialog</c>): the pinned one alone while a pin is set.</param>
+/// <param name="Beside">Others the slot could see: a startup dialog of theirs is answered when it is a known message, never reported.</param>
+internal sealed record StartingTargets(IReadOnlyList<InstanceRef> Reported, IReadOnlyList<InstanceRef> Beside)
+{
+    /// <summary>None.</summary>
+    public static StartingTargets None { get; } = new([], []);
 }
 
 /// <summary>
@@ -51,9 +66,12 @@ internal sealed record WatchdogReport(SeenDialog? Dialog, bool Hung, DateTimeOff
 /// publishes what it saw (<see cref="Changed"/>) when that changes. While nothing is attached, it watches the SolidWorks
 /// processes that are starting (SPEC/11 §14) every 500 ms: each one's startup dialog
 /// (<see cref="DialogRule.FindStartupDialog"/>: one owned by the splash, or a top-level box), reported with
-/// <see cref="WatchdogReport.Starting"/>. It never activates, focuses or answers anything itself; it hands every dialog it
-/// sees to the <see cref="DialogAcknowledger"/>, which answers only the known informational ones (<see cref="KnownDialogs"/>),
-/// and raises what that did (<see cref="Acknowledged"/>).
+/// <see cref="WatchdogReport.Starting"/>, and <see cref="WatchdogReport.Answering"/> until the acknowledger has decided to
+/// leave it alone. It never activates, focuses or answers anything itself; it hands the dialogs it sees to the
+/// <see cref="DialogAcknowledger"/>, which answers only the known informational ones (<see cref="KnownDialogs"/>), and
+/// raises what that did (<see cref="Acknowledged"/>). A startup dialog of a SolidWorks the slot does not report (one
+/// starting beside the attached or the pinned one) is handed over only once the dialog reader has its text and it
+/// matches a known message.
 /// </summary>
 internal sealed class SlotWatchdog : IDisposable
 {
@@ -69,7 +87,7 @@ internal sealed class SlotWatchdog : IDisposable
     private readonly DialogReader? _reader;
     private readonly TimeProvider _time;
     private readonly IBridgeLog _log;
-    private readonly Func<IReadOnlyList<InstanceRef>> _starting;
+    private readonly Func<StartingTargets> _starting;
     private readonly DialogAcknowledger? _acknowledger;
     private readonly Func<int, DateTimeOffset, bool> _owned;
     private readonly HashSet<nint> _asked = []; // dialogs handed to the acknowledger, guarded by _gate
@@ -90,13 +108,13 @@ internal sealed class SlotWatchdog : IDisposable
     /// <param name="reader">The dialog reader, or null to report dialogs without their text.</param>
     /// <param name="time">The clock.</param>
     /// <param name="log">The bridge log.</param>
-    /// <param name="starting">The SolidWorks processes the slot may attach to that are starting, watched while nothing is attached; none when null.</param>
+    /// <param name="starting">The SolidWorks processes starting that the slot reports or only answers known messages of; none when null.</param>
     /// <param name="acknowledger">What answers known informational dialogs, or null to answer none.</param>
     /// <param name="owned">Whether SW-Agent started a SolidWorks process (PID and start time): an owned-only entry applies to it.</param>
     public SlotWatchdog(SlotId slot, Func<WatchTarget?> target, IWindowSource windows, DialogReader? reader, TimeProvider time, IBridgeLog log,
-        Func<IReadOnlyList<InstanceRef>>? starting = null, DialogAcknowledger? acknowledger = null, Func<int, DateTimeOffset, bool>? owned = null)
+        Func<StartingTargets>? starting = null, DialogAcknowledger? acknowledger = null, Func<int, DateTimeOffset, bool>? owned = null)
     {
-        _starting = starting ?? (() => []);
+        _starting = starting ?? (() => StartingTargets.None);
         _acknowledger = acknowledger;
         _owned = owned ?? ((_, _) => false);
         if (_acknowledger is not null)
@@ -172,8 +190,8 @@ internal sealed class SlotWatchdog : IDisposable
         var watched = target is not null && _windows.IsRunning(target.Pid, target.Start);
         var starting = _starting();
         lock (_gate)
-            _lastStarting = !watched && starting.Count > 0; // every 500 ms while a start is watched for; beside an attached one, at its pace
-        var next = watched ? Look(target!, previous, now) : LookStarting(starting, previous, now) ?? WatchdogReport.None(now);
+            _lastStarting = !watched && starting.Reported.Count > 0; // every 500 ms while a start is watched for; beside an attached one, at its pace
+        var next = watched ? Look(target!, previous, now) : LookStarting(starting.Reported, previous, now) ?? WatchdogReport.None(now);
         if (previous.Dialog is { } gone && gone.Hwnd != next.Dialog?.Hwnd)
         {
             _reader?.Forget(gone.Hwnd);
@@ -182,9 +200,13 @@ internal sealed class SlotWatchdog : IDisposable
                 _asked.Remove(gone.Hwnd);
         }
         if (_acknowledger is not null && next is { Dialog: { } shown, Pid: { } pid, Start: { } start })
-            Ask(shown, pid, start, next.Starting);
+        {
+            var state = Ask(shown, pid, start, next.Starting);
+            if (next.Starting)
+                next = next with { Answering = state is AcknowledgeState.Pending or AcknowledgeState.Pressed };
+        }
         if (_acknowledger is not null)
-            AskBesides(watched ? starting.Where(s => s.Pid != target!.Pid).ToList() : [], now);
+            AskBesides([.. starting.Beside.Concat(watched ? starting.Reported : []).Where(s => s.Pid != next.Pid)], now);
         bool changed;
         lock (_gate)
         {
@@ -224,15 +246,15 @@ internal sealed class SlotWatchdog : IDisposable
         return new WatchdogReport(dialog, hung, now, target.Pid, target.Start);
     }
 
-    private void Ask(SeenDialog dialog, int pid, DateTimeOffset start, bool starting)
+    private AcknowledgeState Ask(SeenDialog dialog, int pid, DateTimeOffset start, bool starting)
     {
         lock (_gate)
             _asked.Add(dialog.Hwnd);
-        _acknowledger!.Consider(dialog, pid, start, _owned(pid, start), starting);
+        return _acknowledger!.Consider(dialog, pid, start, _owned(pid, start), starting);
     }
 
-    // SPEC/11 §14: while a SolidWorks is attached, another one starting may show a startup dialog too; a known one is
-    // answered (it is not reported: the slot's connection is the attached one's).
+    // SPEC/11 §14: a SolidWorks starting beside the attached or the pinned one may show a startup dialog too; it is handed
+    // over only once its text matches a known message (it is never reported: the slot's state is the other one's).
     private void AskBesides(List<InstanceRef> starting, DateTimeOffset now)
     {
         var seen = new HashSet<nint>();
@@ -245,7 +267,7 @@ internal sealed class SlotWatchdog : IDisposable
                     continue;
                 var caption = _windows.Caption(box.Hwnd);
                 seen.Add(box.Hwnd);
-                Ask(new SeenDialog(box.Hwnd, caption.Length > 0 ? caption : box.ClassName, _reader?.TextFor(box.Hwnd), now), instance.Pid, instance.Start, true);
+                Ask(new SeenDialog(box.Hwnd, caption.Length > 0 ? caption : box.ClassName, _reader?.TextFor(box.Hwnd), now), instance.Pid, instance.Start, starting: false);
             }
         }
         foreach (var gone in _besides.Where(h => !seen.Contains(h)))

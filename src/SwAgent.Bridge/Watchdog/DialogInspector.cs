@@ -16,11 +16,15 @@ internal interface IDialogInspector
     /// <returns>Its controls; null when it is gone or could not be read.</returns>
     DialogControls? Inspect(nint hwnd);
 
-    /// <summary>Presses one button of the dialog, found by its label: an enabled push button, the only one so labelled.</summary>
+    /// <summary>
+    /// Presses one button of the dialog, only while the dialog still shows what was decided on and the button is its only
+    /// shown, enabled push button, of the dialog's own process.
+    /// </summary>
     /// <param name="hwnd">The dialog.</param>
+    /// <param name="decided">What the dialog showed when the press was decided.</param>
     /// <param name="button">The button's label, as <see cref="KnownDialogs.NormalizeButton"/> gives it.</param>
     /// <returns>True when the press was delivered.</returns>
-    bool Press(nint hwnd, string button);
+    bool Press(nint hwnd, DialogControls decided, string button);
 
     /// <summary>Whether the dialog is still up (a window, shown).</summary>
     /// <param name="hwnd">The dialog.</param>
@@ -39,12 +43,15 @@ internal interface IDialogInspector
 /// and every element of its control view outside the title bar, menu bar and scroll bars; buttons (UI Automation buttons,
 /// and the push buttons of a task dialog, which its DirectUI provider shows as <c>CCPushButton</c> panes) with their
 /// enabled state, and any control a person could change or follow (edit, combo box, check box, radio button, list, link...).
-/// It reads the dialog's Win32 child windows too: a shown push button UI Automation did not show is added, a check box or
-/// radio button is an input. It presses a button through the accessibility interfaces, never synthesized input, never a
-/// focus or activation change: UI Automation's Invoke when the button offers it, else MSAA's default action on the
-/// button's own window (SolidWorks 2026's task dialog OK offers no Invoke pattern; MSAA shows it as a push button whose
-/// default action is "Push"). Only a shown, enabled Win32 push button whose label is the one asked, and the only one so
-/// labelled, is pressed.
+/// Elements off screen count as shown (a hidden Cancel is still a Cancel), and a dialog whose tree is deeper or larger than
+/// the walk reads is not read at all (null: left alone). It reads the dialog's Win32 child windows too: a push button,
+/// shown or hidden, that UI Automation did not show is added, and a check box, radio button or owner-drawn button is an
+/// input. It presses through the accessibility interfaces, never with SendInput, SetFocus or SetForegroundWindow: UI
+/// Automation's Invoke when the button offers it, else MSAA's default action on the button's own window (SolidWorks 2026's
+/// task dialog OK offers no Invoke pattern; MSAA shows it as a push button whose default action is "Push"; either way the
+/// button gets the click messages a mouse click would send it). Right before the press it reads the dialog again and
+/// presses only when the read equals the decided one, the dialog's shown, enabled Win32 push buttons are exactly the one
+/// asked for, and that button belongs to the dialog's own process.
 /// </summary>
 internal sealed class Win32DialogInspector : IDialogInspector
 {
@@ -69,7 +76,8 @@ internal sealed class Win32DialogInspector : IDialogInspector
         {
             var root = AutomationElement.FromHandle(hwnd);
             var count = 0;
-            Walk(TreeWalker.ControlViewWalker, root, buttons, inputs, 0, ref count);
+            if (!Walk(TreeWalker.ControlViewWalker, root, buttons, inputs, 0, ref count))
+                return null; // larger or deeper than a message box: not read, so never answered
         }
         catch (Exception ex) when (ex is ElementNotAvailableException or COMException or TimeoutException or InvalidOperationException or ArgumentException)
         {
@@ -83,21 +91,22 @@ internal sealed class Win32DialogInspector : IDialogInspector
                 if (!buttons.Exists(b => string.Equals(KnownDialogs.NormalizeButton(b.Name), name, StringComparison.OrdinalIgnoreCase)))
                     buttons.Add(new DialogButton(child.Text, child.Enabled));
             }
-            else if ((child.Kind == ButtonKind.Check ? "check box" : child.Kind == ButtonKind.Radio ? "radio button" : "other button") is var input && !inputs.Contains(input))
+            else if ((child.Kind == ButtonKind.Check ? "check box" : child.Kind == ButtonKind.Radio ? "radio button" : "owner-drawn or other button") is var input && !inputs.Contains(input))
                 inputs.Add(input);
         }
         return new DialogControls(WindowSnapshot.Caption(hwnd), text, buttons, inputs);
     }
 
     /// <inheritdoc/>
-    public bool Press(nint hwnd, string button)
+    public bool Press(nint hwnd, DialogControls decided, string button)
     {
+        ArgumentNullException.ThrowIfNull(decided);
         ArgumentNullException.ThrowIfNull(button);
-        if (!IsOpen(hwnd))
+        if (!IsOpen(hwnd) || !decided.SameAs(Inspect(hwnd)))
             return false;
-        var matches = ChildButtons(hwnd).Where(b => b.Kind == ButtonKind.Push
-            && string.Equals(KnownDialogs.NormalizeButton(b.Text), button, StringComparison.OrdinalIgnoreCase)).ToList();
-        if (matches is not [var target] || !target.Enabled)
+        var pushes = ChildButtons(hwnd).Where(b => b.Kind == ButtonKind.Push && b.Visible && b.Enabled).ToList();
+        if (pushes is not [var target] || !string.Equals(KnownDialogs.NormalizeButton(target.Text), button, StringComparison.OrdinalIgnoreCase)
+            || ProcessOf(target.Hwnd) is not { } buttonProcess || ProcessOf(hwnd) != buttonProcess)
             return false;
         try
         {
@@ -146,18 +155,18 @@ internal sealed class Win32DialogInspector : IDialogInspector
         }
     }
 
-    private static void Walk(TreeWalker walker, AutomationElement parent, List<DialogButton> buttons, List<string> inputs, int depth, ref int count)
+    // False when the tree is deeper or larger than a message box's: the read is not trusted then.
+    private static bool Walk(TreeWalker walker, AutomationElement parent, List<DialogButton> buttons, List<string> inputs, int depth, ref int count)
     {
         if (depth > MaxDepth)
-            return;
-        for (var child = walker.GetFirstChild(parent); child is not null && count < MaxElements; child = walker.GetNextSibling(child))
+            return false;
+        for (var child = walker.GetFirstChild(parent); child is not null; child = walker.GetNextSibling(child))
         {
-            count++;
+            if (++count > MaxElements)
+                return false;
             var current = child.Current;
             var type = current.ControlType;
             if (type == ControlType.TitleBar || type == ControlType.MenuBar || type == ControlType.ScrollBar)
-                continue;
-            if (current.IsOffscreen)
                 continue;
             if (type == ControlType.Button || type == ControlType.SplitButton || current.ClassName is "CCPushButton" or "CCCommandLink")
             {
@@ -170,8 +179,10 @@ internal sealed class Win32DialogInspector : IDialogInspector
                     inputs.Add(input);
                 continue;
             }
-            Walk(walker, child, buttons, inputs, depth + 1, ref count);
+            if (!Walk(walker, child, buttons, inputs, depth + 1, ref count))
+                return false;
         }
+        return true;
     }
 
     private static string? InputName(ControlType type) =>
@@ -205,8 +216,8 @@ internal sealed class Win32DialogInspector : IDialogInspector
         foreach (var child in children)
         {
             var length = WatchdogNative.GetClassName(child, className, className.Length);
-            if (length <= 0 || !new string(className, 0, length).Equals("Button", StringComparison.OrdinalIgnoreCase) || !WatchdogNative.IsWindowVisible(child))
-                continue;
+            if (length <= 0 || !new string(className, 0, length).Equals("Button", StringComparison.OrdinalIgnoreCase))
+                continue; // hidden ones too: they count as present
             var style = InspectorNative.GetWindowLongPtr(child, InspectorNative.GwlStyle).ToInt64();
             var kind = (style & 0xF) switch
             {
@@ -217,7 +228,7 @@ internal sealed class Win32DialogInspector : IDialogInspector
                 _ => ButtonKind.Other, // split buttons, command links, owner-drawn
             };
             if (kind != ButtonKind.Group)
-                buttons.Add(new ChildButton(child, kind, WindowSnapshot.Caption(child), InspectorNative.IsWindowEnabled(child)));
+                buttons.Add(new ChildButton(child, kind, WindowSnapshot.Caption(child), WatchdogNative.IsWindowVisible(child), InspectorNative.IsWindowEnabled(child)));
         }
         return buttons;
     }
@@ -238,7 +249,7 @@ internal sealed class Win32DialogInspector : IDialogInspector
         Other,
     }
 
-    private sealed record ChildButton(nint Hwnd, ButtonKind Kind, string Text, bool Enabled);
+    private sealed record ChildButton(nint Hwnd, ButtonKind Kind, string Text, bool Visible, bool Enabled);
 }
 
 /// <summary>The Win32 and MSAA calls of <see cref="Win32DialogInspector"/>.</summary>

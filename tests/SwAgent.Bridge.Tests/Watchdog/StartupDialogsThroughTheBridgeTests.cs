@@ -31,9 +31,11 @@ public sealed class StartupDialogsThroughTheBridgeTests
         var inspector = new FakeDialogInspector();
         inspector.Show(FakeWindows.DialogOf(Pid), Pid, "SOLIDWORKS", "Do you want to load SOLIDWORKS Simulation?",
             new DialogButton("OK", true), new DialogButton("Cancel", true));
-        await using var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup { WorkerArgs = Starting, Windows = windows, DialogText = text, DialogInspector = inspector });
         var notices = new ConcurrentQueue<string>();
-        bridge.Host.Notice += notices.Enqueue;
+        await using var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup
+        {
+            WorkerArgs = Starting, Windows = windows, DialogText = text, DialogInspector = inspector, BeforeHostStart = host => host.Notice += notices.Enqueue,
+        });
         await using var agent = await bridge.ConnectAsync();
 
         JsonObject status = [];
@@ -66,9 +68,11 @@ public sealed class StartupDialogsThroughTheBridgeTests
         text.Set(box, KnownDialogs.ToolbarInconsistentText);
         var inspector = new FakeDialogInspector { Closed = _ => windows.Splash(Pid) };
         inspector.Show(box, Pid, "SOLIDWORKS Design", KnownDialogs.ToolbarInconsistentText, new DialogButton("OK", true));
-        await using var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup { WorkerArgs = Starting, Windows = windows, DialogText = text, DialogInspector = inspector });
         var notices = new ConcurrentQueue<string>();
-        bridge.Host.Notice += notices.Enqueue;
+        await using var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup
+        {
+            WorkerArgs = Starting, Windows = windows, DialogText = text, DialogInspector = inspector, BeforeHostStart = host => host.Notice += notices.Enqueue,
+        });
         await using var agent = await bridge.ConnectAsync();
 
         await Until(() => !inspector.Presses.IsEmpty, "the press");
@@ -79,9 +83,62 @@ public sealed class StartupDialogsThroughTheBridgeTests
         Assert.Equal((Pid, "SOLIDWORKS Design", KnownDialogs.ToolbarInconsistentText, "toolbar-inconsistent", false),
             (entry["pid"]!.GetValue<int>(), entry["title"]!.GetValue<string>(), entry["text"]!.GetValue<string>(), entry["pattern"]!.GetValue<string>(), entry["restart"]!.GetValue<bool>()));
         Assert.Equal("ok", status["health"]!["state"]!.GetValue<string>()); // a record, not a warning
-        await Until(() => notices.Any(n => n.StartsWith("SW-Agent clicked OK on: “SOLIDWORKS Design”", StringComparison.Ordinal)), "the tray's notice");
+        await Until(() => notices.Any(n => n.StartsWith("SW-Agent clicked", StringComparison.Ordinal)), "the tray's notice");
+        Assert.True(notices.Count(n => n.StartsWith("SW-Agent clicked OK on “SOLIDWORKS Design” (SolidWorks PID 4242, a known informational message). It said: Toolbar information", StringComparison.Ordinal)) == 1,
+            string.Join(" | ", notices));
         Assert.Equal((box, "OK"), Assert.Single(inspector.Presses));
         Assert.True(bridge.Log.Has("dialog.acknowledged"));
         Assert.True(bridge.Log.Has("health.warning"));
+    }
+
+    [Fact]
+    public async Task A_solidworks_that_has_started_but_refused_the_attach_is_not_watched_as_starting()
+    {
+        // Its frame may not even be shown on this desktop; what matters is the worker's reason (review I4).
+        var windows = new FakeWindows();
+        windows.StartupDialog(Pid, "Save As");
+        var inspector = new FakeDialogInspector();
+        inspector.Show(FakeWindows.DialogOf(Pid), Pid, "Save As", "Save the document?", new DialogButton("Save", true), new DialogButton("Cancel", true));
+        await using var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup
+        {
+            WorkerArgs = ["--fake-instances", "4242", "--fake-refused", "4242"], Windows = windows, DialogInspector = inspector,
+        });
+        await using var agent = await bridge.ConnectAsync();
+        await Until(() => bridge.Host.Supervisor.Snapshot().Instances?.List.Count == 1, "the instances report");
+        await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken); // several watchdog looks
+        var (status, _) = await agent.CallAsync("sw_status");
+        Assert.Equal("no_solidworks", status["connection"]!.GetValue<string>());
+        Assert.Null(status["dialog"]);
+        Assert.Empty(inspector.Presses);
+        Assert.False(bridge.Log.Has("watchdog.startupDialog"));
+    }
+
+    [Fact]
+    public async Task While_a_starting_solidworks_is_pinned_another_ones_dialog_is_not_the_slots_state()
+    {
+        var windows = new FakeWindows();
+        const int other = 5151;
+        var box = FakeWindows.DialogOf(other);
+        windows.StartupDialog(other, "SOLIDWORKS");
+        var inspector = new FakeDialogInspector();
+        inspector.Show(box, other, "SOLIDWORKS", "Load SOLIDWORKS Simulation again?", new DialogButton("Yes", true), new DialogButton("No", true));
+        await using var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup
+        {
+            WorkerArgs = ["--fake-instances", "4242,5151", "--fake-unusable", "4242,5151"], Windows = windows, DialogInspector = inspector,
+        });
+        await using var agent = await bridge.ConnectAsync();
+        await Until(() => agent.CallAsync("sw_status").GetAwaiter().GetResult().Item1["connection"]?.GetValue<string>() == "waiting_on_dialog",
+            "unpinned: the other one's startup dialog is the slot's state");
+
+        Assert.Null(await bridge.Host.PinAsync(new SwAgent.Core.Ipc.InstanceRef(Pid, new DateTimeOffset(2026, 11, 18, 8, 0, 0, TimeSpan.Zero))));
+        JsonObject status = [];
+        await Until(() =>
+        {
+            (status, _) = agent.CallAsync("sw_status").GetAwaiter().GetResult();
+            return status["connection"]?.GetValue<string>() == "no_solidworks";
+        }, "pinned to the one showing nothing: waiting for it, not on the other one's dialog");
+        Assert.Null(status["dialog"]);
+        Assert.Contains("waiting for the pinned SolidWorks (PID 4242)", status["summary"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.Empty(inspector.Presses);
     }
 }

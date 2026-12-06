@@ -179,9 +179,11 @@ internal sealed class OwnSolidWorks : IDisposable
         Sta.RunAsync(() => work(_app ?? throw new ObjectDisposedException(nameof(OwnSolidWorks))));
 
     /// <summary>
-    /// Closes the instance: if only <paramref name="isOwn"/> documents are open, closes them without
-    /// saving and exits SolidWorks; otherwise leaves it running and says so. Waits a minute for it
-    /// to exit, then ends the process only if it still shows nothing but Smoke's own documents.
+    /// Closes the instance: if only <paramref name="isOwn"/> documents are open, closes them without saving and then ends
+    /// the idle process; otherwise leaves it running and says so. Never <c>ExitApp</c> (DESIGN.md §7.3, process cleanup): a
+    /// SolidWorks that exits saves its toolbar layout into the user's profile, and one killed while it saves leaves the
+    /// layout inconsistent (the toolbar message at every later start), so a disposable SolidWorks is ended by killing it
+    /// while idle, before it starts to save anything.
     /// </summary>
     public async Task StopAsync(Func<string, bool> isOwn, Action<string> say)
     {
@@ -193,7 +195,6 @@ internal sealed class OwnSolidWorks : IDisposable
                 return others;
             foreach (var d in titles)
                 app.QuitDoc(d.Title);
-            app.ExitApp();
             return others;
         }).ConfigureAwait(false);
 
@@ -204,18 +205,9 @@ internal sealed class OwnSolidWorks : IDisposable
         }
 
         await Sta.RunAsync(ReleaseApp).ConfigureAwait(false);
-        using var wait = new CancellationTokenSource(TimeSpan.FromMinutes(1));
-        try
-        {
-            await _process.WaitForExitAsync(wait.Token).ConfigureAwait(false);
-            say($"SolidWorks PID {Pid} exited");
-        }
-        catch (OperationCanceledException)
-        {
-            say($"SolidWorks PID {Pid} did not exit within a minute after ExitApp with only Smoke's documents open; ending it.");
-            _process.Kill(entireProcessTree: false);
-            await _process.WaitForExitAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
-        }
+        _process.Kill(entireProcessTree: false);
+        await _process.WaitForExitAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
+        say($"SolidWorks PID {Pid} ended (idle, its own documents closed without saving; no ExitApp)");
     }
 
     /// <summary>The open documents' paths and titles (every wrapper released).</summary>

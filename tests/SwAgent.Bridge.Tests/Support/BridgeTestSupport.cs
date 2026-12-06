@@ -290,6 +290,13 @@ internal sealed class FakeWindows : IWindowSource
         }
     }
 
+    /// <summary>A window's caption.</summary>
+    public void SetCaption(nint hwnd, string caption)
+    {
+        lock (_gate)
+            _captions[hwnd] = caption;
+    }
+
     /// <summary>A starting SolidWorks's splash alone (its box answered).</summary>
     public void Splash(int pid)
     {
@@ -373,10 +380,22 @@ internal sealed class FakeDialogInspector : IDialogInspector
 
     public void Show(nint hwnd, int pid, DialogControls controls) => _dialogs[hwnd] = (pid, controls);
 
-    public DialogControls? Inspect(nint hwnd) => _dialogs.TryGetValue(hwnd, out var dialog) ? dialog.Controls : null;
+    /// <summary>Called after each read with the window and how many reads it has had (a test changes the dialog under it).</summary>
+    public Action<nint, int>? AfterInspect { get; set; }
 
-    public bool Press(nint hwnd, string button)
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<nint, int> _reads = new();
+
+    public DialogControls? Inspect(nint hwnd)
     {
+        var controls = _dialogs.TryGetValue(hwnd, out var dialog) ? dialog.Controls : null;
+        AfterInspect?.Invoke(hwnd, _reads.AddOrUpdate(hwnd, 1, (_, n) => n + 1));
+        return controls;
+    }
+
+    public bool Press(nint hwnd, DialogControls decided, string button)
+    {
+        if (!_dialogs.TryGetValue(hwnd, out var current) || !decided.SameAs(current.Controls))
+            return false; // as the real one: only what was decided on is pressed
         Presses.Enqueue((hwnd, button));
         if (RefusePress)
             return false;

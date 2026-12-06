@@ -458,14 +458,18 @@ internal sealed class InstanceSlot : IAsyncDisposable
 
     // SPEC/11 §14: what the startup watch looks at while nothing is attached: the starting processes the worker reports,
     // and the SolidWorks SW-Agent started for this slot from its first moment (before the worker's first report).
-    private IReadOnlyList<InstanceRef> StartingTargets()
+    private StartingTargets StartingTargets()
     {
-        var reported = Supervisor.StartingTargets();
+        var targets = Supervisor.StartingTargets();
         var own = _ownedInstance ?? Config.ReservedInstance;
-        return own is { } instance && !reported.Contains(instance) && _isRunning(instance.Pid, instance.Start) != false ? [instance, .. reported] : reported;
+        if (own is not { } instance || targets.Reported.Contains(instance) || _isRunning(instance.Pid, instance.Start) == false)
+            return targets;
+        return new([instance, .. targets.Reported], [.. targets.Beside.Where(i => i != instance)]);
     }
 
-    // A SolidWorks SW-Agent started: the study slot's own, or the disposable instance of a test slot.
+    // A SolidWorks SW-Agent started: the study slot's own, or the disposable instance of a test slot. A test slot's
+    // reservation comes from the Debug --test-slot-sw-pid it was given, which must name a disposable SolidWorks the test
+    // started (DESIGN.md §7.3): an owned-only entry may answer one button of several there.
     private bool IsOwned(InstanceRef instance) => instance == _ownedInstance || instance == Config.ReservedInstance;
 
     private void WakeWatchdog(InstancesMessage _) => _watchdog?.Wake();

@@ -14,7 +14,21 @@ internal sealed record DialogButton(string Name, bool Enabled);
 /// <param name="Text">Its message text (static controls, or UI Automation's text elements).</param>
 /// <param name="Buttons">Every push button it shows, enabled or not, title bar buttons left out.</param>
 /// <param name="Inputs">The other controls a person could change or follow (edit boxes, check boxes, radio buttons, lists, links), by control type; empty for a plain message box.</param>
-internal sealed record DialogControls(string Title, string Text, IReadOnlyList<DialogButton> Buttons, IReadOnlyList<string> Inputs);
+internal sealed record DialogControls(string Title, string Text, IReadOnlyList<DialogButton> Buttons, IReadOnlyList<string> Inputs)
+{
+    /// <summary>Whether another read shows the same: caption, text, buttons (labels and states, in order) and inputs.</summary>
+    /// <param name="other">The other read.</param>
+    /// <returns>True when nothing differs.</returns>
+    public bool SameAs(DialogControls? other) =>
+        other is not null && string.Equals(Title, other.Title, StringComparison.Ordinal) && string.Equals(Text, other.Text, StringComparison.Ordinal)
+        && Buttons.SequenceEqual(other.Buttons) && Inputs.SequenceEqual(other.Inputs, StringComparer.Ordinal);
+
+    /// <summary>
+    /// Whether the read is complete enough to decide to leave the dialog alone for good: it shows text and at least one
+    /// enabled button. A box being built shows no text, or its buttons still disabled, for a moment.
+    /// </summary>
+    public bool Complete => !string.IsNullOrWhiteSpace(Text) && Buttons.Any(b => b.Enabled);
+}
 
 /// <summary>A SolidWorks dialog SW-Agent may answer (SPEC/11 §14, DESIGN.md §7.3).</summary>
 /// <param name="Id">A stable name, as the health history and the bridge log show it.</param>
@@ -24,7 +38,9 @@ internal sealed record DialogControls(string Title, string Text, IReadOnlyList<D
 /// <param name="Press">The button pressed; one of <paramref name="Buttons"/>.</param>
 /// <param name="OwnedOnly">Answered only in a SolidWorks SW-Agent started itself; required for every entry with more than one button.</param>
 /// <param name="Evidence">Where and how the dialog was seen, and why the answer changes no file.</param>
-internal sealed record KnownDialog(string Id, string? TitlePrefix, string Text, IReadOnlyList<string> Buttons, string Press, bool OwnedOnly, string Evidence);
+/// <param name="Notice">What the user should still know once it is answered, said in the tray notice; null for nothing.</param>
+internal sealed record KnownDialog(string Id, string? TitlePrefix, string Text, IReadOnlyList<string> Buttons, string Press, bool OwnedOnly, string Evidence,
+    string? Notice = null);
 
 /// <summary>What <see cref="KnownDialogs.Decide(DialogControls, bool)"/> says about a dialog.</summary>
 /// <param name="Entry">The entry its title and text match, or null.</param>
@@ -74,10 +90,13 @@ internal static partial class KnownDialogs
 
         // SolidWorks 2026 (34.0.0), Smoke runs from 2026-11-18 (SmokeDialogs): a second SolidWorks 2026 on the machine
         // shows this once while it starts, a top-level #32770 of the process whose owner (the frame being made) is not
-        // shown yet, with static text and one native OK button; its start-up does not complete until it is answered. OK
-        // only acknowledges that auto recover is off for that session.
-        new("second-session-journal", null, SecondSessionJournalText, [Ok], Ok, OwnedOnly: false,
-            "SolidWorks 34.0.0 second-session startup, Smoke runs 2026-11-18 (src/SwAgent.Smoke/OwnSolidWorks.cs): message box, OK only"),
+        // shown yet, with static text and one native OK button; its start-up does not complete until it is answered. Seen
+        // again live on 2026-12-06 through the bridge: on 34.1.1 a task dialog captioned "SOLIDWORKS Design" (Win32 child
+        // Button "OK"), on 32.5.0 captioned "SOLIDWORKS"; the text shows two spaces after "created.". OK only acknowledges
+        // that auto recover is off for that session, which the tray notice says.
+        new("second-session-journal", "SOLIDWORKS", SecondSessionJournalText, [Ok], Ok, OwnedOnly: false,
+            "SolidWorks 34.0.0 second-session startup, Smoke runs 2026-11-18; 34.1.1 and 32.5.0 through the bridge, 2026-12-06: OK only",
+            "Auto recover is off in this SolidWorks session."),
     ];
 
     /// <summary>The entry a dialog's caption and text match, before its buttons are read; null when none.</summary>

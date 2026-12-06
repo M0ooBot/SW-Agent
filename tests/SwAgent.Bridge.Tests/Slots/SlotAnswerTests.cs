@@ -47,6 +47,11 @@ public sealed class SlotAnswerTests
             "SolidWorks is waiting for an answer to “SOLIDWORKS” before it can finish starting"),
         ["8a after lost"] = (new(BridgeState.Ready, ConnectionState.Lost, ConnectionState.Lost, StartupDialog: Box), "8a", SlotConnection.WaitingOnDialog, CallAnswer.ModalDialog,
             "SolidWorks is waiting for an answer to “SOLIDWORKS” before it can finish starting"),
+        ["8b"] = (new(BridgeState.Ready, ConnectionState.NoSolidWorks, ConnectionState.NoSolidWorks, StartupAnswering: Box), "8b", SlotConnection.NoSolidWorks, CallAnswer.Wait,
+            "SolidWorks is starting and shows “SOLIDWORKS”; SW-Agent is checking whether it is a known informational message"),
+        ["8b before 7a"] = (new(BridgeState.Ready, ConnectionState.NoSolidWorks, ConnectionState.NoSolidWorks, PinWaitingFor: Pin, StartupAnswering: Box), "8b", SlotConnection.NoSolidWorks, CallAnswer.Wait,
+            "SolidWorks is starting and shows “SOLIDWORKS”; SW-Agent is checking whether it is a known informational message"),
+        ["12, a starting SolidWorks's dialog being answered beside the attached one"] = (new(BridgeState.Ready, ConnectionState.Attached, ConnectionState.Attached, StartupAnswering: Box), "12", SlotConnection.Attached, CallAnswer.Run, "ready"),
         ["7 while starting, a starting SolidWorks's dialog"] = (new(BridgeState.Starting, null, ConnectionState.NoSolidWorks, StartupDialog: Box), "7", SlotConnection.NoSolidWorks, CallAnswer.Wait, "the SolidWorks worker is starting"),
     };
 
@@ -74,7 +79,7 @@ public sealed class SlotAnswerTests
     [Fact]
     public void The_table_has_every_row()
     {
-        string[] rows = ["1", "2", "3", "4", "5", "6", "7", "7a", "8", "8a", "9", "10", "11", "12"];
+        string[] rows = ["1", "2", "3", "4", "5", "6", "7", "7a", "8", "8a", "8b", "9", "10", "11", "12"];
         Assert.Equal(rows.Order(StringComparer.Ordinal), Cases.Values.Select(c => c.Row).Distinct().Order(StringComparer.Ordinal));
     }
 

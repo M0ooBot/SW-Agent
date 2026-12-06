@@ -16,7 +16,7 @@ internal sealed class SmokeStartupDialogs : IDisposable
     private readonly int _pid;
     private readonly DateTimeOffset _start;
     private readonly DialogAcknowledger _acknowledger;
-    private nint _shown;
+    private volatile nint _shown; // read by the acknowledger's thread
     private volatile string? _waiting;
 
     /// <summary>Watches one SolidWorks Smoke started.</summary>

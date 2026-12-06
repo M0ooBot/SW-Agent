@@ -48,7 +48,8 @@ public sealed class KnownDialogsTests
     {
         Assert.Null(KnownDialogs.MatchText("Notepad", Toolbar));
         Assert.Null(KnownDialogs.MatchText("SOLIDWORKS Design", null));
-        Assert.Equal("second-session-journal", KnownDialogs.MatchText("", KnownDialogs.SecondSessionJournalText)?.Id); // an entry with any caption
+        Assert.Equal("second-session-journal", KnownDialogs.MatchText("SOLIDWORKS", KnownDialogs.SecondSessionJournalText.Replace("created. ", "created.  ", StringComparison.Ordinal))?.Id); // as 2026 shows it
+        Assert.Null(KnownDialogs.MatchText("", KnownDialogs.SecondSessionJournalText));
     }
 
     [Fact]

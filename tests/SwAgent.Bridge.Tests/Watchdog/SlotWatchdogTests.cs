@@ -174,7 +174,7 @@ public sealed class SlotWatchdogTests
     {
         _target = null;
         IReadOnlyList<Core.Ipc.InstanceRef> starting = [new(Pid, Started)];
-        using var watchdog = new SlotWatchdog(SlotId.User, () => _target, _windows, null, _time, _log, () => starting);
+        using var watchdog = new SlotWatchdog(SlotId.User, () => _target, _windows, null, _time, _log, () => new StartingTargets(starting, []));
         watchdog.Changed += _changes.Add;
         _windows.Splash(Pid);
         Assert.Null(watchdog.Poll().Dialog);
@@ -193,7 +193,7 @@ public sealed class SlotWatchdogTests
     public void The_attached_solidworks_comes_first_and_its_box_is_no_startup_dialog()
     {
         IReadOnlyList<Core.Ipc.InstanceRef> starting = [new(Pid, Started)];
-        using var watchdog = new SlotWatchdog(SlotId.User, () => _target, _windows, null, _time, _log, () => starting);
+        using var watchdog = new SlotWatchdog(SlotId.User, () => _target, _windows, null, _time, _log, () => new StartingTargets(starting, []));
         _windows.Dialog(Pid, "SOLIDWORKS");
         Assert.False(watchdog.Poll().Starting);
     }
@@ -208,7 +208,7 @@ public sealed class SlotWatchdogTests
         inspector.Show(box, Pid, "SOLIDWORKS Design", KnownDialogs.ToolbarInconsistentText, new DialogButton("OK", true));
         using var acknowledger = new DialogAcknowledger(inspector, TimeProvider.System, _log);
         var owned = new List<(int, DateTimeOffset)>();
-        using var watchdog = new SlotWatchdog(SlotId.User, () => _target, _windows, null, _time, _log, () => starting, acknowledger,
+        using var watchdog = new SlotWatchdog(SlotId.User, () => _target, _windows, null, _time, _log, () => new StartingTargets(starting, []), acknowledger,
             (pid, start) => { owned.Add((pid, start)); return false; });
         var told = new TaskCompletionSource<DialogAcknowledgement>(TaskCreationOptions.RunContinuationsAsynchronously);
         watchdog.Acknowledged += done => told.TrySetResult(done);
@@ -231,15 +231,20 @@ public sealed class SlotWatchdogTests
         var box = FakeWindows.DialogOf(other);
         var inspector = new FakeDialogInspector();
         inspector.Show(box, other, "SOLIDWORKS Design", KnownDialogs.ToolbarInconsistentText, new DialogButton("OK", true));
+        var text = new FakeDialogText();
+        text.Set(box, KnownDialogs.ToolbarInconsistentText);
+        using var reader = new DialogReader(text, _time, _log);
         using var acknowledger = new DialogAcknowledger(inspector, TimeProvider.System, _log);
-        using var watchdog = new SlotWatchdog(SlotId.User, () => _target, _windows, null, _time, _log, () => starting, acknowledger);
+        using var watchdog = new SlotWatchdog(SlotId.User, () => _target, _windows, reader, _time, _log, () => new StartingTargets(starting, []), acknowledger);
         var told = new TaskCompletionSource<DialogAcknowledgement>(TaskCreationOptions.RunContinuationsAsynchronously);
         watchdog.Acknowledged += done => told.TrySetResult(done);
         _windows.Set([.. FrameAnd(Pid), new(box, other, FakeWindows.SplashOf(other), FakeWindows.SplashOf(other), true, true, false, "#32770"),
             new(FakeWindows.SplashOf(other), other, 0, FakeWindows.SplashOf(other), true, false, false, "Afx:splash")]);
 
+        _windows.SetCaption(box, "SOLIDWORKS Design");
         var report = watchdog.Poll();
         Assert.Equal((Pid, false, (SeenDialog?)null), (report.Pid, report.Starting, report.Dialog)); // the attached one's state
+        Assert.True(SpinWait.SpinUntil(() => { watchdog.Poll(); return !inspector.Presses.IsEmpty; }, TimeSpan.FromSeconds(10))); // once its text is read
         Assert.True((await told.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken)).Acknowledged);
     }
 
@@ -258,6 +263,89 @@ public sealed class SlotWatchdogTests
         Thread.Sleep(300);
         Assert.Empty(inspector.Presses);
         Assert.False(acknowledger.IsHandling(FakeWindows.DialogOf(Pid)));
+    }
+
+    [Fact]
+    public void Once_the_frame_is_shown_a_box_over_it_is_no_startup_dialog()
+    {
+        // A SolidWorks that has started but refused the attach: its Save As box is the user's (review I4).
+        _target = null;
+        IReadOnlyList<Core.Ipc.InstanceRef> starting = [new(Pid, Started)];
+        using var watchdog = new SlotWatchdog(SlotId.User, () => _target, _windows, null, _time, _log, () => new StartingTargets(starting, []));
+        var frame = FakeWindows.FrameOf(Pid);
+        _windows.Set([new(FakeWindows.DialogOf(Pid), Pid, frame, frame, true, true, false, "#32770"),
+            new(frame, Pid, 0, frame, true, false, false, "Afx:frame", SwAgent.Win32.Windows.TopWindow.Caption)]);
+        Assert.Null(watchdog.Poll().Dialog);
+    }
+
+    [Fact]
+    public async Task A_startup_dialog_is_answering_until_the_acknowledger_leaves_it_alone()
+    {
+        _target = null;
+        IReadOnlyList<Core.Ipc.InstanceRef> starting = [new(Pid, Started)];
+        var box = FakeWindows.DialogOf(Pid);
+        var inspector = new FakeDialogInspector();
+        inspector.Show(box, Pid, "SOLIDWORKS", "Load SOLIDWORKS Simulation again?", new DialogButton("Yes", true), new DialogButton("No", true));
+        using var acknowledger = new DialogAcknowledger(inspector, TimeProvider.System, _log);
+        using var watchdog = new SlotWatchdog(SlotId.User, () => _target, _windows, null, _time, _log, () => new StartingTargets(starting, []), acknowledger);
+        var told = new TaskCompletionSource<DialogAcknowledgement>(TaskCreationOptions.RunContinuationsAsynchronously);
+        watchdog.Acknowledged += done => told.TrySetResult(done);
+        _windows.StartupDialog(Pid, "SOLIDWORKS");
+        var first = watchdog.Poll();
+        Assert.Equal((true, true), (first.Starting, first.Answering)); // queued: a call waits rather than being told waiting_on_dialog
+        Assert.False((await told.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken)).Acknowledged);
+        var after = watchdog.Poll();
+        Assert.Equal((true, false), (after.Starting, after.Answering)); // left alone: now it waits on the user
+        Assert.Empty(inspector.Presses);
+    }
+
+    [Fact]
+    public async Task While_a_pin_is_set_only_the_pinned_process_is_reported_and_another_ones_known_message_is_answered_beside_it()
+    {
+        _target = null;
+        const int other = Pid + 7;
+        var pinned = new Core.Ipc.InstanceRef(Pid, Started);
+        var beside = new Core.Ipc.InstanceRef(other, Started);
+        var box = FakeWindows.DialogOf(other);
+        var text = new FakeDialogText();
+        text.Set(box, KnownDialogs.ToolbarInconsistentText);
+        using var reader = new DialogReader(text, _time, _log);
+        var inspector = new FakeDialogInspector();
+        inspector.Show(box, other, "SOLIDWORKS Design", KnownDialogs.ToolbarInconsistentText, new DialogButton("OK", true));
+        using var acknowledger = new DialogAcknowledger(inspector, TimeProvider.System, _log);
+        using var watchdog = new SlotWatchdog(SlotId.User, () => _target, _windows, reader, _time, _log, () => new StartingTargets([pinned], [beside]), acknowledger);
+        var told = new TaskCompletionSource<DialogAcknowledgement>(TaskCreationOptions.RunContinuationsAsynchronously);
+        watchdog.Acknowledged += done => told.TrySetResult(done);
+        _windows.StartupDialog(other);
+
+        // Not reported: the slot waits for the pinned one, which shows nothing.
+        Assert.True(SpinWait.SpinUntil(() => watchdog.Poll().Dialog is null && !inspector.Presses.IsEmpty, TimeSpan.FromSeconds(10)));
+        var done = await told.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        Assert.Equal((true, false), (done.Acknowledged, done.Starting)); // beside: no "waiting on you" notice for it
+    }
+
+    [Fact]
+    public void A_beside_processs_dialog_is_not_read_until_its_text_matches_a_known_message()
+    {
+        const int other = Pid + 7;
+        var box = FakeWindows.DialogOf(other);
+        var inspector = new FakeDialogInspector();
+        inspector.Show(box, other, "SOLIDWORKS", "Load SOLIDWORKS Simulation again?", new DialogButton("Yes", true), new DialogButton("No", true));
+        var text = new FakeDialogText();
+        text.Set(box, "Load SOLIDWORKS Simulation again?");
+        using var reader = new DialogReader(text, _time, _log);
+        using var acknowledger = new DialogAcknowledger(inspector, TimeProvider.System, _log);
+        using var watchdog = new SlotWatchdog(SlotId.User, () => _target, _windows, reader, _time, _log,
+            () => new StartingTargets([], [new(other, Started)]), acknowledger);
+        _windows.Set([.. FrameAnd(Pid), new(box, other, FakeWindows.SplashOf(other), FakeWindows.SplashOf(other), true, true, false, "#32770"),
+            new(FakeWindows.SplashOf(other), other, 0, FakeWindows.SplashOf(other), true, false, false, "Afx:splash")]);
+        for (var i = 0; i < 10; i++)
+        {
+            watchdog.Poll();
+            Thread.Sleep(50);
+        }
+        Assert.Equal(AcknowledgeState.None, acknowledger.StateOf(box)); // never queued: unknown text, a process the slot does not report
+        Assert.False(_log.Has("dialog.leftAlone"));
     }
 
     private static List<SwAgent.Win32.Windows.TopWindow> FrameAnd(int pid) => [new(FakeWindows.FrameOf(pid), pid, 0, FakeWindows.FrameOf(pid), true, true, false, "SWFrame")];

@@ -280,6 +280,10 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
     private Heartbeat? _heartbeat; // the running job's last
     private WatchdogReport _watch;
     // Issue #12: what the watchdog and job results said about each SolidWorks; a process that no longer runs is dropped.
+    // The worker's reason (SPEC/02 §9.1) for a SolidWorks that is not usable because it is still starting (InstanceScanner).
+    private const string StillStarting = "still starting";
+    private readonly HashSet<(nint Hwnd, int Pid)> _toldDialogs = []; // SPEC/11 §14: the tray tells each window once
+    private readonly Queue<(nint Hwnd, int Pid)> _toldOrder = new();
     private readonly HealthHistory _health = new(instance => Core.Processes.ProcessIdentity.IsRunning(instance.Pid, instance.Start) != false);
     private (JobId Job, InstanceRef Instance)? _jobRanOn; // the SolidWorks attached when the last job was sent, for its fault
     private bool _heldReported;
@@ -408,53 +412,67 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
     }
 
     /// <summary>
-    /// The SolidWorks processes the slot could attach to that are starting (SPEC/11 §14), for the watchdog's startup watch:
-    /// each process in the worker's last <c>instances</c> report (which holds only what the slot's choice allows) that is not
-    /// usable yet for a reason that may pass (still starting, not registered yet, an attach it refused), with its start
-    /// time. Not the attached one, not one another slot uses, one older than 2024, one closing or one the bridge cannot
-    /// reach for elevation.
+    /// The SolidWorks processes starting that the slot's watchdog looks at (SPEC/11 §14): each process in the worker's last
+    /// <c>instances</c> report (which holds only what the slot's choice allows) that is still starting (not registered yet,
+    /// or registered with its start-up not completed), with its start time; not the attached one. A process that has
+    /// started but refused the attach is not one: a box over its frame is the user's. While a pin is set, only the pinned
+    /// process is reported; the others are watched beside it, for known messages only.
     /// </summary>
     /// <returns>The processes.</returns>
-    public IReadOnlyList<InstanceRef> StartingTargets()
+    public StartingTargets StartingTargets()
     {
         lock (_gate)
         {
             if (_instances is not { } instances)
-                return [];
+                return Watchdog.StartingTargets.None;
             var attached = _connection is { State: ConnectionState.Attached, SwPid: { } pid } ? pid : (int?)null;
-            return [.. instances.List
-                .Where(i => !i.Usable && i.Pid != attached && i.Start is not null && i.Reason is not (NotStarting.OtherSlot or NotStarting.TooOld or NotStarting.Closing)
-                    && i.Reason != Win32.Processes.ElevationClassifier.ElevationMismatch)
+            List<InstanceRef> starting = [.. instances.List
+                .Where(i => !i.Usable && i.Pid != attached && i.Start is not null && i.Reason == StillStarting)
                 .Select(i => new InstanceRef(i.Pid, i.Start!.Value))];
+            if (_selection.Pinned is not { } pin)
+                return new(starting, []);
+            return new([.. starting.Where(i => i == pin)], [.. starting.Where(i => i != pin)]);
         }
     }
 
     /// <summary>
     /// What the acknowledger did with a dialog of a watched SolidWorks (SPEC/11 §14): a known informational dialog pressed is
-    /// recorded in that SolidWorks' health history and told once in the tray; a dialog that holds a starting SolidWorks and
-    /// was left alone is told once in the tray, as the user is the one to answer it.
+    /// recorded in that SolidWorks' health history and told in the tray; a dialog that holds a starting SolidWorks the slot
+    /// reports and was left alone is told in the tray, as the user is the one to answer it. Each window is told once.
     /// </summary>
     /// <param name="done">The outcome.</param>
     public void OnDialogAcknowledged(DialogAcknowledgement done)
     {
         ArgumentNullException.ThrowIfNull(done);
         HealthWarning? recorded = null;
+        bool first;
         lock (_gate)
         {
             if (done.Acknowledged)
                 recorded = _health.RecordAcknowledged(new InstanceRef(done.Pid, done.Start), done);
+            first = _toldDialogs.Add((done.Hwnd, done.Pid));
+            if (first)
+            {
+                _toldOrder.Enqueue((done.Hwnd, done.Pid));
+                while (_toldOrder.Count > 64)
+                    _toldDialogs.Remove(_toldOrder.Dequeue());
+            }
         }
-        var text = done.Text is { } said ? $": {said}" : "";
+        var text = done.Text is { } said ? $" It said: {said}" : "";
         if (recorded is not null)
         {
             LogHealth(recorded);
-            Tell(string.Create(CultureInfo.InvariantCulture, $"SW-Agent clicked {done.Pressed} on: “{done.Title}”{text} (SolidWorks PID {done.Pid}, a known informational message)."));
+            if (first)
+            {
+                var notice = done.Entry?.Notice is { } note ? $" {note}" : "";
+                Tell(string.Create(CultureInfo.InvariantCulture, $"SW-Agent clicked {done.Pressed} on “{done.Title}” (SolidWorks PID {done.Pid}, a known informational message).{notice}{text}"));
+            }
             RaiseChanged();
         }
-        else if (done.Starting && !done.Reason.StartsWith("the dialog is gone", StringComparison.Ordinal))
+        else if (first && done.Starting && !done.Reason.StartsWith("the dialog is gone", StringComparison.Ordinal))
         {
             Tell(string.Create(CultureInfo.InvariantCulture,
-                $"SolidWorks (PID {done.Pid}) is waiting for an answer to “{done.Title}”{text} before it can finish starting. SW-Agent answers only known informational messages: please answer it in SolidWorks."));
+                $"SolidWorks (PID {done.Pid}) is waiting for an answer to “{done.Title}” before it can finish starting. SW-Agent answers only known informational messages: please answer it in SolidWorks.{text}"));
         }
     }
 
@@ -2378,7 +2396,8 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             _unresponsiveAfterKill,
             _leftOpenBy?.Cause ?? LeftOpenCause.Unfinished,
             _leftOpenBy?.Dialog,
-            _watch.Starting ? _watch.Dialog : null));
+            _watch is { Starting: true, Answering: false } ? _watch.Dialog : null,
+            _watch is { Starting: true, Answering: true } ? _watch.Dialog : null));
     }
 
     // Holds _gate. The pinned instance while the worker waits for it to become usable (SPEC/02 §9.2: it does not
@@ -2659,17 +2678,4 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             return left > TimeSpan.Zero ? left : TimeSpan.Zero;
         }
     }
-}
-
-/// <summary>The worker's reasons (SPEC/02 §9.1) for a SolidWorks that is not usable and will not become usable by finishing its start.</summary>
-internal static class NotStarting
-{
-    /// <summary>Another slot uses it.</summary>
-    public const string OtherSlot = "used by another slot";
-
-    /// <summary>It is older than 2024.</summary>
-    public const string TooOld = "older than 2024";
-
-    /// <summary>It is exiting.</summary>
-    public const string Closing = "closing";
 }

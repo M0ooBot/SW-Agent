@@ -62,7 +62,8 @@ internal enum CallAnswer
 /// </param>
 /// <param name="LeftOpenCause">In <c>left_open</c>: why recovery ended so, as the worker said (row 3's text follows from it).</param>
 /// <param name="LeftOpenDialog">In <c>left_open</c> because a dialog stayed up: its title, as the worker named it.</param>
-/// <param name="StartupDialog">A dialog a starting SolidWorks shows while nothing is attached (SPEC/11 §14), or null.</param>
+/// <param name="StartupDialog">A dialog a starting SolidWorks shows while nothing is attached, which the acknowledger left alone (SPEC/11 §14), or null.</param>
+/// <param name="StartupAnswering">A dialog a starting SolidWorks shows while nothing is attached, which the acknowledger is still reading or answering, or null.</param>
 internal sealed record SlotSituation(
     BridgeState Lifecycle,
     ConnectionState? Worker,
@@ -75,17 +76,19 @@ internal sealed record SlotSituation(
     bool UnresponsiveSinceKill = false,
     LeftOpenCause LeftOpenCause = LeftOpenCause.Unfinished,
     string? LeftOpenDialog = null,
-    SeenDialog? StartupDialog = null);
+    SeenDialog? StartupDialog = null,
+    SeenDialog? StartupAnswering = null);
 
 /// <summary>
 /// The one table (SPEC/02 §5.1) that maps a slot's situation to its connection state and to what a SolidWorks
 /// tool gets; the first matching row wins. Applied in one place, <see cref="For"/>, by the supervisor's
 /// availability and snapshot, and pinned row by row by a unit test. Rows 4, 10 and 11 take the watchdog's findings
 /// (SPEC/02 §5.2, §5.3): a dialog holding recovery or the running job's call, a job past its deadline being killed. Row 8a
-/// (SPEC/11 §14) takes a starting SolidWorks's dialog while nothing is attached: the call is told about the dialog at once
-/// rather than waiting for an attach that cannot come.
+/// (SPEC/11 §14) takes a starting SolidWorks's dialog the acknowledger left alone while nothing is attached: the call is
+/// told about the dialog at once rather than waiting for an attach that cannot come. Row 8b is the moment before: the
+/// acknowledger is reading the dialog or answering a known message, and a call waits.
 /// </summary>
-/// <param name="Row">The table's row number (<c>7a</c> is the pin's, <c>8a</c> a starting SolidWorks's dialog).</param>
+/// <param name="Row">The table's row number (<c>7a</c> is the pin's, <c>8a</c> and <c>8b</c> a starting SolidWorks's dialog).</param>
 /// <param name="Connection">The connection state reported; null when nothing is known yet.</param>
 /// <param name="Call">What a call gets.</param>
 /// <param name="What">The <c>what</c> of <c>sw_busy</c> (for <see cref="CallAnswer.Run"/>: <c>ready</c>).</param>
@@ -118,6 +121,8 @@ internal sealed record SlotAnswer(string Row, SlotConnection? Connection, CallAn
             BridgeState.NotAnswering => new("7", last, CallAnswer.Busy, BridgeState.NotAnswering.What()),
             BridgeState.Ready when situation.StartupDialog is { } starting && situation.Worker != ConnectionState.Attached =>
                 new("8a", SlotConnection.WaitingOnDialog, CallAnswer.ModalDialog, StartupWhat(starting), starting),
+            BridgeState.Ready when situation.StartupAnswering is { } answering && situation.Worker != ConnectionState.Attached =>
+                new("8b", last, CallAnswer.Wait, AnsweringWhat(answering)),
             BridgeState.Ready when situation.PinWaitingFor is { } pin => new("7a", SlotConnection.NoSolidWorks, CallAnswer.Busy,
                 string.Create(CultureInfo.InvariantCulture, $"waiting for the pinned SolidWorks (PID {pin.Pid}) to finish starting")),
             BridgeState.Ready => situation.Worker switch
@@ -159,6 +164,15 @@ internal sealed record SlotAnswer(string Row, SlotConnection? Connection, CallAn
     {
         ArgumentNullException.ThrowIfNull(dialog);
         return $"SolidWorks is waiting for an answer to “{dialog.Title}” before it can finish starting";
+    }
+
+    /// <summary>The <c>what</c> of row 8b: the acknowledger is reading a starting SolidWorks's dialog, or answering a known message (SPEC/11 §14).</summary>
+    /// <param name="dialog">The dialog.</param>
+    /// <returns>The text.</returns>
+    public static string AnsweringWhat(SeenDialog dialog)
+    {
+        ArgumentNullException.ThrowIfNull(dialog);
+        return $"SolidWorks is starting and shows “{dialog.Title}”; SW-Agent is checking whether it is a known informational message";
     }
 
     /// <summary>A connection state's wire name.</summary>

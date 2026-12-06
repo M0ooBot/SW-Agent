@@ -149,18 +149,19 @@ def fixtures(args, shim, status, step, require, evidence):
     seen = status()
     step("Yes/No save question after attach left unanswered for 15 s", userDialog=seen.get("userDialog"), connection=seen.get("connection"))
     require((seen.get("userDialog") or {}).get("text") == SAVE_QUESTION, "sw_status names the question as the user's dialog")
-    # The runner answers its own fixture: No (IDNO, 7) through the task dialog's TDM_CLICK_BUTTON.
+    # The runner answers its own fixture, and only it: the task dialog of that process whose UI Automation text holds the
+    # fixture's marker gets No (IDNO, 7) through TDM_CLICK_BUTTON.
     posted = powershell(
+        "Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes; "
         "Add-Type -Name W -Namespace Q -MemberDefinition '"
-        "public delegate bool P(System.IntPtr h, System.IntPtr l);"
-        "[DllImport(\"user32.dll\")] public static extern bool EnumWindows(P p, System.IntPtr l);"
-        "[DllImport(\"user32.dll\")] public static extern uint GetWindowThreadProcessId(System.IntPtr h, out uint p);"
-        "[DllImport(\"user32.dll\")] public static extern bool IsWindowVisible(System.IntPtr h);"
-        "[DllImport(\"user32.dll\", CharSet=CharSet.Unicode)] public static extern int GetClassName(System.IntPtr h, System.Text.StringBuilder s, int n);"
         "[DllImport(\"user32.dll\")] public static extern bool PostMessageW(System.IntPtr h, uint m, System.IntPtr w, System.IntPtr l);'; "
-        f"$n = 0; [Q.W]::EnumWindows({{ param($h, $l) $p = 0; [void][Q.W]::GetWindowThreadProcessId($h, [ref]$p); "
-        "$c = New-Object Text.StringBuilder 64; [void][Q.W]::GetClassName($h, $c, 64); "
-        f"if ($p -eq {args.pid} -and [Q.W]::IsWindowVisible($h) -and $c.ToString() -eq '#32770') {{ [void][Q.W]::PostMessageW($h, 0x466, [IntPtr]7, [IntPtr]::Zero); $script:n++ }}; $true }}, [IntPtr]::Zero) | Out-Null; $n")
+        "$n = 0; $root = [System.Windows.Automation.AutomationElement]::RootElement; "
+        f"$cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty, {args.pid}); "
+        "foreach ($w in $root.FindAll([System.Windows.Automation.TreeScope]::Children, $cond)) { "
+        "if ($w.Current.ClassName -ne '#32770') { continue }; "
+        "$text = ($w.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name }) -join ' '; "
+        "if ($text -like '*(SW-Agent S1c fixture)*') { [void][Q.W]::PostMessageW([IntPtr]$w.Current.NativeWindowHandle, 0x466, [IntPtr]7, [IntPtr]::Zero); $n++ } }; $n")
+    require(posted == "1", f"the runner found exactly its own question to answer ({posted})")
     out = question.communicate(timeout=30)[0].strip()
     step("the runner answered its own question with No", posted=posted, fixture=out)
     require("answer=" in out, "the fixture's call returned")
