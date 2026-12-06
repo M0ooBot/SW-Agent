@@ -1,0 +1,66 @@
+﻿{
+    "expectedDpi":  96,
+    "session":  1,
+    "pid":  8596,
+    "shellPid":  6744,
+    "actions":  [
+                    "Explorer notification icon right-click",
+                    "Stop now",
+                    "Force stop",
+                    "Force stop confirmation"
+                ],
+    "frames":  [
+                   {
+                       "state":  "hold",
+                       "hwnd":  10440122,
+                       "dpi":  96,
+                       "chrome":  true,
+                       "screenBounds":  [
+                                            3091,
+                                            1193,
+                                            326,
+                                            176
+                                        ],
+                       "file":  "owned-act-hold-96.png"
+                   },
+                   {
+                       "state":  "menu",
+                       "hwnd":  2510346,
+                       "dpi":  96,
+                       "chrome":  false,
+                       "screenBounds":  [
+                                            2769,
+                                            903,
+                                            353,
+                                            308
+                                        ],
+                       "file":  "owned-act-menu-96.png"
+                   },
+                   {
+                       "state":  "stopping",
+                       "hwnd":  10440122,
+                       "dpi":  96,
+                       "chrome":  true,
+                       "screenBounds":  [
+                                            3091,
+                                            1217,
+                                            326,
+                                            152
+                                        ],
+                       "file":  "owned-act-stopping-96.png"
+                   },
+                   {
+                       "state":  "force-confirmation",
+                       "hwnd":  8801612,
+                       "dpi":  96,
+                       "chrome":  true,
+                       "screenBounds":  [
+                                            4532,
+                                            615,
+                                            376,
+                                            156
+                                        ],
+                       "file":  "owned-act-force-confirmation-96.png"
+                   }
+               ]
+}
