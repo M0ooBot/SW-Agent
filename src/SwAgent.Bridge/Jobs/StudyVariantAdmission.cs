@@ -11,6 +11,7 @@ using SwAgent.Core.Errors;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Jobs;
 using SwAgent.Core.Paths;
+using SwAgent.Core.Safety;
 using SwAgent.Study;
 
 namespace SwAgent.Bridge.Jobs;
@@ -83,7 +84,8 @@ internal sealed class StudyVariantAdmission(ChangeHistory changes, ChangeHistory
             var payload = approval.ToPayload();
             _ = StudyVariantRequest.Parse(payload);
             if (!changes.TryAdmit(owner, new ChangeInstance(instance.Pid, instance.Start), ServiceProtocol.RebuildStudyVariant,
-                "Rebuild and export the approved study variant", client.Input, out var record, changeId, queueSlot: slot.Id))
+                "Rebuild and export the approved study variant", client.Input, out var record,
+                    ChangePolicy.Admitted(SafetyMode.Guarded), changeId, queueSlot: slot.Id)) // a service client: Guarded in every mode (SPEC/11 §5.2 item 6)
                 return ToolResult.Failure(ErrorCode.WriteBusy, "An interrupted study change is still being reconciled.")
                     .WithField("busy", HeldWrite.From(record).ToJson())
                     .WithField(QueueJobReceipt.Field, QueueJobReceipt.ForRefusal(slot.Id.Value, ErrorCode.WriteBusy.ToWire(),

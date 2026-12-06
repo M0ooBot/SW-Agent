@@ -565,7 +565,9 @@ public sealed class ExtensionRoutingTests
         Assert.Equal(id, row![0]!.GetValue<string>());
         Assert.Equal("ok", row[6]!.GetValue<string>());
         Assert.False(row[7]!.GetValue<bool>());
-        Assert.Equal("echo", row[9]!["id"]!.GetValue<string>());
+        Assert.Null(row[9]); // an extension read is not a change: no safety mode
+        Assert.Null(row[10]);
+        Assert.Equal("echo", row[11]!["id"]!.GetValue<string>());
         Assert.DoesNotContain(Owner.SessionId, history.ToJsonString(), StringComparison.Ordinal);
 
         await using var other = await bridge.ConnectAsync(Other.SessionId);

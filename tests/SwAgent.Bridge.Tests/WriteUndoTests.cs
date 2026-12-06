@@ -8,6 +8,7 @@ using SwAgent.Bridge.Worker;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Paths;
+using SwAgent.Core.Safety;
 using Xunit;
 
 namespace SwAgent.Bridge.Tests;
@@ -628,7 +629,7 @@ public sealed class WriteUndoTests
         var owner = new ChangeOwner("test", "original agent");
         var raw = JsonSerializer.SerializeToElement(new { effects = "writes-new-files" });
         Assert.True(store.TryAdmit(owner, new ChangeInstance(pinned.Pid, pinned.Start), SnippetRequest.Tool,
-            "Interrupted export", raw, out var change));
+            "Interrupted export", raw, out var change, ChangePolicy.Admitted(SafetyMode.Guarded)));
         var plan = new ClosedStepPlan(pinned, ClosedStepPlan.SupportedCode, Source,
             new WriteFileState(new WriteFileIdentity(1, 2, 3), 1, new string('a', 64)),
             Output, new WriteFileIdentity(1, 4, 5), Leaf, null, "Default");

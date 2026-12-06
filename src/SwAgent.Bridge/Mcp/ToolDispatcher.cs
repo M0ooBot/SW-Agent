@@ -5,6 +5,7 @@ using System.Text.Json.Nodes;
 using ModelContextProtocol.Protocol;
 using SwAgent.Bridge.Jobs;
 using SwAgent.Bridge.Knowledge;
+using SwAgent.Bridge.Safety;
 using SwAgent.Bridge.Slots;
 using SwAgent.Bridge.Timing;
 using SwAgent.Bridge.Tools;
@@ -83,6 +84,9 @@ internal sealed record DispatcherServices(
 
     /// <summary>The knowledge state for <c>sw_status</c> (<see cref="KnowledgeUpdater.Status"/>); its current version is read live from <see cref="Knowledge"/>.</summary>
     public Func<KnowledgeStatus> KnowledgeState { get; init; } = () => KnowledgeStatus.None;
+
+    /// <summary>The user's safety mode for <c>sw_status</c> (SPEC/11 §5.1 item 7); Guarded, never set, when the host has none.</summary>
+    public Func<StoredSafetyMode> SafetyMode { get; init; } = () => StoredSafetyMode.Default;
 }
 
 /// <summary>
@@ -208,7 +212,7 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                 var user = services.Slots.User;
                 var status = StatusTool.Answer(user.Supervisor.Snapshot(), user.Scheduler.Running, session.Caller, services.Versions,
                     services.KnowledgeState() with { Current = services.Knowledge.PackageVersion }, services.Drives,
-                    new StatusExtras(services.Sessions(), services.BridgeElevated, args.String("detail") == "full"));
+                    new StatusExtras(services.Sessions(), services.BridgeElevated, args.String("detail") == "full") { SafetyMode = services.SafetyMode() });
                 status = status.WithField("queue", QueueStatus.Answer(services.Slots.All, services.Time.GetUtcNow()));
                 if (services.Changes?.SlotStatus is { } write)
                     status = status.WithField("writeChange", write.ToJson());
@@ -579,7 +583,8 @@ internal sealed class ToolDispatcher(DispatcherServices services)
         var writes = (services.Changes?.Recent(limit) ?? []).Concat(services.StudyChanges?.Recent(limit) ?? [])
             .Select(change => new ChangeListRow(change.Started,
                 [change.Id, change.Owner.ToJson(), change.Tool, change.Summary, change.Started,
-                    ChangeHistory.StageName(change.Stage), change.Outcome, change.UndoAvailable, ChangeInterruption(change)],
+                    ChangeHistory.StageName(change.Stage), change.Outcome, change.UndoAvailable, ChangeInterruption(change),
+                    change.Policy?.Mode, change.Policy?.Waivers.Length],
                 change.Extension is { } extension ? JobResults.DescribeExtension(extension) : null));
         ClientJobReceipt[] reads;
         try { reads = services.ServiceJobs?.RecentExtensionReads(session.SessionId, limit) ?? []; }
@@ -590,7 +595,8 @@ internal sealed class ToolDispatcher(DispatcherServices services)
         }
         var changes = writes.Concat(reads.Select(ExtensionReadRow)).OrderByDescending(row => row.Started).Take(limit).ToArray();
         var extensions = changes.Any(row => row.Extension is not null);
-        string[] columns = ["id", "owner", "tool", "summary", "started", "stage", "outcome", "undoAvailable", "interruption"];
+        // mode and waivers (SPEC/11 §9 item 3) are null for a change recorded before safety modes and for an extension read.
+        string[] columns = ["id", "owner", "tool", "summary", "started", "stage", "outcome", "undoAvailable", "interruption", "mode", "waivers"];
         return ToolResult.List($"Found {changes.Length} recent changes.",
             extensions ? [.. columns, "extension"] : columns,
             changes.Select(row => extensions ? [.. row.Fields, row.Extension] : row.Fields));
@@ -605,7 +611,7 @@ internal sealed class ToolDispatcher(DispatcherServices services)
         var outcome = receipt.Outcome?.Error?.ToWire() ?? (receipt.Outcome is null ? null : "ok");
         return new(read.Started,
             [receipt.Id.Value, owner.ToJson(), request.Operation, read.Summary, read.Started,
-                receipt.Stage.ToWire(), outcome, false, null], read.Describe());
+                receipt.Stage.ToWire(), outcome, false, null, null, null], read.Describe());
     }
 
     private sealed record ChangeListRow(DateTimeOffset Started, JsonNode?[] Fields, JsonObject? Extension);

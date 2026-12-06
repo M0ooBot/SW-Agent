@@ -6,6 +6,7 @@ using SwAgent.Bridge.Worker;
 using SwAgent.Core;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Jobs;
+using SwAgent.Core.Safety;
 using Xunit;
 
 namespace SwAgent.Bridge.Tests.Jobs;
@@ -127,7 +128,7 @@ public sealed class ServiceRestoreRestartTests
         var rootApproval = new WriteActRequest(sourceId, sourceOwner.SessionId, Guid.NewGuid().ToString("N"),
             originalPlan.ComputeHash(), originalPlan);
         Assert.True(changes.TryAdmit(sourceOwner, process, SnippetRequest.Tool, "Original service export",
-            JsonElement.Parse("{}"), out _, reservedId: sourceId));
+            JsonElement.Parse("{}"), out _, ChangePolicy.Admitted(SafetyMode.Guarded), reservedId: sourceId));
         StartAct(changes, sourceId, rootApproval.ToPayload());
         changes.Advance(sourceId, ChangeStage.Acting, ChangeStage.Verifying);
         changes.Finish(sourceId, ChangeStage.Verifying, "ok", undoAvailable: true, ToolResult.Success("Verified original export."));
@@ -138,7 +139,7 @@ public sealed class ServiceRestoreRestartTests
         var restore = new WriteRestoreRequest(RestoreId, restoreOwner.SessionId, Guid.NewGuid().ToString("N"),
             restorePlan.ComputeHash(), restorePlan);
         Assert.True(changes.TryAdmit(restoreOwner, process, WriteAdmission.UndoTool, "Interrupted derived restore",
-            JsonElement.Parse("{}"), out _, reservedId: RestoreId));
+            JsonElement.Parse("{}"), out _, ChangePolicy.Admitted(SafetyMode.Guarded), reservedId: RestoreId));
         StartAct(changes, RestoreId, restore.ToPayload());
     }
 

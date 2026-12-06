@@ -2,10 +2,15 @@ using System.ComponentModel;
 using System.IO;
 using System.Text.Json;
 using System.Windows;
+using System.Windows.Documents;
+using SwAgent.Bridge.Safety;
+using SwAgent.Core.Safety;
 using CheckBox = System.Windows.Controls.CheckBox;
 using GroupBox = System.Windows.Controls.GroupBox;
 using Orientation = System.Windows.Controls.Orientation;
+using RadioButton = System.Windows.Controls.RadioButton;
 using StackPanel = System.Windows.Controls.StackPanel;
+using TextBlock = System.Windows.Controls.TextBlock;
 
 namespace SwAgent.Bridge.Tray;
 
@@ -20,11 +25,32 @@ internal sealed partial class AgentSetupWindow : Window
     private bool _busy;
     private bool _applying;
     private readonly string _setupIntroduction;
+    private readonly Func<SafetyMode, bool> _chooseSafetyMode;
+    private bool _showingSafetyMode;
+    private SafetyMode _safetyMode;
 
-    public AgentSetupWindow(string? instance, bool firstRun = false, bool remove = false)
+    /// <summary>The setup window.</summary>
+    /// <param name="instance">The test instance, or null.</param>
+    /// <param name="firstRun">Opened by the first start: the introduction says where to find the window again.</param>
+    /// <param name="remove">Opened to remove the plugin.</param>
+    /// <param name="safetyMode">The safety mode now, selected in the window's Safety mode group (SPEC/11 §5.1 item 6).</param>
+    /// <param name="chooseSafetyMode">The tray's handler for another choice; false leaves the mode as it was.</param>
+    public AgentSetupWindow(string? instance, bool firstRun, bool remove, SafetyMode safetyMode, Func<SafetyMode, bool> chooseSafetyMode)
     {
         _setup = new AgentSetup(instance);
+        _chooseSafetyMode = chooseSafetyMode ?? throw new ArgumentNullException(nameof(chooseSafetyMode));
         InitializeComponent();
+        foreach (var mode in SafetyModeText.All)
+        {
+            var text = new TextBlock { TextWrapping = TextWrapping.Wrap };
+            text.Inlines.Add(new Run(SafetyModeText.Name(mode)) { FontWeight = FontWeights.SemiBold });
+            text.Inlines.Add(new Run(" · " + SafetyModeText.Description(mode)));
+            var radio = new RadioButton { Content = text, GroupName = "SafetyMode", Tag = mode, Margin = new Thickness(0, 0, 0, 6) };
+            System.Windows.Automation.AutomationProperties.SetName(radio, SafetyModeText.Name(mode) + " safety mode");
+            radio.Checked += SafetyModeChecked;
+            SafetyModes.Children.Add(radio);
+        }
+        ShowSafetyMode(safetyMode);
         if (instance is not null)
         {
             Title = $"SW-Agent setup ({instance})";
@@ -39,12 +65,38 @@ internal sealed partial class AgentSetupWindow : Window
         Loaded += DiscoverOnLoad;
     }
 
+    /// <summary>Selects the mode the bridge holds (after a change from the tray, or a choice that did not happen).</summary>
+    /// <param name="mode">The mode.</param>
+    internal void ShowSafetyMode(SafetyMode mode)
+    {
+        _safetyMode = mode;
+        _showingSafetyMode = true;
+        try
+        {
+            foreach (var radio in SafetyModes.Children.OfType<RadioButton>())
+                radio.IsChecked = radio.Tag is SafetyMode choice && choice == mode;
+        }
+        finally
+        {
+            _showingSafetyMode = false;
+        }
+    }
+
+    // The user picked a mode: the tray decides (Auto's first-time window, a save that can fail); the group then shows the outcome.
+    private void SafetyModeChecked(object sender, RoutedEventArgs e)
+    {
+        if (_showingSafetyMode || sender is not RadioButton { Tag: SafetyMode mode })
+            return;
+        if (!_chooseSafetyMode(mode))
+            ShowSafetyMode(_safetyMode);
+    }
+
     internal void SetRemovalMode(bool remove)
     {
         Introduction.Text = remove
             ? "Choose the client installations, then select Remove to remove the SW-Agent plugin."
             : _setupIntroduction;
-        Setup.Visibility = Refresh.Visibility = remove ? Visibility.Collapsed : Visibility.Visible;
+        Setup.Visibility = Refresh.Visibility = SafetyGroup.Visibility = remove ? Visibility.Collapsed : Visibility.Visible;
         UpdateActions();
     }
 

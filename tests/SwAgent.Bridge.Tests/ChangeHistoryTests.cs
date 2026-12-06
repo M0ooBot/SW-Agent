@@ -10,6 +10,7 @@ using SwAgent.Core.Errors;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Jobs;
 using SwAgent.Core.Paths;
+using SwAgent.Core.Safety;
 using Xunit;
 
 namespace SwAgent.Bridge.Tests;
@@ -118,7 +119,7 @@ public sealed class ChangeHistoryTests
         var instance = new InstanceRef(42, DateTimeOffset.UnixEpoch);
         var plan = new AgentCleanupPlan(new(instance, prior, [artifact.ArtifactRef]), artifact);
         Assert.True(history.TryAdmit(new ChangeOwner("owner", "fixture"), new ChangeInstance(instance.Pid, instance.Start),
-            AgentWriteArguments.CleanupTool, "Cleanup fixture", plan.Request.ToPayload(), out var admitted, queueSlot: SlotId.User));
+            AgentWriteArguments.CleanupTool, "Cleanup fixture", plan.Request.ToPayload(), out var admitted, ChangePolicy.Admitted(SafetyMode.Guarded), queueSlot: SlotId.User));
         var unsigned = new AgentCleanupActRequest(admitted.Id, "owner", Guid.NewGuid().ToString("N"), "", plan);
         var approval = (unsigned with { PlanHash = unsigned.ComputePlanHash() }).ToPayload();
         history.Advance(admitted.Id, ChangeStage.Queued, ChangeStage.Preflight);
@@ -189,7 +190,7 @@ public sealed class ChangeHistoryTests
         var instance = new InstanceRef(42, DateTimeOffset.UnixEpoch);
         var plan = new AgentCleanupPlan(new(instance, prior, [first.ArtifactRef, second.ArtifactRef]), first, [second]);
         Assert.True(history.TryAdmit(new ChangeOwner("owner", "fixture"), new ChangeInstance(instance.Pid, instance.Start),
-            AgentWriteArguments.CleanupTool, "Cleanup fixture", plan.Request.ToPayload(), out var admitted, queueSlot: SlotId.User));
+            AgentWriteArguments.CleanupTool, "Cleanup fixture", plan.Request.ToPayload(), out var admitted, ChangePolicy.Admitted(SafetyMode.Guarded), queueSlot: SlotId.User));
         var unsigned = new AgentCleanupActRequest(admitted.Id, "owner", Guid.NewGuid().ToString("N"), "", plan);
         var actRequest = unsigned with { PlanHash = unsigned.ComputePlanHash() };
         var approval = actRequest.ToPayload();
@@ -280,7 +281,7 @@ public sealed class ChangeHistoryTests
             new ResultCut(results, null, capCharacters: 3_000), results);
         var request = JsonSerializer.SerializeToElement(new { });
         Assert.True(history.TryAdmit(new ChangeOwner("owner", "fixture"), new ChangeInstance(42, DateTimeOffset.UnixEpoch),
-            AgentWriteArguments.CleanupTool, "Cleanup fixture", request, out var admitted, queueSlot: SlotId.User));
+            AgentWriteArguments.CleanupTool, "Cleanup fixture", request, out var admitted, ChangePolicy.Admitted(SafetyMode.Guarded), queueSlot: SlotId.User));
         history.Advance(admitted.Id, ChangeStage.Queued, ChangeStage.Preflight);
         var job = JobId.New();
         history.TrackQueueJob(admitted.Id, SlotId.User, "preflight", new Job(job, new JobRequest("owner",
@@ -329,7 +330,7 @@ public sealed class ChangeHistoryTests
         var hash = new string('A', 64);
         var plan = new LivePartWritePlan(scope, hash, new(new(1, 2, 3), 4096, hash), .020, false);
         Assert.True(history.TryAdmit(new ChangeOwner("owner", "fixture"), new ChangeInstance(instance.Pid, instance.Start),
-            "sw_run_snippet", "Edit fixture", JsonSerializer.SerializeToElement(new { }), out var admitted));
+            "sw_run_snippet", "Edit fixture", JsonSerializer.SerializeToElement(new { }), out var admitted, ChangePolicy.Admitted(SafetyMode.Guarded)));
         var approved = new LivePartWriteRequest(admitted.Id, "owner", Guid.NewGuid().ToString("N"), plan.ComputeHash(), plan);
         history.Advance(admitted.Id, ChangeStage.Queued, ChangeStage.Preflight);
         history.Advance(admitted.Id, ChangeStage.Preflight, ChangeStage.Backup, approval: approved.ToPayload());
@@ -367,7 +368,7 @@ public sealed class ChangeHistoryTests
         var history = new ChangeHistory(folder.Path, TimeProvider.System);
         var plan = JsonSerializer.SerializeToElement(new { route = AgentWritePlan.LiveAssemblyEdit });
         Assert.True(history.TryAdmit(new ChangeOwner("owner", "fixture"), new ChangeInstance(42, DateTimeOffset.UnixEpoch),
-            "sw_run_snippet", "Edit assembly", plan, out var change));
+            "sw_run_snippet", "Edit assembly", plan, out var change, ChangePolicy.Admitted(SafetyMode.Guarded)));
         var preliminary = StepRevisionQualification.Describe("32.5.0", AgentWritePlan.LiveEdit);
         Assert.Equal("unverified-revision", preliminary.State);
         history.Advance(change.Id, ChangeStage.Queued, ChangeStage.Preflight, qualification: preliminary);
@@ -381,7 +382,7 @@ public sealed class ChangeHistoryTests
         using var folder = new TempFolder();
         var history = new ChangeHistory(folder.Path, TimeProvider.System);
         Assert.True(history.TryAdmit(new ChangeOwner("owner", "test agent"), new ChangeInstance(4242, DateTimeOffset.UtcNow),
-            "sw_run_snippet", "Fixture write", JsonSerializer.SerializeToElement(new { }), out var admitted));
+            "sw_run_snippet", "Fixture write", JsonSerializer.SerializeToElement(new { }), out var admitted, ChangePolicy.Admitted(SafetyMode.Guarded)));
         history.Advance(admitted.Id, ChangeStage.Queued, ChangeStage.Preflight);
         var path = Path.Combine(folder.Path, admitted.Id + ".json");
         using var reader = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
@@ -406,7 +407,7 @@ public sealed class ChangeHistoryTests
         var history = new ChangeHistory(folder.Path, TimeProvider.System);
         var request = JsonSerializer.SerializeToElement(new { scope = new string('x', 64 * 1024) });
         Assert.True(history.TryAdmit(new ChangeOwner("owner", "test agent"), new ChangeInstance(4242, DateTimeOffset.UtcNow),
-            "sw_run_snippet", "Export STEP", request, out var admitted));
+            "sw_run_snippet", "Export STEP", request, out var admitted, ChangePolicy.Admitted(SafetyMode.Guarded)));
         var id = admitted.Id;
         history.Advance(id, ChangeStage.Queued, ChangeStage.Preflight);
         history.Advance(id, ChangeStage.Preflight, ChangeStage.Backup);
@@ -460,7 +461,7 @@ public sealed class ChangeHistoryTests
             Assert.False(emptyError);
             Assert.Empty(empty["rows"]!.AsArray());
 
-            Assert.True(first.Host.Changes.TryAdmit(owner, instance, "sw_run_snippet", "Export STEP", request, out var admitted));
+            Assert.True(first.Host.Changes.TryAdmit(owner, instance, "sw_run_snippet", "Export STEP", request, out var admitted, ChangePolicy.Admitted(SafetyMode.Guarded)));
             id = admitted.Id;
             Assert.StartsWith("c_", id);
             first.Host.Changes.Advance(id, ChangeStage.Queued, ChangeStage.Preflight);
@@ -476,7 +477,7 @@ public sealed class ChangeHistoryTests
         {
             await using var other = await second.ConnectAsync();
             Assert.False(second.Host.Changes.TryAdmit(new ChangeOwner("different", "different agent"),
-                instance, "sw_run_script", "Other export", request, out var incumbent));
+                instance, "sw_run_script", "Other export", request, out var incumbent, ChangePolicy.Admitted(SafetyMode.Guarded)));
             Assert.Equal(id, incumbent.Id);
             Assert.Equal(owner, incumbent.Owner);
             Assert.Equal("writes-new-files", incumbent.Request.GetProperty("effect").GetString());
@@ -488,7 +489,7 @@ public sealed class ChangeHistoryTests
             var final = second.Host.Changes.Finish(id, ChangeStage.NeedsRecovery, "verify_failed", undoAvailable: true,
                 ToolResult.Failure(ErrorCode.VerifyFailed, "The output differed.").WithField("backupDir", "C:/test-backup"));
             terminal = final.Report!;
-            Assert.True(second.Host.Changes.TryAdmit(owner, instance, "sw_run_script", "Second export", request, out _));
+            Assert.True(second.Host.Changes.TryAdmit(owner, instance, "sw_run_script", "Second export", request, out _, ChangePolicy.Admitted(SafetyMode.Guarded)));
         }
 
         await using (var third = await BridgeUnderTest.StartAsync(setup))
@@ -546,7 +547,7 @@ public sealed class ChangeHistoryTests
         var request = JsonSerializer.SerializeToElement(new { effect = "writes-new-files" });
         var owner = new ChangeOwner("test", "test agent");
         var instance = new ChangeInstance(4242, DateTimeOffset.UtcNow);
-        Assert.True(history.TryAdmit(owner, instance, "sw_run_script", "Export", request, out var record));
+        Assert.True(history.TryAdmit(owner, instance, "sw_run_script", "Export", request, out var record, ChangePolicy.Admitted(SafetyMode.Guarded)));
         history.Advance(record.Id, ChangeStage.Queued, ChangeStage.Preflight);
         if (stage is ChangeStage.Backup or ChangeStage.RestorePending)
         {
@@ -570,14 +571,14 @@ public sealed class ChangeHistoryTests
             Assert.True(error is IOException or UnauthorizedAccessException, error?.ToString());
         }
         Assert.Equal(stage, history.Active()!.Stage);
-        Assert.False(history.TryAdmit(owner, instance, "sw_run_script", "Competing export", request, out _));
+        Assert.False(history.TryAdmit(owner, instance, "sw_run_script", "Competing export", request, out _, ChangePolicy.Admitted(SafetyMode.Guarded)));
 
         // Reconstruct the store to verify restart preserves the held slot and its recovery boundary.
         var restarted = new ChangeHistory(folder.Path, TimeProvider.System);
         Assert.Equal(stage, restarted.Active()!.Stage);
         Assert.Equal(outcome, restarted.Finish(record.Id, stage, outcome, undoAvailable: false, report).Outcome);
         Assert.Null(restarted.Active());
-        Assert.True(restarted.TryAdmit(owner, instance, "sw_run_script", "Independent export", request, out _));
+        Assert.True(restarted.TryAdmit(owner, instance, "sw_run_script", "Independent export", request, out _, ChangePolicy.Admitted(SafetyMode.Guarded)));
     }
     [Fact]
     public void Restart_refuses_admissions_when_two_records_claim_the_slot()
@@ -589,13 +590,13 @@ public sealed class ChangeHistoryTests
         var request = JsonSerializer.SerializeToElement(new { effect = "writes-new-files" });
         var owner = new ChangeOwner("test", "test agent");
         var instance = new ChangeInstance(4242, DateTimeOffset.UtcNow);
-        Assert.True(history.TryAdmit(owner, instance, "sw_run_script", "First export", request, out _));
-        Assert.True(otherHistory.TryAdmit(owner, instance, "sw_run_script", "Second export", request, out var second));
+        Assert.True(history.TryAdmit(owner, instance, "sw_run_script", "First export", request, out _, ChangePolicy.Admitted(SafetyMode.Guarded)));
+        Assert.True(otherHistory.TryAdmit(owner, instance, "sw_run_script", "Second export", request, out var second, ChangePolicy.Admitted(SafetyMode.Guarded)));
         var name = second.Id + ".json";
         File.Copy(Path.Combine(otherFolder.Path, name), Path.Combine(folder.Path, name));
 
         var restarted = new ChangeHistory(folder.Path, TimeProvider.System);
-        Assert.Throws<JsonException>(() => restarted.TryAdmit(owner, instance, "sw_run_script", "Third export", request, out _));
+        Assert.Throws<JsonException>(() => restarted.TryAdmit(owner, instance, "sw_run_script", "Third export", request, out _, ChangePolicy.Admitted(SafetyMode.Guarded)));
         Assert.Equal(2, restarted.Recent(10).Count);
     }
     [Fact]
@@ -606,7 +607,7 @@ public sealed class ChangeHistoryTests
         var request = JsonSerializer.SerializeToElement(new { effect = "writes-new-files" });
         var owner = new ChangeOwner("test", "test agent");
         var instance = new ChangeInstance(4242, DateTimeOffset.UtcNow);
-        Assert.True(history.TryAdmit(owner, instance, "sw_run_script", "Export", request, out var record));
+        Assert.True(history.TryAdmit(owner, instance, "sw_run_script", "Export", request, out var record, ChangePolicy.Admitted(SafetyMode.Guarded)));
         var testToken = TestContext.Current.CancellationToken;
         var longPoll = TimeSpan.FromSeconds(2);
         var first = history.WaitAsync(record.Id, longPoll, testToken);
@@ -643,7 +644,7 @@ public sealed class ChangeHistoryTests
         var admissions = await Task.WhenAll(Enumerable.Range(0, 10).Select(i => Task.Run(() =>
         {
             var admitted = history.TryAdmit(new ChangeOwner(i.ToString(CultureInfo.InvariantCulture), "test agent"), instance,
-                "sw_run_script", "Export", request, out var record);
+                "sw_run_script", "Export", request, out var record, ChangePolicy.Admitted(SafetyMode.Guarded));
             return (admitted, record.Id);
         }, TestContext.Current.CancellationToken)));
 
@@ -661,7 +662,7 @@ public sealed class ChangeHistoryTests
         var results = Path.Combine(folder.Path, "results");
         var history = new ChangeHistory(Path.Combine(folder.Path, "changes"), TimeProvider.System, new ResultCut(results, null));
         Assert.True(history.TryAdmit(new ChangeOwner("owner", "fixture"), new ChangeInstance(42, DateTimeOffset.UnixEpoch),
-            "sw_run_snippet", "Create a part", JsonSerializer.SerializeToElement(new { }), out var admitted));
+            "sw_run_snippet", "Create a part", JsonSerializer.SerializeToElement(new { }), out var admitted, ChangePolicy.Admitted(SafetyMode.Guarded)));
         history.Advance(admitted.Id, ChangeStage.Queued, ChangeStage.Preflight);
         foreach (var stage in new[] { "preflight", "act", "verify" })
             history.TrackQueueJob(admitted.Id, SlotId.User, stage, new Job(JobId.New(), new JobRequest("owner", AgentWriteActRequest.Tool,
