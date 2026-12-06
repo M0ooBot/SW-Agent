@@ -65,12 +65,16 @@ public sealed class MonitorPipeTests
             Assert.Contains(reconnected.Calls!, call => call.JobId == id && call.Outcome == "pending");
             Assert.Equal(id, reconnected.State!.Slots[0].Running?.JobId);
 
+            // A long poll also returns at a stage change (queued to running), so poll until the job's result arrives.
+            var polls = 1;
             var (done, doneError) = await second.CallAsync("sw_change", new { id, waitSeconds = 10 });
+            for (; polls < 10 && !doneError && done["pending"] is not null; polls++)
+                (done, doneError) = await second.CallAsync("sw_change", new { id, waitSeconds = 10 });
             Assert.False(doneError, done.ToJsonString());
             Assert.Null(done["pending"]);
             _ = await first.CallAsync("sw_change", new { id });
             var completed = bridge.Host.Observations.Snapshot("test").Calls!.Where(call => call.JobId == id).ToArray();
-            Assert.Equal(3, completed.Length);
+            Assert.Equal(polls + 2, completed.Length); // the submission, the polls and the first session's read
             var completion = Assert.Single(completed, call => call.WorkerMs is not null);
             Assert.Equal(("sw_change", "user", "second-session", "first-session"),
                 (completion.Tool, completion.Slot, completion.Session, completion.JobSessionId));
@@ -80,7 +84,7 @@ public sealed class MonitorPipeTests
             Assert.Equal("second-session", measured.GetProperty("session").GetString());
             Assert.Equal("first-session", measured.GetProperty("jobSessionId").GetString());
             Assert.Equal("user", measured.GetProperty("slot").GetString());
-            Assert.Equal(completed[1].WorkerMs, measured.GetProperty("workerMs").GetInt64());
+            Assert.Equal(completion.WorkerMs, measured.GetProperty("workerMs").GetInt64());
         }
         await using var restarted = await BridgeUnderTest.StartAsync(setup);
         await using var newConnection = await ConnectAsync(restarted);
