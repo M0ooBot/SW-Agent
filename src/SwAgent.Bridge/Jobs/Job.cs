@@ -110,7 +110,14 @@ internal sealed record DurableJobAttribution(string? ChangeId, string PublicTool
 internal sealed record JobRequest(string SessionId, string Tool, JobKind Kind, JsonElement Payload, CallerInfo Caller, JobDeadlines Deadlines,
     JobResultReader ResultReader, ReadWriteOverlap? WriteOverlap = null, ServiceJobAttribution? Service = null,
     DurableJobAttribution? Durable = null, JobOrigin? Origin = null, TrayStopMode StopMode = TrayStopMode.Legacy,
-    bool CaptureOwnershipInventory = false);
+    bool CaptureOwnershipInventory = false)
+{
+    /// <summary>
+    /// Whether the job may run as an observed read (SPEC/11 §6.1). It holds no write slot and blocks no write: a call queued behind
+    /// it waits for it to end, within its own deadline, instead of answering <c>sw_busy</c> after the queue wait.
+    /// </summary>
+    public bool ObservedRead { get; init; }
+}
 
 /// <summary>
 /// Who reads a job's result. The 20,000-character result cap (DESIGN.md §10.1) is a presentation limit for what a client sees;

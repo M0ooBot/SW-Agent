@@ -159,13 +159,17 @@ public sealed class ObservedReadTests
         Assert.Equal("invalid_argument", result["error"]!["code"]!.GetValue<string>());
     }
 
-    [Fact]
-    public async Task A_write_submitted_during_an_observed_read_is_admitted()
+    [Theory]
+    [InlineData("observed", true)]
+    [InlineData("verified", false)]
+    public async Task A_write_submitted_during_an_observed_read_waits_for_it(string verification, bool admitted)
     {
-        await using var bridge = await Ready(SafetyMode.Auto, extra: AgentWrite);
+        // The read outlasts the 1 s queue wait. Behind a verified read the write's preflight still answers sw_busy, as it always
+        // has; behind an observed read it waits for the read to end (SPEC/11 §6.1 item 6).
+        await using var bridge = await Ready(SafetyMode.Auto, extra: AgentWrite, queueWait: TimeSpan.FromSeconds(1));
         await using var reader = await bridge.ConnectAsync();
         await using var writer = await bridge.ConnectAsync();
-        var (pending, _) = await reader.CallAsync("sw_run_snippet", Read(AssemblyTarget, "observed", "sleep:3000"));
+        var (pending, _) = await reader.CallAsync("sw_run_snippet", Read(AssemblyTarget, verification, "sleep:4000"));
         Assert.True(pending["pending"]!.GetValue<bool>(), pending.ToJsonString());
         Assert.Null(bridge.Host.Changes.SlotStatus); // the observed read holds no write slot
 
@@ -174,11 +178,12 @@ public sealed class ObservedReadTests
             code = "ctx.SetResult(Kit.Read.OpenDocuments());", purpose = "Edit while a read runs.", effects = "edits-open-document",
             targets = LiveTarget, writeContract = "agent-v1", recoveryPolicy = "agent-managed", requestKey = "during-read",
         });
-        Assert.NotEqual("sw_busy", write.Result["error"]?["code"]?.GetValue<string>());
         var written = await Final(writer, write);
-        Assert.True(written["ok"]!.GetValue<bool>(), written.ToJsonString());
+        Assert.Equal(admitted, written["ok"]!.GetValue<bool>());
+        if (!admitted)
+            Assert.Equal("sw_busy", written["error"]!["code"]!.GetValue<string>());
         var read = await Final(reader, (pending, false));
-        Assert.Equal("observed", read["verification"]!.GetValue<string>());
+        Assert.Equal(verification, read["verification"]!.GetValue<string>());
     }
 
     // The history is written when the read's job finishes, just after its answer.
@@ -194,7 +199,7 @@ public sealed class ObservedReadTests
         ? new { code, purpose = "Count the components.", effects = "read-only", targets = new[] { target } }
         : new { code, purpose = "Count the components.", effects = "read-only", targets = new[] { target }, verification };
 
-    private static async Task<BridgeUnderTest> Ready(SafetyMode mode, bool observed = true, string[]? extra = null)
+    private static async Task<BridgeUnderTest> Ready(SafetyMode mode, bool observed = true, string[]? extra = null, TimeSpan? queueWait = null)
     {
         string[] args = ["--fake-attached", "4242", .. observed ? ["--fake-observed-read"] : Array.Empty<string>(), .. extra ?? []];
         var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup
@@ -203,6 +208,7 @@ public sealed class ObservedReadTests
             InlineWindow = TimeSpan.FromMilliseconds(200),
             SessionGrace = TimeSpan.FromSeconds(1),
             SafetyModes = new FixedMode(mode),
+            QueueWait = queueWait ?? TimeSpan.FromSeconds(5),
         });
         await FakeWorkers.Until(() => bridge.Host.Supervisor.Snapshot() is { Attached.Pid: 4242, State: BridgeState.Ready },
             TimeSpan.FromSeconds(10), "the bound fake instance");

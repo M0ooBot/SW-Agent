@@ -355,7 +355,8 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                 if (extension is not null)
                     payload = JsonSerializer.SerializeToElement(new { verifiedSnippet = payload, extension }, JsonSerializerOptions.Web);
                 var read = await RunJobAsync(services.Slots.User, session, request.Name, JobKind.Snippet, payload,
-                    new JobDeadlines(minutes * 60_000, ReadToolDeadlines.OpenMs), JobResultReader.Client, progress, cancellationToken, snippet.Targets).ConfigureAwait(false);
+                    new JobDeadlines(minutes * 60_000, ReadToolDeadlines.OpenMs), JobResultReader.Client, progress, cancellationToken, snippet.Targets,
+                    observedRead: verification.Verification != ReadVerification.Verified).ConfigureAwait(false);
                 if (verification.Verification != ReadVerification.Verified && read.Job is { } readJob)
                     services.ObservedReads?.Track(readJob, session, snippet, readMode);
                 return read with { FrozenMode = readMode };
@@ -559,13 +560,16 @@ internal sealed class ToolDispatcher(DispatcherServices services)
     // Bridge job, which it then takes with JobScheduler.TakeResult.
     private async Task<Answer> RunJobAsync(InstanceSlot slot, AgentSession session, string tool, JobKind kind, System.Text.Json.JsonElement payload, JobDeadlines deadlines,
         JobResultReader reader, IProgressSink? progress, CancellationToken cancellationToken, IReadOnlyList<string>? readPaths = null,
-        DurableJobAttribution? durable = null)
+        DurableJobAttribution? durable = null, bool observedRead = false)
     {
         var overlap = slot.Id == SlotId.User && (kind == JobKind.Query || readPaths is not null) && services.Changes is { } changes
             ? ReadWriteOverlap.Capture(changes, readPaths) : null;
         var service = session.ServiceDispatch;
         var jobRequest = new JobRequest(session.SessionId, tool, kind, payload, session.Caller, deadlines, reader, overlap,
-            Service: service?.Attribution, Durable: durable, Origin: new(session.DisplayClient, (service?.SessionCaller ?? session.Caller).Kind));
+            Service: service?.Attribution, Durable: durable, Origin: new(session.DisplayClient, (service?.SessionCaller ?? session.Caller).Kind))
+        {
+            ObservedRead = observedRead,
+        };
         var job = service is null ? slot.Scheduler.Submit(jobRequest) :
             slot.Scheduler.Submit(jobRequest, service.JobId, null, beforeEnqueue: service.Track);
         using var serviceCancel = service?.Cancellation.Register(() => slot.Scheduler.CancelService(job.Id)) ?? default;

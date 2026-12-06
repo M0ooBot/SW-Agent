@@ -430,6 +430,14 @@ internal sealed class JobScheduler : IDisposable
             if (!_waiting.Contains(job))
                 return;
             var now = _time.GetUtcNow();
+            if (_running is { Request.ObservedRead: true, IsDone: false } observed && _port.Availability is not { Dialog: not null })
+            {
+                // SPEC/11 §6.1 item 6: an observed read blocks no write. What queues behind it waits for it to end, bounded by the
+                // read's own deadline, instead of answering sw_busy.
+                _log.Event("job.waitsForObservedRead", $"{job.Id} {job.Request.Tool}: queued behind observed read {observed.Id}");
+                StartQueueWait(job);
+                return;
+            }
             var (what, since, holder) = Blocker(job, now);
             _waiting.Remove(job);
             busy = _port.Availability is { Dialog: not null } held ? Refusal(held) : Busy(what, since);
