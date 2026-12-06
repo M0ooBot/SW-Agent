@@ -36,7 +36,7 @@ Every refusal and approval in SW-Agent belongs to exactly one class. The class d
 | **floor** | User data that cannot be recovered, and identity correctness (§3) | refuse | refuse | refuse |
 | **floor-ask** | Unsaved user work that a job would discard (§3) | ask | ask | ask |
 | **contract** | Something the agent itself asked for: `recoveryPolicy: "verified-only"`, `expectedState`, `activeConfiguration`, a declared output folder | refuse | refuse | refuse |
-| **revision** | The route is verified-only and not verified on the attached revision | refuse | refuse, next step names the open agent-v1 route | same as Ask |
+| **revision** | The route is verified-only and has no evidence on any service pack of the attached SolidWorks year (major version) | refuse | refuse, next step names the open agent-v1 route | same as Ask |
 | **proof** | Evidence SW-Agent could not establish: ownership, reference and dependency evidence, observation coverage | refuse | ask | warn |
 | **scope** | The route does not cover this target kind or content (equations in STEP export, hidden loaded parts, several artifacts) | refuse | ask | warn |
 | **backup** | A backup or checkpoint precondition that can't be met (splines, several configurations, external references) | refuse | ask | warn, and proceed with the weaker recovery level (§6.5) |
@@ -44,7 +44,7 @@ Every refusal and approval in SW-Agent belongs to exactly one class. The class d
 
 "Ask" means one tray question per change, listing every waiver of that change (§8). "Warn" means the job runs, and the waiver is recorded and returned in the result.
 
-**Revision rules don't relax.** Every agent-v1 route is already an `open` row in `StepRevisionQualification` (`StepRevisionQualification.cs:97-128`): it runs on any revision without a known limit. Only legacy routes are verified-only. Relaxing them would mean splitting `HasCapability` (`WriteAdmission.cs:2966-2970`), which the generation re-checks at `:1178`, `:1230` and `:1277` consult, and the worker re-checks in `ClosedStepAct.cs:34-36`, `ClosedPartEditAct.cs:152` and `LiveStepSource.cs:49`. That costs more than it gains. Instead, every legacy revision refusal gets a `nextStep` naming the agent-v1 request that does the same job. That covers #5.
+**Revision rules don't relax.** Revisions qualify per SolidWorks year: a route verified on one service pack of a major version counts for every service pack of that major, and a revision gets its own limit only when a failure on it is demonstrated and recorded (owner's ruling, 2026-12-05; implemented in `fix/sp11-standard-routes`). Every agent-v1 route is already an `open` row in `StepRevisionQualification` (`StepRevisionQualification.cs:97-128`): it runs on any revision without a known limit. Only legacy routes are verified-only. Relaxing them would mean splitting `HasCapability` (`WriteAdmission.cs:2966-2970`), which the generation re-checks at `:1178`, `:1230` and `:1277` consult, and the worker re-checks in `ClosedStepAct.cs:34-36`, `ClosedPartEditAct.cs:152` and `LiveStepSource.cs:49`. That costs more than it gains. Instead, every legacy revision refusal gets a `nextStep` naming the agent-v1 request that does the same job. That covers #5.
 
 **Proof, scope and backup rules relax only where a relaxed path exists** (§6): an implementation that does the job without the missing support. A rule without one is reported `overridable: false` with `reason: "no-relaxed-path"`, so the agent knows asking won't help.
 
@@ -137,8 +137,7 @@ This is the minimum set of rules to classify. Each row names the user-visible re
 | Refusal (short) | Location | Id | Class |
 |---|---|---|---|
 | Legacy route not verified on this revision ("Approval cannot make this route available") | `StepRevisionQualification.cs:146-180` and its 16 `Refusal(` call sites | `revision.unverified` (#5) | revision: next step names the agent-v1 route |
-| 34.1.1 restore needs service STEP provenance, for an **export** | `StepRevisionQualification.cs:48-50` | `scope.revision-known-limit-export` | scope (§6.3 item 6) |
-| The same limit for closed edits and file restores | same | `scope.revision-known-limit` | scope with no relaxed path: the restore mechanism is missing |
+| A demonstrated per-revision limit (none remain once `fix/sp11-standard-routes` removes the unproven 34.1.1 limit) | `StepRevisionQualification` known limits | `scope.revision-known-limit` | scope with no relaxed path, unless the limit names one |
 | "The live target must be one visible, writable part." (hidden loaded reference) | `AgentWritePreflight.cs:73, 243-244` | `scope.live-target-hidden` (#43) | scope (§6.3 item 4) |
 | Read-only live target on a save route | same | `scope.live-target-readonly` | scope with no relaxed path: SolidWorks refuses the save |
 | "must be independently owned" (a part referenced by an open assembly) | `AgentWritePreflight.cs:254-261`, also through `RequireStandaloneLive` for export | `proof.live-target-referenced` (#12 ask 4, #8, #43) | proof (§6.3 item 4, §6.4) |
@@ -231,7 +230,6 @@ At `WriteAdmission.cs:1238`, when the frozen mode is Auto and no floor-ask rule 
 3. **External references and dirty dependencies** (`scope.step-external-references`, `scope.export-dirty-dependency`). When waived, the export runs from the saved file as it opens. The warning names the referenced files, says the exported geometry is the saved state of the in-context features, and names any dependency whose unsaved changes are not in the export.
 4. **Parts loaded by an open assembly** (`scope.live-target-hidden`, `proof.live-target-referenced`, `backup.checkpoint-external-references` on the export route). `RequireStandaloneLive` applies all three to export (`AgentWritePreflight.cs:73, 248, 256-261`), so all three are waivable here. When waived, export from the loaded document by `SaveAs3` copy mode through `Kit.Docs.Export`, without making it visible and without a checkpoint. A live export today uses the checkpoint as its source (`AgentWriteAct.Files.cs:47`); this path uses the loaded model directly, so the export holds the live state. A dirty target is exported with a warning that its unsaved edits are included. Some translators write the *active* document (SW-Macro-Database `files-07`, gotcha 128), so the output is checked: the STEP must hold the target's body count, read back from the file as the AP214 runner does. A mismatch fails that target. S0c qualifies the path before S4 builds on it.
 5. **Batch.** One `writes-new-files` change may export up to 32 targets. In Ask, one question covers the batch. A failure on one target is reported for that target and doesn't stop the others.
-6. **34.1.1** (`scope.revision-known-limit-export`). On 2026 SP1.1, standard restore needs service STEP provenance, and every export route is refused (SPEC/06). An export writes only new files into a declared folder, so its recovery is deleting them. When waived, the export runs with `recoveryLevel: "delete-outputs"` and no file restore.
 
 The isolated hidden-instance export proposed in #43's comment stays a separate Guarded-mode feature. Auto doesn't need it.
 
@@ -254,7 +252,7 @@ When a `backup.*` rule is waived, the route proceeds with the strongest recovery
 | `verified-checkpoint` | Today's checked live copy and disk backup |
 | `disk-backup` | The saved file is backed up; the unsaved live state isn't |
 | `unverified-copy` | A live copy was saved but couldn't be compared (for example a spline the comparison doesn't cover) |
-| `delete-outputs` | Only new files were written; recovery deletes them (§6.3 item 6) |
+| `delete-outputs` | Only new files were written; recovery deletes them |
 | `none` | Nothing could be captured. Only reachable for untitled documents with no disk file |
 
 A weaker checkpoint also weakens verification: the act receipts `featureSketchAndBodyEvidenceMatched` and `stateRemapVerified` (`WriteAdmission.Agent.cs:552-553`) come from the same content reader. So the plan also has `verificationLevel: "full" | "reduced"`, and a reduced change lists which comparisons it skipped.
