@@ -247,16 +247,18 @@ public sealed class SafetyModeSettingTests : IDisposable
     }
 
     [Fact]
-    public void Status_reports_the_mode_and_relaxes_nothing_before_later_stages()
+    public void Status_reports_the_mode_and_only_the_relaxations_this_stage_built()
     {
         foreach (var mode in SafetyModeText.All)
         {
             var status = SafetyModePolicy.Status(new StoredSafetyMode(mode, Now, 0));
             Assert.Equal(SafetyModeText.ToWire(mode), status["mode"]!.GetValue<string>());
             Assert.Equal(Now.ToString("O", System.Globalization.CultureInfo.InvariantCulture), status["since"]!.GetValue<string>());
-            Assert.Empty(status["relaxes"]!.AsArray());
+            // Stage S3: Auto relaxes the read path's proof and scope rules through observed reads; Ask cannot ask yet (S5).
+            var auto = mode == SafetyMode.Auto;
+            Assert.Equal(auto ? ["proof", "scope"] : [], status["relaxes"]!.AsArray().Select(name => name!.GetValue<string>()));
             Assert.Equal("unavailable", status["unrestrictedSnippets"]!.GetValue<string>());
-            Assert.Equal("unavailable", status["observedReads"]!.GetValue<string>());
+            Assert.Equal(auto ? "available" : "unavailable", status["observedReads"]!.GetValue<string>());
             Assert.Empty(status["allowances"]!.AsArray());
             Assert.Contains("floor.private-data-root", status["floor"]!.AsArray().Select(id => id!.GetValue<string>()));
             Assert.Equal(["floor-ask.discard-unsaved"], status["floorAsk"]!.AsArray().Select(id => id!.GetValue<string>()));
