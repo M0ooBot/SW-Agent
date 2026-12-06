@@ -16,16 +16,21 @@ if (args.Length < 2 || args.Contains("--help", StringComparer.Ordinal))
 var version = SwInstalls.Parse(args[0]);
 string command = args[1];
 string[] steps = command == "probes" ? ["s0c", "s0d", "s0b"] : command.Split(',');
-if (steps.Any(s => s is not ("s0a" or "s0b" or "s0c" or "s0d")) || (steps.Contains("s0a") && steps.Length > 1))
+if (steps.Any(s => s is not ("s0a" or "s0a-advise" or "s0a-simple" or "s0b" or "s0c" or "s0d")) || (steps.Any(s => s.StartsWith("s0a", StringComparison.Ordinal)) && steps.Length > 1))
     throw new ArgumentException($"Unknown command {command}.");
 int holdMinutes = 120;
 string? reuse = null;
+string[] adviseOrder = [];
+string[] unloadAddIns = [];
 for (int i = 2; i + 1 < args.Length; i += 2)
 {
     switch (args[i])
     {
         case "--hold-minutes": holdMinutes = int.Parse(args[i + 1], System.Globalization.CultureInfo.InvariantCulture); break;
         case "--reuse": reuse = Path.GetFullPath(args[i + 1]); break;
+        case "--order": adviseOrder = args[i + 1].Split(','); break;
+        case "--unload-addins": unloadAddIns = args[i + 1].Split(','); break;
+        case "--events": Fixture26.EventFilter = [.. args[i + 1].Split(',')]; break;
         default: throw new ArgumentException($"Unknown option {args[i]}.");
     }
 }
@@ -55,12 +60,20 @@ try
     // Virtual components of this instance live as temporary copies under %TEMP%\swx<pid>\VC~~ (S0a).
     OwnDocuments.ClaimFolder(Path.Combine(Path.GetTempPath(), $"swx{session.Pid}"));
     log.Event("session.ready", new { session.Pid, session.Revision, startTicks = OwnedInstances.Require(session.Pid).StartTimeUtcTicks });
+    foreach (var addIn in unloadAddIns)
+    {
+        // Session only: ISldWorks.UnloadAddIn leaves the add-in's startup setting alone.
+        int unloaded = await session.Run(app => app.UnloadAddIn(addIn));
+        log.Event("session.addInUnloaded", new { addIn, unloaded });
+    }
     var probe = new Probe(session, log, watch, folder, runFolder, cancelled.Token);
     foreach (string step in steps)
     {
         switch (step)
         {
             case "s0a": await Fixture26.Run(probe, holdMinutes, reuse); break;
+            case "s0a-simple": await Fixture26.AdviseSimple(probe); break;
+            case "s0a-advise": await Fixture26.Advise(probe, reuse ?? throw new ArgumentException("s0a-advise needs --reuse."), adviseOrder); break;
             case "s0b": await SaveVeto.Run(probe); break;
             case "s0c": await HiddenExport.Run(probe); break;
             case "s0d": await Lightweight.Run(probe); break;

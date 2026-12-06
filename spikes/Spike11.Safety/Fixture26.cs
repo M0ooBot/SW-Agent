@@ -26,6 +26,158 @@ public static class Fixture26
     private const int StepModule = 3;
     private const int ChainModule = 7;
 
+    /// <summary>
+    /// S0a isolation: in the opened fixture, subscribe the same document events ReadSessionNotices.Track subscribes
+    /// (14 on a part, 15 on an assembly; each += is its own connection-point Advise in the interop's event provider),
+    /// document by document in the given order (names, or *parts / *assemblies for every open one), with a log line
+    /// before and after each document, so a Windows crash record can be placed against one document. No bridge.
+    /// </summary>
+    public static async Task Advise(Probe p, string reuse, string[] order)
+    {
+        await Run(p, holdMinutes: 0, reuse);
+        var detach = new List<Action>();
+        var names = await p.Run("s0a.advise.order", app => order.SelectMany(token => token switch
+        {
+            "*parts" => Probe.Docs(app).Where(d => d.Type == (int)swDocumentTypes_e.swDocPART).Select(d => d.Title),
+            "*assemblies" => Probe.Docs(app).Where(d => d.Type == (int)swDocumentTypes_e.swDocASSEMBLY).Select(d => d.Title),
+            _ => [token],
+        }).ToList());
+        foreach (var name in names)
+        {
+            var result = await p.Run($"s0a.advise.{name}", app =>
+            {
+                var row = Probe.Docs(app).FirstOrDefault(d => d.Title == name);
+                var doc = row is null ? null : app.GetOpenDocumentByName(row.Path.Length > 0 ? row.Path : row.Title) as ModelDoc2;
+                if (doc is null) return "not open";
+                p.Log.Event("s0a.advise.begin", new { name });
+                var clock = Stopwatch.StartNew();
+                int count = Subscribe(doc, detach);
+                p.Log.Event("s0a.advise.end", new { name, count, ms = clock.Elapsed.TotalMilliseconds });
+                return $"{count} subscriptions";
+            }, minutes: 3);
+            p.Log.Event("s0a.advise.result", new { name, result });
+        }
+        await Task.Delay(5000, p.Cancel);
+        await p.Run("s0a.unadvise", app => { for (int i = detach.Count - 1; i >= 0; i--) detach[i](); });
+        p.Log.Event("s0a.advise.done", new { subscriptions = detach.Count });
+    }
+
+    /// <summary>S0a control: the same subscriptions on a fresh two-part assembly with no virtual components, no STEP
+    /// source and no chain, opened alone in a fresh session.</summary>
+    public static async Task AdviseSimple(Probe p)
+    {
+        string dir = Path.Combine(p.Folder, "s0a-simple");
+        string a = Path.Combine(dir, "simple-a.SLDPRT"), b = Path.Combine(dir, "simple-b.SLDPRT"), top = Path.Combine(dir, "simple.SLDASM");
+        await p.Run("s0a.simple.build", app =>
+        {
+            p.BoxPart(app, a, 30, 20, 10);
+            p.CylinderPart(app, b, 8, 40);
+            var t = p.NewAssembly(app);
+            Probe.Add((AssemblyDoc)t, a, 0, 0, 0);
+            Probe.Add((AssemblyDoc)t, b, 60, 0, 0);
+            t.EditRebuild3();
+            Probe.SaveAs(t, top);
+            Probe.CloseAllOwn(app, p.Log);
+            Probe.Open(app, top);
+        });
+        var detach = new List<Action>();
+        await p.Run("s0a.simple.advise", app =>
+        {
+            var doc = (ModelDoc2)app.GetOpenDocumentByName(top);
+            p.Log.Event("s0a.advise.begin", new { name = "simple.SLDASM" });
+            var clock = Stopwatch.StartNew();
+            int count = Subscribe(doc, detach);
+            p.Log.Event("s0a.advise.end", new { name = "simple.SLDASM", count, ms = clock.Elapsed.TotalMilliseconds });
+        });
+        await Task.Delay(5000, p.Cancel);
+        await p.Run("s0a.unadvise", app => { for (int i = detach.Count - 1; i >= 0; i--) detach[i](); });
+    }
+
+    /// <summary>When set, only these event names are subscribed (S0a bisection).</summary>
+    public static HashSet<string>? EventFilter { get; set; }
+
+    private static int Subscribe(ModelDoc2 doc, List<Action> detach)
+    {
+        int before = detach.Count;
+        void Add(Action attach, Action remove, [System.Runtime.CompilerServices.CallerArgumentExpression(nameof(attach))] string expression = "")
+        {
+            string name = expression.Split('.', '+')[1].Trim();
+            if (EventFilter is not null && !EventFilter.Contains(name)) return;
+            attach();
+            detach.Add(remove);
+        }
+        switch (doc)
+        {
+            case DPartDocEvents_Event e:
+            {
+                DPartDocEvents_ModifyNotifyEventHandler m = () => 0;
+                DPartDocEvents_DimensionChangeNotifyEventHandler d = _ => 0;
+                DPartDocEvents_ActiveConfigChangePostNotifyEventHandler c = () => 0;
+                DPartDocEvents_UndoPostNotifyEventHandler u = () => 0;
+                DPartDocEvents_RedoPostNotifyEventHandler r = () => 0;
+                DPartDocEvents_ChangeCustomPropertyNotifyEventHandler cp = (_, _, _, _, _) => 0;
+                DPartDocEvents_AddCustomPropertyNotifyEventHandler ap = (_, _, _, _) => 0;
+                DPartDocEvents_DeleteCustomPropertyNotifyEventHandler dp = (_, _, _, _) => 0;
+                DPartDocEvents_RenameItemNotifyEventHandler ri = (_, _, _) => 0;
+                DPartDocEvents_AddItemNotifyEventHandler ai = (_, _) => 0;
+                DPartDocEvents_DeleteItemNotifyEventHandler di = (_, _) => 0;
+                DPartDocEvents_FileSavePostNotifyEventHandler s = (_, _) => 0;
+                DPartDocEvents_NewSelectionNotifyEventHandler ns = () => 0;
+                DPartDocEvents_DestroyNotify2EventHandler de = _ => 0;
+                Add(() => e.ModifyNotify += m, () => e.ModifyNotify -= m);
+                Add(() => e.DimensionChangeNotify += d, () => e.DimensionChangeNotify -= d);
+                Add(() => e.ActiveConfigChangePostNotify += c, () => e.ActiveConfigChangePostNotify -= c);
+                Add(() => e.UndoPostNotify += u, () => e.UndoPostNotify -= u);
+                Add(() => e.RedoPostNotify += r, () => e.RedoPostNotify -= r);
+                Add(() => e.ChangeCustomPropertyNotify += cp, () => e.ChangeCustomPropertyNotify -= cp);
+                Add(() => e.AddCustomPropertyNotify += ap, () => e.AddCustomPropertyNotify -= ap);
+                Add(() => e.DeleteCustomPropertyNotify += dp, () => e.DeleteCustomPropertyNotify -= dp);
+                Add(() => e.RenameItemNotify += ri, () => e.RenameItemNotify -= ri);
+                Add(() => e.AddItemNotify += ai, () => e.AddItemNotify -= ai);
+                Add(() => e.DeleteItemNotify += di, () => e.DeleteItemNotify -= di);
+                Add(() => e.FileSavePostNotify += s, () => e.FileSavePostNotify -= s);
+                Add(() => e.NewSelectionNotify += ns, () => e.NewSelectionNotify -= ns);
+                Add(() => e.DestroyNotify2 += de, () => e.DestroyNotify2 -= de);
+                break;
+            }
+            case DAssemblyDocEvents_Event e:
+            {
+                DAssemblyDocEvents_ModifyNotifyEventHandler m = () => 0;
+                DAssemblyDocEvents_DimensionChangeNotifyEventHandler d = _ => 0;
+                DAssemblyDocEvents_ActiveConfigChangePostNotifyEventHandler c = () => 0;
+                DAssemblyDocEvents_UndoPostNotifyEventHandler u = () => 0;
+                DAssemblyDocEvents_RedoPostNotifyEventHandler r = () => 0;
+                DAssemblyDocEvents_ChangeCustomPropertyNotifyEventHandler cp = (_, _, _, _, _) => 0;
+                DAssemblyDocEvents_AddCustomPropertyNotifyEventHandler ap = (_, _, _, _) => 0;
+                DAssemblyDocEvents_DeleteCustomPropertyNotifyEventHandler dp = (_, _, _, _) => 0;
+                DAssemblyDocEvents_RenameItemNotifyEventHandler ri = (_, _, _) => 0;
+                DAssemblyDocEvents_AddItemNotifyEventHandler ai = (_, _) => 0;
+                DAssemblyDocEvents_DeleteItemNotifyEventHandler di = (_, _) => 0;
+                DAssemblyDocEvents_FileSavePostNotifyEventHandler s = (_, _) => 0;
+                DAssemblyDocEvents_NewSelectionNotifyEventHandler ns = () => 0;
+                DAssemblyDocEvents_DestroyNotify2EventHandler de = _ => 0;
+                DAssemblyDocEvents_ComponentConfigurationChangeNotifyEventHandler cc = (_, _, _) => 0;
+                Add(() => e.ModifyNotify += m, () => e.ModifyNotify -= m);
+                Add(() => e.DimensionChangeNotify += d, () => e.DimensionChangeNotify -= d);
+                Add(() => e.ActiveConfigChangePostNotify += c, () => e.ActiveConfigChangePostNotify -= c);
+                Add(() => e.UndoPostNotify += u, () => e.UndoPostNotify -= u);
+                Add(() => e.RedoPostNotify += r, () => e.RedoPostNotify -= r);
+                Add(() => e.ChangeCustomPropertyNotify += cp, () => e.ChangeCustomPropertyNotify -= cp);
+                Add(() => e.AddCustomPropertyNotify += ap, () => e.AddCustomPropertyNotify -= ap);
+                Add(() => e.DeleteCustomPropertyNotify += dp, () => e.DeleteCustomPropertyNotify -= dp);
+                Add(() => e.RenameItemNotify += ri, () => e.RenameItemNotify -= ri);
+                Add(() => e.AddItemNotify += ai, () => e.AddItemNotify -= ai);
+                Add(() => e.DeleteItemNotify += di, () => e.DeleteItemNotify -= di);
+                Add(() => e.FileSavePostNotify += s, () => e.FileSavePostNotify -= s);
+                Add(() => e.NewSelectionNotify += ns, () => e.NewSelectionNotify -= ns);
+                Add(() => e.DestroyNotify2 += de, () => e.DestroyNotify2 -= de);
+                Add(() => e.ComponentConfigurationChangeNotify += cc, () => e.ComponentConfigurationChangeNotify -= cc);
+                break;
+            }
+        }
+        return detach.Count - before;
+    }
+
     public static async Task Run(Probe p, int holdMinutes, string? reuse = null)
     {
         // --reuse <earlier run's s0a folder>: skip the 20-minute module build and open the fixture an earlier run made.
@@ -110,6 +262,7 @@ public static class Fixture26
             release,
         }, Probe.Indented));
         p.Log.Event("s0a.ready", new { ready, release, holdMinutes });
+        if (holdMinutes == 0) return;
 
         var deadline = DateTime.UtcNow.AddMinutes(holdMinutes);
         using var process = Process.GetProcessById(p.Session.Pid);
