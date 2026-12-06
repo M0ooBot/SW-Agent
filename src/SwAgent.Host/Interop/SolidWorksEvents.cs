@@ -73,8 +73,12 @@ internal static class SolidWorksEvents
         {
             if (!Connections.TryGetValue(key, out var connection))
             {
-                connection = Connection.Open(container, dispinterface);
-                Connections.Add(key, connection);
+                var opened = Connection.Open(container, dispinterface);
+                // Advise is a COM call: the STA may have dispatched a reentrant Subscribe for the same source meanwhile.
+                if (Connections.TryGetValue(key, out connection))
+                    opened.Close();
+                else
+                    Connections.Add(key, connection = opened);
             }
             connection.Sink.Add(bindings);
             return new Subscription(key, bindings);
@@ -382,7 +386,7 @@ public sealed class SolidWorksEventSink : IEventDispatch, ICustomQueryInterface
     {
         if (!_active || !Volatile.Read(ref _handlers).TryGetValue(dispId, out var bindings))
             return SOk; // an event no one subscribed to
-        var dispatch = Marshal.PtrToStructure<DISPPARAMS>(parameters);
+        var dispatch = parameters == 0 ? default : Marshal.PtrToStructure<DISPPARAMS>(parameters);
         // rgvarg holds named arguments first (positions in rgdispidNamedArgs), then the positional ones last to first.
         var arguments = new object?[dispatch.cArgs];
         var positional = dispatch.cArgs - dispatch.cNamedArgs;
