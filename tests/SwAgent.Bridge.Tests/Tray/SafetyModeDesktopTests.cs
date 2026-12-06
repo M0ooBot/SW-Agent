@@ -142,6 +142,7 @@ public sealed class SafetyModeDesktopTests
             try
             {
                 Show(OverrideReviewRenderTests.WriteReview(), "override-write", arming: true);
+                Show(OverrideReviewRenderTests.WriteReviewWithMany(), "override-batch", arming: true);
                 Show(OverrideReviewRenderTests.UnrestrictedReview(), "override-unrestricted", forSession: true);
                 Show(OverrideReviewRenderTests.ReadReview(), "override-observed-read");
 
@@ -163,12 +164,15 @@ public sealed class SafetyModeDesktopTests
                 window.Show();
                 var handle = new System.Windows.Interop.WindowInteropHelper(window).Handle;
                 Pump(TimeSpan.FromMilliseconds(400));
+                // As it opens: what is in view before any scrolling, the verb not yet armed.
                 if (arming)
                     desk.Capture(name + "-arming", () => handle, chrome: true);
                 Pump(WriteApprovalWindow.ArmDelay + TimeSpan.FromMilliseconds(300));
+                // Read to the end, the box ticked where asked, and armed.
+                window.ScrollToEnd();
                 if (forSession)
                     window.SetForSessionForTest(true);
-                Pump(TimeSpan.FromMilliseconds(200));
+                Pump(WriteApprovalWindow.ArmDelay + TimeSpan.FromMilliseconds(300));
                 desk.Capture(name, () => handle, chrome: true);
                 window.Close();
                 Pump(TimeSpan.FromMilliseconds(300));
@@ -300,13 +304,16 @@ public sealed class SafetyModeDesktopTests
                 Save(name, handle, Bounds(handle, chrome));
                 return true;
             }
+            // The pointer is parked in a corner, away from the window, so no hover highlight or cursor is in the frame.
+            var screen = Forms.Screen.PrimaryScreen!.Bounds;
+            SetCursorPos(screen.Left, screen.Bottom - 1);
             // A window is captured in front of everything else, and the capture proves it: every probe point of the frame
             // belongs to the window's own top-level window.
             Assert.True(SetWindowPos(handle, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0040));
             try
             {
                 Pump(TimeSpan.FromMilliseconds(500));
-                var bounds = Bounds(handle, chrome);
+                var bounds = OwnPixels(handle, Bounds(handle, chrome));
                 var covered = Probes(bounds).Where(point => GetAncestor(WindowFromPoint(point), 2) != handle).ToArray();
                 Assert.True(covered.Length == 0, $"{name}: another window covers the frame at {string.Join(", ", covered.Select(p => $"({p.X},{p.Y})"))}");
                 Save(name, handle, bounds);
@@ -358,6 +365,20 @@ public sealed class SafetyModeDesktopTests
             return true;
         }, 0);
         return found;
+    }
+
+    // The frame's own pixels: DWM's frame bounds can include a rounding pixel of whatever lies behind at a fractional scale, so each
+    // edge moves in (at most two pixels) until its middle belongs to the window.
+    private static Drawing.Rectangle OwnPixels(nint handle, Drawing.Rectangle bounds)
+    {
+        bool Own(int x, int y) => GetAncestor(WindowFromPoint(new NativePoint(x, y)), 2) == handle;
+        int left = bounds.Left, top = bounds.Top, right = bounds.Right - 1, bottom = bounds.Bottom - 1;
+        int midX = (left + right) / 2, midY = (top + bottom) / 2;
+        for (var i = 0; i < 2 && !Own(left, midY); i++) left++;
+        for (var i = 0; i < 2 && !Own(right, midY); i++) right--;
+        for (var i = 0; i < 2 && !Own(midX, top); i++) top++;
+        for (var i = 0; i < 2 && !Own(midX, bottom); i++) bottom--;
+        return Drawing.Rectangle.FromLTRB(left, top, right + 1, bottom + 1);
     }
 
     // The centre and a point inside each corner of a frame, in physical screen pixels.
@@ -434,6 +455,10 @@ public sealed class SafetyModeDesktopTests
 
     [DllImport("user32.dll")]
     private static extern nint WindowFromPoint(NativePoint point);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetCursorPos(int x, int y);
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]

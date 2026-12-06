@@ -44,6 +44,20 @@ public sealed class OverrideReviewRenderTests
         { LoadedParts = true },
         Hash);
 
+    internal static OverrideReview WriteReviewWithMany()
+    {
+        var parts = new[] { "block", "pin", "gear-a", "gear-b", "gear-c", "gear-d", "derived", "twin" };
+        var review = WriteReview();
+        string[] rules = [SafetyRules.ProofExportOwnership, SafetyRules.ProofLiveTargetReferenced, SafetyRules.ScopeExportBatch,
+            SafetyRules.ScopeLiveTargetHidden, SafetyRules.ScopeStepEquations, SafetyRules.ScopeStepExternalReferences];
+        return review with
+        {
+            Targets = [.. parts.SelectMany(part => new[] { $"Source · C:\\Work\\Gearbox\\{part}.SLDPRT", $"Write destination · C:\\Work\\Out\\{part}.step" })],
+            Waivers = [.. rules.Select(rule => OverrideWaiver.From(new SafetyWaiver(rule, ["C:\\Work\\Gearbox\\block.SLDPRT"],
+                string.Concat(Enumerable.Repeat("'C:\\Work\\Gearbox\\block.SLDPRT' is loaded hidden by the open assembly gearbox.SLDASM. ", 6)))))],
+        };
+    }
+
     internal static OverrideReview UnrestrictedReview() => new("c_01JD0000000000000000000001", OverrideReviewKind.Unrestricted,
         "Codex · session s-91b0c2d4e6f8", "Windows", "Add the missing sketch dimension to the bracket the open assembly loads hidden (issue #12).",
         ["Target · C:\\Work\\Frame\\frame.SLDASM", "Output folder · C:\\Work\\Out"],
@@ -98,6 +112,59 @@ public sealed class OverrideReviewRenderTests
     }
 
     [Theory]
+    [InlineData(640)] // 144 DPI on a 1920 x 1080 screen: 720 logical pixels, 92 percent of the work area
+    [InlineData(900)] // 96 DPI on the same screen
+    public void The_risk_targets_recovery_and_the_start_of_the_code_are_in_view_without_scrolling(int height)
+    {
+        RunSta(() =>
+        {
+            foreach (var review in new[] { WriteReview(), WriteReviewWithMany(), UnrestrictedReview(), ReadReview() })
+            {
+                var window = new OverrideReviewWindow(review);
+                try
+                {
+                    var content = Assert.IsAssignableFrom<FrameworkElement>(window.Content);
+                    content.Measure(new Size(880, height));
+                    content.Arrange(new Rect(0, 0, 880, height));
+                    content.UpdateLayout();
+                    var details = Assert.IsType<ScrollViewer>(window.FindName("Details"));
+                    var code = Assert.IsType<TextBox>(window.FindName("Code"));
+                    var codeTop = code.TranslatePoint(new Point(0, 0), details).Y;
+                    Assert.True(codeTop + 40 <= details.ViewportHeight,
+                        $"{review.Kind} at {height}: the code starts at {codeTop:0} of a {details.ViewportHeight:0} viewport");
+                    if (details.ScrollableHeight > 1)
+                    {
+                        // Something is below the fold: the verb waits until the review has been read to its end.
+                        window.BeginArming();
+                        Assert.Equal(Visibility.Visible, Assert.IsType<TextBlock>(window.FindName("ReadToEnd")).Visibility);
+                    }
+                }
+                finally { window.Close(); }
+            }
+        });
+    }
+
+    [Fact]
+    public void Ticking_the_session_box_for_unrestricted_snippets_arms_the_verb_again()
+    {
+        RunSta(() =>
+        {
+            var window = new OverrideReviewWindow(UnrestrictedReview());
+            try
+            {
+                var allow = Assert.IsType<Button>(window.FindName("AllowButton"));
+                Arm(window, allow);
+                window.SetForSessionForTest(true);
+                Assert.False(allow.IsEnabled);
+                Arm(window, allow);
+                Assert.True(window.TryAllow(true));
+                Assert.Equal(OverrideAnswer.AllowForSession, window.Answer);
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Theory]
     [InlineData(Key.Enter)]
     [InlineData(Key.Space)]
     public void Enter_and_Space_never_answer_it(Key key)
@@ -140,7 +207,15 @@ public sealed class OverrideReviewRenderTests
                 }
                 Assert.Contains(texts, text => text.Contains("carried with priorChangeId", StringComparison.Ordinal));
                 Assert.Equal(Visibility.Visible, Assert.IsType<StackPanel>(window.FindName("WritePanel")).Visibility);
-                Assert.Contains("Plan SHA-256 · " + Hash, Assert.IsType<TextBox>(window.FindName("WriteScope")).Text, StringComparison.Ordinal);
+                // The write review is plain lines (no inner scroll box), without repeating the targets listed above.
+                var details = Assert.IsType<TextBlock>(window.FindName("WriteDetails")).Text;
+                Assert.Contains("Plan SHA-256 · " + Hash, details, StringComparison.Ordinal);
+                Assert.DoesNotContain("Write destination ·", details, StringComparison.Ordinal);
+                Assert.Null(window.FindName("WriteScope"));
+                // The write's purpose, with its risk and recovery summary, comes first; the skipped checks are named near the top.
+                Assert.Equal(review.Write!.Purpose, Assert.IsType<TextBlock>(window.FindName("Purpose")).Text);
+                Assert.Equal("Skips these checks (details below): scope.step-equations, proof.live-target-referenced",
+                    Assert.IsType<TextBlock>(window.FindName("SkipsLine")).Text);
                 Assert.Contains("Recovery · New files only", Assert.IsType<TextBlock>(window.FindName("Recovery")).Text, StringComparison.Ordinal);
                 Assert.Equal(Visibility.Collapsed, Assert.IsType<Border>(window.FindName("UnrestrictedWarning")).Visibility);
                 Assert.Equal("Requested by Claude Code · session s-3f2a9c1b7e04 (WSL · Ubuntu) · Change c_01JD0000000000000000000000",
@@ -197,8 +272,7 @@ public sealed class OverrideReviewRenderTests
                 var window = new OverrideReviewWindow(review);
                 try
                 {
-                    var allow = Assert.IsType<Button>(window.FindName("AllowButton"));
-                    Arm(window, allow);
+                    // As the window opens: its top, before any scrolling.
                     // As the window sizes itself: its content's height at its width, up to its cap.
                     var content = Assert.IsAssignableFrom<FrameworkElement>(window.Content);
                     content.Measure(new Size(window.Width, double.PositiveInfinity));
@@ -214,6 +288,7 @@ public sealed class OverrideReviewRenderTests
     private static void Arm(OverrideReviewWindow window, Button allow)
     {
         var elapsed = Stopwatch.StartNew();
+        window.ScrollToEnd();
         window.BeginArming();
         var frame = new DispatcherFrame();
         var observer = new DispatcherTimer(DispatcherPriority.ApplicationIdle) { Interval = TimeSpan.FromMilliseconds(25) };
