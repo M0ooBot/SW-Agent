@@ -10,6 +10,7 @@ namespace SwAgent.Bridge.Tests.Watchdog;
 /// this test on a private desktop of its own (so nothing appears on the user's screen or takes the focus), read and pressed
 /// by another thread on that desktop, as the acknowledger's thread is.
 /// </summary>
+[Collection(nameof(RealDialogTests))]
 public sealed class Win32DialogInspectorTests : IDisposable
 {
     private const string Toolbar = KnownDialogs.ToolbarInconsistentText;
@@ -251,15 +252,15 @@ public sealed class Win32DialogInspectorTests : IDisposable
         }
     }
 
-    // A dialog lays out its buttons and text after it appears, later on a loaded machine: read it until the read is complete,
-    // for up to 5 s, as the acknowledger retries an incomplete read (DESIGN §7.3).
+    // A dialog lays out its text after it appears, later on a loaded machine: read it until the read is complete, for up
+    // to 10 s, as the acknowledger retries an incomplete read (DESIGN §7.3).
     private static DialogControls? ReadSettled(Win32DialogInspector inspector, nint hwnd)
     {
         var clock = System.Diagnostics.Stopwatch.StartNew();
         while (true)
         {
             var controls = inspector.Inspect(hwnd);
-            if (controls is { Complete: true } || clock.Elapsed > TimeSpan.FromSeconds(5))
+            if (controls is { Complete: true } || clock.Elapsed > TimeSpan.FromSeconds(10))
                 return controls;
             Thread.Sleep(100);
         }
@@ -270,7 +271,7 @@ public sealed class Win32DialogInspectorTests : IDisposable
     private async Task<int> PressOnce(TestDialog box, DialogControls controls)
     {
         var press = OnDesktop(inspector => inspector.Press(box.Hwnd, controls, "OK"));
-        Assert.True(press.Result == PressResult.Delivered, $"{press.Result}: {press.Detail}");
+        Assert.True(press.Result == PressResult.Delivered, $"{press.Result}: {press.Detail}; {box.State()}");
         return await box.Answer.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
     }
 
@@ -310,6 +311,13 @@ public sealed class Win32DialogInspectorTests : IDisposable
     }
 }
 
+/// <summary>
+/// The tests that show real dialogs and time how they are answered (a press has 1 s to be handled, a dialog 5 s to close):
+/// they run alone, after the parallel tests, so the rest of the suite's load does not stretch those times.
+/// </summary>
+[CollectionDefinition(nameof(RealDialogTests), DisableParallelization = true)]
+public sealed class RealDialogTests;
+
 /// <summary>A message box or task dialog a test thread shows on a private desktop, found by its unique caption.</summary>
 internal sealed partial class TestDialog : IAsyncDisposable
 {
@@ -342,8 +350,31 @@ internal sealed partial class TestDialog : IAsyncDisposable
             Thread.Sleep(50);
             Hwnd = desktop.Windows().FirstOrDefault(w => w.Pid == Environment.ProcessId && w.ClassName == "#32770" && WindowSnapshot.Caption(w.Hwnd) == Caption).Hwnd;
         }
-        // Until it shows its buttons and text (a task dialog lays them out after it appears).
-        Thread.Sleep(300);
+        // A dialog is created hidden and shown once it has made its controls; a task dialog makes its DirectUI buttons
+        // first, later on a loaded machine (seen in the full Bridge suite under load: shown 700 ms after it appeared, when
+        // these tests waited a fixed 300 ms and so read, pressed or handed the acknowledger a dialog not shown yet, with no
+        // button yet). Until it is shown with its buttons; reading its text is ReadSettled's part.
+        while (!(Native.IsWindowVisible(Hwnd) && HasButtons()))
+        {
+            if (_answer.Task.IsCompleted)
+                _answer.Task.GetAwaiter().GetResult();
+            Assert.True(clock.Elapsed < TimeSpan.FromSeconds(30), "the test dialog was not shown with its buttons within 30 s; " + State());
+            Thread.Sleep(20);
+        }
+    }
+
+    // A Win32 Button of the dialog: a child of a classic dialog, or in a CtrlNotifySink of a task dialog's DirectUIHWND.
+    private bool HasButtons()
+    {
+        if (Native.FindWindowExW(Hwnd, 0, "Button", null) != 0)
+            return true;
+        var host = Native.FindWindowExW(Hwnd, 0, "DirectUIHWND", null);
+        for (var sink = Native.FindWindowExW(host, 0, "CtrlNotifySink", null); sink != 0; sink = Native.FindWindowExW(host, sink, "CtrlNotifySink", null))
+        {
+            if (Native.FindWindowExW(sink, 0, "Button", null) != 0)
+                return true;
+        }
+        return false;
     }
 
     public string Caption { get; }
@@ -388,9 +419,33 @@ internal sealed partial class TestDialog : IAsyncDisposable
                     return child;
             }
         }
-        Assert.Fail("the task dialog has no button " + label);
+        Assert.Fail("the task dialog has no button " + label + "; " + State());
         return 0;
     }
+
+    /// <summary>The window's state and child windows, for a failure message.</summary>
+    public string State()
+    {
+        var tree = new System.Text.StringBuilder();
+        void Dump(nint parent, int depth)
+        {
+            for (var child = Native.FindWindowExW(parent, 0, null, null); child != 0 && depth < 4; child = Native.FindWindowExW(parent, child, null, null))
+            {
+                var name = new char[64];
+                var n = GetClassNameW(child, name, 64);
+                tree.Append(System.Globalization.CultureInfo.InvariantCulture, $" {new string('>', depth + 1)}{new string(name, 0, n)}'{WindowSnapshot.Caption(child)}'{(Native.IsWindowVisible(child) ? "" : "(hidden)")}");
+                Dump(child, depth + 1);
+            }
+        }
+        Dump(Hwnd, 0);
+        var answer = _answer.Task.IsCompletedSuccessfully ? _answer.Task.Result.ToString(System.Globalization.CultureInfo.InvariantCulture) : _answer.Task.IsFaulted ? _answer.Task.Exception!.InnerException!.Message : "none";
+        return $"window 0x{Hwnd:X} isWindow={Native.IsWindow(Hwnd)} visible={Native.IsWindowVisible(Hwnd)} answer={answer} age={_age.ElapsedMilliseconds} ms tree:{tree}";
+    }
+
+    private readonly System.Diagnostics.Stopwatch _age = System.Diagnostics.Stopwatch.StartNew();
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetClassNameW(nint hwnd, char[] name, int length);
 
     public async ValueTask DisposeAsync()
     {
