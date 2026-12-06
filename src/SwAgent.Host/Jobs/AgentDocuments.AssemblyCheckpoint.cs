@@ -2,6 +2,7 @@ using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Paths;
+using SwAgent.Core.Safety;
 using SwAgent.Host.Documents;
 using SwAgent.Internal;
 
@@ -25,7 +26,8 @@ internal static partial class AgentDocuments
             var references = CleanupStageBudget.ReadContent(timing, Guard, "readAssemblyReferences",
                 () => AgentAssemblyReferences.Read(assembly, identities: null, cancel));
             if (references.Any(item => item.Virtual || !AgentAssemblyReferences.IsSavedReference(item.Path)))
-                throw new IOException("The assembly has a component reference that cannot be captured without a native save prompt.");
+                throw SafetyRules.Attach(new IOException("The assembly has a component reference that cannot be captured without a native save prompt."),
+                    SafetyRules.BackupAssemblyCheckpoint);
             var savedFiles = references.Select(item => item.Path).Distinct(PathIdentity.Comparer)
                 .ToDictionary(path => path, LivePartWritePreflight.ReadFile, PathIdentity.Comparer);
             var initial = Inventory(app).ToHashSet();
