@@ -991,7 +991,21 @@ in uppercase. The corrected reader at
 archives and the same pinned manifest, and exited 0. Its result bound
 the native measurement job to the public restoring rebuild above.
 
+
+The same sealed build also passed both cases on SOLIDWORKS 2024 SP5
+(`32.5.0`). Native measurement `j_01M94ASV3A2MQYMF50WYYB6MZP` verified
+the +30°/−10° turn and exact content stability through restoration
+and full-depth rebuild. Public edit `c_01M94AZQX8KJQ2Q2N1E8H1JSSW`
+verified an unsuppressed, error-free 60:20 mate and separate restoring
+rebuild `c_01M94B2484GFHMFXTAS4FC6E1W`. The before and after
+protected child content and disk evidence matched. Both launchers
+exited 0 with clean retirement. The corrected offline comparator
+exited 0 against the same pinned build and bound the SP5
+measurement and public rebuild. Both revision gates are verified.
+
 | SOLIDWORKS | Cohort | `assembly-proofs.json` SHA-256 | `isolation.json` SHA-256 |
 | --- | --- | --- | --- |
 | 2026 SP0 measurement | `e3saveset82d30f4432354e` | `c33862cd2d00f410298d476d94230442b31a7f6ba70b081ebf1a29a9521b5bec` | `c6acdbc83af28bb130972feca4c35c87eded7ced58396265288c54f8f31112bc` |
 | 2026 SP0 public edit | `e3savesetb61039b3342145` | `816cd00feed2ecc7a7e641228abb93437a1315d88c9e02de9fe4d7bd9576afb3` | `82d019b1a4c5be77c9a005f1d51bbdda2217d3309e9276611bf54f1e6af37902` |
+| 2024 SP5 measurement | `e3saveset46eb2141889144` | `2bcc192908a6eabd83b972b1bce29e825ed6a4e52625ecb0339a736a692ad661` | `920f6b70163413a4b05e704a93dd6db2661b18d0dadd7908bc39c171c3aa9a71` |
+| 2024 SP5 public edit | `e3saveset8a105d47e7f347` | `d21e9c7c49d5cecd69b81b4e3932432c63db583dfb49c7d66e4a22f8e32f7956` | `28b8d074558c93f92a6bb6531dbaf5ad92d81850111aafbd9674188cfa79b390` |
