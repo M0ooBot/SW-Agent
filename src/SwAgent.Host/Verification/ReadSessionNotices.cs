@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SwAgent.Host.Documents;
+using SwAgent.Host.Interop;
 
 namespace SwAgent.Host.Verification;
 
@@ -22,6 +23,7 @@ internal sealed class ReadSessionNotices : IDisposable
     private const int NoticeLimit = 512;
     private long _epoch;
     private bool _overflowed;
+    private string? _lost;
 
     internal ReadSessionNotices(ISldWorks app, bool trackSession = true)
     {
@@ -29,14 +31,9 @@ internal sealed class ReadSessionNotices : IDisposable
         if (!trackSession)
             return;
         _notices = [];
-        var events = (DSldWorksEvents_Event)app;
-        Add(() => events.ActiveDocChangeNotify += Changed, () => events.ActiveDocChangeNotify -= Changed);
-        try { Add(() => events.FileOpenPostNotify += Opened, () => events.FileOpenPostNotify -= Opened); }
-        catch
-        {
-            Dispose();
-            throw;
-        }
+        _detach.Add(SolidWorksEvents.Subscribe(app, typeof(DSldWorksEvents),
+            [("ActiveDocChangeNotify", (Func<int>)Changed), ("FileOpenPostNotify", (Func<string, int>)Opened)],
+            error => Lost(null, error)).Dispose);
     }
 
     internal long Epoch { get { lock (_gate) return _epoch; } }
@@ -45,9 +42,13 @@ internal sealed class ReadSessionNotices : IDisposable
     /// <summary>The first notice attributed to a tracked model, kept even when session history is not.</summary>
     internal ReadNotice? FirstModelNotice(Guid identity) { lock (_gate) return _firstModelNotices.GetValueOrDefault(identity); }
 
-    internal Checkpoint Observation { get { lock (_gate) return new(_epoch, _overflowed); } }
+    internal Checkpoint Observation { get { lock (_gate) return new(_epoch, _overflowed, _lost); } }
 
-    internal readonly record struct Checkpoint(long Epoch, bool Overflowed)
+    /// <param name="Epoch">The session's notice count when sampled.</param>
+    /// <param name="Overflowed">Whether retained notices exceeded their limit.</param>
+    /// <param name="Lost">Why event delivery failed (a handler threw, or SolidWorks' arguments could not be decoded),
+    /// once it has: notices may be missing from then on.</param>
+    internal readonly record struct Checkpoint(long Epoch, bool Overflowed, string? Lost = null)
     {
         private const string RetentionExceeded = "SolidWorks event observation exceeded its retention limit.";
 
@@ -55,6 +56,8 @@ internal sealed class ReadSessionNotices : IDisposable
         {
             if (Overflowed)
                 throw new InvalidOperationException(RetentionExceeded);
+            if (Lost is not null)
+                throw new InvalidOperationException(Lost);
             if (Epoch != baselineEpoch)
                 throw new InvalidOperationException(changeMessage);
         }
@@ -63,6 +66,8 @@ internal sealed class ReadSessionNotices : IDisposable
         {
             if (Overflowed)
                 report(new("noticeCoverageLost", "(session)", RetentionExceeded));
+            if (Lost is not null)
+                report(new("noticeCoverageLost", "(session)", Lost));
         }
     }
     internal ReadNotice[] Notices { get { lock (_gate) return _notices is null ? [] : [.. _notices]; } }
@@ -78,60 +83,31 @@ internal sealed class ReadSessionNotices : IDisposable
         Func<string, string, bool>? preparedNativeProperty = null)
     {
         var key = string.IsNullOrEmpty(identity.Path) ? "doc:" + identity.Title : identity.Path;
-        switch (model)
-        {
-            case DPartDocEvents_Event events:
-                Add(() => events.ModifyNotify += Modified, () => events.ModifyNotify -= Modified);
-                Add(() => events.DimensionChangeNotify += DimensionChanged, () => events.DimensionChangeNotify -= DimensionChanged);
-                Add(() => events.ActiveConfigChangePostNotify += ConfigurationChanged, () => events.ActiveConfigChangePostNotify -= ConfigurationChanged);
-                Add(() => events.UndoPostNotify += ContentChanged, () => events.UndoPostNotify -= ContentChanged);
-                Add(() => events.RedoPostNotify += ContentChanged, () => events.RedoPostNotify -= ContentChanged);
-                Add(() => events.ChangeCustomPropertyNotify += PropertyChanged, () => events.ChangeCustomPropertyNotify -= PropertyChanged);
-                Add(() => events.AddCustomPropertyNotify += PropertyAddedOrDeleted, () => events.AddCustomPropertyNotify -= PropertyAddedOrDeleted);
-                Add(() => events.DeleteCustomPropertyNotify += PropertyAddedOrDeleted, () => events.DeleteCustomPropertyNotify -= PropertyAddedOrDeleted);
-                Add(() => events.RenameItemNotify += ItemRenamed, () => events.RenameItemNotify -= ItemRenamed);
-                Add(() => events.AddItemNotify += ItemAddedOrDeleted, () => events.AddItemNotify -= ItemAddedOrDeleted);
-                Add(() => events.DeleteItemNotify += ItemAddedOrDeleted, () => events.DeleteItemNotify -= ItemAddedOrDeleted);
-                Add(() => events.FileSavePostNotify += Saved, () => events.FileSavePostNotify -= Saved);
-                Add(() => events.NewSelectionNotify += Changed, () => events.NewSelectionNotify -= Changed);
-                Add(() => events.DestroyNotify2 += Destroyed, () => events.DestroyNotify2 -= Destroyed);
-                break;
-            case DAssemblyDocEvents_Event events:
-                Add(() => events.ModifyNotify += Modified, () => events.ModifyNotify -= Modified);
-                Add(() => events.DimensionChangeNotify += DimensionChanged, () => events.DimensionChangeNotify -= DimensionChanged);
-                Add(() => events.ActiveConfigChangePostNotify += ConfigurationChanged, () => events.ActiveConfigChangePostNotify -= ConfigurationChanged);
-                Add(() => events.UndoPostNotify += ContentChanged, () => events.UndoPostNotify -= ContentChanged);
-                Add(() => events.RedoPostNotify += ContentChanged, () => events.RedoPostNotify -= ContentChanged);
-                Add(() => events.ChangeCustomPropertyNotify += PropertyChanged, () => events.ChangeCustomPropertyNotify -= PropertyChanged);
-                Add(() => events.AddCustomPropertyNotify += PropertyAddedOrDeleted, () => events.AddCustomPropertyNotify -= PropertyAddedOrDeleted);
-                Add(() => events.DeleteCustomPropertyNotify += PropertyAddedOrDeleted, () => events.DeleteCustomPropertyNotify -= PropertyAddedOrDeleted);
-                Add(() => events.RenameItemNotify += ItemRenamed, () => events.RenameItemNotify -= ItemRenamed);
-                Add(() => events.AddItemNotify += ItemAddedOrDeleted, () => events.AddItemNotify -= ItemAddedOrDeleted);
-                Add(() => events.DeleteItemNotify += ItemAddedOrDeleted, () => events.DeleteItemNotify -= ItemAddedOrDeleted);
-                Add(() => events.FileSavePostNotify += Saved, () => events.FileSavePostNotify -= Saved);
-                Add(() => events.NewSelectionNotify += Changed, () => events.NewSelectionNotify -= Changed);
-                Add(() => events.DestroyNotify2 += Destroyed, () => events.DestroyNotify2 -= Destroyed);
-                Add(() => events.ComponentConfigurationChangeNotify += ComponentConfigurationChanged, () => events.ComponentConfigurationChangeNotify -= ComponentConfigurationChanged);
-                break;
-            case DDrawingDocEvents_Event events:
-                Add(() => events.ModifyNotify += Modified, () => events.ModifyNotify -= Modified);
-                Add(() => events.DimensionChangeNotify += DimensionChanged, () => events.DimensionChangeNotify -= DimensionChanged);
-                Add(() => events.ActiveConfigChangePostNotify += ConfigurationChanged, () => events.ActiveConfigChangePostNotify -= ConfigurationChanged);
-                Add(() => events.UndoPostNotify += ContentChanged, () => events.UndoPostNotify -= ContentChanged);
-                Add(() => events.RedoPostNotify += ContentChanged, () => events.RedoPostNotify -= ContentChanged);
-                Add(() => events.ChangeCustomPropertyNotify += DrawingPropertyChanged, () => events.ChangeCustomPropertyNotify -= DrawingPropertyChanged);
-                Add(() => events.AddCustomPropertyNotify += PropertyAddedOrDeleted, () => events.AddCustomPropertyNotify -= PropertyAddedOrDeleted);
-                Add(() => events.DeleteCustomPropertyNotify += PropertyAddedOrDeleted, () => events.DeleteCustomPropertyNotify -= PropertyAddedOrDeleted);
-                Add(() => events.RenameItemNotify += ItemRenamed, () => events.RenameItemNotify -= ItemRenamed);
-                Add(() => events.AddItemNotify += ItemAddedOrDeleted, () => events.AddItemNotify -= ItemAddedOrDeleted);
-                Add(() => events.DeleteItemNotify += ItemAddedOrDeleted, () => events.DeleteItemNotify -= ItemAddedOrDeleted);
-                Add(() => events.FileSavePostNotify += Saved, () => events.FileSavePostNotify -= Saved);
-                Add(() => events.NewSelectionNotify += Changed, () => events.NewSelectionNotify -= Changed);
-                Add(() => events.DestroyNotify2 += Destroyed, () => events.DestroyNotify2 -= Destroyed);
-                break;
-            default:
-                throw new InvalidOperationException($"Event observation is unavailable for '{identity.Title}'.");
-        }
+        var events = SolidWorksEvents.DocumentInterface(model)
+            ?? throw new InvalidOperationException($"Event observation is unavailable for '{identity.Title}'.");
+        // One sink per document (#51): never one += per event on an assembly.
+        List<(string, Delegate)> handlers =
+        [
+            ("ModifyNotify", (Func<int>)Modified),
+            ("DimensionChangeNotify", (Func<object, int>)DimensionChanged),
+            ("ActiveConfigChangePostNotify", (Func<int>)ConfigurationChanged),
+            ("UndoPostNotify", (Func<int>)ContentChanged),
+            ("RedoPostNotify", (Func<int>)ContentChanged),
+            ("ChangeCustomPropertyNotify", events == typeof(DDrawingDocEvents)
+                ? (Func<string, string, string, string, int, int>)DrawingPropertyChanged
+                : (Func<string, string, string, string, int, int>)PropertyChanged),
+            ("AddCustomPropertyNotify", (Func<string, string, string, int, int>)PropertyAddedOrDeleted),
+            ("DeleteCustomPropertyNotify", (Func<string, string, string, int, int>)PropertyAddedOrDeleted),
+            ("RenameItemNotify", (Func<int, string, string, int>)ItemRenamed),
+            ("AddItemNotify", (Func<int, string, int>)ItemAddedOrDeleted),
+            ("DeleteItemNotify", (Func<int, string, int>)ItemAddedOrDeleted),
+            ("FileSavePostNotify", (Func<int, string, int>)Saved),
+            ("NewSelectionNotify", (Func<int>)Changed),
+            ("DestroyNotify2", (Func<int, int>)Destroyed),
+        ];
+        if (events == typeof(DAssemblyDocEvents))
+            handlers.Add(("ComponentConfigurationChangeNotify", (Func<string, string, string, int>)ComponentConfigurationChanged));
+        _detach.Add(SolidWorksEvents.Subscribe(model, events, handlers, error => Lost(identity.Identity, error)).Dispose);
 
         if (trackPartUi && model is PartDoc part)
         {
@@ -176,12 +152,6 @@ internal sealed class ReadSessionNotices : IDisposable
             Record(new(identity.Identity, string.IsNullOrEmpty(fileName) ? key : fileName, ReadNoticeKind.Save, kind));
     }
 
-    private void Add(Action attach, Action detach)
-    {
-        attach();
-        _detach.Add(detach);
-    }
-
     private int Opened(string path) => Record(new(null, path, ReadNoticeKind.Opened));
 
     private int Record(ReadNotice notice)
@@ -203,6 +173,19 @@ internal sealed class ReadSessionNotices : IDisposable
             }
         }
         return 0;
+    }
+
+    /// <summary>Event delivery failed: notices may be missing, so coverage is lost for the session and the model's epoch
+    /// moves, which invalidates every comparison in flight.</summary>
+    private void Lost(Guid? model, Exception error)
+    {
+        lock (_gate)
+        {
+            _lost ??= $"SolidWorks event delivery failed ({error.GetType().Name}: {error.Message}), so notices may be missing.";
+            _epoch++;
+            if (model is { } identity)
+                _modelEpochs[identity] = _epoch;
+        }
     }
 
     private int Changed()

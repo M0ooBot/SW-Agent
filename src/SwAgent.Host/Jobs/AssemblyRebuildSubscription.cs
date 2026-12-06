@@ -7,6 +7,8 @@ namespace SwAgent.Host.Jobs;
 
 // The default interop event helper uses the CLR's free-threaded COM marshaler. A SolidWorks
 // callback can then arrive on an RPC thread where it cannot read the worker's STA-owned RCWs.
+// So this sink stays outside SolidWorksEvents (whose shared sink is agile): a second Advise on the
+// assembly, which is safe (docs/spikes/51-assembly-event-crash.md).
 internal sealed class AssemblyRebuildSubscription : IDisposable
 {
     private IConnectionPoint? _connection;

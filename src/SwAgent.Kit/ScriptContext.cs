@@ -8,7 +8,11 @@ namespace SwAgent;
 /// connection, its parameters, dry-run and cancellation, and the calls that report progress and
 /// per-file results. Use <see cref="Sw"/> for the attached instance and <see cref="Document"/>
 /// for a document supplied by the write route. <see cref="SetResult"/> returns plain data
-/// to the caller after verification.
+/// to the caller after verification. Classify documents with <c>IPartDoc</c>, <c>IAssemblyDoc</c> or
+/// <c>IDrawingDoc</c>: a script that tests or casts against a COM event interface
+/// (<c>DPartDocEvents_Event</c> and the other <c>*Events_Event</c>), or names one in <c>typeof</c>, is refused at
+/// compile, because .NET answers that cast with <c>FindConnectionPoint</c>, which crashes SolidWorks when the
+/// document does not raise those events (#51). Subscribe through the document's own type (<c>PartDoc</c>, ...).
 /// </summary>
 public sealed class ScriptContext
 {

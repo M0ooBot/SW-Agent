@@ -9,7 +9,7 @@ namespace SwAgent.Host.Tests.Verification;
 public sealed class ReadSessionNoticeTests
 {
     // A part as SolidWorks raises its events: a model that is also its event source.
-    public interface IPartEvents : ModelDoc2, DPartDocEvents_Event;
+    public interface IPartEvents : ModelDoc2, PartDoc, DPartDocEvents_Event;
 
     [Fact]
     public void The_first_notice_of_a_tracked_model_is_kept_while_later_ones_only_advance_its_epoch()
