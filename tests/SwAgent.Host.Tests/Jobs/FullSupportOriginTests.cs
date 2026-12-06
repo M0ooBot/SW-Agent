@@ -1,14 +1,13 @@
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
+using SwAgent.Core.Ipc;
 using SwAgent.Host.Jobs;
 using SwAgent.Host.Tests.Support;
 using Xunit;
 
 namespace SwAgent.Host.Tests.Jobs;
 
-/// <summary>The owned checkpoint copy's exact identity: only a reopened copy's zero-origin reading of an unchanged
-/// curve's full clamped knot support is rebased, and the copy must then equal the live part exactly, native length and
-/// sampled points included.</summary>
+/// <summary>Canonical full-support ranges and the reopened copy's additional native length and sample proof.</summary>
 public sealed class FullSupportOriginTests
 {
     private const string Sketch = "Tooth Space Sketch";
@@ -72,8 +71,9 @@ public sealed class FullSupportOriginTests
         double[]? knots = null, IReadOnlyList<double[]?>? ends = null, double[]? atStart = null, double[]? atEnd = null)
     {
         controls ??= HelicalControls;
-        return LivePartStructure.FullSupportOrigin(shape, controls, knots ?? HelicalKnots, ends ?? HelicalEnds,
+        var support = LivePartStructure.FullSupportOrigin(shape, controls, knots ?? HelicalKnots, ends ?? HelicalEnds,
             atStart ?? Head(controls), atEnd ?? Tail(controls));
+        return support is { } range ? (range.First, range.Last) : null;
     }
 
     // ---- The measured reading --------------------------------------------------------------------------------------
@@ -101,8 +101,7 @@ public sealed class FullSupportOriginTests
             Assert.NotEqual(live, LivePartStructure.BSpline(CopyShape, controls, HelicalKnots, Sketch));
             Assert.Equal(live, LivePartStructure.BSpline(CopyShape with { Start = range!.Value.First, End = range.Value.Last },
                 controls, HelicalKnots, Sketch));
-            // The live reading is already the absolute support and is never rewritten.
-            Assert.Null(Recognize(LiveShape, controls, ends: ends));
+            Assert.Equal((First, Last), Recognize(LiveShape, controls, ends: ends));
         }
     }
 
@@ -310,14 +309,14 @@ public sealed class FullSupportOriginTests
     [Fact]
     public void A_whole_copy_read_with_evidence_matches_the_live_part_exactly_with_equal_traces()
     {
-        Assert.False(Read(LiveCurve()).SameAs(Read(CopyCurve())));
+        Assert.True(Read(LiveCurve()).SameAs(Read(CopyCurve())));
 
         var live = new LivePartStructure.NativeCurveEvidence(copy: false);
         var copy = new LivePartStructure.NativeCurveEvidence(copy: true);
         var liveRead = Read(LiveCurve(), live);
         Assert.True(liveRead.SameAs(Read(LiveCurve())));
         Assert.True(liveRead.SameAs(Read(CopyCurve(), copy)));
-        Assert.True(Read(CopyCurve()).SameAs(copy.RawStructure!));
+        Assert.False(liveRead.SameAs(copy.RawStructure!));
         Assert.Equal(0, live.Rebased);
         // The spline row and the relation that embeds it read the same curve: one rebased curve.
         Assert.Equal(1, copy.Rebased);
@@ -325,12 +324,30 @@ public sealed class FullSupportOriginTests
     }
 
     [Fact]
-    public void The_live_reading_is_never_rebased_even_from_a_zero_origin()
+    public void A_copy_first_read_captures_raw_rows_and_counts_rebasing_without_collecting_the_trace()
+    {
+        var copy = new LivePartStructure.NativeCurveEvidence(copy: true, collectTrace: false);
+        var evaluations = new List<double>();
+        var observed = Read(CopyCurve(evaluate: parameter =>
+        {
+            evaluations.Add(parameter);
+            return Evaluate(HelicalKnots, HelicalControls, 5, parameter + First);
+        }, length: 0), copy);
+
+        // The segment and its relation each evaluate the two reported endpoints.
+        Assert.Equal([0, CopyEnd, 0, CopyEnd], evaluations);
+        Assert.True(observed.SameAs(Read(LiveCurve())));
+        Assert.False(observed.SameAs(copy.RawStructure!));
+        Assert.Equal(1, copy.Rebased);
+    }
+
+    [Fact]
+    public void The_live_zero_origin_reading_is_canonical_but_only_the_copy_can_count_rebasing()
     {
         var live = new LivePartStructure.NativeCurveEvidence(copy: false);
         var structure = Read(CopyCurve(), live);
         Assert.Equal(0, live.Rebased);
-        Assert.False(structure.SameAs(Read(LiveCurve())));
+        Assert.True(structure.SameAs(Read(LiveCurve())));
     }
 
     [Fact]
@@ -416,42 +433,163 @@ public sealed class FullSupportOriginTests
         Assert.Contains("could not be evaluated", error.Message, StringComparison.Ordinal);
         Assert.Contains("native length", Assert.Throws<IOException>(() =>
             Read(CopyCurve(length: 0), new(copy: true))).Message, StringComparison.Ordinal);
-        // Without evidence, the trace is never read: the stand-in's evaluator would refuse.
-        Assert.NotNull(Read(CopyCurve(evaluate: _ => [double.NaN, 0, 0])));
+        // Exact reads still evaluate the ends when no full trace was requested.
+        Assert.Contains("could not be evaluated", Assert.Throws<IOException>(() =>
+            Read(CopyCurve(evaluate: _ => [double.NaN, 0, 0]))).Message, StringComparison.Ordinal);
     }
 
     // ---- The comparison verdict ------------------------------------------------------------------------------------
 
-    private static (string Live, LivePartStructure.NativeCurveEvidence LiveEvidence, string Copy,
-        LivePartStructure.NativeCurveEvidence CopyEvidence, string RawCopy) Contents(Curve copyCurve, Curve? liveCurve = null)
+    private sealed record ObservedContent(string Canonical, string Raw, LivePartStructure.NativeCurveEvidence Evidence);
+
+    private static ObservedContent Observe(Curve curve, bool copy)
     {
-        var live = new LivePartStructure.NativeCurveEvidence(copy: false);
-        var copy = new LivePartStructure.NativeCurveEvidence(copy: true);
-        var liveContent = Content(Read(liveCurve ?? LiveCurve(), live));
-        var copyContent = Content(Read(copyCurve, copy));
-        return (liveContent, live, copyContent, copy, Content(copy.RawStructure!));
+        var evidence = new LivePartStructure.NativeCurveEvidence(copy);
+        var canonical = Content(Read(curve, evidence));
+        return new(canonical, Content(evidence.RawStructure!), evidence);
     }
 
     private static string Content(LivePartStructure structure) =>
         System.Text.Json.JsonSerializer.Serialize(new { Features = Array.Empty<string>(), Structure = structure });
 
-    [Fact]
-    public void The_verdict_accepts_only_a_rebased_exact_copy_with_equal_traces()
+    private static (string? Mismatch, int Rebased) Verdict(ObservedContent live, ObservedContent copy,
+        string? baseline = null, string? firstRawLive = null, string? firstRawCopy = null) =>
+        AgentDocuments.FullSupportVerdict(baseline ?? live.Canonical, live.Canonical, live.Evidence,
+            firstRawLive ?? live.Raw, live.Raw, firstRawCopy ?? copy.Raw, copy.Raw, copy.Canonical, copy.Evidence);
+
+    [Theory]
+    [InlineData(true, 1)]
+    [InlineData(false, 0)]
+    public void Opposite_raw_range_origins_require_matching_traces_and_count_only_a_rebased_copy(bool zeroOriginCopy,
+        int rebased)
     {
-        var baseline = Content(Read(LiveCurve()));
-        var (live, liveEvidence, copy, copyEvidence, rawCopy) = Contents(CopyCurve());
-        Assert.Equal((null, 1), AgentDocuments.FullSupportVerdict(baseline, live, liveEvidence, rawCopy, rawCopy, copy, copyEvidence));
+        var live = zeroOriginCopy ? LiveCurve() : CopyCurve();
+        Curve MakeCopy(double length) => zeroOriginCopy ? CopyCurve(length: length) :
+            NativeCurve(HelicalControls, LiveShape, parameter => Evaluate(HelicalKnots, HelicalControls, 5, parameter), length);
+
+        var model = PartWithSketch(EquationCurve(live, HelicalEnds));
+        var expected = new AgentDocumentState("owned", "", "Gear.sldprt", "Default", true, 1,
+            (int)swDocumentTypes_e.swDocPART, true);
+        var baseline = AgentDocuments.ReadCheckpointContent(model, "Default", CancellationToken.None, ownedArtifact: true);
+
+        AgentDocuments.CopyComparison Compare(Curve curve) => AgentDocuments.CompareCheckpointCopy(model,
+            PartWithSketch(EquationCurve(curve, HelicalEnds)), expected, 0, null, baseline, ownedArtifact: true,
+            CancellationToken.None);
+
+        var equal = Compare(MakeCopy(MeasuredLength));
+        Assert.Empty(equal.Mismatches);
+        Assert.Equal(rebased, equal.Rebased);
+
+        var longer = Compare(MakeCopy(MeasuredLength + 1e-9));
+        Assert.Equal(0, longer.Rebased);
+        Assert.Contains("native curve trace: native length differs by 1E-09", Assert.Single(longer.Mismatches),
+            StringComparison.Ordinal);
     }
 
     [Fact]
-    public void The_verdict_refuses_a_copy_that_changed_between_raw_and_trace_captures()
+    public void A_tilted_sketch_preserves_raw_live_ranges_and_the_old_checked_copy_rule()
     {
-        var baseline = Content(Read(LiveCurve()));
-        var (live, liveEvidence, copy, copyEvidence, rawCopy) = Contents(CopyCurve());
-        var firstCopy = Content(Read(CopyCurve(shape: CopyShape with { End = CopyEnd / 2 })));
-        Assert.NotEqual(firstCopy, rawCopy);
+        var controls = HelicalControls.ToArray();
+        controls[1] = 0;
+        controls[^2] = 0;
+        // Both endpoints lie on the rotation axis. Their coordinates agree across the two frames even for a tilted plane.
+        double[][] ends = [Head(controls), Tail(controls)];
+        var absolute = NativeCurve(controls, LiveShape, parameter => Evaluate(HelicalKnots, controls, 5, parameter));
+        var zeroOrigin = CopyCurve(controls);
+        var live = PartWithSketch(EquationCurve(absolute, ends), tilted: true);
+        var copy = PartWithSketch(EquationCurve(zeroOrigin, ends), tilted: true);
+        var expected = new AgentDocumentState("owned", "", "Gear.sldprt", "Default", true, 1,
+            (int)swDocumentTypes_e.swDocPART, true);
+
+        string ContentOf(ModelDoc2 model) =>
+            AgentDocuments.ReadCheckpointContent(model, "Default", CancellationToken.None, ownedArtifact: true);
+
+        Assert.NotEqual(ContentOf(live), ContentOf(copy));
+        Assert.Equal(ContentOf(PartWithSketch(EquationCurve(absolute, ends))),
+            ContentOf(PartWithSketch(EquationCurve(zeroOrigin, ends))));
+
+        var rebased = AgentDocuments.CompareCheckpointCopy(live, copy, expected, 0, null, ContentOf(live),
+            ownedArtifact: true, CancellationToken.None);
+        Assert.Empty(rebased.Mismatches);
+        Assert.Equal(1, rebased.Rebased);
+
+        var longer = PartWithSketch(EquationCurve(CopyCurve(controls, length: MeasuredLength + 1e-9), ends), tilted: true);
+        var refused = AgentDocuments.CompareCheckpointCopy(live, longer, expected, 0, null, ContentOf(live),
+            ownedArtifact: true, CancellationToken.None);
+        Assert.Contains("native length differs", Assert.Single(refused.Mismatches), StringComparison.Ordinal);
+        Assert.Equal(0, refused.Rebased);
+
+        // Matching raw reads still match without applying the tilted-copy candidate or reading the full trace.
+        var sameRaw = PartWithSketch(EquationCurve(CopyCurve(controls, length: 0), ends), tilted: true);
+        var exact = AgentDocuments.CompareCheckpointCopy(copy, sameRaw, expected, 0, null, ContentOf(copy),
+            ownedArtifact: true, CancellationToken.None);
+        Assert.Empty(exact.Mismatches);
+        Assert.Equal(0, exact.Rebased);
+    }
+
+    [Theory]
+    [InlineData("readLiveCopyBaselineContent")]
+    [InlineData("fullSupportIdentity.readLiveContent")]
+    public void A_live_reread_mismatch_identifies_the_live_part(string changeAt)
+    {
+        var liveSketch = Sketch;
+        var live = PartWithSketch(EquationCurve(LiveCurve(), HelicalEnds), sketchName: () => liveSketch);
+        var copy = PartWithSketch(EquationCurve(CopyCurve(), HelicalEnds));
+        var expected = new AgentDocumentState("owned", "", "Gear.sldprt", "Default", true, 1,
+            (int)swDocumentTypes_e.swDocPART, true);
+        var baseline = AgentDocuments.ReadCheckpointContent(live, "Default", CancellationToken.None, ownedArtifact: true);
+        var timing = new StageTiming(started: (_, stage) =>
+        {
+            if (stage == changeAt)
+                liveSketch = "Changed live sketch";
+        });
+
+        var error = Assert.Throws<AgentDocuments.CheckpointLiveMismatch>(() => AgentDocuments.CompareCheckpointCopy(live, copy, expected, 0,
+            null, baseline, ownedArtifact: true, CancellationToken.None, timing));
+
+        Assert.StartsWith("The live document 'Gear.sldprt'", error.Message, StringComparison.Ordinal);
+        Assert.Contains("sketch", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("reopened", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_checkpoint_copy_must_match_on_its_first_canonical_read()
+    {
+        var evaluations = 0;
+        var traceRead = false;
+        var copyCurve = NativeCurve(HelicalControls, CopyShape, parameter =>
+        {
+            // The segment classifies immediately, but the first relation read sees the wrong endpoint.
+            return ++evaluations == 3 ? [0, 0, 0] : Evaluate(HelicalKnots, HelicalControls, 5, parameter + First);
+        }, lengthOf: () =>
+        {
+            traceRead = true;
+            return MeasuredLength;
+        });
+        var live = PartWithSketch(EquationCurve(LiveCurve(), HelicalEnds));
+        var copy = PartWithSketch(EquationCurve(copyCurve, HelicalEnds));
+        var expected = new AgentDocumentState("owned", "", "Gear.sldprt", "Default", true, 1,
+            (int)swDocumentTypes_e.swDocPART, true);
+        var baseline = AgentDocuments.ReadCheckpointContent(live, "Default", CancellationToken.None, ownedArtifact: true);
+
+        var verdict = AgentDocuments.CompareCheckpointCopy(live, copy, expected, 0, null, baseline, ownedArtifact: true,
+            CancellationToken.None);
+
+        Assert.Equal(0, verdict.Rebased);
+        Assert.StartsWith("content mismatch:", Assert.Single(verdict.Mismatches), StringComparison.Ordinal);
+        Assert.False(traceRead);
+    }
+
+    [Fact]
+    public void The_verdict_refuses_either_side_changing_between_raw_and_trace_captures()
+    {
+        var live = Observe(LiveCurve(), copy: false);
+        var copy = Observe(CopyCurve(), copy: true);
+        Assert.NotEqual(live.Raw, copy.Raw);
+        Assert.Equal(("the live part reported different native ranges when read again", 0),
+            Verdict(live, copy, firstRawLive: copy.Raw));
         Assert.Equal(("the reopened copy read differently when read again", 0),
-            AgentDocuments.FullSupportVerdict(baseline, live, liveEvidence, firstCopy, rawCopy, copy, copyEvidence));
+            Verdict(live, copy, firstRawCopy: live.Raw));
     }
 
     [Theory]
@@ -483,10 +621,10 @@ public sealed class FullSupportOriginTests
         // The returned native trace is unchanged, so only the exact coefficient or knot comparison can refuse.
         var copyCurve = NativeCurve(controls, CopyShape, parameter => Evaluate(HelicalKnots, HelicalControls, 5,
             parameter + First), knots: knotsWithChange);
-        var (live, liveEvidence, copy, copyEvidence, rawCopy) = Contents(copyCurve);
-        Assert.Equal(1, copyEvidence.Rebased);
-        var verdict = AgentDocuments.FullSupportVerdict(Content(Read(LiveCurve())), live, liveEvidence, rawCopy, rawCopy,
-            copy, copyEvidence);
+        var live = Observe(LiveCurve(), copy: false);
+        var copy = Observe(copyCurve, copy: true);
+        Assert.Equal(1, copy.Evidence.Rebased);
+        var verdict = Verdict(live, copy);
         Assert.Equal(0, verdict.Rebased);
         Assert.EndsWith(changeKnot ? "native knots differs" : "native control points differs", verdict.Mismatch,
             StringComparison.Ordinal);
@@ -495,33 +633,28 @@ public sealed class FullSupportOriginTests
     [Fact]
     public void The_verdict_names_the_first_failed_condition()
     {
-        var baseline = Content(Read(LiveCurve()));
-
-        var (live, liveEvidence, copy, copyEvidence, rawCopy) = Contents(CopyCurve());
-        var reread = AgentDocuments.FullSupportVerdict(Content(Read(LiveCurve(Mirror(HelicalControls)),
-            ends: [.. HelicalEnds.Select(point => Mirror(point))])), live, liveEvidence, rawCopy, rawCopy, copy, copyEvidence);
+        var live = Observe(LiveCurve(), copy: false);
+        var copy = Observe(CopyCurve(), copy: true);
+        var reread = Verdict(live, copy, baseline: Content(Read(LiveCurve(Mirror(HelicalControls)),
+            ends: [.. HelicalEnds.Select(point => Mirror(point))])));
         Assert.Equal(0, reread.Rebased);
         Assert.StartsWith("the live part read differently when read again: sketch geometry and relations", reread.Mismatch,
             StringComparison.Ordinal);
 
-        var shifted = Contents(CopyCurve(shape: CopyShape with { Start = 0.01, End = 0.01 + CopyEnd },
-            evaluate: parameter => Evaluate(HelicalKnots, HelicalControls, 5, parameter - 0.01 + First)));
-        Assert.Equal(("no native range in the copy was a zero-origin reading of a full clamped knot support", 0),
-            AgentDocuments.FullSupportVerdict(baseline, shifted.Live, shifted.LiveEvidence, shifted.RawCopy, shifted.RawCopy, shifted.Copy, shifted.CopyEvidence));
+        var shifted = Observe(CopyCurve(shape: CopyShape with { Start = 0.01, End = 0.01 + CopyEnd },
+            evaluate: parameter => Evaluate(HelicalKnots, HelicalControls, 5, parameter - 0.01 + First)), copy: true);
+        var shiftedVerdict = Verdict(live, shifted);
+        Assert.Equal(0, shiftedVerdict.Rebased);
+        Assert.Contains("(spline): native start parameter differs", shiftedVerdict.Mismatch, StringComparison.Ordinal);
 
         var controls = HelicalControls.ToArray();
         controls[30] += 1e-9;
-        var moved = Contents(CopyCurve(controls));
-        var verdict = AgentDocuments.FullSupportVerdict(baseline, moved.Live, moved.LiveEvidence, moved.RawCopy, moved.RawCopy, moved.Copy, moved.CopyEvidence);
+        var moved = Observe(CopyCurve(controls), copy: true);
+        var verdict = Verdict(live, moved);
         Assert.Equal(0, verdict.Rebased);
-        Assert.StartsWith("with the copy's zero-origin full-support native ranges at their absolute knot support: sketch " +
-            "geometry and relations: sketch row", verdict.Mismatch, StringComparison.Ordinal);
+        Assert.StartsWith("with the native ranges at their canonical full clamped knot support: sketch geometry and relations: " +
+            "sketch row", verdict.Mismatch, StringComparison.Ordinal);
         Assert.EndsWith("(spline): native control points differs", verdict.Mismatch, StringComparison.Ordinal);
-
-        var longer = Contents(CopyCurve(length: MeasuredLength + 1e-9));
-        Assert.Equal(("with the copy's zero-origin full-support native ranges at their absolute knot support, native curve " +
-            "trace: native length differs by 1E-09", 0),
-            AgentDocuments.FullSupportVerdict(baseline, longer.Live, longer.LiveEvidence, longer.RawCopy, longer.RawCopy, longer.Copy, longer.CopyEvidence));
     }
 
     [Fact]
@@ -615,7 +748,9 @@ public sealed class FullSupportOriginTests
 
     private static readonly bool[] Unsuppressed = [false];
 
-    private static ModelDoc2 PartWithSketch(SketchSegment segment)
+    public interface IPartModel : ModelDoc2, PartDoc;
+
+    private static ModelDoc2 PartWithSketch(SketchSegment segment, bool tilted = false, Func<string>? sketchName = null)
     {
         // A tangent relation on the curve, so the relation row reads the same curve again.
         var relation = StandIn.Create<SketchRelation>(("GetRelationType", _ => (int)swConstraintType_e.swConstraintType_TANGENT),
@@ -624,13 +759,20 @@ public sealed class FullSupportOriginTests
             ("GetRelationsCount", _ => 1));
         var sketch = StandIn.Create<Sketch>(
             ("get_ModelToSketchTransform", _ => StandIn.Create<MathTransform>(
-                ("get_ArrayData", _ => new double[] { 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0 }))),
+                ("get_ArrayData", _ => tilted
+                    ? new double[] { 1, 0, 0, 0, 0, 1, 0, -1, 0, 0, 0, 0, 1, 0, 0, 0 }
+                    : new double[] { 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0 }))),
             ("GetSketchPoints2", _ => null), ("GetSketchSegments", _ => new object[] { segment }),
             ("GetSketchBlockInstances", _ => null), ("GetSketchTextSegments", _ => null),
             ("get_RelationManager", _ => manager));
-        var feature = StandIn.Create<Feature>(("get_Name", _ => Sketch), ("GetTypeName2", _ => "ProfileFeature"),
+        var feature = StandIn.Create<Feature>(("get_Name", _ => sketchName?.Invoke() ?? Sketch), ("GetTypeName2", _ => "ProfileFeature"),
             ("IsSuppressed2", _ => Unsuppressed.ToArray()), ("GetSpecificFeature2", _ => sketch), ("GetFirstSubFeature", _ => null),
-            ("GetNextFeature", _ => null));
-        return StandIn.Create<ModelDoc2>(("FirstFeature", _ => feature));
+            ("GetNextFeature", _ => null), ("GetFirstDisplayDimension", _ => null));
+        var configuration = StandIn.Create<Configuration>(("get_Name", _ => "Default"));
+        var configurationManager = StandIn.Create<ConfigurationManager>(("get_ActiveConfiguration", _ => configuration));
+        var properties = StandIn.Create<CustomPropertyManager>(("GetNames", _ => null), ("get_Count", _ => 0));
+        var extension = StandIn.Create<ModelDocExtension>(("get_CustomPropertyManager", _ => properties));
+        return StandIn.Create<IPartModel>(("FirstFeature", _ => feature), ("GetBodies2", _ => null),
+            ("get_ConfigurationManager", _ => configurationManager), ("get_Extension", _ => extension));
     }
 }

@@ -55,19 +55,34 @@ public sealed class FileWriteObservation : IDisposable
     public static FileWriteObservation Arm(IEnumerable<string> paths, CancellationToken cancellationToken = default) =>
         Arm(paths, static () => new FileOplockPort(), cancellationToken);
 
+#if DEBUG
+    /// <summary>Watch data through an intentional native reopen of an independently pinned private
+    /// fixture file. Read caching observes stream writes but omits handle-cache notifications.
+    /// Establish this witness before retiring the original observation and verify it after rearming
+    /// the normal witness. The caller must deny replacement independently throughout the handoff.</summary>
+    public static FileWriteObservation ArmForPinnedFixtureReopen(string path, CancellationToken cancellationToken = default) =>
+        ArmForPinnedFixtureReopen([path], cancellationToken);
+
+    /// <summary>Observe writes through intentional native reopens. The caller must independently
+    /// pin all fixtures against replacement for the full observation interval.</summary>
+    public static FileWriteObservation ArmForPinnedFixtureReopen(IEnumerable<string> paths,
+        CancellationToken cancellationToken = default) =>
+        Arm(paths, [], static () => new FileOplockPort(), CacheRead, cancellationToken);
+#endif
+
     /// <summary>Observe directory enumeration changes, including transient entries, with one NTFS RH oplock per directory.</summary>
     public static FileWriteObservation ArmDirectories(IEnumerable<string> paths, CancellationToken cancellationToken = default) =>
         ArmTree([], paths, cancellationToken);
 
     /// <summary>Observe data streams and directory enumeration changes with one native completion fence.</summary>
     public static FileWriteObservation ArmTree(IEnumerable<string> files, IEnumerable<string> directories,
-        CancellationToken cancellationToken = default) => Arm(files, directories, static () => new FileOplockPort(), cancellationToken);
+        CancellationToken cancellationToken = default) => Arm(files, directories, static () => new FileOplockPort(), CacheReadAndHandle, cancellationToken);
 
     internal static FileWriteObservation Arm(IEnumerable<string> paths, Func<FileOplockPort> createPort,
-        CancellationToken cancellationToken) => Arm(paths, [], createPort, cancellationToken);
+        CancellationToken cancellationToken) => Arm(paths, [], createPort, CacheReadAndHandle, cancellationToken);
 
     private static FileWriteObservation Arm(IEnumerable<string> files, IEnumerable<string> directories,
-        Func<FileOplockPort> createPort, CancellationToken cancellationToken)
+        Func<FileOplockPort> createPort, uint level, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(files);
         ArgumentNullException.ThrowIfNull(directories);
@@ -85,7 +100,7 @@ public sealed class FileWriteObservation : IDisposable
                 try
                 {
                     ValidateStorage(path, checkedVolumes, checkedDirectories);
-                    var file = FileOplock.Arm(path, observation._port, directory);
+                    var file = FileOplock.Arm(path, observation._port, directory, level);
                     observation._files.Add(file);
                 }
                 catch (Exception error) when (error is Win32Exception or IOException or UnauthorizedAccessException or ArgumentException)

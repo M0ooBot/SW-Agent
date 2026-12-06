@@ -147,7 +147,8 @@ internal static class ExtensionFaults
     private static void Write(string root, Dictionary<string, ExtensionFaultStatus> state)
     {
         Directory.CreateDirectory(Path.Combine(root, "extensions"));
-        AtomicFile.Write(StatePath(root), Encoding.UTF8.GetBytes(JsonSerializer.Serialize(state, JsonSerializerOptions.Web)));
+        AtomicFile.WriteAllowingSharedReplacement(StatePath(root),
+            Encoding.UTF8.GetBytes(JsonSerializer.Serialize(state, JsonSerializerOptions.Web)));
     }
 
     private static Dictionary<string, ExtensionFaultStatus> Read(string root)

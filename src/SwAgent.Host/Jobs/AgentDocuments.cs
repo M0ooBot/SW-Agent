@@ -1,6 +1,4 @@
 using System.Runtime.InteropServices;
-using System.Text.Json;
-using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Paths;
@@ -24,6 +22,11 @@ internal static partial class AgentDocuments
     internal const string ManualRecovery = "manual-recovery-from-checked-copy";
 
     [ThreadStatic] private static Registry? _registry;
+    [ThreadStatic] private static Action<AgentDocumentArtifact[]>? _publishOwnership;
+
+    // Installed for each job on the same STA as the registry. The callback only writes the private spool.
+    internal static void SetOwnershipPublisher(Action<AgentDocumentArtifact[]>? publish) => _publishOwnership = publish;
+
 
     internal static AgentDocument Resolve(ISldWorks app, string target)
     {
@@ -125,6 +128,8 @@ internal static partial class AgentDocuments
             cancel.ThrowIfCancellationRequested();
             if (isHolding?.Invoke() == false)
                 throw new IOException("SolidWorks input was released before recording artifact ownership.");
+            var registry = _registry!;
+            PublishOwnership(registry, [.. registry.LastOpenArtifacts.Where(item => item.ArtifactRef != artifact.ArtifactRef), artifact]);
             artifacts[artifact.ArtifactRef] = witness;
         }
         catch
@@ -161,6 +166,16 @@ internal static partial class AgentDocuments
 
     internal static StageTiming.Entry[] ArtifactCaptureTiming(string artifactRef) =>
         _registry?.Artifacts.GetValueOrDefault(artifactRef)?.CaptureTiming ?? [];
+
+    // A trace may end before either native measurement if the originating proof was refused.
+    internal static double? MeasuredCaptureMilliseconds(IEnumerable<StageTiming.Entry> captureTiming)
+    {
+        double? total = null;
+        foreach (var sample in captureTiming)
+            if (sample.CallSite is "readContent" or "captureGeometry")
+                total = (total ?? 0) + sample.Milliseconds;
+        return total;
+    }
 
     internal static double? ArtifactCaptureMilliseconds(string artifactRef) =>
         _registry?.Artifacts.GetValueOrDefault(artifactRef)?.CaptureMilliseconds;
@@ -209,40 +224,6 @@ internal static partial class AgentDocuments
         _ => "an unclassified notice",
     };
 
-    /// <summary>The parts of checkpoint content that differ, by name only and never by value.</summary>
-    internal static string[] ContentDifferences(string expected, string actual)
-    {
-        JsonObject? before, after;
-        try
-        {
-            before = JsonNode.Parse(expected) as JsonObject;
-            after = JsonNode.Parse(actual) as JsonObject;
-        }
-        catch (JsonException)
-        {
-            return ["unreadable content"];
-        }
-        if (before is null || after is null)
-            return ["unreadable content"];
-        var differences = new List<string>();
-        Compare(before["Features"], after["Features"], "feature inventory");
-        Compare(before["Properties"], after["Properties"], "custom properties");
-        Compare(before["Dimensions"], after["Dimensions"], "dimensions");
-        var recorded = before["Structure"] as JsonObject;
-        var current = after["Structure"] as JsonObject;
-        Compare(recorded?["Features"], current?["Features"], "feature tree");
-        Compare(recorded?["Sketches"], current?["Sketches"], "sketch geometry and relations");
-        if (differences.Count == 0 && expected != actual)
-            differences.Add("content layout");
-        return [.. differences];
-
-        void Compare(JsonNode? left, JsonNode? right, string name)
-        {
-            if (!JsonNode.DeepEquals(left, right))
-                differences.Add(name);
-        }
-    }
-
     internal static bool IsOriginatingDocument(string reference) => _registry?.Artifacts.Values.Any(witness =>
         witness.Artifact.Document.DocumentRef == reference) == true;
 
@@ -272,6 +253,16 @@ internal static partial class AgentDocuments
         if (owner is null || owner.OwnerSessionId != ownerSessionId || live.State.Path.Length != 0 || !live.State.Visible)
             throw new IOException($"Document '{live.State.Title}' is not an open untitled artifact of this owner session.");
         return owner.Artifact;
+    }
+
+    internal static Action<string, Action> FirstSaveCheckpointWitness(AgentFirstSaveSetTarget target, string ownerSessionId)
+    {
+        var witness = _registry?.Artifacts.GetValueOrDefault(target.ArtifactRef);
+        if (witness is null || witness.OwnerSessionId != ownerSessionId ||
+            witness.Artifact.Document.DocumentRef != target.Document.DocumentRef ||
+            witness.Artifact.ChangeId != target.OriginatingChangeId)
+            throw new IOException($"The owned first-save witness for '{target.Document.DocumentRef}' is unavailable.");
+        return witness.WithCheckpointCopy;
     }
 
     private static OpenDocument[] FindOpen(ISldWorks app, Func<nint, string, ModelDoc2, bool>? include = null)
@@ -330,7 +321,42 @@ internal static partial class AgentDocuments
                 artifact.Dispose();
             }
         }
-        return [.. found];
+        try
+        {
+            if (registry.Artifacts.Count != 0 || registry.LastOpenArtifacts.Length != 0)
+            {
+                var observed = found.ToDictionary(item => item.State.DocumentRef, item => item.State, StringComparer.Ordinal);
+                var prior = registry.LastOpenArtifacts.ToDictionary(item => item.ArtifactRef, StringComparer.Ordinal);
+                var retained = new List<AgentDocumentArtifact>(registry.Artifacts.Count);
+                foreach (var witness in registry.Artifacts.Values)
+                {
+                    var artifact = witness.Artifact;
+                    if (observed.TryGetValue(artifact.Document.DocumentRef, out var state))
+                    {
+                        if (state.Path.Length == 0)
+                            retained.Add(artifact with { Document = artifact.Document with { Title = state.Title } });
+                    }
+                    else if (prior.TryGetValue(artifact.ArtifactRef, out var lastOpen))
+                        retained.Add(lastOpen);
+                }
+                PublishOwnership(registry, [.. retained]);
+            }
+            return [.. found];
+        }
+        catch
+        {
+            foreach (var item in found)
+                ComObjects.Release(item.Model);
+            throw;
+        }
+    }
+
+    private static void PublishOwnership(Registry registry, AgentDocumentArtifact[] artifacts)
+    {
+        if (registry.LastOpenArtifacts.SequenceEqual(artifacts))
+            return;
+        _publishOwnership?.Invoke(artifacts);
+        registry.LastOpenArtifacts = artifacts;
     }
 
     private static Registry Attach(ISldWorks app)
@@ -361,6 +387,7 @@ internal static partial class AgentDocuments
             static pointer => Marshal.AddRef(pointer), static pointer => Marshal.Release(pointer));
         internal Dictionary<string, MeasurementWitness> Measurements { get; } = new(StringComparer.Ordinal);
         internal Dictionary<string, OwnedArtifact> Artifacts { get; } = new(StringComparer.Ordinal);
+        internal AgentDocumentArtifact[] LastOpenArtifacts { get; set; } = [];
     }
 
     private sealed class OwnedArtifact(AgentDocumentArtifact artifact, string? ownerSessionId) : IDisposable
@@ -392,9 +419,7 @@ internal static partial class AgentDocuments
 
         internal AgentDocumentArtifact Artifact => artifact;
         internal StageTiming.Entry[] CaptureTiming => _captureTiming.Snapshot();
-        internal double CaptureMilliseconds => CaptureTiming
-            .Where(entry => entry.CallSite is "readContent" or "captureGeometry")
-            .Sum(entry => entry.Milliseconds);
+        internal double? CaptureMilliseconds => MeasuredCaptureMilliseconds(CaptureTiming);
         internal double CaptureContentMilliseconds => CaptureTiming
             .Where(entry => entry.CallSite == "readContent").Sum(entry => entry.Milliseconds);
         internal string? OwnerSessionId => ownerSessionId;
@@ -478,13 +503,17 @@ internal static partial class AgentDocuments
             if (CleanupProofRefusal is { } refusal)
                 throw Retained($"no originating proof was recorded. {refusal}");
             if (MutationRefusal() is { } before)
-                throw Retained(before + " after its originating proof.");
+                throw Retained(WithPartContentDetail(before + " after its originating proof."));
             if (Mismatch() is { } mismatch)
                 throw Retained(mismatch);
             if (MutationRefusal() is { } during)
                 throw Retained(during + " during the comparison.");
 
-            // Body count, then native solid, then document content: the refusal names the first comparison that failed.
+            string WithPartContentDetail(string reason) =>
+                model is PartDoc && DescribeChangedPartContent(model, timing, requireBudget, cancel) is { } detail
+                    ? reason + " " + detail : reason;
+
+            // Read structural evidence before geometry so a changed sketch can be identified even if the part's solid changed.
             string? Mismatch()
             {
                 switch (model)
@@ -494,18 +523,14 @@ internal static partial class AgentDocuments
                             () => AgentAssemblyReferences.Content(model, cancel)) == _content ? null
                             : "its assembly references differ from the originating proof.";
                     case PartDoc part:
-                        if (timing.Time("bodyCount", () => BodyCount(part)) is var bodies && bodies != _bodyCount)
-                            return $"body count mismatch: {bodies} bodies where the originating proof recorded {_bodyCount}.";
-                        if (comparePartGeometry && NativeGeometry(part) is { } geometry)
-                            return geometry;
-                        var content = CleanupStageBudget.ReadContent(timing, requireBudget, "readPartContent",
-                            () => ReadCheckpointContent(model, artifact.Document.Configuration!, cancel, ownedArtifact: true));
+                        var content = ReadPartContent(model, timing, requireBudget, cancel);
                         if (content != _content)
-                            return "document structural content mismatch in " +
-                                string.Join(", ", ContentDifferences(_content!, content)) + ".";
+                            return PartContentDifference(content);
                         if (checkpointContentSha256 is not null && ContentHash(content) != checkpointContentSha256)
                             return "its content no longer matches the verified checkpoint.";
-                        return null;
+                        if (timing.Time("bodyCount", () => BodyCount(part)) is var bodies && bodies != _bodyCount)
+                            return $"body count mismatch: {bodies} bodies where the originating proof recorded {_bodyCount}.";
+                        return comparePartGeometry ? NativeGeometry(part) : null;
                     default:
                         return "the document type has no supported comparison.";
                 }
@@ -527,6 +552,30 @@ internal static partial class AgentDocuments
             }
         }
 
+        internal string? DescribeChangedPartContent(ModelDoc2 model, StageTiming? timing,
+            CleanupStageGuard? requireBudget, CancellationToken cancel)
+        {
+            if (_content is null)
+                return null;
+            try
+            {
+                var content = ReadPartContent(model, timing, requireBudget, cancel);
+                return content == _content ? null : PartContentDifference(content);
+            }
+            catch (Exception error) when (error is IOException or InvalidOperationException)
+            {
+                return "The changed sketch and feature fields could not be identified. " + error.Message;
+            }
+        }
+
+        private string ReadPartContent(ModelDoc2 model, StageTiming? timing,
+            CleanupStageGuard? requireBudget, CancellationToken cancel) =>
+            CleanupStageBudget.ReadContent(timing, requireBudget, "readPartContent",
+                () => ReadCheckpointContent(model, artifact.Document.Configuration!, cancel, ownedArtifact: true));
+
+        private string PartContentDifference(string content) =>
+            "Document structural content mismatch in " + FirstContentDifference(_content!, content, includeSketchName: true) + ".";
+
         // This reads the in-memory record, so the final guard itself cannot dispatch a CAD query.
         internal void RequireNoMutationBeforeClose()
         {
@@ -534,8 +583,8 @@ internal static partial class AgentDocuments
                 throw Retained(mutation + " before close.");
         }
 
-        private IOException Retained(string reason) => new(
-            $"Artifact '{artifact.ArtifactRef}' lacks uninterrupted proof of unchanged originating content and was retained: {reason}");
+        private IOException Retained(string reason) => new(CleanupRetainedMessage(artifact, artifact.Document.Title,
+            $"The worker could not verify unchanged originating content. {reason}"));
 
         internal void WithCheckpointCopy(string path, Action save)
         {

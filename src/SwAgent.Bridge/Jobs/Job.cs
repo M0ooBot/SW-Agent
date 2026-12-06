@@ -107,10 +107,22 @@ internal sealed record DurableJobAttribution(string? ChangeId, string PublicTool
 /// <param name="Origin">The owning session's display client and caller kind, when known: named to other clients this job holds up.</param>
 /// <param name="StopMode">The tray stop behavior for this job.</param>
 /// <param name="CaptureOwnershipInventory">Whether the worker records its ownership inventory before this stage.</param>
+/// <param name="OwnedStagePlan">The finite hang-guard stages for an owned operation.</param>
 internal sealed record JobRequest(string SessionId, string Tool, JobKind Kind, JsonElement Payload, CallerInfo Caller, JobDeadlines Deadlines,
     JobResultReader ResultReader, ReadWriteOverlap? WriteOverlap = null, ServiceJobAttribution? Service = null,
     DurableJobAttribution? Durable = null, JobOrigin? Origin = null, TrayStopMode StopMode = TrayStopMode.Legacy,
-    bool CaptureOwnershipInventory = false);
+    bool CaptureOwnershipInventory = false, OwnedStagePlan? OwnedStagePlan = null);
+
+internal sealed record ActiveOwnedStage(string? MemberRef, string Name, long Sequence, int AllowanceMs)
+{
+    internal JsonObject ToJson()
+    {
+        var fields = new JsonObject { ["stage"] = Name, ["sequence"] = Sequence, ["allowanceMs"] = AllowanceMs };
+        if (MemberRef is not null)
+            fields["memberRef"] = MemberRef;
+        return fields;
+    }
+}
 
 /// <summary>
 /// Who reads a job's result. The 20,000-character result cap (DESIGN.md §10.1) is a presentation limit for what a client sees;
@@ -149,6 +161,10 @@ internal sealed class Job
 
     private readonly Lock _observersGate = new();
     private TaskCompletionSource _changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly Dictionary<(string? Member, string Stage), OwnedStageAllowance>? _remainingOwnedStages;
+    private volatile ActiveOwnedStage? _ownedStage;
+    internal ActiveOwnedStage? OwnedStage => _ownedStage;
+
     private long _computeMs;
     private DateTimeOffset? _computeSince;
     private const int StandardSnippetPhaseMs = 600_000;
@@ -186,6 +202,8 @@ internal sealed class Job
         CreatedAt = createdAt;
         _onCompleted = onCompleted;
         _completionReceiptSlot = completionReceiptSlot;
+        if (request.OwnedStagePlan is { } plan)
+            _remainingOwnedStages = plan.Stages.ToDictionary(stage => (stage.MemberRef, stage.Stage));
     }
 
     public JobId Id { get; }
@@ -250,10 +268,11 @@ internal sealed class Job
             QueueJobReceipt.Elapsed(CreatedAt, queuedUntil),
             receipt.Dispatched == true ? receipt.Timing?.TotalMs ?? QueueJobReceipt.Elapsed(queuedUntil, end) : null,
             receipt.Timing?.RunMs, receipt.Outcome is not null ? receipt.Dispatched : receipt.Dispatched ?? false,
-            pending ? "pending" : receipt.Outcome ?? "pending", BlockedBy);
+            pending ? "pending" : receipt.Outcome ?? "pending", BlockedBy, OwnedStage);
     }
 
-    internal string? EndedWorkerGeneration { get; set; }
+    internal WorkerEnd? EndedWorker { get; set; }
+    internal string? EndedWorkerGeneration => EndedWorker?.WorkerGeneration;
 
     internal bool SendAttempted => _sendAttempted;
 
@@ -298,13 +317,19 @@ internal sealed class Job
         Request.Caller,
         Request.Deadlines,
         Request.Kind == JobKind.Tool ? Request.Tool : null)
-        { ReportExecutionStart = true, CaptureOwnershipInventory = Request.CaptureOwnershipInventory };
+        {
+            ReportExecutionStart = true,
+            CaptureOwnershipInventory = Request.CaptureOwnershipInventory,
+            OwnedStagePlan = Request.OwnedStagePlan,
+        };
 
     internal void MarkDispatched(DateTimeOffset now)
     {
         _queueState = _queueState with { Offered = now };
         _computeSince = now;
-        if (HasStagedDeadline)
+        if (Request.OwnedStagePlan is { } plan)
+            _ownedStage = new(null, plan.Stages[0].Stage, 0, plan.InitialAllowanceMs);
+        else if (HasStagedDeadline)
         {
             _snippetPhase = JobPhase.Compiling;
             _snippetPhaseSince = now;
@@ -318,9 +343,39 @@ internal sealed class Job
         _sendAttempted = false;
         _computeSince = null;
         _computeMs = 0;
+        _ownedStage = null;
         _snippetPhaseSince = null;
         _expiredSnippetPhase = null;
         SetStage(JobStage.Queued);
+    }
+
+    internal bool TryEnterOwnedStage(StageMessage message, DateTimeOffset now)
+    {
+        var key = (message.MemberRef, message.Stage);
+        if (_ownedStage is not { } current || _remainingOwnedStages is not { } stages ||
+            IsDone || CancelReason != CancelReason.None || DeadlinePassed ||
+            message.Seq != current.Sequence + 1 ||
+            (current.Sequence == 0 && key != (null, "setup")) ||
+            !stages.TryGetValue(key, out var allowance) ||
+            (IsPastDeadline(now, out _) && !(GraceUntil is { } grace && now < grace)))
+            return false;
+
+        if (allowance.Starts == 1)
+            stages.Remove(key);
+        else
+            stages[key] = allowance with { Starts = allowance.Starts - 1 };
+
+        if (current.Sequence > 0)
+        {
+            if (IsHeld)
+                Rebase(now);
+            _computeSince = now;
+            _computeMs = 0;
+            GraceUntil = null;
+            DecideBy = null;
+        }
+        _ownedStage = new(message.MemberRef, message.Stage, message.Seq, allowance.AllowanceMs);
+        return true;
     }
 
     internal void EnterPhase(JobPhase phase, DateTimeOffset now, JobError? callbackError = null)
@@ -339,7 +394,7 @@ internal sealed class Job
             if (callbackError is not null)
                 CallbackError = callbackError;
         }
-        else
+        else if (Request.OwnedStagePlan is null)
         {
             var opening = phase == JobPhase.OpeningDocument;
             if (opening && _openSince is null)
@@ -447,12 +502,18 @@ internal sealed class Job
     internal JobClockMessage ClockSnapshot(DateTimeOffset now)
     {
         var countedThrough = _heldSince ?? now;
-        var remaining = TimeSpan.FromMilliseconds(Request.Deadlines.ComputeMs - _computeMs);
+        var stage = _ownedStage;
+        var remaining = TimeSpan.FromMilliseconds((stage?.AllowanceMs ?? Request.Deadlines.ComputeMs) - _computeMs);
         if (_computeSince is { } since)
             remaining -= countedThrough - since;
         if (GraceUntil is { } grace && grace - countedThrough > remaining)
             remaining = grace - countedThrough;
-        return new JobClockMessage(Id, ++_clockRevision, now, now + remaining, IsHeld || _computeSince is null);
+        return new JobClockMessage(Id, ++_clockRevision, now, now + remaining, IsHeld || _computeSince is null)
+        {
+            StageSeq = stage?.Sequence ?? 0,
+            StageAllowanceMs = stage?.AllowanceMs ?? 0,
+            StageName = stage?.Name,
+        };
     }
 
     private long _clockRevision;
@@ -467,6 +528,14 @@ internal sealed class Job
         if (DispatchedAt is null || IsDone)
             return false;
         now = _heldSince ?? now; // while held the deadline clock stands still
+        if (_ownedStage is { } stage && _computeSince is { } started)
+        {
+            if (now - started <= TimeSpan.FromMilliseconds(stage.AllowanceMs))
+                return false;
+            var member = stage.MemberRef is null ? "" : $" for {stage.MemberRef}";
+            what = $"{OwnedStageDisplay.Label(stage.Name)}{member} ran past its {Seconds(stage.AllowanceMs)} deadline";
+            return true;
+        }
         if (HasStagedDeadline)
         {
             what = _expiredSnippetPhase ?? ExpiredSnippetPhase(now);
@@ -600,7 +669,7 @@ internal sealed class Job
         }
     }
 
-    private static string Seconds(int ms) => string.Create(CultureInfo.InvariantCulture, $"{ms / 1000.0:0.#} s");
+    private static string Seconds(long ms) => string.Create(CultureInfo.InvariantCulture, $"{ms / 1000.0:0.#} s");
 }
 
 /// <summary>Wire names of <see cref="JobStage"/>.</summary>

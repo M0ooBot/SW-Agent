@@ -15,6 +15,7 @@ internal sealed partial class AgentWriteAct
 {
     private JsonObject EditAssembly(OutputDirectory work)
     {
+        const SplineRecord splines = SplineRecord.Exact;
         var options = AssemblyEditOptions.Read(_plan.Request.Params);
         var allowedMoves = (_plan.Evidence["assemblyAllowedMoves"]?.Deserialize<string[]>(Wire) ?? []).ToHashSet(StringComparer.Ordinal);
         var inputs = AgentAssemblyCreate.Inputs(_plan);
@@ -47,7 +48,7 @@ internal sealed partial class AgentWriteAct
         if (baseline.Fingerprint() != _plan.Evidence["assemblySnapshotSha256"]?.GetValue<string>())
             throw new IOException("The live assembly state changed after approval.");
         var checkpoint = AgentAssemblyCheckpoint.Capture(_app, live, baseline, _plan.Request.Instance, work.Path, hidden,
-            RequireHolding, options.TransformTolerance, cancel, allowUnprotectedChildRegen: true, phase: checkpointPhase);
+            RequireHolding, options.TransformTolerance, cancel, allowUnprotectedChildRegen: true, phase: checkpointPhase, splines: splines);
         var checkpointFile = LivePartWritePreflight.ReadFile(checkpoint.CopyPath);
         ClosedStepAct.RequireSession(_app, ui, beforeSession, cancel);
         VerifyDisk();
@@ -140,6 +141,14 @@ internal sealed partial class AgentWriteAct
             VerifyDisk();
             if (after.VerifiedStructureBlocker() is { } blocker)
                 throw new AssemblyVerificationException(blocker);
+            AddedAssemblyEquation[] addedEquations = [];
+            var equationBlocker = options.PreserveExisting && difference.EquationsChanged && failure is null
+                ? AssemblyEquationPreservation.FindBlocker(baseline, after,
+                    () => AssemblyEquationPreservation.ReadNewMateDimensions(model, after, difference.Created.Mates, cancel),
+                    out addedEquations)
+                : null;
+            if (equationBlocker is not null)
+                report(new("assemblyEquationPreservation", target.Path, equationBlocker));
             var verified = AgentAssemblySnapshot.Read(model, cancel);
             if (AgentDocuments.Observe(_app, model) != current || !after.Compare(model, verified, options.TransformTolerance).IsEmpty)
                 throw new AssemblyVerificationException("The target changed while the assembly edit was verified.");
@@ -147,12 +156,12 @@ internal sealed partial class AgentWriteAct
             if (failure is not null)
                 ExceptionDispatchInfo.Capture(failure).Throw();
             if (options.PreserveExisting && (difference.Removed.Components.Length != 0 || difference.Removed.Mates.Length != 0 ||
-                difference.ChangedComponents.Length != 0 || difference.ChangedMates.Length != 0 || difference.EquationsChanged ||
+                difference.ChangedComponents.Length != 0 || difference.ChangedMates.Length != 0 ||
                 difference.FeaturesChanged is not null || difference.ConfigurationsChanged ||
-                difference.Moved.Any(motion => !allowedMoves.Contains(motion.Before.Identity))))
+                difference.Moved.Any(motion => !allowedMoves.Contains(motion.Before.Identity)) || equationBlocker is not null))
                 throw new IOException("The live assembly edit did not preserve the protected existing state; see the recorded differences.");
 
-            return JsonSerializer.SerializeToNode(new
+            var receipt = JsonSerializer.SerializeToNode(new
             {
                 summary = "Ran the live assembly edit and verified saved files.",
                 document = current,
@@ -169,6 +178,9 @@ internal sealed partial class AgentWriteAct
                 saveFlagSet = !live.State.Dirty && current.Dirty,
                 artifacts = artifact is null ? Array.Empty<AgentDocumentArtifact>() : [artifact],
             }, Wire)!.AsObject();
+            if (!options.ExpectNoNetChange && addedEquations.Length != 0)
+                receipt["addedEquations"] = JsonSerializer.SerializeToNode(addedEquations, Wire);
+            return receipt;
         }
         catch (Exception verification) when (failure is not null && !ReferenceEquals(failure, verification))
         {
@@ -237,7 +249,7 @@ internal sealed partial class AgentWriteAct
         {
             if (document.Model is not PartDoc || document.State.Configuration is not { } config)
                 throw new IOException($"The protected component document '{document.State.Title}' cannot be verified.");
-            return AgentDocuments.ReadCheckpointContent(document.Model, config, CancellationToken.None);
+            return AgentDocuments.ReadAssemblyPartContent(document.Model, config, document.State.Title, splines, CancellationToken.None);
         }
 
         void VerifyExactCreatedBindings(AssemblyOccurrence[] created)
@@ -289,7 +301,7 @@ internal sealed partial class AgentWriteAct
             }
             var document = ui.Identify(child);
             return (document, captureEmbeddedContent
-                ? AgentDocuments.ReadCheckpointContent(child, occurrence.Configuration, CancellationToken.None)
+                ? AgentDocuments.ReadAssemblyPartContent(child, occurrence.Configuration, occurrence.Name, splines, CancellationToken.None)
                 : null);
         }
 
@@ -394,8 +406,16 @@ internal sealed partial class AgentWriteAct
                 var state = observed.State;
                 if (dirtyLoadedParts.Contains(identity) && !previous.State.Dirty && state.Dirty)
                     state = state with { Dirty = false, Stamp = previous.State.Stamp };
+                if (protectedContent.TryGetValue(identity, out var contents))
+                {
+                    var actualContent = ReadProtectedPart(bystander);
+                    if (actualContent != contents)
+                    {
+                        var contentDifference = AgentDocuments.FirstContentDifference(contents, actualContent, includeSketchName: true);
+                        throw new IOException($"The live assembly edit changed the protected document '{doc.Title}': {contentDifference}.");
+                    }
+                }
                 if (observed.Visible != previous.Visible || !previous.State.SameAs(state) ||
-                    protectedContent.TryGetValue(identity, out var contents) && ReadProtectedPart(bystander) != contents ||
                     !previous.Selection.Matches(ui, observed.Selection, bystander.Model))
                     throw new IOException($"The live assembly edit changed the protected document '{doc.Title}'.");
             }

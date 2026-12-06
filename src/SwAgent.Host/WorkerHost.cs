@@ -518,7 +518,7 @@ internal sealed class WorkerHost
                 _services.Log.Event("job.waitsForSelection", $"{run.JobId}: a selection is being applied first");
             var cancel = new CancellationTokenSource();
             var clock = run.Deadlines.FollowBridgeClock
-                ? new BridgeJobClock(run.JobId, run.Deadlines.ComputeMs, _services.Time)
+                ? new BridgeJobClock(run.JobId, run.OwnedStagePlan?.InitialAllowanceMs ?? run.Deadlines.ComputeMs, _services.Time)
                 : null;
             var job = new ActiveJob(run.JobId, cancel) { Clock = clock };
             _active = job;

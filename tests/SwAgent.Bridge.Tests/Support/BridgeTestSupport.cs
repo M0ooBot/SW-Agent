@@ -54,6 +54,9 @@ internal sealed class FakePort : IWorkerPort
     public event Action? AvailabilityChanged;
 
     public event Action<PhaseMessage>? PhaseReceived;
+    public event Action<StageMessage>? StageReceived;
+
+    public void Stage(StageMessage message) => StageReceived?.Invoke(message);
     public event Action<RunStartedMessage>? RunStarted;
 
     public event Action<ResultMessage>? ResultReceived;

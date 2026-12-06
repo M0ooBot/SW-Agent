@@ -67,11 +67,12 @@ internal static class JobErrors
             return new(ErrorCode.SwFaulted, ServerFaultMessage);
         if (ex is OperationCanceledException && cancelRequested)
             return new(ErrorCode.Cancelled, "The job was cancelled.");
-        if (ex is COMException com && ComErrors.IsRejected(com.HResult))
-            return new(ErrorCode.SwRejected, $"SolidWorks kept refusing the call ({ComErrors.Hex(com.HResult)}); it may be busy, showing a dialog, or the user is in a command. Retry shortly.");
+        if (ComErrors.RejectedHResult(ex) is { } rejected)
+            return new(ErrorCode.SwRejected, $"SolidWorks kept refusing the call ({ComErrors.Hex(rejected)}); it may be busy, showing a dialog, or the user is in a command. Retry shortly.");
         return ex switch
         {
             ExtensionExecutionException extension => new(ErrorCode.ExtensionFailed, extension.Message, extension.Result),
+            CleanupStageInterrupted interrupted => interrupted.Error,
             UserBusyException or WritePreflight.BusyException => new(ErrorCode.UserBusy, ex.Message),
             HiddenOpenBusyException => new(ErrorCode.SwBusy, ex.Message),
             SolidWorksNotAttachedException => new(ErrorCode.SwNotRunning, ex.Message),

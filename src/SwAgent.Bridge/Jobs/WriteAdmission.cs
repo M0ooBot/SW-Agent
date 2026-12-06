@@ -542,6 +542,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
         {
             try
             {
+                ClearSaveSetPreflights();
                 var active = changes.Active();
                 if (active is not null && IsScopedChange(active))
                 {
@@ -660,7 +661,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                 AgentWriteRequest? agent = null;
                 AgentCleanupRequest? cleanup = null;
                 var ownedCleanupPreflight = false;
-                int? ownedPreflightBudget = null;
+                OwnedStagePlan? ownedPreflightStages = null;
                 var measureOwnedDocuments = MeasureOwnedDocuments;
                 var attachedRevision = supervisor.Connection?.Revision;
                 RevisionDisclosure? preflightQualification = null;
@@ -695,7 +696,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                     if (intended == AgentWritePlan.FirstSaveSet && AgentProtectionFailure(supervisor, intended) is { } blockedSet)
                         return (null, CapabilityBlock(intended, agent.Targets, blockedSet.Reason, agent.OutputFolder, blockedSet.Capability));
                     if (intended == AgentWritePlan.FirstSaveSet)
-                        ownedPreflightBudget = FirstSaveSetBudget(agent, supervisor.WorkerGeneration, measureOwnedDocuments);
+                        ownedPreflightStages = FirstSaveSetStages(agent, supervisor.WorkerGeneration, measureOwnedDocuments);
                     if (intended == AgentWritePlan.Export)
                     {
                         var missing = MissingAgentProtection(WriteCapabilities.ClosedStepRestore, WriteCapabilities.ClosedStepRecovery);
@@ -736,7 +737,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                     preflight = cleanup.ToPayload();
                     _ = AgentCleanupRequest.Parse(preflight);
                     if (ownedCleanupPreflight)
-                        ownedPreflightBudget = CleanupBudget(cleanup, supervisor.WorkerGeneration, measureOwnedDocuments);
+                        ownedPreflightStages = CleanupStages(cleanup, supervisor.WorkerGeneration, measureOwnedDocuments);
                     (preflightTool, publicTool, summary) = (AgentDocumentTools.CleanupPreflight, AgentWriteArguments.CleanupTool, "Inspect owned write artifacts");
                 }
                 else if (request is CheckpointSubmission checkpoint)
@@ -1094,11 +1095,15 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                         summary, frozen, out var admitted, service?.ChangeId, binding, queueSlot: slot.Id))
                     return (null, Busy(HeldWrite.From(admitted)));
                 admittedId = admitted.Id;
+                if (agent is not null && AgentFirstSaveSetScope.IsRequested(agent.Effect, agent.Params))
+                    preflight = BindSaveSetPreflight(preflight, admitted.Id);
                 changes.Advance(admitted.Id, ChangeStage.Queued, ChangeStage.Preflight, qualification: preflightQualification);
-                var preflightDeadlines = WritePreflightDeadlines(paired is not null || capture is not null, ownedPreflightBudget);
+                var preflightDeadlines = WritePreflightDeadlines(paired is not null || capture is not null, ownedPreflightStages?.ComputeMs);
                 var job = SubmitChangeJob(admitted.Id, "preflight", new JobRequest(session.SessionId, preflightTool, JobKind.Tool,
                     preflight, session.Caller, preflightDeadlines, JobResultReader.Bridge, Service: service?.Attribution, Durable: new(admitted.Id, admitted.Tool),
-                    Origin: new(session.DisplayClient, session.Caller.Kind)));
+                    Origin: new(session.DisplayClient, session.Caller.Kind),
+                    StopMode: ownedPreflightStages is not null ? TrayStopMode.OwnedDocumentAct : TrayStopMode.Legacy,
+                    OwnedStagePlan: ownedPreflightStages));
                 var running = new RunningWrite(admitted.Id, job, session, instance, export, previous, package,
                     packagedExport, provenance, request.Original, supervisor.WorkerGeneration)
                 { Service = service, ServiceOpenStep = serviceOpenStep, LivePart = livePart, Paired = paired, CreatedPart = createdPart, FirstSave = firstSave, Split = split,
@@ -1152,6 +1157,16 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
             var check = await JobResultAsync(running.Job).ConfigureAwait(false);
             if (running.CheckpointRef is { } checkpoint)
                 return FinishCheckpoint(running, checkpoint, check);
+            if (running.Job.Request.OwnedStagePlan is not null)
+            {
+                check = ClassifyOwnedStop(running.Job, WithOwnedWorkerExit(running, check));
+                if (Flag(check.ToJson(), "workerTerminated"))
+                {
+                    var durable = changes.Find(running.Id) ?? throw new IOException("The admitted change record disappeared.");
+                    ReconcileLostOwnership(running, durable, check, preflightEnded: true);
+                    return Finish(running, ChangeStage.Preflight, check);
+                }
+            }
             if (running.Cancellation.IsCancellationRequested)
                 return Finish(running, ChangeStage.Preflight, Cancelled());
             if (!check.Ok)
@@ -1289,18 +1304,17 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                             ? timeoutMinutes.GetInt32()
                             : 10
                         : running.Split?.TimeoutMinutes ?? running.Package?.TimeoutMinutes ?? running.PackagedExport?.TimeoutMinutes);
-                    var ownedActBudget = running.CleanupPlan is { AssemblyEditEvidence: null } ownedCleanup
-                        ? OwnedDocumentBudget([ownedCleanup.CaptureMilliseconds], measureOwnedDocuments: MeasureOwnedDocuments)
+                    var ownedActStages = running.CleanupPlan is { AssemblyEditEvidence: null } ownedCleanup
+                        ? CleanupStages(ownedCleanup.Request, running.WorkerGeneration, MeasureOwnedDocuments, ownedCleanup)
                         : running.AgentPlan is { Route: AgentWritePlan.FirstSaveSet } saveSet
-                            ? OwnedDocumentBudget([AgentFirstSaveSetScope.Read(saveSet).CaptureMilliseconds],
-                                measureOwnedDocuments: MeasureOwnedDocuments, firstSaveSet: true)
-                            : (int?)null;
+                            ? FirstSaveSetStages(saveSet.Request, running.WorkerGeneration, MeasureOwnedDocuments, AgentFirstSaveSetScope.Read(saveSet))
+                            : null;
                     var deadlines = WriteActDeadlines(running.CleanupPlan, running.Capture is not null,
-                        running.Export?.ServiceOpenStep?.Revision == "34.1.1", minutes, ownedActBudget);
+                        running.Export?.ServiceOpenStep?.Revision == "34.1.1", minutes, ownedActStages?.ComputeMs);
                     actJob = SubmitChangeJob(running.Id, "act", new JobRequest(running.Session.SessionId, prepared.Tool, JobKind.Tool,
                         prepared.Payload, running.Session.Caller, deadlines, JobResultReader.Bridge, Service: running.Service?.Attribution,
                         Durable: running.Job.Request.Durable, Origin: new(running.Session.DisplayClient, running.Session.Caller.Kind),
-                        StopMode: ownedActBudget is not null ? TrayStopMode.OwnedDocumentAct : TrayStopMode.WriteAct));
+                        StopMode: ownedActStages is not null ? TrayStopMode.OwnedDocumentAct : TrayStopMode.WriteAct, OwnedStagePlan: ownedActStages));
                 }
                 catch (ObjectDisposedException)
                 {
@@ -1370,6 +1384,8 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
         {
             lock (_gate)
             {
+                if (running.Agent is { } agent && AgentFirstSaveSetScope.IsRequested(agent.Effect, agent.Params))
+                    ClearSaveSetPreflight(running.Id);
                 if (ReferenceEquals(_running, running))
                     _running = null;
                 running.Cancellation.Dispose();
@@ -2081,6 +2097,9 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
     {
         var durableChange = changes.Find(running.Id) ?? throw new IOException("The approved change record disappeared.");
         var stage = durableChange.Stage;
+        if (running.AgentPlan?.Route == AgentWritePlan.FirstSaveSet)
+            result = WithOwnedWorkerExit(running, result);
+        result = ClassifyOwnedStop(running.Job, result);
         if (Flag(result.ToJson(), "workerTerminated"))
             ReconcileLostOwnership(running, durableChange, result);
         if (running.Agent is not null || running.Cleanup is not null)

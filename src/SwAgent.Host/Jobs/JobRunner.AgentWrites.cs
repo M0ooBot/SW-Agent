@@ -55,7 +55,7 @@ internal sealed partial class JobRunner
             }
             services.Log.Event("extension.resolved", $"{run.JobId} {extension.Id}:{extension.Entry} {resolved.ElapsedMilliseconds} ms");
             return await RunOnStaAsync(run, total, () => act is null
-                ? InspectAgentWrite(run, request.ForPlan(), findings, cancel)
+                ? InspectAgentWrite(run, request.ForPlan(), total, findings, cancel)
                 : ExecuteAgentWrite(run, act,
                     (runtime, context) => ExtensionJobRunner.Execute(extension, files, runtime, context,
                         milliseconds => services.Log.Event("extension.entryReady", $"{run.JobId} {extension.Id}:{extension.Entry} {milliseconds} ms"),
@@ -75,7 +75,7 @@ internal sealed partial class JobRunner
             services.Log.Event("snippet.compiled",
                 $"{run.JobId} {run.Tool} {(compiled.FromCache ? "cached" : "compiled")} in {compileMs} ms");
             return await RunOnStaAsync(run, total, () => act is null
-                ? InspectAgentWrite(run, request, findings, cancel)
+                ? InspectAgentWrite(run, request, total, findings, cancel)
                 : ExecuteAgentWrite(run, act, compiled.Query.ExecuteScript, total, findings, cancel), compileMs).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancel.IsCancellationRequested)
@@ -85,16 +85,28 @@ internal sealed partial class JobRunner
         }
     }
 
-    private Outcome InspectAgentWrite(RunMessage run, AgentWriteRequest request, List<JobFinding> findings, CancellationToken cancel)
+    private Outcome InspectAgentWrite(RunMessage run, AgentWriteRequest request, Stopwatch total, List<JobFinding> findings,
+        CancellationToken cancel)
     {
         var clock = Stopwatch.StartNew();
+        using var timingJournal = AgentFirstSaveSetScope.IsRequested(request.Effect, request.Params)
+            ? new CleanupTimingJournal(services.DataRoot.ResultsDir, run.JobId, run.Deadlines.ComputeMs, staged: run.OwnedStagePlan is not null,
+                maxGuardStages: run.OwnedStagePlan?.StageStarts)
+            : null;
+        var timing = timingJournal is null ? null : new StageTiming(
+            entry => timingJournal.Record(entry.CallSite, entry.Milliseconds, entry.Sequence), timingJournal.RecordStart);
+        using var elapsed = timing?.Measure("workerPreflight");
+        using var stages = CreateOwnedStages(run, timingJournal, cancel);
         var instance = services.Connection.Instance;
         if (instance is null)
             return Outcome.Failed(new JobError(ErrorCode.SwLost, NoSolidWorks), clock.ElapsedMilliseconds);
         try
         {
+            StartOwnedSetup(run, stages, total);
             services.Send(new PhaseMessage(run.JobId, JobPhase.Preflighting));
-            var plan = AgentWritePreflight.Inspect(request, instance, services.DataRoot, cancel);
+            var saveSetChangeId = run.Payload.TryGetProperty(AgentFirstSaveSetScope.PreflightChangeField, out var change)
+                ? change.GetString() : null;
+            var plan = AgentWritePreflight.Inspect(request, instance, services.DataRoot, cancel, saveSetChangeId, saveSetTiming: timing, saveSetStages: stages);
             var result = new JsonObject { [AgentWriteActRequest.ApprovalField] = plan.ToJson() };
             var qualification = StepRevisionQualification.Describe(plan.Revision, plan.Route);
             if (qualification.State == "unverified-revision")
@@ -111,6 +123,12 @@ internal sealed partial class JobRunner
             if (!lost && !cancel.IsCancellationRequested)
                 findings.Add(new JobFinding("agentWritePreflight", string.Join(", ", request.Targets),
                     $"SolidWorks {instance.Revision}, {request.Effect}: {error.Message} Approval cannot proceed."));
+            if (error is CleanupStageInterrupted interrupted && !lost)
+            {
+                if (run.OwnedStagePlan is not null && interrupted.InputWasReleased)
+                    findings.Add(new JobFinding("ownedInputReleased", "", interrupted.Message));
+                return Outcome.Failed(interrupted.Error, clock.ElapsedMilliseconds);
+            }
             var problem = lost || cancel.IsCancellationRequested ? JobErrors.Classify(error, cancel.IsCancellationRequested, lost) :
                 new JobError(error is WritePreflight.BusyException ? ErrorCode.UserBusy : ErrorCode.PreflightFailed, error.Message);
             return Outcome.Failed(problem, clock.ElapsedMilliseconds, lost ? instance : null);
@@ -121,25 +139,31 @@ internal sealed partial class JobRunner
         Action<IKitRuntime, ScriptContext> execute, Stopwatch total, List<JobFinding> findings, CancellationToken cancel)
     {
         using var captureJournal = request.Plan.Route is AgentWritePlan.CreatePart or AgentWritePlan.CreateAssembly or AgentWritePlan.FirstSaveSet
-            ? new CleanupTimingJournal(services.DataRoot.ResultsDir, run.JobId, run.Deadlines.ComputeMs)
+            ? new CleanupTimingJournal(services.DataRoot.ResultsDir, run.JobId, run.Deadlines.ComputeMs, staged: run.OwnedStagePlan is not null,
+                maxGuardStages: run.OwnedStagePlan?.StageStarts)
             : null;
+        using var stages = CreateOwnedStages(run, captureJournal, cancel);
         var identity = new WriteBoundaryIdentity(run.JobId, request.ChangeId, request.OwnerSessionId,
             request.Plan.Request.Instance, Guid.ParseExact(request.Nonce, "N"), request.PlanHash);
         return ExecuteControlledWrite(run, identity, (instance, boundary) =>
         {
+            StartOwnedSetup(run, stages, total);
             var app = (ISldWorks)instance.App;
             var state = services.StateFor(instance);
             var host = new SldWorksHiddenDocHost(app, instance.Pid, instance.Started);
             var hidden = new HiddenDoc<ModelDoc2>(host, state.Journal, state.Leftovers, state.Unrestored,
                 services.Log, services.Time, new HiddenDocOptions(OnFinding: findings.Add));
             var caller = CallerContext.FromCallerInfo(run.Caller);
-            var remaining = TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs) - total.Elapsed;
+            var remaining = OwnedHoldDuration(run, total);
             return LiveStepInputHold.Run(app, instance.Pid, request.Plan.Source ?? request.Plan.Route, run, remaining,
                 services.Send, findings.Add, hold =>
-                    new AgentWriteAct(request, instance, services.DataRoot, caller, hidden, state.Journal,
+                {
+                    stages?.BindHold(hold);
+                    return new AgentWriteAct(request, instance, services.DataRoot, caller, hidden, state.Journal,
                         hold, boundary, Execute, findings.Add, cancel,
                         phase => services.Log.Event("assembly.checkpoint", $"{request.ChangeId}: {phase}"),
-                        captureJournal).Run(),
+                        captureJournal, stages).Run();
+                },
                 services.ReleaseInput, cancel, services.BridgeClock);
 
             JsonNode? Execute(IKitRuntime runtime, ModelDoc2? model, ScriptParams parameters)
@@ -165,6 +189,6 @@ internal sealed partial class JobRunner
                     throw new IOException($"The snippet reported a failure: {failure}");
                 return context.TryGetResult(out var result) ? result : null;
             }
-        }, findings, cancel);
+        }, findings, cancel, classifySaveSetFailure: request.Plan.Route == AgentWritePlan.FirstSaveSet);
     }
 }

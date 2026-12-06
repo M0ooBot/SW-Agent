@@ -35,6 +35,12 @@ public sealed class SuspendedDesktopProcess : IDisposable
     public static SuspendedDesktopProcess Create(string path, string commandLine, string directory, string desktop, SafeHandle? job = null)
         => Create(Launch(path, commandLine, directory, desktop, job, null, null));
 
+#if DEBUG
+    /// <summary>Creates a suspended process with SW_SHOWNORMAL on the caller's private desktop.</summary>
+    public static SuspendedDesktopProcess CreateVisible(string path, string commandLine, string directory, string desktop, SafeHandle job)
+        => Create(Launch(path, commandLine, directory, desktop, job, null, null, showWindow: 1));
+#endif
+
     /// <summary>Starts suspended with only the three supplied child pipe ends inherited and with job ownership installed at creation.</summary>
     public static SuspendedDesktopProcess CreateRedirected(string path, string commandLine, string directory, SafeHandle job,
         IDictionary<string, string?> environment, AnonymousPipeServerStream input, AnonymousPipeServerStream output,
@@ -75,7 +81,7 @@ public sealed class SuspendedDesktopProcess : IDisposable
     }
 
     private static unsafe ProcessInformation Launch(string path, string commandLine, string directory, string? desktop,
-        SafeHandle? job, nint[]? stdio, string? environment)
+        SafeHandle? job, nint[]? stdio, string? environment, short showWindow = 0)
     {
         var startup = new StartupInfoEx
         {
@@ -83,7 +89,8 @@ public sealed class SuspendedDesktopProcess : IDisposable
             {
                 Size = job is null ? Marshal.SizeOf<StartupInfo>() : Marshal.SizeOf<StartupInfoEx>(),
                 Desktop = desktop,
-                Flags = UseShowWindow | (stdio is null ? 0 : UseStdHandles), // SW_HIDE
+                Flags = UseShowWindow | (stdio is null ? 0 : UseStdHandles),
+                ShowWindow = showWindow,
                 StandardInput = stdio?[0] ?? 0,
                 StandardOutput = stdio?[1] ?? 0,
                 StandardError = stdio?[2] ?? 0,

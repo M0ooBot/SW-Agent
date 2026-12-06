@@ -475,9 +475,18 @@ internal sealed partial class TrayIcon : IDisposable
 
         var confirmation = new ForceStopConfirmation(_title);
         _forceConfirmation = confirmation;
+#if DEBUG
+        _forceConfirmationJob = (jobId, generation);
+#endif
         bool approved;
         try { approved = confirmation.ShowDialog() == true; }
-        finally { _forceConfirmation = null; }
+        finally
+        {
+            _forceConfirmation = null;
+#if DEBUG
+            _forceConfirmationJob = null;
+#endif
+        }
         if (!approved)
             return null;
         if (!CanForceStop(_host.Supervisor.Snapshot(), _host.Quitting, jobId, generation))
@@ -553,8 +562,8 @@ internal sealed partial class TrayIcon : IDisposable
         if (job == _notificationJob)
         {
             if (snapshot.HoldOffDeadline is { } currentDeadline)
-                _releaseNotification?.UpdateClock(currentDeadline, snapshot.HoldOffPausedRemaining);
-            _releaseNotification?.UpdateStopping(pending, snapshot.CanForceStop);
+                _releaseNotification?.UpdateClock(currentDeadline, snapshot.HoldOffPausedRemaining, snapshot.HoldOffStage);
+            _releaseNotification?.UpdateStopping(pending, snapshot.CanForceStop, snapshot.KillWaitsFor is not null);
             return;
         }
         _notificationJob = job;
@@ -567,8 +576,8 @@ internal sealed partial class TrayIcon : IDisposable
             () => RequestStopAsync(active.JobId, active.Generation),
             () => ConfirmForceStopAsync(active.JobId, active.Generation));
         _releaseNotification = notification;
-        notification.UpdateClock(deadline, snapshot.HoldOffPausedRemaining);
-        notification.UpdateStopping(pending, snapshot.CanForceStop);
+        notification.UpdateClock(deadline, snapshot.HoldOffPausedRemaining, snapshot.HoldOffStage);
+        notification.UpdateStopping(pending, snapshot.CanForceStop, snapshot.KillWaitsFor is not null);
         notification.Closed += (_, _) =>
         {
             if (ReferenceEquals(_releaseNotification, notification))

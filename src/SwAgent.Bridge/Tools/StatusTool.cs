@@ -121,6 +121,8 @@ internal static class StatusTool
                 ["stage"] = running.Stage.ToWire(),
                 ["since"] = Time(running.DispatchedAt ?? running.CreatedAt),
             };
+            if (running.OwnedStage is { } stage)
+                runningFields["hangGuard"] = stage.ToJson();
             if (running.Request.Service is { } service)
                 runningFields["service"] = service.ToJson();
             fields.Add(("running", runningFields));

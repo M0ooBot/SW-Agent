@@ -16,7 +16,7 @@ internal sealed class CleanupInterruptionEvidence(IEnumerable<AgentDocumentArtif
 
     internal void RecordCheckedStage(string stage) => _checkedStage = stage;
 
-    internal CleanupStageGuard? TrackBudget(CleanupStageGuard? guard) => guard is null ? null : (stage, operation) =>
+    internal CleanupStageGuard? TrackBudget(CleanupStageGuard? guard, string? context = null) => guard is null ? null : (stage, operation) =>
     {
         try
         {
@@ -24,7 +24,7 @@ internal sealed class CleanupInterruptionEvidence(IEnumerable<AgentDocumentArtif
         }
         catch (Exception error) when (error is CleanupStageInterrupted { InputWasReleased: true } or OperationCanceledException)
         {
-            RecordCheckedStage(stage);
+            RecordCheckedStage(context is null ? stage : context + "." + stage);
             throw;
         }
     };
