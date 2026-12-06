@@ -7,6 +7,8 @@
     download the pinned release asset (knowledge.pin) into artifacts/knowledge/ once, checked by its digest.
   -->
   <PropertyGroup>
+    <!-- The real dialog inspector's tests show task dialogs through a function pointer (Win32DialogInspectorTests). -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <OutputType>Exe</OutputType>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>

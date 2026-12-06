@@ -50,8 +50,8 @@ internal interface IDialogInspector
 /// Automation's Invoke when the button offers it, else MSAA's default action on the button's own window (SolidWorks 2026's
 /// task dialog OK offers no Invoke pattern; MSAA shows it as a push button whose default action is "Push"; either way the
 /// button gets the click messages a mouse click would send it). Right before the press it reads the dialog again and
-/// presses only when the read equals the decided one, the dialog's shown, enabled Win32 push buttons are exactly the one
-/// asked for, and that button belongs to the dialog's own process.
+/// presses only when the read equals the decided one and shows no input, the dialog's shown, enabled Win32 buttons of any
+/// kind are exactly the one push button asked for, and that button belongs to the dialog's own process.
 /// </summary>
 internal sealed class Win32DialogInspector : IDialogInspector
 {
@@ -102,10 +102,12 @@ internal sealed class Win32DialogInspector : IDialogInspector
     {
         ArgumentNullException.ThrowIfNull(decided);
         ArgumentNullException.ThrowIfNull(button);
-        if (!IsOpen(hwnd) || !decided.SameAs(Inspect(hwnd)))
+        if (decided.Inputs.Count > 0 || !IsOpen(hwnd) || !decided.SameAs(Inspect(hwnd)))
             return false;
-        var pushes = ChildButtons(hwnd).Where(b => b.Kind == ButtonKind.Push && b.Visible && b.Enabled).ToList();
-        if (pushes is not [var target] || !string.Equals(KnownDialogs.NormalizeButton(target.Text), button, StringComparison.OrdinalIgnoreCase)
+        // Every shown, enabled Win32 button of any kind (a command link, an owner-drawn or a split button too) must be
+        // the one push button asked for.
+        var shown = ChildButtons(hwnd).Where(b => b.Visible && b.Enabled).ToList();
+        if (shown is not [{ Kind: ButtonKind.Push } target] || !string.Equals(KnownDialogs.NormalizeButton(target.Text), button, StringComparison.OrdinalIgnoreCase)
             || ProcessOf(target.Hwnd) is not { } buttonProcess || ProcessOf(hwnd) != buttonProcess)
             return false;
         try
