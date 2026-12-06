@@ -369,6 +369,9 @@ internal sealed class FakeDialogInspector : IDialogInspector
     /// <summary>When set, a press is not delivered.</summary>
     public bool RefusePress { get; set; }
 
+    /// <summary>When set, a press is sent but not confirmed (a dialog that did not handle it in time).</summary>
+    public bool UnconfirmedPress { get; set; }
+
     /// <summary>When set, a pressed dialog stays open.</summary>
     public bool StaysOpen { get; set; }
 
@@ -392,16 +395,16 @@ internal sealed class FakeDialogInspector : IDialogInspector
         return controls;
     }
 
-    public bool Press(nint hwnd, DialogControls decided, string button)
+    public DialogPress Press(nint hwnd, DialogControls decided, string button)
     {
         if (!_dialogs.TryGetValue(hwnd, out var current) || !decided.SameAs(current.Controls))
-            return false; // as the real one: only what was decided on is pressed
+            return DialogPress.Refuse("the dialog no longer shows what was decided on"); // as the real one
         Presses.Enqueue((hwnd, button));
         if (RefusePress)
-            return false;
+            return DialogPress.Refuse("refused by the test");
         if (!StaysOpen && _dialogs.TryRemove(hwnd, out _))
             Closed?.Invoke(hwnd);
-        return true;
+        return UnconfirmedPress ? new DialogPress(PressResult.Unknown, "not confirmed by the test") : new DialogPress(PressResult.Delivered, "the test's click");
     }
 
     public bool IsOpen(nint hwnd) => _dialogs.ContainsKey(hwnd);

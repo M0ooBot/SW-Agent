@@ -31,7 +31,7 @@ public sealed class Win32DialogInspectorTests : IDisposable
         Assert.Equal([new DialogButton("OK", true)], controls.Buttons);
         Assert.Empty(controls.Inputs);
         Assert.Equal("OK", decision!.Press);
-        Assert.Equal(IdOk, await PressUntilClosed(box, controls));
+        Assert.Equal(IdOk, await PressOnce(box, controls));
     }
 
     [Fact]
@@ -41,8 +41,7 @@ public sealed class Win32DialogInspectorTests : IDisposable
         var controls = OnDesktop(inspector => ReadSettled(inspector, box.Hwnd))!;
         Assert.Equal(["OK", "Cancel"], controls.Buttons.Select(b => b.Name));
         Assert.False(KnownDialogs.Decide(controls, owned: true).Acknowledge);
-        Assert.False(OnDesktop(inspector => inspector.Press(box.Hwnd, controls, "OK"))); // two shown, enabled push buttons
-        Assert.False(box.Answer.IsCompleted);
+        await AssertRefused(box, controls); // two shown, enabled push buttons
     }
 
     [Fact]
@@ -54,8 +53,7 @@ public sealed class Win32DialogInspectorTests : IDisposable
         Assert.Equal([new DialogButton("OK", false)], controls.Buttons);
         Assert.False(controls.Complete);
         Assert.False(KnownDialogs.Decide(controls, owned: false).Acknowledge);
-        Assert.False(OnDesktop(inspector => inspector.Press(box.Hwnd, controls, "OK")));
-        Assert.False(box.Answer.IsCompleted);
+        await AssertRefused(box, controls);
     }
 
     [Fact]
@@ -78,8 +76,7 @@ public sealed class Win32DialogInspectorTests : IDisposable
         var controls = OnDesktop(inspector => ReadSettled(inspector, box.Hwnd))!;
         Assert.NotEmpty(controls.Inputs);
         Assert.False(KnownDialogs.Decide(controls, owned: false).Acknowledge);
-        Assert.False(OnDesktop(inspector => inspector.Press(box.Hwnd, controls, "OK")));
-        Assert.False(box.Answer.IsCompleted);
+        await AssertRefused(box, controls);
     }
 
     [Fact]
@@ -92,7 +89,7 @@ public sealed class Win32DialogInspectorTests : IDisposable
         Assert.Equal([new DialogButton("OK", true)], controls.Buttons);
         Assert.Empty(controls.Inputs);
         Assert.True(KnownDialogs.Decide(controls, owned: false).Acknowledge);
-        Assert.Equal(IdOk, await PressUntilClosed(box, controls));
+        Assert.Equal(IdOk, await PressOnce(box, controls));
     }
 
     [Theory]
@@ -105,7 +102,73 @@ public sealed class Win32DialogInspectorTests : IDisposable
         var controls = OnDesktop(inspector => ReadSettled(inspector, box.Hwnd))!;
         Assert.Contains(input, controls.Inputs);
         Assert.False(KnownDialogs.Decide(controls, owned: true).Acknowledge);
-        Assert.False(box.Answer.IsCompleted);
+        await AssertRefused(box, controls);
+    }
+
+    [Fact]
+    public async Task A_task_dialog_with_ok_and_cancel_is_never_pressed()
+    {
+        await using var box = TestDialog.TaskDialog(_desktop, Toolbar, "ok-cancel");
+        var controls = OnDesktop(inspector => ReadSettled(inspector, box.Hwnd))!;
+        Assert.Equal(["OK", "Cancel"], controls.Buttons.Select(b => b.Name));
+        Assert.False(KnownDialogs.Decide(controls, owned: true).Acknowledge);
+        await AssertRefused(box, controls);
+    }
+
+    // A task dialog's own button labelled OK whose id is not IDOK (1) is never pressed: the id sent is pinned to IDOK.
+    [Theory]
+    [InlineData(2)]
+    [InlineData(6)]
+    [InlineData(100)]
+    public async Task A_task_dialog_button_labelled_ok_with_another_id_is_never_pressed(int id)
+    {
+        await using var box = TestDialog.TaskDialog(_desktop, Toolbar, "custom-" + id.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        // comctl32 keeps an own button's Win32 Button hidden; shown here, so the press gets as far as the button's id.
+        var ok = box.TaskDialogButton("OK");
+        if (!TestDialog.Native.IsWindowVisible(ok))
+            OnDesktop(_ => TestDialog.Native.ShowWindow(ok, 8)); // SW_SHOWNA
+        Assert.True(TestDialog.Native.IsWindowVisible(ok));
+        var controls = OnDesktop(inspector => ReadSettled(inspector, box.Hwnd))!;
+        Assert.Equal("OK", Assert.Single(controls.Buttons).Name);
+        var press = await AssertRefused(box, controls);
+        Assert.Contains("with id 1", press.Detail, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("CommandButton_1", 1)]
+    [InlineData("CommandButton_2", 2)]
+    [InlineData("CommandButton_100", 100)]
+    [InlineData("CommandButton_0", null)]
+    [InlineData("CommandButton_-1", null)]
+    [InlineData("CommandButton_", null)]
+    [InlineData("CommandButton_1x", null)]
+    [InlineData("RadioButton_1", null)]
+    [InlineData(null, null)]
+    public void A_task_dialog_button_id_is_read_from_its_automation_id_only_when_it_is_a_positive_number(string? automationId, int? id) =>
+        Assert.Equal(id, Win32DialogInspector.CommandButtonId(automationId));
+
+    [Fact]
+    public async Task An_ok_button_that_is_not_the_dialogs_own_child_is_never_pressed()
+    {
+        await using var box = TestDialog.MessageBox(_desktop, Toolbar, MbOk);
+        var ok = box.Button("OK");
+        var text = TestDialog.Native.FindWindowExW(box.Hwnd, 0, "Static", null);
+        Assert.NotEqual(0, text);
+        OnDesktop(_ => TestDialog.Native.SetParent(ok, text)); // OK now sits under the dialog's text, not under the dialog
+        Assert.Equal(text, TestDialog.Native.GetParent(ok));
+        var controls = OnDesktop(inspector => ReadSettled(inspector, box.Hwnd))!;
+        Assert.Equal("OK", Assert.Single(controls.Buttons).Name);
+        await AssertRefused(box, controls);
+    }
+
+    [Fact]
+    public async Task A_press_leaves_the_desktops_foreground_and_active_window_as_they_were()
+    {
+        await using var box = TestDialog.TaskDialog(_desktop, Toolbar);
+        var controls = OnDesktop(inspector => ReadSettled(inspector, box.Hwnd))!;
+        var before = OnDesktop(_ => TestDialog.Native.GetForegroundWindow());
+        Assert.Equal(IdOk, await PressOnce(box, controls));
+        Assert.Equal(before, OnDesktop(_ => TestDialog.Native.GetForegroundWindow()));
     }
 
     [Fact]
@@ -115,8 +178,7 @@ public sealed class Win32DialogInspectorTests : IDisposable
         var controls = OnDesktop(inspector => ReadSettled(inspector, box.Hwnd))!;
         Assert.False(KnownDialogs.Decide(controls, owned: true).Acknowledge);
         Assert.True(controls.Buttons.Count > 1 || controls.Inputs.Count > 0, $"{string.Join(", ", controls.Buttons)}; {string.Join(", ", controls.Inputs)}");
-        Assert.False(OnDesktop(inspector => inspector.Press(box.Hwnd, controls, "OK")));
-        Assert.False(box.Answer.IsCompleted);
+        await AssertRefused(box, controls);
     }
 
     [Fact]
@@ -125,8 +187,7 @@ public sealed class Win32DialogInspectorTests : IDisposable
         await using var box = TestDialog.MessageBox(_desktop, Toolbar, MbOk);
         var controls = OnDesktop(inspector => ReadSettled(inspector, box.Hwnd))!;
         var other = controls with { Text = "Another page" };
-        Assert.False(OnDesktop(inspector => inspector.Press(box.Hwnd, other, "OK")));
-        Assert.False(box.Answer.IsCompleted);
+        await AssertRefused(box, other);
     }
 
     [Fact]
@@ -168,7 +229,8 @@ public sealed class Win32DialogInspectorTests : IDisposable
                     _desktop.AttachCurrentThread();
                     var inspector = new Win32DialogInspector();
                     go.Wait();
-                    outcomes[i] = inspector.Press(box.Hwnd, reads[i]!, "OK") ? "pressed" : "refused";
+                    var press = inspector.Press(box.Hwnd, reads[i]!, "OK");
+                    outcomes[i] = press.Result == PressResult.Delivered ? "pressed" : $"{press.Result}: {press.Detail}";
                 }
                 catch (Exception ex)
                 {
@@ -203,19 +265,23 @@ public sealed class Win32DialogInspectorTests : IDisposable
         }
     }
 
-    // Presses OK and waits for the dialog to close, pressing again after a second at most twice, as the acknowledger does.
-    // Never waits unbounded: a dialog that stays open fails the test instead of holding the whole run.
-    private async Task<int> PressUntilClosed(TestDialog box, DialogControls controls)
+    // Presses OK once: the press must be delivered and the dialog closed by it, within 5 s; a press that needed a second
+    // try fails the test. Never waits unbounded: a dialog that stays open fails the test instead of holding the whole run.
+    private async Task<int> PressOnce(TestDialog box, DialogControls controls)
     {
-        Assert.True(OnDesktop(inspector => inspector.Press(box.Hwnd, controls, "OK")), "the press was refused");
-        for (var retry = 0; retry < 2; retry++)
-        {
-            await Task.WhenAny(box.Answer, Task.Delay(TimeSpan.FromSeconds(1), TestContext.Current.CancellationToken));
-            if (box.Answer.IsCompleted)
-                break;
-            OnDesktop(inspector => inspector.Press(box.Hwnd, controls, "OK"));
-        }
+        var press = OnDesktop(inspector => inspector.Press(box.Hwnd, controls, "OK"));
+        Assert.True(press.Result == PressResult.Delivered, $"{press.Result}: {press.Detail}");
         return await box.Answer.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+    }
+
+    // The press is refused and sends nothing: the dialog is still unanswered a moment later.
+    private async Task<DialogPress> AssertRefused(TestDialog box, DialogControls controls)
+    {
+        var press = OnDesktop(inspector => inspector.Press(box.Hwnd, controls, "OK"));
+        Assert.True(press.Result == PressResult.Refused, $"{press.Result}: {press.Detail}");
+        await Task.Delay(TimeSpan.FromMilliseconds(300), TestContext.Current.CancellationToken);
+        Assert.False(box.Answer.IsCompleted, "the dialog was answered");
+        return press;
     }
 
     // Runs on a thread of its own on the test's desktop, as the acknowledger's thread runs on the study slot's desktop.
@@ -290,7 +356,10 @@ internal sealed partial class TestDialog : IAsyncDisposable
     public static TestDialog MessageBox(PrivateDesktop desktop, string text, uint type) =>
         new(desktop, caption => Native.MessageBoxW(0, text, caption, type));
 
-    /// <summary>A task dialog with OK, and the extra control named: verification, radio, hyperlink or command-link.</summary>
+    /// <summary>
+    /// A task dialog with OK, and the extra control named: verification, radio, hyperlink or command-link; or with OK and
+    /// Cancel (ok-cancel); or with no common button but one own button labelled OK whose id is given (custom-&lt;id&gt;).
+    /// </summary>
     public static TestDialog TaskDialog(PrivateDesktop desktop, string text, string? extra = null) =>
         new(desktop, caption => ShowTaskDialog(caption, text, extra));
 
@@ -305,6 +374,22 @@ internal sealed partial class TestDialog : IAsyncDisposable
         }
         Assert.NotEqual(0, found);
         return found;
+    }
+
+    /// <summary>A task dialog's Win32 Button by its label: in a CtrlNotifySink of its DirectUIHWND.</summary>
+    public nint TaskDialogButton(string label)
+    {
+        var host = Native.FindWindowExW(Hwnd, 0, "DirectUIHWND", null);
+        for (var sink = Native.FindWindowExW(host, 0, "CtrlNotifySink", null); sink != 0; sink = Native.FindWindowExW(host, sink, "CtrlNotifySink", null))
+        {
+            for (var child = Native.FindWindowExW(sink, 0, "Button", null); child != 0; child = Native.FindWindowExW(sink, child, "Button", null))
+            {
+                if (WindowSnapshot.Caption(child).Replace("&", "", StringComparison.Ordinal) == label)
+                    return child;
+            }
+        }
+        Assert.Fail("the task dialog has no button " + label);
+        return 0;
     }
 
     public async ValueTask DisposeAsync()
@@ -334,7 +419,15 @@ internal sealed partial class TestDialog : IAsyncDisposable
             </assembly>
             """);
         var context = new Native.ActCtx { Size = Marshal.SizeOf<Native.ActCtx>(), Source = manifest };
-        var handle = Native.CreateActCtxW(ref context);
+        nint handle;
+        try
+        {
+            handle = Native.CreateActCtxW(ref context); // reads the manifest now: it is not needed after
+        }
+        finally
+        {
+            File.Delete(manifest);
+        }
         Assert.NotEqual(-1, handle);
         Assert.True(Native.ActivateActCtx(handle, out var cookie));
         var strings = new List<nint>();
@@ -354,20 +447,23 @@ internal sealed partial class TestDialog : IAsyncDisposable
             var radios = stackalloc Native.TaskDialogButton[2];
             radios[0] = new Native.TaskDialogButton { Id = 101, Text = S("First choice") };
             radios[1] = new Native.TaskDialogButton { Id = 102, Text = S("Second choice") };
+            var custom = extra is not null && extra.StartsWith("custom-", StringComparison.Ordinal);
             var links = stackalloc Native.TaskDialogButton[1];
-            links[0] = new Native.TaskDialogButton { Id = 201, Text = S("Do something else") };
+            links[0] = custom
+                ? new Native.TaskDialogButton { Id = int.Parse(extra!["custom-".Length..], System.Globalization.CultureInfo.InvariantCulture), Text = S("OK") }
+                : new Native.TaskDialogButton { Id = 201, Text = S("Do something else") };
             var config = new Native.TaskDialogConfig
             {
                 Size = (uint)sizeof(Native.TaskDialogConfig),
                 Flags = extra switch { "hyperlink" => 0x1, "command-link" => 0x10, _ => 0 }, // TDF_ENABLE_HYPERLINKS, TDF_USE_COMMAND_LINKS
-                CommonButtons = 0x1, // TDCBF_OK_BUTTON
+                CommonButtons = custom ? 0 : extra == "ok-cancel" ? 0x9 : 0x1, // TDCBF_OK_BUTTON, TDCBF_CANCEL_BUTTON
                 WindowTitle = S(caption),
                 Content = S(extra == "hyperlink" ? text + " <a href=\"x\">More</a>" : text),
                 VerificationText = extra == "verification" ? S("Do not show again") : 0,
                 RadioButtonCount = extra == "radio" ? 2u : 0u,
                 RadioButtons = extra == "radio" ? (nint)radios : 0,
-                ButtonCount = extra == "command-link" ? 1u : 0u,
-                Buttons = extra == "command-link" ? (nint)links : 0,
+                ButtonCount = extra == "command-link" || custom ? 1u : 0u,
+                Buttons = extra == "command-link" || custom ? (nint)links : 0,
             };
             int button, radio, verified;
             var hr = ((delegate* unmanaged<Native.TaskDialogConfig*, int*, int*, int*, int>)entry)(&config, &button, &radio, &verified);
@@ -458,6 +554,19 @@ internal sealed partial class TestDialog : IAsyncDisposable
         [DllImport("user32.dll")]
         [return: MarshalAs(UnmanagedType.Bool)]
         public static extern bool IsWindow(nint hwnd);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern nint SetParent(nint child, nint parent);
+
+        [DllImport("user32.dll")]
+        public static extern nint GetParent(nint hwnd);
+
+        [DllImport("user32.dll")]
+        public static extern nint GetForegroundWindow();
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool IsWindowVisible(nint hwnd);
 
         [DllImport("user32.dll")]
         [return: MarshalAs(UnmanagedType.Bool)]

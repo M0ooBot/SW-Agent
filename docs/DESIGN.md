@@ -547,16 +547,27 @@ dialog acknowledger thread (its own MTA thread; a study slot's runs on that slot
 before it presses, it checks again that the window is that process's and reads the dialog again;
 a dialog that changed (a task dialog can show another page under the same window) is decided afresh.
 It presses only when the dialog's shown, enabled Win32 push buttons are exactly the one decided on,
-of the dialog's own process, by posting the dialog the click that button would send it: for a task
-dialog (SolidWorks 2026's toolbar message and journal box), `TDM_CLICK_BUTTON` with the button's id
-(its UI Automation element is `CommandButton_<id>`: OK is `CommandButton_1`); for a classic dialog
-or message box, `WM_COMMAND`/`BN_CLICKED` from the button's control id. That needs no activation,
-focus or foreground, and it never uses SendInput, SetFocus or SetForegroundWindow. (UI Automation's
-Invoke on a Win32 button does not qualify: its proxy first tries SetForegroundWindow, then registers a
-window-station hotkey and sends it with SendInput, waits up to 2 s, then sends `BM_CLICK`, which can
-fail on an inactive dialog. Two such presses at once, in any processes, collide on the hotkey: before
-this, about one press in three failed with "Hot key is already registered" while other processes
-pressed.) This applies in every mode, to the user's SolidWorks and to the
+of the dialog's own process, and only OK, the common button IDOK (1): the press sends the dialog
+the click that very button would send it, and only for that id. For a task dialog (SolidWorks 2026's
+toolbar message and journal box) that is `TDM_CLICK_BUTTON`, the message a task dialog documents for
+clicking one of its buttons, with the button's id; a task dialog's Win32 buttons all have control id
+0, so the id is read from the button's own UI Automation element (its native window is the button),
+whose AutomationId is `CommandButton_<id>`: observed comctl32 6 behaviour (SolidWorks 2026's OK is
+`CommandButton_1`), so a button whose element carries another or no id is never pressed. For a
+classic dialog or message box it is `WM_COMMAND`/`BN_CLICKED` from the button's control id, which
+must be IDOK, with the one exception Windows makes itself: a message box with OK alone (`MB_OK`)
+gives that button IDCANCEL (so Esc closes it) and returns IDOK for it, so an OK with id IDCANCEL is
+pressed only when it is the dialog's only Win32 button of any kind, shown or hidden. A button anywhere else (not the dialog's child, not in a task dialog's
+`CtrlNotifySink`) is never pressed. Right before the send it checks that the button is still shown
+and enabled. The click is sent with `SendMessageTimeout` (blocking, aborted if the dialog's thread
+is hung, 1 s), so the dialog has handled it before the press returns; a click that is not confirmed
+in time is not pressed again, and the dialog is left alone (logged `dialog.leftAlone` with the Win32
+error). None of this needs activation, focus or the foreground, and it never uses SendInput, SetFocus
+or SetForegroundWindow. (UI Automation's Invoke on a Win32 button does not qualify: its proxy first
+tries SetForegroundWindow, then registers a window-station hotkey and sends it with SendInput, waits
+up to 2 s, then sends `BM_CLICK`, which can fail on an inactive dialog. Two such presses at once, in
+any processes, collide on the hotkey: before this, about one press in three failed with "Hot key is
+already registered" while other processes pressed.) This applies in every mode, to the user's SolidWorks and to the
 ones SW-Agent starts, before and after attach. Each acknowledgement is written to the health history
 (`acknowledged`, a record that changes no state), the bridge log (`dialog.acknowledged`, with how
 long the look took) and shown as one tray notification per window ("SW-Agent clicked OK on …", with

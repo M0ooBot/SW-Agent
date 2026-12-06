@@ -286,8 +286,11 @@ internal sealed class DialogAcknowledger : IDisposable
             return moved;
         if (!seen.SameAs(_inspector.Inspect(request.Hwnd)))
             return Outcome.Again(seen.Title, seen.Text, decision.Entry, "the dialog changed between its reading and the press");
-        if (!_inspector.Press(request.Hwnd, seen, button))
-            return Outcome.Again(seen.Title, seen.Text, decision.Entry, $"the press on “{button}” could not be delivered");
+        var press = _inspector.Press(request.Hwnd, seen, button);
+        if (press.Result == PressResult.Refused)
+            return Outcome.Again(seen.Title, seen.Text, decision.Entry, $"the press on “{button}” was not made: {press.Detail}");
+        if (press.Result == PressResult.Unknown)
+            return Outcome.Leave(seen.Title, seen.Text, decision.Entry, $"the press on “{button}” was sent but not confirmed, so it is not pressed again: {press.Detail}");
         var clock = Stopwatch.StartNew();
         while (_inspector.IsOpen(request.Hwnd))
         {
@@ -295,7 +298,7 @@ internal sealed class DialogAcknowledger : IDisposable
                 return Outcome.Again(seen.Title, seen.Text, decision.Entry, $"the dialog was still open {_closeWait.TotalSeconds:0} s after “{button}” was pressed");
             Thread.Sleep(50);
         }
-        return new Outcome(OutcomeKind.Final, seen.Title, seen.Text, decision.Entry, button, decision.Reason);
+        return new Outcome(OutcomeKind.Final, seen.Title, seen.Text, decision.Entry, button, $"{decision.Reason}; sent {press.Detail}");
     }
 
     private Outcome? OwnerProblem(Request request) => _inspector.ProcessOf(request.Hwnd) switch
