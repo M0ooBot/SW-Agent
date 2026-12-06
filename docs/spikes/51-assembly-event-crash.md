@@ -209,9 +209,8 @@ Under `C:\SwAgentSpikes\crash51\` (spikes root `SWAGENT_SPIKES_ROOT`): `runs\<ru
 `runs\<session>\read-crash-probe.json` and `read-stages.jsonl` per replay; Spike11 reproductions
 `runs\20261205-221153-spike11-s0a-simple-2026`, `runs\20261205-222319-spike11-s0a-simple-2026`,
 `runs\20261205-223838-spike11-s0a-advise-2026`.
-Fixtures: `fixtures\20261205-222636-spike51-build-26-2026\s0a`, `fixtures\20261205-230600-spike51-build-26-2024\s0a`,
-`fixtures\20261205-220837-spike51-build-simple-2026\simple`, `fixtures\20261205-230510-spike51-build-simple-2024\simple`,
-`fixtures\20261206-000711-spike51-build-drawing-2026\drawing`, `fixtures\20261206-000802-spike51-build-drawing-2024\drawing`.
+The fixtures (`build-26`, `build-simple`, `build-drawing` for each revision) were deleted after the runs to save
+space; the same commands rebuild them.
 
 ## What this means for SPEC/11
 
