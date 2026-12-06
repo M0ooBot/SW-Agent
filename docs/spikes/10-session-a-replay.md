@@ -469,3 +469,73 @@ retirement verified the empty CAD slot and input on `Default`.
 | `stage-receipts/mesh-P-and-W/terminal-ledger.json` | `a9d39ea80a4a08e620960db9a43029bb35edb2440b4145ea7e087f43eb693af2` |
 | `baseline-report.json` | `bc4e4adc432aa51f4c35e9cd5ffa794c41c1d98130bf6d21fc3a78bc47d98206` |
 | `isolation.json` | `b3bdc33b3aabb9bcba44e7d142d7a59f6a325d2695b79d157c3d7ff17831b54d` |
+
+## Qualified replay with the corrected read-envelope verifier
+
+The final replay used SW-Agent `58c9db899d5e9df807f93ff848488fb861f4f090`,
+original Gear driver `8a2558daf2c869eec87fa159926f3ada30a1d8c8`,
+Gear worker `84892bed1ccbde13713d29f1fd1aee1d4e13ac5a` and Gear
+client `a2d9951a90a7574755722cc4f6c54a961f13a59e`. The corrected
+read-envelope verifier `21b93e1cdd4132f72c53890fa73eb3b1b17ca502`
+reviewed the native `value` envelope. Its sealed SHA-256 is
+`5aae955fb19ab83b506dd805116ab21b579bf45af0f7966f4e58d79284d03fbc`.
+Archives are under
+`C:\SwAgentBuild\spec10-session-a-qual-58c9db8-clienta2d9951-read-schema`.
+
+| Pinned manifest | SHA-256 |
+| --- | --- |
+| SW-Agent build | `e4f8f4d6933e343e905cd272d3b5b3dc1f65490f2e727a9a4ea4ffaad3370604` |
+| Gear worker | `92a468b137bcb63ca7fbbe34428156b6bda0f01622fd3f2a38a69a9bfb050dbf` |
+| Gear client | `a6062c9b60769328a13c827626b5ab84d8dcc68bff00bbc8afc55f337ea082c1` |
+
+### SOLIDWORKS 2024 SP5
+
+Cohort `u2a-7eb1d7f1` passed all nine original driver milestones,
+including steps 4–8, and the corrected controller verified the run.
+Both driver and launcher exited 0. The first exact tray approval
+bound the three-part save `c_01M94P58XYN8M8AE0BNDAZ7GHB`. Pinion
+placement `c_01M94PCDDGR1KXM94A8ANPHFMM` and wheel placement
+`c_01M94PD0HVK5SFQREFPQSBNCN3` verified. The latter proved exactly
+the planned `W Face Z` global and `D1@W along S2` link.
+
+Mesh `c_01M94PFBRNJ40XGWB41R8VNFN9` verified the 20:60 mate and
+measured +30.000000000000263° at P and −10.000000000000103° at W,
+with all restoration checks passing. The final assembly read
+matched the pre-mesh frames and original mates, plus exactly one
+unsuppressed, error-free `P meshes W` mate. Interference check
+`c_01M94PJATCQZQRZFS6YDMYZJAH` verified no net change. The second
+exact tray approval bound only `Session-A.sldasm` in
+`c_01M94PMWM075QE5N01STNH40X0`. Its reopened verification copy
+resolved all three exact saved part paths.
+
+The same Gear service owner and pinned worker generation matched
+all six write stages. Direct, owner and durable worker results
+agreed on each saved file. The independent live descriptions found
+all four documents visible and clean at their approved paths, and
+the retained health read reported no problems. Both input flags
+matched and the controller verified worker-generation continuity.
+Scoped retirement recorded an empty CAD slot and input on
+`Default`. The four native file identities have volume
+`5963405525017535193` and high file ID `0`.
+
+| File | Live document reference | Low file ID | Bytes | Native SHA-256 |
+| --- | --- | ---: | ---: | --- |
+| `Layout.sldprt` | `document:3d62a3c4fb7a4713ab013ced781980f0` | 2533274790792079 | 56047 | `3b4971e171e83427a26e09c87a198c03f697c177f4f83dbe7ed5d2795bb6f02d` |
+| `P.sldprt` | `document:e8a4f8cf583a41ed9ffe89c9c05ac689` | 2251799814081354 | 321037 | `b135eea5f1bfa7cb3f067e6d96d7048d8022e0db78b4ff21ac49310b1507d83d` |
+| `W.sldprt` | `document:2814d12a77e84e91a41fdfbfb8ef2106` | 3377699720924081 | 726495 | `320fbec630ddfbd480a8ad16bfbeda05984dee6d5fea325e7efc1442f0afa21e` |
+| `Session-A.sldasm` | `document:38be271eda134f42a2b40b8be9dc0a4a` | 2251799814082404 | 312684 | `7de460182fe025011ec9bf02116cf8aaf331d2cbc5c0fc6ee5f7ace8cbd0c479` |
+
+| Record relative to the run archive | SHA-256 |
+| --- | --- |
+| `baseline-report.json` | `26f5d504122f53224c6f53645dc922752c85006f3765d65f6452763dcec91074` |
+| `session-a.jsonl` | `14692ac62482bb0e53ac4207de9be8c4ea87677c65478c663c850204b59e8a2a` |
+| `approval.json` | `6db87849074dda14c218bb2094efe1a47123a360aefb4f99244c4893b9d6e2ac` |
+| `assembly-review/approval.json` | `566b1709eb5aab1a00cb92435b881e3c34b81824434a9453edf105c507226d72` |
+| `durable-worker-save-progress.json` | `1fad089f574b274cb2d1e59361a2b369b5a4fab640f244e57b7f964fe989d511` |
+| `assembly-review/durable-worker-save-progress.json` | `70ee3b16cdf7d6656cd3a4adfa55972bc812eace5ff938446d93433d6531fecc` |
+| `stage-receipts/mesh-P-and-W/terminal-ledger.json` | `0209d07572d62958a9de4a165296d4a6e7618fbb48d8d3995339575fca0964cc` |
+| `retained-document-readback.json` | `38dfced39cb938ed743a5e6a9608ee9b7c3aa3610266a35dde6b6c09118b3cd8` |
+| `assembly-review/retained-document-readback.json` | `4b3f0945eb8908e59245a864a0697e9f39ac03921236accc6d5541e224a40e45` |
+| `retained-health.json` | `22e409fb38ae7d249e89617df6b26232d781d291147af9aae5097597c5d701f1` |
+| `final-flags.json` | `e85429c2a171a7b01743fee57ca4ce8a45512b5d55c837a263970403bd2577d4` |
+| `isolation.json` | `19821ba371f2bc175e887cfdcf58e0b4d69fe21ee180686e0a65c78f2ba23f1d` |
