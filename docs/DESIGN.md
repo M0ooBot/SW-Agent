@@ -286,6 +286,7 @@ uninstall replaces or removes whole.
 |---|---|---|
 | `bin\SwAgent.Shim.exe`, `bin\SwAgent.Monitor.exe` | the shim and the monitor, fixed file names (§6.3) | replaced by rename-swap |
 | `backups\<changeId>\` | file copies + `manifest.json` of original paths | never auto-deleted; tray cleanup lists by age |
+| `backups\<changeId>\` with `copies.json` | an unrestricted snippet's best-effort copies: `live\` (unsaved documents, assembly copies repointed to their components' copies) and `disk\` (saved files and the output folder's files) (SPEC/11 §7.3) | pruned when the next unrestricted snippet starts: at most the newest 20 kept, fewer while they exceed 10 GB together, never fewer than the newest 3 |
 | `changes\<changeId>.json` | change record and report (§12.7) | never auto-deleted; same cleanup |
 | `save-set-preflight\<changeId>\part-content.json` | private Exact part content collected before first-save set approval | deleted when the change ends, including decline and expiry. Bridge startup clears remnants of an interruption. |
 | `journal\<slot>.json` | write-ahead journal of SolidWorks-side state, one file per instance slot (§4.1, §7.5); Phase A's `journal.json` becomes `journal\user.json` at the first Phase B start | entries cleared when restored |

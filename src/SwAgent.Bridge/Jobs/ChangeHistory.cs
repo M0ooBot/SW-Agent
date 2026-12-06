@@ -125,6 +125,8 @@ internal sealed record ChangePolicy(string Mode, string? Consent, ChangeWaiver[]
 {
     public const string ConsentUser = "user";
     public const string ConsentNotRequired = "not-required";
+    public const string ConsentModeSkipped = "mode-skipped";
+    public const string ConsentAllowance = "allowance";
     public const string VerificationFull = "full";
 
     /// <summary>The policy of a change just admitted under a mode.</summary>
@@ -136,9 +138,15 @@ internal sealed record ChangePolicy(string Mode, string? Consent, ChangeWaiver[]
     /// <param name="confirmed">Whether the user confirmed the plan in the tray.</param>
     /// <param name="recoveryGuarantee">The plan's recovery guarantee, recorded as the recovery level unless a waived backup rule set one.</param>
     /// <returns>The policy.</returns>
-    public ChangePolicy Bound(bool confirmed, string? recoveryGuarantee) => this with
+    public ChangePolicy Bound(bool confirmed, string? recoveryGuarantee) => Bound(confirmed ? ConsentUser : ConsentNotRequired, recoveryGuarantee);
+
+    /// <summary>The policy once the exact plan is bound for backup, with how its approval was settled.</summary>
+    /// <param name="consent"><see cref="ConsentUser"/>, <see cref="ConsentNotRequired"/>, <see cref="ConsentModeSkipped"/> or <see cref="ConsentAllowance"/>.</param>
+    /// <param name="recoveryGuarantee">The plan's recovery guarantee, recorded as the recovery level unless a waived backup rule set one.</param>
+    /// <returns>The policy.</returns>
+    public ChangePolicy Bound(string consent, string? recoveryGuarantee) => this with
     {
-        Consent = Consent ?? (confirmed ? ConsentUser : ConsentNotRequired),
+        Consent = Consent ?? consent,
         RecoveryLevel = RecoveryLevel ?? recoveryGuarantee,
         VerificationLevel = VerificationLevel ?? VerificationFull,
     };
@@ -152,8 +160,13 @@ internal sealed record ChangeRecord(
     bool UndoAvailable = false, JsonObject? Report = null, ErrorCode? ReportError = null, JsonElement? Approval = null,
     JsonObject? Interruption = null, JsonObject? Recovery = null, ChangeRequestBinding? RequestBinding = null,
     string? QueueSlot = null, QueueJobReceipt[]? QueueJobs = null, RevisionDisclosure? Qualification = null,
-    JsonObject? OwnedArtifactReconciliation = null, ChangeRequestBinding? ReleasedRequestBinding = null, ChangePolicy? Policy = null)
+    JsonObject? OwnedArtifactReconciliation = null, ChangeRequestBinding? ReleasedRequestBinding = null, ChangePolicy? Policy = null,
+    DateTimeOffset? FloorBreachesShown = null)
 {
+    /// <summary>How many floor breaches the change's report names (SPEC/11 §7.4); 0 for any other change.</summary>
+    [JsonIgnore]
+    internal int FloorBreachCount => Report?["floorBreached"] is JsonArray breaches ? breaches.Count : 0;
+
     [JsonIgnore]
     public ChangeStage Stage => Stages[^1].Stage;
 
@@ -360,7 +373,7 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
 
     /// <summary>Persist a boundary synchronously before its caller starts the next stage.</summary>
     public ChangeRecord Advance(string id, ChangeStage expected, ChangeStage next, JsonElement? approval = null,
-        ToolResult? interruption = null, RevisionDisclosure? qualification = null)
+        ToolResult? interruption = null, RevisionDisclosure? qualification = null, string? consent = null)
     {
         lock (_gate)
         {
@@ -376,7 +389,8 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
             {
                 // The plan is bound for backup here: confirmed in the tray when the change waited in confirming.
                 Policy = next == ChangeStage.Backup
-                    ? current.Policy?.Bound(confirmed: expected == ChangeStage.Confirming, RecoveryGuarantee(approval ?? current.Approval))
+                    ? current.Policy?.Bound(consent ?? (expected == ChangeStage.Confirming ? ChangePolicy.ConsentUser : ChangePolicy.ConsentNotRequired),
+                        RecoveryGuarantee(approval ?? current.Approval))
                     : current.Policy,
                 Approval = approval?.Clone() ?? current.Approval,
                 // Binding the exact plan replaces the provisional route disclosure. A qualified
@@ -388,7 +402,8 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
         }
     }
 
-    public ChangeRecord Finish(string id, ChangeStage expected, string outcome, bool undoAvailable, ToolResult report)
+    public ChangeRecord Finish(string id, ChangeStage expected, string outcome, bool undoAvailable, ToolResult report,
+        Func<ChangePolicy, ChangePolicy>? policy = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(outcome);
         // The record keeps the refusal exactly as the agent sees it, with its rule fields (SPEC/11 §2.2).
@@ -408,6 +423,7 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
                 UndoAvailable = undoAvailable,
                 ReportError = report.Error,
                 OwnedArtifactReconciliation = null, // the finished report retains this evidence, including in its full spill
+                Policy = current.Policy is { } recorded && policy is not null ? policy(recorded) : current.Policy,
             });
             if (current.OwnedArtifactReconciliation is { } reconciliation)
                 report = report.WithField("ownedArtifactReconciliation", reconciliation.DeepClone());
@@ -430,6 +446,19 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
         {
             var current = RequireStage(id, expected);
             Write(current with { OwnedArtifactReconciliation = reconciliation });
+        }
+    }
+
+    /// <summary>Records when a finished change's floor breaches were shown to its session (SPEC/11 §7.4).</summary>
+    internal void RecordFloorBreachesShown(string id, DateTimeOffset at)
+    {
+        lock (_gate)
+        {
+            var current = Read(PathFor(id));
+            if (current.Stage != ChangeStage.Done)
+                throw new InvalidOperationException($"Change {id} is at {current.Stage}, not done.");
+            if (current.FloorBreachesShown is null)
+                Write(current with { FloorBreachesShown = at });
         }
     }
 

@@ -41,10 +41,10 @@ public sealed class SafetyModeTrayTests
     public void Each_menu_item_names_its_mode_with_a_one_line_description()
     {
         Assert.Equal("Guarded · Every safety rule applies, as before.", TrayIcon.SafetyModeItemText(SafetyMode.Guarded));
-        // Stage S3 relaxes reads in Auto only, and the descriptions say exactly that.
+        // Stages S2 and S3: Ask relaxes nothing yet, and Auto says exactly what it skips.
         Assert.Equal("Ask · Recorded on each change; asking before a check is skipped comes in a later update.", TrayIcon.SafetyModeItemText(SafetyMode.Ask));
-        Assert.Equal("Auto · Runs reads it cannot verify as recorded observed reads; write checks come later.", TrayIcon.SafetyModeItemText(SafetyMode.Auto));
-        Assert.Equal("Agents can read what SW-Agent cannot verify as observed reads, and each one is recorded. Write checks still apply.",
+        Assert.Equal("Auto · Skips tray confirmations, allows unrestricted snippets and observed reads; records each one.", TrayIcon.SafetyModeItemText(SafetyMode.Auto));
+        Assert.Equal("Agent changes run without tray confirmations, agents can run unrestricted snippets, and reads SW-Agent cannot verify run as observed reads. Each one is recorded.",
             SwAgent.Bridge.Safety.SafetyModePolicy.NoticeBody(SafetyMode.Auto));
         Assert.Equal("Changes are recorded under Ask; this version does not ask about any checks yet.", SwAgent.Bridge.Safety.SafetyModePolicy.NoticeBody(SafetyMode.Ask));
     }
@@ -107,14 +107,18 @@ public sealed class SafetyModeTrayTests
                 Assert.Equal("Turn on Auto", confirm.Content);
                 Assert.Equal(AutoModeWindow.SkipsText, ((ItemsControl)window.FindName("Skips")).ItemsSource);
                 Assert.Equal(AutoModeWindow.FloorText, ((ItemsControl)window.FindName("Floor")).ItemsSource);
-                // Stage S3 skips the verified read where an observed read covers it, and lists what later updates add below it.
+                // Stages S2 and S3: the window lists confirmations, unrestricted snippets and observed reads, then what later updates add.
+                Assert.Equal(SwAgent.Bridge.Safety.SafetyModePolicy.AutoSkips, AutoModeWindow.SkipsText);
                 Assert.Equal("What Auto skips", ((TextBlock)window.FindName("SkipsHeading")).Text);
-                Assert.Contains(AutoModeWindow.SkipsText, text => text.Contains("observed reads", StringComparison.Ordinal));
                 Assert.DoesNotContain("skips no checks yet", ((TextBlock)window.FindName("Introduction")).Text, StringComparison.Ordinal);
+                Assert.Contains(AutoModeWindow.SkipsText, text => text.Contains("confirmations", StringComparison.Ordinal));
+                Assert.Contains(AutoModeWindow.SkipsText, text => text.Contains("unrestricted snippets", StringComparison.Ordinal));
+                Assert.Contains(AutoModeWindow.SkipsText, text => text.Contains("observed reads", StringComparison.Ordinal));
                 Assert.Equal(AutoModeWindow.LaterText, ((ItemsControl)window.FindName("Later")).ItemsSource);
                 Assert.Equal(Visibility.Visible, ((TextBlock)window.FindName("LaterHeading")).Visibility);
-                Assert.Contains(AutoModeWindow.LaterText, text => text.Contains("confirmations", StringComparison.Ordinal));
-                Assert.DoesNotContain(AutoModeWindow.LaterText, text => text.Contains("observed", StringComparison.Ordinal));
+                Assert.DoesNotContain(AutoModeWindow.LaterText, text => text.Contains("confirmations", StringComparison.Ordinal) ||
+                    text.Contains("observed", StringComparison.Ordinal) || text.Contains("unrestricted", StringComparison.Ordinal));
+                Assert.DoesNotContain(AutoModeWindow.FloorText, text => text.Contains("never saved or closed", StringComparison.Ordinal));
                 Assert.DoesNotContain(AutoModeWindow.SkipsText, text => text.Contains("route was not tested", StringComparison.Ordinal));
                 Assert.Contains(AutoModeWindow.FloorText, text => text.Contains("unsaved changes always asks", StringComparison.Ordinal));
                 Assert.False(window.TryConfirm());

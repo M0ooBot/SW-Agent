@@ -20,9 +20,9 @@ public sealed class SafetyRefusalTests
     private static readonly string[] SavedTargets = [@"C:\Work\fixture.SLDPRT"];
     private static readonly SafetyMode[] Modes = [SafetyMode.Guarded, SafetyMode.Ask, SafetyMode.Auto];
 
-    // One registered rule per class, as the worker reports it; the expected class and reason are the same in every mode in S1,
-    // because no relaxed path exists yet.
-    private static readonly (string Rule, string Class, string Reason, bool ProceedsInAsk)[] WorkerRules =
+    // One registered rule per class, as the worker reports it; the expected class and reason are the same in every mode. From S2 the
+    // approval rule has its relaxed path (Auto skips it, §6.2) and the mode rule its unrestricted snippet (§7): both are overridable.
+    private static readonly (string Rule, string Class, string? Reason, bool ProceedsInAsk)[] WorkerRules =
     [
         (SafetyRules.PlumbingScopeDrift, "plumbing", "plumbing", false),
         (SafetyRules.FloorPrivateDataRoot, "floor", "floor", false),
@@ -33,13 +33,14 @@ public sealed class SafetyRefusalTests
         (SafetyRules.ProofLiveTargetReferenced, "proof", "no-relaxed-path", false),
         (SafetyRules.ScopeStepEquations, "scope", "no-relaxed-path", false),
         (SafetyRules.BackupCheckpointUnverifiableGeometry, "backup", "no-relaxed-path", false),
-        (SafetyRules.ApprovalWriteConfirmation, "approval", "no-relaxed-path", false),
+        (SafetyRules.ApprovalWriteConfirmation, "approval", null, false),
+        (SafetyRules.ModeUnrestricted, "mode", null, false),
         (SafetyRules.Unclassified, "unclassified", "unclassified", false),
     ];
 
-    public static TheoryData<string, string, string, bool, SafetyMode> ClassesByMode()
+    public static TheoryData<string, string, string?, bool, SafetyMode> ClassesByMode()
     {
-        var data = new TheoryData<string, string, string, bool, SafetyMode>();
+        var data = new TheoryData<string, string, string?, bool, SafetyMode>();
         foreach (var (rule, @class, reason, proceeds) in WorkerRules)
             foreach (var mode in Modes)
                 data.Add(rule, @class, reason, proceeds, mode);
@@ -48,7 +49,7 @@ public sealed class SafetyRefusalTests
 
     [Theory]
     [MemberData(nameof(ClassesByMode))]
-    public async Task A_worker_refusal_reports_its_rule_class_and_mode_policy(string rule, string ruleClass, string reason,
+    public async Task A_worker_refusal_reports_its_rule_class_and_mode_policy(string rule, string ruleClass, string? reason,
         bool proceedsInAsk, SafetyMode mode)
     {
         await using var bridge = await Ready(AgentSetup("refuse:" + rule, mode));
@@ -60,8 +61,8 @@ public sealed class SafetyRefusalTests
         var error = result["error"]!;
         Assert.Equal(rule, error["ruleId"]!.GetValue<string>());
         Assert.Equal(ruleClass, error["ruleClass"]!.GetValue<string>());
-        Assert.False(error["overridable"]!.GetValue<bool>());
-        Assert.Equal(reason, error["reason"]!.GetValue<string>());
+        Assert.Equal(reason is null, error["overridable"]!.GetValue<bool>());
+        Assert.Equal(reason, error["reason"]?.GetValue<string>());
         Assert.Equal(rule == SafetyRules.RevisionUnverified ? SafetyRefusals.AgentV1Generic : null, error["nextStep"]?.GetValue<string>());
         Assert.Equal(proceedsInAsk, result["diagnostic"]!["approvalCouldProceed"]!.GetValue<bool>());
         // The change record keeps the refusal as the agent saw it.
@@ -100,17 +101,17 @@ public sealed class SafetyRefusalTests
 
         Assert.Equal("not_confirmed", Code(result));
         var error = result["error"]!;
-        Assert.Equal((SafetyRules.FloorAskDiscardUnsaved, "floor-ask", "floor-ask"),
+        // A decline is the user's decision (SPEC/11 §2.2 item 4, as amended): it stands in every mode.
+        Assert.Equal((SafetyRules.FloorAskDiscardUnsaved, "floor-ask", SafetyRefusalReasons.Declined),
             (error["ruleId"]!.GetValue<string>(), error["ruleClass"]!.GetValue<string>(), error["reason"]!.GetValue<string>()));
         Assert.False(error["overridable"]!.GetValue<bool>());
-        Assert.Null(error["nextStep"]);
+        Assert.Equal(SafetyRefusals.DeclinedNextStep, error["nextStep"]!.GetValue<string>());
         Assert.True(result["diagnostic"]!["approvalCouldProceed"]!.GetValue<bool>());
     }
 
     [Theory]
     [InlineData(SafetyMode.Guarded)]
     [InlineData(SafetyMode.Ask)]
-    [InlineData(SafetyMode.Auto)]
     public async Task A_declined_confirmation_is_an_approval_refusal(SafetyMode mode)
     {
         var setup = AgentSetup("closed-ok", mode);
@@ -124,10 +125,35 @@ public sealed class SafetyRefusalTests
 
         Assert.Equal("not_confirmed", Code(result));
         var error = result["error"]!;
-        Assert.Equal((SafetyRules.ApprovalWriteConfirmation, "approval", "no-relaxed-path"),
-            (error["ruleId"]!.GetValue<string>(), error["ruleClass"]!.GetValue<string>(), error["reason"]!.GetValue<string>()));
+        Assert.Equal((SafetyRules.ApprovalWriteConfirmation, "approval"),
+            (error["ruleId"]!.GetValue<string>(), error["ruleClass"]!.GetValue<string>()));
+        // Auto skips this confirmation (SPEC/11 §6.2), but a decline is the user's decision, not missing proof: it stands in every
+        // mode, and the next step never steers the user to Auto to get past it.
         Assert.False(error["overridable"]!.GetValue<bool>());
+        Assert.Equal(SafetyRefusalReasons.Declined, error["reason"]!.GetValue<string>());
+        Assert.Equal(SafetyRefusals.DeclinedNextStep, error["nextStep"]!.GetValue<string>());
+        Assert.DoesNotContain("Auto", error["nextStep"]!.GetValue<string>(), StringComparison.Ordinal);
         Assert.True(result["diagnostic"]!["approvalCouldProceed"]!.GetValue<bool>());
+    }
+
+    [Fact]
+    public async Task Auto_runs_a_confirmed_route_without_showing_the_confirmation()
+    {
+        var setup = AgentSetup("closed-ok", SafetyMode.Auto);
+        var presenter = new CountingApproval(false);
+        await using var bridge = await Ready(setup with
+        {
+            WorkerArgs = [.. setup.WorkerArgs, "--fake-step-restore", "--fake-step-recover", "restored"],
+            WriteApprovalPresenter = presenter,
+        });
+        await using var client = await bridge.ConnectAsync();
+        var result = await Final(client, await client.CallAsync("sw_run_snippet", ClosedEdit("auto-skip")));
+
+        Assert.True(result["ok"]!.GetValue<bool>(), result.ToJsonString());
+        Assert.Equal(0, presenter.Count);
+        Assert.Equal("""{"mode":"auto","consent":"mode-skipped","waivers":[],"recoveryLevel":"backup-restore","verificationLevel":"full"}""",
+            result["policy"]!.ToJsonString());
+        Assert.True(Assert.Single(bridge.Host.Changes.Recent(10)).UndoAvailable);
     }
 
     [Theory]

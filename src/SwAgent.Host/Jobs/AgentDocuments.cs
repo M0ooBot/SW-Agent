@@ -90,6 +90,10 @@ internal static partial class AgentDocuments
         }
     }
 
+    /// <summary>Every open document with its model, in SolidWorks' order. The caller disposes each one.</summary>
+    internal static AgentDocument[] OpenDocuments(ISldWorks app) =>
+        [.. FindOpen(app).Select(candidate => new AgentDocument(candidate.Model, candidate.State))];
+
     internal static AgentDocumentArtifact[] OwnershipInventory(ISldWorks app)
     {
         if (_registry?.Artifacts.Count is null or 0)

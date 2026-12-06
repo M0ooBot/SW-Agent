@@ -39,7 +39,7 @@ internal static class Program
             // The installed shim's data root keeps the hook's session markers and monitor records.
             var installed = ShellComWarning.InstalledDataRoot(AppContext.BaseDirectory);
             var client = command.Mode == ShimMode.CodexDenyCheck ? "codex" : "claude-code";
-            var context = new ShellHookContext(client, installed?.HookSessionsDir, command.WslRoot);
+            var context = new ShellHookContext(client, installed?.HookSessionsDir, command.WslRoot, ShellComWarning.ReadSafetyMode(installed));
             void Record(string tool) => ShellComWarning.Record(client, tool, installed);
             return command.Mode == ShimMode.CodexDenyCheck
                 ? CodexDenyCheck.Run(stdin, Console.Out, Console.Error, context, Record)
