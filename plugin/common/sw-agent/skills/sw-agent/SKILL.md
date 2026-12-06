@@ -91,7 +91,9 @@ others, by API member or by topic.
   and reuse it with the identical request if the first acknowledgement is lost.
 - **Edit an open part with agent-v1** (`effects: "edits-open-document"`, the part as the target): change
   `ctx.Document` inside `using (Kit.Batch(ctx.Document!))`. `Kit.Docs.EditOpenPart` belongs to the legacy live
-  route and has no grant in an agent-v1 snippet.
+  route and has no grant in an agent-v1 snippet. The assembly edit route (`liveAssemblyEdit`) edits the assembly
+  itself; the parts it uses are protected, and changing one through it fails verification and leaves the change in
+  place. It is never a way around a refusal of the part's own edit.
 - **Create an isolated new part with agent-v1.** Check `sw_status.writeCapabilities.isolatedPartCreation`
   and send `sw_run_snippet` with `effects: "edits-open-document"`, `newDocument: "part"`,
   `writeContract: "agent-v1"`, and `recoveryPolicy: "agent-managed"`. Edit the worker-created part

@@ -132,10 +132,13 @@ internal static class WriteCapabilityStatus
                 nextStep: closedEditRefusal is null ? null : CapabilityNextStep,
                 limit: closedEditLimit is null ? null : LimitJson(revision, closedEditLimit)),
             ["liveEdit"] = Boundary(mode, live, legacyLive,
-                "Explicit standalone open part with a checked live baseline. The worker checks user-owned changes and bystanders.",
+                "Explicit standalone open part with a checked live baseline. The worker checks user-owned changes and bystanders. " +
+                "A part an open assembly loads is edited in place only where the safety mode waives that check (Ask or Auto).",
                 "risk-based", ["agent-managed"], "An attached live edit executor with a checked-copy boundary is required."),
             ["liveAssemblyEdit"] = Boundary(mode, assemblyEdit, false,
-                "Open visible writable assembly with one observed configuration and direct part occurrences. " +
+                "Open visible writable assembly with one observed configuration and direct part occurrences. It edits the assembly " +
+                "itself (components, mates, assembly features); the parts it uses are protected and must stay unchanged, so it never " +
+                "edits a part the assembly loads (liveEdit does). " +
                 "Preflight checks an assembly copy and reports child coverage. Resolve lightweight occurrences before submitting an edit.",
                 "risk-based", ["agent-managed"], StepRevisionQualification.Refusal(revision, AgentWritePlan.LiveAssemblyEdit) ??
                     "An attached worker with agent-v1 document tools and guarded live assembly editing is required.",
