@@ -314,6 +314,10 @@ public sealed class SafetyModeDesktopTests
             {
                 Pump(TimeSpan.FromMilliseconds(500));
                 var bounds = OwnPixels(handle, Bounds(handle, chrome));
+                // At a fractional scale DWM's frame bounds start one pixel left of the drawn frame, which shows the backdrop as a
+                // dashed column; the window's own hit-test area covers it, so OwnPixels keeps it. Drop that column there.
+                if (GetDpiForWindow(handle) % 96 != 0)
+                    bounds = Drawing.Rectangle.FromLTRB(bounds.Left + 1, bounds.Top, bounds.Right, bounds.Bottom);
                 var covered = Probes(bounds).Where(point => GetAncestor(WindowFromPoint(point), 2) != handle).ToArray();
                 Assert.True(covered.Length == 0, $"{name}: another window covers the frame at {string.Join(", ", covered.Select(p => $"({p.X},{p.Y})"))}");
                 Save(name, handle, bounds);
