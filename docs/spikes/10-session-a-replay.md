@@ -62,3 +62,41 @@ normal first-save path rejects a style-spline fixture before it reaches the
 assembly. Use a separately prepared development fixture with a known component
 and sketch name. Submit a protected edit with `expectNoNetChange` and check
 the terminal refusal identifies both names before dispatching the edit body.
+
+## Final-build SOLIDWORKS 2024 SP5 attempt
+
+Cohort `u2a-47d1a701` ran the original pinned Gear Generator driver on
+`32.5.0` and sealed SW-Agent Debug build
+`4a1d9ea13f6ae33fa5102624a5a955e522981f3d`. Independently checked source
+binding, driver SHA-256 and the build manifest agreed with the staged
+inputs. The build manifest SHA-256 is
+`c9431e73baa0534bdd85ffeb39c73fd4b2f7ea1cc958743c097f8cc68a1ec658`.
+The archive is `C:\SwAgentBuild\spec10-session-a-qual-4a1d9ea\u2a-47d1a701`.
+
+The driver verified all three owned part builds. One plan-bound tray
+approval authorized change `c_01M94B98J487YG8Q7DA1EH1EB3` for Layout,
+P and W. The driver, full owner-linked result and durable progress
+agree that all three were saved and verified with the same live
+references and native file identities.
+
+The first placement stopped at `place P`, change
+`c_01M94BGF0RN6W2G7PXHKRF24XN`. The original driver emitted an
+`AddGlobal` operation in the `assembly.build` plan. Gear extension
+`gear-generator-m2-dev` version `0.4.0` refused that operation as
+a part-build step. The driver, owner readback and terminal ledger
+agree on `extension_failed` with a `partial` terminal receipt. The
+driver exited 1 before the later placement, mesh, drive and second
+save review. The launcher also exited 1 and verified scoped
+retirement, the empty CAD slot and input on `Default`.
+
+| Record | SHA-256 |
+| --- | --- |
+| `approval.json` | `8f937a331402ce6db403007f57a42e1709ab467a24370e7b41fcfb96cad3561b` |
+| `stage-receipts/first-save-parts/terminal-ledger.json` | `1575b39570c91ddebdb438f52e0bff558dd7742ac0e192a6f136cc77f9e26041` |
+| Private full result linked by the first save ledger | `e6d7d82e60d2cab30f5240debe0f14735e8f46a05999d99df0750256c3232e98` |
+| Private durable first-save progress | `f05103e23f09d6d9a5707f19849d6eb66e8e6c39a783505dfc8338ee3d71a703` |
+| `stage-receipts/place-P/driver-stage.json` | `0aa94bfa9c2c0ccf10e4ed72319d8e0fdcdb25914c55d0361875186f1c942f8b` |
+| `stage-receipts/place-P/owner-sw-change.json` | `5a47f246ea440cfcfb7a240da7807a785cecf0b337978b15f7ad8aefc06ac011` |
+| `stage-receipts/place-P/terminal-ledger.json` | `0e04d97c8469a55cd044f911ebd738004d1decaa6a74ad7bd3fab86f8277aa3b` |
+| `baseline-report.json` | `6817e6d393554eec69a38009fc048fb95720caaf66ffa4c82073f8a39eaefc77` |
+| `isolation.json` | `9bca8f10be4f4a338f69a63b8e9759ca25bd1d7b0f10edc5840e273d5efbd87f` |
