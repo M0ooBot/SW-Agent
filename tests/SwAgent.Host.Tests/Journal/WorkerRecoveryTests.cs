@@ -276,9 +276,10 @@ public sealed class WorkerRecoveryTests : IDisposable
         _dialogs.Show("Save changes?");
         var replayer = new FakeReplayer(hasEntries: true, ReplayOutcome.Done);
 
-        var run = RunAsync(recovering: true, replayer, Fast with { ReplayLimit = TimeSpan.FromMilliseconds(200) });
+        // Room for the replay itself on a busy machine (a 200 ms limit ran out there after the dialog closed).
+        var run = RunAsync(recovering: true, replayer, Fast with { ReplayLimit = TimeSpan.FromSeconds(1) });
         await Until(() => Stages == "Waiting,Waiting=Save changes?", "the dialog hold");
-        await Task.Delay(600, Ct); // three times replay's deadline: the hold does not count
+        await Task.Delay(3000, Ct); // three times replay's deadline: the hold does not count
         Assert.Equal(0, replayer.Replays);
 
         _dialogs.Show(null);

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using SwAgent.Bridge.Watchdog;
 using SwAgent.Win32.Windows;
@@ -377,17 +378,24 @@ internal sealed partial class TestDialog : IAsyncDisposable
     }
 
     /// <summary>A task dialog's Win32 Button by its label: in a CtrlNotifySink of its DirectUIHWND.</summary>
+    /// <remarks>comctl32 can create the buttons after the dialog window: on a busy machine, wait for them.</remarks>
     public nint TaskDialogButton(string label)
     {
-        var host = Native.FindWindowExW(Hwnd, 0, "DirectUIHWND", null);
-        for (var sink = Native.FindWindowExW(host, 0, "CtrlNotifySink", null); sink != 0; sink = Native.FindWindowExW(host, sink, "CtrlNotifySink", null))
+        var limit = Stopwatch.StartNew();
+        do
         {
-            for (var child = Native.FindWindowExW(sink, 0, "Button", null); child != 0; child = Native.FindWindowExW(sink, child, "Button", null))
+            var host = Native.FindWindowExW(Hwnd, 0, "DirectUIHWND", null);
+            for (var sink = Native.FindWindowExW(host, 0, "CtrlNotifySink", null); sink != 0; sink = Native.FindWindowExW(host, sink, "CtrlNotifySink", null))
             {
-                if (WindowSnapshot.Caption(child).Replace("&", "", StringComparison.Ordinal) == label)
-                    return child;
+                for (var child = Native.FindWindowExW(sink, 0, "Button", null); child != 0; child = Native.FindWindowExW(sink, child, "Button", null))
+                {
+                    if (WindowSnapshot.Caption(child).Replace("&", "", StringComparison.Ordinal) == label)
+                        return child;
+                }
             }
+            Thread.Sleep(20);
         }
+        while (limit.Elapsed < TimeSpan.FromSeconds(5));
         Assert.Fail("the task dialog has no button " + label);
         return 0;
     }
