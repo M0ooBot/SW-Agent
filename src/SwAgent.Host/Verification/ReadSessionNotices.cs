@@ -44,6 +44,8 @@ internal sealed class ReadSessionNotices : IDisposable
 
     internal Checkpoint Observation { get { lock (_gate) return new(_epoch, _overflowed, _lost); } }
 
+    /// <param name="Epoch">The session's notice count when sampled.</param>
+    /// <param name="Overflowed">Whether retained notices exceeded their limit.</param>
     /// <param name="Lost">Why event delivery failed (a handler threw, or SolidWorks' arguments could not be decoded),
     /// once it has: notices may be missing from then on.</param>
     internal readonly record struct Checkpoint(long Epoch, bool Overflowed, string? Lost = null)
