@@ -54,6 +54,8 @@ public sealed class SafetyModeDesktopTests
             {
                 // The start-up notification in Ask, and the badge.
                 Capture("notice-ask", FindToast, chrome: false);
+                CaptureScreen("screen-ask");
+                Promote(tray);
                 CaptureIcon(tray, "badge-ask");
 
                 // The menu with the Safety mode submenu open, Ask checked.
@@ -78,6 +80,7 @@ public sealed class SafetyModeDesktopTests
                 Pump(TimeSpan.FromSeconds(6)); // the Ask notification times out of view
                 tray = new TrayIcon(bridge.Host, Instance, () => { }, bridge.Log);
                 Capture("notice-auto", FindToast, chrome: false);
+                CaptureScreen("screen-auto");
 
                 // The setup window's Safety mode group, Auto selected.
                 tray.OpenAgentSetup(firstRun: true);
@@ -97,6 +100,8 @@ public sealed class SafetyModeDesktopTests
             }
         }, TimeSpan.FromSeconds(120));
 
+        foreach (var line in bridge.Log.Lines.Where(line => line.StartsWith("tray.", StringComparison.Ordinal)))
+            notes.Add(line);
         var manifest = new JsonObject
         {
             ["expectedDpi"] = dpi,
@@ -107,6 +112,41 @@ public sealed class SafetyModeDesktopTests
         };
         File.WriteAllText(Path.Combine(output!, $"capture-{dpi}.json"), manifest.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
         Assert.All(frames, frame => Assert.Equal(dpi, frame!["dpi"]!.GetValue<int>()));
+
+        // A new icon goes under the ^ on Windows 11 and Server 2025. On this dedicated desktop, turn it on for the taskbar the
+        // way Settings does (Explorer's record of this executable's icon), so the badge is seen where the user sees it.
+        void Promote(TrayIcon tray)
+        {
+            if (TrayPresence.Identity(tray.NotifyIcon) is not { } identity || Environment.ProcessPath is not { } exe)
+                return;
+            var clock = Stopwatch.StartNew();
+            while (clock.Elapsed < TimeSpan.FromSeconds(10))
+            {
+                using (var settings = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Control Panel\NotifyIconSettings"))
+                {
+                    foreach (var key in settings?.GetSubKeyNames() ?? [])
+                    {
+                        using var entry = settings!.OpenSubKey(key, writable: true);
+                        if (entry?.GetValue("ExecutablePath") is string path && entry.GetValue("UID") is int uid && unchecked((uint)uid) == identity.Id &&
+                            string.Equals(TrayPresence.ExpandKnownFolder(path), exe, StringComparison.OrdinalIgnoreCase))
+                        {
+                            entry.SetValue("IsPromoted", 1, Microsoft.Win32.RegistryValueKind.DWord);
+                            Pump(TimeSpan.FromSeconds(2));
+                            notes.Add("the icon was turned on for the taskbar");
+                            return;
+                        }
+                    }
+                }
+                Pump(TimeSpan.FromMilliseconds(500));
+            }
+            notes.Add("Explorer wrote no record of the icon to turn on");
+        }
+
+        void CaptureScreen(string name)
+        {
+            var screen = Forms.Screen.PrimaryScreen!.Bounds;
+            Save(name, FindWindow("Shell_TrayWnd", null), screen);
+        }
 
         void CaptureMenu(TrayIcon tray, string name)
         {
