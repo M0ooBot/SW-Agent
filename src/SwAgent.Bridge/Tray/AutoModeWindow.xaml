@@ -9,12 +9,14 @@
         FontSize="{DynamicResource {x:Static SystemFonts.MessageFontSizeKey}}">
     <Window.Resources>
         <DataTemplate x:Key="BulletItem">
-            <BulletDecorator Margin="0,0,0,4">
-                <BulletDecorator.Bullet>
-                    <TextBlock Text="•" Margin="0,0,8,0" />
-                </BulletDecorator.Bullet>
-                <TextBlock Text="{Binding}" TextWrapping="Wrap" />
-            </BulletDecorator>
+            <Grid Margin="0,0,0,4">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="14" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="•" />
+                <TextBlock Grid.Column="1" Text="{Binding}" TextWrapping="Wrap" />
+            </Grid>
         </DataTemplate>
     </Window.Resources>
     <Border Padding="20,16">
@@ -23,9 +25,9 @@
             <TextBlock TextWrapping="Wrap" Margin="0,0,0,10"
                        Text="Auto lets agent work go ahead without some of SW-Agent's checks. Every skipped check is recorded on the change, and the tray icon shows a yellow triangle while Auto is on." />
             <TextBlock Text="What Auto skips" FontWeight="SemiBold" Margin="0,0,0,4" />
-            <ItemsControl x:Name="Skips" Margin="12,0,0,10" Focusable="False" ItemTemplate="{StaticResource BulletItem}" />
+            <ItemsControl x:Name="Skips" Margin="4,0,0,10" Focusable="False" ItemTemplate="{StaticResource BulletItem}" />
             <TextBlock Text="What never changes, in any mode" FontWeight="SemiBold" Margin="0,0,0,4" />
-            <ItemsControl x:Name="Floor" Margin="12,0,0,14" Focusable="False" ItemTemplate="{StaticResource BulletItem}" />
+            <ItemsControl x:Name="Floor" Margin="4,0,0,14" Focusable="False" ItemTemplate="{StaticResource BulletItem}" />
             <TextBlock TextWrapping="Wrap" Margin="0,0,0,16"
                        Foreground="{DynamicResource {x:Static SystemColors.GrayTextBrushKey}}"
                        Text="Auto stays on until you change it under Safety mode in the tray menu." />

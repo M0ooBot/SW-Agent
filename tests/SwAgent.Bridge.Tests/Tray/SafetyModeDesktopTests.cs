@@ -1,0 +1,263 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Windows.Threading;
+using SwAgent.Bridge.Tests.Support;
+using SwAgent.Bridge.Tray;
+using SwAgent.Core.Safety;
+using Xunit;
+using Drawing = System.Drawing;
+using Forms = System.Windows.Forms;
+
+namespace SwAgent.Bridge.Tests.Tray;
+
+/// <summary>
+/// Native screenshots of the safety mode in the real tray (SPEC/11 §5.1 items 3, 5 and 6): the start-up notification in Ask
+/// and in Auto, the notification-area badge, the menu with its Safety mode submenu, Auto's first-time window, the setup
+/// window and the report of a change that cannot be saved. The windows are shown programmatically (no mouse input) over a
+/// bridge of fake workers and captured from the screen at the desktop's own DPI. Opt-in: set SWAGENT_SAFETY_MODE_CAPTURE
+/// to an output folder, and SWAGENT_SAFETY_MODE_NATIVE_DPI to the DPI the desktop must have; run this class alone on a
+/// dedicated, unlocked desktop (a hosted runner), since it shows real windows and notifications.
+/// </summary>
+public sealed class SafetyModeDesktopTests
+{
+    private const string Instance = "s11b-capture";
+
+    [Fact]
+    public async Task Capture_the_safety_mode_in_the_real_tray()
+    {
+        var output = Environment.GetEnvironmentVariable("SWAGENT_SAFETY_MODE_CAPTURE");
+        var expected = Environment.GetEnvironmentVariable("SWAGENT_SAFETY_MODE_NATIVE_DPI");
+        Assert.SkipUnless(output is not null && expected is "96" or "144",
+            "Set SWAGENT_SAFETY_MODE_CAPTURE and SWAGENT_SAFETY_MODE_NATIVE_DPI on a dedicated interactive Windows desktop.");
+        Assert.True(Path.IsPathFullyQualified(output!));
+        Directory.CreateDirectory(output!);
+        var dpi = int.Parse(expected!, CultureInfo.InvariantCulture);
+
+        await using var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup
+        {
+            Instance = Instance,
+            BeforeStart = root => File.WriteAllText(root.SettingsJsonPath, """{"safetyMode": "ask", "safetyModeSince": "2026-12-05T12:00:00.0000000+00:00"}"""),
+        });
+        Assert.Equal(SafetyMode.Ask, bridge.Host.SafetyMode.Current);
+        var frames = new JsonArray();
+        var notes = new JsonArray();
+
+        WriteApprovalRenderTests.RunSta(() =>
+        {
+            // Run alone: PMv2 must be set before the process creates any HWND.
+            Assert.True(Forms.Application.SetHighDpiMode(Forms.HighDpiMode.PerMonitorV2));
+            var tray = new TrayIcon(bridge.Host, Instance, () => { }, bridge.Log);
+            try
+            {
+                // The start-up notification in Ask, and the badge.
+                Capture("notice-ask", FindToast, chrome: false);
+                CaptureIcon(tray, "badge-ask");
+
+                // The menu with the Safety mode submenu open, Ask checked.
+                CaptureMenu(tray, "menu-ask");
+
+                // Auto's first-time window: as it opens (the verb not yet armed) and armed.
+                var window = new AutoModeWindow();
+                window.Show();
+                var handle = new System.Windows.Interop.WindowInteropHelper(window).Handle;
+                Pump(TimeSpan.FromMilliseconds(400));
+                Capture("auto-window-arming", () => handle, chrome: true);
+                Pump(WriteApprovalWindow.ArmDelay + TimeSpan.FromMilliseconds(300));
+                Capture("auto-window", () => handle, chrome: true);
+                Assert.True(window.TryConfirm());
+
+                // Auto, set as the window does: the badge, the menu and, after a restart of the tray, its notification.
+                Assert.Null(bridge.Host.SetSafetyMode(SafetyMode.Auto, confirmAuto: true));
+                Pump(TimeSpan.FromMilliseconds(500));
+                CaptureIcon(tray, "badge-auto");
+                CaptureMenu(tray, "menu-auto");
+                tray.Dispose();
+                Pump(TimeSpan.FromSeconds(6)); // the Ask notification times out of view
+                tray = new TrayIcon(bridge.Host, Instance, () => { }, bridge.Log);
+                Capture("notice-auto", FindToast, chrome: false);
+
+                // The setup window's Safety mode group, Auto selected.
+                tray.OpenAgentSetup(firstRun: true);
+                Pump(TimeSpan.FromSeconds(2));
+                Capture("setup-window", () => FindWindow(null, "SW-Agent setup (" + Instance + ")"), chrome: true);
+
+                // A change over an unreadable settings.json: refused, reported, the mode unchanged.
+                Pump(TimeSpan.FromSeconds(6));
+                File.WriteAllText(bridge.DataRoot.SettingsJsonPath, "{ not json");
+                Assert.False(tray.ChooseSafetyMode(SafetyMode.Guarded));
+                Assert.Equal(SafetyMode.Auto, bridge.Host.SafetyMode.Current);
+                Capture("notice-not-saved", FindToast, chrome: false);
+            }
+            finally
+            {
+                tray.Dispose();
+            }
+        }, TimeSpan.FromSeconds(120));
+
+        var manifest = new JsonObject
+        {
+            ["expectedDpi"] = dpi,
+            ["session"] = Process.GetCurrentProcess().SessionId,
+            ["screens"] = new JsonArray([.. Forms.Screen.AllScreens.Select(screen => (JsonNode?)screen.Bounds.ToString())]),
+            ["frames"] = frames,
+            ["notes"] = notes,
+        };
+        File.WriteAllText(Path.Combine(output!, $"capture-{dpi}.json"), manifest.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+        Assert.All(frames, frame => Assert.Equal(dpi, frame!["dpi"]!.GetValue<int>()));
+
+        void CaptureMenu(TrayIcon tray, string name)
+        {
+            var menu = tray.NotifyIcon.ContextMenuStrip!;
+            var area = Forms.Screen.PrimaryScreen!.WorkingArea;
+            menu.Show(new Drawing.Point(area.Right - 40, area.Bottom - 20));
+            Pump(TimeSpan.FromMilliseconds(300));
+            var submenu = menu.Items.OfType<Forms.ToolStripMenuItem>().Single(item => item.Text?.StartsWith("Safety mode", StringComparison.Ordinal) == true);
+            submenu.Select();
+            submenu.ShowDropDown();
+            Pump(TimeSpan.FromMilliseconds(400));
+            var bounds = Drawing.Rectangle.Union(Bounds(menu.Handle, chrome: false), Bounds(submenu.DropDown.Handle, chrome: false));
+            Save(name, menu.Handle, bounds);
+            menu.Close();
+            Pump(TimeSpan.FromMilliseconds(200));
+        }
+
+        void CaptureIcon(TrayIcon tray, string name)
+        {
+            if (TrayPresence.Identity(tray.NotifyIcon) is not { } identity ||
+                Shell_NotifyIconGetRect(new NotifyIconIdentifier { Size = Marshal.SizeOf<NotifyIconIdentifier>(), Window = identity.Window, Id = identity.Id }, out var rect) != 0)
+            {
+                notes.Add($"{name}: the notification area did not report the icon's place");
+                return;
+            }
+            var icon = Drawing.Rectangle.FromLTRB(rect.Left, rect.Top, rect.Right, rect.Bottom);
+            if (icon.Width <= 0 || icon.Height <= 0)
+            {
+                notes.Add($"{name}: the icon is in the hidden-icon overflow");
+                return;
+            }
+            // The icon and a margin of the taskbar around it.
+            icon.Inflate(icon.Width, icon.Height / 4);
+            Save(name, FindWindow("Shell_TrayWnd", null), icon);
+        }
+
+        void Capture(string name, Func<nint> find, bool chrome)
+        {
+            nint handle = 0;
+            var clock = Stopwatch.StartNew();
+            while ((handle = find()) == 0 && clock.Elapsed < TimeSpan.FromSeconds(10))
+                Pump(TimeSpan.FromMilliseconds(200));
+            if (handle == 0)
+            {
+                notes.Add($"{name}: no window appeared");
+                return;
+            }
+            Pump(TimeSpan.FromMilliseconds(chrome ? 300 : 1200)); // a notification slides in
+            Save(name, handle, Bounds(handle, chrome));
+        }
+
+        void Save(string name, nint window, Drawing.Rectangle bounds)
+        {
+            using var bitmap = new Drawing.Bitmap(bounds.Width, bounds.Height, Drawing.Imaging.PixelFormat.Format24bppRgb);
+            using (var graphics = Drawing.Graphics.FromImage(bitmap))
+                graphics.CopyFromScreen(bounds.Location, Drawing.Point.Empty, bounds.Size);
+            var file = $"{name}-{dpi}.png";
+            bitmap.Save(Path.Combine(output!, file), Drawing.Imaging.ImageFormat.Png);
+            frames.Add(new JsonObject
+            {
+                ["state"] = name,
+                ["file"] = file,
+                ["dpi"] = (int)GetDpiForWindow(window),
+                ["screenBounds"] = new JsonArray(bounds.X, bounds.Y, bounds.Width, bounds.Height),
+            });
+        }
+    }
+
+    // Windows' toast: a CoreWindow titled "New notification" in the shell's process.
+    private static nint FindToast()
+    {
+        nint found = 0;
+        EnumWindows((window, _) =>
+        {
+            var name = new char[256];
+            var length = GetClassName(window, name, name.Length);
+            if (new string(name, 0, length) == "Windows.UI.Core.CoreWindow" && IsWindowVisible(window))
+            {
+                var title = new char[256];
+                var titleLength = GetWindowText(window, title, title.Length);
+                if (new string(title, 0, titleLength) == "New notification")
+                {
+                    found = window;
+                    return false;
+                }
+            }
+            return true;
+        }, 0);
+        return found;
+    }
+
+    private static Drawing.Rectangle Bounds(nint window, bool chrome)
+    {
+        Rect rect;
+        if (!chrome || DwmGetWindowAttribute(window, 9, out rect, Marshal.SizeOf<Rect>()) != 0)
+            Assert.True(GetWindowRect(window, out rect));
+        return Drawing.Rectangle.FromLTRB(rect.Left, rect.Top, rect.Right, rect.Bottom);
+    }
+
+    private static void Pump(TimeSpan time)
+    {
+        var frame = new DispatcherFrame();
+        var timer = new DispatcherTimer(time, DispatcherPriority.Background, (_, _) => frame.Continue = false, Dispatcher.CurrentDispatcher);
+        Dispatcher.PushFrame(frame);
+        timer.Stop();
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Rect
+    {
+        public int Left, Top, Right, Bottom;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NotifyIconIdentifier
+    {
+        public int Size;
+        public nint Window;
+        public uint Id;
+        public Guid Item;
+    }
+
+    private delegate bool EnumWindowsProc(nint window, nint parameter);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern nint FindWindow(string? className, string? windowName);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool EnumWindows(EnumWindowsProc callback, nint parameter);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetClassName(nint window, [Out] char[] name, int length);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetWindowText(nint window, [Out] char[] text, int length);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsWindowVisible(nint window);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetWindowRect(nint window, out Rect rect);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(nint window);
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmGetWindowAttribute(nint window, int attribute, out Rect value, int size);
+
+    [DllImport("shell32.dll")]
+    private static extern int Shell_NotifyIconGetRect(in NotifyIconIdentifier identifier, out Rect location);
+}
