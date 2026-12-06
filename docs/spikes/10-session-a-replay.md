@@ -174,3 +174,57 @@ revisions at the original Gear pin.
 | `stage-receipts/place-P/terminal-ledger.json` | `76dc8cd7f71ffbe2ecd251d086eb33a414a9dc71534e4e8f27b332f45ec0306d` |
 | `baseline-report.json` | `ca0318ba6972186aa4fdaf41a2d7b44882bea2bd34e78b42ec79b8c0e2a3bba4` |
 | `isolation.json` | `7fb6fbea1f8ec7da468e9bcf9be063afcedfbb52f3f5f380cf27b8a753a6b591` |
+
+## Gear worker 84892be on SOLIDWORKS 2024 SP5
+
+Cohort `u2a-32858310` ran the original driver and planner at
+`8a2558daf2c869eec87fa159926f3ada30a1d8c8` with Gear worker
+`84892bed1ccbde13713d29f1fd1aee1d4e13ac5a`. The staging verifier
+at `964843ad22646a54550c037f60e90f2ad0b32851` sealed the driver
+and worker separately. The seven-file extension bundle manifest
+matched its files and the references from SW-Agent build
+`4a1d9ea13f6ae33fa5102624a5a955e522981f3d` with the original build
+manifest SHA-256 `c9431e73baa0534bdd85ffeb39c73fd4b2f7ea1cc958743c097f8cc68a1ec658`.
+The run archive is
+`C:\SwAgentBuild\spec10-session-a-qual-4a1d9ea-gear84892be-sealed\u2a-32858310`.
+
+The original driver verified all three owned part builds and the
+approved parts save `c_01M94FQQC13FRJEB20KWM9TJBZ`. The direct result,
+full owner-linked result and durable progress agree on all three
+saved and verified identities. All report volume
+`5963405525017535193` and high file ID `0`.
+
+| File | Live document reference | Low file ID | Bytes | Native SHA-256 |
+| --- | --- | ---: | ---: | --- |
+| `Layout.sldprt` | `document:9faf1ba27b654dbc9a8a9e302bdaf886` | 10977524091774716 | 55138 | `359c9473d6ea109560db926cd9b743d7203e8c6f877e06ab391c53be2ef6f456` |
+| `P.sldprt` | `document:a53680e185194844980af0269b1481b9` | 8725724278146916 | 320729 | `74906b0151a5b81d0de3a5a7b7989940ad0f0763f5958c3dd7e5bbd299532861` |
+| `W.sldprt` | `document:5ec0333154eb4b3e8a693a8d3ca840f4` | 8725724278034470 | 725311 | `d98d271ea8e92f87bd110d27eaa1f7a68ba15b79c01de212ddfeb07981407602` |
+
+The driver verified P placement through `assembly.build`, change
+`c_01M94FZ3PWY29JRPR846SPQGF6`, past the original worker's refusal.
+The same owner then submitted W placement
+`c_01M94FZRT5VA1NMZ51570Q6QZ3` through `assembly.edit`. Its plan
+requests `AddGlobal` for `W Face Z` and `LinkDimension` on
+`D1@W along S2`. The driver, owner and durable receipts agree on
+`partial` at `verifying` with `verify_failed`. The recorded
+assembly difference includes W-1 and the expected two W mates,
+with `equationsChanged: true` and no removed, changed or moved
+protected components or mates. The result retained a checked
+assembly checkpoint and the occurrence artifact for inspection.
+
+The driver stopped before mesh, turn or assembly-save review.
+Driver and launcher exited 1. Scoped retirement recorded an empty
+CAD slot and input on `Default`.
+
+| Record | SHA-256 |
+| --- | --- |
+| `gear-bundle-manifest.json` | `4d4d3438f5c1a9b3c86c8414ac80c6a4c7f7608a35bb9ebae05151c78cf8d5e5` |
+| `approval.json` | `9d43469cd92a17e824e2057a63d59a78d0a33ded69b122aca446f0b543cc4bf1` |
+| Private durable first-save progress | `7b327a06b9c4208cdfe1a50b6e2483bf77c1e9ad40a01f16ccaf7ff698b8f876` |
+| `stage-receipts/first-save-parts/terminal-ledger.json` | `5cfe08bac85b9256e483ea14e4b592769b3d017c02da8b090701bd17212ac686` |
+| `stage-receipts/place-P/terminal-ledger.json` | `e7e41d4f23eb180818ea92cbb9f35094385e8c7f7f6dfc3562f32d2c04a689a0` |
+| `stage-receipts/place-W/driver-stage.json` | `085d883cca99a3937e6e94976581d1ea04da0377782a39ec9522c8554c4a5e04` |
+| `stage-receipts/place-W/owner-sw-change.json` | `2e948c93c766c913eced73ff800279f1351e7b5979fd55eb94ce0bf7a27c3ef5` |
+| `stage-receipts/place-W/terminal-ledger.json` | `ef753296d599263a1095286c0db2280689421f9fea589c7a0489689b00ad92c7` |
+| `baseline-report.json` | `eebd35593e1d3e1ea2e2c6d3cd60aa864ea2cdd35d6958c09779aabdbb502d5a` |
+| `isolation.json` | `9df35aabb3643e4883919c203ffc0bcc77a8f5e787a6b803a3e8466cb765a44e` |
