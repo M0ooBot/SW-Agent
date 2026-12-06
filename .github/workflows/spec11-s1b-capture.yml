@@ -21,6 +21,25 @@ jobs:
           global-json-file: global.json
       - name: Build the fake-worker desktop fixture
         run: dotnet build tests/SwAgent.Bridge.Tests/SwAgent.Bridge.Tests.csproj -c Debug
+      - name: Turn Do not disturb off on the expendable runner, so notifications show as banners
+        shell: powershell
+        run: |
+          Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+          Add-Type -TypeDefinition @"
+          using System.Runtime.InteropServices;
+          public static class Keys { [DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, uint f, System.IntPtr e); }
+          "@
+          function Chord([byte[]] $keys) { foreach ($k in $keys) { [Keys]::keybd_event($k, 0, 0, [IntPtr]::Zero) }; [array]::Reverse($keys); foreach ($k in $keys) { [Keys]::keybd_event($k, 0, 2, [IntPtr]::Zero) } }
+          Chord @(0x5B, 0x4E); Start-Sleep 2
+          $root = [Windows.Automation.AutomationElement]::RootElement
+          $all = $root.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)
+          $toggle = $all | Where-Object { $_.Current.Name -like '*Do not disturb*' -and $_.Current.ControlType -eq [Windows.Automation.ControlType]::Button } | Select-Object -First 1
+          if ($toggle) {
+            $pattern = $null
+            if ($toggle.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern, [ref] $pattern)) { $pattern.Toggle(); "toggled: $($pattern.Current.ToggleState)" }
+            elseif ($toggle.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref] $pattern)) { $pattern.Invoke(); 'invoked' }
+          } else { 'no Do not disturb button found' }
+          Start-Sleep 1; Chord @(0x1B); Start-Sleep 1
       - name: Capture at native 96 DPI
         shell: pwsh
         run: |
