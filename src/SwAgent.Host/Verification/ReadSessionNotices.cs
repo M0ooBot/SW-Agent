@@ -23,6 +23,7 @@ internal sealed class ReadSessionNotices : IDisposable
     private const int NoticeLimit = 512;
     private long _epoch;
     private bool _overflowed;
+    private string? _lost;
 
     internal ReadSessionNotices(ISldWorks app, bool trackSession = true)
     {
@@ -31,7 +32,8 @@ internal sealed class ReadSessionNotices : IDisposable
             return;
         _notices = [];
         _detach.Add(SolidWorksEvents.Subscribe(app, typeof(DSldWorksEvents),
-            [("ActiveDocChangeNotify", (Func<int>)Changed), ("FileOpenPostNotify", (Func<string, int>)Opened)]).Dispose);
+            [("ActiveDocChangeNotify", (Func<int>)Changed), ("FileOpenPostNotify", (Func<string, int>)Opened)],
+            error => Lost(null, error)).Dispose);
     }
 
     internal long Epoch { get { lock (_gate) return _epoch; } }
@@ -40,9 +42,11 @@ internal sealed class ReadSessionNotices : IDisposable
     /// <summary>The first notice attributed to a tracked model, kept even when session history is not.</summary>
     internal ReadNotice? FirstModelNotice(Guid identity) { lock (_gate) return _firstModelNotices.GetValueOrDefault(identity); }
 
-    internal Checkpoint Observation { get { lock (_gate) return new(_epoch, _overflowed); } }
+    internal Checkpoint Observation { get { lock (_gate) return new(_epoch, _overflowed, _lost); } }
 
-    internal readonly record struct Checkpoint(long Epoch, bool Overflowed)
+    /// <param name="Lost">Why event delivery failed (a handler threw, or SolidWorks' arguments could not be decoded),
+    /// once it has: notices may be missing from then on.</param>
+    internal readonly record struct Checkpoint(long Epoch, bool Overflowed, string? Lost = null)
     {
         private const string RetentionExceeded = "SolidWorks event observation exceeded its retention limit.";
 
@@ -50,6 +54,8 @@ internal sealed class ReadSessionNotices : IDisposable
         {
             if (Overflowed)
                 throw new InvalidOperationException(RetentionExceeded);
+            if (Lost is not null)
+                throw new InvalidOperationException(Lost);
             if (Epoch != baselineEpoch)
                 throw new InvalidOperationException(changeMessage);
         }
@@ -58,6 +64,8 @@ internal sealed class ReadSessionNotices : IDisposable
         {
             if (Overflowed)
                 report(new("noticeCoverageLost", "(session)", RetentionExceeded));
+            if (Lost is not null)
+                report(new("noticeCoverageLost", "(session)", Lost));
         }
     }
     internal ReadNotice[] Notices { get { lock (_gate) return _notices is null ? [] : [.. _notices]; } }
@@ -97,7 +105,7 @@ internal sealed class ReadSessionNotices : IDisposable
         ];
         if (events == typeof(DAssemblyDocEvents))
             handlers.Add(("ComponentConfigurationChangeNotify", (Func<string, string, string, int>)ComponentConfigurationChanged));
-        _detach.Add(SolidWorksEvents.Subscribe(model, events, handlers).Dispose);
+        _detach.Add(SolidWorksEvents.Subscribe(model, events, handlers, error => Lost(identity.Identity, error)).Dispose);
 
         if (trackPartUi && model is PartDoc part)
         {
@@ -163,6 +171,19 @@ internal sealed class ReadSessionNotices : IDisposable
             }
         }
         return 0;
+    }
+
+    /// <summary>Event delivery failed: notices may be missing, so coverage is lost for the session and the model's epoch
+    /// moves, which invalidates every comparison in flight.</summary>
+    private void Lost(Guid? model, Exception error)
+    {
+        lock (_gate)
+        {
+            _lost ??= $"SolidWorks event delivery failed ({error.GetType().Name}: {error.Message}), so notices may be missing.";
+            _epoch++;
+            if (model is { } identity)
+                _modelEpochs[identity] = _epoch;
+        }
     }
 
     private int Changed()

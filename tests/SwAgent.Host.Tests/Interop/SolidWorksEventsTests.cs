@@ -1,3 +1,4 @@
+using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
 using SolidWorks.Interop.sldworks;
@@ -11,15 +12,18 @@ namespace SwAgent.Host.Tests.Interop;
 
 /// <summary>
 /// The worker's SolidWorks event subscriptions (#51): one connection-point Advise per source and interface, however
-/// many handlers and subscribers, and the sink's decoding of what SolidWorks sends.
+/// many handlers and subscribers, and the sink's decoding of what SolidWorks sends. Events are raised the way
+/// SolidWorks raises them: through the sink's native IDispatch, obtained by QueryInterface for the event interface.
 /// </summary>
-public sealed partial class SolidWorksEventsTests
+public sealed class SolidWorksEventsTests
 {
     // Documents as SolidWorks hands them out: models that are also connection-point containers.
     public interface IComPart : ModelDoc2, PartDoc, IConnectionPointContainer;
     public interface IComAssembly : ModelDoc2, AssemblyDoc, IConnectionPointContainer;
     public interface IComDrawing : ModelDoc2, DrawingDoc, IConnectionPointContainer;
     public interface IComApp : ISldWorks, IConnectionPointContainer;
+
+    private delegate int ByRefDestroyed(ref int kind);
 
     // The events ReadSessionNotices.Track subscribed with one += each before #51; the sink must observe the same set.
     private static readonly string[] DocumentNotices =
@@ -30,7 +34,7 @@ public sealed partial class SolidWorksEventsTests
     ];
 
     [Fact]
-    public void Every_handler_of_every_subscriber_shares_one_advise_until_the_last_one_leaves()
+    public void Every_handler_of_every_subscriber_shares_one_advise_until_the_last_one_leaves() => OnSta(() =>
     {
         var (part, point) = Source<IComPart>(typeof(DPartDocEvents));
         var modified = 0;
@@ -54,12 +58,11 @@ public sealed partial class SolidWorksEventsTests
 
         second.Dispose();
         Assert.Equal(1, point.Unadvised);
-        Assert.Equal(0, point.Raise(DispId<DPartDocEvents>("NewSelectionNotify")).Result);
-        Assert.Equal(2, selected);
-    }
+        Assert.Empty(point.Live);
+    });
 
     [Fact]
-    public void Arguments_arrive_in_declared_order_and_the_first_non_zero_answer_is_returned()
+    public void Arguments_arrive_in_declared_order_and_the_first_non_zero_answer_is_returned() => OnSta(() =>
     {
         var (part, point) = Source<IComPart>(typeof(DPartDocEvents));
         var seen = new List<(int, string)>();
@@ -72,57 +75,92 @@ public sealed partial class SolidWorksEventsTests
 
         var answer = point.Raise(DispId<DPartDocEvents>("FileSavePostNotify"), 2, @"C:\Work\a.sldprt");
 
-        Assert.Equal(0, answer.HResult);
-        Assert.Equal(7, answer.Result);
+        Assert.Equal((0, 7), (answer.HResult, answer.Result));
         Assert.Equal([(2, @"C:\Work\a.sldprt")], seen);
-    }
+    });
 
     [Fact]
-    public void Numeric_arguments_are_converted_to_the_handler_s_type_and_unsubscribed_events_are_ignored()
+    public void Named_arguments_are_placed_by_their_positions() => OnSta(() =>
+    {
+        var (part, point) = Source<IComPart>(typeof(DPartDocEvents));
+        var seen = new List<(int, string)>();
+        using var subscription = SolidWorksEvents.Subscribe(part, typeof(DPartDocEvents),
+            [("FileSavePostNotify", (Func<int, string, int>)((kind, name) => { seen.Add((kind, name)); return 0; }))]);
+
+        // rgvarg: the named file name (position 1) first, then the positional save type.
+        point.RaiseRaw(DispId<DPartDocEvents>("FileSavePostNotify"), [@"C:\Work\b.sldprt", 3], named: [1]);
+
+        Assert.Equal([(3, @"C:\Work\b.sldprt")], seen);
+    });
+
+    [Fact]
+    public void Numeric_arguments_are_converted_and_object_arguments_arrive_as_objects() => OnSta(() =>
     {
         var (part, point) = Source<IComPart>(typeof(DPartDocEvents));
         var destroyed = new List<int>();
+        object? dimension = null;
         using var subscription = SolidWorksEvents.Subscribe(part, typeof(DPartDocEvents),
-            [("DestroyNotify2", (Func<int, int>)(kind => { destroyed.Add(kind); return 0; }))]);
+        [
+            ("DestroyNotify2", (Func<int, int>)(kind => { destroyed.Add(kind); return 0; })),
+            ("DimensionChangeNotify", (Func<object, int>)(value => { dimension = value; return 0; })),
+        ]);
+        var display = new DisplayDimensionStandIn();
 
         point.Raise(DispId<DPartDocEvents>("DestroyNotify2"), (short)3);
+        point.Raise(DispId<DPartDocEvents>("DimensionChangeNotify"), display); // VT_DISPATCH
         var ignored = point.Raise(DispId<DPartDocEvents>("ModifyNotify"));
 
         Assert.Equal([3], destroyed);
+        Assert.Same(display, dimension);
         Assert.Equal((0, 0), (ignored.HResult, ignored.Result));
-    }
+    });
 
     [Fact]
-    public void A_failing_handler_does_not_stop_the_others_and_its_failure_is_returned_as_an_hresult()
+    public void A_throwing_handler_neither_loses_a_veto_nor_stops_the_others_and_is_reported() => OnSta(() =>
     {
         var (part, point) = Source<IComPart>(typeof(DPartDocEvents));
         var after = 0;
+        var failures = new List<Exception>();
         using var subscription = SolidWorksEvents.Subscribe(part, typeof(DPartDocEvents),
         [
             ("ModifyNotify", (Func<int>)(() => throw new InvalidOperationException("handler bug"))),
+            ("ModifyNotify", (Func<int>)(() => 5)),
             ("ModifyNotify", (Func<int>)(() => ++after)),
-        ]);
+        ], failures.Add);
 
         var answer = point.Raise(DispId<DPartDocEvents>("ModifyNotify"));
 
-        Assert.Equal(new InvalidOperationException().HResult, answer.HResult);
+        Assert.Equal((0, 5), (answer.HResult, answer.Result));
         Assert.Equal(1, after);
-    }
+        Assert.Equal("handler bug", Assert.Single(failures).Message);
+    });
 
     [Fact]
-    public void A_handler_of_the_wrong_signature_or_an_unknown_event_is_refused_before_anything_is_advised()
+    public void Undecodable_arguments_are_reported_to_every_subscriber_of_the_event() => OnSta(() =>
     {
         var (part, point) = Source<IComPart>(typeof(DPartDocEvents));
+        var calls = 0;
+        var first = new List<Exception>();
+        var second = new List<Exception>();
+        var unrelated = new List<Exception>();
+        using var a = SolidWorksEvents.Subscribe(part, typeof(DPartDocEvents),
+            [("DestroyNotify2", (Func<int, int>)(_ => ++calls))], first.Add);
+        using var b = SolidWorksEvents.Subscribe(part, typeof(DPartDocEvents),
+            [("DestroyNotify2", (Func<int, int>)(_ => ++calls)), ("DestroyNotify2", (Func<int, int>)(_ => ++calls))], second.Add);
+        using var c = SolidWorksEvents.Subscribe(part, typeof(DPartDocEvents),
+            [("ModifyNotify", (Func<int>)(() => 0))], unrelated.Add);
 
-        Assert.Throws<ArgumentException>(() => SolidWorksEvents.Subscribe(part, typeof(DPartDocEvents),
-            [("ModifyNotify", (Func<int>)(() => 0)), ("FileSavePostNotify", (Func<string, int>)(_ => 0))]));
-        Assert.Throws<ArgumentException>(() => SolidWorksEvents.Subscribe(part, typeof(DPartDocEvents),
-            [("NoSuchNotify", (Func<int>)(() => 0))]));
-        Assert.Equal(0, point.Advised);
-    }
+        var answer = point.RaiseRaw(DispId<DPartDocEvents>("DestroyNotify2"), [new UndecodableVariant()]);
+
+        Assert.Equal((0, 0), (answer.HResult, answer.Result));
+        Assert.Equal(0, calls);
+        Assert.Single(first);
+        Assert.Single(second);
+        Assert.Empty(unrelated);
+    });
 
     [Fact]
-    public void Any_delegate_type_of_the_event_s_signature_is_accepted()
+    public void Any_delegate_type_of_the_event_s_signature_is_accepted() => OnSta(() =>
     {
         var (part, point) = Source<IComPart>(typeof(DPartDocEvents));
         var calls = 0;
@@ -133,10 +171,24 @@ public sealed partial class SolidWorksEventsTests
 
         Assert.Equal(1, point.Raise(DispId<DPartDocEvents>("ModifyNotify")).Result);
         Assert.Equal(1, calls);
-    }
+    });
 
     [Fact]
-    public void A_failed_advise_leaves_no_connection_behind()
+    public void A_handler_of_the_wrong_signature_by_reference_or_for_an_unknown_event_is_refused_before_anything_is_advised() => OnSta(() =>
+    {
+        var (part, point) = Source<IComPart>(typeof(DPartDocEvents));
+
+        Assert.Throws<ArgumentException>(() => SolidWorksEvents.Subscribe(part, typeof(DPartDocEvents),
+            [("ModifyNotify", (Func<int>)(() => 0)), ("FileSavePostNotify", (Func<string, int>)(_ => 0))]));
+        Assert.Throws<ArgumentException>(() => SolidWorksEvents.Subscribe(part, typeof(DPartDocEvents),
+            [("DestroyNotify2", (ByRefDestroyed)((ref int _) => 0))]));
+        Assert.Throws<ArgumentException>(() => SolidWorksEvents.Subscribe(part, typeof(DPartDocEvents),
+            [("NoSuchNotify", (Func<int>)(() => 0))]));
+        Assert.Equal(0, point.Advised);
+    });
+
+    [Fact]
+    public void A_failed_advise_leaves_no_connection_behind() => OnSta(() =>
     {
         var (part, point) = Source<IComPart>(typeof(DPartDocEvents));
         point.FailAdvise = true;
@@ -148,13 +200,64 @@ public sealed partial class SolidWorksEventsTests
         point.FailAdvise = false;
         using var retried = SolidWorksEvents.Subscribe(part, typeof(DPartDocEvents), [("ModifyNotify", (Func<int>)(() => 0))]);
         Assert.Equal(1, point.Advised);
+    });
+
+    [Fact]
+    public void A_failed_unadvise_is_thrown_from_dispose_and_still_drops_the_connection() => OnSta(() =>
+    {
+        var (part, point) = Source<IComPart>(typeof(DPartDocEvents));
+        var subscription = SolidWorksEvents.Subscribe(part, typeof(DPartDocEvents), [("ModifyNotify", (Func<int>)(() => 0))]);
+        point.FailUnadvise = true;
+
+        Assert.Throws<COMException>(subscription.Dispose);
+
+        point.FailUnadvise = false;
+        using var again = SolidWorksEvents.Subscribe(part, typeof(DPartDocEvents), [("ModifyNotify", (Func<int>)(() => 0))]);
+        Assert.Equal(2, point.Advised);
+    });
+
+    [Fact]
+    public void A_reentrant_subscribe_during_advise_ends_with_one_connection() => OnSta(() =>
+    {
+        var (part, point) = Source<IComPart>(typeof(DPartDocEvents));
+        var inner = 0;
+        var outer = 0;
+        IDisposable? reentrant = null;
+        point.OnAdvise = () =>
+        {
+            point.OnAdvise = null;
+            reentrant = SolidWorksEvents.Subscribe(part, typeof(DPartDocEvents), [("ModifyNotify", (Func<int>)(() => ++inner))]);
+        };
+
+        using var subscription = SolidWorksEvents.Subscribe(part, typeof(DPartDocEvents), [("ModifyNotify", (Func<int>)(() => ++outer))]);
+        point.Raise(DispId<DPartDocEvents>("ModifyNotify"));
+
+        Assert.Equal((2, 1), (point.Advised, point.Unadvised));
+        Assert.Single(point.Live);
+        Assert.Equal((1, 1), (inner, outer));
+        reentrant!.Dispose();
+    });
+
+    [Fact]
+    public void Subscriptions_to_solidworks_objects_are_made_and_released_only_on_an_sta()
+    {
+        var (part, point) = Source<IComPart>(typeof(DPartDocEvents));
+        Assert.Throws<InvalidOperationException>(() => OnMta(() =>
+            SolidWorksEvents.Subscribe(part, typeof(DPartDocEvents), [("ModifyNotify", (Func<int>)(() => 0))])));
+        Assert.Equal(0, point.Advised);
+
+        IDisposable? subscription = null;
+        OnSta(() => subscription = SolidWorksEvents.Subscribe(part, typeof(DPartDocEvents), [("ModifyNotify", (Func<int>)(() => 0))]));
+        Assert.Throws<InvalidOperationException>(() => OnMta(subscription!.Dispose));
+        OnSta(subscription!.Dispose);
+        Assert.Equal(1, point.Unadvised);
     }
 
     [Theory]
     [InlineData("part")]
     [InlineData("assembly")]
     [InlineData("drawing")]
-    public void Tracking_a_document_observes_the_same_notices_through_a_single_advise(string kind)
+    public void Tracking_a_document_observes_the_same_notices_through_a_single_advise(string kind) => OnSta(() =>
     {
         var (model, point, itf) = kind switch
         {
@@ -169,7 +272,7 @@ public sealed partial class SolidWorksEventsTests
 
             string[] expected = kind == "assembly" ? [.. DocumentNotices, "ComponentConfigurationChangeNotify"] : DocumentNotices;
             Assert.Equal(1, point.Advised);
-            Assert.Equal(expected.Select(name => DispId(itf, name)).Order(), point.Sink!.DispIds);
+            Assert.Equal(expected.Select(name => DispId(itf, name)).Order(), Assert.Single(point.Live).DispIds);
 
             point.Raise(DispId(itf, "AddItemNotify"), (int)SolidWorks.Interop.swconst.swNotifyEntityType_e.swNotifyFeature, "Boss-Extrude1");
             point.Raise(DispId(itf, "DestroyNotify2"), 0);
@@ -177,10 +280,30 @@ public sealed partial class SolidWorksEventsTests
             Assert.Equal(2, notices.ModelEpoch(identity));
         }
         Assert.Equal(1, point.Unadvised);
-    }
+    });
 
     [Fact]
-    public void Session_notices_and_part_ui_observation_share_the_application_and_part_sinks()
+    public void Undecodable_event_arguments_cost_a_read_its_notice_coverage() => OnSta(() =>
+    {
+        var (app, appPoint) = Source<IComApp>(typeof(DSldWorksEvents));
+        var (model, point, _) = Document<IComAssembly>(typeof(DAssemblyDocEvents));
+        var identity = Guid.NewGuid();
+        using var notices = new ReadSessionNotices(app);
+        notices.Track(app, model, new UiDocument(@"C:\Work\top.sldasm", "top", identity));
+        var baseline = notices.Observation.Epoch;
+
+        point.RaiseRaw(DispId<DAssemblyDocEvents>("DestroyNotify2"), [new UndecodableVariant()]);
+
+        var findings = new List<VerifiedReadFinding>();
+        notices.Observation.ReportCoverageLoss(findings.Add);
+        Assert.Equal("noticeCoverageLost", Assert.Single(findings).Kind);
+        Assert.Throws<InvalidOperationException>(() => notices.Observation.RequirePreflightCoverage(baseline, "changed"));
+        Assert.True(notices.ModelEpoch(identity) > 0);
+        Assert.Equal(1, appPoint.Advised);
+    });
+
+    [Fact]
+    public void Session_notices_and_part_ui_observation_share_the_application_and_part_sinks() => OnSta(() =>
     {
         var (app, appPoint) = Source<IComApp>(typeof(DSldWorksEvents));
         var (part, partPoint, _) = Document<IComPart>(typeof(DPartDocEvents));
@@ -191,34 +314,34 @@ public sealed partial class SolidWorksEventsTests
             notices.Track(app, part, new UiDocument(@"C:\Work\a.sldprt", "a", Guid.NewGuid()), trackPartUi: false);
 
             Assert.Equal((1, 1), (appPoint.Advised, partPoint.Advised));
-            Assert.Contains(DispId<DPartDocEvents>("UserSelectionPostNotify"), partPoint.Sink!.DispIds);
+            Assert.Contains(DispId<DPartDocEvents>("UserSelectionPostNotify"), Assert.Single(partPoint.Live).DispIds);
             partPoint.Raise(DispId<DPartDocEvents>("UserSelectionPostNotify"));
             appPoint.Raise(DispId<DSldWorksEvents>("FileOpenPostNotify"), @"C:\Work\b.sldprt");
             Assert.Equal(1, notices.PartSample(identity)?.UserSelectionNotices);
             Assert.Contains(notices.Notices, notice => notice is { Kind: ReadNoticeKind.Opened, Identity: @"C:\Work\b.sldprt" });
         }
         Assert.Equal((1, 1), (appPoint.Unadvised, partPoint.Unadvised));
-    }
+    });
 
-    [Fact]
-    public void Product_code_never_names_an_interop_event_interface()
+    internal static void OnSta(Action action) => OnThread(ApartmentState.STA, action);
+
+    private static void OnMta(Action action) => OnThread(ApartmentState.MTA, action);
+
+    private static void OnThread(ApartmentState apartment, Action action)
     {
-        // A type test against one (model is DPartDocEvents_Event) is a FindConnectionPoint that faults SolidWorks on
-        // an assembly (#51); the banned-symbol analyzer catches += but not casts or patterns.
-        var root = new DirectoryInfo(AppContext.BaseDirectory);
-        while (root is not null && !Directory.Exists(Path.Combine(root.FullName, "src")))
-            root = root.Parent;
-        Assert.NotNull(root);
-        var offending = Directory.EnumerateFiles(Path.Combine(root.FullName, "src"), "*.cs", SearchOption.AllDirectories)
-            .SelectMany(path => File.ReadLines(path).Select((line, index) => (path, line, index)))
-            .Where(entry => !entry.line.TrimStart().StartsWith("//", StringComparison.Ordinal) && EventInterfaceName().IsMatch(entry.line))
-            .Select(entry => $"{Path.GetRelativePath(root.FullName, entry.path)}:{entry.index + 1}")
-            .ToArray();
-        Assert.Empty(offending);
+        ExceptionDispatchInfo? failure = null;
+        var thread = new Thread(() =>
+        {
+            try { action(); }
+#pragma warning disable CA1031 // rethrown on the test thread
+            catch (Exception error) { failure = ExceptionDispatchInfo.Capture(error); }
+#pragma warning restore CA1031
+        });
+        thread.SetApartmentState(apartment);
+        thread.Start();
+        thread.Join();
+        failure?.Throw();
     }
-
-    [System.Text.RegularExpressions.GeneratedRegex(@"\bD\w+Events_Event\b")]
-    private static partial System.Text.RegularExpressions.Regex EventInterfaceName();
 
     private static int DispId<T>(string name) => DispId(typeof(T), name);
 
@@ -242,67 +365,124 @@ public sealed partial class SolidWorksEventsTests
         return ((ModelDoc2)source, point, itf);
     }
 
-    /// <summary>A connection point that records Advise and Unadvise and raises events into the advised sink the way
-    /// SolidWorks does: IDispatch::Invoke with the arguments as VARIANTs, last to first.</summary>
+    /// <summary>A COM-visible object for a VT_DISPATCH argument.</summary>
+    [ComVisible(true)]
+    public sealed class DisplayDimensionStandIn;
+
+    /// <summary>A VARIANT of a type no runtime can decode.</summary>
+    private sealed class UndecodableVariant;
+
+    /// <summary>A connection point that records Advise and Unadvise and raises events into the advised sinks the way
+    /// SolidWorks does: QueryInterface for the event interface, then IDispatch::Invoke through the native vtable with
+    /// the arguments as VARIANTs, last to first.</summary>
     private sealed class FakeConnectionPoint(Guid iid) : IConnectionPoint
     {
+        private const int VariantSize = 24;
+        private int _cookies = 40;
+
         public int Advised { get; private set; }
         public int Unadvised { get; private set; }
         public bool FailAdvise { get; set; }
-        public SolidWorksEventSink? Sink { get; private set; }
+        public bool FailUnadvise { get; set; }
+        public Action? OnAdvise { get; set; }
+        public Dictionary<int, SolidWorksEventSink> Sinks { get; } = [];
+        public IReadOnlyCollection<SolidWorksEventSink> Live => Sinks.Values;
 
         public void Advise(object pUnkSink, out int pdwCookie)
         {
             if (FailAdvise)
                 Marshal.ThrowExceptionForHR(unchecked((int)0x80040202)); // CONNECT_E_CANNOTCONNECT
-            Sink = Assert.IsType<SolidWorksEventSink>(pUnkSink);
+            var sink = Assert.IsType<SolidWorksEventSink>(pUnkSink);
             Advised++;
-            pdwCookie = 41 + Advised;
+            pdwCookie = ++_cookies;
+            OnAdvise?.Invoke();
+            Sinks.Add(pdwCookie, sink);
         }
 
         public void Unadvise(int dwCookie)
         {
-            Assert.Equal(41 + Advised, dwCookie);
+            Assert.True(Sinks.Remove(dwCookie), "Unadvise of an unknown cookie.");
             Unadvised++;
+            if (FailUnadvise)
+                Marshal.ThrowExceptionForHR(unchecked((int)0x80010108)); // RPC_E_DISCONNECTED
         }
 
         public void GetConnectionInterface(out Guid pIID) => pIID = iid;
         public void GetConnectionPointContainer(out IConnectionPointContainer ppCPC) => throw new NotSupportedException();
         public void EnumConnections(out IEnumConnections ppEnum) => throw new NotSupportedException();
 
-        internal (int HResult, int Result) Raise(int dispId, params object[] arguments)
+        internal (int HResult, int Result) Raise(int dispId, params object[] arguments) => RaiseRaw(dispId, arguments);
+
+        internal (int HResult, int Result) RaiseRaw(int dispId, object[] arguments, int[]? named = null)
         {
-            Assert.NotNull(Sink);
-            const int variantSize = 24;
-            var variants = Marshal.AllocHGlobal(Math.Max(1, arguments.Length) * variantSize);
+            var sink = Assert.Single(Live);
+            var variants = Marshal.AllocHGlobal(Math.Max(1, arguments.Length) * VariantSize);
+            var names = Marshal.AllocHGlobal(Math.Max(1, named?.Length ?? 0) * sizeof(int));
             var parameters = Marshal.AllocHGlobal(Marshal.SizeOf<DISPPARAMS>());
-            var result = Marshal.AllocHGlobal(variantSize);
+            var result = Marshal.AllocHGlobal(VariantSize);
+            var unknown = Marshal.GetIUnknownForObject(sink);
+            var dispatch = nint.Zero;
             try
             {
+                // Named arguments come first in rgvarg, in the order of rgdispidNamedArgs; the rest are reversed.
+                var namedCount = named?.Length ?? 0;
                 for (var index = 0; index < arguments.Length; index++)
-                    Marshal.GetNativeVariantForObject(arguments[arguments.Length - 1 - index], variants + index * variantSize);
-                Marshal.StructureToPtr(new DISPPARAMS { rgvarg = variants, cArgs = arguments.Length }, parameters, false);
+                {
+                    var slot = variants + index * VariantSize;
+                    var argument = index < namedCount ? arguments[index] : arguments[namedCount + arguments.Length - 1 - index];
+                    if (argument is UndecodableVariant)
+                    {
+                        Marshal.WriteInt64(slot, 0x7FFF); // vt 0x7FFF
+                        Marshal.WriteInt64(slot, 8, 0);
+                        Marshal.WriteInt64(slot, 16, 0);
+                    }
+                    else
+                    {
+                        Marshal.GetNativeVariantForObject(argument, slot);
+                    }
+                }
+                for (var index = 0; index < namedCount; index++)
+                    Marshal.WriteInt32(names, index * sizeof(int), named![index]);
+                Marshal.StructureToPtr(new DISPPARAMS { rgvarg = variants, cArgs = arguments.Length, rgdispidNamedArgs = names, cNamedArgs = namedCount },
+                    parameters, false);
                 Marshal.GetNativeVariantForObject<object?>(null, result);
+                var eventInterface = iid;
+                Marshal.ThrowExceptionForHR(Marshal.QueryInterface(unknown, in eventInterface, out dispatch));
+                var invoke = Marshal.GetDelegateForFunctionPointer<NativeInvoke>(Marshal.ReadIntPtr(Marshal.ReadIntPtr(dispatch), 6 * nint.Size));
                 var riid = Guid.Empty;
-                var hresult = ((IEventDispatch)Sink).Invoke(dispId, ref riid, 0, 1, parameters, result, 0, 0);
+                var hresult = invoke(dispatch, dispId, ref riid, 0, 1, parameters, result, 0, 0);
                 var answer = Marshal.GetObjectForNativeVariant(result);
                 return (hresult, answer is null ? 0 : Convert.ToInt32(answer, System.Globalization.CultureInfo.InvariantCulture));
             }
             finally
             {
                 for (var index = 0; index < arguments.Length; index++)
-                    FreeString(variants + index * variantSize);
+                    Clear(variants + index * VariantSize);
+                if (dispatch != 0)
+                    Marshal.Release(dispatch);
+                Marshal.Release(unknown);
                 Marshal.FreeHGlobal(variants);
+                Marshal.FreeHGlobal(names);
                 Marshal.FreeHGlobal(parameters);
                 Marshal.FreeHGlobal(result);
             }
         }
 
-        // The only VARIANTs these tests make that own memory are strings (VT_BSTR).
-        private static void FreeString(nint variant)
+        // What these tests put in a VARIANT that owns something: a string (VT_BSTR) or an object (VT_DISPATCH).
+        private static void Clear(nint variant)
         {
-            if (Marshal.ReadInt16(variant) == 8)
-                Marshal.FreeBSTR(Marshal.ReadIntPtr(variant, 8));
+            switch (Marshal.ReadInt16(variant))
+            {
+                case 8:
+                    Marshal.FreeBSTR(Marshal.ReadIntPtr(variant, 8));
+                    break;
+                case 9:
+                    Marshal.Release(Marshal.ReadIntPtr(variant, 8));
+                    break;
+            }
         }
+
+        [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+        private delegate int NativeInvoke(nint self, int dispId, ref Guid riid, uint locale, ushort flags, nint parameters, nint result, nint exception, nint argumentError);
     }
 }

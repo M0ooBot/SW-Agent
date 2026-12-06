@@ -15,7 +15,8 @@
     <PackageVersion Include="ModelContextProtocol.Core" Version="2.4.0" />
     <PackageVersion Include="JsonSchema.Net" Version="9.7.0" />
     <PackageVersion Include="Microsoft.CodeAnalysis.PublicApiAnalyzers" Version="3.3.4" />
-    <!-- Product projects on the SolidWorks interop: no += on interop event interfaces (src/BannedSymbols.txt, #51). -->
+    <!-- Product projects on the SolidWorks interop: no interop _Event interfaces (src/BannedSymbols.txt). Type tests and
+         casts on them call FindConnectionPoint (#51); += costs one Advise per handler. -->
     <PackageVersion Include="Microsoft.CodeAnalysis.BannedApiAnalyzers" Version="3.3.4" />
     <PackageVersion Include="Velopack" Version="1.2.161" />
     <!-- Bridge: knowledge index; the bundled SQLite includes FTS5 (step 7). -->

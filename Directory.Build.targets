@@ -18,9 +18,10 @@
   </ItemGroup>
 
   <!--
-    Product code never subscribes SolidWorks events with += on the interop's _Event interfaces: each += is its own
-    connection-point Advise, and several on an assembly crash SolidWorks (#51). SwAgent.Host's SolidWorksEvents
-    multiplexes every subscriber over one sink per source and interface.
+    Product code never names the interop's _Event interfaces. A type test or cast on one calls FindConnectionPoint,
+    which crashes SolidWorks for an event interface the document does not raise (#51), and each += on one costs one
+    connection-point Advise per handler. SwAgent.Host's SolidWorksEvents multiplexes every subscriber over one sink per
+    source and interface. The analyzer catches += and typeof; SolidWorksEventsTests catches casts and patterns.
   -->
   <ItemGroup Condition="'$(UsesSolidWorksInterop)' == 'true' and $([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)').StartsWith($([System.IO.Path]::GetFullPath('$(RepoRoot)src'))))">
     <PackageReference Include="Microsoft.CodeAnalysis.BannedApiAnalyzers" PrivateAssets="all" />

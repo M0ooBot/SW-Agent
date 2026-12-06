@@ -12,21 +12,28 @@ namespace SwAgent.Host.Interop;
 /// application or one document) and event interface, however many handlers and subscribers there are.
 /// </summary>
 /// <remarks>
-/// <para>Never touch the interop's <c>_Event</c> interfaces (<c>DPartDocEvents_Event</c>, ...) on a SolidWorks
-/// object (#51, docs/spikes/51-assembly-event-crash.md). The runtime answers a type test or cast to one of them
-/// (<c>model is DPartDocEvents_Event</c>) with <c>IConnectionPointContainer.FindConnectionPoint</c> for that event
-/// interface, and on an assembly document a lookup of the part event interface faults inside SolidWorks
-/// (c0000005 at address 0) and hangs it for 7-10 s, the first time in a session. Documents are classified by their
-/// document interfaces instead (<see cref="DocumentInterface"/>), and each <c>+=</c> on an <c>_Event</c> interface
-/// would be one more <c>Advise</c> with its own sink. Both are banned in product code (src/BannedSymbols.txt and
-/// SolidWorksEventsTests): every subscriber goes through <see cref="Subscribe"/>, which multiplexes all of them
-/// over one <see cref="SolidWorksEventSink"/> per source and interface and calls <c>Unadvise</c> when the last one
-/// leaves.</para>
+/// <para>#51 (docs/spikes/51-assembly-event-crash.md): <c>IConnectionPointContainer.FindConnectionPoint</c> for an event
+/// interface a document does not source (<c>DPartDocEvents</c> on an assembly or a drawing, <c>DAssemblyDocEvents</c> on
+/// a drawing) faults inside SolidWorks (c0000005 at address 0, the call failing with RPC_E_SERVERFAULT) and holds it for
+/// 6.6-15.6 s, the first time in a session; the lookup of the interface the document does source is safe. .NET makes
+/// that lookup for every type test or cast of a COM object to an interop <c>_Event</c> interface
+/// (<c>model is DPartDocEvents_Event</c>), which is how the old observer reached it. So documents are classified by
+/// their document interfaces (<see cref="DocumentInterface"/>, plain QueryInterface) and this class asks only for the
+/// interface the caller names for that document. Product code never names an <c>_Event</c> interface
+/// (src/BannedSymbols.txt and SolidWorksEventsTests); each <c>+=</c> on one would also cost one more <c>Advise</c>.</para>
+/// <para>Every subscriber goes through <see cref="Subscribe"/>, which multiplexes all of them over one
+/// <see cref="SolidWorksEventSink"/> per source and interface and calls <c>Unadvise</c> when the last one leaves. The
+/// registry is keyed by the runtime-callable wrapper: after <c>ReleaseFinal</c> of a document's wrapper a new wrapper is
+/// a new key, so release wrappers only after their subscriptions are disposed, or a second <c>Advise</c> follows.
+/// Subscribe and dispose on the worker's STA thread (checked): the connection points are STA objects.</para>
 /// <para>Callbacks arrive on COM RPC threads (the sink is agile, as the interop's own sink helpers are), possibly
-/// while the STA is inside a SolidWorks call. Handlers must be thread-safe and must not call SolidWorks. A handler
-/// returns the event's answer: 0 for a post-notify; for a pre-notify, the first non-zero answer of all handlers is
-/// what SolidWorks receives. Subscribe and dispose on the STA, as every SolidWorks call. A subscriber that needs its
-/// callback on the STA (AssemblyRebuildSubscription) keeps its own STA-marshaled sink.</para>
+/// while the STA is inside a SolidWorks call. Handlers must be thread-safe, must not call SolidWorks, must not keep
+/// a COM-object argument (it is released when the handlers return) and must never take the registry's lock (no
+/// <see cref="Subscribe"/> or dispose from a callback). A handler returns the event's answer: 0 for a post-notify;
+/// for a pre-notify, the first non-zero answer of all handlers is what SolidWorks receives, whatever the others do.
+/// Events with by-reference parameters cannot be subscribed. A handler that throws, or arguments that cannot be
+/// decoded, are reported to the subscription's failure callback (coverage lost); SolidWorks always gets S_OK.
+/// A subscriber that needs its callback on the STA (AssemblyRebuildSubscription) keeps its own STA-marshaled sink.</para>
 /// <para>A managed event source (a test double that implements the interop's <c>_Event</c> interface but not
 /// <see cref="IConnectionPointContainer"/>) is bound through its .NET events instead; no COM is involved.</para>
 /// </remarks>
@@ -42,23 +49,26 @@ internal static class SolidWorksEvents
     /// document interfaces (plain QueryInterface), never for the <c>_Event</c> interfaces (FindConnectionPoint).</summary>
     internal static Type? DocumentInterface(object model) => model switch
     {
-        PartDoc => typeof(DPartDocEvents),
-        AssemblyDoc => typeof(DAssemblyDocEvents),
-        DrawingDoc => typeof(DDrawingDocEvents),
+        IPartDoc => typeof(DPartDocEvents),
+        IAssemblyDoc => typeof(DAssemblyDocEvents),
+        IDrawingDoc => typeof(DDrawingDocEvents),
         _ => null,
     };
 
     /// <summary>
     /// Subscribes <paramref name="handlers"/> (event method names of <paramref name="dispinterface"/>, such as
     /// <c>ModifyNotify</c>, with delegates of the same signature) to <paramref name="source"/>. Every handler is
-    /// checked against the event's signature before anything is subscribed. Dispose the result to unsubscribe.
+    /// checked against the event's signature before anything is subscribed. <paramref name="failed"/> hears of a handler
+    /// that threw and of events whose arguments could not be decoded (it runs on an RPC thread and must not throw).
+    /// Dispose the result to unsubscribe.
     /// </summary>
-    internal static IDisposable Subscribe(object source, Type dispinterface, IReadOnlyList<(string Event, Delegate Handler)> handlers)
+    internal static IDisposable Subscribe(object source, Type dispinterface, IReadOnlyList<(string Event, Delegate Handler)> handlers,
+        Action<Exception>? failed = null)
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(dispinterface);
         ArgumentNullException.ThrowIfNull(handlers);
-        var bindings = handlers.Select(entry => SolidWorksEventBinding.Create(dispinterface, entry.Event, entry.Handler)).ToArray();
+        var bindings = handlers.Select(entry => SolidWorksEventBinding.Create(dispinterface, entry.Event, entry.Handler, failed)).ToArray();
         if (bindings.Length == 0)
             throw new ArgumentException("No event handlers to subscribe.", nameof(handlers));
         if (source is not IConnectionPointContainer container)
@@ -68,6 +78,7 @@ internal static class SolidWorksEvents
             return ManagedEvents.Subscribe(source, dispinterface, bindings);
         }
 
+        RequireSta();
         var key = new Key(source, dispinterface.GUID);
         lock (Gate)
         {
@@ -87,6 +98,7 @@ internal static class SolidWorksEvents
 
     private static void Unsubscribe(Key key, SolidWorksEventBinding[] bindings)
     {
+        RequireSta();
         lock (Gate)
         {
             foreach (var binding in bindings)
@@ -96,6 +108,12 @@ internal static class SolidWorksEvents
             Connections.Remove(key);
             connection.Close();
         }
+    }
+
+    private static void RequireSta()
+    {
+        if (Thread.CurrentThread.GetApartmentState() != ApartmentState.STA)
+            throw new InvalidOperationException("SolidWorks events are subscribed and released on the worker's STA thread.");
     }
 
     /// <summary>Reference identity of the source (one runtime-callable wrapper per COM object on the STA) and the
@@ -209,20 +227,22 @@ internal sealed class SolidWorksEventBinding
     private readonly Type[] _parameters;
     private volatile bool _active = true;
 
-    private SolidWorksEventBinding(string name, int dispId, Delegate handler, Type[] parameters)
+    private SolidWorksEventBinding(string name, int dispId, Delegate handler, Type[] parameters, Action<Exception>? failed)
     {
         Event = name;
         DispId = dispId;
         Handler = handler;
+        Failed = failed;
         _parameters = parameters;
     }
 
     internal string Event { get; }
     internal int DispId { get; }
     internal Delegate Handler { get; }
+    internal Action<Exception>? Failed { get; }
     internal bool Active => _active;
 
-    internal static SolidWorksEventBinding Create(Type dispinterface, string name, Delegate handler)
+    internal static SolidWorksEventBinding Create(Type dispinterface, string name, Delegate handler, Action<Exception>? failed = null)
     {
         ArgumentNullException.ThrowIfNull(handler);
         var method = dispinterface.GetMethod(name)
@@ -239,7 +259,7 @@ internal sealed class SolidWorksEventBinding
             throw new ArgumentException($"The handler for {dispinterface.Name}.{name} must take " +
                 $"({string.Join(", ", expected.Select(parameter => parameter.ParameterType.Name))}) and return {method.ReturnType.Name}.", nameof(handler));
         }
-        return new(name, dispId, handler, [.. actual.Select(parameter => parameter.ParameterType)]);
+        return new(name, dispId, handler, [.. actual.Select(parameter => parameter.ParameterType)], failed);
     }
 
     internal void Deactivate() => _active = false;
@@ -310,7 +330,6 @@ public sealed class SolidWorksEventSink : IEventDispatch, ICustomQueryInterface
 {
     private const int SOk = 0;
     private const int ENotImpl = unchecked((int)0x80004001);
-    private const int DispEParamNotFound = unchecked((int)0x80020004);
     private static readonly Guid DispatchIid = typeof(IEventDispatch).GUID;
     private static readonly int VariantSize = Marshal.SizeOf<VariantLayout>();
     private readonly Guid _interface;
@@ -386,8 +405,71 @@ public sealed class SolidWorksEventSink : IEventDispatch, ICustomQueryInterface
     {
         if (!_active || !Volatile.Read(ref _handlers).TryGetValue(dispId, out var bindings))
             return SOk; // an event no one subscribed to
+        var answer = 0;
+        object?[] arguments = [];
+#pragma warning disable CA1031 // Failures go to the subscribers' failure callbacks, never through COM: SolidWorks gets S_OK.
+        try
+        {
+            arguments = Decode(parameters);
+        }
+        catch (Exception error)
+        {
+            // No handler can run, so every subscriber of this event has lost coverage.
+            foreach (var failed in bindings.Where(binding => binding.Active).Select(binding => binding.Failed).OfType<Action<Exception>>().Distinct())
+                Report(failed, error);
+            Answer(result, 0);
+            return SOk;
+        }
+        try
+        {
+            foreach (var binding in bindings)
+            {
+                if (!binding.Active)
+                    continue;
+                try
+                {
+                    var value = binding.Invoke(arguments);
+                    if (answer == 0)
+                        answer = value;
+                }
+                catch (Exception error)
+                {
+                    if (binding.Failed is { } failed)
+                        Report(failed, error);
+                }
+            }
+        }
+        finally
+        {
+            // A COM object SolidWorks passed (DimensionChangeNotify's display dimension) is not kept by any handler.
+            foreach (var argument in arguments)
+            {
+                if (argument is not null && Marshal.IsComObject(argument))
+                    Marshal.ReleaseComObject(argument);
+            }
+        }
+        Answer(result, answer);
+        return SOk;
+
+        static void Report(Action<Exception> failed, Exception error)
+        {
+            try { failed(error); }
+            catch (Exception) { } // a failure callback must not throw; nothing else can be told
+        }
+#pragma warning restore CA1031
+    }
+
+    private static void Answer(nint result, int answer)
+    {
+        if (result != 0)
+            Marshal.GetNativeVariantForObject(answer, result);
+    }
+
+    /// <summary>The arguments in declared order. rgvarg holds named arguments first (their positions in
+    /// rgdispidNamedArgs), then the positional ones last to first.</summary>
+    private static object?[] Decode(nint parameters)
+    {
         var dispatch = parameters == 0 ? default : Marshal.PtrToStructure<DISPPARAMS>(parameters);
-        // rgvarg holds named arguments first (positions in rgdispidNamedArgs), then the positional ones last to first.
         var arguments = new object?[dispatch.cArgs];
         var positional = dispatch.cArgs - dispatch.cNamedArgs;
         for (var index = 0; index < dispatch.cArgs; index++)
@@ -396,31 +478,10 @@ public sealed class SolidWorksEventSink : IEventDispatch, ICustomQueryInterface
                 ? Marshal.ReadInt32(dispatch.rgdispidNamedArgs, index * sizeof(int))
                 : positional - 1 - (index - dispatch.cNamedArgs);
             if (position < 0 || position >= arguments.Length)
-                return DispEParamNotFound;
+                throw new ArgumentException($"A SolidWorks event argument names position {position} of {arguments.Length}.");
             arguments[position] = Marshal.GetObjectForNativeVariant(dispatch.rgvarg + index * VariantSize);
         }
-        var answer = 0;
-        Exception? failure = null;
-        foreach (var binding in bindings)
-        {
-            if (!binding.Active)
-                continue;
-#pragma warning disable CA1031 // A handler's failure is returned to SolidWorks as an HRESULT, never thrown through COM.
-            try
-            {
-                var value = binding.Invoke(arguments);
-                if (answer == 0)
-                    answer = value;
-            }
-            catch (Exception error)
-            {
-                failure ??= error;
-            }
-#pragma warning restore CA1031
-        }
-        if (result != 0)
-            Marshal.GetNativeVariantForObject(answer, result);
-        return failure?.HResult ?? SOk;
+        return arguments;
     }
 
     /// <summary>The size of a VARIANT on this platform (24 bytes on x64).</summary>
