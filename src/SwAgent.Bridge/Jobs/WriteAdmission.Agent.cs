@@ -71,9 +71,8 @@ internal sealed partial class WriteAdmission
         // until the override review exists (S5), so it refuses with every waiver listed; Auto records them and goes on.
         if (!plan.HasValidWaivers())
             throw Refused("The worker reported waivers the change's safety mode does not allow.", SafetyRules.PlumbingPlanBinding);
-        var mode = changes.Find(running.Id)?.FrozenMode ?? SafetyMode.Guarded;
-        if (plan.Waivers is { Length: > 0 } waived && mode != SafetyMode.Auto)
-            throw new AskWaiverException(waived);
+        var admitted = changes.Find(running.Id);
+        var mode = admitted?.FrozenMode ?? SafetyMode.Guarded;
         var recovery = plan.Recovery(running.Id);
         var discardRisk = Flag(plan.Document, "dirty") && Flag(request.Params, "discardUnsaved");
         var valid = plan.Route switch
@@ -116,10 +115,19 @@ internal sealed partial class WriteAdmission
                 SafetyRefusals.CapabilityRule(running.Revision, StepRevisionQualification.AgentFileRestore)));
         if (request.RecoveryPolicy == "verified-only" && recovery is null)
             throw Refused("The declared scope has no verified backup restore route.", SafetyRules.ContractVerifiedOnly);
+        // Contract and plan checks come first: a request Ask would refuse for its waivers must not hide a contract refusal.
+        if (plan.Waivers is { Length: > 0 } waived && mode != SafetyMode.Auto)
+            throw new AskWaiverException(waived);
 
         if (plan.Waivers is { Length: > 0 } granted)
-            changes.RecordWaivers(running.Id, ChangeStage.Preflight,
-                [.. granted.Select(waiver => ChangeWaiver.From(waiver, RuleDiscovery.Preflight, ChangeWaiver.DecisionAuto))]);
+        {
+            // A waiver carried up front with priorChangeId was found by the earlier change's act (SPEC/11 §2.3 item 4).
+            var carriedFrom = admitted is null ? null : ChangeHistory.CarriedFrom(admitted);
+            changes.RecordWaivers(running.Id, ChangeStage.Preflight, [.. granted.Select(waiver =>
+                carriedFrom is not null && IsCarried(waiver, request.CarriedWaivers)
+                    ? ChangeWaiver.From(waiver, RuleDiscovery.Act, ChangeWaiver.DecisionAuto, carriedFrom)
+                    : ChangeWaiver.From(waiver, RuleDiscovery.Preflight, ChangeWaiver.DecisionAuto))]);
+        }
         var hash = plan.ComputeHash();
         var nonce = Guid.NewGuid();
         // SPEC/11 §2.3 item 4: Auto lets the act waive a rule it meets that preflight could not probe; Ask stops before the first write.
@@ -273,19 +281,23 @@ internal sealed partial class WriteAdmission
         // SPEC/11 §2.3 item 4: in Ask, the act met a waivable rule before its first write and stopped. Nothing changed; the change
         // was not confirmed, and a resubmission with priorChangeId carries the waiver up front.
         if (result.Error == ErrorCode.NotConfirmed && running.Agent is not null && receipt[SafetyRefusals.WaiversField] is JsonArray { Count: > 0 } &&
-            durable.Stage is ChangeStage.Backup or ChangeStage.Preflight or ChangeStage.Confirming)
+            durable.FrozenMode == SafetyMode.Ask && durable.Stage is ChangeStage.Backup or ChangeStage.Preflight or ChangeStage.Confirming)
             return FinishScopedAct(running, durable.Stage, result
                 .WithField("reason", JsonValue.Create(WaiverFoundAtAct)!)
                 .Edit(body => body["error"]!["nextStep"] = $"Nothing was changed. Resubmit the same request with priorChangeId \"{running.Id}\" " +
                     "to carry the waiver into the preflight, where the user's mode reviews it up front."), outcome: "not_confirmed");
-        // Act waivers (SPEC/11 §2.3 item 4): only Auto's act waivable set lets the act record one, for a rule its request allows.
-        if (result.Ok && receipt["actWaivers"] is { } actWaivers)
+        // Act waivers (SPEC/11 §2.3 item 4): only Auto's act waivable set lets the act record one, for a rule its request allows. They
+        // are recorded on every outcome: a success reports them as actWaivers, a failure after them in its waivers field.
+        if ((result.Ok ? receipt["actWaivers"] : running.Agent is not null ? receipt[SafetyRefusals.WaiversField] : null) is { } actWaivers)
         {
             var reported = actWaivers.Deserialize<SafetyWaiver[]>(JsonSerializerOptions.Web);
             if (reported is not { Length: > 0 and <= SafetyWaiver.MaxCount } || durable.FrozenMode != SafetyMode.Auto ||
                 reported.Any(waiver => waiver is null || !waiver.IsValid() || !SafetyWaivers.Allows(running.Agent?.Waivable, waiver.RuleId)))
-                result = ToolResult.Failure(ErrorCode.VerifyIncomplete, "The worker reported act waivers the change's safety mode does not allow.")
-                    .WithField("observation", receipt);
+            {
+                if (result.Ok)
+                    result = ToolResult.Failure(ErrorCode.VerifyIncomplete, "The worker reported act waivers the change's safety mode does not allow.")
+                        .WithField("observation", receipt);
+            }
             else
                 durable = changes.RecordWaivers(running.Id, durable.Stage,
                     [.. reported.Select(waiver => ChangeWaiver.From(waiver, RuleDiscovery.Act, ChangeWaiver.DecisionAuto))]);
@@ -420,7 +432,7 @@ internal sealed partial class WriteAdmission
 
     // SPEC/11 §6.3 item 5: a STEP export batch, which the worker plans with scope.export-batch waived.
     private static bool IsExportBatch(AgentWritePlan plan) =>
-        plan.Route == AgentWritePlan.Export && plan.Evidence["batch"] is JsonObject && plan.RecoveryGuarantee == "delete-outputs";
+        plan.Route == AgentWritePlan.Export && plan.Evidence["batch"] is JsonObject && plan.RecoveryGuarantee == "none";
 
     // One review for the whole batch: every source and the new STEP file it writes, and the waivers Auto records.
     private PreparedWrite PrepareExportBatch(RunningWrite running, AgentWriteRequest request, AgentWritePlan plan, JsonElement payload,
@@ -442,7 +454,7 @@ internal sealed partial class WriteAdmission
         }
         var skipped = " Checks skipped under Auto: " + string.Join(" ", plan.Waivers!.Select(waiver => SafetyRules.Find(waiver.RuleId)?.Summary ?? waiver.RuleId));
         var display = Approval(running, request.Effect,
-            $"{request.Purpose} Export {targets.Count} parts to new STEP files. Recovery deletes the new files.{skipped}", "Export",
+            $"{request.Purpose} Export {targets.Count} parts to new STEP files. Nothing is undone automatically; the result lists each new file to remove by hand.{skipped}", "Export",
             folder, request.Code, paths, folder, hash);
         return new(AgentWriteActRequest.Tool, payload, nonce, hash, display);
     }
@@ -473,14 +485,41 @@ internal sealed partial class WriteAdmission
                 .WithField(SafetyRefusals.WaiversField, SafetyRefusals.ToJson(Waivers));
     }
 
+    /// <summary>How long after it stopped an earlier change's act waivers can be carried with priorChangeId (SPEC/11 §2.3 item 4).</summary>
+    internal static readonly TimeSpan CarryWindow = TimeSpan.FromMinutes(30);
+
+    private readonly HashSet<string> _carriedPriors = new(StringComparer.Ordinal);
+
     // SPEC/11 §2.3 item 4: the act waivers of an earlier change of this session that stopped before its first write, which a
-    // resubmission with priorChangeId carries into its preflight. Null when the change is not one.
-    private SafetyWaiver[]? CarriedActWaivers(string priorChangeId, AgentSession session)
+    // resubmission with priorChangeId carries into its preflight. The resubmission must bind the same arguments (code, targets,
+    // effect, params, output folder, new document and configuration), within CarryWindow, and each stop is carried once. Returns
+    // null with the reason otherwise.
+    private SafetyWaiver[]? CarriedActWaivers(string priorChangeId, AgentSession session, AgentWriteRequest current, out string refusal)
     {
+        refusal = $"priorChangeId must name a change of this session that stopped before its first write with reason {WaiverFoundAtAct}.";
         if (changes.Find(priorChangeId) is not { Stage: ChangeStage.Done, Outcome: "not_confirmed", Report: { } report } prior ||
             prior.Owner.SessionId != session.SessionId || ReceiptText(report, "reason") != WaiverFoundAtAct ||
             report[SafetyRefusals.WaiversField] is not JsonArray { Count: > 0 } listed)
             return null;
+        if (time.GetUtcNow() - prior.Stages[^1].At > CarryWindow)
+        {
+            refusal = $"Change {priorChangeId} stopped more than {CarryWindow.TotalMinutes:0} minutes ago. Submit the request again without priorChangeId.";
+            return null;
+        }
+        if (!prior.Request.TryGetProperty("scope", out var scope) || !SameBoundArguments(scope, current))
+        {
+            refusal = $"A resubmission with priorChangeId must repeat change {priorChangeId}'s code, targets, effects, params and output folder exactly.";
+            return null;
+        }
+        lock (_carriedPriors)
+        {
+            if (_carriedPriors.Contains(priorChangeId) || changes.WasCarried(priorChangeId))
+            {
+                refusal = $"Change {priorChangeId}'s waivers were already carried by another request; each stop is carried once.";
+                return null;
+            }
+            _carriedPriors.Add(priorChangeId);
+        }
         var waivers = new List<SafetyWaiver>();
         foreach (var item in listed)
         {
@@ -494,6 +533,24 @@ internal sealed partial class WriteAdmission
         }
         return [.. waivers];
     }
+
+    // The arguments a carried waiver was found for: those that decide what the act touches.
+    private static bool SameBoundArguments(JsonElement priorScope, AgentWriteRequest current)
+    {
+        AgentWriteRequest prior;
+        try { prior = AgentWriteRequest.Parse(priorScope); }
+        catch (ArgumentException) { return false; }
+        return string.Equals(prior.Code, current.Code, StringComparison.Ordinal) && prior.Effect == current.Effect &&
+            prior.Targets.SequenceEqual(current.Targets, PathIdentity.Comparer) &&
+            PathIdentity.Comparer.Equals(prior.OutputFolder ?? "", current.OutputFolder ?? "") &&
+            JsonNode.DeepEquals(prior.Params, current.Params) && prior.NewDocument == current.NewDocument &&
+            prior.ActiveConfiguration == current.ActiveConfiguration;
+    }
+
+    // Whether a plan waiver is one the request carried up front (same rule and targets), rather than one its preflight found.
+    private static bool IsCarried(SafetyWaiver waiver, SafetyWaiver[]? carried) =>
+        carried?.Any(item => item.RuleId == waiver.RuleId && item.Targets.Count == waiver.Targets.Count &&
+            item.Targets.All(target => waiver.Targets.Contains(target, StringComparer.OrdinalIgnoreCase))) == true;
 
     private static bool HasAgentFileCapability(SupervisorSnapshot snapshot, InstanceRef instance, string? generation, string capability) =>
         snapshot.Attached == instance && snapshot.WorkerGeneration == generation && WriteCapabilityStatus.SupportsAgentFileCapability(snapshot, capability);

@@ -40,7 +40,7 @@ internal static class SafetyModePolicy
         "Tray confirmations before agent file changes are skipped. You are still asked when a change would discard unsaved work.",
         "Agents can run unrestricted snippets with full SolidWorks access. SW-Agent keeps copies of unsaved documents and blocks saves of other unsaved documents, but restores nothing by itself.",
         "Reads of assemblies, drawings, closed files and parts an open assembly loads run as observed reads, decided before they start: SW-Agent compares the open documents before and after instead of verifying the read, and reports what changed.",
-        "STEP exports run for parts with equations, design tables or external references, for parts an open assembly loads, and for several parts at once. Each skipped check is recorded and the result warns about it.",
+        "STEP exports run for parts with equations, design tables or external references, for parts an open assembly loads, and for several parts at once. Each skipped check is recorded and the result warns about it. In this version, backup checks are skipped only for these exports.",
         "Open files SW-Agent cannot watch on disk, such as on a USB drive or a network share, are compared by size, date and contents instead. A part saved through a junction or link is checked by its file ID before and after.",
     ];
 

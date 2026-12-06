@@ -52,7 +52,8 @@ internal sealed class WaiverCollector
         if (!Allows(ruleId))
             return false;
         _waivers.Add(new SafetyWaiver(ruleId, [.. targets.Where(target => !string.IsNullOrEmpty(target))
-            .Select(target => target.Length <= SnippetWireLimits.PathLength ? target : target[..SnippetWireLimits.PathLength])
+            .Select(target => target.Length <= SnippetWireLimits.PathLength ? target
+                : string.Concat(target.AsSpan(0, SnippetWireLimits.PathLength - 1), "…"))
             .Distinct(StringComparer.OrdinalIgnoreCase).Take(SafetyWaiver.MaxTargets)],
             string.IsNullOrWhiteSpace(message) ? SafetyRules.Find(ruleId)!.Summary : message));
         return true;

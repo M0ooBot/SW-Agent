@@ -24,8 +24,20 @@ internal static class ReparsePaths
     /// <summary>The nearest component of a path, the path itself included, that is a reparse point; null when none is.</summary>
     /// <param name="path">A fully qualified path.</param>
     /// <returns>The reparse point, or null.</returns>
-    internal static string? Through(string path)
+    /// <remarks>
+    /// A hydrated cloud files entry (OneDrive and similar, <see cref="ReparseTags.IsCloud"/>) is not counted: its reparse point does
+    /// not redirect the name, and its content is on the device, so the path is ordinary. An entry that is not hydrated still
+    /// counts, and <see cref="RequireHydrated"/> refuses it.
+    /// </remarks>
+    internal static string? Through(string path) => Through(path, current => (File.GetAttributes(current), ReparseTags.Read(current)));
+
+    /// <summary>As <see cref="Through(string)"/>, with the attribute and tag reader given (for tests).</summary>
+    /// <param name="path">A fully qualified path.</param>
+    /// <param name="probe">Reads a component's attributes and reparse tag.</param>
+    /// <returns>The reparse point, or null.</returns>
+    internal static string? Through(string path, Func<string, (FileAttributes Attributes, uint? Tag)> probe)
     {
+        ArgumentNullException.ThrowIfNull(probe);
         for (var current = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)); current is not null;
              current = Path.GetDirectoryName(current))
         {
@@ -33,7 +45,9 @@ internal static class ReparsePaths
                 return null; // the volume root
             try
             {
-                if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+                var (attributes, tag) = probe(current);
+                if ((attributes & FileAttributes.ReparsePoint) != 0 &&
+                    !(tag is { } cloud && ReparseTags.IsCloud(cloud) && (attributes & NotHydrated) == 0))
                     return current;
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
@@ -66,7 +80,8 @@ internal static class ReparsePaths
         }
         RequireHydrated(declared, final);
         var message = $"{role} '{declared}' goes through the reparse point '{reparse}' and resolves to '{final}'. " +
-            "The file was identified by volume serial and file ID before preflight and is checked again after the act.";
+            "The file was identified by volume serial and file ID before preflight and is checked again before and after the save. " +
+            "A junction swapped while SolidWorks saves is caught only after the save, when the file ID no longer matches.";
         if (!waivers.TryWaive(SafetyRules.ProofPathReparse, [declared], message))
             throw SafetyRules.Attach(new IOException($"{role} '{path}' resolves through the reparse point '{reparse}' to '{final}'."),
                 SafetyRules.ProofPathReparse);
@@ -108,8 +123,9 @@ internal static class ReparsePaths
             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { continue; }
             if ((attributes & NotHydrated) != 0)
                 throw SafetyRules.MarkNoRelaxedPath(SafetyRules.Attach(new IOException(
-                    $"'{path}' is an online-only cloud file that is not on this device. In OneDrive, right-click its folder and choose " +
-                    "'Always keep on this device', wait for the download to finish, then submit the request again."),
+                    $"'{path}' is an online-only cloud file that is not on this device. In the cloud storage app (OneDrive, Dropbox, " +
+                    "Google Drive or similar), make its folder always available offline, for example 'Always keep on this device', " +
+                    "wait for the download to finish, then submit the request again."),
                     SafetyRules.ProofPathReparse));
         }
     }

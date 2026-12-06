@@ -385,17 +385,18 @@ public sealed class SafetyRefusalTests
     };
 
     // A live edit whose act meets a waivable rule the preflight could not probe (the fake worker's params.actRule).
-    internal static Dictionary<string, object> AgentEditMeetingAtAct(string key, string actRule, string? priorChangeId = null)
+    internal static Dictionary<string, object> AgentEditMeetingAtAct(string key, string actRule, string? priorChangeId = null,
+        string? actTarget = null, bool actFail = false, string code = "ctx.SetResult(Kit.Read.OpenDocuments());")
     {
         var arguments = new Dictionary<string, object>
         {
-            ["code"] = "ctx.SetResult(Kit.Read.OpenDocuments());",
+            ["code"] = code,
             ["purpose"] = "Test an act-time waiver.",
             ["effects"] = "edits-open-document",
             ["targets"] = LiveTargets,
             ["writeContract"] = "agent-v1",
             ["recoveryPolicy"] = "agent-managed",
-            ["params"] = new { actRule },
+            ["params"] = actFail ? new { actRule, actFail } : actTarget is null ? (object)new { actRule } : new { actRule, actTarget },
             ["requestKey"] = key,
         };
         if (priorChangeId is not null)

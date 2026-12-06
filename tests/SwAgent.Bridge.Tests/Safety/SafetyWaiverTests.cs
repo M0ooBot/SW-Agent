@@ -145,8 +145,58 @@ public sealed class SafetyWaiverTests
 
         var result = await Final(client, await client.CallAsync("sw_run_snippet", AgentEditMeetingAtAct("carry-2", ActRule, stoppedId)));
         Assert.True(result["ok"]!.GetValue<bool>(), result.ToJsonString());
+        // The carried waiver was found by the earlier change's act, and the record says where it came from.
         var waiver = Assert.Single(result["policy"]!["waivers"]!.AsArray())!;
-        Assert.Equal((ActRule, "preflight"), (waiver["ruleId"]!.GetValue<string>(), waiver["foundAt"]!.GetValue<string>()));
+        Assert.Equal((ActRule, "act", stoppedId),
+            (waiver["ruleId"]!.GetValue<string>(), waiver["foundAt"]!.GetValue<string>(), waiver["carriedFrom"]!.GetValue<string>()));
+
+        // Each stop is carried once.
+        var again = await Final(client, await client.CallAsync("sw_run_snippet", AgentEditMeetingAtAct("carry-3", ActRule, stoppedId)));
+        Assert.Equal("stale_change", Code(again));
+        Assert.Contains("carried once", again["error"]!["message"]!.GetValue<string>(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_resubmission_must_repeat_the_stopped_change_arguments()
+    {
+        await using var bridge = await Ready(AgentSetup("ok", SafetyMode.Ask));
+        await using var client = await bridge.ConnectAsync();
+        var stopped = await Final(client, await client.CallAsync("sw_run_snippet", AgentEditMeetingAtAct("repeat", ActRule)));
+        var stoppedId = stopped["changeId"]!.GetValue<string>();
+
+        var changed = await Final(client, await client.CallAsync("sw_run_snippet",
+            AgentEditMeetingAtAct("repeat-2", ActRule, stoppedId, code: "ctx.SetResult(2);")));
+        Assert.Equal("stale_change", Code(changed));
+        Assert.Contains("repeat change", changed["error"]!["message"]!.GetValue<string>(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_stop_older_than_the_carry_window_is_not_carried()
+    {
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(DateTimeOffset.UtcNow);
+        await using var bridge = await Ready(AgentSetup("ok", SafetyMode.Ask) with { Time = clock });
+        await using var client = await bridge.ConnectAsync();
+        var stopped = await Final(client, await client.CallAsync("sw_run_snippet", AgentEditMeetingAtAct("window", ActRule)));
+        var stoppedId = stopped["changeId"]!.GetValue<string>();
+        clock.Advance(WriteAdmission.CarryWindow + TimeSpan.FromMinutes(1));
+
+        var late = await Final(client, await client.CallAsync("sw_run_snippet", AgentEditMeetingAtAct("window-2", ActRule, stoppedId)));
+        Assert.Equal("stale_change", Code(late));
+        Assert.Contains("minutes ago", late["error"]!["message"]!.GetValue<string>(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task An_act_waiver_is_recorded_when_the_act_then_fails()
+    {
+        await using var bridge = await Ready(AgentSetup("ok", SafetyMode.Auto));
+        await using var client = await bridge.ConnectAsync();
+        var result = await Final(client, await client.CallAsync("sw_run_snippet", AgentEditMeetingAtAct("act-fail", ActRule, actFail: true)));
+
+        Assert.False(result["ok"]!.GetValue<bool>());
+        var waiver = Assert.Single(result["policy"]!["waivers"]!.AsArray())!;
+        Assert.Equal((ActRule, "act"), (waiver["ruleId"]!.GetValue<string>(), waiver["foundAt"]!.GetValue<string>()));
+        var record = bridge.Host.Changes.Find(result["changeId"]!.GetValue<string>())!;
+        Assert.Equal(ActRule, Assert.Single(record.Policy!.Waivers).RuleId);
     }
 
     [Fact]

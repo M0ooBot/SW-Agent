@@ -678,6 +678,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                 var agentFileRestore = false;
                 AgentWriteRequest? agent = null;
                 SafetyWaiver[]? carriedWaivers = null;
+                string? carriedFrom = null;
                 AgentCleanupRequest? cleanup = null;
                 UnrestrictedSnippetRequest? unrestricted = null;
                 var ownedCleanupPreflight = false;
@@ -707,10 +708,10 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                     };
                     if (negotiated.Arguments.PriorChangeId is { } stoppedChange)
                     {
-                        carriedWaivers = CarriedActWaivers(stoppedChange, session);
+                        carriedWaivers = CarriedActWaivers(stoppedChange, session, agent, out var carryRefusal);
                         if (carriedWaivers is null)
-                            return (null, ToolResult.Failure(ErrorCode.StaleChange,
-                                $"priorChangeId must name a change of this session that stopped before its first write with reason {WaiverFoundAtAct}."));
+                            return (null, ToolResult.Failure(ErrorCode.StaleChange, carryRefusal));
+                        carriedFrom = stoppedChange;
                     }
                     var intended = IntendedRoute(negotiated.Arguments);
                     if (MissingInMemoryEditCapability(supervisor, agent) is { } missingFeature)
@@ -1165,6 +1166,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                         agentFileRestore,
                         revision = supervisor.Connection?.Revision,
                         safetyMode = SafetyModeText.ToWire(safetyMode),
+                        carriedFrom,
                     });
                     admittedOk = changes.TryAdmit(owner, new ChangeInstance(instance.Pid, instance.Start), publicTool,
                         summary, frozen, out var record,

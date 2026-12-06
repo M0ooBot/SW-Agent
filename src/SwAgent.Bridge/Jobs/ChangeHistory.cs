@@ -84,7 +84,12 @@ internal sealed record ChangeRequestBinding(string CallerSid, string Key, string
 /// <param name="Message">The specific refusal it replaced.</param>
 /// <param name="FoundAt"><c>preflight</c> or <c>act</c>.</param>
 /// <param name="Decision"><c>asked</c>, <c>auto</c> or <c>allowance</c>.</param>
-internal sealed record ChangeWaiver(string RuleId, string Class, IReadOnlyList<string> Targets, string Message, string FoundAt, string Decision)
+/// <param name="CarriedFrom">
+/// For an act waiver an earlier change met and this one carried into its preflight with <c>priorChangeId</c> (SPEC/11 §2.3 item 4):
+/// that change's id. Its <see cref="FoundAt"/> is <c>act</c>. Null otherwise.
+/// </param>
+internal sealed record ChangeWaiver(string RuleId, string Class, IReadOnlyList<string> Targets, string Message, string FoundAt, string Decision,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? CarriedFrom = null)
 {
     public const string DecisionAsked = "asked";
     public const string DecisionAuto = "auto";
@@ -95,13 +100,14 @@ internal sealed record ChangeWaiver(string RuleId, string Class, IReadOnlyList<s
     /// <param name="foundAt">Whether the preflight or the act found it.</param>
     /// <param name="decision"><see cref="DecisionAsked"/>, <see cref="DecisionAuto"/> or <see cref="DecisionAllowance"/>.</param>
     /// <returns>The record.</returns>
-    public static ChangeWaiver From(SafetyWaiver waiver, RuleDiscovery foundAt, string decision)
+    /// <param name="carriedFrom">The earlier change an act waiver was carried from, or null.</param>
+    public static ChangeWaiver From(SafetyWaiver waiver, RuleDiscovery foundAt, string decision, string? carriedFrom = null)
     {
         ArgumentNullException.ThrowIfNull(waiver);
         if (decision is not (DecisionAsked or DecisionAuto or DecisionAllowance))
             throw new ArgumentOutOfRangeException(nameof(decision), decision, "Not a waiver decision.");
         return new(waiver.RuleId, SafetyRules.Find(waiver.RuleId)?.Class.ToWire() ?? SafetyRules.Unclassified, [.. waiver.Targets],
-            waiver.Message, foundAt == RuleDiscovery.Act ? "act" : "preflight", decision);
+            waiver.Message, foundAt == RuleDiscovery.Act ? "act" : "preflight", decision, carriedFrom);
     }
 }
 
@@ -539,6 +545,28 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
         catch (TimeoutException) { }
         return Find(id);
     }
+
+    /// <summary>
+    /// Whether a change admitted after <paramref name="priorId"/> already carried that change's act waivers (SPEC/11 §2.3 item 4):
+    /// its frozen request names it as <c>carriedFrom</c>. Change ids sort by time, so only the later records are read.
+    /// </summary>
+    /// <param name="priorId">The change that stopped before its first write.</param>
+    /// <returns>Whether its waivers were carried once already.</returns>
+    public bool WasCarried(string priorId)
+    {
+        lock (_gate)
+            return Paths().TakeWhile(path => string.CompareOrdinal(Path.GetFileNameWithoutExtension(path), priorId) > 0)
+                .Select(Read).Any(record => record.Request.ValueKind == JsonValueKind.Object &&
+                    record.Request.TryGetProperty("carriedFrom", out var from) && from.ValueKind == JsonValueKind.String &&
+                    from.GetString() == priorId);
+    }
+
+    /// <summary>The prior change a change carried act waivers from (<see cref="WasCarried"/>), or null.</summary>
+    /// <param name="record">The change.</param>
+    /// <returns>The prior change id.</returns>
+    public static string? CarriedFrom(ChangeRecord record) =>
+        record.Request.ValueKind == JsonValueKind.Object && record.Request.TryGetProperty("carriedFrom", out var from) &&
+        from.ValueKind == JsonValueKind.String ? from.GetString() : null;
 
     public IReadOnlyList<ChangeRecord> Recent(int limit)
     {

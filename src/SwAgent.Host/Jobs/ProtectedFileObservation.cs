@@ -1,3 +1,4 @@
+using SwAgent.Core.Safety;
 using SwAgent.Host.Documents;
 using SwAgent.Win32.Files;
 
@@ -47,7 +48,7 @@ internal sealed class ProtectedFileObservation : IDisposable
             {
                 cancel.ThrowIfCancellationRequested();
                 ReparsePaths.RequireHydrated(path);
-                hashed.Add((path, FileStamp.Read(path)));
+                hashed.Add((path, FileStamp.Read(path, cancel, requireBounded: true)));
             }
             return new(armed, hashed);
         }
@@ -72,7 +73,7 @@ internal sealed class ProtectedFileObservation : IDisposable
         {
             cancel.ThrowIfCancellationRequested();
             FileStamp current;
-            try { current = FileStamp.Read(path); }
+            try { current = FileStamp.Read(path, cancel); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
                 findings.Add(new(path, FileObservationFindingKind.CoverageLost, $"The file could not be fingerprinted again: {error.Message}"));
@@ -88,15 +89,32 @@ internal sealed class ProtectedFileObservation : IDisposable
     /// <inheritdoc/>
     public void Dispose() => _armed?.Dispose();
 
+    /// <summary>
+    /// The largest file observed by hash only (SPEC/11 §6.7 item 1). Hashing a larger one before and after the act would hold the
+    /// job too long, so it is refused instead.
+    /// </summary>
+    internal const long MaxHashBytes = 2L * 1024 * 1024 * 1024;
+
     // What a hash-only observation compares: size, last write time and content hash.
     private sealed record FileStamp(long Length, DateTime ModifiedUtc, string Sha256)
     {
-        internal static FileStamp Read(string path)
+        internal static FileStamp Read(string path, CancellationToken cancel, bool requireBounded = false)
         {
             var modified = File.GetLastWriteTimeUtc(path);
             using var input = ClosedPartSnapshot.OpenForBackup(path);
-            var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(input));
-            return new(input.Length, modified, hash);
+            if (requireBounded && input.Length > MaxHashBytes)
+                throw SafetyRules.MarkNoRelaxedPath(SafetyRules.Attach(new IOException(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                    $"'{path}' cannot be watched on disk, and at {input.Length / (1024 * 1024):N0} MB it is too large to compare by hash before and after the change (limit {MaxHashBytes / (1024 * 1024):N0} MB). Close it, or move it to a local NTFS folder.")),
+                    SafetyRules.ProofWriteDiskObservation));
+            using var hash = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
+            var buffer = new byte[1024 * 1024];
+            int read;
+            while ((read = input.Read(buffer, 0, buffer.Length)) > 0)
+            {
+                cancel.ThrowIfCancellationRequested();
+                hash.AppendData(buffer, 0, read);
+            }
+            return new(input.Length, modified, Convert.ToHexString(hash.GetHashAndReset()));
         }
     }
 }

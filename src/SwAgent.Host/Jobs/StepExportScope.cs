@@ -122,6 +122,50 @@ internal static partial class StepBodyCount
     /// <returns>The count.</returns>
     internal static int Count(string text) => SolidEntity().Count(text);
 
+    /// <summary>The names of the PRODUCT entities in STEP text, decoded (ISO 10303-21 quotes and \X2\ escapes).</summary>
+    /// <param name="text">The text.</param>
+    /// <returns>The names.</returns>
+    internal static string[] ProductNames(string text) =>
+        [.. ProductEntity().Matches(text).Select(match => Decode(match.Groups[1].Value))];
+
+    /// <summary>
+    /// Checks a written STEP file against the part it was exported from: the solid body count and a PRODUCT named after the part's
+    /// file, so a file written from another document does not pass (SPEC/11 §6.3 item 4).
+    /// </summary>
+    /// <param name="path">The STEP file.</param>
+    /// <param name="partPath">The part file the export read (a private snapshot keeps the source's file name).</param>
+    /// <param name="bodies">The part's visible solid bodies.</param>
+    /// <param name="source">The source to name in a refusal.</param>
+    /// <returns>The body count written.</returns>
+    internal static int RequireMatch(string path, string partPath, int bodies, string source)
+    {
+        string text;
+        using (var reader = new StreamReader(ClosedPartSnapshot.OpenForBackup(path)))
+            text = reader.ReadToEnd();
+        var written = Count(text);
+        if (written != bodies)
+            throw new IOException($"The STEP file holds {written} solid bodies, but '{source}' has {bodies}.");
+        var expected = Path.GetFileNameWithoutExtension(partPath);
+        var names = ProductNames(text);
+        if (!names.Contains(expected, StringComparer.OrdinalIgnoreCase))
+            throw new IOException($"The STEP file names {(names.Length == 0 ? "no product" : string.Join(", ", names.Select(name => $"'{name}'")))}, not '{expected}' ('{source}').");
+        return written;
+    }
+
+    // ISO 10303-21 string: '' is a quote, and \X2\hhhh...\X0\ is UTF-16 in hex.
+    private static string Decode(string value)
+    {
+        var text = value.Replace("''", "'", StringComparison.Ordinal);
+        return Utf16Escape().Replace(text, match =>
+        {
+            var hex = match.Groups[1].Value;
+            var chars = new char[hex.Length / 4];
+            for (var index = 0; index < chars.Length; index++)
+                chars[index] = (char)Convert.ToInt32(hex.Substring(index * 4, 4), 16);
+            return new string(chars);
+        });
+    }
+
     /// <summary>The visible solid bodies of a part, which its STEP export writes.</summary>
     /// <param name="model">The part.</param>
     /// <returns>The count.</returns>
@@ -137,4 +181,10 @@ internal static partial class StepBodyCount
 
     [GeneratedRegex(@"=\s*(MANIFOLD_SOLID_BREP|BREP_WITH_VOIDS)\s*\(", RegexOptions.CultureInvariant)]
     private static partial Regex SolidEntity();
+
+    [GeneratedRegex(@"=\s*PRODUCT\s*\(\s*'((?:[^']|'')*)'", RegexOptions.CultureInvariant)]
+    private static partial Regex ProductEntity();
+
+    [GeneratedRegex(@"\\X2\\((?:[0-9A-Fa-f]{4})+)\\X0\\", RegexOptions.CultureInvariant)]
+    private static partial Regex Utf16Escape();
 }

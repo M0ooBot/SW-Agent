@@ -129,7 +129,7 @@
             "maxLength": 256
           },
           "priorChangeId": {
-            "description": "Optional for agent-v1: the change that stopped before its first write with reason waiver-found-at-act. Resubmit the same request with it to carry that waiver into the preflight.",
+            "description": "Optional for agent-v1: the change that stopped before its first write with reason waiver-found-at-act. Resubmit the same code, targets, effects, params and outputFolder with it, within 30 minutes, to carry that waiver into the preflight. Each stopped change can be carried once.",
             "type": "string",
             "maxLength": 64
           },
