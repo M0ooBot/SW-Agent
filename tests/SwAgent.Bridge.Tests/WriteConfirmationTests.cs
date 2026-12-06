@@ -5,6 +5,7 @@ using SwAgent.Bridge.Mcp;
 using SwAgent.Bridge.Tests.Pipes;
 using SwAgent.Bridge.Tests.Support;
 using SwAgent.Bridge.Worker;
+using SwAgent.Core;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Jobs;
 using SwAgent.Core.Paths;
@@ -134,6 +135,217 @@ public sealed class WriteConfirmationTests
             return status is not null && status["pendingConfirmation"] is null &&
                 status["currentWrite"]?["changeId"]?.GetValue<string>() == record.Id;
         }, TimeSpan.FromSeconds(5), "the study-only status after resolving the user approval");
+    }
+
+    // #57: the worker gave up waiting for a boundary reply the bridge had already made durable, so the job failed while the record
+    // said Acting (a recovery restored files the worker never touched) or Verifying (verify_incomplete). The worker now waits for
+    // the decision, however late its reply.
+    [Theory]
+    [InlineData(WriteBoundaryStage.Acting)]
+    [InlineData(WriteBoundaryStage.Verifying)]
+    public async Task A_boundary_reply_that_arrives_after_its_deadline_leaves_the_record_and_the_result_in_agreement(WriteBoundaryStage slow)
+    {
+        var presenter = new FakePresenter();
+        await using var bridge = await Ready(presenter, ["--fake-boundary-deadline-ms", "1000"]);
+        HoldBoundary(bridge, slow, before: TimeSpan.Zero, after: TimeSpan.FromSeconds(3));
+        var (final, durable) = await ApproveAndFinish(bridge, presenter);
+        Assert.True(final["ok"]!.GetValue<bool>(), $"record stages: {Stages(durable)}; result: {final.ToJsonString()}");
+        Assert.Equal(1, durable.Stages.Count(step => step.Stage == ChangeStage.Acting));
+        Assert.Equal(1, durable.Stages.Count(step => step.Stage == ChangeStage.Verifying));
+        Assert.Equal(ChangeStage.Done, durable.Stage);
+    }
+
+    [Fact]
+    public async Task An_acting_boundary_not_decided_by_its_deadline_is_refused_and_neither_side_crosses_it()
+    {
+        var presenter = new FakePresenter();
+        await using var bridge = await Ready(presenter, ["--fake-boundary-deadline-ms", "500"]);
+        HoldBoundary(bridge, WriteBoundaryStage.Acting, before: TimeSpan.FromMilliseconds(1500), after: TimeSpan.Zero);
+        var (final, durable) = await ApproveAndFinish(bridge, presenter);
+        Assert.False(final["ok"]!.GetValue<bool>(), final.ToJsonString());
+        Assert.DoesNotContain(durable.Stages, step => step.Stage == ChangeStage.Acting);
+        Assert.Equal(ChangeStage.Done, durable.Stage);
+        Assert.Contains("did not decide the acting boundary within 0.5 s", final.ToJsonString(), StringComparison.Ordinal);
+        Assert.Contains(bridge.Log.Lines, line => line.StartsWith($"write.boundary {durable.Id} Acting refused", StringComparison.Ordinal));
+        // Nothing was touched, so nothing is recovered.
+        Assert.Equal("preflight_failed", final["error"]!["code"]!.GetValue<string>());
+        Assert.DoesNotContain(durable.Stages, step => step.Stage is ChangeStage.NeedsRecovery or ChangeStage.RestorePending);
+        Assert.Equal(2, final["queueReceipt"]!["jobs"]!.AsArray().Count);
+    }
+
+    // The act has already happened: refusing a late verifying boundary would roll back a correct, approved write.
+    [Fact]
+    public async Task A_late_verifying_boundary_is_committed_and_the_act_is_not_rolled_back()
+    {
+        var presenter = new FakePresenter();
+        await using var bridge = await Ready(presenter, ["--fake-boundary-deadline-ms", "500"]);
+        HoldBoundary(bridge, WriteBoundaryStage.Verifying, before: TimeSpan.FromMilliseconds(1500), after: TimeSpan.Zero);
+        var (final, durable) = await ApproveAndFinish(bridge, presenter);
+        Assert.True(final["ok"]!.GetValue<bool>(), $"record stages: {Stages(durable)}; result: {final.ToJsonString()}");
+        Assert.Equal(1, durable.Stages.Count(step => step.Stage == ChangeStage.Verifying));
+        Assert.DoesNotContain(durable.Stages, step => step.Stage is ChangeStage.NeedsRecovery or ChangeStage.RestorePending);
+        Assert.Equal(ChangeStage.Done, durable.Stage);
+        Assert.Contains(bridge.Log.Lines, line => line.StartsWith($"write.boundary {durable.Id} Verifying committed", StringComparison.Ordinal));
+    }
+
+    // A failure after the durable write (here a status listener) must not turn the commit into a refusal: the record says
+    // Acting, so the worker must act.
+    [Fact]
+    public async Task A_failure_after_the_durable_boundary_write_still_replies_committed()
+    {
+        var presenter = new FakePresenter();
+        await using var bridge = await Ready(presenter, []);
+        var thrown = 0;
+        bridge.Host.Changes.StatusChanged += () =>
+        {
+            if (bridge.Host.Changes.Active()?.Stage == ChangeStage.Acting && Interlocked.Exchange(ref thrown, 1) == 0)
+                throw new InvalidOperationException("A status listener failed after the write.");
+        };
+        var (final, durable) = await ApproveAndFinish(bridge, presenter);
+        Assert.Equal(1, thrown);
+        Assert.True(final["ok"]!.GetValue<bool>(), $"record stages: {Stages(durable)}; result: {final.ToJsonString()}");
+        Assert.Equal(1, durable.Stages.Count(step => step.Stage == ChangeStage.Acting));
+        Assert.Equal(1, durable.Stages.Count(step => step.Stage == ChangeStage.Verifying));
+        Assert.Contains(bridge.Log.Lines, line => line.StartsWith($"write.boundaryAfterCommit {durable.Id} Acting", StringComparison.Ordinal));
+        Assert.Contains(bridge.Log.Lines, line => line.StartsWith($"write.boundary {durable.Id} Acting committed", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_boundary_decided_just_before_its_deadline_commits_and_its_late_reply_is_awaited()
+    {
+        var presenter = new FakePresenter();
+        await using var bridge = await Ready(presenter, ["--fake-boundary-deadline-ms", "2000"]);
+        HoldBoundary(bridge, WriteBoundaryStage.Acting, before: TimeSpan.FromMilliseconds(1500), after: TimeSpan.FromSeconds(2));
+        var (final, durable) = await ApproveAndFinish(bridge, presenter);
+        Assert.True(final["ok"]!.GetValue<bool>(), $"record stages: {Stages(durable)}; result: {final.ToJsonString()}");
+        Assert.Equal(1, durable.Stages.Count(step => step.Stage == ChangeStage.Acting));
+        Assert.Equal(1, durable.Stages.Count(step => step.Stage == ChangeStage.Verifying));
+        Assert.Contains(bridge.Log.Lines, line => line.StartsWith($"write.boundary {durable.Id} Acting committed", StringComparison.Ordinal));
+    }
+
+    // The worker exits with its acting request out. Decided after the bridge saw it go, the request is refused and the change ends
+    // untouched; decided before, the durable Acting record recovers the change as possibly acted.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_worker_that_stops_mid_boundary_is_reconciled_from_the_durable_record(bool committedFirst)
+    {
+        var presenter = new FakePresenter();
+        await using var bridge = await Ready(presenter, ["--fake-exit-in-boundary", "500"]);
+        var commit = bridge.Host.Supervisor.CommitWriteBoundary!;
+        string? lateDecision = "not decided";
+        bridge.Host.Supervisor.CommitWriteBoundary = (transition, deadline) =>
+        {
+            if (!committedFirst)
+                Assert.True(SpinWait.SpinUntil(() => bridge.Host.Changes.Find(transition.Identity.ChangeId)?.Stage == ChangeStage.Done,
+                    TimeSpan.FromSeconds(10)), "the bridge did not finish the change of the stopped worker");
+            return lateDecision = commit(transition, deadline);
+        };
+        var (final, durable) = await ApproveAndFinish(bridge, presenter);
+        Assert.False(final["ok"]!.GetValue<bool>(), final.ToJsonString());
+        Assert.Equal(ChangeStage.Done, durable.Stage);
+        Assert.DoesNotContain(durable.Stages, step => step.Stage == ChangeStage.Verifying);
+        if (committedFirst)
+        {
+            Assert.Null(lateDecision);
+            Assert.Contains(durable.Stages, step => step.Stage == ChangeStage.Acting);
+            Assert.Contains(durable.Stages, step => step.Stage == ChangeStage.NeedsRecovery);
+        }
+        else
+        {
+            await FakeWorkers.Until(() => lateDecision != "not decided", TimeSpan.FromSeconds(5), "the late decision");
+            Assert.NotNull(lateDecision);
+            Assert.DoesNotContain(durable.Stages, step => step.Stage is ChangeStage.Acting or ChangeStage.NeedsRecovery);
+            Assert.Equal(ChangeStage.Done, bridge.Host.Changes.Find(durable.Id)!.Stage);
+        }
+    }
+
+    // The bridge stops with an acting request deciding: its worker dies with it (job object), and the next bridge decides the
+    // change from what was durable at that moment.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_bridge_restart_mid_boundary_is_reconciled_from_the_durable_record(bool committed)
+    {
+        using var crashed = new TempFolder();
+        string id;
+        {
+            var presenter = new FakePresenter();
+            await using var bridge = await Ready(presenter, []);
+            var commit = bridge.Host.Supervisor.CommitWriteBoundary!;
+            bridge.Host.Supervisor.CommitWriteBoundary = (transition, deadline) =>
+            {
+                if (transition.Next != WriteBoundaryStage.Acting)
+                    return commit(transition, deadline);
+                if (!committed)
+                    CopyDurableState(bridge.DataRoot, crashed.Path);
+                var decision = commit(transition, deadline);
+                if (committed)
+                    CopyDurableState(bridge.DataRoot, crashed.Path);
+                return decision;
+            };
+            (_, var first) = await ApproveAndFinish(bridge, presenter);
+            id = first.Id;
+        }
+        await using var restarted = await BridgeUnderTest.StartAsync(new BridgeSetup
+        {
+            WorkerArgs = ["--fake-attached", "4242", "--fake-closed-step"],
+            InlineWindow = TimeSpan.FromMilliseconds(100),
+            WriteApprovalPresenter = new FakePresenter(),
+            BeforeStart = data => CopyDurableState(new DataRoot(crashed.Path), data.Root),
+        });
+        await FakeWorkers.Until(() => restarted.Host.Changes.Find(id)?.Stage == ChangeStage.Done, TimeSpan.FromSeconds(15),
+            "the restarted bridge to reconcile the change");
+        var record = restarted.Host.Changes.Find(id)!;
+        Assert.DoesNotContain(record.Stages, step => step.Stage == ChangeStage.Verifying);
+        Assert.Equal(committed, record.Stages.Any(step => step.Stage == ChangeStage.Acting));
+        Assert.Equal(committed, record.Stages.Any(step => step.Stage == ChangeStage.NeedsRecovery));
+        Assert.Null(restarted.Host.Changes.Active());
+    }
+
+    // The bridge's decision as a busy write lock or thread pool delays it (before) and as a slow durable write delays its reply (after).
+    private static void HoldBoundary(BridgeUnderTest bridge, WriteBoundaryStage next, TimeSpan before, TimeSpan after)
+    {
+        var commit = bridge.Host.Supervisor.CommitWriteBoundary!;
+        bridge.Host.Supervisor.CommitWriteBoundary = (transition, deadline) =>
+        {
+            if (transition.Next != next)
+                return commit(transition, deadline);
+            Thread.Sleep(before);
+            var decision = commit(transition, deadline);
+            Thread.Sleep(after);
+            return decision;
+        };
+    }
+
+    private static async Task<(JsonObject Final, ChangeRecord Durable)> ApproveAndFinish(BridgeUnderTest bridge, FakePresenter presenter)
+    {
+        await using var owner = await bridge.ConnectAsync("boundary-owner");
+        var id = await Start(owner);
+        await presenter.Shown.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        presenter.Response.SetResult(true);
+        var final = await Poll(owner, id, terminal: true);
+        return (final, bridge.Host.Changes.Find(id)!);
+    }
+
+    private static string Stages(ChangeRecord record) => string.Join(" ", record.Stages.Select(step => step.Stage));
+
+    // What a process exit leaves: the change records and the backups. A copy taken while the bridge runs is a consistent crash
+    // image only because ChangeHistory writes each record by atomic rename (AtomicFile.Write), so a file is old or new, never torn.
+    private static void CopyDurableState(DataRoot from, string toRoot)
+    {
+        var to = new DataRoot(toRoot);
+        foreach (var (source, target) in new[] { (from.ChangesDir, to.ChangesDir), (from.BackupsDir, to.BackupsDir) })
+        {
+            if (!Directory.Exists(source))
+                continue;
+            foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
+            {
+                var copy = Path.Combine(target, Path.GetRelativePath(source, file));
+                Directory.CreateDirectory(Path.GetDirectoryName(copy)!);
+                File.Copy(file, copy, overwrite: true);
+            }
+        }
     }
 
     [Fact]

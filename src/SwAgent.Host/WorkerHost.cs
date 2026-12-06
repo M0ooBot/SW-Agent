@@ -179,7 +179,7 @@ internal sealed class WorkerHost
     {
         ArgumentNullException.ThrowIfNull(services);
         _services = services;
-        _writeBoundaries = new(services.Time);
+        _writeBoundaries = new();
         _replayer = services.Replayer ?? new JournalReplayer<ModelDoc2>(
             services.States, i => new SldWorksHiddenDocHost((ISldWorks)i.App, i.Pid, i.Started), services.Log, services.Time, settingsFor: i => new SldWorksSettings((ISldWorks)i.App));
     }

@@ -82,8 +82,9 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
     private WorkerSupervisor Start(SupervisorOptions options, TimeProvider? time = null)
     {
         _supervisor = new WorkerSupervisor(options, _job, _log, time ?? TimeProvider.System);
+        // Queued calls wait as long as the tests do: behind a recycle on a busy machine, 5 s ran out (sw_busy) before the new worker attached.
         _scheduler = new JobScheduler(_supervisor, _log, null, new ResultCut(Path.Combine(_temp.Path, "results"), null), TimeProvider.System,
-            new SchedulerOptions(TimeSpan.FromSeconds(5), TimeSpan.FromHours(1), TimeSpan.FromMilliseconds(50)));
+            new SchedulerOptions(Wait, TimeSpan.FromHours(1), TimeSpan.FromMilliseconds(50)));
         _supervisor.Start();
         return _supervisor;
     }
