@@ -628,12 +628,19 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
     private static ScriptParams Parameters(AgentWritePlan plan)
     {
         using var json = JsonDocument.Parse(plan.Request.Params.ToJsonString());
+        // A STEP export batch (SPEC/11 §6.3 item 5) names each target by its canonical saved path, which its export grant matches.
+        var batch = plan.Evidence[AgentWritePreflight.BatchEvidence] as JsonObject;
+        string[] targets = batch is not null
+            ? [.. batch["targets"]!.AsArray().Select(item => ClosedStepInputs.Read(item!["files"]!)!.Source)]
+            : plan.Route == AgentWritePlan.LiveAssemblyEdit || plan.Source is null ? plan.Request.Targets : [plan.Source];
         var parameters = new Dictionary<string, object?>(SnippetRequest.ParseParameters(json.RootElement), StringComparer.Ordinal)
         {
-            ["targets"] = Array.AsReadOnly(plan.Route == AgentWritePlan.LiveAssemblyEdit || plan.Source is null ? plan.Request.Targets : [plan.Source]),
+            ["targets"] = Array.AsReadOnly(targets),
         };
         if (plan.Destination is not null && plan.Request.OutputFolder is not null)
             parameters["output"] = Path.GetDirectoryName(plan.Destination)!;
+        else if (batch?["outputFolder"]?.GetValue<string>() is { } folder)
+            parameters["output"] = folder;
         return new ScriptParams(parameters);
     }
 
