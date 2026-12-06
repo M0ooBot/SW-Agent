@@ -220,6 +220,8 @@ and with a tray warning, and so does an unreadable `settings.json`.
   | worker → bridge | `progress {jobId, line}` | a `ctx.Log` line or a heartbeat |
   | worker → bridge | `heartbeat {jobId, inComCallSince?}` | every second, from a worker thread other than the STA. That thread also posts a message every second to a message-only window owned by the STA thread (decided 2026-11-18: a window message survives the STA thread entering a modal loop, a thread message would not; Phase B implements it), so the message filter's `MessagePending` is called while an outgoing COM call waits; `inComCallSince` is set from it (and from `RetryRejectedCall`). Spike 1 proved the signal: 60 `MessagePending` calls in 60 s behind a dialog, none without the posted message, none outside a call (`docs/spikes/01-kill-mid-call.md`) |
   | worker → bridge | `phase {jobId, phase}` | `compiling`, `opening-document`, `running`, `serialising`, and for changes `preflight`, `backup`, `acting`, `verifying` (deadline accounting, §10.2) |
+  | worker → bridge | `writeBoundary {jobId, changeId, workerGeneration, nonce, expected, next, deadlineMs}` | ask the bridge to make the change's next stage (`acting`, `verifying`) durable before the STA goes on (§12.3, write boundaries) |
+  | bridge → worker | `writeBoundaryAck {jobId, changeId, nonce, next, committed, reason?}` | the final decision for that request: committed (durable) or refused (not crossed) |
   | worker → bridge | `result {jobId, ok, value \| error, timing, stamp}` | job finished |
   | bridge → worker | `shutdown` | close what it opened, restore journaled state, exit |
 
@@ -1675,6 +1677,32 @@ reason (with the Win32 code); the gate never falls back to the path's lexical fo
 | **Verify** (worker + bridge) | Snapshot diff (§12.6); references of modified files re-read. | Diff against the baseline, using the rebuild `Kit.Batch` ended with (one rebuild in total); snapshot diff. | Snapshot diff; verify each open source's path, disk file and dirty flag. For first save, verify the approved identity transition, destination, resulting saved state and preserved live content (SPEC/05 §6). |
 | **Report** (bridge) | Change record finalised (§12.7); slot released. | Same. | Same. |
 
+**Write boundaries.** Two stage changes happen inside the worker's queue item: backup → acting,
+before the first effectful operation, and acting → verifying, once the act has ended. Only the
+bridge writes the change record, so the worker asks for each one. It sends `writeBoundary` with a
+nonce and a decision deadline (`deadlineMs`, 20 s) and blocks its STA until the reply.
+
+- **The bridge decides once, by the deadline.** The deadline starts when the bridge's pipe reader
+  receives the request, on the bridge's monotonic clock. The decision runs on its own thread, not
+  the thread pool. It waits for each lock only for the time left, then rechecks the approval, the
+  worker generation, the attachment and the durable stage. The deadline is the last check before
+  the durable write. A request decided at or before its deadline is committed: the record is
+  written synchronously and the reply says committed, however long the write took. A request
+  whose deadline passed, or that fails a check, is refused, and the record stays at the expected
+  stage.
+- **The worker never decides for the bridge.** It has no timer of its own. A job cancellation
+  after the request was sent does not end the wait, and the worker goes on only after a committed
+  reply. Under load a boundary can be late, but the two sides never disagree. Issue #57 showed the
+  old failure: a worker gave up after a fixed 20 s while the bridge committed later, so the record
+  said `acting` or `verifying` while the job had failed before that stage.
+- **A refusal is a stage not entered.** Before `acting`, nothing was touched. A refused
+  `verifying` is an uncertain act. The record, still at `acting`, recovers it as one (§12.10).
+- **Without a reply, the durable record decides.** Only the end of the worker or the bridge ends
+  a wait without a reply. If the bridge never answers, its job deadline (§10.2) stops the worker.
+  The bridge reads a finished job's stage only after any decision already in progress has been
+  written. It refuses every request that arrives after the job has ended. So the record never
+  moves past what the worker could have done.
+
 The **explicit save path**: a change that declares `modifies-models` on an open document edits
 and saves it in the document profile. It always shows the dialog, which says when the save will
 also write the user's own unsaved edits to that document, and it always has the disk-file backup.
@@ -1969,6 +1997,9 @@ final stage) and runs §7.4 with the slot held as `needs_recovery`.
     through a new confirmed restore.
 - **Interrupted after `acting`** (during `verifying` or later): the act completed, so nothing is
   restored; outcome `verify_incomplete`.
+- **A write boundary in flight** (§12.3) when the worker or the bridge stops is decided by what
+  is durable. A record still at `backup` was interrupted before `acting`. A committed `acting`
+  is treated as possibly acted, even if its reply never reached the worker.
 - If journal replay could not finish, the outcome is `left_open`. A record with a file restore
   still to do stays `restore_pending`, and the restore resumes after SolidWorks has been restarted.
 - **An unrestricted snippet** (SPEC/11 §7.5, Ask and Auto only, from S2) interrupted inside `acting` ends `partial` and is never
