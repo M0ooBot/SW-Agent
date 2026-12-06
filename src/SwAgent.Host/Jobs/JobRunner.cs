@@ -1921,9 +1921,14 @@ internal sealed partial class JobRunner(JobRunnerServices services)
     // SPEC/11 §6.1: the observed read, on the worker STA. verification "auto" (sent only in Auto mode) runs the verified read when no
     // target needs observing. Never throws: every failure becomes the job's error, carrying the observed-read waiver.
     private Outcome ExecuteObservedScript(RunMessage run, VerifiedScriptRequest request, Action<IKitRuntime, ScriptContext> execute,
-        List<JobFinding> findings, CancellationToken cancel)
+        List<JobFinding> findings, CancellationToken jobCancel)
     {
         var clock = Stopwatch.StartNew();
+        // SPEC/11 §6.1 item 4: the script is stopped before the bridge's deadline kill, so the after snapshot and the restore of the
+        // session's preferences still run when a read reaches its deadline.
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(jobCancel);
+        stop.CancelAfter(ObservedReadExecutor.StopAfter(TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs)));
+        var cancel = stop.Token;
         var instance = services.Connection.Instance;
         if (instance is null)
             return Outcome.Failed(new JobError(ErrorCode.SwNotRunning, NoSolidWorks), 0);
@@ -1941,7 +1946,8 @@ internal sealed partial class JobRunner(JobRunnerServices services)
             if (request.Verification == ReadVerification.Auto && !executor.ShouldObserve(request.Targets))
             {
                 services.Log.Event("script.verification", $"{run.JobId} auto: verified");
-                return ExecuteVerifiedScript(run, request, execute, findings, cancel);
+                stop.CancelAfter(Timeout.InfiniteTimeSpan);
+                return ExecuteVerifiedScript(run, request, execute, findings, jobCancel);
             }
             services.Log.Event("script.verification", $"{run.JobId} {request.Verification.ToWire()}: observed");
             services.Send(new PhaseMessage(run.JobId, JobPhase.Preflighting) { Observed = true });
@@ -1963,6 +1969,11 @@ internal sealed partial class JobRunner(JobRunnerServices services)
                     error is null ? null : JobErrors.ClassifyKnown(error, cancel.IsCancellationRequested, false) ??
                         new JobError(ErrorCode.QueryFailed, VerifiedReadFindings.Diagnosis(error)))));
             services.Log.Event("observed.stages", $"{run.JobId} before={outcome.Stages.Before}ms run={outcome.Stages.Run}ms after={outcome.Stages.After}ms");
+            if (outcome.Error is { Code: ErrorCode.Cancelled } && stop.IsCancellationRequested && !jobCancel.IsCancellationRequested)
+            {
+                return Outcome.Failed(new JobError(ErrorCode.Timeout, "The observed read reached its deadline. SW-Agent stopped the script, " +
+                    "compared the open documents and restored the session's preferences; see the findings.") { Waivers = [outcome.Waiver] }, clock.ElapsedMilliseconds);
+            }
             if (outcome.Error is { } failure)
                 return Outcome.Failed(failure, clock.ElapsedMilliseconds);
             services.Send(new PhaseMessage(run.JobId, JobPhase.Serialising));

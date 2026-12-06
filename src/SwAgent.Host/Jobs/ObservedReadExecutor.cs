@@ -90,6 +90,17 @@ internal sealed class ObservedReadExecutor(JobKitRuntime runtime, Func<IReadOnly
         return false;
     }
 
+    /// <summary>
+    /// How long before its compute deadline an observed read's script is stopped: room for the after snapshot, the comparison and
+    /// the restore, which take seconds on a large session, before the bridge's deadline kill (SPEC/11 §6.1 item 4).
+    /// </summary>
+    internal static readonly TimeSpan SettleReserve = TimeSpan.FromSeconds(30);
+
+    /// <summary>When the script of a read with <paramref name="budget"/> is stopped: <see cref="SettleReserve"/> before it, or halfway for a short budget.</summary>
+    /// <param name="budget">The read's compute budget.</param>
+    /// <returns>The delay from the start of the read.</returns>
+    internal static TimeSpan StopAfter(TimeSpan budget) => budget / 2 < SettleReserve ? budget / 2 : budget - SettleReserve;
+
     /// <summary>Runs <paramref name="work"/> as an observed read of <paramref name="targets"/>.</summary>
     /// <param name="targets">The declared targets, as the caller wrote them.</param>
     /// <param name="work">The script, given the observed read's Kit runtime; its value is plain JSON.</param>

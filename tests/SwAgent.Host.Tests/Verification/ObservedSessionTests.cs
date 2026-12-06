@@ -90,6 +90,13 @@ public sealed class ObservedSessionTests
         Assert.Contains("4 to 3: a component was resolved", finding.Detail, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(60, 30)]
+    [InlineData(600, 570)]
+    [InlineData(20, 10)]
+    public void An_observed_read_stops_its_script_early_enough_to_settle_before_the_deadline_kill(int budget, int stop) =>
+        Assert.Equal(TimeSpan.FromSeconds(stop), SwAgent.Host.Jobs.ObservedReadExecutor.StopAfter(TimeSpan.FromSeconds(budget)));
+
     [Fact]
     public void An_active_document_change_is_reported()
     {
