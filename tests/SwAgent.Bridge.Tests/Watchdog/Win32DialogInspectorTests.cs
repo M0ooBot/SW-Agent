@@ -25,21 +25,20 @@ public sealed class Win32DialogInspectorTests : IDisposable
     public async Task A_message_box_with_ok_alone_is_read_whole_and_pressed()
     {
         await using var box = TestDialog.MessageBox(_desktop, Toolbar, MbOk);
-        var (controls, decision) = OnDesktop(inspector => { var c = inspector.Inspect(box.Hwnd); return (c, c is null ? null : KnownDialogs.Decide(c, owned: false)); });
+        var (controls, decision) = OnDesktop(inspector => { var c = ReadSettled(inspector, box.Hwnd); return (c, c is null ? null : KnownDialogs.Decide(c, owned: false)); });
         Assert.NotNull(controls);
         Assert.Equal((box.Caption, Toolbar), (controls!.Title, controls.Text));
         Assert.Equal([new DialogButton("OK", true)], controls.Buttons);
         Assert.Empty(controls.Inputs);
         Assert.Equal("OK", decision!.Press);
-        Assert.True(OnDesktop(inspector => inspector.Press(box.Hwnd, controls, "OK")));
-        Assert.Equal(IdOk, await box.Answer);
+        Assert.Equal(IdOk, await PressUntilClosed(box, controls));
     }
 
     [Fact]
     public async Task A_message_box_with_ok_and_cancel_is_never_pressed()
     {
         await using var box = TestDialog.MessageBox(_desktop, Toolbar, MbOkCancel);
-        var controls = OnDesktop(inspector => inspector.Inspect(box.Hwnd))!;
+        var controls = OnDesktop(inspector => ReadSettled(inspector, box.Hwnd))!;
         Assert.Equal(["OK", "Cancel"], controls.Buttons.Select(b => b.Name));
         Assert.False(KnownDialogs.Decide(controls, owned: true).Acknowledge);
         Assert.False(OnDesktop(inspector => inspector.Press(box.Hwnd, controls, "OK"))); // two shown, enabled push buttons
@@ -51,7 +50,7 @@ public sealed class Win32DialogInspectorTests : IDisposable
     {
         await using var box = TestDialog.MessageBox(_desktop, Toolbar, MbOk);
         TestDialog.Native.EnableWindow(box.Button("OK"), false);
-        var controls = OnDesktop(inspector => inspector.Inspect(box.Hwnd))!;
+        var controls = OnDesktop(inspector => ReadSettled(inspector, box.Hwnd))!;
         Assert.Equal([new DialogButton("OK", false)], controls.Buttons);
         Assert.False(controls.Complete);
         Assert.False(KnownDialogs.Decide(controls, owned: false).Acknowledge);
@@ -64,7 +63,7 @@ public sealed class Win32DialogInspectorTests : IDisposable
     {
         await using var box = TestDialog.MessageBox(_desktop, Toolbar, MbOkCancel);
         TestDialog.Native.ShowWindow(box.Button("Cancel"), 0);
-        var controls = OnDesktop(inspector => inspector.Inspect(box.Hwnd))!;
+        var controls = OnDesktop(inspector => ReadSettled(inspector, box.Hwnd))!;
         Assert.Contains(controls.Buttons, b => b.Name == "Cancel");
         Assert.False(KnownDialogs.Decide(controls, owned: false).Acknowledge);
         Assert.False(box.Answer.IsCompleted);
@@ -76,7 +75,7 @@ public sealed class Win32DialogInspectorTests : IDisposable
         await using var box = TestDialog.MessageBox(_desktop, Toolbar, MbOk);
         var ok = box.Button("OK");
         TestDialog.Native.SetWindowLongPtr(ok, -16, (TestDialog.Native.GetWindowLongPtr(ok, -16) & ~0xF) | 0xB); // BS_OWNERDRAW
-        var controls = OnDesktop(inspector => inspector.Inspect(box.Hwnd))!;
+        var controls = OnDesktop(inspector => ReadSettled(inspector, box.Hwnd))!;
         Assert.NotEmpty(controls.Inputs);
         Assert.False(KnownDialogs.Decide(controls, owned: false).Acknowledge);
         Assert.False(OnDesktop(inspector => inspector.Press(box.Hwnd, controls, "OK")));
@@ -87,14 +86,13 @@ public sealed class Win32DialogInspectorTests : IDisposable
     public async Task A_task_dialog_with_ok_alone_is_read_whole_and_pressed()
     {
         await using var box = TestDialog.TaskDialog(_desktop, Toolbar);
-        var controls = OnDesktop(inspector => inspector.Inspect(box.Hwnd));
+        var controls = OnDesktop(inspector => ReadSettled(inspector, box.Hwnd));
         Assert.NotNull(controls);
         Assert.Equal(Toolbar, controls!.Text);
         Assert.Equal([new DialogButton("OK", true)], controls.Buttons);
         Assert.Empty(controls.Inputs);
         Assert.True(KnownDialogs.Decide(controls, owned: false).Acknowledge);
-        Assert.True(OnDesktop(inspector => inspector.Press(box.Hwnd, controls, "OK")));
-        Assert.Equal(IdOk, await box.Answer);
+        Assert.Equal(IdOk, await PressUntilClosed(box, controls));
     }
 
     [Theory]
@@ -104,7 +102,7 @@ public sealed class Win32DialogInspectorTests : IDisposable
     public async Task A_task_dialog_with_another_control_shows_it_as_an_input_and_is_never_answered(string kind, string input)
     {
         await using var box = TestDialog.TaskDialog(_desktop, Toolbar, kind);
-        var controls = OnDesktop(inspector => inspector.Inspect(box.Hwnd))!;
+        var controls = OnDesktop(inspector => ReadSettled(inspector, box.Hwnd))!;
         Assert.Contains(input, controls.Inputs);
         Assert.False(KnownDialogs.Decide(controls, owned: true).Acknowledge);
         Assert.False(box.Answer.IsCompleted);
@@ -114,7 +112,7 @@ public sealed class Win32DialogInspectorTests : IDisposable
     public async Task A_task_dialog_with_a_command_link_is_never_answered()
     {
         await using var box = TestDialog.TaskDialog(_desktop, Toolbar, "command-link");
-        var controls = OnDesktop(inspector => inspector.Inspect(box.Hwnd))!;
+        var controls = OnDesktop(inspector => ReadSettled(inspector, box.Hwnd))!;
         Assert.False(KnownDialogs.Decide(controls, owned: true).Acknowledge);
         Assert.True(controls.Buttons.Count > 1 || controls.Inputs.Count > 0, $"{string.Join(", ", controls.Buttons)}; {string.Join(", ", controls.Inputs)}");
         Assert.False(OnDesktop(inspector => inspector.Press(box.Hwnd, controls, "OK")));
@@ -125,7 +123,7 @@ public sealed class Win32DialogInspectorTests : IDisposable
     public async Task A_dialog_whose_content_changed_since_the_decision_is_not_pressed()
     {
         await using var box = TestDialog.MessageBox(_desktop, Toolbar, MbOk);
-        var controls = OnDesktop(inspector => inspector.Inspect(box.Hwnd))!;
+        var controls = OnDesktop(inspector => ReadSettled(inspector, box.Hwnd))!;
         var other = controls with { Text = "Another page" };
         Assert.False(OnDesktop(inspector => inspector.Press(box.Hwnd, other, "OK")));
         Assert.False(box.Answer.IsCompleted);
@@ -141,7 +139,36 @@ public sealed class Win32DialogInspectorTests : IDisposable
         acknowledger.Consider(new SeenDialog(box.Hwnd, box.Caption, null, DateTimeOffset.UtcNow), Environment.ProcessId, DateTimeOffset.UtcNow, owned: true, starting: true);
         var outcome = await done.Task.WaitAsync(TimeSpan.FromSeconds(20), TestContext.Current.CancellationToken);
         Assert.True(outcome.Acknowledged, outcome.Reason);
-        Assert.Equal(IdOk, await box.Answer);
+        Assert.Equal(IdOk, await box.Answer.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
+    }
+
+    // A dialog lays out its buttons and text after it appears, later on a loaded machine: read it until the read is complete,
+    // for up to 5 s, as the acknowledger retries an incomplete read (DESIGN §7.3).
+    private static DialogControls? ReadSettled(Win32DialogInspector inspector, nint hwnd)
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        while (true)
+        {
+            var controls = inspector.Inspect(hwnd);
+            if (controls is { Complete: true } || clock.Elapsed > TimeSpan.FromSeconds(5))
+                return controls;
+            Thread.Sleep(100);
+        }
+    }
+
+    // Presses OK and waits for the dialog to close, pressing again after a second at most twice, as the acknowledger does.
+    // Never waits unbounded: a dialog that stays open fails the test instead of holding the whole run.
+    private async Task<int> PressUntilClosed(TestDialog box, DialogControls controls)
+    {
+        Assert.True(OnDesktop(inspector => inspector.Press(box.Hwnd, controls, "OK")), "the press was refused");
+        for (var retry = 0; retry < 2; retry++)
+        {
+            await Task.WhenAny(box.Answer, Task.Delay(TimeSpan.FromSeconds(1), TestContext.Current.CancellationToken));
+            if (box.Answer.IsCompleted)
+                break;
+            OnDesktop(inspector => inspector.Press(box.Hwnd, controls, "OK"));
+        }
+        return await box.Answer.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
     }
 
     // Runs on a thread of its own on the test's desktop, as the acknowledger's thread runs on the study slot's desktop.
@@ -160,7 +187,7 @@ public sealed class Win32DialogInspectorTests : IDisposable
             {
                 failure = ex;
             }
-        });
+        }) { IsBackground = true, Name = "test inspector" };
         thread.SetApartmentState(ApartmentState.MTA);
         thread.Start();
         Assert.True(thread.Join(TimeSpan.FromSeconds(30)), "the inspector thread did not finish");
