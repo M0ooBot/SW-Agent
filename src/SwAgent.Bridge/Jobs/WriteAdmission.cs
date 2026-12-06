@@ -680,6 +680,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                 SafetyWaiver[]? carriedWaivers = null;
                 string? carriedFrom = null;
                 AgentCleanupRequest? cleanup = null;
+                AgentDiskRestoreRequest? diskRestore = null;
                 UnrestrictedSnippetRequest? unrestricted = null;
                 var ownedCleanupPreflight = false;
                 OwnedStagePlan? ownedPreflightStages = null;
@@ -759,25 +760,29 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                 }
                 else if (request is CleanupSubmission requestedCleanup)
                 {
+                    string[] cleanupScope = [.. requestedCleanup.PriorChangeId is { } named ? [named] : Array.Empty<string>(), .. requestedCleanup.Artifacts];
                     if (!WriteCapabilityStatus.Supports(supervisor, AgentDocumentTools.Capability))
                         return (null, WriteDiagnostic(supervisor.Connection?.Revision, "owned-untitled-part-close",
-                            [requestedCleanup.PriorChangeId, .. requestedCleanup.Artifacts], "capability", "The attached worker lacks artifact cleanup.",
+                            cleanupScope, "capability", "The attached worker lacks artifact cleanup.",
                             "Check sw_status.writeCapabilities for supported routes.", ruleId: SafetyRules.PlumbingWorkerCapability));
-                    if (changes.Find(requestedCleanup.PriorChangeId) is not { Stage: ChangeStage.Done } origin ||
-                        origin.Instance != new ChangeInstance(instance.Pid, instance.Start) ||
-                        !origin.Stages.Any(stage => stage.Stage == ChangeStage.Acting))
+                    // SPEC/11 §6.6 item 4: without a named change, each artifact's own change is checked against this session once the
+                    // worker has resolved it (PrepareCleanup).
+                    var origin = requestedCleanup.PriorChangeId is { } priorChange ? changes.Find(priorChange) : null;
+                    if (requestedCleanup.PriorChangeId is not null &&
+                        (origin is not { Stage: ChangeStage.Done } || origin.Instance != new ChangeInstance(instance.Pid, instance.Start) ||
+                        !origin.Stages.Any(stage => stage.Stage == ChangeStage.Acting)))
                         return (null, WriteDiagnostic(supervisor.Connection?.Revision, "owned-untitled-part-close",
-                            [requestedCleanup.PriorChangeId, .. requestedCleanup.Artifacts], "identity",
+                            cleanupScope, "identity",
                             "The originating change has no completed act on the attached SolidWorks process generation.",
                             "Inspect the originating change with sw_change and identify the current live document with sw_describe_document. Cleanup requires current artifact ownership evidence.",
                             code: ErrorCode.StaleChange));
-                    cleanup = new AgentCleanupRequest(instance, origin.Id, requestedCleanup.Artifacts,
-                        CurrentAssemblyLifetime(origin.Id, instance, session.SessionId));
+                    cleanup = new AgentCleanupRequest(instance, origin?.Id, requestedCleanup.Artifacts,
+                        origin is null ? null : CurrentAssemblyLifetime(origin.Id, instance, session.SessionId));
                     ownedCleanupPreflight = cleanup.AssemblyLifetime is null &&
-                        !(origin.Approval is { ValueKind: JsonValueKind.Object } approved &&
+                        !(origin?.Approval is { ValueKind: JsonValueKind.Object } approved &&
                           approved.TryGetProperty("plan", out var originPlan) &&
                           ElementText(originPlan, "route") == AgentWritePlan.LiveAssemblyEdit) &&
-                        !File.Exists(Path.Combine(backupsDirectory, origin.Id, AgentDocumentTools.AssemblyEditReceiptName));
+                        !(origin is not null && File.Exists(Path.Combine(backupsDirectory, origin.Id, AgentDocumentTools.AssemblyEditReceiptName)));
                     preflight = cleanup.ToPayload();
                     _ = AgentCleanupRequest.Parse(preflight);
                     if (ownedCleanupPreflight)
@@ -961,7 +966,16 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                     var loadedReleaseHash = prior.UndoAvailable ? null : RetainedLoadedRelease(prior, instance);
                     if (!prior.UndoAvailable && interruptedPairSeal is null && loadedReleaseHash is null)
                         return (null, ToolResult.Failure(ErrorCode.StaleChange, "This change does not identify an eligible retained backup."));
-                    if (HasSplitApproval(prior))
+                    if (DiskRestoreScope(prior, instance) is { } disk)
+                    {
+                        // SPEC/11 §6.5: undo of a live edit kept at recovery level disk-backup, while the part is closed.
+                        if (!WriteCapabilityStatus.Supports(supervisor, AgentDiskRestoreRequest.Capability))
+                            return (null, RestoreBlock(AgentDiskRestoreRequest.Capability, "The attached worker cannot restore a live edit's disk backup."));
+                        diskRestore = disk;
+                        preflight = disk.ToPayload();
+                        (preflightTool, publicTool, summary) = (AgentDiskRestoreRequest.Tool, UndoTool, "Inspect disk backup restore");
+                    }
+                    else if (HasSplitApproval(prior))
                     {
                         if (!CanConfirm() || !HasCapability(supervisor, instance, supervisor.WorkerGeneration, ConfigurationSplitInspection.WriteCapability))
                             return (null, RestoreBlock(ConfigurationSplitInspection.WriteCapability, "A confirmed configuration split restore is unavailable."));
@@ -1148,7 +1162,13 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                         }
                         else if (cleanup is not null)
                         {
-                            cleanup = cleanup with { Waivable = waivable };
+                            cleanup = cleanup with
+                            {
+                                Waivable = waivable,
+                                Inherited = InheritedArtifacts(cleanup, supervisor.WorkerGeneration, instance, session.SessionId),
+                            };
+                            if (cleanup.Inherited is not null)
+                                cleanup = cleanup with { InheritedOwnerSessionId = session.SessionId };
                             preflight = cleanup.ToPayload();
                         }
                     }
@@ -1197,7 +1217,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                     Agent = agent, Cleanup = cleanup, CheckpointRef = (request as CheckpointSubmission)?.DocumentRef,
                     AgentFileRestore = agentFileRestore, Revision = supervisor.Connection?.Revision,
                     AgentTimeoutMinutes = (request as AgentSubmission)?.Arguments.TimeoutMinutes ?? unrestricted?.TimeoutMinutes,
-                    Unrestricted = unrestricted, Mode = frozenMode };
+                    Unrestricted = unrestricted, Mode = frozenMode, DiskRestore = diskRestore };
                 _running = running;
                 running.Completion = CompleteAsync(running);
                 return (running, null);
@@ -1275,6 +1295,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
             var capability = running.Unrestricted is not null ? UnrestrictedSnippetRequest.Capability :
                 running.Agent is not null ? AgentWriteRequest.Capability :
                 running.Cleanup is not null ? AgentDocumentTools.Capability :
+                running.DiskRestore is not null ? AgentDiskRestoreRequest.Capability :
                 running.Split is not null || running.SplitRestore is not null || running.SplitIncomplete is not null
                 ? check.ToJson()["masterOpen"]?.GetValue<bool>() == true
                     ? ConfigurationSplitInspection.OpenWriteCapability : ConfigurationSplitInspection.WriteCapability :
@@ -1318,7 +1339,8 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                     return Finish(running, ChangeStage.Preflight, check.WithField("dryRun", JsonValue.Create(false)!));
                 if (running.SplitIncomplete is { } incomplete)
                     running.SplitRestore = ReestablishSplitRestore(incomplete, observed);
-                prepared = running.Unrestricted is { } unrestricted ? PrepareUnrestricted(running, unrestricted, observed) :
+                prepared = running.DiskRestore is { } diskRestore ? PrepareDiskRestore(running, diskRestore, observed) :
+                    running.Unrestricted is { } unrestricted ? PrepareUnrestricted(running, unrestricted, observed) :
                     running.Agent is { } agent ? PrepareAgentWrite(running, agent, observed) :
                     running.Cleanup is { } cleanup ? PrepareCleanup(running, cleanup, observed) :
                     running.Capture is { } capture ? PrepareCapture(running, capture, observed) :
@@ -1466,6 +1488,9 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                 var state = slot.Supervisor.Snapshot();
                 if (running.AgentFileRestore)
                     return HasAgentFileCapability(state, running.Instance, running.WorkerGeneration, WriteCapabilities.ClosedStepRestore);
+                if (running.DiskRestore is not null)
+                    return state.Attached == running.Instance && state.WorkerGeneration == running.WorkerGeneration &&
+                        WriteCapabilityStatus.Supports(state, capability);
                 if (running.Agent is not null || running.Cleanup is not null || running.Unrestricted is not null)
                     return state.Attached == running.Instance && state.WorkerGeneration == running.WorkerGeneration &&
                         state.Connection?.Revision == running.Revision &&
@@ -1543,11 +1568,12 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
             if (transition.Next == WriteBoundaryStage.Acting && running.AgentFileRestore &&
                 !HasAgentFileCapability(slot.Supervisor.Snapshot(), running.Instance, running.WorkerGeneration, WriteCapabilities.ClosedStepRestore))
                 return "The negotiated file recovery boundary is no longer available.";
-            if (transition.Next == WriteBoundaryStage.Acting && running is { Agent: not null } or { Cleanup: not null } or { Unrestricted: not null })
+            if (transition.Next == WriteBoundaryStage.Acting && running is { Agent: not null } or { Cleanup: not null } or { Unrestricted: not null } or { DiskRestore: not null })
             {
                 var state = slot.Supervisor.Snapshot();
                 var capability = running.Unrestricted is not null ? UnrestrictedSnippetRequest.Capability :
-                    running.Agent is not null ? AgentWriteRequest.Capability : AgentDocumentTools.Capability;
+                    running.Agent is not null ? AgentWriteRequest.Capability :
+                    running.DiskRestore is not null ? AgentDiskRestoreRequest.Capability : AgentDocumentTools.Capability;
                 if (state.Attached != running.Instance || state.WorkerGeneration != running.WorkerGeneration ||
                     !WriteCapabilityStatus.Supports(state, capability) ||
                     running.Agent?.ExpectedState is not null && !WriteCapabilityStatus.Supports(state, AgentWriteRequest.StatePreconditionCapability) ||
@@ -1571,8 +1597,8 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
             var to = transition.Next == WriteBoundaryStage.Acting ? ChangeStage.Acting : ChangeStage.Verifying;
             if (changes.Find(bound.ChangeId)?.Stage != from)
                 return "The durable change stage has already advanced or no longer matches.";
-            if (to == ChangeStage.Acting && running.Cleanup is { AssemblyLifetime: { } cleanupProof } cleanup &&
-                cleanupProof != CurrentAssemblyLifetime(cleanup.PriorChangeId, running.Instance, running.Session.SessionId))
+            if (to == ChangeStage.Acting && running.Cleanup is { AssemblyLifetime: { } cleanupProof, PriorChangeId: { } cleanupOrigin } &&
+                cleanupProof != CurrentAssemblyLifetime(cleanupOrigin, running.Instance, running.Session.SessionId))
                 return "The original assembly lock lifetime ended before cleanup. All created objects were retained.";
             if (deadline.HasPassed)
                 return deadline.Refusal(transition.Next);
@@ -2269,6 +2295,8 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
             ReconcileLostOwnership(running, durableChange, result);
         if (running.Unrestricted is not null)
             return FinishUnrestricted(running, durableChange, result);
+        if (running.DiskRestore is not null)
+            return FinishDiskRestore(running, durableChange, result);
         if (running.Agent is not null || running.Cleanup is not null)
             return FinishNegotiatedWrite(running, durableChange, result);
         if (running.Capture is not null)
@@ -3249,6 +3277,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
         public bool AgentFileRestore { get; init; }
         public AgentWriteRequest? Agent { get; init; }
         public AgentCleanupRequest? Cleanup { get; init; }
+        public AgentDiskRestoreRequest? DiskRestore { get; init; }
         public AgentCleanupPlan? CleanupPlan { get; set; }
         public string? CheckpointRef { get; init; }
         public AgentWritePlan? AgentPlan { get; set; }

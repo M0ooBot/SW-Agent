@@ -361,9 +361,19 @@ internal sealed partial class AgentWriteAct
         }
     }
 
-    private JsonObject FirstSave(OutputDirectory work, AgentDocument live, AgentDocumentCheckpoint checkpoint, Runtime runtime,
-        ScriptParams parameters, Action verifyBystanders)
+    // SPEC/11 §6.5: a first save starts from the verified checkpoint, or, at recovery level unverified-copy, from the unverified copy;
+    // then the reduced verification compares the copy and the saved file by body count and solid only, since the content reader is
+    // what could not cover this part.
+    private JsonObject FirstSave(OutputDirectory work, AgentDocument live, AgentDocumentCheckpoint? checkpoint, AgentUnverifiedCopy? unverified,
+        Runtime runtime, ScriptParams parameters, Action verifyBystanders)
     {
+        var reduced = _plan.VerificationReduced;
+        var source = (checkpoint, unverified) switch
+        {
+            ({ } verified, null) when !reduced => (Id: (string?)verified.CheckpointId, Copy: verified.CopyPath, Sha256: verified.Sha256),
+            (null, { } copy) when reduced && _plan.RecoveryLevel == RecoveryLevels.UnverifiedCopy => (Id: null, Copy: copy.CopyPath, Sha256: copy.Sha256),
+            _ => throw new IOException("The first save has no recovery copy for its declared recovery level."),
+        };
         const string reservationLeaf = "first-save-reservation.sldprt";
         var destination = _plan.Destination!;
         var leaf = Path.GetFileName(destination);
@@ -388,20 +398,21 @@ internal sealed partial class AgentWriteAct
             report(new("backupRetained", priorArchivePath, "The approved previous native destination was copied and verified."));
         }
         var staged = Path.Combine(work.Path, reservationLeaf);
-        ClosedPartSnapshot.Copy(checkpoint.CopyPath, staged);
+        ClosedPartSnapshot.Copy(source.Copy, staged);
         var configuration = live.State.Configuration
             ?? throw new IOException("The live native configuration could not be established.");
-        var expectedContent = AgentDocuments.ReadCheckpointContent(live.Model, configuration, cancel);
+        var expectedContent = reduced ? null : AgentDocuments.ReadCheckpointContent(live.Model, configuration, cancel);
         var bodyCount = AgentDocuments.BodyCount((PartDoc)live.Model);
         using var geometry = bodyCount == 0 ? null : LiveStepGeometry.Capture((PartDoc)live.Model);
         using var reservation = work.Open(reservationLeaf);
-        if (reservation.State.Sha256 != checkpoint.Sha256)
-            throw new IOException("The checked native copy and first-save reservation differ.");
+        if (!string.Equals(reservation.State.Sha256, source.Sha256, StringComparison.OrdinalIgnoreCase))
+            throw new IOException("The native recovery copy and first-save reservation differ.");
         var original = reservation.State.Identity;
         var scope = new JsonObject
         {
             ["document"] = JsonSerializer.SerializeToNode(live.State, Wire),
-            ["checkpointId"] = checkpoint.CheckpointId,
+            ["checkpointId"] = source.Id,
+            ["unverifiedCopy"] = unverified?.CopyPath,
             ["destination"] = destination,
             ["reservation"] = JsonSerializer.SerializeToNode(StepOutputInventory.Wire(original), Wire),
             ["previousDestination"] = JsonSerializer.SerializeToNode(previous, Wire),
@@ -410,7 +421,7 @@ internal sealed partial class AgentWriteAct
         AtomicFile.Write(Path.Combine(work.Path, "agent-first-save-intent.json"),
             JsonSerializer.SerializeToUtf8Bytes(scope, Wire), flushToDisk: true);
         using var witness = new NativeSaveWitness(_app, work.Path, "agent-first-save-observed.json", destination,
-            checkpoint, report, cancel);
+            live.State.DocumentRef, checkpoint, report, cancel);
         var lockLeaf = "~$" + leaf;
         var lockPath = Path.Combine(folder, lockLeaf);
         FileObjectIdentity? nativeLock = null;
@@ -424,7 +435,10 @@ internal sealed partial class AgentWriteAct
             RequireHolding();
             if (witness.Entered || title != live.State.Title || !PathIdentity.Comparer.Equals(destination, path.WindowsPath))
                 throw runtime.Reject("First save requires the exact approved untitled title and native destination.");
-            AgentDocuments.ValidateCheckpoint(_app, checkpoint);
+            if (checkpoint is not null)
+                AgentDocuments.ValidateCheckpoint(_app, checkpoint);
+            else if (AgentDocuments.Observe(_app, live.Model) != live.State)
+                throw new IOException("The live part changed after its unverified copy was saved.");
             WritePreflight.RequireSplitOutputClosed(destination, instance, cancel, observeUntitledParts: true);
             siblings.RequireCoverage(report, cancel);
             StepOutputBackup.Check(siblings, folder, leaf, present: prior is not null, requireApproved: true, report, cancel);
@@ -506,7 +520,9 @@ internal sealed partial class AgentWriteAct
                     ["stateRemapVerified"] = true,
                     ["bystandersPreserved"] = true,
                     ["nativeStageIndependentlyReopened"] = true,
-                    ["featureSketchAndBodyEvidenceMatched"] = true,
+                    ["featureSketchAndBodyEvidenceMatched"] = reduced ? null : true,
+                    ["bodyCountAndSolidMatched"] = reduced ? true : null,
+                    ["skippedComparisons"] = reduced ? JsonSerializer.SerializeToNode(_plan.SkippedComparisons, Wire) : null,
                     ["nativeLockObservation"] = nativeLock is null ? null :
                         "The newly created hidden lock leaf was checked for identity, type, and link count. Its content was not compared.",
                 },
@@ -527,12 +543,17 @@ internal sealed partial class AgentWriteAct
 
         bool NativeMatches(ModelDoc2 model) => model is PartDoc part &&
             KitReader.ActiveConfigurationOf(model, DocType.Part) == configuration && AgentDocuments.BodyCount(part) == bodyCount &&
-            geometry?.Matches(part) != false && AgentDocuments.ReadCheckpointContent(model, configuration, cancel) == expectedContent;
+            geometry?.Matches(part) != false &&
+            (expectedContent is null || AgentDocuments.ReadCheckpointContent(model, configuration, cancel) == expectedContent);
     }
 
-    private JsonObject LiveSave(OutputDirectory work, AgentDocument live, AgentDocumentCheckpoint checkpoint, Runtime runtime,
+    // SPEC/11 §6.5: at recovery level disk-backup the live save has no checkpoint; its recovery is the backup of the file it replaces,
+    // and its verification, which reopens the saved file and compares it with the live model, is unchanged.
+    private JsonObject LiveSave(OutputDirectory work, AgentDocument live, AgentDocumentCheckpoint? checkpoint, Runtime runtime,
         ScriptParams parameters, Action verifyBystanders)
     {
+        if ((checkpoint is null) != (_plan.RecoveryLevel == RecoveryLevels.DiskBackup))
+            throw new IOException("The live save has no recovery for its declared recovery level.");
         const string saveCoverage = "The file identity stayed pinned against replacement. From release of the pre-save observer until the post-save observer was armed, " +
             "including the Save3 call, the worker could not distinguish a competing in-place write from SolidWorks' own writes. " +
             "The saved bytes were independently reopened and compared to the live model.";
@@ -560,12 +581,12 @@ internal sealed partial class AgentWriteAct
             ["documentRef"] = live.State.DocumentRef,
             ["diskBackup"] = snapshot.Backup,
             ["diskState"] = JsonSerializer.SerializeToNode(expected, Wire),
-            ["liveCheckpoint"] = checkpoint.CheckpointId,
+            ["liveCheckpoint"] = checkpoint?.CheckpointId,
         };
         AtomicFile.Write(Path.Combine(work.Path, "agent-live-save-intent.json"),
             JsonSerializer.SerializeToUtf8Bytes(preSave, Wire), flushToDisk: true);
         using var witness = new NativeSaveWitness(_app, work.Path, "agent-live-save-observed.json", path,
-            checkpoint, report, cancel, diskPath);
+            live.State.DocumentRef, checkpoint, report, cancel, diskPath);
         try
         {
             runtime.SaveLive = source =>
@@ -664,9 +685,11 @@ internal sealed partial class AgentWriteAct
     /// <summary>Seals the save before returning control to the cooperative snippet and observes surviving effects on failure.</summary>
     // path: the document's path, as SolidWorks and the plan name it. diskPath: where the worker reads and observes the file,
     // which differs from path only when it goes through a waived reparse point (SPEC/11 §6.7 item 2).
-    private sealed class NativeSaveWitness(ISldWorks app, string backupRoot, string receiptLeaf, string path,
-        AgentDocumentCheckpoint checkpoint, Action<JobFinding> report, CancellationToken cancel, string? diskPath = null) : IDisposable
+    // checkpoint: the live checkpoint, or null at a weaker recovery level (SPEC/11 §6.5); documentRef names the saved document either way.
+    private sealed class NativeSaveWitness(ISldWorks app, string backupRoot, string receiptLeaf, string path, string documentRef,
+        AgentDocumentCheckpoint? checkpoint, Action<JobFinding> report, CancellationToken cancel, string? diskPath = null) : IDisposable
     {
+        private readonly string _recovery = checkpoint is null ? "no live checkpoint (weaker recovery level)" : $"live checkpoint {checkpoint.CheckpointId}";
         private readonly string _disk = diskPath ?? path;
         private FileWriteObservation? _observation;
         private SafeFileHandle? _savedPin;
@@ -680,7 +703,7 @@ internal sealed partial class AgentWriteAct
 
         internal void Record(AgentDocument live, FileObjectIdentity expectedIdentity, string[] folders)
         {
-            report(new("artifactRetained", path, $"SolidWorks returned from native save. Original live checkpoint: {checkpoint.CheckpointId}."));
+            report(new("artifactRetained", path, $"SolidWorks returned from native save. Original {_recovery}."));
             _observation = FileWriteObservation.ArmTree([_disk], folders, cancel);
             _observation.CaptureBaseline(cancel);
             var observed = LivePartWritePreflight.ReadFile(_disk);
@@ -689,16 +712,16 @@ internal sealed partial class AgentWriteAct
             var receipt = new JsonObject
             {
                 ["nativePath"] = path,
-                ["previousDocumentRef"] = checkpoint.Document.DocumentRef,
+                ["previousDocumentRef"] = documentRef,
                 ["document"] = JsonSerializer.SerializeToNode(_document, Wire),
                 ["file"] = JsonSerializer.SerializeToNode(observed, Wire),
-                ["checkpointId"] = checkpoint.CheckpointId,
-                ["checkpointCopy"] = checkpoint.CopyPath,
+                ["checkpointId"] = checkpoint?.CheckpointId,
+                ["checkpointCopy"] = checkpoint?.CopyPath,
             };
             AtomicFile.Write(Path.Combine(backupRoot, receiptLeaf), JsonSerializer.SerializeToUtf8Bytes(receipt, Wire), flushToDisk: true);
             report(new("artifactRetained", path,
                 $"Observed {_document.DocumentRef}, SHA-256 {observed.Sha256}; receipt {Path.Combine(backupRoot, receiptLeaf)}."));
-            if (_document.DocumentRef != checkpoint.Document.DocumentRef || !PathIdentity.Comparer.Equals(_document.Path, path) ||
+            if (_document.DocumentRef != documentRef || !PathIdentity.Comparer.Equals(_document.Path, path) ||
                 _document.Dirty || observed.Identity != StepOutputInventory.Wire(expectedIdentity))
                 throw new IOException("The native save's observed remap, dirty flag, or file identity did not match the approved boundary.");
             RequireContinuous();
@@ -718,21 +741,21 @@ internal sealed partial class AgentWriteAct
                 return;
             if (_observedFile is null)
                 report(new("artifactRetained", path,
-                    $"Native save entered SolidWorks. Inspect any surviving destination and live checkpoint {checkpoint.CheckpointId}."));
+                    $"Native save entered SolidWorks. Inspect any surviving destination and the {_recovery}."));
             ClosedStepAct.InspectFailedWrite(path, () =>
             {
                 if (_observedFile is not { } saved)
-                    throw new IOException("The native save entered SolidWorks and did not establish a checked result. Inspect the retained destination and live checkpoint.");
+                    throw new IOException($"The native save entered SolidWorks and did not establish a checked result. Inspect the retained destination and the {_recovery}.");
                 RequireContinuous();
                 if (LivePartWritePreflight.ReadFile(_disk) != saved)
                     throw new IOException("The surviving native file differs from the checked save. It was retained.");
                 var evidence = SealedSave is not null ? "The sealed file identity and SHA-256 survived." :
                     "The observed file identity and SHA-256 survived, but the native save receipt was not sealed.";
-                report(new("nativeSaveSurvived", path, $"{evidence} Checkpoint: {checkpoint.CheckpointId}."));
+                report(new("nativeSaveSurvived", path, $"{evidence} Recovery: {_recovery}."));
             }, report);
             ClosedStepAct.InspectFailedWrite(path, () =>
             {
-                using var current = AgentDocuments.Resolve(app, checkpoint.Document.DocumentRef);
+                using var current = AgentDocuments.Resolve(app, documentRef);
                 if (_document is null || current.State != _document)
                     throw new IOException($"The live save identity or observation changed. Current target: {current.State.DocumentRef} at '{current.State.Path}'.");
                 report(new("nativeSaveSurvived", path, $"The checked live document {current.State.DocumentRef} survived at '{path}'."));

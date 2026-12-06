@@ -711,7 +711,7 @@ public sealed class ChangeHistoryTests
     }
 
     [Fact]
-    public void Binding_the_plan_records_its_recovery_guarantee_and_consent()
+    public void Binding_the_plan_records_its_recovery_level_and_consent()
     {
         using var folder = new TempFolder();
         var history = new ChangeHistory(folder.Path, TimeProvider.System);
@@ -720,7 +720,8 @@ public sealed class ChangeHistoryTests
         history.Advance(record.Id, ChangeStage.Queued, ChangeStage.Preflight);
         var bound = history.Advance(record.Id, ChangeStage.Preflight, ChangeStage.Backup,
             approval: JsonSerializer.SerializeToElement(new { plan = new { recoveryGuarantee = "manual-checked-copy" } }));
-        Assert.Equal(new ChangePolicy("ask", ChangePolicy.ConsentNotRequired, bound.Policy!.Waivers, "manual-checked-copy", ChangePolicy.VerificationFull), bound.Policy);
+        // A route's checked-copy guarantee is recorded in the SPEC/11 §6.5 vocabulary: verified-checkpoint.
+        Assert.Equal(new ChangePolicy("ask", ChangePolicy.ConsentNotRequired, bound.Policy!.Waivers, RecoveryLevels.VerifiedCheckpoint, ChangePolicy.VerificationFull), bound.Policy);
         Assert.Empty(bound.Policy.Waivers);
     }
 

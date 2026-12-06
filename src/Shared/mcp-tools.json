@@ -195,14 +195,14 @@
     {
       "name": "sw_cleanup_change",
       "title": "Review cleanup of SolidWorks write artifacts",
-      "description": "Request a separately confirmed cleanup of explicitly selected artifacts whose current identity and ownership are proven. A stale or changed artifact is retained. Poll sw_change(id) if pending.",
+      "description": "Request a cleanup of explicitly selected artifacts whose current identity and ownership are proven. A stale or changed artifact is retained. Omit changeId to close artifacts from several of this session's changes in one call. In Ask or Auto, an artifact without proof closes after an unverified copy; the user is asked first when it has unsaved changes SW-Agent cannot attribute to its own jobs. Poll sw_change(id) if pending.",
       "inputSchema": {
         "type": "object",
         "properties": {
-          "changeId": { "type": "string", "maxLength": 64, "description": "The change that owns the selected artifact." },
+          "changeId": { "type": "string", "maxLength": 64, "description": "The change that owns every selected artifact. Omit it when they come from several changes of this session." },
           "artifactRefs": { "type": "array", "items": { "type": "string", "maxLength": 512 }, "maxItems": 32, "description": "Owned untitled assembly or part references from the change evidence." }
         },
-        "required": ["changeId", "artifactRefs"]
+        "required": ["artifactRefs"]
       },
       "annotations": { "readOnlyHint": false, "destructiveHint": true }
     },

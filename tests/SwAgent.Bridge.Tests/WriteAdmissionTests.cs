@@ -1505,7 +1505,8 @@ public sealed class WriteAdmissionTests
             Assert.All(lost, row => Assert.Equal("open-state-unconfirmed", row!["disposition"]!.GetValue<string>()));
             await FakeWorkers.Until(() => bridge.Host.Supervisor.Snapshot() is { State: BridgeState.Ready } state &&
                 state.Attached?.Pid == attached.Id && state.WorkerGeneration != generation,
-                TimeSpan.FromSeconds(10), "the replacement worker");
+                // The supervisor restarts a terminated worker after its backoff; a loaded machine has taken longer than 10 s.
+                TimeSpan.FromSeconds(30), "the replacement worker");
             var (retry, _) = await owner.CallAsync("sw_cleanup_change", cleanup);
             if (retry["pending"] is not null)
                 retry = await PollFinal(owner, retry["id"]!.GetValue<string>());

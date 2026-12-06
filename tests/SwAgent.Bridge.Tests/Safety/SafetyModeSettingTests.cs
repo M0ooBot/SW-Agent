@@ -250,7 +250,8 @@ public sealed class SafetyModeSettingTests : IDisposable
     // unrestricted snippet), in class order.
     private static readonly string[] AutoRelaxes = ["proof", "scope", "backup", "approval", "mode"];
     private static readonly string[] AutoPaths =
-        ["observed-read", "step-export-scope", "loaded-part-export", "step-export-batch", "disk-observation-by-hash", "reparse-file-identity"];
+        ["observed-read", "step-export-scope", "loaded-part-export", "step-export-batch", "disk-observation-by-hash", "reparse-file-identity",
+         "loaded-part-edit", "weaker-backup", "cleanup-unproven", "cleanup-across-changes"];
 
     [Fact]
     public void Status_reports_the_mode_and_what_this_build_relaxes_in_it()

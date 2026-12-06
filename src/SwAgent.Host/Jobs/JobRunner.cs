@@ -137,6 +137,8 @@ internal sealed partial class JobRunner(JobRunnerServices services)
             JobKind.Tool when run.Tool is AgentDocumentTools.Describe or AgentDocumentTools.Checkpoint or
                 AgentDocumentTools.CleanupPreflight or AgentDocumentTools.CleanupAct =>
                 await RunOnStaAsync(run, total, () => ExecuteAgentDocumentTool(run, total, findings, cancel)).ConfigureAwait(false),
+            JobKind.Tool when run.Tool is AgentDiskRestoreRequest.Tool or AgentDiskRestoreActRequest.Tool =>
+                await RunOnStaAsync(run, total, () => ExecuteDiskRestore(run, total, findings, cancel)).ConfigureAwait(false),
             JobKind.Test when !services.TestJobsAllowed => Failed(run, new JobError(ErrorCode.InvalidArgument, "Test jobs (run kind \"test\") exist in Debug builds only."), new JobTiming(0, 0, 0, total.ElapsedMilliseconds)),
 #if HOLD_OFF_PROBE
             JobKind.Test when PrivateWriteProbeCode(run.Payload) is { } probeCode =>
