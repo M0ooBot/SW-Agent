@@ -84,7 +84,8 @@ internal static class Program
     private static bool _ignoreCancel;
     private static int? _attached;
     private static List<int> _seen = [];
-    private static int? _unusable;
+    private static HashSet<int> _unusable = [];
+    private static int? _refused;
     private static bool _refuseSwitch;
     private static bool _directSwitch;
     private static string? _workerGeneration;
@@ -248,7 +249,8 @@ internal static class Program
                 case "--slot": slot = args[++i]; break;
                 case "--selection": selectionArg = args[++i]; break;
                 case "--fake-instances": _seen = [.. args[++i].Split(',').Select(p => int.Parse(p, CultureInfo.InvariantCulture))]; break;
-                case "--fake-unusable": _unusable = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
+                case "--fake-unusable": _unusable = [.. args[++i].Split(',').Select(p => int.Parse(p, CultureInfo.InvariantCulture))]; break;
+                case "--fake-refused": _refused = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
                 case "--fake-refuse-switch": _refuseSwitch = true; break;
                 case "--fake-direct-switch": _directSwitch = true; break;
                 case "--fake-private-bytes": _privateBytes = long.Parse(args[++i], CultureInfo.InvariantCulture); break;
@@ -289,7 +291,7 @@ internal static class Program
         if (attached is { } given && !_seen.Contains(given))
             _seen.Insert(0, given);
         if (_selection.Pinned is { } pinnedAtStart)
-            _attached = _seen.Contains(pinnedAtStart.Pid) && pinnedAtStart.Pid != _unusable ? pinnedAtStart.Pid : null;
+            _attached = _seen.Contains(pinnedAtStart.Pid) && !_unusable.Contains(pinnedAtStart.Pid) && pinnedAtStart.Pid != _refused ? pinnedAtStart.Pid : null;
         else if (_attached is { } current && !Admits(current))
             _attached = Rank();
         if (exit is { } code)
@@ -579,7 +581,7 @@ internal static class Program
             return;
         }
         var next = selection.Pinned is { } pin
-            ? (_seen.Contains(pin.Pid) && pin.Pid != _unusable ? pin.Pid : null)
+            ? (_seen.Contains(pin.Pid) && !_unusable.Contains(pin.Pid) && pin.Pid != _refused ? pin.Pid : null)
             : _attached is { } current && Admits(current, selection) ? current : Rank(selection);
         var answer = ++_selectionsSeen != _skipSelectionResult;
         if (answer && _straySelectionResults)
@@ -631,7 +633,7 @@ internal static class Program
     {
         foreach (var pid in _seen)
         {
-            if (pid != _unusable && pid != _elevated && Admits(pid, selection))
+            if (!_unusable.Contains(pid) && pid != _refused && pid != _elevated && Admits(pid, selection))
                 return pid;
         }
         return null;
@@ -643,8 +645,10 @@ internal static class Program
     private static void SendInstances() => Send(new InstancesMessage(
         [.. _seen.Where(p => _selection.AllowedOnly is null || _selection.AllowedOnly.Contains(new InstanceRef(p, Started))).Select(p => p == _elevated
             ? new InstanceInfo(p, InRot: false, Usable: false, Started, "34.1.0.53", Reason: "elevation-mismatch", Certain: true, Title: "SOLIDWORKS Premium 2026")
-            : p == _unusable
+            : _unusable.Contains(p)
             ? new InstanceInfo(p, InRot: true, Usable: false, Started, "34.1.0.53", Reason: "still starting", Title: "SOLIDWORKS")
+            : p == _refused
+            ? new InstanceInfo(p, InRot: true, Usable: false, Started, "34.1.0.53", Reason: "did not answer: RPC_E_CALL_REJECTED", Title: "SOLIDWORKS Premium 2026")
             : new InstanceInfo(p, InRot: true, Usable: true, Started, "34.1.0.53", _revision, StartupDone: true, Title: "SOLIDWORKS Premium 2026"))],
         DateTimeOffset.UtcNow));
 

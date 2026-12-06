@@ -13,10 +13,10 @@ namespace SwAgent.Smoke;
 /// needs it): <c>SendMsgToUser2</c> blocks the calling client until the box is answered, so it is
 /// called on a thread of Smoke's own, through its own binding; the box is answered with a posted
 /// OK (no keyboard, no mouse, no focus change). Only ever a box Smoke raised in the SolidWorks it
-/// started: a box SolidWorks raises itself is never answered (DESIGN.md §7.3), with one exception, in an instance
-/// Smoke started and only while it starts: the second-session journal box (<see cref="SecondSessionJournalBox"/>),
-/// which a second SolidWorks 2026 on the machine shows before its start-up completes; the pin and two-slots cases
-/// need two (SPEC/02 §16).
+/// started: a box SolidWorks raises itself is never answered here (DESIGN.md §7.3). The known informational messages
+/// SolidWorks shows while it starts (the second-session journal box a second SolidWorks 2026 shows, which the pin and
+/// two-slots cases meet as they need two instances, SPEC/02 §16) are answered by the bridge's own rule
+/// (<see cref="SmokeStartupDialogs"/>).
 /// </summary>
 internal static partial class SmokeDialogs
 {
@@ -112,45 +112,6 @@ internal static partial class SmokeDialogs
         return string.Equals(shown, text, StringComparison.Ordinal) &&
             string.Equals(Text(hwnd), title, StringComparison.Ordinal) && IsCandidate(swPid, hwnd)
             ? new SolidWorksDialog(hwnd, "#32770", title) : null;
-    }
-
-    /// <summary>
-    /// SolidWorks 2026's box at the start of a second session on the machine: "A journal file could not be created.
-    /// Auto recover will not work. Another session of SOLIDWORKS may already be running on this machine." with OK only.
-    /// It holds the start-up of a second instance (<c>StartupProcessCompleted</c> stays false) until answered.
-    /// </summary>
-    public const string SecondSessionJournalBox = "A journal file could not be created. Auto recover will not work. Another session of SOLIDWORKS may already be running on this machine.";
-
-    /// <summary>
-    /// The second-session journal box (<see cref="SecondSessionJournalBox"/>) when it is up in this SolidWorks, or null.
-    /// Read with Win32 only: a shown top-level <c>#32770</c> of the process (its owner, the frame being made, is not shown
-    /// yet, so the replay rule does not see it), its static text read with <c>WM_GETTEXT</c> under
-    /// <c>SMTO_ABORTIFHUNG</c>, 100 ms.
-    /// </summary>
-    /// <param name="swPid">A SolidWorks Smoke started.</param>
-    /// <returns>The box's handle, or 0.</returns>
-    public static nint FindSecondSessionJournalBox(int swPid)
-    {
-        return Win32DialogDetector.Snapshot()
-            .FirstOrDefault(w => IsFixtureCandidate(w, swPid) && JournalOkButton(swPid, w.Hwnd) != 0).Hwnd;
-    }
-
-    public static async Task<bool> PressSecondSessionJournalOkAsync(int swPid, nint hwnd, TimeSpan timeout)
-    {
-        var button = JournalOkButton(swPid, hwnd);
-        return button != 0 && PostNativeOk(swPid, hwnd, button) &&
-            await WaitUntilClosedAsync(hwnd, timeout).ConfigureAwait(false);
-    }
-
-    private static nint JournalOkButton(int swPid, nint hwnd)
-    {
-        if (!IsCandidate(swPid, hwnd))
-            return 0;
-        var texts = string.Join(' ', Win32DialogTextReader.StaticTexts(hwnd));
-        var message = string.Join(' ', texts.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
-        return string.Equals(message, SecondSessionJournalBox, StringComparison.Ordinal) &&
-            VisibleNativeButtons(hwnd) is [var button] && string.Equals(Text(button), "OK", StringComparison.Ordinal)
-            ? button : 0;
     }
 
     private static List<nint> VisibleNativeButtons(nint hwnd)

@@ -43,8 +43,9 @@ They build against the SolidWorks **2024** interop (`SOLIDWORKS (2)\api\redist`)
   SolidWorks 2026 that box is a task dialog, whose text no control holds: the spike reads it through UI Automation
   and presses OK with `TDM_CLICK_BUTTON`; a classic message box is read from its controls and gets `WM_COMMAND`.
 - At the end, and on Ctrl+C or a failure, it closes the SolidWorks it started: its own box first if one is up,
-  then its own documents without saving, then `ExitApp`; killed only if it has not exited a minute later and
-  has no foreign document open. A second Ctrl+C abandons the run at once, and then nothing more is printed: the
+  then its own documents without saving, then it ends that idle process by killing it, never `ExitApp` first (a
+  SolidWorks that exits saves its toolbar layout into your profile, and one killed while it saves leaves it
+  inconsistent; DESIGN.md §7.3). Graceful-only qualification runs call `ExitApp` from an empty inventory instead. A second Ctrl+C abandons the run at once, and then nothing more is printed: the
   SolidWorks it started may be left running (see the next point). Otherwise the last line in the terminal says
   whether a SolidWorks started by the run is still running, and its PID. Fixtures and logs stay in
   `C:\SwAgentSpikes\`.

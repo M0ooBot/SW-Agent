@@ -274,6 +274,38 @@ internal sealed class FakeWindows : IWindowSource
         }
     }
 
+    /// <summary>
+    /// A starting SolidWorks's box (SPEC/11 §14), as SolidWorks 2026 shows its toolbar message: the splash (0x300 + pid),
+    /// shown and disabled, owning the box (0x200 + pid); no frame yet.
+    /// </summary>
+    public void StartupDialog(int pid, string title = "SOLIDWORKS Design")
+    {
+        var splash = SplashOf(pid);
+        var box = DialogOf(pid);
+        lock (_gate)
+        {
+            _windows = [new TopWindow(box, pid, splash, splash, true, true, false, "#32770"), new TopWindow(splash, pid, 0, splash, true, false, false, "Afx:splash")];
+            _captions[box] = title;
+            _captions[splash] = "splash";
+        }
+    }
+
+    /// <summary>A window's caption.</summary>
+    public void SetCaption(nint hwnd, string caption)
+    {
+        lock (_gate)
+            _captions[hwnd] = caption;
+    }
+
+    /// <summary>A starting SolidWorks's splash alone (its box answered).</summary>
+    public void Splash(int pid)
+    {
+        lock (_gate)
+            _windows = [new TopWindow(SplashOf(pid), pid, 0, SplashOf(pid), true, true, false, "Afx:splash")];
+    }
+
+    public static nint SplashOf(int pid) => 0x300000 + pid;
+
     /// <summary>A recorded snapshot as it is.</summary>
     public void Set(IReadOnlyList<TopWindow> windows)
     {
@@ -322,6 +354,59 @@ internal sealed class FakeWindows : IWindowSource
         lock (_gate)
             return !Gone.Contains(pid);
     }
+}
+
+/// <summary>
+/// A dialog inspector for tests (SPEC/11 §14): what each window shows, who owns it, and the presses it was asked for. A
+/// pressed window closes, unless <see cref="StaysOpen"/>; a window it was not told about shows nothing (and is not open).
+/// </summary>
+internal sealed class FakeDialogInspector : IDialogInspector
+{
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<nint, (int Pid, DialogControls Controls)> _dialogs = new();
+
+    public System.Collections.Concurrent.ConcurrentQueue<(nint Hwnd, string Button)> Presses { get; } = new();
+
+    /// <summary>When set, a press is not delivered.</summary>
+    public bool RefusePress { get; set; }
+
+    /// <summary>When set, a pressed dialog stays open.</summary>
+    public bool StaysOpen { get; set; }
+
+    /// <summary>Called with a dialog that closed because it was pressed (a test closes its window too).</summary>
+    public Action<nint>? Closed { get; set; }
+
+    public void Show(nint hwnd, int pid, string title, string text, params DialogButton[] buttons) =>
+        _dialogs[hwnd] = (pid, new DialogControls(title, text, buttons, []));
+
+    public void Show(nint hwnd, int pid, DialogControls controls) => _dialogs[hwnd] = (pid, controls);
+
+    /// <summary>Called after each read with the window and how many reads it has had (a test changes the dialog under it).</summary>
+    public Action<nint, int>? AfterInspect { get; set; }
+
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<nint, int> _reads = new();
+
+    public DialogControls? Inspect(nint hwnd)
+    {
+        var controls = _dialogs.TryGetValue(hwnd, out var dialog) ? dialog.Controls : null;
+        AfterInspect?.Invoke(hwnd, _reads.AddOrUpdate(hwnd, 1, (_, n) => n + 1));
+        return controls;
+    }
+
+    public bool Press(nint hwnd, DialogControls decided, string button)
+    {
+        if (!_dialogs.TryGetValue(hwnd, out var current) || !decided.SameAs(current.Controls))
+            return false; // as the real one: only what was decided on is pressed
+        Presses.Enqueue((hwnd, button));
+        if (RefusePress)
+            return false;
+        if (!StaysOpen && _dialogs.TryRemove(hwnd, out _))
+            Closed?.Invoke(hwnd);
+        return true;
+    }
+
+    public bool IsOpen(nint hwnd) => _dialogs.ContainsKey(hwnd);
+
+    public int? ProcessOf(nint hwnd) => _dialogs.TryGetValue(hwnd, out var dialog) ? dialog.Pid : null;
 }
 
 /// <summary>A dialog reader for tests: a text per window, or a read that blocks until released, or fails.</summary>

@@ -110,6 +110,7 @@ internal sealed record BridgeOptions(
         "Usage: SwAgent.Bridge [--dump-tools <file> | --write-tools-json <file> | --install-pinned-knowledge | --generate-plugin] [--started-by-task | --first-run-agent-setup]\n" +
         "Debug builds only: [--instance <name>] [--sw-pid <pid>] [--test-crash-at-start] [--test-delay-open <seconds>] [--test-delay-work <seconds>] [--test-sleep-job] [--test-headless] [--test-crash-after <seconds>] [--test-commands] [--test-jobs]\n" +
         "  [--test-allow <pid>@<start>]... | [--test-allow-none]  [--test-slots <n>] [--test-slot-sw-pid test-<n>=<pid>]...\n" +
+        "  (a --test-slot-sw-pid SolidWorks must be a disposable one the test started: SW-Agent treats it as its own, SPEC/11 section 14)\n" +
         "  [--install-knowledge-zip <zip>] [--test-knowledge-feed http://localhost:<port>] [--test-knowledge-pin \"<tag> <digest>\"] [--test-kit-version <version>] [--test-dialog-no-activate] [--test-study-executable <path>]";
 
     /// <summary>The switches every build takes; the rest are Debug-only test switches.</summary>

@@ -679,7 +679,9 @@ internal sealed partial class TrayIcon : IDisposable
         if (snapshot.Notice is { } notice)
             return notice;
         if (snapshot.ModalDialog is { } dialog)
-            return $"SolidWorks dialog waiting: “{dialog.Title}”";
+            return snapshot.Answer.Connection == Slots.SlotConnection.WaitingOnDialog
+                ? $"SolidWorks is waiting for an answer to “{dialog.Title}” before it can finish starting"
+                : $"SolidWorks dialog waiting: “{dialog.Title}”";
         if (snapshot.State != BridgeState.Ready || snapshot.PinWaitingFor is not null)
             return Capitalised(snapshot.What);
         if (snapshot.Connection is { State: Core.Ipc.ConnectionState.Attached } attached)

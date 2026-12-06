@@ -34,7 +34,8 @@ public static class WindowSnapshot
         {
             if (GetWindowThreadProcessId(hwnd, out var pid) == 0)
                 continue; // gone meanwhile
-            windows.Add(new TopWindow(hwnd, (int)pid, GetWindow(hwnd, GwOwner), GetAncestor(hwnd, GaRootOwner), IsWindowVisible(hwnd), IsWindowEnabled(hwnd), IsIconic(hwnd), Text(hwnd, GetClassName)));
+            windows.Add(new TopWindow(hwnd, (int)pid, GetWindow(hwnd, GwOwner), GetAncestor(hwnd, GaRootOwner), IsWindowVisible(hwnd), IsWindowEnabled(hwnd), IsIconic(hwnd), Text(hwnd, GetClassName),
+                InteractiveNative.GetWindowLongPtr(hwnd, GwlStyle).ToInt64()));
         }
         return windows;
     }
@@ -68,6 +69,8 @@ public static class WindowSnapshot
         ((List<nint>)GCHandle.FromIntPtr(state).Target!).Add(hwnd);
         return 1;
     }
+
+    private const int GwlStyle = -16;
 
     internal static string Text(nint hwnd, Func<nint, char[], int, int> read)
     {

@@ -40,7 +40,15 @@ public interface IDialogDetector
 /// <param name="Enabled">It takes input.</param>
 /// <param name="Iconic">It is minimized.</param>
 /// <param name="ClassName">Its window class (read without a message).</param>
-public readonly record struct TopWindow(nint Hwnd, int Pid, nint Owner, nint RootOwner, bool Visible, bool Enabled, bool Iconic, string ClassName = "");
+/// <param name="Style">Its window style (<c>GWL_STYLE</c>, read without a message); 0 when not read.</param>
+public readonly record struct TopWindow(nint Hwnd, int Pid, nint Owner, nint RootOwner, bool Visible, bool Enabled, bool Iconic, string ClassName = "", long Style = 0)
+{
+    /// <summary>WS_CAPTION: a title bar (WS_BORDER | WS_DLGFRAME).</summary>
+    public const long Caption = 0x00C00000;
+
+    /// <summary>Whether it has a title bar: a frame or a dialog has one, SolidWorks' splash has none.</summary>
+    public bool HasCaption => (Style & Caption) == Caption;
+}
 
 /// <summary>
 /// The rule that decides whether replay holds, over a snapshot of every top-level window (so it is
@@ -87,6 +95,38 @@ public static class DialogRule
         }
         return null;
     }
+
+    /// <summary>
+    /// The dialog to report while a SolidWorks starts (SPEC/11 §14), before anything is attached to it. Only while the
+    /// process shows no frame (a shown, unowned window with a title bar that is not a dialog): once its frame is shown,
+    /// SolidWorks has started, and a box over it (Save As, Options) is the user's, never a startup dialog. Then the holding
+    /// window of <see cref="FindHold"/> (a box owned by the splash, which has no title bar and is shown and disabled while
+    /// the box is up: SolidWorks 2026's toolbar message), else the first shown top-level dialog (<c>#32770</c>) of the
+    /// process with a caption, owned or not (the second-session journal box, whose owner, the frame being made, is not
+    /// shown yet). An untitled <c>#32770</c> is left out: SolidWorks shows one briefly while it starts.
+    /// </summary>
+    /// <param name="windows">Every top-level window, in Z order (topmost first).</param>
+    /// <param name="swPid">The SolidWorks process id.</param>
+    /// <param name="caption">Reads a window's caption without a message.</param>
+    /// <returns>The dialog, or null.</returns>
+    public static TopWindow? FindStartupDialog(IReadOnlyList<TopWindow> windows, int swPid, Func<nint, string> caption)
+    {
+        ArgumentNullException.ThrowIfNull(windows);
+        ArgumentNullException.ThrowIfNull(caption);
+        if (windows.Any(w => w.Pid == swPid && w.Owner == 0 && w.Visible && w.HasCaption && w.ClassName != DialogClass))
+            return null; // the frame is shown: started
+        if (FindHold(windows, swPid) is { } hold)
+            return hold;
+        foreach (var window in windows)
+        {
+            if (window.Pid == swPid && window.Visible && window.ClassName == DialogClass && caption(window.Hwnd).Length > 0)
+                return window;
+        }
+        return null;
+    }
+
+    /// <summary>The window class of a dialog, a message box and a task dialog.</summary>
+    public const string DialogClass = "#32770";
 
     private static bool IsInputMethodHelper(TopWindow window) =>
         window.ClassName is "IME" or "MSCTFIME UI";

@@ -1,0 +1,412 @@
+using System.Runtime.InteropServices;
+using SwAgent.Bridge.Watchdog;
+using SwAgent.Win32.Windows;
+using Xunit;
+
+namespace SwAgent.Bridge.Tests.Watchdog;
+
+/// <summary>
+/// The real dialog inspector (SPEC/11 §14, review I8) over real windows: message boxes and task dialogs shown by a thread of
+/// this test on a private desktop of its own (so nothing appears on the user's screen or takes the focus), read and pressed
+/// by another thread on that desktop, as the acknowledger's thread is.
+/// </summary>
+public sealed class Win32DialogInspectorTests : IDisposable
+{
+    private const string Toolbar = KnownDialogs.ToolbarInconsistentText;
+    private const uint MbOk = 0x0;
+    private const uint MbOkCancel = 0x1;
+    private const int IdOk = 1;
+    private const int IdCancel = 2;
+    private readonly PrivateDesktop _desktop = PrivateDesktop.Create();
+
+    public void Dispose() => _desktop.Dispose();
+
+    [Fact]
+    public async Task A_message_box_with_ok_alone_is_read_whole_and_pressed()
+    {
+        await using var box = TestDialog.MessageBox(_desktop, Toolbar, MbOk);
+        var (controls, decision) = OnDesktop(inspector => { var c = inspector.Inspect(box.Hwnd); return (c, c is null ? null : KnownDialogs.Decide(c, owned: false)); });
+        Assert.NotNull(controls);
+        Assert.Equal((box.Caption, Toolbar), (controls!.Title, controls.Text));
+        Assert.Equal([new DialogButton("OK", true)], controls.Buttons);
+        Assert.Empty(controls.Inputs);
+        Assert.Equal("OK", decision!.Press);
+        Assert.True(OnDesktop(inspector => inspector.Press(box.Hwnd, controls, "OK")));
+        Assert.Equal(IdOk, await box.Answer);
+    }
+
+    [Fact]
+    public async Task A_message_box_with_ok_and_cancel_is_never_pressed()
+    {
+        await using var box = TestDialog.MessageBox(_desktop, Toolbar, MbOkCancel);
+        var controls = OnDesktop(inspector => inspector.Inspect(box.Hwnd))!;
+        Assert.Equal(["OK", "Cancel"], controls.Buttons.Select(b => b.Name));
+        Assert.False(KnownDialogs.Decide(controls, owned: true).Acknowledge);
+        Assert.False(OnDesktop(inspector => inspector.Press(box.Hwnd, controls, "OK"))); // two shown, enabled push buttons
+        Assert.False(box.Answer.IsCompleted);
+    }
+
+    [Fact]
+    public async Task A_disabled_ok_is_an_incomplete_read_and_is_not_pressed()
+    {
+        await using var box = TestDialog.MessageBox(_desktop, Toolbar, MbOk);
+        TestDialog.Native.EnableWindow(box.Button("OK"), false);
+        var controls = OnDesktop(inspector => inspector.Inspect(box.Hwnd))!;
+        Assert.Equal([new DialogButton("OK", false)], controls.Buttons);
+        Assert.False(controls.Complete);
+        Assert.False(KnownDialogs.Decide(controls, owned: false).Acknowledge);
+        Assert.False(OnDesktop(inspector => inspector.Press(box.Hwnd, controls, "OK")));
+        Assert.False(box.Answer.IsCompleted);
+    }
+
+    [Fact]
+    public async Task A_hidden_cancel_still_counts()
+    {
+        await using var box = TestDialog.MessageBox(_desktop, Toolbar, MbOkCancel);
+        TestDialog.Native.ShowWindow(box.Button("Cancel"), 0);
+        var controls = OnDesktop(inspector => inspector.Inspect(box.Hwnd))!;
+        Assert.Contains(controls.Buttons, b => b.Name == "Cancel");
+        Assert.False(KnownDialogs.Decide(controls, owned: false).Acknowledge);
+        Assert.False(box.Answer.IsCompleted);
+    }
+
+    [Fact]
+    public async Task An_owner_drawn_ok_is_not_a_plain_push_button_and_is_not_pressed()
+    {
+        await using var box = TestDialog.MessageBox(_desktop, Toolbar, MbOk);
+        var ok = box.Button("OK");
+        TestDialog.Native.SetWindowLongPtr(ok, -16, (TestDialog.Native.GetWindowLongPtr(ok, -16) & ~0xF) | 0xB); // BS_OWNERDRAW
+        var controls = OnDesktop(inspector => inspector.Inspect(box.Hwnd))!;
+        Assert.NotEmpty(controls.Inputs);
+        Assert.False(KnownDialogs.Decide(controls, owned: false).Acknowledge);
+        Assert.False(OnDesktop(inspector => inspector.Press(box.Hwnd, controls, "OK")));
+        Assert.False(box.Answer.IsCompleted);
+    }
+
+    [Fact]
+    public async Task A_task_dialog_with_ok_alone_is_read_whole_and_pressed()
+    {
+        await using var box = TestDialog.TaskDialog(_desktop, Toolbar);
+        var controls = OnDesktop(inspector => inspector.Inspect(box.Hwnd));
+        Assert.NotNull(controls);
+        Assert.Equal(Toolbar, controls!.Text);
+        Assert.Equal([new DialogButton("OK", true)], controls.Buttons);
+        Assert.Empty(controls.Inputs);
+        Assert.True(KnownDialogs.Decide(controls, owned: false).Acknowledge);
+        Assert.True(OnDesktop(inspector => inspector.Press(box.Hwnd, controls, "OK")));
+        Assert.Equal(IdOk, await box.Answer);
+    }
+
+    [Theory]
+    [InlineData("verification", "check box")]
+    [InlineData("radio", "radio button")]
+    [InlineData("hyperlink", "link")]
+    public async Task A_task_dialog_with_another_control_shows_it_as_an_input_and_is_never_answered(string kind, string input)
+    {
+        await using var box = TestDialog.TaskDialog(_desktop, Toolbar, kind);
+        var controls = OnDesktop(inspector => inspector.Inspect(box.Hwnd))!;
+        Assert.Contains(input, controls.Inputs);
+        Assert.False(KnownDialogs.Decide(controls, owned: true).Acknowledge);
+        Assert.False(box.Answer.IsCompleted);
+    }
+
+    [Fact]
+    public async Task A_task_dialog_with_a_command_link_is_never_answered()
+    {
+        await using var box = TestDialog.TaskDialog(_desktop, Toolbar, "command-link");
+        var controls = OnDesktop(inspector => inspector.Inspect(box.Hwnd))!;
+        Assert.False(KnownDialogs.Decide(controls, owned: true).Acknowledge);
+        Assert.True(controls.Buttons.Count > 1 || controls.Inputs.Count > 0, $"{string.Join(", ", controls.Buttons)}; {string.Join(", ", controls.Inputs)}");
+        Assert.False(OnDesktop(inspector => inspector.Press(box.Hwnd, controls, "OK")));
+        Assert.False(box.Answer.IsCompleted);
+    }
+
+    [Fact]
+    public async Task A_dialog_whose_content_changed_since_the_decision_is_not_pressed()
+    {
+        await using var box = TestDialog.MessageBox(_desktop, Toolbar, MbOk);
+        var controls = OnDesktop(inspector => inspector.Inspect(box.Hwnd))!;
+        var other = controls with { Text = "Another page" };
+        Assert.False(OnDesktop(inspector => inspector.Press(box.Hwnd, other, "OK")));
+        Assert.False(box.Answer.IsCompleted);
+    }
+
+    [Fact]
+    public async Task The_acknowledger_on_a_private_desktop_answers_a_known_message_there_as_a_study_slots_does()
+    {
+        await using var box = TestDialog.MessageBox(_desktop, Toolbar, MbOk);
+        using var acknowledger = new DialogAcknowledger(new Win32DialogInspector(), TimeProvider.System, new Support.MemoryLog(), _desktop);
+        var done = new TaskCompletionSource<DialogAcknowledgement>(TaskCreationOptions.RunContinuationsAsynchronously);
+        acknowledger.Done += d => done.TrySetResult(d);
+        acknowledger.Consider(new SeenDialog(box.Hwnd, box.Caption, null, DateTimeOffset.UtcNow), Environment.ProcessId, DateTimeOffset.UtcNow, owned: true, starting: true);
+        var outcome = await done.Task.WaitAsync(TimeSpan.FromSeconds(20), TestContext.Current.CancellationToken);
+        Assert.True(outcome.Acknowledged, outcome.Reason);
+        Assert.Equal(IdOk, await box.Answer);
+    }
+
+    // Runs on a thread of its own on the test's desktop, as the acknowledger's thread runs on the study slot's desktop.
+    private T OnDesktop<T>(Func<Win32DialogInspector, T> work)
+    {
+        T result = default!;
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                _desktop.AttachCurrentThread();
+                result = work(new Win32DialogInspector());
+            }
+            catch (Exception ex)
+            {
+                failure = ex;
+            }
+        });
+        thread.SetApartmentState(ApartmentState.MTA);
+        thread.Start();
+        Assert.True(thread.Join(TimeSpan.FromSeconds(30)), "the inspector thread did not finish");
+        if (failure is not null)
+            throw new InvalidOperationException("The inspector failed.", failure);
+        return result;
+    }
+}
+
+/// <summary>A message box or task dialog a test thread shows on a private desktop, found by its unique caption.</summary>
+internal sealed partial class TestDialog : IAsyncDisposable
+{
+    private readonly Thread _thread;
+    private readonly TaskCompletionSource<int> _answer = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    private TestDialog(PrivateDesktop desktop, Func<string, int> show)
+    {
+        Caption = "SOLIDWORKS test " + Guid.NewGuid().ToString("N")[..8];
+        _thread = new Thread(() =>
+        {
+            try
+            {
+                desktop.AttachCurrentThread();
+                _answer.TrySetResult(show(Caption));
+            }
+            catch (Exception ex)
+            {
+                _answer.TrySetException(ex);
+            }
+        }) { IsBackground = true, Name = "test dialog" };
+        _thread.SetApartmentState(ApartmentState.MTA); // an STA's COM window would keep the thread off the private desktop
+        _thread.Start();
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        while (Hwnd == 0)
+        {
+            if (_answer.Task.IsCompleted)
+                _answer.Task.GetAwaiter().GetResult(); // it failed: say why
+            Assert.True(clock.Elapsed < TimeSpan.FromSeconds(15), "the test dialog did not appear");
+            Thread.Sleep(50);
+            Hwnd = desktop.Windows().FirstOrDefault(w => w.Pid == Environment.ProcessId && w.ClassName == "#32770" && WindowSnapshot.Caption(w.Hwnd) == Caption).Hwnd;
+        }
+        // Until it shows its buttons and text (a task dialog lays them out after it appears).
+        Thread.Sleep(300);
+    }
+
+    public string Caption { get; }
+
+    public nint Hwnd { get; }
+
+    /// <summary>The button the dialog returned when it closed.</summary>
+    public Task<int> Answer => _answer.Task;
+
+    public static TestDialog MessageBox(PrivateDesktop desktop, string text, uint type) =>
+        new(desktop, caption => Native.MessageBoxW(0, text, caption, type));
+
+    /// <summary>A task dialog with OK, and the extra control named: verification, radio, hyperlink or command-link.</summary>
+    public static TestDialog TaskDialog(PrivateDesktop desktop, string text, string? extra = null) =>
+        new(desktop, caption => ShowTaskDialog(caption, text, extra));
+
+    /// <summary>A child Button of the dialog by its label.</summary>
+    public nint Button(string label)
+    {
+        nint found = 0;
+        for (var child = Native.FindWindowExW(Hwnd, 0, "Button", null); child != 0; child = Native.FindWindowExW(Hwnd, child, "Button", null))
+        {
+            if (WindowSnapshot.Caption(child).Replace("&", "", StringComparison.Ordinal) == label)
+                found = child;
+        }
+        Assert.NotEqual(0, found);
+        return found;
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (!_answer.Task.IsCompleted && Native.IsWindow(Hwnd))
+        {
+            Native.PostMessageW(Hwnd, 0x0111, 2, 0); // WM_COMMAND IDCANCEL: a message box's Cancel or Esc
+            Native.PostMessageW(Hwnd, 0x0466, 2, 0); // TDM_CLICK_BUTTON IDCANCEL for a task dialog
+            Native.PostMessageW(Hwnd, 0x0010, 0, 0); // WM_CLOSE
+        }
+        await Task.WhenAny(_answer.Task, Task.Delay(TimeSpan.FromSeconds(10))).ConfigureAwait(false);
+        Native.EndDialog(Hwnd, 2);
+        _thread.Join(TimeSpan.FromSeconds(5));
+    }
+
+    private static unsafe int ShowTaskDialog(string caption, string text, string? extra)
+    {
+        // TaskDialogIndirect is in comctl32 6, which this test process does not load by default: through an activation
+        // context naming it.
+        var manifest = Path.Combine(Path.GetTempPath(), "swagent-comctl6-" + Environment.ProcessId + ".manifest");
+        File.WriteAllText(manifest, """
+            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+            <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+              <dependency><dependentAssembly>
+                <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0" processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*"/>
+              </dependentAssembly></dependency>
+            </assembly>
+            """);
+        var context = new Native.ActCtx { Size = Marshal.SizeOf<Native.ActCtx>(), Source = manifest };
+        var handle = Native.CreateActCtxW(ref context);
+        Assert.NotEqual(-1, handle);
+        Assert.True(Native.ActivateActCtx(handle, out var cookie));
+        var strings = new List<nint>();
+        nint S(string? s)
+        {
+            if (s is null)
+                return 0;
+            var p = Marshal.StringToHGlobalUni(s);
+            strings.Add(p);
+            return p;
+        }
+        try
+        {
+            var module = Native.LoadLibraryW("comctl32.dll");
+            var entry = NativeLibrary.GetExport(module, "TaskDialogIndirect");
+            Assert.NotEqual(0, entry);
+            var radios = stackalloc Native.TaskDialogButton[2];
+            radios[0] = new Native.TaskDialogButton { Id = 101, Text = S("First choice") };
+            radios[1] = new Native.TaskDialogButton { Id = 102, Text = S("Second choice") };
+            var links = stackalloc Native.TaskDialogButton[1];
+            links[0] = new Native.TaskDialogButton { Id = 201, Text = S("Do something else") };
+            var config = new Native.TaskDialogConfig
+            {
+                Size = (uint)sizeof(Native.TaskDialogConfig),
+                Flags = extra switch { "hyperlink" => 0x1, "command-link" => 0x10, _ => 0 }, // TDF_ENABLE_HYPERLINKS, TDF_USE_COMMAND_LINKS
+                CommonButtons = 0x1, // TDCBF_OK_BUTTON
+                WindowTitle = S(caption),
+                Content = S(extra == "hyperlink" ? text + " <a href=\"x\">More</a>" : text),
+                VerificationText = extra == "verification" ? S("Do not show again") : 0,
+                RadioButtonCount = extra == "radio" ? 2u : 0u,
+                RadioButtons = extra == "radio" ? (nint)radios : 0,
+                ButtonCount = extra == "command-link" ? 1u : 0u,
+                Buttons = extra == "command-link" ? (nint)links : 0,
+            };
+            int button, radio, verified;
+            var hr = ((delegate* unmanaged<Native.TaskDialogConfig*, int*, int*, int*, int>)entry)(&config, &button, &radio, &verified);
+            Assert.Equal(0, hr);
+            return button;
+        }
+        finally
+        {
+            foreach (var s in strings)
+                Marshal.FreeHGlobal(s);
+            Native.DeactivateActCtx(0, cookie);
+            Native.ReleaseActCtx(handle);
+        }
+    }
+
+    internal static partial class Native
+    {
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        public struct ActCtx
+        {
+            public int Size;
+            public uint Flags;
+            public string Source;
+            public ushort ProcessorArchitecture;
+            public ushort LangId;
+            public string? AssemblyDirectory;
+            public string? ResourceName;
+            public string? ApplicationName;
+            public nint Module;
+        }
+
+        [StructLayout(LayoutKind.Sequential, Pack = 1)]
+        public struct TaskDialogButton
+        {
+            public int Id;
+            public nint Text;
+        }
+
+        [StructLayout(LayoutKind.Sequential, Pack = 1)]
+        public struct TaskDialogConfig
+        {
+            public uint Size;
+            public nint Parent;
+            public nint Instance;
+            public int Flags;
+            public int CommonButtons;
+            public nint WindowTitle;
+            public nint MainIcon;
+            public nint MainInstruction;
+            public nint Content;
+            public uint ButtonCount;
+            public nint Buttons;
+            public int DefaultButton;
+            public uint RadioButtonCount;
+            public nint RadioButtons;
+            public int DefaultRadioButton;
+            public nint VerificationText;
+            public nint ExpandedInformation;
+            public nint ExpandedControlText;
+            public nint CollapsedControlText;
+            public nint FooterIcon;
+            public nint Footer;
+            public nint Callback;
+            public nint CallbackData;
+            public uint Width;
+        }
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        public static extern int MessageBoxW(nint owner, string text, string caption, uint type);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        public static extern nint FindWindowExW(nint parent, nint after, string? className, string? title);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool EnableWindow(nint hwnd, [MarshalAs(UnmanagedType.Bool)] bool enable);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool ShowWindow(nint hwnd, int command);
+
+        [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
+        public static extern nint GetWindowLongPtr(nint hwnd, int index);
+
+        [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")]
+        public static extern nint SetWindowLongPtr(nint hwnd, int index, nint value);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool IsWindow(nint hwnd);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool PostMessageW(nint hwnd, uint message, nint wParam, nint lParam);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool EndDialog(nint hwnd, nint result);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern nint CreateActCtxW(ref ActCtx context);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool ActivateActCtx(nint context, out nint cookie);
+
+        [DllImport("kernel32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool DeactivateActCtx(uint flags, nint cookie);
+
+        [DllImport("kernel32.dll")]
+        public static extern void ReleaseActCtx(nint context);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern nint LoadLibraryW(string name);    }
+}
