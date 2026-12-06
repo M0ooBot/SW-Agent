@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Paths;
+using SwAgent.Core.Safety;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
 using SwAgent.Internal;
@@ -85,17 +86,24 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
                 foreach (var target in plan.Targets)
                 {
                     if (!initial.Any(document => IsTarget(target, document)))
-                        throw new InvalidOperationException($"'{Display(target.Identity)}' is closed. Continuous observation across a SolidWorks hidden open is unavailable.");
+                        throw SafetyRules.Attach(new InvalidOperationException($"'{Display(target.Identity)}' is closed. Continuous observation across a SolidWorks hidden open is unavailable."),
+                            SafetyRules.ScopeReadClosedTarget);
                 }
                 var watched = plan.Inputs.Concat(initial.Select(doc => doc.Path).Where(path => !string.IsNullOrEmpty(path))
                     .Select(ReadScope.Canonical)).Distinct(PathIdentity.Comparer);
-                disk = FileWriteObservation.Arm(watched, cancel);
+                try { disk = FileWriteObservation.Arm(watched, cancel); }
+                catch (IOException unobservable) when (SafetyRules.RuleOf(unobservable) == SafetyRules.ProofWriteDiskObservation)
+                {
+                    // The same storage limits refuse a read's observation; the read has its own rule.
+                    SafetyRules.Attach(unobservable, SafetyRules.ProofReadDiskObservation);
+                    throw;
+                }
                 var afterArm = identities.Inventory(app);
                 if (!initial.ToHashSet().SetEquals(afterArm))
-                    throw new InvalidOperationException("The open document inventory changed while arming disk observation.");
+                    throw BaselineChanged("The open document inventory changed while arming disk observation.");
                 var reconciled = ReadScope.Resolve(app, names, afterArm, identities, caller, cancel);
                 if (!plan.SameTopology(reconciled))
-                    throw new InvalidOperationException("The dependency inventory changed while arming disk observation.");
+                    throw BaselineChanged("The dependency inventory changed while arming disk observation.");
 
                 notices = new ReadSessionNotices(app);
                 VisitModels((model, identity) =>
@@ -109,7 +117,7 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
                 workingDirectory = app.GetCurrentWorkingDirectory();
                 visibilityDefaults = ReadVisibilityDefaults();
                 if (!initial.ToHashSet().SetEquals(ui.Documents.Select(state => state.Selection.Document)))
-                    throw new InvalidOperationException("The UI baseline does not match the armed open document inventory.");
+                    throw BaselineChanged("The UI baseline does not match the armed open document inventory.");
                 disk.CaptureBaseline(cancel);
                 VisitModels((model, identity) =>
                 {
@@ -120,7 +128,7 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
                         baselinePartNotices.Add(identity.Identity, sample);
                 });
                 if (!initial.ToHashSet().SetEquals(liveBaseline.Values.Select(state => state.Identity)))
-                    throw new InvalidOperationException("The live content baseline does not match the open document inventory.");
+                    throw BaselineChanged("The live content baseline does not match the open document inventory.");
 
                 notices.Observation.RequirePreflightCoverage(baselineEpoch,
                     "SolidWorks changed while the live baseline was being read.");
@@ -151,14 +159,14 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
                 var dispatchInventory = identities.Inventory(app);
                 var dispatchScope = ReadScope.Resolve(app, names, dispatchInventory, identities, caller, cancel);
                 if (!initial.ToHashSet().SetEquals(dispatchInventory) || !plan.SameTopology(dispatchScope))
-                    throw new InvalidOperationException("The dependency or open document inventory changed before dispatch.");
+                    throw BaselineChanged("The dependency or open document inventory changed before dispatch.");
 
                 var earlyChanges = disk.Verify(cancel);
                 if (earlyChanges.Count != 0)
                 {
                     foreach (var finding in earlyChanges)
                         AddFinding(new(finding.Kind.ToString(), finding.Path, finding.Evidence));
-                    throw new InvalidOperationException("Disk observation changed before the callback could run.");
+                    throw BaselineChanged("Disk observation changed before the callback could run.");
                 }
                 notices.Observation.RequirePreflightCoverage(baselineEpoch,
                     "SolidWorks changed before the callback could run.");
@@ -347,6 +355,10 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
             catch (PathFormatException) { return value; }
         }
     }
+
+    // The read's baseline moved while it was being armed (SPEC/11 §4.1).
+    private static InvalidOperationException BaselineChanged(string message) =>
+        SafetyRules.Attach(new InvalidOperationException(message), SafetyRules.ProofReadBaselineChanged);
 
     internal static void DispatchNotices(IEnumerable<ReadNotice> notices, Func<string, string> display,
         Func<Guid, (bool Input, bool Dirty)?> baselineFor, Action<VerifiedReadFinding> report)

@@ -2,6 +2,7 @@ using System.ComponentModel;
 using SolidWorks.Interop.sldworks;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Paths;
+using SwAgent.Core.Safety;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
 using SwAgent.Win32.Files;
@@ -32,7 +33,16 @@ internal static class DocumentWritePreflight
         }})";
     }
 
-    internal static string? Inspect(DocumentWriteInspection request, AttachedInstance instance, CancellationToken cancel)
+    /// <summary>A refusal and the safety rule it carries, when it is classified (SPEC/11 §2.2).</summary>
+    /// <param name="Message">What the agent is told.</param>
+    /// <param name="RuleId">The classified rule, or null.</param>
+    internal sealed record Refused(string Message, string? RuleId)
+    {
+        /// <summary>The refusal as the exception the write preflights throw.</summary>
+        internal IOException ToException() => RuleId is null ? new(Message) : SafetyRules.Attach(new IOException(Message), RuleId);
+    }
+
+    internal static Refused? Inspect(DocumentWriteInspection request, AttachedInstance instance, CancellationToken cancel)
     {
         if (InteractivePrecheck.FindBusy((ISldWorks)instance.App, instance.Pid) is { } busy)
             throw new WritePreflight.BusyException($"SolidWorks cannot be inspected right now: {busy}");
@@ -41,13 +51,13 @@ internal static class DocumentWritePreflight
             request.NewDocument, documentInspection: true);
     }
 
-    internal static string? ClassifyAndRefuse(string effect, IReadOnlyList<string> names, AttachedInstance instance,
+    internal static Refused? ClassifyAndRefuse(string effect, IReadOnlyList<string> names, AttachedInstance instance,
         WriteOwnership ownership, string? newDocument = null, bool documentInspection = false, bool closedTargetsOnly = false)
     {
         var inventory = ownership.Instances.Single(value => value.Pid == instance.Pid);
         var targets = Classify(names, instance.Pid, ownership.Instances, ownership.Problems);
         var host = new SldWorksHiddenDocHost((ISldWorks)instance.App, instance.Pid, instance.Started);
-        return Refusal(effect, targets, newDocument, documentInspection, closedTargetsOnly,
+        return Refuse(effect, targets, newDocument, documentInspection, closedTargetsOnly,
             () => DirtyAssemblyComponents(targets, inventory, host.LoadedAssemblyComponents),
             () => DescribeReferencingDocuments(targets, inventory));
     }
@@ -118,49 +128,55 @@ internal static class DocumentWritePreflight
 
     internal static string? Refusal(string effect, IReadOnlyList<Target> targets, string? newDocument = null,
         bool documentInspection = false, bool closedTargetsOnly = false, Func<string?>? dirtyAssemblyComponents = null,
+        Func<string[]>? referencingDocuments = null) =>
+        Refuse(effect, targets, newDocument, documentInspection, closedTargetsOnly, dirtyAssemblyComponents, referencingDocuments)?.Message;
+
+    internal static Refused? Refuse(string effect, IReadOnlyList<Target> targets, string? newDocument = null,
+        bool documentInspection = false, bool closedTargetsOnly = false, Func<string?>? dirtyAssemblyComponents = null,
         Func<string[]>? referencingDocuments = null)
     {
         var live = targets.Any(target => target.Live);
         var list = string.Join(", ", targets.Select(target => target.Display));
         if (closedTargetsOnly && targets.Any(target => target.Live ||
             target.State is State.Unloaded or State.Foreign or State.ForeignUnloaded))
-            return $"This package requires closed file targets. Close each target or its owning document first. Observed targets: {list}.";
+            return new($"This package requires closed file targets. Close each target or its owning document first. Observed targets: {list}.", null);
         if (targets.Any(target => target.State == State.Foreign))
-            return $"A declared target is held by another SolidWorks instance. Observed targets: {list}.";
+            return new($"A declared target is held by another SolidWorks instance. Observed targets: {list}.", SafetyRules.FloorForeignInstance);
         if (targets.Any(target => target.State == State.ForeignUnloaded))
-            return $"Another SolidWorks instance references a declared target. Observed targets: {list}.";
+            return new($"Another SolidWorks instance references a declared target. Observed targets: {list}.", SafetyRules.FloorForeignInstance);
         if (live && targets.Any(target => target.State is State.Closed or State.Unloaded))
-            return $"The request mixes live documents and file targets. Submit separate requests for {list}.";
+            return new($"The request mixes live documents and file targets. Submit separate requests for {list}.", null);
         if ((live || effect == "edits-open-document" || targets.Any(target => target.Name.StartsWith("doc:", StringComparison.Ordinal))) &&
             targets.Any(target => !target.Live))
-            return $"The request requires an unambiguous live target for each declared document. Observed targets: {list}.";
+            return new($"The request requires an unambiguous live target for each declared document. Observed targets: {list}.", null);
         if (documentInspection && targets.Any(target => target.State == State.Unknown))
-            return $"Document ownership is incomplete. Observed targets: {list}.";
+            return new($"Document ownership is incomplete. Observed targets: {list}.", null);
         if (targets.Any(target => target.State == State.Hidden))
-            return $"Live document ownership is incomplete for {list}. Select a visible document or a component loaded by a visible parent.";
+            return new($"Live document ownership is incomplete for {list}. Select a visible document or a component loaded by a visible parent.",
+                SafetyRules.FloorForeignHiddenDocument);
         if (newDocument is not null)
-            return $"Visible {newDocument} creation needs a verified route that closes only the created document on restore.";
+            return new($"Visible {newDocument} creation needs a verified route that closes only the created document on restore.", null);
         if (!live)
             return null;
         if (effect == "writes-new-files")
-            return targets.Any(target => target.State == State.Untitled)
+            return new(targets.Any(target => target.State == State.Untitled)
                 ? $"First save for {list} needs a verified identity remap and an undo round trip that restores the original untitled live state and destination disk state."
-                : $"Live export from {list} needs a verified route that exports the current geometry while preserving the source path, disk contents, and save flag.";
+                : $"Live export from {list} needs a verified route that exports the current geometry while preserving the source path, disk contents, and save flag.", null);
         if (effect == "modifies-models" && dirtyAssemblyComponents?.Invoke() is { } dirty)
-            return dirty;
+            return new(dirty, SafetyRules.FloorSaveWritesBystanders);
 
         var missingRoute = $"Live write to {list} needs a verified backup route that preserves the document's identity, references, save flag, and live edits, plus a restore round trip for distinct live and disk states.";
         if (referencingDocuments is null)
-            return missingRoute;
+            return new(missingRoute, null);
 
         string[] parents;
         try { parents = referencingDocuments(); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or Win32Exception)
         {
-            return $"{missingRoute} Referencing document identities could not be verified.";
+            return new($"{missingRoute} Referencing document identities could not be verified.", null);
         }
-        return parents.Length == 0 ? missingRoute :
-            $"{missingRoute} Referencing documents outside the declared targets: {string.Join(", ", parents)}. Their live and disk states must be preserved if a restore would close or reload them.";
+        return new(parents.Length == 0 ? missingRoute :
+            $"{missingRoute} Referencing documents outside the declared targets: {string.Join(", ", parents)}. Their live and disk states must be preserved if a restore would close or reload them.", null);
     }
 
     internal static string[] DescribeReferencingDocuments(IReadOnlyList<Target> targets, WriteOwnership.Inventory inventory)

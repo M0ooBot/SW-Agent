@@ -5,6 +5,7 @@ using SwAgent.Bridge.Tests.Support;
 using SwAgent.Bridge.Timing;
 using SwAgent.Core;
 using SwAgent.Core.Ipc;
+using SwAgent.Core.Jobs;
 using Xunit;
 
 namespace SwAgent.Bridge.Tests.Pipes;
@@ -65,6 +66,11 @@ public sealed class MonitorPipeTests
             Assert.Contains(reconnected.Calls!, call => call.JobId == id && call.Outcome == "pending");
             Assert.Equal(id, reconnected.State!.Slots[0].Running?.JobId);
 
+            // sw_change also answers when the job changes stage, so wait for the job's own result first: the one sw_change below
+            // then answers it, whatever the machine's load.
+            Assert.True(JobId.TryParse(id, out var jobId));
+            await FakeWorkers.Until(() => bridge.Host.UserSlot.Scheduler.Find(jobId)?.Result is not null,
+                TimeSpan.FromSeconds(30), "the sleeping job's result");
             var (done, doneError) = await second.CallAsync("sw_change", new { id, waitSeconds = 10 });
             Assert.False(doneError, done.ToJsonString());
             Assert.Null(done["pending"]);

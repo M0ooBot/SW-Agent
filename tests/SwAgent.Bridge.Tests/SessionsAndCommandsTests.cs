@@ -153,10 +153,10 @@ public sealed class SessionsAndCommandsTests
     }
 #endif
 
-    private static AgentHello TestHello() => new(ClientRole.Test, HelloLine.ProtocolVersion, "test", Guid.NewGuid().ToString());
+    internal static AgentHello TestHello() => new(ClientRole.Test, HelloLine.ProtocolVersion, "test", Guid.NewGuid().ToString());
 
 #if DEBUG
-    private static async Task<JsonElement> CommandAsync(BridgeUnderTest bridge, string command)
+    internal static async Task<JsonElement> CommandAsync(BridgeUnderTest bridge, string command)
     {
         await using var pipe = await bridge.HelloAsync(TestHello());
         await pipe.WriteAsync(Encoding.UTF8.GetBytes(command + "\n"), Ct);

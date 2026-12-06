@@ -6,6 +6,7 @@ using SwAgent.Core;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Jobs;
 using SwAgent.Core.Paths;
+using SwAgent.Core.Safety;
 using SwAgent.Host.Documents;
 using SwAgent.Internal;
 using SwAgent.Win32.Files;
@@ -70,12 +71,15 @@ internal static partial class AgentDocuments
     {
         var artifactRef = reference ?? request.ArtifactRefs.Single();
         if (artifact is null || artifact.ArtifactRef != artifactRef || artifact.ChangeId != request.PriorChangeId)
-            throw new IOException($"Artifact '{artifactRef}' has stale or ambiguous ownership evidence and was retained.");
+            throw SafetyRules.Attach(new IOException($"Artifact '{artifactRef}' has stale or ambiguous ownership evidence and was retained."),
+                SafetyRules.FloorCloseUnowned);
         if (!inventory.Contains(artifact.Document))
-            throw new IOException($"Artifact '{artifactRef}' was retained because its live state changed after the originating change.");
+            throw SafetyRules.Attach(new IOException($"Artifact '{artifactRef}' was retained because its live state changed after the originating change."),
+                SafetyRules.ProofCleanupUnproven);
         if (artifact.Document is not { Visible: true, Path.Length: 0,
             Type: (int)swDocumentTypes_e.swDocPART or (int)swDocumentTypes_e.swDocASSEMBLY })
-            throw new IOException("Cleanup can close only an unchanged, visible owned untitled part or assembly. The artifact was retained.");
+            throw SafetyRules.Attach(new IOException("Cleanup can close only an unchanged, visible owned untitled part or assembly. The artifact was retained."),
+                SafetyRules.FloorCloseUnowned);
         RequireUniqueCloseAlias(inventory, artifact.Document);
         return artifact;
     }

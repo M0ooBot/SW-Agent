@@ -65,7 +65,7 @@ public sealed class TrayIconTests
             {
                 var icon = tray.NotifyIcon;
                 Assert.True(icon.Visible);
-                Assert.StartsWith("SW-Agent (traytest): ", icon.Text, StringComparison.Ordinal);
+                Assert.StartsWith("SW-Agent (traytest) · Guarded mode: ", icon.Text, StringComparison.Ordinal);
                 Assert.StartsWith("SW-Agent (traytest): ", icon.ContextMenuStrip!.Items[0].Text, StringComparison.Ordinal);
                 using (var image = icon.Icon!.ToBitmap())
                     TrayIconImageTests.AssertNode(image.GetPixel(image.Width / 2, image.Height / 2)); // SW-Agent's icon, not the stock one

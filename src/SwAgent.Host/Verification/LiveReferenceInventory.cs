@@ -1,5 +1,6 @@
 using SolidWorks.Interop.sldworks;
 using SwAgent.Core.Paths;
+using SwAgent.Core.Safety;
 using SwAgent.Host.Documents;
 using SwAgent.Internal;
 
@@ -35,12 +36,14 @@ internal static class LiveReferenceInventory
         LiveOccurrence Describe(Component2 component)
         {
             if (component.IsVirtual)
-                throw new InvalidOperationException($"Embedded component '{component.Name2}' has unavailable ownership evidence.");
+                throw SafetyRules.Attach(new InvalidOperationException($"Embedded component '{component.Name2}' has unavailable ownership evidence."),
+                    SafetyRules.ProofReadEmbeddedOwnership);
             var name = component.Name2;
             var config = component.ReferencedConfiguration;
             var path = ReadScope.Canonical(component.GetPathName());
             if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(config) || !File.Exists(path))
-                throw new InvalidOperationException($"The occurrence '{name}' in '{owner}' has incomplete reference evidence.");
+                throw SafetyRules.Attach(new InvalidOperationException($"The occurrence '{name}' in '{owner}' has incomplete reference evidence."),
+                    SafetyRules.ProofReadOccurrenceEvidence);
 
             var suppression = component.GetSuppression2();
             var suppressed = component.IsSuppressed();
@@ -50,11 +53,13 @@ internal static class LiveReferenceInventory
                 if (loaded is null && suppressed)
                     return new(owner, name, path, config, suppression, null, null);
                 if (loaded is not ModelDoc2 dependency)
-                    throw new InvalidOperationException($"The loaded model of occurrence '{name}' in '{owner}' is unavailable.");
+                    throw SafetyRules.Attach(new InvalidOperationException($"The loaded model of occurrence '{name}' in '{owner}' is unavailable."),
+                        SafetyRules.ProofReadLightweightOccurrence);
                 var identity = identities.Identify(dependency);
                 if (string.IsNullOrEmpty(identity.Path) ||
                     !PathIdentity.Comparer.Equals(path, ReadScope.Canonical(identity.Path)))
-                    throw new InvalidOperationException($"The occurrence '{name}' does not match its loaded model path.");
+                    throw SafetyRules.Attach(new InvalidOperationException($"The occurrence '{name}' does not match its loaded model path."),
+                        SafetyRules.ProofReadOccurrenceEvidence);
                 var active = KitReader.ActiveConfigurationOf(dependency, DocTypes.FromSolidWorks(dependency.GetType()));
                 return new(owner, name, path, config, suppression, identity.Identity, active);
             }

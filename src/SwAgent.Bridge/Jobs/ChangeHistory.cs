@@ -4,10 +4,12 @@ using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using SwAgent.Bridge.Tools;
 using SwAgent.Bridge.Mcp;
+using SwAgent.Bridge.Safety;
 using SwAgent.Core;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Jobs;
 using SwAgent.Core.Ipc;
+using SwAgent.Core.Safety;
 
 namespace SwAgent.Bridge.Jobs;
 
@@ -72,16 +74,103 @@ internal sealed record HeldWrite(string Session, string Agent, string ChangeId, 
 
 internal sealed record ChangeRequestBinding(string CallerSid, string Key, string Sha256);
 
+/// <summary>
+/// A relaxed rule recorded on a change (SPEC/11 §9 item 1): the worker's <see cref="SafetyWaiver"/> with its class from the rule
+/// registry, where it was found and how the mode decided it. Made only by <see cref="From"/>; stage S1 records none.
+/// </summary>
+/// <param name="RuleId">The rule's registry id.</param>
+/// <param name="Class">Its class from the registry: proof, scope or backup.</param>
+/// <param name="Targets">What it was waived for.</param>
+/// <param name="Message">The specific refusal it replaced.</param>
+/// <param name="FoundAt"><c>preflight</c> or <c>act</c>.</param>
+/// <param name="Decision"><c>asked</c>, <c>auto</c> or <c>allowance</c>.</param>
+internal sealed record ChangeWaiver(string RuleId, string Class, IReadOnlyList<string> Targets, string Message, string FoundAt, string Decision)
+{
+    public const string DecisionAsked = "asked";
+    public const string DecisionAuto = "auto";
+    public const string DecisionAllowance = "allowance";
+
+    /// <summary>The record of a worker's waiver.</summary>
+    /// <param name="waiver">The waiver as the worker reported it.</param>
+    /// <param name="foundAt">Whether the preflight or the act found it.</param>
+    /// <param name="decision"><see cref="DecisionAsked"/>, <see cref="DecisionAuto"/> or <see cref="DecisionAllowance"/>.</param>
+    /// <returns>The record.</returns>
+    public static ChangeWaiver From(SafetyWaiver waiver, RuleDiscovery foundAt, string decision)
+    {
+        ArgumentNullException.ThrowIfNull(waiver);
+        if (decision is not (DecisionAsked or DecisionAuto or DecisionAllowance))
+            throw new ArgumentOutOfRangeException(nameof(decision), decision, "Not a waiver decision.");
+        return new(waiver.RuleId, SafetyRules.Find(waiver.RuleId)?.Class.ToWire() ?? SafetyRules.Unclassified, [.. waiver.Targets],
+            waiver.Message, foundAt == RuleDiscovery.Act ? "act" : "preflight", decision);
+    }
+}
+
+/// <summary>
+/// Under which safety policy a change ran (SPEC/11 §9 item 1): the mode frozen at admission, how its approval was settled,
+/// the rules it waived and the recovery and verification it had. Written at admission and updated at each stage.
+/// </summary>
+/// <param name="Mode">The mode frozen at admission: <c>guarded</c>, <c>ask</c> or <c>auto</c>.</param>
+/// <param name="Consent">
+/// Null until the plan is bound for backup; then <c>user</c> (confirmed in the tray), <c>not-required</c> (the plan needed no
+/// confirmation), and from later stages <c>mode-skipped</c> or <c>allowance</c>. It stays null for a change that never got
+/// that far (refused, declined, expired).
+/// </param>
+/// <param name="Waivers">The relaxed rules.</param>
+/// <param name="RecoveryLevel">
+/// The recovery the change has: the bound plan's <c>recoveryGuarantee</c>, until a waived backup rule records the weaker level
+/// it left (SPEC/11 §6.5, from S4). Null before the plan is bound and for a plan without a guarantee.
+/// </param>
+/// <param name="VerificationLevel"><c>full</c> once the plan is bound, or <c>reduced</c> when a waiver skipped a comparison.</param>
+internal sealed record ChangePolicy(string Mode, string? Consent, ChangeWaiver[] Waivers, string? RecoveryLevel, string? VerificationLevel)
+{
+    public const string ConsentUser = "user";
+    public const string ConsentNotRequired = "not-required";
+    public const string VerificationFull = "full";
+
+    /// <summary>The policy of a change just admitted under a mode.</summary>
+    /// <param name="mode">The frozen mode.</param>
+    /// <returns>The policy.</returns>
+    public static ChangePolicy Admitted(SafetyMode mode) => new(SafetyModeText.ToWire(mode), null, [], null, null);
+
+    /// <summary>The policy once the exact plan is bound for backup, after a tray confirmation or without one.</summary>
+    /// <param name="confirmed">Whether the user confirmed the plan in the tray.</param>
+    /// <param name="recoveryGuarantee">The plan's recovery guarantee, recorded as the recovery level unless a waived backup rule set one.</param>
+    /// <returns>The policy.</returns>
+    public ChangePolicy Bound(bool confirmed, string? recoveryGuarantee) => this with
+    {
+        Consent = Consent ?? (confirmed ? ConsentUser : ConsentNotRequired),
+        RecoveryLevel = RecoveryLevel ?? recoveryGuarantee,
+        VerificationLevel = VerificationLevel ?? VerificationFull,
+    };
+
+    public JsonObject ToJson() => (JsonObject)JsonSerializer.SerializeToNode(this, JsonSerializerOptions.Web)!;
+}
+
 internal sealed record ChangeRecord(
     string Id, ChangeOwner Owner, ChangeInstance Instance, string Tool, string Summary,
     DateTimeOffset Started, JsonElement Request, ChangeStep[] Stages, string? Outcome = null,
     bool UndoAvailable = false, JsonObject? Report = null, ErrorCode? ReportError = null, JsonElement? Approval = null,
     JsonObject? Interruption = null, JsonObject? Recovery = null, ChangeRequestBinding? RequestBinding = null,
     string? QueueSlot = null, QueueJobReceipt[]? QueueJobs = null, RevisionDisclosure? Qualification = null,
-    JsonObject? OwnedArtifactReconciliation = null)
+    JsonObject? OwnedArtifactReconciliation = null, ChangeRequestBinding? ReleasedRequestBinding = null, ChangePolicy? Policy = null)
 {
     [JsonIgnore]
     public ChangeStage Stage => Stages[^1].Stage;
+
+    /// <summary>The safety mode frozen at admission; Guarded for a record written before safety modes.</summary>
+    [JsonIgnore]
+    internal SafetyMode FrozenMode => SafetyModeText.Parse(Policy?.Mode) ?? SafetyMode.Guarded;
+
+    /// <summary>
+    /// Whether this change still owns its request key (SPEC/11 §5.3): while it runs, and after it dispatched its act, so
+    /// acknowledgement-loss recovery replays it. A change that ended without dispatching its act (refused at preflight,
+    /// declined, expired or cancelled first) releases the key, and a later request with it is admitted fresh. Finish moves a
+    /// released binding to <see cref="ReleasedRequestBinding"/>, so no two records ever share a <see cref="RequestBinding"/>:
+    /// an older bridge, which refuses duplicates, still loads the history. The stage test keeps covering records an earlier
+    /// build finished before that move.
+    /// </summary>
+    [JsonIgnore]
+    internal bool HoldsRequestKey => RequestBinding is not null && (Stage != ChangeStage.Done || Stages.Any(step => step.Stage == ChangeStage.Acting));
 
     [JsonIgnore]
     internal JsonElement? Extension =>
@@ -90,6 +179,9 @@ internal sealed record ChangeRecord(
     public ToolResult ToResult()
     {
         var result = ToResultBody();
+        // A finished report holds the policy as it was at the end (ChangeHistory.Finish).
+        if (Report is null)
+            result = WithPolicy(result);
         if (Report is null && OwnedArtifactReconciliation is { } reconciliation)
             result = result.WithField("ownedArtifactReconciliation", reconciliation.DeepClone());
         if (Report is null && Qualification is { } qualification)
@@ -103,6 +195,16 @@ internal sealed record ChangeRecord(
             });
         }
         return WithQueueReceipt(result);
+    }
+
+    // SPEC/11 §9 item 2: the policy, and waived: true when a rule was waived. Records written before safety modes have none;
+    // they ran under what Guarded is now.
+    internal ToolResult WithPolicy(ToolResult result)
+    {
+        if (Policy is not { } policy)
+            return result;
+        result = result.WithField("policy", policy.ToJson());
+        return policy.Waivers.Length > 0 ? result.WithField("waived", JsonValue.Create(true)!) : result;
     }
 
     internal ToolResult WithQueueReceipt(ToolResult result)
@@ -162,6 +264,7 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
 
     public HeldWrite? SlotStatus => _visibleSlot;
 
+
     public event Action? StatusChanged;
 
     internal static bool IsId(string id) =>
@@ -171,9 +274,10 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
 
     /// <summary>Persist admission before returning its ID. An unfinished record keeps the slot after restart.</summary>
     public bool TryAdmit(ChangeOwner owner, ChangeInstance instance, string tool, string summary,
-        JsonElement request, out ChangeRecord record, string? reservedId = null, ChangeRequestBinding? requestBinding = null,
+        JsonElement request, out ChangeRecord record, ChangePolicy policy, string? reservedId = null, ChangeRequestBinding? requestBinding = null,
         SlotId? queueSlot = null)
     {
+        ArgumentNullException.ThrowIfNull(policy);
         lock (_gate)
         {
             if (Active() is { } active)
@@ -190,7 +294,7 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
             if (reservedId is not null && Find(reservedId) is not null)
                 throw new JsonException("A change already exists with the reserved ID.");
             record = new(id, owner, instance, tool, summary, now, request.Clone(), [new(ChangeStage.Queued, now)],
-                RequestBinding: requestBinding, QueueSlot: queueSlot?.Value);
+                RequestBinding: requestBinding, QueueSlot: queueSlot?.Value, Policy: policy);
             Write(record);
             return true;
         }
@@ -224,12 +328,14 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
             {
                 var keys = new Dictionary<(string Sid, string Key), string>();
                 foreach (var change in Paths().Select(Read))
-                    if (change.RequestBinding is { } saved && !keys.TryAdd((saved.CallerSid, saved.Key), change.Id))
-                        throw new JsonException("Multiple changes have the same durable request key.");
+                    if (change is { HoldsRequestKey: true, RequestBinding: { } saved } && !keys.TryAdd((saved.CallerSid, saved.Key), change.Id))
+                        throw new JsonException("Multiple changes hold the same durable request key.");
                 _requestKeys = keys;
             }
-            return _requestKeys.TryGetValue((binding.CallerSid, binding.Key), out var id)
-                    ? WithLiveReceipts(Read(PathFor(id))) : null;
+            if (!_requestKeys.TryGetValue((binding.CallerSid, binding.Key), out var id))
+                return null;
+            var holder = Read(PathFor(id));
+            return holder.HoldsRequestKey ? WithLiveReceipts(holder) : null;
         }
     }
 
@@ -268,6 +374,10 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
                 throw new InvalidOperationException("Interruption evidence belongs to the recovery boundary.");
             return Write(current with
             {
+                // The plan is bound for backup here: confirmed in the tray when the change waited in confirming.
+                Policy = next == ChangeStage.Backup
+                    ? current.Policy?.Bound(confirmed: expected == ChangeStage.Confirming, RecoveryGuarantee(approval ?? current.Approval))
+                    : current.Policy,
                 Approval = approval?.Clone() ?? current.Approval,
                 // Binding the exact plan replaces the provisional route disclosure. A qualified
                 // plan has no warning, even when the initially inferred route was unqualified.
@@ -281,12 +391,19 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
     public ChangeRecord Finish(string id, ChangeStage expected, string outcome, bool undoAvailable, ToolResult report)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(outcome);
+        // The record keeps the refusal exactly as the agent sees it, with its rule fields (SPEC/11 §2.2).
+        ArgumentNullException.ThrowIfNull(report);
         lock (_gate)
         {
             var current = RequireStage(id, expected);
+            // The refusal is worded for the mode the change was admitted with (Guarded for a service change), not the mode now.
+            report = SafetyRefusals.Annotate(report, current.FrozenMode);
+            var dispatched = current.Stages.Any(step => step.Stage == ChangeStage.Acting);
             var finished = WithLiveReceipts(current with
             {
                 Stages = [.. current.Stages, new(ChangeStage.Done, time.GetUtcNow())],
+                RequestBinding = dispatched ? current.RequestBinding : null,
+                ReleasedRequestBinding = dispatched ? current.ReleasedRequestBinding : current.RequestBinding ?? current.ReleasedRequestBinding,
                 Outcome = outcome,
                 UndoAvailable = undoAvailable,
                 ReportError = report.Error,
@@ -294,7 +411,7 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
             });
             if (current.OwnedArtifactReconciliation is { } reconciliation)
                 report = report.WithField("ownedArtifactReconciliation", reconciliation.DeepClone());
-            report = WithOwnedDocumentEvidence(finished, report);
+            report = finished.WithPolicy(WithOwnedDocumentEvidence(finished, report));
             var whole = ToolResult.FromPersisted(FinalReport(id, outcome, current.Qualification is { } qualification
                 ? report.WithField("qualification", JsonSerializer.SerializeToNode(qualification, JsonSerializerOptions.Web)!)
                 : report), report.Error);
@@ -389,6 +506,11 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
         catch (DirectoryNotFoundException) { return []; }
     }
 
+    // The bound plan's own recovery guarantee (agent-v1 plans carry plan.recoveryGuarantee); null for a plan without one.
+    private static string? RecoveryGuarantee(JsonElement? approval) =>
+        approval is { ValueKind: JsonValueKind.Object } bound && bound.TryGetProperty("plan", out var plan) && plan.ValueKind == JsonValueKind.Object &&
+        plan.TryGetProperty("recoveryGuarantee", out var guarantee) && guarantee.ValueKind == JsonValueKind.String ? guarantee.GetString() : null;
+
     private ChangeRecord RequireStage(string id, ChangeStage expected)
     {
         var record = Read(PathFor(id));
@@ -427,10 +549,13 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
             (change.Owner.ServiceJobId is { } job && (change.Owner.Service?.BridgeJobId != job.Value ||
                 change.Id != "c_" + job.Value[2..])))
             throw new JsonException("Invalid service job identity in durable change record.");
-        if (change.RequestBinding is { } binding &&
-            (string.IsNullOrWhiteSpace(binding.CallerSid) || string.IsNullOrWhiteSpace(binding.Key) || binding.Key.Length > 128 ||
-                binding.Sha256 is not { Length: 64 } || !binding.Sha256.All(char.IsAsciiHexDigit)))
+        if (change is { RequestBinding: not null, ReleasedRequestBinding: not null } ||
+            new[] { change.RequestBinding, change.ReleasedRequestBinding }.Any(binding => binding is not null &&
+                (string.IsNullOrWhiteSpace(binding.CallerSid) || string.IsNullOrWhiteSpace(binding.Key) || binding.Key.Length > 128 ||
+                    binding.Sha256 is not { Length: 64 } || !binding.Sha256.All(char.IsAsciiHexDigit))))
             throw new JsonException("Invalid durable request key binding.");
+        if (change.Policy is { } policy && (SafetyModeText.Parse(policy.Mode) is null || policy.Waivers is null || policy.Waivers.Any(waiver => waiver is null)))
+            throw new JsonException("Invalid safety policy in durable change record.");
         if (change.Report is { } report && (report["ok"] is not JsonValue flag ||
             !flag.TryGetValue<bool>(out var ok) || ok != (change.ReportError is null)))
             throw new JsonException("Invalid durable change report.");
@@ -611,8 +736,14 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
                 Thread.Sleep(15 << attempt);
             }
         }
-        if (record.RequestBinding is { } binding && _requestKeys is not null)
-            _requestKeys[(binding.CallerSid, binding.Key)] = record.Id;
+        if ((record.RequestBinding ?? record.ReleasedRequestBinding) is { } binding && _requestKeys is not null)
+        {
+            var key = (binding.CallerSid, binding.Key);
+            if (record.HoldsRequestKey)
+                _requestKeys[key] = record.Id;
+            else if (_requestKeys.TryGetValue(key, out var holder) && holder == record.Id)
+                _requestKeys.Remove(key);
+        }
         _visibleSlot = record.Stage == ChangeStage.Done ? null : HeldWrite.From(record);
         var previous = _stageChanged;
         _stageChanged = new(TaskCreationOptions.RunContinuationsAsynchronously);

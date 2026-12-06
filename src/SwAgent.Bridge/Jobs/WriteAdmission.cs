@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using SwAgent.Bridge.Knowledge;
 using SwAgent.Bridge.Mcp;
+using SwAgent.Bridge.Safety;
 using SwAgent.Bridge.Slots;
 using SwAgent.Bridge.Tools;
 using SwAgent.Bridge.Worker;
@@ -12,6 +13,7 @@ using SwAgent.Core.Errors;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Jobs;
 using SwAgent.Core.Paths;
+using SwAgent.Core.Safety;
 
 namespace SwAgent.Bridge.Jobs;
 
@@ -35,6 +37,18 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
     private int _checkingRecovery;
 
     internal UpdateAdmission? UpdateAdmission { get; set; }
+
+    /// <summary>The user's safety mode, frozen into each change at admission (SPEC/11 §5.2); Guarded unless the bridge sets it.</summary>
+    internal ISafetyModeSource SafetyModes { get; init; } = GuardedSafetyModeSource.Instance;
+
+    // Reads the mode and admits under it; the tray's setting holds a mode change until admissions under way finish.
+    private void FreezeMode(Action<SafetyMode> admit)
+    {
+        if (SafetyModes is SafetyModeSetting setting)
+            setting.Admit(admit);
+        else
+            admit(SafetyModes.Current);
+    }
 
     public Task<ToolResult> RunAsync(AgentSession session, WritePreflightRequest request, JsonElement original,
         TimeSpan inlineWindow, CancellationToken clientCancel) =>
@@ -468,10 +482,11 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
             {
                 var revision = snapshot.Connection?.Revision;
                 var capability = ConfigurationSplitInspection.WriteCapability;
-                FinishSplitRecovery(active, scope, ToolResult.Failure(ErrorCode.PreflightFailed,
+                FinishSplitRecovery(active, scope, SafetyRefusals.WithRule(ToolResult.Failure(ErrorCode.PreflightFailed,
                     StepRevisionQualification.Refusal(revision, capability) ??
                     StepRevisionQualification.DescribeRefusal(revision, capability,
-                        "The attached worker cannot verify configuration split recovery.")));
+                        "The attached worker cannot verify configuration split recovery.")),
+                    SafetyRefusals.CapabilityRule(revision, capability)));
                 return;
             }
             if (active.Stage == ChangeStage.NeedsRecovery)
@@ -671,13 +686,14 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                     if (!WriteCapabilityStatus.Supports(supervisor, AgentWriteRequest.Capability))
                         return (null, WriteDiagnostic(supervisor.Connection?.Revision, IntendedRoute(negotiated.Arguments),
                             negotiated.Arguments.Targets, "capability", "The attached worker does not advertise agent-v1.",
-                            "Check sw_status.writeCapabilities for supported routes.", negotiated.Arguments.OutputFolder));
+                            "Check sw_status.writeCapabilities for supported routes.", negotiated.Arguments.OutputFolder,
+                            ruleId: SafetyRules.PlumbingWorkerCapability));
                     if (negotiated.Arguments.ExpectedState is not null &&
                         !WriteCapabilityStatus.Supports(supervisor, AgentWriteRequest.StatePreconditionCapability))
                         return (null, WriteDiagnostic(supervisor.Connection?.Revision, IntendedRoute(negotiated.Arguments),
                             negotiated.Arguments.Targets, "capability", "The attached worker cannot enforce expectedState.",
                             "Check sw_status.writeCapabilities and obtain a fresh sw_query observation on a supported attachment.",
-                            negotiated.Arguments.OutputFolder));
+                            negotiated.Arguments.OutputFolder, ruleId: SafetyRules.PlumbingWorkerCapability));
                     agent = negotiated.Arguments.ForWorker(instance, supervisor.WorkerGeneration!) with
                     {
                         Extension = negotiated.Extension,
@@ -717,7 +733,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                     if (!WriteCapabilityStatus.Supports(supervisor, AgentDocumentTools.Capability))
                         return (null, WriteDiagnostic(supervisor.Connection?.Revision, "owned-untitled-part-close",
                             [requestedCleanup.PriorChangeId, .. requestedCleanup.Artifacts], "capability", "The attached worker lacks artifact cleanup.",
-                            "Check sw_status.writeCapabilities for supported routes."));
+                            "Check sw_status.writeCapabilities for supported routes.", ruleId: SafetyRules.PlumbingWorkerCapability));
                     if (changes.Find(requestedCleanup.PriorChangeId) is not { Stage: ChangeStage.Done } origin ||
                         origin.Instance != new ChangeInstance(instance.Pid, instance.Start) ||
                         !origin.Stages.Any(stage => stage.Stage == ChangeStage.Acting))
@@ -744,7 +760,7 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                     if (!WriteCapabilityStatus.Supports(supervisor, AgentDocumentTools.Capability))
                         return (null, WriteDiagnostic(supervisor.Connection?.Revision, "live-document-checkpoint",
                             [checkpoint.DocumentRef], "capability", "The attached worker lacks live checkpoint capture.",
-                            "Check sw_status.writeCapabilities for supported routes."));
+                            "Check sw_status.writeCapabilities for supported routes.", ruleId: SafetyRules.PlumbingWorkerCapability));
                     preflight = checkpoint.Original;
                     (preflightTool, publicTool, summary) = (AgentDocumentTools.Checkpoint, AgentWriteArguments.CheckpointTool, "Capture checked live baseline");
                 }
@@ -1076,22 +1092,33 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                     }
                 }
                 var owner = new ChangeOwner(session.SessionId, session.DisplayClient, service?.Attribution, service?.JobId);
-                var frozen = JsonSerializer.SerializeToElement(new
+                // SPEC/11 §5.2: the change runs under the mode it was admitted with; a tray change mid-job does not affect it, and no
+                // change is admitted under a mode the tray has already left (FreezeMode).
+                ChangeRecord admitted = null!;
+                var admittedOk = false;
+                FreezeMode(current =>
                 {
-                    original = request.Original,
-                    scope = agent?.Extension is null ? preflight : agent.ForPlan().ToPayload(),
-                    extension = agent?.Extension is { } invocation ? new
+                    var safetyMode = SafetyModePolicy.Effective(current, service is not null || agent?.Extension is not null);
+                    var frozen = JsonSerializer.SerializeToElement(new
                     {
-                        id = invocation.Id, version = invocation.Version, digest = invocation.Digest, entry = invocation.Entry,
-                        development = invocation.Development, jobHash = invocation.JobHash,
-                    } : null,
-                    package = provenance,
-                    code = packagedExport?.Code,
-                    agentFileRestore,
-                    revision = supervisor.Connection?.Revision,
+                        original = request.Original,
+                        scope = agent?.Extension is null ? preflight : agent.ForPlan().ToPayload(),
+                        extension = agent?.Extension is { } invocation ? new
+                        {
+                            id = invocation.Id, version = invocation.Version, digest = invocation.Digest, entry = invocation.Entry,
+                            development = invocation.Development, jobHash = invocation.JobHash,
+                        } : null,
+                        package = provenance,
+                        code = packagedExport?.Code,
+                        agentFileRestore,
+                        revision = supervisor.Connection?.Revision,
+                        safetyMode = SafetyModeText.ToWire(safetyMode),
+                    });
+                    admittedOk = changes.TryAdmit(owner, new ChangeInstance(instance.Pid, instance.Start), publicTool,
+                        summary, frozen, out var record, ChangePolicy.Admitted(safetyMode), service?.ChangeId, binding, queueSlot: slot.Id);
+                    admitted = record;
                 });
-                if (!changes.TryAdmit(owner, new ChangeInstance(instance.Pid, instance.Start), publicTool,
-                        summary, frozen, out var admitted, service?.ChangeId, binding, queueSlot: slot.Id))
+                if (!admittedOk)
                     return (null, Busy(HeldWrite.From(admitted)));
                 admittedId = admitted.Id;
                 changes.Advance(admitted.Id, ChangeStage.Queued, ChangeStage.Preflight, qualification: preflightQualification);
@@ -1121,9 +1148,11 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                     capability ??= route;
                     var explanation = StepRevisionQualification.Rows.ContainsKey(capability)
                         ? StepRevisionQualification.Refusal(attachedRevision, capability, serviceOpenStep) : null;
+                    var rule = SafetyRefusals.CapabilityRule(attachedRevision, capability, serviceOpenStep);
                     return WriteDiagnostic(attachedRevision, route, [.. targets], "capability",
                         explanation ?? StepRevisionQualification.DescribeRefusal(attachedRevision, capability, reason),
-                        nextStep ?? WriteCapabilityStatus.CapabilityNextStep, outputFolder, capability: capability);
+                        nextStep ?? WriteCapabilityStatus.CapabilityNextStep, outputFolder, capability: capability, ruleId: rule,
+                        ruleNextStep: rule == SafetyRules.RevisionUnverified ? SafetyRefusals.AgentV1Equivalent(capability) : null);
                 }
 
                 ToolResult RestoreBlock(string capability, string reason) =>
@@ -1181,7 +1210,8 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
                         running.Cleanup is not null ? "owned-untitled-part-close" : "guarded-write",
                     running.Agent?.Targets ?? running.Cleanup?.ArtifactRefs ?? running.Export?.Targets.ToArray() ?? [],
                     "capability", "The guarded executor is unavailable for this observed route.",
-                    "Check the attached worker and revision in sw_status.").WithField("preflight", check.ToJson()));
+                    "Check the attached worker and revision in sw_status.", ruleId: SafetyRules.PlumbingAttachmentChanged)
+                    .WithField("preflight", check.ToJson()));
             PreparedWrite prepared;
             try
             {
@@ -1225,14 +1255,15 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
             }
             catch (Exception error) when (error is ArgumentException or JsonException)
             {
-                return Finish(running, ChangeStage.Preflight, ToolResult.Failure(ErrorCode.PreflightFailed, error.Message));
+                return Finish(running, ChangeStage.Preflight,
+                    SafetyRefusals.WithRule(ToolResult.Failure(ErrorCode.PreflightFailed, error.Message), SafetyRules.RuleOf(error)));
             }
             if (!HasCurrentCapability())
                 return Finish(running, ChangeStage.Preflight,
                     WriteDiagnostic(running.Revision, running.AgentPlan?.Route ?? "guarded-write",
                         running.Agent?.Targets ?? running.Cleanup?.ArtifactRefs ?? running.Export?.Targets.ToArray() ?? [],
                         "capability", "The attached worker cannot safely execute the observed scope.",
-                        "Check sw_status and submit fresh preflight on a supported attachment."));
+                        "Check sw_status and submit fresh preflight on a supported attachment.", ruleId: SafetyRules.PlumbingAttachmentChanged));
             var qualification = Disclosure(running, capability);
             var expected = ChangeStage.Preflight;
             if (prepared.Display is { } display)
@@ -1469,9 +1500,10 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
         {
             var advertised = required == StepRevisionQualification.ServiceOpenStep ? WriteCapabilities.OpenStepSource : required;
             if (!HasCapability(supervisor, running.Instance, running.WorkerGeneration, advertised, running.ServiceOpenStep))
-                throw new ArgumentException(StepRevisionQualification.Refusal(running.Revision, required, running.ServiceOpenStep) ??
+                throw SafetyRules.Attach(new ArgumentException(StepRevisionQualification.Refusal(running.Revision, required, running.ServiceOpenStep) ??
                     StepRevisionQualification.DescribeRefusal(running.Revision, required,
-                        "The attached worker lacks the required protection for the observed file scope."));
+                        "The attached worker lacks the required protection for the observed file scope.")),
+                    SafetyRefusals.CapabilityRule(running.Revision, required, running.ServiceOpenStep));
         }
         var requestedSource = running.Export?.NeutralSource ?? running.Export?.Targets.SingleOrDefault();
         if (!PathIdentity.Comparer.Equals(plan.Source, requestedSource) ||
@@ -2042,18 +2074,21 @@ internal sealed partial class WriteAdmission(ChangeHistory changes, InstanceSlot
         {
             var accepted = await presenter!.PresentAsync(review, cancellation.Token).ConfigureAwait(false);
             cancellation.Token.ThrowIfCancellationRequested();
-            return accepted ? null : ToolResult.Failure(ErrorCode.NotConfirmed, $"The {operation}{DeclinedEnding}");
+            return accepted ? null : Unconfirmed(DeclinedEnding);
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
-            return running.Cancellation.IsCancellationRequested ? Cancelled() :
-                ToolResult.Failure(ErrorCode.NotConfirmed, $"The {operation}{ExpiredEnding}");
+            return running.Cancellation.IsCancellationRequested ? Cancelled() : Unconfirmed(ExpiredEnding);
         }
         catch (InvalidOperationException error)
         {
             log.Event("write.confirmationFailed", $"{running.Id}: {error.Message}");
-            return ToolResult.Failure(ErrorCode.NotConfirmed, $"The {operation}{NotShownEnding}");
+            return Unconfirmed(NotShownEnding);
         }
+
+        // A confirmation that discards unsaved work is floor-ask; any other is an approval (SPEC/11 §3, §4.3).
+        ToolResult Unconfirmed(string ending) => SafetyRefusals.WithRule(ToolResult.Failure(ErrorCode.NotConfirmed, $"The {operation}{ending}"),
+            DiscardsUnsaved(running) ? SafetyRules.FloorAskDiscardUnsaved : SafetyRules.ApprovalWriteConfirmation);
     }
 
     // How a confirmation ended without approval; the agent's next step depends on which.

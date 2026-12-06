@@ -1,7 +1,9 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using SwAgent.Bridge.Safety;
 using SwAgent.Bridge.Worker;
 using SwAgent.Core.Ipc;
+using SwAgent.Core.Safety;
 
 namespace SwAgent.Bridge.Tools;
 
@@ -105,7 +107,7 @@ internal static class WriteCapabilityStatus
         return StepRevisionQualification.Refusal(snapshot.Connection?.Revision, AgentWritePlan.CreatePart);
     }
 
-    internal static JsonObject Answer(SupervisorSnapshot snapshot)
+    internal static JsonObject Answer(SupervisorSnapshot snapshot, SafetyMode mode = SafetyMode.Guarded)
     {
         var revision = snapshot.Connection?.Revision;
         var agent = Supports(snapshot, AgentWriteRequest.Capability);
@@ -143,6 +145,8 @@ internal static class WriteCapabilityStatus
         var answer = new JsonObject
         {
             ["solidWorksRevision"] = revision,
+            // Each approvalPolicy below is the one that applies in this mode (SPEC/11 §5.1 item 7).
+            ["safetyMode"] = SafetyModeText.ToWire(mode),
             ["instance"] = snapshot.Attached is { } instance
                 ? new JsonObject { ["pid"] = instance.Pid, ["started"] = instance.Start }
                 : null,
@@ -150,48 +154,48 @@ internal static class WriteCapabilityStatus
             ["acceptedContracts"] = Texts(agent ? legacy ? ["legacy", "agent-v1"] : ["agent-v1"] : legacy ? ["legacy"] : []),
             ["requestKey"] = agent,
             ["documentStatePreconditions"] = Supports(snapshot, AgentWriteRequest.StatePreconditionCapability),
-            ["closedNativeEdit"] = Boundary(closedEdit, native,
+            ["closedNativeEdit"] = Boundary(mode, closedEdit, native,
                 "Closed standalone part on the backup volume. The worker checks the dependency scope and retained backup.",
                 "tray-confirmation", ["agent-managed", "verified-only"],
                 closedEditLimit?.Reason ?? "An attached executor with guarded native edit and backup restore is required.",
                 nextStep: closedEditLimit?.NextStep, limit: closedEditLimit?.ToJson(revision)),
-            ["liveEdit"] = Boundary(live, legacyLive,
+            ["liveEdit"] = Boundary(mode, live, legacyLive,
                 "Explicit standalone open part with a checked live baseline. The worker checks user-owned changes and bystanders.",
                 "risk-based", ["agent-managed"], "An attached live edit executor with a checked-copy boundary is required."),
-            ["liveAssemblyEdit"] = Boundary(assemblyEdit, false,
+            ["liveAssemblyEdit"] = Boundary(mode, assemblyEdit, false,
                 "Open visible writable assembly with one observed configuration and direct part occurrences. " +
                 "Preflight checks an assembly copy and reports child coverage. Resolve lightweight occurrences before submitting an edit.",
                 "risk-based", ["agent-managed"], StepRevisionQualification.Refusal(revision, AgentWritePlan.LiveAssemblyEdit) ??
                     "An attached worker with agent-v1 document tools and guarded live assembly editing is required.",
                 recoveryGuarantee: "manual-assembly-copy"),
-            ["isolatedPartCreation"] = Boundary(creationBlocker is null, legacyCreate,
+            ["isolatedPartCreation"] = Boundary(mode, creationBlocker is null, legacyCreate,
                 "New isolated untitled part with a supported template and preserved bystanders.",
                 "none", ["agent-managed"], creationBlocker,
                 recoveryGuarantee: "retain-artifacts", legacyApprovalPolicy: "tray-confirmation",
                 nextStep: creationBlocker is null ? AgentPartCreationNextStep : null),
-            ["isolatedAssemblyCreation"] = Boundary(assemblyCreation, false,
+            ["isolatedAssemblyCreation"] = Boundary(mode, assemblyCreation, false,
                 "New isolated untitled assembly with declared saved part inputs and preserved bystanders.",
                 "none", ["agent-managed"], "The attached worker lacks isolated assembly creation.",
                 recoveryGuarantee: "retain-artifacts",
                 nextStep: assemblyCreation ? "Submit newDocument assembly with effects edits-open-document and writeContract agent-v1." : null),
-            ["firstSaveSet"] = Boundary(firstSaveSet, false,
+            ["firstSaveSet"] = Boundary(mode, firstSaveSet, false,
                 "First save of same-session owned untitled parts and up to one assembly. One approval lists every native destination.",
                 "tray-confirmation", ["agent-managed"], "The attached worker lacks the guarded owned document set first-save route."),
             ["nativeSave"] = new JsonObject
             {
                 ["state"] = liveSave || firstSave || firstSaveSet || legacyFirstSave || legacySave || native || restore ? "conditional" : "unavailable",
-                ["saveClosedToCurrentPath"] = Boundary(closedEdit, native,
+                ["saveClosedToCurrentPath"] = Boundary(mode, closedEdit, native,
                     "Checked publication of a closed standalone part to its current native path.", "tray-confirmation",
                     ["agent-managed", "verified-only"], closedEditLimit?.Reason ?? "A guarded native publication boundary and backup restore are required.",
                     nextStep: closedEditLimit?.NextStep, limit: closedEditLimit?.ToJson(revision)),
-                ["firstSave"] = Boundary(firstSave, legacyFirstSave,
+                ["firstSave"] = Boundary(mode, firstSave, legacyFirstSave,
                     "Save a supported active untitled part to an explicitly declared native destination. An occupied path requires explicit overwrite and an observed backup.",
                     "tray-confirmation", ["agent-managed"], "The attached worker lacks the guarded first-save and identity remap boundary."),
-                ["saveOpenToCurrentPath"] = Boundary(liveSave, legacySave,
+                ["saveOpenToCurrentPath"] = Boundary(mode, liveSave, legacySave,
                     "Checked save of an eligible active standalone part to its current native path with separate live and disk backups.",
                     "tray-confirmation", ["agent-managed"], "The attached worker lacks the checked open-part save boundary.")
             },
-            ["export"] = Boundary(export, legacyExport,
+            ["export"] = Boundary(mode, export, legacyExport,
                 "Standalone saved part to an explicitly declared STEP destination. Live source and preservation rules depend on preflight.",
                 "tray-confirmation", ["agent-managed", "verified-only"],
                 exportLimit?.Reason ?? "An attached executor with guarded STEP export and backup restore is required.",
@@ -200,7 +204,7 @@ internal static class WriteCapabilityStatus
             {
                 ["state"] = documents ? "conditional" : "unavailable",
                 ["scope"] = "Inspect a live identity, checkpoint a supported standalone part, or request confirmed cleanup of a proven owned artifact.",
-                ["approvalPolicy"] = "tray-confirmation-for-cleanup",
+                ["approvalPolicy"] = SafetyModePolicy.ApprovalPolicy("tray-confirmation-for-cleanup", mode),
                 ["unmetPrerequisite"] = documents ? null : "The attached worker lacks scoped document tools.",
                 ["nextStep"] = documents ? "Call sw_describe_document for a current identity." : "Check the attachment and worker version in sw_status."
             }
@@ -262,14 +266,14 @@ internal static class WriteCapabilityStatus
             StepRevisionQualification.Describe(revision, capability), JsonSerializerOptions.Web);
     }
 
-    private static JsonObject Boundary(bool agent, bool legacy, string scope, string approval, string[] policies, string? blocker,
+    private static JsonObject Boundary(SafetyMode mode, bool agent, bool legacy, string scope, string approval, string[] policies, string? blocker,
         string? recoveryGuarantee = null, string? legacyApprovalPolicy = null, string? nextStep = null, JsonObject? limit = null)
     {
         var boundary = new JsonObject
         {
             ["state"] = agent || legacy ? "conditional" : "unavailable",
             ["scope"] = scope,
-            ["approvalPolicy"] = approval,
+            ["approvalPolicy"] = SafetyModePolicy.ApprovalPolicy(approval, mode),
             ["acceptedContracts"] = Texts(agent ? legacy ? ["legacy", "agent-v1"] : ["agent-v1"] : legacy ? ["legacy"] : []),
             ["agentV1RecoveryPolicies"] = Texts(agent ? policies : []),
             ["legacyRecoveryPolicies"] = Texts(legacy ? ["verified-only"] : []),
@@ -279,7 +283,7 @@ internal static class WriteCapabilityStatus
         if (recoveryGuarantee is not null)
             boundary["recoveryGuarantee"] = recoveryGuarantee;
         if (legacy && legacyApprovalPolicy is not null)
-            boundary["legacyApprovalPolicy"] = legacyApprovalPolicy;
+            boundary["legacyApprovalPolicy"] = SafetyModePolicy.ApprovalPolicy(legacyApprovalPolicy, mode);
         if (limit is not null)
             boundary["knownLimit"] = limit;
         return boundary;

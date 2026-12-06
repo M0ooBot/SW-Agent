@@ -4,6 +4,7 @@ using SolidWorks.Interop.sldworks;
 using SwAgent.Core;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Paths;
+using SwAgent.Core.Safety;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
 using SwAgent.Internal;
@@ -21,7 +22,7 @@ internal static class AgentFirstSaveSet
     {
         const string route = AgentWritePlan.FirstSaveSet;
         if (StepRevisionQualification.Refusal(revision, route) is { } refusal)
-            throw AgentWritePreflight.Block(route, refusal);
+            throw AgentWritePreflight.Block(route, refusal, StepRevisionQualification.RefusalRule(revision, route));
         var app = (ISldWorks)instance.App;
         var names = AgentFirstSaveSetScope.FileNames(request);
         if (request.OutputFolder is not { } declared || string.IsNullOrWhiteSpace(request.OwnerSessionId) ||
@@ -30,7 +31,7 @@ internal static class AgentFirstSaveSet
         var folder = WritePreflight.ResolveDeclaredPath(declared, "Output folder");
         var dataRoot = WritePreflight.Resolve(data.Root);
         if (WritePreflight.Contains(folder, dataRoot) || WritePreflight.Contains(dataRoot, folder))
-            throw AgentWritePreflight.Block(route, "The output folder intersects private backup data.");
+            throw AgentWritePreflight.Block(route, "The output folder intersects private backup data.", SafetyRules.FloorPrivateDataRoot);
         using var output = OutputDirectory.Pin(folder, FileObjectIdentity.ReadDirectory(folder));
         var identity = StepOutputInventory.Wire(output.Identity);
         var inventory = WritePreflight.Inventory(folder, new HashSet<FileObjectIdentity>(), cancel);
@@ -71,13 +72,14 @@ internal static class AgentFirstSaveSet
             if (liveInventory.Any(item => item.DocumentRef != state.DocumentRef &&
                 (PathIdentity.Comparer.Equals(Path.GetFileNameWithoutExtension(item.Title), alias) ||
                  PathIdentity.Comparer.Equals(Path.GetFileNameWithoutExtension(item.Path), alias))))
-                throw AgentWritePreflight.Block(route, $"'{name}' aliases another open SolidWorks document.");
+                throw AgentWritePreflight.Block(route, $"'{name}' aliases another open SolidWorks document.", SafetyRules.FloorSameNameDocument);
 
             var destination = Path.Combine(folder, name);
             var prior = outputTree.SingleOrDefault(entry => PathIdentity.Comparer.Equals(entry.RelativePath, name));
             if (outputTree.Any(entry => PathIdentity.Comparer.Equals(entry.RelativePath, "~$" + name)) ||
                 prior is not null && (prior.IsDirectory || request.Params["overwrite"]?.GetValue<bool>() != true))
-                throw AgentWritePreflight.Block(route, $"'{destination}' must have no lock entry, and replacement requires explicit overwrite.");
+                throw AgentWritePreflight.Block(route, $"'{destination}' must have no lock entry, and replacement requires explicit overwrite.",
+                    prior is { IsDirectory: false } && request.Params["overwrite"]?.GetValue<bool>() != true ? SafetyRules.FloorOverwriteUndeclared : null);
             if (prior is not null)
                 WritePreflight.RequireFileAvailable(destination);
             targets[index] = new(target, destination, state, owned.ArtifactRef, owned.ChangeId);

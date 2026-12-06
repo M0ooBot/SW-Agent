@@ -54,5 +54,8 @@ public sealed class PluginTests
         // When the Windows shim cannot run, the WSL hook script's extension check gives the same answer.
         var template = File.ReadAllLines(Path.Combine(RepoRoot, "src", "SwAgent.Shim", "wsl", "sw-agent-deny-check.sh"));
         Assert.Equal("deny='" + DenyCheck.DenyJson + "'", Assert.Single(template, line => line.StartsWith("deny='", StringComparison.Ordinal)));
+        // The settings.json denial too, its apostrophes written for a single-quoted shell string.
+        Assert.Equal("settings_deny='" + DenyCheck.SettingsDenyJson.Replace("'", "'\"'\"'", StringComparison.Ordinal) + "'",
+            Assert.Single(template, line => line.StartsWith("settings_deny='", StringComparison.Ordinal)));
     }
 }

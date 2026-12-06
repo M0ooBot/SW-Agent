@@ -9,6 +9,7 @@ using SwAgent.Core.Ipc;
 using SwAgent.Core;
 using SwAgent.Core.Jobs;
 using SwAgent.Core.Paths;
+using SwAgent.Core.Safety;
 using Xunit;
 
 namespace SwAgent.Bridge.Tests;
@@ -214,6 +215,10 @@ public sealed class WriteAdmissionTests
         Assert.Equal("success", write["outcome"]!.GetValue<string>());
         var record = bridge.Host.Changes.Find(write["changeId"]!.GetValue<string>())!;
         Assert.Equal(token, record.Request.GetProperty("original").GetProperty("expectedState").GetString());
+        // An edit that needed no tray confirmation (SPEC/11 §9).
+        Assert.Equal("guarded", record.Request.GetProperty("safetyMode").GetString());
+        Assert.Equal(ChangePolicy.ConsentNotRequired, record.Policy!.Consent);
+        Assert.Equal(ChangePolicy.ConsentNotRequired, write["policy"]!["consent"]!.GetValue<string>());
         Assert.Equal(token, AgentWriteActRequest.Parse(record.Approval!.Value).Plan.Request.ExpectedState);
 
         var (replayed, replayError) = await client.CallAsync("sw_run_snippet", AgentEdit("state-key", expectedState: token));
@@ -1065,7 +1070,7 @@ public sealed class WriteAdmissionTests
                     writeContract = "agent-v1", recoveryPolicy = edit.RecoveryPolicy, effects = edit.Effect, targets = edit.Targets,
                 } });
                 Assert.True(history.TryAdmit(new ChangeOwner("owner", "test"), new ChangeInstance(instance.Pid, instance.Start),
-                    "sw_run_snippet", "Edit fixture", original, out var change));
+                    "sw_run_snippet", "Edit fixture", original, out var change, ChangePolicy.Admitted(SafetyMode.Guarded)));
                 changeId = change.Id;
                 var approval = new AgentWriteActRequest(change.Id, "owner", Guid.NewGuid().ToString("N"), plan.ComputeHash(), plan);
                 history.Advance(change.Id, ChangeStage.Queued, ChangeStage.Preflight);
@@ -1093,7 +1098,7 @@ public sealed class WriteAdmissionTests
         var artifact = "artifact:" + Guid.NewGuid().ToString("N");
         var old = new ChangeInstance(attached.Pid, attached.Start.AddHours(-1));
         Assert.True(history.TryAdmit(new ChangeOwner("owner", "test"), old, "sw_run_snippet",
-            "Origin fixture", JsonSerializer.SerializeToElement(new { }), out var origin));
+            "Origin fixture", JsonSerializer.SerializeToElement(new { }), out var origin, ChangePolicy.Admitted(SafetyMode.Guarded)));
         history.Advance(origin.Id, ChangeStage.Queued, ChangeStage.Preflight);
         history.Advance(origin.Id, ChangeStage.Preflight, ChangeStage.Backup);
         history.Advance(origin.Id, ChangeStage.Backup, ChangeStage.Acting);
@@ -1304,7 +1309,7 @@ public sealed class WriteAdmissionTests
         var history = cleanupBridge.Host.Changes;
         var artifactRef = "artifact:" + Guid.NewGuid().ToString("N");
         Assert.True(history.TryAdmit(new ChangeOwner("owner", "test"), new ChangeInstance(attached.Pid, attached.Start),
-            "sw_run_snippet", "Origin fixture", JsonSerializer.SerializeToElement(new { }), out var origin));
+            "sw_run_snippet", "Origin fixture", JsonSerializer.SerializeToElement(new { }), out var origin, ChangePolicy.Admitted(SafetyMode.Guarded)));
         history.Advance(origin.Id, ChangeStage.Queued, ChangeStage.Preflight);
         history.Advance(origin.Id, ChangeStage.Preflight, ChangeStage.Backup);
         history.Advance(origin.Id, ChangeStage.Backup, ChangeStage.Acting);
@@ -1348,11 +1353,23 @@ public sealed class WriteAdmissionTests
         if (mode == "config-drift")
             Assert.Equal("scope-drift", result["diagnostic"]!["kind"]!.GetValue<string>());
 
-        var (changed, rejected) = await client.CallAsync("sw_run_snippet", AgentEdit("configure", discardUnsaved: mode == "config-drift",
+        var (changed, _) = await client.CallAsync("sw_run_snippet", AgentEdit("configure", discardUnsaved: mode == "config-drift",
             activeConfiguration: "Other"));
-        Assert.True(rejected);
-        Assert.Equal("invalid_argument", Code(changed));
-        Assert.Single(bridge.Host.Changes.Recent(10));
+        if (changed["pending"] is not null)
+            changed = await PollFinal(client, changed["id"]!.GetValue<string>());
+        Assert.False(changed["ok"]!.GetValue<bool>());
+        if (dispatched)
+        {
+            // A change that dispatched its act keeps its request key: a different request with it is refused.
+            Assert.Equal("invalid_argument", Code(changed));
+            Assert.Single(bridge.Host.Changes.Recent(10));
+        }
+        else
+        {
+            // One that never dispatched released its key (SPEC/11 §5.3): the new request is a fresh change, refused on its own scope.
+            Assert.Equal("preflight_failed", Code(changed));
+            Assert.Equal(2, bridge.Host.Changes.Recent(10).Count);
+        }
     }
 
     [Fact]
