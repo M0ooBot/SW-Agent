@@ -246,7 +246,7 @@ public sealed class WriteConfirmationTests
 
         Assert.False(isError);
         Assert.NotNull(submitted["pending"]);
-        await presenter.Shown.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        await presenter.Shown.Task.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         presenter.Response.SetResult(false);
         var id = submitted["id"]!.GetValue<string>();
         var final = await Poll(owner, id, terminal: true);
