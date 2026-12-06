@@ -2,13 +2,13 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using SolidWorks.Interop.swconst;
-using SwAgent.Core;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Journal;
 using SwAgent.Core.Paths;
 using SwAgent.Core.Safety;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Journal;
+using SwAgent.Internal;
 using SwAgent.Win32.Files;
 
 namespace SwAgent.Host.Jobs;
