@@ -10,6 +10,7 @@ using SwAgent.Spikes.Spike11;
 //   Spike11.Safety <2024|2026> probes | s0b,s0c,s0d     the save-veto, hidden-export and lightweight probes
 //   Spike11.Safety <2024|2026> s3 --reuse <s0a dir> [--hold-minutes N]   S3 acceptance: the #26 fixture plus a lightweight one, held
 //   Spike11.Safety <2024|2026> s4a-export | s4a-reparse | s4a-context [--hold-minutes N]   the S4a acceptance fixtures, held for a bridge
+//   Spike11.Safety <2024|2026> s4b-loaded | s4b-session [--hold-minutes N]   the S4b acceptance fixtures, held for a bridge
 if (args.Length < 2 || args.Contains("--help", StringComparer.Ordinal))
 {
     Console.WriteLine("Spike11.Safety <2024|2026> <s0a | probes | s0b,s0c,s0d (any of them, comma-separated)> [--hold-minutes N] [--reuse <earlier s0a fixture folder>]");
@@ -18,8 +19,8 @@ if (args.Length < 2 || args.Contains("--help", StringComparer.Ordinal))
 var version = SwInstalls.Parse(args[0]);
 string command = args[1];
 string[] steps = command == "probes" ? ["s0c", "s0d", "s0b"] : command.Split(',');
-if (steps.Any(s => s is not ("s0a" or "s0a-advise" or "s0a-simple" or "s0b" or "s0c" or "s0d" or "s3" or "s4a-export" or "s4a-reparse" or "s4a-context")) ||
-    (steps.Any(s => s.StartsWith("s0a", StringComparison.Ordinal) || s == "s3" || s.StartsWith("s4a", StringComparison.Ordinal)) && steps.Length > 1))
+if (steps.Any(s => s is not ("s0a" or "s0a-advise" or "s0a-simple" or "s0b" or "s0c" or "s0d" or "s3" or "s4a-export" or "s4a-reparse" or "s4a-context" or "s4b-loaded" or "s4b-session")) ||
+    (steps.Any(s => s.StartsWith("s0a", StringComparison.Ordinal) || s == "s3" || s.StartsWith("s4a", StringComparison.Ordinal) || s.StartsWith("s4b", StringComparison.Ordinal)) && steps.Length > 1))
     throw new ArgumentException($"Unknown command {command}.");
 int holdMinutes = 120;
 string? reuse = null;
@@ -84,6 +85,8 @@ try
             case "s4a-export": await S4aFixtures.Export(probe, holdMinutes); break;
             case "s4a-reparse": await S4aFixtures.Reparse(probe, holdMinutes); break;
             case "s4a-context": await S4aFixtures.Context(probe, holdMinutes); break;
+            case "s4b-loaded": await S4bFixtures.Loaded(probe, holdMinutes); break;
+            case "s4b-session": await S4bFixtures.Session(probe, holdMinutes); break;
         }
     }
     log.Event("run.done");

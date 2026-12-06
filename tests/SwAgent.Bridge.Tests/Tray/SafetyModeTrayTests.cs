@@ -44,7 +44,7 @@ public sealed class SafetyModeTrayTests
         // Stages S2 and S3: Ask relaxes nothing yet, and Auto says exactly what it skips.
         Assert.Equal("Ask · Recorded on each change; asking before a check is skipped comes in a later update.", TrayIcon.SafetyModeItemText(SafetyMode.Ask));
         Assert.Equal("Auto · Skips confirmations and uncertainty-only checks, allows unrestricted snippets; records each one.", TrayIcon.SafetyModeItemText(SafetyMode.Auto));
-        Assert.Equal("Agent changes run without tray confirmations, agents can run unrestricted snippets, and agents can skip checks that only guard against uncertainty, such as STEP export scope or a read SW-Agent cannot verify. Each one is recorded.",
+        Assert.Equal("Agent changes run without tray confirmations, agents can run unrestricted snippets, and agents can skip checks that only guard against uncertainty, such as STEP export scope, editing a part an open assembly uses, or a read SW-Agent cannot verify. Each one is recorded.",
             SwAgent.Bridge.Safety.SafetyModePolicy.NoticeBody(SafetyMode.Auto));
         Assert.Equal("Changes are recorded under Ask; this version does not ask about any checks yet.", SwAgent.Bridge.Safety.SafetyModePolicy.NoticeBody(SafetyMode.Ask));
     }

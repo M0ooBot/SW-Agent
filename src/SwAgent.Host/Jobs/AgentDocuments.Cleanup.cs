@@ -26,6 +26,11 @@ internal static partial class AgentDocuments
     {
         using var elapsed = timing?.Measure("inspectCleanup");
         var recheck = interruption is not null;
+        // SPEC/11 §6.6 item 1: with proof.cleanup-unproven waivable, an unproven artifact gets a disposition instead of being retained.
+        var waivers = new WaiverCollector(request.Waivable);
+        var dispositions = new List<AgentCleanupDisposition>();
+        if (request.Inherited is { } inherited)
+            AdoptInherited(app, inherited, request.InheritedOwnerSessionId!);
         var inventory = timing.Time("initialInventory", () => Inventory(app));
         var candidates = request.ArtifactRefs.Select(reference =>
             (Reference: reference, Witness: _registry?.Artifacts.GetValueOrDefault(reference)))
@@ -33,6 +38,7 @@ internal static partial class AgentDocuments
         var approved = new List<AgentDocumentArtifact>();
         var retained = new List<AgentCleanupRetention>();
         using var identities = new UiDocumentScope();
+        var incoming = timing.Time("readIncomingReferences", () => IncomingReferenceMap.Build(app, identities, cancel));
         foreach (var (reference, witness) in candidates)
         {
             stages?.Start(recheck ? "recheckMember" : "inspectMember", reference);
@@ -41,19 +47,63 @@ internal static partial class AgentDocuments
             cancel.ThrowIfCancellationRequested();
             try
             {
-                var artifact = RequireOwnedArtifact(request, witness?.Artifact, inventory, reference, DescribeChangedPart);
+                var waivable = waivers.Allows(SafetyRules.ProofCleanupUnproven);
+                AgentDocumentArtifact artifact;
+                string? unproven = null;
+                bool? mismatch = null;
+                try
+                {
+                    artifact = RequireOwnedArtifact(request, witness?.Artifact, inventory, reference, waivable ? null : DescribeChangedPart);
+                }
+                catch (IOException drift) when (waivable && SafetyRules.RuleOf(drift) == SafetyRules.ProofCleanupUnproven &&
+                    witness is not null && CurrentState(witness.Artifact.Document) is { } observed)
+                {
+                    // SPEC/11 §6.6: the artifact changed since it was recorded (an edit by hand or by a later job); it is still the
+                    // same open, visible, untitled document, so it is closed in its current state once the user's mode allows it.
+                    artifact = witness.Artifact with { Document = observed };
+                    RequireUniqueCloseAlias(inventory, observed);
+                    unproven = drift.Message;
+                }
                 using var live = Resolve(app, artifact.Document.DocumentRef);
-                witness!.RequireUnchanged(live.Model, cancel, artifactTiming, comparePartGeometry, requireBudget: BudgetForWitness());
+                if (unproven is null)
+                {
+                    try
+                    {
+                        witness!.RequireUnchanged(live.Model, cancel, artifactTiming, comparePartGeometry, requireBudget: BudgetForWitness(),
+                            describeChanges: !waivable);
+                    }
+                    catch (IOException failed) when (waivable && SafetyRules.RuleOf(failed) == SafetyRules.ProofCleanupUnproven)
+                    {
+                        unproven = failed.Message;
+                        if (failed.Data.Contains(OwnedArtifact.ProofMismatchKey))
+                            mismatch = true;
+                    }
+                }
+                var disposition = new AgentCleanupDisposition(reference, AgentCleanupDisposition.Checked);
+                if (unproven is not null)
+                {
+                    // SW-Agent's own edits re-captured the proof, so where nothing else explains a change, the content is compared once.
+                    if (mismatch is null && witness!.NeedsContentComparison(artifact.Document))
+                        mismatch = witness.ProofDiffers(live.Model, artifactTiming, BudgetForWitness(), cancel);
+                    disposition = witness!.WaivedDisposition(artifact.Document, mismatch == true);
+                    waivers.TryWaive(SafetyRules.ProofCleanupUnproven, [artifact.Document.Title],
+                        $"'{artifact.Document.Title}' is closed without saving after {(disposition.Copy == AgentCleanupDisposition.NoCopy ? "no copy" : "an unverified copy")}: {unproven}");
+                }
                 artifactTiming.Time("inspectIncomingReferences", () =>
-                    RequireNoIncomingReferences(app, live.Model, identities, approved.Select(item => item.Document.DocumentRef), cancel));
+                    incoming.Require(identities.Identify(live.Model), approved.Select(item => item.Document.DocumentRef)));
                 if (live.State != artifact.Document || Observe(app, live.Model) != artifact.Document)
                     throw new IOException($"Artifact '{reference}' changed during cleanup inspection and was retained.");
                 approved.Add(artifact);
+                dispositions.Add(disposition);
             }
             catch (IOException error) when (candidates.Length > 1)
             {
                 retained.Add(new(reference, witness?.Artifact.Document.Title, error.Message));
             }
+
+            AgentDocumentState? CurrentState(AgentDocumentState recorded) =>
+                inventory.SingleOrDefault(item => item.DocumentRef == recorded.DocumentRef) is { Visible: true, Path.Length: 0 } current &&
+                current.Type == recorded.Type ? current : null;
 
             CleanupStageGuard? BudgetForWitness()
             {
@@ -84,16 +134,25 @@ internal static partial class AgentDocuments
             throw new IOException("The open document inventory changed during cleanup inspection. The artifacts were retained.");
         var captureCosts = candidates.Select(item => item.Witness is { } witness &&
             witness.Artifact.ChangeId == request.PriorChangeId ? (double?)witness.CaptureMilliseconds : null).ToArray();
+        var waived = waivers.ToPlan();
         return new(request, approved[0], approved.Count > 1 ? approved.Skip(1).ToArray() : null,
             retained.Count == 0 ? null : [.. retained],
-            CaptureMilliseconds: captureCosts.Any(cost => cost is null) ? null : captureCosts.Sum());
+            CaptureMilliseconds: captureCosts.Any(cost => cost is null) ? null : captureCosts.Sum(),
+            Waivers: waived, Dispositions: waived is null ? null : [.. dispositions]);
     }
+
+    // Whether two cleanup plans give their artifacts the same copies and floor-ask reasons (SPEC/11 §6.6).
+    private static bool SameDispositions(AgentCleanupPlan first, AgentCleanupPlan second) =>
+        (first.Dispositions is null) == (second.Dispositions is null) &&
+        (first.Dispositions ?? []).Zip(second.Dispositions ?? []).All(pair => pair.First.ArtifactRef == pair.Second.ArtifactRef &&
+            pair.First.Copy == pair.Second.Copy && (pair.First.DiscardReasons ?? []).SequenceEqual(pair.Second.DiscardReasons ?? [])) &&
+        (first.Dispositions ?? []).Length == (second.Dispositions ?? []).Length;
 
     internal static AgentDocumentArtifact RequireOwnedArtifact(AgentCleanupRequest request, AgentDocumentArtifact? artifact,
         AgentDocumentState[] inventory, string? reference = null, Func<AgentDocumentState, string?>? describeChange = null)
     {
         var artifactRef = reference ?? request.ArtifactRefs.Single();
-        if (artifact is null || artifact.ArtifactRef != artifactRef || artifact.ChangeId != request.PriorChangeId)
+        if (artifact is null || artifact.ArtifactRef != artifactRef || request.PriorChangeId is { } prior && artifact.ChangeId != prior)
             throw SafetyRules.Attach(new IOException($"Artifact '{artifactRef}' has stale or ambiguous ownership evidence and was retained."),
                 SafetyRules.FloorCloseUnowned);
         if (!inventory.Contains(artifact.Document))
@@ -165,6 +224,54 @@ internal static partial class AgentDocuments
         requireNoMutation();
     }
 
+    /// <summary>
+    /// Every open document's references, read once per cleanup pass, so each artifact is checked against all holders without reading
+    /// every holder again (the check was O(n) per artifact, O(n²) per cleanup). A holder that closes during the pass is skipped; any
+    /// other change to a holder changes the open inventory, which the pass refuses.
+    /// </summary>
+    internal sealed class IncomingReferenceMap
+    {
+        private readonly (string DocumentRef, string Title, Guid Identity, AgentAssemblyReferences.HolderReferences References)[] _holders;
+
+        private IncomingReferenceMap((string, string, Guid, AgentAssemblyReferences.HolderReferences)[] holders) => _holders = holders;
+
+        /// <summary>Reads every open document's references.</summary>
+        internal static IncomingReferenceMap Build(ISldWorks app, UiDocumentScope identities, CancellationToken cancel)
+        {
+            var docs = FindOpen(app);
+            try
+            {
+                return new([.. docs.Select(doc =>
+                {
+                    cancel.ThrowIfCancellationRequested();
+                    return (doc.State.DocumentRef, doc.State.Title, identities.Identify(doc.Model).Identity,
+                        AgentAssemblyReferences.ReadHolder(doc.Model, identities, cancel));
+                })]);
+            }
+            finally
+            {
+                foreach (var doc in docs)
+                    ComObjects.Release(doc.Model);
+            }
+        }
+
+        /// <summary>Refuses when an open document other than the target, the excluded ones and closed ones could depend on it.</summary>
+        /// <param name="target">The owned document.</param>
+        /// <param name="exclude">Documents approved to close before it.</param>
+        /// <param name="open">The documents still open, or null when none closed during the pass.</param>
+        internal void Require(UiDocument target, IEnumerable<string> exclude, IReadOnlySet<string>? open = null)
+        {
+            var ignored = exclude.ToHashSet(StringComparer.Ordinal);
+            foreach (var holder in _holders)
+            {
+                if (holder.Identity == target.Identity || ignored.Contains(holder.DocumentRef) || open?.Contains(holder.DocumentRef) == false)
+                    continue;
+                if (holder.References.BlockerFor(target) is { } why)
+                    throw new IOException($"'{target.Title}' was retained because '{holder.Title}' could depend on it: {why}.");
+            }
+        }
+    }
+
     internal static void RequireNoIncomingReferences(ISldWorks app, ModelDoc2 model, UiDocumentScope identities,
         IEnumerable<string> exclude, CancellationToken cancel)
     {
@@ -226,11 +333,16 @@ internal static partial class AgentDocuments
         var current = InspectCleanup(app, request.Plan.Request, timing?.At("recheck"), comparePartGeometry: true, budget,
             isHolding, wasInputReleased, interruption, stages, cancel);
         if (!current.OrderedArtifacts().SequenceEqual(request.Plan.OrderedArtifacts()) ||
-            !(current.RetainedArtifacts ?? []).SequenceEqual(request.Plan.RetainedArtifacts ?? []))
+            !(current.RetainedArtifacts ?? []).SequenceEqual(request.Plan.RetainedArtifacts ?? []) ||
+            !SameDispositions(current, request.Plan) || !SafetyWaivers.SameAs(current.Waivers, request.Plan.Waivers))
             throw new IOException("Cleanup ownership changed after approval. The artifacts were retained.");
 
         var scope = current.OrderedArtifacts().ToArray();
         var checkpoints = new List<AgentDocumentCheckpoint>();
+        // SPEC/11 §6.6: checked checkpoints stay in close order among themselves; an artifact whose proof was waived gets an unverified
+        // copy (or, after the user confirmed, none) instead.
+        var checkedRefs = new List<string>();
+        var unverified = new Dictionary<string, AgentUnverifiedCopy>(StringComparer.Ordinal);
         using var dataRoot = OutputDirectory.Pin(data.Root, FileObjectIdentity.ReadDirectory(data.Root));
         using var backupsRoot = dataRoot.CreateChild(Path.GetFileName(data.BackupsDir), allowExisting: true);
         using var backupDirectory = backupsRoot.CreateChild(request.ChangeId);
@@ -238,8 +350,8 @@ internal static partial class AgentDocuments
         using var pinnedCheckpoints = new OwnedCleanupCheckpoint.Collection();
         try
         {
-            foreach (var artifact in scope)
-                CaptureBackup(artifact);
+            for (var index = 0; index < scope.Length; index++)
+                CaptureBackup(scope[index], index);
         }
         catch (CleanupBudgetStop stop)
         {
@@ -261,7 +373,7 @@ internal static partial class AgentDocuments
             {
                 var checkpoint = checkpoints[index];
                 var pinned = pinnedCheckpoints.Items[index];
-                var artifactRef = scope[index].ArtifactRef;
+                var artifactRef = checkedRefs[index];
                 try
                 {
                     pinned.RequirePublished(checkpoint);
@@ -290,13 +402,35 @@ internal static partial class AgentDocuments
             report?.Invoke(new("cleanupCheckpointIncomplete", checkpoint.DirectoryPath,
                 JsonSerializer.Serialize(checkpoint, JsonSerializerOptions.Web)));
 
-        void CaptureBackup(AgentDocumentArtifact artifact)
+        void CaptureBackup(AgentDocumentArtifact artifact, int position)
         {
             var artifactTiming = timing?.At(artifact.ArtifactRef).At("backup");
             using var backedUp = artifactTiming?.Measure("backupArtifact");
             StartStage("backup", artifact.ArtifactRef);
             RequireHold("backup.backupArtifact");
             var witness = _registry!.Artifacts[artifact.ArtifactRef];
+            var disposition = current.DispositionOf(artifact.ArtifactRef);
+            if (disposition.Copy == AgentCleanupDisposition.NoCopy)
+                return;
+            if (disposition.Copy == AgentCleanupDisposition.Unverified)
+            {
+                try
+                {
+                    var copy = UnverifiedLiveCopy.Save(app, artifact.Document, Path.Combine(backupRoot, AgentUnverifiedCopy.CleanupFolder(position)),
+                        () => RequireHold("backup.unverifiedCopy"), witness.WithCheckpointCopy);
+                    unverified[artifact.ArtifactRef] = copy;
+                    report?.Invoke(new("cleanupCopyUnverified", copy.CopyPath,
+                        $"An unverified copy of '{artifact.Document.Title}' was saved for manual recovery. It was not compared to the live document."));
+                }
+                catch (Exception error) when (error is IOException or System.Runtime.InteropServices.COMException)
+                {
+                    // SPEC/11 §6.6 item 2: nothing is closed; the next cleanup of this artifact asks the user to close it without a copy.
+                    witness.CopyFailed = true;
+                    throw new IOException($"No copy of '{artifact.Document.Title}' could be saved, so nothing was closed. " +
+                        "A new cleanup request asks the user to confirm closing it without a copy. " + error.Message, error);
+                }
+                return;
+            }
             var requireBudget = interruption.TrackBudget(budget?.For(artifact, witness.CaptureContentMilliseconds, isHolding, wasInputReleased), "backup");
             var assembly = artifact.Document.Type == (int)swDocumentTypes_e.swDocASSEMBLY;
             var staging = new OwnedCleanupCheckpoint(backupDirectory, artifact.ArtifactRef, assembly);
@@ -310,6 +444,7 @@ internal static partial class AgentDocuments
                     : CaptureCheckpoint(app, artifact.Document, backupRoot, hidden, HoldForBackup, witness.WithCheckpointCopy, cancel,
                         ownedArtifact: true, timing: artifactTiming, requireBudget: requireBudget, staging: staging);
                 checkpoints.Add(checkpoint);
+                checkedRefs.Add(artifact.ArtifactRef);
             }
             catch (CleanupBudgetStop stop)
             {
@@ -336,6 +471,7 @@ internal static partial class AgentDocuments
         }
 
         HashSet<AgentDocumentState> expectedInventory;
+        IncomingReferenceMap incoming;
         var retainedInputs = new List<string>();
         using var ui = new UiDocumentScope();
         try
@@ -348,12 +484,14 @@ internal static partial class AgentDocuments
             {
                 request.ChangeId,
                 request.Plan,
-                checkpoint = checkpoints[0],
+                checkpoint = checkpoints.FirstOrDefault(),
                 checkpoints,
+                unverifiedCopies = unverified.Count == 0 ? null : unverified.Values.ToArray(),
             }, JsonSerializerOptions.Web), flushToDisk: true, overwrite: false);
 
             expectedInventory = Inventory(app).ToHashSet();
             interruption.ObserveOpen(expectedInventory);
+            incoming = timing.Time("readIncomingReferences", () => IncomingReferenceMap.Build(app, ui, cancel));
             using (timing?.Measure("actingBoundary"))
             {
                 StartStage("actingBoundary");
@@ -386,9 +524,13 @@ internal static partial class AgentDocuments
             request.PlanHash,
             current.Route,
             current.RecoveryGuarantee,
-            checkpointId = checkpoints[0].CheckpointId,
-            checkpoint = checkpoints[0],
-            checkpoints,
+            checkpointId = checkpoints.FirstOrDefault()?.CheckpointId,
+            checkpoint = checkpoints.FirstOrDefault(),
+            // SPEC/11 §6.6: with proof waived, the copies are listed per artifact in close order, null where it has none of that kind.
+            checkpoints = current.Dispositions is null ? (object)checkpoints
+                : scope.Select(artifact => checkedRefs.IndexOf(artifact.ArtifactRef) is var at and >= 0 ? checkpoints[at] : null).ToArray(),
+            unverifiedCopies = current.Dispositions is null ? null : scope.Select(artifact => unverified.GetValueOrDefault(artifact.ArtifactRef)).ToArray(),
+            recoveryLevel = current.RecoveryLevel,
             artifacts = closed,
             current.RetainedArtifacts,
             retainedComponentInputs = retainedInputs,
@@ -401,10 +543,16 @@ internal static partial class AgentDocuments
             using var checkedClose = BeginCleanupCloseCheck(artifactTiming,
                 () => StartStage("close", artifact.ArtifactRef), () => RequireHold("beforeClose.closeArtifact"));
             var document = artifact.Document;
-            var checkpoint = checkpoints[index];
-            var pinned = pinnedCheckpoints.Items[index];
             var isAssembly = document.Type == (int)swDocumentTypes_e.swDocASSEMBLY;
             var witness = _registry!.Artifacts[artifact.ArtifactRef];
+            if (current.DispositionOf(artifact.ArtifactRef).Copy != AgentCleanupDisposition.Checked)
+            {
+                CloseWaived(artifact, witness, artifactTiming);
+                return;
+            }
+            var checkedAt = checkedRefs.IndexOf(artifact.ArtifactRef);
+            var checkpoint = checkpoints[checkedAt];
+            var pinned = pinnedCheckpoints.Items[checkedAt];
             var requireBudget = interruption.TrackBudget(budget?.For(artifact, witness.CaptureContentMilliseconds, isHolding, wasInputReleased));
             using (artifactTiming?.Measure("validateCheckpointBytes"))
             {
@@ -431,7 +579,7 @@ internal static partial class AgentDocuments
                     inspectReferences: () =>
                     {
                         artifactTiming.Time("inspectIncomingReferences", () =>
-                            RequireNoIncomingReferences(app, live.Model, ui, [], cancel));
+                            incoming.Require(ui.Identify(live.Model), [], OpenDocuments()));
                         pinned.RequirePublished(checkpoint);
                     },
                     requireUnchanged: () =>
@@ -454,6 +602,41 @@ internal static partial class AgentDocuments
                         app.CloseDoc(document.Title);
                     }, timing: artifactTiming);
             }
+            FinishClose(artifact, workerInputs, artifactTiming);
+        }
+
+        // SPEC/11 §6.6 item 1: an artifact whose proof was waived closes in the state the plan approved: the same identity, stamp and
+        // save flag right before the close, still unreferenced, after its unverified copy (or, confirmed by the user, none).
+        void CloseWaived(AgentDocumentArtifact artifact, OwnedArtifact witness, StageTiming? artifactTiming)
+        {
+            var document = artifact.Document;
+            if (unverified.GetValueOrDefault(artifact.ArtifactRef) is { } copy &&
+                !string.Equals(FileFingerprint.Read(copy.CopyPath).Sha256, copy.Sha256, StringComparison.OrdinalIgnoreCase))
+                throw new IOException($"The unverified copy of '{document.Title}' changed before the close. Remaining artifacts were kept.");
+            if (!expectedInventory.SetEquals(Inventory(app)))
+                throw new IOException("The open inventory changed during cleanup. Remaining artifacts were kept.");
+            RequireUniqueCloseAlias([.. expectedInventory], document);
+            using (var live = Resolve(app, document.DocumentRef))
+            {
+                if (live.State != document)
+                    throw new IOException($"'{document.Title}' changed after the cleanup was approved. Remaining artifacts were kept.");
+                artifactTiming.Time("inspectIncomingReferences", () => incoming.Require(ui.Identify(live.Model), [], OpenDocuments()));
+                RequireHold("beforeClose.closeAfterFinalChecks");
+                if (Observe(app, live.Model) != document)
+                    throw new IOException($"'{document.Title}' changed after the cleanup was approved. Remaining artifacts were kept.");
+                ownershipJournal?.RecordOwnershipMutation(document.DocumentRef);
+                interruption.BeginClose(artifact.ArtifactRef);
+                app.CloseDoc(document.Title);
+            }
+            FinishClose(artifact, witness.WorkerAssemblyInputs, artifactTiming);
+        }
+
+        // The documents still open in this pass: holders that closed with an earlier artifact no longer hold anything.
+        HashSet<string> OpenDocuments() => expectedInventory.Select(item => item.DocumentRef).ToHashSet(StringComparer.Ordinal);
+
+        void FinishClose(AgentDocumentArtifact artifact, AgentDocumentState[] workerInputs, StageTiming? artifactTiming)
+        {
+            var document = artifact.Document;
             using (artifactTiming?.Measure("verifyClosed"))
             {
                 var observed = Inventory(app);

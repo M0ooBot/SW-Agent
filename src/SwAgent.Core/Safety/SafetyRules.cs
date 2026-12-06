@@ -196,6 +196,8 @@ public static partial class SafetyRules
     public const string ScopeCleanupSingleArtifact = "scope.cleanup-single-artifact";
     /// <summary>A STEP export of more than one target in one change.</summary>
     public const string ScopeExportBatch = "scope.export-batch";
+    /// <summary>A disk backup restore whose part is open or loaded in a SolidWorks session.</summary>
+    public const string ScopeRestoreTargetOpen = "scope.restore-target-open";
     /// <summary>Open documents whose indirect references an export could not inspect.</summary>
     public const string ProofExportOwnership = "proof.export-ownership";
 
@@ -311,12 +313,12 @@ public static partial class SafetyRules
             "This SolidWorks release has a demonstrated limit for this route, so SW-Agent cannot provide the protection the route relies on."),
         Rule(ScopeLiveTargetHidden, SafetyRuleClass.Scope,
             "The live target is loaded hidden by an open assembly, not open in its own window. Writing it could disturb the assembly that holds it.",
-            relaxedPath: RelaxedLoadedExport, issues: [43]),
+            relaxedPath: RelaxedLoadedPart, issues: [12, 43]),
         Rule(ScopeLiveTargetReadOnly, SafetyRuleClass.Scope,
             "The live target is open read-only, so SolidWorks would refuse to save it."),
         Rule(ProofLiveTargetReferenced, SafetyRuleClass.Proof,
             "The part is referenced by an open assembly, so SW-Agent cannot prove an edit leaves the assembly unchanged; it could end up in rollback state.",
-            relaxedPath: RelaxedLoadedExport, issues: [8, 12, 43]),
+            relaxedPath: RelaxedLoadedPart, issues: [8, 12, 43]),
         Rule(ScopeStepEquations, SafetyRuleClass.Scope,
             "The part has equations or design tables, which are outside the tested STEP export scope. The export may not match the rebuilt part.",
             relaxedPath: "SPEC/11 §6.3 item 2: the export runs from the part as it rebuilds, and the result names the equation count.", issues: [43]),
@@ -335,11 +337,14 @@ public static partial class SafetyRules
             relaxedPath: "SPEC/11 §6.3: the export runs, the destination is still checked, and the result names the documents it could not inspect.", issues: [43]),
         Rule(BackupCheckpointExternalReferences, SafetyRuleClass.Backup,
             "The part has external references, and the live checkpoint cannot capture them. A restore could lose the in-context state.",
-            relaxedPath: RelaxedLoadedExport),
+            relaxedPath: RelaxedLoadedExport + " " + RelaxedWeakerBackup),
         Rule(BackupCheckpointPreconditions, SafetyRuleClass.Backup,
-            "The live checkpoint needs one configuration, a full rebuild and no rebuild errors. Without it, unsaved work could not be restored exactly."),
+            "The live checkpoint needs one visible part with one configuration, a full rebuild and no rebuild errors. Without it, unsaved work could not be restored exactly.",
+            relaxedPath: RelaxedWeakerBackup),
         Rule(BackupCheckpointUnverifiableGeometry, SafetyRuleClass.Backup,
             "The checkpoint cannot verify some sketch geometry (splines, blocks or text), so its copy of the unsaved work could not be checked.",
+            relaxedPath: RelaxedWeakerBackup + " The preflight finds it with a read-only content probe; a first-save set member saves with an " +
+                "unverified copy and reduced verification instead of stopping the set.",
             discoveredAt: RuleDiscovery.Act, issues: [22]),
         Rule(BackupAssemblyCheckpoint, SafetyRuleClass.Backup,
             "The assembly checkpoint cannot cover this assembly (several configurations, nested or lightweight occurrences), so it could not be restored exactly."),
@@ -351,9 +356,14 @@ public static partial class SafetyRules
             relaxedPath: "SPEC/11 §6.7 item 2: the path is resolved to its final path and the file is identified by volume serial and file ID before and after."),
         Rule(ProofCleanupUnproven, SafetyRuleClass.Proof,
             "SW-Agent cannot prove the artifact still holds only its own work, so closing it without saving could discard the user's edits.",
+            relaxedPath: "SPEC/11 §6.6 item 1: the agent-owned artifact is closed without saving after a checked copy, or an unverified copy " +
+                "when the comparison cannot cover it. The user is asked instead (floor-ask.discard-unsaved) when it is dirty and SW-Agent " +
+                "cannot attribute its changes, has no change notices, or could save no copy.",
             discoveredAt: RuleDiscovery.Act, issues: [20]),
         Rule(ScopeCleanupSingleArtifact, SafetyRuleClass.Scope,
             "Cleanup after a live assembly edit handles one artifact per change, so each can be checked on its own.", issues: [20]),
+        Rule(ScopeRestoreTargetOpen, SafetyRuleClass.Scope,
+            "A disk backup is restored only while the part is closed in every SolidWorks session, so the restored file is what opens next and no live state is discarded."),
 
         Rule(ApprovalWriteConfirmation, SafetyRuleClass.Approval,
             "The user confirms this change in the SW-Agent tray before it runs, seeing its targets, effect and backup.",
@@ -368,11 +378,19 @@ public static partial class SafetyRules
             relaxedPath: UnrestrictedSnippetPath, issues: [8, 12, 20]),
     ];
 
-    // The relaxed path of the three rules RequireStandaloneLive applies to a live export. It exists on the export route only; a
-    // live edit or save refuses them with MarkNoRelaxedPath until its own relaxed path exists (SPEC/11 §6.4, §6.5).
+    // The relaxed path of the three rules RequireStandaloneLive applies to a live export (SPEC/11 §6.3 item 4). On the live edit
+    // route a hidden or referenced part is edited in place (§6.4) and external references weaken the backup (§6.5); a live save
+    // refuses them with MarkNoRelaxedPath.
     private const string RelaxedLoadedExport =
         "SPEC/11 §6.3 item 4, on the STEP export route: the loaded model is exported by a SaveAs3 copy, without making it visible and " +
         "without a checkpoint, and the STEP body count is checked.";
+
+    private const string RelaxedLoadedPart = RelaxedLoadedExport + " SPEC/11 §6.4, on the live edit route: the part's loaded model is " +
+        "edited in place, each referencing assembly is rebuilt once with EditRebuild3 and reported as dirtied, and a sketch left in edit, " +
+        "a moved rollback bar or a new rebuild error fails the change.";
+
+    private const string RelaxedWeakerBackup = "SPEC/11 §6.5: the change runs with the strongest recovery it can still establish (an " +
+        "unverified live copy or the disk backup) and states its recovery level and verification level.";
 
     private static readonly FrozenDictionary<string, SafetyRule> ById =
         Rows.ToFrozenDictionary(rule => rule.Id, StringComparer.Ordinal);

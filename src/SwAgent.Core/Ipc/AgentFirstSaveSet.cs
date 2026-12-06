@@ -6,9 +6,15 @@ using SwAgent.Core.Paths;
 namespace SwAgent.Core.Ipc;
 
 /// <summary>Exact source and destination for a first save within an approved owned document set.</summary>
+/// <remarks>
+/// RecoveryLevel (SPEC/11 §6.5, #22): <c>unverified-copy</c> for a part whose geometry the checkpoint comparison cannot verify,
+/// decided in preflight by the content probe once the backup rule is waived. Such a part has no content evidence: it saves from an
+/// unverified copy, and its copy and saved file are compared by body count and solid only. Null for every other member.
+/// </remarks>
 public sealed record AgentFirstSaveSetTarget(string Target, string Destination, AgentDocumentState Document,
     string ArtifactRef, string OriginatingChangeId,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AgentFirstSaveSetPartEvidence? PartEvidence = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AgentFirstSaveSetPartEvidence? PartEvidence = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? RecoveryLevel = null);
 
 /// <summary>Deterministic preflight evidence. Full content is retained only until the change ends.</summary>
 public sealed record AgentFirstSaveSetPartEvidence(string ContentSha256, int BodyCount);
@@ -104,8 +110,10 @@ public sealed record AgentFirstSaveSetScope(string OutputFolder, WriteFileIdenti
                 document.Type != (isAssembly ? 2 : 1) ||
                 (target.PartEvidence is { } part
                     ? isAssembly || part.BodyCount is < 0 or > 1 || part.ContentSha256 is not { Length: 64 } ||
-                        !part.ContentSha256.All(char.IsAsciiHexDigitLower)
-                    : requirePartEvidence && !isAssembly) ||
+                        !part.ContentSha256.All(char.IsAsciiHexDigitLower) || target.RecoveryLevel is not null
+                    : requirePartEvidence && !isAssembly && target.RecoveryLevel is null) ||
+                target.RecoveryLevel is not (null or Safety.RecoveryLevels.UnverifiedCopy) ||
+                target.RecoveryLevel is not null && isAssembly ||
                 !document.DocumentRef.StartsWith("document:", StringComparison.Ordinal) ||
                 document.Configuration is not { Length: > 0 } ||
                 string.IsNullOrWhiteSpace(target.ArtifactRef) || !WriteActRequest.IsChangeId(target.OriginatingChangeId) ||
@@ -115,6 +123,8 @@ public sealed record AgentFirstSaveSetScope(string OutputFolder, WriteFileIdenti
             if (isAssembly)
                 assemblyCount++;
         }
+        if (scope.Targets.Any(target => target.RecoveryLevel is not null) != (plan.RecoveryLevel == Safety.RecoveryLevels.UnverifiedCopy))
+            throw new ArgumentException("The first-save set's recovery level does not match its members.");
         if (assemblyCount > 1 ||
             scope.Targets.Select(target => target.Document.DocumentRef).Distinct(StringComparer.Ordinal).Count() != names.Length)
             throw new ArgumentException("The first-save set must have distinct sources and at most one assembly.");

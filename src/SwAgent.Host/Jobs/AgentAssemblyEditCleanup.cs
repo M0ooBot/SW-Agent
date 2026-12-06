@@ -30,7 +30,7 @@ internal static class AgentAssemblyEditCleanup
     }
 
     internal static bool HasReceipt(DataRoot data, AgentCleanupRequest request) =>
-        File.Exists(Path.Combine(data.BackupsDir, request.PriorChangeId, AgentDocumentTools.AssemblyEditReceiptName));
+        request.PriorChangeId is { } prior && File.Exists(Path.Combine(data.BackupsDir, prior, AgentDocumentTools.AssemblyEditReceiptName));
 
     internal static AgentCleanupPlan Inspect(ISldWorks app, DataRoot data, AgentCleanupRequest request,
         string? workerGeneration, CancellationToken cancel)
@@ -225,7 +225,8 @@ internal static class AgentAssemblyEditCleanup
 
     private static (Receipt Receipt, string Hash) Read(DataRoot data, AgentCleanupRequest request)
     {
-        var path = Path.Combine(data.BackupsDir, request.PriorChangeId, AgentDocumentTools.AssemblyEditReceiptName);
+        var path = Path.Combine(data.BackupsDir, request.PriorChangeId ?? throw new IOException("An assembly edit cleanup names its originating change."),
+            AgentDocumentTools.AssemblyEditReceiptName);
         byte[] bytes = File.ReadAllBytes(path);
         var receipt = JsonSerializer.Deserialize<Receipt>(bytes, Wire)
             ?? throw new IOException("The assembly edit cleanup receipt could not be read.");

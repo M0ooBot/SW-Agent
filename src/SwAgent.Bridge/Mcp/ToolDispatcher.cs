@@ -399,13 +399,14 @@ internal sealed class ToolDispatcher(DispatcherServices services)
             case AgentWriteArguments.CleanupTool:
                 if (services.Writes is not { } cleanupWrites)
                     return new(ToolResult.Failure(ErrorCode.PreflightFailed, "The write gate is unavailable."));
-                var origin = args.String("changeId")!;
+                // SPEC/11 §6.6 item 4: changeId is optional; without it, each artifact may come from any completed change of this session.
+                var origin = args.String("changeId");
                 var artifacts = args.Strings("artifactRefs")!;
-                if (!ChangeHistory.IsId(origin) || !AgentCleanupRequest.ValidArtifactRefs([.. artifacts]))
+                if (origin is not null && !ChangeHistory.IsId(origin) || !AgentCleanupRequest.ValidArtifactRefs([.. artifacts]))
                     return new(WriteAdmission.WriteDiagnostic(services.Slots.User.Supervisor.Snapshot().Connection?.Revision,
-                        "owned-untitled-part-close", [origin, .. artifacts], "request",
-                        "Supply a change ID and the distinct artifact references from that change.",
-                        "Read the originating change with sw_change and use its artifact reference.", code: ErrorCode.InvalidArgument));
+                        "owned-untitled-part-close", [.. origin is null ? Array.Empty<string>() : [origin], .. artifacts], "request",
+                        "Supply the distinct artifact references, and optionally the change ID they all come from.",
+                        "Read the originating changes with sw_change and use their artifact references.", code: ErrorCode.InvalidArgument));
                 return WriteAnswer(await cleanupWrites.CleanupAsync(session, origin, [.. artifacts], args.ToPayload(),
                     inline, cancellationToken).ConfigureAwait(false), session);
             case VerifiedScriptRequest.PackageTool:

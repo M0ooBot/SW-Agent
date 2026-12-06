@@ -1771,8 +1771,10 @@ request; Guarded for extension and service changes). `consent` is null until the
 `user` (confirmed in the tray) or `not-required` (no confirmation needed), and from SPEC/11 S2 `mode-skipped` or
 `allowance`; it stays null for a change refused, declined or expired before that. `waivers` lists each relaxed rule
 (`ruleId`, `class`, `targets`, `message`, `foundAt`, `decision`). `recoveryLevel` is the route's own
-`recoveryGuarantee` once the plan is bound (from S2 a weaker level when a backup rule is waived), and
-`verificationLevel` is `full` once the plan is bound. A result with waivers also says `waived: true`. `sw_changes_list` has `mode` and `waivers` (a count)
+`recoveryGuarantee` once the plan is bound, or the plan's weaker level when a backup rule is waived (SPEC/11 §6.5:
+`disk-backup`, `unverified-copy`, `delete-outputs` or `none`; the unrestricted snippet's own levels from S2), and
+`verificationLevel` is `full` once the plan is bound, or `reduced` when the plan names the comparisons it skips (a first
+save from an unverified copy compares body count and solid only). A result with waivers also says `waived: true`. `sw_changes_list` has `mode` and `waivers` (a count)
 columns; both are null for a record written before SPEC/11 and for an extension read.
 
 ### 12.8 Undo
@@ -1782,6 +1784,11 @@ state (including the disk files a restore would replace, so the undo can itself 
 dialog when rule 6 applies, verify, report, and its own change record.
 
 The route is `backup`; `route: "undo"` is not offered (spike 2).
+
+A live edit recorded at `disk-backup` (SPEC/11 §6.5) has no checkpoint to restore. Its undo is the `disk-backup-restore`
+route: while the part is closed in every session, it archives the current saved file in the undo's own backup folder, puts
+the backed-up file back by a staged move, and verifies its SHA-256. With the part open it refuses; reloading an open part
+from the backup is not offered yet.
 
 - **No undo route** (spike 2, `docs/spikes/02-undo.md`). Undoing in memory would have needed two
   things SolidWorks does not give an out-of-process client: the top of the document's undo list,

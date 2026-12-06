@@ -22,7 +22,7 @@ internal static class SafetyModePolicy
     /// The version of what Auto does in this build. Raise it with every stage that makes Auto skip more: the first-time Auto
     /// window then shows again for a user who confirmed an earlier version.
     /// </summary>
-    public const int AutoPolicyVersion = 4;
+    public const int AutoPolicyVersion = 5;
 
     /// <summary>
     /// Whether the tray's override review exists (SPEC/11 §8, stage S5). Until it does, Ask refuses what it would ask about, with
@@ -33,22 +33,25 @@ internal static class SafetyModePolicy
     /// <summary>
     /// What Auto skips in this build, for the user: tray confirmations and unrestricted snippets (stage S2), the verified read
     /// where an observed read covers it (stage S3), and the STEP export scope checks (SPEC/11 §6.3) and disk observation and
-    /// reparse identity (§6.7) (stage S4a).
+    /// reparse identity (§6.7) (stage S4a), and editing a part an open assembly loads (§6.4), weaker backups (§6.5) and cleanup of
+    /// unproven artifacts in one batch (§6.6) (stage S4b).
     /// </summary>
     public static IReadOnlyList<string> AutoSkips { get; } =
     [
         "Tray confirmations before agent file changes are skipped. You are still asked when a change would discard unsaved work.",
         "Agents can run unrestricted snippets with full SolidWorks access. SW-Agent keeps copies of unsaved documents and blocks saves of other unsaved documents, but restores nothing by itself.",
         "Reads of assemblies, drawings, closed files and parts an open assembly loads run as observed reads, decided before they start: SW-Agent compares the open documents before and after instead of verifying the read, and reports what changed.",
-        "STEP exports run for parts with equations, design tables or external references, for parts an open assembly loads, and for several parts at once. Each skipped check is recorded and the result warns about it. In this version, backup checks are skipped only for these exports.",
+        "STEP exports run for parts with equations, design tables or external references, for parts an open assembly loads, and for several parts at once. Each skipped check is recorded and the result warns about it.",
         "Open files SW-Agent cannot watch on disk, such as on a USB drive or a network share, are compared by size, date and contents instead. A part saved through a junction or link is checked by its file ID before and after.",
+        "Agents can edit a part an open assembly uses, in place. SW-Agent rebuilds each assembly that uses it once and lists it as changed, and fails the change if a sketch is left open, a rollback bar moves or a new rebuild error appears.",
+        "When SW-Agent cannot take a checked copy of unsaved work, for example of splines, several configurations or a part an assembly loads, the change runs with a weaker backup, and the result says which.",
+        "Cleanup closes documents agents made, from several changes in one call, even without proof they are unchanged. SW-Agent keeps a copy first, and asks you when one has unsaved changes it cannot show are its own.",
     ];
 
     /// <summary>What later updates add to Auto, for the user.</summary>
     public static IReadOnlyList<string> AutoLater { get; } =
     [
-        "Other write checks that refuse only because SW-Agent cannot prove something, such as ownership or reference evidence for an edit, become recorded warnings and the work runs.",
-        "When a verified checkpoint cannot be taken, a change can still run with a weaker backup, and the result says which one.",
+        "A live assembly edit whose checked copy cannot cover the assembly, such as one with several configurations, runs with a weaker backup.",
     ];
 
     /// <summary>A mode's one-line description in the tray menu and the setup window, true to what this build does.</summary>
@@ -74,7 +77,7 @@ internal static class SafetyModePolicy
         SafetyMode.Auto when Relaxes(mode).Count == 0 && RelaxedPaths(mode).Count == 0 => "Changes are recorded under Auto; this version does not skip any checks yet.",
         SafetyMode.Auto when Relaxes(mode).Count == 0 => "Agents can read what SW-Agent cannot verify as observed reads, and each one is recorded. Write checks still apply.",
         SafetyMode.Auto when RelaxedPaths(mode).Count == 0 => "Agent changes run without tray confirmations, and agents can run unrestricted snippets. Every change is recorded.",
-        SafetyMode.Auto => "Agent changes run without tray confirmations, agents can run unrestricted snippets, and agents can skip checks that only guard against uncertainty, such as STEP export scope or a read SW-Agent cannot verify. Each one is recorded.",
+        SafetyMode.Auto => "Agent changes run without tray confirmations, agents can run unrestricted snippets, and agents can skip checks that only guard against uncertainty, such as STEP export scope, editing a part an open assembly uses, or a read SW-Agent cannot verify. Each one is recorded.",
         SafetyMode.Ask when Relaxes(mode).Count == 0 => "Changes are recorded under Ask; this version does not ask about any checks yet.",
         SafetyMode.Ask => "SW-Agent asks you here before an agent skips a safety check.",
         _ => throw new ArgumentOutOfRangeException(nameof(mode), mode, "Only Ask and Auto have a notice."),
@@ -97,7 +100,8 @@ internal static class SafetyModePolicy
     /// <summary>
     /// The SPEC/11 §6 relaxed paths a mode runs in this build: the observed read (§6.1, stage S3), and from stage S4a the STEP export
     /// outside the tested scope (§6.3: the scope checks waived, the loaded-model export, the batch) and the disk observation and
-    /// reparse paths (§6.7). Auto runs them; Ask runs none until it can ask (stage S5). The approval skip and the unrestricted
+    /// reparse paths (§6.7), and from stage S4b the in-place edit of a part an open assembly loads (§6.4), the weaker recovery levels
+    /// (§6.5) and the cleanup of unproven artifacts (§6.6). Auto runs them; Ask runs none until it can ask (stage S5). The approval skip and the unrestricted
     /// snippet are reported by <see cref="Relaxes"/> and <see cref="UnrestrictedSnippets"/>.
     /// </summary>
     /// <param name="mode">The mode.</param>
@@ -109,9 +113,10 @@ internal static class SafetyModePolicy
 
     private static readonly string[] ObservedReadPaths = ["observed-read"];
 
-    // The write relaxed paths run where a proof, scope or backup rule relaxes (SafetyWaivers, stage S4a).
+    // The write relaxed paths run where a proof, scope or backup rule relaxes (SafetyWaivers, stages S4a and S4b).
     private static readonly string[] WritePaths =
-        ["step-export-scope", "loaded-part-export", "step-export-batch", "disk-observation-by-hash", "reparse-file-identity"];
+        ["step-export-scope", "loaded-part-export", "step-export-batch", "disk-observation-by-hash", "reparse-file-identity",
+         "loaded-part-edit", "weaker-backup", "cleanup-unproven", "cleanup-across-changes"];
 
     /// <summary>Whether unrestricted snippets run in a mode in this build (SPEC/11 §7): in Auto; Ask asks once the override review exists.</summary>
     /// <param name="mode">The mode.</param>

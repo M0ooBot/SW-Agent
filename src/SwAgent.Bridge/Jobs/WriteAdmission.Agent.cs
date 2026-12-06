@@ -26,14 +26,14 @@ internal sealed partial class WriteAdmission
         RunSubmissionAsync(session, new CheckpointSubmission(JsonSerializer.SerializeToElement(new { documentRef }), documentRef),
             inlineWindow, clientCancel);
 
-    public Task<ToolResult> CleanupAsync(AgentSession session, string priorChangeId, string[] artifacts,
+    public Task<ToolResult> CleanupAsync(AgentSession session, string? priorChangeId, string[] artifacts,
         JsonElement original, TimeSpan inlineWindow, CancellationToken clientCancel) =>
         RunSubmissionAsync(session, new CleanupSubmission(original, priorChangeId, artifacts), inlineWindow, clientCancel);
 
     private sealed record AgentSubmission(JsonElement Original, AgentWriteArguments Arguments,
         ChangeRequestBinding? Binding, ExtensionInvocation? Extension) : Submission(Original);
     private sealed record CheckpointSubmission(JsonElement Original, string DocumentRef) : Submission(Original);
-    private sealed record CleanupSubmission(JsonElement Original, string PriorChangeId, string[] Artifacts) : Submission(Original);
+    private sealed record CleanupSubmission(JsonElement Original, string? PriorChangeId, string[] Artifacts) : Submission(Original);
 
     /// <summary>A route the attached worker cannot run for a capability reason: a known limit, an unverified revision or a missing protection.</summary>
     private sealed record AgentCapabilityRefusal(string Route, string Capability, string Reason, string NextStep, string RuleId);
@@ -71,6 +71,8 @@ internal sealed partial class WriteAdmission
         // until the override review exists (S5), so it refuses with every waiver listed; Auto records them and goes on.
         if (!plan.HasValidWaivers())
             throw Refused("The worker reported waivers the change's safety mode does not allow.", SafetyRules.PlumbingPlanBinding);
+        if (!plan.HasValidRecovery())
+            throw Refused("The worker planned a recovery level its route and waivers do not allow.", SafetyRules.PlumbingPlanBinding);
         var admitted = changes.Find(running.Id);
         var mode = admitted?.FrozenMode ?? SafetyMode.Guarded;
         var recovery = plan.Recovery(running.Id);
@@ -79,7 +81,7 @@ internal sealed partial class WriteAdmission
         {
             AgentWritePlan.ClosedEdit => request.Effect == "modifies-models" && plan.RequiresApproval && recovery is not null,
             AgentWritePlan.LiveEdit => request.Effect == "edits-open-document" && plan.Document is not null &&
-                plan.RecoveryGuarantee == "manual-checked-copy" && plan.RequiresApproval == discardRisk,
+                plan.RecoveryGuarantee == plan.LiveRecoveryGuarantee && plan.RequiresApproval == discardRisk && IsLoadedPartPlan(plan),
             AgentWritePlan.LiveAssemblyEdit => request.NewDocument is null && request.Effect == "edits-open-document" &&
                 ParseEvidence<AgentDocumentState>(plan.Document) is { Type: 2, Visible: true } &&
                 plan.Destination is null && plan.RecoveryGuarantee == "manual-assembly-copy" &&
@@ -90,12 +92,12 @@ internal sealed partial class WriteAdmission
                 plan.RecoveryGuarantee == "retain-artifacts",
             AgentWritePlan.LiveSave => request.Effect == "modifies-models" && plan.RequiresApproval &&
                 plan.Document is not null && plan.Source is not null && plan.Destination == plan.Source &&
-                plan.RecoveryGuarantee == "manual-checked-copy",
+                plan.RecoveryGuarantee == plan.LiveRecoveryGuarantee,
             AgentWritePlan.FirstSave => request.Effect == "writes-new-files" && plan.RequiresApproval &&
-                plan.Document is not null && plan.Destination is not null && plan.RecoveryGuarantee == "manual-checked-copy",
+                plan.Document is not null && plan.Destination is not null && plan.RecoveryGuarantee == plan.LiveRecoveryGuarantee,
             AgentWritePlan.FirstSaveSet => AgentFirstSaveSetScope.IsRequested(request.Effect, request.Params) &&
                 plan.RequiresApproval && plan.Destination is null && plan.Source is null &&
-                plan.RecoveryGuarantee == "manual-checked-copy",
+                plan.RecoveryGuarantee == plan.LiveRecoveryGuarantee,
             AgentWritePlan.Export when IsExportBatch(plan) => request.Effect == "writes-new-files" && plan.RequiresApproval &&
                 recovery is null && plan.Source is null && plan.Destination is null && plan.Document is null &&
                 plan.Waives(SafetyRules.ScopeExportBatch) && StepExportBatch.IsRequested(request.Effect, request.Params),
@@ -176,7 +178,18 @@ internal sealed partial class WriteAdmission
         }
         var recoverySummary = recovery is not null ? "Verified backup restore is available." :
             plan.Route == AgentWritePlan.LiveAssemblyEdit ? "The checked assembly-only copy keeps original reference paths." :
-            "The checked live copy is available for manual recovery.";
+            plan.RecoveryLevel switch
+            {
+                RecoveryLevels.UnverifiedCopy => "An unverified copy of the live document is kept for manual recovery; it is not compared to the live model.",
+                RecoveryLevels.DiskBackup => "Only the saved file is backed up; unsaved live changes are not.",
+                RecoveryLevels.None => "Nothing can be captured for recovery.",
+                _ => "The checked live copy is available for manual recovery.",
+            };
+        if (plan.VerificationReduced)
+            recoverySummary += " Verification is reduced: " + string.Join(", ", plan.SkippedComparisons!) + " are not compared.";
+        if (plan.Evidence["loadedPart"]?["parents"] is JsonArray { Count: > 0 } holders)
+            recoverySummary += " The referencing assemblies are rebuilt once and turn dirty: " +
+                string.Join(", ", holders.OfType<JsonObject>().Select(parent => ReceiptText(parent, "path") is { Length: > 0 } held ? held : ReceiptText(parent, "title"))) + ".";
         if (plan.Route == AgentWritePlan.LiveAssemblyEdit && plan.Evidence["unprotected"] is JsonArray { Count: > 0 } children)
             recoverySummary += " Unsaved component state is outside that copy: " +
                 string.Join(", ", children.Select(child => child!.GetValue<string>())) + ".";
@@ -241,6 +254,24 @@ internal sealed partial class WriteAdmission
             !JsonElement.DeepEquals(request.ToPayload(), plan.Request.ToPayload()) ||
             !plan.CoversRequest() || observed["truncated"] is not null)
             throw new ArgumentException("The cleanup preflight did not prove the requested artifact's current identity.");
+        // SPEC/11 §6.6 item 4: across changes, and whenever proof was waived, every artifact's change must be one of this session's
+        // on this SolidWorks process.
+        if ((request.PriorChangeId is null || plan.Dispositions is not null) && plan.OrderedArtifacts().Any(artifact =>
+                changes.Find(artifact.ChangeId) is not { Stage: ChangeStage.Done } origin || origin.Owner.SessionId != running.Session.SessionId ||
+                origin.Instance != new ChangeInstance(running.Instance.Pid, running.Instance.Start)))
+            throw Refused("Cleanup closes only artifacts of this session's completed changes on the attached SolidWorks process.",
+                SafetyRules.FloorCloseUnowned);
+        // SPEC/11 §2.3, §6.6: the plan's waivers must be ones the request allows; Ask cannot ask yet (S5), so it refuses with each.
+        if (!plan.HasValidWaivers())
+            throw Refused("The worker reported cleanup waivers the change's safety mode does not allow.", SafetyRules.PlumbingPlanBinding);
+        var mode = changes.Find(running.Id)?.FrozenMode ?? SafetyMode.Guarded;
+        if (plan.Waivers is { Length: > 0 } waived && mode != SafetyMode.Auto)
+            throw new AskWaiverException(waived);
+        if (plan.Waivers is { Length: > 0 } granted)
+            changes.RecordWaivers(running.Id, ChangeStage.Preflight,
+                [.. granted.Select(waiver => ChangeWaiver.From(waiver, RuleDiscovery.Preflight, ChangeWaiver.DecisionAuto))]);
+        // SPEC/11 §3, §6.6 item 2: closing a dirty artifact whose changes SW-Agent cannot attribute asks the user in every mode.
+        running.RevertsUnsaved = plan.DiscardRisks.Count != 0;
 
         var nonce = Guid.NewGuid();
         var unsigned = new AgentCleanupActRequest(running.Id, running.Session.SessionId, nonce.ToString("N"), "", plan);
@@ -255,25 +286,75 @@ internal sealed partial class WriteAdmission
             running.CleanupPlan = plan;
             return new(AgentDocumentTools.CleanupAct, act.ToPayload(), nonce, act.PlanHash, cleanup);
         }
-        var paths = plan.OrderedArtifacts().Select(artifact => new WriteApprovalPath("Close after backup", "doc:" + artifact.Document.Title, null))
+        var paths = plan.OrderedArtifacts().Select(artifact => new WriteApprovalPath(CloseRole(plan.DispositionOf(artifact.ArtifactRef)),
+                "doc:" + artifact.Document.Title, null))
             .Concat((plan.RetainedArtifacts ?? []).Select(artifact => new WriteApprovalPath("Keep", artifact.Title ?? artifact.ArtifactRef, null)))
             .ToArray();
-        var review = Approval(running, "cleanup owned artifacts",
-            $"Back up the approved untitled documents from change {request.PriorChangeId} and close them in the displayed order. Keep the checked copies for manual recovery.",
-            "Close", document.Title, null, paths, "", act.PlanHash);
+        var origins = string.Join(", ", plan.OrderedArtifacts().Select(artifact => artifact.ChangeId).Distinct(StringComparer.Ordinal));
+        var risks = plan.DiscardRisks.Select(row => $"'{plan.OrderedArtifacts().First(item => item.ArtifactRef == row.ArtifactRef).Document.Title}': " +
+            string.Join(" ", row.DiscardReasons!)).ToArray();
+        var summary = risks.Length != 0
+            ? $"Closing these documents could discard unsaved work SW-Agent cannot show is its own. {string.Join(" ", risks)} "
+            : "";
+        summary += $"Back up the approved untitled documents from {(request.PriorChangeId is null ? "changes" : "change")} {origins} and close them " +
+            "in the displayed order without saving. " + (plan.RecoveryLevel switch
+            {
+                RecoveryLevels.UnverifiedCopy => "Some copies cannot be compared to the live documents; they are kept unverified for manual recovery.",
+                RecoveryLevels.None => "At least one document has no copy at all; its unsaved work cannot be recovered.",
+                _ => "Keep the checked copies for manual recovery.",
+            });
+        if (plan.Waivers is { Length: > 0 } skippedRules)
+            summary += " Checks skipped under Auto: " + string.Join(" ", skippedRules.Select(waiver => SafetyRules.Find(waiver.RuleId)?.Summary ?? waiver.RuleId));
+        var review = Approval(running, "cleanup owned artifacts", summary, "Close", document.Title, null, paths, "", act.PlanHash);
 #if DEBUG
-        if (plan.AdditionalArtifacts is null && plan.RetainedArtifacts is null)
-            review = review with { TestCreatedDocument = new(document.Type == 2 ? "assembly" : "part", request.PriorChangeId, plan.Artifact.ArtifactRef) };
+        // A waived cleanup across changes (SPEC/11 §6.6) is bound for the approval driver by every artifact it closes, in order.
+        if (request.PriorChangeId is null && plan.Dispositions is not null && plan.RetainedArtifacts is null &&
+            plan.OrderedArtifacts().All(item => item.Document.Type == 1))
+            review = review with { TestCreatedDocument = new("part", "batch", string.Join(',', plan.OrderedArtifacts().Select(item => item.ArtifactRef))) };
+        else if (plan.AdditionalArtifacts is null && plan.RetainedArtifacts is null)
+            review = review with { TestCreatedDocument = new(document.Type == 2 ? "assembly" : "part", plan.Artifact.ChangeId, plan.Artifact.ArtifactRef) };
         else if (plan is { AdditionalArtifacts.Length: 3, RetainedArtifacts: null } &&
             plan.OrderedArtifacts().All(item => item.Document.Type == 1) &&
             Endpoints.TryParseInstance(Environment.GetEnvironmentVariable("SW_AGENT_TEST_R3_HEAVY") ?? "", out var fixture) &&
             fixture.Pid == running.Instance.Pid && fixture.Start == running.Instance.Start)
-            review = review with { TestCreatedDocument = new("part", request.PriorChangeId,
+            review = review with { TestCreatedDocument = new("part", plan.Artifact.ChangeId,
                 string.Join(',', plan.OrderedArtifacts().Select(item => item.ArtifactRef))) };
 #endif
         running.CleanupPlan = plan;
         return new(AgentDocumentTools.CleanupAct, act.ToPayload(), nonce, act.PlanHash, review);
     }
+
+    // SPEC/11 §6.6 item 2: the requested artifacts the current worker generation has never recorded but an earlier generation of the
+    // same SolidWorks process did, last seen open, from changes of this session. A recycled worker adopts them by title; without a
+    // witness of their history, closing a dirty one asks the user. Null when there are none.
+    private AgentDocumentArtifact[]? InheritedArtifacts(AgentCleanupRequest request, string? generation, InstanceRef instance, string session)
+    {
+        var current = generation is null ? null : changes.ReadGenerationOwnershipInventory(generation, instance);
+        var known = (current?.Artifacts ?? []).Select(artifact => artifact.ArtifactRef).ToHashSet(StringComparer.Ordinal);
+        var earlier = changes.ReadInstanceOwnershipInventories(instance)
+            .Where(inventory => inventory.WorkerGeneration != generation)
+            .SelectMany(inventory => inventory.Artifacts)
+            .GroupBy(artifact => artifact.ArtifactRef, StringComparer.Ordinal)
+            .ToDictionary(group => group.Key, group => group.Last(), StringComparer.Ordinal);
+        var inherited = request.ArtifactRefs.Where(reference => !known.Contains(reference) && earlier.ContainsKey(reference))
+            .Select(reference => earlier[reference])
+            .Where(artifact => artifact.Document is { Path.Length: 0, Type: 1 or 2 } &&
+                (request.PriorChangeId is null || artifact.ChangeId == request.PriorChangeId) &&
+                changes.Find(artifact.ChangeId) is { Stage: ChangeStage.Done } origin && origin.Owner.SessionId == session &&
+                origin.Instance == new ChangeInstance(instance.Pid, instance.Start))
+            .ToArray();
+        return inherited.Length == 0 ? null : inherited;
+    }
+
+    // The review's role for an artifact closed by cleanup (SPEC/11 §6.6): its copy, and whether closing it could discard unsaved work.
+    private static string CloseRole(AgentCleanupDisposition disposition) => (disposition.Copy, disposition.DiscardReasons is { Length: > 0 }) switch
+    {
+        (AgentCleanupDisposition.NoCopy, _) => "Close without a copy: unsaved work at risk",
+        (AgentCleanupDisposition.Unverified, true) => "Close after an unverified copy: unsaved work at risk",
+        (AgentCleanupDisposition.Unverified, false) => "Close after an unverified copy",
+        (_, true) => "Close after backup: unsaved work at risk",
+        _ => "Close after backup",
+    };
 
     private ToolResult FinishNegotiatedWrite(RunningWrite running, ChangeRecord durable, ToolResult result)
     {
@@ -338,6 +419,8 @@ internal sealed partial class WriteAdmission
 
         var canUndo = durable.Stage == ChangeStage.Verifying && filePlan is not null &&
             HasAgentBackupManifest(running.Id, filePlan, result.Ok ? receipt : null);
+        if (filePlan is null && HasLiveDiskUndo(running, durable.Stage, result, receipt))
+            return FinishScopedAct(running, durable.Stage, result, canUndo: true);
         if (result.Ok && filePlan is not null && !canUndo)
             result = ToolResult.Failure(ErrorCode.VerifyIncomplete, "The required backup restore manifest does not verify this publication.")
                 .WithField("observation", receipt);
@@ -429,6 +512,18 @@ internal sealed partial class WriteAdmission
         UnrestrictedSubmission unrestricted => unrestricted.Binding,
         _ => null,
     };
+
+    // SPEC/11 §6.4: a live edit of a hidden part, or of a part with referencing assemblies, must carry the waiver that allows it.
+    private static bool IsLoadedPartPlan(AgentWritePlan plan)
+    {
+        var hidden = !Flag(plan.Document, "visible");
+        var referenced = plan.Evidence["loadedPart"] is not null;
+        return (!hidden || plan.Waives(SafetyRules.ScopeLiveTargetHidden)) &&
+            (!referenced || plan.Waives(SafetyRules.ProofLiveTargetReferenced) &&
+                plan.Evidence["loadedPart"]?["parents"] is JsonArray { Count: > 0 } parents &&
+                parents.All(parent => ParseEvidence<AgentDocumentState>(parent) is { Type: 2, Visible: true })) &&
+            (!hidden || referenced);
+    }
 
     // SPEC/11 §6.3 item 5: a STEP export batch, which the worker plans with scope.export-batch waived.
     private static bool IsExportBatch(AgentWritePlan plan) =>
@@ -728,18 +823,35 @@ internal sealed partial class WriteAdmission
         if (plan.Route is not (AgentWritePlan.LiveEdit or AgentWritePlan.LiveSave or AgentWritePlan.FirstSave))
             return true;
         var root = Path.Combine(backupsDirectory, id);
+        // SPEC/11 §6.5 item 2: one receipt shape per recovery level, and only the level the plan declared.
+        var level = plan.EffectiveRecoveryLevel;
+        var verified = level == RecoveryLevels.VerifiedCheckpoint;
+        var checkpoint = receipt["checkpoint"] as JsonObject;
         if (receipt["truncated"] is not null || ReceiptText(receipt, "route") != plan.Route ||
             ParseEvidence<AgentDocumentState>(plan.Document) is not { } prior ||
-            ParseEvidence<AgentDocumentState>(receipt["document"]) is not { Visible: true, Type: 1 } current ||
+            ParseEvidence<AgentDocumentState>(receipt["document"]) is not { Type: 1 } current ||
+            current.Visible != prior.Visible || !current.Visible && plan.Route != AgentWritePlan.LiveEdit ||
             current.DocumentRef != prior.DocumentRef || current.Configuration != prior.Configuration ||
-            receipt["checkpoint"] is not JsonObject checkpoint ||
-            ParseEvidence<AgentDocumentState>(checkpoint["document"]) != prior ||
-            ReceiptText(receipt, "checkpointId") != ReceiptText(checkpoint, "checkpointId") ||
-            !MatchesCheckpoint(checkpoint, prior.DocumentRef, root) ||
             receipt["verification"] is not JsonObject checks || !Flag(checks, "bystandersPreserved"))
             return false;
+        var recoveryMatches = level switch
+        {
+            RecoveryLevels.VerifiedCheckpoint => checkpoint is not null && receipt["unverifiedCopy"] is null &&
+                ParseEvidence<AgentDocumentState>(checkpoint["document"]) == prior &&
+                ReceiptText(receipt, "checkpointId") == ReceiptText(checkpoint, "checkpointId") &&
+                MatchesCheckpoint(checkpoint, prior.DocumentRef, root),
+            RecoveryLevels.UnverifiedCopy => checkpoint is null && receipt["checkpointId"] is null &&
+                MatchesUnverifiedCopy(receipt["unverifiedCopy"], prior.DocumentRef, root),
+            RecoveryLevels.DiskBackup or RecoveryLevels.None => checkpoint is null && receipt["checkpointId"] is null &&
+                receipt["unverifiedCopy"] is null,
+            _ => false,
+        };
+        if (!recoveryMatches)
+            return false;
         if (plan.Route == AgentWritePlan.LiveEdit)
-            return PathIdentity.Comparer.Equals(current.Path, prior.Path) && Flag(checks, "savedFilesPreserved");
+            return PathIdentity.Comparer.Equals(current.Path, prior.Path) && Flag(checks, "savedFilesPreserved") &&
+                (level != RecoveryLevels.DiskBackup || IsUnder(ReceiptText(receipt, "diskBackup"), root)) &&
+                MatchesLoadedPartReceipt(plan, receipt, checks);
 
         var firstSave = plan.Route == AgentWritePlan.FirstSave;
         var witness = ReadEvidence(Path.Combine(root, firstSave ? "agent-first-save-observed.json" : "agent-live-save-observed.json"));
@@ -753,8 +865,8 @@ internal sealed partial class WriteAdmission
             !PathIdentity.Comparer.Equals(ReceiptText(receipt, "nativePath"), plan.Destination) ||
             !PathIdentity.Comparer.Equals(ReceiptText(witness, "nativePath"), plan.Destination) ||
             ReceiptText(witness, "previousDocumentRef") != prior.DocumentRef ||
-            ReceiptText(witness, "checkpointId") != ReceiptText(checkpoint, "checkpointId") ||
-            !PathIdentity.Comparer.Equals(ReceiptText(witness, "checkpointCopy"), ReceiptText(checkpoint, "copyPath")) ||
+            ReceiptText(witness, "checkpointId") != (verified ? ReceiptText(checkpoint!, "checkpointId") : null) ||
+            !PathIdentity.Comparer.Equals(ReceiptText(witness, "checkpointCopy"), verified ? ReceiptText(checkpoint!, "copyPath") : null) ||
             saved is not { Length: > 0 } || !IsSha256(saved.Sha256) || ReceiptText(receipt, "nativeSha256") != saved.Sha256 ||
             string.IsNullOrWhiteSpace(savedCopy) || !ClosedStepPlan.IsPartLeaf(Path.GetFileName(savedCopy)) ||
             !PathIdentity.Comparer.Equals(Path.GetDirectoryName(savedCopy), root) || !Flag(checks, "nativeStageIndependentlyReopened"))
@@ -764,15 +876,44 @@ internal sealed partial class WriteAdmission
             var priorFiles = ParseEvidence<WriteOutputEntry[]>(plan.Evidence["outputTree"]);
             var replacing = priorFiles?.Any(entry => PathIdentity.Comparer.Equals(entry.RelativePath, Path.GetFileName(plan.Destination))) == true;
             var replacedArchive = ReceiptText(receipt, "previousDestinationBackup");
+            // Reduced verification (SPEC/11 §6.5): the body count and solid compared, and the receipt names what was skipped.
+            var contentChecks = plan.VerificationReduced
+                ? Flag(checks, "bodyCountAndSolidMatched") && checks["featureSketchAndBodyEvidenceMatched"] is null &&
+                    ParseEvidence<string[]>(checks["skippedComparisons"]) is { } skipped && skipped.SequenceEqual(plan.SkippedComparisons!)
+                : Flag(checks, "featureSketchAndBodyEvidenceMatched");
             return prior.Path.Length == 0 && ReceiptText(receipt, "previousDocumentRef") == prior.DocumentRef &&
-                ReceiptText(receipt, "documentRef") == current.DocumentRef && Flag(checks, "stateRemapVerified") &&
-                Flag(checks, "featureSketchAndBodyEvidenceMatched") &&
+                ReceiptText(receipt, "documentRef") == current.DocumentRef && Flag(checks, "stateRemapVerified") && contentChecks &&
                 (replacing ? PathIdentity.Comparer.Equals(Path.GetDirectoryName(replacedArchive), root) : replacedArchive is null);
         }
         var diskBackup = ReceiptText(receipt, "diskBackup");
         return ParseEvidence<WriteFileState>(plan.Evidence["disk"]) is { } original && original.Identity == saved.Identity &&
             PathIdentity.Comparer.Equals(Path.GetDirectoryName(diskBackup), root);
     }
+
+    // SPEC/11 §6.4 item 3: a part edited in place reports the referencing assemblies it rebuilt and the ones that turned dirty, all of
+    // them assemblies the plan named, and that the health check passed. A plan without referencing assemblies reports neither.
+    private static bool MatchesLoadedPartReceipt(AgentWritePlan plan, JsonObject receipt, JsonObject checks)
+    {
+        if (plan.Evidence["loadedPart"]?["parents"] is not JsonArray parents)
+            return receipt["dirtiedReferencing"] is null && receipt["referencingRebuilt"] is null;
+        var named = parents.OfType<JsonObject>().Select(parent => ParseEvidence<AgentDocumentState>(parent))
+            .Select(parent => parent is null ? null : parent.Path.Length != 0 ? parent.Path : "doc:" + parent.Title).ToArray();
+        return named.Length != 0 && named.All(name => name is not null) && Flag(checks, "healthPreserved") &&
+            ParseEvidence<string[]>(receipt["referencingRebuilt"]) is { } rebuilt && rebuilt.SequenceEqual(named!, PathIdentity.Comparer) &&
+            ParseEvidence<string[]>(receipt["dirtiedReferencing"]) is { } dirtied && dirtied.All(item => named.Contains(item, PathIdentity.Comparer));
+    }
+
+    // SPEC/11 §6.5: an unverified copy of the target lies in the change's backup folder with its record beside it, and both agree.
+    private static bool MatchesUnverifiedCopy(JsonNode? node, string documentRef, string root)
+    {
+        if (ParseEvidence<AgentUnverifiedCopy>(node) is not { } copy || copy.DocumentRef != documentRef || !IsSha256(copy.Sha256) ||
+            copy.Length <= 0 || !PathIdentity.Comparer.Equals(Path.GetDirectoryName(copy.CopyPath), Path.Combine(root, AgentUnverifiedCopy.Folder)))
+            return false;
+        return ParseEvidence<AgentUnverifiedCopy>(ReadEvidence(copy.CopyPath + AgentUnverifiedCopy.RecordSuffix)) == copy;
+    }
+
+    private static bool IsUnder(string? path, string root) =>
+        !string.IsNullOrWhiteSpace(path) && PathIdentity.Comparer.Equals(Path.GetDirectoryName(path), root);
 
     private bool MatchesCleanupReceipt(AgentCleanupPlan plan, string changeId, JsonObject receipt)
     {
@@ -788,6 +929,8 @@ internal sealed partial class WriteAdmission
                 ReceiptText(artifact, "disposition") is "removed" or "partial" &&
                 receipt["removed"] is JsonArray && receipt["retained"] is JsonArray;
         var scope = plan.OrderedArtifacts().ToArray();
+        if (plan.Dispositions is not null)
+            return MatchesWaivedCleanupReceipt(plan, changeId, receipt, scope);
         if (receipt["truncated"] is not null || ReceiptText(receipt, "route") != plan.Route ||
             ReceiptText(receipt, "recoveryGuarantee") != plan.RecoveryGuarantee ||
             receipt["artifacts"] is not JsonArray artifacts || artifacts.Count != scope.Length ||
@@ -806,6 +949,41 @@ internal sealed partial class WriteAdmission
                 ParseEvidence<AgentDocumentState>(removed["document"]) != approved.Document ||
                 copies[index] is not JsonObject checkpoint || ParseEvidence<AgentDocumentState>(checkpoint["document"]) != approved.Document ||
                 !MatchesCheckpoint(checkpoint, approved.Document.DocumentRef, Path.Combine(backupsDirectory, changeId), approved.Document.Type))
+                return false;
+        }
+        return true;
+    }
+
+    // SPEC/11 §6.6: with proof waived, each artifact closes after the copy its disposition names: a checked checkpoint, an unverified
+    // copy, or none when the user confirmed closing without one. The receipt lists both kinds per artifact, in close order.
+    private bool MatchesWaivedCleanupReceipt(AgentCleanupPlan plan, string changeId, JsonObject receipt, AgentDocumentArtifact[] scope)
+    {
+        var root = Path.Combine(backupsDirectory, changeId);
+        if (receipt["truncated"] is not null || ReceiptText(receipt, "route") != plan.Route ||
+            ReceiptText(receipt, "recoveryGuarantee") != plan.RecoveryGuarantee || ReceiptText(receipt, "recoveryLevel") != plan.RecoveryLevel ||
+            receipt["artifacts"] is not JsonArray artifacts || artifacts.Count != scope.Length ||
+            receipt["checkpoints"] is not JsonArray checkpoints || checkpoints.Count != scope.Length ||
+            receipt["unverifiedCopies"] is not JsonArray copies || copies.Count != scope.Length ||
+            !(ParseEvidence<AgentCleanupRetention[]>(receipt["retainedArtifacts"]) ?? []).SequenceEqual(plan.RetainedArtifacts ?? []))
+            return false;
+        for (var index = 0; index < scope.Length; index++)
+        {
+            var approved = scope[index];
+            var disposition = plan.DispositionOf(approved.ArtifactRef);
+            if (artifacts[index] is not JsonObject closed || ReceiptText(closed, "artifactRef") != approved.ArtifactRef ||
+                ReceiptText(closed, "disposition") != "closed" || ParseEvidence<AgentDocumentState>(closed["document"]) != approved.Document)
+                return false;
+            var matches = disposition.Copy switch
+            {
+                AgentCleanupDisposition.Checked => checkpoints[index] is JsonObject checkpoint && copies[index] is null &&
+                    ParseEvidence<AgentDocumentState>(checkpoint["document"]) == approved.Document &&
+                    MatchesCheckpoint(checkpoint, approved.Document.DocumentRef, root, approved.Document.Type),
+                AgentCleanupDisposition.Unverified => checkpoints[index] is null &&
+                    MatchesUnverifiedCopy(copies[index], approved.Document.DocumentRef, Path.Combine(root, AgentUnverifiedCopy.CleanupFolder(index))),
+                AgentCleanupDisposition.NoCopy => checkpoints[index] is null && copies[index] is null,
+                _ => false,
+            };
+            if (!matches)
                 return false;
         }
         return true;
@@ -885,7 +1063,7 @@ internal sealed partial class WriteAdmission
                 ? ReportedRoute(message) ?? IntendedRoute(agent.Effect, agent.NewDocument, agent.Params["fileName"]) :
                 running.Cleanup is not null ? running.CleanupPlan?.Route ?? "owned-untitled-part-close" : "live-document-checkpoint");
             var targets = running.Agent?.Targets ?? (running.Cleanup is { } cleanup
-                ? [cleanup.PriorChangeId, .. cleanup.ArtifactRefs]
+                ? [.. cleanup.PriorChangeId is { } prior ? [prior] : Array.Empty<string>(), .. cleanup.ArtifactRefs]
                 : running.CheckpointRef is { } reference ? [reference] : []);
             // Approval could have let the attempt proceed only when it stopped at the confirmation itself: the plan passed
             // preflight and the user declined, the confirmation expired or could not be shown, or the owner cancelled it.

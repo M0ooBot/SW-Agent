@@ -52,6 +52,9 @@ internal static class AgentFirstSaveSet
         RequireNoOutputWrites();
         var liveInventory = AgentDocuments.Inventory(app);
         var targets = new AgentFirstSaveSetTarget[names.Length];
+        // SPEC/11 §6.5 (#22): a member whose geometry the checkpoint comparison cannot verify is found here, before the first
+        // destination is written, and saves with an unverified copy and reduced verification once the backup rule is waived.
+        var waivers = WaiverCollector.For(request);
         var evidence = new JsonObject();
         var content = new Dictionary<string, string>(StringComparer.Ordinal);
 
@@ -76,9 +79,21 @@ internal static class AgentFirstSaveSet
                 state = RecheckState(state, approved.Document);
 
             AgentFirstSaveSetPartEvidence? partEvidence = null;
+            string? memberLevel = null;
             if (live.Model is PartDoc part && ClosedStepPlan.IsPartLeaf(name))
             {
-                if (recheck is null)
+                if (approved?.RecoveryLevel is not null)
+                {
+                    // An unverified member has no content proof to absorb a stamp change, so its exact state must hold; the probe
+                    // runs again to reproduce the preflight waiver.
+                    if (state != approved.Document)
+                        throw AgentWritePreflight.Block(route,
+                            $"Save-set member {state.DocumentRef} ('{approved.Document.Title}') changed after preflight.");
+                    memberLevel = ProbeUnverified(live.Model, state, configuration, waivers, cancel) ? approved.RecoveryLevel
+                        : throw AgentWritePreflight.Block(route,
+                            $"Save-set member {state.DocumentRef} ('{approved.Document.Title}') no longer needs the unverified copy its plan approved.");
+                }
+                else if (recheck is null)
                 {
                     try
                     {
@@ -91,6 +106,10 @@ internal static class AgentFirstSaveSet
                         using var geometry = count == 0 ? null : member.Time("captureGeometry", () => LiveStepGeometry.Capture(part));
                         partEvidence = new(AgentDocuments.ContentHash(baseline), count);
                         content.Add(state.DocumentRef, baseline);
+                    }
+                    catch (IOException failure) when (WaiveUnverified(failure, state, waivers))
+                    {
+                        memberLevel = RecoveryLevels.UnverifiedCopy;
                     }
                     catch (IOException failure)
                     {
@@ -124,7 +143,7 @@ internal static class AgentFirstSaveSet
                     prior is { IsDirectory: false } && request.Params["overwrite"]?.GetValue<bool>() != true ? SafetyRules.FloorOverwriteUndeclared : null);
             if (prior is not null)
                 WritePreflight.RequireFileAvailable(destination);
-            targets[index] = new(target, destination, state, owned.ArtifactRef, owned.ChangeId, partEvidence);
+            targets[index] = new(target, destination, state, owned.ArtifactRef, owned.ChangeId, partEvidence, memberLevel);
             if (request.ExpectedState is not null)
                 evidence["observation"] = AgentDocuments.RequireMeasurement(app, live, request).ToJson();
         }
@@ -162,8 +181,12 @@ internal static class AgentFirstSaveSet
         if (!liveInventory.ToHashSet().SetEquals(AgentDocuments.Inventory(app)))
             throw AgentWritePreflight.Block(route, "The selected live documents changed during inspection.");
         RequireNoOutputWrites();
-        var plan = new AgentWritePlan(request, route, revision, true, "manual-checked-copy", null, null,
-            request.ExpectedState is null ? null : (JsonObject?)JsonSerializer.SerializeToNode(targets[0].Document, AgentWritePreflight.Wire), evidence);
+        var unverified = targets.Any(target => target.RecoveryLevel is not null);
+        var plan = new AgentWritePlan(request, route, revision, true,
+            unverified ? RecoveryLevels.UnverifiedCopy : AgentWritePlan.CheckedCopyGuarantee, null, null,
+            request.ExpectedState is null ? null : (JsonObject?)JsonSerializer.SerializeToNode(targets[0].Document, AgentWritePreflight.Wire), evidence,
+            waivers.ToPlan(), unverified ? RecoveryLevels.UnverifiedCopy : null, unverified ? RecoveryLevels.VerificationReduced : null,
+            unverified ? ReducedMemberComparisons : null);
         _ = AgentFirstSaveSetScope.Read(plan, requirePartEvidence: true);
         if (recheck is null && content.Count != 0)
         {
@@ -184,6 +207,38 @@ internal static class AgentFirstSaveSet
             if (observation.Verify(cancel).Count != 0)
                 throw AgentWritePreflight.Block(route, "The selected output tree changed during inspection.");
         }
+    }
+
+    /// <summary>The comparisons an unverified save-set member leaves out (SPEC/11 §6.5); its body count and solid still compare.</summary>
+    internal static readonly string[] ReducedMemberComparisons = ["memberSketchAndFeatureContent", "copySketchContent", "savedSketchContent"];
+
+    // The checkpoint's own probe for one approved unverified member at the act's recheck, read-only: its preconditions and the exact
+    // content read must meet the same waived backup rule again, so the recheck reproduces the preflight waiver.
+    private static bool ProbeUnverified(ModelDoc2 model, AgentDocumentState state, string configuration, WaiverCollector waivers,
+        CancellationToken cancel)
+    {
+        if (!waivers.Allows(SafetyRules.BackupCheckpointUnverifiableGeometry) && !waivers.Allows(SafetyRules.BackupCheckpointPreconditions))
+            return false;
+        try
+        {
+            AgentDocuments.RequireCheckpointPart(model, state);
+            _ = AgentDocuments.ReadCheckpointContent(model, configuration, cancel, ownedArtifact: true);
+            return false;
+        }
+        catch (IOException unverifiable) when (WaiveUnverified(unverifiable, state, waivers))
+        {
+            return true;
+        }
+    }
+
+    // Waives the backup rule a member's checkpoint probe met: geometry the comparison cannot verify, or a checkpoint precondition.
+    private static bool WaiveUnverified(IOException failure, AgentDocumentState state, WaiverCollector waivers)
+    {
+        var rule = LivePartStructure.IsUnverifiableGeometry(failure) ? SafetyRules.BackupCheckpointUnverifiableGeometry : SafetyRules.RuleOf(failure);
+        return rule is SafetyRules.BackupCheckpointUnverifiableGeometry or SafetyRules.BackupCheckpointPreconditions or
+                SafetyRules.BackupCheckpointExternalReferences &&
+            waivers.TryWaive(rule, [state.Title],
+                $"Save-set member '{state.Title}': {failure.Message} It saves from an unverified copy, and its copy and saved file are compared by body count and solid only.");
     }
 
     internal static void RequireSameCoverage(IReadOnlyList<WritePreflight.OutputEntry> armed,

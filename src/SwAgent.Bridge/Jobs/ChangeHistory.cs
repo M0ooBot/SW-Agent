@@ -123,8 +123,9 @@ internal sealed record ChangeWaiver(string RuleId, string Class, IReadOnlyList<s
 /// </param>
 /// <param name="Waivers">The relaxed rules.</param>
 /// <param name="RecoveryLevel">
-/// The recovery the change has: the bound plan's <c>recoveryGuarantee</c>, until a waived backup rule records the weaker level
-/// it left (SPEC/11 §6.5, from S4). Null before the plan is bound and for a plan without a guarantee.
+/// The recovery the change has, in the SPEC/11 §6.5 vocabulary: the weaker level a waived backup rule left, or else
+/// <c>verified-checkpoint</c> for a route's verified backup (<see cref="RecoveryLevels.FromGuarantee"/>). Null before the plan is
+/// bound and for a plan without a guarantee until the change records its level.
 /// </param>
 /// <param name="VerificationLevel"><c>full</c> once the plan is bound, or <c>reduced</c> when a waiver skipped a comparison.</param>
 internal sealed record ChangePolicy(string Mode, string? Consent, ChangeWaiver[] Waivers, string? RecoveryLevel, string? VerificationLevel)
@@ -150,11 +151,13 @@ internal sealed record ChangePolicy(string Mode, string? Consent, ChangeWaiver[]
     /// <param name="consent"><see cref="ConsentUser"/>, <see cref="ConsentNotRequired"/>, <see cref="ConsentModeSkipped"/> or <see cref="ConsentAllowance"/>.</param>
     /// <param name="recoveryGuarantee">The plan's recovery guarantee, recorded as the recovery level unless a waived backup rule set one.</param>
     /// <returns>The policy.</returns>
-    public ChangePolicy Bound(string consent, string? recoveryGuarantee) => this with
+    /// <param name="verificationLevel">The plan's declared verification level (SPEC/11 §6.5), or null for full.</param>
+    public ChangePolicy Bound(string consent, string? recoveryGuarantee, string? verificationLevel = null) => this with
     {
         Consent = Consent ?? consent,
-        RecoveryLevel = RecoveryLevel ?? recoveryGuarantee,
-        VerificationLevel = VerificationLevel ?? VerificationFull,
+        // One vocabulary (SPEC/11 §6.5): a guarantee that is not itself a level records the route's verified checkpoint.
+        RecoveryLevel = RecoveryLevel ?? RecoveryLevels.FromGuarantee(recoveryGuarantee),
+        VerificationLevel = VerificationLevel ?? verificationLevel ?? VerificationFull,
     };
 
     public JsonObject ToJson() => (JsonObject)JsonSerializer.SerializeToNode(this, JsonSerializerOptions.Web)!;
@@ -396,7 +399,8 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
                 // The plan is bound for backup here: confirmed in the tray when the change waited in confirming.
                 Policy = next == ChangeStage.Backup
                     ? current.Policy?.Bound(consent ?? (expected == ChangeStage.Confirming ? ChangePolicy.ConsentUser : ChangePolicy.ConsentNotRequired),
-                        RecoveryGuarantee(approval ?? current.Approval))
+                        PlanText(approval ?? current.Approval, "recoveryLevel") ?? PlanText(approval ?? current.Approval, "recoveryGuarantee"),
+                        PlanText(approval ?? current.Approval, "verificationLevel"))
                     : current.Policy,
                 Approval = approval?.Clone() ?? current.Approval,
                 // Binding the exact plan replaces the provisional route disclosure. A qualified
@@ -585,10 +589,10 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
         catch (DirectoryNotFoundException) { return []; }
     }
 
-    // The bound plan's own recovery guarantee (agent-v1 plans carry plan.recoveryGuarantee); null for a plan without one.
-    private static string? RecoveryGuarantee(JsonElement? approval) =>
+    // A bound plan's text field: its recovery level (SPEC/11 §6.5), recovery guarantee or verification level.
+    private static string? PlanText(JsonElement? approval, string name) =>
         approval is { ValueKind: JsonValueKind.Object } bound && bound.TryGetProperty("plan", out var plan) && plan.ValueKind == JsonValueKind.Object &&
-        plan.TryGetProperty("recoveryGuarantee", out var guarantee) && guarantee.ValueKind == JsonValueKind.String ? guarantee.GetString() : null;
+        plan.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 
     private ChangeRecord RequireStage(string id, ChangeStage expected)
     {
@@ -690,6 +694,9 @@ internal sealed class ChangeHistory(string directory, TimeProvider time, ResultC
 
     internal OwnedDocumentInventory? ReadOwnershipInventory(JobId job) =>
         resultsDirectory is null ? null : CleanupTimingJournal.ReadOwnershipInventory(resultsDirectory, job);
+
+    internal OwnedDocumentInventory[] ReadInstanceOwnershipInventories(InstanceRef instance) =>
+        resultsDirectory is null ? [] : CleanupTimingJournal.ReadInstanceOwnershipInventories(resultsDirectory, instance);
 
     internal OwnedDocumentInventory? ReadGenerationOwnershipInventory(string generation, InstanceRef instance) =>
         resultsDirectory is null ? null : CleanupTimingJournal.ReadGenerationOwnershipInventory(resultsDirectory, generation, instance);

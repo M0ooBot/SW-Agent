@@ -27,6 +27,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
     private readonly JsonObject _result = new();
     private readonly List<SafetyWaiver> _actWaivers = [];
     private readonly List<string> _warnings = [];
+    private long? _noticeMark;
 
     /// <summary>
     /// The open-document paths a write observes on disk and must leave unchanged: every saved open document, except the target
@@ -103,6 +104,21 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
             AgentDocuments.Resolve(_app, _plan.Document["documentRef"]!.GetValue<string>());
         using var ui = new UiDocumentScope();
         var targetIdentity = live is null ? (Guid?)null : ui.Identify(live.Model).Identity;
+        // SPEC/11 §6.4: the assemblies that reference a part edited in place; they may turn dirty and are rebuilt once.
+        var loadedPart = _plan.Route == AgentWritePlan.LiveEdit
+            ? _plan.Evidence[AgentWritePreflight.LoadedPartEvidence]?.Deserialize<LoadedPartEdit>(Wire) : null;
+        // SPEC/11 §6.4 item 3: what each referencing assembly must keep through the edit and its rebuild.
+        var parents = new Dictionary<Guid, (AgentDocumentState State, LoadedPartEdit.ParentSnapshot Snapshot)>();
+        foreach (var parent in loadedPart?.Parents ?? [])
+        {
+            using var resolvedParent = AgentDocuments.Resolve(_app, parent.DocumentRef);
+            if (resolvedParent.State != parent)
+                throw SafetyRules.Attach(new IOException($"The referencing assembly '{parent.Title}' changed after preflight."), SafetyRules.PlumbingScopeDrift);
+            parents.Add(ui.Identify(resolvedParent.Model).Identity, (parent, LoadedPartEdit.CaptureParent(resolvedParent.Model, cancel)));
+        }
+        // SPEC/11 §6.6 item 2: an owned artifact's notice count before this act, so only the act's own notices are attributed to it.
+        if (_plan.Route is AgentWritePlan.LiveEdit or AgentWritePlan.LiveAssemblyEdit && _plan.Document?["documentRef"]?.GetValue<string>() is { } marked)
+            _noticeMark = AgentDocuments.NoticeMark(marked);
         var inventory = ui.Inventory(_app);
         var initialActive = ui.Active(_app);
         var session = ClosedStepAct.CaptureSession(_app, ui, cancel);
@@ -135,9 +151,11 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
             report(new("backupRetained", liveDiskBackup.Backup, "The live part's separate saved-file baseline was verified."));
             _result["diskBackup"] = liveDiskBackup.Backup;
         }
-        // SPEC/11 §6.3 item 4: the loaded-model export takes no checkpoint; it exports the loaded model itself.
-        var checkpoint = live is null || IsLoadedExport ? null : AgentDocuments.CaptureCheckpoint(_app, live.State, work.Path, hidden,
+        // SPEC/11 §6.3 item 4: the loaded-model export takes no checkpoint; it exports the loaded model itself. SPEC/11 §6.5: a plan
+        // with a weaker recovery level takes what its level says instead (TakeWeakerRecovery).
+        var checkpoint = live is null || IsLoadedExport || _plan.RecoveryLevel is not null ? null : AgentDocuments.CaptureCheckpoint(_app, live.State, work.Path, hidden,
             _ => RequireHolding(), saveCopy: null, cancel, diskPath: Reparse?.Final);
+        var unverifiedCopy = live is null ? null : TakeWeakerRecovery(work, live.State, liveDiskBackup?.Backup);
         if (checkpoint is not null)
         {
             _result["checkpointId"] = checkpoint.CheckpointId;
@@ -154,8 +172,8 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
         {
             AgentWritePlan.CreatePart or AgentWritePlan.CreateAssembly => Create(),
             AgentWritePlan.LiveEdit => Edit(),
-            AgentWritePlan.LiveSave => LiveSave(work, live!, checkpoint!, runtime, parameters, RequireBystanders),
-            AgentWritePlan.FirstSave => FirstSave(work, live!, checkpoint!, runtime, parameters, RequireBystanders),
+            AgentWritePlan.LiveSave => LiveSave(work, live!, checkpoint, runtime, parameters, RequireBystanders),
+            AgentWritePlan.FirstSave => FirstSave(work, live!, checkpoint, unverifiedCopy, runtime, parameters, RequireBystanders),
             AgentWritePlan.Export when _plan.Evidence[AgentWritePreflight.BatchEvidence] is not null =>
                 FilesBatch(work, runtime, parameters, VerifyUnchangedSession),
             AgentWritePlan.ClosedEdit or AgentWritePlan.Export =>
@@ -427,11 +445,14 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
 
         JsonObject Edit()
         {
+            // SPEC/11 §6.4 item 4: the health of the part and of every referencing assembly before the edit.
+            var healthBefore = loadedPart is null ? null : ReadLoadedHealth(live!, loadedPart);
             Start();
             try
             {
                 var model = live!.Model;
-                _result["result"] = ExecuteInMemoryEdit(runtime, model, parameters, ui, ui.Identify(model));
+                _result["result"] = ExecuteInMemoryEdit(runtime, model, parameters, ui, ui.Identify(model),
+                    allowHidden: loadedPart is not null && !live.State.Visible);
             }
             catch
             {
@@ -439,21 +460,47 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
                 ClosedStepAct.InspectFailedWrite("(saved files)", RequireDiskUnchanged, report);
                 throw;
             }
+            // SPEC/11 §6.4 item 4: the part's own health right after the snippet, before any parent rebuild can change what it shows.
+            var partHealthAfter = loadedPart is null ? null : LoadedPartEdit.ReadHealth(live!.Model, cancel);
             Verify();
             if (runtime.Denied)
                 throw new IOException("The snippet attempted a Kit operation outside the live edit scope.");
+            JsonArray? dirtied = null;
+            if (loadedPart is not null)
+            {
+                // SPEC/11 §6.4 item 3: each referencing assembly is rebuilt once, with EditRebuild3.
+                var failed = loadedPart.RebuildParents(_app, RequireHolding);
+                foreach (var parent in failed)
+                    report(new("rebuildWarning", parent, "EditRebuild3 reported a failed rebuild of the referencing assembly."));
+                LoadedPartEdit.Health[] healthAfter = [partHealthAfter!, .. ReadParentHealth(loadedPart)];
+                var changes = healthBefore!.Zip(healthAfter).SelectMany(pair => LoadedPartEdit.HealthChanges(pair.First, pair.Second)).ToArray();
+                if (changes.Length != 0)
+                    throw new IOException("The edit left SolidWorks in a different state: " + string.Join("; ", changes) + ".");
+                dirtied = new JsonArray([.. loadedPart.Parents.Where(parent =>
+                {
+                    using var current = AgentDocuments.Resolve(_app, parent.DocumentRef);
+                    return current.State.Dirty && (!parent.Dirty || current.State.Stamp != parent.Stamp);
+                }).Select(parent => (JsonNode?)JsonValue.Create(parent.Path.Length != 0 ? parent.Path : "doc:" + parent.Title))]);
+                _result["referencingRebuilt"] = new JsonArray([.. loadedPart.Parents
+                    .Select(parent => (JsonNode?)JsonValue.Create(parent.Path.Length != 0 ? parent.Path : "doc:" + parent.Title))]);
+                _result["dirtiedReferencing"] = dirtied;
+            }
             RequireBystanders();
             var state = AgentDocuments.Observe(_app, live.Model);
             using var observed = AgentDocuments.Resolve(_app, live.State.DocumentRef);
             if (state != observed.State || !PathIdentity.Comparer.Equals(state.Path, live.State.Path) ||
-                state.Configuration != live.State.Configuration || !state.Visible ||
+                state.Configuration != live.State.Configuration || state.Visible != live.State.Visible ||
                 ui.Active(_app)?.Identity != initialActive?.Identity)
                 throw new IOException("The approved live target changed identity, native path, configuration, visibility, or active window.");
+            var verification = new JsonObject { ["bystandersPreserved"] = true, ["savedFilesPreserved"] = true };
+            if (loadedPart is not null)
+                verification["healthPreserved"] = true;
             return new JsonObject
             {
-                ["summary"] = "Ran the approved live edit and preserved the saved files.",
+                ["summary"] = loadedPart is null ? "Ran the approved live edit and preserved the saved files."
+                    : "Ran the approved live edit on the loaded part in place, rebuilt each referencing assembly once and preserved the saved files.",
                 ["document"] = JsonSerializer.SerializeToNode(state, Wire),
-                ["verification"] = new JsonObject { ["bystandersPreserved"] = true, ["savedFilesPreserved"] = true },
+                ["verification"] = verification,
             };
         }
 
@@ -479,12 +526,24 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
             var current = ui.Inventory(_app).Where(document => document.Identity != targetIdentity).ToArray();
             if (!inventory.Where(document => document.Identity != targetIdentity).Concat(openedInputs).ToHashSet().SetEquals(current) ||
                 current.Any(document =>
-                    !Before(document).State.SameAs(after.Models[document.Identity].State) ||
+                    !(parents.TryGetValue(document.Identity, out var parent)
+                        ? ParentPreserved(parent.State, parent.Snapshot)
+                        : Before(document).State.SameAs(after.Models[document.Identity].State)) ||
                     (Before(document).Visible && !(presentedInputs && openedInputs.Contains(document))) !=
                         after.Models[document.Identity].Visible ||
                     Before(document).Selection != after.Models[document.Identity].Selection &&
                     !SelectionMatches(document)))
                 throw new IOException("A pre-existing SolidWorks document changed during the negotiated write.");
+
+            bool ParentPreserved(AgentDocumentState parent, LoadedPartEdit.ParentSnapshot before)
+            {
+                using var resolved = AgentDocuments.Resolve(_app, parent.DocumentRef);
+                var differences = before.Differences(LoadedPartEdit.CaptureParent(resolved.Model, CancellationToken.None));
+                if (differences.Length != 0)
+                    report(new("referencingChanged", parent.Path.Length != 0 ? parent.Path : "doc:" + parent.Title,
+                        "The referencing assembly changed " + string.Join(", ", differences) + "."));
+                return differences.Length == 0;
+            }
 
             ClosedStepAct.SessionModel Before(UiDocument document) =>
                 session.Models.GetValueOrDefault(document.Identity) ?? inputSession!.Models[document.Identity];
@@ -499,6 +558,11 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
 
     private JsonObject Complete(OutputDirectory work, JsonObject reportBody)
     {
+        // SPEC/11 §6.6 item 2: a verified edit of an owned artifact is SW-Agent's own change, which a later cleanup can tell from the
+        // user's hand edits.
+        if (_plan.Route is AgentWritePlan.LiveEdit or AgentWritePlan.LiveAssemblyEdit &&
+            _plan.Document?["documentRef"]?.GetValue<string>() is { } edited)
+            AgentDocuments.AttributeAgentChanges(_app, edited, _noticeMark, cancel);
         foreach (var property in reportBody)
             _result[property.Key] = property.Value?.DeepClone();
         if (SafetyWaivers.Merge(_actWaivers) is { } actWaivers)
@@ -517,7 +581,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
     }
 
     internal JsonNode? ExecuteInMemoryEdit(Runtime runtime, ModelDoc2 model, ScriptParams parameters,
-        UiDocumentScope ui, UiDocument target, bool requireCreatedPart = false)
+        UiDocumentScope ui, UiDocument target, bool requireCreatedPart = false, bool allowHidden = false)
     {
         const int inputDimensionToggle = (int)swUserPreferenceToggle_e.swInputDimValOnCreate;
         var prefs = new JournaledPreferences(new SldWorksSettings(_app), journal);
@@ -596,7 +660,7 @@ internal sealed partial class AgentWriteAct(AgentWriteActRequest request, Attach
             // while restoring after cancellation, when checking the cancellation token would skip cleanup.
             var matches = ui.Inventory(_app).Where(document =>
                 document.Identity == target.Identity).ToArray();
-            if (matches is not [var match] || match != target || !model.Visible ||
+            if (matches is not [var match] || match != target || !model.Visible && !allowHidden ||
                 (requireCreatedPart && ui.Active(_app) != target))
                 throw runtime.Reject("The approved part is no longer the exact visible document held by this batch.");
         }
